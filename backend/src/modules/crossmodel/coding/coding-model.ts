@@ -2431,7 +2431,7 @@ export async function runModelTurn(
         } catch {
           // Non-JSON `data:` line. Standard OpenAI SSE carries JSON delta
           // chunks, but some OpenAI-compatible gateways (observed on a
-          // LiteLLM/vLLM proxy config, llm.example.com — a registered Digby Edge
+          // LiteLLM/vLLM proxy config, llm.example.test — a registered Digby Edge
           // endpoint) stream RAW TEXT tokens as the data payload instead.
           // This parser used to discard every such line as a "keepalive", so
           // those endpoints produced an empty answer — a blank/hung chat with

@@ -14,7 +14,7 @@ const mockPrisma: any = {
   // The typed-evidence existence probe resolves 'session <id>' via findFirst — a real lane.
   crossModelChat: { findUnique: jest.fn(async () => null), findFirst: jest.fn(async () => ({ id: 'c90fed41-0000-4000-8000-000000000001' })) },
   projectTodo: { findMany: jest.fn(async () => []) },
-  codingSchedule: { findMany: jest.fn(async () => []) },
+  chatSchedule: { findMany: jest.fn(async () => []) },
   ownerQuestion: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
   agentRun: { groupBy: jest.fn(async () => []) },
   userFeatureRequest: { findFirst: jest.fn(async () => null) },

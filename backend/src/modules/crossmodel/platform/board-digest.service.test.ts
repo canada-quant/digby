@@ -16,7 +16,7 @@ const mockPrisma: any = {
   ownerQuestion: { findMany: jest.fn(async () => []) },
   // Timing block (owner 2026-09-17) — computeProjectTiming reads these too.
   agentRun: { findMany: jest.fn(async () => []) },
-  codingSchedule: { findMany: jest.fn(async () => []) },
+  chatSchedule: { findMany: jest.fn(async () => []) },
   crossModelMessage: { findFirst: jest.fn(async () => null) },
   // Supervisor OFF switch (owner 2026-09-26): null = no row = ON.
   systemSetting: { findUnique: jest.fn(async () => null) },
@@ -259,7 +259,7 @@ describe('buildBoardDigestBlock', () => {
     mockPrisma.crossModelChat.findMany
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ id: uuid('c1'), title: 'lane', isProjectSupervisor: false, archivedAt: null }]);
-    mockPrisma.codingSchedule.findMany.mockRejectedValueOnce(new Error('db down'));
+    mockPrisma.chatSchedule.findMany.mockRejectedValueOnce(new Error('db down'));
     const plain = await buildBoardDigestBlock({ scope: 'project', projectId: uuid('p1'), now: NOW });
     expect(plain).toContain('GOALS:');
     expect(plain).not.toContain(TIMING_BLOCK_HEADER);

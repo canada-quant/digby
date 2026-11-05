@@ -54,7 +54,6 @@ beforeEach(() => {
   jest.clearAllMocks();
   delete process.env.COMPACTION_STEER_PIN_DISABLED;
   delete process.env.MEMORY_READ_REOFFLOAD_SKIP_DISABLED;
-  delete process.env.COMPACTION_V2_DISABLED;
 });
 
 describe('T1-3 — live steers survive compaction verbatim', () => {

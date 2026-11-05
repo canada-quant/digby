@@ -34,10 +34,19 @@ beforeEach(() => { mockRedisStore.clear(); mockOwnerQuestions.length = 0; for (c
 
 describe('pure helpers', () => {
   it('tokens are normalized; the stored form is hashes only; Jaccard similarity', () => {
-    expect(notifyTokens('node-a hit 42.7 tok/s — NEW best!')).toEqual(['node-a', 'hit', '42', '7', 'tok', 'new', 'best']);
-    const h = notifyTokenHashes('node-a hit 42.7 tok/s');
+    // FIXTURE TOKEN, DELIBERATELY NOT A SCRUB TARGET (todo 13069ce2, 2026-11-05).
+    // This fixture used the internal host label. In a public export the scrub
+    // rewrote the INPUT ('node-a' -> 'node-a') while the expectation literal was a
+    // DIFFERENT spelling ('node-a'), so the pin failed for a reason that has
+    // nothing to do with notifyTokens — and worse, it could PASS VACUOUSLY the
+    // other way round (a redacted-away token cannot appear in storage no matter
+    // what the code does, so `.not.toContain(...)` would prove nothing). A
+    // neutral token keeps the pin tree-invariant: it proves the same thing in
+    // the private tree AND the export instead of being skipped in one of them.
+    expect(notifyTokens('BENCH hit 42.7 tok/s — NEW best!')).toEqual(['bench', 'hit', '42', '7', 'tok', 'new', 'best']);
+    const h = notifyTokenHashes('BENCH hit 42.7 tok/s');
     expect(h.every((x) => /^[0-9a-f]{10}$/.test(x))).toBe(true);
-    expect(JSON.stringify(h)).not.toContain('node-a');
+    expect(JSON.stringify(h)).not.toContain('bench');
     expect(notifySimilarity(notifyTokenHashes('a bb cc dd'), notifyTokenHashes('a bb cc dd'))).toBe(1);
     expect(notifySimilarity(notifyTokenHashes('lane x finished run 3 42.7 tok/s'), notifyTokenHashes('lane x finished run 4 43.1 tok/s'))).toBeLessThan(0.7);
   });

@@ -24,7 +24,7 @@ jest.mock('../model-endpoints/model-roles.service', () => ({
 }));
 
 const REG = {
-  url: 'https://llm.example.com/v1/chat/completions', baseUrl: 'https://llm.example.com/v1', apiKey: 'sk-exampleorg',
+  url: 'https://llm.example.test/v1/chat/completions', baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-exampleorg',
   model: 'qwen3-4b', label: 'exampleorg', supportsVision: false, coding: true, thinkingOff: false,
 };
 const mockResolveRegistryModel = jest.fn(async (spec: string) => (spec === 'exampleorg:qwen3-4b' ? REG : null));
@@ -258,7 +258,7 @@ describe('workerSeatFailureReason — the streaming worker path decision', () =>
   });
   it('a connection-level failure (server not there) → the code', () => {
     expect(workerSeatFailureReason(CUSTOM, { errorMessage: 'connect ECONNREFUSED 10.0.0.5:8000' })).toBe('ECONNREFUSED');
-    expect(workerSeatFailureReason(CUSTOM, { errorMessage: 'getaddrinfo ENOTFOUND llm.example.com' })).toBe('ENOTFOUND');
+    expect(workerSeatFailureReason(CUSTOM, { errorMessage: 'getaddrinfo ENOTFOUND llm.example.test' })).toBe('ENOTFOUND');
     // ECONNRESET / socket hang up are transient-lane material for a streaming turn.
     expect(workerSeatFailureReason(CUSTOM, { errorMessage: 'read ECONNRESET' })).toBeNull();
   });
@@ -271,7 +271,7 @@ describe('workerSeatFailureReason — the streaming worker path decision', () =>
 describe('leadSeatConnectionFailure (lead seat on an unreachable custom endpoint)', () => {
   it('hard codes fall back at once; timeouts/resets only after one prior backoff; HTTP rejections and built-in seats never', () => {
     expect(leadSeatConnectionFailure('exampleorg:qwen3-4b', { errorMessage: 'connect ECONNREFUSED 10.0.0.5:8000' }, 0)).toBe('ECONNREFUSED');
-    expect(leadSeatConnectionFailure('exampleorg:qwen3-4b', { errorMessage: 'getaddrinfo ENOTFOUND llm.example.com' }, 0)).toBe('ENOTFOUND');
+    expect(leadSeatConnectionFailure('exampleorg:qwen3-4b', { errorMessage: 'getaddrinfo ENOTFOUND llm.example.test' }, 0)).toBe('ENOTFOUND');
     expect(leadSeatConnectionFailure('exampleorg:qwen3-4b', { errorMessage: 'connect ETIMEDOUT 203.0.113.19:4000' }, 0)).toBeNull();
     expect(leadSeatConnectionFailure('exampleorg:qwen3-4b', { errorMessage: 'connect ETIMEDOUT 203.0.113.19:4000' }, 1)).toBe('ETIMEDOUT');
     expect(leadSeatConnectionFailure('exampleorg:qwen3-4b', { errorMessage: 'socket hang up' }, 1)).toBe('socket hang up');
@@ -333,7 +333,7 @@ describe('2026-09-29 — a provider quota 403 fails the lead seat over like a 42
 describe('log-signal 84dbf9c0 + 2eb4e244 — the llm-exampleorg utility-seat fallback warn is designed per-attempt observability (prod spec replay)', () => {
   const PROD_SPEC = 'llm-exampleorg:labnode-qwen3-8b-utility';
   const PROD_REG = {
-    url: 'https://llm.example.com/v1/chat/completions', baseUrl: 'https://llm.example.com/v1', apiKey: 'sk-exampleorg',
+    url: 'https://llm.example.test/v1/chat/completions', baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-exampleorg',
     model: 'labnode-qwen3-8b-utility', label: 'llm-exampleorg', supportsVision: false, coding: true, thinkingOff: false,
   };
   const seatWarns = () => mockWarn.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith('helper-seat'));

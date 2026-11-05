@@ -71,7 +71,7 @@ const alPrisma: any = {
   agentRun: { findMany: jest.fn(async () => []) },
   crossModelMessage: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), create: jest.fn(async () => ({})) },
   runToolReceipt: { findMany: jest.fn(async () => []) },
-  codingSchedule: { findFirst: jest.fn(async () => null) },
+  chatSchedule: { findFirst: jest.fn(async () => null) },
   ownerQuestion: { findFirst: jest.fn(async () => null) },
 };
 const alMetric = jest.fn();
@@ -304,7 +304,7 @@ describe('abd733af — follow-through nudges read the { ok: false } return', () 
     alPrisma.crossModelMessage.findMany.mockResolvedValue([noteRow]);
     alPrisma.runToolReceipt.findMany.mockResolvedValue([]);
     alPrisma.crossModelChat.findFirst.mockResolvedValue(null);
-    alPrisma.codingSchedule.findFirst.mockResolvedValue(null);
+    alPrisma.chatSchedule.findFirst.mockResolvedValue(null);
     alPrisma.ownerQuestion.findFirst.mockResolvedValue(null);
     alPrisma.projectTodo.findFirst.mockResolvedValue(null);
     alStore.set(`follow-through:cursor:${SUP}`, String(new Date(NOW.getTime() - 120 * 60_000).getTime()));

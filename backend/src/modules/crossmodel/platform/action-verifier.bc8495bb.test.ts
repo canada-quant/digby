@@ -141,7 +141,7 @@ const mockPrisma: any = {
   crossModelMessage: { create: jest.fn(async () => ({})), findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   crossModelChat: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   chatCodingState: { findFirst: jest.fn(async () => null) }, // coding_sessions (ticket f1cb73ff lane)
-  codingSchedule: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
+  chatSchedule: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   userFeatureRequest: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) }, // the ticket lane's existence + near-miss probes (b216475a)
   projectGoal: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   projectTodo: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
@@ -360,13 +360,13 @@ beforeEach(() => {
   // deletes); any other probed sched id is a miss. The notes' four bare sched
   // ids (22797abf / 98466f1e / 1fbe4800 / 97afed06) ride no `sched <id>`
   // idiom — never probed, convicting nothing.
-  mockPrisma.codingSchedule.findFirst.mockImplementation(async (args: any) => {
+  mockPrisma.chatSchedule.findFirst.mockImplementation(async (args: any) => {
     const s = JSON.stringify(args);
     if (s.includes(REAL_SCHED_RETIRED)) return { id: `${REAL_SCHED_RETIRED}-e0d0-48c2-b3d0-52560969b8ad` };
     if (s.includes(REAL_SCHED_SUCCESSOR)) return { id: `${REAL_SCHED_SUCCESSOR}-a90f-4394-9634-9f0fb5749a66` };
     return null;
   });
-  mockPrisma.codingSchedule.findMany.mockResolvedValue([]);
+  mockPrisma.chatSchedule.findMany.mockResolvedValue([]);
   mockPrisma.userFeatureRequest.findFirst.mockResolvedValue(null);
   mockPrisma.userFeatureRequest.findMany.mockResolvedValue([]);
   // The GUARD 7 todo lane: all SEVEN sighting-1 cited todos are real rows

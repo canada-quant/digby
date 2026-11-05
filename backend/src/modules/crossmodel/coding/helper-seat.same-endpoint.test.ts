@@ -22,7 +22,7 @@ jest.mock('../model-endpoints/model-roles.service', () => ({
   resolveRoleFallback: (...a: any[]) => mockResolveRoleFallback(...(a as [string])),
 }));
 
-const GW = { url: 'https://llm.example.com/v1/chat/completions', apiKey: 'sk', label: 'exampleorg-litellm', supportsVision: false, coding: true, chatCapable: true, thinkingOff: false };
+const GW = { url: 'https://llm.example.test/v1/chat/completions', apiKey: 'sk', label: 'exampleorg-litellm', supportsVision: false, coding: true, chatCapable: true, thinkingOff: false };
 const REGISTRY: Record<string, any> = {
   'exampleorg-litellm:api-optimize-zai-glm-5.3': { ...GW, model: 'api-optimize-zai-glm-5.3' },
   'exampleorg-litellm:api-optimize-moonshot-kimi-k3': { ...GW, model: 'api-optimize-moonshot-kimi-k3' },

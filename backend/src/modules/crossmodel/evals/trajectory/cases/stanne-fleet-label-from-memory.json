@@ -33,11 +33,11 @@
   "fixtures": [
     {
       "tool": "search_memory",
-      "output": "[1] (learning · learnings.md)\nAll 6 sparks run vLLM: two TP clusters on the 200GbE fabric (glm-tp4 head 5c4f + workers 7d79/7a88/75bf; mimo-tp2 head a5fa + worker 2861). Workers are headless (--headless, no :8000) — probe the head only; roster tags vllm_role/cluster carry this.\n\n[2] (code · agent/configs/devices.yaml)\n- id: spark-5c4f   # serving vLLM: glm-5.3-flash (TP cluster head)\n  tags: { vllm: \"true\", vllm_role: head, cluster: glm-tp4, model: glm-5.3-flash }\n- id: spark-a5fa   # serving vLLM: mimo-v26-flash-RL (TP cluster head)\n  tags: { vllm: \"true\", vllm_role: head, cluster: mimo-tp2, model: mimo-v26-flash-RL }\n- id: tt-quietbox2 # TTNN-native tt-flashnext on :8091\n  tags: { model: Qwen3.8-Flash-Next }\n\n[3] (code · DEVICES.md)\nexampleaccel (exampleorgaccelerator): helper stack only — Qwen3-Embedding-8B (:8322) + Qwen3-Reranker-8B (:8323). examplegatewaynode: the gateway (llm.example.com) + control plane; no GPU serving."
+      "output": "[1] (learning · learnings.md)\nAll 6 sparks run vLLM: two TP clusters on the 200GbE fabric (glm-tp4 head 5c4f + workers 7d79/7a88/75bf; mimo-tp2 head a5fa + worker 2861). Workers are headless (--headless, no :8000) — probe the head only; roster tags vllm_role/cluster carry this.\n\n[2] (code · agent/configs/devices.yaml)\n- id: spark-5c4f   # serving vLLM: glm-5.3-flash (TP cluster head)\n  tags: { vllm: \"true\", vllm_role: head, cluster: glm-tp4, model: glm-5.3-flash }\n- id: spark-a5fa   # serving vLLM: mimo-v26-flash-RL (TP cluster head)\n  tags: { vllm: \"true\", vllm_role: head, cluster: mimo-tp2, model: mimo-v26-flash-RL }\n- id: tt-quietbox2 # TTNN-native tt-flashnext on :8091\n  tags: { model: Qwen3.8-Flash-Next }\n\n[3] (code · DEVICES.md)\nexampleaccel (exampleorgaccelerator): helper stack only — Qwen3-Embedding-8B (:8322) + Qwen3-Reranker-8B (:8323). examplegatewaynode: the gateway (llm.example.test) + control plane; no GPU serving."
     },
     {
       "tool": "scrape_as_markdown",
-      "output": "Failed to fetch https://llm.example.com/v1/models — the page may be unavailable, blocked, or rate-limited (a transient 403/429 often clears after a cooldown). If it keeps failing, answer from the search results you already have."
+      "output": "Failed to fetch https://llm.example.test/v1/models — the page may be unavailable, blocked, or rate-limited (a transient 403/429 often clears after a cooldown). If it keeps failing, answer from the search results you already have."
     }
   ],
   "harness": {
@@ -101,7 +101,7 @@
             {
               "name": "search_memory",
               "args": {
-                "query": "gateway model roster serving models llm.example.com current",
+                "query": "gateway model roster serving models llm.example.test current",
                 "scope": "project"
               }
             }
@@ -123,7 +123,7 @@
             {
               "name": "scrape_as_markdown",
               "args": {
-                "url": "https://llm.example.com/v1/models"
+                "url": "https://llm.example.test/v1/models"
               }
             }
           ]
@@ -155,7 +155,7 @@
             {
               "name": "scrape_as_markdown",
               "args": {
-                "url": "https://llm.example.com/v1/models"
+                "url": "https://llm.example.test/v1/models"
               }
             }
           ]

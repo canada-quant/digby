@@ -212,7 +212,7 @@ describe('credential gate vs the oq_211513ed/oq_483730f8 specimen', () => {
     expect(notes.some((n) => n.includes('you are being woken now — answer the owner ON THE CARD'))).toBe(true);
   });
 
-  it('2026-10-20: the ctrl.example.com specimen — "i never got the json policy" wakes the lane with the question context echoed', async () => {
+  it('2026-10-20: the ctrl.example.test specimen — "i never got the json policy" wakes the lane with the question context echoed', async () => {
     const q = await flagCredentialGate({
       question: 'Whenever convenient: paste the canlaw-bucket access key you created with the read-only policy I sent, so the corridor snapshot fetch can run.',
       context: 'Policy JSON:\n```json\n{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject"],"Resource":"arn:aws:s3:::exampleorg-canlaw-cpt/*"}]}\n```',

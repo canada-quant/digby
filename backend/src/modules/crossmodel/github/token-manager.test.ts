@@ -60,8 +60,8 @@ import { getValidToken, __resetGithubLabelFallbackLatchForTests } from './token-
 const flushMicrotasks = () => new Promise<void>((r) => setImmediate(r));
 
 const UID = 'user-1';
-const ROW_OLD = { label: 'pastapaul_canadaquant', username: 'canada-quant', accessToken: 'enc_old' };
-const ROW_NEW = { label: 'Pastapaul', username: 'canada-quant', accessToken: 'enc_new' };
+const ROW_OLD = { label: 'pastapaul_canadaquant', username: 'example-org', accessToken: 'enc_old' };
+const ROW_NEW = { label: 'Pastapaul', username: 'example-org', accessToken: 'enc_new' };
 
 describe('getValidToken', () => {
   const prevFlag = process.env.GITHUB_LABEL_FALLBACK_DISABLED;

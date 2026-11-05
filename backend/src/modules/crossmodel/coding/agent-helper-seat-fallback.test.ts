@@ -78,7 +78,7 @@ jest.mock('../model-endpoints/model-roles.service', () => ({
   resolveRoleModel: (...a: any[]) => mockResolveRoleModel(...(a as [string])),
 }));
 const REG = {
-  url: 'https://llm.example.com/v1/chat/completions', baseUrl: 'https://llm.example.com/v1', apiKey: 'sk-exampleorg',
+  url: 'https://llm.example.test/v1/chat/completions', baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-exampleorg',
   model: 'qwen3-4b', label: 'exampleorg', supportsVision: false, coding: true, thinkingOff: false,
 };
 jest.mock('../model-endpoints/model-endpoints.service', () => ({

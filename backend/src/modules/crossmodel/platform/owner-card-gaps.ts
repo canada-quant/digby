@@ -359,7 +359,7 @@ export function detectOwnerCardPayloadGaps(input: OwnerCardGapInput): string[] {
   // cue-list asks "does the card talk about deploys/boxes/runs?" but a
   // structured decision ask carries its background in domain vocabulary the
   // list cannot enumerate (specimen oq_892c91ae: a 1163-char self-contained
-  // [ctrl.example.com] choice card — "CanLaw is LIVE on r-0, tailnet-only",
+  // [ctrl.example.test] choice card — "CanLaw is LIVE on r-0, tailnet-only",
   // examplecloud IPs, zai legs — 4 typed options with consequences,
   // expectedAnswerType 'choice', context empty because the whole card rides
   // inline; the owner DISMISSED it 16 min after filing because the ruling

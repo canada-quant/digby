@@ -45,7 +45,7 @@ jest.mock('./guest-location', () => ({ buildGuestLocationBlock: jest.fn(async ()
 jest.mock('./integration-context', () => ({ buildIntegrationContext: jest.fn(async () => ({ additionalContext: '', imessagePairedAgentId: null })), buildIntegrationContextBounded: jest.fn(async (build) => build()) }));
 const mockInvalidateAutoOnly: jest.Mock = jest.fn();
 const mockSetAutoOnly: jest.Mock = jest.fn();
-const AUTO_ONLY_STATE = { key: 'patience_auto_only', enabled: true, since: '2026-09-26T20:35:16.556Z', updatedBy: 'admin@digby.example.com', source: 'setting', bootDefault: false, envVar: 'PATIENCE_AUTO_ONLY' };
+const AUTO_ONLY_STATE = { key: 'patience_auto_only', enabled: true, since: '2026-09-26T20:35:16.556Z', updatedBy: 'admin@digby.ai', source: 'setting', bootDefault: false, envVar: 'PATIENCE_AUTO_ONLY' };
 const mockAutoOnlyState: jest.Mock = jest.fn(async () => AUTO_ONLY_STATE);
 const mockDepthPolicy: jest.Mock = jest.fn(async () => ({ autoOnly: true }));
 jest.mock('./rate-limit.service', () => ({

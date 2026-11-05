@@ -236,23 +236,23 @@ describe('setPatienceAutoOnly / getPatienceAutoOnlyState / getDepthPolicyPublic'
 
   it('a real flip writes the value + the _by companion, invalidates the cache and reports changed:true', async () => {
     expect(await getPatienceAutoOnly()).toBe(false); // cached OFF
-    const flip = await setPatienceAutoOnly(true, 'admin@digby.example.com');
+    const flip = await setPatienceAutoOnly(true, 'admin@digby.ai');
     expect(flip).toMatchObject({ key: PATIENCE_AUTO_ONLY_KEY, enabled: true, changed: true, setting: { value: '1' } });
     expect(rows.get(PATIENCE_AUTO_ONLY_KEY)?.value).toBe('1');
-    expect(rows.get(PATIENCE_AUTO_ONLY_BY_KEY)?.value).toBe('admin@digby.example.com');
+    expect(rows.get(PATIENCE_AUTO_ONLY_BY_KEY)?.value).toBe('admin@digby.ai');
     expect(await getPatienceAutoOnly()).toBe(true); // cache invalidated on this box
     const state = await getPatienceAutoOnlyState();
-    expect(state).toMatchObject({ key: PATIENCE_AUTO_ONLY_KEY, enabled: true, since: '2026-09-26T21:00:00.000Z', updatedBy: 'admin@digby.example.com', source: 'setting', bootDefault: false, envVar: 'PATIENCE_AUTO_ONLY' });
-    expect(state.line).toContain('by admin@digby.example.com');
+    expect(state).toMatchObject({ key: PATIENCE_AUTO_ONLY_KEY, enabled: true, since: '2026-09-26T21:00:00.000Z', updatedBy: 'admin@digby.ai', source: 'setting', bootDefault: false, envVar: 'PATIENCE_AUTO_ONLY' });
+    expect(state.line).toContain('by admin@digby.ai');
   });
 
   it('an unchanged STORED value writes NOTHING (changed:false) — `since` stays the real flip time; a missing row is always written (the env boot default is not a stored truth)', async () => {
-    const first = await setPatienceAutoOnly(false, 'admin@digby.example.com'); // no row + boot default OFF ⇒ the first write still lands
+    const first = await setPatienceAutoOnly(false, 'admin@digby.ai'); // no row + boot default OFF ⇒ the first write still lands
     expect(first).toMatchObject({ changed: true, setting: { value: '0' } });
     mockSettingUpsert.mockClear();
     rows.delete(PATIENCE_AUTO_ONLY_BY_KEY);
     rows.set(PATIENCE_AUTO_ONLY_KEY, { key: PATIENCE_AUTO_ONLY_KEY, value: '1', updatedAt: new Date('2026-09-26T20:35:16.556Z') });
-    const same = await setPatienceAutoOnly(true, 'later@digby.example.com');
+    const same = await setPatienceAutoOnly(true, 'later@digby.ai');
     expect(same).toMatchObject({ changed: false, setting: { value: '1' } });
     expect(mockSettingUpsert).not.toHaveBeenCalled();
     expect(rows.has(PATIENCE_AUTO_ONLY_BY_KEY)).toBe(false);

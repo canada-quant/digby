@@ -17,7 +17,7 @@ jest.mock('../../../config/database', () => ({
     activity: { create: jest.fn(async () => ({})) },
     supervisorState: { findMany: (...a: any[]) => mockSupFindMany(...a) },
     crossModelChat: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
-    codingSchedule: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
+    chatSchedule: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
     projectGoal: { findMany: jest.fn(async () => []) },
     projectTodo: { findMany: jest.fn(async () => []) },
     eventHook: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
