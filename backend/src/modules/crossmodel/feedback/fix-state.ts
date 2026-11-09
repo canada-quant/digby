@@ -16,8 +16,16 @@
  *       adminNote's `[machine-close evidence: …]` audit note that
  *       closure-evidence.ts writes via platform-tools update_feedback) is an
  *       ANCESTOR of origin/main: GitHub compare API `<sha>...main` reporting
- *       'identical' or 'ahead' ('behind'/'diverged' = not merged; 404 = the
- *       sha is not in the repo at all). Caveat, deliberate: a close that
+ *       'identical' or 'ahead' ('behind'/'diverged' = not merged). A 404 is
+ *       AMBIGUOUS (ticket a8a3d254 / 4c0d1ff3): GitHub answers 404 — not 403 —
+ *       for a PRIVATE repo the credential cannot see, deliberately hiding its
+ *       existence, so a blind token is indistinguishable from an absent sha on
+ *       that read alone. The discriminator is one repo-metadata GET: when
+ *       `/repos/<slug>` ALSO 404s the credential is blind ⇒ the verdict is
+ *       UNVERIFIABLE (never "the commit is not in the repo"), and the ladder
+ *       escalates ONCE to the lane-home owner's token before degrading; when
+ *       the metadata GET succeeds the credential can see the repo and the
+ *       absent-sha reading is genuine. Caveat, deliberate: a close that
  *       recorded a PR HEAD sha later squash-merged resolves NOT-merged and
  *       the reopen proceeds — the sanctioned evidence is the merge commit
  *       the PR-merge response returned (closure-evidence.ts's refusal text
@@ -259,21 +267,64 @@ async function ghGet(doFetch: typeof fetch, url: string, token: string): Promise
 }
 
 /**
+ * Can this credential SEE the repo at all? (ticket a8a3d254 / 4c0d1ff3)
+ *
+ * GitHub answers 404 — never 403 — for a PRIVATE repo a credential cannot
+ * read, deliberately hiding the repo's existence. So a compare 404 alone
+ * cannot distinguish "no such commit" from "no such repo FOR ME", and the
+ * pre-fix code rendered the blind case as the fact "commit … is not in the
+ * repo" (three identical refusals misled a cross-check into advising a lane
+ * to push an already-merged commit).
+ *
+ * One repo-metadata GET settles it:
+ *   true  = 200 ⇒ the credential sees the repo, so a compare 404 IS genuine
+ *   false = 404/401/403 ⇒ the credential is BLIND to this repo
+ *   null  = the probe itself was inconclusive (5xx / network) — never a fact
+ */
+async function canCredentialSeeRepo(doFetch: typeof fetch, token: string, slug: string): Promise<boolean | null> {
+  try {
+    const r = await ghGet(doFetch, `https://api.github.com/repos/${slug}`, token);
+    if (r.ok) return true;
+    if (r.status === 404 || r.status === 401 || r.status === 403) return false;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** A merge verdict is POSITIVE, genuinely NEGATIVE, or UNVERIFIABLE — never a guess. */
+type MergeVerdict = 'merged' | 'not_merged' | 'unverifiable';
+
+/**
  * (a) MERGED: is `sha` an ancestor of origin/main? compare API base=sha
  * head=main — 'identical'|'ahead' ⇒ merged ('identical' = the sha IS main's
  * head; 'ahead' = main is ahead of the sha = the sha is an ancestor of main).
  * 'behind' = the sha has commits main lacks (an UNMERGED DESCENDANT of main);
  * 'diverged' = a branch/squash edge — both NOT merged.
+ *
+ * A 404 is AMBIGUOUS (ticket a8a3d254): discriminated by canCredentialSeeRepo
+ * above. Blind ⇒ 'unverifiable' (the caller may escalate the credential once,
+ * then refuses with an honest reason); visible ⇒ 'not_merged' (a real absent
+ * sha). Neither path can ever return 'merged'.
  */
-async function isFixMergedOnMain(doFetch: typeof fetch, token: string, sha: string, slug: string): Promise<{ merged: boolean; detail: string }> {
+async function isFixMergedOnMain(doFetch: typeof fetch, token: string, sha: string, slug: string): Promise<{ verdict: MergeVerdict; detail: string }> {
   const r = await ghGet(doFetch, `https://api.github.com/repos/${slug}/compare/${sha}...main`, token);
-  if (r.status === 404) return { merged: false, detail: `commit ${sha} is not in the repo (GitHub compare 404 — never pushed, or no common base)` };
-  if (!r.ok) return { merged: false, detail: `merge check unavailable (GitHub compare HTTP ${r.status})` };
+  if (r.status === 404) {
+    const visible = await canCredentialSeeRepo(doFetch, token, slug);
+    if (visible === true) {
+      return { verdict: 'not_merged', detail: `commit ${sha} is not in the repo (GitHub compare 404, and the credential CAN read ${slug} — so the sha is genuinely absent: never pushed, or no common base)` };
+    }
+    if (visible === false) {
+      return { verdict: 'unverifiable', detail: `merge state UNVERIFIABLE: the GitHub credential cannot read ${slug} (repo metadata 401/403/404 — GitHub hides a PRIVATE repo from a blind credential), so the compare 404 does NOT mean commit ${sha} is missing` };
+    }
+    return { verdict: 'unverifiable', detail: `merge state UNVERIFIABLE: the compare 404 for commit ${sha} could not be discriminated — the repo-visibility probe on ${slug} failed inconclusively, so a blind credential cannot be ruled out` };
+  }
+  if (!r.ok) return { verdict: 'unverifiable', detail: `merge check unavailable (GitHub compare HTTP ${r.status})` };
   const status = String(r.body?.status ?? '');
   if (status === 'identical' || status === 'ahead') {
-    return { merged: true, detail: `commit ${sha} is an ancestor of origin/main (compare status ${status} — sha is an ancestor of origin/main)` };
+    return { verdict: 'merged', detail: `commit ${sha} is an ancestor of origin/main (compare status ${status} — sha is an ancestor of origin/main)` };
   }
-  return { merged: false, detail: `commit ${sha} is NOT merged to origin/main (compare status ${status || 'unknown'} — 'behind' = an unmerged descendant of main, 'diverged' = a branch/squash edge)` };
+  return { verdict: 'not_merged', detail: `commit ${sha} is NOT merged to origin/main (compare status ${status || 'unknown'} — 'behind' = an unmerged descendant of main, 'diverged' = a branch/squash edge)` };
 }
 
 /** (b-i): the recorded deploy run concluded success? (run-evidence-guard.ts's actions/runs lane shape.) */
@@ -409,21 +460,34 @@ export async function resolveFixStateFromEvidence(
     const fallbackTokenDisabled = process.env.FEEDBACK_FIX_STATE_FALLBACK_TOKEN_DISABLED === '1';
     let token: string | null = null;
     let tokenSource = 'ticket owner';
+    // Lazily-held lane-home credential (ticket a8a3d254): the pre-fix ladder
+    // consulted the lane-home owner ONLY when the ticket owner had NO token,
+    // which left the real production shape dead — an owner token that EXISTS
+    // but cannot see this private repo (GitHub then 404s the compare, which is
+    // indistinguishable from "sha absent" on that read alone). Held as a thunk
+    // so the merged leg can ESCALATE ONCE on a blind read before degrading,
+    // and the happy path still pays no lane-home lookup.
+    let laneHomeToken: (() => Promise<string | null>) | null = null;
+    let laneHomeConsulted = false;
     try {
       const { getValidToken } = await import('../github/token-manager');
-      if (row.userId) token = await getValidToken(row.userId);
-      if (!token && !fallbackTokenDisabled) {
-        // Lane-home owner (feedback/lane-home.ts — a LEAF so this dynamic
-        // import never pulls the dispatcher's config/redis import weight).
+      // Lane-home owner (feedback/lane-home.ts — a LEAF so this dynamic
+      // import never pulls the dispatcher's config/redis import weight).
+      laneHomeToken = async (): Promise<string | null> => {
+        if (fallbackTokenDisabled) return null;
         const { resolveTicketLaneHome } = await import('./lane-home');
         const home = await resolveTicketLaneHome().catch(() => null);
-        if (home?.userId) {
-          const t = await getValidToken(home.userId).catch(() => null);
-          if (t) {
-            token = t;
-            tokenSource = `lane-home owner (ticket owner ${row.userId ? String(row.userId).slice(0, 8) : 'absent'} has no token)`;
-            logger.warn(`fix-state: merged ∧ deployed lane riding the ${tokenSource}`);
-          }
+        if (!home?.userId) return null;
+        laneHomeConsulted = true;
+        return getValidToken(home.userId).catch(() => null);
+      };
+      if (row.userId) token = await getValidToken(row.userId);
+      if (!token && !fallbackTokenDisabled) {
+        const t = await laneHomeToken();
+        if (t) {
+          token = t;
+          tokenSource = `lane-home owner (ticket owner ${row.userId ? String(row.userId).slice(0, 8) : 'absent'} has no token)`;
+          logger.warn(`fix-state: merged ∧ deployed lane riding the ${tokenSource}`);
         }
       }
     } catch (err: any) {
@@ -466,14 +530,34 @@ export async function resolveFixStateFromEvidence(
 
     // (a) MERGED — hard requirement, checked first (a not-merged fix makes
     // the deploy question moot).
-    let merged: { merged: boolean; detail: string };
+    let merged: { verdict: MergeVerdict; detail: string };
     try {
       merged = await isFixMergedOnMain(doFetch, token, note.commitSha, ghSlug);
+      // Credential escalation (ticket a8a3d254): a BLIND read is not a fact.
+      // Retry ONCE with the lane-home owner's credential — the platform
+      // operator's account the dispatcher already acts for — before degrading
+      // to an honest UNVERIFIABLE refusal. Bounded: at most one extra compare
+      // plus one visibility probe; no loop, and never a second escalation
+      // (laneHomeConsulted). A definitive answer from either credential wins.
+      if (merged.verdict === 'unverifiable' && laneHomeToken && !laneHomeConsulted) {
+        const escalated = await laneHomeToken().catch(() => null);
+        if (escalated && escalated !== token) {
+          const retry = await isFixMergedOnMain(doFetch, escalated, note.commitSha, ghSlug);
+          if (retry.verdict !== 'unverifiable') {
+            token = escalated;
+            tokenSource = `lane-home owner (escalated after the ticket owner's credential read blind)`;
+            logger.warn(`fix-state: compare unverifiable for ticket ${row.id} — escalated to the ${tokenSource}: ${retry.verdict}`);
+            merged = retry;
+          } else {
+            merged = retry;
+          }
+        }
+      }
     } catch (err: any) {
       if (err?.name === 'IsolationBoundaryError') return { fixLive: false, reason: String(err.message), evidence };
       return { fixLive: false, reason: `merge check errored (fail-safe): ${String(err?.message ?? err).slice(0, 120)}`, evidence };
     }
-    if (!merged.merged) return { fixLive: false, reason: merged.detail, evidence };
+    if (merged.verdict !== 'merged') return { fixLive: false, reason: merged.detail, evidence };
 
     // (b) DEPLOYED — the recorded run id first; without one (or when it did
     // not conclude success), the fleet's box_health telemetry is the fallback.

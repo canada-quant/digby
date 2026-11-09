@@ -371,6 +371,31 @@
 ::-webkit-scrollbar-thumb:hover { background-color: color-mix(in oklch, var(--ink) 30%, transparent); }
 ::-webkit-scrollbar-corner { background: transparent; }
 
+/* Ticket 7d9a8383 — "the scroll bar flickers on and off during a response".
+   The rules above style the native scrollbar (`scrollbar-width: thin` plus the
+   `::-webkit-scrollbar` fallback), so Chromium draws a CLASSIC scrollbar that
+   occupies layout space instead of an overlay painted on top of the content.
+   Any scroller that did not reserve that lane therefore lost width the instant
+   its content started overflowing — so the transcript's reading column
+   re-wrapped, changing the column's HEIGHT, which moves the very
+   scrollHeight-vs-clientHeight comparison that decided to show the bar. A
+   mid-stream height change (the live status line swapping, the composer's run
+   note mounting, a code block settling, the pending cross-check revision) was
+   thus doubled into a bar pop PLUS a horizontal re-wrap of the whole column —
+   the reported flicker.
+   Reserving the gutter makes the bar's presence layout-neutral: the lane is
+   always accounted for, so the bar may come and go without touching content
+   width and without re-wrapping the prose. NOTE the lane width is the UA's
+   classic/thin width (they are not the same everywhere) — do not hard-code a
+   pixel assumption here.
+   Apply with `scrollbar-stable` on chat transcript scrollers (CodeSessionView's
+   scrollRef, the supervisor thread, the supervisor's live-parts cap). Omitted
+   on popovers/dialogs/menus, which are sized to their content and would just
+   grow wider for a bar that short lists never show. */
+.scrollbar-stable {
+  scrollbar-gutter: stable;
+}
+
 /* Fix Radix ScrollArea inner wrapper (display:table + minWidth:100%) causing
    horizontal overflow on mobile — table layout expands to the intrinsic width
    of widest child (code blocks, tables, long URLs). Block layout respects the

@@ -28,8 +28,19 @@
  *
  *   wait_for_chat  — bounded by its own `timeoutSec` (clamped to ≤600 s)
  *   run_command    — a shell command that has outlived its minute
- *   computer_task  — paired-device work that has outlived its minute
  *   browser_task   — hosted-browser work that has outlived its minute
+ *
+ * NOTE the absence of `computer_task` (ticket f2bcfdd4, 2026-11-07). It was a
+ * member and it must not be one: its result is an OBSERVATION OF A LIVE SCREEN,
+ * so "the result arrives later" is not a delay, it is a different answer. The
+ * reported failure was precisely that — four dispatches on a paired Windows box
+ * where two returned NO report at all (the caller held only the "Started" stub)
+ * and one returned text that provably belonged to a PRIOR run's screen state.
+ * An unread payload and an unobserved payload were indistinguishable to the
+ * lane. Handing `computer_task` off therefore trades determinism for duplex,
+ * and determinism is what the surface exists to provide. It runs BLOCKING, as
+ * it did before SAA-1.6; its own budget (5 min loop + 60 s wrap-up) sits inside
+ * the 15-min hard tool timeout, so blocking cannot wedge a run.
  *
  * THE "SUB-60 s BYTE-IDENTICAL" GUARANTEE IS STRUCTURAL, NOT A CHECK. It is not
  * enforced by a comparison anywhere: a call that finishes before the threshold
@@ -76,7 +87,6 @@ export const ASYNC_TOOL_AFTER_MS = 60_000;
 export const ASYNC_TOOL_ELIGIBLE_CLASSES = [
   'wait_for_chat',
   'run_command',
-  'computer_task',
   'browser_task',
 ] as const;
 export type AsyncToolEligibleClass = (typeof ASYNC_TOOL_ELIGIBLE_CLASSES)[number];

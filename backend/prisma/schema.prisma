@@ -43,6 +43,24 @@ model User {
   updatedAt DateTime  @updatedAt
   deletedAt DateTime? // Soft delete timestamp
 
+  // ── Admin security controls (goal 6c5459d9, 2026-11-08) ────────────────────
+  // `isActive` alone cannot say WHY an account is off, WHO turned it off, or
+  // (the load-bearing part) WHEN — and "when" is what makes the deactivation
+  // revoke live access tokens: the access-token cutoff below is recorded from
+  // this timestamp, so a token minted before the account was switched off is
+  // dead even though access tokens are stateless JWTs. All three are additive
+  // and nullable: every existing row keeps working with no backfill, and the
+  // reactivation path clears them back to NULL.
+  deactivatedAt       DateTime?
+  /// The admin's user id. Deliberately NOT a relation: deleting the acting
+  /// admin must not cascade into (or null out) the security record of who
+  /// switched an account off. NULL = switched off by a system path (e.g. an
+  /// automatic containment rule) rather than a named human admin.
+  deactivatedBy       String?
+  /// Operator-supplied reason, free text, bounded by the API (never a secret;
+  /// the audit ledger's sanitiser is the backstop on the way in).
+  deactivationReason  String?
+
   // ── Digby Kids: child sub-accounts ────────────────────────────────────────
   // A child is a full User row (own login) flagged isChild with a parentId.
   // It is forced onto the locked-down kid pipeline (qwen3.6-flash + web search +
@@ -215,6 +233,30 @@ model Organization {
   scimTokens ScimToken[]
   /// Phase 3 Enterprise SCIM 2.0 (todo 76113a98): provisioning groups.
   scimGroups ScimGroup[]
+  /// Phase 3 Enterprise audit-log export (todo 39002154): the tenant's optional
+  /// SIEM/webhook channel. At most ONE per tenant, hence the singular relation.
+  /// The audit LEDGER itself has no relation here on purpose — it must outlive
+  /// the tenant (see the AuditEvent model comment).
+  auditSink AuditSink?
+  /// Phase 3 Enterprise audit-log export (todo 39002154): per-tenant retention
+  /// override in DAYS. NULL = follow the plan default then the instance env
+  /// override (see audit-retention.ts resolution order) — which is the correct
+  /// reading of "nobody has set a policy for this tenant", and needs no backfill.
+  auditRetentionDays Int?
+  /// Phase 3 Enterprise licence management (todo 0c7fedb5): the tenant's
+  /// installed licence, at most one. NULL is the normal state for a self-hosted
+  /// or Cloud tenant — and it is the state in which NOTHING is gated (see
+  /// licence.service.ts: presence-driven enforcement keeps the AGPL product
+  /// complete, so shipping this feature cannot dark a single existing instance).
+  licence OrgLicence?
+  /// Phase 3 Enterprise white-label (todo 9a19e00a): the tenant's branding
+  /// REVISIONS. Many rows, but at most one 'active' — the partial unique index in
+  /// the migration enforces that per organization, so this relation is the
+  /// history (rollback target included), not the current identity.
+  brandingRevisions OrgBrandingRevision[]
+  /// Phase 3 Enterprise Edge pairing (todo 257adaa4): the customer instances
+  /// paired to serve THIS tenant. Many rows — one org may run several edges.
+  connectedInstances ConnectedInstance[]
 
   @@index([ownerId])
   @@map("organizations")
@@ -521,6 +563,265 @@ model ScimGroup {
   @@unique([organizationId, displayName])
   @@index([organizationId])
   @@map("scim_groups")
+}
+
+/// ── Phase 3 Enterprise audit-log export (todo 39002154) ─────────────────────
+///
+/// An APPEND-ONLY ledger of security-relevant acts in a tenant. Not a debug log:
+/// these rows are what a customer's SIEM ingests and what a compliance auditor
+/// reads, so they are immutable by DATABASE TRIGGER (see the migration), not
+/// merely by our never calling update().
+///
+/// WHY NO FOREIGN KEY TO organizations — every other tenant table carries one and
+/// this one deliberately does not. An audit trail must OUTLIVE the tenant it
+/// describes: a cascade would let a tenant deletion (a bug, a support script)
+/// erase the very evidence of what happened inside it. `actorUserId` and
+/// `targetId` are soft references for the same reason — an actor's account can be
+/// deleted, but the record that they changed a role must remain.
+model AuditEvent {
+  id             String   @id @default(uuid())
+  /// The tenant this act belongs to. Indexed, no FK — see the model comment.
+  organizationId String
+  /// WHEN the act happened. Stamped by the WRITER (the default only covers a
+  /// caller that omits it) so a delivery retry replays the original instant
+  /// instead of the moment it was retried.
+  occurredAt     DateTime @default(now())
+  /// Dotted taxonomy: `scim.token.minted`, `sso.login.succeeded`,
+  /// `member.role.changed`, `authz.tenant.denied`. Stable, because a SIEM rule
+  /// keys on it — renaming one silently breaks a customer's detection.
+  action         String
+  /// Coarse family for filtering: auth | sso | scim | member | authz | billing |
+  /// sink. `sink` records the export channel's own lifecycle.
+  category       String
+  /// info | warn | critical. `warn` is the refusal class, `critical` the
+  /// privilege-change class — the two a security team alerts on.
+  severity       String   @default("info")
+  /// The human who did it, when a human did. Soft reference, no FK.
+  actorUserId    String?
+  /// user | scim_token | system — answers "who" when there is no human.
+  actorType      String   @default("user")
+  /// A non-identifying label for a machine actor ("Okta production",
+  /// "scim_ab12cd34…"). Never a secret: see sanitizeAuditDetail.
+  actorLabel     String?
+  targetType     String?
+  targetId       String?
+  /// Content-free structured detail. SANITIZED ON WRITE: a key that looks like a
+  /// credential is replaced with '[redacted]' before the row can exist.
+  detail         Json?
+  ipAddress      String?
+  userAgent      String?
+
+  deliveries AuditDelivery[]
+
+  @@index([organizationId, occurredAt])
+  @@index([organizationId, category, occurredAt])
+  @@index([organizationId, action, occurredAt])
+  @@map("audit_events")
+}
+
+/// A tenant's SIEM/webhook sink (todo 39002154). CONFIG, never evidence — which
+/// is why it carries a real FK and disappears with its tenant, unlike the ledger
+/// it points at.
+///
+/// The HMAC secret is stored SEALED (AES-256-GCM via AUDIT_SINK_SECRET_KEY),
+/// exactly like the SSO client secret: a database read cannot mint a signature a
+/// customer's receiver would accept, and no route returns it.
+model AuditSink {
+  id               String   @id @default(uuid())
+  organizationId   String   @unique
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  /// https endpoint. Refused at config time and re-checked at send time if it
+  /// resolves into a private/loopback range (see assertSinkUrlAllowed).
+  url              String
+  /// Sealed HMAC secret. Never returned by any route.
+  secretCiphertext String
+  /// Non-secret fingerprint (first 8 chars of sha256(secret)) so an operator can
+  /// confirm the receiver holds the same secret without either side revealing it.
+  secretHint       String
+  enabled          Boolean  @default(true)
+  /// org = configured via the API (editable). env = materialized from
+  /// AUDIT_SINK_URL/AUDIT_SINK_SECRET, read-only through the API.
+  source           String   @default("org")
+  /// Consecutive delivery failures. Drives the exponential backoff window
+  /// (`disabledUntil`) so a dead receiver is retried, not hammered.
+  consecutiveFailures Int   @default(0)
+  disabledUntil    DateTime?
+  lastSuccessAt    DateTime?
+  lastFailureAt    DateTime?
+  lastError        String?
+  /// Who configured it. Soft reference: the sink outlives its author.
+  createdByUserId  String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  deliveries AuditDelivery[]
+
+  @@map("audit_sinks")
+}
+
+/// One queued delivery of one audit event to one sink (todo 39002154).
+///
+/// Enqueued IN THE SAME TRANSACTION as the event when a sink is configured, so
+/// "the ledger says it happened" and "the customer was told" cannot drift: either
+/// both rows exist or neither does. With no sink configured nothing is enqueued
+/// at all — that is what makes the export module INERT by default.
+model AuditDelivery {
+  id             String    @id @default(uuid())
+  sinkId         String
+  sink           AuditSink @relation(fields: [sinkId], references: [id], onDelete: Cascade)
+  eventId        String
+  event          AuditEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  /// Denormalized so the dispatcher can filter/troubleshoot without a join.
+  organizationId String
+  /// The EXACT body that was signed and sent, snapshotted at enqueue. A retry
+  /// replays what was committed — it never re-renders a payload that could come
+  /// out different (and make the receiver's copy disagree with the ledger).
+  payload        Json
+  /// pending | delivered | failed. `failed` is terminal after MAX_ATTEMPTS.
+  status         String    @default("pending")
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now())
+  lastError      String?
+  deliveredAt    DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([status, nextAttemptAt])
+  @@index([organizationId])
+  @@map("audit_deliveries")
+}
+
+/// Phase 3 Enterprise licence management (todo 0c7fedb5). At most ONE licence
+/// per tenant, hence `@unique` on organizationId — installing a licence REPLACES
+/// the stored token instead of accumulating history rows. Superseded tokens are
+/// not lost evidence: every install/replace/remove writes an audit event, which
+/// is append-only and outlives this row.
+///
+/// ── `token` IS THE SOURCE OF TRUTH ────────────────────────────────────────
+/// The raw `DGL1…` string is stored verbatim and RE-VERIFIED on every read, so the
+/// effective seats/expiry/entitlements can never drift from the bytes the
+/// customer was actually issued. The columns after it are a denormalised read/
+/// index cache, refreshed on each install: they exist so an operator sweep can ask
+/// "which licences expire this month" without verifying every row in the
+/// application layer. A helper that returns them WITHOUT re-verifying is a bug —
+/// see `readInstalledLicence` in licence.service.ts, the one place that resolves
+/// an installation, which always verifies the token it just read.
+///
+/// ── NO FK TO THE KEY THAT SIGNED IT ───────────────────────────────────────
+/// There is no issuer table and no key history here: verification is against a
+/// PUBLIC key compiled into the build or set in the operator's env (see
+/// licence.token.ts). Storing a per-install key would let a database write widen
+/// its own trust anchor, which is precisely the property the asymmetry exists to
+/// prevent.
+model OrgLicence {
+  id             String   @id @default(uuid())
+  organizationId String   @unique
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  /// The exact token string the customer installed. THE source of truth.
+  token          String   @db.Text
+  /// The verdict code observed at install time. 'valid' for every stored row
+  /// (an invalid token is never written) — kept so a future trust-anchor rotation
+  /// is diagnosable: "this was accepted in March against the old key".
+  installVerdict String
+  /// ── denormalised cache, refreshed from the verified payload on each install ──
+  licenceId          String
+  edition            String
+  seats              Int
+  expiresAt          DateTime
+  supportTier        String
+  supportContractRef String?
+  supportUntil       DateTime?
+  installedByUserId  String?
+  installedAt        DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  /// The operator sweep's read shape: "what expires soon".
+  @@index([expiresAt])
+  @@map("org_licences")
+}
+
+/// Per-organization WHITE-LABEL branding (Phase 3 Enterprise, todo 9a19e00a).
+///
+/// ONE ROW PER REVISION, not one row per tenant. The tenant's live identity is
+/// the single row with status='active' (a partial unique index in the migration
+/// enforces at most one); every previous activation stays as an 'archived' row
+/// WITH ITS ORIGINAL ASSET BYTES, which is what makes rollback byte-identical
+/// rather than a best-effort re-upload. That is the whole reason revisions are
+/// first-class rows instead of a mutated single row plus a JSON history blob: a
+/// rollback that reconstructs bytes from a log is a rollback that can fail
+/// silently at 03:00.
+///
+/// THIS IS THE TENANT LAYER, NOT THE INSTANCE LAYER. `BrandingPack` (Phase 2,
+/// todo 61dc8aaf) is instance-wide and one-active-globally: it is the operator
+/// skinning their own self-hosted instance. This model is one ORGANIZATION
+/// skinning its own workspace on a shared instance, so almost every query here
+/// carries an `organizationId` predicate and the "one active" index is scoped by
+/// organizationId. Conflating the two would mean org A's logo repainting org B's
+/// chrome — the exact cross-tenant leak this feature must not introduce.
+///
+/// DEFAULT IS THE DIGBY IDENTITY. An org with NO active row sees the shipped
+/// branding (and any active instance pack layered beneath it) exactly as it does
+/// today — presence-driven, the same rule the licence feature follows, so
+/// shipping this cannot change a single existing tenant's appearance.
+model OrgBrandingRevision {
+  id             String @id @default(uuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  /// 'draft' | 'active' | 'archived'.
+  /// - draft:    saved but not visible to the org's members; previewable by an admin.
+  /// - active:   THE live identity for this tenant. At most one per org (DB index).
+  /// - archived: a previously-active identity, kept with its bytes so rollback is exact.
+  status String @default("draft")
+  /// The sanitised brand TEXT (name, shortName, tagline, description, logoAlt,
+  /// titleSuffix, theme). Same shape as a BrandingPack manifest so the frontend
+  /// overlay is one merge, not a second vocabulary. Binaries live in
+  /// OrgBrandingAsset — never inline here.
+  manifest Json
+  /// Why this revision exists, in the admin's words ("Q4 rebrand", "revert"). Shown
+  /// in the history list only; never served to members.
+  note       String?
+  createdById String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  /// Set when the revision becomes active, cleared when it is archived. The audit
+  /// trail an operator needs to answer "when did the new logo go live?".
+  activatedAt DateTime?
+  archivedAt  DateTime?
+
+  assets OrgBrandingAsset[]
+
+  @@index([organizationId, status])
+  @@index([organizationId, createdAt])
+  @@map("org_branding_revisions")
+}
+
+/// One binary asset slot of an OrgBrandingRevision. `slot` reuses the SHARED core
+/// vocabulary (the same 11 names as `BrandingAssets` in frontend/lib/branding and
+/// PACK_ASSET_SLOTS in the backend), so an org asset and an instance pack asset
+/// land in the same merge path with no translation table.
+///
+/// Bytes are immutable once written: replacing a logo creates a NEW revision.
+/// That is what makes `sha256` a truthful statement about what a browser is
+/// being served, and what lets a deploy probe prove the served bytes are the
+/// validated bytes.
+model OrgBrandingAsset {
+  id         String @id @default(uuid())
+  revisionId String
+  revision   OrgBrandingRevision @relation(fields: [revisionId], references: [id], onDelete: Cascade)
+  /// 'logo' | 'logoCompact' | 'logoLight' | 'logoDark' | 'spinner' |
+  /// 'spinnerStatic' | 'favicon16' | 'favicon32' | 'icon192' | 'icon512' |
+  /// 'appleTouchIcon'
+  slot String
+  /// Sniffed from the bytes by image-sniff.ts, never taken from the upload header.
+  mimeType  String
+  sizeBytes Int
+  width     Int?
+  height    Int?
+  /// Hex sha256 of `data` — the ETag, and the probe's proof.
+  sha256 String
+  data   Bytes
+
+  @@unique([revisionId, slot])
+  @@map("org_branding_assets")
 }
 
 /// Email-verification token for self-serve signup. The RAW token is never
@@ -1822,6 +2123,24 @@ model ModelEndpoint {
 model ConnectedInstance {
   id              String    @id @default(uuid())
   ownerUserId     String                       // the ADMIN user who paired it
+  /// Phase 3 Enterprise Edge pairing (todo 257adaa4): the TENANT this edge
+  /// serves. Nullable, and NULL is a valid, permanent state.
+  ///
+  /// WHY IT EXISTS: `ownerUserId` names a person, and a licence is held by an
+  /// ORGANIZATION. Until this column existed a paired edge could not answer
+  /// "which entitlements apply to me" at all, because nothing in the row led to
+  /// an org — so entitlement sync for a customer instance was not merely
+  /// unimplemented, it was unattributable.
+  ///
+  /// WHY NULLABLE / PRESENCE-DRIVEN: rows paired before this migration have no
+  /// org and must keep working untouched (a migration that stranded live edges
+  /// would take customers offline to ship a reporting feature). `onDelete:
+  /// SetNull` mirrors that: if the tenant is ever removed the edge falls back to
+  /// the unattributed state rather than being cascade-deleted with it.
+  ///
+  /// It is stamped at PAIRING time from the pairing admin's default org — the
+  /// tenant they were acting for when they minted the code.
+  organizationId  String?
   name            String
   tokenHash       String    @unique
   protocolVersion Int       @default(1)
@@ -1830,9 +2149,11 @@ model ConnectedInstance {
   createdAt       DateTime  @default(now())
   revokedAt       DateTime?
 
-  owner User @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+  owner        User          @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
 
   @@index([ownerUserId])
+  @@index([organizationId])
   @@map("connected_instances")
 }
 
@@ -2967,4 +3288,69 @@ model UserMemoryFactVersion {
   @@index([userId, key, validTo])
   @@index([userId, validFrom])
   @@map("user_memory_fact_versions")
+}
+
+/// A durable DENYLIST entry (goal 6c5459d9, todo 055b00d4, 2026-11-09).
+///
+/// WHY THIS IS NOT A TENANT TABLE. `audit_events` is tenant-scoped because an
+/// audit ledger answers "what did this organization's admins do". A ban answers
+/// a different question — "may this subject reach THIS INSTANCE at all" — and a
+/// CIDR or an IP has no tenant to belong to. So the rows are instance-wide, and
+/// the tenant ledger stays what it is: the audit of the ACTIONS (created /
+/// revoked), not the storage of the ban.
+///
+/// WHY subjectType IS AN OPEN STRING, not an enum: a new subject kind must be a
+/// code change plus rows, never a migration on the hot path. The service
+/// (auth/security-denylist.service.ts) is the only writer and owns the five
+/// values — `account` (user id), `guest` (guest session id), `email`
+/// (normalized lowercase), `ip` (a single address) and `cidr` (a network).
+///
+/// WHY permanent + expiresAt COEXIST: `permanent` is the operator's stated
+/// intent ("never lift this"), and `expiresAt` is the mechanical clock. A
+/// temporary ban leaves `permanent=false` with a timestamp; a permanent ban
+/// leaves `expiresAt` NULL. The service treats `permanent=false AND
+/// expiresAt IS NULL` as a CONFIGURATION ERROR and refuses to write it, so
+/// "forgot to set the end" can never silently mean "forever".
+model SecurityDenylist {
+  id           String    @id @default(uuid())
+  /// account | guest | email | ip | cidr
+  subjectType  String
+  /// NORMALIZED by the service before it is stored: lowercase email, canonical
+  /// IP text, `a.b.c.d/nn` CIDR. Storing the raw input would make two rows for
+  /// one subject and let a ban fail to match the very input that created it.
+  subjectValue String
+  /// Operator-facing reason. Never a secret; bounded by the API.
+  reason       String
+  /// admin | confirmed_attack | system — WHY the row exists. `system` is
+  /// reserved for automatic containment, which is deliberately NOT wired to
+  /// this table yet (a self-ban needs a measured false-positive rate first).
+  source       String
+  /// The operator's stated intent to never lift it. See the header note.
+  permanent    Boolean   @default(false)
+  /// The mechanical expiry for a temporary ban. NULL = no clock (permanent).
+  expiresAt    DateTime?
+  /// The acting admin's id, or NULL when the ban came from a system path.
+  /// Deliberately not a relation: deleting the actor must not destroy the
+  /// record of who decided it (same posture as users.deactivatedBy).
+  createdBy    String?
+  createdAt    DateTime  @default(now())
+  /// Soft revoke. A revoked row is KEPT: "this ban existed and was lifted, by
+  /// whom and why" is exactly the history an incident review needs, and a hard
+  /// DELETE would erase an attacker's own unblock from the record.
+  revokedAt    DateTime?
+  revokedBy    String?
+  revokeReason String?
+  /// Content-free structured evidence (the triggering signal's ids/counts).
+  evidence     Json?
+
+  // Partial UNIQUE index security_denylists_active_subject_idx
+  // (subjectType, subjectValue) WHERE revokedAt IS NULL is DB-only — Prisma
+  // cannot express partial indexes (same convention as users_deactivatedAt_idx
+  // and crossmodel_chats_archivedAt_idx). It is what makes "one ACTIVE ban per
+  // subject" a database invariant instead of a check-then-insert race between
+  // two admins. Declared in the migration, intentionally not here.
+  @@index([subjectType, subjectValue])
+  @@index([expiresAt])
+  @@index([revokedAt])
+  @@map("security_denylists")
 }

@@ -58,7 +58,9 @@ router.delete('/disconnect', authenticate, (req, res, next) => controller.discon
 /**
  * POST /api/crossmodel/google/send-email
  * [authenticated] Send email on behalf of user (called after UI confirmation).
- * Body: { to, subject, body, cc?, bcc? }
+ * Body: { to, subject, body, cc?, bcc?, label?, chatId?, messageId? }
+ * chatId/messageId are optional provenance (ticket ba5cee97): the drafting row,
+ * stamped with metadata.emailSent so the card's sent state survives a remount.
  */
 router.post('/send-email', authenticate, (req, res, next) => controller.sendEmail(req, res, next));
 

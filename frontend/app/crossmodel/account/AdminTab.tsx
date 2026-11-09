@@ -31,6 +31,10 @@ import { DebugModeSection } from './DebugModeSection';
 import { PatienceAutoOnlySection } from './PatienceAutoOnlySection';
 // Phase 2 Cloud — seasonal/holiday branding packs (todo 61dc8aaf).
 import { BrandingPacksSection } from './BrandingPacksSection';
+import { OrgBrandingSection } from './OrgBrandingSection';
+// Phase 3 Enterprise licence UI (todo 63514e72): the customer-facing surface for
+// GET/PUT/DELETE /orgs/:orgId/licence — previously shell + API only.
+import { LicenceSection } from './LicenceSection';
 import { ConnectedInstancesSection } from '../components/ConnectedInstancesSection';
 // Users & traffic (owner 2026-10-07): first-party visitor analytics — sources, users table, user flow.
 import { TrafficSection } from './TrafficSection';
@@ -46,6 +50,7 @@ import {
   Save,
   Loader2,
   Shield,
+  ShieldCheck,
   Zap,
   DollarSign,
   TrendingUp,
@@ -62,9 +67,13 @@ import {
   Inbox,
   Wrench,
   Palette,
+  Building2,
+  UserX,
+  UserCheck,
+  KeyRound,
 } from 'lucide-react';
 
-type AdminSection = 'overview' | 'setup' | 'jobs' | 'users' | 'traffic' | 'feedback' | 'costs' | 'settings' | 'endpoints' | 'cloud' | 'instances' | 'branding';
+type AdminSection = 'overview' | 'setup' | 'jobs' | 'users' | 'traffic' | 'feedback' | 'costs' | 'settings' | 'endpoints' | 'cloud' | 'instances' | 'branding' | 'org-branding' | 'licence';
 
 export function AdminTab() {
   const [section, setSection] = useState<AdminSection>('overview');
@@ -84,6 +93,14 @@ export function AdminTab() {
   const [confirmDeleteUser, setConfirmDeleteUser] = useState<AdminUser | null>(null);
   const [confirmRole, setConfirmRole] = useState<{ user: AdminUser; role: 'ADMIN' | 'USER' } | null>(null);
   const [roleSavingId, setRoleSavingId] = useState<string | null>(null);
+  // Admin security controls (goal 6c5459d9): deactivate/reactivate + password reset.
+  // Deactivation is reversible and never deletes data, so it gets a confirm dialog
+  // (it signs the user out everywhere) while reactivation is a direct action.
+  const [statusSavingId, setStatusSavingId] = useState<string | null>(null);
+  const [confirmDeactivateUser, setConfirmDeactivateUser] = useState<AdminUser | null>(null);
+  const [confirmResetPasswordUser, setConfirmResetPasswordUser] = useState<AdminUser | null>(null);
+  const [resetPasswordValue, setResetPasswordValue] = useState('');
+  const [resetPasswordError, setResetPasswordError] = useState<string | null>(null);
   const [jobHealth, setJobHealth] = useState<JobHealthData | null>(null);
   const [jobHealthLoading, setJobHealthLoading] = useState(false);
 
@@ -167,6 +184,73 @@ export function AdminTab() {
     }
   };
 
+  /**
+   * Deactivate / reactivate an account (goal 6c5459d9).
+   *
+   * Deactivation signs the user out of every device and stops their live runs,
+   * so it goes through a confirm dialog; reactivation is the safe inverse and
+   * runs directly. The server is the authority on the last-admin rule — this
+   * only surfaces its refusal verbatim instead of inventing a client-side rule
+   * that could drift from it.
+   */
+  const handleSetStatus = async (u: AdminUser, isActive: boolean) => {
+    setStatusSavingId(u.id);
+    try {
+      const res = await adminApi.setUserStatus(u.id, isActive);
+      setUsers(prev => prev.map(x => (x.id === u.id ? { ...x, isActive: res.isActive } : x)));
+      if (isActive) {
+        toast.success(`Reactivated ${u.email}`);
+      } else {
+        const revoked = res.refreshTokensRevoked ?? 0;
+        toast.success(`Deactivated ${u.email}`, {
+          description: `${revoked} session${revoked === 1 ? '' : 's'} revoked${res.runsCancelled ? `, ${res.runsCancelled} run(s) stopped` : ''}. Their data is preserved.`,
+        });
+        // A cutoff that never reached Redis is a real limitation, not noise:
+        // an access token already in a browser keeps working until it expires.
+        if (res.accessTokensCutOff === false) {
+          toast.warning('Access-token cutoff did not reach Redis', {
+            description: 'Their refresh sessions are revoked, but an access token already in a browser may keep working until it expires.',
+          });
+        }
+      }
+    } catch (e: any) {
+      toast.error(e?.response?.data?.error || `Failed to ${isActive ? 'reactivate' : 'deactivate'} user`);
+    } finally {
+      setStatusSavingId(null);
+      setConfirmDeactivateUser(null);
+    }
+  };
+
+  /**
+   * Admin password RESET (goal 6c5459d9). Sets a password the admin chooses and
+   * signs the account out everywhere; the plaintext lives only in this form
+   * field and the request body — it is never logged, echoed back, or stored in
+   * component state beyond the dialog's lifetime.
+   */
+  const handleResetPassword = async () => {
+    const target = confirmResetPasswordUser;
+    if (!target) return;
+    const password = resetPasswordValue;
+    if (password.trim().length < 8) {
+      setResetPasswordError('Password must be at least 8 characters');
+      return;
+    }
+    setStatusSavingId(target.id);
+    try {
+      await adminApi.resetUserPassword(target.id, password);
+      toast.success(`Password reset for ${target.email}`, {
+        description: 'Every session was signed out; they must sign in with the new password.',
+      });
+      setConfirmResetPasswordUser(null);
+      setResetPasswordValue('');
+      setResetPasswordError(null);
+    } catch (e: any) {
+      setResetPasswordError(e?.response?.data?.error || 'Failed to reset password');
+    } finally {
+      setStatusSavingId(null);
+    }
+  };
+
   // --- HOOKS MUST BE DECLARED BEFORE ANY EARLY RETURN (React Rules of Hooks) ---
   // Violating this causes React #310 "Rendered more hooks than during the previous render"
   // when `loading` flips false and the post-return hooks run for the first time.
@@ -223,6 +307,15 @@ export function AdminTab() {
     // Phase 2 Cloud (todo 61dc8aaf): seasonal/holiday skins an operator can put
     // on and take off at runtime — no rebuild, no frontend fork.
     { id: 'branding', label: 'Branding packs', icon: Palette },
+    // Phase 3 Enterprise (todo 9a19e00a): PER-ORGANIZATION white-label. Distinct
+    // from 'branding' above, which is the instance-wide seasonal skin — keeping
+    // them as two entries makes the scope difference visible instead of leaving
+    // an operator to guess which one paints their own workspace.
+    { id: 'org-branding', label: 'White-label', icon: Building2 },
+    // Phase 3 Enterprise (todo 63514e72): licence + support terms. Reads are
+    // open to OWNER/ADMIN/BILLING (the payer must see seats and support), and
+    // install/uninstall are OWNER-only server-side.
+    { id: 'licence', label: 'Licence', icon: ShieldCheck },
     { id: 'cloud', label: 'Cloud link', icon: Cloud },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
@@ -418,18 +511,62 @@ export function AdminTab() {
                         {u.lastActive ? relativeTime(u.lastActive) : '\u2014'}
                       </td>
                       <td className="px-3 py-2 text-center">
-                        {!isAdmin && (
+                        <div className="flex items-center justify-center gap-1">
+                          {/* Deactivate / reactivate (goal 6c5459d9). Shown for every
+                              row including admins and your own — the server refuses
+                              only when you are the last remaining admin, and says so. */}
                           <button
-                            onClick={() => setConfirmDeleteUser(u)}
-                            disabled={deletingUserId === u.id}
-                            title={`Delete ${u.email}`}
-                            className="inline-flex items-center justify-center size-7 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 dark:hover:bg-destructive/20 transition-colors disabled:opacity-50"
+                            onClick={() => (u.isActive
+                              ? setConfirmDeactivateUser(u)
+                              : handleSetStatus(u, true))}
+                            disabled={statusSavingId === u.id}
+                            title={u.isActive ? `Deactivate ${u.email}` : `Reactivate ${u.email}`}
+                            aria-label={u.isActive ? `Deactivate ${u.email}` : `Reactivate ${u.email}`}
+                            data-testid={`status-toggle-${u.id}`}
+                            className={cn(
+                              'inline-flex items-center justify-center size-7 rounded-md transition-colors disabled:opacity-50',
+                              u.isActive
+                                ? 'text-muted-foreground hover:text-warn-ink hover:bg-warn/10'
+                                : 'text-success hover:bg-success/10',
+                            )}
                           >
-                            {deletingUserId === u.id
+                            {statusSavingId === u.id
                               ? <Loader2 className="size-3.5 animate-spin" />
-                              : <Trash2 className="size-3.5" />}
+                              : u.isActive
+                                ? <UserX className="size-3.5" />
+                                : <UserCheck className="size-3.5" />}
                           </button>
-                        )}
+                          {/* Password reset is not offered for a Digby Kids child
+                              account: its parent owns that credential. */}
+                          {!u.isChild && (
+                            <button
+                              onClick={() => {
+                                setConfirmResetPasswordUser(u);
+                                setResetPasswordValue('');
+                                setResetPasswordError(null);
+                              }}
+                              disabled={statusSavingId === u.id}
+                              title={`Reset password for ${u.email}`}
+                              aria-label={`Reset password for ${u.email}`}
+                              data-testid={`reset-password-${u.id}`}
+                              className="inline-flex items-center justify-center size-7 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors disabled:opacity-50"
+                            >
+                              <KeyRound className="size-3.5" />
+                            </button>
+                          )}
+                          {!isAdmin && (
+                            <button
+                              onClick={() => setConfirmDeleteUser(u)}
+                              disabled={deletingUserId === u.id}
+                              title={`Delete ${u.email}`}
+                              className="inline-flex items-center justify-center size-7 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 dark:hover:bg-destructive/20 transition-colors disabled:opacity-50"
+                            >
+                              {deletingUserId === u.id
+                                ? <Loader2 className="size-3.5 animate-spin" />
+                                : <Trash2 className="size-3.5" />}
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -460,6 +597,103 @@ export function AdminTab() {
                   data-testid="confirm-role-change"
                 >
                   {confirmRole?.role === 'ADMIN' ? 'Make admin' : 'Remove admin'}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+
+          {/* Deactivate confirmation dialog (goal 6c5459d9). Reversible: the row
+              and everything it owns stay put; only access is revoked. */}
+          <AlertDialog open={!!confirmDeactivateUser} onOpenChange={(open) => !open && setConfirmDeactivateUser(null)}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle className="flex items-center gap-2">
+                  <UserX className="size-5" />
+                  Deactivate account
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  Deactivate <strong>{confirmDeactivateUser?.email}</strong>? They will be signed out of every
+                  device immediately, their running work will be stopped, and they will not be able to sign in.
+                  Their chats, messages and data are <strong>kept</strong> — you can reactivate the account at any time.
+                  {confirmDeactivateUser?.email?.toLowerCase() === users.find(x => x.role === 'ADMIN')?.email && (
+                    <span className="mt-2 block text-xs text-warn-ink">
+                      This is an administrator. If it is the last active one, the server will refuse.
+                    </span>
+                  )}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={() => confirmDeactivateUser && handleSetStatus(confirmDeactivateUser, false)}
+                  disabled={!!confirmDeactivateUser && statusSavingId === confirmDeactivateUser.id}
+                  data-testid="confirm-deactivate"
+                  className="gap-1.5"
+                >
+                  {confirmDeactivateUser && statusSavingId === confirmDeactivateUser.id
+                    ? <Loader2 className="size-3.5 animate-spin" />
+                    : <UserX className="size-3.5" />}
+                  Deactivate
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+
+          {/* Admin password reset (goal 6c5459d9). The value is sent once and never
+              returned; the dialog clears it on close so it cannot linger in state. */}
+          <AlertDialog
+            open={!!confirmResetPasswordUser}
+            onOpenChange={(open) => {
+              if (!open) {
+                setConfirmResetPasswordUser(null);
+                setResetPasswordValue('');
+                setResetPasswordError(null);
+              }
+            }}
+          >
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle className="flex items-center gap-2">
+                  <KeyRound className="size-5" />
+                  Reset password
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  Set a new password for <strong>{confirmResetPasswordUser?.email}</strong>. Every one of their
+                  sessions will be signed out and any running work will be stopped, so they must sign in again
+                  with the new password. You will not be able to see the password afterwards.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <div className="space-y-2">
+                <label htmlFor="admin-reset-password" className="text-xs font-medium text-muted-foreground">
+                  New password (at least 8 characters)
+                </label>
+                <input
+                  id="admin-reset-password"
+                  type="password"
+                  autoComplete="new-password"
+                  value={resetPasswordValue}
+                  onChange={(e) => { setResetPasswordValue(e.target.value); setResetPasswordError(null); }}
+                  data-testid="reset-password-input"
+                  className="w-full h-9 rounded-md border border-line bg-background px-2.5 text-sm text-foreground"
+                />
+                {resetPasswordError && (
+                  <div className="text-xs text-destructive" role="alert" data-testid="reset-password-error">
+                    {resetPasswordError}
+                  </div>
+                )}
+              </div>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={(e) => { e.preventDefault(); void handleResetPassword(); }}
+                  disabled={!!confirmResetPasswordUser && statusSavingId === confirmResetPasswordUser.id}
+                  data-testid="confirm-reset-password"
+                  className="gap-1.5"
+                >
+                  {confirmResetPasswordUser && statusSavingId === confirmResetPasswordUser.id
+                    ? <Loader2 className="size-3.5 animate-spin" />
+                    : <KeyRound className="size-3.5" />}
+                  Reset password
                 </AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>
@@ -850,6 +1084,8 @@ export function AdminTab() {
       {/* BRANDING PACKS (Phase 2 Cloud, todo 61dc8aaf) — seasonal/holiday skins
           an admin puts on and takes off at runtime; no rebuild, no fork. */}
       {section === 'branding' && <BrandingPacksSection />}
+      {section === 'org-branding' && <OrgBrandingSection />}
+      {section === 'licence' && <LicenceSection />}
 
       {/* SETUP (self-host setup hardening 2026-10-20): what this instance has configured + how to fix each gap */}
       {section === 'setup' && <SetupSection />}

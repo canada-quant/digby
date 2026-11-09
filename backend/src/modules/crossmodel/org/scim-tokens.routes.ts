@@ -34,6 +34,8 @@ import { AppError } from '../../../middleware/app-error';
 import { validate } from '../../../middleware/validate';
 import { requireOrgCapability } from './org-access';
 import { SCIM_SCOPES, generateScimToken } from './scim-auth';
+import { recordAuditEvent, auditContextFromRequest } from './audit-log';
+import { requireLicenceEntitlement } from './licence.service';
 
 export const scimTokenRoutes = Router();
 
@@ -100,6 +102,11 @@ scimTokenRoutes.post('/orgs/:orgId/scim/tokens', validate(mintSchema), async (re
     const userId = callerId(req as AuthRequest);
     const { orgId } = req.params as { orgId: string };
     await requireOrgCapability(userId, orgId, 'scim:manage');
+    // ENTERPRISE ENTITLEMENT (todo 0c7fedb5) — at the MINT, which is the moment a
+    // tenant starts provisioning through us. Existing tokens keep working: a
+    // lapsed licence must not break an IdP's daily sync (that is the tenant's
+    // production identity pipeline), it only stops NEW provisioning credentials.
+    await requireLicenceEntitlement(orgId, 'scim.provisioning');
     const { name, scopes, expiresInDays } = req.body as {
       name: string;
       scopes: (typeof SCIM_SCOPES)[number][];
@@ -126,6 +133,18 @@ scimTokenRoutes.post('/orgs/:orgId/scim/tokens', validate(mintSchema), async (re
       tokenId: token.id,
       scopes,
       actorId: userId,
+    });
+    // The LEDGER row, which outlives the log line and is what a customer's SIEM
+    // receives. Same facts as the log line — never the secret, which exists only
+    // in the response below.
+    await recordAuditEvent({
+      organizationId: orgId,
+      action: 'scim.token.minted',
+      category: 'scim',
+      actor: { userId, type: 'user' },
+      target: { type: 'scim_token', id: token.id },
+      detail: { label: name, scopes, prefix: token.tokenPrefix, expiresInDays: expiresInDays ?? null },
+      ...auditContextFromRequest(req),
     });
     // `token` (raw) is in THIS response only. No read route can reproduce it.
     res.status(201).json({ success: true, data: { token, secret: raw } });
@@ -172,6 +191,17 @@ scimTokenRoutes.post('/orgs/:orgId/scim/tokens/:tokenId/rotate', validate(rotate
       tokenId: token.id,
       actorId: userId,
     });
+    await recordAuditEvent({
+      organizationId: orgId,
+      action: 'scim.token.rotated',
+      category: 'scim',
+      actor: { userId, type: 'user' },
+      target: { type: 'scim_token', id: token.id },
+      // The OLD secret stopped working at the moment of this write; the ledger
+      // records WHEN so an incident can be correlated against IdP sync windows.
+      detail: { label: token.name, prefix: token.tokenPrefix, expiresInDays: expiresInDays ?? null },
+      ...auditContextFromRequest(req),
+    });
     // The OLD secret stopped verifying when tokenHash was overwritten above.
     res.json({ success: true, data: { token, secret: raw } });
   } catch (error) {
@@ -196,6 +226,14 @@ scimTokenRoutes.delete('/orgs/:orgId/scim/tokens/:tokenId', validate(tokenParams
       organizationId: orgId,
       tokenId,
       actorId: userId,
+    });
+    await recordAuditEvent({
+      organizationId: orgId,
+      action: 'scim.token.revoked',
+      category: 'scim',
+      actor: { userId, type: 'user' },
+      target: { type: 'scim_token', id: tokenId },
+      ...auditContextFromRequest(req),
     });
     // A revoked token answers 401 exactly like an unknown one, so nothing about
     // this outcome is observable to whoever holds it.

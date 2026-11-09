@@ -1,0 +1,84 @@
+{{- if .Values.migrate.enabled }}
+{{/*
+Migrations — a pre-install/pre-upgrade hook Job running `prisma migrate deploy`.
+
+WHY AN INITCONTAINER WAIT AND NOT A HOOKED POSTGRES
+  Helm hook weights order hooks against EACH OTHER, not against regular
+  resources. A pre-install hook therefore runs BEFORE the postgres StatefulSet
+  exists, so the Job must wait for the database itself. The alternative — tagging
+  postgres as a pre-install hook so it exists first — puts a STATEFUL workload
+  into the hook lifecycle, which is how volumes get deleted on an uninstall. So:
+  postgres stays a normal resource, and this Job polls pg_isready.
+
+WHY backoffLimit 0
+  A migration that half-applied must not be retried behind an operator's back.
+  backoffLimit 0 fails the release immediately, which is the honest outcome and
+  the one that keeps `helm rollback` meaningful.
+
+WHY THE -build IMAGE
+  The production stage ships deps only — no prisma CLI. The `-build` target is
+  the reason publish-images.yml pushes a second tag.
+*/}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "digby.fullname" . }}-migrate
+  labels:
+    {{- include "digby.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    # -10 runs before the backup dump's own weight ordering is considered; the
+    # dump uses -20 so it lands FIRST (lower weight = earlier).
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: {{ .Values.migrate.backoffLimit }}
+  template:
+    metadata:
+      labels:
+        {{- include "digby.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "digby.serviceAccountName" . }}
+      {{- if .Values.migrate.waitForPostgres.enabled }}
+      initContainers:
+        - name: wait-for-postgres
+          image: {{ include "digby.image" (dict "image" .Values.images.postgres "name" "postgres" "root" $) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              deadline=$(( $(date +%s) + {{ .Values.migrate.waitForPostgres.timeoutSeconds }} ))
+              until pg_isready -h {{ include "digby.fullname" . }}-postgres -p 5432 -U digby; do
+                if [ "$(date +%s)" -ge "$deadline" ]; then
+                  echo "postgres did not become ready within {{ .Values.migrate.waitForPostgres.timeoutSeconds }}s" >&2
+                  exit 1
+                fi
+                echo "waiting for postgres..."
+                sleep 3
+              done
+              echo "postgres is ready"
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default (printf "%s-postgres" (include "digby.fullname" .)) .Values.postgres.existingSecret }}
+                  key: postgres-password
+                  optional: true
+      {{- end }}
+      containers:
+        - name: migrate
+          image: {{ include "digby.image" (dict "image" .Values.images.backendBuild "name" "backendBuild" "root" $) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["npx", "prisma", "migrate", "deploy"]
+          env:
+            - name: DATABASE_URL
+              value: {{ include "digby.databaseUrl" . | quote }}
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: "1", memory: 1Gi }
+{{- end }}

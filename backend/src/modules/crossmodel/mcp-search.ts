@@ -30,6 +30,7 @@
 
 import axios from 'axios';
 import logger from '../../utils/logger';
+import { logExternal } from '../../utils/log-level';
 import { tryDirectBrightData, directBrightDataAvailable, noteStoreCredsForAvailability, DirectEmptyBodyError, DirectUnfetchableTargetError, unfetchableGuidance, type DirectMissInfo } from './brightdata-direct';
 import { extractPdfText } from './pdf-extract';
 // serp-provider-guard is a PURE leaf (zero imports) — safe to import here without
@@ -446,6 +447,34 @@ function recordWebFetchPath(toolName: string, meta: Record<string, unknown>, ms:
 }
 
 /**
+ * RUNG ATTRIBUTION on the row (ticket c58d3cdd, 2026-11-09). The SERP engine
+ * ladder rethrows only its LAST error, so `directClass` alone cannot say whether
+ * a `timeout` came from rung 0 (google never entered the ladder — a timeout is
+ * not engine-specific) or from rung 1 (google answered `empty_body` FAST and the
+ * bing rung then hung to the wall). Those are opposite diagnoses: one is not our
+ * change at all, the other IS the latency cost the failover can introduce.
+ *
+ * `directRungs` is that sequence as `engine:class:ms` — the class each rung
+ * failed with and the wall time it burned, so a hung rung is visible as a ~wall
+ * `ms` rather than inferred. `directFailoverFrom` names the engine whose miss
+ * triggered the failover, so its PRESENCE means the ladder really did fail over.
+ *
+ * Omitted entirely for non-ladder tools (scrape paths) and for a single-rung
+ * `engine:'bing'` request that never failed over — those rows are unchanged, so
+ * no existing consumer or metric query shifts.
+ */
+function ladderMeta(directMiss?: DirectMissInfo): Record<string, unknown> {
+  const rungs = directMiss?.rungs;
+  if (!Array.isArray(rungs) || !rungs.length) return {};
+  const out: Record<string, unknown> = {
+    directRungs: rungs.map((r) => `${r.engine}:${r.class}:${Math.round(r.ms)}ms`),
+    directRungCount: rungs.length,
+  };
+  if (directMiss?.failoverFrom) out.directFailoverFrom = directMiss.failoverFrom;
+  return out;
+}
+
+/**
  * D3 resume-after-throttle OBSERVABILITY (goal 9ecd595e, 2026-10-31).
  *
  * The ladder itself was silent: a resume left only a `logger.info` line inside
@@ -736,10 +765,24 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
       // A miss while the hedged gateway is already running is the designed path
       // (the user is not waiting on it) — info; the sequential miss still costs
       // the user the gateway round trip — warn.
+      // TAXONOMY (family 281d04c2, 2026-11-09): the sequential miss is a DEGRADED
+      // EXTERNAL DEPENDENCY announcing its own designed tier failover — the
+      // direct BrightData tier returned an empty/organic-less body (issue #85) and
+      // the gateway tier answers the call, so the request is SERVED. Three prior
+      // lanes (ec219eaf/8d10c799, c3bc6ee2, cb0a7e52) adjudicated this class a
+      // non-defect and pinned the contract, but left the emit site untagged at
+      // `warn` — which is precisely why the hourly sweep kept re-filing it: a pin
+      // on the semantics never stopped the sweep (the same gap lane 3556c8a4
+      // closed for agent.ts / decision-gate.ts). logExternal keeps the warn row
+      // VISIBLE and tags it logClass:'external' so isNonFaultLogRow() excludes it
+      // from ticketing. Detection is not blunted: every miss still records its
+      // directClass on the web_fetch_path loop_metric below, and the gateway's own
+      // exhausted/SSE-timeout alarms stay untagged (log-signal-websearch-warns).
+      // Message text is UNCHANGED (fingerprint + existing greps keep matching).
       const missLine = `Digby Web Search: DIRECT ${toolName} returned nothing after ${directMs} ms (${directClass}) — ${hedged ? 'the hedged gateway call is already running' : 'trying the gateway'}`;
-      if (hedged) logger.info(missLine); else logger.warn(missLine, { source: 'web-search', tool: toolName });
+      if (hedged) logger.info(missLine); else logExternal(missLine, { source: 'web-search', tool: toolName });
       return gateway().then((v) => {
-        recordWebFetchPath(toolName, { winner: v ? 'gateway' : 'none', hedged, directOutcome: 'empty', directMs, directClass, directStatus: directMiss?.status, ...planMeta }, Date.now() - t0);
+        recordWebFetchPath(toolName, { winner: v ? 'gateway' : 'none', hedged, directOutcome: 'empty', directMs, directClass, directStatus: directMiss?.status, ...ladderMeta(directMiss), ...planMeta }, Date.now() - t0);
         return v;
       });
     };
@@ -769,6 +812,7 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
           recordWebFetchPath(toolName, {
             winner: 'gateway', hedged: true, directOutcome: 'pending', phase: 'direct_settled',
             directLate: d.kind, directClass: d.kind === 'empty' ? (directMiss?.class ?? 'unknown') : undefined,
+            ...ladderMeta(directMiss),
             directMs: Date.now() - t0, ...planMeta,
           }, waitMs);
         }).catch(() => {});

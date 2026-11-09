@@ -23,9 +23,17 @@
  * safety surfaces (elevation/secure-desktop/DRM/anti-cheat, frozen UIA_*
  * refusal codes). Capabilities unchanged ['browser','computer'] —
  * uia_tree/uia_invoke ride the existing 'computer' capability.
+ *
+ * AGENT_VERSION 0.9.2 (ticket 8f173260): `computer_paste` — set the Windows
+ * clipboard to a string and send Ctrl+V, so a LONG payload (a 1500-char JS
+ * one-liner in a DevTools console) arrives VERBATIM in one action instead of
+ * being re-typed (which corrupted a character and silently no-op'd), and
+ * without tripping the console's autocomplete popup. The backend offers the
+ * paste tool only to agents this new (PASTE_DISPATCH_MIN_AGENT_VERSION) — no
+ * wire/capability change, it rides 'computer' like the UIA pair.
  */
 
-export const AGENT_VERSION = '0.9.1';
+export const AGENT_VERSION = '0.9.2';
 
 export const PLATFORM = 'windows' as const;
 

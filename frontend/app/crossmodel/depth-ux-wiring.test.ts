@@ -240,6 +240,19 @@ describe('CodeSessionView — pill + chip → escalationOf send', () => {
     expect(VIEW).toContain("onSigninDeeper={() => { sendUxBeacon({ event: 'tap', target: 'signin_deeper'");
   });
 
+  it('ticket dd6c9096: a minimal viewer gets a revision marker, and the call site is gated on kind==="updated"', () => {
+    // The pill above is full-mode only, and minimal is what every non-admin sees
+    // (backend view/view-mode.ts resolveViewMode). Without this branch the late
+    // cross-check rewrites the answer the reader is looking at with NO marker.
+    expect(VIEW).toContain('<MinimalRevisionNote');
+    expect(VIEW).toContain('previousContent={m.plainMeta?.revision?.previousContent}');
+    // LOAD-BEARING: PlainMessageActions draws its 1x16px divider on `trailing`
+    // being TRUTHY, not on it rendering anything — an ungated element would hang
+    // a dangling rule under every answer in every plain chat (review 2026-11-07).
+    expect(VIEW).toContain("!isKid && minimal && pill?.kind === 'updated'");
+    expect(VIEW).not.toContain('!isKid && minimal ? (');
+  });
+
   it('digDeeperChipFor is fail-closed on the SERVER chips (+ the persisted plan for spent rungs, the origin stamp), latest answer only, never for kids — never the row\'s mode', () => {
     const fn = region(VIEW, 'const digDeeperChipFor = (m: CodingMessage) => {', 'const grouped = groupMachineRows(');
     expect(fn).toContain('chips: m.plainMeta?.chips,');

@@ -96,20 +96,33 @@ beforeEach(() => {
 });
 
 describe('POST /admin/model-roles/test — the REAL request shape', () => {
-  it('the supervisor seat on an OpenAI-like custom model sends 128 of the 195 tools (pinned core kept), no reasoning_effort, and says so', async () => {
+  it('the supervisor seat on an OpenAI-like custom model sends 128 of the 195 tools (pinned core kept) AND the max-effort invariant, and says so', async () => {
     mockPost.mockResolvedValueOnce(okStream());
     const r = await testModelRole('supervisor', SPEC);
     expect(r.ok).toBe(true);
     expect(r.detail).toContain('128 tool(s) (trimmed from 195');
-    expect(r.detail).toContain('reasoning_effort=omitted');
+    // OWNER 2026-11-09: this seat ALWAYS asks for the highest supported effort — the probe
+    // must report what the run sends (max), never the bare seat default ('omitted').
+    expect(r.detail).toContain('reasoning_effort=max');
+    expect(r.detail).toContain('supervisor max-reasoning invariant');
     const [url, body] = mockPost.mock.calls[0];
     expect(url).toBe(REG.url);
     expect(body.tools).toHaveLength(128);
     const names = body.tools.map((t: any) => t.function.name);
     expect(names).toEqual(expect.arrayContaining(['read_file', 'update_supervisor_state', 'file_feedback']));
-    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body.reasoning_effort).toBe('max');
     expect(body.max_tokens).toBe(16);
     expect(body.stream).toBe(true);
+  });
+
+  // NEGATIVE CONTROL: an ordinary chat seat keeps today's shape exactly.
+  it('the ordinary chat_orchestrator seat is NOT forced to max — unchanged by the supervisor invariant', async () => {
+    mockPost.mockResolvedValueOnce(okStream());
+    const r = await testModelRole('chat_orchestrator', SPEC);
+    expect(r.ok).toBe(true);
+    expect(r.detail).not.toContain('supervisor max-reasoning invariant');
+    const [, body] = mockPost.mock.calls[0];
+    expect(body).not.toHaveProperty('reasoning_effort');
   });
 
   it('explains a tools-too-long 400 as TOOL LIMIT with the fix (max tools / Detect capabilities), key-scrubbed', async () => {

@@ -49,27 +49,62 @@ test('calendar advert latch dynamics: true → false → idempotent denial → t
 
 test('calendar latch is NEVER fed by an unreachable read — the dispatch pins it', () => {
   // The latch dynamics are behavioral (above); the unreachable-never-feeds
-  // rule is pinned STRUCTURALLY: index.ts may only call noteCalendarRead on
-  // result.events !== null (grant) or unavailable.reason ===
-  // 'calendar-denied' (denial) — an unreachable result must reach neither
-  // arm. This is the exact 2f646c10 class fix (told "granted" while dead).
+  // rule is pinned STRUCTURALLY: index.ts feeds the latch ONLY through
+  // calendarAdvertForResult (permissions.ts), which maps a grant to true, a
+  // denial / never-asked tier to false, and NULL for an unreachable read —
+  // so an unreachable result reaches neither arm. This is the exact 2f646c10
+  // class fix (told "granted" while dead).
+  //
+  // 58394975: the case no longer hard-codes its arms; the mapping moved into
+  // calendarAdvertForResult so every arm — including the zero-calendar one
+  // that heals a stale false — is unit-testable instead of reachable only on
+  // a Mac. The invariant this test exists for is unchanged, so it now pins
+  // the seam: the handler consults the mapper and never feeds the latch
+  // directly.
   const index = readFileSync(join(src, 'index.ts'), 'utf8');
   const caseMatch = index.match(/case 'calendar_list_events':\s*\{([\s\S]*?)\n    \}/);
   assert.ok(caseMatch, 'index.ts must keep a calendar_list_events case');
   const body = caseMatch[1];
-  const feeds = [...body.matchAll(/noteCalendarRead\((true|false)\)/g)].map((m) => m[1]);
+  assert.match(body, /calendarAdvertForResult\(result\)/, 'the case maps the result through the tested mapper');
+  const feeds = [...body.matchAll(/noteCalendarRead\(([^)]*)\)/g)].map((m) => m[1].trim());
   assert.deepEqual(
     feeds,
-    ['true', 'false'],
-    'the case must feed the latch exactly once per branch: grant(true) then denial(false)',
+    ['advert'],
+    'exactly ONE latch feed, guarded by the mapper (null = leave the advert alone)',
   );
-  assert.match(body, /result\.events !== null/, 'grant arm: events !== null');
-  assert.match(body, /unavailable\?\.reason === 'calendar-denied'/, 'denial arm: classified reason only');
-  assert.doesNotMatch(
-    body,
-    /noteCalendarRead\([^)]*\)\s*;?\s*\/\/.*unreachable/i,
-    'no unreachable feed anywhere in the case',
+  assert.match(body, /if \(advert !== null\)/, 'a null mapping (unreachable/unknown) feeds NOTHING');
+});
+
+test('58394975: the advert mapper — zero calendars while authorized heals a stale false', async () => {
+  const { calendarAdvertForResult, noteCalendarRead, calendarAdvert } = await import(join(dist, 'permissions.js'));
+  // The reported bug, replayed as state: a denial latched the advert false,
+  // the owner then granted Full Access, and the Mac has NO calendars.
+  noteCalendarRead(false);
+  assert.equal(calendarAdvert(), false, 'precondition: the stale false the owner sees as ✗ missing');
+
+  // The zero-calendar guard runs AFTER the auth gate, so this state PROVES a
+  // readable tier — the grant is present and the advert must say so. Leaving
+  // it false was 58394975: the card claimed the grant was missing while the
+  // owner stared at a green Full Access switch.
+  assert.equal(
+    calendarAdvertForResult({ events: null, unavailable: { reason: 'no-calendar-account' } }),
+    true,
+    'no-calendar-account ⇒ the grant IS present (permission is not the problem)',
   );
+  noteCalendarRead(calendarAdvertForResult({ events: null, unavailable: { reason: 'no-calendar-account' } }));
+  assert.equal(calendarAdvert(), true, 'a zero-calendar read must clear a stale denial');
+
+  // The other arms keep their documented meaning.
+  assert.equal(calendarAdvertForResult({ events: [] }), true, 'an empty array is still a successful read');
+  assert.equal(calendarAdvertForResult({ events: null, unavailable: { reason: 'calendar-denied' } }), false);
+  assert.equal(calendarAdvertForResult({ events: null, unavailable: { reason: 'calendar-never-requested' } }), false);
+  // Unreachable / unknown / garbage say NOTHING about the grant — null, so
+  // the caller leaves the previous advert untouched (2f646c10 stale truth).
+  assert.equal(calendarAdvertForResult({ events: null, unavailable: { reason: 'calendar-unreachable' } }), null);
+  assert.equal(calendarAdvertForResult({ events: null, unavailable: { reason: 'brand-new-reason' } }), null);
+  assert.equal(calendarAdvertForResult(null), null);
+  assert.equal(calendarAdvertForResult(undefined), null);
+  assert.equal(calendarAdvertForResult('nope'), null);
 });
 
 test('calendar_list_events dispatch pin: no throw, structured unavailable, days clamp', () => {
@@ -157,6 +192,19 @@ test('v0.7.3 sign-in guard: zero-calendars Mac classifies as no-calendar-account
   assert.ok(noAcctIdx > -1 && deniedIdx > -1, 'both classifier arms exist');
   assert.ok(noAcctIdx < deniedIdx, 'no-account is classified BEFORE denial');
   assert.match(calendarSrc, /function isNoAccount\(stderr: string\): boolean \{\s*return \/no calendar account\/i\.test\(stderr \|\| ''\);/, 'the classifier catches the marker, case-insensitively');
+  // 58394975 ORDERING PIN (reviewer finding): the advert mapper treats
+  // no-calendar-account as PROOF the grant is present, which is only true
+  // because this zero-count guard sits AFTER the auth-tier gate — reaching it
+  // means EventKit reported a readable tier. The old pin above would still
+  // pass if the guard were moved ABOVE the gate, silently inverting the
+  // mapper's meaning into a false "granted" (the 2f646c10 class, backwards).
+  const gateIdx = calendarSrc.indexOf('if auth is not 3 and auth is not 5 then');
+  const calCountIdx = calendarSrc.indexOf('calCount is 0');
+  assert.ok(gateIdx > -1 && calCountIdx > -1, 'both the auth gate and the zero-count guard exist');
+  assert.ok(
+    gateIdx < calCountIdx,
+    'the auth-tier gate MUST run before the zero-count guard — the 58394975 mapper depends on it',
+  );
 });
 
 test('v0.7.3 backend surfaced copy: no-calendar-account renders sign-in copy, not the raw shape', () => {
@@ -170,7 +218,12 @@ test('v0.7.3 backend surfaced copy: no-calendar-account renders sign-in copy, no
     'utf8',
   );
   assert.match(policySrc, /case 'no-calendar-account':/, 'the state has its own copy arm');
-  assert.match(policySrc, /not signed in to an Apple account/, 'the surfaced copy names the fix (sign in)');
+  // 58394975: the copy must NOT assert "not signed in" from a zero calendar
+  // count (the agent never reads EKEventStore.sources, so an iCloud Mac with
+  // Calendars off looks identical to a signed-out one). It states that
+  // permission is fine and names the account-side fixes instead.
+  assert.match(policySrc, /has permission/, 'the copy says the grant is in place');
+  assert.match(policySrc, /not a permission one/, 'the copy refuses the permission framing the ticket reported');
   // And the tool still routes through the shared policy rather than telling
   // its own story.
   const backendSrc = readFileSync(

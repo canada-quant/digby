@@ -698,8 +698,24 @@ export class CrossModelService {
     const order = { none: 0, read: 1, write: 2, owner: 3 } as const;
     if (order[access] < order[requiredAccess]) {
       // Use 404 to avoid leaking existence to non-members; matches list behaviour.
+      //
+      // Breadth feed (goal 6c5459d9, todo 44de011d). ONLY the `access === 'none'`
+      // arm carries a deniedResource, and the distinction is the whole point: this
+      // is a REAL chat the caller has no relationship to — the probe shape. The
+      // 403 arm (a member with insufficient rank on their own project chat) is
+      // ordinary overreach with an innocent explanation and is deliberately
+      // marked null, so a normal afternoon of permission fumbling cannot feed the
+      // detector. `exists === false` above carries nothing at all: random UUIDs
+      // are the common case and would inflate breadth for anyone.
+      //
+      // This marks WHAT was denied, never WHO acted — attribution happens at the
+      // HTTP boundary, where (and only where) a signature-verified session is
+      // known. Read middleware/authz-denial-signal.ts for why that separation is
+      // load-bearing (an agent tool call carries the owner's id here).
       throw new AppError(access === 'none' ? 404 : 403,
-        access === 'none' ? 'Chat not found' : 'Insufficient permissions for this chat');
+        access === 'none' ? 'Chat not found' : 'Insufficient permissions for this chat',
+        true,
+        access === 'none' ? { kind: 'chat', id: chatId } : null);
     }
 
     const chat = await prisma.crossModelChat.findUnique({
@@ -1046,7 +1062,25 @@ export class CrossModelService {
     // The lead override is a PLAIN-chat setting: supervisor chats resolve their
     // own seats (Account → Admin → Endpoints → Model roles) and a coding session's
     // agent is the satellite's model (set_session_model / the side panel).
-    if (data.leadModel !== undefined) {
+    // ONLY A PICK is refused — a CLEAR (leadModel: null, from '' / null) is
+    // always accepted. Ticket a8890107 (2026-11-08): the tool layer's
+    // no_user_turn refusal explicitly advises "Pass leadModel: null to clear an
+    // override", so refusing THAT call too made the advice a dead end: a
+    // supervisor lane obeyed it twice (once per supervisor chat) and racked the
+    // 3× tool-failure streak that auto-filed the mishap. Refusing a pick is a
+    // policy decision; refusing a clear convicts the caller for following the
+    // framework's own instruction.
+    //   · On a SUPERVISOR row the clear is inert: chatLeadOverrideForRun returns
+    //     null for supervisor/project-supervisor chats and every consumer goes
+    //     through it.
+    //   · On a CODING row it is NOT inert, and is accepted deliberately: a chat
+    //     converted from a pinned plain chat (nothing clears leadModel when the
+    //     satellite attaches) still carries that pick, and a Dig-deeper
+    //     escalation runs the CHAT harness on it (send-profile.ts returns
+    //     profile 'chat' for an escalation BEFORE the satellite check). The
+    //     clear can only REMOVE a stale pick the caller asked to remove — never
+    //     confer one — so it is de-escalatory in both cases.
+    if (data.leadModel !== undefined && data.leadModel !== null) {
       if (existingChat.isSupervisor || existingChat.isProjectSupervisor) {
         throw new AppError(400, 'A supervisor chat\'s lead model is its platform seat (Account → Admin → Endpoints → Model roles) and cannot be overridden per chat');
       }

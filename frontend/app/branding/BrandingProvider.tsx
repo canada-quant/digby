@@ -36,6 +36,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { DEFAULT_BRANDING, type Branding } from '@/lib/branding';
 import { applyPack, parseActivePack, type ActivePack } from '@/lib/branding/pack';
+import { applyOrgBranding, parseActiveOrgBranding, type ActiveOrgBranding } from '@/lib/branding/org';
 
 const BrandingContext = createContext<Branding>(DEFAULT_BRANDING);
 
@@ -53,10 +54,12 @@ export interface BrandingProviderProps {
 
 export function BrandingProvider({ value, children, runtimePack = true }: BrandingProviderProps) {
   const [pack, setPack] = useState<ActivePack | null>(null);
+  const [orgBranding, setOrgBranding] = useState<ActiveOrgBranding | null>(null);
 
   useEffect(() => {
     if (!runtimePack) {
       setPack(null);
+      setOrgBranding(null);
       return;
     }
     let cancelled = false;
@@ -78,7 +81,40 @@ export function BrandingProvider({ value, children, runtimePack = true }: Brandi
     };
   }, [runtimePack]);
 
-  const branding = pack ? applyPack(value, pack) : value;
+  /**
+   * The TENANT layer (todo 9a19e00a). Fetched separately from the instance pack so
+   * the two failures are independent: a 401 (a logged-out visitor) or a 5xx here
+   * must not discard a good instance skin, and vice versa. The endpoint resolves
+   * the org from the caller's OWN membership, so there is no org id in the request
+   * for a client to point at another tenant.
+   *
+   * Presence-driven: no active tenant branding ⇒ `applyOrgBranding` returns its
+   * input unchanged, so an org that never enabled white-label behaves exactly as
+   * it did before this shipped — which is what makes the feature safe to deploy.
+   */
+  useEffect(() => {
+    if (!runtimePack) return;
+    let cancelled = false;
+    fetch('/api/crossmodel/branding/me', { credentials: 'same-origin' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        // A 401 for a signed-out visitor, an HTML error page, or a malformed body
+        // all parse to null — the shipped/instance branding stays in place.
+        if (!cancelled) setOrgBranding(parseActiveOrgBranding(json));
+      })
+      .catch(() => {
+        // No tenant branding. Never let the overlay break the page: the server
+        // snapshot already rendered.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [runtimePack]);
+
+  // Precedence, stated once: shipped/instance first, then the TENANT over it. An
+  // Enterprise customer's own logo must not be replaced by the operator's
+  // seasonal skin — see lib/branding/org.ts.
+  const branding = applyOrgBranding(pack ? applyPack(value, pack) : value, orgBranding);
 
   // Live DOM identity that a pack DOES own: the tab title and the favicon. Both
   // are patched only while a pack is active, and restored to the server snapshot

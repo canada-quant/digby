@@ -990,15 +990,23 @@ export async function ensureSessionContainer(sessionId: string): Promise<boolean
   }
 }
 
-/** True ONLY for the docker DAEMON's own "the container is gone" refusal —
- *  `Error response from daemon: No such container: <name>` at the very START of
- *  stderr. A command's own output that merely mentions the phrase (a test
+/** True ONLY for the docker DAEMON's own "there is no usable container for this
+ *  exec" refusal, in either of its two LIVE dialects, at the very START of
+ *  stderr. A command's own output that merely mentions a phrase (a test
  *  fixture, a `docker` call inside a script, a grep hit, an indented echo in
- *  diagnostic output) prints it after other output or indented, and must never
- *  be read as "our container vanished": the whole one-retry bound rests on
- *  "the exec provably never started".
- *  Merged from ticket c25f8b7e (position-0 anchor + exit-code guard) and
- *  ticket e2f40d10 (the optional `docker: ` wrapper prefix). */
+ *  diagnostic output) prints it after other output, and must never be read as
+ *  "our container vanished": the whole recovery bound rests on "the exec
+ *  provably never started".
+ *  The anchor tolerates LEADING WHITESPACE and the `docker: ` wrapper prefix,
+ *  because the exec wrapper can indent the daemon's own line (pinned at exit
+ *  125 by c25f8b7e). Indentation alone therefore proves nothing — the
+ *  discriminator is (a) the exact daemon PREFIX followed by (b) an argument
+ *  only the daemon supplies (a container name after `No such container:`, a
+ *  lowercase 12–64-hex id before `is not running`). A command's own echo has to
+ *  reproduce both to be misread.
+ *  Merged from ticket c25f8b7e (position-0 anchor + exit-code guard),
+ *  ticket e2f40d10 (the optional `docker: ` wrapper prefix) and ticket
+ *  d9dc0145 (the third dialect — see below). */
 export function isContainerGoneError(stderr: string | undefined | null, exitCode?: number | string): boolean {
   if (typeof exitCode === 'number' && exitCode === 0) return false;
   const head = (stderr || '').slice(0, 400);
@@ -1010,7 +1018,58 @@ export function isContainerGoneError(stderr: string | undefined | null, exitCode
     // bare phrase is a command's own output — a diagnostic echo, a jest line, a
     // `cat` of a log — and reading it as a container death would announce a
     // phantom replacement and burn the one-retry bound on work that ran.
-    || /^No such container: /i.test(head);
+    || /^No such container: /i.test(head)
+    // DIALECT 3 (ticket d9dc0145): `Error response from daemon: container
+    // <id> is not running`. Same hand-off as "No such container" — a deploy /
+    // restart wave left the session bound to a container that cannot serve an
+    // exec — but a DIFFERENT damage profile (a stopped container keeps its
+    // writable layer; see isContainerStoppedError) and, until this ticket, a
+    // SILENT one: the predicate missed it, so `execInContainer` never
+    // re-provisioned, never invalidated the warm shared-dev-container memo and
+    // appended no "this command did not run" note. Live replay (lane
+    // 0037460b, run c91f45b6, 2026-11-09T07:44:50→07:45:36Z): FOUR consecutive
+    // run_command failures carrying exactly this string, each followed by the
+    // next call re-resolving the same dead target — the reported stale-exec-
+    // handle loop. The `<id>` is REQUIRED (12–64 hex): the daemon always names
+    // the container here, so its absence proves the phrase is a command's own
+    // output (pinned by the e2f40d10 suite's `'… daemon: is not running'`
+    // case, which must stay false).
+    || daemonStoppedMatch(head) !== null;
+}
+
+/** The daemon's STOPPED-container refusal as a match — `null` when the line is
+ *  not it. Kept as a helper because the id must be checked STRICTLY LOWERCASE
+ *  while the surrounding text is matched case-insensitively: one `/i` regex
+ *  cannot express both (`[0-9a-f]` under `/i` accepts `A-F`, so a command's own
+ *  rendering `container ABCDEF… is not running` would pass as the daemon's).
+ *  Docker prints container ids in lowercase hex; an uppercase "id" in that
+ *  position is a lane's own echo of the phrase, and treating it as a real death
+ *  would announce a phantom replacement and burn the recovery on work that ran
+ *  — the same class the e2f40d10 review called out. */
+function daemonStoppedMatch(head: string): RegExpExecArray | null {
+  const m = /^\s*(?:docker:\s*)?Error response from daemon: container ([0-9A-Fa-f]{12,64}) is not running\b/i.exec(head);
+  return m && m[1] === m[1].toLowerCase() ? m : null;
+}
+
+/** Narrow, MESSAGE-ONLY refinement of {@link isContainerGoneError}: true when
+ *  the container was found STOPPED (so it can be started again) rather than
+ *  REMOVED (ticket d9dc0145).
+ *
+ *  This distinction is not cosmetic — the two outcomes destroy different
+ *  amounts of session state, and the lane must be told which one it got:
+ *   • STOPPED (`container <id> is not running`): `docker start` brings back the
+ *     SAME container with its writable layer intact, so `/tmp` — and therefore
+ *     `~/.ssh` (pw_dir=/tmp, ticket d9ed0c1f) — SURVIVES. Telling the lane its
+ *     SSH identity "died with the old container" here would be FALSE, and would
+ *     send it to re-establish a key that is still on disk.
+ *   • REMOVED (`No such container`): the old container is gone; `ensureSession
+ *     Container` creates a fresh one and the writable layer with it.
+ *  Both are recovered identically (the name-based rebind handles each), so this
+ *  predicate only selects the addendum wording. */
+export function isContainerStoppedError(stderr: string | undefined | null, exitCode?: number | string): boolean {
+  if (typeof exitCode === 'number' && exitCode === 0) return false;
+  const head = (stderr || '').slice(0, 400);
+  return daemonStoppedMatch(head) !== null;
 }
 
 // ── Container replacement across a deploy / restart wave (ticket c25f8b7e) ───
@@ -1321,7 +1380,7 @@ export async function execInContainer(
     const reProvisioned = await rebindSessionContainer(sessionId);
     const replacement = await noteSessionContainerIdentity(sessionId).catch(() => null);
     const suffix = reProvisioned
-      ? addendumForGoneContainer(replacement, replacedName)
+      ? addendumForGoneContainer(replacement, replacedName, isContainerStoppedError(first.stderr, first.code))
       : `\n[coding container: the session container ${replacedName} was replaced under this run and could NOT be re-provisioned — shell tools are unavailable for the rest of this run. The git worktree and $DIGBY_ENV are intact; your LIVE $HOME (/tmp, the writable layer) went with the old container, so reinstall any CLI you put there when the next run re-provisions. Report this rather than retrying in a loop.]`;
     r.stderr = r.stderr ? `${r.stderr}${suffix}` : suffix.trimStart();
     // Taxonomy (log-signal family c71183ab, 2026-11-06): split by RECOVERY, not
@@ -1339,14 +1398,40 @@ export async function execInContainer(
 }
 
 /** The note appended to a mid-run exec whose container was gone. Pure — the
- *  single wording for "your command did not run and here is what died". */
+ *  single wording for "your command did not run and here is what died".
+ *
+ *  `stoppedInPlace` (ticket d9dc0145) selects between the two damage profiles,
+ *  and getting it wrong is actively harmful in BOTH directions:
+ *   • REMOVED (default): the writable layer went with the old container, so
+ *     /tmp — and with it $HOME/.ssh (pw_dir=/tmp, ticket d9ed0c1f) — is GONE
+ *     and must be re-established. Saying "it survived" strands a lane on a
+ *     host-key failure it will keep retrying.
+ *   • STOPPED (`container <id> is not running`): `docker start` revives the SAME
+ *     container, writable layer included. The lane's CLI, its /tmp/.ssh and its
+ *     known_hosts are all still on disk; only PROCESSES died. Saying "your SSH
+ *     identity is gone" here sends it to re-add a key that never left — the
+ *     false-positive direction, and exactly the kind of wrong receipt that
+ *     burns a nightly close-out.
+ *  A plain start is not the only path: the shared/dev-container resolve can
+ *  find a stopped container whose mounts DRIFTED from the plan and recreate it
+ *  rather than start it (dev-container.service `devMountsMatch`), which turns a
+ *  "stopped" into a real removal. So the stopped branch does not promise
+ *  survival either — it states what a plain restart means and tells the lane to
+ *  CHECK before reinstalling anything. */
 function addendumForGoneContainer(
-  replacement: ContainerReplacement | null, container: string,
+  replacement: ContainerReplacement | null, container: string, stoppedInPlace = false,
 ): string {
   const when = replacement
     ? ` It was replaced at ${replacement.replacedAt} (previous container id ${replacement.previousId.replace(/^sha256:/, '').slice(0, 12)}).`
     : '';
-  return `\n[coding container: THIS COMMAND DID NOT RUN — the session container ${container} was replaced (a deploy/restart wave or a host reprovision), so docker exec had no container to run it in.${when} The container has now been re-provisioned: shell tools work again for the rest of this run, and this command can be re-run as-is (it provably never started, so re-running cannot double-apply anything). What did NOT survive: every background process you started inside the old container (start_background_process handles, generators, long probes, watchers) and container-local files (/tmp, the writable layer). What DID survive: the git worktree and $DIGBY_ENV (a worktree file). What did NOT: your LIVE $HOME — the shell's HOME is /tmp (the writable layer) unless this session runs with a scoped home on the workspace volume, so a CLI installed into the live home (including $HOME/.local/bin and $HOME/bin when HOME=/tmp) went with the old container; only image-shipped bins (/usr/local/bin, e.g. tssh, tcurl) and the worktree are still there. A tool answering 'command not found' (exit 127) is this, not a broken PATH — re-check with 'command -v <tool>' and reinstall it. Your SSH identity is gone too (ticket d9ed0c1f): pw_dir=/tmp makes ~/.ssh the container-local /tmp/.ssh, so keys/config/known_hosts died with the old container and a box deploy fails as 'Host key verification failed' (plain ssh) or 'Cannot stat /tmp/.ssh/known_hosts' (an rsync/scp-over-ssh deploy) rather than connecting — the target host is usually healthy, the CLIENT lost its identity. Re-establish it: the key survives only from the WORKTREE, and the sanctioned place there is .digby/secrets/ (git-excluded, so it never reaches a commit — a private key elsewhere in the tree can be swept into one), or use the keyless route (scripts/framework-audit/run-on-box.sh via SSM). Re-add the host key from a channel that is NOT the connection itself and compare it before writing it; NEVER disable host-key checking to get past this. Re-check any artifact an earlier run produced before relying on it, and relaunch a job with the count you can actually see.]`;
+  const head = `\n[coding container: THIS COMMAND DID NOT RUN — the session container ${container} was ${stoppedInPlace ? 'STOPPED' : 'replaced'} (a deploy/restart wave or a host reprovision), so docker exec had no container to run it in.${when} The container has now been re-provisioned: shell tools work again for the rest of this run, and this command can be re-run as-is (it provably never started, so re-running cannot double-apply anything).`;
+  // What died is IDENTICAL in both profiles: a stop kills every process, and a
+  // removal kills them too. Only the FILES differ.
+  const processes = ` What did NOT survive either way: every background process you started inside it (start_background_process handles, generators, long probes, watchers) — relaunch a job with the count you can actually see, and re-check any artifact an earlier run produced before relying on it.`;
+  if (stoppedInPlace) {
+    return `${head}${processes} What DID survive: the container's writable layer — it was stopped, not removed, so a plain restart kept /tmp with it, and that means $HOME/.ssh (pw_dir=/tmp) and its known_hosts, plus any CLI you installed under $HOME/.local/bin or $HOME/bin. The git worktree and $DIGBY_ENV are intact as always. VERIFY don't assume — TWO things can still take it: a stopped container whose mounts drifted from the current plan is RECREATED rather than started, which loses the layer; and the PRE-EXEC DISK GUARD wipes /tmp (keep-list: digby-proc, .local, bin — NOT .ssh) whenever the workspace volume crosses its soft cap, which can remove /tmp/.ssh with no container event at all. So before reinstalling anything run 'ls -a /tmp/.ssh' and 'command -v <tool>'. If they are there, nothing to re-establish and NO new host-key step is needed; only if /tmp/.ssh is missing did you actually get a fresh layer, in which case treat it as a removal: the key survives only from the WORKTREE, the sanctioned place there is .digby/secrets/ (git-excluded, so it never reaches a commit — a private key elsewhere in the tree can be swept into one), or use the keyless route (scripts/framework-audit/run-on-box.sh via SSM). Re-add the host key from a channel that is NOT the connection itself and compare it before writing it; NEVER disable host-key checking to get past this.]`;
+  }
+  return `${head}${processes} What did NOT survive: container-local files — /tmp, the writable layer. What DID survive: the git worktree and $DIGBY_ENV (a worktree file). What did NOT: your LIVE $HOME — the shell's HOME is /tmp (the writable layer) unless this session runs with a scoped home on the workspace volume, so a CLI installed into the live home (including $HOME/.local/bin and $HOME/bin when HOME=/tmp) went with the old container; only image-shipped bins (/usr/local/bin, e.g. tssh, tcurl) and the worktree are still there. A tool answering 'command not found' (exit 127) is this, not a broken PATH — re-check with 'command -v <tool>' and reinstall it. Your SSH identity is gone too (ticket d9ed0c1f): pw_dir=/tmp makes ~/.ssh the container-local /tmp/.ssh, so keys/config/known_hosts died with the old container and a box deploy fails as 'Host key verification failed' (plain ssh) or 'Cannot stat /tmp/.ssh/known_hosts' (an rsync/scp-over-ssh deploy) rather than connecting — the target host is usually healthy, the CLIENT lost its identity. Re-establish it: the key survives only from the WORKTREE, and the sanctioned place there is .digby/secrets/ (git-excluded, so it never reaches a commit — a private key elsewhere in the tree can be swept into one), or use the keyless route (scripts/framework-audit/run-on-box.sh via SSM). Re-add the host key from a channel that is NOT the connection itself and compare it before writing it; NEVER disable host-key checking to get past this.]`;
 }
 
 /**

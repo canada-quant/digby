@@ -94,9 +94,43 @@ describe('capability table — pinned exhaustively', () => {
       // an ADMIN holding mint rights would be the escalator around
       // member:grant-senior.
       'scim:manage',
+      // Phase 3 audit-log export (39002154): reading history confers no new
+      // power, so ADMIN shares audit:read — but the export CHANNEL and the
+      // retention window are ownership acts (a sink points where evidence goes;
+      // a short retention erases it), so audit:manage is OWNER alone.
+      'audit:read',
+      'audit:manage',
+      // Phase 3 licence management (0c7fedb5): installing/replacing the licence
+      // binds the company commercially and changes which enterprise surfaces the
+      // tenant may configure, so it is an ownership act like sso/scim/audit:manage.
+      'licence:read',
+      'licence:manage',
+      // Phase 3 white-label (9a19e00a): tracks org:update, NOT the
+      // sso/scim/licence ownership pattern — branding widens nobody's access, it
+      // changes what the tenant looks like to people already inside it.
+      'branding:read',
+      'branding:manage',
     ],
-    ADMIN: ['org:read', 'org:update', 'member:read', 'member:invite', 'member:role', 'member:remove', 'billing:read'],
-    BILLING: ['org:read', 'billing:read', 'billing:update'],
+    ADMIN: [
+      'org:read',
+      'org:update',
+      'member:read',
+      'member:invite',
+      'member:role',
+      'member:remove',
+      'billing:read',
+      // Investigating an incident is an admin's job; reading what already
+      // happened grants no new access.
+      'audit:read',
+      // An admin needs to see when the tenant nears its seat cap; installing a
+      // licence stays OWNER-alone.
+      'licence:read',
+      // An ADMIN may rename the workspace (org:update) and runs its roster, so it
+      // already holds the tenant's identity — see `branding:manage`.
+      'branding:read',
+      'branding:manage',
+    ],
+    BILLING: ['org:read', 'billing:read', 'billing:update', 'licence:read'],
     MEMBER: ['org:read'],
   };
 
@@ -115,6 +149,12 @@ describe('capability table — pinned exhaustively', () => {
         'org:update',
         'sso:manage',
         'scim:manage',
+        'audit:read',
+        'audit:manage',
+        'licence:read',
+        'licence:manage',
+        'branding:read',
+        'branding:manage',
       ].sort(),
     );
   });

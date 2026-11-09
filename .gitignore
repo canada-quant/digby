@@ -90,3 +90,6 @@ qs-artifact/
 cert.pem
 *.pem
 *.key
+
+# Framework Operator scratch (ticket 53f7a5dc): probe output, run logs — never commit.
+.tmp-analysis/

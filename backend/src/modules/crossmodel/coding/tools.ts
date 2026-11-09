@@ -50,6 +50,9 @@ import { isIntegrationTool } from './integration-tool-schema';
 import { planSearchMemoryScopes, supervisorSearchCoverageNote, supervisorSearchMemoryEligible } from './supervisor-search-scopes'; // 2026-10-22: supervisor chats search their ledger + own distills
 import { runWebPipe } from './web-pipe';
 import { runYoutubePipe } from './youtube-pipe';
+// Ticket 987774fa: a failed transcript retrieval is a ROUTE fact, never a claim
+// that the video has no transcript (PURE leaf — no imports).
+import { youtubeVideoFailedLabel } from './youtube-retrieval';
 import { recordVerify, getVerifyState, captureVerifyFingerprint, recordVerifyAbsent } from './verify-state';
 import { autoVerifyUnchangedSkipDisabled, verifyChainSignature } from './verify-unchanged-skip';
 import {
@@ -4344,7 +4347,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
           focus: args.focus ? String(args.focus) : undefined,
           stt: typeof args.stt === 'boolean' ? args.stt : undefined,
         }, msg => ctx.emit('progress', { message: msg, stage: 'youtube_pipe' }));
-        const vidLines = r.videos.map(v => `- ${v.title || v.videoId} (${v.url}) ${v.method !== 'failed' ? `— ${v.chars} chars via ${v.method}${v.stored ? ' stored' : ''}` : '— no transcript'}`).join('\n');
+        const vidLines = r.videos.map(v => `- ${v.title || v.videoId} (${v.url}) ${v.method !== 'failed' ? `— ${v.chars} chars via ${v.method}${v.stored ? ' stored' : ''}` : youtubeVideoFailedLabel()}`).join('\n');
         return `${r.summary}\n\nVIDEOS:\n${vidLines}\n${r.ok && r.storedChunks > 0 ? `\n${r.storedChunks} chunks embedded to session memory — use search_memory for detail beyond this digest.` : r.ok ? '\nNOTE: session-memory store failed — the digest above is all that was kept; re-run youtube_pipe if you need the transcripts later.' : ''}${r.model ? `\nDigest by ${r.model}.` : ''}`;
       }
 

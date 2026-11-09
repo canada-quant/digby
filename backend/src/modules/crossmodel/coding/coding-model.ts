@@ -28,7 +28,7 @@ import { StringDecoder } from 'string_decoder';
 import logger from '../../../utils/logger';
 import { logHandled } from '../../../utils/log-level';
 import { parseCachedPromptTokens } from './prompt-cache-usage';
-import { toParts } from './chat-images';
+import { toParts, hasImageParts, downgradeImagePartsForTextOnly } from './chat-images';
 import { applyMoonshotCache, isCacheParamRejection, latchCacheParamsOff } from './moonshot-cache';
 import { providerToolLimit, trimToolsToLimit, type ProviderClass } from './provider-limits';
 import { noteRegistryPrice } from './cost';
@@ -320,6 +320,16 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
  */
 export type ModelContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
 export type ModelContent = string | ModelContentPart[];
+
+/**
+ * Ticket 8ab53d07 kill switch: restore the pre-fix request shape byte-for-byte
+ * (image parts ride to a text-only seat again and the provider 400s). Box-env
+ * revertable without a deploy, like every other ladder in this module.
+ */
+export function textOnlyImageDowngradeDisabled(): boolean {
+  const v = String(process.env.TEXT_ONLY_IMAGE_DOWNGRADE_DISABLED ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'on';
+}
 
 /** True when the model can see images (attach-images gate at the API layer). */
 export function modelSupportsVision(id: CodingModelId): boolean {
@@ -1621,6 +1631,10 @@ export async function runModelTurn(
   //    cache hit rate (K3 re-ships a ~53k prefix per turn). Kill switch
   //    SYSTEM_FIRST_NORMALIZE_DISABLED=1.
   let systemFirstApplied = false;
+  // Ticket 8ab53d07: how many image parts this turn degraded to text for a
+  // text-only seat — the 400 fingerprint below must describe the payload we
+  // ACTUALLY sent, not the vision transcript it was built from.
+  let imagePartsDowngraded = 0;
   let wire: any[] = sanitized;
   // Durable latch hydration (ticket 5809b75f): a fresh process INHERITS the
   // strictness an earlier process learned instead of re-buying it with a live
@@ -1633,6 +1647,41 @@ export async function runModelTurn(
       wire = hoisted.messages;
       systemFirstApplied = true;
       logHandled(`runModelTurn: merged ${hoisted.systemCount} system messages into ONE leading system message for [${provider.label}/${provider.model}] — this backend requires system-first (learned from an earlier 400; ticket 68167bbf)`, { source: 'run-model-turn' });
+    }
+  }
+  // ── TEXT-ONLY SEAT handed a vision transcript (ticket 8ab53d07, 2026-11-08): the
+  //    transcript is built ONCE per run and re-sent every step, but the SEAT can
+  //    change mid-run — every lead-failover lane (content filter, transient
+  //    429/5xx, deterministic invalid request, provider cooldown, unreachable
+  //    endpoint) swaps `provider` to the next candidate without touching the
+  //    messages. Attached images enter that array as image_url parts, so a swap
+  //    onto a text-only model made EVERY later turn an illegal request:
+  //      `coding agent turn failed: … HTTP 400 body: {"error":{"code":"1210",
+  //       "message":"messages.content.type is invalid, allowed values: ['text']"}}`
+  //    18 rows / 24 h, and the run still DIED — the size lane shrank a payload
+  //    whose size was never the problem, then gave up, because a 400 that names
+  //    no size and no recognised fingerprint has nowhere else to go.
+  //    Re-sending a shape the provider already told us is illegal is the exact
+  //    anti-pattern the system-first / cache-param / effort ladders exist to
+  //    avoid, so this is fixed at the ONE seam that knows the provider: the
+  //    images degrade to honest text placeholders (the same ruling chat-agent's
+  //    keyless-Edge branch and compaction.ts already take — never sliced, never
+  //    silently dropped) and the model is told it could not see them.
+  //    Never speculative on vision seats: `supportsVision === true` (or an
+  //    unset flag, which stays byte-identical) leaves the request untouched.
+  //    Kill switch: TEXT_ONLY_IMAGE_DOWNGRADE_DISABLED=1.
+  if (provider.supportsVision !== true && hasImageParts(wire) && !textOnlyImageDowngradeDisabled()) {
+    const downgraded = downgradeImagePartsForTextOnly(wire, { model: provider.model });
+    if (downgraded.downgraded > 0) {
+      wire = downgraded.messages;
+      imagePartsDowngraded = downgraded.downgraded;
+      // logHandled, not warn (the 6d4cebff / 5809b75f taxonomy): the downgrade REPAIRED
+      // the request — a designed recovery, so the warn+ transport never persists it as
+      // a sweep-filed "defect". The give-up path stays a real warn in agent.ts.
+      logHandled(`runModelTurn: ${provider.model} (${provider.label}) is text-only but the transcript carried ${downgraded.downgraded} image part(s) (a mid-run seat failover onto a vision-less model) — downgraded them to text placeholders and retrying rather than re-sending a request the provider rejects (TEXT_ONLY_IMAGE_DOWNGRADE_DISABLED=1 stops this).`, { source: 'run-model-turn' });
+      void import('../platform/loop-metrics.service')
+        .then((lm) => lm.recordLoopMetric({ kind: 'text_only_images_downgraded', meta: { outcome: 'downgrade_retry', model: provider.model, label: provider.label, images: downgraded.downgraded, ...(provider.spec ? { spec: provider.spec } : {}) } }))
+        .catch(() => { /* telemetry never breaks a turn */ });
     }
   }
   let payload: any = buildTurnPayload(provider, wire, tools);
@@ -1828,7 +1877,7 @@ export async function runModelTurn(
         ? `${c.reduce((n: number, p: any) => n + (p?.type === 'text' ? String(p.text ?? '').length : 0), 0)} imgs:${c.filter((p: any) => p?.type === 'image_url').length}`
         : String(String(c ?? '').length);
       const fp = sanitized.map((m: any) => `${m.role}${m.tool_calls ? `+tc${m.tool_calls.length}` : ''}${m.tool_call_id ? '(id)' : ''}:${sizeOf(m.content)}`).join(' ');
-      logger.warn(`runModelTurn 400 fingerprint [${provider.model}] tools=${tools?.length ?? 0}${systemFirstApplied ? ' (system-first merge APPLIED this turn)' : systemFirstLatched(provider) ? ' (this seat is system-first latched)' : ''}: ${fp.slice(0, 1500)}`, {
+      logger.warn(`runModelTurn 400 fingerprint [${provider.model}] tools=${tools?.length ?? 0}${systemFirstApplied ? ' (system-first merge APPLIED this turn)' : systemFirstLatched(provider) ? ' (this seat is system-first latched)' : ''}${imagePartsDowngraded ? ` (text-only seat: ${imagePartsDowngraded} image part(s) downgraded before send)` : ''}: ${fp.slice(0, 1500)}`, {
         model: provider.model,
         source: 'run-model-turn',
       });

@@ -155,6 +155,50 @@ describe('d634e874 — messages WITHOUT an emitter name are untouched', () => {
   });
 });
 
+describe('d634e874 — review defects 1 + 2: the bare bar must be MATCHABLE and never cross-emitter', () => {
+  // A double space ANYWHERE in the row is the 658ecf0e whitespace class: the
+  // fingerprint collapses it, so a run lifted from the fingerprint can miss the
+  // raw row entirely — an UNATTAINABLE bar, not a stricter one.
+  const RAW_DOUBLE_SEAT = 'pdf_ocr  seat: api-optimize-zai-glm-5.3-flash (llm-exampleorg (custom endpoint)) failed — timeout of 90000ms exceeded';
+  const RAW_DOUBLE_TAIL = 'pdf_ocr seat: api-optimize-zai-glm-5.3-flash (llm-exampleorg (custom endpoint)) failed  — timeout of 90000ms exceeded';
+  const FP = normalizeLogMessage(RAW_PDF);
+
+  it('DEFECT 1: a whitespace-variant row still yields a bar that MATCHES it', () => {
+    for (const rawRow of [RAW_DOUBLE_SEAT, RAW_DOUBLE_TAIL]) {
+      const bar = stableLiteralFragment(FP, rawRow);
+      expect(bar).toBeTruthy();
+      // The bar must occur in the very row it was derived from…
+      expect(rawRow.toLowerCase()).toContain(bar!.toLowerCase());
+      // …and still be emitter-scoped, never a cross-emitter tail.
+      expect(bar!.toLowerCase()).toMatch(/^pdf_ocr\s+seat:/);
+      expect(matches(bar!, RAW_VIS)).toBe(false);
+      expect(matches(bar!, RAW_CV)).toBe(false);
+    }
+  });
+
+  it('DEFECT 2: a same-role sibling collision yields NO bar, never an unscoped cross-emitter one', () => {
+    // `avoid` says "this candidate collides with a sibling" — for the scoped run
+    // the ONLY sound answer is no bar (the caller flags acceptanceMetricMissing).
+    // Returning the unscoped run here is how a cross-emitter bar re-entered.
+    const avoidScoped = (c: string) => /^pdf_ocr\s+seat:/i.test(c);
+    const bar = stableLiteralFragment(FP, RAW_DOUBLE_TAIL, avoidScoped);
+    expect(bar).toBe(null);
+    // Explicitly: whatever it returns must never match the unrelated classes.
+    if (bar) {
+      expect(matches(bar, RAW_VIS)).toBe(false);
+      expect(matches(bar, RAW_CV)).toBe(false);
+    }
+  });
+
+  it('DEFECT 2 companion: with no avoid, the scoped bar survives and stays self-only', () => {
+    const bar = stableLiteralFragment(FP, RAW_DOUBLE_TAIL);
+    expect(bar).toBeTruthy();
+    expect(RAW_DOUBLE_TAIL.toLowerCase()).toContain(bar!.toLowerCase());
+    expect(matches(bar!, RAW_VIS)).toBe(false);
+    expect(matches(bar!, RAW_CV)).toBe(false);
+  });
+});
+
 describe('d634e874 — read-time heal re-scopes an ALREADY-STORED coarse pattern', () => {
   const STORED = { probe: 'app_error_log_count', params: { level: 'warn', messagePattern: 'flash (llm-exampleorg (custom endpoint)) failed — timeout of', excludeLogClass: 'external' }, target: 2, operator: '<=', windowHours: 24 } as any;
   const FP = 'pdf_ocr seat: api-optimize-zai-glm-<n>-flash (llm-exampleorg (custom endpoint)) failed — timeout of <n>ms exceeded';

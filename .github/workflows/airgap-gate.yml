@@ -1,0 +1,803 @@
+name: Air-gap no-egress gate
+
+# THE PROOF THAT AN AIR-GAPPED INSTALL ACTUALLY WORKS (Enterprise Phase 3,
+# todo e1578987).
+#
+# WHAT THIS GATE IS FOR
+#   "It installs without internet" is a claim. This workflow is the measurement.
+#   It builds two real bundles from real published releases, installs one on a
+#   docker network that has NO GATEWAY (so egress is impossible, not merely
+#   absent), serves it over HTTP to the runner through a single dual-homed hop,
+#   creates the first admin, sends a first chat, upgrades to the second bundle
+#   and rolls back to the first — asserting at the end that ZERO images were
+#   pulled from any registry during the entire run.
+#
+# WHY THE DISPATCH-ONLY GATE, AGAIN
+#   This workflow has never executed. It is dispatched once by hand, observed,
+#   and only then may a schedule be added. The same rule the clean-room gate
+#   followed (and for the same reason: a gate nobody has seen run is a wish).
+#
+# WHY IT LIVES IN THE PRIVATE REPO
+#   Enterprise is a private distribution channel per the goal's delivery rule.
+#   It needs NO secrets — docker, node, helm and the public images only — so
+#   running it here costs nothing in credential exposure, and the private tree is
+#   where the Enterprise channel is defined.
+#
+# WHAT IT DOES NOT PROVE — stated here so nobody over-reads a green run
+#   * No real customer air-gap hardware is involved; the network is docker's
+#     `internal: true`, which has no gateway, so egress fails at layer 3 rather
+#     than being policy-blocked at a firewall. Structurally equivalent for our
+#     purposes, not identical to a customer's air gap.
+#   * The Kubernetes legs are STRUCTURAL (helm template + chart assertions), not
+#     a live cluster install. A k3d leg is a documented gap, not a passing test.
+#   * The coding-runner runtime pull (CODING_RUNNER_IMAGE, default node:20) is
+#     asserted ABSENT from this gate's flow only because no coding session runs
+#     here. In a real deployment the FIRST coding session pulls it. The bundle
+#     README records this as a known gap; do not read this gate as clearing it.
+
+on:
+  # DISPATCH-ONLY UNTIL PROVEN GREEN — deliberately no `schedule:` yet.
+  #
+  # ORDER OF OPERATIONS: ship -> dispatch once -> observe green -> THEN add the
+  # schedule. Do not add it before the first green run.
+  #
+  # WHY THERE IS ALSO A BRANCH-SCOPED `push:` TRIGGER (added 2026-11-07)
+  #   GitHub only exposes `workflow_dispatch` for a workflow that exists on the
+  #   DEFAULT branch. This gate was authored on a session branch, and landing it
+  #   on main is not available to this lane: `deploy.yml` fires on every push to
+  #   main and classifies a workflow file as RUNTIME, so merging this file would
+  #   trigger a production Cloud deploy — which this lane's constraints forbid.
+  #
+  #   A `push:` trigger carries no such requirement: a workflow runs on any
+  #   branch that contains it. So the gate is dispatched by pushing the branch,
+  #   and the filter below keeps it off main (where main is not listed) and off
+  #   every unrelated branch. Once the gate is green and an owner agrees to land
+  #   it, the push trigger can be narrowed to `airgap/**` or dropped entirely.
+  #
+  # PATHS FILTER, ADDED 2026-11-07 AFTER WASTING TWO RUNS (defect, run
+  # 42409209809 + 42410039110). With a branch-only filter this gate re-fired on
+  # EVERY push to the session branch — including a two-file docs/state fold — and
+  # each firing costs a ~16-minute build of two 2.7 GiB bundles before it can
+  # reach any assertion. Both of those runs were cancelled for exactly this
+  # reason: they could not have differed from the run already failing.
+  #
+  # Only a change that can actually alter the bundle or the proof may spend a
+  # run. Everything the gate builds or asserts is listed here; a docs-only or
+  # state-only push now dispatches NOTHING (use workflow_dispatch to force one).
+  push:
+    branches:
+      - 'airgap/**'
+      - 'digby/session-d8912c6c'
+    paths:
+      - 'scripts/airgap/**'
+      - '.github/workflows/airgap-gate.yml'
+      - 'charts/digby/**'
+      - 'docker-compose.airgap.yml'
+      - 'docker-compose.selfhost.published.yml'
+      - 'deploy/airgap/**'
+      - 'backend/scripts/airgap/**'
+      - 'selfhost.env.example'
+  workflow_dispatch:
+    inputs:
+      from_version:
+        description: 'Bundle version to install and roll back TO'
+        required: false
+        default: '1.0.2'
+        type: string
+      to_version:
+        description: 'Bundle version to UPGRADE to'
+        required: false
+        default: '1.0.3'
+        type: string
+
+concurrency:
+  group: airgap-gate-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  FROM_VERSION: ${{ inputs.from_version || '1.0.2' }}
+  TO_VERSION: ${{ inputs.to_version || '1.0.3' }}
+  COMPOSE: compose/docker-compose.airgap.yml
+  GATE_PORT: '18080'
+  # The one address SELFHOST_ADMIN_EMAIL names, so the account L3 registers is
+  # the account the product promotes — the documented first-admin path and the
+  # only one the backend implements (see L3 and the "Seed .env" step).
+  GATE_ADMIN_EMAIL: 'airgap-admin@example.invalid'
+  # The request timeout for in-container egress probes. A hang is the failure
+  # mode on an internal network that still has a DNS forwarder, so every probe is
+  # bounded and must FAIL (not time out silently) to pass.
+  PROBE_TIMEOUT: '5'
+
+jobs:
+  no-egress:
+    name: install · admin · chat · upgrade · rollback with no egress
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Preflight
+        run: |
+          set -euo pipefail
+          docker --version
+          docker compose version >/dev/null 2>&1 || { echo "::error::compose v2 missing"; exit 1; }
+          node --version
+          helm version --short || { echo "::error::helm missing on runner"; exit 1; }
+          df -h / | tail -1
+          # DISK BUDGET (defect, run 42403196768). This runner is GitHub-hosted and
+          # FRESH each run (runs-on: ubuntu-latest), so nothing is inherited — but
+          # its root is a stock image with only ~15 GiB free, and that is the hard
+          # ceiling. At peak the gate holds two extracted bundles (~2.8 GiB of images
+          # each) plus the docker image store. On run 42403196768 the daemon hit
+          # ENOSPC while writing its OWN diag log, which destroyed the job log: every
+          # unstarted leg showed as "skipped" and the failure was unreadable. Fail
+          # HERE, legibly, and leave headroom instead of discovering it mid-load.
+          FREE_MIB=$(df -m / | awk 'NR==2{print $4}')
+          echo "free disk: ${FREE_MIB} MiB"
+          NEED_MIB=12000
+          if [ "$FREE_MIB" -lt "$NEED_MIB" ]; then
+            echo "::error::only ${FREE_MIB} MiB free, need ${NEED_MIB} MiB for two bundles + image store; reclaim the runner before dispatching"
+            exit 1
+          fi
+          # The gate is the only place these scripts ever execute, so assert them.
+          for f in scripts/airgap/build-bundle.sh scripts/airgap/load-images.sh \
+                   scripts/airgap/verify-bundle.sh scripts/airgap/upgrade.sh \
+                   scripts/airgap/rollback.sh; do
+            [ -x "$f" ] || { echo "::error::$f missing or not executable"; exit 1; }
+          done
+          echo "PREFLIGHT OK"
+
+      # ── Build the two bundles ──────────────────────────────────────────────
+      # Real bundles from REAL published releases. A single fake bundle would let
+      # upgrade/rollback pass without ever changing a digest, which is exactly the
+      # assertion that matters.
+      - name: Build bundle A (from_version)
+        run: |
+          set -euo pipefail
+          bash scripts/airgap/build-bundle.sh --version "$FROM_VERSION" --out "$RUNNER_TEMP/bA"
+          ls -la "$RUNNER_TEMP/bA"
+
+      - name: Build bundle B (to_version)
+        run: |
+          set -euo pipefail
+          # Drop the docker image store first: build-bundle.sh prunes it itself
+          # before packing, but bundle A's tarball is still on disk and the runner
+          # is the binding constraint (ENOSPC killed run 42399677579).
+          docker image prune -af >/dev/null 2>&1 || true
+          df -h / | tail -1
+          bash scripts/airgap/build-bundle.sh --version "$TO_VERSION" --out "$RUNNER_TEMP/bB"
+          ls -la "$RUNNER_TEMP/bB"
+          df -h / | tail -1
+
+      - name: Verify both bundles (the customer's first step)
+        run: |
+          set -euo pipefail
+          # Verify the ARTIFACT THE CUSTOMER RECEIVES — the .tar.gz — not the
+          # build directory. Since the ENOSPC fix (run 42401687261) the builder
+          # reclaims its staging tree before returning, so $RUNNER_TEMP/bA holds
+          # only the tarball and verifying the directory found no manifest.json
+          # and reported a perfectly good bundle as REJECTED.
+          for d in bA bB; do
+            echo "=== verify $d ==="
+            T=$(ls "$RUNNER_TEMP/$d"/*.tar.gz)
+            bash scripts/airgap/verify-bundle.sh "$T"
+          done
+          echo "VERIFY OK — both bundles pass the transfer/shape gate"
+
+      - name: Publish bundle numbers (premises for this gate)
+        run: |
+          set -euo pipefail
+          for d in bA bB; do
+            T=$(ls "$RUNNER_TEMP/$d"/*.tar.gz)
+            # The manifest lives INSIDE the tarball (the build dir is reclaimed).
+            M="$RUNNER_TEMP/$d/manifest.json"
+            tar -xzOf "$T" ./manifest.json > "$M"
+            node -e '
+              const m=require(process.argv[1]);
+              console.log(`BUNDLE ${m.bundleVersion} images=${m.images.length} files=${Object.keys(m.files).length}`);
+            ' "$M"
+            echo "ARCHIVE $(basename "$T") $(( $(stat -c %s "$T") / 1024 / 1024 )) MiB"
+          done
+
+      # ── Install bundle A on a network with no gateway ──────────────────────
+      - name: Extract bundle A and stage the no-egress compose
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/install"
+          mkdir -p "$DIR"
+          tar -xzf "$RUNNER_TEMP"/bA/*.tar.gz -C "$DIR"
+          # The tarball is pure ballast once extracted: every byte of it is now on
+          # disk here, and `docker load` will put it in the store again. Reclaiming
+          # it is worth 2.7 GiB on a runner that had only 15 GiB free (run
+          # 42403196768 died at the load step with `No space left on device` on the
+          # runner's OWN diag log — which destroyed the job log, so the failure was
+          # unreadable). Verify and the manifest read already consumed this file.
+          rm -f "$RUNNER_TEMP"/bA/*.tar.gz
+          df -h / | tail -1
+          node scripts/airgap/gate-override.mjs --compose "$DIR/$COMPOSE" --out "$DIR/gate-override.yml"
+          echo "=== override ==="
+          sed -n '1,20p' "$DIR/gate-override.yml"
+          # Prove the override covers EVERY service — a forgotten one lands on the
+          # default bridge (which has a gateway) and the gate would stop proving.
+          SVC=$(node -e '
+            const t=require("fs").readFileSync(process.argv[1],"utf8");
+            let on=false,n=[];
+            for(const l of t.split("\n")){
+              if(/^services:\s*$/.test(l)){on=true;continue}
+              if(on&&/^[a-zA-Z_]/.test(l)&&!/^services:/.test(l))break;
+              const m=on&&l.match(/^ {2}([a-z][a-z0-9_-]*):\s*$/); if(m)n.push(m[1]);
+            }
+            console.log(n.join(" "));
+          ' "$DIR/$COMPOSE")
+          OVC=$(grep -cE '^  [a-z][a-z0-9_-]*:$' "$DIR/gate-override.yml")
+          echo "compose services: $SVC"
+          echo "override entries: $OVC"
+          for s in $SVC; do grep -qx "  $s:" "$DIR/gate-override.yml" || { echo "::error::override missing service $s"; exit 1; }; done
+          echo "OVERRIDE COVERS ALL $OVC SERVICES"
+
+      - name: Seed .env (secrets generated locally, never shipped)
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/install"
+          cp "$DIR/selfhost.env.example" "$DIR/.env"
+          node -e '
+            const fs=require("fs"),crypto=require("crypto");
+            const p=process.argv[1];
+            let s=fs.readFileSync(p,"utf8");
+            for(const k of ["JWT_SECRET","JWT_REFRESH_SECRET"]){
+              const v=crypto.randomBytes(32).toString("hex");
+              const re=new RegExp("^"+k+"=.*$","m");
+              s=re.test(s)?s.replace(re,k+"="+v):s+`\n${k}=${v}\n`;
+            }
+            s=s.replace(/^SELFHOST_BIND_ADDR=.*$/m,"SELFHOST_BIND_ADDR=127.0.0.1");
+            if(!/^SELFHOST_BIND_ADDR=/m.test(s)) s+="\nSELFHOST_BIND_ADDR=127.0.0.1\n";
+            s=s.replace(/^SELFHOST_PORT=.*$/m,"SELFHOST_PORT='"$GATE_PORT"'");
+            if(!/^SELFHOST_PORT=/m.test(s)) s+="\nSELFHOST_PORT='"$GATE_PORT"'\n";
+            // FIRST ADMIN (gate run 42427686152). The product has NO
+            // "first account wins" promotion: auth.service.ts grants ADMIN at
+            // signup ONLY to the address in SELFHOST_ADMIN_EMAIL, and
+            // docs/SELF_HOST.md documents exactly that. Seeding it here is what
+            // makes the L3 role==ADMIN assertion a real one instead of a false
+            // one, and it must happen BEFORE "up -d" because the backend reads
+            // it from its container env at start.
+            // NOTE: no apostrophes below — this text lives inside a bash
+            // single-quoted string, and one would terminate it (the exact
+            // defect class W1 in workflow-shell-syntax.test.ts guards).
+            s=s.replace(/^SELFHOST_ADMIN_EMAIL=.*$/m,"SELFHOST_ADMIN_EMAIL='"$GATE_ADMIN_EMAIL"'");
+            if(!/^SELFHOST_ADMIN_EMAIL=/m.test(s)) s+="\nSELFHOST_ADMIN_EMAIL='"$GATE_ADMIN_EMAIL"'\n";
+            fs.writeFileSync(p,s);
+          ' "$DIR/.env"
+          grep -cE '^JWT_SECRET=[0-9a-f]{64}$' "$DIR/.env"
+          grep -cE '^SELFHOST_PORT=' "$DIR/.env"
+          # Fail HERE, by name, if the admin email did not land — a silent miss
+          # would resurface 5 legs later as an unadministrable instance.
+          grep -qxE "SELFHOST_ADMIN_EMAIL=$GATE_ADMIN_EMAIL" "$DIR/.env" \
+            || { echo "::error::SELFHOST_ADMIN_EMAIL did not land in .env"; exit 1; }
+          echo "ENV SEEDED"
+
+      - name: Start the image-pull event recorder BEFORE any docker load
+        run: |
+          set -euo pipefail
+          # This is the assertion that makes "no egress" measurable rather than
+          # asserted: any registry pull, anywhere in the run, lands in this file.
+          # Start it FIRST so a pull during `docker load` or `compose up` cannot
+          # slip past a recorder started later.
+          : > "$RUNNER_TEMP/pulls.jsonl"
+          nohup docker events --filter type=image --filter event=pull --format '{{json .}}' \
+            > "$RUNNER_TEMP/pulls.jsonl" 2>"$RUNNER_TEMP/pulls.err" &
+          echo $! > "$RUNNER_TEMP/pulls.pid"
+          sleep 2
+          kill -0 "$(cat "$RUNNER_TEMP/pulls.pid")" && echo "RECORDER RUNNING"
+
+      - name: Load images from the bundle (customer script, no registry)
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/install"
+          bash "$DIR/load-images.sh" "$DIR"
+          # The image archive is now IN the docker store, so its extracted copy is
+          # pure ballast — 2.8 GiB per bundle, and this gate holds two bundles plus
+          # the store on a ~14 GiB runner. Deleting it here is what keeps the run
+          # from dying on ENOSPC (run 42399677579 got through the build and then
+          # ran out of disk packing the tarball).
+          du -sh "$DIR/images/all-images.tar" || true
+          rm -f "$DIR/images/all-images.tar"
+          df -h / | tail -1
+          echo "LOAD OK"
+
+      - name: Start the stack on the internal network
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/install"
+          cd "$DIR"
+          # --pull never: compose must refuse to reach a registry, not merely fail
+          # to. If an image were missing this errors by NAME, which is the
+          # behaviour an air-gapped customer needs.
+          docker compose --env-file .env -f "$COMPOSE" -f gate-override.yml up -d --pull never
+          docker compose --env-file .env -f "$COMPOSE" -f gate-override.yml ps
+
+      - name: L0 coverage — every compose image is present locally
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/install"
+          MISS=0
+          while read -r ref; do
+            [ -n "$ref" ] || continue
+            docker image inspect "$ref" >/dev/null 2>&1 || { echo "::error::missing image $ref"; MISS=$((MISS+1)); }
+          done < "$DIR/image-refs.txt"
+          [ "$MISS" = 0 ] || { echo "::error::$MISS images absent"; exit 1; }
+          # OPTION A (gate run 42405267592): a NAME resolving is only half the
+          # proof — it is what a digest-ref bundle could never do at all. The
+          # other half is that the bytes are the released bytes, checked against
+          # the content id the bundle recorded. RepoDigests cannot be used here:
+          # it is registry metadata that docker save never carries.
+          node -e '
+          const fs=require("fs"),cp=require("child_process");
+          const lock=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
+          const bad=[];
+          for(const [svc,e] of Object.entries(lock.images||{})){
+            const ref=`${e.repository}:${e.tag}`;
+            let id="";
+            try{ id=cp.execFileSync("docker",["image","inspect",ref,"--format","{{.Id}}"],{encoding:"utf8",stdio:["ignore","pipe","ignore"]}).trim(); }
+            catch{ bad.push(`${svc}: ${ref} missing`); continue; }
+            if(e.id && id!==e.id) bad.push(`${svc}: content ${id.slice(0,19)} != ${String(e.id).slice(0,19)}`);
+          }
+          if(bad.length){ for(const b of bad) console.log("::error::"+b); process.exit(1); }
+          console.log(`L0 content check OK — ${Object.keys(lock.images||{}).length} images match their recorded content ids`);
+          ' "$DIR/images.json"
+          echo "L0 PASS — every bundle image resolves locally by name AND recorded content"
+
+      - name: L1 egress is DEAD from inside the app network
+        run: |
+          set -euo pipefail
+          # EVERY network attached to backend must be `Internal: true`.
+          #
+          # WHY EVERY ONE, NOT JUST THE FIRST (gate run 42421237490): the template
+          # ranges over a Go MAP, whose order is randomized, so `| head -1` picked
+          # an arbitrary network. A container dual-homed on an internal net AND a
+          # bridge would then pass or fail on a coin flip — which is exactly the
+          # shape the pre-fix override produced (it added `int` but left the
+          # service on the base `digby-network` bridge).
+          #
+          # WHY THE GATEWAY FIELD IS NOT THE SIGNAL (gate run 42423493009, measured):
+          # `internal: true` does NOT mean an empty IPAM gateway. Docker assigns the
+          # bridge its gateway address either way; the log from that run shows
+          #
+          #   digby-selfhost_digby-network internal=true gateway='172.19.0.1'
+          #   digby-selfhost_int            internal=true gateway='172.20.0.1'
+          #
+          # on a CORRECT, fully-internal config. Asserting `-z "$GW"` therefore
+          # rejected a deployment that was right — a check that can only pass when
+          # the thing it checks is broken. Isolation on an internal network comes
+          # from the flag plus the absent NAT/forwarding rules, so `Internal` is the
+          # structural property to assert, and L1b/L1c below are the functional
+          # proof that no egress actually works.
+          NETS=$(docker inspect digby-backend --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}')
+          [ -n "$NETS" ] || { echo "::error::backend is attached to no network at all"; exit 1; }
+          echo "backend networks:"; echo "$NETS" | sed 's/^/  - /'
+          BAD=0
+          while IFS= read -r NET; do
+            [ -n "$NET" ] || continue
+            INT=$(docker network inspect "$NET" --format '{{.Internal}}')
+            echo "  $NET internal=$INT"
+            [ "$INT" = "true" ] || BAD=$((BAD+1))
+          done <<< "$NETS"
+          [ "$BAD" = 0 ] || { echo "::error::$BAD network(s) attached to backend are NOT internal — an egress path exists"; exit 1; }
+          echo "L1a PASS — every network attached to backend is internal"
+
+          # DNS must fail to resolve. On an internal network with no forwarder this
+          # is a real resolution failure, not a timeout flake.
+          if docker exec digby-backend sh -c "getent hosts ghcr.io" 2>/dev/null; then
+            echo "::error::DNS RESOLVED ghcr.io from the app network — egress path exists"; exit 1
+          fi
+          echo "L1b PASS — ghcr.io does not resolve inside the app network"
+
+          # Connecting must fail too (belt and braces: a cached IP would defeat
+          # the DNS assertion above).
+          if docker exec digby-backend sh -c "wget -T$PROBE_TIMEOUT -qO- https://ghcr.io/v2/ >/dev/null 2>&1"; then
+            echo "::error::an outbound HTTPS connection to ghcr.io SUCCEEDED"; exit 1
+          fi
+          echo "L1c PASS — an outbound connection to ghcr.io fails"
+          echo "L1 PASS — egress is dead from inside the app"
+
+      - name: L2 health through Caddy (the single dual-homed hop)
+        run: |
+          set -euo pipefail
+          BASE="http://127.0.0.1:$GATE_PORT"
+          for i in $(seq 1 60); do
+            if curl -fsS "$BASE/api/health" 2>/dev/null | grep -q '"healthy"'; then
+              echo "L2 PASS — healthy through Caddy at $BASE"
+              curl -fsS "$BASE/api/health" | head -c 400; echo
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "--- diagnostics ---" >&2
+          DIR="$RUNNER_TEMP/install"
+          cd "$DIR"
+          docker compose --env-file .env -f "$COMPOSE" -f gate-override.yml ps >&2 || true
+          docker compose --env-file .env -f "$COMPOSE" -f gate-override.yml logs --no-color --tail=120 migrate backend caddy >&2 || true
+          echo "::error::stack never became healthy"
+          exit 1
+
+      - name: L3 first-run admin (signup + bootstrap)
+        run: |
+          set -euo pipefail
+          BASE="http://127.0.0.1:$GATE_PORT"
+          # MUST be the same address seeded into SELFHOST_ADMIN_EMAIL — that is
+          # the whole point of the leg: prove the DOCUMENTED first-admin path
+          # (docs/SELF_HOST.md) works on an air-gapped install. Hardcoding a
+          # second literal here would let the two drift and silently turn this
+          # back into an assertion the product never promised.
+          EMAIL="$GATE_ADMIN_EMAIL"
+          PASS="AirgapGate!$(openssl rand -hex 8)"
+          echo "::add-mask::$PASS"
+          BODY=$(node -e 'console.log(JSON.stringify({email:process.argv[1],password:process.argv[2],name:"Airgap Admin"}))' "$EMAIL" "$PASS")
+          CODE=$(curl -sS -o "$RUNNER_TEMP/reg.json" -w '%{http_code}' -X POST "$BASE/api/auth/register" \
+                 -H 'Content-Type: application/json' -d "$BODY")
+          echo "register HTTP $CODE"
+          [ "$CODE" = "201" ] || { cat "$RUNNER_TEMP/reg.json"; echo "::error::register returned $CODE"; exit 1; }
+          ROLE=$(node -e 'console.log(require(process.argv[1]).data.user.role)' "$RUNNER_TEMP/reg.json")
+          [ "$ROLE" = "ADMIN" ] || { echo "::error::first user role is $ROLE, expected ADMIN"; exit 1; }
+          echo "L3 PASS — first account created and is ADMIN"
+
+          LOGIN=$(node -e 'console.log(JSON.stringify({email:process.argv[1],password:process.argv[2]}))' "$EMAIL" "$PASS")
+          LCODE=$(curl -sS -o "$RUNNER_TEMP/login.json" -w '%{http_code}' -X POST "$BASE/api/auth/login" \
+                  -H 'Content-Type: application/json' -d "$LOGIN")
+          [ "$LCODE" = "200" ] || { cat "$RUNNER_TEMP/login.json"; echo "::error::login returned $LCODE"; exit 1; }
+          TOKEN=$(node -e 'console.log(require(process.argv[1]).data.accessToken||"")' "$RUNNER_TEMP/login.json")
+          [ -n "$TOKEN" ] || { echo "::error::no access token"; exit 1; }
+          echo "::add-mask::$TOKEN"
+          {
+            echo "ADMIN_EMAIL=$EMAIL"
+            echo "ADMIN_PASS=$PASS"
+            echo "ADMIN_TOKEN=$TOKEN"
+          } >> "$GITHUB_ENV"
+          echo "L3b PASS — login works and yields a token"
+
+      # ── The stub model endpoint, run from an image the bundle already has ───
+      # Deliberately NOT node:20-alpine: on an air-gapped host an image that is
+      # not in the bundle cannot be pulled, so the harness must add ZERO images.
+      - name: L4 stub OpenAI endpoint (from the backend image itself)
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/install"
+          # Pick the network DETERMINISTICALLY: the stub must share the internal
+          # network backend is on. The old `head -1` ranged over a Go map, so the
+          # pick was random — and once backend is internal-only, landing the stub
+          # on any other network makes it unreachable and fails L4 for no real
+          # reason. Prefer the internal network.
+          #
+          # MATCH THE PREFIXED NAME (gate run 42429773720). compose namespaces
+          # every network with the project name, so the network is
+          # `digby-selfhost_int`, never `int`. The old `grep -x "int"` therefore
+          # NEVER matched and the pick silently degraded to `head -1` — the
+          # dual-homed network, i.e. exactly the wrong one. The run's own log
+          # shows it: "stub will join: digby-selfhost_digby-network".
+          ALL=$(docker inspect digby-backend --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}')
+          NET=$(echo "$ALL" | grep -E '(^|[_-])int$' || echo "$ALL" | head -1)
+          echo "stub will join: $NET (backend on: $(echo "$ALL" | tr "\n" " "))"
+          case "$NET" in
+            *int) : ;;
+            *) echo "::warning::no internal network found; stub joins $NET" ;;
+          esac
+          cat > "$RUNNER_TEMP/stub.mjs" <<'STUB'
+          // A minimal OpenAI-compatible server with a FIXED answer, split across
+          // two SSE deltas on purpose: a client that only reads the first delta
+          // (or greps for the whole marker in one chunk) must FAIL. That defect
+          // cost the clean-room gate two red runs.
+          import { createServer } from 'node:http';
+          const ANSWER = 'AIRGAP_STUB_OK';
+          const mid = Math.floor(ANSWER.length / 2);
+          const server = createServer((req, res) => {
+            if (req.url?.startsWith('/v1/models')) {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ object: 'list', data: [{ id: 'airgap-stub', object: 'model' }] }));
+              return;
+            }
+            if (req.url?.startsWith('/v1/chat/completions')) {
+              res.writeHead(200, {
+                'Content-Type': 'text/event-stream',
+                'Cache-Control': 'no-cache',
+                Connection: 'keep-alive',
+              });
+              const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+              send({ id: 'c1', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', content: ANSWER.slice(0, mid) } }] });
+              setTimeout(() => {
+                send({ id: 'c1', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: ANSWER.slice(mid) }, finish_reason: 'stop' }] });
+                res.write('data: [DONE]\n\n');
+                res.end();
+              }, 150);
+              return;
+            }
+            res.writeHead(404); res.end();
+          });
+          server.listen(8899, '0.0.0.0', () => console.log('airgap stub on 8899'));
+          STUB
+          # DERIVE the backend image ref from the RUNNING container, never name
+          # it (gate run 42429773720). `docker image inspect digby-backend`
+          # implies the tag `digby-backend:latest`, which no bundle ever loads —
+          # the refs are repo-qualified (`ghcr.io/canada-quant/digby-backend:…`),
+          # so that line failed with "No such image: digby-backend:latest".
+          # `.Config.Image` is the ref the container was actually created from,
+          # so it is correct by construction and needs no tag literal here.
+          # NEVER use .RepoDigests to get a runnable ref: this gate already
+          # proved that a docker-loaded image carries NO RepoDigests (that is
+          # the whole Option A finding), so index [0] would be empty.
+          REF=$(docker inspect digby-backend --format '{{.Config.Image}}')
+          [ -n "$REF" ] || { echo "::error::could not read the backend image ref"; exit 1; }
+          echo "stub runs the backend image: $REF"
+          docker run -d --name airgap-stub --network "$NET" \
+            -v "$RUNNER_TEMP/stub.mjs:/app/stub.mjs:ro" \
+            --entrypoint node "$REF" /app/stub.mjs
+          for i in $(seq 1 20); do
+            if docker exec digby-backend sh -c "wget -T3 -qO- http://airgap-stub:8899/v1/models >/dev/null 2>&1"; then
+              echo "L4 PASS — air-gapped stub reachable from backend (zero extra images)"
+              exit 0
+            fi
+            sleep 3
+          done
+          docker logs airgap-stub || true
+          echo "::error::stub never became reachable"
+          exit 1
+
+      - name: L5 model config (endpoint + lead seat, read back)
+        run: |
+          set -euo pipefail
+          BASE="http://127.0.0.1:$GATE_PORT"
+          AUTH="Authorization: Bearer $ADMIN_TOKEN"
+          # `models` is an array of OBJECTS (endpointModelSchema in
+          # model-endpoints.validation.ts:12), NOT an array of model-id strings.
+          # Sending ["airgap-stub"] was rejected 400 with
+          #   path body.models[0]: "expected object, received string"
+          # (gate run 42432895810). Each entry needs at least `id`.
+          echo "{\"label\":\"airgapstub\",\"providerShape\":\"openai_chat\",\"baseUrl\":\"http://airgap-stub:8899/v1\",\"apiKey\":\"not-needed\",\"models\":[{\"id\":\"airgap-stub\"}]}" > "$RUNNER_TEMP/ep.json"
+          ECODE=$(curl -sS -o "$RUNNER_TEMP/ep.out" -w '%{http_code}' -X POST "$BASE/api/crossmodel/admin/model-endpoints" \
+                  -H "$AUTH" -H 'Content-Type: application/json' -d @"$RUNNER_TEMP/ep.json")
+          echo "endpoint HTTP $ECODE"
+          grep -qE '200|201' <<<"$ECODE" || { cat "$RUNNER_TEMP/ep.out"; echo "::error::endpoint create returned $ECODE"; exit 1; }
+
+          SCODE=$(curl -sS -o "$RUNNER_TEMP/seat.out" -w '%{http_code}' -X PUT "$BASE/api/crossmodel/admin/model-roles" \
+                  -H "$AUTH" -H 'Content-Type: application/json' \
+                  -d '{"roles":{"chat_orchestrator":"airgapstub:airgap-stub"}}')
+          echo "seat HTTP $SCODE"
+          grep -qE '200' <<<"$SCODE" || { cat "$RUNNER_TEMP/seat.out"; echo "::error::seat assign returned $SCODE"; exit 1; }
+
+          # READ BACK — a write-only check proves nothing (clean-room lesson).
+          curl -sS "$BASE/api/crossmodel/admin/model-roles" -H "$AUTH" -o "$RUNNER_TEMP/roles.json"
+          node -e '
+            const j=require(process.argv[1]);
+            const row=(j.data.roles||[]).find(r=>r.key==="chat_orchestrator");
+            if(!row){console.error("no chat_orchestrator row");process.exit(1)}
+            const eff=String(row.effective||"");
+            if(!eff.includes("airgap-stub")){console.error("effective="+eff);process.exit(1)}
+            if(row.resolves!==true){console.error("resolves="+row.resolves);process.exit(1)}
+            console.log("L5 PASS — lead seat effective="+eff+" resolves="+row.resolves);
+          ' "$RUNNER_TEMP/roles.json"
+
+      - name: L6 first chat (SSE, marker split across deltas)
+        run: |
+          set -euo pipefail
+          BASE="http://127.0.0.1:$GATE_PORT"
+          AUTH="Authorization: Bearer $ADMIN_TOKEN"
+          CCODE=$(curl -sS -o "$RUNNER_TEMP/chat.json" -w '%{http_code}' -X POST "$BASE/api/crossmodel/chats" \
+                  -H "$AUTH" -H 'Content-Type: application/json' -d '{"title":"airgap gate"}')
+          echo "chat create HTTP $CCODE"
+          grep -qE '200|201' <<<"$CCODE" || { cat "$RUNNER_TEMP/chat.json"; echo "::error::chat create returned $CCODE"; exit 1; }
+          CHAT=$(node -e 'const j=require(process.argv[1]);console.log(j.data?.id||j.data?.chat?.id||"")' "$RUNNER_TEMP/chat.json")
+          [ -n "$CHAT" ] || { cat "$RUNNER_TEMP/chat.json"; echo "::error::no chat id"; exit 1; }
+          echo "chat id $CHAT"
+
+          # The SEND endpoint is /stream with query params — NOT /chats/:id/stream.
+          # That exact mistake cost the clean-room gate a red run (#2701).
+          curl -N --max-time 300 -sS \
+            "$BASE/api/crossmodel/stream?chatId=$CHAT&message=hello&mode=single_thinking" \
+            -H "$AUTH" > "$RUNNER_TEMP/sse.txt" || true
+          WC=$(wc -c < "$RUNNER_TEMP/sse.txt")
+          echo "sse bytes: $WC"
+          [ "$WC" -gt 0 ] || { echo "::error::empty SSE stream"; exit 1; }
+          # Rebuild the answer by concatenating content across deltas — a raw grep
+          # cannot match a marker deliberately split in two.
+          # THE APP'S ENVELOPE IS NOT OpenAI'S (gate run 42434797315).
+          # This parser used to read ONLY the OpenAI shape
+          # (`choices[0].delta.content`). The app streams its own envelope:
+          #   data: {"type":"chunk","data":{"content":"AIRGAP_STUB_OK"}}
+          # so the marker was present in the stream and the leg still failed
+          # with "the answer does not contain the stub marker". The product was
+          # right and the harness was wrong — that run's own `complete` frame
+          # carried response:"AIRGAP_STUB_OK" and modelUsed:"airgapstub:airgap-stub".
+          # Accept BOTH shapes, and skip `: heartbeat` comment frames.
+          sed -n 's/^data: //p' "$RUNNER_TEMP/sse.txt" \
+            | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let out="";for(const raw of s.split("\n")){const t=raw.trim();if(!t||t==="[DONE]"||t.startsWith(":"))continue;let j;try{j=JSON.parse(t)}catch{continue}if(j&&j.type==="chunk"&&j.data&&typeof j.data.content==="string"){out+=j.data.content;continue}const c=j?.choices?.[0]?.delta?.content;if(typeof c==="string")out+=c}process.stdout.write(out)})' \
+            > "$RUNNER_TEMP/answer.txt"
+          cat "$RUNNER_TEMP/answer.txt"; echo
+          grep -q 'AIRGAP_STUB_OK' "$RUNNER_TEMP/answer.txt" \
+            || { echo "::error::the answer does not contain the stub marker"; head -30 "$RUNNER_TEMP/sse.txt"; exit 1; }
+          echo "L6 PASS — first chat answered by the air-gapped stub"
+          curl -fsS "$BASE/api/health" -o "$RUNNER_TEMP/health-A.json"
+          node -e 'console.log("revision-A="+(require(process.argv[1]).revision||"unknown"))' "$RUNNER_TEMP/health-A.json"
+
+      # ── UPGRADE to bundle B, still no egress ───────────────────────────────
+      - name: L7 upgrade to bundle B (no registry contact)
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/install"
+          mkdir -p "$RUNNER_TEMP/installB"
+          tar -xzf "$RUNNER_TEMP"/bB/*.tar.gz -C "$RUNNER_TEMP/installB"
+          # Same ballast as bundle A: the tarball is fully extracted, and the
+          # rollback leg does NOT need it (bundle A's digests are already in the
+          # local store — that additivity IS the rollback claim). Holding both
+          # tarballs at once is what exhausted the runner (run 42403196768).
+          rm -f "$RUNNER_TEMP"/bB/*.tar.gz
+          df -h / | tail -1
+          B="$RUNNER_TEMP/installB"
+          cp "$DIR/.env" "$B/.env"
+          cp "$DIR/gate-override.yml" "$B/gate-override.yml"
+          bash "$B/load-images.sh" "$B"
+          cd "$B"
+          docker compose --env-file .env -f "$COMPOSE" -f gate-override.yml up -d --pull never --remove-orphans
+          BASE="http://127.0.0.1:$GATE_PORT"
+          for i in $(seq 1 60); do
+            if curl -fsS "$BASE/api/health" 2>/dev/null | grep -q '"healthy"'; then break; fi
+            [ "$i" = "60" ] && { docker compose --env-file .env -f "$COMPOSE" -f gate-override.yml logs --no-color --tail=100 backend >&2 || true; echo "::error::bundle B never became healthy"; exit 1; }
+            sleep 15
+          done
+          curl -fsS "$BASE/api/health" -o "$RUNNER_TEMP/health-B.json"
+          REV_A=$(node -e 'console.log(require(process.argv[1]).revision||"unknown")' "$RUNNER_TEMP/health-A.json")
+          REV_B=$(node -e 'console.log(require(process.argv[1]).revision||"unknown")' "$RUNNER_TEMP/health-B.json")
+          echo "revision A=$REV_A  B=$REV_B"
+          # The revision is the image's own DEPLOY_SHA label surfaced by /health,
+          # so a changed revision proves a DIFFERENT IMAGE is actually serving —
+          # not merely that a command exited 0.
+          [ "$REV_A" != "$REV_B" ] || { echo "::error::revision did not change across the upgrade ($REV_A)"; exit 1; }
+          # Data survived the upgrade: the pre-upgrade account still logs in.
+          LCODE=$(curl -sS -o "$RUNNER_TEMP/login-b.json" -w '%{http_code}' -X POST "$BASE/api/auth/login" \
+                  -H 'Content-Type: application/json' \
+                  -d "$(node -e 'console.log(JSON.stringify({email:process.argv[1],password:process.argv[2]}))' "$ADMIN_EMAIL" "$ADMIN_PASS")")
+          [ "$LCODE" = "200" ] || { cat "$RUNNER_TEMP/login-b.json"; echo "::error::pre-upgrade account cannot log in after upgrade ($LCODE)"; exit 1; }
+          echo "L7 PASS — upgraded $FROM_VERSION -> $TO_VERSION, revision $REV_A -> $REV_B, data intact"
+          echo "REV_A=$REV_A" >> "$GITHUB_ENV"
+          echo "REV_B=$REV_B" >> "$GITHUB_ENV"
+
+      # ── ROLLBACK to bundle A ───────────────────────────────────────────────
+      - name: L8 rollback to bundle A
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/install"
+          cd "$DIR"
+          # No transfer and no registry: bundle A's images are STILL in the local
+          # daemon because docker load is additive. That is the design claim.
+          docker image inspect $(head -1 "$DIR/image-refs.txt") >/dev/null 2>&1 \
+            || { echo "::error::bundle A images were evicted — rollback would need the network"; exit 1; }
+          docker compose --env-file .env -f "$COMPOSE" -f gate-override.yml up -d --pull never --remove-orphans
+          BASE="http://127.0.0.1:$GATE_PORT"
+          for i in $(seq 1 60); do
+            if curl -fsS "$BASE/api/health" 2>/dev/null | grep -q '"healthy"'; then break; fi
+            [ "$i" = "60" ] && { echo "::error::rollback never became healthy"; docker compose --env-file .env -f "$COMPOSE" -f gate-override.yml logs --no-color --tail=100 backend >&2 || true; exit 1; }
+            sleep 15
+          done
+          curl -fsS "$BASE/api/health" -o "$RUNNER_TEMP/health-C.json"
+          REV_C=$(node -e 'console.log(require(process.argv[1]).revision||"unknown")' "$RUNNER_TEMP/health-C.json")
+          echo "revision after rollback=$REV_C (expected $REV_A)"
+          [ "$REV_C" = "$REV_A" ] || { echo "::error::rollback did not restore the bundle-A revision"; exit 1; }
+          LCODE=$(curl -sS -o "$RUNNER_TEMP/login-c.json" -w '%{http_code}' -X POST "$BASE/api/auth/login" \
+                  -H 'Content-Type: application/json' \
+                  -d "$(node -e 'console.log(JSON.stringify({email:process.argv[1],password:process.argv[2]}))' "$ADMIN_EMAIL" "$ADMIN_PASS")")
+          [ "$LCODE" = "200" ] || { cat "$RUNNER_TEMP/login-c.json"; echo "::error::account cannot log in after rollback ($LCODE)"; exit 1; }
+          echo "L8 PASS — rolled back to $FROM_VERSION, revision restored, data intact"
+
+      # ── Kubernetes: STRUCTURAL, not a live cluster (documented gap) ────────
+      - name: L9 chart is air-gap safe (structural — no live cluster)
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/install"
+          V="$DIR/compose/values.airgap.yaml"
+          CHART=$(ls "$DIR"/chart/*.tgz)
+          helm lint "$CHART" -f "$V"
+          helm template gate "$CHART" -f "$V" --set postgres.password=gatepass > "$RUNNER_TEMP/rendered.yaml"
+          NIMG=$(grep -cE '^\s+image:\s*\S+' "$RUNNER_TEMP/rendered.yaml" || true)
+          # OPTION A (gate run 42405267592): the rendered ref must be a LOADABLE
+          # name:tag. A digest ref renders as `repo@sha256:…`, which a docker load
+          # can never satisfy — that was the defect, so it is now the failure.
+          NTAG=$(grep -cE '^\s+image:\s*\S+:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$' "$RUNNER_TEMP/rendered.yaml" || true)
+          NDIGESTREF=$(grep -cE '^\s+image:\s*\S+@sha256:' "$RUNNER_TEMP/rendered.yaml" || true)
+          echo "rendered images: $NIMG, tag-addressed: $NTAG, digest-ref: $NDIGESTREF"
+          [ "$NIMG" -gt 0 ] || { echo "::error::chart rendered no images"; exit 1; }
+          [ "$NDIGESTREF" = "0" ] || { echo "::error::chart rendered a digest ref — that loads UNTAGGED and can never resolve"; exit 1; }
+          [ "$NIMG" = "$NTAG" ] || { echo "::error::chart rendered an image ref with no usable tag"; exit 1; }
+          grep -qE 'image:\s*\S+:latest$' "$RUNNER_TEMP/rendered.yaml" \
+            && { echo "::error::chart rendered :latest"; exit 1; } || true
+          grep -q 'imagePullPolicy: Never' "$RUNNER_TEMP/rendered.yaml" \
+            || { echo "::error::imagePullPolicy is not Never"; exit 1; }
+          grep -q 'kind: NetworkPolicy' "$RUNNER_TEMP/rendered.yaml" \
+            || { echo "::error::no NetworkPolicy rendered"; exit 1; }
+          grep -qE '\-\s*Egress' "$RUNNER_TEMP/rendered.yaml" \
+            || { echo "::error::egress deny missing from the rendered policy"; exit 1; }
+          grep -qE '^\s*-\s*ipBlock:|^\s*ipBlock:' "$RUNNER_TEMP/rendered.yaml" \
+            && { echo "::error::the policy allows an external CIDR (ipBlock)"; exit 1; } || true
+          echo "L9 PASS — chart renders $NIMG tag-addressed images, pull Never, egress denied"
+          echo "CHART_IMAGES=$NIMG" >> "$GITHUB_ENV"
+
+      # ── THE VERDICT ────────────────────────────────────────────────────────
+      - name: L10 ZERO image pulls for the entire run
+        if: always()
+        run: |
+          set -uo pipefail
+          # A MISSING RECORDER IS NOT A PASS. Run 42398533428 proved the defect:
+          # the build failed, the recorder step was SKIPPED, pulls.jsonl never
+          # existed, `wc -l` on nothing echoed 0, and this leg printed
+          # "L10 PASS — ZERO registry pulls" on a run that never installed
+          # anything. A vacuous green on the one leg that carries the air-gap
+          # claim is worse than a red, because it is a green nobody questions.
+          # So: unproven is a FAILURE with its own message.
+          PID=$(cat "$RUNNER_TEMP/pulls.pid" 2>/dev/null || true)
+          [ -n "$PID" ] && kill "$PID" 2>/dev/null || true
+          sleep 2
+          if [ ! -f "$RUNNER_TEMP/pulls.jsonl" ]; then
+            echo "::error::the image-pull recorder never ran, so ZERO PULLS IS UNPROVEN (not a pass). An earlier leg failed before the recorder started; fix that leg and re-run — do not read this as green."
+            exit 1
+          fi
+          if [ ! -s "$RUNNER_TEMP/pulls.pid" ]; then
+            echo "::error::the image-pull recorder started but left no pid file — unproven"
+            exit 1
+          fi
+          N=$(wc -l < "$RUNNER_TEMP/pulls.jsonl")
+          echo "pull events recorded: $N (recorder pid $(cat "$RUNNER_TEMP/pulls.pid"))"
+          if [ "$N" != "0" ]; then
+            echo "::error::$N image pull event(s) occurred — this install was NOT confined to the bundle"
+            head -20 "$RUNNER_TEMP/pulls.jsonl"
+            exit 1
+          fi
+          echo "L10 PASS — ZERO registry pulls across install, first chat, upgrade and rollback (recorder verified live)"
+
+      - name: Verdict
+        if: success()
+        run: |
+          {
+            echo "AIRGAP|VERDICT|PASS"
+            echo "bundle_from=$FROM_VERSION bundle_to=$TO_VERSION"
+            echo "legs=L0,L1,L2,L3,L4,L5,L6,L7,L8,L9,L10"
+            echo "pull_events=0"
+            echo "chart_images=$CHART_IMAGES"
+            echo "revision=$REV_A -> $REV_B -> $REV_A"
+          } | tee "$RUNNER_TEMP/verdict.txt"
+          echo "AIRGAP|VERDICT|PASS|11/11"
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          DIR="$RUNNER_TEMP/install"
+          cd "$DIR" 2>/dev/null || exit 0
+          echo "=== compose ps ==="
+          docker compose --env-file .env -f "$COMPOSE" -f gate-override.yml ps || true
+          echo "=== backend/worker/caddy logs ==="
+          docker compose --env-file .env -f "$COMPOSE" -f gate-override.yml logs --no-color --tail=200 backend worker caddy migrate || true
+          echo "=== stub ==="
+          docker logs airgap-stub 2>&1 | tail -50 || true
+          echo "=== networks ==="
+          docker network ls || true
+          echo "=== pull events ==="
+          cat "$RUNNER_TEMP/pulls.jsonl" 2>/dev/null | head -20 || true
+          echo "=== disk ==="
+          df -h / || true
+          docker system df || true
+
+      - name: Teardown
+        if: always()
+        run: |
+          DIR="$RUNNER_TEMP/install"
+          docker rm -f airgap-stub >/dev/null 2>&1 || true
+          if [ -d "$DIR" ]; then
+            ( cd "$DIR" && docker compose --env-file .env -f "$COMPOSE" -f gate-override.yml down -v --remove-orphans ) || true
+          fi
+          B="$RUNNER_TEMP/installB"
+          if [ -d "$B" ]; then
+            ( cd "$B" && docker compose --env-file .env -f "$COMPOSE" -f gate-override.yml down -v --remove-orphans ) || true
+          fi
+          # Volumes must go: a seeded database makes the next first-run pass
+          # vacuously (the clean-room gate learned this the hard way).
+          docker system prune -af --volumes || true

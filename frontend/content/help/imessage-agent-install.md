@@ -124,6 +124,20 @@ macOS on that build — macOS only mints the row for a client that asks, so no
 row can exist to toggle and **no manual grant can fix it**; that Mac needs a
 fixed agent build.
 
+**0.9.25 — a granted Mac with no calendars no longer reports its grant as
+missing** (2026-11-07). On a Mac where Calendars Full Access was ON, Digby
+could show the Calendars row as ✗ missing for the whole life of the agent
+process. The `cal` advert was healed only by a *successful* calendar read, and
+a Mac with zero calendars can never produce one — the read errors on its
+zero-count guard before it reads a single event. So one earlier denial (or one
+never-asked tier) outlived the grant the owner had just made.
+`no-calendar-account` now counts as what it actually proves: the EventKit auth
+gate has passed, so the grant is present and only a calendar *source* is
+missing. The copy was corrected too — a zero calendar count is no longer
+reported as "not signed in to an Apple account" (an iCloud account with the
+Calendars switch off looks identical), and it names the Mac plus the
+account-side fixes instead of a permission problem the owner does not have.
+
 **0.9.24 — the consent request now REPORTS truthfully (it still does not issue
 on every macOS build)** (2026-11-06). 0.9.11–0.9.23 asked for Calendar access
 with a fire-and-forget idiom whose outcome was deliberately discarded, and the

@@ -150,6 +150,52 @@ export function noteCalendarRead(ok: boolean): void {
   calendarGranted = ok;
 }
 
+/**
+ * Map ONE classified calendar read onto the latch value it implies — null
+ * meaning "this result says nothing about the grant, leave the advert alone".
+ *
+ * TICKET 58394975 (the "Full Access is on but Digby says Calendars is
+ * missing" report). `no-calendar-account` used to feed NOTHING here, and the
+ * only other way to clear a stale `false` is a SUCCESSFUL read — which a Mac
+ * with zero calendars can never produce, because the read script errors on
+ * the zero-count guard before it reads a single event. So one denial (or one
+ * tier-0 ask) followed by the owner granting Full Access left the advert
+ * stuck at false for the whole process lifetime: the Integrations card showed
+ * "Calendars ✗ missing" next to a green System Settings switch, and nothing
+ * the owner could do would ever clear it short of restarting the agent.
+ *
+ * The fix is a statement of fact about what that state PROVES: the zero-
+ * calendar guard in calendar.ts runs AFTER the auth-tier gate, so reaching it
+ * means EventKit reported a READABLE tier (3 authorized/fullAccess or 5).
+ * The grant is therefore present — what is missing is a calendar SOURCE, not
+ * permission. Feeding true is what makes the card honest ("granted") while
+ * the copy (apple-calendar.ts) explains the separate no-calendars problem.
+ *
+ * Every other arm keeps its documented meaning: an array (even empty) is a
+ * grant; a denial or a never-asked tier is a negative; an unreachable read
+ * (bridge failure, Calendar.app quit) is NULL — it must never masquerade as
+ * either, the 2f646c10 stale-truth rule.
+ */
+export function calendarAdvertForResult(
+  result: { events?: unknown; unavailable?: { reason?: string } } | null | undefined,
+): boolean | null {
+  if (!result || typeof result !== 'object') return null;
+  if (Array.isArray(result.events)) return true;
+  switch (result.unavailable?.reason) {
+    // The auth gate passed and the store simply holds no calendars — a
+    // calendar-SOURCE gap, never a lost grant (58394975).
+    case 'no-calendar-account':
+      return true;
+    case 'calendar-denied':
+    case 'calendar-never-requested':
+      return false;
+    default:
+      // calendar-unreachable and anything unknown say nothing about the
+      // grant: never re-advertise, never convict.
+      return null;
+  }
+}
+
 /** The calendar advert value — undefined until the first real read. */
 export function calendarAdvert(): boolean | undefined {
   return calendarGranted;

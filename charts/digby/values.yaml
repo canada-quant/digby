@@ -1,0 +1,259 @@
+# Digby — self-hosted chart values.
+#
+# AIR-GAP DEFAULTS: every image is tag-addressed with a recorded sha256 digest,
+# and pull policy is Never. A cluster with no egress installs from a pre-loaded
+# image archive; a missing image fails immediately and by name instead of
+# hanging on a registry call.
+#
+# WHY A TAG AND NOT `repository@sha256:…` — measured, not theorised (Option A,
+# docs/AIRGAP_GATE_FINDINGS_2026-11-07.md, gate run 42405267592). An image saved
+# by a digest ref is restored by `docker load` WITHOUT a RepoTags entry, so it
+# can only be referenced by a bare image ID and every `repo@sha256:…` reference
+# then fails to resolve — 18 of 18 images "missing" on a bundle whose bytes were
+# all present. The tag is the reference a load can satisfy.
+#
+# Integrity is NOT weakened by this: `digest` stays REQUIRED and is validated by
+# the digby.image helper (an empty or non-sha256 digest FAILS the render), the
+# digest is recorded in the bundle's manifest.json/SHA256SUMS, and the loaded
+# image's content id is re-verified on the customer's host. There is
+# deliberately NO bare `:latest` anywhere — chart-parity.test.ts fails the build
+# if one appears.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# ── Images ──────────────────────────────────────────────────────────────────
+# Each entry carries `repository`, `tag` (the loadable reference) and `digest`
+# (the integrity anchor, validated non-empty and sha256). The bundle's
+# images.lock.json is the source of these values — build-bundle.sh writes the lock,
+# and the install script renders this file from it, so an operator never hand-
+# edits a digest.
+images:
+  # Digby images (built by .digby/publish/publish-images.yml).
+  backend:
+    repository: ghcr.io/canada-quant/digby-backend
+    digest: ""          # required — set by the bundle; empty FAILS the template
+    tag: ""            # required — the reference docker load restores
+  backendBuild:
+    repository: ghcr.io/canada-quant/digby-backend
+    digest: ""          # the `-build` stage; the migrate Job needs the prisma CLI
+    tag: ""            # required — the reference docker load restores
+  frontend:
+    repository: ghcr.io/canada-quant/digby-frontend
+    digest: ""
+    tag: ""            # required — the reference docker load restores
+  # Third-party images pulled by the same bundle.
+  postgres:
+    repository: pgvector/pgvector
+    digest: ""
+    tag: ""            # required — the reference docker load restores
+  redis:
+    repository: redis
+    digest: ""
+    tag: ""            # required — the reference docker load restores
+  caddy:
+    repository: caddy
+    digest: ""
+    tag: ""            # required — the reference docker load restores
+  # MCP sidecars — one Deployment per enabled connector (see `mcp`).
+  googleMcp:
+    repository: ghcr.io/canada-quant/digby-google-mcp
+    digest: ""
+    tag: ""            # required — the reference docker load restores
+  githubMcp:
+    repository: ghcr.io/canada-quant/digby-github-mcp
+    digest: ""
+    tag: ""            # required — the reference docker load restores
+  xMcp:
+    repository: ghcr.io/canada-quant/digby-x-mcp
+    digest: ""
+    tag: ""            # required — the reference docker load restores
+  slackMcp:
+    repository: ghcr.io/canada-quant/digby-slack-mcp
+    digest: ""
+    tag: ""            # required — the reference docker load restores
+  asanaMcp:
+    repository: ghcr.io/canada-quant/digby-asana-mcp
+    digest: ""
+    tag: ""            # required — the reference docker load restores
+  discordMcp:
+    repository: ghcr.io/canada-quant/digby-discord-mcp
+    digest: ""
+    tag: ""            # required — the reference docker load restores
+
+# Never for every pod. This is the air gap's enforcement, not a preference:
+# `IfNotPresent` would let a pod reach a registry the moment an image is absent,
+# which on an internal-only network is a hang, not an error.
+imagePullPolicy: Never
+
+imagePullSecrets: []
+
+# ── Backend / worker / relay ────────────────────────────────────────────────
+backend:
+  replicaCount: 1
+  # The ~400 compose env entries are NOT modeled as values (that would be a
+  # 400-key surface that drifts every release). The operator's .env becomes a
+  # Secret named here, consumed with envFrom. See install-offline.sh.
+  existingEnvSecret: digby-env
+  # Chart-owned wiring the compose hardcodes — never operator-supplied.
+  env:
+    CODING_CONTAINER_MODE: "0"
+    DOCKER_HOST: ""
+    NODE_OPTIONS: "--max-old-space-size=2048"
+  # One-off overrides. Use for a value that must differ from the Secret.
+  extraEnv: []
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { cpu: "2", memory: 4Gi }
+  service:
+    port: 4000
+
+relay:
+  replicaCount: 1
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { cpu: "1", memory: 1Gi }
+
+worker:
+  replicaCount: 1
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { cpu: "2", memory: 2Gi }
+
+frontend:
+  replicaCount: 1
+  resources:
+    requests: { cpu: 200m, memory: 512Mi }
+    limits: { cpu: "1", memory: 1Gi }
+  service:
+    port: 3000
+
+# ── Coding container mode ───────────────────────────────────────────────────
+# The container runner needs a Docker API. On a single-tenant node that is the
+# host socket via docker-socket-proxy; on a shared cluster it MUST stay
+# disabled — backend/src/modules/crossmodel/coding/container.service.ts falls
+# back to in-worker shell execution, which its own header calls
+# "single-tenant infra only".
+coding:
+  containerMode: disabled     # disabled | hostSocket
+  dockerSocketPath: /var/run/docker.sock
+  # The coding runner image is pulled AT RUNTIME by the first coding session
+  # (container.service.ts: CODING_RUNNER_IMAGE, default node:20). An air-gapped
+  # install must set this to a ref present in the bundle, or coding sessions
+  # will try Docker Hub. Left empty = the built-in default, which is NOT
+  # air-gap-safe — the README says so out loud.
+  runnerImage: ""
+
+# ── Data ────────────────────────────────────────────────────────────────────
+postgres:
+  enabled: true
+  persistence:
+    size: 20Gi
+    storageClass: ""
+  # Prefer an existing secret; the value here is only a first-run convenience and
+  # is documented as such (compose does the same via POSTGRES_PASSWORD).
+  existingSecret: ""
+  password: ""
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { cpu: "1", memory: 2Gi }
+
+redis:
+  enabled: true
+  persistence:
+    size: 2Gi
+    storageClass: ""
+
+# The seven compose volumes that need a PVC. Keys mirror docker-compose.
+persistence:
+  codingWorkspaces: { size: 10Gi, storageClass: "" }
+  codingSessionEnv: { size: 1Gi, storageClass: "" }
+  feedbackImages:   { size: 5Gi, storageClass: "" }
+  browserContexts:  { size: 2Gi, storageClass: "" }
+  caddyData:        { size: 1Gi, storageClass: "" }
+
+# ── Ingress ─────────────────────────────────────────────────────────────────
+# Caddy is the default and the only supported full-fidelity front door: the
+# selfhost Caddyfile routes three Edge-tunnel path families that a stock Ingress
+# cannot express. Flipping this on silently disables Edge.
+caddy:
+  enabled: true
+  port: 8080
+  # The Caddyfile ships in the bundle (deploy/selfhost/Caddyfile); supplying it
+  # inline keeps the chart self-contained for a helm-only install.
+  caddyfile: ""
+  existingConfigMap: ""
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts: []
+  tls: []
+
+# ── MCP connectors ──────────────────────────────────────────────────────────
+# Each enabled connector becomes one Deployment+Service. digbyMcp is the
+# platform MCP and is separate from the connectors, mirroring the compose
+# profiles (`mcp-platform` vs `mcp`).
+mcp:
+  connectors:
+    google: false
+    github: false
+    x: false
+    slack: false
+    asana: false
+    discord: false
+  digbyMcp:
+    enabled: false
+  gateway:
+    enabled: false
+
+browserService:
+  enabled: false
+  resources:
+    requests: { cpu: 250m, memory: 1Gi }
+    limits: { cpu: "2", memory: 3Gi }
+
+adminer:
+  enabled: false
+
+# ── Migrations ──────────────────────────────────────────────────────────────
+migrate:
+  enabled: true
+  # 0 = a failed migration ABORTS the release instead of retrying. A migration
+  # that half-applied must not be retried behind a customer's back.
+  backoffLimit: 0
+  # Wait for postgres with an initContainer loop rather than by making postgres a
+  # Helm hook. Hooking a stateful workload is how people lose volumes.
+  waitForPostgres:
+    enabled: true
+    timeoutSeconds: 300
+
+backup:
+  # pg_dump as a pre-upgrade hook, BEFORE migrate. The only rollback that
+  # restores data; see README §Rollback for what it loses.
+  preUpgradeDump: true
+  persistence:
+    size: 10Gi
+    storageClass: ""
+
+# ── Network policy ──────────────────────────────────────────────────────────
+# The k8s twin of the CI gate's `--internal` docker network, and what makes the
+# air-gap claim true on a customer cluster rather than only in CI.
+networkPolicy:
+  enabled: true
+  # Empty list = deny all egress except the allowances below.
+  allowDns: true
+  allowSameNamespace: true
+
+serviceAccount:
+  create: true
+  name: ""
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

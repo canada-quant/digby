@@ -34,6 +34,11 @@ import { webSearchStatus, webSearchProblemSuffix, WEB_SEARCH_UNCONFIGURED_MSG } 
 // serp-provider-guard is a PURE leaf (zero imports) — safe to import here
 // without touching the partial-factory mock contract on ./mcp-search.
 import { type SerpProviderError } from './serp-provider-guard';
+// f2bcfdd4: the refusal/observation classifier as a PURE leaf so it is tested
+// EXECUTABLY against real formatter output (not by grepping source text). It
+// decides whether ToolCache may re-serve a computer_task result, so it is a
+// correctness surface — see the leaf's header.
+import { isComputerTaskRefusal } from './computer-agent/refusal-classify';
 // WEB-2 route policy (goal 9ecd595e / WRP-1 D1·D2·D3): a PURE leaf — the
 // paraphrase guard, the hard recency bound, the source-class ladder and the
 // bounded backoff, all decision values a test can pin without a network.
@@ -46,6 +51,10 @@ import { runWebPipe } from './coding/web-pipe';
 // pre-flight and the resolveDomainUrl retry ladder. PURE leaf + injected I/O.
 import { preflightUrl, scrapeViaDomainResolve } from './coding/url-preflight';
 import { runYoutubePipe } from './coding/youtube-pipe';
+// Ticket 987774fa: the YouTube retrieval class — its own ladder, never one
+// markdown scrape, and never "route failed" restated as "no transcript".
+// PURE leaf (zero imports), so no load-order risk on this hot module.
+import { isYoutubeVideoUrl, youtubeEscalationEnabled, youtubeScrapeInterceptMessage, youtubeVideoFailedLabel } from './coding/youtube-retrieval';
 import { generateDocument, fillPdfForm, listPdfFormFields } from './document-generator';
 import { loadAttachment } from './upload.controller';
 // Type-only: the runtime call dynamic-imports './browser-agent' (no static cycle).
@@ -97,6 +106,42 @@ const DOC_SIGN_IN_MSG = 'Document tools need a signed-in account. Ask the user t
 // generate_image (2026-09-24) rides the same set: it writes a GeneratedFile row
 // and consumes rate slots — a cached replay would silently skip both.
 const DOC_TOOL_NAMES = new Set(['create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image']);
+
+/**
+ * Ticket f2bcfdd4 (2026-11-07) — tools whose result is an OBSERVATION OF A LIVE
+ * SURFACE and must therefore never be replayed from the cache.
+ *
+ * `computer_task` is the reason this set exists. The ToolCache lives for a whole
+ * pipeline invocation (a coding run spans hours) — long, but NOT unbounded, and
+ * in practice the refusals that stay cached below are written and re-read
+ * inside a single run; see the write-back site for why that matters. Keyed by
+ * the lowercased tool
+ * args, so a lane that dispatched the same task text twice got the FIRST
+ * dispatch's report back — verbatim, provenance and all — as though it
+ * described the screen the second dispatch had just driven. That is exactly the
+ * reported failure #2: "the returned text had no nonce and matched the prior
+ * run's output format … the surface re-presented an older screen as current."
+ *
+ * The rule this encodes: a cache may dedupe a PURE FUNCTION of its args. A
+ * screenshot of a machine is not — the same task run at 10:00 and 11:00 are two
+ * different observations, and serving the first as the second is a
+ * data-integrity defect, not a performance win.
+ *
+ * THE REFUSAL CARVE-OUT is load-bearing and is NOT a loophole. A result where
+ * NOTHING WAS SEEN OR TOUCHED (no driver, vision unconfigured, lock/login
+ * screen, device busy — every shape with `steps: 0`) is a capability verdict
+ * about the RUN, not an observation of the screen: re-probing it inside one run
+ * changes no answer, and re-warning it once per retry is the log-noise class
+ * that log-signal tickets bf557d2c and c97f78b3 exist to contain ("an IDENTICAL
+ * repeat in the same run re-warns NOTHING — the ToolCache serves the deduped
+ * notice"). So refusals stay cacheable and observations never are — decided
+ * from the RESULT, never from the tool name alone.
+ *
+ * `browser_task` is deliberately NOT here: it resolves a page over the network
+ * and multi-model dedupe is its documented contract (constructor doc above),
+ * whereas `computer_task` drives a physical device whose state IS the answer.
+ */
+const NEVER_CACHE_TOOL_NAMES = new Set(['computer_task']);
 
 /** Relative download path — chat markdown renders it as a same-origin link
  *  (the query-token route authenticates via the cm_access cookie). */
@@ -257,6 +302,41 @@ export interface AttachedImage {
   fileId?: string;
   /** The prompt the image was generated from (generated only). */
   prompt?: string;
+  /**
+   * Ticket 8f173260 (ASK 2): the computer_task dispatch nonce this frame
+   * belongs to (`ct_…`, also rendered in the tool-result header as `run:`).
+   *
+   * WHY: the final-frame RECORD (seq / capturedAt / outputObserved) already
+   * rides the tool result, and the underlying bytes ride this attachment — but
+   * nothing tied the two together, so a calling lane could not prove "the
+   * pixels I am looking at belong to THAT dispatch" without trusting the
+   * sub-agent's narration. Stamping the nonce on the part makes the binding
+   * machine-checkable: the caller reads the header's `run:` / `final frame:`
+   * lines and the attached image part's `runNonce` + `frameSeq`, and fetches
+   * the bytes through the existing owner-scoped
+   * `GET …/messages/:messageId/image/:partIndex` route.
+   */
+  runNonce?: string;
+  /**
+   * The frame's own sequence number within that dispatch (the loop's
+   * per-session frame counter). Compare it to the tool result's
+   * `final frame: captured seq=N` to know whether these bytes ARE the final
+   * frame or an earlier one.
+   *
+   * WHY THIS FIELD EXISTS (adversarial review, 2026-11-08): the attached image
+   * is the last frame the sub-session FORWARDED, and a frame whose payload
+   * exceeds the forward cap is dropped — in which case the attachment is an
+   * EARLIER frame of the same dispatch while the header still reports a final
+   * frame. Without this number the two would be silently conflated, which is
+   * the exact "trust the narration" gap ASK 2 is about.
+   */
+  frameSeq?: number;
+  /**
+   * True only when `frameSeq` equals the dispatch's final-frame seq — i.e.
+   * these bytes are provably the frame the tool result calls the final frame.
+   * Absent when either side is unknown; never guessed.
+   */
+  isFinalFrame?: boolean;
 }
 
 /**
@@ -414,8 +494,33 @@ export function formatComputerTaskToolResult(result: ComputerAgentResult): strin
     ? ` · prelogin_input: ${result.prelogin.status}` +
       (result.prelogin.blockedNow ? ' · BLOCKED NOW (lock/login screen)' : '')
     : '';
+  // ── Ticket f2bcfdd4 (2026-11-07): RUN IDENTITY + THE FINAL FRAME ───────────
+  // The reported failure: four dispatches on a paired Windows box where a lane
+  // could not tell a CURRENT observation from a stale one — two returned no
+  // report at all, one returned text that provably belonged to a PRIOR run's
+  // screen state, one executed its script with the output never read. Nothing
+  // in the result named the producing run, so "is this the screen I asked for?"
+  // was unanswerable by inspection.
+  //
+  // `run: ct_<hex>` makes it answerable: the id is minted once per run and
+  // stamped on every frame of that run, so two dispatches always carry
+  // different ids and a caller (or a reviewer) rejects a mismatched one by
+  // comparison rather than by guessing from content. It rides the header FIRST
+  // so it is read before any narration.
+  //
+  // `finalFrame` states whether the end-of-run capture succeeded. A run whose
+  // sub-agent destroyed its own evidence now says so, instead of silently
+  // handing back a pre-action frame the caller would read as current.
+  const runLine = result.runNonce ? ` · run: ${clean(result.runNonce)}` : '';
+  const finalFrameLine = result.finalFrame
+    ? result.finalFrame.ok
+      ? result.finalFrame.outputObserved === false
+        ? ` · final frame: captured seq=${result.finalFrame.seq} at ${clean(result.finalFrame.capturedAt)} — OUTPUT NOT OBSERVED (${clean(result.finalFrame.caveat || 'the last input may have changed what the screen shows')})`
+        : ` · final frame: captured seq=${result.finalFrame.seq} at ${clean(result.finalFrame.capturedAt)}`
+      : ` · final frame: CAPTURE FAILED (${clean(result.finalFrame.error)}) — the last screen this run produced was NOT recorded`
+    : '';
   const label = `${COMPUTER_TASK_UNVERIFIED_LABEL}\n`;
-  return `${banner}[Computer task result — steps: ${result.steps}${macLine}${deviceLine}${observeLine}${harnessLine}${frameProvenanceLine}${preloginLine}]\n${label}${text}`;
+  return `${banner}[Computer task result — steps: ${result.steps}${runLine}${macLine}${deviceLine}${observeLine}${harnessLine}${frameProvenanceLine}${finalFrameLine}${preloginLine}]\n${label}${text}`;
 }
 
 // ── Per-user storage quota (adversarial review M1) ──────────────────────────────
@@ -681,11 +786,141 @@ export function validateGenerateImageArgs(args: Record<string, any>): { ok: true
 
 export type ImageReference = NonNullable<GenerateImageInput['reference']>;
 
+/** Byte gate shared by every reference source: size-capped and SNIFFED, so a
+ *  non-image (or a mislabelled payload) never reaches a provider. */
+function checkImageReferenceBytes(
+  bytes: Buffer,
+  declared: string | undefined,
+  label: string,
+): { ok: true; reference: ImageReference } | { ok: false; message: string; status: 400 } {
+  if (bytes.length === 0) return { ok: false, status: 400, message: `${label} is empty — it cannot be used as a reference image.` };
+  if (bytes.length > MAX_IMAGE_BYTES) {
+    return { ok: false, status: 400, message: `${label} is ${(bytes.length / 1024 / 1024).toFixed(1)} MB — reference images must be ${Math.round(MAX_IMAGE_BYTES / 1024 / 1024)} MB or smaller.` };
+  }
+  const sniffed = sniffGeneratedImageMime(bytes);
+  if (!sniffed) return { ok: false, status: 400, message: `${label} is not a PNG, JPEG or WebP image${declared ? ` (declared ${declared})` : ''} — generate_image can only use one of those as a reference.` };
+  return { ok: true, reference: { bytes, mimeType: sniffed } };
+}
+
+/** Mime families that are DEFINITELY not a usable reference — used to refuse a
+ * 25 MB PDF without loading its bytes first. A generic/absent mime is NOT
+ * refused here: those rows heal from their magic bytes (chat-files.controller's
+ * 390b6767 rule), so the bytes stay the judge. Conversely a real PNG stored
+ * under a client-declared non-image mime is refused on this path — the same
+ * way every other stored-mime consumer in the repo treats such a row. */
+function isDefinitelyNotImageMime(mimeType: string | null | undefined): boolean {
+  const m = String(mimeType || '').split(';', 1)[0].trim().toLowerCase();
+  if (!m || m === 'application/octet-stream') return false;
+  return !m.startsWith('image/');
+}
+
+/** Mime types generate_image can actually use as a reference. Used for the
+ * MODEL-FACING hints only (list_files / list_chat_uploads), so a list never
+ * oversells an SVG or a GIF the sniff would then refuse. */
+export function isReferenceUsableImageMime(mimeType: string | null | undefined): boolean {
+  return /^image\/(png|jpe?g|webp)$/i.test(String(mimeType || '').split(';', 1)[0].trim());
+}
+
+/** May this caller read this chat's file? EXACTLY the chat-files byte routes'
+ * rule (chat-files.controller serveChatFile): read access to the parent chat,
+ * with no uploader bypass — a member removed from the project loses the bytes
+ * on every surface, not just the download one. A lookup failure fails closed,
+ * so an access-service outage can never become an accidental grant. */
+async function chatFileReadable(chatId: string, userId: string): Promise<boolean> {
+  // Dynamic imports — the no-static-cycle pattern (platform.service statically
+  // imports crossmodel.service; same as the knowledge-document path above).
+  const cm: any = (await import('./crossmodel.service')).default;
+  const { chatReadAccessGranted } = await import('./chat-agent/chat-gate');
+  const r = await cm
+    .getChatAccess(chatId, userId)
+    .catch((err: any) => {
+      // Fail closed, but never SILENTLY: an outage that reads as "no such
+      // upload" would send the model chasing a re-attach that cannot help.
+      logger.warn(`generate_image: chat-file access check failed for chat ${chatId}: ${err?.message ?? err}`);
+      return { access: 'none' as const, exists: false };
+    });
+  return chatReadAccessGranted({ userId, access: r.access, exists: r.exists });
+}
+
+/** One durable chat-file read, fail-closed: any lookup failure (a rejected
+ *  promise, or a stub that resolves nothing) means "no such row", never a
+ *  crash inside a tool call and never an accidental grant. */
+async function readChatFileRow<T>(args: {
+  where: { id: string };
+  select: Record<string, true>;
+}): Promise<T | null> {
+  try {
+    return ((await prisma.chatFile.findUnique(args as any)) as T | null) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Resolve the optional reference image: an earlier generated image (File id,
- * same user) or an attached upload (uploadId — ownership + 15-min expiry
- * semantics copied from fill_pdf_form). Bytes are size-capped and SNIFFED; a
- * non-image never reaches a provider. `status` is the REST mirror's code.
+ * Resolve a DURABLE per-chat upload (chat_files.id — the id `list_chat_uploads`
+ * and `list_files` hand back) as a reference image. Ticket 38c2679c: before
+ * this, `referenceUploadId` resolved ONLY against the 15-minute Redis staging
+ * blob, so an id read back from `list_chat_uploads` (a chatFileId) resolved to
+ * nothing and the model was told the attachment had expired — the exact
+ * reported loop (list uploads → retry → "expired or was not found").
+ *
+ * Ownership/authorization mirrors the chat-files byte routes: the uploader, or
+ * any member with READ access to the chat. Not-found and not-authorized
+ * collapse to the SAME 404 (never leak cross-tenant existence).
+ */
+async function resolveChatFileImage(
+  userId: string,
+  chatFileId: string,
+): Promise<
+  | { ok: true; reference: ImageReference }
+  | { ok: false; reason: 'unknown'; message: string; status: 404 }
+  | { ok: false; reason: 'refused'; message: string; status: 400 }
+> {
+  // 'unknown' = this id names no row the caller may use (missing OR someone
+  // else's — the same answer either way, no existence leak). 'refused' = the
+  // row IS usable by this caller but is not a usable reference image.
+  const notFound = { ok: false as const, reason: 'unknown' as const, status: 404 as const, message: `No chat upload with id ${chatFileId}.` };
+  const meta = await readChatFileRow<{
+    id: string;
+    chatId: string;
+    userId: string;
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+  }>({ where: { id: chatFileId }, select: { id: true, chatId: true, userId: true, filename: true, mimeType: true, sizeBytes: true } });
+  if (!meta) return notFound;
+  // F3 (review): NO uploader bypass — the byte routes' rule is read access to
+  // the chat, full stop. A member removed from the project keeps no path to the
+  // bytes here that the download route would deny them.
+  if (!(await chatFileReadable(meta.chatId, userId))) return notFound;
+  const label = `Upload ${meta.filename || chatFileId}`;
+  // Cheap refusals BEFORE loading up to 25 MB of bytea.
+  if (isDefinitelyNotImageMime(meta.mimeType)) {
+    return { ok: false, reason: 'refused', status: 400, message: `${label} is a ${meta.mimeType}, not an image — generate_image can only use a PNG, JPEG or WebP as a reference.` };
+  }
+  if (meta.sizeBytes > MAX_IMAGE_BYTES) {
+    return { ok: false, reason: 'refused', status: 400, message: `${label} is ${(meta.sizeBytes / 1024 / 1024).toFixed(1)} MB — reference images must be ${Math.round(MAX_IMAGE_BYTES / 1024 / 1024)} MB or smaller.` };
+  }
+  const stored = await readChatFileRow<{ data: Uint8Array }>({ where: { id: chatFileId }, select: { data: true } });
+  if (!stored?.data) return notFound;
+  const r = checkImageReferenceBytes(Buffer.from(stored.data), meta.mimeType, label);
+  if (!r.ok) return { ...r, reason: 'refused' as const };
+  return { ok: true, reference: { ...r.reference, name: meta.filename } };
+}
+
+/**
+ * Resolve the optional reference image. Three sources, in order:
+ *   1. `referenceFileId`    — a generated image this user owns (list_files).
+ *   2. `referenceUploadId`  — an id the caller was given. This is DELIBERATELY
+ *      a union (ticket 38c2679c): a 15-minute STAGING id (the attachment
+ *      context line) OR a DURABLE per-chat upload id (what list_chat_uploads /
+ *      list_files hand back). Both are UUIDs, so before this the model's
+ *      obvious move — read an id back from list_chat_uploads and pass it as
+ *      referenceUploadId — resolved to nothing and returned a false "expired"
+ *      error. One parameter, both id kinds: nothing extra for the model to
+ *      learn, and no way to pick the wrong one.
+ * Bytes are size-capped and SNIFFED; a non-image never reaches a provider.
+ * `status` is the REST mirror's code.
  */
 export async function resolveImageReference(
   userId: string,
@@ -693,15 +928,7 @@ export async function resolveImageReference(
 ): Promise<{ ok: true; reference?: ImageReference } | { ok: false; message: string; status: 400 | 404 }> {
   const referenceFileId = typeof args.referenceFileId === 'string' ? args.referenceFileId.trim() : '';
   const referenceUploadId = typeof args.referenceUploadId === 'string' ? args.referenceUploadId.trim() : '';
-  const check = (bytes: Buffer, declared: string | undefined, label: string): { ok: true; reference: ImageReference } | { ok: false; message: string; status: 400 } => {
-    if (bytes.length === 0) return { ok: false, status: 400, message: `${label} is empty — it cannot be used as a reference image.` };
-    if (bytes.length > MAX_IMAGE_BYTES) {
-      return { ok: false, status: 400, message: `${label} is ${(bytes.length / 1024 / 1024).toFixed(1)} MB — reference images must be ${Math.round(MAX_IMAGE_BYTES / 1024 / 1024)} MB or smaller.` };
-    }
-    const sniffed = sniffGeneratedImageMime(bytes);
-    if (!sniffed) return { ok: false, status: 400, message: `${label} is not a PNG, JPEG or WebP image${declared ? ` (declared ${declared})` : ''} — generate_image can only use one of those as a reference.` };
-    return { ok: true, reference: { bytes, mimeType: sniffed } };
-  };
+  const check = checkImageReferenceBytes;
   if (referenceFileId) {
     const file = await prisma.generatedFile.findFirst({ where: { id: referenceFileId, userId } });
     if (!file) {
@@ -720,7 +947,23 @@ export async function resolveImageReference(
     // treated exactly like a missing one — same message, no existence leak.
     const upload = rawUpload && rawUpload.ownerUserId != null && rawUpload.ownerUserId !== userId ? null : rawUpload;
     if (!upload) {
-      return { ok: false, status: 404, message: `Upload ${referenceUploadId} expired or was not found — attachments live for ~15 minutes after upload. Ask the user to re-attach the image, then retry generate_image with the new referenceUploadId.` };
+      // Not a live staging blob — it may be a DURABLE per-chat upload id, the
+      // shape list_chat_uploads / list_files hand back (ticket 38c2679c). Try
+      // that before claiming expiry: a durable row has no 15-minute TTL, so
+      // the old message was flatly wrong for that id kind.
+      const durable = await resolveChatFileImage(userId, referenceUploadId);
+      if (durable.ok) return { ok: true, reference: durable.reference };
+      // A row the caller may use but that is not a usable image carries its own
+      // precise message (wrong type / too big / not really an image).
+      if (durable.reason === 'refused') return durable;
+      // Unknown to BOTH stores — the id is neither a live staging blob nor a
+      // durable chat upload, so "expired" is finally the honest answer, and it
+      // names the one action that actually gets a working id.
+      return {
+        ok: false,
+        status: 404,
+        message: `No attachment or chat upload with id ${referenceUploadId} was found for this user. A staging uploadId lives ~15 minutes after the image is attached; a chat upload id has no expiry and stays usable. Call list_chat_uploads (or list_files) and retry generate_image with one of the ids it returns as referenceUploadId — do not retry this same id.`,
+      };
     }
     if (upload.type !== 'image' || !upload.base64) {
       return { ok: false, status: 400, message: `Upload ${referenceUploadId} is a ${upload.type}, not an image — generate_image can only use an image attachment as a reference.` };
@@ -851,7 +1094,7 @@ export const TOOL_DEFINITIONS = [
     type: 'function' as const,
     function: {
       name: 'search_engine',
-      description: 'Search the web (Google) and get the results LIST — titles, links, snippets. Use it to discover what exists or answer from snippets (current events, prices, scores, facts that change). If you expect to READ several of the results, call web_pipe instead — it searches AND reads in one step.',
+      description: 'Search the web and get the results LIST — titles, links, snippets. Use it to discover what exists or answer from snippets (current events, prices, scores, facts that change). Backed by Google with an automatic fallback to Bing when Google blocks the query. If you expect to READ several of the results, call web_pipe instead — it searches AND reads in one step.',
       parameters: {
         type: 'object',
         properties: {
@@ -981,7 +1224,7 @@ export const TOOL_DEFINITIONS = [
     type: 'function' as const,
     function: {
       name: 'youtube_pipe',
-      description: 'Deterministic YouTube ingestion in ONE call: finds videos by query (or takes your YouTube URLs), pulls the transcript (captions fast path, local open-source STT slow fallback), and returns a compact digest of the key facts per video. Use when the answer may live in VIDEO content (talks, tutorials, interviews, lectures, reviews) that scrape_as_markdown cannot read.',
+      description: 'Deterministic YouTube ingestion in ONE call: finds videos by query (or takes your YouTube URLs), pulls the transcript (captions fast path, local open-source STT slow fallback), and returns a compact digest of the key facts per video. Use when the answer may live in VIDEO content (talks, tutorials, interviews, lectures, reviews) that scrape_as_markdown cannot read. A YouTube link is a RETRIEVAL CLASS: start here for any YouTube video URL (never with a plain page scrape), and when it reports that no transcript could be retrieved, that is a FAILED ROUTE, not proof the video has no transcript — escalate on your own to browser_task with the same URL (or computer_task when the job needs the user\'s own signed-in browser or the transcript panel must be clicked open), which opens the page and reads the transcript. Report which routes failed, never that the video lacks a transcript.',
       parameters: {
         type: 'object',
         properties: {
@@ -1113,7 +1356,7 @@ export const TOOL_DEFINITIONS = [
           style: { type: 'string', description: 'Optional style hint appended to the prompt, e.g. "flat vector, two colours" or "35mm film photo" (≤200 chars).' },
           polish: { type: 'boolean', description: 'Let the provider expand/rewrite the prompt for richer detail (slower: tens of seconds). Default false.' },
           negativePrompt: { type: 'string', description: 'Things to avoid (≤500 chars). Supported by the DashScope models; ignored elsewhere.' },
-          referenceUploadId: { type: 'string', description: 'uploadId of an attached image (from the attachment context line) to edit or re-style.' },
+          referenceUploadId: { type: 'string', description: 'Id of an uploaded image to edit or re-style: the uploadId of an attachment, or a chat upload id from list_chat_uploads / list_files. Both work.' },
           referenceFileId: { type: 'string', description: 'File id of an image generated earlier (from list_files / a previous generate_image result).' },
           chatId: { type: 'string', description: 'Optional. Ignored when this run already belongs to a chat (same rule as create_document).' },
         },
@@ -1275,6 +1518,37 @@ export class ToolCache {
       this.misses++;
       return this.executeToolCall(toolName, args);
     }
+    // Ticket f2bcfdd4: a live-surface OBSERVATION is never cacheable — serving
+    // a prior run's report as the current one is the data-integrity defect this
+    // ticket is about (see NEVER_CACHE_TOOL_NAMES).
+    //
+    // A REFUSAL is not an observation, and it stays cacheable: `steps: 0` means
+    // nothing was seen or touched, so re-probing it inside one run changes no
+    // answer and re-warning it once per retry is the log-noise class that
+    // log-signal tickets bf557d2c / c97f78b3 pin shut ("an IDENTICAL repeat in
+    // the same run re-warns NOTHING"). Decide from the RESULT, never the name.
+    // The cost when WRONG is one extra device probe; the cost of the old
+    // behaviour was a fabricated observation.
+    if (NEVER_CACHE_TOOL_NAMES.has(toolName)) {
+      // A cached value here can only ever be a REFUSAL (only refusals are
+      // written below), so serving it is honest — it says the capability was
+      // absent, which does not go stale inside one run.
+      const refusalKey = this.normalizeKey(toolName, args);
+      const cachedRefusal = this.cache.get(refusalKey);
+      if (cachedRefusal !== undefined) {
+        this.hits++;
+        logger.info(`ToolCache HIT (refusal): ${toolName}(${JSON.stringify(args).substring(0, 60)}) — ${cachedRefusal.length} chars`);
+        return cachedRefusal;
+      }
+      const result = await this.executeToolCall(toolName, args);
+      if (isComputerTaskRefusal(result)) {
+        // Safe to dedupe: a capability verdict about the RUN, not the screen.
+        this.cache.set(refusalKey, result);
+      } else {
+        this.misses++;
+      }
+      return result;
+    }
     const key = this.normalizeKey(toolName, args);
 
     // Check cache
@@ -1393,6 +1667,17 @@ export class ToolCache {
 
         case 'scrape_as_markdown': {
           const url = args.url || '';
+          // Ticket 987774fa (ask 1 + 4): a YouTube VIDEO url is not a page to
+          // scrape. A server-side fetch gets a JS-only shell or an unreadable /
+          // header-overflow body — the exact input that made the incident's run
+          // conclude "no transcript" and ask the owner for the event name. Refuse
+          // here, before any network call, and hand back the video ladder.
+          // Gated on the switch (adversarial review F1): YOUTUBE_ESCALATION_DISABLED=1
+          // must restore the pre-fix scrape path here, not only in the note.
+          if (youtubeEscalationEnabled() && isYoutubeVideoUrl(url)) {
+            logger.info(`ToolExecutor: scrape_as_markdown REFUSED for a YouTube video url — routing to the video ladder`);
+            return youtubeScrapeInterceptMessage(url);
+          }
           // BS-1 D5 (2026-11-02): a truncated URL used to be dispatched verbatim
           // and come back as a raw gateway `400 "url" must be a valid uri`, which
           // reads to the model as an infrastructure fault. Fail here instead, in
@@ -1588,7 +1873,7 @@ export class ToolCache {
           logger.info(`ToolExecutor: computer_task("${task.substring(0, 100)}") user=${this.userId}`);
           // Dynamic import — same no-cycle pattern as browser_task above.
           const { runComputerAgentSession } = await import('./computer-agent');
-          let lastScreen: { data: string; mediaType: string; app?: string } | null = null;
+          let lastScreen: { data: string; mediaType: string; app?: string; seq?: number } | null = null;
           const result = await runComputerAgentSession({
             userId: this.userId,
             chatId: null,
@@ -1611,7 +1896,13 @@ export class ToolCache {
               const fwd = forwardableBrowserObservation(t, d);
               if (!fwd) return;
               const shot = screenshotFromFrame(fwd.data);
-              if (shot) lastScreen = { ...shot, app: typeof fwd.data.app === 'string' ? fwd.data.app : undefined };
+              if (shot) lastScreen = {
+                ...shot,
+                app: typeof fwd.data.app === 'string' ? fwd.data.app : undefined,
+                // Ticket 8f173260 (review fix): keep the frame's own seq so the
+                // attachment can say whether it IS the final frame.
+                seq: typeof fwd.data.frame?.seq === 'number' ? fwd.data.frame.seq : undefined,
+              };
               if (!this.onAgentEvent) return;
               try { this.onAgentEvent(fwd.type, fwd.data); } catch { /* the UI feed must never break the tool */ }
             },
@@ -1621,9 +1912,29 @@ export class ToolCache {
             deadlineMs: 300000,
           });
           if (lastScreen) {
-            const ls = lastScreen as { data: string; mediaType: string; app?: string };
+            const ls = lastScreen as { data: string; mediaType: string; app?: string; seq?: number };
             // Ticket 2d461d80: caption the machine the run actually drove.
-            this.attachedImages.push({ mediaType: ls.mediaType, data: ls.data, source: 'computer', app: ls.app, name: screenshotCaption('computer', { ...ls, platform: result.platform }) });
+            // Ticket 8f173260 (ASK 2): stamp the dispatch nonce on the part so
+            // the calling lane can bind these bytes to THAT dispatch — the
+            // header names the same `ct_…` in its `run:` / `final frame:` lines.
+            // Review fix: also say WHICH frame these are. The attached bytes
+            // are the last frame the sub-session forwarded, which is NOT
+            // necessarily the dispatch's final frame (an oversized frame is
+            // dropped before forwarding) — conflating the two would be the very
+            // narration-trusting gap ASK 2 exists to close. `isFinalFrame` is
+            // set only when both seqs are known and agree; never guessed.
+            const finalSeq = typeof result.finalFrame?.seq === 'number' ? result.finalFrame.seq : undefined;
+            const isFinalFrame = ls.seq !== undefined && finalSeq !== undefined ? ls.seq === finalSeq : undefined;
+            this.attachedImages.push({
+              mediaType: ls.mediaType,
+              data: ls.data,
+              source: 'computer',
+              app: ls.app,
+              name: screenshotCaption('computer', { ...ls, platform: result.platform }),
+              ...(result.runNonce ? { runNonce: result.runNonce } : {}),
+              ...(ls.seq !== undefined ? { frameSeq: ls.seq } : {}),
+              ...(isFinalFrame !== undefined ? { isFinalFrame } : {}),
+            });
           }
           logger.info(`ToolExecutor: computer_task done — steps=${result.steps}, ${(result.finalResponse || '').length} chars${lastScreen ? ', screenshot attached' : ''}`);
           if (result.capabilityNotice) {
@@ -1651,7 +1962,7 @@ export class ToolCache {
             focus: args.focus ? String(args.focus) : undefined,
             stt: typeof args.stt === 'boolean' ? args.stt : undefined,
           });
-          const vidLines = r.videos.map(x => `- ${x.title || x.videoId} (${x.url})${x.method !== 'failed' ? ` — via ${x.method}` : ' — no transcript'}`).join('\n');
+          const vidLines = r.videos.map(x => `- ${x.title || x.videoId} (${x.url})${x.method !== 'failed' ? ` — via ${x.method}` : ` ${youtubeVideoFailedLabel()}`}`).join('\n');
           return `${r.summary}\n\nVIDEOS:\n${vidLines}`;
         }
 
@@ -1872,10 +2183,19 @@ export class ToolCache {
             : '(none yet)';
           const uploadSection = chatUploads.length > 0
             ? chatUploads.map((f) => {
-                const inline = f.mimeType.toLowerCase().startsWith('image/')
+                // isReferenceUsableImageMime (review F4): PNG/JPEG/WebP only —
+                // an SVG or GIF row must not be advertised as an image
+                // reference the sniff would then refuse.
+                const isImage = f.mimeType.toLowerCase().startsWith('image/');
+                const isRef = isReferenceUsableImageMime(f.mimeType);
+                const inline = isImage
                   ? ` — embed in your answer as: ![${f.filename}](/api/crossmodel/files/${f.id}/inline)`
                   : '';
-                return `- ${f.filename} (${f.mimeType}, ${f.sizeBytes} bytes, ${fmtDate(f.createdAt)})${inline}`;
+                // Ticket 38c2679c: the id is what makes the row USABLE — a
+                // model told only a filename cannot reference the image it is
+                // looking at. Images name the generate_image reference too.
+                const ref = isRef ? ` — use as an image reference: generate_image { referenceUploadId: "${f.id}" }` : '';
+                return `- ${f.filename} (${f.mimeType}, ${f.sizeBytes} bytes, ${fmtDate(f.createdAt)}) — id: ${f.id}${inline}${ref}`;
               }).join('\n')
             : '(none yet — files the user attaches to messages appear here)';
           return `GENERATED FILES (downloadable — use the File id with read_document / update_document / fill_pdf_form):\n${genSection}\n\nUPLOADED/KNOWLEDGE DOCUMENTS (use the Document id with read_document):\n${docSection}\n\nTHIS CHAT'S UPLOADS (images embed inline in your answer with the exact markdown shown):\n${uploadSection}`;
@@ -2088,7 +2408,13 @@ export class ToolCache {
           const clean: Array<{ url: string }> = [];
           const ambiguous: Array<{ url: string }> = [];
           const refused: Array<{ url: string; reason: string }> = [];
+          // Ticket 987774fa (review F3): a YouTube VIDEO url is not scrapable —
+          // same class the single-URL intercept closes. Splitting it out here
+          // means one YouTube link in a batch cannot drag the other members into
+          // an unreadable body, and the model still gets the ladder.
+          const youtubeVideos: string[] = [];
           for (const candidate of sentUrls) {
+            if (youtubeEscalationEnabled() && isYoutubeVideoUrl(candidate)) { youtubeVideos.push(candidate); continue; }
             const strict = preflightUrl(candidate);
             if (strict.ok) { clean.push({ url: candidate }); continue; }
             // Still unusable with ONLY rule 2 relaxed ⇒ rule 2 was not the reason.
@@ -2122,6 +2448,8 @@ export class ToolCache {
             parts.push(`[not fetched] ${refused.length} URL(s) were refused at pre-flight — re-send them in full:\n`
               + refused.map((r) => `- ${r.reason}`).join('\n'));
           }
+          // Ticket 987774fa: YouTube video members get the ladder, never a scrape.
+          for (const u of youtubeVideos.slice(0, 5)) parts.push(youtubeScrapeInterceptMessage(u));
           return parts.join('\n\n');
         }
 

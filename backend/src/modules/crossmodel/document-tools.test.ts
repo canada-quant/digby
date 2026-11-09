@@ -474,9 +474,16 @@ describe('list_files', () => {
     expect(out).toContain("THIS CHAT'S UPLOADS");
     // image row → the exact embeddable form
     expect(out).toContain('![frame.png](/api/crossmodel/files/cf1/inline)');
-    // non-image row → listed but NO embed form
+    // 38c2679c: the ID must be on the row — without it a model cannot reference
+    // the image it was just told about (that omission is what made the model
+    // reach for a stale staging id). Images also name the generate_image arg.
+    expect(out).toContain('id: cf1');
+    expect(out).toMatch(/id: cf1.*generate_image \{ referenceUploadId: "cf1" \}/);
+    // non-image row → listed with its id, but NO embed form and NO image ref
     expect(out).toContain('notes.docx');
+    expect(out).toContain('id: cf2');
     expect(out).not.toContain('![notes.docx]');
+    expect(out).not.toMatch(/id: cf2.*generate_image/);
     expect(mockPrisma.chatFile.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { chatId: 'chat-9' } }));
   });
 

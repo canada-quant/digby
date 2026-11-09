@@ -1,0 +1,71 @@
+# Restore the read-only update deploy key at BOOT, then re-apply the update
+# checkout provisioning. Install at
+# /etc/systemd/system/digby-selfhost-bootstrap-key.service on the self-host box.
+#
+# WHY A SEPARATE UNIT (todo 63514e72, residual 3)
+# The auto-update path (§8.3 of docs/SUPPORT_RUNBOOK.md) depends on material that
+# lives only on the box: a read-only deploy key in ~root/.ssh plus a real git
+# checkout. A box rebuilt from an image comes up with NEITHER, so
+# digby-selfhost-update.service starts exiting 128 on every fire and the box
+# silently stops updating. This unit runs the recovery automatically before the
+# update timer's first fire, so re-imaging no longer requires an operator to
+# remember §8.3.
+#
+# WHY Type=oneshot AND RemainAfterExit=yes
+# This is a reconciliation, not a daemon: it runs once, and staying "active" is
+# what lets the update service use `After=`/`Wants=` against it without systemd
+# re-running it before every update. A failed bootstrap must NOT block the timer
+# (see ExecStart= prefixed with `-`), because a box that cannot fetch its update
+# key is still a working product — a stale box beats a dead one. The script
+# already exits 0 in that case and says why on stderr; the `-` is belt-and-braces
+# for an unexpected fault so boot is never blocked by a credential problem.
+[Unit]
+Description=Digby self-host — restore the update deploy key (boot reconciliation)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+# Run once per boot, before anything that needs the checkout.
+Before=digby-selfhost-update.service digby-selfhost-update.timer
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# systemd gives a Type=oneshot service NO HOME (measured 2026-11-08), and ssh
+# resolves ~ from the passwd row — the same trap §8.3 records for the update
+# unit. Pin HOME and the key destination explicitly.
+Environment=HOME=/root
+# DIGBY_REPO_DIR is deliberately NOT pinned here — ExecStart resolves it (see below).
+# Pinning it to one root is the same defect as a hardcoded ExecStart path: the
+# reference host runs /opt/digby-selfhost while the repo's own defaults say
+# /opt/digby, and §8.3 corrects that with an operator drop-in. A RE-IMAGED box has
+# no such drop-in — it is precisely the box this unit exists for — so the unit must
+# discover the checkout itself instead of assuming either layout.
+Environment=DIGBY_DEPLOY_KEY=/root/.ssh/digby-selfhost-deploy
+# SSM SecureString holding the READ-ONLY deploy key's private half. The box's
+# instance role needs ssm:GetParameter (with decryption) on this name.
+Environment=DIGBY_UPDATE_KEY_PARAM=/digby/selfhost/update-deploy-key
+Environment=AWS_REGION=ca-central-1
+# `-` = a bootstrap fault never blocks boot (fail-soft; see the note above).
+#
+# ExecStart DISCOVERS the checkout instead of hardcoding one root. The reference
+# host (box C) runs /opt/digby-selfhost; the repo's own script defaults say
+# /opt/digby. §8.3 papers over that with an operator drop-in
+# (10-digby-repo-dir.conf) — but a re-imaged box, the exact box this unit exists
+# for, has no drop-in, so a hardcoded path would leave the unit "active (exited)"
+# while reconciling NOTHING: the same silent failure this residual closes.
+# A CONFIGURED DIGBY_REPO_DIR WINS. docs/SELF_HOST.md tells an operator with a
+# non-standard root to set Environment=DIGBY_REPO_DIR=/opt/your/root (in a
+# drop-in), and bootstrap-update-key.sh + provision-update-checkout.sh both
+# honour ${DIGBY_REPO_DIR:-/opt/digby}. Probing only the two well-known roots
+# silently ignored that config and left the key unreconciled — same class of
+# bug as the hardcoded path, one level up. So the configured value is tried
+# FIRST, then the two discovery roots, then a loud exit 0.
+# $$d / $${DIGBY_REPO_DIR:-} are literal for the shell (systemd would otherwise
+# expand them); DIGBY_REPO_DIR is exported so the delegated
+# provision-update-checkout.sh targets the same tree.
+ExecStart=-/bin/sh -c 'for d in "$${DIGBY_REPO_DIR:-}" "/opt/digby-selfhost" "/opt/digby"; do [ -n "$$d" ] || continue; if [ -x "$$d/scripts/selfhost/bootstrap-update-key.sh" ]; then export DIGBY_REPO_DIR="$$d"; exec "$$d/scripts/selfhost/bootstrap-update-key.sh"; fi; done; echo "bootstrap-key: no checkout with scripts/selfhost/bootstrap-update-key.sh; auto-update stays unprovisioned (set DIGBY_REPO_DIR if your checkout is elsewhere)" >&2; exit 0'
+# A network stall on the SSM call must not hang boot either.
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

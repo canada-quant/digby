@@ -190,6 +190,13 @@ import { firstWordNote, quickFirstWordNote } from './first-word-note';
 // line, not after several turns of reference frames — a turn-scoped note, so it
 // costs nothing on any other turn.
 import { videoCapabilityNote } from './video-capability-note';
+// Ticket 987774fa (2026-11-09): a turn whose message carries a YouTube link
+// gets the video RETRIEVAL ladder — youtube_pipe first, then automatic
+// escalation to a real paired-device browser, and never "route failed" read as
+// "this video has no transcript". Turn-scoped: '' on every other turn, so the
+// doctrine stays byte-identical (the playbook has ~88 chars of headroom; see
+// coding/youtube-retrieval.ts).
+import { youtubeRetrievalNote } from '../coding/youtube-retrieval';
 import { crossCheckArtifactGroundingRule, crossCheckFleetScopeNote, crossCheckLaneClockNote, crossCheckPlatformScopeRule, crossCheckVerifySilenceRule } from './cross-check-scope';
 import { crossCheckDraftsHeader, stripCrossCheckActionClaims } from './cross-check-action-claims';
 import { crossCheckDraftIntegrityBanner, findPhantomDraftIds } from './cross-check-draft-integrity';
@@ -4512,15 +4519,27 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // are excluded: nobody is waiting on a first line there and the note would leak into a
   // notify_user push. '' on every other turn, so the doctrine is byte-identical.
   const videoNote = (!runIsMachineTriggered && userId && !isSupervisorChat) ? videoCapabilityNote(args.message) : '';
+  // Ticket 987774fa (2026-11-09): a turn whose message carries a YouTube video link gets the RETRIEVAL
+  // ladder. Unlike the video-GENERATION note above it is NOT gated to human turns: the rule is about
+  // routing (which tool to reach for, and what a failed route proves), so a machine wake or a
+  // supervisor handed the same link needs it just as much. '' on every turn without a YouTube link, so
+  // the doctrine stays byte-identical everywhere else.
+  // Two variants (adversarial review F2/F5): a GUEST turn never gets the device ladder (browser_task and
+  // computer_task hard-refuse for a non-signed-in user and point at the page scrape this rule forbids),
+  // and a QUICK-lane turn gets the one-search-sized form (its own brief says "skip browser_task" and the
+  // enforced web budget refuses a second read). Both keep the route-vs-video honesty rule.
+  const youtubeNote = youtubeRetrievalNote(args.message, process.env, { hasUser: !!userId, quickLane: !!quickLaneModel });
   const doctrine = isCouncil
-    ? councilLeadDoctrine({ systemContext: doctrineSystemContext, ...platformDoctrine })
+    // Review F4: the council lead took no turn-scoped slot, so an L3 turn on a YouTube link lost the
+    // ladder entirely. Its systemContext is the only append point, so the note rides there.
+    ? councilLeadDoctrine({ systemContext: youtubeNote ? `${doctrineSystemContext}\n\n${youtubeNote}` : doctrineSystemContext, ...platformDoctrine })
     // A Quick-lane turn runs no checker, so the cross-check slot carries the lane's brief instead
     // (one search, answer from it — chat-agent/quick-lane-note.ts; QUICK_LANE_BRIEF_DISABLED=1).
     // First-word opener (ticket 4f7263e4, sighting-4 class fix): every HUMAN plain-chat turn that
     // is NOT the Quick lane also carries the first-word note — open with one honest line before
     // the first tool call (chat-agent/first-word-note.ts; FIRST_WORD_OPENER_DISABLED=1). A human
     // turn only: machine wakes share this doctrine and keep their byte-identical shape.
-    : chatDoctrine({ mode, webSearchConfigured: !webSearchMissingOnInstance(), systemContext: doctrineSystemContext, crossCheckBlock: [parallelNote, quickLaneModel ? quickLaneBrief(process.env, { webBudgetEnforced: quickWebCaps?.mode === 'act', webSearchConfigured: !webSearchMissingOnInstance() }) : '', (!runIsMachineTriggered && !quickLaneModel) ? firstWordNote(process.env) : '', (!runIsMachineTriggered && quickLaneModel) ? quickFirstWordNote(process.env) : '', videoNote, callInRow].filter(Boolean).join('\n\n'), deadlineNote, ...platformDoctrine });
+    : chatDoctrine({ mode, webSearchConfigured: !webSearchMissingOnInstance(), systemContext: doctrineSystemContext, crossCheckBlock: [parallelNote, quickLaneModel ? quickLaneBrief(process.env, { webBudgetEnforced: quickWebCaps?.mode === 'act', webSearchConfigured: !webSearchMissingOnInstance() }) : '', (!runIsMachineTriggered && !quickLaneModel) ? firstWordNote(process.env) : '', (!runIsMachineTriggered && quickLaneModel) ? quickFirstWordNote(process.env) : '', videoNote, youtubeNote, callInRow].filter(Boolean).join('\n\n'), deadlineNote, ...platformDoctrine });
 
   // Checker-draft injection (the forced-SERP handoff is gone — owner
   // 2026-09-03): from the 2nd step on, WAIT for the checkers (bounded by their
@@ -4725,7 +4744,13 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // applies a calibrated act answer through the normal store mode + READY
   // admission; DECISION_GATE_WAKE_EFFORT_ACT_ENABLED=0 is the HARD DISABLE
   // (unset = allowed). User turns never touch it. Fail-open throughout.
-  const wakeEffortGate: WakeEffortGate | null = runIsMachineTriggered
+  // SUPERVISOR MAX-REASONING INVARIANT (owner 2026-11-09, fleet scope): the Fleet and Project
+  // Supervisor seats are NEVER handed to the reduction seams below. The enforcement of record is
+  // the single provider seam in coding/agent.ts applyRunProviderExtras (it runs AFTER every cap,
+  // so even a future knob cannot win); these guards stop the reductions being COMPUTED, which
+  // keeps run_spend/telemetry honest and avoids paying for a wake_effort decision whose answer
+  // can never be applied to a supervisor seat.
+  const wakeEffortGate: WakeEffortGate | null = runIsMachineTriggered && !isSupervisorChat
     ? await import('../platform/wake-effort')
       .then((m) => m.startWakeEffortGate({
         message: args.message,
@@ -4741,7 +4766,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   const wakeEffortActEffort = wakeEffortGate ? await wakeEffortGate.resolveActEffort().catch(() => null) : null;
   // Lead-effort A/B (owner 2026-10-04): a HUMAN-typed turn the human-turn cut would apply to (not machine, not the
   // Quick lane, not a stakes / escalation 'max' plan, not the council) gets a stable arm; null = not in the A/B.
-  const leadEffortAbArm = (args.machineWake === true || (args.messageOrigin != null && args.messageOrigin !== 'user')
+  const leadEffortAbArm = (isSupervisorChat
+    || args.machineWake === true || (args.messageOrigin != null && args.messageOrigin !== 'user')
     || quickLaneModel || isCouncil || (plan.leadEffort === 'max' && plan.source !== 'preset'))
     ? null
     : leadEffortArm(`${chatId ?? runSessionId}:${args.userTurnAt ? new Date(args.userTurnAt as any).getTime() : startedAt}`);
@@ -4799,6 +4825,13 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // custom fallback (a supervisor chat's, not coding_default's) and file
     // seat_fallback rows under it.
     seatRole: quickLaneModel ? QUICK_SEAT_ROLE : orchestratorSeatKey,
+    // SUPERVISOR MAX-REASONING INVARIANT (owner 2026-11-09, fleet scope): the Fleet and
+    // Project Supervisor seats never have their effort reduced by any tier — wake_effort
+    // act, CHAT_HUMAN_TURN_EFFORT, the lead-effort A/B cap or a machine-firing cap. The
+    // agent loop restores each selected model's highest SUPPORTED setting AFTER those caps,
+    // on the lead seat and on every failover leg (coding/supervisor-max-effort.ts). Keyed on
+    // the shared supervisor-chat predicate (both kinds), never on seat-key plumbing.
+    supervisorMaxEffort: isSupervisorChat,
     // build 2026-10-08 D-2: the turn's idempotency anchor (every attempt of THIS turn shares it — a requeue, a retry).
     intentScopeAnchor: args.continuation ? `cont:${args.continuation.taskId}:${args.continuation.round}`
       : args.escalation ? `esc:${args.escalation.ofMessageId}:${args.escalation.rung}` : intentAnchorRowId,

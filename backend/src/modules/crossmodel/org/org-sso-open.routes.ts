@@ -47,6 +47,7 @@ import {
   samlAcsUrl,
   type ProviderConfig,
 } from './org-sso.service';
+import { recordAuditEvent, auditContextFromRequest } from './audit-log';
 
 export const orgSsoOpenRoutes = Router();
 
@@ -145,6 +146,11 @@ async function issueSession(userId: string): Promise<{ accessToken: string; refr
 
 /** GET /orgs/sso/callback — OIDC authorization-code return. */
 orgSsoOpenRoutes.get('/orgs/sso/callback', async (req, res, next) => {
+  // Tracked OUTSIDE the try so the catch can attribute a failed login to a
+  // tenant. Both stay null until the state row names the org: a failure before
+  // that point cannot be attributed to any tenant and must not be guessed.
+  let auditOrgId: string | null = null;
+  let auditUserId: string | null = null;
   try {
     const query = req.query as Record<string, string | undefined>;
     const state = query.state;
@@ -154,6 +160,7 @@ orgSsoOpenRoutes.get('/orgs/sso/callback', async (req, res, next) => {
     const stateRow = await claimLoginState(state);
     if (!stateRow) throw new AppError(400, 'This sign-in link is no longer valid — start again');
 
+    auditOrgId = stateRow.organizationId;
     const provider = await loadEnabledProvider(stateRow.organizationId);
     if (provider.protocol !== 'OIDC') {
       throw new AppError(400, 'This workspace is not configured for OpenID Connect');
@@ -183,6 +190,7 @@ orgSsoOpenRoutes.get('/orgs/sso/callback', async (req, res, next) => {
     });
 
     const resolved = await resolveOrProvisionUser({ provider, ...identity });
+    auditUserId = resolved.userId;
     const session = await issueSession(resolved.userId);
 
     logger.info('sso: OIDC login succeeded', {
@@ -191,6 +199,17 @@ orgSsoOpenRoutes.get('/orgs/sso/callback', async (req, res, next) => {
       userId: resolved.userId,
       created: resolved.created,
     });
+    // A federated login is the moment a tenant's identity boundary is exercised.
+    // The ledger records WHICH tenant, WHICH user, and whether the account was
+    // newly JIT-provisioned — the three facts an auditor asks for.
+    await recordAuditEvent({
+      organizationId: provider.organizationId,
+      action: 'sso.login.succeeded',
+      category: 'sso',
+      actor: { userId: resolved.userId, type: 'user' },
+      detail: { protocol: 'OIDC', created: resolved.created },
+      ...auditContextFromRequest(req),
+    });
 
     res.json({
       ...session,
@@ -198,12 +217,33 @@ orgSsoOpenRoutes.get('/orgs/sso/callback', async (req, res, next) => {
       returnTo: safeReturnTo(stateRow.returnTo),
     });
   } catch (err) {
+    // FAILED FEDERATED LOGIN — the arm a security team actually alerts on.
+    // The tenant is known only once the state row was claimed, so it is captured
+    // as we go (`auditOrgId`); a failure before that point has no tenant to
+    // attribute the attempt to and is deliberately not recorded against one.
+    //
+    // The response message is NOT copied into the ledger: it is written to be
+    // uniformly uninformative, and echoing it into a stream the tenant reads
+    // would undo that property. What IS recorded is that a OIDC login failed,
+    // against which tenant, and for which user when the identity got that far.
+    if (auditOrgId) {
+      await recordAuditEvent({
+        organizationId: auditOrgId,
+        action: 'sso.login.failed',
+        category: 'sso',
+        actor: { userId: auditUserId, type: auditUserId ? 'user' : 'system' },
+        detail: { protocol: 'OIDC', reason: err instanceof AppError ? `http_${err.statusCode}` : 'error' },
+        ...auditContextFromRequest(req),
+      });
+    }
     next(err);
   }
 });
 
 /** POST /orgs/sso/acs — SAML Assertion Consumer Service. */
 orgSsoOpenRoutes.post('/orgs/sso/acs', async (req, res, next) => {
+  let auditOrgId: string | null = null;
+  let auditUserId: string | null = null;
   try {
     const body = req.body as { SAMLResponse?: string; RelayState?: string };
     const samlResponse = body?.SAMLResponse;
@@ -216,6 +256,7 @@ orgSsoOpenRoutes.post('/orgs/sso/acs', async (req, res, next) => {
     const stateRow = await claimLoginState(relay);
     if (!stateRow) throw new AppError(400, 'This sign-in link is no longer valid — start again');
 
+    auditOrgId = stateRow.organizationId;
     const provider = await loadEnabledProvider(stateRow.organizationId);
     if (provider.protocol !== 'SAML') {
       throw new AppError(400, 'This workspace is not configured for SAML');
@@ -228,6 +269,7 @@ orgSsoOpenRoutes.post('/orgs/sso/acs', async (req, res, next) => {
     });
 
     const resolved = await resolveOrProvisionUser({ provider, ...identity });
+    auditUserId = resolved.userId;
     const session = await issueSession(resolved.userId);
 
     logger.info('sso: SAML login succeeded', {
@@ -236,6 +278,14 @@ orgSsoOpenRoutes.post('/orgs/sso/acs', async (req, res, next) => {
       userId: resolved.userId,
       created: resolved.created,
     });
+    await recordAuditEvent({
+      organizationId: provider.organizationId,
+      action: 'sso.login.succeeded',
+      category: 'sso',
+      actor: { userId: resolved.userId, type: 'user' },
+      detail: { protocol: 'SAML', created: resolved.created },
+      ...auditContextFromRequest(req),
+    });
 
     res.json({
       ...session,
@@ -243,6 +293,25 @@ orgSsoOpenRoutes.post('/orgs/sso/acs', async (req, res, next) => {
       returnTo: safeReturnTo(stateRow.returnTo),
     });
   } catch (err) {
+    // FAILED FEDERATED LOGIN — the arm a security team actually alerts on.
+    // The tenant is known only once the state row was claimed, so it is captured
+    // as we go (`auditOrgId`); a failure before that point has no tenant to
+    // attribute the attempt to and is deliberately not recorded against one.
+    //
+    // The response message is NOT copied into the ledger: it is written to be
+    // uniformly uninformative, and echoing it into a stream the tenant reads
+    // would undo that property. What IS recorded is that a SAML login failed,
+    // against which tenant, and for which user when the identity got that far.
+    if (auditOrgId) {
+      await recordAuditEvent({
+        organizationId: auditOrgId,
+        action: 'sso.login.failed',
+        category: 'sso',
+        actor: { userId: auditUserId, type: auditUserId ? 'user' : 'system' },
+        detail: { protocol: 'SAML', reason: err instanceof AppError ? `http_${err.statusCode}` : 'error' },
+        ...auditContextFromRequest(req),
+      });
+    }
     next(err);
   }
 });

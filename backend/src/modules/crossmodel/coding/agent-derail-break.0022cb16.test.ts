@@ -499,13 +499,16 @@ describe('replay 0022cb16 — three bare verify 900s-aborts + five streak-neutra
     const text = fs.readFileSync(shell, 'utf8');
     expect(text).toContain('StartupPanel');   // the visible startup/error/Retry panel
     expect(text).toContain('WithTimeout');    // the bounded WebView2 init awaits
-    // The update feed the incident lane published (1.0.2 = the agent 0.9.1
-    // helper-locator fix release, ticket 4424ebd6; 1.0.1 was the startup-hang
-    // fix release).
+    // The update feed the incident lane published (1.0.5 repairs the stale
+    // internal version stamp that made a correct 1.0.4 report itself as 1.0.2,
+    // ticket f521eca9; 1.0.4 = the installer upgrade fix, ticket bb3bf7a1;
+    // 1.0.3 was the agent 0.9.2 long-text paste release, ticket 8f173260;
+    // 1.0.2 was the agent 0.9.1 helper-locator fix release, ticket 4424ebd6;
+    // 1.0.1 was the startup-hang fix release).
     const feedPath = path.resolve(__dirname, '../../../../../frontend/public/windows-latest.json');
     expect(fs.existsSync(feedPath)).toBe(true);
     const feed = JSON.parse(fs.readFileSync(feedPath, 'utf8'));
-    expect(feed.version).toBe('1.0.2');
+    expect(feed.version).toBe('1.0.5');
     expect(String(feed.url)).toContain('Digby-Setup.exe');
   });
 });

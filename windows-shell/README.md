@@ -174,6 +174,32 @@ level — run `npx vitest run app/windows-feed-pins.test.ts` in `frontend/`
 locally BEFORE pushing a bump; the C# files only build on Windows runners, so
 CI catches the drift only after the release ships (reviewer NIT, 2026-10-25).
 
+**Never set `<AssemblyVersion>` or `<FileVersion>` in `Digby.Shell.csproj`.**
+Ticket f521eca9 (2026-11-09) was shipped by exactly that: both were pinned as
+literals at `1.0.2.0` while `<Version>` moved on to 1.0.3 and 1.0.4. The shell
+reports its own version from the ASSEMBLY version
+(`Program.AppVersion = Assembly.GetName().Version.ToString(3)`, `Program.cs`)
+and the update gate is `IsNewer(feed.Version, Program.AppVersion)`
+(`UpdateCheck.cs`). So a correctly installed 1.0.4 — with Windows Uninstall
+Programs showing `DisplayVersion` 1.0.4 — launched saying *"you have 1.0.2"*
+and offered 1.0.4 again on every launch. Leave both elements absent and the
+SDK derives them from `<Version>`; **bump only `<Version>`.**
+
+That is a FOURTH surface beyond the three above, and it is invisible at source
+level: the binary carried `FileVersion 1.0.2.0` while every tracked string said
+1.0.4 (byte-verifying the installer artifact does not read the inner exe's
+stamps). Two guards now close it:
+
+- `frontend/app/windows-version-source.f521eca9.test.ts` pins the version
+  source (no literal `AssemblyVersion`/`FileVersion`), the runtime read, the
+  update-gate comparison, the four-way agreement, and replays the failure mode
+  against the real `IsNewer` arithmetic.
+- `.github/workflows/windows.yml` step **"Verify the published shell's file
+  version matches APPVERSION (f521eca9)"** reads the PUBLISHED
+  `publish\shell\Digby.Shell.exe`'s real `FileVersion` and throws when its core
+  disagrees with the NSIS `APPVERSION` — a build-time gate on the artifact
+  itself, which is the only place this class can be caught before publishing.
+
 ## Close-to-tray (the "close hides, not quits" port)
 
 The red ✕ **hides** the window and shows a tray icon (Digby keeps running, the
@@ -212,6 +238,18 @@ admin rights, nothing in HKLM or `C:\Program Files`:
   It **deliberately keeps `%LOCALAPPDATA%\Digby`** (the WebView2 login
   profile, window state, `shell.log`) so uninstall+reinstall does not log the
   user out; a full wipe is a manual folder delete, documented above.
+- **Upgrades stop what they replace** (ticket bb3bf7a1). The required section
+  kills `Digby.Shell.exe` and `digby-win-helper.exe` by image name and the
+  agent's `node.exe` by **executable path under `$INSTDIR\agent`** (never a
+  blanket `node.exe` kill — that would take out an unrelated Node app), waits
+  for Windows to release the images, retries once, then proves each target
+  replaceable by opening it in append mode. A surviving lock aborts **before**
+  extraction with a dialog that names the file and gives the real recovery
+  steps; `/S` runs exit non-zero instead of hanging on the dialog. The agent
+  tree is replaced wholesale **only when a new bundle is staged** — bundle-less
+  builds are supported and must never delete a working agent. Because the
+  upgrade stopped the shell and the agent daemon, the success callback restarts
+  exactly those (and only those); an aborted install restarts nothing.
 - Add/Remove Programs entry is HKCU (per-user "Apps & features" — standard
   for per-user installs).
 

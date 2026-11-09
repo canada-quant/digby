@@ -451,19 +451,31 @@ export class GoogleOAuthController {
    * [requires authentication]
    *
    * Send an email on behalf of the user after explicit UI confirmation.
-   * Body: { to, subject, body, cc?, bcc?, label? }
+   * Body: { to, subject, body, cc?, bcc?, label?, chatId?, messageId? }
    * label: which Google account to use (defaults to first connected)
+   * chatId/messageId: OPTIONAL provenance (ticket ba5cee97) — the drafting row.
+   *   When both are supplied and the row is that caller's row in that chat, the
+   *   send is stamped into the row's metadata (`emailSent`) so the card's "Email
+   *   sent!" state survives a remount instead of re-offering Send.
    */
   async sendEmail(req: Request, res: Response, next: NextFunction) {
     try {
       const userId = req.user!.id;
-      const { to, subject, body, cc, bcc, label } = req.body as {
+      const { to, subject, body, cc, bcc, label, chatId, messageId } = req.body as {
         to:      string;
         subject: string;
         body:    string;
         cc?:     string;
         bcc?:    string;
         label?:  string;
+        /** Optional provenance (ticket ba5cee97): the chat + assistant row the
+         *  draft card was rendered from. When both are supplied AND the caller
+         *  owns that row, the send is stamped into the row's metadata so the
+         *  "Email sent!" confirmation survives a remount — it used to live only
+         *  in the card's useState and the owner reported "it said sent then when
+         *  i went to a new chat and back here it doesn't show sent anymore". */
+        chatId?:    string;
+        messageId?: string;
       };
 
       if (!to?.trim())      return res.status(400).json({ error: '"to" is required' });
@@ -477,8 +489,60 @@ export class GoogleOAuthController {
         return res.status(502).json({ success: false, error: result.error });
       }
 
+      // ── Durable "sent" stamp (ticket ba5cee97) ────────────────────────────
+      // BEST-EFFORT and deliberately AFTER the send: the mail has already left,
+      // so a stamp failure must never turn a delivered email into an error the
+      // user retries (which would send it twice). Ownership is proven the same
+      // way the credential-vault door proves it — the row must belong to this
+      // chat AND this caller — and a refusal is silent to the client because the
+      // send itself already succeeded; only the badge is missing.
+      const stampedAt = new Date().toISOString();
+      // Only reported back when the stamp actually LANDED — a field that claims
+      // provenance for a skipped/failed write would be a lie the client could
+      // one day trust (review finding 4).
+      let stamped = false;
+      if (chatId && messageId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(messageId))) {
+        try {
+          const row = await prisma.crossModelMessage.findUnique({
+            where: { id: messageId },
+            select: { id: true, chatId: true, metadata: true, chat: { select: { userId: true } } },
+          });
+          if (row && row.chatId === chatId && row.chat?.userId === userId) {
+            const existing = row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+              ? (row.metadata as Record<string, unknown>)
+              : {};
+            await prisma.crossModelMessage.update({
+              where: { id: row.id },
+              data: {
+                metadata: {
+                  ...existing,
+                  emailSent: {
+                    at: stampedAt,
+                    to: to.trim(),
+                    ...(label ? { label } : {}),
+                    ...(result.messageId ? { gmailMessageId: result.messageId } : {}),
+                  },
+                } as any,
+              },
+            });
+            stamped = true;
+          } else {
+            // Wrong chat / foreign row / no such row — same answer for all three,
+            // because this is a WRITE-adjacent probe and must not be an oracle.
+            logger.warn(`send-email: provenance stamp skipped (row not owned) userId=${userId} chat=${chatId}`);
+          }
+        } catch (err: any) {
+          logger.warn(`send-email: provenance stamp failed for ${messageId}: ${err.message}`);
+        }
+      }
+
       logger.info(`send-email success for userId=${userId} to=${to}${label ? ` from=${label}` : ''}`);
-      res.json({ success: true, messageId: result.messageId, label: label || null });
+      res.json({
+        success: true,
+        messageId: result.messageId,
+        label: label || null,
+        ...(stamped ? { emailSent: { at: stampedAt, to: to.trim() } } : {}),
+      });
     } catch (error) {
       next(error);
     }

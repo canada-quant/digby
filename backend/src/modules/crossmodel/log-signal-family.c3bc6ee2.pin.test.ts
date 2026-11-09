@@ -88,7 +88,8 @@
 
 jest.mock('../../utils/logger', () => ({
   __esModule: true,
-  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  // `log` is required by utils/log-level's logExternal (object form).
+  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(), log: jest.fn() },
 }));
 
 const mockPrisma: any = {
@@ -353,10 +354,20 @@ describe('e6711caf — the DIRECT search_engine organic-less miss falls through 
     // still fires BEFORE it — the designed sequential order.
     expect(await callMcpTool('search_engine', { query: 'q' })).toBeNull();
     const lw = require('../../utils/logger').default;
-    expect(lw.warn).toHaveBeenCalledWith(
-      expect.stringMatching(/^Digby Web Search: DIRECT search_engine returned nothing after \d+ ms \(serp_json_no_organic\) — trying the gateway$/),
-      expect.objectContaining({ source: 'web-search', tool: 'search_engine' }),
-    );
+    // FAMILY 281d04c2 (2026-11-09): this replay used to assert an UNTAGGED raw
+    // warn — which is precisely the defect the family ticket names. The row is
+    // still warn LEVEL and still the byte-identical message (fingerprint, greps
+    // and the sweep's messagePattern keep matching), but it now rides
+    // logExternal's object form with logClass:'external', so the hourly sweep
+    // reads a designed tier failover instead of an internal framework fault.
+    expect(lw.log).toHaveBeenCalledWith(expect.objectContaining({
+      level: 'warn',
+      message: expect.stringMatching(/^Digby Web Search: DIRECT search_engine returned nothing after \d+ ms \(serp_json_no_organic\) — trying the gateway$/),
+      source: 'web-search',
+      tool: 'search_engine',
+      logClass: 'external',
+    }));
+    expect(lw.warn).not.toHaveBeenCalledWith(expect.stringContaining('trying the gateway'), expect.anything());
     await flush();
     expect(mockMetric).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'web_fetch_path',
@@ -366,7 +377,13 @@ describe('e6711caf — the DIRECT search_engine organic-less miss falls through 
 
   it('a hedged miss is INFO, not warn — only the sequential miss costs the user the round trip', () => {
     const src = read('modules/crossmodel/mcp-search.ts');
-    expect(src).toContain('if (hedged) logger.info(missLine); else logger.warn(missLine, { source: \'web-search\', tool: toolName });');
+    // FAMILY 281d04c2: the hedged half stays a plain info row (never swept); the
+    // sequential half moved from a raw logger.warn to logExternal (object form,
+    // logClass:'external') so the sweep stops filing a designed tier failover.
+    expect(src).toContain('if (hedged) logger.info(missLine); else logExternal(missLine, { source: \'web-search\', tool: toolName });');
+    // The message text itself is UNCHANGED — the fingerprint and every grep
+    // (including the sweep's own messagePattern) still match byte for byte.
+    expect(src).toContain('returned nothing after ${directMs} ms (${directClass}) —');
   });
 
   it('the organic-less SERP shape is DETERMINISTIC — one POST, never a retry storm', () => {

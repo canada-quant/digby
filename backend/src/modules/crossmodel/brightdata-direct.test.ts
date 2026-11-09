@@ -343,7 +343,7 @@ describe('direct-tier miss class (backlog audit PE-06): every null carries a Dir
     const onMiss = jest.fn();
     expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss })).toBeNull();
     expect(onMiss).toHaveBeenCalledTimes(1);
-    expect(onMiss).toHaveBeenCalledWith({ class: 'serp_captcha', detail: 'captcha' });
+    expect(onMiss).toHaveBeenCalledWith(expect.objectContaining({ class: 'serp_captcha', detail: 'captcha' }));
     const logger = require('../../utils/logger').default;
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('direct SERP response missing organic results (captcha)'), expect.anything());
   });
@@ -353,18 +353,17 @@ describe('direct-tier miss class (backlog audit PE-06): every null carries a Dir
     let onMiss = jest.fn();
     mockPost.mockResolvedValue({ data: '' });
     expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss })).toBeNull();
-    expect(onMiss).toHaveBeenCalledWith({ class: 'empty_body' });
+    expect(onMiss).toHaveBeenCalledWith(expect.objectContaining({ class: 'empty_body' }));
 
     onMiss = jest.fn();
     mockPost.mockResolvedValue({ data: '', status: 200, headers: { 'x-brd-err-code': 'client_10030', 'x-brd-err': 'ip_forbidden' } });
     expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss })).toBeNull();
-    expect(onMiss).toHaveBeenCalledWith({ class: 'upstream_client_10030', status: 200, code: 'client_10030' });
+    expect(onMiss).toHaveBeenCalledWith(expect.objectContaining({ class: 'upstream_client_10030', status: 200, code: 'client_10030' }));
 
     onMiss = jest.fn();
     mockPost.mockRejectedValue({ code: 'ECONNABORTED', message: 'timeout of 60000ms exceeded' });
     expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss })).toBeNull();
-    expect(onMiss).toHaveBeenCalledWith({ class: 'timeout', code: 'ECONNABORTED' });
-
+    expect(onMiss).toHaveBeenCalledWith(expect.objectContaining({ class: 'timeout', code: 'ECONNABORTED' }));
     onMiss = jest.fn();
     delete process.env.BRIGHTDATA_API_TOKEN;
     jest.resetModules();
@@ -402,11 +401,12 @@ describe('direct-tier miss class (backlog audit PE-06): every null carries a Dir
 // site is THIS module's own SERP sanity check: a 200 body that parses as JSON
 // but carries no "organic" key throws DirectSerpShapeError('json_no_organic')
 // — a deterministic content shape, NOT retryable (isRetryableBdError has no
-// HTTP status to match), so ONE POST, ONE warn, a serp_json_no_organic miss
+// HTTP status to match), so ONE warn per engine, a serp_json_no_organic miss
 // row, and null → the gateway tier answers. Designed failover observability,
-// not a defect: silence or a retry loop here is exactly what the PE-06/#85
-// contract forbids.
-describe('log-signal 8843b3bd — the json_no_organic SERP shape is designed failover observability (one POST, one warn, gateway failover)', () => {
+// not a defect: silence or a retry LOOP on the SAME engine here is exactly what
+// the PE-06/#85 contract forbids. Since ticket c58d3cdd the shape costs ONE
+// extra POST on the OTHER engine (engine failover), never a same-engine retry.
+describe('log-signal 8843b3bd — the json_no_organic SERP shape is designed failover observability (one warn per engine, gateway failover)', () => {
   beforeEach(() => {
     jest.resetModules();
     mockPost.mockReset();
@@ -417,20 +417,377 @@ describe('log-signal 8843b3bd — the json_no_organic SERP shape is designed fai
     return require('./brightdata-direct');
   }
 
-  it('REPLAYS the prod row: a JSON body with no "organic" key is not retried, logs the exact double-space warn, reports the miss class, and returns null for the gateway tier', async () => {
+  it('REPLAYS the prod row: a JSON body with no "organic" key is not retried on the same engine, logs the exact double-space warn, reports the miss class, and returns null for the gateway tier', async () => {
     mockPost.mockResolvedValue({ data: '{"general":{"query":"q"},"results":[]}' });
     const { tryDirectBrightData, DirectSerpShapeError, classifyDirectMiss } = load();
     const onMiss = jest.fn();
     expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss })).toBeNull();
-    expect(mockPost).toHaveBeenCalledTimes(1); // deterministic shape — never retried (no retry storm)
+    // TWO posts = google then bing (engine failover, c58d3cdd) — NOT a retry
+    // storm: each engine is asked exactly once, and neither is asked twice.
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(mockPost.mock.calls[0][1].url).toContain('google.com/search');
+    expect(mockPost.mock.calls[1][1].url).toContain('bing.com/search');
     const logger = require('../../utils/logger').default;
     expect(logger.warn).toHaveBeenCalledWith(
       'BrightData direct: search_engine failed:  direct SERP response missing organic results (json_no_organic)',
       { source: 'brightdata-direct', tool: 'search_engine' },
     );
-    expect(onMiss).toHaveBeenCalledWith({ class: 'serp_json_no_organic', detail: 'json_no_organic' });
+    expect(onMiss).toHaveBeenCalledWith(expect.objectContaining({ class: 'serp_json_no_organic', detail: 'json_no_organic' }));
     // the classifier the web_fetch_path row records (directClass) for this shape
     expect(classifyDirectMiss(new DirectSerpShapeError('json_no_organic'))).toEqual({ class: 'serp_json_no_organic', detail: 'json_no_organic' });
     expect((logger.error as jest.Mock).mock.calls).toHaveLength(0); // warn level — the sweep reads warn+
+  });
+});
+
+/**
+ * ENGINE FAILOVER (ticket c58d3cdd, 2026-11-09).
+ *
+ * THE REPORT: a user in a live chat read "the search service was unavailable".
+ * The backend was up — the DIRECT tier asked Google and only Google, and a
+ * Google bot-block ended the direct attempt, so every search paid the slow MCP
+ * gateway round trip (which also times out under load: the user's turn sat
+ * there and then degraded).
+ *
+ * MEASURED, live, same unlocker zone, same four queries: google 1/4 answered,
+ * bing 4/4. Prod telemetry agreed: `directMissRate` 0.70-0.82 with
+ * `directClass` serp_other / serp_json_no_organic, 222 app_error_logs rows/24 h
+ * of "direct SERP response missing organic results".
+ *
+ * The fix is ONE extra attempt on the OTHER engine, and only for a SHAPE miss
+ * (a block page or an empty SERP — `DirectSerpShapeError`). A zone, ACL, or
+ * network failure answers identically on the next engine, so those still fail
+ * fast to the gateway instead of doubling the budget.
+ */
+describe('engine failover (ticket c58d3cdd) — a Google block/captcha SERP retries ONCE on Bing before the gateway tier', () => {
+  beforeEach(() => {
+    jest.resetModules();
+    mockPost.mockReset();
+    process.env.BRIGHTDATA_API_TOKEN = 'test-token';
+  });
+  function load() {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require('./brightdata-direct');
+  }
+
+  it('serpEngineLadder: google → [google, bing]; an explicit bing request never falls BACK to the flakier engine', () => {
+    const { serpEngineLadder } = load();
+    expect(serpEngineLadder('google')).toEqual(['google', 'bing']);
+    expect(serpEngineLadder('bing')).toEqual(['bing']);
+  });
+
+  it('google blocked (captcha) → bing answers → the SEARCH SUCCEEDS (the user-visible fix)', async () => {
+    mockPost
+      .mockResolvedValueOnce({ data: '<html>Our systems have detected unusual traffic — recaptcha</html>' })
+      .mockResolvedValueOnce({ data: '{"organic":[{"link":"https://real.example/a","title":"winner deck"}]}' });
+    const { tryDirectBrightData } = load();
+    const out = await tryDirectBrightData('search_engine', { query: 'one piece tcg winner deck' });
+    expect(out).toContain('real.example');
+    expect(mockPost.mock.calls[0][1].url).toContain('google.com/search');
+    expect(mockPost.mock.calls[1][1].url).toContain('bing.com/search');
+  });
+
+  it('google returns an organic-less JSON body → bing answers → success (the exact prod shape: json_no_organic)', async () => {
+    mockPost
+      .mockResolvedValueOnce({ data: '{"general":{"query":"q"},"results":[]}' })
+      .mockResolvedValueOnce({ data: '{"organic":[{"link":"https://real.example/b"}]}' });
+    const { tryDirectBrightData } = load();
+    expect(await tryDirectBrightData('search_engine', { query: 'q' })).toContain('real.example');
+  });
+
+  it('both engines blocked → null (the gateway tier still gets its turn) and the LAST shape class is what telemetry reports', async () => {
+    mockPost
+      .mockResolvedValueOnce({ data: '<html>recaptcha unusual traffic</html>' })
+      .mockResolvedValueOnce({ data: '{"general":{}}' });
+    const { tryDirectBrightData } = load();
+    const onMiss = jest.fn();
+    expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss })).toBeNull();
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(onMiss).toHaveBeenCalledWith(expect.objectContaining({ class: 'serp_json_no_organic', detail: 'json_no_organic' }));
+  });
+
+  it('a zone/config rejection does NOT fail over — it fails fast to the gateway (no doubled budget)', async () => {
+    mockPost.mockResolvedValue({ data: '', status: 200, headers: { 'x-brd-err-code': 'client_10030', 'x-brd-err': 'ip_forbidden' } });
+    const { tryDirectBrightData } = load();
+    expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss: jest.fn() })).toBeNull();
+    expect(mockPost).toHaveBeenCalledTimes(1); // upstream rejection — engine choice cannot change it
+  });
+
+  it('our own timeout does NOT fail over — ECONNABORTED fails fast to the gateway', async () => {
+    mockPost.mockRejectedValue(Object.assign(new Error('timeout of 60000ms exceeded'), { code: 'ECONNABORTED' }));
+    const { tryDirectBrightData } = load();
+    expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss: jest.fn() })).toBeNull();
+    expect(mockPost).toHaveBeenCalledTimes(1);
+  });
+
+  it('an explicit engine:bing request is a single attempt — a bing block never falls back to google', async () => {
+    mockPost.mockResolvedValue({ data: '<html>recaptcha</html>' });
+    const { tryDirectBrightData } = load();
+    expect(await tryDirectBrightData('search_engine', { query: 'q', engine: 'bing' }, 60_000, { onMiss: jest.fn() })).toBeNull();
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(mockPost.mock.calls[0][1].url).toContain('bing.com/search');
+  });
+
+  // ── B1 (reviewer, c58d3cdd): the DOMINANT block shape is a ZERO-BYTE body
+  // stamped on the THIRD header spelling. A live probe of the prod zone caught
+  // it verbatim: `x-brd-error: redirect location was rejected`,
+  // `x-brd-error-code: captcha`, `x-brd-status-code: 502`, 0 bytes. The code
+  // read only `x-brd-err-code` / `x-brd-err_code`, so that shape fell to
+  // DirectEmptyBodyError — NOT a shape error — and the failover never fired.
+  // Six of eight live Google queries took exactly this path. These cases pin
+  // the classification AND the failover for it.
+  it('a zero-byte 200 stamped x-brd-error-code: captcha is a SHAPE miss (not an empty body) and fails over to bing', async () => {
+    mockPost
+      .mockResolvedValueOnce({
+        data: '',
+        status: 200,
+        headers: { 'x-brd-error': 'redirect location was rejected', 'x-brd-error-code': 'captcha', 'x-brd-status-code': '502' },
+      })
+      .mockResolvedValueOnce({ data: '{"organic":[{"link":"https://real.example/c"}]}' });
+    const { tryDirectBrightData, classifyDirectMiss, DirectSerpShapeError } = load();
+    const out = await tryDirectBrightData('search_engine', { query: 'q' });
+    expect(out).toContain('real.example'); // the user-visible fix, on the shape that actually happens
+    expect(mockPost.mock.calls[0][1].url).toContain('google.com/search');
+    expect(mockPost.mock.calls[1][1].url).toContain('bing.com/search');
+    // the class telemetry records for this shape — never "empty_body"
+    expect(classifyDirectMiss(new DirectSerpShapeError('captcha'))).toEqual({ class: 'serp_captcha', detail: 'captcha' });
+  });
+
+  it('x-brd-error-code: expect_body also fails over (the second block code seen live)', async () => {
+    mockPost
+      .mockResolvedValueOnce({ data: '', status: 200, headers: { 'x-brd-error-code': 'expect_body', 'x-brd-status-code': '502' } })
+      .mockResolvedValueOnce({ data: '{"organic":[{"link":"https://real.example/d"}]}' });
+    const { tryDirectBrightData } = load();
+    expect(await tryDirectBrightData('search_engine', { query: 'q' })).toContain('real.example');
+    expect(mockPost).toHaveBeenCalledTimes(2);
+  });
+
+  it('both engines blocked via x-brd-error-code → null, and the reported class is serp_captcha (not empty_body)', async () => {
+    mockPost.mockResolvedValue({ data: '', status: 200, headers: { 'x-brd-error-code': 'captcha', 'x-brd-status-code': '502' } });
+    const { tryDirectBrightData } = load();
+    const onMiss = jest.fn();
+    expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss })).toBeNull();
+    expect(mockPost).toHaveBeenCalledTimes(2); // google AND bing, each once
+    expect(onMiss).toHaveBeenCalledWith(expect.objectContaining({ class: 'serp_captcha', detail: 'captcha' }));
+  });
+
+  it('a ZONE rejection on the third spelling still fails fast — a config error is never the failover class', async () => {
+    mockPost.mockResolvedValue({ data: '', status: 200, headers: { 'x-brd-error-code': 'client_10002', 'x-brd-status-code': '407' } });
+    const { tryDirectBrightData } = load();
+    expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss: jest.fn() })).toBeNull();
+    expect(mockPost).toHaveBeenCalledTimes(1); // zone — the next engine cannot heal config
+  });
+
+  it('the total ladder budget is ONE ceiling (timeoutMs × factor), not one per engine', async () => {
+    // A slow first engine must not hand the second a fresh full timeout. The
+    // pre-review arithmetic subtracted elapsed time cumulatively while bdRequest
+    // ALSO multiplied by the factor, overrunning the caller by ~1.5-2x.
+    const seen: number[] = [];
+    mockPost.mockImplementation(async () => {
+      seen.push(1);
+      await new Promise((r) => setTimeout(r, 40));
+      throw Object.assign(new Error('timeout of 60000ms exceeded'), { code: 'ECONNABORTED' });
+    });
+    const { tryDirectBrightData } = load();
+    const t0 = Date.now();
+    await tryDirectBrightData('search_engine', { query: 'q' }, 300, { onMiss: jest.fn() });
+    const elapsed = Date.now() - t0;
+    // 300ms budget × the existing 1.5 factor = ~450ms ceiling, plus slack for
+    // the retry/backoff jitter. A per-engine reset would blow well past this.
+    expect(seen.length).toBeLessThanOrEqual(3);
+    expect(elapsed).toBeLessThan(1_500);
+  });
+
+  // ── RESIDUAL (ticket c58d3cdd, 2026-11-09): a ZERO-BYTE SERP that carries NO
+  // recognised error header. The header classification (above) catches the
+  // blocks the vendor stamps; this is the shape it does NOT stamp, and it was
+  // still ending the direct attempt — `directClass:"empty_body"` dominated the
+  // post-fix telemetry (`directMissRate` 0.875-0.9, `winner:"gateway"`). An
+  // empty body is band-agnostic trivia about the ENGINE, so the ladder earns
+  // one more engine — inside the SAME wall, never a fresh budget.
+  it('a zero-byte SERP with NO error header now fails over to bing (the residual class)', async () => {
+    mockPost
+      .mockResolvedValueOnce({ data: '', status: 200, headers: {} })
+      .mockResolvedValueOnce({ data: '{"organic":[{"link":"https://real.example/e"}]}' });
+    const { tryDirectBrightData } = load();
+    const out = await tryDirectBrightData('search_engine', { query: 'q' });
+    expect(out).toContain('real.example'); // the user-visible fix, on the residual shape
+    expect(mockPost.mock.calls[0][1].url).toContain('google.com/search');
+    expect(mockPost.mock.calls[1][1].url).toContain('bing.com/search');
+  });
+
+  it('both engines empty → null for the gateway tier, and telemetry reports the TRUTHFUL class empty_body', async () => {
+    mockPost.mockResolvedValue({ data: '', status: 200, headers: {} });
+    const { tryDirectBrightData } = load();
+    const onMiss = jest.fn();
+    expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss })).toBeNull();
+    expect(mockPost).toHaveBeenCalledTimes(2); // google AND bing, each once — not a retry storm
+    expect(onMiss).toHaveBeenCalledWith(expect.objectContaining({ class: 'empty_body' }));
+  });
+
+  it('an explicit engine:bing empty body is a SINGLE attempt — never a fallback to the flakier engine', async () => {
+    mockPost.mockResolvedValue({ data: '', status: 200, headers: {} });
+    const { tryDirectBrightData } = load();
+    expect(await tryDirectBrightData('search_engine', { query: 'q', engine: 'bing' }, 60_000, { onMiss: jest.fn() })).toBeNull();
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(mockPost.mock.calls[0][1].url).toContain('bing.com/search');
+  });
+
+  it('a vendor 429 failed_query_rejected is NOT retried and NOT failed over (owner constraint)', async () => {
+    // This is QUOTA, not an engine refusal: the sibling engine cannot heal it
+    // and the sd:serp reply is wave-level. It arrives as a header → classified
+    // DirectUpstreamError → outside SERP_BLOCK_CODES → fails fast.
+    mockPost.mockResolvedValue({
+      data: '',
+      status: 429,
+      headers: { 'x-brd-error-code': 'failed_query_rejected', 'x-brd-status-code': '429' },
+    });
+    const { tryDirectBrightData, classifyDirectMiss } = load();
+    const onMiss = jest.fn();
+    expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss })).toBeNull();
+    expect(mockPost).toHaveBeenCalledTimes(1); // no retry, no failover
+    const miss = onMiss.mock.calls[0][0];
+    expect(miss.class).toBe('upstream_failed_query_rejected');
+    expect(miss.class).not.toContain('empty_body');
+    expect(classifyDirectMiss).toBeDefined();
+  });
+
+  it('the empty-body rung stays inside the ORIGINAL wall — it does not buy a second full timeout', async () => {
+    // First engine burns most of the budget and answers EMPTY (not a timeout):
+    // the second rung must be squeezed into what is left of the same wall.
+    const seen: Array<{ url: string; timeout: number }> = [];
+    mockPost.mockImplementation(async (url: string, body: any, cfg: any) => {
+      seen.push({ url: body.url, timeout: cfg.timeout });
+      if (body.url.includes('google')) {
+        await new Promise((r) => setTimeout(r, 250));
+        return { data: '', status: 200, headers: {} };
+      }
+      return { data: '{"organic":[{"link":"https://real.example/f"}]}' };
+    });
+    const { tryDirectBrightData } = load();
+    const t0 = Date.now();
+    const out = await tryDirectBrightData('search_engine', { query: 'q' }, 300, { onMiss: jest.fn() });
+    const elapsed = Date.now() - t0;
+    expect(out).toContain('real.example');
+    expect(seen).toHaveLength(2);
+    // 300 × 1.5 = 450ms wall; 250ms already spent, so rung 2 gets the remainder
+    // divided back out of the factor — strictly less than the first rung.
+    expect(seen[1].timeout).toBeLessThan(seen[0].timeout);
+    expect(elapsed).toBeLessThan(1_500);
+  });
+
+  // ── RUNG ATTRIBUTION (ticket c58d3cdd, 2026-11-09) ─────────────────────────
+  // The ladder used to rethrow ONLY its last error, so `directClass` reported the
+  // final rung's class and the triggering rung was destroyed. A rung-0 google
+  // `timeout` and a rung-1 bing `timeout` after a FAST rung-0 `empty_body` were
+  // therefore byte-identical on the web_fetch_path row — the exact ambiguity that
+  // blocked the c58d3cdd outcome read (was the ladder hanging, or was this the
+  // pre-existing hedge path?). These two tests pin the discriminator.
+  it('a rung-0 timeout does NOT fail over and is traced as ONE rung (the ladder never ran)', async () => {
+    mockPost.mockRejectedValue(Object.assign(new Error('timeout of 60000ms exceeded'), { code: 'ECONNABORTED' }));
+    const { tryDirectBrightData } = load();
+    const onMiss = jest.fn();
+    expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss })).toBeNull();
+    expect(mockPost).toHaveBeenCalledTimes(1); // timeout is NOT engine-specific — no bing rung
+    const miss = onMiss.mock.calls[0][0];
+    expect(miss.class).toBe('timeout');
+    expect(miss.rungs).toHaveLength(1);
+    expect(miss.rungs[0].engine).toBe('google');
+    expect(miss.rungs[0].class).toBe('timeout');
+    // no failover edge — this row proves OUR ladder never engaged
+    expect(miss.failoverFrom).toBeUndefined();
+  });
+
+  it('a FAST rung-0 empty_body that then hangs on rung 1 is traced as TWO rungs with the failover edge', async () => {
+    // The regression shape this ticket exists for: google answers empty at once,
+    // so the ladder earns its bing rung — and THAT rung burns the wall. Without
+    // the trace this row is indistinguishable from the single-rung timeout above.
+    const seen: string[] = [];
+    mockPost.mockImplementation(async (_url: string, body: any) => {
+      seen.push(body.url);
+      if (body.url.includes('google')) return { data: '', status: 200, headers: {} }; // instant empty
+      throw Object.assign(new Error('timeout of 60000ms exceeded'), { code: 'ECONNABORTED' });
+    });
+    const { tryDirectBrightData } = load();
+    const onMiss = jest.fn();
+    expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss })).toBeNull();
+    expect(seen).toHaveLength(2); // both engines were tried
+    const miss = onMiss.mock.calls[0][0];
+    // `class` is still the LAST rung's (unchanged contract) — but now attributable.
+    expect(miss.class).toBe('timeout');
+    expect(miss.failoverFrom).toBe('google');
+    expect(miss.rungs).toHaveLength(2);
+    expect(miss.rungs[0]).toEqual(expect.objectContaining({ engine: 'google', class: 'empty_body' }));
+    expect(miss.rungs[1]).toEqual(expect.objectContaining({ engine: 'bing', class: 'timeout' }));
+    // the rung time is the hang discriminator, not an inference
+    expect(typeof miss.rungs[1].ms).toBe('number');
+  });
+
+  // ── FAILOVER-RUNG CAP (ticket c58d3cdd, 2026-11-09) ────────────────────────
+  // The trace proved the rung-1 bing hang was real; this pins the fix. A rung-0
+  // engine-specific miss answers in ~150–2,400 ms in production, so the failover
+  // rung must NOT inherit the whole remaining wall: pre-fix, the rung-1 bing
+  // attempt inherited ~60 s and production burned ~29 s on it (directMs 30–45 s).
+  it('caps a failover rung at 6s while rung 0 keeps the caller timeout (ticket c58d3cdd)', async () => {
+    const seen: Array<{ url: string; timeout: number }> = [];
+    mockPost.mockImplementation(async (_u: string, body: any, cfg: any) => {
+      seen.push({ url: body.url, timeout: cfg.timeout });
+      if (body.url.includes('google')) return { data: '', status: 200, headers: {} }; // instant empty
+      throw Object.assign(new Error('timeout of 6000ms exceeded'), { code: 'ECONNABORTED' });
+    });
+    const { tryDirectBrightData, BD_SERP_FAILOVER_RUNG_CAP_MS } = load();
+    const onMiss = jest.fn();
+    expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss })).toBeNull();
+    // The time-boxed 4–6s experiment (ticket c58d3cdd, 2026-11-09) shipped at the
+    // CONSERVATIVE end: the rung trace only records MISSES, so a successful
+    // failover rung's latency is unmeasured and 4s would be a guess. Pin the band,
+    // not just the number, so a future tightening is a deliberate act.
+    expect(BD_SERP_FAILOVER_RUNG_CAP_MS).toBe(6_000);
+    expect(BD_SERP_FAILOVER_RUNG_CAP_MS).toBeGreaterThanOrEqual(4_000);
+    expect(BD_SERP_FAILOVER_RUNG_CAP_MS).toBeLessThanOrEqual(6_000);
+    expect(seen).toHaveLength(2);
+    // rung 0 is the ONLY rung the caller sized — untouched.
+    expect(seen[0].timeout).toBe(60_000);
+    // rung 1: the wall would have offered ~60s; the cap clamps it to 6s exactly.
+    expect(seen[1].timeout).toBe(BD_SERP_FAILOVER_RUNG_CAP_MS);
+    // attribution is unchanged by the cap: the capped rung still reports its
+    // REAL class and the failover edge, so the c58d3cdd read stays answerable.
+    const miss = onMiss.mock.calls[0][0];
+    expect(miss.class).toBe('timeout');
+    expect(miss.failoverFrom).toBe('google');
+    expect(miss.rungs).toHaveLength(2);
+    expect(miss.rungs[1]).toEqual(expect.objectContaining({ engine: 'bing', class: 'timeout' }));
+    expect(miss.rungs[1].ms).toBeLessThan(BD_SERP_FAILOVER_RUNG_CAP_MS);
+  });
+
+  it('the cap is a CEILING, not a floor — a small budget still gives the rung only its remainder (ticket c58d3cdd)', async () => {
+    // Rung 0 burns 300ms of an 800ms caller timeout, so the wall's remainder is
+    // the binding constraint and the 6s cap must NOT lift the rung up to itself.
+    const seen: Array<{ url: string; timeout: number }> = [];
+    mockPost.mockImplementation(async (_u: string, body: any, cfg: any) => {
+      seen.push({ url: body.url, timeout: cfg.timeout });
+      if (body.url.includes('google')) {
+        await new Promise((r) => setTimeout(r, 300));
+        return { data: '', status: 200, headers: {} };
+      }
+      throw Object.assign(new Error('timeout of 600ms exceeded'), { code: 'ECONNABORTED' });
+    });
+    const { tryDirectBrightData, BD_SERP_FAILOVER_RUNG_CAP_MS } = load();
+    expect(await tryDirectBrightData('search_engine', { query: 'q' }, 800, { onMiss: jest.fn() })).toBeNull();
+    expect(seen).toHaveLength(2);
+    expect(seen[0].timeout).toBe(800);
+    // remainder/1.5 ≈ 600ms — strictly the smaller side of the min(), and far
+    // below the cap, which is exactly what "ceiling, not floor" means.
+    expect(seen[1].timeout).toBeLessThan(seen[0].timeout);
+    expect(seen[1].timeout).toBeLessThan(BD_SERP_FAILOVER_RUNG_CAP_MS);
+  });
+
+  it('a successful failover records NO trace (the ladder resolved; no miss row is written)', async () => {
+    mockPost
+      .mockResolvedValueOnce({ data: '', status: 200, headers: {} })
+      .mockResolvedValueOnce({ data: '{"organic":[{"link":"https://real.example/g"}]}' });
+    const { tryDirectBrightData } = load();
+    const onMiss = jest.fn();
+    expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss })).toContain('real.example');
+    expect(onMiss).not.toHaveBeenCalled();
   });
 });

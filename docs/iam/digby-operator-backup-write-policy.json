@@ -1,0 +1,84 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DigbyBackupVaultAndPlanCaCentral",
+      "Effect": "Allow",
+      "Action": [
+        "backup:CreateBackupVault",
+        "backup:DescribeBackupVault",
+        "backup:DeleteBackupVault",
+        "backup:CreateBackupPlan",
+        "backup:UpdateBackupPlan",
+        "backup:GetBackupPlan",
+        "backup:CreateBackupSelection",
+        "backup:GetBackupSelection",
+        "backup:ListBackupSelections"
+      ],
+      "Resource": [
+        "arn:aws:backup:ca-central-1:123456789012:backup-vault:digby-*",
+        "arn:aws:backup:ca-central-1:123456789012:backup-plan:*"
+      ]
+    },
+    {
+      "Sid": "DigbyBackupJobsAndRecoveryPointsCaCentral",
+      "Effect": "Allow",
+      "Action": [
+        "backup:StartBackupJob",
+        "backup:DescribeBackupJob",
+        "backup:StopBackupJob",
+        "backup:ListRecoveryPointsByBackupVault",
+        "backup:DescribeRecoveryPoint",
+        "backup:ListBackupJobs",
+        "backup:ListProtectedResources"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DigbyTagVolumesForBackupSelection",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateTags",
+        "ec2:CreateSnapshot"
+      ],
+      "Resource": [
+        "arn:aws:ec2:ca-central-1:123456789012:volume/vol-0123456789abcdef0",
+        "arn:aws:ec2:ca-central-1:123456789012:volume/vol-0123456789abcdef0",
+        "arn:aws:ec2:ca-central-1:123456789012:volume/vol-0123456789abcdef0",
+        "arn:aws:ec2:ca-central-1:123456789012:snapshot/*"
+      ]
+    },
+    {
+      "Sid": "DigbyPassOnlyTheBackupServiceRoles",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": [
+        "arn:aws:iam::123456789012:role/digby-aws-backup-role",
+        "arn:aws:iam::123456789012:role/digby-backup-ec2-role"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "backup.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "DigbyRetireZombieUsEast1Plan",
+      "Effect": "Allow",
+      "Action": [
+        "backup:DeleteBackupPlan",
+        "backup:GetBackupPlan"
+      ],
+      "Resource": "arn:aws:backup:us-east-1:123456789012:backup-plan:00000000-0000-4000-8000-000000000000"
+    },
+    {
+      "Sid": "DigbyS3ConfigReadTheTwoMissingActionNames",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetEncryptionConfiguration",
+        "s3:GetLifecycleConfiguration"
+      ],
+      "Resource": "arn:aws:s3:::digby-backups-prod"
+    }
+  ]
+}

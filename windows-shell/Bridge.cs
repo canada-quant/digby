@@ -10,7 +10,9 @@ internal static class Bridge
 {
     /// <summary>
     /// The desktop flag injected at document creation — the port of main.swift:47-56.
-    /// Version comes from the assembly (AssemblyVersion 1.0.0 → "1.0.0");
+    /// Version comes from the assembly, derived from the csproj &lt;Version&gt;
+    /// (the SDK derives 1.0.5 → AssemblyVersion/FileVersion "1.0.5, which is
+    /// what ToString(3) reports); f521eca9 — never a hardcoded literal.
     /// canSetupIMessage is TRUE: the installer bundles the W3 agent at
     /// <exe>\agent (digby.nsi SecAgent), so the web offers one-click setup
     /// (IMessageCard gates on canSetupIMessage) and setupIMessage spawns it.

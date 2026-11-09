@@ -26,11 +26,18 @@ const mockPrisma: any = {
   crossModelChat: { findFirst: jest.fn() },
   projectDocument: { findFirst: jest.fn(), findMany: jest.fn() },
   projectChunk: { findMany: jest.fn() },
-  chatFile: { findMany: jest.fn() },
+  // 38c2679c: durable chat uploads (chat_files) resolve as reference images —
+  // findUnique serves both the metadata probe and the bytea load.
+  chatFile: { findMany: jest.fn(), findUnique: jest.fn() },
 };
 jest.mock('../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 const mockLoadAttachment: jest.Mock = jest.fn(async () => null);
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: (...a: any[]) => mockLoadAttachment(...a) }));
+// 38c2679c: the resolver authorizes a chat upload through the same chat-access
+// read the chat-files byte routes use (read access to the parent chat — the
+// default here models the ordinary case, an owner using their own chat).
+const mockGetChatAccess: jest.Mock = jest.fn(async () => ({ access: 'owner', exists: true }));
+jest.mock('./crossmodel.service', () => ({ __esModule: true, default: { getChatAccess: (...a: any[]) => mockGetChatAccess(...a) } }));
 jest.mock('./mcp-search', () => ({ __esModule: true, callMcpTool: jest.fn(async () => null), webToolsDegraded: jest.fn(() => false) }));
 jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
 jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
@@ -430,12 +437,156 @@ describe('generate_image — caps (consumed before the call, refunded on failure
 });
 
 describe('generate_image — reference resolution', () => {
-  it("an upload owned by ANOTHER user is treated as expired/not-found (no existence leak); the user's own image upload is fine", async () => {
+  it("an upload owned by ANOTHER user is treated as not-found (no existence leak); the user's own image upload is fine", async () => {
     mockLoadAttachment.mockResolvedValue({ type: 'image', filename: 'theirs.png', mimeType: 'image/png', base64: PNG.toString('base64'), ownerUserId: 'someone-else' });
     const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'restyle this', referenceUploadId: 'up-x' });
-    expect(out).toMatch(/^Upload up-x expired or was not found/);
+    // 38c2679c: the "expired" claim is gone — it is now stated as not-found for
+    // this user, because a durable chat upload id never expires.
+    expect(out).toMatch(/^No attachment or chat upload with id up-x was found for this user/);
     expect(mockGenerateImage).not.toHaveBeenCalled();
     expect(mockRedis.incr).not.toHaveBeenCalled(); // resolved before any slot is taken
+  });
+
+  it('38c2679c: a DURABLE chat upload id works as referenceUploadId — the reported loop (list_chat_uploads → retry → "expired") is dead', async () => {
+    // The staging store has never heard of this id (it came from list_chat_uploads).
+    mockLoadAttachment.mockResolvedValue(null);
+    mockPrisma.chatFile.findUnique
+      .mockResolvedValueOnce({ id: 'cf-1', chatId: RUN_CHAT, userId: 'u1', filename: 'selfie.png', mimeType: 'image/png', sizeBytes: PNG.length })
+      .mockResolvedValueOnce({ data: new Uint8Array(PNG) });
+
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'clean up and enhance this photo', referenceUploadId: 'cf-1' });
+
+    expect(out).toContain('File id: file-1');
+    expect(mockGenerateImage).toHaveBeenCalledTimes(1);
+    expect(mockGenerateImage.mock.calls[0][0].reference).toEqual({ bytes: PNG, mimeType: 'image/png', name: 'selfie.png' });
+  });
+
+  it('38c2679c: a chat upload is resolved BEFORE any slot or paid provider call — a refusal costs nothing', async () => {
+    mockLoadAttachment.mockResolvedValue(null);
+    mockPrisma.chatFile.findUnique.mockResolvedValueOnce({ id: 'cf-1', chatId: RUN_CHAT, userId: 'u1', filename: 'gone.png', mimeType: 'image/png', sizeBytes: 100 });
+    // Row vanished between the two reads (concurrent delete) → not found.
+    mockPrisma.chatFile.findUnique.mockResolvedValueOnce(null);
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'restyle this', referenceUploadId: 'cf-1' });
+    expect(out).toMatch(/^No attachment or chat upload with id cf-1 was found/);
+    expect(mockRedis.incr).not.toHaveBeenCalled();
+    expect(mockGenerateImage).not.toHaveBeenCalled();
+  });
+
+  it('38c2679c: a non-image chat upload is refused by TYPE before its bytes are loaded (a 25MB PDF never enters memory)', async () => {
+    mockLoadAttachment.mockResolvedValue(null);
+    mockPrisma.chatFile.findUnique.mockResolvedValueOnce({ id: 'cf-pdf', chatId: RUN_CHAT, userId: 'u1', filename: 'scan.pdf', mimeType: 'application/pdf', sizeBytes: 25_000_000 });
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'restyle this', referenceUploadId: 'cf-pdf' });
+    expect(out).toMatch(/^Upload scan\.pdf is a application\/pdf, not an image/);
+    // exactly ONE lookup: the metadata probe, never the bytea fetch
+    expect(mockPrisma.chatFile.findUnique).toHaveBeenCalledTimes(1);
+    expect(mockGenerateImage).not.toHaveBeenCalled();
+  });
+
+  it('38c2679c: an oversized chat upload is refused by size before its bytes are loaded', async () => {
+    mockLoadAttachment.mockResolvedValue(null);
+    mockPrisma.chatFile.findUnique.mockResolvedValueOnce({ id: 'cf-big', chatId: RUN_CHAT, userId: 'u1', filename: 'huge.png', mimeType: 'image/png', sizeBytes: 6 * 1024 * 1024 });
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'restyle this', referenceUploadId: 'cf-big' });
+    expect(out).toMatch(/^Upload huge\.png is 6\.0 MB — reference images must be 5 MB or smaller/);
+    expect(mockPrisma.chatFile.findUnique).toHaveBeenCalledTimes(1);
+    expect(mockGenerateImage).not.toHaveBeenCalled();
+  });
+
+  it('38c2679c: a mislabelled chat upload (image/* claimed, non-image bytes) is sniff-refused — the bytes stay the judge', async () => {
+    mockLoadAttachment.mockResolvedValue(null);
+    mockPrisma.chatFile.findUnique
+      .mockResolvedValueOnce({ id: 'cf-fake', chatId: RUN_CHAT, userId: 'u1', filename: 'fake.png', mimeType: 'image/png', sizeBytes: 10 })
+      .mockResolvedValueOnce({ data: new Uint8Array(Buffer.from('not really an image')) });
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'restyle this', referenceUploadId: 'cf-fake' });
+    expect(out).toMatch(/^Upload fake\.png is not a PNG, JPEG or WebP image/);
+    expect(mockGenerateImage).not.toHaveBeenCalled();
+  });
+
+  it("38c2679c: another user's chat upload is not-found for a non-member — same answer as a missing id (no existence leak)", async () => {
+    mockLoadAttachment.mockResolvedValue(null);
+    mockPrisma.chatFile.findUnique.mockResolvedValueOnce({ id: 'cf-theirs', chatId: 'chat-theirs', userId: 'someone-else', filename: 'theirs.png', mimeType: 'image/png', sizeBytes: PNG.length });
+    mockGetChatAccess.mockResolvedValueOnce({ access: 'none', exists: true });
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'restyle this', referenceUploadId: 'cf-theirs' });
+    expect(out).toMatch(/^No attachment or chat upload with id cf-theirs was found for this user/);
+    expect(out).not.toContain('theirs.png'); // never names the other user's file
+    expect(mockGenerateImage).not.toHaveBeenCalled();
+  });
+
+  it('38c2679c (review F3): NO uploader bypass — an uploader removed from the project loses the bytes here too, exactly as the download route denies them', async () => {
+    mockLoadAttachment.mockResolvedValue(null);
+    // The row IS this caller's own upload, but they no longer read the chat.
+    mockPrisma.chatFile.findUnique.mockResolvedValueOnce({ id: 'cf-mine', chatId: 'chat-left', userId: 'u1', filename: 'mine.png', mimeType: 'image/png', sizeBytes: PNG.length });
+    mockGetChatAccess.mockResolvedValueOnce({ access: 'none', exists: true });
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'restyle this', referenceUploadId: 'cf-mine' });
+    expect(out).toMatch(/^No attachment or chat upload with id cf-mine was found for this user/);
+    expect(mockGenerateImage).not.toHaveBeenCalled();
+  });
+
+  it('38c2679c (review F1): a GENERIC mime still heals from its magic bytes — a PNG stored as octet-stream is usable', async () => {
+    // The 390b6767 class: rows persisted before the stagedMime fix carry
+    // application/octet-stream. The type guard must NOT refuse those; the bytes
+    // are the judge. Without this pin, tightening the predicate would silently
+    // refuse every healed row with no test firing.
+    mockLoadAttachment.mockResolvedValue(null);
+    mockPrisma.chatFile.findUnique
+      .mockResolvedValueOnce({ id: 'cf-heal', chatId: RUN_CHAT, userId: 'u1', filename: 'old.png', mimeType: 'application/octet-stream', sizeBytes: PNG.length })
+      .mockResolvedValueOnce({ data: new Uint8Array(PNG) });
+    await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'restyle this', referenceUploadId: 'cf-heal' });
+    expect(mockGenerateImage.mock.calls[0][0].reference).toEqual({ bytes: PNG, mimeType: 'image/png', name: 'old.png' });
+  });
+
+  it('38c2679c (review F1): an EMPTY mime also falls through to the bytes — and a non-image payload under a generic mime is still refused', async () => {
+    mockLoadAttachment.mockResolvedValue(null);
+    mockPrisma.chatFile.findUnique
+      .mockResolvedValueOnce({ id: 'cf-empty', chatId: RUN_CHAT, userId: 'u1', filename: 'empty-mime.png', mimeType: '', sizeBytes: PNG.length })
+      .mockResolvedValueOnce({ data: new Uint8Array(PNG) });
+    await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'restyle this', referenceUploadId: 'cf-empty' });
+    expect(mockGenerateImage.mock.calls[0][0].reference).toEqual({ bytes: PNG, mimeType: 'image/png', name: 'empty-mime.png' });
+
+    // generic mime + genuinely non-image bytes → sniff refuses (no provider call)
+    mockPrisma.chatFile.findUnique
+      .mockResolvedValueOnce({ id: 'cf-bin', chatId: RUN_CHAT, userId: 'u1', filename: 'blob.bin', mimeType: 'application/octet-stream', sizeBytes: 12 })
+      .mockResolvedValueOnce({ data: new Uint8Array(Buffer.from('not an image')) });
+    const refused = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'restyle this', referenceUploadId: 'cf-bin' });
+    expect(refused).toMatch(/^Upload blob\.bin is not a PNG, JPEG or WebP image/);
+  });
+
+  it('38c2679c: a PROJECT MEMBER may use a shared chat upload (read access is the bar, uploader is not required)', async () => {
+    mockLoadAttachment.mockResolvedValue(null);
+    mockPrisma.chatFile.findUnique
+      .mockResolvedValueOnce({ id: 'cf-shared', chatId: 'chat-shared', userId: 'someone-else', filename: 'shared.png', mimeType: 'image/png', sizeBytes: PNG.length })
+      .mockResolvedValueOnce({ data: new Uint8Array(PNG) });
+    mockGetChatAccess.mockResolvedValueOnce({ access: 'read', exists: true });
+    await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'restyle this', referenceUploadId: 'cf-shared' });
+    expect(mockGetChatAccess).toHaveBeenCalledWith('chat-shared', 'u1');
+    expect(mockGenerateImage.mock.calls[0][0].reference).toEqual({ bytes: PNG, mimeType: 'image/png', name: 'shared.png' });
+  });
+
+  it('38c2679c: a stranger is refused that same shared upload — and the refusal never names the file', async () => {
+    mockLoadAttachment.mockResolvedValue(null);
+    mockPrisma.chatFile.findUnique.mockResolvedValueOnce({ id: 'cf-shared', chatId: 'chat-shared', userId: 'someone-else', filename: 'shared.png', mimeType: 'image/png', sizeBytes: PNG.length });
+    mockGetChatAccess.mockResolvedValueOnce({ access: 'none', exists: true });
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'restyle this', referenceUploadId: 'cf-shared' });
+    expect(out).toMatch(/^No attachment or chat upload with id cf-shared was found for this user/);
+    expect(out).not.toContain('shared.png');
+    expect(mockGenerateImage).not.toHaveBeenCalled();
+  });
+
+  it('38c2679c: a chat-access lookup FAILURE fails closed (never an accidental grant)', async () => {
+    mockLoadAttachment.mockResolvedValue(null);
+    mockPrisma.chatFile.findUnique.mockResolvedValueOnce({ id: 'cf-x', chatId: 'chat-x', userId: 'someone-else', filename: 'x.png', mimeType: 'image/png', sizeBytes: PNG.length });
+    mockGetChatAccess.mockRejectedValueOnce(new Error('db down'));
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'restyle this', referenceUploadId: 'cf-x' });
+    expect(out).toMatch(/^No attachment or chat upload with id cf-x was found for this user/);
+    expect(mockGenerateImage).not.toHaveBeenCalled();
+  });
+
+  it('38c2679c: a live STAGING blob still wins unchanged (nothing about the 15-minute path regressed)', async () => {
+    mockLoadAttachment.mockResolvedValue({ type: 'image', filename: 'staged.png', mimeType: 'image/png', base64: PNG.toString('base64'), ownerUserId: 'u1' });
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'restyle this', referenceUploadId: 'up-live' });
+    expect(out).toContain('File id: file-1');
+    expect(mockGenerateImage.mock.calls[0][0].reference).toEqual({ bytes: PNG, mimeType: 'image/png', name: 'staged.png' });
+    // the durable store is never consulted when staging resolved
+    expect(mockPrisma.chatFile.findUnique).not.toHaveBeenCalled();
   });
 
   it('a non-image upload → typed message; a mislabelled non-image payload → sniff refusal', async () => {

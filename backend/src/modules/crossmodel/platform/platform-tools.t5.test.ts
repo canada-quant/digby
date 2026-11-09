@@ -369,6 +369,16 @@ describe('files', () => {
     expect(await run('delete_document', { fileId: 'gf-1' })).toMatchObject({ ok: true, ids: { fileId: 'gf-1' } });
     expect(await run('delete_document', { fileId: 'gf-x' })).toMatchObject({ ok: false, reason: 'not_found' });
     expect(await run('list_chat_uploads', { chatId: 'c-own' })).toMatchObject({ ok: true, count: 1, files: [{ chatFileId: 'cf-1', mine: true }] });
+    // 38c2679c: the reply must not leave images stranded behind a TEXT-only
+    // hint — read_chat_upload refuses an image, so the hint names the route
+    // that actually works for one.
+    const textOnly = await run('list_chat_uploads', { chatId: 'c-own' });
+    expect(textOnly.message).toContain('read_chat_upload {chatFileId} for the text');
+    expect(textOnly.message).not.toContain('an IMAGE cannot be read as text');
+    chatFiles['cf-img'] = { id: 'cf-img', chatId: 'c-own', userId: 'u1', filename: 'selfie.png', mimeType: 'image/png', sizeBytes: 70, data: Buffer.from('x'), createdAt: new Date() };
+    const withImage = await run('list_chat_uploads', { chatId: 'c-own' });
+    expect(withImage.message).toContain('an IMAGE cannot be read as text — pass its chatFileId to generate_image as referenceUploadId');
+    delete chatFiles['cf-img'];
     expect(await run('list_chat_uploads', { chatId: 'zzz' })).toMatchObject({ ok: false, reason: 'not_found' });
     expect(await run('read_chat_upload', { chatFileId: 'cf-1', offset: 6, limit: 3 })).toMatchObject({ ok: true, text: 'not', totalChars: 11, truncated: true });
     expect(await run('read_chat_upload', { chatFileId: 'cf-2' })).toMatchObject({ ok: false, reason: 'no_text' });

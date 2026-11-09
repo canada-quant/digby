@@ -1,0 +1,250 @@
+{{/*
+backend / relay / worker — three Deployments from ONE image, differing only in
+`command`, exactly as the compose file does it. They are kept in one template so
+a change to the shared env/volumes cannot drift between them.
+
+ENV: the ~400 compose env entries are NOT enumerated here. The operator's .env
+becomes a Secret (install-offline.sh writes it) and the pods consume it with
+envFrom — mirroring how compose forwards `${KEY:-}` lines. The chart owns only
+the wiring compose hardcodes.
+*/}}
+{{- $fullname := include "digby.fullname" . -}}
+{{- $svcAccount := include "digby.serviceAccountName" . -}}
+{{- $backendImage := include "digby.image" (dict "image" .Values.images.backend "name" "backend" "root" $) -}}
+
+{{/* ---- backend ---- */}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-backend
+  labels:
+    {{- include "digby.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+spec:
+  replicas: {{ .Values.backend.replicaCount }}
+  strategy:
+    # Recreate, not RollingUpdate: the coding-workspaces and session-env volumes
+    # are RWO. A rolling update would deadlock two pods waiting on one PVC.
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "digby.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: backend
+  template:
+    metadata:
+      labels:
+        {{- include "digby.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: backend
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ $svcAccount }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: backend
+          image: {{ $backendImage }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["node", "dist/index.js"]
+          ports:
+            - containerPort: {{ .Values.backend.service.port }}
+              name: http
+          envFrom:
+            - secretRef:
+                name: {{ .Values.backend.existingEnvSecret }}
+                optional: false
+          env:
+            - name: DATABASE_URL
+              value: {{ include "digby.databaseUrl" . | quote }}
+            - name: REDIS_URL
+              value: {{ include "digby.redisUrl" . | quote }}
+            {{- if eq .Values.coding.containerMode "hostSocket" }}
+            - name: CODING_CONTAINER_MODE
+              value: "1"
+            - name: DOCKER_HOST
+              value: unix://{{ .Values.coding.dockerSocketPath }}
+            {{- else }}
+            - name: CODING_CONTAINER_MODE
+              value: "0"
+            {{- end }}
+            {{- if .Values.coding.runnerImage }}
+            - name: CODING_RUNNER_IMAGE
+              value: {{ .Values.coding.runnerImage | quote }}
+            {{- end }}
+            - name: NODE_OPTIONS
+              value: {{ .Values.backend.env.NODE_OPTIONS | quote }}
+            {{- with .Values.backend.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet: { path: /api/health, port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 12
+          livenessProbe:
+            httpGet: { path: /api/health, port: http }
+            initialDelaySeconds: 90
+            periodSeconds: 30
+          resources: {{- toYaml .Values.backend.resources | nindent 12 }}
+          volumeMounts:
+            - { name: coding-workspaces, mountPath: /app/coding-workspaces }
+            - { name: coding-session-env, mountPath: /app/coding-session-env }
+            - { name: feedback-images, mountPath: /app/uploads/feedback }
+            {{- if eq .Values.coding.containerMode "hostSocket" }}
+            - { name: docker-sock, mountPath: {{ .Values.coding.dockerSocketPath }} }
+            {{- end }}
+      volumes:
+        - name: coding-workspaces
+          persistentVolumeClaim: { claimName: {{ $fullname }}-coding-workspaces }
+        - name: coding-session-env
+          persistentVolumeClaim: { claimName: {{ $fullname }}-coding-session-env }
+        - name: feedback-images
+          persistentVolumeClaim: { claimName: {{ $fullname }}-feedback-images }
+        {{- if eq .Values.coding.containerMode "hostSocket" }}
+        - name: docker-sock
+          hostPath: { path: {{ .Values.coding.dockerSocketPath }}, type: Socket }
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-backend
+  labels: {{- include "digby.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ .Values.backend.service.port }}
+      targetPort: http
+      name: http
+  selector:
+    {{- include "digby.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+---
+{{/* ---- relay (edge tunnel endpoint; Caddy routes three path families here) ---- */}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-relay
+  labels:
+    {{- include "digby.labels" . | nindent 4 }}
+    app.kubernetes.io/component: relay
+spec:
+  replicas: {{ .Values.relay.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "digby.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: relay
+  template:
+    metadata:
+      labels:
+        {{- include "digby.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: relay
+    spec:
+      serviceAccountName: {{ $svcAccount }}
+      containers:
+        - name: relay
+          image: {{ $backendImage }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["node", "dist/relay.js"]
+          ports:
+            - containerPort: 4100
+              name: relay
+          envFrom:
+            - secretRef:
+                name: {{ .Values.backend.existingEnvSecret }}
+          env:
+            - name: DATABASE_URL
+              value: {{ include "digby.databaseUrl" . | quote }}
+            - name: REDIS_URL
+              value: {{ include "digby.redisUrl" . | quote }}
+          readinessProbe:
+            tcpSocket: { port: relay }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources: {{- toYaml .Values.relay.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-relay
+  labels: {{- include "digby.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: 4100
+      targetPort: relay
+      name: relay
+  selector:
+    {{- include "digby.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: relay
+---
+{{/* ---- worker ---- */}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-worker
+  labels:
+    {{- include "digby.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  replicas: {{ .Values.worker.replicaCount }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "digby.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        {{- include "digby.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+    spec:
+      serviceAccountName: {{ $svcAccount }}
+      containers:
+        - name: worker
+          image: {{ $backendImage }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["node", "dist/worker.js"]
+          envFrom:
+            # Both pods get the SAME secret on purpose. The worker borrowing a
+            # backend-only var is harmless; a worker MISSING one it needs is the
+            # failure this repo has already fixed twice.
+            - secretRef:
+                name: {{ .Values.backend.existingEnvSecret }}
+          env:
+            - name: DATABASE_URL
+              value: {{ include "digby.databaseUrl" . | quote }}
+            - name: REDIS_URL
+              value: {{ include "digby.redisUrl" . | quote }}
+            {{- if eq .Values.coding.containerMode "hostSocket" }}
+            - name: CODING_CONTAINER_MODE
+              value: "1"
+            - name: DOCKER_HOST
+              value: unix://{{ .Values.coding.dockerSocketPath }}
+            {{- else }}
+            - name: CODING_CONTAINER_MODE
+              value: "0"
+            {{- end }}
+            {{- if .Values.coding.runnerImage }}
+            - name: CODING_RUNNER_IMAGE
+              value: {{ .Values.coding.runnerImage | quote }}
+            {{- end }}
+          resources: {{- toYaml .Values.worker.resources | nindent 12 }}
+          volumeMounts:
+            - { name: coding-workspaces, mountPath: /app/coding-workspaces }
+            - { name: coding-session-env, mountPath: /app/coding-session-env }
+            {{- if eq .Values.coding.containerMode "hostSocket" }}
+            - { name: docker-sock, mountPath: {{ .Values.coding.dockerSocketPath }} }
+            {{- end }}
+      volumes:
+        - name: coding-workspaces
+          persistentVolumeClaim: { claimName: {{ $fullname }}-coding-workspaces }
+        - name: coding-session-env
+          persistentVolumeClaim: { claimName: {{ $fullname }}-coding-session-env }
+        {{- if eq .Values.coding.containerMode "hostSocket" }}
+        - name: docker-sock
+          hostPath: { path: {{ .Values.coding.dockerSocketPath }}, type: Socket }
+        {{- end }}

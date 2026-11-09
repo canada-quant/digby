@@ -1,0 +1,37 @@
+apiVersion: v2
+name: digby
+description: |
+  Digby AI — self-hosted, air-gap-capable deployment.
+
+  ONE chart serves both lineages on purpose. The Enterprise air-gapped edition
+  and any future public self-host Kubernetes user run the SAME templates; what
+  differs is an operator's values, not a fork. A forked chart guarantees the
+  private copy is the only one anybody tests, and the failure lands on a
+  customer's air-gapped install.
+
+  Air-gap behaviour is the DEFAULT, not an option: every image is referenced by
+  digest and `imagePullPolicy: Never`, so a cluster with no egress installs
+  cleanly and a missing image fails loudly instead of reaching a registry.
+type: application
+
+# Chart version — semver, MUST bump on any template/values change. Pinned by
+# backend/scripts/airgap/chart-parity.test.ts against CHANGELOG.md.
+version: 1.0.3
+
+# The Digby release this chart tracks (docs/SELF_HOST.md).
+appVersion: "1.0.3"
+
+keywords:
+  - digby
+  - ai
+  - air-gap
+  - offline
+  - self-hosted
+
+home: https://digby.ai
+sources:
+  - https://github.com/example-org/crossmodel
+
+annotations:
+  digby.ai/airgap: "supported"
+  digby.ai/upgrade-schema-rollback: "forward-only — see README §Rollback"

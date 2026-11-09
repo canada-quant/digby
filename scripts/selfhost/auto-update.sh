@@ -77,7 +77,21 @@ fi
 
 # Rebuild only what changed, restart the stack, run migrations via the
 # one-shot `migrate` service (backend/worker wait on it).
-"${compose[@]}" up -d --build
+#
+# BUILD-FAILURE ROLLBACK (2026-11-08). The merge above already moved HEAD, so a
+# failed build leaves the checkout ADVANCED while the containers still run the
+# OLD image — and the next fire then reports `up to date (<new sha>)` and exits
+# 0 forever: green on a stale image, with no signal that anything is wrong.
+# That is the exact failure this timer exists to prevent, so on a build failure
+# put the checkout BACK where it was. The next fire then re-attempts the update
+# instead of silently declaring success.
+if ! "${compose[@]}" up -d --build; then
+  log "ERROR: build/up failed for revision ${DEPLOY_SHA}"
+  log "rolling the checkout back to ${LOCAL} so the next fire retries instead of reporting 'up to date'"
+  git reset --hard "$LOCAL" || log "WARNING: checkout reset failed; HEAD is still ${DEPLOY_SHA}"
+  log "previous images remain live (see the rollback-* tags); stack NOT updated"
+  exit 1
+fi
 
 docker image prune -f >/dev/null 2>&1 || true
 log "update complete; stack status:"

@@ -20,6 +20,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { toast } from 'sonner';
+import { OrgAdminSection } from './OrgAdminSection';
 import {
   Users,
   MessageSquare,
@@ -286,7 +287,13 @@ export default function AdminPage() {
 
         <Separator />
 
-        {/* ── Deep Research Settings ── */}
+        {/* ── Workspaces (tenant operator controls) ──
+            63514e72 residual 2: the three admin routes below existed with tests
+            (list / suspend / quota) but nothing in frontend/** called them, so
+            the abuse kill switch and the free-tier limit were API-only. */}
+        <OrgAdminSection token={token} />
+
+        <Separator />
         <div className="grid lg:grid-cols-2 gap-4">
 
           {/* Limit setting */}

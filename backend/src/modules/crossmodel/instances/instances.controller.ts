@@ -66,6 +66,28 @@ class InstancesController {
     }
   }
 
+  /**
+   * GET /instances/self (OPEN, token-authenticated) — entitlement sync for a
+   * paired edge: identity + owning tenant + the tenant's entitlements.
+   *
+   * Uniform 401 for ANY unusable token — unknown, malformed, or REVOKED — so a
+   * revoked edge cannot tell its own refusal apart from a typo. It never returns
+   * the token, the token hash, or the licence token: only the resolved
+   * entitlement NAMES, which is exactly what the edge needs to render its
+   * capability surface and nothing an attacker could replay.
+   */
+  async self(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const authz = req.headers.authorization || '';
+      const token = authz.startsWith('Bearer ') ? authz.slice(7) : '';
+      const status = token ? await service.getInstanceSelfStatus(token) : null;
+      if (!status) return res.status(401).json({ success: false, error: 'Invalid instance token' });
+      res.json({ success: true, data: status });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   /** GET /instances (JWT + ADMIN, owner-scoped) — sanitized list + online flag.
    *  Revoked rows are excluded unless ?includeRevoked=1. */
   async list(req: AuthRequest, res: Response, next: NextFunction) {

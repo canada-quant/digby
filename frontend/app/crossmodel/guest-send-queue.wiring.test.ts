@@ -88,7 +88,20 @@ describe('d0777a67 [FloatingChrome] — the guest header cluster fits a phone', 
   it('under sm the cluster collapses to the single primary CTA (Sign up)', () => {
     // Log in hides on phones; Sign up stays (title + two 44px icon buttons fit).
     expect(CHROME).toContain('hidden sm:flex h-[34px]');
-    expect(CHROME).toContain('flex h-[34px] min-h-[34px] [@media(pointer:coarse)]:min-h-11 flex-shrink-0 items-center rounded-full bg-send');
+    // One contiguous pin: these classes must sit on the SAME element, which a
+    // split assertion cannot prove.
+    expect(CHROME).toContain('[@media(pointer:coarse)]:min-h-11 flex-shrink-0 items-center whitespace-nowrap rounded-full bg-send');
+  });
+
+  it('the CTA labels never wrap inside their pill (ticket e7be64e7)', () => {
+    // A button label breaks only if it is allowed to: without whitespace-nowrap
+    // a squeezed header row can push "Sign up" / "Log in" onto two lines — the
+    // same cramped-chrome class the owner reported as "very poor ui design".
+    // Pin each button's OWN contiguous class run (not a sliding window — a
+    // window long enough to reach the next button is a false green waiting to
+    // happen when the login markup shrinks).
+    expect(CHROME).toContain('items-center whitespace-nowrap rounded-full px-3 text-[13px]'); // Log in
+    expect(CHROME).toContain('items-center whitespace-nowrap rounded-full bg-send px-3.5'); // Sign up
   });
 
   it('the cluster never shrinks the title out of the row (flex-shrink-0)', () => {

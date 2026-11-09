@@ -530,16 +530,65 @@ export function splitReporterContext(context: unknown): { context: unknown; repo
   return { context: rest, reporter: { ...reporter, note: REPORTER_CONTEXT_NOTE } };
 }
 
+/**
+ * The project this session's chat is filed in RIGHT NOW (ticket 1f53e447).
+ *
+ * `ctx.projectId` is a RUN-START snapshot — coding/agent.ts builds ONE
+ * ToolContext per run and nothing refreshes it — so a successful mid-run
+ * `move_chat` left every home-project comparison pointing at the project the
+ * chat had LEFT. Retro (chat c73868d3): create_project H → move_chat(this chat
+ * → H) returned ok:true → goal_create{projectId:H} was refused twice with
+ * "this session's home project is W", because W was frozen at run start. The
+ * refusal's remedy ("have the supervisor assign a todo there") is misleading in
+ * that state: H IS the session's home.
+ *
+ * Reads the chat row (updateChat flips it in the same transaction as the
+ * coding satellite), so the binding follows the move immediately. Callers pass
+ * the snapshot as `bound`; FAIL-OPEN TO IT on every hiccup — returning null
+ * here would read as "ungrouped" and SKIP the refusal, silently widening the
+ * guard on a DB blip, which is the one failure mode that must not exist.
+ */
+async function liveHomeProjectId(ctx: ToolContext, bound: string): Promise<string> {
+  try {
+    if (!ctx.sessionId) return bound;
+    const { default: prisma } = await import('../../../config/database');
+    const row = await prisma.crossModelChat?.findUnique?.({
+      where: { id: ctx.sessionId },
+      select: { projectId: true },
+    }) ?? null;
+    const live = typeof row?.projectId === 'string' ? row.projectId.trim() : '';
+    // A project-less row keeps the bound project: a chat moved OUT of its
+    // project mid-run must not silently lose the guard.
+    return live || bound;
+  } catch {
+    return bound;
+  }
+}
+
 async function crossProjectCreateRefusal(
   ctx: ToolContext,
   opts: { tool: string; targetProjectId: string; goalId?: string },
 ): Promise<string | null> {
   try {
     if (!projectScopedRun(ctx)) return null;
-    const home = String(ctx.projectId || '');
-    if (!home || home === 'chat') return null;
+    const bound = String(ctx.projectId || '');
     const target = String(opts.targetProjectId || '');
-    if (!target || target === home) return null;
+    if (!target) return null;
+    // Happy path: a create into the run's OWN project costs no query at all.
+    if (bound && bound !== 'chat' && target === bound) return null;
+    // Which project is home RIGHT NOW (ticket 1f53e447)? ctx.projectId is a
+    // RUN-START snapshot (coding/agent.ts builds the ToolContext once per run),
+    // so a successful mid-run move_chat left it pointing at the OLD project:
+    // the moved chat then could not create a goal/todo in its own new home for
+    // the rest of the run ("this session's home project is W" while the chat
+    // verifiably lived in H — the reporter retried and got the identical
+    // refusal). Resolve the live home from the chat row, which updateChat flips
+    // atomically with the coding satellite. Only reached when the target is not
+    // the BOUND project, so the extra read costs nothing on the common path.
+    const home = await liveHomeProjectId(ctx, bound);
+    if (!home || home === 'chat') return null;
+    // The move made the target the LIVE home — allow it (the whole ticket).
+    if (target === home) return null;
     // Explicit cross-project authorization: the fleet assigned THIS session a
     // non-dropped todo anywhere in the target project (indexed assigneeChatId).
     const { default: prisma } = await import('../../../config/database');
@@ -4465,7 +4514,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       // longer a permanent licence); (b) the requested reference is RESOLVED
       // (name / chat id / prefix) before the comparison, so a caller naming
       // its own project is neither struck nor re-homed.
-      const spawnHome = (ctx.projectId && ctx.projectId !== 'chat') ? String(ctx.projectId) : (parentProjectId ?? '');
+      const spawnHome = (parentProjectId ?? '') || ((ctx.projectId && ctx.projectId !== 'chat') ? String(ctx.projectId) : '');
       let spawnProjectId = String(args?.projectId || '');
       // misfiled-spawns-5: an UNGROUPED caller that omitted projectId has no
       // home to default to — refuse with the filing rule (ungroupedSpawnRefusal)

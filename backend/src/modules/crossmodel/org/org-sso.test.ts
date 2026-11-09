@@ -41,8 +41,13 @@
 jest.mock('../../../config/database', () => ({
   __esModule: true,
   default: {
-    membership: { findUnique: jest.fn(), findMany: jest.fn(), create: jest.fn() },
+    membership: { findUnique: jest.fn(), findMany: jest.fn(), create: jest.fn(), count: jest.fn().mockResolvedValue(1) },
     organization: { findUnique: jest.fn() },
+    // Phase 3 licence management (todo 0c7fedb5): PUT /sso now checks the
+    // sso.saml / sso.oidc entitlement at the CONFIGURATION boundary. null ⇒ no
+    // licence ⇒ nothing gated (the complete-product rule), so these pre-licence
+    // federation assertions keep their exact meaning.
+    orgLicence: { findUnique: jest.fn().mockResolvedValue(null) },
     user: { findFirst: jest.fn(), findUnique: jest.fn(), create: jest.fn() },
     refreshToken: { create: jest.fn() },
     orgIdentityProvider: {

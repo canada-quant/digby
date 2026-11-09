@@ -117,6 +117,10 @@ import {
   DELIVER_CLAIM_LEASE_SEC,
 } from './infra-watch.service';
 import { fileFeedbackTicket } from '../feedback/feedback.service';
+// ticket 0eb101ff — the replay pin exercises the sweep's own exemption predicate
+// directly, so a cause-'stall' label without the confirming measurement cannot
+// quietly start counting (or quietly stop).
+import { isStallExemptAllFailedRow } from '../platform/decision-gate-stall';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -1159,6 +1163,103 @@ describe('decision backend down (audit budgets-cost-6)', () => {
     } finally {
       if (prev === undefined) delete process.env.DECISION_GATE_STALL_RECOVERY_DISABLED; else process.env.DECISION_GATE_STALL_RECOVERY_DISABLED = prev;
     }
+  });
+
+  // ── Ticket 0eb101ff (2026-11-07 22:17Z infra alert) — the burst REPLAYED ─────
+  // "3+ decision-gate asks in 30 minutes had every leg fail", latest
+  // all_legs_failed 22:12:35.946Z (compute_policy), 10 rows in the hour, several
+  // reporting loopBusy=1 and llm-exampleorg timeouts at ~599 ms. Adjudicated by lane
+  // 3e42a857: NOT a code defect — and this block pins the whole classification so
+  // the next lane does not have to re-derive it from live telemetry.
+  //
+  // Every 595–599 ms leg is the DESIGNED half-share of a 1200 ms ask
+  // (legShareCap(2000, ~1190..1198) = 595..599) — already pinned as the intended
+  // fingerprint at decision-gate.test.ts:2645, so the number is arithmetic, not
+  // pathology. The burst spans 22:04:20–22:12:35Z, inside the blue-green deploy
+  // wave kicked off at 21:56:33Z (run 42418228304), which is what saturated the
+  // event loop: SEVEN of the ten rows carry confirmed stalls (timers 34–2234 ms
+  // late on a 100%-busy ask window) and are EXEMPT by design — a process that
+  // stalls is not a backend that is down.
+  //
+  // The THREE counted rows are exactly the sweep's floor
+  // (DECISION_ALL_FAILED_SWEEP_MIN = 3): one genuine `connect ETIMEDOUT
+  // 172.64.80.1:443` (a real Cloudflare/egress failure, cause 'provider'), plus
+  // the two asks whose timeouts were NOT confirmed as stalls — 22:07:46Z landed
+  // on time on a 34%-busy loop, and 22:12:35Z was 127 ms late at 77% busy, under
+  // the 80% bar. That pair is the DESIGNED conservative default, not a gap: a
+  // backend that hangs on a free-ish loop must keep counting as egress/outage.
+  // Relaxing it would be a detector relaxation (exempting rows from a real
+  // outage signal) and is deliberately NOT done — see the ticket's adminNote.
+  it('ticket 0eb101ff replay: the 22:04–22:12Z burst is 7 stall-exempt rows + 3 counted — the sweep fires at its floor, and the stall rows alone never alert', () => {
+    // A timed-out leg the row itself can PROVE stalled (Round 2 evidence): the
+    // leg carries stallConfirmed, and the meta's ask window is saturated.
+    const stalledLeg = (budgetMs: number, lateMs: number) => ({
+      backend: 'llm-exampleorg (typed decisions via chat completions)',
+      attempt: 1 as const,
+      failure: 'timeout' as const,
+      budgetMs, elapsedMs: budgetMs + lateMs, lateMs, wireLateMs: lateMs,
+      busyMs: 1200, busy: 1, stall: true, stallConfirmed: true,
+    });
+    const LLM = 'llm-exampleorg (typed decisions via chat completions)';
+    // The ten real rows, verbatim timestamps, oldest → newest.
+    const burst = [
+      // 22:04:20.110Z task_kind — the ONE genuine wire failure: a Cloudflare edge
+      // IP TIMEDOUT/UNREACHable at connect. No leg timed out ⇒ cause 'provider'.
+      { createdAt: '2026-11-07T22:04:20.110Z', meta: { event: 'all_legs_failed', purpose: 'task_kind', cause: 'provider', loopBusy: 1, streak: 1, legErrors: [`${LLM}:  connect ETIMEDOUT 172.64.80.1:443; connect ENETUNREACH 2606:4700:130:436c:6f75:6466:6…`, 'deadline e…'] } },
+      // 22:04:20.144Z turn_plan — 2234 ms late: the deploy starved this ask outright.
+      { createdAt: '2026-11-07T22:04:20.144Z', meta: { event: 'all_legs_failed', purpose: 'turn_plan', cause: 'stall', loopBusy: 1, loopBusyMs: 1200, streak: 1, legErrors: [`${LLM}: timeout timeout of 565ms exceeded [loop stall: 2234 ms late, loop 100% busy]`, 'deadline e…'], legTimings: [stalledLeg(565, 2234)] } },
+      // 22:04:22.294Z / 22:06:17.515Z / 22:06:17.525Z / 22:06:23.212Z / 22:06:23.221Z
+      // — the five ~598–599 ms legs, 43–59 ms late on a 100%-busy loop.
+      { createdAt: '2026-11-07T22:04:22.294Z', meta: { event: 'all_legs_failed', purpose: 'task_kind', cause: 'stall', loopBusy: 1, loopBusyMs: 1200, streak: 1, legErrors: [`${LLM}: timeout timeout of 599ms exceeded [loop stall: 59 ms late, loop 100% busy]`, 'TypeSafe Jev…'], legTimings: [stalledLeg(599, 59)] } },
+      { createdAt: '2026-11-07T22:06:17.515Z', meta: { event: 'all_legs_failed', purpose: 'turn_plan', cause: 'stall', loopBusy: 1, loopBusyMs: 1200, streak: 1, legErrors: [`${LLM}: timeout timeout of 598ms exceeded [loop stall: 53 ms late, loop 100% busy]`, 'TypeSafe Jev…'], legTimings: [stalledLeg(598, 53)] } },
+      { createdAt: '2026-11-07T22:06:17.525Z', meta: { event: 'all_legs_failed', purpose: 'task_kind', cause: 'stall', loopBusy: 1, loopBusyMs: 1200, streak: 1, legErrors: [`${LLM}: timeout timeout of 599ms exceeded [loop stall: 52 ms late, loop 100% busy]`, 'TypeSafe Jev…'], legTimings: [stalledLeg(599, 52)] } },
+      { createdAt: '2026-11-07T22:06:23.212Z', meta: { event: 'all_legs_failed', purpose: 'turn_plan', cause: 'stall', loopBusy: 1, loopBusyMs: 1200, streak: 1, legErrors: [`${LLM}: timeout timeout of 598ms exceeded [loop stall: 43 ms late, loop 100% busy]`, 'TypeSafe Jev…'], legTimings: [stalledLeg(598, 43)] } },
+      { createdAt: '2026-11-07T22:06:23.221Z', meta: { event: 'all_legs_failed', purpose: 'task_kind', cause: 'stall', loopBusy: 1, loopBusyMs: 1200, streak: 1, legErrors: [`${LLM}: timeout timeout of 599ms exceeded [loop stall: 44 ms late, loop 100% busy]`, 'TypeSafe Jev…'], legTimings: [stalledLeg(599, 44)] } },
+      // 22:07:46.073Z turn_plan — COUNTED: no lateness annotation and only a
+      // 34%-busy loop, so the timeout is not a confirmed stall ⇒ egress.
+      { createdAt: '2026-11-07T22:07:46.073Z', meta: { event: 'all_legs_failed', purpose: 'turn_plan', cause: 'egress', loopBusy: 0.336, loopBusyMs: 1200, streak: 2, legErrors: [`${LLM}: timeout timeout of 598ms exceeded`, 'TypeSafe Jev: timeout timeout of 264ms exceeded'] } },
+      // 22:09:57.558Z compute_policy — a stall row that did NOT advance the streak
+      // (streak 0): exempt, exactly like the in-process counter.
+      { createdAt: '2026-11-07T22:09:57.558Z', meta: { event: 'all_legs_failed', purpose: 'compute_policy', cause: 'stall', loopBusy: 1, loopBusyMs: 1200, streak: 0, legErrors: [`${LLM}: timeout timeout of 597ms exceeded [loop stall: 34 ms late, loop 100% busy]`, 'TypeSaf…'], legTimings: [stalledLeg(597, 34)] } },
+      // 22:12:35.946Z compute_policy — the ticket's named row. COUNTED: 127 ms
+      // late at 77% busy, i.e. under the 80% utilization bar by design.
+      { createdAt: '2026-11-07T22:12:35.946Z', meta: { event: 'all_legs_failed', purpose: 'compute_policy', cause: 'egress', loopBusy: 0.644, loopBusyMs: 1200, streak: 1, legErrors: [`${LLM}: timeout timeout of 599ms exceeded [timer 127 ms late, loop 77% busy — not a con…`] } },
+    ];
+    expect(burst).toHaveLength(10);
+
+    // The 7 stall rows are exempt ON THEIR OWN EVIDENCE; the 3 others are not.
+    const exempt = burst.filter((r) => isStallExemptAllFailedRow((r.meta as any)));
+    expect(exempt).toHaveLength(7);
+    expect(exempt.every((r) => (r.meta as any).cause === 'stall')).toBe(true);
+    const counted = burst.filter((r) => !isStallExemptAllFailedRow((r.meta as any)));
+    expect(counted).toHaveLength(3);
+
+    // The whole burst ⇒ ONE alert, at the floor of 3, naming the ticket's row.
+    const alerts = selectDecisionBackendDownAlerts(burst);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toEqual(expect.objectContaining({
+      event: 'all_legs_failed',
+      purpose: 'compute_policy',       // the NEWEST counted row's purpose
+      at: '2026-11-07T22:12:35.946Z',  // ...and its own timestamp
+      cause: 'egress',
+      streak: 3,
+      windowMinutes: 30,
+    }));
+
+    // A process that stalled is not a backend that is down: the 7 stall rows
+    // alone stay silent, however many of them pile up.
+    expect(selectDecisionBackendDownAlerts(burst.filter((r) => (r.meta as any).cause === 'stall'))).toEqual([]);
+
+    // ...and two counted rows are UNDER the floor: this burst needed all three.
+    expect(selectDecisionBackendDownAlerts(counted.slice(0, 2))).toEqual([]);
+
+    // The exemption re-checks EVIDENCE, not the cause label: strip a stall row's
+    // legTimings and it stops being exempt (and would start counting).
+    const stripped = { ...(burst[3].meta as any), legTimings: undefined };
+    expect(isStallExemptAllFailedRow(stripped)).toBe(false);
+    // ...unless the row's OWN ask reading still proves the stall (Round 5, the
+    // 91912bee window rule) — which is why the burst's metas carry loopBusyMs.
+    expect(isStallExemptAllFailedRow({ ...stripped, loopBusyMs: 1200, loopBusy: 1 })).toBe(false);
   });
 
   it('the sweep re-reads the decision_gate_backend_down rows and delivers under the SAME dedupe key as the direct alert (a landed direct alert makes the sweep a no-op; a lost one is caught within a tick)', async () => {

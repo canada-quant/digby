@@ -20,9 +20,15 @@ Digby web UI ──▶ Digby backend ──(parks a command)──▶ [ long-pol
 (Playwright persistent profile), `computer_*` (SendInput + **Windows Graphics
 Capture** with the GDI fallback, via the Rust helper `digby-win-helper`),
 **UIA perception** (`computer_uia_tree` / `computer_uia_invoke` — the semantic
-tree alternative to pixels), and **CDP-attach** (the owner's everyday Chrome
-**or Edge** in a dedicated tab, `src/cdp-attach.ts`) are all LIVE, at contract
-parity with the macOS agent. `AGENT_VERSION` is `0.9.1` (0.9.1 = the
+tree alternative to pixels), **paste input** (`computer_paste` — set the
+clipboard + Ctrl+V, so a long script arrives in one action; unit-tested, NOT
+yet exercised on a real Windows box — see the honest caveat below), and
+**CDP-attach** (the owner's everyday Chrome
+**or Edge** in a dedicated tab, `src/cdp-attach.ts`) are all implemented at
+contract parity with the macOS agent. `AGENT_VERSION` is `0.9.2` (0.9.2 = ticket
+8f173260 `computer_paste`: typing a ~1500-char JS one-liner into a DevTools
+console corrupted a character and the script silently no-op'd — a paste is
+one atomic insertion and does not trip the console's autocomplete; 0.9.1 = the
 4424ebd6 helper-locator fix — the shipped bundle installs the exe at the
 bundle root BESIDE `dist/`, and 0.9.0 probed only inside `dist/`, so a fresh
 install could pair but never run computer_*; 0.9.0 = W3 UIA perception;
@@ -244,6 +250,53 @@ Beyond elevation, the same preflight gate answers for:
   fullscreen refusing pixels). The screenshot is still delivered with the
   warning line in the observation; the model falls back to
   `computer_uia_tree` for structural perception.
+
+### `computer_paste` (long-text input — 0.9.2, ticket 8f173260)
+
+Delivers a LONG string VERBATIM in one action: writes the text to the Windows
+clipboard (`Set-Clipboard`, via `src/clipboard.ts`) and sends **Ctrl+V** on the
+same SendInput path as `computer_key`. Params: `text` (required).
+
+WHY: keyboard `type` re-emits the payload character by character, and one
+corrupted character makes a whole script a silent no-op — the incident was a
+~1500-char JS one-liner into a Firefox DevTools console that produced no
+error and no effect (dispatch `ct_bbdbd81c7f52b776`, 2026-11-07). Staging the
+same work as short typed commands instead died on the console's autocomplete
+popup. A paste is one atomic insertion and never opens an autocomplete list.
+
+TRANSPORT: the payload travels to PowerShell in a **UTF-8 temp file whose path
+rides an environment variable** — never on a command line — so quotes,
+backticks, `$`, `%` and newlines cannot be mangled by shell quoting, and a
+non-ASCII character cannot arrive as mojibake. The temp file is removed by the
+PowerShell side and again by `finally`.
+
+The backend offers the model a matching `paste` tool ONLY to agents at
+`0.9.2`+ (`PASTE_DISPATCH_MIN_AGENT_VERSION`) and reroutes any `type` over 100
+characters into a paste, so the defect class cannot recur. Refusals are
+actionable: a blocked desktop/elevated window returns the safety code, a
+missing clipboard seam says to use `type`, and a failed clipboard write is
+`ok:false` — never a false success.
+
+⚠ **Honest verification status:** this command is covered by unit tests at the
+seam (payload identity, chord order, clipboard-before-chord, refusal paths) and
+by a stdout/env assertion on the PowerShell invocation. It has **not yet been
+exercised end-to-end on a real Windows box**, so "a ≥500-char payload pastes
+and runs on first try" remains UNVERIFIED in production until one live dispatch
+confirms it. The installer that delivers 0.9.2 **has** been published —
+Digby for Windows 1.0.5, served by `windows-latest.json` — but publishing an
+installer is not delivering it: the shell never self-updates, so a device keeps
+typing until someone runs the installer on it. Read the version from the feed
+(`"version"` in `windows-latest.json`), never a remembered number here: the
+release that carries 0.9.2 was 1.0.3, then 1.0.4 (ticket bb3bf7a1's
+upgrade-path fix on top, same agent 0.9.2), and is now 1.0.5 — 1.0.4 shipped
+with a stale internal version stamp so a correct install reported itself as
+1.0.2 and re-offered the update forever (ticket f521eca9); 1.0.5 is that fix
+with the same agent 0.9.2 and the same upgrade path.
+`COMPUTER_TYPE_TO_PASTE_DISABLED=1` turns the forced reroute off (the tool
+stays offered) for targets that reject clipboard paste.
+
+SIDE EFFECT: paste REPLACES the user's clipboard contents and does not restore
+them.
 
 ### `computer_uia_tree` / `computer_uia_invoke` (UIA perception — W3)
 

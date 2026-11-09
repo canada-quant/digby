@@ -500,6 +500,93 @@ describe('updateChat — per-chat lead model (WI-O #4c)', () => {
       .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('set_session_model') });
     expect(mockPrisma.crossModelChat.update).not.toHaveBeenCalled();
   });
+
+  // ── TICKET a8890107 REPLAY (tool-failure-streak family) ────────────────────
+  // The filed mishap quoted three verbatim refusals from ONE lane:
+  //   1. {chatId: <crossmodel Supervisor>, leadModel: 'llm-exampleorg:…'} → no_user_turn
+  //      (correct: seats govern a machine turn) — but the message PRESCRIBES
+  //      "Pass leadModel: null to clear an override".
+  //   2. {chatId: <same supervisor>, leadModel: null} → REFUSED here by the
+  //      supervisor guard (a clear was refused with the same 400 as a pick).
+  //   3. {chatId: <second supervisor>, leadModel: null} → REFUSED again.
+  // Two refusals of the framework's OWN prescribed remedy + the original pick
+  // = the 3× streak that tripped the derail breaker and auto-filed the mishap.
+  // A CLEAR is a corrective no-op on these rows (supervisor runs ignore the
+  // column via chatLeadOverrideForRun; a coding session's agent never reads
+  // it), so it must never be the thing that convicts the model.
+  it('TICKET a8890107: the PRESCRIBED clear (leadModel: null) is accepted on a supervisor chat — only a PICK is refused', async () => {
+    for (const supervisorFlag of [{ isSupervisor: true }, { isProjectSupervisor: true }]) {
+      // The pick stays refused (the admin seat governs it) …
+      mockChatAccess({ ...CHAT, ...supervisorFlag }, null);
+      await expect(crossModelService.updateChat(CHAT.id, OWNER, { leadModel: 'deepseek-flash' }))
+        .rejects.toMatchObject({ statusCode: 400 });
+
+      // … and the clear the refusal itself prescribes now SUCCEEDS.
+      mockChatAccess({ ...CHAT, ...supervisorFlag }, null);
+      await expect(crossModelService.updateChat(CHAT.id, OWNER, { leadModel: null }))
+        .resolves.toMatchObject({ id: CHAT.id });
+      expect(mockPrisma.crossModelChat.update).toHaveBeenLastCalledWith({
+        where: { id: CHAT.id }, data: { leadModel: null },
+      });
+      // '' normalizes to the same clear and must ride the same accepted path.
+      mockChatAccess({ ...CHAT, ...supervisorFlag }, null);
+      await expect(crossModelService.updateChat(CHAT.id, OWNER, { leadModel: '' }))
+        .resolves.toMatchObject({ id: CHAT.id });
+      expect(mockPrisma.crossModelChat.update).toHaveBeenLastCalledWith({
+        where: { id: CHAT.id }, data: { leadModel: null },
+      });
+    }
+  });
+
+  it('TICKET a8890107: a coding session also accepts the clear (its model comes from the satellite)', async () => {
+    mockPrisma.chatCodingState.findUnique.mockResolvedValue({ id: CHAT.id });
+    await expect(crossModelService.updateChat(CHAT.id, OWNER, { leadModel: null }))
+      .resolves.toMatchObject({ id: CHAT.id });
+    expect(mockPrisma.crossModelChat.update).toHaveBeenLastCalledWith({
+      where: { id: CHAT.id }, data: { leadModel: null },
+    });
+    // The PICK is still refused on the same row (set_session_model owns it).
+    await expect(crossModelService.updateChat(CHAT.id, OWNER, { leadModel: 'deepseek-flash' }))
+      .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('set_session_model') });
+  });
+
+  it('TICKET a8890107: a CHAT CONVERTED to a coding session accepts the clear — dropping the stale pick is the point', async () => {
+    // Nothing clears `leadModel` when a satellite attaches, and a Dig-deeper
+    // escalation runs the CHAT harness on this row (send-profile.ts returns
+    // profile 'chat' for an escalation BEFORE the satellite check), so a stale
+    // pick here is still LIVE. The clear must therefore succeed and actually
+    // write null — this is the one non-inert case, pinned deliberately.
+    mockChatAccess({ ...CHAT, leadModel: 'deepseek-flash' }, null);
+    mockPrisma.chatCodingState.findUnique.mockResolvedValue({ id: CHAT.id });
+    await expect(crossModelService.updateChat(CHAT.id, OWNER, { leadModel: null }))
+      .resolves.toMatchObject({ id: CHAT.id });
+    expect(mockPrisma.crossModelChat.update).toHaveBeenLastCalledWith({
+      where: { id: CHAT.id }, data: { leadModel: null },
+    });
+    // A PICK on the same converted row stays refused (set_session_model owns it).
+    await expect(crossModelService.updateChat(CHAT.id, OWNER, { leadModel: 'glm-5.3' }))
+      .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('set_session_model') });
+  });
+
+  it('TICKET a8890107: `leadModel: undefined` is NOT a pick — it means "not mentioned" and is never refused', async () => {
+    // The guard's other half: only an EXPLICIT non-null key is an override
+    // attempt. An omitted field must not be read as one on any row kind.
+    for (const row of [{ isSupervisor: true }, { isProjectSupervisor: true }, {}]) {
+      mockChatAccess({ ...CHAT, ...row }, null);
+      mockPrisma.chatCodingState.findUnique.mockResolvedValue(row.isSupervisor || row.isProjectSupervisor ? null : { id: CHAT.id });
+      await expect(crossModelService.updateChat(CHAT.id, OWNER, { leadModel: undefined, mode: 'thinking' }))
+        .resolves.toMatchObject({ id: CHAT.id });
+    }
+  });
+
+  it('TICKET a8890107: a mode-only write on a supervisor chat is unaffected (no lead key in the patch)', async () => {
+    mockChatAccess({ ...CHAT, isSupervisor: true }, null);
+    await expect(crossModelService.updateChat(CHAT.id, OWNER, { mode: 'thinking' }))
+      .resolves.toMatchObject({ id: CHAT.id });
+    expect(mockPrisma.crossModelChat.update).toHaveBeenLastCalledWith({
+      where: { id: CHAT.id }, data: { mode: 'thinking' },
+    });
+  });
 });
 
 describe('getChatById — live run truth (ticket 5060c3d2)', () => {

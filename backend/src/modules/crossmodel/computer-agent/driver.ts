@@ -26,6 +26,7 @@ import {
   computerUseAvailable,
   MIN_COMPUTER_VERSION,
   UIA_DISPATCH_MIN_AGENT_VERSION,
+  PASTE_DISPATCH_MIN_AGENT_VERSION,
 } from "./availability";
 
 // The availability gate + status line moved to ./availability.ts (2026-09-09)
@@ -36,6 +37,9 @@ export { computerAgentStatus, computerUseAvailable, MIN_COMPUTER_VERSION };
 // gate needs the same constant without importing this redis/prisma-adjacent
 // module) — re-exported here for the driver's own callers.
 export { UIA_DISPATCH_MIN_AGENT_VERSION };
+// Ticket 8f173260: same split for the paste gate — the loop's offer gate and
+// this module's dispatch gate must share ONE floor.
+export { PASTE_DISPATCH_MIN_AGENT_VERSION };
 
 /** Minimum agent version allowed to CLAIM computer_* commands off the queue.
  *  0.3.2 = the macOS-26 JXA AppKit-bridging fix; older agents crash on the
@@ -516,7 +520,7 @@ export class LocalComputerDriver implements ComputerDriver {
     if (action.name === "key") {
       if (isSpotlightKey(action)) this.spotlightArmed = true;
       else if (/^(return|enter)$/i.test(String(action.key || "").trim())) this.spotlightArmed = false;
-    } else if (action.name === "click" || action.name === "open" || action.name === "uia_invoke") {
+    } else if (action.name === "click" || action.name === "open" || action.name === "uia_invoke" || action.name === "paste") {
       this.spotlightArmed = false;
     }
     if (ms > 0) await new Promise((r) => setTimeout(r, ms));
@@ -560,6 +564,30 @@ export class LocalComputerDriver implements ComputerDriver {
       COMPUTER_OP_TIMEOUT_MS,
       {
         minAgentVersion: UIA_DISPATCH_MIN_AGENT_VERSION,
+        capability: "computer",
+      },
+    );
+  }
+
+  /** Ticket 8f173260: `computer_paste` rides its own floor (Windows agent
+   *  0.9.2, the build that ships the clipboard writer).
+   *
+   *  NOTE ON THE PLATFORM: the broker gate below is VERSION-only, and the
+   *  macOS agent's version (0.9.x) clears a 0.9.2 floor — so this dispatch is
+   *  NOT a macOS guard. The platform invariant lives one level up: the tool is
+   *  offered to Windows only, and computer-loop.ts refuses an off-list `paste`
+   *  before it ever reaches here (review finding, 2026-11-08). Do not restate
+   *  that guarantee in this comment unless it is enforced in this file. */
+  private async dispatchPaste(
+    params: Record<string, unknown>,
+  ): Promise<any> {
+    return agentBroker.dispatch(
+      this.agentId,
+      "computer_paste",
+      params,
+      COMPUTER_OP_TIMEOUT_MS,
+      {
+        minAgentVersion: PASTE_DISPATCH_MIN_AGENT_VERSION,
         capability: "computer",
       },
     );
@@ -632,6 +660,38 @@ export class LocalComputerDriver implements ComputerDriver {
           } catch (shotErr: any) {
             // The action ran but the camera didn't — report the action's own
             // success and let the model decide whether to retry a screenshot.
+            return {
+              ok: true,
+              action: action.name,
+              error: `action succeeded but the follow-up screenshot failed: ${shotErr?.message || shotErr}`,
+            };
+          }
+        }
+        case "paste": {
+          // Ticket 8f173260: long strings go over the CLIPBOARD, never the
+          // keyboard. Typing a ~1500-char script corrupted one character and
+          // the whole thing became a silent no-op (dispatch ct_bbdbd81c…);
+          // a paste is one atomic insertion the console cannot autocomplete
+          // into. Rides its own dispatch floor (Windows agent 0.9.2) — the
+          // macOS agent has no clipboard action.
+          const text = String(action.text ?? "");
+          if (!text) {
+            return {
+              ok: false,
+              action: action.name,
+              error: "paste requires text",
+            };
+          }
+          const r: any = await this.dispatchPaste({ text });
+          if (r && r.ok === false) {
+            return { ...r, action: action.name };
+          }
+          // Same contract as the other input actions: settle, then return a
+          // fresh frame so the model SEES whether the paste landed.
+          try {
+            await this.settle(action);
+            return await this.takeScreenshot(action.name);
+          } catch (shotErr: any) {
             return {
               ok: true,
               action: action.name,

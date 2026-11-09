@@ -24,6 +24,7 @@ export { peelClientIp };
 // IDENTITY (hence every `instanceof AppError`) is preserved.
 import { AppError } from './app-error';
 export { AppError };
+import { reportAuthzDenial } from './authz-denial-signal';
 
 /**
  * A query credential never belongs in a log row: the SSE stream takes
@@ -86,6 +87,24 @@ function recordLoginFailure(meta: { ip: string | undefined; emailHash: string | 
         emailHash: meta.emailHash ?? null,
         ...(meta.clientIp ? { clientIpHash: shortHash(meta.clientIp) } : {}),
       },
+    }))
+    .catch(() => undefined);
+
+  // BREADTH feed for the attack detector (goal 6c5459d9, todo d40084f6). The row
+  // above is a per-EVENT signal, so a spray across many accounts files many honest
+  // rows and crosses no volume threshold — the counting that distinguishes a spray
+  // from one confused user lives in the detector. Falls back to the peer IP when
+  // the hop-anchored client IP is unavailable.
+  //
+  // NO actorUserId: a failed login has no verified identity, so the detector may
+  // MEASURE and ALERT this signal but can never auto-contain anyone from it (an
+  // attacker could forge it against any address). See the detector's header.
+  void import('../modules/crossmodel/platform/security-incident.service')
+    .then(({ observeSecurityAttackSignal }) => observeSecurityAttackSignal({
+      signal: 'account_enumeration',
+      targetKey: meta.emailHash ?? 'unknown-target',
+      ipHash: meta.clientIp ? shortHash(meta.clientIp) : (meta.ip ? shortHash(meta.ip) : null),
+      source: 'error-handler',
     }))
     .catch(() => undefined);
 }
@@ -165,6 +184,13 @@ export const errorHandler = (
 
   // Application errors
   if (err instanceof AppError) {
+    // Breadth feed for the attack detector (goal 6c5459d9, todo 44de011d): a
+    // verified session denied on a REAL chat it has no relationship to is the
+    // one production shape that may reach automatic self-containment. The helper
+    // re-gates on `req.user`, so a denial that carries no verified session emits
+    // nothing (see its header — the gate is what keeps an agent tool call
+    // carrying the owner's id from ever becoming a containment input).
+    reportAuthzDenial(req, err.deniedResource);
     res.status(err.statusCode).json({
       error: err.message,
     });

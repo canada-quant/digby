@@ -28,6 +28,21 @@ export const MIN_COMPUTER_VERSION = [0, 3, 0];
  *  ONE constant — and so test suites that mock ./driver still see it. */
 export const UIA_DISPATCH_MIN_AGENT_VERSION = '0.9.0';
 
+/** Ticket 8f173260 (Windows agent 0.9.2): `computer_paste` — set the OS
+ *  clipboard and send the paste chord, so a long string arrives VERBATIM
+ *  instead of being re-typed character by character. Typing a ~1500-char JS
+ *  one-liner corrupted one character and the whole script silently no-op'd
+ *  (dispatch ct_bbdbd81c7f52b776); the browser console also opens its
+ *  autocomplete popup mid-typing, which a paste never triggers.
+ *
+ *  Windows-ONLY, and version-gated exactly like the UIA pair: the tool is
+ *  OFFERED only to agents that can claim it, and DISPATCHED under the same
+ *  floor — an older agent would requeue the command and burn the 45 s broker
+ *  timeout on a misleading "did not respond" error (review B1, PR #1064).
+ *  Lives in this PURE leaf so the driver (dispatch gate) and the loop
+ *  (tool/instruction offer gate) share ONE constant. */
+export const PASTE_DISPATCH_MIN_AGENT_VERSION = '0.9.2';
+
 export function versionAtLeast(version: string | null | undefined, min: number[]): boolean {
   if (!version) return false;
   const parts = String(version).split('.').map((n) => parseInt(n, 10) || 0);

@@ -1,6 +1,7 @@
 const mockPrisma: any = {
   $queryRaw: jest.fn(),
   messageFeedback: { findMany: jest.fn(async () => []) },
+  crossModelChat: { findMany: jest.fn(async () => []) },
   crossModelMessage: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },
   loopMetric: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
 };
@@ -29,6 +30,7 @@ import {
   sampleFromEnv, summarizeAudit, turnSignals, replayLaneResult, ReplayResult, REPLAY_SEGMENT, LIVE_CHAT_AUDIT_KIND, SIDE_KINDS, CARD_NOTE_KINDS,
   collapseQuality, qualityRepeatsFromEnv, countWebGroundingCalls, WEB_GROUNDING_TOOL_NAMES,
   RouterHealth, RouterAskRow, routerHealthFromRows, ROUTER_GATE_BARS,
+  summarizePain, painBriefingFragment, liveChatAuditPainDisabled, PAIN_TICKET_MIN, PAIN_REASONS,
 } from './live-chat-audit';
 import { NON_HUMAN_SEGMENTS } from './decision-gate-fit';
 
@@ -1098,5 +1100,237 @@ describe('W4-7 — the absolute first-word gate over EVERY human turn', () => {
     expect(meta.summary.humanTtft).toMatchObject({ n: 13, guests: 3, supervisor: 2 });
     expect(meta.briefing).toMatch(/first word \(all 13 human turns\) p50 112 s \/ p90 389 s/);
     expect(meta.briefing).toMatch(/1 ticket\(s\) filed: ttft_absolute/);
+  });
+
+  // ── all-user PAIN leg (owner ask 2026-11-08) ─────────────────────────────
+  //
+  // The owner's routine: "go through all users chats for that day at the end of every
+  // day and look for pain points or errors or issues and auto fix them". The nightly
+  // audit already read the ANSWER side for every user; what it never read was the
+  // USER'S OWN verdict. These pins hold the leg to its two promises: it COUNTS
+  // dissatisfaction across all accounts, and it carries NO private content into the
+  // ticket or the metric row.
+  describe('all-user PAIN leg', () => {
+    it('surveys thumbs_down AND report across every account, drops thumbs_up, buckets unknown reasons as unspecified', () => {
+      const p = summarizePain([
+        { chatId: 'c-a', type: 'thumbs_down', reason: 'wrong' },
+        { chatId: 'c-b', type: 'thumbs_down', reason: 'slow' },
+        { chatId: 'c-a', type: 'report', reason: null },
+        { chatId: 'c-c', type: 'thumbs_down', reason: 'not-a-real-reason' },
+        { chatId: 'c-d', type: 'thumbs_up', reason: null }, // NOT pain
+      ]);
+      expect(p.feedback).toBe(4);
+      expect(p.reports).toBe(1);
+      expect(p.reasons).toEqual({ wrong: 1, slow: 1, unspecified: 2 });
+      expect(p.chats).toEqual(['c-a', 'c-b', 'c-c']); // distinct, stable order
+    });
+
+    it('the summary carries counts + the reason enum only — no comment field exists on the shape and no userId is kept', () => {
+      // The privacy contract in structural form: a row carrying a comment/userId is fed in,
+      // and NOTHING of it survives into the survey (the type has no field to hold it).
+      const p = summarizePain([
+        { chatId: 'c-a', type: 'thumbs_down', reason: 'wrong', comment: 'my private words', userId: 'u-secret' } as any,
+      ]);
+      expect(p).toEqual({ feedback: 1, reports: 0, reasons: { wrong: 1 }, chats: ['c-a'] });
+      expect(JSON.stringify(p)).not.toMatch(/private words|u-secret/);
+    });
+
+    it('a single unhappy click is quiet; PAIN_TICKET_MIN or above files ONE deduped ticket', () => {
+      const one = baseSummary({ pain: { feedback: 1, reports: 0, reasons: { wrong: 1 }, chats: ['c-a'] } });
+      expect(detectRegressions(one, []).some((r) => r.signal === 'user_pain')).toBe(false);
+      const enough = baseSummary({
+        pain: { feedback: PAIN_TICKET_MIN, reports: 2, reasons: { wrong: 2, slow: 1 }, chats: ['c-a', 'c-b', 'c-c'] },
+      });
+      const hits = detectRegressions(enough, []).filter((r) => r.signal === 'user_pain');
+      expect(hits).toHaveLength(1);
+      expect(hits[0].title).toBe('[live-chat audit] users reported pain in chat'); // the dedupe identity
+      expect(hits[0].type).toBe('bug_report');
+    });
+
+    it('the pain ticket detail states counts + reason enum and leaks NO chat id, comment or user id', () => {
+      const s = baseSummary({
+        pain: { feedback: 4, reports: 1, reasons: { wrong: 3, slow: 1 }, chats: ['chat-secret-aaaa', 'chat-secret-bbbb'] },
+      });
+      const d = detectRegressions(s, []).find((r) => r.signal === 'user_pain')!.detail;
+      expect(d).toMatch(/4 explicit dissatisfaction signal\(s\)/);
+      expect(d).toMatch(/wrong 3, slow 1/);
+      // ids ride context.chatIds (the established internal-id convention), NEVER the description
+      expect(d).not.toMatch(/chat-secret/);
+    });
+
+    it('painBriefingFragment is null on a clean window and names the top reason otherwise', () => {
+      expect(painBriefingFragment(null)).toBeNull();
+      expect(painBriefingFragment({ feedback: 0, reports: 0, reasons: {}, chats: [] })).toBeNull();
+      expect(painBriefingFragment({ feedback: 5, reports: 1, reasons: { slow: 4, wrong: 1 }, chats: ['c'] }))
+        .toBe('user pain 5 (1 report) — top reason slow');
+    });
+
+    it('the nightly pass selects ONLY chatId/type/reason from message_feedback — never the user comment or a userId', async () => {
+      mockPrisma.$queryRaw.mockResolvedValue([]);
+      mockPrisma.messageFeedback.findMany.mockResolvedValue([
+        { chatId: 'c-a', type: 'thumbs_down', reason: 'wrong' },
+        { chatId: 'c-b', type: 'thumbs_down', reason: 'slow' },
+        { chatId: 'c-c', type: 'report', reason: null },
+      ]);
+      // a71ef946: these synthetic chats must RESOLVE for the rows to count as pain (the
+      // attributability gate). The subject of THIS test is the select contract, not the gate.
+      mockPrisma.crossModelChat.findMany.mockResolvedValue([{ id: 'c-a' }, { id: 'c-b' }, { id: 'c-c' }]);
+      const fileTicket = jest.fn(async () => 't-pain');
+      await runLiveChatAuditOnce({ now: new Date('2026-11-08T04:00:00Z'), replayLane: async () => null, judgeLane: async () => null, fileTicket });
+      const call = mockPrisma.messageFeedback.findMany.mock.calls[0][0];
+      expect(call.where.type.in).toEqual(['thumbs_down', 'report']);
+      expect(call.where.createdAt).toBeDefined(); // windowed, not all-time
+      expect(Object.keys(call.select).sort()).toEqual(['chatId', 'reason', 'type']);
+      expect(call.select.comment).toBeUndefined();
+      expect(call.select.userId).toBeUndefined();
+      // and the survey reached the metric row + the filing decision
+      const meta = mockRecordLoopMetric.mock.calls[0][0].meta;
+      expect(meta.summary.pain).toMatchObject({ feedback: 3, reports: 1 });
+      expect(fileTicket).toHaveBeenCalledWith(expect.objectContaining({ signal: 'user_pain' }), expect.anything(), ['c-a', 'c-b', 'c-c']);
+      mockPrisma.messageFeedback.findMany.mockResolvedValue([]);
+      mockPrisma.crossModelChat.findMany.mockResolvedValue([]);
+    });
+
+    it('LIVE_CHAT_AUDIT_PAIN_DISABLED=1 skips the feedback read entirely (the other signals still run)', async () => {
+      process.env.LIVE_CHAT_AUDIT_PAIN_DISABLED = '1';
+      expect(liveChatAuditPainDisabled()).toBe(true);
+      mockPrisma.$queryRaw.mockResolvedValue([]);
+      await runLiveChatAuditOnce({ now: new Date('2026-11-08T04:00:00Z'), replayLane: async () => null, judgeLane: async () => null, fileTicket: async () => null });
+      expect(mockPrisma.messageFeedback.findMany).not.toHaveBeenCalled();
+      expect(mockRecordLoopMetric.mock.calls[0][0].meta.summary.pain).toBeUndefined();
+      expect((mockRecordLoopMetric.mock.calls[0][0].meta.briefing ?? '')).not.toMatch(/user pain/);
+      delete process.env.LIVE_CHAT_AUDIT_PAIN_DISABLED;
+    });
+
+    it('a failed feedback read is fail-open: no pain leg, the nightly pass still records its row', async () => {
+      mockPrisma.$queryRaw.mockResolvedValue([]);
+      mockPrisma.messageFeedback.findMany.mockRejectedValue(new Error('relation unavailable'));
+      const out = await runLiveChatAuditOnce({ now: new Date('2026-11-08T04:00:00Z'), replayLane: async () => null, judgeLane: async () => null, fileTicket: async () => null });
+      expect(out).not.toMatch(/^failed/);
+      expect(mockRecordLoopMetric).toHaveBeenCalled();
+      expect(mockRecordLoopMetric.mock.calls[0][0].meta.summary.pain).toBeUndefined();
+      mockPrisma.messageFeedback.findMany.mockResolvedValue([]);
+    });
+
+    it('PAIN_REASONS mirrors the fixed message_feedback enum exactly (no free-text reason can enter)', () => {
+      expect([...PAIN_REASONS]).toEqual(['wrong', 'harmful', 'slow', 'formatting', 'incomplete', 'other']);
+    });
+
+    // ── ATTRIBUTABILITY GATE (ticket a71ef946, 2026-11-09) ────────────────────
+    // The first filed pain ticket read "6 explicit dissatisfaction signals". Five of the six
+    // were anonymous `report` POSTs carrying the canonical example UUID
+    // 12345678-1234-1234-1234-123456789012 — no chat row, no message link, no user, all inside
+    // 24.8 s. The open /feedback route (optionalAuthenticate) accepts any UUID-shaped chatId, so
+    // the survey counted scripted traffic against a public endpoint as a user experience, and the
+    // ONE genuine thumbs-down in the window was framed as part of a six-signal incident.
+    //
+    // The gate is "an IDENTITY ANCHOR exists", not "the chat exists": an all-time prod census
+    // (2026-11-09T12:15Z) found 10 rows carrying a real userId whose chat row had been DELETED.
+    // Anchoring on chat existence alone would have silenced those real verdicts.
+    describe('attributability gate (a71ef946)', () => {
+      const PHANTOM = '12345678-1234-1234-1234-123456789012';
+
+      it('drops a row with no identity anchor when the caller resolved anchors, and counts it as unattributed', () => {
+        const p = summarizePain([
+          { chatId: 'real-chat-1', type: 'thumbs_down', reason: null },
+          { chatId: PHANTOM, type: 'report', reason: null },
+          { chatId: PHANTOM, type: 'report', reason: null },
+        ], { anchoredChatIds: new Set(['real-chat-1']) });
+        // the unanchored class is excluded from EVERY pain count...
+        expect(p.feedback).toBe(1);
+        expect(p.reports).toBe(0);
+        expect(p.reasons).toEqual({ unspecified: 1 });
+        expect(p.chats).toEqual(['real-chat-1']);
+        // ...but stays VISIBLE as a count, so the class can never silently disappear
+        expect(p.unattributed).toBe(2);
+      });
+
+      it('a phantom-only window is NOT pain at all (the six-signal ticket could not have been filed)', () => {
+        const rows = Array.from({ length: 5 }, () => ({ chatId: PHANTOM, type: 'report', reason: null as string | null }));
+        const p = summarizePain(rows, { anchoredChatIds: new Set<string>() });
+        expect(p.feedback).toBe(0);
+        expect(p.unattributed).toBe(5);
+        expect(detectRegressions(baseSummary({ pain: p }), []).some((r) => r.signal === 'user_pain')).toBe(false);
+      });
+
+      it('a row with a real userId but a DELETED chat stays pain (the census that narrowed the gate)', () => {
+        // Anchored = a user or a message link counts even when crossmodel_chats has no row.
+        const p = summarizePain([
+          { chatId: 'orphaned-but-real', type: 'thumbs_down', reason: 'wrong' },
+          { chatId: PHANTOM, type: 'report', reason: null },
+        ], { anchoredChatIds: new Set(['orphaned-but-real']) });
+        expect(p.feedback).toBe(1);
+        expect(p.chats).toEqual(['orphaned-but-real']);
+        expect(p.unattributed).toBe(1);
+      });
+
+      it('FAIL-OPEN: no anchored set (a failed anchor read) counts every row — real pain is never silenced', () => {
+        const rows = [
+          { chatId: 'real-chat-1', type: 'thumbs_down', reason: 'wrong' as string | null },
+          { chatId: PHANTOM, type: 'report', reason: null as string | null },
+        ];
+        for (const anchoredChatIds of [undefined, null]) {
+          const p = summarizePain(rows, { anchoredChatIds: anchoredChatIds as any });
+          expect(p.feedback).toBe(2);
+          expect(p.reports).toBe(1);
+          expect(p.unattributed).toBeUndefined();
+        }
+        // and the pre-gate call shape is unchanged: one arg still surveys everything it was given
+        expect(summarizePain(rows).feedback).toBe(2);
+      });
+
+      it('accepts an array as the anchored set (no Set required by callers)', () => {
+        const p = summarizePain([{ chatId: 'a', type: 'report', reason: null }], { anchoredChatIds: ['a'] });
+        expect(p.feedback).toBe(1);
+        expect(p.unattributed).toBeUndefined();
+      });
+
+      it('the nightly pass resolves anchors from three id-only reads and never files a phantom pain ticket', async () => {
+        mockPrisma.$queryRaw.mockResolvedValue([]);
+        const PAIN_ROWS = [
+          { chatId: 'real-chat-1', type: 'thumbs_down', reason: null },
+          { chatId: PHANTOM, type: 'report', reason: null },
+          { chatId: PHANTOM, type: 'report', reason: null },
+          { chatId: PHANTOM, type: 'report', reason: null },
+        ];
+        // The pain read and the userId-anchor leg share the messageFeedback model — answer each
+        // by its SHAPE: the pain read selects `type`, the anchor leg filters `userId: { not: null }`.
+        mockPrisma.messageFeedback.findMany.mockImplementation(async (q: any) =>
+          (q?.where?.userId ? [] : PAIN_ROWS));
+        mockPrisma.crossModelChat.findMany.mockResolvedValue([{ id: 'real-chat-1' }]);
+        const fileTicket = jest.fn(async () => 't-other');
+        await runLiveChatAuditOnce({ now: new Date('2026-11-08T04:00:00Z'), replayLane: async () => null, judgeLane: async () => null, fileTicket });
+        // every anchor leg selects an ID ONLY — never a title, never message content
+        const chatQ = mockPrisma.crossModelChat.findMany.mock.calls[0][0];
+        expect(Object.keys(chatQ.select)).toEqual(['id']);
+        expect([...chatQ.where.id.in].sort()).toEqual(['real-chat-1', PHANTOM].sort());
+        const msgQ = mockPrisma.crossModelMessage.findMany.mock.calls[0][0];
+        expect(Object.keys(msgQ.select)).toEqual(['chatId']);
+        // ONE real click is below PAIN_TICKET_MIN — no pain ticket, and the class is recorded
+        const meta = mockRecordLoopMetric.mock.calls[0][0].meta;
+        expect(meta.summary.pain).toMatchObject({ feedback: 1, reports: 0, chats: ['real-chat-1'], unattributed: 3 });
+        expect(fileTicket.mock.calls.some((c: any[]) => c[0]?.signal === 'user_pain')).toBe(false);
+        mockPrisma.messageFeedback.findMany.mockResolvedValue([]);
+        mockPrisma.crossModelChat.findMany.mockResolvedValue([]);
+      });
+
+      it('FAIL-OPEN at the seam: an anchor read that throws counts every row (one phantom beats a silent miss)', async () => {
+        mockPrisma.$queryRaw.mockResolvedValue([]);
+        mockPrisma.messageFeedback.findMany.mockResolvedValue([
+          { chatId: 'real-chat-1', type: 'thumbs_down', reason: 'wrong' },
+          { chatId: 'c-b', type: 'thumbs_down', reason: 'slow' },
+          { chatId: PHANTOM, type: 'report', reason: null },
+        ]);
+        mockPrisma.crossModelChat.findMany.mockRejectedValue(new Error('chat table unavailable'));
+        const fileTicket = jest.fn(async () => 't-pain');
+        await runLiveChatAuditOnce({ now: new Date('2026-11-08T04:00:00Z'), replayLane: async () => null, judgeLane: async () => null, fileTicket });
+        const meta = mockRecordLoopMetric.mock.calls[0][0].meta;
+        expect(meta.summary.pain).toMatchObject({ feedback: 3, reports: 1 });
+        expect(meta.summary.pain.unattributed).toBeUndefined();
+        expect(fileTicket.mock.calls.some((c: any[]) => c[0]?.signal === 'user_pain')).toBe(true);
+        mockPrisma.messageFeedback.findMany.mockResolvedValue([]);
+        mockPrisma.crossModelChat.findMany.mockResolvedValue([]);
+      });
+    });
   });
 });

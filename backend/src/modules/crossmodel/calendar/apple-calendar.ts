@@ -392,7 +392,16 @@ export function appleCalendarStateLine(
   const clientNote = client ? ` The binary that needs the grant is: ${client}.` : '';
   switch (state) {
     case 'no-calendar-account':
-      return `${device} is not signed in to an Apple account (its Calendar reports no calendars), so it cannot hold your events. Sign in to the Apple account on that Mac (System Settings → Apple Account), or read the calendar from a Mac that is signed in.`;
+      // 58394975: a zero calendar count does NOT prove "signed out". EventKit
+      // returns an empty store just as readily on a Mac signed in to iCloud
+      // with the Calendars switch OFF, or with no calendar account added at
+      // all — and the AppleScript never inspects EKEventStore.sources, so this
+      // backend cannot tell those apart from a signed-out Mac. The old copy
+      // asserted the one cause it could not see; the owner then went looking
+      // for a sign-in problem they did not have (the ticket's report). Say
+      // what was OBSERVED — permission is fine, there are no calendars to
+      // read — and name both fixes plus the Mac that answered.
+      return `${device} can read calendars (the Digby agent has permission), but its Calendar reports no calendars at all — so there is nothing to show from this Mac yet. That usually means the Mac is not signed in to an Apple account, OR it is signed in with the Calendars switch off (System Settings → Apple Account → iCloud → Calendars), OR no calendar account has been added in Calendar.app (File → Add Account). Fix whichever applies on ${device}; this is a calendar-account problem, not a permission one — the Calendars grant for the Digby agent is already in place.`;
     case 'calendar-never-requested': {
       const base = `${device} has never been granted Calendar access — macOS has no Calendars entry for the Digby agent yet, so an existing grant (e.g. to the "Digby" app) cannot reach it.`;
       const episode = consentCopy(consent);

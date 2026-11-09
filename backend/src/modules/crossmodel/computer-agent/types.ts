@@ -24,6 +24,7 @@ export type ComputerActionName =
   | 'click'
   | 'type'
   | 'key'
+  | 'paste'
   | 'scroll'
   | 'open'
   | 'uia_tree'
@@ -148,6 +149,16 @@ export interface ComputerObservation {
 export interface ComputerFrameProvenance {
   /** 1-based monotonic frame number within this session. */
   seq: number;
+  /**
+   * Ticket f2bcfdd4 — the SESSION nonce this frame belongs to (`ct_<hex>`,
+   * minted once per `runComputerAgentSession`). `seq` alone is session-scoped,
+   * so two runs both start at seq 1 and a frame from run A is indistinguishable
+   * from run B's by sequence. The nonce makes a frame's PRODUCING RUN a fact: a
+   * caller that knows the run it dispatched can reject any frame/report whose
+   * nonce differs, which is exactly the "that text belonged to a previous run's
+   * screen state" failure it was filed for.
+   */
+  runNonce: string;
   /** ISO-8601 harness-clock timestamp at frame receipt. */
   capturedAt: string;
   /** The paired agent row that produced the frame (null when unknown). */
@@ -340,7 +351,56 @@ export interface ComputerAgentResult {
     device: string | null;
     platform: 'macos' | 'windows' | null;
     lastCapturedAt: string | null;
+    /** Ticket f2bcfdd4: the nonce of the run that produced these frames. */
+    runNonce: string;
   };
+  /**
+   * Ticket f2bcfdd4 — the GUARANTEED end-of-run capture.
+   *
+   * The reported failure #3: a sub-agent closed the target window before the
+   * frame showing its output was ever observed ("screen changed 15.9% — script
+   * executed, output never read"). Per-action frames cannot cover that: the run
+   * ends after the action that destroys the evidence. This field records the
+   * capture taken at the moment the run ended, while the device lock was still
+   * held, so the LAST state the run produced is always observable.
+   *
+   * `ok:false` is an honest capture failure and never fails the task.
+   */
+  finalFrame?: {
+    capturedAt: string;
+    /** Frame sequence of the final capture (the run's newest seq). */
+    seq: number;
+    ok: boolean;
+    /**
+     * Ticket f2bcfdd4 (adversarial review A4) — was the OUTPUT of the last
+     * input actually seen? `ok` answers "is there a frame of the screen after
+     * the last action"; this answers "does that frame show what the action
+     * produced". They differ for the ticket's cause (3): a `key`/`click` that
+     * closed or replaced the target window leaves a perfectly good frame of
+     * the WRONG screen. Absent = not determined (older callers read `ok` only).
+     */
+    outputObserved?: boolean;
+    /** Why `outputObserved` is false — rendered in the header so a caller
+     *  reads it without inferring from prose. */
+    caveat?: string;
+    error?: string;
+  };
+  /**
+   * Ticket f2bcfdd4 (2026-11-07) — the RUN this result belongs to.
+   *
+   * A calling lane dispatched four computer_task runs and could not tell a
+   * CURRENT observation from a stale one: two returned no report at all, one
+   * returned text that provably belonged to a PRIOR run's screen state, and one
+   * executed its script without the output ever being read. Nothing in the
+   * result identified the producing run — `frameProvenance.frames` is a
+   * session-scoped count (every run starts at 1) and the body is model
+   * narration, so freshness was unanswerable by inspection.
+   *
+   * Present on EVERY result shape, including the ones that never reached the
+   * loop (capability gate, vision unconfigured, lock/login refusal, busy):
+   * a refusal must be attributable to the run that asked, too.
+   */
+  runNonce?: string;
 }
 
 /** cu-diag fix #3 — what the harness itself measured during a session. */

@@ -17,6 +17,8 @@
     "decision-gate:export": "sh -c 'if [ -f dist/scripts/decision-gate-export.js ]; then echo \"decision-gate:export → dist/scripts (compiled; run npm run build to refresh)\" >&2; exec node dist/scripts/decision-gate-export.js \"$@\"; else exec npx tsx src/scripts/decision-gate-export.ts \"$@\"; fi' decision-gate-export",
     "decision-gate:cascade": "sh -c 'if [ -f dist/scripts/decision-gate-cascade.js ]; then echo \"decision-gate:cascade → dist/scripts (compiled; run npm run build to refresh)\" >&2; exec node dist/scripts/decision-gate-cascade.js \"$@\"; else exec npx tsx src/scripts/decision-gate-cascade.ts \"$@\"; fi' decision-gate-cascade",
     "dream:learnings": "tsx src/scripts/dream-learnings.ts",
+    "licence:keygen": "sh -c 'if [ -f dist/scripts/licence.js ]; then exec node dist/scripts/licence.js keygen \"$@\"; else exec npx tsx src/scripts/licence.ts keygen \"$@\"; fi' licence:keygen",
+    "licence:issue": "sh -c 'if [ -f dist/scripts/licence.js ]; then exec node dist/scripts/licence.js issue \"$@\"; else exec npx tsx src/scripts/licence.ts issue \"$@\"; fi' licence:issue",
     "openapi:generate": "tsx scripts/generate-openapi.ts",
     "eval:trajectory": "jest src/modules/crossmodel/evals/trajectory --runInBand",
     "eval:trajectory:live": "EVAL_TRAJECTORY_LIVE=1 jest src/modules/crossmodel/evals/trajectory/trajectory-live.test.ts --runInBand",

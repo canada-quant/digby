@@ -53,6 +53,8 @@ import {
   resolveMembership,
   type OrgCapability,
 } from './org-access';
+import { recordAuditEvent, auditContextFromRequest } from './audit-log';
+import { assertSeatAvailable } from './licence.service';
 
 export const orgMembersRoutes = Router();
 
@@ -298,6 +300,17 @@ orgMembersRoutes.post('/orgs/:orgId/members', validate(inviteSchema), async (req
     const existing = await resolveMembership(invitee.id, orgId);
     if (existing) throw new AppError(409, 'That person is already a member of this workspace');
 
+    // ENTERPRISE SEAT CAP (todo 0c7fedb5). Placed HERE, after the duplicate
+    // checks, so re-inviting somebody who is already a member cannot be refused
+    // as an overage — the gate must fire only where a seat is actually CONSUMED.
+    // Unlicensed tenants pass straight through (assertSeatAvailable is a no-op
+    // with no licence), which is what keeps the AGPL product complete.
+    //
+    // Note this refuses only the ADD. Nothing in this module deactivates an
+    // existing member when a licence shrinks: overage is surfaced for
+    // reconciliation, never enforced by cutting staff off mid-quarter.
+    await assertSeatAvailable(orgId);
+
     // A DEPROVISIONED membership resolves as absent (see resolveMembership), but
     // the ROW still exists and `@@unique([userId, organizationId])` still holds
     // it. A plain create here would therefore throw a unique-constraint 500 the
@@ -317,6 +330,19 @@ orgMembersRoutes.post('/orgs/:orgId/members', validate(inviteSchema), async (req
         select: MEMBER_FIELDS,
       });
       logger.info(`org-rbac: ${userId} reactivated deprovisioned user ${invitee.id} in org ${orgId}`);
+      // A reactivation RESTORES access that was deliberately removed. It is the
+      // inverse of a deprovision and belongs in the ledger on its own action
+      // (not as a generic "invited") — an auditor asking "who let this person
+      // back in, and when" must get an answer that is not buried in an invite.
+      await recordAuditEvent({
+        organizationId: orgId,
+        action: 'member.reactivated',
+        category: 'member',
+        actor: { userId, type: 'user' },
+        target: { type: 'membership', id: invitee.id },
+        detail: { role: DEFAULT_MEMBER_ORG_ROLE, reactivatedFromDeprovision: true },
+        ...auditContextFromRequest(req),
+      });
       return res.status(201).json({ success: true, data: { member, reactivated: true } });
     }
 
@@ -329,6 +355,15 @@ orgMembersRoutes.post('/orgs/:orgId/members', validate(inviteSchema), async (req
     // Attributable, content-free: who added whom, to which tenant. Adding a
     // person to a tenant is exactly the kind of act that must survive an audit.
     logger.info(`org-rbac: ${userId} added user ${invitee.id} to org ${orgId} as ${DEFAULT_MEMBER_ORG_ROLE}`);
+    await recordAuditEvent({
+      organizationId: orgId,
+      action: 'member.invited',
+      category: 'member',
+      actor: { userId, type: 'user' },
+      target: { type: 'membership', id: invitee.id },
+      detail: { role: DEFAULT_MEMBER_ORG_ROLE },
+      ...auditContextFromRequest(req),
+    });
     return res.status(201).json({ success: true, data: { member } });
   } catch (error) {
     return next(error);
@@ -385,6 +420,17 @@ orgMembersRoutes.patch('/orgs/:orgId/members/:userId', validate(roleChangeSchema
       select: MEMBER_FIELDS,
     });
     logger.info(`org-rbac: ${userId} changed user ${targetUserId} in org ${orgId} from ${target.role} to ${nextRole}`);
+    // from→to, both recorded: "promoted to ADMIN" without what they were before
+    // is not auditable — the escalation question is always "from what".
+    await recordAuditEvent({
+      organizationId: orgId,
+      action: 'member.role.changed',
+      category: 'member',
+      actor: { userId, type: 'user' },
+      target: { type: 'membership', id: targetUserId },
+      detail: { from: String(target.role), to: nextRole },
+      ...auditContextFromRequest(req),
+    });
     return res.json({ success: true, data: { member } });
   } catch (error) {
     return next(error);
@@ -438,6 +484,17 @@ orgMembersRoutes.delete('/orgs/:orgId/members/:userId', validate(memberParamsSch
       where: { userId_organizationId: { userId: targetUserId, organizationId: orgId } },
     });
     logger.info(`org-rbac: ${userId} removed user ${targetUserId} (${target.role}) from org ${orgId}`);
+    await recordAuditEvent({
+      organizationId: orgId,
+      action: 'member.removed',
+      category: 'member',
+      actor: { userId, type: 'user' },
+      target: { type: 'membership', id: targetUserId },
+      // The role they HELD is part of the record: removing an OWNER and removing
+      // a MEMBER are the same verb and very different events.
+      detail: { role: String(target.role) },
+      ...auditContextFromRequest(req),
+    });
     return res.json({ success: true, data: { removed: { userId: targetUserId, role: target.role } } });
   } catch (error) {
     return next(error);

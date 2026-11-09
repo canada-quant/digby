@@ -295,3 +295,53 @@ export const submitFeedbackSchema = z.object({
 });
 
 export type SubmitFeedbackInput = z.infer<typeof submitFeedbackSchema>['body'];
+
+// ── Admin: durable security denylist (goal 6c5459d9, todo 055b00d4) ───────────
+//
+// These schemas police SHAPE only — types, bounds, the presence of a reason.
+// They deliberately do NOT re-implement the service's own rules (subject
+// normalization, the expiry contract, one-active-ban-per-subject): those live in
+// security-denylist.service.ts, which returns a typed `outcome` the handler maps
+// to a status. Duplicating "a temporary ban needs a date" here would create two
+// copies of one rule that can drift, and the copy that drifts is the one an
+// operator hits.
+//
+// `subjectType` IS enumerated here because an unknown subject type can never be
+// valid and a 400 before the service call is cheaper than one after it.
+
+export const adminListSecurityDenylistSchema = z.object({
+  query: z.object({
+    includeRevoked: z.string().optional(),
+    limit: z.string().optional(),
+  }),
+});
+
+export const adminCreateSecurityBanSchema = z.object({
+  body: z.object({
+    subjectType: z.enum(['account', 'guest', 'email', 'ip', 'cidr']),
+    /** Normalized by the service; bounded here so a payload cannot be a document. */
+    subjectValue: z.string().trim().min(1, 'subjectValue is required').max(200),
+    reason: z.string().trim().min(1, 'a ban needs a reason').max(500),
+    /**
+     * REQUIRED, with no default. A default here would be the silent-forever
+     * shape: `permanent` defaulting to false plus no expiresAt reads as short and
+     * behaves as forever, and defaulting it to true is worse.
+     */
+    permanent: z.boolean(),
+    /** ISO 8601 with offset. Required by the service when permanent is false. */
+    expiresAt: z.string().datetime({ offset: true }).optional().nullable(),
+    /** `admin` (default) or a confirmed attack. `system` is reserved and unwritable. */
+    source: z.enum(['admin', 'confirmed_attack']).optional(),
+  }),
+});
+
+export const adminRevokeSecurityBanSchema = z.object({
+  params: z.object({
+    id: z.string().trim().min(1, 'Ban ID is required').max(64),
+  }),
+  body: z
+    .object({
+      reason: z.string().trim().max(500).optional(),
+    })
+    .optional(),
+});

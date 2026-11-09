@@ -27,10 +27,24 @@
  *     (measured 86.4 % occupancy, 2026-11-02T22:56Z..2026-11-04T04:39Z).
  *   - else the NEWEST COMPLETED run by CONCLUSION time (updated_at — a
  *     long-running older run can conclude after a newer one); conclusion
- *     'failure' → RED (the window); anything else (success / cancelled —
- *     cancelled = a coalesced wave, the newer run carries the commit — /
- *     timed_out) → CLEAN;
+ *     'failure' → RED (the window) UNLESS a COMPLETED success proves the
+ *     relevant head actually deployed (RWG-1, 2026-11-08 — see below);
+ *     anything else (success / cancelled — cancelled = a coalesced wave, the
+ *     newer run carries the commit — / timed_out) → CLEAN;
  *   - no completed runs at all → CLEAN (fresh repo).
+ *
+ * RWG-1 DEPLOY PROOF (2026-11-08): a RED conclusion is DEFEATED when a
+ * COMPLETED `success` in the same single snapshot ran on the SAME head_sha as
+ * the newest completed (failing) run, or on the current base head. Live shape
+ * that forced it: run 42466352018 SUCCEEDED on 9dcf17e8 at 09:46:39Z, then a
+ * redundant 42466833865 FAILED on that SAME sha at 09:50:04Z — the gate read
+ * RED and refused PR #2743 while every box served 9dcf17e8 and nothing was in
+ * flight. A duplicate run of the same workflow on the same commit failing says
+ * the RE-RUN broke, not that the deliverable regressed. This is NOT a
+ * weakening: the proof must be an actual success on that exact sha (or on the
+ * head), and a newest failure with NO such proof still answers RED (the
+ * 2026-09-24 incident shape, and "main advanced past a failed deploy with
+ * nothing green since").
  *
  * PARITY CONTRACT: the selection rule mirrors scripts/deploy/red-window-guard.sh
  * VERBATIM (one unfiltered `actions/runs?per_page=100` snapshot, client-side
@@ -80,11 +94,21 @@ export type RedWindowState = 'red' | 'clean' | 'unproven';
 
 export interface RedWindowVerdict {
   state: RedWindowState;
-  /** The newest completed run the verdict rests on (absent on a fresh repo). */
+  /** The newest completed run the verdict rests on (absent on a fresh repo).
+   *  When a deploy PROOF defeats a failure (RWG-1) this names the proving
+   *  SUCCESS, not the defeated failing run. */
   runId?: string;
   runSha?: string;
   conclusion?: string;
   concludedAt?: string;
+  /**
+   * RWG-1 (2026-11-08): the redundant FAILING run whose failure was DEFEATED
+   * by `runId`'s success on the same head (or on the current base head).
+   * Absent when no proof was needed or found. Purely diagnostic — the verdict
+   * itself is already `clean`, and self-merge's unproven-shadow arm keys on
+   * `conclusion`, which is the proof's `success` in this case.
+   */
+  defeatedRunId?: string;
   /**
    * UNPROVEN only: how many deploy runs on the branch are still ACTIVE (the
    * reason the window cannot be read). Ticket 5e3453bb.
@@ -102,8 +126,13 @@ export interface RedWindowVerdict {
  * @param branchRef the branch whose deploy signal is the window (the PR's
  *        base ref — 'main' for this repo; the script hard-codes main because
  *        it ships in this repo).
+ * @param baseHeadSha the current head commit of that branch (the script reads
+ *        `branches/main`; the merge-time caller passes the PR's `base.sha`).
+ *        A COMPLETED success on this sha proves the head deployed even when
+ *        the newest completed run's own sha was superseded. Omitted ⇒ the
+ *        proof arm only matches the newest run's own head_sha.
  */
-export function classifyRedWindow(runs: RedWindowRun[], branchRef: string): RedWindowVerdict {
+export function classifyRedWindow(runs: RedWindowRun[], branchRef: string, baseHeadSha?: string): RedWindowVerdict {
   const onBranch: RedWindowRun[] = (Array.isArray(runs) ? runs : []).filter(
     (r) => String(r?.path ?? '') === DEPLOY_WORKFLOW_PATH && String(r?.head_branch ?? '') === String(branchRef ?? ''),
   );
@@ -114,13 +143,40 @@ export function classifyRedWindow(runs: RedWindowRun[], branchRef: string): RedW
     .filter((r) => String(r?.status ?? '') === 'completed')
     .sort((a, b) => String(b?.updated_at ?? '').localeCompare(String(a?.updated_at ?? '')));
   const newest = completed[0];
-  const base: RedWindowVerdict = newest
+  const newestFailed = !!newest && String(newest.conclusion ?? '') === 'failure';
+  const head = String(baseHeadSha ?? '');
+  // RWG-1 deploy proof: a COMPLETED success on the newest run's own sha, or on
+  // the branch head, defeats a failure — the redundant-re-run shape (live
+  // 2026-11-08: 42466352018 success on 9dcf17e8 09:46:39Z, duplicate
+  // 42466833865 failure on that same sha 09:50:04Z). Scanned over the WHOLE
+  // newest-first list (the jq does the same), so an out-of-order updated_at
+  // cannot hide it. It must be an actual SUCCESS row on one of those shas: a
+  // green on an unrelated commit proves nothing, and a newest failure with no
+  // such row stays RED (the 2026-09-24 incident shape).
+  // Review F3 (2026-11-08): the sha comparison requires a NON-EMPTY sha on both
+  // sides. Without that, two rows whose head_sha is null compare equal and a
+  // null-sha success would fabricate a proof — the one place this arm could
+  // invert the fail-closed direction. Not reachable on deploy.yml (always a
+  // real sha) but cheap to close.
+  const newestSha = String(newest?.head_sha ?? '');
+  const proof = newestFailed
+    ? completed.find((r) => {
+      if (String(r?.conclusion ?? '') !== 'success') return false;
+      const sha = String(r?.head_sha ?? '');
+      if (!sha) return false;
+      return (newestSha !== '' && sha === newestSha) || (head !== '' && sha === head);
+    })
+    : undefined;
+  // The verdict RESTS on the proving success when one exists, else the newest.
+  const rested = proof ?? newest;
+  const base: RedWindowVerdict = rested
     ? {
-      state: 'clean',
-      runId: newest.id != null ? String(newest.id) : undefined,
-      runSha: newest.head_sha ? String(newest.head_sha).slice(0, 8) : undefined,
-      conclusion: newest.conclusion ? String(newest.conclusion) : undefined,
-      concludedAt: newest.updated_at ? String(newest.updated_at) : undefined,
+      state: newestFailed && !proof ? 'red' : 'clean',
+      runId: rested.id != null ? String(rested.id) : undefined,
+      runSha: rested.head_sha ? String(rested.head_sha).slice(0, 8) : undefined,
+      conclusion: rested.conclusion ? String(rested.conclusion) : undefined,
+      concludedAt: rested.updated_at ? String(rested.updated_at) : undefined,
+      ...(proof && newest?.id != null ? { defeatedRunId: String(newest.id) } : {}),
     }
     : { state: 'clean' };
 
@@ -136,6 +192,11 @@ export function classifyRedWindow(runs: RedWindowRun[], branchRef: string): RedW
     return { ...base, state: 'unproven', activeRuns: active.length };
   }
   if (!newest) return { state: 'clean' };
-  if (String(newest.conclusion ?? '') === 'failure') return { ...base, state: 'red' };
+  // `base` already carries the post-proof verdict: RWG-1 leaves it 'clean' (with
+  // the proving success in runId and the defeated failure in defeatedRunId)
+  // when a completed success proves the head deployed, and 'red' otherwise. So
+  // an in-flight wave over a DEFEATED failure shadows a CLEAN verdict — it is
+  // the ordinary coalescing wave and must not be turned back into a refusal
+  // (which would re-introduce RWG-1's false red one layer down).
   return base;
 }

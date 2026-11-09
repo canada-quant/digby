@@ -1,0 +1,101 @@
+{{- if .Values.postgres.enabled }}
+{{/*
+Postgres is a NORMAL resource, deliberately not a Helm hook: hooking a stateful
+workload is how volumes get deleted by a routine `helm uninstall`. The migrate
+Job waits for it with an initContainer loop instead (see migrate-job.yaml).
+*/}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "digby.fullname" . }}-postgres
+  labels: {{- include "digby.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  postgres-password: {{ default "digby" .Values.postgres.password | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "digby.fullname" . }}-postgres
+  labels: {{- include "digby.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: 5432
+      targetPort: 5432
+      name: postgres
+  selector:
+    {{- include "digby.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "digby.fullname" . }}-postgres
+  labels: {{- include "digby.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "digby.fullname" . }}-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "digby.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: postgres
+  template:
+    metadata:
+      labels:
+        {{- include "digby.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: postgres
+    spec:
+      serviceAccountName: {{ include "digby.serviceAccountName" . }}
+      securityContext:
+        fsGroup: 999
+      containers:
+        - name: postgres
+          image: {{ include "digby.image" (dict "image" .Values.images.postgres "name" "postgres" "root" $) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          ports:
+            - containerPort: 5432
+              name: postgres
+          env:
+            - name: POSTGRES_USER
+              value: digby
+            - name: POSTGRES_DB
+              value: digby
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default (printf "%s-postgres" (include "digby.fullname" .)) .Values.postgres.existingSecret }}
+                  key: postgres-password
+            # pgvector is required by the schema; the compose image ships it.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "digby", "-d", "digby"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "digby", "-d", "digby"]
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          resources: {{- toYaml .Values.postgres.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        annotations:
+          # Keep the volume when a release is uninstalled: losing a customer's
+          # database to a helm mistake is the one unrecoverable outcome here.
+          helm.sh/resource-policy: keep
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.postgres.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.postgres.persistence.size }}
+{{- end }}

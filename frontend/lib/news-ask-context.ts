@@ -34,6 +34,10 @@ export interface NewsItemLike {
   /** Publication label as produced by the news pipeline (may be '' or undefined
    * on briefings cached before the field existed). */
   published?: string;
+  /** Ticket 8e3aca0c: when the UNDERLYING EVENT happened / was first reported,
+   * when the sources said so. Distinct from `published` — an aggregator re-post
+   * of a weeks-old event carries a fresh `published` and an old `eventDate`. */
+  eventDate?: string;
 }
 
 /** Freshness words the SERP layer emits instead of dates. */
@@ -135,12 +139,25 @@ export function publishedLabelIsDated(label: string): boolean {
  * story. Per-item dates render when the pipeline produced them (verbatim — the
  * label is exactly what the source showed, never a reformat); the header
  * downgrades from the old dishonest "today's news" to dated/undated wording.
+ *
+ * Ticket 8e3aca0c: when the story's UNDERLYING EVENT is older than today (the
+ * aggregator-repost case), the block says so explicitly — otherwise the agent
+ * inherits a stale event as if it just happened.
  */
 export function buildNewsAskContext(question: string, item: NewsItemLike): string {
   const label = displayPublishedLabel(item.published);
+  // Strip the "originally reported …" marker words so the sentence below reads
+  // as prose rather than "happened originally reported Oct 17" (review finding).
+  const eventLabel = displayPublishedLabel(item.eventDate)
+    .replace(/^(?:it\s+)?(?:was\s+)?(?:originally|first|initially)\s+(?:reported|published|aired|posted|covered)\b(?:\s+(?:on|in))?\s*[,:]?\s*/i, '');
+  const eventAge = eventLabel ? publishedLabelAgeDays(eventLabel) : null;
   const dated = label ? ` (published ${label})` : '';
-  const header = label
+  // Only worth saying when it actually differs from "today".
+  const older = eventLabel && eventAge !== null && eventAge >= 1
+    ? ` (the event itself happened ${eventLabel} — not today)`
+    : '';
+  const header = label || older
     ? 'Context from the news (publication dates shown):'
     : 'Context from the news (dates not shown by the sources):';
-  return `${question}\n\n${header}\n"${item.headline}"${dated} — ${item.summary}`;
+  return `${question}\n\n${header}\n"${item.headline}"${dated}${older} — ${item.summary}`;
 }

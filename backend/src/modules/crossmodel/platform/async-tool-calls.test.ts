@@ -8,9 +8,11 @@
  *      is eligible because of what CLASS it is in, never because someone guessed
  *      how long this particular call would take — the Phase-3a mistake that
  *      wrongly excluded `run_command` and computer use.
- *   2. `run_command`, `computer_task` and `browser_task` ARE eligible, and
- *      `wait_for_chat` still is. A regression that narrows the set back to the
- *      declared-duration rule turns this red.
+ *   2. `run_command`, `browser_task` and `wait_for_chat` ARE eligible. A
+ *      regression that narrows the set back to the declared-duration rule turns
+ *      this red. `computer_task` is DELIBERATELY NOT eligible (ticket f2bcfdd4)
+ *      and its exclusion is pinned below: its result is an observation of a live
+ *      screen, so handing it off trades determinism for duplex.
  *   3. `applied` is a real boolean and follows the switch: TRUE only in `apply`
  *      mode. In the default observe mode a deploy can never change the loop's
  *      timing.
@@ -45,11 +47,11 @@ describe('SAA-1.6 async-tool-calls — eligibility is a tool CLASS, measured aga
     expect(planAsyncToolCall({ tool: 'wait_for_chat', args: {}, env: ENV_UNSET }).afterMs).toBe(60_000);
   });
 
-  it('EVERY long-capable class is eligible — including run_command and computer use', () => {
+  it('EVERY long-capable class is eligible — including run_command and browser use', () => {
     // The Phase-3b correction. A cut that reintroduces the declared-duration
-    // rule drops run_command/computer_task/browser_task back to not_in_class
-    // and turns this red.
-    for (const tool of ['wait_for_chat', 'run_command', 'computer_task', 'browser_task']) {
+    // rule drops run_command/browser_task back to not_in_class and turns this
+    // red.
+    for (const tool of ['wait_for_chat', 'run_command', 'browser_task']) {
       const p = planAsyncToolCall({ tool, args: {}, env: ENV_UNSET });
       expect(p.eligible).toBe(true);
       expect(p.reason).toBe('eligible_elapsed');
@@ -72,10 +74,12 @@ describe('SAA-1.6 async-tool-calls — eligibility is a tool CLASS, measured aga
     }
   });
 
-  it('the eligible set is closed and is exactly the four long-capable classes', () => {
-    expect([...ASYNC_TOOL_ELIGIBLE_CLASSES]).toEqual(['wait_for_chat', 'run_command', 'computer_task', 'browser_task']);
+  it('the eligible set is closed and is exactly the three long-capable classes', () => {
+    expect([...ASYNC_TOOL_ELIGIBLE_CLASSES]).toEqual(['wait_for_chat', 'run_command', 'browser_task']);
     expect(isAsyncToolEligibleClass('run_command')).toBe(true);
-    expect(isAsyncToolEligibleClass('computer_task')).toBe(true);
+    // Ticket f2bcfdd4: computer_task is NOT eligible — its result is an
+    // observation of a live screen, so a delayed result is a different answer.
+    expect(isAsyncToolEligibleClass('computer_task')).toBe(false);
     expect(isAsyncToolEligibleClass('read_file')).toBe(false);
   });
 });

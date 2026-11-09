@@ -5,7 +5,10 @@
  * message. Images ride the JSON body as base64 (no data: prefix, no multipart —
  * express.json's 300mb limit already covers them) and are forwarded to
  * VISION-CAPABLE models as OpenAI-style image_url content parts. Text-only
- * models are rejected at the controller (never silently stripped).
+ * models are rejected at the controller (never silently stripped) — and, for the
+ * case the controller CANNOT see, `downgradeImagePartsForTextOnly` below
+ * degrades an already-built transcript at the model seam: a mid-run seat
+ * failover onto a text-only model (ticket 8ab53d07).
  *
  * Defence in depth: mime whitelist, base64 syntax, per-image + total decoded
  * size caps, and a magic-byte sniff so a mislabeled/corrupt payload is rejected
@@ -127,6 +130,82 @@ export function toImageContentParts(images: ChatImage[]): Array<{ type: 'image_u
 /** Text stand-in for an image (history downgrade, compaction, steer payloads). */
 export function imagePlaceholder(img: { mediaType: string; name?: string }): string {
   return `[User attached image: ${img.name || 'image'} (${img.mediaType})]`;
+}
+
+/**
+ * Ticket 8ab53d07 — does this transcript still carry native image parts?
+ *
+ * The agent loop builds ONE message array for the whole run and re-sends it on
+ * every step. Attached images enter it as `image_url` parts (agent.ts), and the
+ * SEAT CAN CHANGE MID-RUN: every lead-failover lane (content filter, transient
+ * 429/5xx, deterministic invalid request, provider cooldown, unreachable
+ * endpoint) swaps `provider` to the next candidate in the chain WITHOUT
+ * touching the transcript. When the candidate is text-only (glm-5.3, the first
+ * built-in in LEAD_BUILTIN_FALLBACK_ORDER) every later turn of that run is an
+ * illegal request and the provider says so:
+ *
+ *   coding agent turn failed: Request failed with status code 400 (HTTP 400)
+ *   body: {"error":{"code":"1210","message":"messages.content.type is invalid,
+ *   allowed values: ['text']"}}
+ *
+ * 18 rows in 24 h, and the run did not survive: the size lane shrank a payload
+ * whose size was never the problem, then gave up. Cheap and pure so the request
+ * builder can ask it once per attempt.
+ */
+export function hasImageParts(messages: unknown): boolean {
+  if (!Array.isArray(messages)) return false;
+  // KNOWN LIMIT (review F6, 2026-11-08): only `image_url` is recognised. Any
+  // OTHER multimodal part type (pdf-extract.ts already emits `{type:'file'}`)
+  // will 400 a text-only seat with the exact same symptom this ticket fixes —
+  // extend this predicate (and the downgrade below) when one enters a coding
+  // transcript, rather than re-diagnosing it from scratch.
+  return messages.some((m: any) => Array.isArray(m?.content) && m.content.some((p: any) => p?.type === 'image_url'));
+}
+
+/**
+ * Ticket 8ab53d07 — downgrade native image parts to honest text placeholders
+ * for a seat that CANNOT see, so a mid-run failover produces a legal request
+ * instead of a 400 loop.
+ *
+ * The same ruling the keyless-Edge branch in chat-agent takes ("continuing
+ * WITHOUT the images" + a harness note rather than a request the provider
+ * rejects) and the same placeholder compaction.ts already substitutes when it
+ * shrinks history: the base64 is never sliced, it is REPLACED, and the model is
+ * told plainly that it could not see the image so it cannot invent contents.
+ *
+ * A message whose parts are all text after the swap COLLAPSES back to a plain
+ * string — ZAI/GLM reject array content outright (error 1214), so leaving a
+ * one-element text array would trade one 400 for another.
+ *
+ * Returns the input array untouched when nothing changed (`downgraded: 0`), so
+ * vision traffic stays byte-identical.
+ */
+export function downgradeImagePartsForTextOnly(
+  messages: unknown,
+  o: { model?: string } = {},
+): { messages: any[]; downgraded: number } {
+  const src = Array.isArray(messages) ? messages : [];
+  let downgraded = 0;
+  const out = src.map((m: any) => {
+    if (!m || !Array.isArray(m.content)) return m;
+    if (!m.content.some((p: any) => p?.type === 'image_url')) return m;
+    const parts = m.content.map((p: any) => {
+      if (p?.type !== 'image_url') return p;
+      downgraded++;
+      const mediaType = (/^data:([^;,]+)/.exec(String(p?.image_url?.url ?? ''))?.[1]) || 'image';
+      return {
+        type: 'text' as const,
+        text: `${imagePlaceholder({ mediaType })} — NOT delivered to ${o.model || 'this model'}, which is text-only: you cannot see it. Say you could not view the attached image; never guess its contents.`,
+      };
+    });
+    const texts: string[] = [];
+    for (const p of parts) {
+      if (p?.type === 'text') texts.push(String(p.text ?? ''));
+      else return { ...m, content: parts }; // a non-text part remains — keep the array shape
+    }
+    return { ...m, content: texts.join('\n\n') };
+  });
+  return { messages: downgraded ? out : src, downgraded };
 }
 
 /**

@@ -26,7 +26,8 @@
 
 jest.mock('../../utils/logger', () => ({
   __esModule: true,
-  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  // `log` is required by utils/log-level's logExternal (object form).
+  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(), log: jest.fn() },
 }));
 jest.mock('../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('../../config/redis', () => ({

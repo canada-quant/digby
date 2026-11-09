@@ -47,7 +47,7 @@ test('package: the native-FFI dependency is ABSENT, jpeg-js stays, no "os" gate'
   assert.ok(pkg.dependencies?.['jpeg-js'], 'jpeg-js must be a runtime dependency (encoding stays in TS)');
   assert.ok(pkg.dependencies?.playwright, 'playwright stays (browser_* commands)');
   assert.equal(pkg.os, undefined, 'NO "os" field — Linux CI must install + test');
-  assert.equal(pkg.version, '0.9.1', 'package version tracks AGENT_VERSION 0.9.1');
+  assert.equal(pkg.version, '0.9.2', 'package version tracks AGENT_VERSION 0.9.2');
 });
 
 test('source: zero native-FFI references anywhere in src/ (the W3 net rule)', () => {
@@ -325,9 +325,9 @@ test('browser: navigate requires a url — param validation matches the macOS ag
 
 // ── Advertisement (0.8.0 clears every gate) ─────────────────────────────────
 
-test('advertisement: AGENT_VERSION 0.9.1 (the 4424ebd6 helper-locator fix), capabilities unchanged', async () => {
+test('advertisement: AGENT_VERSION 0.9.2 (helper locator + computer_paste), capabilities unchanged', async () => {
   const { AGENT_VERSION, PLATFORM, CAPABILITIES } = await import(join(pkgRoot, 'dist', 'advertisement.js'));
-  assert.equal(AGENT_VERSION, '0.9.1');
+  assert.equal(AGENT_VERSION, '0.9.2');
   assert.equal(PLATFORM, 'windows');
   assert.deepEqual([...CAPABILITIES], ['browser', 'computer']);
   // 0.9.1 > every backend gate (0.5.0 highest) + the W3 UIA gate (0.9.0):

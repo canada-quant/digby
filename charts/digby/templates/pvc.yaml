@@ -1,0 +1,53 @@
+{{/*
+The five stateless data volumes (postgres/redis own theirs via
+volumeClaimTemplates). Keys mirror docker-compose.selfhost.yml's volumes block.
+*/}}
+{{- $fullname := include "digby.fullname" . -}}
+{{- $p := .Values.persistence -}}
+{{- range $key, $paths := dict
+  "coding-workspaces" $p.codingWorkspaces
+  "coding-session-env" $p.codingSessionEnv
+  "feedback-images" $p.feedbackImages
+  "browser-contexts" $p.browserContexts
+  "caddy-data" $p.caddyData }}
+{{- if $paths }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $fullname }}-{{ $key }}
+  labels: {{- include "digby.labels" $ | nindent 4 }}
+  annotations:
+    # A customer's coding workspaces and uploaded images are data, not
+    # manifests. Never delete them on a release uninstall.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with $paths.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $paths.size }}
+{{- end }}
+{{- end }}
+{{- if .Values.backup.preUpgradeDump }}
+---
+{{/* The pre-upgrade pg_dump target. Created even when nothing has been dumped
+     yet, so the hook Job never fails on a missing claim. */}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $fullname }}-backups
+  labels: {{- include "digby.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.backup.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.backup.persistence.size }}
+{{- end }}

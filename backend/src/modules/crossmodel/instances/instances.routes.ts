@@ -36,6 +36,10 @@ import { completePairingSchema, redeemPairingSchema } from './instances.validati
 export const instancesOpenRoutes = Router();
 instancesOpenRoutes.post('/instances/pair/complete', validate(completePairingSchema), controller.completePair.bind(controller));
 instancesOpenRoutes.delete('/instances/self', controller.selfRevoke.bind(controller));
+// Entitlement sync (todo 257adaa4): the paired edge reads its own identity,
+// owning tenant and the tenant's entitlements. Self-authenticating via the
+// `dgi_` token, uniform 401 — same posture as the other open instance routes.
+instancesOpenRoutes.get('/instances/self', controller.self.bind(controller));
 
 const router = Router();
 router.use(rejectChild);

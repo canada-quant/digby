@@ -45,7 +45,7 @@ import { fetchGuestSessionState, guestResumeLiveState, guestResumeNeeded, guestR
 import { applyEscalationRefusal, chipAnchorId, composerRunAffordance, escalationRefusalPlan, guestHydratedRow, pendingRowsToPoll, settleRowsInterrupted, type InFlightEscalation, type LiveRunSource } from '../depth-ux-seams';
 import type { PlainModeSource } from '@/lib/depth-ux';
 import { ESCALATE_LABEL, countSpentEscalations, escalationChipFor, pillFromMeta, reduceCheckState, type CheckState, type DepthQuotaView } from '@/lib/depth-ux';
-import { DepthChipRow, DepthPill, HowDigbyAnswered, TransparencyPill } from './DepthPill';
+import { DepthChipRow, DepthPill, HowDigbyAnswered, MinimalRevisionNote, TransparencyPill } from './DepthPill';
 import { buildHowRows } from '@/lib/answer-transparency';
 import { attachCanvasesToMessages } from '@/lib/canvas-attach';
 import CanvasInlineCard from './CanvasInlineCard';
@@ -4187,7 +4187,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
           <div
             ref={scrollRef}
             onScroll={onTranscriptScroll}
-            className="flex-1 overflow-y-auto overflow-x-hidden px-4 sm:px-6 pb-10"
+            className="flex-1 overflow-y-auto overflow-x-hidden scrollbar-stable px-4 sm:px-6 pb-10"
             style={{ paddingTop: '12px' }}
           >
           {/* Inner content wrapper — observed by the pin ResizeObserver so async
@@ -4505,7 +4505,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 return (
                   <>
                     <AssistantParts parts={shownParts} sizes={plainSizes} hideThinking={hideThinking} foldTail />
-                    {emailDraft && <PlainEmailCard draft={emailDraft} />}
+                    {emailDraft && <PlainEmailCard draft={emailDraft} chatId={chatId ?? undefined} messageId={m.id} sentAt={m.plainMeta?.emailSent?.at ?? undefined} />}
                   </>
                 );
               })() : <AssistantParts parts={m.parts} sizes={plainSizes} hideThinking={hideThinking} foldTail={!!plain} />) : plain ? (
@@ -4517,7 +4517,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                         return (
                           <>
                             {cleanText && <CodeTranscriptMarkdown text={cleanText} sizes={plainSizes} meta={m.plainMeta} localizeTimes={supervisorChat} statusSuperseded={statusSupersededFor(m)} />}
-                            {emailDraft && <PlainEmailCard draft={emailDraft} />}
+                            {emailDraft && <PlainEmailCard draft={emailDraft} chatId={chatId ?? undefined} messageId={m.id} sentAt={m.plainMeta?.emailSent?.at ?? undefined} />}
                           </>
                         );
                       })()
@@ -4597,7 +4597,24 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                               onToggle={() => setHowOpen(o => ({ ...o, [m.id]: !o[m.id] }))}
                               onRetry={chip?.kind === 'escalate' ? () => void send(undefined, undefined, { escalationOf: chip.escalationOf }) : undefined}
                             />
-                          ) : undefined}
+                          ) : (!isKid && minimal && pill?.kind === 'updated' ? (
+                            /* Ticket dd6c9096: a minimal viewer (every non-admin)
+                               never got ANY marker when the late cross-check
+                               rewrote the answer they were reading — the pill
+                               above is full-mode only. This names the revision
+                               without the harness machinery minimal withholds.
+                               The kind==='updated' gate MUST stay at the call
+                               site too: PlainMessageActions draws its 1x16px
+                               divider on `trailing` being truthy, not on it
+                               rendering anything, so passing this element for
+                               an unrevised answer would hang a dangling rule
+                               under every answer in the chat. */
+                            <MinimalRevisionNote
+                              state={pill}
+                              previousContent={m.plainMeta?.revision?.previousContent}
+                              currentContent={m.content}
+                            />
+                          ) : undefined)}
                         />
                         {howIsOpen && !isKid && !minimal && (
                           <HowDigbyAnswered
@@ -4801,7 +4818,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                         </span>
                       )}
                     </div>
-                    <div className="dg-answer max-h-[45vh] overflow-y-auto px-4 pb-1 [&_p:last-child]:mb-0">
+                    <div className="dg-answer max-h-[45vh] overflow-y-auto scrollbar-stable px-4 pb-1 [&_p:last-child]:mb-0">
                       <CodeTranscriptMarkdown text={live.pendingQuestion.question} sizes={plainSizes} />
                     </div>
                     {live.pendingQuestion.options.length > 0 && !live.pendingQuestion.optionDetails && !live.pendingQuestion.multiSelect && (

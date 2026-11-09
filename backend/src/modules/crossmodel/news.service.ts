@@ -405,6 +405,112 @@ export function isStalePublishedLabel(label: string, now: Date = new Date()): bo
   return ageDays > NEWS_MAX_PUBLISHED_AGE_DAYS;
 }
 
+// ── Underlying-EVENT freshness gate (ticket 8e3aca0c, 2026-11-08) ─────────────
+// The 72h gate above measures when the PAGE was published. An aggregator
+// re-publishing a weeks-old story today sails straight through it: the live
+// incident was a card reading "Mass casualty event occurs at Kansas soccer
+// game" — publication label NOV 8, the actual event (vehicle into a crowd at
+// Stryker Sports Complex, Wichita) 2026-10-17. Three weeks stale, rendered as
+// breaking news; the headline embeds no date, so the headline gate never fired
+// either. Freshness has to be measured against the DEVELOPMENT the story
+// reports, not the republish date:
+//   `eventDate`     — the formatter's answer to "when did this actually
+//                     happen / when was it FIRST reported", copied from the
+//                     source, never inferred from the republish date.
+//   the marker path — sources resurfacing old coverage say so in prose
+//                     ("originally reported Oct 17"), so the gate also reads
+//                     headline+summary and fires when the model omitted the
+//                     field.
+// Window is deliberately WIDER than the publication window: a 4-day-old event
+// reported today is legitimate news (a trial verdict, an arrest), so the gate
+// only removes the recycled class — and the items it keeps still carry their
+// `eventDate` so the card can label them honestly ("Originally Nov 6") instead
+// of implying they happened this morning.
+export const NEWS_MAX_EVENT_AGE_DAYS = 7;
+
+/** "originally reported Oct 17" / "first published 2026-10-17" — the resurface markers. */
+const ORIGINAL_EVENT_MARKER_RE = new RegExp(
+  // A 4-digit YEAR must not be eaten by the day group: "(comma) 2026" is a year.
+  // Without this, "first published Oct 2026" parsed the year as day 20.
+  '\\b(?:originally|first|initially)\\s+(?:reported|published|aired|posted|covered)\\b' +
+    `(?:\\s+(?:on|in))?\\s*[:,]?\\s*(${MONTH_NAME_RE})\\.?\\s+(?:(\\d{1,2})(?:st|nd|rd|th)?(?!\\d)(?:,)?\\s*(\\d{4})?|(\\d{4}))` +
+    '|\\b(?:originally|first|initially)\\s+(?:reported|published|aired|posted|covered)\\b' +
+    '(?:\\s+(?:on|in))?\\s*[:,]?\\s*(\\d{4}-\\d{1,2}-\\d{1,2})',
+  'i'
+);
+/** Leading marker words stripped before an `eventDate` label is parsed. */
+const EVENT_LABEL_PREFIX_RE =
+  /^(?:it\s+)?(?:was\s+)?(?:originally|first|initially)\s+(?:reported|published|aired|posted|covered)\b(?:\s+(?:on|in))?\s*[,:]?\s*/i;
+
+/**
+ * Read a resurface marker out of arbitrary text ("… Originally reported Oct 17,
+ * 2026.") and return the DATE part alone, or '' when the text carries no dated
+ * marker. Used on headline+summary so the event gate still fires when the
+ * formatter omitted its `eventDate` field.
+ */
+export function extractOriginalEventLabel(text: string): string {
+  const m = ORIGINAL_EVENT_MARKER_RE.exec(String(text || ''));
+  if (!m) return '';
+  if (m[5]) return m[5];                       // ISO form
+  const month = m[1] ? m[1].replace(/\.$/, '') : '';
+  if (!month) return '';
+  // "… first published Oct 2026" → a YEAR, not day 20 — no day to render.
+  if (m[4]) return `${month} ${m[4]}`;
+  const day = m[2] || '';
+  const year = m[3] ? `, ${m[3]}` : '';
+  return day ? `${month} ${day}${year}` : '';
+}
+
+/**
+ * Parse an `eventDate` label — either the raw date ("Oct 17, 2026",
+ * "2026-10-17", "3 days ago", "today") or a prose marker ("originally reported
+ * Oct 17"). Returns null when it is absent or unparseable, and the gate then
+ * PASSES: an item we cannot date keeps today's behaviour rather than being
+ * dropped on a guess.
+ */
+export function parseEventLabel(raw: string, now: Date = new Date()): Date | null {
+  const label = normalizePublishedLabel(raw);
+  if (!label) return null;
+  return parsePublishedLabel(label.replace(EVENT_LABEL_PREFIX_RE, ''), now);
+}
+
+/**
+ * The event label to SHOW for an item: the model's `eventDate` when it has one,
+ * otherwise the resurface marker read out of the headline/summary. When both
+ * exist, the OLDER parseable one wins — a fresh (or lazily copied republish)
+ * `eventDate` must never hide an older "originally reported …" marker, which is
+ * the whole failure mode of ticket 8e3aca0c. Whenever the marker says the story
+ * is older than the model's own field, the older marker wins and the card
+ * labels the story "Originally …" instead of implying it is from today.
+ *
+ * Display/gate input only — never invents a date neither source gave.
+ */
+export function resolveEventLabel(
+  eventDate: unknown,
+  headline: unknown,
+  summary: unknown,
+  now: Date = new Date()
+): string {
+  const modelLabel = normalizePublishedLabel(eventDate);
+  const markerLabel = extractOriginalEventLabel(
+    `${String(headline ?? '')} ${String(summary ?? '')}`
+  );
+  if (!modelLabel) return markerLabel;
+  if (!markerLabel) return modelLabel;
+  const modelAt = parseEventLabel(modelLabel, now);
+  const markerAt = parseEventLabel(markerLabel, now);
+  if (markerAt && (!modelAt || markerAt.getTime() < modelAt.getTime())) return markerLabel;
+  return modelLabel;
+}
+
+/** True when the underlying event a story reports happened longer ago than NEWS_MAX_EVENT_AGE_DAYS. */
+export function isStaleEventLabel(label: string, now: Date = new Date()): boolean {
+  const eventAt = parseEventLabel(label, now);
+  if (!eventAt) return false;
+  const ageDays = Math.floor((now.getTime() - eventAt.getTime()) / (24 * 60 * 60 * 1000));
+  return ageDays > NEWS_MAX_EVENT_AGE_DAYS;
+}
+
 // ── Duplicate / near-duplicate suppression (2026-08-31) ───────────────────────
 // The prompt asks for unique stories; the model cannot be trusted (two editions
 // of the same dated roundup sat side-by-side in one live briefing). Gate: exact
@@ -464,14 +570,30 @@ export function dedupeHeadlines<T extends { headline?: unknown }>(items: T[]): T
  * older than NEWS_MAX_PUBLISHED_AGE_DAYS are dropped too — briefings cached
  * before the field existed carry no label (undefined) and pass, so old caches
  * only lose the items whose HEADLINE still embeds a stale date.
+ * Ticket 8e3aca0c (2026-11-08): freshness is also measured against the
+ * UNDERLYING EVENT. This gate DROPS on the formatter's explicit `eventDate`
+ * field only — the one place the model was asked to state when the reported
+ * event happened, deliberately distinct from the republish date.
+ *
+ * The "originally reported Oct 17" PROSE marker is deliberately NOT a drop
+ * trigger (review finding, 2026-11-08). A developing story legitimately says
+ * "the fire, first reported Aug 12, has now burned 40,000 hectares" — dropping
+ * on the marker deleted genuinely current news. The marker instead becomes the
+ * item's displayed origin (resolveEventLabel at normalization), so a repost is
+ * LABELLED "Originally Oct 17" rather than silently deleted or passed off as
+ * today's news. Suppression is reserved for the model's own explicit answer;
+ * the marker is the honest-display net beneath it.
  */
-export function filterBriefingQuality<T extends { headline?: unknown; published?: unknown }>(items: T[], now: Date = new Date()): T[] {
+export function filterBriefingQuality<
+  T extends { headline?: unknown; published?: unknown; summary?: unknown; eventDate?: unknown },
+>(items: T[], now: Date = new Date()): T[] {
   return dedupeHeadlines(
     filterJunkHeadlines(items).filter(
       item =>
         !isAggregatorHeadline(item.headline as string) &&
         !isStaleHeadline(item.headline as string, now) &&
-        !isStalePublishedLabel(normalizePublishedLabel(item.published), now)
+        !isStalePublishedLabel(normalizePublishedLabel(item.published), now) &&
+        !isStaleEventLabel(normalizePublishedLabel(item.eventDate), now)
     )
   );
 }
@@ -872,7 +994,22 @@ export async function prefetchNewsForUser(userId: string): Promise<any[]> {
           headlines = existing;
         } else {
           await setNewsCache(userId, headlines, NEWS_THIN_CACHE_TTL);
-          logger.warn(`news.service: served outage fallback (${headlines.length} headline(s)) as a SHORT-TTL degraded briefing for userId=${userId} — not pinned for 24h`, { source: 'news', userId });
+          // TAXONOMY (family 281d04c2 / 3b17aeb9, 2026-11-09): serving ANOTHER
+          // user's briefing only because OUR fetch failed is a DEGRADED EXTERNAL
+          // DEPENDENCY announcing its own designed stopgap — the same taxonomy
+          // this file already applies to the prefetch-retry (0de27d1b, handled)
+          // and extract-failure (b4bfd09a, external) sites. Untagged warn made
+          // the hourly sweep read one row PER USER PER FETCH WINDOW as an
+          // internal fault (47 rows / 24 h at filing, and the two live
+          // breaker-open episodes at 2026-11-08T06:24Z and 16:38Z fall inside
+          // that window) and re-file it every ISO week. Message text is
+          // UNCHANGED (fingerprint + greps keep matching); the class stays
+          // measurable on news_formatter_ladder, and the REAL outage alarm is
+          // untouched and still untagged: failToFallback -> recordFetchFailure ->
+          // the fetch circuit breaker's "circuit breaker OPEN" warn -> ONE
+          // deduped outage ticket (fe661565).
+          logExternal(`news.service: served outage fallback (${headlines.length} headline(s)) as a SHORT-TTL degraded briefing for userId=${userId} — not pinned for 24h`, { source: 'news', userId });
+          recordNewsLadderMetric('serve_fallback', 'short_ttl');
         }
       } else {
         logger.warn(`news.service: fetch failed and no fallback headlines are available for userId=${userId}`, { source: 'news', userId });
@@ -1696,7 +1833,7 @@ Below are LIVE web search results fetched moments ago. Using ONLY stories found 
 OUTPUT FORMAT — CRITICAL:
 You MUST respond with ONLY a raw JSON array. No prose, no explanation, no markdown, no code fences.
 Your entire response must start with [ and end with ].
-Each element: {"headline":"...","summary":"1-2 sentence summary","category":"local"|"us"|"interest","chatPrompt":"Natural question to learn more","published":"the story's publication date or age EXACTLY as the matching search result labels it (e.g. \"3 hours ago\", \"Oct 28, 2021\", \"2 days ago\") — omit the field or use \"\" ONLY if no result shows a date for the story. NEVER guess or invent a date."}
+Each element: {"headline":"...","summary":"1-2 sentence summary","category":"local"|"us"|"interest","chatPrompt":"Natural question to learn more","published":"the story's publication date or age EXACTLY as the matching search result labels it (e.g. \"3 hours ago\", \"Oct 28, 2021\", \"2 days ago\") — omit the field or use \"\" ONLY if no result shows a date for the story. NEVER guess or invent a date.","eventDate":"WHEN THE UNDERLYING EVENT HAPPENED, if the result says or implies it — e.g. \"Oct 17, 2026\" when the story reports a crash that occurred on that date, or \"originally reported Oct 17\". Omit or use \"\" when the result gives no such signal. NEVER copy the republish date here."}
 
 CONTENT RULES:
 ${locReq}
@@ -1705,6 +1842,7 @@ ${locReq}
 ${intReq}
 - FRESHNESS IS CRITICAL: today is ${today}. The search results below contain OLD pages — dated roundups and SEO pages from days or weeks ago that merely rank for today's keywords. Use ONLY stories that are genuinely from the last ~48 hours; if a result's story is clearly older, ignore it.
 - PUBLISHED DATES: every search result below is labeled with its publication date or age (e.g. "— 3 hours ago"). Copy that label into "published" VERBATIM for the story you take it from — it is shown to the reader next to the headline. A result with NO date label gets "published": "". Never fabricate, estimate, or reformat a date.
+- UNDERLYING EVENT DATE: "published" says when the PAGE appeared, not when the thing happened — and aggregators republish old stories as new coverage every day. If a result shows when the reported event actually occurred or was FIRST reported (a date inside the title/snippet, "originally reported Oct 17", "first published …"), put THAT date in "eventDate". NEVER copy the republish date into it. Leave "eventDate" empty when the result gives no such signal. A story whose event is weeks old is not today's news: do not surface it at all unless it is a genuinely new development.
 - Each headline must be ONE specific story (a concrete subject and event). NEVER output aggregator, roundup, or hub page titles such as "Top U.S. & World Headlines — <date>", "Morning Digest", or "News roundup" — those are page titles, not stories.
 - Base every headline on a real story present in the search results below — NEVER invent or pad. If the results only contain 12 distinct real stories, return 12. Fewer real stories always beat padded ones.
 - NEVER output almanac or calendar trivia (e.g. "Nth day of the year", "today in history") — real news stories only
@@ -1899,6 +2037,16 @@ REMEMBER: Your ENTIRE response must be a valid JSON array. Start with [ and end 
           // rather than claiming a freshness it cannot show). Items whose
           // label parses to a stale date are dropped by the gate below.
           published:  normalizePublishedLabel(h.published),
+          // Ticket 8e3aca0c: when the story's UNDERLYING EVENT happened (or was
+          // first reported) — '' when the source gives no such signal. This is
+          // the GATE input and comes ONLY from the formatter's explicit field:
+          // a prose "first reported Aug 12" in a DEVELOPING story must not
+          // delete today's development (review finding, 2026-11-08).
+          eventDate:  normalizePublishedLabel(h.eventDate),
+          // …and this is the DISPLAY label: the older of eventDate and any
+          // "originally reported …" marker, so a repost is labelled
+          // "Originally Oct 17" instead of being passed off as today's news.
+          eventOrigin: resolveEventLabel(h.eventDate, h.headline, h.summary),
         }))
     ).slice(0, 20);
 
@@ -1925,7 +2073,19 @@ REMEMBER: Your ENTIRE response must be a valid JSON array. Start with [ and end 
     //    fallback into every healthy user's 24h briefing. The per-user
     //    failure backoff in prefetchNewsForUser bounds repeat attempts.
     if (result.length < MIN_HEALTHY_HEADLINES) {
-      logger.warn(`news.service: fetch produced only ${result.length} usable headline(s) (< ${MIN_HEALTHY_HEADLINES}) — degenerate fetch, returning thin result`, { source: 'news' });
+      // TAXONOMY (family 281d04c2 / 80c96d11, 2026-11-09): a thin-but-SUCCESSFUL
+      // parse is a per-user quality signal about a sparse search day, not an
+      // internal fault — the comment block above already draws that line for the
+      // breaker ("Don't count this toward the global outage breaker either").
+      // Emitted at untagged warn it read as a framework defect to the hourly
+      // sweep (23 rows / 24 h at filing, clustered in the same two windows as
+      // the breaker-open episodes) and re-filed every ISO week. logExternal keeps it
+      // VISIBLE at warn while tagging it non-fault; the class stays measurable on
+      // news_formatter_ladder. The escalation path is unchanged: a total failure
+      // still reaches failToFallback -> recordFetchFailure -> the breaker's own
+      // (still untagged) OPEN warn -> ONE deduped outage ticket (fe661565).
+      logExternal(`news.service: fetch produced only ${result.length} usable headline(s) (< ${MIN_HEALTHY_HEADLINES}) — degenerate fetch, returning thin result`, { source: 'news' });
+      recordNewsLadderMetric('degenerate_fetch', 'thin');
       if (outcome) outcome.source = 'fetch';
       return result;
     }

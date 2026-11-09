@@ -5,7 +5,9 @@
  *   set_session_model           {chatId, model}            — MUTATING, owner-scoped, next run
  *   set_chat_mode               {chatId?, mode?, leadModel?} — MUTATING, owner/editor, plain chats
  *                                                            (leadModel = the chat's own Digby-seat
- *                                                            pick, WI-O #4c; null clears)
+ *                                                            pick, WI-O #4c; null clears — a
+ *                                                            CLEAR is accepted on any chat, only a
+ *                                                            PICK is refused on supervisor/coding)
  *   set_session_permission_mode {chatId, permissionMode}   — MUTATING, owner-scoped; machine
  *                                                            widening to 'auto' only for own
  *                                                            children / supervisor seats
@@ -47,7 +49,7 @@ export const SESSION_TOOL_SCHEMA = [
     type: 'function' as const,
     function: {
       name: 'set_chat_mode',
-      description: "Set a PLAIN chat's stored patience level — it governs API / machine sends that carry no mode (signed-in web sends get a per-message depth): 'single_thinking' (one model, fastest), 'thinking' (a second model cross-checks), 'deep_research' (agentic council; auth + daily quota) or 'auto' (routed per message). chatId omitted = THIS chat; persists until changed; owner or editor. Also sets the chat's own LEAD MODEL (leadModel — answers as Digby in THIS chat instead of the instance seat): a built-in id (kimi-k3, glm-5.3, deepseek-flash, qwen3.6-27b) or an enabled \"<label>:<modelId>\" model; null clears it. Plain chats only — supervisor chats keep their seat; coding sessions use set_session_model / set_session_permission_mode. Give mode, leadModel, or both.",
+      description: "Set a PLAIN chat's stored patience level — it governs API / machine sends that carry no mode (signed-in web sends get a per-message depth): 'single_thinking' (one model, fastest), 'thinking' (a second model cross-checks), 'deep_research' (agentic council; auth + daily quota) or 'auto' (routed per message). chatId omitted = THIS chat; persists until changed; owner or editor. Also sets the chat's own LEAD MODEL (leadModel — answers as Digby in THIS chat instead of the instance seat): a built-in id (kimi-k3, glm-5.3, deepseek-flash, qwen3.6-27b) or an enabled \"<label>:<modelId>\" model; null clears it (a CLEAR is accepted on any chat; a PICK is refused on supervisor/coding chats, whose seat governs). Give mode, leadModel, or both.",
       parameters: {
         type: 'object',
         properties: {
@@ -144,7 +146,7 @@ export async function executeSessionTool(ctx: Ctx, name: SessionToolName, args: 
       // (schedule / hook / agent / webhook, or no user anchor at all) may not stamp one. Clearing
       // (null / '') is allowed from any turn: it hands the chat back to the admin seat.
       if (leadGiven && leadModel && !(ctx.userTurnAt && ctx.machineTriggered !== true)) {
-        return out({ ok: false, tool: name, reason: 'no_user_turn', message: 'A chat\'s lead model can be set only on a live user turn — a scheduled / automatic run may not point a chat away from the admin\'s Digby seat (Account → Admin → Endpoints → Model roles governs it). Pass leadModel: null to clear an override, or suggest the change and let the user ask.' });
+        return out({ ok: false, tool: name, reason: 'no_user_turn', message: 'A chat\'s lead model can be set only on a live user turn — a scheduled / automatic run may not point a chat away from the admin\'s Digby seat (Account → Admin → Endpoints → Model roles governs it). Pass leadModel: null to clear an override, or suggest the change and let the user ask. Clearing is only meaningful on a PLAIN chat that carries an override: a supervisor chat has none to clear (its seat is platform-managed) and a coding session sets its agent with set_session_model.)' });
       }
       const raw = String(args?.chatId || '').trim() || ctx.sessionId;
       const chatId = raw === ctx.sessionId ? raw : (typeof platform?.resolveOwnedChatIdPrefix === 'function' ? await platform.resolveOwnedChatIdPrefix(userId, raw).catch(() => raw) : raw);

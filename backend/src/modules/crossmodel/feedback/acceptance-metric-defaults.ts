@@ -195,15 +195,52 @@ function preferDiscriminating(
  */
 const EMITTER_ROLE_PREFIX_RE = /^([a-z][a-z0-9_.-]{1,40}) seat: /;
 
-export function emitterScopedRun(fingerprint: unknown, pool: ReadonlyArray<string>): { required: boolean; run: string | null } {
+export function emitterScopedRun(fingerprint: unknown, pool: ReadonlyArray<string>, raw?: unknown): { required: boolean; run: string | null } {
   const fp = typeof fingerprint === 'string' ? fingerprint : '';
   const m = EMITTER_ROLE_PREFIX_RE.exec(fp);
   if (!m) return { required: false, run: null };
   const armed = `${m[1]} seat:`;
+  // RAW-ANCHOR (review 2026-11-07, defect 1). The bar is a LITERAL substring of
+  // the RAW app_error_logs rows, so an emitter-scoped run taken from the
+  // whitespace-COLLAPSED fingerprint can match nothing: a raw row carrying a
+  // double space (`pdf_ocr  seat: …`) does not contain the single-spaced
+  // `pdf_ocr seat: …`. That is an UNATTAINABLE bar, not a stricter one — the
+  // 658ecf0e vacuous-metric class. Two rules:
+  //   - membership is matched on the WHITESPACE-NORMALIZED form, so a spacing
+  //     variant of the role prefix still counts as naming the emitter;
+  //   - when a raw example is in hand, only a run that OCCURS in it may be used
+  //     (the returned run keeps the RAW spacing, which is what the probe's
+  //     literal contains-match compares against).
+  // Callers pass the raw-anchored runs in `pool` too, so a double-spaced row
+  // yields the double-spaced (matchable) run rather than none at all. When no
+  // role-bearing run qualifies the caller gets null and flags
+  // `acceptanceMetricMissing` — never a bar that counts nothing, never a
+  // cross-emitter one.
+  const rawL = typeof raw === 'string' && raw ? raw.toLowerCase() : '';
   const run = [...new Set(pool.map((x) => String(x).slice(0, LOG_FRAGMENT_MAX).trim()))]
-    .filter((x) => x.length >= LOG_FRAGMENT_MIN && !regexIntentOf(x) && x.startsWith(armed))
+    .filter((x) => x.length >= LOG_FRAGMENT_MIN && !regexIntentOf(x))
+    .filter((x) => rawWsKey(x).startsWith(armed))
+    .filter((x) => !rawL || rawL.includes(x.toLowerCase()))
     .sort((a, b) => b.length - a.length)[0];
   return { required: true, run: run ?? null };
+}
+
+/**
+ * The RAW example's candidate literal runs, ANCHORED to the fingerprint — the
+ * runs the probe's literal contains-match can actually use. Split out so the
+ * emitter scope can see them BEFORE the early-return path (review 2026-11-07,
+ * defect 1: the emitter run must be verified against the raw text).
+ */
+function rawAnchoredRuns(fp: string, raw: string, trimEdges: (x: string) => string): string[] {
+  const fpKey = rawWsKey(fp);
+  const anchored = (x: string): boolean => { const k = rawWsKey(x); return fpKey.includes(k) || k.includes(fpKey); };
+  return raw
+    .replace(/\u001b\[\d+m/g, '')
+    .split(/\[REDACTED[^\]]*\]|…/i)
+    .flatMap((piece) => piece.split(RAW_VARIABLE_TOKEN_RE))
+    .map(trimEdges)
+    .filter((x) => x.length >= LOG_FRAGMENT_MIN && !regexIntentOf(x))
+    .filter(anchored);
 }
 
 export function stableLiteralFragment(fingerprint: unknown, exampleMessage?: unknown, avoid?: (candidate: string) => boolean): string | null {
@@ -217,19 +254,23 @@ export function stableLiteralFragment(fingerprint: unknown, exampleMessage?: unk
   // below, because those are exactly what drops the role token. `required`
   // means the message names its own emitter (`<role> seat: …`), so a run
   // WITHOUT that name measures some other emitter's rows.
-  const emitter = emitterScopedRun(fp, pieces);
+  //
+  // `rawRuns` is passed as an ADDITIONAL pool so a whitespace variant of the
+  // role prefix in the live rows (`pdf_ocr  seat: …`, double-spaced) still
+  // yields a MATCHABLE run instead of none at all (review 2026-11-07, defect 1).
+  const raw = typeof exampleMessage === 'string' ? exampleMessage : '';
+  const rawRuns = raw ? rawAnchoredRuns(fp, raw, trimEdges) : [];
+  const emitter = emitterScopedRun(fp, [...pieces, ...rawRuns], raw);
   /** When the message names its own emitter, ONLY a run keeping that name may
    *  become the bar. No fallback: a fallback is precisely how the cross-emitter
-   *  tail got in. If the emitter-scoped run still collides with a same-role
-   *  sibling, the CALLER detects it (its `residual` check) and files with
-   *  `acceptanceMetricMissing` rather than a bar that measures someone else. */
+   *  tail got in. null ⇒ no bar, and the CALLER flags
+   *  `acceptanceMetricMissing` — never a bar that measures another emitter. */
   const withEmitter = (fallback: string | null): string | null => {
     if (!emitter.required) return fallback;
-    return emitter.run; // null ⇒ no bar (never a cross-emitter one)
+    return emitter.run;
   };
   if (!pieces.length) return null;
   const best = [...pieces].sort((a, b) => b.length - a.length)[0].slice(0, LOG_FRAGMENT_MAX).trim();
-  const raw = typeof exampleMessage === 'string' ? exampleMessage : '';
   // No raw example (direct callers / older shapes): the fingerprint fragment,
   // as before — the filing-time baseline gate still measures every stored
   // metric against the real rows and drops a vacuous one.
@@ -295,13 +336,17 @@ export function stableLiteralFragment(fingerprint: unknown, exampleMessage?: unk
   // EMITTER SCOPE (d634e874) applies on this path too: the RAW runs carry the
   // role token uncut, so the emitter-scoped choice is available here even when
   // the placeholder-split pieces above lost it.
-  const rawEmitter = emitterScopedRun(fp, candidates);
+  const rawEmitter = emitterScopedRun(fp, [...candidates, ...(stable ? [stable] : [])], raw);
   const out = preferDiscriminating(chosen, pool, avoid).slice(0, LOG_FRAGMENT_MAX).trim();
   const resolved = rawEmitter.required ? rawEmitter.run : (out.length >= LOG_FRAGMENT_MIN ? out : null);
   if (!resolved || resolved.length < LOG_FRAGMENT_MIN) return null;
-  if (rawEmitter.required && avoid && avoid(resolved)) {
-    return out.length >= LOG_FRAGMENT_MIN ? out : null;
-  }
+  // DEFECT 2 (review 2026-11-07): a same-role sibling collision on the SCOPED run
+  // must NOT restore the unscoped `out` — `out` carries no emitter constraint, so
+  // that "fallback" is exactly how a cross-emitter bar gets in (measured: it
+  // returned "flash (llm-exampleorg (custom endpoint)) failed", which matches the
+  // vision_describe AND computer_vision rows). The correct answer is NO bar; the
+  // caller's `residual` check then flags acceptanceMetricMissing / AmbiguousFragment.
+  if (rawEmitter.required && avoid && avoid(resolved)) return null;
   return resolved;
 }
 

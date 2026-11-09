@@ -122,7 +122,8 @@ export async function executeSelfServiceTool(ctx: Ctx, name: SelfServiceToolName
       if (!(await chatReadable(chatId, userId))) return out({ ok: false, tool: name, ids: { chatId }, reason: 'not_found', message: 'No chat you can read matches that id.' });
       const prisma = await db();
       const files = await prisma.chatFile.findMany({ where: { chatId }, orderBy: { createdAt: 'desc' }, take: 200, select: { id: true, filename: true, mimeType: true, sizeBytes: true, createdAt: true, userId: true } }).catch(() => []);
-      return out({ ok: true, tool: name, ids: { chatId }, count: files.length, files: (files as any[]).map((f) => ({ chatFileId: f.id, filename: f.filename, mimeType: f.mimeType, sizeBytes: f.sizeBytes, uploadedAt: f.createdAt, mine: f.userId === userId })), message: files.length ? `${files.length} upload(s) on chat ${short(chatId)} — read_chat_upload {chatFileId} for the text.` : `No uploads on chat ${short(chatId)}.` });
+      const refUsableImage = (mime: unknown) => /^image\/(png|jpe?g|webp)$/i.test(String(mime || '').split(';', 1)[0].trim());
+      return out({ ok: true, tool: name, ids: { chatId }, count: files.length, files: (files as any[]).map((f) => ({ chatFileId: f.id, filename: f.filename, mimeType: f.mimeType, sizeBytes: f.sizeBytes, uploadedAt: f.createdAt, mine: f.userId === userId })), message: files.length ? `${files.length} upload(s) on chat ${short(chatId)} — read_chat_upload {chatFileId} for the text${(files as any[]).some((f) => refUsableImage(f.mimeType)) ? '; an IMAGE cannot be read as text — pass its chatFileId to generate_image as referenceUploadId to edit or re-style it' : ''}.` : `No uploads on chat ${short(chatId)}.` });
     }
     case 'read_chat_upload': {
       const chatFileId = String(args?.chatFileId || '').trim();

@@ -81,6 +81,52 @@ describe('computer_task attaches its final screen', () => {
     expect(imgs).toHaveLength(1);
     expect(imgs[0]).toMatchObject({ mediaType: 'image/jpeg', data: 'S2', source: 'computer', app: 'Google Chrome', name: 'Final screen · Your Mac · Google Chrome' });
   });
+
+  /**
+   * Ticket 8f173260 (ASK 2) — the frame-fetch binding.
+   *
+   * The ticket's ASK 2: the calling lane needs to read a dispatch's final frame
+   * for itself instead of trusting the sub-agent's transcription. The BUILDING
+   * BLOCKS already existed after f2bcfdd4 (the final-frame RECORD in the tool
+   * result; the attached image bytes on the transcript, served lazily by the
+   * owner-scoped image route) — but nothing tied them together, so "these
+   * pixels are the final frame of THAT dispatch" was unprovable. The dispatch
+   * nonce is now stamped on the attached image part, and it is the same
+   * `ct_…` the tool result names, so the caller can cross-check without
+   * trusting narration.
+   */
+  it("stamps the dispatch nonce on the attached image so the caller can bind bytes → dispatch (8f173260)", async () => {
+    mockComputer.mockImplementation(async (input: any) => {
+      input.sendEvent('computer-observation', { action: 'screenshot', ok: true, live: true, screenshotBase64: 'FIN', app: 'Firefox' });
+      return {
+        finalResponse: 'Painted the payload.',
+        elapsed: 4,
+        steps: 3,
+        runNonce: 'ct_0f9c2a7b4d1e6a83',
+        finalFrame: { capturedAt: '2026-11-08T00:20:00.000Z', seq: 13, ok: true, afterLastAction: true },
+      };
+    });
+    const tc = new ToolCache('u1', 'chat1', () => {});
+    const out = await tc.getOrExecute('computer_task', { task: 'paint it' });
+
+    const imgs = tc.takeAttachedImages();
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0].runNonce).toBe('ct_0f9c2a7b4d1e6a83');
+    // The SAME nonce is readable in the tool result the model sees — that is
+    // what makes the binding checkable by a caller (and by a reviewer later).
+    expect(out).toContain('ct_0f9c2a7b4d1e6a83');
+    expect(out).toContain('final frame: captured seq=13');
+  });
+
+  it("omits the nonce rather than inventing one when the run did not report it (older path)", async () => {
+    mockComputer.mockImplementation(async (input: any) => {
+      input.sendEvent('computer-observation', { action: 'screenshot', ok: true, live: true, screenshotBase64: 'OLD', app: 'Finder' });
+      return { finalResponse: 'done', elapsed: 1, steps: 1 };
+    });
+    const tc = new ToolCache('u1', 'chat1', () => {});
+    await tc.getOrExecute('computer_task', { task: 'x' });
+    expect(tc.takeAttachedImages()[0].runNonce).toBeUndefined();
+  });
 });
 
 /**

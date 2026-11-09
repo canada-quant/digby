@@ -209,6 +209,17 @@ const CRON_JOBS: ReadonlyArray<{ id: string; intervalSec: number }> = [
   { id: 'ticket-closure-manifest', intervalSec: 600 },
   { id: 'ticket-drain', intervalSec: 1800 },
   { id: 'session-history-sync', intervalSec: 600 },
+  // Audit ledger retention (todo 39002154): the ONLY code path allowed to delete
+  // an audit row, and it must run on a clock or the append-only table grows
+  // without bound. Hourly is enough — retention is measured in days. Kill switch
+  // AUDIT_RETENTION_DISABLED=1 (read inside the handler).
+  { id: 'audit-retention', intervalSec: 3600 },
+  // Audit SIEM/webhook dispatch (todo 39002154): delivers queued audit events to
+  // a tenant's sink. INERT when no sink exists (the pass finds no pending rows and
+  // performs no I/O), so this costs an unconfigured deployment one indexed read
+  // per tick. 30 s: a security event should reach a SIEM promptly, and the retry
+  // schedule — not the tick — is what bounds a failing receiver.
+  { id: 'audit-sink-dispatch', intervalSec: 30 },
   // Nightly guard-strike adjudication (remediation P8, N6 second half):
   // deterministic heuristics + one bounded utilityChat batch write verdicts
   // onto last-24h guard_strike rows via adjudicateStrike. DB-only — safe on
@@ -371,6 +382,23 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       if (process.env.TICKET_POSTDEPLOY_VERIFIER_DISABLED === '1') return; // kill-switch (PROJECT_DIGEST_DISABLED pattern; the service re-checks it too)
       const { runTicketPostdeployVerifierOnce } = await import('./modules/crossmodel/feedback/ticket-postdeploy-verifier.service');
       return runTicketPostdeployVerifierOnce(); // ≤200-char summary → cron_jobs.lastStatus (session-history-sync pattern)
+    },
+    'audit-retention': async () => {
+      if (process.env.AUDIT_RETENTION_DISABLED === '1') return; // kill-switch (PROJECT_DIGEST_DISABLED pattern)
+      const { pruneExpiredAuditEvents } = await import('./modules/crossmodel/org/audit-retention');
+      const result = await pruneExpiredAuditEvents();
+      // ≤200-char summary → cron_jobs.lastStatus (session-history-sync pattern), so
+      // the deployed probe can read what the sweep actually did.
+      return `pruned=${result.deleted} orgs=${result.organizations}`;
+    },
+    'audit-sink-dispatch': async () => {
+      if (process.env.AUDIT_SINK_DISPATCH_DISABLED === '1') return; // kill-switch
+      const { dispatchAuditDeliveries } = await import('./modules/crossmodel/org/audit-sink.service');
+      const result = await dispatchAuditDeliveries();
+      // Silent when there is nothing to do: an unconfigured instance must not
+      // write a status line every 30 s forever.
+      if (result.scanned === 0) return;
+      return `scanned=${result.scanned} delivered=${result.delivered} failed=${result.failed}`;
     },
     'premise-check': async () => {
       if (process.env.PREMISE_CHECK_DISABLED === '1') return; // kill-switch (PROJECT_DIGEST_DISABLED pattern; the service re-checks it too)

@@ -41,6 +41,7 @@ import {
   PermissionStatus,
   noteCalendarRead,
   calendarAdvert,
+  calendarAdvertForResult,
   helperDisplayName,
 } from './permissions';
 import {
@@ -380,14 +381,14 @@ async function execute(command: AgentCommand): Promise<unknown> {
       // preflight owns TCC grant-loss detection (a first-ever ungranted
       // Mac must not file a spurious regression, the 0.9.8 lesson), and
       // the read path fires the consent request itself on this tier.
-      if (result.events !== null) {
-        noteCalendarRead(true);
-      } else if (
-        result.unavailable?.reason === 'calendar-denied' ||
-        result.unavailable?.reason === 'calendar-never-requested'
-      ) {
-        noteCalendarRead(false);
-      }
+      // 58394975: the mapping itself lives in permissions.ts
+      // (calendarAdvertForResult) so every arm is unit-testable and the
+      // zero-calendar case — which PROVES the auth gate passed — can heal a
+      // stale `false` advert instead of feeding nothing. Feeding nothing was
+      // the reported bug: a granted Mac with no calendar sources could never
+      // clear a denial from earlier in the process's life.
+      const advert = calendarAdvertForResult(result);
+      if (advert !== null) noteCalendarRead(advert);
       return result;
     }
     // ── Calendar consent status (2026-11-06) — NON-REQUESTING ────────────

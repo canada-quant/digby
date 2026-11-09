@@ -58,10 +58,10 @@ export interface AgentReleaseManifest {
  * artifact, which the sha256 pin then turns into a silent never-update.
  */
 export const AGENT_RELEASE: AgentReleaseManifest = {
-  version: '0.9.24',
+  version: '0.9.25',
   url: 'https://digby.ai/digby-imessage-agent.tar.gz',
-  sha256: '140383742b2dd5cf1a8165383ce43e5c95720b968f7997fedb5ab29fa395e711',
-  notes: "ticket calendar-context (0.9.24): the macOS Calendar consent request is now TRUTHFUL and actually works. 0.9.23 returned from on-run immediately after issuing the asynchronous EventKit request, so osascript exited before macOS could present the consent prompt \u2014 no dialog appeared and no Calendars TCC row was ever minted, while the backend told the owner a dialog had been triggered. The script now holds a bounded run loop until the completion handler fires, tries requestFullAccessToEventsWithCompletion first with the legacy entity-type call as a fallback, and prints a machine-readable observation (idiom, completed, waited, authorization tier). The outcome is classified from the STATUS API and persisted (granted/denied/dialog-open/dispatched/bridge-failed/request-failed) and rides the calendar read payload, so Digby stops guessing and never again announces a dialog it did not see.",
+  sha256: '57dd11ce3580991cede2e26fe06c0c94fc0926bde8c47340e1dc3f906b330d1d',
+  notes: "ticket 58394975 (0.9.25): a Mac granted Calendars Full Access no longer keeps reporting the grant as missing. The zero-calendar guard runs AFTER the EventKit auth gate, so reaching it proves a readable tier \u2014 that result now HEALS a stale 'Calendars missing' permission advert instead of feeding nothing (only a successful read used to clear it, which a Mac with no calendars can never produce, so the Integrations card showed a red Calendars row beside a green switch for the whole process lifetime). The zero-calendar copy also stops asserting 'not signed in to an Apple account' \u2014 EventKit reports an empty store just as readily on an iCloud Mac with Calendars toggled off \u2014 and now names the Mac plus both account-side fixes.",
   minUpdaterVersion: '0.8.2',
 };
 /** Kill switch (agent-side twin: DIGBY_SELF_UPDATE=0) — stops advertising to everyone. */

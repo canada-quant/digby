@@ -22,6 +22,7 @@ import contextService from './context.service';
 import { isGuestSessionRunActive } from './chat-agent/guest-session-run';
 import { guestStreamAttachDisabled, sseEarlyHeartbeatDisabled, recordSseViewerDrop, recordSseReattach, streamSessionKey, STREAM_BEACON_EVENTS, allowStreamBeacon } from './chat-agent/stream-drops';
 import { hashedClientKey } from '../../middleware/rate-limit-paths';
+import { reportAuthzDenial } from '../../middleware/authz-denial-signal';
 // moonshotIntegration — still used by profileStream + consolidateMemory
 import moonshotIntegration from './integrations/moonshot.integration';
 import logger from '../../utils/logger';
@@ -115,6 +116,9 @@ import { nextRungForMessage, digDeeperDisabled, uxBeaconDisabled, escalationPlan
 import { labelComputePolicyEscalated, labelRevisionMaterialFromMetadata, labelDraftsAgreeFromMetadata, factsFromDepthMetadata } from './chat-agent/compute-policy-labels';
 // 2026-06-15: IP normalization to fix IPv4-mapped IPv6 mismatches in stream token verification
 import { normalizeIp, sameIpSession, maskIp } from './langgraph/pipeline-utils';
+// The register password floor — the admin password reset enforces the same rule
+// (goal 6c5459d9). Imported from the validation leaf so the two can never drift.
+import { PASSWORD_MIN_LENGTH } from '../auth/auth.validation';
 
 /**
  * Extract and normalize the client IP from a request.
@@ -180,6 +184,131 @@ const adminDeleteProtectedEmails = (): string[] => {
 /** ms since an epoch stamp, or undefined when unknown (stream-drop telemetry). */
 const elapsedSince = (startedAt: number | null | undefined): number | undefined =>
   typeof startedAt === 'number' ? Date.now() - startedAt : undefined;
+
+/**
+ * Append one admin security-control event to the acting admin's tenant ledger
+ * (goal 6c5459d9).
+ *
+ * MODULE-LEVEL ON PURPOSE, exactly like the ffbf1315 busy-queue helpers above:
+ * the 9ea25082 invariant forbids `this.` in a route-wired handler, because
+ * Express invokes those as BARE callbacks where `this` is undefined — a class
+ * method touched from a handler throws at runtime while every unit test that
+ * calls it on the instance still passes. Keeping it here makes that impossible
+ * by construction.
+ *
+ * Never throws and never blocks the response: the status/password change has
+ * already committed, and failing the request because an audit insert hiccuped
+ * would trade a missing record for a broken product (recordAuditEvent's own
+ * documented posture).
+ */
+async function recordSecurityAuditEvent(input: {
+  actorId: string;
+  action: 'account.deactivated' | 'account.reactivated' | 'account.password_reset';
+  targetUserId: string;
+  detail: Record<string, unknown>;
+  req: Request;
+}): Promise<void> {
+  try {
+    // Attribution: the ACTING ADMIN's default org is the tenant they were
+    // demonstrably acting for — never an id from the request body, which would
+    // let a caller name an arbitrary tenant (the instances-service rule).
+    const membership = await prisma.membership.findFirst({
+      where: { userId: input.actorId, isDefault: true },
+      select: { organizationId: true },
+    });
+    if (!membership?.organizationId) {
+      logger.info(`admin security control ${input.action}: actor has no default org — no tenant ledger to write`);
+      return;
+    }
+    const { recordAuditEvent } = await import('./org/audit-log');
+    await recordAuditEvent({
+      organizationId: membership.organizationId,
+      action: input.action,
+      category: 'auth' as any,
+      actor: { userId: input.actorId, type: 'user' },
+      target: { type: 'user', id: input.targetUserId },
+      detail: input.detail,
+      ipAddress: (input.req as any).ip ?? null,
+      userAgent: input.req.headers?.['user-agent'] ?? null,
+    });
+  } catch (err: any) {
+    logger.error(`admin security control ${input.action}: could not write the tenant ledger row: ${err?.message}`);
+  }
+}
+
+/**
+ * Where a denylist subject is named in the TENANT LEDGER (goal 6c5459d9).
+ *
+ * `ip`, `cidr` and `email` are recorded verbatim: they are the attribution facts
+ * an incident review joins on, and an operator who banned an address expects the
+ * ledger to name it.
+ *
+ * A `guest` value is NOT. The guest session id is what the open /stream router
+ * accepts as the identity of an anonymous chat session, so it is a live handle
+ * rather than a label — and the ledger is the one place this data LEAVES the
+ * instance (a tenant with a SIEM sink receives every event). The full value stays
+ * in `security_denylists`, which never leaves; the ledger carries a correlation
+ * prefix that is enough to tie the row to the ban and too short to replay.
+ */
+function ledgerSubject(type: string, value: string): string {
+  if (type === 'guest') return `guest:${String(value).slice(0, 8)}…`;
+  return String(value);
+}
+
+/**
+ * Append a denylist lifecycle action to the acting admin's tenant ledger.
+ *
+ * MODULE-LEVEL for the same 9ea25082 reason as `recordSecurityAuditEvent` above:
+ * route-wired handlers run as BARE callbacks, so no handler may reach a helper
+ * through `this`.
+ *
+ * Never throws and never fails the request. The ban has already committed by the
+ * time this runs, and `recordAuditEvent`'s own documented posture is that a
+ * missing ledger row must not become a broken product. The failure is logged so
+ * the gap is visible rather than silent.
+ */
+async function recordDenylistAuditEvent(input: {
+  actorId: string;
+  action: 'security.denylist.banned' | 'security.denylist.unbanned';
+  subjectType: string;
+  subjectValue: string;
+  banId: string;
+  detail: Record<string, unknown>;
+  req: Request;
+}): Promise<void> {
+  try {
+    // Attribution rule (same as the instances service and the account controls):
+    // the ACTING ADMIN's default org is the tenant they were demonstrably acting
+    // for — never an org id from the request body, which would let a caller name
+    // an arbitrary tenant.
+    const membership = await prisma.membership.findFirst({
+      where: { userId: input.actorId, isDefault: true },
+      select: { organizationId: true },
+    });
+    if (!membership?.organizationId) {
+      logger.info(`security denylist ${input.action}: actor has no default org — no tenant ledger to write`);
+      return;
+    }
+    const { recordAuditEvent } = await import('./org/audit-log');
+    await recordAuditEvent({
+      organizationId: membership.organizationId,
+      action: input.action,
+      category: 'authz',
+      actor: { userId: input.actorId, type: 'user' },
+      target: {
+        // An account ban names a real user row, so it is joinable to the other
+        // account events. The rest are subjects with no user row at all.
+        type: input.subjectType === 'account' ? 'user' : `security_${input.subjectType}`,
+        id: ledgerSubject(input.subjectType, input.subjectValue),
+      },
+      detail: input.detail,
+      ipAddress: (input.req as any).ip ?? null,
+      userAgent: input.req.headers?.['user-agent'] ?? null,
+    });
+  } catch (err: any) {
+    logger.error(`security denylist ${input.action}: could not write the tenant ledger row: ${err?.message}`);
+  }
+}
 
 // ── Stream Query Pre-registration ─────────────────────────────────────────────
 // Used when message is too large to fit safely in a GET URL query string (>~1.5KB).
@@ -561,6 +690,11 @@ export class CrossModelController {
     try {
       chat = await crossModelService.getChatById(chatId, userId, 'read');
     } catch (err: any) {
+      // Breadth feed (goal 6c5459d9, todo 44de011d): this handler answers the
+      // denial itself instead of delegating to the error middleware, so it must
+      // report its own. Only a real-chat/no-relationship denial is marked on the
+      // error; the helper re-gates on req.user and emits nothing otherwise.
+      reportAuthzDenial(req, err?.deniedResource);
       return res.status(err.statusCode || 404).json({ error: err.message || 'Chat not found' });
     }
 
@@ -1591,6 +1725,41 @@ export class CrossModelController {
         sessionId = requested || registeredSessionId || req.cookies?.[SESSION_COOKIE] || randomUUID();
       }
 
+      // ── Security denylist: the GUEST + ACCOUNT half ──────────────────────
+      // (goal 6c5459d9, todo 055b00d4). The app-level middlwares cannot cover
+      // this endpoint: /stream is mounted in the OPEN router (it must be — an
+      // anonymous guest has no token to authenticate with), so the single
+      // `authenticate` guard and the identity guard that follows it never see
+      // it. Here BOTH subjects are finally known in one place: `userId` when a
+      // token resolved, `sessionId` after the guest branch above (an explicit
+      // ?sessionId, the registered pre-query, the cookie, or a fresh UUID).
+      //
+      // This runs BEFORE the SSE header flush below, which is the only correct
+      // position: once `res.flushHeaders()` has fired the response is committed
+      // as a 200 event-stream and a refusal is no longer expressible as a
+      // status code — it would arrive as a silent empty stream, which reads to
+      // the client as "Digby is broken" rather than "you are blocked".
+      //
+      // The IP half is NOT repeated here: `denylistIpGuard` already ran for
+      // this request ahead of the open routers.
+      if (userId || sessionId) {
+        const { isDenied: isDenylisted, DENIED_403: DENY_BODY } = await import('../auth/security-denylist.service');
+        const match = await isDenylisted({
+          userId: userId ?? null,
+          email: (req as any).user?.email ?? null,
+          guestSessionId: sessionId ?? null,
+        });
+        if (match.denied) {
+          // Server-side detail (ban id + subject kind) so an operator can
+          // correlate; the client body stays flat and detail-free.
+          logger.warn(
+            `security-denylist: refused chat request ${req.method} ${String(req.originalUrl || '').slice(0, 160)} ` +
+              `(matched ${match.matchedOn ?? 'unknown'}, ban ${String(match.entry?.id ?? '').slice(0, 8)})`,
+          );
+          return res.status(403).json(DENY_BODY);
+        }
+      }
+
       // ── SSE setup — IDEMPOTENT (compute policy step 0, 2026-09-26) ────────
       // Headers flush BEFORE the router / plan await (design §5 step 0: the
       // old order — `res.flushHeaders()` after `routeMessageAuto` — put the
@@ -1672,7 +1841,13 @@ export class CrossModelController {
         // user's decision. Same posture as H1 (non-leaking "not found").
         {
           const { access, exists } = await crossModelService.getChatAccess(chatId, userId).catch(() => ({ access: 'none' as const, exists: false }));
-          if (!chatWriteAccessGranted({ userId, access, exists })) { refuseEscalation('That answer was not found in this chat.', 'ESCALATION_NOT_FOUND'); return; }
+          if (!chatWriteAccessGranted({ userId, access, exists })) {
+            // Breadth feed (goal 6c5459d9, todo 44de011d): a REAL chat this
+            // verified caller has no relationship to. Same narrow shape the
+            // service marks — member overreach (access !== 'none') is excluded.
+            if (exists && access === 'none') reportAuthzDenial(req, { kind: 'chat', id: chatId });
+            refuseEscalation('That answer was not found in this chat.', 'ESCALATION_NOT_FOUND'); return;
+          }
           // Supervisor chats never carry the chip (depthChipFor is disabled there) and
           // the run-level supervisor clamp does not apply to an escalation's preset —
           // a hand-built tap would have run the council lead on a supervisor chat.
@@ -2188,6 +2363,11 @@ export class CrossModelController {
               ? await crossModelService.getChatAccess(chatId, userId).catch(() => ({ access: 'none' as const, exists: false }))
               : { access: 'none' as const, exists: false };
             if (!chatWriteAccessGranted({ userId, access, exists })) {
+              // Breadth feed (goal 6c5459d9, todo 44de011d): same narrow shape —
+              // a REAL chat this verified caller has no relationship to. This
+              // handler answers the denial itself in the SSE stream, so it reports
+              // its own rather than relying on the error middleware.
+              if (exists && access === 'none') reportAuthzDenial(req, { kind: 'chat', id: chatId });
               // Anonymous arrival (stale/missing cm_access cookie) gets an
               // actionable session-expired message; an authenticated VIEWER
               // member gets the actionable view-access message (7acaa7ba); an
@@ -3921,7 +4101,7 @@ export class CrossModelController {
       const users = await prisma.user.findMany({
         select: {
           id: true, email: true, name: true, role: true,
-          isActive: true, createdAt: true, updatedAt: true,
+          isActive: true, isChild: true, createdAt: true, updatedAt: true,
           _count: { select: { crossModelChats: true, featureRequests: true } },
         },
         orderBy: { createdAt: 'desc' },
@@ -4072,12 +4252,370 @@ export class CrossModelController {
       }
       if (role === 'ADMIN' && target.isChild) return res.status(400).json({ error: 'A Digby Kids account cannot be an admin' });
       if (target.role === role) return res.json({ success: true, data: { id: target.id, email: target.email, role } });
+      // Goal 6c5459d9: DEMOTION is the second half of the last-admin guard. The
+      // deactivation path refuses to switch the last admin off; without this, an
+      // admin could reach the identical end state — an instance with no
+      // administrator — by demoting themselves to USER instead.
+      if (role === 'USER') {
+        const security = await import('../auth/account-security.service');
+        if (security.targetIsAdmin(target) && (await security.countRemainingAdmins(target.id)) === 0) {
+          return res.status(409).json({
+            error: 'This is the last active administrator, so demoting it would leave the instance with nobody able to administer it. Promote another account to admin first.',
+            outcome: 'last_admin',
+          });
+        }
+      }
       const updated = await prisma.user.update({ where: { id: targetId }, data: { role: role as any }, select: { id: true, email: true, role: true } });
       logger.info(`Admin ${user.email} changed the role of ${target.email} (${targetId}) ${target.role} → ${role}`);
       return res.json({ success: true, data: updated });
     } catch (error: any) {
       logger.error('adminSetUserRole error:', error.message);
       return res.status(500).json({ error: 'Failed to change role' });
+    }
+  }
+
+  /**
+   * PATCH /api/crossmodel/admin/users/:id/status  { isActive: boolean, reason?: string }
+   *
+   * Switch an account OFF or back ON (goal 6c5459d9, todo 9ce0c73a — the owner's
+   * "let me deactivate users, including myself"). Admin only.
+   *
+   * Deactivation is the security control, so it carries the full weight:
+   *  - `isActive:false` is enforced at login (auth.service.ts:283) and refresh (:364) already;
+   *  - every refresh-token row is deleted, so no device can mint a new access token;
+   *  - the access-token cutoff is recorded, which is the ONLY thing that stops a
+   *    stateless JWT already in a client's hands (middleware/auth.ts:45-49);
+   *  - the user's live runs are cancelled.
+   *
+   * Refuses: the last remaining active admin (an instance must never end up with
+   * no administrator), a Digby Kids child account (its parent owns that
+   * lifecycle), and a protected deploy-smoke account (the deploy gate logs in as
+   * it on every wave — ticket 054daeb7).
+   *
+   * SELF-deactivation is deliberately ALLOWED — that is the owner's explicit ask —
+   * and it is safe precisely because the last-admin guard is evaluated for the
+   * target regardless of who the actor is: it succeeds only when someone else can
+   * still administer the instance.
+   *
+   * Data is preserved: nothing is deleted, so reactivation restores the account.
+   */
+  async adminSetUserStatus(req: Request, res: Response) {
+    const user = (req as any).user;
+    if (!isAdminViewer(user)) {
+      return res.status(403).json({ error: 'Forbidden: admin access required' });
+    }
+    const targetId = String(req.params.id || '');
+    if (!targetId) return res.status(400).json({ error: 'User ID is required' });
+
+    const body = (req.body || {}) as { isActive?: unknown; reason?: unknown };
+    if (typeof body.isActive !== 'boolean') {
+      return res.status(400).json({ error: 'isActive must be true or false' });
+    }
+    const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 500) : undefined;
+    const activating = body.isActive === true;
+
+    try {
+      const security = await import('../auth/account-security.service');
+      const result = activating
+        ? await security.reactivateUser({ targetId, actorId: String(user.id) })
+        : await security.deactivateUser({ targetId, actorId: String(user.id), reason });
+
+      if (!result.ok) {
+        const status =
+          result.outcome === 'no_such_user' ? 404
+            : result.outcome === 'last_admin' ? 409
+              : 400;
+        return res.status(status).json({ error: result.message, outcome: result.outcome });
+      }
+
+      // Best-effort tenant ledger row. Attribution follows the same rule the
+      // instances service uses: the ADMIN's default org is the tenant they were
+      // demonstrably acting for (never an org id from the request body, which
+      // would let a caller name an arbitrary tenant).
+      void recordSecurityAuditEvent({
+        actorId: String(user.id),
+        action: activating ? 'account.reactivated' : 'account.deactivated',
+        targetUserId: targetId,
+        detail: {
+          isActive: result.isActive,
+          refreshTokensRevoked: result.refreshTokensRevoked ?? 0,
+          accessTokensCutOff: result.accessTokensCutOff ?? false,
+          runsCancelled: result.runsCancelled ?? 0,
+          selfAction: targetId === user.id,
+          reason: reason ?? null,
+        },
+        req,
+      });
+
+      return res.json({ success: true, data: result });
+    } catch (error: any) {
+      logger.error('adminSetUserStatus error:', error.message);
+      return res.status(500).json({ error: 'Failed to update user status' });
+    }
+  }
+
+  /**
+   * POST /api/crossmodel/admin/users/:id/password  { password: string }
+   *
+   * Admin password RESET (the owner's "change passwords when I want to"). Admin
+   * only. The admin never sees or supplies the current password, which is what
+   * separates a reset from a change.
+   *
+   * The plaintext password lives only in THIS request scope: it is hashed
+   * immediately (the same bcrypt helper register/change-password use) and the
+   * service receives the HASH, so no plaintext ever reaches the service, a log
+   * line, or the response. The response carries only counts.
+   *
+   * Every session is signed out — all refresh rows deleted + the access-token
+   * cutoff recorded + live runs cancelled — and no fresh token is minted for the
+   * target, so the target must sign in again with the new password (the
+   * "force reauthentication" half of the requirement, achieved by omission).
+   */
+  async adminResetUserPassword(req: Request, res: Response) {
+    const user = (req as any).user;
+    if (!isAdminViewer(user)) {
+      return res.status(403).json({ error: 'Forbidden: admin access required' });
+    }
+    const targetId = String(req.params.id || '');
+    if (!targetId) return res.status(400).json({ error: 'User ID is required' });
+
+    const raw = (req.body || {}) as { password?: unknown };
+    const password = typeof raw.password === 'string' ? raw.password.trim() : '';
+    if (password.length < PASSWORD_MIN_LENGTH) {
+      return res.status(400).json({ error: `Password must be at least ${PASSWORD_MIN_LENGTH} characters` });
+    }
+
+    try {
+      const { hashPassword } = await import('../../utils/password');
+      const hashed = await hashPassword(password);
+      const security = await import('../auth/account-security.service');
+      const result = await security.adminResetUserPassword({
+        targetId,
+        actorId: String(user.id),
+        hashedPassword: hashed,
+      });
+
+      if (!result.ok) {
+        return res.status(result.outcome === 'no_such_user' ? 404 : 400).json({
+          error: result.message,
+          outcome: result.outcome,
+        });
+      }
+
+      void recordSecurityAuditEvent({
+        actorId: String(user.id),
+        action: 'account.password_reset',
+        targetUserId: targetId,
+        detail: {
+          refreshTokensRevoked: result.refreshTokensRevoked ?? 0,
+          accessTokensCutOff: result.accessTokensCutOff ?? false,
+          runsCancelled: result.runsCancelled ?? 0,
+          selfAction: targetId === user.id,
+        },
+        req,
+      });
+
+      // Deliberately NO password and NO token in the response.
+      return res.json({ success: true, data: result });
+    } catch (error: any) {
+      logger.error('adminResetUserPassword error:', error.message);
+      return res.status(500).json({ error: 'Failed to reset password' });
+    }
+  }
+
+  /**
+   * Append one security-control event to the acting admin's tenant ledger.
+   *
+   * Never throws and never blocks the response: the status/password change has
+   * already committed by the time this runs, and failing the request because an
+   * audit insert hiccuped would trade a missing record for a broken product
+   * (the same posture recordAuditEvent itself documents).
+   */
+  private async recordSecurityAudit(input: {
+    actorId: string;
+    action: 'account.deactivated' | 'account.reactivated' | 'account.password_reset';
+    targetUserId: string;
+    detail: Record<string, unknown>;
+    req: Request;
+  }): Promise<void> {
+    await recordSecurityAuditEvent(input);
+  }
+
+  /**
+   * GET /api/crossmodel/admin/security/denylist
+   *
+   * List the instance's bans (goal 6c5459d9, todo 055b00d4). Admin only.
+   *
+   * `?includeRevoked=true` includes lifted bans, because the useful question
+   * after an incident is usually "was this address banned before, and who let it
+   * back in" — a list that can only show LIVE bans silently answers "no".
+   *
+   * The response is the OPERATOR view, so it carries the full subject value and
+   * the actor ids: an admin who cannot see which address is banned cannot decide
+   * whether to lift it. Nothing here is a credential.
+   */
+  async adminListSecurityDenylist(req: Request, res: Response) {
+    const user = (req as any).user;
+    if (!isAdminViewer(user)) {
+      return res.status(403).json({ error: 'Forbidden: admin access required' });
+    }
+    try {
+      const denylist = await import('../auth/security-denylist.service');
+      const includeRevoked = String(req.query.includeRevoked ?? '') === 'true';
+      const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? ''), 10) || 100, 1), 500);
+      const entries = await denylist.listBans({ includeRevoked, limit });
+      return res.json({ success: true, data: { entries, includeRevoked, limit } });
+    } catch (error: any) {
+      logger.error('adminListSecurityDenylist error:', error.message);
+      return res.status(500).json({ error: 'Failed to list the denylist' });
+    }
+  }
+
+  /**
+   * POST /api/crossmodel/admin/security/denylist  { subjectType, subjectValue, reason, permanent, expiresAt?, source? }
+   *
+   * Record a durable ban. Admin only.
+   *
+   * The SERVICE owns every validation that matters — normalization, the expiry
+   * contract, the one-active-ban-per-subject invariant — and returns a typed
+   * outcome. This handler deliberately does not re-implement those checks: two
+   * copies of "a temporary ban needs a date" is exactly how they drift apart.
+   * What it does own is the HTTP mapping, so an operator sees WHICH rule refused
+   * (`outcome`) instead of a bare 400.
+   *
+   * `permanent` must be stated explicitly. A temporary ban with no `expiresAt`
+   * is REFUSED by the service rather than defaulted to forever — the shape that
+   * reads as "short" and behaves as "forever" is how a temporary ban on a shared
+   * NAT address becomes a permanent outage for an office.
+   */
+  async adminCreateSecurityBan(req: Request, res: Response) {
+    const user = (req as any).user;
+    if (!isAdminViewer(user)) {
+      return res.status(403).json({ error: 'Forbidden: admin access required' });
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    try {
+      const denylist = await import('../auth/security-denylist.service');
+
+      // `expiresAt` arrives as an ISO string over the wire; the service wants a
+      // Date. An unparseable value becomes an invalid Date so the service's own
+      // expiry contract reports it as such, rather than this handler inventing a
+      // second, differently-worded refusal.
+      const rawExpires = body.expiresAt;
+      let expiresAt: Date | null = null;
+      if (rawExpires !== undefined && rawExpires !== null && rawExpires !== '') {
+        expiresAt = new Date(String(rawExpires));
+      }
+
+      const result = await denylist.createBan({
+        subjectType: String(body.subjectType ?? '') as any,
+        subjectValue: String(body.subjectValue ?? ''),
+        reason: typeof body.reason === 'string' ? body.reason : '',
+        source: body.source === 'confirmed_attack' ? 'confirmed_attack' : 'admin',
+        permanent: body.permanent === true,
+        expiresAt,
+        createdBy: String(user.id),
+      });
+
+      if (!result.ok) {
+        const status =
+          result.outcome === 'already_banned' ? 409
+            : result.outcome === 'invalid_subject' || result.outcome === 'invalid_expiry' || result.outcome === 'invalid_permanent_source' ? 400
+              : 400;
+        return res.status(status).json({ error: result.message, outcome: result.outcome });
+      }
+
+      // The ban is committed; the ledger row is best-effort (see the helper).
+      void recordDenylistAuditEvent({
+        actorId: String(user.id),
+        action: 'security.denylist.banned',
+        subjectType: result.entry!.subjectType,
+        subjectValue: result.entry!.subjectValue,
+        banId: result.entry!.id,
+        detail: {
+          banId: result.entry!.id,
+          subjectType: result.entry!.subjectType,
+          source: result.entry!.source,
+          permanent: result.entry!.permanent,
+          expiresAt: result.entry!.expiresAt ? result.entry!.expiresAt.toISOString() : null,
+          reason: result.entry!.reason,
+        },
+        req,
+      });
+
+      return res.status(201).json({ success: true, data: result.entry });
+    } catch (error: any) {
+      logger.error('adminCreateSecurityBan error:', error.message);
+      return res.status(500).json({ error: 'Failed to record the ban' });
+    }
+  }
+
+  /**
+   * DELETE /api/crossmodel/admin/security/denylist/:id  { reason? }
+   *
+   * Lift a ban. Admin only — and it is a LIFT, never a delete.
+   *
+   * The row SURVIVES with `revokedAt`/`revokedBy`/`revokeReason` set, because
+   * "this ban existed and was lifted, by whom and why" is the history an incident
+   * review needs. A hard DELETE would also let an attacker's own unblock erase
+   * itself from the record — which is precisely the row an investigation looks
+   * for. The `DELETE` verb is the REST shape callers expect; the storage is a
+   * soft revoke.
+   *
+   * A second lift is `already_revoked` (409), NOT a silent 200: re-stamping the
+   * timestamp would move the evidence, and answering "done" to a no-op teaches an
+   * operator that the state they see is the state they set.
+   */
+  async adminRevokeSecurityBan(req: Request, res: Response) {
+    const user = (req as any).user;
+    if (!isAdminViewer(user)) {
+      return res.status(403).json({ error: 'Forbidden: admin access required' });
+    }
+    const id = String(req.params.id || '').trim();
+    if (!id) return res.status(400).json({ error: 'Ban ID is required' });
+
+    const body = (req.body || {}) as { reason?: unknown };
+    const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 500) : null;
+
+    try {
+      const denylist = await import('../auth/security-denylist.service');
+      const result = await denylist.revokeBan({ id, revokedBy: String(user.id), reason });
+
+      if (!result.ok) {
+        const status = result.outcome === 'not_found' ? 404 : result.outcome === 'already_revoked' ? 409 : 400;
+        return res.status(status).json({ error: result.message, outcome: result.outcome });
+      }
+
+      void recordDenylistAuditEvent({
+        actorId: String(user.id),
+        action: 'security.denylist.unbanned',
+        subjectType: result.entry!.subjectType,
+        subjectValue: result.entry!.subjectValue,
+        banId: result.entry!.id,
+        detail: {
+          banId: result.entry!.id,
+          subjectType: result.entry!.subjectType,
+          // The revoke metadata the lift itself wrote, so the ledger answers
+          // "who lifted it, when and why" from the event alone — without it the
+          // only record of the lift would be the denylist row's own columns.
+          revokedBy: result.entry!.revokedBy ?? String(user.id),
+          revokedAt: result.entry!.revokedAt ? result.entry!.revokedAt.toISOString() : null,
+          revokeReason: result.entry!.revokeReason ?? reason,
+          // The request's own reason, preserved verbatim even if the stored
+          // column was defaulted to 'lifted' by the service.
+          reason,
+          // The ban's justification travels with the lift so a reviewer reads
+          // "why it was on" and "why it came off" in one row.
+          banReason: result.entry!.reason,
+          source: result.entry!.source,
+        },
+        req,
+      });
+
+      return res.json({ success: true, data: result.entry });
+    } catch (error: any) {
+      logger.error('adminRevokeSecurityBan error:', error.message);
+      return res.status(500).json({ error: 'Failed to lift the ban' });
     }
   }
 

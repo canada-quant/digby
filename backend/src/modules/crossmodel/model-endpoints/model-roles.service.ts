@@ -1740,7 +1740,18 @@ async function probeChatCompletion(spec: string, target: string, opts?: { role?:
     const toolsToSend = trimmed ? trimmed.tools : schemas;
     const payload: any = cm.buildTurnPayload(provider, [{ role: 'user', content: 'Connection test — reply with the single word OK.' }], toolsToSend.length ? toolsToSend : undefined);
     payload.max_tokens = 16;
-    const shape = `${toolsToSend.length} tool(s)${trimmed ? ` (trimmed from ${trimmed.from} to the model's ${limit}-tool limit)` : ''}, reasoning_effort=${payload.reasoning_effort ?? 'omitted'}`;
+    // SUPERVISOR MAX-REASONING INVARIANT (owner 2026-11-09): the admin Test button must show the
+    // request the RUN would actually send, not the bare seat default. For the two supervisor seats
+    // coding/supervisor-max-effort.ts forces each selected model's highest SUPPORTED setting at the
+    // agent's single provider seam, so the probe composes the SAME mapping here — otherwise a
+    // healthy kimi-k3 supervisor read `reasoning_effort=omitted` while the run sends max.
+    const supersMax = (await import('../coding/supervisor-max-effort'));
+    const supervisorShaped = supersMax.isSupervisorMaxEffortRole(opts?.role);
+    if (supervisorShaped) {
+      const want = supersMax.supervisorMaxEffortExtra(provider as any, cm.reasoningEffortLatch(provider as any) as any);
+      if (Object.keys(want).length) Object.assign(payload, want);
+    }
+    const shape = `${toolsToSend.length} tool(s)${trimmed ? ` (trimmed from ${trimmed.from} to the model's ${limit}-tool limit)` : ''}, reasoning_effort=${payload.reasoning_effort ?? 'omitted'}${supervisorShaped ? supersMax.supervisorMaxEffortShapeNote(provider as any, opts?.role, cm.reasoningEffortLatch(provider as any) as any) : ''}`;
     const post = (body: any) => axios.post(provider.url, body, {
       headers: authHeaders(provider.apiKey),
       timeout: roleTestTimeoutMs(spec),

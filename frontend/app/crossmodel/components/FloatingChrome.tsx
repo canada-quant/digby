@@ -193,13 +193,13 @@ export default function FloatingChrome(props: {
           {onLogin && (
             <button type="button" onClick={onLogin}
               title="Log in"
-              className="hidden sm:flex h-[34px] min-h-[34px] [@media(pointer:coarse)]:min-h-11 items-center rounded-full px-3 text-[13px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink">
+              className="hidden sm:flex h-[34px] min-h-[34px] [@media(pointer:coarse)]:min-h-11 items-center whitespace-nowrap rounded-full px-3 text-[13px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink">
               Log in
             </button>
           )}
           {onSignup && (
             <button type="button" onClick={onSignup}
-              className="flex h-[34px] min-h-[34px] [@media(pointer:coarse)]:min-h-11 flex-shrink-0 items-center rounded-full bg-send px-3.5 text-[13px] font-medium text-send-ink transition-opacity hover:opacity-90">
+              className="flex h-[34px] min-h-[34px] [@media(pointer:coarse)]:min-h-11 flex-shrink-0 items-center whitespace-nowrap rounded-full bg-send px-3.5 text-[13px] font-medium text-send-ink transition-opacity hover:opacity-90">
               Sign up
             </button>
           )}

@@ -110,6 +110,7 @@ import { fleetApi } from '@/lib/api/fleet';
 import { INITIAL_NEWS_POLL_STATE, NEWS_POLL_HEALTHY_MS, nextNewsPoll, NewsPollOutcome, NewsPollState } from '@/lib/news-polling';
 // Ticket 94b93132: dated, honestly-labeled context for "ask about this story" injections.
 import { buildNewsAskContext } from '@/lib/news-ask-context';
+import { newsFreshnessChip } from '@/lib/news-freshness';
 import { groupChatsByParent, flattenChatGroups, previewChatGroups } from '@/lib/chat-lineage';
 import { groupRowsByRecency } from '@/lib/chat-recency';
 import { RailBrandRow, RailActionRow, RailSectionLabel, RailLabelButton, RailFooter, WarnDot, railRowClass } from './components/rail-parts';
@@ -470,7 +471,10 @@ function appleCalendarNotice(apple: CalendarAppleHalf): string {
     case 'calendar-denied':
       return `Calendar access is off for the Digby agent on ${device} — enable it in System Settings → Privacy & Security → Calendars.`;
     case 'no-calendar-account':
-      return `${device} isn't signed in to an Apple account, so it has no Apple calendar to show.`;
+      // 58394975: never assert "signed out" from a zero calendar count — the
+      // agent cannot see EKEventStore.sources, so an iCloud account with
+      // Calendars toggled off and a Mac with no account look identical here.
+      return `${device} can read calendars, but its Calendar reports no calendars — so there is nothing to show from it yet (not signed in to an Apple account, iCloud Calendars switched off, or no account added in Calendar.app).`;
     case 'calendar-unreachable':
       return `Couldn't reach the calendar on ${device}.`;
     case 'unsupported':
@@ -510,6 +514,17 @@ export default function CrossModelPage() {
   // so typing doesn't re-render the whole page. `hasText` mirrors only empty↔non-empty transitions
   // (for the Send button). `setInput` is a shim so every existing setInput(...) call site still works.
   const composerRef = useRef<ChatComposerHandle>(null);
+  // Ticket ba5cee97 (owner report: "another duplicate chat spawned or it sent
+  // the message again in a new session"): a home-composer send is NOT
+  // instantaneous — it awaits POST /chats, then unmounts the home composer and
+  // hands the text to the view's auto-start. Through that whole window the Send
+  // button stayed enabled and the draft stayed in the textarea (it is cleared
+  // only AFTER the create resolves), so a second click/Enter created a SECOND
+  // chat from the same text — two chats, two runs, one intent. This latch makes
+  // the create+hand-off one-shot: the second entry returns immediately and the
+  // composer clears the moment the chat exists, so the button can't be pressed
+  // again either.
+  const sendInFlightRef = useRef(false);
   const [hasText, setHasText] = useState(false);
   // Near-limit character counter (ticket 4b7a32b1): 0 while well under the cap
   // (no re-render per keystroke — the draft deliberately lives inside the
@@ -2817,8 +2832,18 @@ export default function CrossModelPage() {
   // Safety-net wrapper: ANY rejection in the send pipeline (createChat race,
   // EventSource constructor, a thrown regression) must surface and reset —
   // never leave the user's message sitting with a spinner and no answer.
+  //
+  // Ticket ba5cee97: this is ALSO the re-entrancy latch. Everything between
+  // reading the draft and clearing it (createChat, retain, hand-off) is async,
+  // so without a latch a second Send click or Enter in that window runs the
+  // whole create path again and spawns a DUPLICATE chat from the same text
+  // (owner: "another duplicate chat spawned or it sent the message again in a
+  // new session"). The latch is released only when the hand-off is done; a
+  // genuine failure re-opens it so the user can retry.
   const handleSendMessage = useCallback(
     async (e: React.FormEvent | null, overrideMessage?: string, overrideDisplayContent?: string) => {
+      if (sendInFlightRef.current) return;
+      sendInFlightRef.current = true;
       try {
         await handleSendMessageInner(e, overrideMessage, overrideDisplayContent);
       } catch (sendErr: any) {
@@ -2826,6 +2851,8 @@ export default function CrossModelPage() {
         // own stream lifecycle; a rejection here just surfaces.
         console.error('[Digby] Send pipeline failed:', sendErr);
         toast.error('Failed to send your message — please try again.');
+      } finally {
+        sendInFlightRef.current = false;
       }
     },
     [handleSendMessageInner],
@@ -5049,6 +5076,29 @@ export default function CrossModelPage() {
                             </span>
                             <span className="flex-shrink-0 text-[11.5px] text-ink-3">{categoryLabel}</span>
                           </button>
+                          {/* Ticket 8e3aca0c: the story's own date, when the sources
+                              gave one. Previously the row showed only the category, so
+                              a fresh re-post of a weeks-old event read as breaking news.
+                              "Originally <date>" = the event itself is older than today. */}
+                          {(() => {
+                            const chip = newsFreshnessChip(item);
+                            if (!chip.text) return null;
+                            return (
+                              <div className="px-2.5 pb-1">
+                                <span
+                                  className={cn(
+                                    'text-[11.5px]',
+                                    chip.kind === 'resurfaced' ? 'text-ink-2 font-medium' : 'text-ink-3'
+                                  )}
+                                  title={chip.kind === 'resurfaced'
+                                    ? 'This story reports an older event — the date shown is when it originally happened'
+                                    : 'Publication date reported by the source'}
+                                >
+                                  {chip.text}
+                                </span>
+                              </div>
+                            );
+                          })()}
                           {/* Expanded story */}
                           {isExpanded && (
                             <div className="dg-rise-fast px-2.5 pb-3">

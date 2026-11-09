@@ -49,7 +49,16 @@ const PROBE = { url: 'https://deckpose.com/', expect: ['Save to My Decks', 'Copy
 const PUBLIC_IP = '76.76.21.21';
 
 let urls: string[];
-/** Route-based GitHub stub: 200+body on the first matching route, else 404. Every URL is recorded. */
+/**
+ * Route-based GitHub stub: 200+body on the first matching route, else 404.
+ * Every URL is recorded.
+ *
+ * Ticket a8a3d254: the BARE repo-metadata URL answers 200 by default — the
+ * stub models a credential that CAN read the repo, so a compare 404 in these
+ * cases means "the sha is genuinely absent" (their true positive) rather than
+ * "this credential is blind", which is a DIFFERENT verdict (UNVERIFIABLE).
+ */
+const BARE_REPO_RE = /^https:\/\/api\.github\.com\/repos\/[^/]+\/[^/]+$/;
 const makeGh = (routes: Array<{ match: RegExp; body: any }> = []) =>
   jest.fn(async (url: any) => {
     const s = String(url);
@@ -57,6 +66,7 @@ const makeGh = (routes: Array<{ match: RegExp; body: any }> = []) =>
     for (const r of routes) {
       if (r.match.test(s)) return { status: 200, ok: true, json: async () => r.body } as any;
     }
+    if (BARE_REPO_RE.test(s)) return { status: 200, ok: true, json: async () => ({ private: true }) } as any;
     return { status: 404, ok: false, json: async () => ({}) } as any;
   }) as any;
 
@@ -136,7 +146,7 @@ describe('ticket 36b8c979 — the deployed leg proves liveness by re-fetching th
     );
     expect(st.fixLive).toBe(false);
     expect(st.reason).toContain('GitHub compare 404');
-    expect(urls.every((u) => u.includes('/repos/example-org/crossmodel/'))).toBe(true);
+    expect(urls.every((u) => u.includes('/repos/example-org/crossmodel/') || u.endsWith('/repos/example-org/crossmodel'))).toBe(true);
   });
 
   it('FAIL-CLOSED: a surface that has since dropped the strings refuses (the stale probe re-fires)', async () => {

@@ -645,7 +645,28 @@ export async function evaluateMergeGates(opts: {
             if (!hasDeploy) {
               notes.push('red_window: no deploy workflow on this repo — no window to guard');
             } else {
-              const w = classifyRedWindow(runs, baseRef || defaultBranch);
+              // RWG-1 adversarial review F1 (2026-11-08): the deploy-PROOF head
+              // leg must be the LIVE default-branch head — exactly what the
+              // script reads via `branches/main`. `pr.base.sha` is NOT that: it
+              // is the PR's BRANCH POINT, frozen at PR creation (measured live:
+              // PR 2715 base 73e4bc4d vs main 9dcf17e8, 28 commits behind; PR
+              // 1874 was 923 behind). Every stale base eventually carried a
+              // green deploy of ITS OWN, so passing pr.base.sha let a
+              // long-lived PR clear a GENUINE red window on main — a laxer
+              // gate than the script's, violating this leaf's "may be
+              // STRICTER … never laxer" contract and replaying the very
+              // PR-#1754 shape the gate exists to hold. Resolve the live head
+              // instead; if that GET fails, pass NO head (the same-sha leg
+              // alone remains), which is strictly narrower than today's gate.
+              let liveHead: string | undefined;
+              try {
+                const headResp = await api.get(`https://api.github.com/repos/${owner}/${repo}/branches/${encodeURIComponent(baseRef || defaultBranch)}`);
+                const resolved = String(headResp?.data?.commit?.sha ?? '');
+                if (resolved) liveHead = resolved;
+              } catch {
+                notes.push('red_window: could not resolve the live base head — deploy proof limited to the failing run\'s own sha');
+              }
+              const w = classifyRedWindow(runs, baseRef || defaultBranch, liveHead);
               if (w.state === 'red') {
                 return fail('red_window',
                   `main's deploy is RED (run ${w.runId}, sha ${w.runSha}, concluded ${w.concludedAt}) — merging now stacks this PR's deploy onto a failed deploy run`,

@@ -38,6 +38,12 @@ jest.mock('../../../config/database', () => ({
   default: {
     membership: { findUnique: jest.fn(), findMany: jest.fn(), count: jest.fn(), create: jest.fn(), update: jest.fn(), delete: jest.fn() },
     user: { findFirst: jest.fn(), findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
+    // Phase 3 licence management (todo 0c7fedb5): the SCIM create path now asks
+    // the licence service whether a seat is available. `findUnique` MUST default
+    // to null (= no licence installed = the complete product, nothing gated), or
+    // every provisioning test would hit the 403 overage branch and fail.
+    orgLicence: { findUnique: jest.fn().mockResolvedValue(null) },
+    organization: { findUnique: jest.fn().mockResolvedValue({ slug: 'test-org' }) },
     scimToken: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), create: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
     scimGroup: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn(), create: jest.fn(), update: jest.fn(), delete: jest.fn() },
     $transaction: jest.fn(),

@@ -1,0 +1,66 @@
+{{- if .Values.backup.preUpgradeDump }}
+{{/*
+Pre-upgrade database dump — the ONLY rollback that restores data.
+
+WHY IT IS A HOOK AT WEIGHT -20
+  It must run BEFORE the migrate Job (weight -10). Helm orders hooks among
+  themselves, so a lower weight buys us that ordering for free.
+
+WHY IT WRITES TO A PVC AND NOT A BUCKET
+  This is an air gap. There is no bucket. The dump lands on a PVC the operator
+  keeps.
+
+WHAT IT DOES NOT DO — said here because it is the dangerous misunderstanding:
+  restoring this dump loses every write made after it. `helm rollback` alone
+  restores manifests, NEVER schema: Prisma migrations are forward-only.
+*/}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "digby.fullname" . }}-pre-upgrade-dump
+  labels:
+    {{- include "digby.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-weight": "-20"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 1
+  template:
+    metadata:
+      labels:
+        {{- include "digby.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: backup
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "digby.serviceAccountName" . }}
+      containers:
+        - name: pg-dump
+          image: {{ include "digby.image" (dict "image" .Values.images.postgres "name" "postgres" "root" $) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              ts=$(date -u +%Y%m%dT%H%M%SZ)
+              out=/backups/digby-pre-upgrade-$ts.dump
+              echo "dumping to $out"
+              pg_dump -h {{ include "digby.fullname" . }}-postgres -U digby -d digby -Fc -f "$out"
+              ls -l "$out"
+              echo "RETENTION: keep the most recent N dumps; this job does not prune."
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default (printf "%s-postgres" (include "digby.fullname" .)) .Values.postgres.existingSecret }}
+                  key: postgres-password
+          volumeMounts:
+            - name: backups
+              mountPath: /backups
+      volumes:
+        - name: backups
+          persistentVolumeClaim:
+            claimName: {{ include "digby.fullname" . }}-backups
+{{- end }}

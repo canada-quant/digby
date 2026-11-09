@@ -39,6 +39,16 @@ import { reserveDeepResearchQuota } from '../rate-limit.service';
 import { LOOP_METRIC_KINDS, recordLoopMetric } from './loop-metrics.service';
 import { agentSendHeader, isAgentSendHeader, ownerDispatchEligible, ownerDispatchHeader } from './agent-send-header';
 import {
+  AGENT_SEND_FANOUT_WINDOW_SEC,
+  agentFanoutBucket,
+  agentFanoutMaxTargets,
+  agentFanoutObserveDisabled,
+  agentFanoutSourceKey,
+  agentFanoutTripKey,
+  agentFanoutTripped,
+  agentFanoutWindowKey,
+} from './agent-send-fanout';
+import {
   getCodingProjectForUser,
   createCodingChat,
   findPriorSession,
@@ -636,6 +646,86 @@ async function stampSendDepth(targetChatId: string, depth: number): Promise<void
 }
 
 /**
+ * Cross-chat agent-send FAN-OUT observation (feedback ticket 19322520).
+ *
+ * WHY (the defect this exists for): the only aggregate guard on this channel is
+ * the hop-depth ladder above, which bounds a chain's LENGTH. One sender walking
+ * a roster of SIBLING chats one message each climbs no depth, so the reported
+ * 8+ sibling chats in 12 minutes was invisible at every seam. This counts
+ * DISTINCT TARGET CHATS per source over a sliding window and writes ONE
+ * telemetry row when a source crosses the cap.
+ *
+ * OBSERVE-ONLY BY TYPE — there is no return value a caller could read as a
+ * refusal, and this function never throws, never delays the send and never
+ * changes the content: the send proceeds exactly as it would without it. A
+ * supervisor dispatching its roster and a ticket batch are ordinary platform
+ * fan-out, so enforcement has to be gated on a measured false-positive rate
+ * from these rows rather than assumed.
+ *
+ * Best-effort on EVERY failure (Redis down, kill switch set, bad ids): the
+ * measurement must never be able to break a send.
+ */
+async function observeAgentSendFanout(opts: {
+  sourceChatId?: string | null;
+  userId: string;
+  targetChatId: string;
+}): Promise<void> {
+  try {
+    if (agentFanoutObserveDisabled()) return;
+    const sourceKey = agentFanoutSourceKey({ sourceChatId: opts.sourceChatId, userId: opts.userId });
+    // Redis is imported dynamically: config/redis validates env at import and
+    // process.exit(1)s in a bare Jest worker (config/redis.ts's own note).
+    const redis = (await import('../../../config/redis')).default;
+    // FIXED window bucket, not a sliding TTL: expiring on every send would push
+    // the TTL out continuously, so while a source stayed active the set never
+    // died and targets added hours earlier still counted — the window silently
+    // became "600s since this source last sent" and the row's own `windowSec`
+    // would mis-state what it measured. Each bucket is a separate key that ages
+    // out on its own, so a slow 80-minute sweep no longer reads as 9 targets in
+    // 10 minutes and a steady roster sender files one honest row per window
+    // instead of re-tripping forever.
+    const bucket = agentFanoutBucket();
+    const winKey = agentFanoutWindowKey(sourceKey, bucket);
+    await redis.sAdd(winKey, String(opts.targetChatId));
+    // A little slack past the window so a bucket key still resolves at its own
+    // edges; it can never outlive its bucket's relevance (a later send lands in
+    // a DIFFERENT key), so no immortal-counter class here.
+    await redis.expire(winKey, AGENT_SEND_FANOUT_WINDOW_SEC * 2);
+    const targets = Number(await redis.sCard(winKey)) || 0;
+    const cap = agentFanoutMaxTargets();
+    if (!agentFanoutTripped(targets, cap)) return;
+
+    // ONE row per source per WINDOW (bucketed NX trip marker) — a 20-chat sweep
+    // must not emit 12 near-identical rows and drown the signal it reports.
+    const claimed = await redis.set(agentFanoutTripKey(sourceKey, bucket), '1', { NX: true, EX: AGENT_SEND_FANOUT_WINDOW_SEC * 2 });
+    if (claimed !== 'OK') return;
+
+    // ids only, never message prose — the row must be readable without
+    // re-exposing whatever a sweep was asking lanes to print.
+    const members: string[] = await redis.sMembers(winKey).catch(() => []);
+    const attributed = !!opts.sourceChatId;
+    logger.warn(
+      `agent-send fan-out: source ${sourceKey} sent to ${targets} DISTINCT chats in ${AGENT_SEND_FANOUT_WINDOW_SEC}s (cap ${cap})${attributed ? '' : ' — sender UNATTRIBUTED (no source chat id on the send)'}`,
+      { source: 'agent-send-fanout', sourceKey, targets, cap, attributed },
+    );
+    recordLoopMetric({
+      kind: LOOP_METRIC_KINDS.AGENT_SEND_FANOUT_OBSERVE,
+      sessionId: opts.sourceChatId ?? undefined,
+      value: targets,
+      unit: 'distinct_targets',
+      meta: {
+        sourceChatId: opts.sourceChatId ?? null,
+        attributed,
+        targets,
+        cap,
+        windowSec: AGENT_SEND_FANOUT_WINDOW_SEC,
+        targets8: members.filter((m) => typeof m === 'string').slice(0, 8).map((m) => m.slice(0, 8)),
+      },
+    });
+  } catch { /* best-effort — the measurement never breaks a send */ }
+}
+
+/**
  * Best-effort title of the SENDING chat for the agent-send provenance header
  * (hardening 2026-09-14). Never throws — a miss falls back to the id prefix
  * inside agentSendHeader. The sender is the same user's chat (the fleet is
@@ -886,6 +976,23 @@ export async function sendChatMessage(opts: {
       } catch { header = null; ownerDispatchRun = false; }
     }
     content = (header ?? agentSendHeader(source.title, opts.origin.sourceChatId, source.projectName)) + content;
+  }
+
+  // Cross-chat agent-send FAN-OUT (feedback ticket 19322520): the channel's
+  // only other aggregate guard is the hop-depth ladder below, which bounds a
+  // chain's LENGTH — a sender walking a roster of SIBLING chats one message
+  // each climbs no depth and is invisible. Counted here, at the same agent
+  // choke point the header uses, and OBSERVE-ONLY: fire-and-forget so it can
+  // never delay, refuse or rewrite this send (see observeAgentSendFanout).
+  // Keyed on the sending chat when known, else the acting user — the REST
+  // `dgt_` agent-token route sends { kind: 'agent' } with no source chat, so
+  // those still get measured and the row records attributed:false.
+  if (opts.origin?.kind === 'agent') {
+    void observeAgentSendFanout({
+      sourceChatId: opts.origin.sourceChatId,
+      userId,
+      targetChatId: chatId,
+    });
   }
 
   // Machine-message notification (ticket a4370dd1): an agent-to-agent send
@@ -1550,9 +1657,11 @@ export async function getChatExistenceTruth(opts: { userId: string; chatId: stri
  * Set a plain chat's stored patience level (capability gap audit T2, 2026-09-24)
  * — the stored preset (Account → Advanced default depth; the composer picker
  * left in the 2026-09-26 compute-policy wave) as a service call. WI-O #4c (2026-09-25): optionally the
- * chat's LEAD-MODEL override too (`leadModel`; null/'' clears) — validated and
- * refused for supervisor/coding chats inside crossModelService.updateChat. At
- * least one of mode / leadModel must be given.
+ * chat's LEAD-MODEL override too (`leadModel`; null/'' clears) — a PICK is
+ * validated and refused for supervisor/coding chats inside
+ * crossModelService.updateChat; a CLEAR is always accepted (ticket a8890107:
+ * the tool's own refusal prescribes it). At least one of mode / leadModel
+ * must be given.
  */
 export async function setChatMode(opts: { userId: string; chatId: string; mode?: string; leadModel?: string | null }) {
   const { userId, chatId } = opts;

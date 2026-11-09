@@ -214,6 +214,63 @@ jobs:
             -c Release -r win-x64 --self-contained `
             -o "${{ github.workspace }}\publish\shell"
 
+      # f521eca9 (2026-11-09) — THE VERSION GATE, measured on the BUILT BINARY.
+      #
+      # The shipped 1.0.4 installer carried a Digby.Shell.exe whose FILE VERSION
+      # was 1.0.2.0: Digby.Shell.csproj hardcoded <FileVersion>/<AssemblyVersion>
+      # at 1.0.2.0 while <Version> moved on to 1.0.4, and the shell reports its
+      # own version from the ASSEMBLY version (Program.AppVersion). So a correct
+      # 1.0.4 install — Windows Uninstall Programs said 1.0.4 — launched, said
+      # "you have 1.0.2", and offered 1.0.4 again forever.
+      #
+      # A source pin alone did not catch it because nothing compared the SOURCE
+      # version to the BINARY actually produced. This step reads the published
+      # exe's real FileVersion and fails the build on any disagreement with the
+      # installer's APPVERSION — the four surfaces (exe file version, assembly
+      # version, NSIS DisplayVersion, runtime-reported version) can then never
+      # ship split again.
+      #
+      # FileVersion is a PROXY for the assembly version the shell reports at
+      # runtime, not a direct read of it: with both stamps unset the SDK sets
+      # FileVersion = AssemblyVersion, and an override of only one of them still
+      # diverges and trips this gate. Reading the assembly version itself would
+      # need a managed reflection step on the runner; this is the cheap check
+      # that would have caught the 1.0.4 build.
+      - name: Verify the published shell's file version matches APPVERSION (f521eca9)
+        if: steps.resolve.outputs.shellProj != '' && steps.resolve.outputs.nsiScript != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'publish\shell\Digby.Shell.exe'
+          if (-not (Test-Path $exe)) { throw "published shell not found at '$exe' — did the publish output path change?" }
+
+          $nsi = Get-Content "${{ steps.resolve.outputs.nsiScript }}" -Raw
+          $m = [regex]::Match($nsi, '!define\s+APPVERSION\s+"([0-9]+\.[0-9]+\.[0-9]+)"')
+          if (-not $m.Success) { throw "could not read APPVERSION from the NSIS script" }
+          $appVersion = $m.Groups[1].Value
+
+          $fv = (Get-Item $exe).VersionInfo
+          $fileVersion = $fv.FileVersion
+          $prodVersion = $fv.ProductVersion
+
+          Write-Host "NSIS APPVERSION       : $appVersion"
+          Write-Host "exe FileVersion       : $fileVersion"
+          Write-Host "exe ProductVersion    : $prodVersion"
+          Write-Host "exe FileVersionRaw    : $($fv.FileVersionRaw)"
+          Write-Host "exe ProductVersionRaw : $($fv.ProductVersionRaw)"
+
+          # The exe's file version is what Windows shows in file properties and
+          # what a support readout reports; its first three segments must be the
+          # release version. (ProductVersion may carry a build/prerelease suffix.)
+          $fileCore = ($fileVersion -split '\.')[0..2] -join '.'
+          if ($fileCore -ne $appVersion) {
+            throw ("VERSION DRIFT (f521eca9): the built Digby.Shell.exe has file version '$fileVersion' (core '$fileCore') but the installer advertises '$appVersion'. The shell reports ITS OWN assembly version at runtime, so this install would launch saying it is '$fileCore' and offer '$appVersion' forever. Do not hardcode <AssemblyVersion>/<FileVersion> in Digby.Shell.csproj — leave both unset so the SDK derives them from <Version>, and bump ONLY <Version>.")
+          }
+          if ($prodVersion -and ($prodVersion -notmatch "^$([regex]::Escape($appVersion))")) {
+            throw ("VERSION DRIFT (f521eca9): ProductVersion '$prodVersion' does not start with APPVERSION '$appVersion'.")
+          }
+          Write-Host "OK — built shell file version $fileCore == APPVERSION $appVersion"
+
       # Sign the shell binaries + the W3 Rust helper BEFORE they are packaged
       # into the installer (the installer embeds them; a post-package sign
       # would leave the inner files unsigned). Optional-secrets gate — see

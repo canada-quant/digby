@@ -561,7 +561,10 @@ describe('mac_calendar_list_events v0.7.3 sign-in guard', () => {
     });
     const out = await executeIntegrationTool(U, 'mac_calendar_list_events', { device: 'mac-b' });
     expect(agentBroker.dispatch).toHaveBeenCalledWith('agent-9', 'calendar_list_events', expect.anything(), 30000);
-    expect(out).toMatch(/not signed in to an Apple account/);
+    // 58394975: a zero-calendar Mac keeps honest ACCOUNT copy — it must not
+    // tell the owner to go fix a permission that is already granted.
+    expect(out).toMatch(/has permission/);
+    expect(out).toMatch(/no calendars/);
     expect(out).toMatch(/mac-b/);
     // Never the raw unavailable JSON masquerading as an empty success.
     expect(out).not.toMatch(/"events":null/);

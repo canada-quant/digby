@@ -106,6 +106,32 @@ export interface DirectMissInfo {
   status?: number;
   code?: string;
   detail?: string;
+  /** RUNG ATTRIBUTION (ticket c58d3cdd, 2026-11-09). One entry per engine rung
+   *  the ladder actually attempted, in order, each with the class THAT rung
+   *  failed with and the wall time it burned. Absent for every non-ladder tool.
+   *  Present-but-length-1 is the load-bearing case: it proves the ladder never
+   *  failed over (e.g. a rung-0 timeout is NOT engine-specific and throws at
+   *  once), which a bare `class` can never express. */
+  rungs?: SerpRungTrace[];
+  /** The engine whose engine-specific miss TRIGGERED the failover — set only
+   *  when a second rung was actually attempted. */
+  failoverFrom?: string;
+}
+
+/** One attempted engine rung: which engine, what it failed with, and how long
+ *  it held the direct leg. `ms` is the discriminator that separates a fast
+ *  engine refusal from a rung that hung to the wall. */
+export interface SerpRungTrace {
+  engine: string;
+  class: string;
+  ms: number;
+}
+
+/** The ladder trace carried on the thrown error out of
+ *  `directSearchEngineWithFailover`. */
+export interface SerpLadderTrace {
+  rungs: SerpRungTrace[];
+  failoverFrom?: string;
 }
 
 /** A SERP body BrightData answered with that carries no `organic` key —
@@ -143,6 +169,22 @@ export function classifySerpBody(text: string): string {
 
 /** Map any direct-tier failure to its DirectMissInfo (pure; never throws). */
 export function classifyDirectMiss(err: any): DirectMissInfo {
+  const miss = baseDirectMiss(err);
+  // RUNG ATTRIBUTION (ticket c58d3cdd): a thrown SERP-ladder failure carries its
+  // rung trace; surface it so telemetry can tell WHICH rung produced `class`.
+  // Attached to EVERY class, not just empty_body — a rung-0 timeout and a rung-1
+  // timeout after an empty rung-0 both classify as `timeout`, and only the trace
+  // separates them. Absent for every non-ladder tool (unchanged rows).
+  const trace: SerpLadderTrace | undefined = err?.serpLadder;
+  if (trace && Array.isArray(trace.rungs) && trace.rungs.length) {
+    miss.rungs = trace.rungs;
+    if (trace.failoverFrom) miss.failoverFrom = trace.failoverFrom;
+  }
+  return miss;
+}
+
+/** The class mapping alone — no ladder attribution (see classifyDirectMiss). */
+function baseDirectMiss(err: any): DirectMissInfo {
   // Zone rejection FIRST: it is a DirectUpstreamError subclass, but it is a
   // CONFIG error (the zone does not exist), not an ACL/policy refusal — the
   // class must be distinguishable so telemetry and the admin surface never
@@ -395,10 +437,23 @@ async function bdRequest(body: Record<string, any>, timeoutMs: number, retryBudg
       // headers. Classify on the headers FIRST so an upstream rejection is always
       // loud and never masquerades as a deterministic empty page (see
       // DirectUpstreamError doc).
-      const errCode = r.headers?.['x-brd-err-code'] ?? r.headers?.['x-brd-err_code'];
+      // THREE spellings are in live use, not two (ticket c58d3cdd, reviewer B1):
+      // `x-brd-err-code` / `x-brd-err_code` for zone+ACL rejections, and
+      // `x-brd-error-code` — with `x-brd-status-code: 502` and a ZERO-BYTE body —
+      // for a bot block (`captcha` / `expect_body`). Reading only the first two
+      // meant a blocked SERP looked like an empty body, so it never reached the
+      // engine failover that exists to handle exactly it.
+      const errCode = r.headers?.['x-brd-err-code']
+        ?? r.headers?.['x-brd-err_code']
+        ?? r.headers?.['x-brd-error-code'];
       if (errCode) {
         const zone = String(body?.zone ?? (creds ? creds.zone : UNLOCKER_ZONE));
-        const detail = String(r.headers?.['x-brd-err'] || r.headers?.['x-brd-err-msg'] || 'BrightData upstream rejection');
+        // The `error` spelling carries its human text in `x-brd-error`.
+        const detail = String(
+          r.headers?.['x-brd-error']
+          || r.headers?.['x-brd-err-msg']
+          || 'BrightData upstream rejection',
+        );
         // The REAL cause code is in x-brd-status-code (407 'Zone not found');
         // r.status is 200 — reporting http=200 next to "does not exist" reads
         // like a success (reviewer F7).
@@ -410,6 +465,13 @@ async function bdRequest(body: Record<string, any>, timeoutMs: number, retryBudg
         if (isZoneErrorCode(errCode)) {
           recordZoneFailure({ at: Date.now(), zone, code: String(errCode) });
           throw new DirectZoneError(String(errCode), providerStatus, detail, zone);
+        }
+        // A BOT BLOCK is about the ENGINE, not our config — it is the class the
+        // engine failover answers. Throwing the shape error (rather than an
+        // upstream rejection) is what lets the ladder try the other engine
+        // instead of handing the user to the slow gateway tier.
+        if (SERP_BLOCK_CODES.has(String(errCode))) {
+          throw new DirectSerpShapeError(String(errCode));
         }
         throw new DirectUpstreamError(String(errCode), providerStatus, detail);
       }
@@ -441,6 +503,193 @@ async function bdRequest(body: Record<string, any>, timeoutMs: number, retryBudg
     }
   }
   throw new Error('unreachable'); // loop always returns or throws
+}
+
+/**
+ * BrightData SERP BLOCK codes — the vendor's bot defence refused the query.
+ * Engine-SPECIFIC: Google blocks far more often than Bing (live measure:
+ * google 1/4 answered, bing 4/4 on the same four queries), so these are the
+ * codes that justify the engine failover.
+ *
+ * `captcha` / `expect_body` arrive on the **third** header spelling
+ * (`x-brd-error-code`, with `x-brd-status-code: 502`) and a ZERO-BYTE body —
+ * the shape a live probe caught on prod while the code read only
+ * `x-brd-err-code` / `x-brd-err_code`. Missing them meant the dominant block
+ * shape fell to `DirectEmptyBodyError`, which is not a shape error, so the
+ * failover never fired (ticket c58d3cdd, reviewer B1).
+ */
+export const SERP_BLOCK_CODES = new Set(['captcha', 'expect_body', 'verifying']);
+
+/**
+ * ENGINE FAILOVER (ticket c58d3cdd, 2026-11-09). The direct tier asked Google
+ * and ONLY Google, so a Google bot-block was the END of the direct attempt:
+ * the call handed off to the MCP gateway tier, which is slow enough to time out
+ * (~20-90 s) — and the user saw "the search service was unavailable" for a
+ * search backend that was up.
+ *
+ * Measured on prod before the fix: `web_fetch_path` rows carried
+ * `directMissRate` 0.70-0.82 with `directClass` `serp_other` /
+ * `serp_json_no_organic`, pages of `search_engine failed: direct SERP response
+ * missing organic results` warns, and 222 app_error_logs rows / 24 h. A live
+ * probe of the SAME unlocker zone on the SAME four queries answered Google
+ * 1/4 and Bing 4/4.
+ *
+ * So an ENGINE-SPECIFIC miss retries ONCE on the other engine before the
+ * gateway tier. Two classes qualify: a SHAPE miss (a block page, or a body with
+ * no organic key — `DirectSerpShapeError`), and — since the residual
+ * (ticket c58d3cdd, 2026-11-09) — a bare EMPTY BODY (`DirectEmptyBodyError`),
+ * which is what a zero-byte SERP carrying NO recognised error header becomes.
+ * Nothing else fails over: a zone/upstream/config rejection or a network
+ * timeout would answer identically on the next engine, so those still fail fast
+ * to the gateway instead of spending the budget twice.
+ *
+ * The ladder is bounded by the wall clock a SINGLE call already had today:
+ * `timeoutMs * BD_TOTAL_BUDGET_FACTOR` (bdRequest applies that factor itself).
+ * The FIRST attempt is handed `timeoutMs` unchanged — byte-identical to the
+ * pre-fix behaviour, so no caller's existing budget moves. A later rung is
+ * handed what is LEFT of that same wall, divided back out of the factor, so the
+ * ladder can never exceed one call's ceiling. Do not compute the first rung
+ * from the remaining wall (a floor there inflated small budgets and broke the
+ * pinned deadline contract) and do not subtract elapsed time cumulatively
+ * (that double-counted the first attempt and overran ~50% — c58d3cdd N1/N3).
+ */
+export function serpEngineLadder(engine: 'google' | 'bing'): Array<'google' | 'bing'> {
+  // Google first when we must choose (better result quality when it answers);
+  // an explicit bing request never falls BACK to the engine we already know is
+  // the flakier one.
+  return engine === 'bing' ? ['bing'] : ['google', 'bing'];
+}
+
+/**
+ * Would the OTHER engine plausibly answer where this one did not? Only these
+ * two classes are ENGINE-SPECIFIC:
+ *  - `DirectSerpShapeError` — a block/captcha/consent page or an organic-less
+ *    body: the engine refused the query, so the sibling engine is worth a try.
+ *  - `DirectEmptyBodyError` — a zero-byte SERP carrying NO recognised error
+ *    header (residual of ticket c58d3cdd). Before this, such a body ended the
+ *    direct attempt and every search paid the slow gateway round trip, which is
+ *    the user-visible "search unavailable" the ticket was opened for.
+ * A zone/ACL/config rejection or a network/timeout failure answers identically
+ * on the next engine, so it is NOT engine-specific and still fails fast.
+ *
+ * `DirectUnfetchableTargetError` extends `DirectEmptyBodyError` but is a POLICY
+ * refusal about the TARGET — identical on every engine, and today reachable
+ * only from the scrape paths (`classifyUnfetchableTarget` is never called for
+ * search_engine), so it is excluded here defensively as well as structurally.
+ */
+function isEngineSpecificMiss(err: unknown): boolean {
+  if (err instanceof DirectSerpShapeError) return true;
+  if (err instanceof DirectEmptyBodyError && !(err instanceof DirectUnfetchableTargetError)) return true;
+  return false;
+}
+
+/** Telemetry label for a ladder miss: a shape keeps its bodyClass, a bare empty
+ *  body reports `empty_body` (so `directClass` stays truthful either way). */
+function missLabel(err: unknown): string {
+  return err instanceof DirectSerpShapeError ? err.bodyClass : 'empty_body';
+}
+
+/**
+ * Ceiling on the per-attempt timeout of any NON-FIRST ladder rung (ticket
+ * c58d3cdd, 2026-11-09).
+ *
+ * A failover rung exists to catch an ENGINE-SPECIFIC refusal — a block, captcha,
+ * consent page or empty body — and production answers those in ~150–2,400 ms. A
+ * rung-0 miss therefore never justifies handing the next engine the WHOLE
+ * remaining wall: after this ladder gained its trace, production rows showed a
+ * google miss at 511 ms followed by a bing rung that hung and burned ~29 s of the
+ * user's time (`directMs` 30–45 s over 12+ rows) — i.e. the failover made the
+ * user wait LONGER than the bare rung-0 timeout it replaced.
+ *
+ * TIGHTENED 12 s -> 6 s (time-boxed experiment, ticket c58d3cdd, 2026-11-09).
+ * The 12 s value was pinned to the adaptive hedge (`WEB_HEDGE_DEFAULT_MS` in
+ * mcp-search.ts) on the reasoning that a rung which had not answered by hedge
+ * time was no longer worth the user's time. Production then showed what the cap
+ * actually buys: the rung either ANSWERS quickly or HANGS to the cap — no row
+ * has ever shown it answering late and rescuing the call — so every extra second
+ * of cap is a second of pure hang burn, never a second of useful work. A miss
+ * that the ladder is failing over FROM costs ~150–2,400 ms, so a failover rung
+ * still gets several times the budget that a real engine-specific answer needs.
+ * NOTE the honest limit of this band: the rung trace only records MISSES, so a
+ * successful failover rung's latency is unmeasured — 6 s is deliberately the
+ * CONSERVATIVE end of the directed 4–6 s experiment, halving the worst-case hang
+ * (12 s -> 6 s) rather than cutting to the 4 s floor on no evidence.
+ * It remains a CEILING, not a floor — when the caller's own timeout is small,
+ * the remaining-wall computation still wins (the "rung 2 gets the remainder"
+ * contract is unchanged), and rung 0 — the only rung a caller's timeout ever
+ * sized — is untouched, so the direct-class contract cannot shift.
+ */
+export const BD_SERP_FAILOVER_RUNG_CAP_MS = 6_000;
+
+/** Run the engine ladder for ONE search. Rethrows the LAST engine-specific miss
+ *  so telemetry keeps its class; any other error propagates untouched. */
+async function directSearchEngineWithFailover(
+  query: string,
+  engine: 'google' | 'bing',
+  timeoutMs: number,
+  creds?: DirectBrightDataCreds,
+): Promise<string> {
+  const ladder = serpEngineLadder(engine);
+  // The wall clock ONE call already had — the ladder's hard ceiling.
+  const wallDeadline = Date.now() + Math.round(timeoutMs * BD_TOTAL_BUDGET_FACTOR);
+  let lastErr: unknown;
+  // RUNG ATTRIBUTION (ticket c58d3cdd, 2026-11-09). Before this, the ladder
+  // rethrew ONLY the last error, so classifyDirectMiss reported the final rung's
+  // class and the rung that actually TRIGGERED the failover was destroyed. That
+  // made a rung-0 google `timeout` and a rung-1 bing `timeout` after a rung-0
+  // `empty_body` byte-identical in telemetry — the exact ambiguity that blocked
+  // the c58d3cdd outcome read. Every attempted rung is now traced, with the wall
+  // time it burned, so "which rung hung" is answerable from the row alone.
+  const rungs: SerpRungTrace[] = [];
+  let failoverFrom: string | undefined;
+  for (let i = 0; i < ladder.length; i++) {
+    // First rung: `timeoutMs`, exactly as a single directSearchEngine call gets
+    // it today — the only rung the caller ever sized, so its contract cannot
+    // shift. Later rungs: what is left of the SAME wall, divided back out of the
+    // factor bdRequest will re-apply, and CAPPED (c58d3cdd): an engine-specific
+    // rung-0 miss answers in ~150–2,400 ms, so it must not hand the next engine
+    // the entire remaining wall — a hung failover rung made the user wait longer
+    // than the bare timeout it replaced.
+    const attemptTimeout = i === 0
+      ? timeoutMs
+      : Math.min(
+          Math.max(1, Math.floor((wallDeadline - Date.now()) / BD_TOTAL_BUDGET_FACTOR)),
+          BD_SERP_FAILOVER_RUNG_CAP_MS,
+        );
+    const rungStarted = Date.now();
+    try {
+      return await directSearchEngine(query, ladder[i], attemptTimeout, creds);
+    } catch (err) {
+      lastErr = err;
+      const rungClass = classifyDirectMiss(err).class;
+      rungs.push({ engine: ladder[i], class: rungClass, ms: Date.now() - rungStarted });
+      // A block/captcha/empty SERP is ENGINE-SPECIFIC — worth one more engine.
+      // Everything else (zone, ACL, network, our own timeout) is not engine-
+      // specific and ends the ladder. Break (rather than throw here) so the trace
+      // still attaches below: "rung 0 of 1, timeout, 30123ms" is exactly the row
+      // that PROVES the shortcut — a bare throw would leave it indistinguishable
+      // from a rung-1 timeout, the ambiguity this exists to remove.
+      if (!isEngineSpecificMiss(err)) break;
+      const next = ladder[i + 1];
+      if (!next) break;
+      if (wallDeadline - Date.now() <= 0) {
+        logger.info(`BrightData direct: SERP ${ladder[i]} no results (${missLabel(err)}) and the budget is spent — skipping ${next}`);
+        break;
+      }
+      failoverFrom = ladder[i];
+      logger.info(`BrightData direct: SERP ${ladder[i]} no results (${missLabel(err)}) — retrying on ${next} (engine failover, ticket c58d3cdd)`);
+    }
+  }
+  // Carry the trace out on the error so classifyDirectMiss can surface it on the
+  // web_fetch_path row. Attach defensively: a frozen/primitive rejection must
+  // still propagate unchanged (telemetry must never alter the failure contract).
+  try {
+    if (lastErr && typeof lastErr === 'object') {
+      const trace: SerpLadderTrace = failoverFrom ? { rungs, failoverFrom } : { rungs };
+      (lastErr as any).serpLadder = trace;
+    }
+  } catch { /* telemetry only — never mask the original error */ }
+  throw lastErr;
 }
 
 /** SERP via the unlocker zone with brd_json=1 → parsed JSON ({organic:[...]}) —
@@ -528,7 +777,9 @@ export async function tryDirectBrightData(
   try {
     if (toolName === 'search_engine') {
       const engine = args.engine === 'bing' ? 'bing' : 'google';
-      return await directSearchEngine(String(args.query || ''), engine, timeoutMs, creds);
+      // Engine failover (ticket c58d3cdd): a Google block/captcha SERP is
+      // engine-specific, not a reason to give up on the direct tier.
+      return await directSearchEngineWithFailover(String(args.query || ''), engine, timeoutMs, creds);
     }
     if (toolName === 'scrape_as_markdown') {
       const url = String(args.url || '');
@@ -604,8 +855,10 @@ export async function tryDirectBrightData(
     // this is an expected content outcome, not a failure (~17/hr in prod). For
     // scrape_as_markdown, rethrow so callMcpTool can SKIP the gateway tier (the
     // same BrightData backend would return empty too — burning ~30s/attempt and
-    // flooding warns, issue #85). For search_engine keep the old contract (null
-    // → gateway failover): an empty SERP body can be a transient hiccup.
+    // flooding warns, issue #85). For search_engine keep the null → gateway
+    // contract: the engine ladder has ALREADY given an empty SERP its one
+    // cross-engine retry (ticket c58d3cdd), so reaching here means BOTH engines
+    // answered nothing and the gateway tier is the remaining rung.
     if (err instanceof DirectEmptyBodyError) {
       logger.info(`BrightData direct: ${toolName} — target returned no extractable content (deterministic)`);
       if (toolName === 'scrape_as_markdown') throw err;

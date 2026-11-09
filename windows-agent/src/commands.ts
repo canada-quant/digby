@@ -44,6 +44,7 @@ import {
   drmSuspectedAgent,
   mergeAntiCheatList,
 } from './safety';
+import type { ClipboardWriter } from './clipboard';
 
 export interface Observation {
   ok: boolean;
@@ -88,6 +89,10 @@ export interface CommandHandlers {
    *  Optional for test seams; commands.ts constructs one from the helper
    *  when only `helper` is provided. */
   safety?: SafetyGate;
+  /** Ticket 8f173260: the clipboard writer computer_paste needs. Optional so
+   *  every existing test seam keeps working — absent ⇒ paste refuses with a
+   *  clear reason instead of throwing (typing remains the fallback). */
+  clipboard?: ClipboardWriter;
 }
 
 /** W1: the Playwright persistent-profile browser (ports nearly verbatim from
@@ -390,6 +395,40 @@ export async function executeComputer(
         await input.keyDown(spec);
         await input.keyUp(spec);
         for (let i = modSpecs.length - 1; i >= 0; i--) await input.keyUp(modSpecs[i]);
+        return { ok: true, action } as Observation;
+      } catch (e: any) {
+        return err(action, `${e?.code ? `${e.code}: ` : ''}${e?.message || e}`);
+      }
+    }
+
+    case 'paste': {
+      // Ticket 8f173260: deliver a long string VERBATIM. Typing a ~1500-char
+      // script corrupted one character and the whole thing silently no-op'd
+      // (dispatch ct_bbdbd81c7f52b776) — the console/editor sees a paste as a
+      // single insertion, so nothing can be dropped between keystrokes.
+      const text = String(params.text ?? '');
+      if (!text) return err(action, 'text is required');
+      if (!deps.clipboard) {
+        return err(
+          action,
+          'clipboard unavailable on this agent — use type (short strings only) or update Digby',
+        );
+      }
+      try {
+        const refused = await inputRefusal();
+        if (refused) return err(action, refused);
+        await deps.clipboard.setText(text);
+        // The chord the OS pastes with. Resolved through the same validators
+        // the `key` handler uses (review finding: a `!` here hid a real
+        // dependency — if the keymap ever loses 'v', this must refuse loudly).
+        const ctrl = resolveModifier('ctrl');
+        const v = resolveKey('v');
+        if (!ctrl || !v) return err(action, 'the paste chord (ctrl+v) is not in the keymap');
+        await input.clearModifiers();
+        await input.keyDown(ctrl);
+        await input.keyDown(v);
+        await input.keyUp(v);
+        await input.keyUp(ctrl);
         return { ok: true, action } as Observation;
       } catch (e: any) {
         return err(action, `${e?.code ? `${e.code}: ` : ''}${e?.message || e}`);

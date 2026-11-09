@@ -37,6 +37,7 @@
  */
 
 import { decode as decodeJwt } from 'jsonwebtoken';
+import { createHash } from 'crypto';
 import { Request } from 'express';
 import logger from '../utils/logger';
 import { peelClientIp } from './client-ip';
@@ -188,6 +189,29 @@ export function recordInvalidTokenSignal(ip: string | undefined, source: string,
       }
       const count = await redis.incr(key);
       if (count === 1) await redis.expire(key, WINDOW_SECONDS);
+
+      // BREADTH feed for the attack detector (goal 6c5459d9, todo d40084f6). The
+      // counter above is per-IP VOLUME, so a forgery campaign that rotates address
+      // spreads across keys and crosses no threshold — the distinct-target view is
+      // what makes it visible. Bounded by the SAME SAMPLE_CAP the sample itself
+      // obeys, and only fired when a subject could be decoded.
+      //
+      // The subject is ATTACKER-TYPED (nobody verifies a signature we just
+      // rejected), so this feeds measurement and alerting ONLY: the detector
+      // refuses to auto-contain on this signal, because revoking the named account
+      // would let anyone log out any user they can name.
+      const forgedSubject = sample?.subject && sample.subject.trim() ? sample.subject.trim() : '';
+      if (forgedSubject) {
+        void import('../modules/crossmodel/platform/security-incident.service')
+          .then(({ observeSecurityAttackSignal }) => observeSecurityAttackSignal({
+            signal: 'forged_token',
+            targetKey: forgedSubject.slice(0, 64),
+            subjectId: forgedSubject,
+            ipHash: sample?.clientIp ? createHash('sha256').update(sample.clientIp).digest('hex').slice(0, 16) : null,
+            source: 'auth-signal',
+          }))
+          .catch(() => undefined);
+      }
       // Baseline-IP class (FO retune, 2026-10-14): the counter/TTL/sample above
       // run for EVERY IP exactly as before; only the error-line threshold moves.
       const baselineOn = process.env.AUTH_SIGNAL_BASELINE_DISABLED !== '1';

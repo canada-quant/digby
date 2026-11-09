@@ -26,8 +26,9 @@
  */
 
 import logger from "../../../utils/logger";
+import { randomBytes } from "crypto";
 import { selectComputerDriver } from "./driver";
-import { UIA_DISPATCH_MIN_AGENT_VERSION } from "./availability";
+import { UIA_DISPATCH_MIN_AGENT_VERSION, PASTE_DISPATCH_MIN_AGENT_VERSION } from "./availability";
 import {
   acquireComputerUseLock,
   releaseComputerUseLock,
@@ -56,6 +57,12 @@ import {
 } from "./frame-readability";
 import { looksLikeLeakedChatToolCall } from "../chat-agent/tool-call-leak";
 import { preloginRefusalNotice } from "./prelogin-refusal";
+import {
+  finalFrameClaim,
+  finalFrameRecord,
+  capturedAfterActionRecord,
+  type LastDispatchFacts,
+} from "./final-frame-claim";
 
 const MAX_STEPS = 12;
 const DEADLINE_MS = 300_000;
@@ -565,6 +572,104 @@ export function uiaToolsAvailable(
   return true; // equal
 }
 
+/** Ticket 8f173260 (Windows agent 0.9.2): the PASTE tool — Windows-ONLY, like
+ *  the UIA pair, and offered only to agents that can claim it. Delivering a
+ *  long string by TYPING it corrupts a character and the whole payload becomes
+ *  a silent no-op (dispatch ct_bbdbd81c7f52b776, 2026-11-07); a paste is one
+ *  atomic insertion, and it does not trip a browser console's autocomplete
+ *  popup mid-sequence either. The description tells the model WHERE the
+ *  boundary is: long or quote-heavy strings paste, short ones type.
+ *
+ *  Kept out of COMPUTER_TOOLS on purpose — that array is pinned as the
+ *  historical eight (macOS byte-identical, product copy). */
+const PASTE_TOOL: VisionToolDef = {
+  type: "function",
+  name: "paste",
+  description:
+    'Insert a LONG string (roughly over ~100 characters, or anything quote-heavy like code/JS/regex/JSON) into the focused element in ONE action: sets the clipboard and sends Ctrl+V. USE THIS INSTEAD OF type FOR LONG TEXT — typing a long script drops/corrupts characters and it silently does nothing, and in a browser console it opens the autocomplete popup mid-sequence. One paste = one atomic insertion. Short plain strings can still use type. IN A BROWSER DEVTOOLS CONSOLE the FIRST paste is usually refused with a "Warning: Don\'t paste code… type \'allow pasting\'" banner (a paste-protection lock on a fresh profile): nothing is inserted and the action still reports success, so a first-paste no-op is NOT evidence the payload is wrong. Clear that lock ONCE per profile by TYPING the phrase allow pasting (use type, not paste) plus Return, then paste again — after that paste works normally for the rest of the session.',
+  parameters: {
+    type: "object",
+    properties: {
+      text: {
+        type: "string",
+        description: "The exact text to deliver verbatim — no escaping or quoting needed.",
+      },
+      reasoning: { type: "string", description: "One short sentence on why." },
+    },
+    required: ["text"],
+  },
+};
+
+/**
+ * Ticket 8f173260: true when the PASTE tool may be OFFERED — Windows platform
+ * AND an agent new enough to claim computer_paste. Same rationale as
+ * uiaToolsAvailable (review B1, PR #1064): offering it to an older agent
+ * steers the model into a 45 s broker timeout with a misleading error.
+ */
+export function pasteToolsAvailable(
+  platform: 'macos' | 'windows' | null | undefined,
+  agentVersion: string | null | undefined,
+): boolean {
+  if (platform !== 'windows') return false;
+  const min = PASTE_DISPATCH_MIN_AGENT_VERSION.split('.').map(Number);
+  const parts = String(agentVersion || '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < min.length; i++) {
+    const a = parts[i] ?? 0;
+    if (a > min[i]) return true;
+    if (a < min[i]) return false;
+  }
+  return true; // equal
+}
+
+/** Ticket 8f173260 — above this many characters a `type` call is rerouted to
+ *  `paste`. WHY A ROUTER AND NOT JUST A TOOL: the model chooses the verb, and
+ *  at least one real run typed a ~1500-char script instead of pasting it —
+ *  one corrupted character later the script was a silent no-op (dispatch
+ *  ct_bbdbd81c7f52b776). Offering `paste` makes the right choice AVAILABLE;
+ *  this guard makes the WRONG choice harmless on a device that can paste.
+ *
+ *  The threshold sits well under the class that broke (a `type` of a few dozen
+ *  chars is cheap and reliable — typing stays the fallback for short strings)
+ *  and well over the strings a task types routinely (a filename, a search
+ *  term, a URL): 100 characters.
+ *
+ *  A quote-heavy SHORT string ("{a:1}") is deliberately NOT rerouted — the
+ *  guard keys on length only, so it can never surprise a run that is typing
+ *  something short just because it contains punctuation.
+ *
+ *  KILL SWITCH (review finding, 2026-11-08): `COMPUTER_TYPE_TO_PASTE_DISABLED=1`
+ *  turns the reroute off, leaving `paste` merely OFFERED. Some targets reject
+ *  clipboard paste outright (password fields, a few web forms, some RDP/Java
+ *  apps) — for those a forced reroute would turn a working typed action into a
+ *  failure — and every comparable gate in this loop ships an escape hatch.
+ */
+export const TYPE_TO_PASTE_THRESHOLD = 100;
+
+/** Ticket 8f173260: the reroute's kill switch (default OFF = reroute ON). */
+export function typeToPasteRerouteDisabled(env: Record<string, string | undefined> = process.env): boolean {
+  return String(env.COMPUTER_TYPE_TO_PASTE_DISABLED ?? '').trim() === '1';
+}
+
+/**
+ * Ticket 8f173260: reroute a long `type` to `paste` when the device can paste.
+ * Pure — the caller applies the result to the action it is about to dispatch.
+ * Returns the (possibly replaced) action and whether the reroute happened.
+ *
+ * Gate: `pasteAvailable` (platform + agent version) — on a Mac or a pre-0.9.2
+ * Windows agent the reroute must NOT happen: the dispatch would be refused at
+ * the broker and a working typed action would become an error.
+ */
+export function rerouteLongTypeToPaste(
+  action: ComputerAction,
+  pasteAvailable: boolean,
+): { action: ComputerAction; rerouted: boolean } {
+  if (!pasteAvailable) return { action, rerouted: false };
+  if (action.name !== "type") return { action, rerouted: false };
+  const text = String(action.text ?? "");
+  if (text.length <= TYPE_TO_PASTE_THRESHOLD) return { action, rerouted: false };
+  return { action: { ...action, name: "paste", text }, rerouted: true };
+}
+
 /**
  * Ticket 8fe9429c (2026-09-25) — the OBSERVE-ONLY tool vocabulary. A delegated
  * read-only worker's computer-use session gets ONLY the camera: screenshot (and
@@ -607,6 +712,7 @@ const OBSERVE_REFUSED_ACTIONS: ReadonlySet<string> = new Set([
   "click",
   "type",
   "key",
+  "paste",
   "scroll",
   "open",
   "uia_invoke",
@@ -644,8 +750,14 @@ export function computerToolsForPlatform(
   // B1 (review, PR #1064): offer the UIA tools ONLY when the selected agent
   // can actually claim them (windows + ≥0.9.0). A 0.8.x Windows agent gets
   // the plain core set — the model is never steered into a 45s timeout.
-  if (!uiaToolsAvailable(platform, agentVersion)) return core;
-  return [...core, ...UIA_TOOLS.map((t) => ({ ...t }))];
+  // Ticket 8f173260: the paste tool rides the same discipline under its own
+  // floor (windows + ≥0.9.2) — it is appended, never inserted into
+  // COMPUTER_TOOLS, so the macOS array stays byte-identical.
+  const withPaste = pasteToolsAvailable(platform, agentVersion)
+    ? [...core, { ...PASTE_TOOL }]
+    : core;
+  if (!uiaToolsAvailable(platform, agentVersion)) return withPaste;
+  return [...withPaste, ...UIA_TOOLS.map((t) => ({ ...t }))];
 }
 
 /** Drop every screenshot currently in the input — call right BEFORE pushing a
@@ -1063,6 +1175,25 @@ export async function runComputerAgentSession(
   let deadline = Date.now() + (input.deadlineMs ?? DEADLINE_MS);
   const started = Date.now();
   let steps = 0;
+  // ── Ticket f2bcfdd4 (2026-11-07): THE RUN NONCE ────────────────────────────
+  // A calling lane dispatched four computer_task runs and could not tell a
+  // CURRENT observation from a stale one: two returned no report at all, one
+  // returned text that provably belonged to a PRIOR run's screen state, and one
+  // executed its script without the output ever being read. The common defect
+  // is that nothing in a computer_task result identified the RUN that produced
+  // it — `frameSeqs` are session-scoped (every run starts at 1) and the report
+  // is model narration, so "is this the screen I asked for?" was unanswerable.
+  //
+  // The nonce is minted ONCE here, before any capture or dispatch, and is
+  // stamped onto (a) every frame's provenance, (b) the result envelope, and
+  // (c) the tool-result header the calling model reads. A caller that printed a
+  // per-run marker of its own — or that simply compares the nonce across two
+  // dispatches — can now reject a report that belongs to another run by
+  // inspection, instead of inferring it from content.
+  //
+  // Deliberately the harness clock + randomness, never the device's: a device
+  // replaying a cached frame must not be able to forge a matching nonce.
+  const runNonce = `ct_${randomBytes(8).toString('hex')}`;
 
   // Ticket 8fe9429c (2026-09-25): a delegated read-only worker's session runs
   // CAMERA-ONLY — every synthetic-input action (click/type/key/scroll/open/
@@ -1130,6 +1261,7 @@ export async function runComputerAgentSession(
       finalResponse: notice,
       elapsed: Date.now() - started,
       steps: 0,
+      runNonce,
       localStatus: selection.status,
       capabilityNotice: notice,
       ...(selection.device ? { device: selection.device } : {}),
@@ -1143,6 +1275,7 @@ export async function runComputerAgentSession(
       finalResponse: notice,
       elapsed: Date.now() - started,
       steps: 0,
+      runNonce,
       localStatus: selection.status,
       capabilityNotice: notice,
       ...(selection.device ? { device: selection.device } : {}),
@@ -1185,6 +1318,7 @@ export async function runComputerAgentSession(
       finalResponse: notice,
       elapsed: Date.now() - started,
       steps: 0,
+      runNonce,
       localStatus: selection.status,
       capabilityNotice: notice,
       ...(selection.device ? { device: selection.device } : {}),
@@ -1239,6 +1373,7 @@ export async function runComputerAgentSession(
       finalResponse: notice,
       elapsed: Date.now() - started,
       steps: 0,
+      runNonce,
       localStatus: selection.status,
       capabilityNotice: notice,
       ...(selection.device ? { device: selection.device } : {}),
@@ -1304,6 +1439,26 @@ export async function runComputerAgentSession(
     let freeWaitsLeft = MAX_FREE_WAITS;
     let leakRetried = false;
     let identicalShotRun = 0;
+    // Ticket f2bcfdd4 — FINAL-FRAME COVERAGE tracking. `unframedDispatch` records
+    // that the run's LAST device dispatch produced no pixels even though it was
+    // expected to. That is the unobserved-output class this ticket is about (a
+    // follow-up screenshot that failed, a window the sub-agent closed mid-action)
+    // and the ONLY case that earns an extra capture at the end.
+    //
+    // `uia_tree` is excluded on purpose: it is a TEXT observation by design
+    // ("uia_tree observation reaches the model as TEXT (no screenshot
+    // round-trip)" — computer-uia.test.ts), so its absence of pixels is the
+    // contract, not an unobserved screen.
+    let unframedDispatch = false;
+    // Ticket f2bcfdd4 (adversarial review A4): what the LAST dispatch did and
+    // what it changed about the frontmost window. Feeds finalFrameClaim so the
+    // end-of-run report cannot claim to have observed output it never saw.
+    let lastDispatch: LastDispatchFacts = {
+      actionName: null,
+      previousFrontmostApp: null,
+      frontmostApp: null,
+      mutatingInput: false,
+    };
     const counters: ComputerHarnessCounters = {
       refusedRepeats: 0,
       noChangeStrikes: 0,
@@ -1346,6 +1501,9 @@ export async function runComputerAgentSession(
       lastFrameCapturedAt = new Date().toISOString();
       o.frame = {
         seq: frameSeq,
+        // Ticket f2bcfdd4: the producing RUN, so a frame can never be mistaken
+        // for another run's (seq is session-scoped and restarts at 1).
+        runNonce,
         // The HARNESS clock, deliberately: a device with a wrong wall clock (or
         // one replaying a cached frame) must not be able to falsify freshness.
         capturedAt: lastFrameCapturedAt,
@@ -1372,6 +1530,10 @@ export async function runComputerAgentSession(
         ...o,
         frame: {
           seq: base?.seq ?? 0,
+          // Ticket f2bcfdd4: a replay still belongs to the run that CAPTURED
+          // it — the nonce rides the frame through every re-serve so a caller
+          // can tell "this run's older frame" from "another run's frame".
+          runNonce: base?.runNonce ?? runNonce,
           capturedAt,
           deviceId: base?.deviceId ?? drivenDeviceId ?? null,
           device: base?.device ?? selection.device ?? null,
@@ -1396,6 +1558,7 @@ export async function runComputerAgentSession(
         finalResponse: notice,
         elapsed: Date.now() - started,
         steps: 0,
+        runNonce,
         localStatus: selection.status,
         // Ticket 2d461d80 (adversarial review A1): a device WAS selected on
         // this path, so the platform must ride it — without this the header
@@ -1425,6 +1588,7 @@ export async function runComputerAgentSession(
         finalResponse: notice,
         elapsed: Date.now() - started,
         steps: 0,
+        runNonce,
         localStatus: selection.status,
         // Ticket 2d461d80 (adversarial review A1): see the sibling path above —
         // the selected device's platform must ride this shape too.
@@ -1580,6 +1744,23 @@ export async function runComputerAgentSession(
 
         let terminal = false;
         for (const call of result.functionCalls) {
+          // Ticket f2bcfdd4 (adversarial review A5): the deadline was checked
+          // only at the TOP of the step loop, so one vision response carrying N
+          // actions could run N driver timeouts past it. With the 60 s wrap-up
+          // that put the worst case above the 900 s hard tool timeout, where the
+          // run is killed mid-flight with no report at all — the ticket's own
+          // failure #1. Re-check here so a step can never overshoot by more than
+          // ONE action, and stop cleanly (the outer loop then wraps up normally)
+          // instead of being killed.
+          if (Date.now() > deadline) {
+            sendEvent("progress", {
+              message: "Time budget reached mid-step — wrapping up.",
+            });
+            logger.warn(
+              `computer loop: deadline reached inside the action loop (step ${steps}, action ${call.name}) — returning to the step loop to wrap up (ticket f2bcfdd4)`,
+            );
+            break;
+          }
           let args: Record<string, any> = {};
           try {
             args = JSON.parse(call.arguments || "{}");
@@ -1625,6 +1806,32 @@ export async function runComputerAgentSession(
             reasoning:
               typeof args.reasoning === "string" ? args.reasoning : undefined,
           };
+
+          // Ticket 8f173260: a LONG `type` on a paste-capable device becomes a
+          // paste — the model's verb choice must never be able to turn a
+          // working script into a silent no-op. Runs BEFORE every gate below
+          // (observe-only, signature, dispatch) so all of them see the action
+          // that will actually be dispatched. Kill switch (review finding):
+          // COMPUTER_TYPE_TO_PASTE_DISABLED=1 leaves `paste` offered but never
+          // forces it — some targets reject clipboard paste, and there the
+          // model must be able to choose `type` itself.
+          const rerouted = rerouteLongTypeToPaste(
+            action,
+            !observeOnly &&
+              !typeToPasteRerouteDisabled() &&
+              pasteToolsAvailable(selection.platform, selection.agentVersion),
+          );
+          if (rerouted.rerouted) {
+            // Replace the WHOLE action (review finding): copying fields one by
+            // one silently drops anything the pure helper might add later.
+            Object.assign(action, rerouted.action);
+            logger.info(
+              `computer loop: rerouted a ${String(action.text ?? "").length}-char type → paste (step ${steps}, ticket 8f173260)`,
+            );
+            sendEvent("progress", {
+              message: `Long text detected — delivered by paste instead of typing (${String(action.text ?? "").length} chars)`,
+            });
+          }
 
           if (action.name === "done") {
             finalText = (action.message || "").trim() || "Done.";
@@ -1737,7 +1944,56 @@ export async function runComputerAgentSession(
             continue;
           }
 
+          // Ticket 8f173260 — THE PLATFORM/VERSION GATE FOR `paste`. The tool is only
+          // OFFERED to a Windows agent at ≥0.9.2, but the tool list is a hint,
+          // not a boundary: the model can emit an off-list call. The broker's
+          // own gate is VERSION-only, and the macOS agent's version (0.9.25)
+          // clears a 0.9.2 floor — so without this check an off-list `paste` in
+          // a Mac session would reach the device and fail as "Unknown method"
+          // after a broker round-trip (review finding, 2026-11-08). Refuse it
+          // HERE, fast and honestly, and tell the model what to use instead.
+          if (action.name === "paste" && !pasteToolsAvailable(selection.platform, selection.agentVersion)) {
+            logger.warn(
+              `computer loop: refused paste — device ${drivenDeviceId} is ${selection.platform ?? 'unknown'} v${selection.agentVersion ?? '?'} (needs windows ≥${PASTE_DISPATCH_MIN_AGENT_VERSION}); step ${steps} (ticket 8f173260)`,
+            );
+            inputItems.push({
+              type: "function_call",
+              call_id: call.callId,
+              name: call.name,
+              arguments: call.arguments,
+            });
+            inputItems.push({
+              type: "function_call_output",
+              call_id: call.callId,
+              output: JSON.stringify({
+                ok: false,
+                error: `paste is not available on this device (${selection.platform ?? 'unknown platform'}, agent ${selection.agentVersion ?? 'unknown'}; paste needs Windows agent ${PASTE_DISPATCH_MIN_AGENT_VERSION}+). Use type instead — for a long string, split it into shorter type calls.`,
+              }),
+            });
+            continue;
+          }
+
+          // Ticket f2bcfdd4 (adversarial review A4): `mutatingInput` is hoisted
+          // here because the end-of-run honesty test needs it alongside the
+          // frontmost-app trace — see finalFrameClaim in final-frame-claim.ts.
+          const mutatingInput =
+            action.name === "click" ||
+            action.name === "type" ||
+            action.name === "key" ||
+            action.name === "paste" ||
+            action.name === "scroll";
+          const prevFrontmost = lastFrontmost;
           const obs = stampFrame(await driver.execute(action));
+          lastDispatch = {
+            actionName: action.name,
+            previousFrontmostApp: prevFrontmost ?? null,
+            frontmostApp: obs.frontmostApp ?? null,
+            mutatingInput,
+          };
+          // Ticket f2bcfdd4: does this run's LAST dispatch leave pixels the
+          // caller can read? Only actions that are supposed to return a frame
+          // can be "unframed" (see the uia_tree note above).
+          if (action.name !== "uia_tree") unframedDispatch = !obs.frame?.seq;
 
           // cu-diag fix #1: focus split — the frontmost window is on a display
           // this frame does not show (agent ≥ 0.6.1 reports both ids).
@@ -1779,11 +2035,8 @@ export async function runComputerAgentSession(
           // end the task LOUDLY instead of burning the whole step budget in
           // a silent retry loop (the 2026-09-21 incident: 12 steps, zero
           // mutations, no signal — twice, on two independent lanes).
-          const mutatingInput =
-            action.name === "click" ||
-            action.name === "type" ||
-            action.name === "key" ||
-            action.name === "scroll";
+          // f2bcfdd4: `mutatingInput` is declared ONCE above, next to the
+          // dispatch, so the watchdogs and the end-of-run claim share it.
           // 6f4f8b36: hoist the grade — both watchdogs grade the same frame.
           // cu-diag fix #4: the grade is the DECODED readability metric (dark
           // Terminal = readable, so byte-identity dead-input detection stays
@@ -2003,6 +2256,13 @@ export async function runComputerAgentSession(
                 let landed = false;
                 try {
                   r = stampFrame(await driver.execute({ name: "key", key: leg.key, modifiers: [...leg.modifiers], reasoning: "harness positive-control probe" }));
+                  // Ticket f2bcfdd4 (review finding): the PROBE legs dispatch
+                  // input too, and a probe whose own capture fails leaves the
+                  // run's newest frame older than its last device interaction.
+                  // Without this, `unframedDispatch` keeps its pre-probe value
+                  // and the coverage check would claim `ok:true` for a frame the
+                  // probe already superseded — the same unobserved-output class.
+                  if (!r?.frame?.seq) unframedDispatch = true;
                   dispatched = true;
                   landed = !!r && r.ok !== false;
                 } catch (e: any) {
@@ -2060,6 +2320,10 @@ export async function runComputerAgentSession(
                 }
               }
               const p2 = stampFrame(await driver.execute({ name: "key", key: "escape", reasoning: "harness probe cleanup" }));
+              // Ticket f2bcfdd4 (review finding): this is the LAST input the
+              // harness sends on the probe path, so a frame-less cleanup leaves
+              // the run's newest frame older than its last device interaction.
+              if (!p2?.frame?.seq) unframedDispatch = true;
               // ── Ticket a7f604ab: NEVER rewind silently ──────────────────
               // The pre-fix line was
               //   probeFrame = (p2.ok && p2.screenshotBase64) ? p2
@@ -2129,6 +2393,16 @@ export async function runComputerAgentSession(
                 ) {
                   try {
                     const back = stampFrame(await driver.execute({ name: "key", key: PROBE_LEGS[1].key, modifiers: [...PROBE_LEGS[1].modifiers], reasoning: "harness probe restore" }));
+                    // Ticket f2bcfdd4 (adversarial review B-1): this restore is
+                    // dispatched AFTER the Escape cleanup above, so it — not the
+                    // cleanup — is the LAST input the harness sends on this
+                    // branch. Without this guard a landed restore whose capture
+                    // failed leaves `unframedDispatch` holding the cleanup's
+                    // false, `covered` computes true, and the result reports
+                    // `finalFrame.ok:true` for a frame that predates the run's
+                    // real last input — precisely the unobserved-output class
+                    // this field exists to name. Mirrors the :2116 cleanup guard.
+                    if (!back?.frame?.seq) unframedDispatch = true;
                     if (back?.screenshotBase64) {
                       lastLegObs = back;
                       // Ticket a7f604ab: this IS a fresh capture (stampFrame just
@@ -2139,6 +2413,12 @@ export async function runComputerAgentSession(
                       probeFrameIsReplay = back.frame?.replay === true;
                     }
                   } catch (e: any) {
+                    // Ticket f2bcfdd4 (adversarial review B-1): a THROWN restore
+                    // is an input the device may have received with no pixels
+                    // read back at all — the strongest form of "unobserved".
+                    // Leaving `unframedDispatch` untouched here would let the
+                    // same over-claim through on the error path.
+                    unframedDispatch = true;
                     logger.warn(`computer loop: harness probe focus-restore failed to dispatch: ${e?.message || e}`);
                   }
                 }
@@ -2459,10 +2739,88 @@ export async function runComputerAgentSession(
 
     sendEvent("chunk", { content: finalText });
     counters.inputProven = inputProven;
+    // ── Ticket f2bcfdd4: THE FINAL-FRAME GUARANTEE ───────────────────────────
+    // The reported failure #3: "the sub-agent closed the target window
+    // (Ctrl+Shift+K / Alt+F4) before the frame was ever observed (screen
+    // changed 15.9% — script executed, output never read)". Whether the LAST
+    // state this run produced was ever captured is the question the caller
+    // could not answer, so the result must answer it.
+    //
+    // Deliberately NOT an unconditional extra capture: the loop already chains a
+    // screenshot after every dispatched action, so on the healthy path the run
+    // already holds a frame of its final state and a second dispatch would be a
+    // pure device round-trip per run (and would rewrite the dispatch sequence
+    // three shipped suites pin). The guarantee is therefore about COVERAGE —
+    // "is the newest frame after the last input?" — and a capture is taken only
+    // when the answer is NO, which is precisely the unobserved-output class.
+    //
+    // Bounded and best-effort: a failure is recorded (`ok:false`) and never
+    // turns a completed task into a failed one.
+    let finalFrame: { capturedAt: string; seq: number; ok: boolean; afterLastAction: boolean; outputObserved?: boolean; caveat?: string; error?: string } | null = null;
+    const haveFrame = newestFrameSeq > 0 && !!lastFrameCapturedAt;
+    // Ticket f2bcfdd4 (adversarial review A4): the decision lives in the pure
+    // leaf final-frame-claim.ts so it is provable by running it, not by
+    // grepping this file. `covered` used to be `haveFrame && !unframedDispatch`
+    // and then hardcoded `afterLastAction: true` — which was TRUE for a run
+    // whose last input closed the target window (the driver returns a frame of
+    // whatever is on screen afterwards). It now also asks whether the trace
+    // says the target went away, and says so instead of claiming the output.
+    const claim = finalFrameClaim({ haveFrame, unframedDispatch, lastDispatch });
+    if (claim.kind === "covered") {
+      // Finding F1: the record is BUILT BY THE LEAF. The loop used to re-type
+      // the leaf's verdict by hand at this site, and the review proved that
+      // hand-retyped line could be swapped for a hardcoded one — restoring the
+      // exact over-claim the leaf exists to prevent — while all 39 tests
+      // stayed green. A tested verdict re-typed by its caller is not pinned;
+      // now there is no field here to disagree with. (The wiring test in
+      // final-frame-claim.f2bcfdd4.test.ts pins that this site holds no
+      // restated verdict.)
+      finalFrame = finalFrameRecord(claim, {
+        capturedAt: lastFrameCapturedAt!,
+        seq: newestFrameSeq,
+      });
+    } else if (claim.kind === "capture-needed") {
+      // The screen this run left was never captured — capture it now, while the
+      // device lock is still held.
+      try {
+        const last = stampFrame(await driver.execute({ name: "screenshot" }));
+        if (last?.screenshotBase64) {
+          // Finding F2: this frame postdates an action that returned no pixels
+          // of its own, so its OUTPUT was never observed — say so rather than
+          // leaving the field absent (absence read as "not determined"
+          // and rendered the plain `final frame: captured` line).
+          finalFrame = capturedAfterActionRecord({
+            capturedAt: last.frame?.capturedAt ?? new Date().toISOString(),
+            seq: last.frame?.seq ?? newestFrameSeq,
+          });
+          sendEvent("computer-observation", screenshotFrame(last, true));
+        } else {
+          finalFrame = {
+            capturedAt: new Date().toISOString(),
+            seq: newestFrameSeq,
+            ok: false,
+            afterLastAction: false,
+            error: last?.error || "no frame returned",
+          };
+        }
+      } catch (e: any) {
+        finalFrame = {
+          capturedAt: new Date().toISOString(),
+          seq: newestFrameSeq,
+          ok: false,
+          afterLastAction: false,
+          error: e?.message || String(e),
+        };
+        logger.warn(`computer loop: final-frame capture failed (ticket f2bcfdd4) — ${e?.message || e}`);
+      }
+    }
     return {
       finalResponse: finalText,
       elapsed: Date.now() - started,
       steps,
+      // Ticket f2bcfdd4: the run identity rides the envelope so the caller can
+      // prove which dispatch this report belongs to.
+      runNonce,
       localStatus: selection.status,
       ...(selection.device ? { device: selection.device } : {}),
       ...selectionDeviceFlags(),
@@ -2488,7 +2846,12 @@ export async function runComputerAgentSession(
         platform: selection.platform ?? null,
         /** ISO timestamp of the newest capture this session (null when none). */
         lastCapturedAt: lastFrameCapturedAt,
+        /** Ticket f2bcfdd4: the nonce of the run that produced these frames. */
+        runNonce,
       },
+      // Ticket f2bcfdd4: the guaranteed end-of-run capture, so the screen the
+      // caller most needs to read is always the one recorded LAST.
+      ...(finalFrame ? { finalFrame } : {}),
     };
   } finally {
     // Always drop the per-device lock — the compare-and-delete release makes a

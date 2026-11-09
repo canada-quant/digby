@@ -6,10 +6,19 @@ jest.mock('../../config/redis', () => ({ __esModule: true, default: {} }));
 
 const mockFindUnique = jest.fn();
 const mockUpdate = jest.fn();
+// Goal 6c5459d9: adminSetUserRole's DEMOTION path now asks how many admins would
+// remain (the last-admin guard), so the mock needs that read. Default = one other
+// admin exists, i.e. the demotion is allowed; a test that wants the refusal sets
+// it to [].
+const mockFindMany: jest.Mock = jest.fn(async () => [{ id: 'u-other-admin' }]);
 jest.mock('../../config/database', () => ({
   __esModule: true,
   default: {
-    user: { findUnique: (...a: any[]) => mockFindUnique(...a), update: (...a: any[]) => mockUpdate(...a) },
+    user: {
+      findUnique: (...a: any[]) => mockFindUnique(...a),
+      update: (...a: any[]) => mockUpdate(...a),
+      findMany: (...a: any[]) => mockFindMany(...a),
+    },
   },
 }));
 
@@ -77,7 +86,7 @@ const MORTAL = { id: 'u-user', role: 'USER', email: 'user@digby.ai' };
 const target = (over: Record<string, unknown> = {}) => ({ id: 'u-t', email: 't@digby.ai', role: 'USER', isChild: false, ...over });
 
 describe('adminSetUserRole', () => {
-  beforeEach(() => { mockFindUnique.mockReset(); mockUpdate.mockReset(); });
+  beforeEach(() => { mockFindUnique.mockReset(); mockUpdate.mockReset(); mockFindMany.mockReset(); mockFindMany.mockResolvedValue([{ id: 'u-other-admin' }]); });
 
   it('promotes a user to admin', async () => {
     mockFindUnique.mockResolvedValue(target());
@@ -96,6 +105,28 @@ describe('adminSetUserRole', () => {
     await controller.adminSetUserRole(mkReq(ADMIN, 'u-t', 'USER'), res);
     expect(res.statusCode).toBe(200);
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: { role: 'USER' } }));
+  });
+
+  // Goal 6c5459d9: demotion is the OTHER road to an instance with no
+  // administrator. Deactivation refuses to switch the last admin off; without
+  // this the identical end state was reachable by demoting it instead.
+  it('REFUSES to demote the last remaining admin (409) and writes nothing', async () => {
+    mockFindUnique.mockResolvedValue(target({ role: 'ADMIN' }));
+    mockFindMany.mockResolvedValueOnce([]); // nobody else can administer
+    const res = mkRes();
+    await controller.adminSetUserRole(mkReq(ADMIN, 'u-t', 'USER'), res);
+    expect(res.statusCode).toBe(409);
+    expect(res.body.outcome).toBe('last_admin');
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it('a NON-admin row is never last-admin-gated on demotion', async () => {
+    mockFindUnique.mockResolvedValue(target({ role: 'USER' }));
+    const res = mkRes();
+    await controller.adminSetUserRole(mkReq(ADMIN, 'u-t', 'USER'), res);
+    // Same role → early success return; no admin count taken.
+    expect(res.statusCode).toBe(200);
+    expect(mockFindMany).not.toHaveBeenCalled();
   });
 
   it('refuses a non-admin caller', async () => {

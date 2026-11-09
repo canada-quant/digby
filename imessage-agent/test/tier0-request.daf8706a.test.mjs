@@ -191,13 +191,27 @@ test('daf8706a: the dispatch latch treats never-requested as a permission negati
   // post-update preflight owns grant-loss detection (c44b19e9) — a
   // first-ever ungranted Mac must not file a spurious TCC regression
   // (the 0.9.8 lesson).
+  //
+  // 58394975: the arm itself moved into permissions.ts (calendarAdvertForResult,
+  // unit-tested behaviourally in permissions-calendar.1ea9a120) so the
+  // zero-calendar case could heal a stale false. The invariant is unchanged,
+  // so assert it at the mapper's own contract: tier 0 still maps to a
+  // permission NEGATIVE, and the dispatch still never convicts a TCC
+  // regression from it.
   const caseBody = indexSrc.slice(
     indexSrc.indexOf("case 'calendar_list_events':"),
     indexSrc.indexOf('// ── Browser automation'),
   );
-  assert.match(caseBody, /result\.unavailable\?\.reason === 'calendar-never-requested'/, 'the latch feeds on tier 0');
-  const neverFeed = caseBody.slice(caseBody.indexOf("'calendar-never-requested'"));
-  assert.doesNotMatch(neverFeed, /noteTccDenial\(\{ kind: 'calendar-denied' \}\)\s*;\s*\n\s*\}/, 'no noteTccDenial is fed from the tier-0 arm');
+  // The latch is fed from the mapper's verdict — one feed, guarded for null.
+  assert.match(caseBody, /calendarAdvertForResult\(result\)/, 'the latch verdict comes from the tested mapper');
+  assert.match(caseBody, /if \(advert !== null\) noteCalendarRead\(advert\);/, 'the case only feeds when the mapper has an opinion');
+  // The tier-0 negative itself lives in permissions.ts now.
+  const permSrc = read('permissions.ts');
+  assert.match(
+    permSrc,
+    /case 'calendar-never-requested':\s*\n\s*return false;/,
+    'tier 0 is still a permission negative (never-requested ⇒ false)',
+  );
   // The ONLY noteTccDenial calendar feed remains the tier-2 denial (c44b19e9).
   const feeds = [...caseBody.matchAll(/noteTccDenial\(\{ kind: 'calendar-denied' \}\)/g)].length;
   assert.equal(feeds, 1, 'exactly one watchdog feed (the classified tier-2 denial)');

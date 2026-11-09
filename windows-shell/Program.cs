@@ -23,7 +23,17 @@ internal static class Program
     internal static readonly int ActivateMessage =
         NativeMethods.RegisterWindowMessage("Digby.Shell.Activate");
 
-    /// <summary>Shell version (AssemblyVersion 1.0.0 → "1.0.0"), used by the bridge flag.</summary>
+    /// <summary>
+    /// Shell version, read from the ASSEMBLY version ("1.0.5" → "1.0.5") —
+    /// the ONE source every surface reports: the bridge flag, the update
+    /// prompt, and the "you are up to date" dialog.
+    ///
+    /// f521eca9 (2026-11-09): never hardcode this. The csproj once pinned
+    /// &lt;AssemblyVersion&gt;/&lt;FileVersion&gt; at a literal 1.0.2.0 while
+    /// &lt;Version&gt; moved to 1.0.4, so a correct 1.0.4 install launched
+    /// saying "you have 1.0.2" and offered 1.0.4 forever. Both stamps are now
+    /// derived by the SDK from &lt;Version&gt; — bump ONLY &lt;Version&gt;.
+    /// </summary>
     internal static string AppVersion =>
         typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
 

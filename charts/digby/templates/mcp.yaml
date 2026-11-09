@@ -1,0 +1,131 @@
+{{/*
+MCP sidecars — one Deployment+Service per enabled connector.
+
+Each is an internal-only HTTP service on the cluster network. Nothing here is
+exposed; Caddy does not route to them. They run with the chart's default-deny
+egress policy, which is correct for an air-gapped install: a connector that
+needs to reach a vendor API will not work until the operator opens that egress
+deliberately, and that is the intended posture rather than a defect.
+*/}}
+{{- $fullname := include "digby.fullname" . -}}
+{{- $svcAccount := include "digby.serviceAccountName" . -}}
+{{- $connectors := dict
+  "google"  (dict "image" .Values.images.googleMcp  "port" 8811)
+  "github"  (dict "image" .Values.images.githubMcp  "port" 8812)
+  "x"       (dict "image" .Values.images.xMcp       "port" 8813)
+  "slack"   (dict "image" .Values.images.slackMcp   "port" 8814)
+  "asana"   (dict "image" .Values.images.asanaMcp   "port" 8815)
+  "discord" (dict "image" .Values.images.discordMcp "port" 8816)
+-}}
+{{- range $name, $cfg := $connectors }}
+{{- if index $.Values.mcp.connectors $name }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-{{ $name }}-mcp
+  labels:
+    {{- include "digby.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: mcp-{{ $name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "digby.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: mcp-{{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "digby.selectorLabels" $ | nindent 8 }}
+        app.kubernetes.io/component: mcp-{{ $name }}
+    spec:
+      serviceAccountName: {{ $svcAccount }}
+      containers:
+        - name: {{ $name }}-mcp
+          image: {{ include "digby.image" (dict "image" $cfg.image "name" (printf "%sMcp" $name) "root" $) }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          ports:
+            - containerPort: {{ $cfg.port }}
+              name: http
+          envFrom:
+            - secretRef:
+                name: {{ $.Values.backend.existingEnvSecret }}
+                optional: true
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-{{ $name }}-mcp
+  labels: {{- include "digby.labels" $ | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ $cfg.port }}
+      targetPort: http
+      name: http
+  selector:
+    {{- include "digby.selectorLabels" $ | nindent 4 }}
+    app.kubernetes.io/component: mcp-{{ $name }}
+{{- end }}
+{{- end }}
+{{- if .Values.browserService.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-browser-service
+  labels:
+    {{- include "digby.labels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-service
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "digby.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: browser-service
+  template:
+    metadata:
+      labels:
+        {{- include "digby.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: browser-service
+    spec:
+      serviceAccountName: {{ $svcAccount }}
+      containers:
+        - name: browser-service
+          image: {{ include "digby.image" (dict "image" .Values.images.browserService "name" "browserService" "root" $) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          ports:
+            - containerPort: 3001
+              name: http
+          # Playwright needs a shared-memory device; without it Chromium crashes
+          # on the first page load under a default pod memory cgroup.
+          volumeMounts:
+            - { name: dshm, mountPath: /dev/shm }
+            - { name: browser-contexts, mountPath: /app/browser-contexts }
+          resources: {{- toYaml .Values.browserService.resources | nindent 12 }}
+      volumes:
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 1Gi }
+        - name: browser-contexts
+          persistentVolumeClaim: { claimName: {{ $fullname }}-browser-contexts }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-browser-service
+  labels: {{- include "digby.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: 3001
+      targetPort: http
+      name: http
+  selector:
+    {{- include "digby.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: browser-service
+{{- end }}

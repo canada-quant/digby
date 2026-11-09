@@ -13,9 +13,17 @@
     <RootNamespace>Digby.Shell</RootNamespace>
     <AssemblyName>Digby.Shell</AssemblyName>
 
-    <Version>1.0.2</Version>
-    <AssemblyVersion>1.0.2.0</AssemblyVersion>
-    <FileVersion>1.0.2.0</FileVersion>
+    <!-- f521eca9 (2026-11-09): do NOT hardcode AssemblyVersion / FileVersion
+         here. They were pinned at 1.0.2.0 while <Version> moved 1.0.3 → 1.0.4,
+         and Program.AppVersion reads the ASSEMBLY version — so a correctly
+         installed 1.0.4 (Windows Uninstall Programs said 1.0.4, and the exe's
+         file version said 1.0.2.0) reported "you have 1.0.2" and prompted to
+         download 1.0.4 forever. Leave both unset: the SDK derives them from
+         <Version> (prerelease suffix stripped), so the file version, the
+         assembly version, the runtime-reported version and the update gate are
+         the SAME number by construction. Bump ONLY <Version>.
+         Pinned by frontend/app/windows-version-source.f521eca9.test.ts. -->
+    <Version>1.0.5</Version>
     <Product>Digby</Product>
     <Description>Digby for Windows — the desktop shell around digby.ai</Description>
 

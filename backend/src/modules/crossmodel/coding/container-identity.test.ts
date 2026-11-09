@@ -311,13 +311,38 @@ describe('ticket 9a391db3 — what a swap actually takes (the /tmp-installed too
 
     test('REPLAY d9ed0c1f: the MID-RUN "this command did not run" note carries the same SSH truth (a lane can meet either one)', async () => {
       const svc = await fs.readFile(path.join(__dirname, 'container.service.ts'), 'utf8');
-      const addendum = svc.split('\n').find((l) => l.includes('THIS COMMAND DID NOT RUN')) || '';
-      expect(addendum).toBeTruthy();
-      expect(addendum).toContain('/tmp/.ssh');
-      expect(addendum).toContain('d9ed0c1f');
-      expect(addendum).toMatch(/NEVER disable host-key checking/i);
-      expect(addendum).toContain('.digby/secrets/');
-      expect(addendum).toContain('run-on-box.sh');
+      // The note is no longer ONE literal (ticket d9dc0145): a STOPPED container
+      // is revived by `docker start` and KEEPS its writable layer, so claiming an
+      // SSH loss there would be false — and would send a lane to re-add a key
+      // that never left disk. The note therefore branches, and the SSH-loss truth
+      // belongs to the REMOVED branch. Scope the pin to the addendum FUNCTION so
+      // it still proves the caller-visible note carries the truth, without
+      // forbidding the honest split.
+      const start = svc.indexOf('function addendumForGoneContainer');
+      expect(start).toBeGreaterThan(-1);
+      const rest = svc.slice(start);
+      // The boundary must match `export async function` too: the addendum is
+      // followed by `export function buildOrphanReapScript`, so a `'\nfunction '`
+      // search returns -1 and the "function-scoped" slice silently becomes
+      // everything to EOF (review finding 2, ticket d9dc0145) — the pin would
+      // then pass on ANY branch's text, which is exactly what it must not do.
+      const boundary = /\n(?:export )?(?:async )?function /.exec(rest.slice(1));
+      const end = boundary ? boundary.index + 1 : -1;
+      expect(end).toBeGreaterThan(-1); // the scope really was found
+      const fn = rest.slice(0, end);
+      expect(fn).toContain('THIS COMMAND DID NOT RUN');
+      // The REMOVAL branch must carry the SSH truth in full.
+      expect(fn).toContain('/tmp/.ssh');
+      expect(fn).toContain('d9ed0c1f');
+      expect(fn).toMatch(/NEVER disable host-key checking/i);
+      expect(fn).toContain('.digby/secrets/');
+      expect(fn).toContain('run-on-box.sh');
+      // …and the STOPPED branch must NOT assert that loss (the d9dc0145 half):
+      // both branches live in this one function, so the truth above cannot be
+      // satisfied by the stopped text alone.
+      expect(fn).toContain('stoppedInPlace');
+      expect(fn).toMatch(/What DID survive: the container's writable layer/);
+      expect(fn).toContain("ls -a /tmp/.ssh");
     });
 
     test('REPLAY d9ed0c1f: the harness doc stops claiming the durable $HOME survives a swap (refuted by 9a391db3)', async () => {

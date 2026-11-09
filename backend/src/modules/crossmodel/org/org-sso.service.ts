@@ -56,6 +56,8 @@ import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/app-error';
 import { encryptWith, decryptWith } from '../google/crypto';
 import { normalizeOrgRole, type OrgRoleName } from './org-access';
+import { recordAuditEvent } from './audit-log';
+import { assertSeatAvailable } from './licence.service';
 
 /**
  * `openid-client` v6 ships as ESM-ONLY (`"type": "module"`), so it cannot be
@@ -426,6 +428,23 @@ export async function resolveOrProvisionUser(input: {
     );
   }
 
+  // ENTERPRISE SEAT CAP (todo 0c7fedb5) — the SSO JIT door.
+  //
+  // THIS IS NOT THE LOGIN GATING THE FILE HEADER FORBIDS, and the difference is
+  // load-bearing: this path only runs for an address that has NO membership yet
+  // (a pre-existing Digby user is refused above with 409, and an existing member
+  // takes the `existingLink` path and never reaches here). So it refuses to ADD a
+  // NEW seat past the cap — exactly the "overage blocks the ADD" rule — and it can
+  // never lock an existing employee out. Their logins are untouched.
+  //
+  // The alternative (leave JIT ungated) makes the cap trivially walkable: an IdP
+  // provisioning every employee would mint free seats forever, and the licence
+  // would be decorative. A tenant at its cap must add seats before onboarding
+  // someone new, which is the same conversation the invite route forces.
+  //
+  // Placed BEFORE the transaction opens so a refusal leaves nothing half-created.
+  await assertSeatAvailable(provider.organizationId, { surface: 'sso.jit' });
+
   // Create the user, the membership and the link together: a user with no link
   // could never log in by SSO again, and a link with no user is a dangling FK.
   const created = await prisma.$transaction(async (tx) => {
@@ -475,6 +494,18 @@ export async function resolveOrProvisionUser(input: {
     organizationId: provider.organizationId,
     userId: created,
     role,
+  });
+  // A JIT account is created BY A LOGIN — no human clicked "invite". That makes
+  // it the one membership-creating path with no actor, so the ledger line is the
+  // only place a tenant can see it happen. `actorType: 'system'` says so
+  // explicitly rather than attributing it to the person who was provisioned.
+  await recordAuditEvent({
+    organizationId: provider.organizationId,
+    action: 'sso.jit.provisioned',
+    category: 'sso',
+    actor: { userId: null, type: 'system', label: provider.protocol },
+    target: { type: 'membership', id: created },
+    detail: { role, protocol: provider.protocol },
   });
 
   return { userId: created, created: true, role };

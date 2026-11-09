@@ -49,6 +49,7 @@
 import type { OrgRole } from '@prisma/client';
 import prisma from '../../../config/database';
 import { AppError } from '../../../middleware/app-error';
+import { recordAuthzRefusal } from './audit-log';
 
 /**
  * Every role the enum defines, in RANK ORDER (highest first). Kept as a runtime
@@ -121,7 +122,87 @@ export type OrgCapability =
    * provision accounts with it. Withholding minting from ADMIN keeps the
    * escalation chain broken at the same link the member routes break it.
    */
-  | 'scim:manage';
+  | 'scim:manage'
+  /**
+   * Read the tenant's AUDIT LEDGER (Phase 3 Enterprise audit-log export, todo
+   * 39002154).
+   *
+   * ADMIN and OWNER both hold it, and that is a deliberate departure from the
+   * OWNER-alone pattern `sso:manage` / `scim:manage` follow. Reading history is
+   * not a way to WIDEN access: an ADMIN who can read the ledger sees what already
+   * happened and gains no new power over the tenant. Withholding it would mean
+   * the person expected to investigate an incident (the admin on call) cannot see
+   * the evidence, which makes the feature useless to the team that needs it most.
+   *
+   * It is still NOT implied by `org:read`: a plain MEMBER must not enumerate the
+   * tenant's security history — the same privacy split as `member:read`.
+   */
+  | 'audit:read'
+  /**
+   * Configure the audit EXPORT CHANNEL and the retention policy (todo 39002154).
+   *
+   * OWNER ALONE, for the same reason as `sso:manage`: the sink's signing secret
+   * is where the tenant's security evidence is delivered, and retention decides
+   * how long evidence survives. An ADMIN who could point the sink at an endpoint
+   * they control would receive every security event of the tenant; one who could
+   * set retention to 1 day would erase the record of their own actions after 24
+   * hours. Both are ownership acts, not day-to-day operation.
+   */
+  | 'audit:manage'
+  /**
+   * See the tenant's installed licence: edition, seat count vs cap, expiry,
+   * support tier and which entitlements are active (todo 0c7fedb5).
+   *
+   * Held by OWNER, ADMIN and BILLING. Seats and support terms are commercial
+   * facts the person paying the invoice must be able to read — withholding them
+   * from BILLING would mean the accountant cannot see the contract they are
+   * being billed under. It grants no configuration power and exposes no secret:
+   * the token itself is never returned by this capability (see licence.routes.ts).
+   */
+  | 'licence:read'
+  /**
+   * Install, replace or remove the tenant's licence (todo 0c7fedb5).
+   *
+   * OWNER ALONE, following the `sso:manage` / `scim:manage` / `audit:manage`
+   * pattern, and for a sharper reason than any of them: installing a token
+   * changes which ENTERPRISE SURFACES the tenant may configure at all. An ADMIN
+   * who could swap the licence could also install one minted for a different
+   * tenant or silently downgrade the org's entitlements — actions that reach
+   * beyond day-to-day operation and bind the company commercially.
+   */
+  | 'licence:manage'
+  /**
+   * SEE the tenant's branding revisions and preview a candidate (todo 9a19e00a).
+   *
+   * Held by OWNER and ADMIN. A branding preview is a read of the tenant's own
+   * identity — it confers no power, and the person expected to sign off a rebrand
+   * needs to look at it before it goes live. Withheld from BILLING (money, not the
+   * company's visual identity) and from MEMBER (a preview of an unannounced
+   * rebrand is often commercially sensitive: the new company name, a new tagline,
+   * a merger that has not been announced).
+   */
+  | 'branding:read'
+  /**
+   * Create/update/activate/roll back/delete the tenant's branding (todo 9a19e00a).
+   *
+   * Held by OWNER **and ADMIN**, following `org:update` rather than
+   * `sso:manage`/`scim:manage`/`licence:manage`. The distinction is deliberate
+   * and is the whole reason those three are OWNER-alone: they widen WHO MAY GET
+   * IN (an IdP, a provisioning token, a seat cap). Branding widens nobody's
+   * access — it changes what the tenant looks like to the people already in it,
+   * which is the same class of power as `org:update` (rename the workspace, change
+   * its slug). An ADMIN trusted to rename the tenant and manage its roster is
+   * trusted to swap its logo; withholding that would just push every rebrand
+   * through the owner's calendar.
+   *
+   * The residual risk is real and is an audit problem, not a capability problem:
+   * an ADMIN can set a logo that impersonates another company, and the login
+   * surface is where credential phishing lands. So activation is a `critical`
+   * audit action (`branding.activated`) — the ledger names the actor and the
+   * asset sha256, which is what an incident review actually needs. See
+   * audit-log.ts.
+   */
+  | 'branding:manage';
 
 /**
  * The capability table — THE authority for this whole module family.
@@ -155,6 +236,18 @@ const CAPABILITIES: Record<OrgRoleName, ReadonlySet<OrgCapability>> = {
     'sso:manage',
     // OWNER alone may issue provisioning credentials — see `scim:manage`.
     'scim:manage',
+    // Reading history is not a power-widening act, so ADMIN shares it — but the
+    // export channel and the retention window stay OWNER-alone (`audit:manage`).
+    'audit:read',
+    'audit:manage',
+    // OWNER alone may install/replace the tenant's licence — see `licence:manage`.
+    'licence:read',
+    'licence:manage',
+    // White-label (9a19e00a) tracks `org:update`, not `licence:manage`: it
+    // widens nobody's access, it changes what the tenant looks like to people
+    // already inside it. Activation is `critical` in the audit ledger.
+    'branding:read',
+    'branding:manage',
   ]),
   ADMIN: new Set<OrgCapability>([
     'org:read',
@@ -168,8 +261,20 @@ const CAPABILITIES: Record<OrgRoleName, ReadonlySet<OrgCapability>> = {
     // NOT member:grant-senior: an ADMIN may reshuffle MEMBER/BILLING seats but
     // may not mint an OWNER (or a peer ADMIN) — that is how a single admin
     // account would otherwise escalate itself into ownership.
+    // Audit history IS readable: investigating an incident is an admin's job and
+    // reading what already happened confers no new access. The CHANNEL and the
+    // retention window (`audit:manage`) stay OWNER-alone.
+    'audit:read',
+    // Seats and expiry are visible (an admin needs to know when the tenant is
+    // near its cap); INSTALLING a licence is OWNER-alone (`licence:manage`).
+    'licence:read',
+    // An ADMIN may rename the workspace (org:update) and runs its roster, so it
+    // is already trusted with the tenant's identity — see `branding:manage` for
+    // why this does NOT follow the sso/scim/licence ownership pattern.
+    'branding:read',
+    'branding:manage',
   ]),
-  BILLING: new Set<OrgCapability>(['org:read', 'billing:read', 'billing:update']),
+  BILLING: new Set<OrgCapability>(['org:read', 'billing:read', 'billing:update', 'licence:read']),
   MEMBER: new Set<OrgCapability>(['org:read']),
 };
 
@@ -186,6 +291,12 @@ export const ORG_CAPABILITIES: readonly OrgCapability[] = [
   'member:grant-senior',
   'sso:manage',
   'scim:manage',
+  'audit:read',
+  'audit:manage',
+  'licence:read',
+  'licence:manage',
+  'branding:read',
+  'branding:manage',
 ];
 
 /** The capabilities of one role. Returns an empty set for an unknown value — deny by default. */
@@ -362,8 +473,34 @@ export async function requireOrgCapability(
   capability: OrgCapability,
 ): Promise<OrgMembership> {
   const membership = await resolveMembership(userId, orgId);
-  if (!membership) throw new AppError(404, 'Workspace not found');
+  if (!membership) {
+    // RECORDED, THEN REFUSED — the 404 posture is unchanged and must stay that
+    // way: the caller still learns nothing (the record is written for the org
+    // they CLAIMED, readable only by that org's owners). What changes is that the
+    // tenant now has a record that somebody probed them, which is the signal a
+    // security team actually wants and which a log line nobody retains loses.
+    //
+    // Recorded only on the FAILURE branches, so the hot success path pays no
+    // extra query. Both calls are best-effort by construction (see audit-log.ts:
+    // a ledger failure never fails the request).
+    await recordAuthzRefusal({
+      organizationId: orgId,
+      capability,
+      actorUserId: userId,
+      kind: 'tenant',
+    });
+    throw new AppError(404, 'Workspace not found');
+  }
   if (!roleCan(membership.role, capability)) {
+    // A member refused a capability: they already proved they belong, so this is
+    // the insubordination / compromised-account signal rather than a tenancy
+    // probe, and it carries the actor's real role via the membership above.
+    await recordAuthzRefusal({
+      organizationId: orgId,
+      capability,
+      actorUserId: userId,
+      kind: 'capability',
+    });
     throw new AppError(
       403,
       `Your ${orgRoleLabel(membership.role)} role in this workspace does not allow ${capability}`,

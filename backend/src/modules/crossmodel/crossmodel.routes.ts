@@ -30,6 +30,9 @@ import {
   convertToCodingSchema,
   cancelChatScheduleSchema,
   updateChatScheduleSchema,
+  adminListSecurityDenylistSchema,
+  adminCreateSecurityBanSchema,
+  adminRevokeSecurityBanSchema,
 } from './crossmodel.validation';
 import userMcpRoutes from './user-mcp/user-mcp.routes';
 import { resolveEntityRefHandler } from './entity-refs';
@@ -689,6 +692,40 @@ router.delete('/admin/users/:id', controller.adminDeleteUser);
  * Promote a user to admin or back to user (admin only; never yourself, never the owner, never a Digby Kids account).
  */
 router.patch('/admin/users/:id/role', controller.adminSetUserRole);
+
+/**
+ * PATCH /api/crossmodel/admin/users/:id/status  { isActive: boolean, reason?: string }
+ * Deactivate (revoke every session + stop live work) or reactivate an account.
+ * Admin only; self-deactivation allowed only while another admin remains.
+ */
+router.patch('/admin/users/:id/status', controller.adminSetUserStatus);
+
+/**
+ * POST /api/crossmodel/admin/users/:id/password  { password: string }
+ * Admin password reset: sets a new hash, signs the account out of every device.
+ */
+router.post('/admin/users/:id/password', controller.adminResetUserPassword);
+
+/**
+ * GET /api/crossmodel/admin/security/denylist?includeRevoked=true&limit=100
+ * List the instance's durable bans (live ones by default; lifted ones on request). Admin only.
+ */
+router.get('/admin/security/denylist', validate(adminListSecurityDenylistSchema), controller.adminListSecurityDenylist);
+
+/**
+ * POST /api/crossmodel/admin/security/denylist
+ * { subjectType: 'account'|'guest'|'email'|'ip'|'cidr', subjectValue, reason, permanent, expiresAt?, source? }
+ * Record a durable ban. `permanent` is REQUIRED (never inferred); a temporary ban without
+ * `expiresAt` is refused by the service. Admin only.
+ */
+router.post('/admin/security/denylist', validate(adminCreateSecurityBanSchema), controller.adminCreateSecurityBan);
+
+/**
+ * DELETE /api/crossmodel/admin/security/denylist/:id  { reason? }
+ * LIFT a ban — a soft revoke that keeps the row (with actor + reason) as history.
+ * A second lift is 409 already_revoked, never a silent success. Admin only.
+ */
+router.delete('/admin/security/denylist/:id', validate(adminRevokeSecurityBanSchema), controller.adminRevokeSecurityBan);
 
 /**
  * GET /api/crossmodel/admin/api-costs

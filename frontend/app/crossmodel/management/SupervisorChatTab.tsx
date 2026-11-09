@@ -965,7 +965,7 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
           the right-edge MessageNavigator tick rail (the main chat's
           jump-to-your-message control) overlays the scroller. */}
       <div className="relative flex flex-1 min-h-[160px] min-w-0 flex-col">
-      <div ref={threadRef} onScroll={onThreadScroll} className="flex-1 min-h-0 overflow-y-auto rounded-md border border-border bg-muted/20 px-3 py-3">
+      <div ref={threadRef} onScroll={onThreadScroll} className="flex-1 min-h-0 overflow-y-auto rounded-md border border-border bg-muted/20 px-3 py-3 scrollbar-stable">
         <div ref={threadContentRef}>
         {/* Defensive: only render when a usable cursor exists (an all-noise
             page CAN report hasMore with an empty messages window). */}
@@ -1127,7 +1127,7 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
               </span>
             </div>
             {running && liveParts.length > 0 && (
-              <div ref={liveScrollRef} className="mt-1.5 max-h-64 overflow-y-auto pr-1">
+              <div ref={liveScrollRef} className="mt-1.5 max-h-64 overflow-y-auto scrollbar-stable pr-1">
                 <AssistantParts parts={liveParts} />
               </div>
             )}

@@ -1,0 +1,68 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DigbyAutonomousRecoveryLifecycle",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:RebootInstances",
+        "ec2:StartInstances",
+        "ec2:StopInstances"
+      ],
+      "Resource": [
+        "arn:aws:ec2:ca-central-1:123456789012:instance/i-0123456789abcdef0",
+        "arn:aws:ec2:ca-central-1:123456789012:instance/i-0123456789abcdef0",
+        "arn:aws:ec2:ca-central-1:123456789012:instance/i-0123456789abcdef0"
+      ]
+    },
+    {
+      "Sid": "DigbyRecoveryDiagnosticsReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:GetConsoleOutput",
+        "ec2:DescribeInstanceStatus",
+        "ec2:DescribeInstances",
+        "ec2:DescribeVolumes",
+        "ec2:DescribeSnapshots",
+        "cloudwatch:DescribeAlarms",
+        "cloudwatch:GetMetricStatistics"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DigbyBackupVisibilityReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "backup:ListBackupVaults",
+        "backup:ListBackupPlans",
+        "backup:ListRecoveryPointsByBackupVault",
+        "backup:ListBackupJobs",
+        "rds:DescribeDBInstances",
+        "rds:DescribeDBSnapshots",
+        "rds:DescribeEventSubscriptions"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DigbyBackupBucketReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:GetBucketVersioning",
+        "s3:GetBucketEncryption",
+        "s3:GetBucketLifecycleConfiguration",
+        "s3:GetBucketPublicAccessBlock"
+      ],
+      "Resource": "arn:aws:s3:::digby-backups-prod"
+    },
+    {
+      "Sid": "DigbyBackupBucketObjectReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:GetObjectAttributes"
+      ],
+      "Resource": "arn:aws:s3:::digby-backups-prod/*"
+    }
+  ]
+}

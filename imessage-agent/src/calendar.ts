@@ -121,9 +121,13 @@ export interface CalendarEvent {
  *  binary, not toggling a row that does not exist;
  *  'calendar-unreachable' = EventKit/bridge failure we could not classify
  *  as a denial (timeout, unparseable output); 'no-calendar-account' =
- *  EventKit reports ZERO calendars — the Mac is not signed in to an
- *  Apple account (owner directive 2026-10-07: never let a signed-out Mac
- *  masquerade as an empty success). All keep `pane:'calendar'` so the
+ *  EventKit reports ZERO calendars. That count is NOT proof of a signed-out
+ *  Mac (58394975): an iCloud account with the Calendars switch OFF, or a Mac
+ *  with no account added, report zero too — and this script never inspects
+ *  EKEventStore.sources, so the two are indistinguishable here. What the
+ *  state DOES prove is that the auth gate above passed, i.e. the TCC grant is
+ *  present and only a calendar SOURCE is missing (see
+ *  permissions.calendarAdvertForResult). All keep `pane:'calendar'` so the
  *  backend can name the pane in its copy. */
 export type CalendarUnavailableReason =
   | 'calendar-denied'

@@ -1,0 +1,55 @@
+{{/*
+NetworkPolicy — the Kubernetes twin of the CI gate's `--internal` docker network.
+
+WHY THIS SHIPS
+  `imagePullPolicy: Never` stops the CLUSTER from pulling. It does not stop a
+  process inside a pod from calling out — a telemetry beacon, an MCP sidecar
+  reaching its vendor API, an upgrade check. On an air-gapped network those calls
+  do not fail fast; they hang until a timeout, which is a worse customer
+  experience than a refusal. Default-deny egress makes the air gap a property of
+  the deployment rather than a property of the network somebody promised.
+
+  This also makes the claim TRUE on every customer cluster, not just in our CI
+  gate: the gate proves our harness, this proves their install.
+*/}}
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "digby.fullname" . }}-default-deny-egress
+  labels: {{- include "digby.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "digby.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    {{- if .Values.networkPolicy.allowDns }}
+    # DNS stays open: without it the cluster's own service discovery breaks, and
+    # the gate's "resolution fails" assertion would be satisfied by an outage
+    # rather than by policy. Resolution succeeding is fine; connecting is not.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- if .Values.networkPolicy.allowSameNamespace }}
+    # In-namespace traffic only: postgres, redis, backend, relay, worker,
+    # frontend, caddy, MCP sidecars. No ipBlock, no external CIDR, ever.
+    - to:
+        - podSelector: {}
+    {{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "digby.serviceAccountName" . }}
+  labels: {{- include "digby.labels" . | nindent 4 }}
+{{- end }}

@@ -44,6 +44,9 @@ import { unwrapSerpJsonText, unwrapSerpLinks } from '../serp-redirects';
 import { storeFindings } from './coding-retrieval.service';
 import { runHelperSeatCompletion } from './helper-seat';
 import * as speech from '../speech';
+// Ticket 987774fa: the shared route-failure wording + escalation ladder. PURE
+// leaf (zero imports), so this adds no load-order risk to the pipe.
+import { YOUTUBE_ROUTE_FAILURE_CLAUSE, YOUTUBE_ESCALATION_LADDER } from './youtube-retrieval';
 
 const execFileAsync = promisify(execFile);
 
@@ -455,7 +458,13 @@ export async function runYoutubePipe(
   if (!good.length) {
     return {
       ok: false,
-      summary: `youtube_pipe could not get a transcript for any of the ${targets.length} video(s) (no captions${args.stt === false ? '' : ', the STT fallback was unavailable or failed'}, and the BrightData dataset fallback returned no transcript).`,
+      // The head is a RECEIPT ANCHOR (coding/run-receipts.ts WEB_PROBE_NOT_EXECUTED_RES
+      // matches 'youtube_pipe could not get a transcript for any of the ' and the
+      // anchor-discipline test reads it out of THIS source) — never reword it.
+      // Ticket 987774fa appends after it: the route-vs-video distinction and the
+      // escalation ladder the calling model must walk instead of reporting that
+      // the video has no transcript.
+      summary: `youtube_pipe could not get a transcript for any of the ${targets.length} video(s) (no captions${args.stt === false ? '' : ', the STT fallback was unavailable or failed'}, and the BrightData dataset fallback returned no transcript). ${YOUTUBE_ROUTE_FAILURE_CLAUSE}\n\n${YOUTUBE_ESCALATION_LADDER}`,
       videos: ingested.map(({ text: _t, ...v }) => v),
       storedChunks: 0,
     };

@@ -460,6 +460,16 @@ describe('durable cron wiring (Phase 3)', () => {
     ['ticket-closure-manifest', 600],
     ['ticket-drain', 1800],
     ['session-history-sync', 600],
+    // Phase 3 audit-log export (todo 39002154): the ONLY path allowed to delete an
+    // audit row (the migration's trigger refuses every other delete), on an hourly
+    // clock so an append-only table cannot grow without bound. DB-only — NOT
+    // volume-bound, so a cron-only worker may claim it.
+    ['audit-retention', 3600],
+    // The SIEM/webhook dispatcher. DB + OUTBOUND HTTPS (never the workspaces
+    // volume), and INERT with no sink configured: the pass finds no pending rows
+    // and opens no socket. 30 s so a security event reaches a SIEM promptly —
+    // the retry schedule, not the tick, is what bounds a failing receiver.
+    ['audit-sink-dispatch', 30],
     ['strike-adjudication', 86400],
     // 2026-10-04: the nightly live-chat audit (signals + decision replay over real human turns).
     ['live-chat-audit', 86400],

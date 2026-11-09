@@ -47,8 +47,14 @@ export const CHAT_DEEP_LINK = '/?chatId=';
 
 /** In-app routes a transcript link may point at: the clean paths (2026-10-14)
  *  AND the legacy /crossmodel… form older stored messages and agent doctrine
- *  still emit. Same-tab navigation targets — never /api/… downloads. */
-const INTERNAL_APP_LINK_RE = /^\/(?:crossmodel(?:[/?#]|$)|\?|(?:account|files|management|profile|projects|instances|shared)(?:[/?#]|$))/;
+ *  still emit. Same-tab navigation targets — never /api/… downloads.
+ *  `/login` is here for ticket e7be64e7: the guest sign-up CTA the anonymous
+ *  doctrine emits (`[Create a free account](/login?signup=true)`) was falling
+ *  through to the external branch and opening a SECOND copy of the app in a new
+ *  tab, instead of navigating the guest to the sign-up form in the SAME tab.
+ *  (It does not sign the guest up in place — a link cannot; it just stops
+ *  stranding them in a duplicate app window.) */
+const INTERNAL_APP_LINK_RE = /^\/(?:crossmodel(?:[/?#]|$)|\?|(?:login|account|files|management|profile|projects|instances|shared)(?:[/?#]|$))/;
 export function isInternalAppLink(href: unknown): href is string {
   return typeof href === 'string' && INTERNAL_APP_LINK_RE.test(href);
 }

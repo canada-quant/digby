@@ -295,10 +295,19 @@ describe('appleCalendarStateLine — copy states only what was OBSERVED', () => 
     },
   );
 
-  it('a signed-out Mac gets sign-in copy, not an empty day', () => {
+  it('a zero-calendar Mac gets account copy that does NOT claim the grant is missing', () => {
+    // 58394975: EventKit reports zero calendars on a signed-out Mac, on an
+    // iCloud Mac with Calendars toggled off, and with no account added — the
+    // agent cannot tell them apart, so the copy must not assert one cause.
     const line = appleCalendarStateLine('no-calendar-account', 'mac-a');
-    expect(line).toMatch(/not signed in to an Apple account/);
-    expect(line).toMatch(/Sign in/);
+    expect(line).toMatch(/has permission/);
+    expect(line).toMatch(/no calendars/);
+    // Both account-side fixes are named, and the Mac that answered is named.
+    expect(line).toMatch(/Calendars switch off/);
+    expect(line).toMatch(/Add Account/);
+    expect(line).toMatch(/mac-a/);
+    // The false certainty the ticket reported: permission was never missing.
+    expect(line).toMatch(/not a permission one/);
   });
 
   it('the denial copy names the binary-vs-app trap', () => {

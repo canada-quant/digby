@@ -45,7 +45,7 @@ export function DepthPill({ state, previousContent, currentContent, checkerLabel
   if (!state) return null;
   const who = checkerLabel || 'Double Checker';
   // Digby Frontier: one neutral 30px pill — the tone lives in the icon only.
-  const base = 'inline-flex items-center gap-1.5 rounded-full px-2.5 h-[30px] text-[12.5px] text-ink-2 select-none';
+  const base = 'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 h-[30px] text-[12.5px] text-ink-2 select-none';
   if (state.kind === 'checking') {
     return (
       <div className="pt-1.5" data-depth-pill="checking">
@@ -151,13 +151,18 @@ export function DepthChipRow({ chip, quota, disabled, onEscalate, onSigninDeeper
   if (!chip) return null;
   // Digby Frontier: the follow-up pill language — 8px 14px, radius 999, 1px
   // line, 13.5px ink-2; hover bg-hover + line-2 + ink. Sparkles 14px leads.
-  const cls = 'group inline-flex items-center gap-[7px] text-[13.5px] px-3.5 py-2 rounded-full border border-line bg-transparent text-ink-2 transition-colors duration-150 hover:bg-hover hover:border-line-2 hover:text-ink text-left leading-snug disabled:opacity-50 disabled:hover:bg-transparent';
+  // `chip.label` is SERVER-controlled and unbounded (parseChips accepts any
+  // non-empty string), so `whitespace-nowrap` alone would turn an over-long
+  // label into horizontal overflow on a phone-width bubble. `min-w-0` lets the
+  // flex child shrink and `truncate` ellipsises it; the full text stays
+  // reachable via the title attribute (ticket e7be64e7 review, D2).
+  const cls = 'group inline-flex items-center gap-[7px] min-w-0 max-w-full whitespace-nowrap text-[13.5px] px-3.5 py-2 rounded-full border border-line bg-transparent text-ink-2 transition-colors duration-150 hover:bg-hover hover:border-line-2 hover:text-ink text-left leading-snug disabled:opacity-50 disabled:hover:bg-transparent';
   if (chip.kind === 'signin_deeper') {
     return (
       <div className={inline ? 'contents' : 'pt-[18px]'} data-depth-chip="signin_deeper">
-        <a href={signinHref} onClick={() => onSigninDeeper?.()} className={cls}>
-          <Sparkles className="size-3.5" strokeWidth={1.75} />
-          <span>{chip.label}</span>
+        <a href={signinHref} onClick={() => onSigninDeeper?.()} className={cls} title={chip.label}>
+          <Sparkles className="size-3.5 stroke-2 shrink-0" strokeWidth={1.75} />
+          <span className="truncate">{chip.label}</span>
         </a>
       </div>
     );
@@ -171,11 +176,11 @@ export function DepthChipRow({ chip, quota, disabled, onEscalate, onSigninDeeper
         type="button"
         disabled={disabled || blocked}
         onClick={() => onEscalate?.(chip.escalationOf)}
-        title={blocked ? 'Daily deep-research quota reached — resets tomorrow.' : eta ? `Takes ${eta}.` : undefined}
+        title={blocked ? 'Daily deep-research quota reached — resets tomorrow.' : eta ? `Takes ${eta}.` : chip.label}
         className={cls}
       >
-        <Sparkles className="size-3.5" strokeWidth={1.75} />
-        <span>{chip.label}</span>
+        <Sparkles className="size-3.5 shrink-0" strokeWidth={1.75} />
+        <span className="truncate">{chip.label}</span>
       </button>
       {(eta || hint) && (
         <span className="self-center text-[12px] text-ink-3 select-none">
@@ -226,6 +231,78 @@ export function TransparencyPill({ state, seats, open, onToggle, onRetry }: {
         <ChevronDown className={cn('size-[13px] text-ink-3 transition-transform duration-[220ms]', open && 'rotate-180')} />
       )}
     </button>
+  );
+}
+
+/**
+ * MinimalRevisionNote — the "this answer changed under you" marker for a
+ * MINIMAL viewer (ticket dd6c9096, owner report 2026-11-07: "it blips while
+ * I'm reading it … this is oddly fishy").
+ *
+ * A late cross-check reconciles the landed answer IN PLACE
+ * (chat-agent/late-crosscheck.ts rewrites content/parts and stamps
+ * metadata.revision). The full-mode TransparencyPill already named that swap
+ * ("Updated · 1 correction") — but it is gated on `!minimal`, and minimal is
+ * what EVERY non-admin sees (view-mode.ts: resolveViewMode → 'minimal' unless
+ * an admin). So the audience that actually complained got a silent mutation:
+ * text they were reading changed with no marker and no diff.
+ *
+ * This surface names the revision WITHOUT the machinery the minimal view
+ * deliberately withholds (owner 2026-10-16: minimal viewers never see models,
+ * seat counts, timings or harness bookkeeping). It says only what the reader
+ * needs: the answer was revised after it appeared, and here is what changed.
+ * Renders nothing unless the answer was actually revised.
+ */
+export function MinimalRevisionNote({ state, previousContent, currentContent, defaultOpen = false }: {
+  state: PillState;
+  /** metadata.revision.previousContent — the text the reader may already have seen. */
+  previousContent?: string;
+  /** The bubble's current (revised) text. */
+  currentContent?: string;
+  /** Start expanded — the diff body is otherwise tap-revealed, which a static render cannot reach. */
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  // Only a REVISION earns a marker — never 'checking' (nothing changed yet) and
+  // never 'checked'/'quick' (the answer the reader has is the one that shipped).
+  if (state?.kind !== 'updated') return null;
+  const changed = state.changed ?? [];
+  const hasDiff = !!(previousContent || changed.length);
+  return (
+    <div className="inline-flex flex-col items-start" data-revision-note>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={hasDiff ? open : undefined}
+        disabled={!hasDiff}
+        className="inline-flex h-[30px] items-center gap-1.5 rounded-full pl-2 pr-2.5 text-[12.5px] text-ink-2 transition-colors duration-150 hover:bg-hover disabled:hover:bg-transparent"
+      >
+        {TONE_ICON.updated}
+        <span>Updated after it appeared</span>
+        {hasDiff && <ChevronDown className={cn('size-[13px] text-ink-3 transition-transform duration-[220ms]', open && 'rotate-180')} />}
+      </button>
+      {open && hasDiff && (
+        <div className="mt-1.5 max-w-[60ch] space-y-3 rounded-[14px] border border-line bg-bg-2 px-4 py-3.5 font-sans text-[13px]" data-revision-diff>
+          {changed.length > 0 && (
+            <ul className="list-disc space-y-0.5 pl-5 text-ink-2">
+              {changed.map((c, i) => <li key={i}>{c}</li>)}
+            </ul>
+          )}
+          {previousContent && (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="min-w-0">
+                <p className="mb-1 text-[12px] font-medium text-ink-3">Before</p>
+                <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-sans text-[12.5px] leading-snug text-ink-3">{previousContent}</pre>
+              </div>
+              <div className="min-w-0">
+                <p className="mb-1 text-[12px] font-medium text-ink-3">Now</p>
+                <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-sans text-[12.5px] leading-snug text-ink-2">{currentContent ?? ''}</pre>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 

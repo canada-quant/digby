@@ -68,12 +68,20 @@ describe('W3 — windows-latest.json update feed', () => {
     // The feed's notes follow the release: 1.0.0 named the W3 content (UIA
     // accessibility tree + agent bundling); 1.0.1 named the startup-hang fix
     // (visible startup state, shell.log diagnostics, bounded requests); 1.0.2
-    // names the computer-use fix (agent 0.9.1 locates digby-win-helper.exe at
-    // the agent bundle root — ticket 4424ebd6). Pin the CURRENT release's
-    // content — a notes/release drift fails here.
-    expect(FEED.version).toBe('1.0.2');
-    expect(FEED.notes).toMatch(/computer use/i);
-    expect(FEED.notes).toMatch(/digby-win-helper\.exe/);
+    // named the computer-use fix (agent 0.9.1 locates digby-win-helper.exe at
+    // the agent bundle root — ticket 4424ebd6); 1.0.3 named long-text paste
+    // (agent 0.9.2 writes long input to the clipboard and pastes it in one
+    // action instead of typing it — ticket 8f173260); 1.0.4 named the upgrade
+    // fix (setup stops only its own processes, probes each target file, and
+    // names the blocking file + recovery when something is still locked —
+    // ticket bb3bf7a1); 1.0.5 fixes the update prompt that never cleared — the
+    // 1.0.4 build carried a stale internal version stamp, so a correctly
+    // installed 1.0.4 reported 1.0.2 and re-offered itself forever (ticket
+    // f521eca9), with the 1.0.4 upgrade path retained. Pin the CURRENT
+    // release's content — a notes/release drift fails here.
+    expect(FEED.version).toBe('1.0.5');
+    expect(FEED.notes).toMatch(/upgrade/i);
+    expect(FEED.notes).toMatch(/shell\.exe/i);
   });
 
   it('the service worker bypasses /windows-latest.json (never SW-cached)', () => {

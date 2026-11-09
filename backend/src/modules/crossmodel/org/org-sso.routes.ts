@@ -38,6 +38,8 @@ import {
   normalizeEmailDomains,
   sealClientSecret,
 } from './org-sso.service';
+import { recordAuditEvent, auditContextFromRequest } from './audit-log';
+import { requireLicenceEntitlement } from './licence.service';
 
 export const orgSsoRoutes = Router();
 
@@ -133,6 +135,16 @@ orgSsoRoutes.put('/orgs/:orgId/sso', validate(upsertSchema), async (req: AuthReq
 
     const body = req.body as z.infer<typeof upsertSchema>['body'];
 
+    // ENTERPRISE ENTITLEMENT (todo 0c7fedb5). This is the CONFIGURATION boundary,
+    // deliberately — the one place the licence gates. It is NOT the login path:
+    // gating `/sso/callback` on a licence would lock every employee out of the
+    // tenant the day a support contract lapsed, an outage we would have caused
+    // with our own billing. A tenant that already has SAML configured keeps
+    // logging in through it; a tenant that wants to CHANGE the config needs the
+    // entitlement. Unlicensed instances pass straight through (the complete-
+    // product rule), so this cannot darken an existing self-hosted deployment.
+    await requireLicenceEntitlement(orgId, body.protocol === 'SAML' ? 'sso.saml' : 'sso.oidc');
+
     // ── JIT role clamp, on WRITE ────────────────────────────────────────────
     // Refused loudly rather than silently coerced: an operator who asked for
     // OWNER provisioning must be told that does not exist, not handed MEMBER and
@@ -183,6 +195,25 @@ orgSsoRoutes.put('/orgs/:orgId/sso', validate(upsertSchema), async (req: AuthReq
       enabled: provider.enabled,
       actorId: userId,
     });
+    // Repointing the identity provider decides WHO MAY AUTHENTICATE INTO this
+    // tenant — the highest-consequence configuration act in the product, which
+    // is also why it is OWNER-only. The ledger records the protocol and whether
+    // it actually took effect (`enabled`), never the client secret or the cert.
+    await recordAuditEvent({
+      organizationId: orgId,
+      action: 'sso.idp.configured',
+      category: 'sso',
+      actor: { userId, type: 'user' },
+      target: { type: 'identity_provider', id: orgId },
+      detail: {
+        protocol: provider.protocol,
+        enabled: provider.enabled,
+        jitEnabled: provider.jitEnabled,
+        // Kept content-free: the domains, not the full config blob.
+        domainCount: Array.isArray(provider.allowedEmailDomains) ? provider.allowedEmailDomains.length : 0,
+      },
+      ...auditContextFromRequest(req),
+    });
 
     const { oidcClientSecret, ...rest } = provider;
     res.json({ provider: rest, hasClientSecret: !!oidcClientSecret });
@@ -209,6 +240,19 @@ orgSsoRoutes.delete('/orgs/:orgId/sso', validate(protocolSchema), async (req: Au
       actorId: userId,
       removed: deleted.count,
     });
+    // Recorded even when removed===0? No: a 0-row delete means there was nothing
+    // to remove, and an audit line claiming a removal that did not happen is a
+    // false record — the same no-op guard the role-change route keeps.
+    if (deleted.count > 0) {
+      await recordAuditEvent({
+        organizationId: orgId,
+        action: 'sso.idp.removed',
+        category: 'sso',
+        actor: { userId, type: 'user' },
+        target: { type: 'identity_provider', id: orgId },
+        ...auditContextFromRequest(req),
+      });
+    }
 
     res.json({ removed: deleted.count });
   } catch (err) {

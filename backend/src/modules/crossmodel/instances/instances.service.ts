@@ -20,6 +20,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
+import { recordAuditEvent } from '../org/audit-log';
 
 const PAIR_TTL_SECONDS = 600;          // pairing code valid for 10 minutes
 const PAIR_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no ambiguous 0/O/1/I
@@ -41,6 +42,14 @@ export const INSTANCE_PAIR_PATH_RE = /^\/instances\/pair\/(complete|redeem)\/?$/
 export interface ConnectedInstanceSummary {
   id: string;
   ownerUserId: string;
+  /**
+   * The tenant this edge serves (todo 257adaa4). `null` means UNATTRIBUTED — a
+   * row paired before tenant binding, or one whose org was deleted. It is
+   * reported rather than hidden, because an operator looking at their edge list
+   * needs to see "this machine is not bound to a tenant" instead of a blank they
+   * would read as a rendering bug.
+   */
+  organizationId: string | null;
   name: string;
   protocolVersion: number;
   status: string;
@@ -106,9 +115,15 @@ export async function completePairing(
     ? Math.min(protocolVersion as number, SUPPORTED_PROTOCOL_VERSION)
     : SUPPORTED_PROTOCOL_VERSION;
 
+  // Tenant attribution (todo 257adaa4): stamped from the pairing admin's default
+  // org so a paired edge can report which licence covers it. Null is a valid,
+  // honest outcome (see resolvePairingOrganizationId).
+  const organizationId = await resolvePairingOrganizationId(ownerUserId);
+
   const row = await prisma.connectedInstance.create({
     data: {
       ownerUserId,
+      ...(organizationId ? { organizationId } : {}),
       name: String(instanceName || '').trim().slice(0, 120) || 'unnamed edge',
       tokenHash: hashInstanceToken(token),
       protocolVersion: version,
@@ -116,7 +131,8 @@ export async function completePairing(
     },
   });
 
-  logger.info(`instances: edge paired ownerUserId=${ownerUserId} instanceId=${row.id} name=${row.name}`);
+  logger.info(`instances: edge paired ownerUserId=${ownerUserId} instanceId=${row.id} name=${row.name} org=${organizationId ?? 'unattributed'}`);
+  await recordInstanceAudit('instance.paired', { id: row.id, name: row.name, organizationId }, { userId: ownerUserId });
   return { instanceId: row.id, token };
 }
 
@@ -127,6 +143,7 @@ export async function completePairing(
  */
 export async function resolveInstanceByToken(token: string): Promise<{
   id: string; ownerUserId: string; name: string; status: string; protocolVersion: number;
+  organizationId: string | null;
 } | null> {
   if (!token) return null;
   try {
@@ -155,6 +172,7 @@ export async function listInstances(
   return Promise.all(rows.map(async (r) => ({
     id: r.id,
     ownerUserId: r.ownerUserId,
+    organizationId: r.organizationId ?? null,
     name: r.name,
     protocolVersion: r.protocolVersion,
     status: r.status,
@@ -179,9 +197,18 @@ export async function revokeInstance(id: string, ownerUserId: string): Promise<b
   if (result.count > 0) {
     await redisClient.del(`${PRESENCE_KEY_PREFIX}${id}`).catch(() => {});
     logger.info(`instances: revoked ${id.slice(0, 8)} by owner ${ownerUserId.slice(0, 8)}`);
+    // Read the row back for the audit target's org + name — updateMany cannot
+    // return them. Best-effort: a failed read must not undo a successful revoke.
+    const row = await prisma.connectedInstance
+      .findUnique({ where: { id }, select: { name: true, organizationId: true } })
+      .catch(() => null);
+    await recordInstanceAudit('instance.revoked', { id, name: row?.name, organizationId: row?.organizationId }, { userId: ownerUserId });
     return true;
   }
   // Already-revoked rows of this owner still count as "found" (idempotent DELETE).
+  // NO audit emit here: an idempotent repeat is not a second revocation, and
+  // writing a row for it would let a retry loop forge a chain of "revoked" events
+  // that never happened.
   const existing = await prisma.connectedInstance.findFirst({ where: { id, ownerUserId }, select: { id: true } });
   return !!existing;
 }
@@ -194,12 +221,24 @@ export async function revokeInstance(id: string, ownerUserId: string): Promise<b
 export async function revokeByToken(token: string): Promise<boolean> {
   const row = await resolveInstanceByToken(token);
   if (!row) return false;
+  // A revoked token is not a live token — same answer as unknown, so a revoked
+  // edge cannot keep re-revoking itself (or learn that its token is real).
+  if (row.status === 'revoked') return false;
   await prisma.connectedInstance.update({
     where: { id: row.id },
     data: { status: 'revoked', revokedAt: new Date() },
   });
   await redisClient.del(`${PRESENCE_KEY_PREFIX}${row.id}`).catch(() => {});
   logger.info(`instances: self-revoked ${row.id.slice(0, 8)} via tunnel token`);
+  // Emitted even though the EDGE acted, not a human: "the edge tore itself down
+  // at 03:00" is exactly the row an incident review needs, and an attacker who
+  // unlinks to cover their tracks must not be able to erase the audit trail by
+  // being the one who triggered it.
+  await recordInstanceAudit(
+    'instance.revoked',
+    { id: row.id, name: row.name, organizationId: row.organizationId },
+    { label: `edge ${row.name || row.id.slice(0, 8)} (self-revoke)` },
+  );
   return true;
 }
 
@@ -249,9 +288,11 @@ export async function mintInstanceFromPairClaim(
   if (!cloudUserId) return null;
 
   const token = `dgi_${randomBytes(24).toString('hex')}`;
+  const organizationId = await resolvePairingOrganizationId(cloudUserId);
   const row = await prisma.connectedInstance.create({
     data: {
       ownerUserId: cloudUserId,
+      ...(organizationId ? { organizationId } : {}),
       name: String(name || '').replace(/[\x00-\x1f]/g, ' ').trim().slice(0, 60) || 'unnamed edge',
       tokenHash: hashInstanceToken(token),
       protocolVersion: SUPPORTED_PROTOCOL_VERSION,
@@ -259,6 +300,7 @@ export async function mintInstanceFromPairClaim(
     },
   });
   logger.info(`instances: edge paired via device code ownerUserId=${cloudUserId} instanceId=${row.id} name=${row.name}`);
+  await recordInstanceAudit('instance.paired', { id: row.id, name: row.name, organizationId }, { userId: cloudUserId });
   return { instance: row, token };
 }
 
@@ -266,7 +308,231 @@ export async function mintInstanceFromPairClaim(
 export interface ConnectedInstanceRow {
   id: string;
   ownerUserId: string;
+  /**
+   * The tenant this edge serves (todo 257adaa4). Null → unattributed.
+   * Typed on the row (not just read from the DB row) because `revokeByToken`
+   * hands this shape straight to the audit emit, which needs the org to know
+   * WHICH tenant's ledger to write to.
+   */
+  organizationId: string | null;
   name: string;
   status: string;
   protocolVersion: number;
+}
+
+// ── Tenant attribution (todo 257adaa4 — Edge ↔ digby.ai entitlement sync) ──
+
+/**
+ * Record an instance lifecycle event in the TENANT's audit ledger.
+ *
+ * WHY an unattributed edge emits NOTHING: `audit_events.organizationId` is NOT
+ * NULL and the ledger is the tenant's record, so an instance with no org has no
+ * ledger to write to. Inventing a row under some other org would be worse than
+ * silence — it would put a machine the tenant never owned into their SIEM feed.
+ * Those pairings are already logged to the app log with the instance id, which is
+ * the only place the fact belongs until an operator binds them.
+ *
+ * WHY it never throws: the pairing/revocation has already committed by the time
+ * this runs, and `recordAuditEvent` is itself best-effort (it logs at error level
+ * rather than failing the request). A ledger hiccup must not turn a successful
+ * revoke into a 500 that makes the operator think the edge is still live.
+ */
+async function recordInstanceAudit(
+  action: 'instance.paired' | 'instance.revoked',
+  instance: { id: string; name?: string; organizationId?: string | null },
+  actor: { userId?: string | null; label?: string | null; type?: 'user' | 'system' } = {},
+): Promise<void> {
+  if (!instance.organizationId) {
+    logger.info(`instances: ${action} on unattributed instance ${instance.id.slice(0, 8)} — no tenant ledger to write`);
+    return;
+  }
+  try {
+    await recordAuditEvent({
+      organizationId: instance.organizationId,
+      action,
+      category: 'instance',
+      actor: actor.userId
+        ? { userId: actor.userId, type: 'user' }
+        : { type: 'system', label: actor.label ?? 'edge instance' },
+      target: { type: 'connected_instance', id: instance.id },
+      // Name and status only. The token and its hash are NEVER here — the hash is
+      // a credential-equivalent (its holder can be matched to the row), and the
+      // sanitiser is a backstop, not the reason we omit it.
+      detail: { instanceName: instance.name ?? null },
+    });
+  } catch (err: any) {
+    logger.error(`instances: could not audit ${action} for ${instance.id.slice(0, 8)}: ${err?.message}`);
+  }
+}
+
+/**
+ * Which ORGANIZATION is this pairing admin acting for? Returns the id of their
+ * DEFAULT org (the tenant their sends bill against), or null.
+ *
+ * WHY THE PAIRING ADMIN'S DEFAULT ORG: pairing is the moment an operator says
+ * "this machine serves my workspace". Their default org is the tenant they were
+ * demonstrably acting for — the same org `ensurePersonalOrg` creates on signup
+ * and that every send bills against. Anything else (asking for an org id in the
+ * pairing body) would let a code redeemed at an OPEN, unauthenticated endpoint
+ * name an arbitrary tenant; deriving it from the authenticated admin is the only
+ * attribution that cannot be forged.
+ *
+ * WHY IT NEVER THROWS: attribution is TELEMETRY for entitlement reporting, not a
+ * gate on pairing. If this lookup fails — a legacy user with no membership row, a
+ * transient DB error — the edge must still pair successfully and simply report
+ * `attributed: false`, exactly like a pre-migration row. Failing the pairing
+ * instead would turn a reporting feature into an outage.
+ */
+export async function resolvePairingOrganizationId(userId: string): Promise<string | null> {
+  try {
+    const membership = await prisma.membership.findFirst({
+      where: { userId, isDefault: true },
+      select: { organizationId: true },
+    });
+    return membership?.organizationId ?? null;
+  } catch (err: any) {
+    logger.warn(`instances: could not resolve pairing org for ${String(userId).slice(0, 8)}: ${err?.message}`);
+    return null;
+  }
+}
+
+/**
+ * What a paired edge may ask about ITSELF (todo 257adaa4 — entitlement sync).
+ *
+ * This is the whole point of binding an instance to an org: the edge can render
+ * the truth about which enterprise surfaces its tenant actually holds, instead
+ * of guessing or (worse) assuming everything is on. It answers three questions
+ * in one authenticated round-trip:
+ *
+ *   1. WHO AM I   — instance id/name/protocol/status, never the token or its hash.
+ *   2. WHOSE AM I — the owning tenant, or an explicit `attributed: false`.
+ *   3. WHAT MAY I — the tenant's entitlements, in the SAME shape the org console
+ *                   returns (`held`/`known`/`missing`/`source`), so the edge and
+ *                   the cloud console can never disagree about a licence.
+ *
+ * ── PRESENCE-DRIVEN, LIKE THE LICENCE ITSELF ──────────────────────────────
+ * A tenant with NO licence row gets `source: 'unlicensed'` and EVERY entitlement
+ * in `held`. That is not a permissive loophole, it is the product rule the whole
+ * licence feature is built on (licence.service.ts: no row ⇒ nothing gated), so a
+ * self-hosted or Cloud edge is complete out of the box and shipping this surface
+ * cannot dark a single existing instance.
+ *
+ * ── AN UNATTRIBUTED EDGE GETS null, NOT A GUESS ───────────────────────────
+ * `entitlements: null` with `attributed: false` means "this row predates tenant
+ * binding, so nobody can say whose licence applies". Reporting an empty held-list
+ * or a fabricated default would be a lie in one direction or the other; null is
+ * the honest answer, and the edge's correct response is to keep its current
+ * posture rather than change behaviour on a non-answer.
+ */
+export interface SelfEntitlements {
+  state: 'unlicensed' | 'licensed' | 'degraded';
+  /** Where the answer came from — mirrors GET /orgs/:orgId/licence/entitlements. */
+  source: 'unlicensed' | 'licence' | 'grace';
+  held: string[];
+  known: readonly string[];
+  missing: string[];
+  degradedReason: string | null;
+}
+
+export interface InstanceSelfStatus {
+  instance: {
+    id: string;
+    name: string;
+    status: string;
+    protocolVersion: number;
+    createdAt: Date;
+    lastSeenAt: Date | null;
+    online: boolean;
+  };
+  attributed: boolean;
+  organization: { id: string; slug: string; name: string } | null;
+  entitlements: SelfEntitlements | null;
+}
+
+/**
+ * Resolve a paired edge's own identity + tenant + entitlements from its `dgi_`
+ * bearer token. Returns null for ANY unusable token — unknown, malformed, or
+ * REVOKED — so the controller answers one uniform 401 exactly like every other
+ * edge-facing route (no state oracle: a revoked instance cannot distinguish its
+ * own refusal from a typo).
+ *
+ * Revocation is therefore enforced HERE too, not only at the relay: an edge whose
+ * tunnel is dead still cannot read its tenant's licence over plain HTTPS.
+ */
+export async function getInstanceSelfStatus(token: string): Promise<InstanceSelfStatus | null> {
+  const row = await resolveInstanceByToken(token);
+  if (!row) return null;
+  // resolveInstanceByToken returns the row regardless of status (the relay does
+  // its own revoked check at the socket layer); the HTTPS surface must refuse
+  // here, or a revoked edge keeps a working read channel.
+  if (row.status === 'revoked') return null;
+
+  const full = await prisma.connectedInstance.findUnique({
+    where: { id: row.id },
+    select: {
+      id: true,
+      name: true,
+      status: true,
+      protocolVersion: true,
+      createdAt: true,
+      lastSeenAt: true,
+      organizationId: true,
+    },
+  });
+  if (!full) return null;
+
+  const online = !!(await redisClient.get(`${PRESENCE_KEY_PREFIX}${full.id}`).catch(() => null));
+
+  const instance: InstanceSelfStatus['instance'] = {
+    id: full.id,
+    name: full.name,
+    status: full.status,
+    protocolVersion: full.protocolVersion,
+    createdAt: full.createdAt,
+    lastSeenAt: full.lastSeenAt,
+    online,
+  };
+
+  if (!full.organizationId) {
+    return { instance, attributed: false, organization: null, entitlements: null };
+  }
+
+  // Dynamic import: keeps the licence graph (Ed25519 verify + its env key
+  // parsing) out of the relay process's static import chain, since the relay
+  // imports this module for token resolution. Same discipline as
+  // cloud-link.service's dynamic platform.service import.
+  const { resolveLicence } = await import('../org/licence.service');
+  const { LICENCE_ENTITLEMENTS } = await import('../org/licence.token');
+
+  const [org, state] = await Promise.all([
+    prisma.organization.findUnique({
+      where: { id: full.organizationId },
+      select: { id: true, slug: true, name: true },
+    }),
+    resolveLicence(full.organizationId),
+  ]);
+
+  // The tenant vanished between the row read and this lookup (onDelete:SetNull
+  // would have nulled it, so this is a racing hard delete). Report unattributed
+  // rather than a licence for a tenant that no longer exists.
+  if (!org) {
+    return { instance, attributed: false, organization: null, entitlements: null };
+  }
+
+  const held = state.state === 'unlicensed' ? [...LICENCE_ENTITLEMENTS] : state.entitlements;
+  const entitlements: SelfEntitlements = {
+    state: state.state,
+    source:
+      state.state === 'unlicensed'
+        ? 'unlicensed'
+        : state.degraded && state.entitlements.length > 0
+          ? 'grace'
+          : 'licence',
+    held: [...held],
+    known: LICENCE_ENTITLEMENTS,
+    missing: LICENCE_ENTITLEMENTS.filter((e) => !held.includes(e)),
+    degradedReason: state.degradedReason,
+  };
+
+  return { instance, attributed: true, organization: org, entitlements };
 }

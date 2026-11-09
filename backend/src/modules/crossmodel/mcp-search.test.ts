@@ -10,7 +10,8 @@
 
 jest.mock('../../utils/logger', () => ({
   __esModule: true,
-  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  // `log` is required by utils/log-level's logExternal (object form).
+  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(), log: jest.fn() },
 }));
 
 const mockPost = jest.fn();
@@ -91,10 +92,16 @@ describe('callMcpTool — direct-tier empty-body routing (#85)', () => {
     const { callMcpTool } = load();
     const out = await callMcpTool('scrape_as_markdown', { url: 'https://example.com' });
     // MCP_DIGBY_TOKEN unset → gateway path bails early, but the fallthrough
-    // warn proves the routing still reaches the gateway tier for non-
-    // deterministic failures (pre-#85 behavior preserved).
+    // notice proves the routing still reaches the gateway tier for non-
+    // deterministic failures (pre-#85 behavior preserved). Family 281d04c2:
+    // the notice rides logExternal (object form, logClass:'external') so the
+    // hourly sweep reads a designed tier failover, not an internal fault.
     expect(out).toBeNull();
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('trying the gateway'), expect.anything());
+    expect(logger.log).toHaveBeenCalledWith(expect.objectContaining({
+      level: 'warn',
+      message: expect.stringContaining('trying the gateway'),
+      logClass: 'external',
+    }));
   });
 });
 
@@ -286,7 +293,11 @@ describe('routeMcpTool — hedged gateway', () => {
     expect(webHedgeMs('search_engine')).toBe(0);
     const logger = require('../../utils/logger').default;
     expect(await callMcpTool('search_engine', { query: 'q' })).toBeNull();
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/DIRECT search_engine returned nothing after \d+ ms \(unknown\) — trying the gateway/), expect.anything());
+    expect(logger.log).toHaveBeenCalledWith(expect.objectContaining({
+      level: 'warn',
+      message: expect.stringMatching(/DIRECT search_engine returned nothing after \d+ ms \(unknown\) — trying the gateway/),
+      logClass: 'external',
+    }));
     await flush();
     expect(mockMetric).toHaveBeenCalledWith(expect.objectContaining({ meta: expect.objectContaining({ winner: 'none', hedged: false, directOutcome: 'empty', directClass: 'unknown', hedgeMs: 0, adaptive: false }) }));
   });
@@ -354,7 +365,11 @@ describe('routeMcpTool — adaptive hedge (backlog audit PE-06)', () => {
     expect(mockMetric).toHaveBeenCalledWith(expect.objectContaining({ kind: 'web_fetch_path', meta: expect.objectContaining({ tool: 'search_engine', winner: 'none', hedged: false, directOutcome: 'empty', directClass: 'serp_consent', hedgeMs: 200, adaptive: false, directMissRate: 0, directWindow: 0 }) }));
     expect(directMissRate('search_engine')).toEqual({ rate: 1, n: 1 });
     const logger = require('../../utils/logger').default;
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/DIRECT search_engine returned nothing after \d+ ms \(serp_consent\) — trying the gateway/), expect.anything());
+    expect(logger.log).toHaveBeenCalledWith(expect.objectContaining({
+      level: 'warn',
+      message: expect.stringMatching(/DIRECT search_engine returned nothing after \d+ ms \(serp_consent\) — trying the gateway/),
+      logClass: 'external',
+    }));
   });
 
   it('once the miss rate crosses the bar the gateway starts AT ONCE and answers while the direct call is still failing (p95 wait drops)', async () => {
@@ -378,6 +393,12 @@ describe('routeMcpTool — adaptive hedge (backlog audit PE-06)', () => {
     const logger = require('../../utils/logger').default;
     expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('adaptive hedge ON for search_engine'));
     expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('returned nothing')); // the hedged miss is info, not warn
+    // Family 281d04c2: the hedged miss must not be tagged EXTERNAL either — it
+    // stays an info row (no sweep surface at all), so a refactor that turned the
+    // hedged path into a logExternal call would change the telemetry contract.
+    expect(logger.log).not.toHaveBeenCalledWith(expect.objectContaining({
+      message: expect.stringContaining('returned nothing'),
+    }));
   });
 
   it('in adaptive mode a fast direct answer still wins the race (the gateway call is simply dropped) and counts as a hit', async () => {
@@ -401,6 +422,72 @@ describe('routeMcpTool — adaptive hedge (backlog audit PE-06)', () => {
     expect(await callMcpTool('scrape_as_markdown', { url: 'https://example.com/a' })).toBeNull();
     await flush();
     expect(directMissRate('scrape_as_markdown')).toEqual({ rate: 0, n: 0 });
+  });
+
+  // ── RUNG ATTRIBUTION ON THE ROW (ticket c58d3cdd, 2026-11-09) ─────────────
+  // `directClass` alone could not distinguish "google timed out at rung 0" from
+  // "google answered empty and the bing rung hung". The row now carries the rung
+  // sequence, so the outcome read is answerable from telemetry instead of by
+  // inference from `hedged` (which is present on ANY direct leg past the hedge).
+  it('a ladder miss puts the rung sequence + failover origin on the row', async () => {
+    process.env.WEB_HEDGE_MS = '200';
+    mockTryDirect.mockImplementation((_t: string, _a: any, _ms: any, opts: any) =>
+      new Promise((res) => setTimeout(() => {
+        opts?.onMiss?.({
+          class: 'timeout',
+          failoverFrom: 'google',
+          rungs: [
+            { engine: 'google', class: 'empty_body', ms: 140 },
+            { engine: 'bing', class: 'timeout', ms: 30_100 },
+          ],
+        });
+        res(null);
+      }, 5)));
+    const { callMcpTool } = load();
+    expect(await callMcpTool('search_engine', { query: 'q' })).toBeNull();
+    await flush();
+    expect(mockMetric).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'web_fetch_path',
+      meta: expect.objectContaining({
+        tool: 'search_engine',
+        directClass: 'timeout',          // the LAST rung, unchanged contract
+        directFailoverFrom: 'google',    // NEW: the ladder DID fail over
+        directRungCount: 2,              // NEW
+        directRungs: [
+          'google:empty_body:140ms',     // NEW: the fast rung that triggered it
+          'bing:timeout:30100ms',        // NEW: the rung that actually hung
+        ],
+      }),
+    }));
+  });
+
+  it('a single-rung miss (no failover) still reports it as ONE rung, so it is never read as a hung second rung', async () => {
+    process.env.WEB_HEDGE_MS = '200';
+    mockTryDirect.mockImplementation((_t: string, _a: any, _ms: any, opts: any) =>
+      new Promise((res) => setTimeout(() => {
+        opts?.onMiss?.({ class: 'timeout', rungs: [{ engine: 'google', class: 'timeout', ms: 30_050 }] });
+        res(null);
+      }, 5)));
+    const { callMcpTool } = load();
+    expect(await callMcpTool('search_engine', { query: 'q' })).toBeNull();
+    await flush();
+    const row = mockMetric.mock.calls.map((c) => c[0]).find((m) => m?.meta?.directClass === 'timeout');
+    expect(row.meta.directRungCount).toBe(1);
+    expect(row.meta.directRungs).toEqual(['google:timeout:30050ms']);
+    expect(row.meta.directFailoverFrom).toBeUndefined(); // no ladder escalation happened
+  });
+
+  it('a non-ladder tool keeps its row shape — no rung fields are invented', async () => {
+    process.env.WEB_HEDGE_MS = '200';
+    mockTryDirect.mockImplementation((_t: string, _a: any, _ms: any, opts: any) =>
+      new Promise((res) => setTimeout(() => { opts?.onMiss?.({ class: 'serp_consent' }); res(null); }, 5)));
+    const { callMcpTool } = load();
+    expect(await callMcpTool('scrape_as_markdown', { url: 'https://example.com' })).toBeNull();
+    await flush();
+    const row = mockMetric.mock.calls.map((c) => c[0]).find((m) => m?.meta?.tool === 'scrape_as_markdown');
+    expect(row.meta.directClass).toBe('serp_consent');
+    expect(row.meta.directRungs).toBeUndefined();
+    expect(row.meta.directFailoverFrom).toBeUndefined();
   });
 });
 

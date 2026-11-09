@@ -17,11 +17,35 @@
  * class IDENTITY is unchanged, so `instanceof` checks across the codebase are
  * unaffected. New leaf modules should import from here.
  */
+
+/**
+ * A resource a request was DENIED on, when the denial is about a resource that
+ * really exists. Carried on the AppError so the HTTP boundary can feed the
+ * security breadth detector with "what was worked through" without the service
+ * layer deciding anything about security (goal 6c5459d9, todo 44de011d).
+ *
+ * Deliberately an opaque id only — never an email, an IP, a title or a token.
+ * The detector stores set members as short hashes anyway, and this value can
+ * reach a log line.
+ */
+export interface DeniedResource {
+  kind: 'chat';
+  id: string;
+}
+
+/** The application error type. See the module header for why it lives here. */
 export class AppError extends Error {
   constructor(
     public statusCode: number,
     public message: string,
-    public isOperational = true
+    public isOperational = true,
+    /**
+     * Optional, and null for every error that is not an authorization denial on
+     * a known-real resource. Only the HTTP layer acts on it, and only when the
+     * request carried a VERIFIED session (`req.user`) — see
+     * middleware/authz-denial-signal.ts for why that gate is load-bearing.
+     */
+    public deniedResource: DeniedResource | null = null,
   ) {
     super(message);
     Object.setPrototypeOf(this, AppError.prototype);

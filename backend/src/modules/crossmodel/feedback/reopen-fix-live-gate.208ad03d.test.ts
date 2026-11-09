@@ -345,15 +345,25 @@ describe('fix-state.ts — resolveTicketFixState (the REAL resolver, seams stubb
   const OWNER = 'user-5ba5f03e';
   const ROW = { id: INCIDENT_TICKET_ID, adminNote: INCIDENT_ADMIN_NOTE, userId: OWNER };
 
-  /** Route-based GitHub stub: match on a URL fragment → canned status/body. */
+  /**
+   * Route-based GitHub stub: match on a URL fragment → canned status/body.
+   *
+   * Ticket a8a3d254: the BARE repo-metadata URL answers 200 — the stub's
+   * credential CAN read the repo, so the compare 404 in the "commit unknown to
+   * the repo" case still means a genuinely absent sha (its true positive),
+   * not a blind credential (which is UNVERIFIABLE, a different verdict).
+   */
+  const BARE_REPO_RE = /^https:\/\/api\.github\.com\/repos\/[^/]+\/[^/]+$/;
   const ghFetch = (routes: Record<string, { status?: number; body?: any }>) =>
     jest.fn(async (url: any) => {
+      const u = String(url);
       for (const [frag, r] of Object.entries(routes)) {
-        if (String(url).includes(frag)) {
+        if (u.includes(frag)) {
           const status = r.status ?? 200;
           return { status, ok: status >= 200 && status < 300, json: async () => r.body ?? null };
         }
       }
+      if (BARE_REPO_RE.test(u)) return { status: 200, ok: true, json: async () => ({ private: true }) };
       return { status: 404, ok: false, json: async () => ({}) };
     }) as any;
 

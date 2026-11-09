@@ -202,6 +202,15 @@ describe('LOOP_METRIC_KINDS', () => {
       // observed (default), refused (FRONTIER_SEATS_REFUSE=1), or
       // allowed_by_owner (refusal on, owner-confirmed card).
       SEAT_GOVERNANCE: 'seat_governance',
+      // Security attack BREADTH (goal 6c5459d9 slice 2, 2026-11-09): ONE row per
+      // source per 15-min fixed window whose DISTINCT targets crossed the cap —
+      // an auth spray is invisible to per-event rows and per-IP volume thresholds.
+      SECURITY_ATTACK_OBSERVE: 'security_attack_observe',
+      // Security denylist lookup failure (goal 6c5459d9, todo 055b00d4,
+      // 2026-11-09): ONE row per failed denylist snapshot load. The guard FAILS
+      // OPEN by design (a DB blip must never become an instance-wide lockout),
+      // so this row is the only durable signal that bans are unenforced.
+      SECURITY_DENYLIST_LOOKUP_FAILED: 'security_denylist_lookup_failed',
       // Truncated-thinking recovery (2026-09-11): an answer-less turn whose
       // budget went to reasoning was retried with a bigger budget.
       TURN_TRUNCATION_RECOVERY: 'turn_truncation_recovery',
@@ -473,6 +482,10 @@ describe('LOOP_METRIC_KINDS', () => {
       PG_UNSAFE_STRIPPED: 'pg_unsafe_stripped',
       AGENT_EVENTS_RETENTION: 'agent_events_retention',
       AGENT_EVENTS_COMPACTION: 'agent_events_compaction',
+      // Cross-chat agent-send FAN-OUT observation (feedback 19322520): one row
+      // per source whose DISTINCT target chats in a fixed 10-min window crossed
+      // the cap. Observe-only — nothing is dropped, delayed or rewritten.
+      AGENT_SEND_FANOUT_OBSERVE: 'agent_send_fanout_observe',
       // wake-cadence (2026-09-27 tt-rd audit): steer dedupe, adaptive stretch,
       // sweep backoff, prompt lint, report-up classification, wrap-up note.
       SCHEDULE_STEER_DEDUPED: 'schedule_steer_deduped',

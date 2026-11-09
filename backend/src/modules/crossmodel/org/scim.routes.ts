@@ -50,6 +50,8 @@ import {
 } from './scim-auth';
 import { adaptiveJitRole, isJitAssignableRole } from './org-sso.service';
 import { isOwnerRole } from './org-access';
+import { assertSeatAvailable } from './licence.service';
+import { recordAuditEvent } from './audit-log';
 
 export const scimRoutes = Router();
 
@@ -351,6 +353,15 @@ scimRoutes.post('/Users', authenticateScim, requireScimScope('users:write'), asy
     // Create the user (if the address is new) and the membership together: a
     // membership with no user is a dangling FK, and a user with no membership
     // would be invisible to the IdP forever.
+    //
+    // ENTERPRISE SEAT CAP (todo 0c7fedb5), checked BEFORE the transaction opens so
+    // a refusal leaves nothing half-created. This is the second door a seat walks
+    // through (the other is the human invite route); a cap enforced on only one of
+    // them would be a cap any IdP could walk past. An ACTIVE-only create consumes a
+    // seat, so a deactivated (active:false) provision is not gated — it adds no
+    // member — and an unlicensed tenant passes straight through.
+    if (body.active !== false) await assertSeatAvailable(orgId);
+
     const userId = await prisma.$transaction(async (tx) => {
       const user =
         existingUser ??
@@ -390,19 +401,72 @@ scimRoutes.post('/Users', authenticateScim, requireScimScope('users:write'), asy
       select: MEMBERSHIP_SELECT,
     });
     logger.info('scim: user provisioned', { source: 'scim', organizationId: orgId, userId, role });
+    await recordAuditEvent({
+      organizationId: orgId,
+      action: 'scim.user.created',
+      category: 'scim',
+      actor: { userId: null, type: 'scim_token', label: scimActor(req as ScimRequest).label },
+      target: { type: 'membership', id: userId },
+      // The ROLE an IdP asked for is the security-relevant part: it is the one
+      // place a provisioning credential could try to mint privilege, and the
+      // clamp (MEMBER/BILLING only) is recorded against what was requested.
+      detail: { role, active: body.active !== false },
+    });
     res.status(201).json(toScimUser(row as MembershipRow));
   } catch (error) {
     next(error);
   }
 });
 
-/** Shared apply for PUT (replace) and PATCH — sets the deprovision state safely. */
-async function setActive(orgId: string, userId: string, active: boolean): Promise<void> {
+/**
+ * Shared apply for PUT (replace) and PATCH — sets the deprovision state safely.
+ *
+ * The AUDIT emit lives here rather than at each caller because every route that
+ * can deprovision (PUT, PATCH, DELETE) funnels through this one function: one
+ * emit site means the deprovision class cannot be half-recorded by a future
+ * route that forgets to call it.
+ */
+async function setActive(
+  orgId: string,
+  userId: string,
+  active: boolean,
+  actor: { tokenId: string; label: string } | null,
+): Promise<void> {
   if (!active) await assertNotLastOwner(orgId, userId);
+  // ENTERPRISE SEAT CAP (todo 0c7fedb5) — on RE-ACTIVATE only, and this is the
+  // door that is easy to miss: without it, deprovision-then-reprovision is a free
+  // seat, and the cap would be walkable by an IdP doing an ordinary
+  // deactivate/activate cycle (which is exactly what some do on every sync).
+  // Deactivation is never gated: releasing a seat must always be allowed.
+  if (active) await assertSeatAvailable(orgId, { surface: 'scim.reactivate' });
   await prisma.membership.update({
     where: { userId_organizationId: { userId, organizationId: orgId } },
     data: { deactivatedAt: active ? null : new Date() },
   });
+  await recordAuditEvent({
+    organizationId: orgId,
+    action: active ? 'scim.user.reactivated' : 'scim.user.deprovisioned',
+    category: 'scim',
+    actor: { userId: null, type: 'scim_token', label: actor?.label ?? null },
+    target: { type: 'membership', id: userId },
+    detail: { via: actor ? 'scim_token' : 'system', tokenId: actor?.tokenId ?? null },
+  });
+}
+
+/**
+ * The audit actor for a SCIM request: the credential, never a human.
+ *
+ * `actorType: 'scim_token'` is what lets an incident answer "did a person do
+ * this, or did the IdP's sync do it" — the single most useful distinction when a
+ * customer asks why someone lost access at 3am.
+ */
+function scimActor(req: ScimRequest): { tokenId: string; label: string } {
+  const ctx = req.scim;
+  return {
+    tokenId: ctx?.tokenId ?? 'unknown',
+    // The token PREFIX, never the token. Same identification the console shows.
+    label: ctx ? `scim:${ctx.tokenId.slice(0, 8)}` : 'scim:unknown',
+  };
 }
 
 scimRoutes.put('/Users/:id', authenticateScim, requireScimScope('users:write'), async (req, res, next) => {
@@ -419,7 +483,7 @@ scimRoutes.put('/Users/:id', authenticateScim, requireScimScope('users:write'), 
     // absent means "unchanged" rather than "false", because treating an omitted
     // boolean as false would deprovision a user every time an IdP PUT without it.
     if (typeof body.active === 'boolean') {
-      await setActive(orgId, req.params.id, body.active);
+      await setActive(orgId, req.params.id, body.active, scimActor(req as ScimRequest));
     }
     const name = (body.name ?? {}) as { givenName?: string; familyName?: string; formatted?: string };
     const userPatch: Record<string, unknown> = {};
@@ -469,7 +533,7 @@ scimRoutes.patch('/Users/:id', authenticateScim, requireScimScope('users:write')
       if (path === 'active' || path === '') {
         const value = path === '' ? (op.value as Record<string, unknown> | undefined)?.active : op.value;
         if (typeof value === 'boolean') {
-          await setActive(orgId, req.params.id, name === 'remove' ? false : value);
+          await setActive(orgId, req.params.id, name === 'remove' ? false : value, scimActor(req as ScimRequest));
           continue;
         }
       }
@@ -523,7 +587,7 @@ scimRoutes.delete('/Users/:id', authenticateScim, requireScimScope('users:write'
       select: { userId: true },
     });
     if (!existing) throw new ScimError(404, 'User not found');
-    await setActive(orgId, req.params.id, false);
+    await setActive(orgId, req.params.id, false, scimActor(req as ScimRequest));
     logger.info('scim: user deprovisioned via DELETE', { source: 'scim', organizationId: orgId, userId: req.params.id });
     res.status(204).end();
   } catch (error) {
@@ -585,6 +649,14 @@ scimRoutes.post('/Groups', authenticateScim, requireScimScope('groups:write'), a
       throw e;
     });
     logger.info('scim: group created', { source: 'scim', organizationId: orgId, groupId: created.id });
+    await recordAuditEvent({
+      organizationId: orgId,
+      action: 'scim.group.created',
+      category: 'scim',
+      actor: { userId: null, type: 'scim_token', label: scimActor(req as ScimRequest).label },
+      target: { type: 'scim_group', id: created.id },
+      detail: { displayName: created.displayName, memberCount: created.members.length },
+    });
     res.status(201).json(toScimGroup(created));
   } catch (error) {
     next(error);
@@ -606,6 +678,14 @@ scimRoutes.put('/Groups/:id', authenticateScim, requireScimScope('groups:write')
           : {}),
         ...(body.members !== undefined ? { members: memberIds(body.members) } : {}),
       },
+    });
+    await recordAuditEvent({
+      organizationId: orgId,
+      action: 'scim.group.updated',
+      category: 'scim',
+      actor: { userId: null, type: 'scim_token', label: scimActor(req as ScimRequest).label },
+      target: { type: 'scim_group', id: updated.id },
+      detail: { displayName: updated.displayName, memberCount: updated.members.length, via: 'PUT' },
     });
     res.status(200).json(toScimGroup(updated));
   } catch (error) {
@@ -655,6 +735,14 @@ scimRoutes.patch('/Groups/:id', authenticateScim, requireScimScope('groups:write
       where: { id: g.id },
       data: { members, displayName },
     });
+    await recordAuditEvent({
+      organizationId: orgId,
+      action: 'scim.group.updated',
+      category: 'scim',
+      actor: { userId: null, type: 'scim_token', label: scimActor(req as ScimRequest).label },
+      target: { type: 'scim_group', id: updated.id },
+      detail: { displayName: updated.displayName, memberCount: updated.members.length, via: 'PATCH' },
+    });
     res.status(200).json(toScimGroup(updated));
   } catch (error) {
     next(error);
@@ -669,6 +757,14 @@ scimRoutes.delete('/Groups/:id', authenticateScim, requireScimScope('groups:writ
     // A group IS provisioning metadata, so deleting it destroys nothing a person
     // owns — unlike a User, where the same verb means deprovision (see above).
     await prisma.scimGroup.delete({ where: { id: g.id } });
+    await recordAuditEvent({
+      organizationId: orgId,
+      action: 'scim.group.deleted',
+      category: 'scim',
+      actor: { userId: null, type: 'scim_token', label: scimActor(req as ScimRequest).label },
+      target: { type: 'scim_group', id: g.id },
+      detail: { displayName: g.displayName },
+    });
     res.status(204).end();
   } catch (error) {
     next(error);

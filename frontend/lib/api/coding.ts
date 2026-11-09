@@ -260,6 +260,13 @@ export interface PlainMessageMeta {
    *  sub-session Result section reads it when no `task` part is present
    *  (lib/task-card.ts findSessionResult). Parsed, never trusted raw. */
   task?: unknown;
+  /** Ticket ba5cee97 (owner report: "it said sent and then … it doesn't show
+   *  sent anymore") — the email confirm card's "Email sent!" state used to live
+   *  ONLY in the card's useState, so every remount re-parsed the draft and
+   *  offered Send again, ready to double-send. The send route now stamps this
+   *  on the drafting row's metadata; the card reads it back and opens in the
+   *  sent state. Absent on legacy rows and on drafts never sent. */
+  emailSent?: { at: string; to?: string; label?: string; gmailMessageId?: string };
   /** Shared-project author attribution (58ffcf86; C2 port, ticket 71b1fec6) —
    *  USER rows only: the account that sent this message (backend
    *  metadata.authorId). Legacy rows have none and render exactly as before. */

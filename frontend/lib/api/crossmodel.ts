@@ -1402,7 +1402,8 @@ export interface GenerateImageRequest {
   polish?: boolean;
   /** Things to avoid (≤500 chars; DashScope models only). */
   negativePrompt?: string;
-  /** uploadId of an attached image to edit / re-style. */
+  /** Id of an uploaded image to edit / re-style: a staged uploadId (attachment
+   *  context line) or a chat upload id from list_chat_uploads / list_files. */
   referenceUploadId?: string;
   /** File id of an earlier generated image to edit / re-style. */
   referenceFileId?: string;
@@ -1817,7 +1818,13 @@ export const googleApi = {
     cc?:      string;
     bcc?:     string;
     label?:   string;
-  }): Promise<{ success: boolean; messageId?: string; label?: string | null }> => {
+    /** Ticket ba5cee97: the drafting row's provenance. When both are present the
+     *  backend stamps `metadata.emailSent` on that row so the "Email sent!"
+     *  confirmation survives navigating away and back (it used to live only in
+     *  the card's component state and silently reverted to "ready to send"). */
+    chatId?:    string;
+    messageId?: string;
+  }): Promise<{ success: boolean; messageId?: string; label?: string | null; emailSent?: { at: string; to: string } }> => {
     const response = await apiClient.post('/crossmodel/google/send-email', payload);
     return response.data;
   },
@@ -2337,6 +2344,12 @@ export interface AdminUser {
   name: string | null;
   role: string;
   isActive: boolean;
+  /**
+   * A Digby Kids child account (goal 6c5459d9). Its password is its parent's to
+   * set through the Kids surface, so the admin password reset is not offered for
+   * one; the server refuses it independently of this flag.
+   */
+  isChild?: boolean;
   createdAt: string;
   lastActive: string | null;
   chatCount: number;
@@ -2613,6 +2626,30 @@ export const adminApi = {
     return response.data.data;
   },
 
+  /**
+   * Deactivate or reactivate an account (admin only, goal 6c5459d9).
+   * Deactivation revokes every session and stops live work; data is preserved.
+   * The server refuses the last remaining admin with `outcome: 'last_admin'`.
+   */
+  setUserStatus: async (
+    userId: string,
+    isActive: boolean,
+    reason?: string,
+  ): Promise<{ ok: boolean; isActive: boolean; refreshTokensRevoked?: number; accessTokensCutOff?: boolean; runsCancelled?: number }> => {
+    const response = await apiClient.patch(`/crossmodel/admin/users/${userId}/status`, { isActive, reason });
+    return response.data.data;
+  },
+
+  /**
+   * Admin password RESET (admin only, goal 6c5459d9): sets a new password and
+   * signs the account out of every device. The password is sent once over TLS
+   * and never returned; the server stores only its bcrypt hash.
+   */
+  resetUserPassword: async (userId: string, password: string): Promise<{ ok: boolean }> => {
+    const response = await apiClient.post(`/crossmodel/admin/users/${userId}/password`, { password });
+    return response.data.data;
+  },
+
   /** Get job health dashboard data (admin only) */
   getJobHealth: async (): Promise<JobHealthData> => {
     const response = await apiClient.get('/crossmodel/admin/job-health');
@@ -2633,6 +2670,13 @@ export interface NewsHeadline {
    * shown for the story — the UI then displays the item WITHOUT a date instead
    * of implying it is from today. */
   published?: string;
+  /** Ticket 8e3aca0c: when the story's UNDERLYING EVENT happened (or was first
+   * reported), when the sources said so — e.g. "Oct 17, 2026" for an aggregator
+   * re-post of a three-week-old crash. NEVER the republish date; '' / missing
+   * when no source showed one. Items whose event is older than the freshness
+   * window are dropped backend-side, so this mostly powers the card's
+   * "Originally <date>" label for the stories it keeps. */
+  eventDate?: string;
 }
 
 export interface NewsResponse {

@@ -39,6 +39,10 @@ jest.mock('../../../config/database', () => ({
   default: {
     membership: { findUnique: jest.fn(), findMany: jest.fn(), count: jest.fn(), create: jest.fn(), update: jest.fn(), delete: jest.fn() },
     organization: { findUnique: jest.fn() },
+    // Phase 3 licence management (todo 0c7fedb5): the invite path now asks the
+    // licence service whether a seat is available. null ⇒ unlicensed ⇒ unlimited,
+    // so the pre-existing role-matrix assertions are unaffected.
+    orgLicence: { findUnique: jest.fn().mockResolvedValue(null) },
     user: { findFirst: jest.fn() },
   },
 }));

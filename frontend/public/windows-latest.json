@@ -1,5 +1,5 @@
 {
-  "version": "1.0.2",
+  "version": "1.0.5",
   "url": "https://digby.ai/Digby-Setup.exe",
-  "notes": "Digby for Windows 1.0.2 — computer use fix (agent 0.9.1): the agent now locates digby-win-helper.exe at the agent bundle root, where the installer actually places it. Fresh installs previously paired and looked healthy but failed every computer task with 'helper executable not found' — that is fixed, so a new install can drive the computer immediately. Devices already on 1.0.1/0.9.0 should update and will then have working computer use."
+  "notes": "Digby for Windows 1.0.5 \u2014 fixes the update prompt that never cleared. If you installed 1.0.4 and Digby still said it was on 1.0.2 and offered the same update again, this release fixes it: the app now reports the version it actually is. The 1.0.4 installer was built with its internal version stamp left behind at 1.0.2, so it installed correctly but reported the old number and re-offered an update forever (ticket f521eca9). Also included: the 1.0.4 upgrade path \u2014 setup stops only this installation's own processes (so it no longer fails on shell.exe or node.exe), probes each target file before replacing it, and names the blocking file and the recovery steps when something is still locked."
 }

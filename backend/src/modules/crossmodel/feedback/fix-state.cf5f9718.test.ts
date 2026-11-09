@@ -49,7 +49,18 @@ const OPTCG_RUN = '40440661177'; // a green Actions run id
 const TICKET = 'cf5f9718-4a17-4438-8837-d1f58f942816';
 
 let urls: string[] = [];
-/** Route-based GitHub stub: 200+body on the first matching route, else 404. Every URL is recorded. */
+/**
+ * Route-based GitHub stub: 200+body on the first matching route, else 404.
+ * Every URL is recorded.
+ *
+ * Ticket a8a3d254: the BARE repo-metadata URL answers 200 by default — the
+ * stub models a credential that CAN read the repo, so a compare 404 in these
+ * cases means "the sha is genuinely absent" (their true positive) rather than
+ * "this credential is blind", which is a DIFFERENT verdict (UNVERIFIABLE) and
+ * must not be conflated with it.
+ */
+const BARE_REPO_RE = /^https:\/\/api\.github\.com\/repos\/[^/]+\/[^/]+$/;
+const isVisibilityProbe = (u: string) => BARE_REPO_RE.test(u);
 const makeGh = (routes: Array<{ match: RegExp; body: any }> = []) =>
   jest.fn(async (url: any) => {
     const s = String(url);
@@ -57,6 +68,7 @@ const makeGh = (routes: Array<{ match: RegExp; body: any }> = []) =>
     for (const r of routes) {
       if (r.match.test(s)) return { status: 200, ok: true, json: async () => r.body } as any;
     }
+    if (isVisibilityProbe(s)) return { status: 200, ok: true, json: async () => ({ private: true }) } as any;
     return { status: 404, ok: false, json: async () => ({}) } as any;
   }) as any;
 
@@ -116,7 +128,9 @@ describe('ticket cf5f9718 — the merged ∧ deployed proof targets the repo the
     );
     expect(st.fixLive).toBe(false);
     expect(st.reason).toContain('GitHub compare 404');
-    expect(urls.every((u) => u.includes('/repos/example-org/crossmodel/'))).toBe(true);
+    // Every GitHub read still targets THIS repo — the bare metadata URL (the
+    // a8a3d254 visibility probe) included; nothing escaped to another repo.
+    expect(urls.every((u) => u.includes('/repos/example-org/crossmodel/') || u.endsWith('/repos/example-org/crossmodel'))).toBe(true);
   });
 
   it('DETECTOR-RECALL REPLAY: an UNMERGED sha in the NAMED repo still refuses — the bar did not loosen', async () => {
@@ -192,7 +206,7 @@ describe('ticket cf5f9718 — the merged ∧ deployed proof targets the repo the
       );
       expect(st.fixLive).toBe(false);
       expect(st.reason).toContain('GitHub compare 404');
-      expect(urls.every((u) => u.includes('/repos/example-org/crossmodel/'))).toBe(true);
+      expect(urls.every((u) => u.includes('/repos/example-org/crossmodel/') || u.endsWith('/repos/example-org/crossmodel'))).toBe(true);
     } finally {
       delete process.env.FIX_STATE_EVIDENCE_REPO_DISABLED;
     }
@@ -206,7 +220,7 @@ describe('ticket cf5f9718 — the merged ∧ deployed proof targets the repo the
     );
     expect(st.fixLive).toBe(false);
     expect(st.reason).toContain('GitHub compare 404');
-    expect(urls.every((u) => u.includes('/repos/example-org/crossmodel/'))).toBe(true);
+    expect(urls.every((u) => u.includes('/repos/example-org/crossmodel/') || u.endsWith('/repos/example-org/crossmodel'))).toBe(true);
   });
 });
 

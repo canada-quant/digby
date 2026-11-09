@@ -49,7 +49,9 @@ import {
   learnedContextCharCeiling,
   learnContextCharCeiling,
   isInferredContextSource,
+  reasoningEffortLatch,
 } from './coding-model';
+import { mergeSupervisorMaxEffort } from './supervisor-max-effort';
 import { spendModelKey, replaysReasoning } from './coding-model';
 import type { MachineFiringEffort } from './machine-firing-effort';
 import {
@@ -600,6 +602,14 @@ export interface AgentRunInput {
    *  (pickLeadFallback) and the role a seat_fallback row is filed under.
    *  Omitted = coding_default (the coding lanes; byte-identical to before). */
   seatRole?: string;
+  /** SUPERVISOR MAX-REASONING INVARIANT (owner 2026-11-09; coding/supervisor-max-effort.ts):
+   *  set to `true` for a Fleet / Project Supervisor chat turn — the run then asks for
+   *  its selected model's highest SUPPORTED reasoning setting on the lead seat AND on
+   *  every failover leg, overriding any lower-only cap (wake_effort act,
+   *  CHAT_HUMAN_TURN_EFFORT, the lead-effort A/B cap, a machine-firing cap).
+   *  Omitted = today's shape, byte-identical. The chat agent derives it from the
+   *  shared supervisor-chat predicate rather than from seat-key plumbing. */
+  supervisorMaxEffort?: boolean;
   projectName: string;
   branch: string;
   // Publishing context (git_push / open_pull_request).
@@ -1749,9 +1759,22 @@ async function agentLoop(
   // The chat lead-effort A/B (input.effortCap, 2026-10-04 — human-turn-effort.ts leadEffortArm) rides the SAME
   // seam: one lower-only cap (coding/effort-cap.ts), applied to the lead and every failover seat, never workers.
   const runEffortCap = opts.allowSubagents ? (input.effortCap ?? input.machineFiringEffort?.cap ?? null) : null;
-  const applyRunProviderExtras = (p: { extra?: Record<string, any> }): void => {
+  // SUPERVISOR MAX-REASONING INVARIANT (owner 2026-11-09; coding/supervisor-max-effort.ts):
+  // the Fleet Supervisor and Project Supervisor seats ALWAYS ask for their selected
+  // model's highest SUPPORTED setting — primary or any failover leg. This runs AFTER
+  // every lower-only cap on purpose: wake_effort act ('high'), CHAT_HUMAN_TURN_EFFORT
+  // ('high'), the lead-effort A/B cap and any future rail all land in `p.extra` /
+  // input.providerExtra first, and the invariant restores max for these two roles only.
+  // For every other role `mergeSupervisorMaxEffort` returns the SAME reference — the
+  // ordinary-lane payload is byte-identical to before this change.
+  const supervisorMaxEffort: string | boolean | null = input.supervisorMaxEffort ?? input.seatRole ?? null;
+  const applyRunProviderExtras = (p: { extra?: Record<string, any>; model?: string; label?: string; reasoningEffort?: 'supported' | 'unsupported' | 'auto' }): void => {
     if (input.providerExtra) p.extra = { ...p.extra, ...input.providerExtra };
     if (runEffortCap && p.extra) p.extra = capReasoningEffort(p.extra, runEffortCap);
+    if (supervisorMaxEffort) {
+      const shaped = p as { model: string; label: string; reasoningEffort?: 'supported' | 'unsupported' | 'auto' };
+      p.extra = mergeSupervisorMaxEffort(p.extra ?? {}, shaped, supervisorMaxEffort, reasoningEffortLatch(shaped as any));
+    }
   };
   applyRunProviderExtras(provider);
   // A4: what the lead seat was GIVEN at run start, stamped on run_spend (spend per effort).
@@ -6556,11 +6579,11 @@ async function agentLoop(
           const generatedFileId = img.source === 'generated' && typeof img.fileId === 'string' && img.fileId ? img.fileId : null;
           const imagePart: MessagePart = generatedFileId
             ? { type: 'image', mediaType: img.mediaType, url: inlineGeneratedPath(generatedFileId), name: img.name, source: img.source, fileId: generatedFileId, prompt: img.prompt }
-            : { type: 'image', mediaType: img.mediaType, data: img.data, name: img.name, source: img.source, pageUrl: img.pageUrl, app: img.app };
+            : { type: 'image', mediaType: img.mediaType, data: img.data, name: img.name, source: img.source, pageUrl: img.pageUrl, app: img.app, ...(img.runNonce ? { runNonce: img.runNonce } : {}), ...(img.frameSeq !== undefined ? { frameSeq: img.frameSeq } : {}), ...(img.isFinalFrame !== undefined ? { isFinalFrame: img.isFinalFrame } : {}) };
           parts.push(stampPart(imagePart));
           emit('image', generatedFileId
             ? { mediaType: img.mediaType, data: img.data, name: img.name, source: img.source, url: inlineGeneratedPath(generatedFileId), fileId: generatedFileId, prompt: img.prompt }
-            : { mediaType: img.mediaType, data: img.data, name: img.name, source: img.source, pageUrl: img.pageUrl, app: img.app });
+            : { mediaType: img.mediaType, data: img.data, name: img.name, source: img.source, pageUrl: img.pageUrl, app: img.app, ...(img.runNonce ? { runNonce: img.runNonce } : {}), ...(img.frameSeq !== undefined ? { frameSeq: img.frameSeq } : {}), ...(img.isFinalFrame !== undefined ? { isFinalFrame: img.isFinalFrame } : {}) });
         }
 
         // Run tool receipts (anti-confabulation evidence channel): one harness-

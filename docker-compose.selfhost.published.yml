@@ -170,6 +170,24 @@ services:
       - GITHUB_REPO_SLUG=${GITHUB_REPO_SLUG:-}
       - SELF_REPO=${SELF_REPO:-}
       - INFRA_WATCH_REPO=${INFRA_WATCH_REPO:-}
+      # ── Phase 3 Enterprise: licence trust anchor + SIEM export ─────────────
+      # This file is an explicit allowlist (there is no `env_file:`), so a value
+      # written into .env reached NOTHING until 2026-11-09 — the anchor and the
+      # sink values were unsettable on a container deploy, leaving only a source
+      # rebuild as the way to install a licence.
+      # Blank = unset, so an instance that sets neither behaves exactly as
+      # before: no configured anchor ⇒ the built-in dead-end anchor ⇒ licences
+      # fail CLOSED, and no sink URL ⇒ the export channel stays inert.
+      #   DIGBY_LICENCE_PUBLIC_KEY  PEM public key of YOUR authority, or the same
+      #                             with literal \n escapes (docs/ENTERPRISE_LICENSING.md §2)
+      #   AUDIT_SINK_URL / _SECRET  where the tenant audit sink POSTs, and its secret
+      #   AUDIT_SINK_SECRET_KEY     64-hex-char key sealing sink secrets at rest
+      #                             (openssl rand -hex 32)
+      - DIGBY_LICENCE_PUBLIC_KEY=${DIGBY_LICENCE_PUBLIC_KEY:-}
+      - AUDIT_SINK_URL=${AUDIT_SINK_URL:-}
+      - AUDIT_SINK_SECRET=${AUDIT_SINK_SECRET:-}
+      - AUDIT_SINK_SECRET_KEY=${AUDIT_SINK_SECRET_KEY:-}
+      - AUDIT_SINK_ENABLED=${AUDIT_SINK_ENABLED:-}
       - DATABASE_URL=postgresql://admin:${POSTGRES_PASSWORD:-digby-local-password-change-me}@postgres:5432/admin_db?sslmode=disable
       - REDIS_URL=redis://redis:6379
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env — openssl rand -hex 32}
@@ -397,6 +415,24 @@ services:
       - GITHUB_REPO_SLUG=${GITHUB_REPO_SLUG:-}
       - SELF_REPO=${SELF_REPO:-}
       - INFRA_WATCH_REPO=${INFRA_WATCH_REPO:-}
+      # ── Phase 3 Enterprise: licence trust anchor + SIEM export ─────────────
+      # This file is an explicit allowlist (there is no `env_file:`), so a value
+      # written into .env reached NOTHING until 2026-11-09 — the anchor and the
+      # sink values were unsettable on a container deploy, leaving only a source
+      # rebuild as the way to install a licence.
+      # Blank = unset, so an instance that sets neither behaves exactly as
+      # before: no configured anchor ⇒ the built-in dead-end anchor ⇒ licences
+      # fail CLOSED, and no sink URL ⇒ the export channel stays inert.
+      #   DIGBY_LICENCE_PUBLIC_KEY  PEM public key of YOUR authority, or the same
+      #                             with literal \n escapes (docs/ENTERPRISE_LICENSING.md §2)
+      #   AUDIT_SINK_URL / _SECRET  where the tenant audit sink POSTs, and its secret
+      #   AUDIT_SINK_SECRET_KEY     64-hex-char key sealing sink secrets at rest
+      #                             (openssl rand -hex 32)
+      - DIGBY_LICENCE_PUBLIC_KEY=${DIGBY_LICENCE_PUBLIC_KEY:-}
+      - AUDIT_SINK_URL=${AUDIT_SINK_URL:-}
+      - AUDIT_SINK_SECRET=${AUDIT_SINK_SECRET:-}
+      - AUDIT_SINK_SECRET_KEY=${AUDIT_SINK_SECRET_KEY:-}
+      - AUDIT_SINK_ENABLED=${AUDIT_SINK_ENABLED:-}
       # Deploy-health probe target — same container-internal Caddy rationale
       # as the backend service above (c75b5f34 follow-up, review finding 2).
       - DEPLOY_HEALTH_PROBE_BASE_URL=${DEPLOY_HEALTH_PROBE_BASE_URL:-http://digby-caddy:8080}

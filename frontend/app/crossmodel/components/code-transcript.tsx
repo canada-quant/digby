@@ -316,15 +316,25 @@ export function PlanCard({ args }: { args: any }) {
   );
 }
 
-/** Colorizes unified-diff / +/- output (git-style green add, red remove). */
+/** Colorizes unified-diff / +/- output (git-style green add, red remove).
+ *
+ * WRAP POLICY (ticket 1d26e518, owner: "ugly line breaks mid tool calls"):
+ * tool output is PRE-FORMATTED monospace and never soft-wraps — it scrolls
+ * horizontally instead, the same tier as the fenced-code renderer
+ * (markdown-code-block.tsx). The old `whitespace-pre-wrap break-words` broke
+ * paths, URLs, commands and JSON keys mid-token and left a wrapped diff line's
+ * continuation carrying the same +/- tint, so the columns went ragged. Prose
+ * keeps its own wrapping contract — this is the OTHER tier, not a
+ * "remove all wrapping" sweep.
+ */
 export function DiffText({ text }: { text: string }) {
   const lines = text.split('\n');
   const looksLikeDiff = lines.some(l => /^[+-]/.test(l) && !/^(\+\+\+|---)/.test(l));
   if (!looksLikeDiff) {
-    return <pre className="text-[11px] leading-relaxed whitespace-pre-wrap break-words">{text}</pre>;
+    return <pre className="text-[11px] leading-relaxed whitespace-pre overflow-x-auto">{text}</pre>;
   }
   return (
-    <pre className="text-[11px] leading-relaxed whitespace-pre-wrap break-words">
+    <pre className="text-[11px] leading-relaxed whitespace-pre overflow-x-auto">
       {lines.map((l, i) => {
         const isMeta = /^(\+\+\+|---|@@|diff |index )/.test(l);
         const add = !isMeta && l.startsWith('+');
@@ -563,6 +573,22 @@ function ToolActivityGroup({ item, nodes, parts }: { item: ToolActivityItem; nod
   );
 }
 
+/**
+ * The expanded tool-call ARGS block. Extracted (ticket 1d26e518) so the wrap
+ * contract is directly testable: it lives behind `{open && …}` inside ToolCard,
+ * so a static render of the card can never reach it and a mutation there would
+ * otherwise go unpinned.
+ *
+ * WRAP POLICY: arguments are pre-formatted JSON — they scroll horizontally and
+ * never soft-wrap (same tier as DiffText below and the fenced-code renderer).
+ * `whitespace-pre-wrap break-words` broke paths/commands mid-token.
+ */
+export function ToolArgsPre({ args }: { args: unknown }) {
+  return (
+    <pre className="text-[10.5px] leading-relaxed text-muted-foreground/80 whitespace-pre overflow-x-auto">{JSON.stringify(args, null, 2)}</pre>
+  );
+}
+
 /** Compact, borderless tool row (Claude-Code style): icon · summary · expandable detail. */
 export function ToolCard({ part }: { part: MessagePart }) {
   const [open, setOpen] = useState(false);
@@ -594,10 +620,8 @@ export function ToolCard({ part }: { part: MessagePart }) {
           : <ChevronRight className="size-3 text-muted-foreground/60 opacity-60 md:opacity-0 md:group-hover:opacity-100 shrink-0" />)}
       </button>
       {open && expandable && (
-        <div className="ml-4 mt-0.5 mb-1 space-y-1 border-l border-border/60 pl-2">
-          {hasArgs && (
-            <pre className="text-[10.5px] leading-relaxed text-muted-foreground/80 whitespace-pre-wrap break-words overflow-x-auto">{JSON.stringify(part.args, null, 2)}</pre>
-          )}
+        <div className="ml-4 mt-0.5 mb-1 min-w-0 space-y-1 border-l border-border/60 pl-2">
+          {hasArgs && <ToolArgsPre args={part.args} />}
           {hasResult && (
             <div className="max-h-72 overflow-y-auto"><DiffText text={String(part.result)} /></div>
           )}
@@ -1527,14 +1551,55 @@ export function rewriteFollowUp(text: string): string {
   return s;
 }
 
+/** Resolve the email card's state from the PERSISTED stamp plus any local
+ *  interaction (ticket ba5cee97).
+ *
+ *  WHY THIS IS NOT A useState SEED: the card is rendered inside a row keyed by
+ *  the message id (`CodeSessionView` `key={m.id}`), so the instance SURVIVES a
+ *  data refresh and a `useState(sentAt ? 'sent' : 'preview')` initializer only
+ *  ever runs ONCE — against whatever `sentAt` the first paint had. That first
+ *  paint is frequently the "no stamp" one: the plain transcript snapshot paints
+ *  the PRE-send rows first and the authoritative fetch replaces them a moment
+ *  later (and the sending tab's own row never gains the stamp at all). Seeding
+ *  from a prop therefore left a live Send button over an email that had already
+ *  gone out — exactly the reported defect, just moved. Deriving it from the
+ *  prop keeps the derived value responsive to every refresh.
+ *
+ *  `local` is what the user did in THIS mount (sent / cancelled / editing). It
+ *  wins because it is newer information than the server row; it is null until
+ *  they act. */
+export function resolveEmailCardState(
+  sentAt: string | undefined,
+  local: 'preview' | 'editing' | 'sending' | 'sent' | 'cancelled' | null,
+): 'preview' | 'editing' | 'sending' | 'sent' | 'cancelled' {
+  if (local) return local;
+  return sentAt ? 'sent' : 'preview';
+}
+
 /** Email confirm card (port of page.tsx's EmailConfirmCard). Self-sufficient
  *  here: fetches the connected Google accounts on mount and sends via
  *  googleApi directly — the unified view has no page-level account state to
  *  inject. Micro-fix vs the legacy card: a parsed cc/bcc rides the send (the
  *  legacy card dropped it between the draft and the API call). */
-export function PlainEmailCard({ draft }: { draft: EmailDraft }) {
+export function PlainEmailCard({ draft, chatId, messageId, sentAt }: {
+  draft: EmailDraft;
+  /** Ticket ba5cee97: provenance for the durable sent-stamp. When the view can
+   *  name the persisted row the card was parsed from, the send route stamps
+   *  `metadata.emailSent` there and the confirmation survives a remount. */
+  chatId?: string;
+  messageId?: string;
+  /** The persisted stamp read back from that row's metadata (see
+   *  `PlainMessageMeta.emailSent`). Its presence is what makes a re-opened chat
+   *  render "Email sent!" instead of a live Send button that would send twice.
+   *  It can arrive LATE (the snapshot paints the pre-send rows first), which is
+   *  why the state is derived from it rather than seeded by it. */
+  sentAt?: string;
+}) {
   const [accounts, setAccounts] = useState<GoogleAccount[]>([]);
-  const [cardState, setCardState] = useState<'preview' | 'editing' | 'sending' | 'sent' | 'cancelled'>('preview');
+  // null = this mount has no local interaction yet; the persisted stamp decides.
+  const [localCardState, setLocalCardState] = useState<'preview' | 'editing' | 'sending' | 'sent' | 'cancelled' | null>(null);
+  const cardState = resolveEmailCardState(sentAt, localCardState);
+  const setCardState = setLocalCardState;
   const [editTo,      setEditTo]      = useState(draft.to);
   const [editSubject, setEditSubject] = useState(draft.subject);
   const [editBody,    setEditBody]    = useState(draft.body);
@@ -1684,6 +1749,12 @@ export function PlainEmailCard({ draft }: { draft: EmailDraft }) {
                     ...(draft.cc && { cc: draft.cc }),
                     ...(draft.bcc && { bcc: draft.bcc }),
                     ...(editFrom && { label: editFrom }),
+                    // Ticket ba5cee97: name the drafting row so the backend can
+                    // stamp metadata.emailSent on it — the confirmation then
+                    // survives navigation (and a re-opened card can never offer
+                    // a second Send for an email that already went out).
+                    ...(chatId && { chatId }),
+                    ...(messageId && { messageId }),
                   });
                   if (!result.success) throw new Error('Send failed');
                   toast.success(<span className="inline-flex items-center gap-1.5">Email sent to {editTo}! <MailCheck className="size-3.5" /></span>);

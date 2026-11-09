@@ -375,10 +375,10 @@ test('cdp-attach.ts exports the macOS-contract surface (plus the two W2 predicat
 
 // ── 7. Version + capabilities (0.8.0 rides the browser capability) ───────────
 
-test('version: AGENT_VERSION 0.9.1, package.json tracks it, capabilities unchanged', async () => {
+test('version: AGENT_VERSION 0.9.2, package.json tracks it, capabilities unchanged', async () => {
   const { AGENT_VERSION, PLATFORM, CAPABILITIES } = await import(join(pkgRoot, 'dist', 'advertisement.js'));
-  assert.equal(AGENT_VERSION, '0.9.1');
-  assert.equal(pkg.version, '0.9.1');
+  assert.equal(AGENT_VERSION, '0.9.2');
+  assert.equal(pkg.version, '0.9.2');
   assert.equal(PLATFORM, 'windows');
   assert.deepEqual([...CAPABILITIES], ['browser', 'computer']);
   // cdp-attach RIDES the browser capability — no 'cdp'/'attach' capability.

@@ -4,6 +4,7 @@ import { useState, useEffect, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { authApi } from '@/lib/auth';
+import { safeRedirectTarget } from '@/lib/safe-redirect';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -73,8 +74,13 @@ function LoginContent() {
   // First-party visitor analytics (owner 2026-10-07): which auth form the visitor saw — a funnel step.
   useEffect(() => { trackVisitEvent(tab === 'signup' ? 'signup_view' : 'login_view'); }, [tab]);
 
-  // Redirect back to /crossmodel after success (or wherever they came from)
-  const redirectTo = searchParams.get('redirect') || '/';
+  // Redirect back to /crossmodel after success (or wherever they came from).
+  // SECURITY (ticket e7be64e7 review, D6): `redirect` is attacker-supplied via
+  // the query string and `router.push()` would happily follow an absolute or
+  // protocol-relative URL (`//evil.com`, `https://evil.com`) — an open redirect
+  // that phishes a freshly-authenticated user. `safeRedirectTarget` admits only
+  // same-origin path-absolute targets and is pinned by its own test.
+  const redirectTo = safeRedirectTarget(searchParams.get('redirect'));
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();

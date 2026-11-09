@@ -1748,6 +1748,47 @@ export const LOOP_METRIC_KINDS = {
    *  Kill switch: HOOK_THREAD_PASSTHROUGH_DISABLED=1 (release; =1 restores fixed-target
    *  delivery verbatim AND writes no row). */
   HOOK_THREAD_PASSTHROUGH_OBSERVE: 'hook_thread_passthrough_observe',
+  /** Cross-chat agent-send FAN-OUT (feedback ticket 19322520, 2026-11-08; platform/agent-send-fanout.ts): ONE row
+   *  per source chat (or acting user, when the channel cannot name the sender) whose DISTINCT
+   *  sibling targets in a 10-minute window exceeded the cap — meta { sourceChatId (or null),
+   *  attributed (bool — false when the send carried no source chat id), targets (distinct count
+   *  at trip), cap, windowSec, targets8 (≤8 screen keys of the targets, id prefixes only) }.
+   *  OBSERVE-ONLY BY TYPE: nothing is dropped, delayed or rewritten — the send proceeds exactly
+   *  as before and this row is the whole production effect. Why a count of DISTINCT targets and
+   *  not messages: repeated follow-ups to ONE lane are a normal conversation, while one message
+   *  to each of MANY chats is the sweep signature this measures. Why no refusal: supervisor →
+   *  roster fan-out is core platform behaviour, so the enforcement phase must be gated on a
+   *  measured false-positive rate from these rows, never assumed.
+   *  Read it with get_fleet_telemetry view 'metrics' kind 'agent_send_fanout_observe'.
+   *  Kill switch: AGENT_SEND_FANOUT_OBSERVE_DISABLED=1 (release; =1 restores today's agent-send
+   *  path verbatim AND writes no row). */
+  AGENT_SEND_FANOUT_OBSERVE: 'agent_send_fanout_observe',
+  /** A security attack signal crossed its per-window DISTINCT-TARGET cap (goal 6c5459d9, todo d40084f6;
+   *  platform/security-attack-detector.ts + security-incident.service.ts): ONE row per source per 15-minute
+   *  fixed window — value = distinct targets at trip; meta { signal ('account_enumeration' | 'forged_token' |
+   *  'authenticated_burst'), reason (closed-set literal), distinctTargets, cap, windowSec, sourceHash,
+   *  actorHash|null, actorAuthenticated (bool), autoDisabled (bool — was the kill switch on), contained
+   *  (['revoke_sessions','cancel_runs'] or []), targets8 (≤8 HASH prefixes) }. HASHES AND COUNTS ONLY:
+   *  never an email, an IP in the clear, a token, a request body or the target keys themselves.
+   *  Why a count of DISTINCT targets and not failures: repeated guesses at ONE account are one confused
+   *  user, while one guess at each of MANY accounts is a spray — the 19322520 breadth lesson applied to auth.
+   *  Why containment is usually EMPTY: automatic containment is self-containment of a PROVEN authenticated
+   *  actor only; anonymous enumeration and forged tokens are alert-only because both are attacker-forgeable
+   *  and revoking on them would be a lockout lever against a victim (see the detector's header).
+   *  Read it with get_fleet_telemetry view 'metrics' kind 'security_attack_observe'.
+   *  Kill switch: SECURITY_AUTO_CONTAINMENT_DISABLED=1 (ops; =1 stops the AUTOMATIC action only —
+   *  detection, this row and every MANUAL admin control continue). */
+  SECURITY_ATTACK_OBSERVE: 'security_attack_observe',
+  /** Security denylist lookup failure (goal 6c5459d9, todo 055b00d4, 2026-11-09;
+   *  auth/security-denylist.service.ts): ONE row per failed snapshot load. The
+   *  denylist guard FAILS OPEN on a lookup error by design — a database blip
+   *  must never become an instance-wide lockout — so this row is the ONLY
+   *  durable signal that bans are temporarily unenforced. A sustained rate here
+   *  means enforcement is degraded RIGHT NOW, which is why it is a metric and
+   *  not a debug log. meta { } (no subject data: the failure is about the
+   *  loader, never about a person).
+   *  Read it with get_fleet_telemetry view 'metrics' kind 'security_denylist_lookup_failed'. */
+  SECURITY_DENYLIST_LOOKUP_FAILED: 'security_denylist_lookup_failed',
 } as const;
 
 export type LoopMetricKind = (typeof LOOP_METRIC_KINDS)[keyof typeof LOOP_METRIC_KINDS];

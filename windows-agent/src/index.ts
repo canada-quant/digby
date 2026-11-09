@@ -21,6 +21,7 @@ import { pairComplete, pollCommand, postResult, AgentCommand, fetchRelayFrames, 
 import { executeCommand, GeometryCache, CommandHandlers } from './commands';
 import { RustHelperClient, HelperWin32Surface, HelperWin32Input, resolveHelperCommand } from './rust-helper';
 import { SafetyGate } from './safety';
+import { systemClipboard } from './clipboard';
 import { browserHandlers, ensureChromium } from './browser';
 import { AGENT_VERSION, PLATFORM, CAPABILITIES } from './advertisement';
 import { runRfbCarrier, nodeSocketOpener } from './relay-rfb';
@@ -170,6 +171,7 @@ async function cmdRun(): Promise<void> {
     input,
     helper,
     safety,
+    clipboard: systemClipboard,
     browser: browserHandlers(),
   };
   const geometry: GeometryCache = { imageWidth: 0, imageHeight: 0, screenWidth: 0, screenHeight: 0 };

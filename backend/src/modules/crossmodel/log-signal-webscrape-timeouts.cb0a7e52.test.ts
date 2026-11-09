@@ -42,7 +42,8 @@
 
 jest.mock('../../utils/logger', () => ({
   __esModule: true,
-  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  // `log` is required by utils/log-level's logExternal (object form).
+  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(), log: jest.fn() },
 }));
 
 const mockPost = jest.fn();
@@ -120,10 +121,22 @@ describe('log-signal family cb0a7e52/6da0db0a/0c9d23e2/acacd214 — designed tie
     // MCP_DIGBY_TOKEN unset → the gateway tier bails at once; the miss warn
     // still fires BEFORE the gateway call (the designed sequential order).
     expect(await callMcpTool('search_engine', { query: 'q' })).toBeNull();
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringMatching(/^Digby Web Search: DIRECT search_engine returned nothing after \d+ ms \(empty_body\) — trying the gateway$/),
-      expect.objectContaining({ source: 'web-search', tool: 'search_engine' }),
-    );
+    // FAMILY 281d04c2 (2026-11-09) re-taxonomized THIS site: still warn level and
+    // still the identical message (the sweep's fingerprint, the greps and the
+    // pins all keep matching), but carried in the OBJECT form with
+    // logClass:'external' so the hourly sweep reads a designed tier failover
+    // instead of an internal fault. Object form is load-bearing (5ae52ca3: a
+    // two-arg logger.warn would splat the meta into the message and destroy the
+    // tag exactly on rows whose text quotes provider prose).
+    expect(logger.log).toHaveBeenCalledWith(expect.objectContaining({
+      level: 'warn',
+      message: expect.stringMatching(/^Digby Web Search: DIRECT search_engine returned nothing after \d+ ms \(empty_body\) — trying the gateway$/),
+      source: 'web-search',
+      tool: 'search_engine',
+      logClass: 'external',
+    }));
+    // …and it is NOT an untagged raw warn any more (that is the ticket's cause).
+    expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('trying the gateway'), expect.anything());
     // The miss is ALSO visible in the designed metric (winner none, empty body).
     await flush();
     expect(mockMetric).toHaveBeenCalledWith(expect.objectContaining({
@@ -232,11 +245,15 @@ describe('log-signal family cb0a7e52/6da0db0a/0c9d23e2/acacd214 — designed tie
     // winner=gateway, directOutcome=empty, directClass=timeout.
     const out = await callMcpTool('scrape_as_markdown', { url: 'https://slow.example.com/y' });
     expect(out).toBe('GATEWAY-ANSWER');
-    // The direct-tier miss warn fired (the sequential, user-facing cost)…
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringMatching(/DIRECT scrape_as_markdown returned nothing after \d+ ms \(timeout\) — trying the gateway/),
-      expect.objectContaining({ source: 'web-search', tool: 'scrape_as_markdown' }),
-    );
+    // The direct-tier miss notice fired (the sequential, user-facing cost)…
+    // FAMILY 281d04c2: now the object-form logExternal row, same text/level.
+    expect(logger.log).toHaveBeenCalledWith(expect.objectContaining({
+      level: 'warn',
+      message: expect.stringMatching(/DIRECT scrape_as_markdown returned nothing after \d+ ms \(timeout\) — trying the gateway/),
+      source: 'web-search',
+      tool: 'scrape_as_markdown',
+      logClass: 'external',
+    }));
     // …and the gateway tier really served the answer (its POST ran, health
     // probe included).
     expect(mockPost).toHaveBeenCalled();

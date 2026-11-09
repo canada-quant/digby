@@ -1072,6 +1072,65 @@ one** (hand-edited files) — set `DIGBY_UPDATE_FORCE=1` in the unit to
 hard-reset instead. It restarts the whole stack on update, which briefly
 interrupts running coding sessions; they auto-resume from checkpoint.
 
+#### If your tree is NOT a git checkout
+
+The updater opens with `git fetch`, so a directory that was copied or rsynced
+onto the host (rather than `git clone`d) makes the service exit `128` on every
+fire. `install.sh` / published-image installs are unaffected — they track image
+tags, not source. For a source-tree install, `scripts/selfhost/provision-update-checkout.sh`
+turns the directory into a checkout driven by a **read-only** deploy key:
+
+> **The shipped unit assumes `/opt/digby`.** `deploy/selfhost/digby-selfhost-update.service`
+> hard-codes `DIGBY_REPO_DIR=/opt/digby` and `ExecStart=/opt/digby/scripts/selfhost/auto-update.sh`.
+> If your compose root is anywhere else, you **must** add a drop-in — copying the unit
+> alone silently runs the wrong path. Use `systemctl edit digby-selfhost-update.service`
+> and remember to **reset `ExecStart=`** before overriding it, or systemd keeps both:
+>
+> ```ini
+> [Service]
+> Environment=DIGBY_REPO_DIR=/opt/your/compose/root
+> Environment=HOME=/root
+> Environment=USER=root
+> ExecStart=
+> ExecStart=/opt/your/compose/root/scripts/selfhost/auto-update.sh
+> ```
+
+```bash
+sudo ./scripts/selfhost/provision-update-checkout.sh --keygen   # prints ONLY the public key
+# register that key on your repo as a READ-ONLY deploy key, then:
+sudo DIGBY_REPO_DIR=/opt/digby ./scripts/selfhost/provision-update-checkout.sh
+```
+
+It verifies `github.com`'s host key against GitHub's published fingerprints
+before pinning `known_hosts`, and it excludes operator/runtime state
+(`.env`, `.deploy-sha`, `.admin-credentials`, `branding/`) via
+`.git/info/exclude` so the dirty-tree guard passes.
+
+> **Two traps that only appear under systemd.** A `Type=oneshot` service gets
+> **no `HOME`** (measured: `HOME=[]`), so git cannot find `$HOME/.gitconfig` and
+> ssh cannot find your key — set `Environment=HOME=` in the unit. And if the
+> checkout is owned by a different user than the unit runs as, git aborts with
+> `detected dubious ownership`; a `--global` `safe.directory` does **not** fix
+> that (it lives in the very `HOME` git cannot find) — it must be **system-wide**
+> (`git config --system`, i.e. `/etc/gitconfig`).
+>
+> Also reset `ExecStart=` before overriding it in a drop-in; the shipped unit
+> points at `/opt/digby`, and an unreset `ExecStart` silently keeps both.
+
+> **The boot-time key unit discovers its own checkout — no drop-in needed.**
+> `deploy/selfhost/digby-selfhost-bootstrap-key.service`, which restores the
+> read-only deploy key at boot, does **not** hard-code a root. It tries a
+> configured `DIGBY_REPO_DIR` first, then `/opt/digby-selfhost`, then
+> `/opt/digby`, and if none holds `scripts/selfhost/bootstrap-update-key.sh` it
+> says so loudly and exits `0` (boot is never blocked). So a **re-imaged** box —
+> which has no operator drop-in — still reconciles its key, which is the case the
+> unit exists for. This is the deliberate asymmetry with the update unit above:
+> that one still needs the `ExecStart=` override. `scripts/selfhost/bootstrap-unit.test.sh`
+> pins the discovery, the `DIGBY_REPO_DIR` precedence, and the loud exit.
+
+A reference deployment's measured result of this procedure is recorded in
+`docs/SUPPORT_RUNBOOK.md` §8.3.
+
 ### Self-improvement (autonomous fix loop — YOUR copy only)
 
 Your instance can run Digby's autonomous loop (fix → PR → merge → rebuild →
@@ -1118,6 +1177,13 @@ worktrees — back it up too if you have uncommitted session work that matters.
 > backup.
 
 ## Troubleshooting
+
+> **Running Digby as a customer instance and supporting someone else's box?**
+> See **[SUPPORT_RUNBOOK.md](SUPPORT_RUNBOOK.md)** — it covers identifying which
+> of the two stack shapes you are on, build-revision verification, log
+> collection, upgrade/rollback (including why an image rollback does not roll
+> back the schema), and entitlement triage. The section below is the
+> customer-facing quick list.
 
 - **Login works but immediately logs out / "Chat not found"** — you're on
   plain http with `COOKIE_SECURE=true` (or NODE_ENV-driven Secure cookies).
@@ -1173,6 +1239,23 @@ down the tunnel to this instance's own REST API.
 - Management: `GET /api/crossmodel/cloud-link` (status), `POST
   /api/crossmodel/cloud-link/unlink`; cloud side: `GET/DELETE
   /api/crossmodel/instances[/:id]` (list/revoke, owner-scoped).
+- **Tenant attribution + entitlement sync (Phase 3 Enterprise).** A newly paired
+  instance is bound to the pairing admin's **default organization**, and can read
+  its own identity, that tenant, and the tenant's live licence entitlements from
+  the cloud with its tunnel token:
+
+  ```bash
+  curl -s "$CLOUD/api/crossmodel/instances/self" \
+    -H "Authorization: Bearer $DGI_TOKEN"
+  ```
+
+  The response carries `attributed` (false for rows paired before this binding
+  existed — those report `entitlements: null` rather than a guess) and
+  `entitlements.{state,source,held,known,missing}`. A tenant with **no licence
+  row** is `source:"unlicensed"` with every entitlement held: no row still means
+  nothing is gated, so a self-hosted edge stays complete. The same token revokes
+  the pairing with `DELETE /api/crossmodel/instances/self`.
+  Fresh installs need `backend/prisma migrate deploy` for the column.
 - Set `CLOUD_LINK_DISABLED=1` in `.env` to keep the tunnel client off even
   when paired. Caddy routes the tunnel + proxy paths to the `relay` service
   (deploy/selfhost/Caddyfile).
@@ -1183,6 +1266,13 @@ cloud URL; the edge then dials the cloud with that code until an ADMIN on the
 cloud redeems it via `POST /api/crossmodel/instances/pair/redeem` — pairing
 completes on the same socket, no copy of a `dgi_` token needed. Walkthrough:
 `docs/DIGBY_EDGE_TESTING.md` §3b.
+
+**Tenant attribution + entitlement sync:** a newly paired instance is bound to the
+pairing admin's default organization and can read its own identity, that tenant
+and the tenant's live licence entitlements with its tunnel token
+(`GET /api/crossmodel/instances/self`). The full contract — what an edge may call,
+what it may never do, and which features actually require pairing — is
+`docs/DIGBY_EDGE_CONNECTED_FEATURES.md`.
 
 **End-to-end testing guide (two instances, curl walkthrough, UI check,
 troubleshooting): `docs/DIGBY_EDGE_TESTING.md`.**

@@ -45,15 +45,28 @@ does not provide.
 
 ### Enterprise tier
 
-An enterprise edition, delivered under the commercial licence, is intended to
-carry the features large deployments ask for and that are deliberately **not**
-part of this open-source repository — for example single sign-on (SAML/OIDC),
-SCIM provisioning, fine-grained and delegated role-based access control beyond
-the per-project `viewer` / `editor` / `admin` roles this repository ships, and
-compliance-oriented audit-log export.
+An enterprise edition is delivered under the commercial licence and adds
+contractual cover plus operational support terms. It is important to be accurate
+about what the open-source repository already contains: **single sign-on
+(SAML 2.0 / OIDC), SCIM 2.0 provisioning, org-scoped role-based access control
+beyond the per-project `viewer` / `editor` / `admin` roles, audit-log export with
+a SIEM sink, and air-gapped deployment packaging all ship in this repository and
+work without a commercial licence.** They are not withheld features.
+
+The commercial edition adds what a contract — not a code path — can provide:
+closed-source embedding, the right to operate a modified version without
+publishing changes, warranty and indemnification, a named support/SLA commitment,
+and a guaranteed security-notification channel with a patched-release window.
+
+Enterprise deployments further gain **licence management**: an offline,
+Ed25519-signed licence recording the licensed seat count, contract term and
+support tier, verified locally with no network callout (so it works on a
+zero-egress installation) and enforced at the configuration boundary. It is
+**opt-in and fail-open** — an instance with no licence installed gates nothing,
+which is precisely what keeps this repository a complete product.
 
 This open-source repository is a complete, self-hostable product. The commercial
-edition is for organisations that need those controls plus contractual cover.
+edition is for organisations that need those contractual terms.
 
 ## 3. Contributor licensing
 

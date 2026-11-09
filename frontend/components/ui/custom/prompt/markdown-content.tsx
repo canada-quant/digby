@@ -72,6 +72,19 @@ function nodeText(children: any): string {
   return String(children);
 }
 
+// prose links: wrap at SPACES, never mid-word. A link inside a sentence — the
+// guest sign-up CTA "[Create a free account]" is the one every anonymous chat
+// sees — must not have its label chopped ("Create" alone on a line). The old
+// value was `break-all` (word-break: break-all), which permits a break between
+// ANY two characters; `overflow-wrap:break-word` only breaks a word that cannot
+// fit a line by itself, so a long unbreakable token (a bare URL) still breaks
+// instead of overflowing (ticket 36714dda). NOTE: break-word does NOT shrink
+// min-content the way break-all/anywhere do — every current MarkdownContent
+// call site is a full-width `min-w-0` column, so 36714dda stays fixed; do not
+// wrap an answer in a shrink-to-fit (w-fit / auto-sized grid) box.
+const PROSE_LINK_CLS =
+  'text-ink underline decoration-line-2 underline-offset-[3px] hover:decoration-ink-3 transition-colors [overflow-wrap:break-word]';
+
 // remarkPlugins must be referentially stable too — a new array per render
 // makes react-markdown re-run the whole plugin pipeline.
 const REMARK_PLUGINS = [remarkGfm];
@@ -160,7 +173,12 @@ export const MarkdownContent = memo(function MarkdownContent({ children, compact
           </div>
         ) : <div {...rest}>{children}</div>,
         span: ({ children, node, ...rest }: any) => node?.properties?.dataActionTool ? (
-          <span className="mr-2 inline-flex items-center rounded-md bg-active px-1.5 py-[1px] align-baseline font-mono text-[0.82em] text-ink" data-action-tool>
+          // A raw tool name (`todo_create ×3`) is one unbreakable unit (ticket
+          // 1d26e518): as an inline-flex it inherits the item's
+          // [overflow-wrap:anywhere], whose min-content collapses to ~1 char —
+          // so a crowded line split the name mid-token. nowrap makes the chip
+          // an inline unit: it moves to the next line whole instead.
+          <span className="mr-2 inline-flex items-center whitespace-nowrap rounded-md bg-active px-1.5 py-[1px] align-baseline font-mono text-[0.82em] text-ink" data-action-tool>
             {children}
           </span>
         ) : <span {...rest}>{children}</span>,
@@ -267,7 +285,7 @@ export const MarkdownContent = memo(function MarkdownContent({ children, compact
               <a
                 href={href}
                 onClick={deepChatId ? (e) => { e.preventDefault(); openChat!(deepChatId); } : undefined}
-                className="text-ink underline decoration-line-2 underline-offset-[3px] hover:decoration-ink-3 transition-colors break-all"
+                className={PROSE_LINK_CLS}
               >
                 {children}
               </a>
@@ -284,7 +302,7 @@ export const MarkdownContent = memo(function MarkdownContent({ children, compact
               href={href}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-ink underline decoration-line-2 underline-offset-[3px] hover:decoration-ink-3 transition-colors break-all"
+              className={PROSE_LINK_CLS}
             >
               {children}
             </a>

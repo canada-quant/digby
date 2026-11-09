@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
 import { errorHandler, notFound } from './middleware/error-handler';
 import { authenticate } from './middleware/auth';
+import { denylistIpGuard, denylistIdentityGuard } from './middleware/security-denylist';
 import { RedisRateLimitStore } from './middleware/redis-rate-limit-store';
 import { openApiJsonRouter, apiDocsRouter } from './modules/openapi/api-docs';
 import authRoutes from './modules/auth/auth.routes';
@@ -49,6 +50,10 @@ import { orgSsoRoutes } from './modules/crossmodel/org/org-sso.routes';
 import { orgSsoOpenRoutes } from './modules/crossmodel/org/org-sso-open.routes';
 import { scimRoutes } from './modules/crossmodel/org/scim.routes';
 import { scimTokenRoutes } from './modules/crossmodel/org/scim-tokens.routes';
+import { auditRoutes } from './modules/crossmodel/org/audit.routes';
+import { auditSinkRoutes } from './modules/crossmodel/org/audit-sink.routes';
+import { licenceRoutes } from './modules/crossmodel/org/licence.routes';
+import { orgBrandingRoutes } from './modules/crossmodel/org/org-branding.routes';
 import { brandingPackPublicRoutes, brandingPackAdminRoutes } from './modules/crossmodel/branding/branding-pack.routes';
 import { clientIpForHash } from './modules/crossmodel/visitors/visitor.service';
 import { hashIp } from './modules/crossmodel/visitors/ip-hash';
@@ -100,6 +105,34 @@ app.use(express.urlencoded({ extended: true, limit: '75mb' }));
 // Restore the v4 invariant once, centrally.
 app.use(((req, _res, next) => { req.body ??= {}; next(); }) as express.RequestHandler);
 app.use(cookieParser());
+
+// ── Security denylist: the UNIDENTIFIED half (goal 6c5459d9, todo 055b00d4) ──
+// An ip/cidr ban must be answerable before any identity exists, so this runs
+// ahead of EVERY api router: the traffic it exists to stop is exactly the
+// traffic that never authenticates (an attacker hammering login, or spraying
+// guest sessions).
+//
+// MOUNTED ON THE BARE `/api` ROOT, DELIBERATELY — NOT via `mountApi`.
+// `mountApi(app, '', X)` mounts X at `/api/crossmodel` and `/api/digby` only
+// (api-prefixes.ts). The guard was originally mounted that way, which left
+// `/api/auth/login`, `/api/auth/register`, `/api/auth/change-password`,
+// `/api/users`, `/api/dashboard` and `/api/ai-chats` — every router mounted
+// directly under `/api` rather than through `mountApi` — completely uncovered
+// by an IP ban. Proven live on 2026-11-09 against production: with
+// 203.0.113.7 banned, `/api/crossmodel/models` answered 403 while
+// `/api/auth/login` still answered 400 and `/api/users` still answered 401.
+// Goal requirement 4 names signup and login explicitly, so this was a real
+// coverage hole, not a cosmetic one. The `/api` root is not one of the two
+// rename prefixes, so mounting here does not reintroduce prefix divergence;
+// api-prefixes.test.ts still forbids any raw `/api/crossmodel` or
+// `/api/digby` mount.
+//
+// Safe in front of everything, by construction: it only ever DENIES, it never
+// produces a subject from a private/loopback address or an untrusted
+// X-Forwarded-For (client-ip.ts), it skips health/metrics outright so a bad ban
+// cannot drain the box behind the ALB, and the underlying lookup FAILS OPEN —
+// a database blip degrades to "bans unenforced", never to "everyone refused".
+app.use('/api', denylistIpGuard);
 
 // Health check helper — checks DB and Redis connectivity
 const checkDbConnectivity = async (): Promise<'connected' | 'error'> => {
@@ -458,6 +491,14 @@ mountApi(app, '', clientErrorClientRateLimit, clientErrorGlobalRateLimit);
 mountApi(app, '', publicShareRoutes); // public share links — no auth at all
 mountApi(app, '', codingPublicRoutes); // Digby Code SSE/preview (query-token) — optionalAuthenticate + handler self-check
 mountApi(app, '', generatedFilesPublicRoutes); // generated-file download (query-token — chat markdown links send no Authorization header)
+// ── Security denylist: the UNIDENTIFIED half — ALREADY RAN ───────────────────
+// `app.use('/api', denylistIpGuard)` is mounted near the top of this file,
+// BEFORE /api/auth, so by the time control reaches this line every request has
+// already been through the ip/cidr check exactly once. Do NOT mount the guard
+// again here: a second mount under `mountApi` would only cover the
+// /api/{crossmodel,digby} prefixes (leaving the auth/users routers uncovered,
+// which was the 2026-11-09 defect) and would double the lookup on the prefixes
+// it did cover. `security-denylist.mount-order.test.ts` pins this shape.
 mountApi(app, '', crossmodelOpenRoutes); // stream/upload/feedback/OAuth/webhooks — open posture
 // Phase 3 Enterprise SSO/SAML (todo 3ad2b010) — the OPEN half. A federated user
 // is by definition not signed in yet, so these MUST precede the guard; every
@@ -495,6 +536,11 @@ mountApi(app, '', instancesOpenRoutes); // Digby Edge Phase 3 — instance pair/
 // (user-JWT-only) never sees — and never rejects — an agent token.
 mountApi(app, '/platform', platformRoutes);
 mountApi(app, '', authenticate); // ── THE single guard ──
+// ── Security denylist: the IDENTIFIED half ──────────────────────────────────
+// An account/email ban only becomes checkable once req.user exists, so this
+// sits immediately after the guard and before every authed router. It does not
+// repeat the ip/cidr check — denylistIpGuard already ran for this request.
+mountApi(app, '', denylistIdentityGuard);
 mountApi(app, '', crossmodelRoutes);
 mountApi(app, '', childrenRoutes); // Digby Kids — parent manages child sub-accounts
 mountApi(app, '', projectsRoutes);
@@ -525,6 +571,34 @@ mountApi(app, '', orgSsoRoutes);
 // gated per handler on the `scim:manage` capability (OWNER alone: a SCIM token can
 // create accounts, so mint rights must not sit with ADMIN — see org-access.ts).
 mountApi(app, '', scimTokenRoutes);
+// Phase 3 Enterprise audit-log export (todo 39002154) — READ/EXPORT half. Gated
+// per handler: `audit:read` (OWNER+ADMIN — reading history confers no new power)
+// for the stream/export, `audit:manage` (OWNER alone) for the retention window.
+// Append-only: there is no PUT/PATCH/DELETE on an EVENT here, and the DB trigger
+// refuses one anyway (see the migration).
+mountApi(app, '', auditRoutes);
+// Phase 3 Enterprise audit-log export — the SIEM/webhook CHANNEL, OWNER-only
+// (`audit:manage`): the signing secret is where the tenant's security evidence is
+// delivered, so pointing it elsewhere is an ownership act.
+mountApi(app, '', auditSinkRoutes);
+// Phase 3 Enterprise licence management (todo 0c7fedb5) — READ (`licence:read`:
+// OWNER/ADMIN/BILLING, because seats and support terms are commercial facts the
+// payer must see) and MANAGE (`licence:manage`: OWNER alone, because installing a
+// token decides which enterprise surfaces the tenant may configure at all).
+// OFFLINE by design: verification is an Ed25519 check against a compiled-in public
+// key, so this whole surface works on a zero-egress air-gapped instance. An
+// UNLICENSED tenant is a normal 200 ('unlicensed'), not an error — that is the
+// state in which the AGPL product is complete and nothing is gated.
+mountApi(app, '', licenceRoutes);
+// Phase 3 Enterprise per-ORGANIZATION white-label branding (todo 9a19e00a). Two
+// families in one router: `/orgs/:orgId/branding/…` (the admin console, every
+// handler funnelled through requireOrgCapability → 404-not-403 for non-members)
+// and `/branding/me…` (the runtime overlay read, which derives the org from the
+// CALLER's own membership — the frontend has no org context, so there is no org
+// parameter to tamper with). Mutations are gated on the `branding.whitelabel`
+// entitlement, which was registered-but-unwired until this route file; reads stay
+// on `branding:read` so a lapsed contract cannot black out the settings page.
+mountApi(app, '', orgBrandingRoutes);
 // Phase 2 Cloud branding packs (todo 61dc8aaf) — ADMIN half: upload → validate →
 // preview → activate → rollback. Behind the guard AND gated per handler on
 // isAdminViewer (the owner-email fallback never applies on a self-host instance).

@@ -430,10 +430,94 @@ describe('the log-signal sweep treats the demoted members as non-fault, and stil
     expect(isNonFaultLogRow({})).toBe(false);
   });
 
-  it('the other news warns were NOT swept up in the demotion (scope discipline)', () => {
-    // The breaker-open and degenerate-fetch lines are DIFFERENT signals with
-    // their own adjudications; this lane must not have touched them.
+  it('the breaker-open alarm was NOT swept up in the demotion (scope discipline)', () => {
+    // The breaker-open line is the REAL outage alarm and keeps its own
+    // adjudication; this lane must not have touched it. (The degenerate-fetch
+    // line this assertion used to name WAS demoted by family 281d04c2 — it is
+    // covered behaviourally below, not by grepping for its text.)
     expect(read('news.service.ts')).toContain('news.service: fetch circuit breaker OPEN');
-    expect(read('news.service.ts')).toContain('degenerate fetch, returning thin result');
+  });
+});
+// ── FAMILY 281d04c2 (2026-11-09) — 3b17aeb9 + 80c96d11 ──────────────────────
+/**
+ * SAME ROOT CAUSE as the 0de27d1b / b4bfd09a demotions above (one ticket per
+ * emit site, but ONE defect: a designed outcome — or a degraded EXTERNAL
+ * dependency — emitted at UNTAGGED warn, so the hourly log-signal sweep read
+ * it as an internal framework fault and re-filed it every ISO week).
+ *
+ * Verified per member against LIVE app_error_logs rows (not the ticket text):
+ *   3b17aeb9  47 rows / 24 h, ALL inside two breaker-open episodes — one row
+ *             per user per fetch window, i.e. per-user FAN-OUT of ONE outage.
+ *   80c96d11  23 rows / 24 h, clustered in the same windows (thin SERP days).
+ *
+ * Neither is a framework defect: the escalation path (breaker OPEN → ONE
+ * deduped outage ticket, fe661565) is untouched and still untagged below.
+ */
+describe('281d04c2 — the news degraded/thin announcements are logExternal, never untagged warns', () => {
+  /** Seed the SHARED outage fallback cache (another user's briefing) — the
+   *  branch under test only runs when real fallback content exists. */
+  const seedFallbackCache = (n = 16) => {
+    const payload = JSON.stringify(mkItems(n));
+    mockedRedis.get.mockImplementation(async (key: string) =>
+      key === 'news:headlines:fallback' ? payload : null,
+    );
+  };
+
+  it('BEHAVIOURAL: a served outage fallback (3b17aeb9) emits ONE external row and NO raw warn', async () => {
+    // Our fetch failed end to end, so the shared outage fallback is served.
+    mockedUtilityChat.mockResolvedValue('Sorry — I could not find any stories worth reporting right now.');
+    seedFallbackCache();
+
+    await runPrefetch('u-outage');
+
+    const fragment = 'SHORT-TTL degraded briefing';
+    // The fingerprint used to be a persisted warn row; it must not be one now.
+    expect(warnCallsWith(fragment)).toHaveLength(0);
+    // It still EXISTS (operators + greps keep the vocabulary), tagged external
+    // so isNonFaultLogRow() excludes it from ticket filing.
+    const rows = logCallsWith(fragment);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows[0]).toMatchObject({ level: 'warn', source: 'news', logClass: 'external' });
+    expect(String(rows[0].message)).toContain('not pinned for 24h');
+    // The tag is what the sweep reads — assert it through the real predicate.
+    expect(isNonFaultLogRow({ context: rows[0] })).toBe(true);
+  });
+
+  it('BEHAVIOURAL: the fallback class stays MEASURABLE (the demotion is not a blind spot)', async () => {
+    mockedUtilityChat.mockResolvedValue('Sorry — I could not find any stories worth reporting right now.');
+    seedFallbackCache();
+
+    await runPrefetch('u-outage-metric');
+
+    const rows = metricCallsFor('serve_fallback');
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows[0]).toMatchObject({
+      kind: LOOP_METRIC_KINDS.NEWS_FORMATTER_LADDER,
+      meta: { phase: 'serve_fallback', outcome: 'short_ttl' },
+    });
+  });
+
+  it('BEHAVIOURAL: a degenerate fetch (80c96d11) emits an external row + a ladder metric', async () => {
+    mockedUtilityChat.mockResolvedValue(JSON.stringify(mkItems(MIN_HEALTHY_HEADLINES - 1)));
+
+    await runPrefetch('u-thin-2');
+
+    const fragment = 'degenerate fetch, returning thin result';
+    expect(warnCallsWith(fragment)).toHaveLength(0);
+    const rows = logCallsWith(fragment);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows[0]).toMatchObject({ level: 'warn', source: 'news', logClass: 'external' });
+    expect(isNonFaultLogRow({ context: rows[0] })).toBe(true);
+    expect(metricCallsFor('degenerate_fetch').length).toBeGreaterThan(0);
+  });
+
+  it('the REAL news outage alarm is UNTOUCHED — the breaker-open line is still an untagged fault', () => {
+    // Scope discipline: this family demoted the per-user fan-out, NOT the alarm.
+    // If a future refactor swept the breaker line into the same demotion, the
+    // platform would lose its only news-outage signal.
+    const src = read('news.service.ts');
+    const at = src.indexOf('news.service: fetch circuit breaker OPEN');
+    expect(at).toBeGreaterThan(0);
+    expect(src.slice(Math.max(0, at - 60), at)).toContain('logger.warn(`');
   });
 });

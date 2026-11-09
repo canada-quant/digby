@@ -245,17 +245,21 @@ digby-win-agent unattended enable
 digby-win-agent unattended disable
 ```
 
-> **These commands are not yet reachable on Windows, and the two platforms differ.** The macOS CLI
-> ships: the served `digby-imessage-agent.tar.gz` carries whichever version
-> `AGENT_RELEASE.version` names in `backend/src/modules/crossmodel/imessage/agent-release.ts` — read
-> that pin, never a remembered number (a stale sentence here fooled a reader once already) — and it
-> contains `remote-access`.
-> The **Windows** agent is still **0.9.1** — the published `windows-latest.json` reads
-> `"version": "1.0.2" … (agent 0.9.1)`, and the `unattended` / `remote-access` subcommands landed
-> on `main` on 2026-10-28, after that installer was built. So on a PC, `digby-win-agent unattended`
-> and `digby-win-agent remote-access` do not exist yet — use the one-liners in §8 until the update
-> lands. This is the §10.7 defect class (on `main` and on no device) in its ordinary form, recorded
-> here rather than discovered as a "command not found".
+> **These commands ship in the current Windows installer, but a given PC only has them once that
+> installer has been run on it — and the two platforms differ.** The macOS CLI ships: the served
+> `digby-imessage-agent.tar.gz` carries whichever version `AGENT_RELEASE.version` names in
+> `backend/src/modules/crossmodel/imessage/agent-release.ts` — read that pin, never a remembered
+> number (a stale sentence here fooled a reader once already) — and it contains `remote-access`.
+> On Windows, the `unattended` / `remote-access` subcommands landed on `main` on 2026-10-28
+> (commit `e2a38281e9`) and are present in the published **agent 0.9.2** build, which the
+> **1.0.5** installer delivers (`windows-latest.json` — read its `"version"`, never a remembered
+> number; this paragraph itself said 1.0.2/0.9.1 until 2026-11-09, and 1.0.3 first carried 0.9.2;
+> 1.0.4 shipped a stale internal version stamp and was replaced by 1.0.5, ticket f521eca9).
+> Publishing is still not delivering: the shell never self-updates, so on a PC that has not had
+> 1.0.3+ installed, `digby-win-agent unattended` / `remote-access` do not exist yet — use the
+> one-liners in §8 until the installer has been run on that device. This is the §10.7 defect class
+> (on `main` and on no device) in its ordinary form, recorded here rather than discovered as a
+> "command not found".
 
 The **separate** brokered remote-access channel (Screen Sharing / RDP, which can authenticate *at* a
 login window) has its own runbook — every command, verification step and revoke check lives in

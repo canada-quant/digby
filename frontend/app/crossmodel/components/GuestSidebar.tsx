@@ -100,7 +100,7 @@ export default function GuestSidebar({ open, onClose, sessions, activeId, onSele
             <div className="flex gap-2">
               <Link
                 href="/login"
-                className="flex-1 inline-flex h-9 items-center justify-center gap-1.5 rounded-full border border-line bg-raised hover:bg-hover hover:border-line-2 text-ink text-[13px] font-medium px-3 transition-colors"
+                className="flex-1 inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-raised hover:bg-hover hover:border-line-2 text-ink text-[13px] font-medium px-3 transition-colors"
               >
                 <LogIn className="size-3.5" />
                 Log in
@@ -108,7 +108,7 @@ export default function GuestSidebar({ open, onClose, sessions, activeId, onSele
               <Link
                 href="/login?signup=true"
                 onClick={() => trackVisitEvent('signup_cta', { where: 'guest_sidebar' }, { flush: true })}
-                className="flex-1 inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-send text-send-ink hover:opacity-90 text-[13px] font-medium px-3 transition"
+                className="flex-1 inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-send text-send-ink hover:opacity-90 text-[13px] font-medium px-3 transition"
               >
                 <UserPlus className="size-3.5" />
                 Sign up

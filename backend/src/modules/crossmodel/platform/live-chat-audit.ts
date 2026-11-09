@@ -231,6 +231,141 @@ export function countWebGroundingCalls(parts: unknown): number {
 export const QUALITY_ISSUES = ['none', 'incomplete', 'incorrect', 'ungrounded', 'unclear', 'refused', 'off_topic'] as const;
 export type QualityIssue = typeof QUALITY_ISSUES[number];
 
+// ── all-user PAIN leg (owner ask 2026-11-08) ─────────────────────────────────
+//
+// Owner: "re add the routine back to framework to go through all users chats for
+// that day at the end of every day and look for pain points or errors or issues
+// and auto fix them to make users happy".
+//
+// The signal legs above read the ANSWER side (leaks, refusals, errors, latency,
+// quality-of-my-own-judge). None of them reads the USER's own verdict, and the
+// fleet's one frustration detector (fleet/framework-signal-detectors.ts
+// findOwnerFrustration) is scoped to `chat: { user: { role: 'ADMIN' } }` — so a
+// regular user's bad experience was structurally invisible to every sweep.
+//
+// This leg closes that: it reads the EXPLICIT dissatisfaction the product
+// already records for every account — `message_feedback` rows of type
+// 'thumbs_down' / 'report' (crossmodel.controller.ts writes one per user
+// verdict) — over the same 24 h window, across every user.
+//
+// PRIVACY CONTRACT (load-bearing, pinned by test):
+//   • the `comment` column is NEVER selected — it is the user's own prose;
+//   • `userId` is NEVER selected or stored — the survey is about the PRODUCT,
+//     not a person;
+//   • what leaves this function is COUNTS, the fixed reason enum, and chat id
+//     PREFIXES (already the fleet's internal-id convention) — no message text,
+//     no comment, no per-user attribution;
+//   • the filed ticket goes through the normal `fileFeedbackTicket` path with
+//     `userId: null` + `area: 'framework'`, which the F3 dispatch rule HOLDS for
+//     owner review rather than auto-merging another account's content.
+// Kill switch: LIVE_CHAT_AUDIT_PAIN_DISABLED=1.
+
+/** The fixed `message_feedback.reason` enum (crossmodel.validation.ts) — never free text. */
+export const PAIN_REASONS = ['wrong', 'harmful', 'slow', 'formatting', 'incomplete', 'other'] as const;
+export type PainReason = typeof PAIN_REASONS[number];
+
+/** One row of the pain survey: the feedback row's structural fields ONLY (no comment, no userId). */
+export interface PainFeedbackRow { chatId: string; type: string; reason: string | null }
+
+/** The all-user pain survey over one window. Aggregates only. */
+export interface PainSummary {
+  /** thumbs_down + report rows in the window that resolve to a REAL chat, across every account. */
+  feedback: number;
+  /** Of those, explicit 'report' submissions (the stronger signal). */
+  reports: number;
+  /** Histogram over the fixed reason enum; 'unspecified' when the user gave none. */
+  reasons: Record<string, number>;
+  /** Distinct chat ids that produced feedback — the only ids that leave this module (truncated to 8 chars). */
+  chats: string[];
+  /**
+   * Dissatisfaction rows in the window that carry NO identity anchor at all — no chat
+   * row, no `userId`, no message link — EXCLUDED from every count above (ticket
+   * a71ef946). Kept as a count so the class stays visible in the metric row instead of
+   * silently vanishing; absent when zero.
+   */
+  unattributed?: number;
+}
+
+export interface PainSurveyOptions {
+  /**
+   * The chat ids from this window that carry at least ONE identity anchor: a
+   * `crossmodel_chats` row, a non-null `userId`, or a non-null `messageId`. Absent/null
+   * when the caller's resolution FAILED ⇒ every row counts (fail-open). Present ⇒ a row
+   * whose chatId is not in the set is counted as `unattributed`, never as pain.
+   *
+   * Anchored — not merely "chat exists" — on purpose: an ALL-TIME census found 10 rows
+   * carrying a real `userId` whose chat row was later deleted. Gating on chat existence
+   * alone would silence those real verdicts (measured 2026-11-09T12:15Z), so a row with
+   * a user or a message link stays pain even after its chat is gone.
+   */
+  anchoredChatIds?: ReadonlySet<string> | readonly string[] | null;
+}
+
+export function liveChatAuditPainDisabled(env: Record<string, string | undefined> = process.env): boolean {
+  return onFlag(env.LIVE_CHAT_AUDIT_PAIN_DISABLED);
+}
+
+/** Below this many in-window feedback rows the leg reports nothing (quiet-when-nothing-actionable). */
+export const PAIN_TICKET_MIN = 3;
+
+/**
+ * Aggregate the window's feedback rows into the pain survey (pure).
+ * Deliberately drops everything except counts + the reason enum + distinct chat
+ * ids: `summarizePain` is the ONLY place a feedback row becomes reportable, so
+ * the privacy contract is enforced in one auditable function.
+ *
+ * ── ATTRIBUTABILITY GATE (ticket a71ef946, 2026-11-09) ───────────────────────
+ * The lesson from the first filed pain ticket: `POST /crossmodel/feedback` is an
+ * OPEN route (`optionalAuthenticate`) that stores whatever UUID-shaped `chatId`
+ * the caller sends, and the survey counted every row. Six "user pain" signals
+ * turned out to be FIVE anonymous `report` rows carrying the canonical example
+ * UUID `12345678-1234-1234-1234-123456789012` — no chat row, no message link,
+ * no user, all five inside 24.8 s. That is scripted traffic against a public
+ * endpoint, not a product experience, and it framed a real single thumbs-down
+ * as a six-signal incident.
+ *
+ * So a dissatisfaction row counts as PAIN only when its `chatId` carries an identity
+ * ANCHOR — a chat row, an owning `userId`, or a linked message. The caller resolves
+ * that set and passes it in; when the caller could not resolve it (`anchoredChatIds`
+ * absent/null) every row counts — the fail-open direction, because silencing one real
+ * user's bad experience is a worse failure than one phantom ticket. Excluded rows are
+ * still COUNTED in `unattributed` so the class stays visible in the metric row instead
+ * of becoming invisible.
+ */
+export function summarizePain(rows: readonly PainFeedbackRow[], opts: PainSurveyOptions = {}): PainSummary {
+  const reasons: Record<string, number> = {};
+  const chats: string[] = [];
+  const anchored = opts.anchoredChatIds
+    ? (opts.anchoredChatIds instanceof Set ? opts.anchoredChatIds : new Set(opts.anchoredChatIds))
+    : null;
+  let reports = 0;
+  let feedback = 0;
+  let unattributed = 0;
+  for (const r of rows) {
+    if (!r || typeof r.chatId !== 'string' || !r.chatId) continue;
+    // Only the two dissatisfaction types are pain; a thumbs_up is not.
+    if (r.type !== 'thumbs_down' && r.type !== 'report') continue;
+    // The attributability gate — a row with no identity anchor is not a user experience.
+    if (anchored && !anchored.has(r.chatId)) { unattributed += 1; continue; }
+    feedback += 1;
+    if (r.type === 'report') reports += 1;
+    const reason = typeof r.reason === 'string' && (PAIN_REASONS as readonly string[]).includes(r.reason) ? r.reason : 'unspecified';
+    reasons[reason] = (reasons[reason] ?? 0) + 1;
+    if (!chats.includes(r.chatId)) chats.push(r.chatId);
+  }
+  return {
+    feedback, reports, reasons, chats,
+    ...(unattributed > 0 ? { unattributed } : {}),
+  };
+}
+
+/** The pain line of the briefing (pure; null when the leg is off or the window was clean). */
+export function painBriefingFragment(p: PainSummary | null | undefined): string | null {
+  if (!p || !p.feedback) return null;
+  const top = Object.entries(p.reasons).sort((a, b) => b[1] - a[1])[0];
+  return `user pain ${p.feedback}${p.reports ? ` (${p.reports} report)` : ''}${top ? ` — top reason ${top[0]}` : ''}`;
+}
+
 export interface AuditSummary {
   windowHours: number;
   turns: number;
@@ -258,6 +393,13 @@ export interface AuditSummary {
    * (detectRegressions `ttft_absolute`) reads it.
    */
   humanTtft?: HumanTtft;
+  /**
+   * All-user PAIN survey (owner ask 2026-11-08): the EXPLICIT dissatisfaction every account records
+   * (message_feedback thumbs_down / report) over the same window. Aggregates + the reason enum only —
+   * never a comment, never a userId (see summarizePain's privacy contract). Absent when the leg is off
+   * (LIVE_CHAT_AUDIT_PAIN_DISABLED) or the read failed.
+   */
+  pain?: PainSummary;
   /** Lead-effort A/B readout (2026-10-04): first-token / completion p50, Dig-deeper taps and thumbs down per arm. */
   effortArms: Record<string, { n: number; ttftP50: number | null; doneP50: number | null; escalated: number; thumbsDown: number }>;
   /**
@@ -402,7 +544,7 @@ export function routerHealthFromRows(rows: readonly RouterAskRow[]): RouterHealt
 export const ROUTER_GATE_BARS: Readonly<{ noAnswerRate: number; minEligible: number }> = Object.freeze({ noAnswerRate: 0.5, minEligible: 10 });
 
 /** Signals + transcript counts + replay results → the night's summary (pure). */
-export function summarizeAudit(signals: TurnSignals[], extra: { duplicateAnswers: number; verifierCorrections: number; replays: ReplayResult[]; windowHours?: number; quality?: QualityResult[]; humanTtft?: HumanTtft | null; router?: RouterHealth | null }): AuditSummary {
+export function summarizeAudit(signals: TurnSignals[], extra: { duplicateAnswers: number; verifierCorrections: number; replays: ReplayResult[]; windowHours?: number; quality?: QualityResult[]; humanTtft?: HumanTtft | null; router?: RouterHealth | null; pain?: PainSummary | null }): AuditSummary {
   const laneMix: Record<string, number> = {};
   const ttftByKey: Record<string, number[]> = {};
   const checks: Record<string, number> = {};
@@ -491,6 +633,7 @@ export function summarizeAudit(signals: TurnSignals[], extra: { duplicateAnswers
       })(),
     },
     ...(extra.router ? { router: extra.router } : {}),
+    ...(extra.pain ? { pain: extra.pain } : {}),
   };
 }
 
@@ -606,6 +749,22 @@ export function detectRegressions(cur: AuditSummary, baseline: AuditSummary[]): 
     out.push({ signal: 'research_router_unusable', type: 'enhancement', priority: 3, title: t('research router asked and unable to answer'),
       detail: `${cur.router.noAnswer} of the ${cur.router.eligible} asks the research router was OBLIGED to answer came back unusable (${Math.round(cur.router.noAnswerRate * 100)} %; ${cur.router.n} lane_research rows, route mix ${Object.entries(cur.router.byRoute).map(([k, v]) => `${k} ${v}`).join(', ')}; reasons ${Object.entries(cur.router.noAnswerWhy).map(([k, v]) => `${k} ${v}`).join(', ') || 'n/a'}). The router pays for a turn-plan classification and then DISCARDS it — at this rate the research lane can effectively never be reached. Read the reason mix: "unusable turn plan" = the plan was stamped uncalibrated (usableTurnPlan, lane-depth.ts) and the fix is classifier calibration, NOT the routing rule; "timed out" / "no turn plan" = provider latency or an ask that never landed.` });
   }
+  // ── all-user PAIN (owner ask 2026-11-08) ──────────────────────────────────
+  // The one signal that is the USER'S OWN verdict rather than our own judge. It files only at
+  // PAIN_TICKET_MIN or above so a single unhappy click is not a nightly framework ticket
+  // (quiet-when-nothing-actionable), and it fires on an ABSOLUTE count — not a regression vs
+  // baseline — because a user's dissatisfaction is actionable the first day it crosses the bar.
+  //
+  // The detail string is built ONLY from counts and the fixed reason enum. No comment text, no
+  // userId, no chat id: a thumbs-down on another account is exactly the "harness ticket quoting
+  // another user's chat" class the 7cabb0cc review closed (see feedback.service
+  // shapeOnlyDescription). Chat PREFIXES ride `context.chatIds`, the established internal-id
+  // convention — never the description.
+  if (cur.pain && cur.pain.feedback >= PAIN_TICKET_MIN) {
+    const reasons = Object.entries(cur.pain.reasons).sort((a, b) => b[1] - a[1]);
+    out.push({ signal: 'user_pain', type: 'bug_report', priority: 2, title: t('users reported pain in chat'),
+      detail: `${cur.pain.feedback} explicit dissatisfaction signal(s) from users across ${cur.pain.chats.length} chat(s) in the last ${cur.windowHours} h (${cur.pain.reports} read 'report'). Reason mix: ${reasons.map(([k, v]) => `${k} ${v}`).join(', ') || 'n/a'}. These are the users' OWN verdicts (message_feedback thumbs_down / report), not a model judge — the population spans EVERY account, including accounts no admin-scoped sweep can see. No user comment, user id or message text is recorded here by design: this ticket describes the PRODUCT's experience, not a person. Read the chats (id prefixes under context.chatIds) in prod with prodq probes to find the shared cause; then dedupe by reason — one root cause per reason family is the expected shape.` });
+  }
   return out;
 }
 
@@ -654,6 +813,7 @@ export function auditBriefingLine(s: AuditSummary | null, regressions: string[] 
     s.errors ? `${s.errors} errors` : null,
     s.duplicateAnswers ? `${s.duplicateAnswers} double answers` : null,
     s.verifierCorrections ? `${s.verifierCorrections} chats with verifier convictions` : null,
+    painBriefingFragment(s.pain),
   ].filter(Boolean);
   return `Live-chat audit (last ${s.windowHours} h): ${parts.join(' · ')}${regressionBriefingTail(regressions, filing)}`;
 }
@@ -1232,7 +1392,62 @@ export async function runLiveChatAuditOnce(deps: Deps = {}): Promise<string> {
       })))
       : null;
 
-    const summary = summarizeAudit(signals, { duplicateAnswers: dup.length, verifierCorrections: verifierRows.length, replays, quality: qualities, humanTtft, router: routerHealth });
+    // ── all-user PAIN leg (owner ask 2026-11-08) ──────────────────────────
+    // The ONLY leg that reads the user's own verdict instead of our judge. Population: the
+    // message_feedback rows crossmodel.controller.ts writes on every thumbs_down / report, over
+    // the same 24 h window, for EVERY account. `select` is the privacy contract in code — chatId
+    // (for the internal prefix list), type and the fixed reason enum. `comment` (the user's prose)
+    // and `userId` (a person) are NEVER selected, so no path below can leak them.
+    //
+    // ATTRIBUTABILITY GATE (ticket a71ef946, 2026-11-09): the route is OPEN (optionalAuthenticate)
+    // and stores whatever UUID-shaped chatId it is handed, so the table also collects rows that
+    // belong to nothing. The first filed pain ticket was 6 signals = FIVE anonymous reports on the
+    // canonical example UUID inside 24.8 s (no chat row, no user, no message link) plus ONE real
+    // thumbs-down. So a row counts only when its chatId carries an IDENTITY ANCHOR — a chat row, a
+    // userId, or a message link. Read-only: one SELECT over the window's distinct ids.
+    //
+    // Anchored rather than "chat exists" on purpose: an all-time census (2026-11-09T12:15Z) found
+    // 10 rows carrying a real userId whose chat row had since been DELETED. Gating on chat
+    // existence alone would silence those real verdicts; a row with a user or a message link stays
+    // pain even after its chat is gone.
+    //
+    // Fail-open, both halves: if the feedback read throws the leg is absent; if the ANCHOR read
+    // throws `anchoredChatIds` stays null and every row counts (one phantom ticket beats silencing
+    // a real user's bad experience).
+    let pain: PainSummary | null = null;
+    if (!liveChatAuditPainDisabled()) {
+      try {
+        const painRows = await prisma.messageFeedback.findMany({
+          where: { type: { in: ['thumbs_down', 'report'] }, createdAt: { gt: since, lte: now } },
+          select: { chatId: true, type: true, reason: true },
+          take: 2000,
+        });
+        let anchoredChatIds: Set<string> | null = null;
+        try {
+          const ids = [...new Set(painRows.map((r) => r.chatId).filter((id): id is string => typeof id === 'string' && !!id))];
+          if (ids.length) {
+            // The anchor predicate, three typed read-only probes over the window's ids. Each
+            // returns `chatId` ONLY — never a title, never message text, and the userId leg is a
+            // PREDICATE (`not: null`), never a selected column, so no identity value is read.
+            const [chatRows, msgRows, userRows] = await Promise.all([
+              prisma.crossModelChat.findMany({ where: { id: { in: ids } }, select: { id: true } }),
+              prisma.crossModelMessage.findMany({ where: { chatId: { in: ids } }, select: { chatId: true }, distinct: ['chatId'] }),
+              prisma.messageFeedback.findMany({ where: { chatId: { in: ids }, userId: { not: null } }, select: { chatId: true }, distinct: ['chatId'] }),
+            ]);
+            anchoredChatIds = new Set<string>([
+              ...chatRows.map((c) => String(c.id)),
+              ...msgRows.map((m) => String(m.chatId)),
+              ...userRows.map((u) => String(u.chatId)),
+            ]);
+          } else {
+            anchoredChatIds = new Set();
+          }
+        } catch { anchoredChatIds = null; /* fail-open — an unreadable anchor read must not hide real pain */ }
+        pain = summarizePain(painRows, { anchoredChatIds });
+      } catch { pain = null; /* fail-open — an unreadable feedback table must not silence the audit */ }
+    }
+
+    const summary = summarizeAudit(signals, { duplicateAnswers: dup.length, verifierCorrections: verifierRows.length, replays, quality: qualities, humanTtft, router: routerHealth, pain });
     const baselineRows = await prisma.loopMetric.findMany({
       where: { kind: LIVE_CHAT_AUDIT_KIND, createdAt: { lt: since, gt: new Date(since.getTime() - 8 * LIVE_CHAT_AUDIT_WINDOW_MS) } },
       orderBy: { createdAt: 'desc' }, take: 7, select: { meta: true },
@@ -1251,6 +1466,9 @@ export async function runLiveChatAuditOnce(deps: Deps = {}): Promise<string> {
       if (signal === 'answer_quality') return qualities.filter((q) => (q.score ?? 5) <= 2).map((q) => q.chatId);
       if (signal === 'quick_tapped') return answers.filter((_, i) => signals[i].ranQuick && signals[i].escalated).map((a) => a.chatId);
       if (signal === 'ttft_absolute') return humanTtft?.slowest ?? [];
+      // All-user PAIN: the survey keeps DISTINCT chat ids; the filing path truncates them to a
+      // 5-id sample, and it is the only place an id leaves this module (never a description).
+      if (signal === 'user_pain') return summary.pain?.chats ?? [];
       return [];
     };
     const filed: string[] = [];
