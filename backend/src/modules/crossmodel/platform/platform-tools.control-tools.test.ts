@@ -135,6 +135,14 @@ jest.mock('../coding/session-run-lock', () => ({ __esModule: true, ...lock }));
 // STOP MEANS STOP (2026-09-29): stop_run cancels queued harness continuations first.
 const contGuard = { cancelQueuedContinuations: jest.fn(async (): Promise<string[]> => []) };
 jest.mock('../coding/continuation-guard', () => ({ __esModule: true, ...contGuard }));
+// STOP-ORPHAN FALLBACK (ticket 5c45b384): stop_run finalizes a row whose lease
+// has lapsed directly, instead of promising a cancel poll no executor will run.
+const orphanStop = {
+  isStopOrphan: jest.fn((): boolean => false),
+  // Return type is widened so tests can supply the richer outcomes (leaseExpiredMs / error).
+  finalizeStoppedOrphan: jest.fn(async (): Promise<any> => ({ finalized: true })),
+};
+jest.mock('../coding/orphan-stop', () => ({ __esModule: true, ...orphanStop }));
 const durable = {
   loadDurablePending: jest.fn(async (): Promise<any> => null),
   markDurableResolved: jest.fn(async () => {}),
@@ -247,6 +255,38 @@ describe('stop_run', () => {
     runState.getActiveRunForSession.mockResolvedValue(null);
     const out = await run('stop_run', { chatId: 'c-own' });
     expect(out).toMatchObject({ ok: true, stopping: false });
+    expect(lock.requestRunCancel).not.toHaveBeenCalled();
+  });
+
+  /* ── ticket 5c45b384: stop lands on a row whose executor is GONE ───────── */
+  it('an orphaned running row (lapsed lease) is FINALIZED directly, not left to a poll nobody runs', async () => {
+    orphanStop.isStopOrphan.mockReturnValueOnce(true);
+    orphanStop.finalizeStoppedOrphan.mockResolvedValueOnce({ finalized: true, leaseExpiredMs: 61_000 });
+    const out = await run('stop_run', { chatId: 'c-own', reason: 'lane finished' });
+    expect(orphanStop.finalizeStoppedOrphan).toHaveBeenCalledWith('c-own', 'run-9', expect.objectContaining({ seam: 'stop_run', requestedBy: 'sup-1', reason: 'lane finished' }));
+    expect(out).toMatchObject({ ok: true, tool: 'stop_run', stopping: true, finalized: true, ids: { chatId: 'c-own', runId: 'run-9' } });
+    // The 21:43Z/22:00Z envelope promised a ≤2 s poll. Nothing polls a dead row,
+    // so the cancel key must NOT be written (it would only kill the next run).
+    expect(lock.requestRunCancel).not.toHaveBeenCalled();
+    expect(out.message).toMatch(/finalized 'cancelled' directly/);
+  });
+
+  it('a live run re-claimed the orphan mid-write → falls through to the cooperative cancel (no false stop)', async () => {
+    orphanStop.isStopOrphan.mockReturnValueOnce(true);
+    orphanStop.finalizeStoppedOrphan.mockResolvedValueOnce({ finalized: false });
+    const out = await run('stop_run', { chatId: 'c-own' });
+    expect(out).toMatchObject({ ok: true, stopping: true });
+    // The caller asked to stop this lane, and a LIVE executor is polling again —
+    // the stop must still be delivered on the cooperative channel.
+    expect(lock.requestRunCancel).toHaveBeenCalledWith('c-own', { runId: 'run-9', actorChatId: 'sup-1' });
+  });
+
+  it('the orphan write FAILS → ok:false with a diagnosable reason (never a false stopping:true)', async () => {
+    orphanStop.isStopOrphan.mockReturnValueOnce(true);
+    orphanStop.finalizeStoppedOrphan.mockResolvedValueOnce({ finalized: false, error: 'connection reset' });
+    const out = await run('stop_run', { chatId: 'c-own' });
+    expect(out).toMatchObject({ ok: false, stopping: false, reason: 'stop_orphan_write_failed' });
+    expect(out.message).toContain('connection reset');
     expect(lock.requestRunCancel).not.toHaveBeenCalled();
   });
   it('plain chat: local run → cancelRun + pending questions released; remote run → stop flag; idle → stopping:false', async () => {

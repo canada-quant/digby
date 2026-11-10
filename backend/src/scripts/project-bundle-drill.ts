@@ -743,10 +743,98 @@ async function seedAccounts(url: string): Promise<void> {
   });
 }
 
+/**
+ * Prove the SHIPPED re-embed repair path fills the imported chunks.
+ *
+ * The embedding provider is stubbed with a deterministic vector: this leg is
+ * about the WRITE path and the backlog count, not about a live seat (a scratch
+ * drill must never call out to a paid provider). What it proves is exactly what
+ * an operator needs after a migration: every NULL chunk becomes non-NULL,
+ * `remainingNull` reaches 0 as counted FROM THE DATABASE, and the semantic
+ * retrieval leg — which filters `embedding IS NOT NULL` — starts reaching them.
+ */
+async function reembed(targetUrl: string, projectId: string): Promise<void> {
+  // config/database reads DATABASE_URL at import time, so the caller sets it.
+  const { reembedProjectChunks } = await import(
+    '../modules/crossmodel/migration/project-chunk-reembed.service'
+  );
+
+  const before = await withClient(targetUrl, async (c) => {
+    const r = await c.query(
+      `SELECT count(*)::int AS total, count(*) FILTER (WHERE embedding IS NULL)::int AS nulls
+       FROM project_chunks WHERE "projectId" = $1`,
+      [projectId],
+    );
+    return r.rows[0] as { total: number; nulls: number };
+  });
+
+  const result = await reembedProjectChunks({
+    projectId,
+    // Deterministic 1536-dim unit vector — same shape the real seat returns.
+    embedder: async (texts: string[]) =>
+      texts.map((text) => {
+        const raw = Array.from({ length: 1536 }, (_, i) => Math.sin(text.length + i) + 0.001);
+        const norm = Math.sqrt(raw.reduce((a, b) => a + b * b, 0));
+        return raw.map((v) => v / norm);
+      }),
+  });
+
+  const after = await withClient(targetUrl, async (c) => {
+    const r = await c.query(
+      `SELECT count(*)::int AS total, count(*) FILTER (WHERE embedding IS NULL)::int AS nulls
+       FROM project_chunks WHERE "projectId" = $1`,
+      [projectId],
+    );
+    return r.rows[0] as { total: number; nulls: number };
+  });
+
+  // The semantic retrieval leg filters embedding IS NOT NULL — the number that
+  // actually decides whether a migrated knowledge base is answerable.
+  const reachable = await withClient(targetUrl, async (c) => {
+    const r = await c.query(
+      `SELECT count(*)::int AS n FROM project_chunks
+       WHERE "projectId" = $1 AND embedding IS NOT NULL`,
+      [projectId],
+    );
+    return r.rows[0].n as number;
+  });
+
+  console.log(`\nRE-EMBED (shipped repair path)`);
+  console.log(`  summary            : ${result.summary}`);
+  console.log(`  embedded / failed  : ${result.embedded} / ${result.failed}`);
+  console.log(`  NULL chunks before : ${before.nulls}/${before.total}`);
+  console.log(`  NULL chunks after  : ${after.nulls}/${after.total} (counted from the database)`);
+  console.log(`  semantic-leg reach : ${reachable}/${after.total}`);
+
+  const failures: string[] = [];
+  if (before.nulls === 0) failures.push('fixture bug: no NULL chunks before the repair — it would prove nothing');
+  if (after.nulls !== 0) failures.push(`${after.nulls} chunk(s) still NULL after the repair`);
+  if (result.embedded !== before.nulls) {
+    failures.push(`repair embedded ${result.embedded} but ${before.nulls} were NULL`);
+  }
+  if (reachable !== after.total) {
+    failures.push(`semantic leg reaches ${reachable}/${after.total} chunks — retrieval would still miss some`);
+  }
+  if (result.remainingNull !== 0) {
+    failures.push(`service reported remainingNull=${result.remainingNull} but 0 was expected`);
+  }
+
+  if (failures.length > 0) {
+    console.error(`\n❌ RE-EMBED FAILED — ${failures.length} failure(s):`);
+    for (const f of failures) console.error(`   - ${f}`);
+    process.exit(1);
+  }
+  console.log('✅ RE-EMBED PASSED — every imported chunk carries a vector and the semantic leg reaches all of them.');
+}
+
 async function main(): Promise<number> {
   const [command, ...args] = process.argv.slice(2);
   if (command === 'seed') {
     await seed(args[0]);
+    return 0;
+  }
+  if (command === 'reembed') {
+    await reembed(args[0], args[1]);
     return 0;
   }
   if (command === 'seed-accounts') {

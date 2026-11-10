@@ -69,35 +69,37 @@ Two ways, in order of preference:
    > compose files are **explicit env allowlists** (no compose file in this repo
    > has an `env_file:`), so before **2026-11-09** putting this variable in the
    > box `.env` did nothing at all: it never reached the container and the
-   > instance silently stayed on the built-in anchor. Both
-   > `docker-compose.app.yml` (backend **and** worker) and
-   > `docker-compose.selfhost.yml` (backend **and** worker) now forward it, as
-   > do `AUDIT_SINK_URL` / `AUDIT_SINK_SECRET` / `AUDIT_SINK_SECRET_KEY` /
-   > `AUDIT_SINK_ALLOW_PRIVATE`. `docker-compose.selfhost.published.yml` and
-   > `docker-compose.airgap.yml` forward the same five, and
-   > `docker-compose.prod.yml` — the emergency fallback that
-   > `deploy-selective.sh` pins as `COMPOSE_FILE`, and that `deploy.sh` /
-   > `ec2-setup.sh` / `migrate-to-rds.sh` still invoke — forwards them to its
-   > **backend** (that file defines no `worker` service at all).
+   > instance silently stayed on the built-in anchor. Every self-host compose
+   > stack that ships with this repository now forwards it — both the backend
+   > **and** the worker of `docker-compose.selfhost.yml`,
+   > `docker-compose.selfhost.published.yml` and `docker-compose.airgap.yml` —
+   > as do `AUDIT_SINK_URL` / `AUDIT_SINK_SECRET` / `AUDIT_SINK_SECRET_KEY` /
+   > `AUDIT_SINK_ALLOW_PRIVATE`.
    >
-   > ⚠ On that prod.yml path only the **licence anchor** takes effect: it is
-   > read in-process (`licence.token.ts`). The audit-sink **dispatcher** does
-   > NOT run there — it is a cron job registered in `worker.ts`, and that
-   > backend has no `command:` override, so events enqueue but are never
-   > delivered. Use a compose file with a worker (app/selfhost/airgap) or the
-   > Helm chart if you need live SIEM export. On a
+   > A production operator may also run the emergency-fallback stack
+   > (`docker-compose.prod.yml`), which is not part of the self-host
+   > distribution shipped here. It forwards the five to its **backend** only —
+   > that file defines no `worker` service at all — so on that path the
+   > **licence anchor** takes effect (it is read in-process in
+   > `licence.token.ts`) but the audit-sink **dispatcher** does not: it is a
+   > cron job registered in `worker.ts`, and that backend has no `command:`
+   > override, so events enqueue and are never delivered.
+   >
+   > Use a compose file that defines a **worker** (`docker-compose.selfhost.yml`,
+   > `docker-compose.selfhost.published.yml` or `docker-compose.airgap.yml`) when
+   > you need live SIEM export: the audit-sink **dispatcher** is a cron job
+   > registered in `worker.ts`, so a stack whose backend has no `command:`
+   > override will enqueue events that are never delivered. On a
    > **Helm** install the equivalent is the operator `.env` Secret consumed by
    > `envFrom` on all three Deployments, with `backend.extraEnv` for a one-off
    > override. If you are on a build older than that fix, only option 1 (bake
    > it in) works.
    >
-   > A CI-pinned regression test, `scripts/deploy/audit-licence-env-forwarding.63514e72.test.sh`,
-   > walks every production compose deploy path and fails if any backend/worker
-   > container stops forwarding these five **in its `environment:` list** (a
-   > `build.args:` entry does not count — it is build-time only), if a compose
-   > file grows an `env_file:` (which would void the allowlist premise), if
-   > `prod.yml` grows a worker that this file forgot, if `deploy-selective.sh`
-   > stops pinning `prod.yml`, or if any of the chart's three Deployments
+   > A CI-pinned regression test walks every compose deploy path and fails if any
+   > backend/worker container stops forwarding these five **in its
+   > `environment:` list** (a `build.args:` entry does not count — it is
+   > build-time only), if a compose file grows an `env_file:` (which would void
+   > the allowlist premise), or if any of the chart's three Deployments
    > (backend / relay / worker) loses its `envFrom` — checked per Deployment, so
    > a duplicated block cannot mask a missing one. Add a new deploy path → add
    > it there.

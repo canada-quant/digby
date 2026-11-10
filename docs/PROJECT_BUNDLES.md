@@ -173,12 +173,27 @@ runbook is wrong — stop.
 - **Import is parse-then-insert, not a bulk COPY.** Fine for a pilot-sized project;
   a multi-hundred-thousand-message project will be slow. Obvious follow-on:
   `COPY ... FROM STDIN` per table.
-- **Vector columns are inserted as NULL only, and there is no re-embed job for them.**
-  The existing backfill (`embed-backfill.service.ts`) is scoped to **`digby_memory`
-  only** — it has no `project_chunks` path, so pointing it at a restored knowledge
-  base does nothing. Until a chunk-level backfill exists, an operator must re-embed
-  `project_chunks` explicitly; retrieval skips un-embedded chunks (`embedding IS NOT
-  NULL`) so the failure is a thinner answer set, not a wrong one.
+- **Vector columns are inserted as NULL, then repaired by a dedicated re-embed pass.**
+  `project-chunk-reembed.service.ts` (`reembedProjectChunks`, metric kind
+  `project_chunk_reembed`) fills NULL `project_chunks.embedding` rows for one project or
+  for the whole instance. It embeds through the **pinned** spec
+  (`authoritativeEmbedTargetSpec`), so the vectors land in the same space the live query
+  leg searches and a hanging seat cannot stall the repair; every UPDATE is guarded by
+  `AND embedding IS NULL` so a re-ingest that wins the race is never overwritten; passes
+  are bounded (50 rows / 8-min deadline); and the remaining backlog is counted **from the
+  database**, not from the loop counters. Kill switch
+  `PROJECT_CHUNK_REEMBED_DISABLED=1`.
+
+  This is deliberately a **separate** service from `embed-backfill.service.ts`, which is
+  scoped to `digby_memory` only and has no `project_chunks` path — pointing it at a
+  restored knowledge base does nothing. Retrieval skips un-embedded chunks
+  (`embedding IS NOT NULL`), so until this pass runs the failure is a thinner answer set
+  rather than a wrong one — which is exactly why it must be run, not assumed.
+
+  Parking it: `reembedProjectChunks({ projectId })` after an import; omit `projectId`
+  for a whole-instance sweep. The restore drill (`scripts/project-bundle-drill.sh` step 8)
+  exercises this path and asserts `remainingNull` reaches 0 and the semantic leg reaches
+  100% of chunks.
 - **Coding workspace volumes are not bundled.** `digby_coding_workspaces` and
   `digby_coding_session_env` live on disk. Repo-backed projects re-provision via the
   workspace endpoints; otherwise rsync the volume. `workspaceAt` is cleared so the

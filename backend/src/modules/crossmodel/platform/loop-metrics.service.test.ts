@@ -388,6 +388,14 @@ describe('LOOP_METRIC_KINDS', () => {
       CAPACITY_TICKET_QUEUE: 'capacity_ticket_queue',
       MACHINE_START_DEFERRED_RETIRING: 'machine_start_deferred_retiring',
       PRODUCT_ALERT: 'product_alert',
+      // 2026-11-09 (goal 7ee40dc6 / todo 16c321e5): the post-import re-embed repair. A
+      // project bundle carries chunk TEXT and never the vector (embeddings are
+      // model-bound), so an imported project's semantic retrieval leg returns nothing
+      // until its chunks are re-embedded. Deliberately its OWN kind, not
+      // MEMORY_EMBED_BACKFILL (scoped to digby_memory — misclassifying project_chunks
+      // as memory) and not RAG_EMBED_CALL (per-call telemetry, not an aggregate repair):
+      // an operator must be able to see the repair's backlog converge after a migration.
+      PROJECT_CHUNK_REEMBED: 'project_chunk_reembed',
       CROSSCHECK_LATE_RECONCILE: 'crosscheck_late_reconcile',
       PROVIDER_COOLDOWN: 'provider_cooldown',
       TOOL_LIST_TRIMMED: 'tool_list_trimmed', // 2026-09-27 seat/provider limits
@@ -556,6 +564,11 @@ describe('LOOP_METRIC_KINDS', () => {
       // gate owner-question is answered/dismissed — surfaced by the attention
       // watchdog, meta { surface, entity, id, oqId, oqStatus }.
       STALE_GATE: 'stale_gate',
+      // STOP-ORPHAN FINALIZE (ticket 5c45b384, 2026-11-09 — coding/orphan-stop.ts):
+      // a stop landed on a `running` row whose LEASE had lapsed, i.e. no executor
+      // was left to consume the cooperative Redis cancel key. meta =
+      // { seam, leaseExpiredMs, requestedBy? }.
+      STOP_ORPHAN_FINALIZED: 'stop_orphan_finalized',
       // Review 2026-09-13 issue 11: supervisor-first triage — answered by the
       // supervisor (answer_owner_question).
       OWNER_QUESTION_SUPERVISOR_ANSWERED: 'owner_question_supervisor_answered',

@@ -691,14 +691,34 @@ export async function queueAgentRun(sessionId: string, input: RunInput): Promise
   });
 }
 
-/** The session's latest claimable/in-flight row (queued or running), if any. */
-export async function getActiveRunForSession(sessionId: string): Promise<{ id: string; status: string } | null> {
-  const row = await prisma.agentRun.findFirst({
-    where: { sessionId, status: { in: ['queued', 'running'] } },
+/**
+ * The session's latest claimable/in-flight row (queued or running), if any.
+ * `leaseExpiresAt` rides along (ticket 5c45b384): a stop request must be able to
+ * tell a row a LIVE executor is polling (lease in the future — it renews a 6-min
+ * lease every 2.5 min) from an ORPHAN whose executor is gone, so it can finalize
+ * the latter directly instead of promising a cancel poll nobody will run.
+ *
+ * RUNNING WINS OVER A NEWER QUEUED ROW (finding 1, review of 687b3c81): the
+ * plain `createdAt desc` read returned the newest row of EITHER status, so a
+ * queued follow-up enqueued after the stuck run SHADOWED it — the stop path then
+ * saw a healthy `queued` row, took the cooperative path, left the orphan
+ * `running` forever AND killed the innocent queued run when it was claimed. A
+ * `running` row is always the one a stop is about (and the one whose executor
+ * can be gone), so it is read first; the queued row is the fallback.
+ */
+export async function getActiveRunForSession(sessionId: string): Promise<{ id: string; status: string; leaseExpiresAt: Date | null } | null> {
+  const running = await prisma.agentRun.findFirst({
+    where: { sessionId, status: 'running' },
     orderBy: { createdAt: 'desc' },
-    select: { id: true, status: true },
+    select: { id: true, status: true, leaseExpiresAt: true },
   });
-  return row ?? null;
+  if (running) return running;
+  const queued = await prisma.agentRun.findFirst({
+    where: { sessionId, status: 'queued' },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true, status: true, leaseExpiresAt: true },
+  });
+  return queued ?? null;
 }
 
 /** The session's latest row of ANY status (SSE replay uses it). */

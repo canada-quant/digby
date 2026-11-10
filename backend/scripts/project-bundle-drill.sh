@@ -70,14 +70,17 @@ DATABASE_URL="$DST_URL" npx tsx src/scripts/project-bundle.ts import "$BUNDLE" -
 hr "7. ASSERT source vs target"
 DATABASE_URL="$DST_URL" npx tsx src/scripts/project-bundle-drill.ts assert "$SRC_URL" "$DST_URL" "$BUNDLE"
 
-hr "8. IMPORT again with --new-ids (proves ids are REMAPPED, not just preserved)"
+hr "8. RE-EMBED the imported chunks through the SHIPPED repair path"
+DATABASE_URL="$DST_URL" npx tsx src/scripts/project-bundle-drill.ts reembed "$DST_URL" drill-schooltime
+
+hr "9. IMPORT again with --new-ids (proves ids are REMAPPED, not just preserved)"
 DATABASE_URL="$NEW_URL" npx tsx src/scripts/project-bundle.ts import "$BUNDLE" \
   --owner-user drill-user-owner --new-ids --name 'Schooltime Pilot (remapped)'
 
-hr "9. ASSERT the remapped copy"
+hr "10. ASSERT the remapped copy"
 DATABASE_URL="$NEW_URL" npx tsx src/scripts/project-bundle-drill.ts assert-remapped "$SRC_URL" "$NEW_URL"
 
-hr "10. RE-IMPORT refusal (a project id already present must be refused)"
+hr "11. RE-IMPORT refusal (a project id already present must be refused)"
 set +e
 DATABASE_URL="$DST_URL" npx tsx src/scripts/project-bundle.ts import "$BUNDLE" --owner-user drill-user-owner >"$WORK/reimport.log" 2>&1
 REIMPORT_RC=$?

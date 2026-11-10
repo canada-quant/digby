@@ -530,13 +530,42 @@ describe('queueAgentRun (Phase 2)', () => {
 });
 
 describe('getActiveRunForSession / getLatestRunForSession (Phase 2)', () => {
+  // clearAllMocks() (outer beforeEach) clears CALLS but NOT a mockResolvedValueOnce
+  // queue, so a case that queues two values and consumes one leaks into the next
+  // test (the running-wins path returns early). Reset the implementation here.
+  beforeEach(() => mockPrisma.agentRun.findFirst.mockReset());
+
   it('active = latest queued|running row only', async () => {
     mockPrisma.agentRun.findFirst.mockResolvedValue({ id: 'r1', status: 'running' });
     const r = await getActiveRunForSession('sess1');
     expect(r).toEqual({ id: 'r1', status: 'running' });
     const [args] = mockPrisma.agentRun.findFirst.mock.calls[0];
-    expect(args.where).toEqual({ sessionId: 'sess1', status: { in: ['queued', 'running'] } });
+    // A RUNNING row is read first (ticket 5c45b384 finding 1): a queued row
+    // created later must not shadow the running row a stop is actually about.
+    expect(args.where).toEqual({ sessionId: 'sess1', status: 'running' });
     expect(args.orderBy).toEqual({ createdAt: 'desc' });
+  });
+
+  it('REPLAY 5c45b384: a NEWER queued row does NOT shadow the running row a stop is about', async () => {
+    // The mishap shape: stuck run A is `running` with a lapsed lease while a
+    // follow-up B is `queued` and NEWER. Reading "newest of either status" handed
+    // the stop B (healthy queued) → the cooperative path → A never finalized AND
+    // B cancelled when claimed. The running row must win.
+    mockPrisma.agentRun.findFirst
+      .mockResolvedValueOnce({ id: 'A-running', status: 'running', leaseExpiresAt: new Date(Date.now() - 60_000) })
+      .mockResolvedValueOnce({ id: 'B-queued', status: 'queued', leaseExpiresAt: null });
+    const r = await getActiveRunForSession('sess1');
+    expect(r).toMatchObject({ id: 'A-running', status: 'running' });
+    // The running read happened first and the queued fallback was never needed.
+    expect(mockPrisma.agentRun.findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to a queued row when nothing is running (the claim-time guards own it)', async () => {
+    mockPrisma.agentRun.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'B-queued', status: 'queued', leaseExpiresAt: null });
+    expect(await getActiveRunForSession('sess1')).toMatchObject({ id: 'B-queued', status: 'queued' });
+    expect(mockPrisma.agentRun.findFirst.mock.calls[1][0].where).toEqual({ sessionId: 'sess1', status: 'queued' });
   });
 
   it('active = null when no queued/running row', async () => {

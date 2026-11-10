@@ -1010,8 +1010,25 @@ class CodingStreamController {
         .then((m) => m.recordLoopMetric({ kind: m.LOOP_METRIC_KINDS.CONTINUATION_SUPPRESSED, sessionId: id, meta: { reason: 'stopped', seam: 'stop', cancelled: cancelledContinuations } }))
         .catch(() => {});
     }
-    const active = await getActiveRunForSession(id).catch(() => null);
+    const active: any = await getActiveRunForSession(id).catch(() => null);
     if (active) {
+      // STOP-ORPHAN FALLBACK (ticket 5c45b384, 2026-11-09): the cancel key is
+      // consumed ONLY by a live executor's 2 s poll, and only that executor
+      // writes 'cancelled'. A row whose LEASE has lapsed has no executor left to
+      // hear the stop — answering stopping:true there is a promise nothing can
+      // keep (the row read `running`/`finishedAt:null` forever). Finalize it.
+      const { isStopOrphan, finalizeStoppedOrphan } = await import('./orphan-stop');
+      if (isStopOrphan(active)) {
+        const orphan = await finalizeStoppedOrphan(id, active.id, { seam: 'stop' });
+        if (orphan.finalized) {
+          return res.json({ success: true, data: { stopping: true, finalized: true, ...(cancelledContinuations ? { cancelledContinuations } : {}) } });
+        }
+        if (orphan.error) {
+          return res.status(500).json({ error: `Could not finalize the orphaned run ${String(active.id).slice(0, 8)}: no executor holds it (its lease lapsed) and the direct cancel write failed (${orphan.error}). Retry; if it keeps failing the row needs manual attention.` });
+        }
+        // A live run re-claimed the row while the stop was applied — it owns the
+        // cooperative path now, so fall through and leave it the cancel key.
+      }
       // The worker's 2 s cancel poll takes the key and flips its local
       // cooperative flag; the run finalizes 'cancelled'. A still-queued run is
       // cancelled right after its claim — the key outlives the wait (EX 600).

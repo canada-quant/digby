@@ -41,7 +41,20 @@ export const CONTROL_TOOL_SCHEMA = [
     type: 'function' as const,
     function: {
       name: 'stop_run',
-      description: "STOP the run currently executing in one of the user's chats — the same hard stop as the Stop button: a coding session's active run finalizes 'cancelled' after its next cancel poll (a still-queued run is cancelled right after its claim); a plain chat's detached run is cancelled and any ask_user it was parked on is released. Returns {stopping:true, runId?} when a stop was requested, {stopping:false} when nothing was running (the chat is idle — say so, do not report a cancellation). Use it when a lane is looping, working the wrong thing, or must stand down NOW; to merely redirect a worker, send_chat_message (a steer lands between steps) is gentler. Machine-triggered runs may stop their OWN chat and first-degree child sessions without confirmation; supervisor seats are pre-granted; other targets stage a confirmation.",
+      // BUDGET (coding/tool-description-budget.json pins this at 824 chars): the
+      // long-form why lives HERE, not in the description. Two delivery paths
+      // (ticket 5c45b384, 2026-11-09): normally a Redis cancel key the run's
+      // executor polls every 2 s; when the target row's LEASE has already lapsed
+      // its executor is GONE (SIGKILL / container replaced by a deploy / OOM), so
+      // nothing will ever read that key — the row is finalized 'cancelled'
+      // directly (guarded on status:'running' AND leaseExpiresAt < now, so a live
+      // claim that re-acquired the row is never clobbered) and the envelope says
+      // finalized:true instead of promising a poll nobody runs. A direct-write
+      // failure answers ok:false with a diagnosable reason, never a false
+      // stopping:true. A row with NO lease provenance is never finalized from the
+      // fallback (uncertainty must not end a run) — it keeps the cooperative path
+      // and its envelope says the outcome is unconfirmed.
+      description: "STOP the run executing in one of the user's chats — the same hard stop as the Stop button: a coding session's active run finalizes 'cancelled' at its next cancel poll (a still-queued run right after its claim) — or DIRECTLY when no executor is left for it (its lease lapsed), where the result says finalized:true; a plain chat's detached run is cancelled and any ask_user it was parked on is released. Returns {stopping:true}, {stopping:false} when the chat is idle (then say so, do not report a cancellation), or ok:false with a reason when a row could not be stopped. Use it when a lane is looping, working the wrong thing, or must stand down NOW; to redirect a worker, send_chat_message is gentler. Supervisor seats are pre-granted; other targets stage a confirmation.",
       parameters: {
         type: 'object',
         properties: {
@@ -299,13 +312,38 @@ export async function executeControlTool(ctx: Ctx, name: ControlToolName, args: 
         // so a stop never leaves a follow-up behind to restart the lane.
         const { cancelQueuedContinuations } = await import('../coding/continuation-guard');
         const cancelledContinuations = (await cancelQueuedContinuations(chat.id, `continuation cancelled: stop_run from chat ${short(ctx.sessionId)}`)).length;
-        const active = await getActiveRunForSession(chat.id).catch(() => null);
+        const active: any = await getActiveRunForSession(chat.id).catch(() => null);
         if (!active) return out({ ok: true, tool: name, ids: { chatId: chat.id }, stopping: false, ...(cancelledContinuations ? { cancelledContinuations } : {}), message: cancelledContinuations ? `No run was executing in that coding session; ${cancelledContinuations} queued continuation run(s) were cancelled.` : 'No active or queued run in that coding session — it is idle. Nothing was cancelled.' });
+        // STOP-ORPHAN FALLBACK (ticket 5c45b384, 2026-11-09): the cancel key is
+        // consumed ONLY by a live executor's 2 s poll, and only that executor
+        // writes 'cancelled'. A row whose LEASE has lapsed has no executor left
+        // to hear the stop — promising a poll would leave it `running` forever.
+        // Finalize it directly (guarded update) and say so honestly.
+        const { isStopOrphan, finalizeStoppedOrphan } = await import('../coding/orphan-stop');
+        if (isStopOrphan(active)) {
+          const orphan = await finalizeStoppedOrphan(chat.id, active.id, { requestedBy: ctx.sessionId ?? null, reason, seam: 'stop_run' });
+          if (orphan.finalized) {
+            await note(chat.id, userId, `Stop applied by chat ${short(ctx.sessionId)}${reason ? ` — ${reason}` : ''} (stop_run; no executor was running the row).`);
+            return out({ ok: true, tool: name, ids: { chatId: chat.id, runId: active.id }, stopping: true, finalized: true, ...(cancelledContinuations ? { cancelledContinuations } : {}), message: `Stop applied: run ${short(active.id)} in ${short(chat.id)} had no live executor (its lease had lapsed — worker gone or replaced), so it was finalized 'cancelled' directly. Nothing is running there now.` });
+          }
+          // NOT finalized: a live executor re-claimed the row, or the write
+          // failed. Fall through to the cooperative path (the caller asked to
+          // stop this lane — a live executor can still honour it) and report
+          // honestly.
+          if (orphan.error) {
+            return out({ ok: false, tool: name, ids: { chatId: chat.id, runId: active.id }, stopping: false, reason: 'stop_orphan_write_failed', ...(cancelledContinuations ? { cancelledContinuations } : {}), message: `Could not finalize run ${short(active.id)} in ${short(chat.id)}: no executor holds it (its lease lapsed) and the direct cancel write failed (${orphan.error}). Retry stop_run; if it keeps failing the row needs manual attention.` });
+          }
+        }
         // ALARM-CAUSE-AWARE (2026-10-20): the requester rides cancel-actor:<runId> so the run's
         // run_failed names who stopped it (a quiet row; the requester is never woken by its own stop).
         await requestRunCancel(chat.id, { runId: (active as any).id ?? null, actorChatId: ctx.sessionId ?? null });
         await note(chat.id, userId, `Stop requested by chat ${short(ctx.sessionId)}${reason ? ` — ${reason}` : ''} (stop_run).`);
-        return out({ ok: true, tool: name, ids: { chatId: chat.id, runId: (active as any).id ?? null }, stopping: true, message: `Stop requested for run ${short((active as any).id ?? '')} in ${short(chat.id)}: it finalizes 'cancelled' at its next cancel poll (≤ 2 s; a queued run right after its claim). Confirm with get_chat_status.` });
+        return out({ ok: true, tool: name, ids: { chatId: chat.id, runId: (active as any).id ?? null }, stopping: true, message: (active as any).leaseExpiresAt == null
+          // FAIL-CLOSED, stated honestly (review finding 4, ticket 5c45b384): no
+          // lease provenance means we cannot prove a live executor is polling —
+          // so no "≤ 2 s" promise. The cooperative key is still written.
+          ? `Stop requested for run ${short((active as any).id ?? '')} in ${short(chat.id)}. No lease provenance is provable for this row, so it is unconfirmed whether a live executor will consume the stop: it SHOULD finalize 'cancelled' at the next cancel poll, but if it stays running it is orphaned and a re-issued stop_run will finalize it directly. Confirm with get_chat_status.`
+          : `Stop requested for run ${short((active as any).id ?? '')} in ${short(chat.id)}: a live executor holds it, so it finalizes 'cancelled' at its next cancel poll (≤ 2 s; a queued run right after its claim). Confirm with get_chat_status.` });
       }
       const { chatRunKey } = await import('../chat-agent/chat-agent.service');
       const { isRunActive, cancelRun } = await import('../coding/live-runs');

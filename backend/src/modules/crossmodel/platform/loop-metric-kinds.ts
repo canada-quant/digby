@@ -621,6 +621,14 @@ export const LOOP_METRIC_KINDS = {
    *  the session is archived — or a Stop cancelled queued continuation rows:
    *  meta = { reason: 'stopped'|'shutdown'|'archived', seam: 'backstop'|'queue'|'claim'|'stop', origin?, unfinished?, cancelled? } */
   CONTINUATION_SUPPRESSED: 'continuation_suppressed',
+  /** STOP-ORPHAN FINALIZE (ticket 5c45b384, 2026-11-09 — coding/orphan-stop.ts):
+   *  a stop request landed on a `running` agent_runs row whose LEASE had lapsed,
+   *  i.e. no executor was left to consume the cooperative Redis cancel key
+   *  (worker SIGKILL / container replaced by a deploy / OOM). The stop path
+   *  finalized the row 'cancelled' directly instead of promising a poll that
+   *  could never happen and leaving the row `running`/`finishedAt:null`
+   *  forever. meta = { seam: 'stop_run'|'stop', leaseExpiredMs, requestedBy? }. */
+  STOP_ORPHAN_FINALIZED: 'stop_orphan_finalized',
   // 2026-09-29 (coding/transient-resume.ts): a provider-limit resume was queued (or refused) for a run killed by an exhausted transient lane before it wrote a plan.
   TRANSIENT_RESUME: 'transient_resume',
   /** Independent pre-finish review (coding/independent-review.ts): one row per eligibility decision at the self-audit seam — {ran, reason, model, reportChars, fails, ms, source, dispatched}. */
@@ -897,6 +905,13 @@ export const LOOP_METRIC_KINDS = {
    *  whose NULL embedding was filled this tick; meta {scanned, embedded, failed, cooldown,
    *  limit, maxAgeDays, oldestHours} — the repair counterpart of UNIFIED_MEMORY_EMBED_FAILED. */
   MEMORY_EMBED_BACKFILL: 'memory_embed_backfill',
+  /** The project-chunk re-embed pass (goal 7ee40dc6 / todo 16c321e5): value = chunks whose
+   *  NULL embedding was filled this pass. A project bundle deliberately carries chunk TEXT
+   *  and never the vector (embeddings are model-bound), so an imported project's semantic
+   *  retrieval leg returns nothing until its chunks are re-embedded. This is the repair
+   *  counterpart, and `remainingNull`/`total` are counted FROM THE DATABASE so an operator
+   *  can tell whether a migration's retrieval leg is healthy yet. */
+  PROJECT_CHUNK_REEMBED: 'project_chunk_reembed',
   /** ONE row per rerank ladder attempt (2026-11-01 RAG transport incident): value = ms;
    *  meta {target, ok, ms, errorKind, status, op}. The COUNTER that makes a failure RATE
    *  measurable — the incident ran 689 timeouts/24 h with no denominator because the emit

@@ -88,6 +88,14 @@ jest.mock('./session-run-lock', () => ({
 }));
 
 const mockLoadDurable: jest.Mock = jest.fn(async () => null);
+// STOP-ORPHAN FALLBACK (ticket 5c45b384): the Stop button also finalizes a row
+// whose lease has lapsed, instead of promising a cancel poll no executor runs.
+const mockIsStopOrphan: jest.Mock = jest.fn(() => false);
+const mockFinalizeOrphan: jest.Mock = jest.fn(async () => ({ finalized: true }));
+jest.mock('./orphan-stop', () => ({
+  isStopOrphan: (...a: any[]) => mockIsStopOrphan(...a),
+  finalizeStoppedOrphan: (...a: any[]) => mockFinalizeOrphan(...a),
+}));
 const mockMarkDurable: jest.Mock = jest.fn(async () => {});
 const mockCurrentIdForFp: jest.Mock = jest.fn(async () => null);
 jest.mock('./pending-durable', () => ({
@@ -1092,6 +1100,40 @@ describe('stopRun', () => {
 
   it('active run → requestRunCancel + stopping:true', async () => {
     mockGetActiveRun.mockResolvedValue({ id: 'r1', status: 'running' });
+    const res = mkRes();
+    await controller.stopRun(mkReq(), res);
+    expect(mockRequestCancel).toHaveBeenCalledWith('s1');
+    expect(res.body).toEqual({ success: true, data: { stopping: true } });
+  });
+
+  /* ── ticket 5c45b384: the Stop button on a row whose executor is GONE ──── */
+  it('an orphaned running row is FINALIZED directly — no cancel key, no promise nobody keeps', async () => {
+    mockGetActiveRun.mockResolvedValue({ id: 'r1', status: 'running', leaseExpiresAt: new Date(Date.now() - 60_000) });
+    mockIsStopOrphan.mockReturnValueOnce(true);
+    mockFinalizeOrphan.mockResolvedValueOnce({ finalized: true, leaseExpiredMs: 60_000 });
+    const res = mkRes();
+    await controller.stopRun(mkReq(), res);
+    expect(mockFinalizeOrphan).toHaveBeenCalledWith('s1', 'r1', { seam: 'stop' });
+    expect(res.body).toEqual({ success: true, data: { stopping: true, finalized: true } });
+    // Leaving the key behind would only kill the session's NEXT legitimate run.
+    expect(mockRequestCancel).not.toHaveBeenCalled();
+  });
+
+  it('an orphan whose direct write FAILS → 500 with the reason (never a false stopping:true)', async () => {
+    mockGetActiveRun.mockResolvedValue({ id: 'r1', status: 'running', leaseExpiresAt: new Date(Date.now() - 60_000) });
+    mockIsStopOrphan.mockReturnValueOnce(true);
+    mockFinalizeOrphan.mockResolvedValueOnce({ finalized: false, error: 'connection reset' });
+    const res = mkRes();
+    await controller.stopRun(mkReq(), res);
+    expect(res.statusCode).toBe(500);
+    expect(res.body.error).toContain('connection reset');
+    expect(mockRequestCancel).not.toHaveBeenCalled();
+  });
+
+  it('a live executor re-claimed the row mid-write → the cooperative cancel is still sent', async () => {
+    mockGetActiveRun.mockResolvedValue({ id: 'r1', status: 'running', leaseExpiresAt: new Date(Date.now() - 60_000) });
+    mockIsStopOrphan.mockReturnValueOnce(true);
+    mockFinalizeOrphan.mockResolvedValueOnce({ finalized: false });
     const res = mkRes();
     await controller.stopRun(mkReq(), res);
     expect(mockRequestCancel).toHaveBeenCalledWith('s1');
