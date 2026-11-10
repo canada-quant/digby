@@ -211,17 +211,30 @@ describe('platform routes — chats, folders, autonomy', () => {
     expect(arg.userTurnAt).toEqual(expect.any(Date));
   });
 
+  // Ticket d3d2ac90: the folder tree is where the framework project row would
+  // otherwise arrive for an ordinary user, so the route must pass the caller's
+  // admin state through — fail-closed when the caller is not an admin.
   it('passes archived=true through to the folder tree', async () => {
     mockTokenLookup(agentTokenRecord({ scopes: ['folders:read'] }));
     const r = await api('/folders?archived=true', { token: RAW });
     expect(r.status).toBe(200);
-    expect(svc.getFolderTree).toHaveBeenCalledWith({ userId: 'u-1', archived: true });
+    expect(svc.getFolderTree).toHaveBeenCalledWith({ userId: 'u-1', archived: true, isAdmin: false });
   });
 
   it('passes archived=false when the folders query omits it', async () => {
     const r = await api('/folders', { token: JWT });
     expect(r.status).toBe(200);
-    expect(svc.getFolderTree).toHaveBeenCalledWith({ userId: 'u-1', archived: false });
+    expect(svc.getFolderTree).toHaveBeenCalledWith({ userId: 'u-1', archived: false, isAdmin: false });
+  });
+
+  // d3d2ac90: the ADMIN leg — the same route must forward isAdmin:true, or the
+  // framework row would vanish for the one caller entitled to see it.
+  it('d3d2ac90: passes isAdmin=true for an ADMIN caller so the framework row survives', async () => {
+    mockVerifyAccessToken.mockReturnValue({ userId: USER.id, email: USER.email, role: 'ADMIN' });
+    mockPrisma.user.findUnique.mockResolvedValue({ ...USER, role: 'ADMIN' });
+    const r = await api('/folders', { token: JWT });
+    expect(r.status).toBe(200);
+    expect(svc.getFolderTree).toHaveBeenCalledWith({ userId: 'u-1', archived: false, isAdmin: true });
   });
 
   it('returns the autonomy grant for a chat the caller can read', async () => {

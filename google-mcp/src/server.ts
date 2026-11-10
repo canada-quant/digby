@@ -57,14 +57,18 @@ app.post('/mcp', async (req, res) => {
     'the TOTAL match count even when only a page is shown. Lists each message\'s attachments (filename, size, ' +
     'attachmentId) when the result set is small (≤100). Use full Gmail search operators in `query` for precise, ' +
     'thorough sweeps — e.g. "from:(a@x.com OR b@y.com) OR to:(a@x.com OR b@y.com) after:2026/04/01 has:attachment". ' +
+    'PAGINATION: every answer is explicitly marked [COMPLETE …] or [INCOMPLETE — N match(es) NOT shown]; ' +
+    'resend the SAME query with offset=<the offset the marker names> to retrieve the rest. Never report ' +
+    '"no email"/"inbox quiet" from an [INCOMPLETE] page. ' +
     'Returns subject, sender, recipient, date, id, preview, and attachments for each message.',
     {
       query:              z.string().optional().describe('Gmail search query with operators (from:, to:, subject:, after:YYYY/MM/DD, before:, has:attachment, is:unread, OR, parentheses…)'),
       maxResults:         z.number().optional().describe('Max messages to return — pages as needed (default 25, max 300). The total match count is always reported.'),
+      offset:             z.number().optional().describe('Skip this many matches and return the next maxResults (default 0) — the pagination handle an [INCOMPLETE] answer names.'),
       includeAttachments: z.boolean().optional().describe("List each message's attachments (default true). Set false for a faster, lighter listing."),
     },
-    async ({ query, maxResults, includeAttachments }) => {
-      const text = await gmailListMessages(googleToken, query, maxResults, includeAttachments ?? true);
+    async ({ query, maxResults, offset, includeAttachments }) => {
+      const text = await gmailListMessages(googleToken, query, maxResults, includeAttachments ?? true, offset ?? 0);
       return { content: [{ type: 'text' as const, text }] };
     }
   );

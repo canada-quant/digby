@@ -254,37 +254,77 @@ const ATTACHMENT_FETCH_LIMIT = 100;
  * first page), so deep historical sweeps work. When `includeAttachments` is true
  * (default) each message lists its attachments (filename, size, attachmentId) so
  * the caller can download them with gmail_get_attachment.
+ *
+ * PAGINATION (ticket 77db3707). `offset` skips that many matches from the start of
+ * the result set and returns the next `maxResults`. The answer ALWAYS declares its
+ * own completeness: `[INCOMPLETE — N match(es) NOT shown]` names the exact offset
+ * that retrieves the rest, and `[COMPLETE …]` marks an exhausted result set. A
+ * genuine "No messages found" is therefore only ever emitted when the query really
+ * matched nothing — never for a page that merely stopped short (the live defect:
+ * a 10-row page advertising "~201 total" with no reachable rows 11–201, which an
+ * agent read as "inbox quiet").
+ *
+ * An offset is used rather than Gmail's `nextPageToken` because a page token is a
+ * position inside ONE result set (it cannot be replayed, quoted or resumed after
+ * the query string or date window changes), while an integer offset is a handle
+ * the caller can repeat, log and cite.
  */
 export async function gmailListMessages(
   accessToken: string,
   query = '',
   maxResults = 25,
   includeAttachments = true,
+  offset = 0,
 ): Promise<string> {
   const auth   = getAuth(accessToken);
   const gmail  = google.gmail({ version: 'v1', auth });
   const target = Math.min(Math.max(Number(maxResults) || 25, 1), MAX_LIST_RESULTS);
+  const skip   = Math.max(0, Math.trunc(Number(offset) || 0));
 
-  // Page through messages.list until we have `target` ids or run out. `resultSizeEstimate` (cheap,
-  // returned by list) tells us the TOTAL number of matches even when we only return a page of them.
+  // Walk messages.list from the start, discarding the first `skip` ids and keeping the next
+  // `target`. `resultSizeEstimate` (cheap, returned by list) tells us the TOTAL number of
+  // matches even when only a page of them is returned — reported alongside the page so the
+  // caller can see exactly how much is left.
   const ids: string[] = [];
   let pageToken: string | undefined;
   let estimate = 0;
+  let seen = 0; // ids consumed from the walk (skipped + kept)
+  let guard = 0; // a page token that never advances would otherwise spin this loop forever
   do {
+    const before = seen;
+    const want = Math.min(100, Math.max(1, skip + target - seen));
     const listRes = await gmail.users.messages.list({
       userId:     'me',
       q:           query || undefined,
-      maxResults:  Math.min(100, target - ids.length),
+      maxResults:  want,
       pageToken,
     });
     if (!estimate) estimate = Number(listRes.data.resultSizeEstimate || 0);
     for (const m of listRes.data.messages || []) {
-      if (m.id) ids.push(m.id);
+      if (!m.id) continue;
+      seen++;
+      if (seen > skip && ids.length < target) ids.push(m.id);
     }
     pageToken = listRes.data.nextPageToken || undefined;
-  } while (pageToken && ids.length < target);
+    // No progress + a token to follow = a server that keeps handing back the same
+    // position. Stop rather than spin (the honest page is what we actually walked).
+    if (seen === before) pageToken = undefined;
+  } while (pageToken && ids.length < target && ++guard < 1000);
 
   if (ids.length === 0) {
+    // An absence verdict is legitimate ONLY for a result set that really matched
+    // nothing. `estimate` is Gmail's own match count and `seen` is what the walk
+    // actually consumed — if EITHER says there are matches, an empty page is a
+    // WALK FAILURE (blank ids, a stalled page token, a rejected page), never an
+    // empty mailbox. The bare "No messages found" string is the exact token an
+    // absence verdict latches onto, so it is unreachable for a non-empty set.
+    const genuinelyEmpty = estimate <= 0 && seen === 0;
+    if (!genuinelyEmpty) {
+      return `No messages could be retrieved at offset ${skip}${query ? ` for query: ${query}` : ''} — this result set is ` +
+        `NOT empty${estimate > 0 ? ` (Gmail reports ~${estimate} matching message(s))` : ` (the walk reached ${seen} message(s))`}. ` +
+        `This is a WALK FAILURE, not an empty mailbox: do NOT report "no email" / "inbox quiet" / "nothing new". ` +
+        `${skip > 0 ? `Retry with offset 0 (this call discarded the first ${skip}), ` : 'Retry, '}or narrow the query.`;
+    }
     return query
       ? `No messages found for query: ${query}`
       : 'No messages found.';
@@ -338,19 +378,67 @@ export async function gmailListMessages(
     idx++;
   }
 
-  const more = !!pageToken || estimate > lines.length;
+  // ── Completeness contract (ticket 77db3707) ────────────────────────────────
+  // The reader's sample is what it can CITE, so `shown` (rendered rows) drives the
+  // display while `skip + ids.length` (positions actually consumed) drives the
+  // cursor — a failed metadata fetch must not shift the next page's boundary.
+  const shown     = lines.length;
+  const covered   = skip + ids.length;
+  const start     = skip + 1;
+  const end       = covered;
+  const exhausted = !pageToken; // we walked the whole result set
+  const total     = Math.max(estimate, covered); // never report fewer than we proved
+  const nextOffset = covered;
+  // Rows actually left beyond this page. `estimate` can UNDER-report (Gmail documents
+  // it as approximate), so a positive floor keeps the count honest instead of
+  // rendering "~0 NOT shown" beside an offset that still has matches behind it.
+  const remaining = Math.max(1, total - end);
+
   const header =
-    `Showing ${lines.length} message(s)` +
-    (estimate ? ` of ~${estimate} total match(es)` : '') +
+    `Showing ${start}–${end} message(s)` +
+    (estimate ? ` of ~${total} total match(es)` : '') +
     (query ? ` for query: ${query}` : '') +
     (enrich
       ? ` — ${withAttachments} with attachments`
       : (includeAttachments ? ` — attachments omitted (too many results; narrow to ≤${ATTACHMENT_FETCH_LIMIT} to list attachments inline)` : '')) +
-    (more
-      ? `. More matches exist beyond this page — narrow the query (sender / date range / subject), or use bulk import to ingest everything.`
-      : '.');
+    (shown < ids.length ? ` — ${ids.length - shown} could not be rendered (fetch errors)` : '') +
+    '.';
 
-  return `${header}\n\n${lines.join('\n\n')}`;
+  // Gmail's resultSizeEstimate is APPROXIMATE. When the walk exhausted the result
+  // set we say COMPLETE even if the estimate was higher — otherwise an over-estimate
+  // would page the caller forever. When it did not, we name the exact cursor.
+  //
+  // BLOCKING-1 fix (review): a row whose metadata fetch FAILED is dropped from
+  // `lines`, so `shown` can be 0 while the walk is exhausted — and certifying
+  // "absence is supported" over zero rendered rows is the exact incident class.
+  // COMPLETE (and the absence sentence with it) therefore ALSO requires every
+  // walked id to have rendered.
+  const allRendered = shown === ids.length && shown > 0;
+  const renderGap   = ids.length - shown;
+  const estimatedHigher = exhausted && estimate > covered;
+  const completeness = (exhausted && allRendered)
+    ? `\n\n[COMPLETE — this page ends the result set: ${shown} match(es) shown` +
+      `${skip > 0 ? ` (rows ${start}–${end})` : ''}, nothing beyond it. ` +
+      `An absence claim about THIS query+window is supported.` +
+      `${estimatedHigher ? ` Gmail's estimate said ~${estimate} — estimates are approximate and it overcounted.` : ''}]`
+    : exhausted
+      ? `\n\n[INCOMPLETE — the result set ends here, but ${renderGap} of ${ids.length} match(es) could not be ` +
+        `RENDERED (metadata fetch errors). Do NOT report "no email" / "inbox quiet" / "nothing new": ` +
+        `${shown === 0 ? 'this page rendered ZERO rows, so it proves nothing about the mailbox' : `only rows ${start}–${end - renderGap} are shown`}. ` +
+        `Retry the same query${skip > 0 ? ` at offset=${skip}` : ''} to render them.]`
+      : covered > skip || estimate
+        ? `\n\n[INCOMPLETE — ${estimate ? `~${remaining} match(es) NOT shown` : 'more match(es) exist beyond this page'} ` +
+          `(rows ${end + 1}+${estimate ? `–~${total}` : ''}). This is a PARTIAL page: ` +
+          `do NOT report "no email" / "inbox quiet" / "nothing new" from it. ` +
+          `Retrieve the rest by resending the SAME query with offset=${nextOffset}` +
+          `${estimate && nextOffset + target < total ? ` (then offset=${nextOffset + target}, and so on)` : ''}` +
+          `, or raise the limit (max ${MAX_LIST_RESULTS} per call).]`
+        : `\n\n[INCOMPLETE — more match(es) exist beyond this page (rows ${end + 1}+); ` +
+          `Gmail returned no reliable total for this query. This is a PARTIAL page: ` +
+          `do NOT report "no email" / "inbox quiet" / "nothing new" from it. ` +
+          `Retrieve the rest by resending the SAME query with offset=${nextOffset} or a higher limit.]`;
+
+  return `${header}${completeness}\n\n${lines.join('\n\n')}`;
 }
 
 /**

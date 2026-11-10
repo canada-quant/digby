@@ -418,6 +418,27 @@ describe('executeIntegrationTool', () => {
       .resolves.toMatch(/^No Gmail message with that ID/);
   });
 
+  // Ticket 77db3707: gmail_search hard-coded maxResults=10 and its schema exposed only
+  // `query`, so a 10-row page of a ~201-match result set was a dead end — the agent
+  // concluded "inbox quiet" while 191 matching messages were unreachable.
+  it('gmail_search passes limit/offset through (the pagination handle)', async () => {
+    asMock(google.getGmailMessages).mockResolvedValue('[Gmail Messages]\nShowing 11–20 message(s)');
+    await executeIntegrationTool(U, 'gmail_search', { query: 'from:reedsmith.com', limit: 10, offset: 10 });
+    expect(google.getGmailMessages).toHaveBeenCalledWith(U, 'from:reedsmith.com', 10, 10);
+    // offset:0 is MEANINGFUL (page one) — a truthiness check would drop it.
+    await executeIntegrationTool(U, 'gmail_search', { query: 'q', offset: 0 });
+    expect(google.getGmailMessages).toHaveBeenLastCalledWith(U, 'q', undefined, 0);
+  });
+
+  it('gmail_search with no limit/offset keeps the wrapper defaults (undefined, not 0)', async () => {
+    asMock(google.getGmailMessages).mockResolvedValue('[Gmail Messages]\nok');
+    await executeIntegrationTool(U, 'gmail_search', { query: 'q' });
+    expect(google.getGmailMessages).toHaveBeenCalledWith(U, 'q', undefined, undefined);
+    // Junk / non-numeric values are "not provided" — never NaN into the MCP call.
+    await executeIntegrationTool(U, 'gmail_search', { query: 'q', limit: 'lots', offset: 'NaN' });
+    expect(google.getGmailMessages).toHaveBeenLastCalledWith(U, 'q', undefined, undefined);
+  });
+
   it('a wrapper\'s surfaced failure line (2026-10-04) reaches the model verbatim — never the "may not be connected … or nothing matched" conflation', async () => {
     const line = 'Slack search messages call was rejected by Slack (An API error occurred: invalid_auth) — the Slack connection needs re-authorizing: Account → Integrations → Slack → reconnect.';
     asMock(slack.searchMessages).mockResolvedValue(line);

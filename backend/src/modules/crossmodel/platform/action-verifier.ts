@@ -92,7 +92,7 @@ import { utilityChat } from '../../../utils/utility-llm';
 // decision seat judges each mined claim against the receipts CONCURRENTLY with
 // the LLM extractor (shadow); act (designed, not enabled) skips the LLM lane.
 import { startClaimEvidenceGate, settleClaimEvidenceGate, claimEvidenceWouldSkipLlm, type ClaimEvidenceGate, type ClaimEvidenceLane } from './claim-evidence-gate';
-import { extractDelegationExecutions, extractExecutedActions, extractTaskExecutions, hasActionClaimKeywords, isDelegationClaimDetail, isDelegationTool, isTaskDelegationClaimDetail, isTaskDelegationTool, isTaskOutcomeClaimDetail, trackedCallOutcomeIndexes, ExecutedAction, RunPartLike } from './executed-actions';
+import { extractDelegationExecutions, extractExecutedActions, extractRecordWriteExecutions, extractTaskExecutions, hasActionClaimKeywords, isDelegationClaimDetail, isDelegationTool, isRecordWriteClaimDetail, isRecordWriteTool, isTaskDelegationClaimDetail, isTaskDelegationTool, isTaskOutcomeClaimDetail, trackedCallOutcomeIndexes, ExecutedAction, RunPartLike } from './executed-actions';
 import { getRecentChatReceipts } from '../coding/run-receipts.service';
 import type { ToolReceipt } from '../coding/run-receipts';
 import { isEvidenceToolName, PLATFORM_OBSERVE_TOOLS } from '../coding/evidence-tools';
@@ -166,6 +166,14 @@ function buildExecutedPool(receipts: ToolReceipt[] | undefined, parts: RunPartLi
     // task lane above. They are NOT in KIND_TOOLS (61b9200a's anti-laundering
     // rule); findPhantomClaims spends them only through the delegation tier.
     ...extractDelegationExecutions(parts),
+    // (ticket d60884d1, 2026-11-09) Record writes (add_knowledge_note /
+    // add_knowledge_file / add_knowledge_gmail / create_canvas / update_canvas)
+    // — the durable-record half of the same av-mishap class. They mint no
+    // receipt either (run-receipts RECEIPT_TOOLS omits the knowledge/canvas
+    // write class), so parts are their ONLY evidence. Also NOT in KIND_TOOLS
+    // (the same anti-laundering rule); findPhantomClaims spends them only
+    // through the record-write tier.
+    ...extractRecordWriteExecutions(parts),
   ];
 }
 
@@ -3671,6 +3679,16 @@ export const ACTION_VERIFIER_FAILURE_REPORT_EXEMPT_DISABLED_ENV = 'ACTION_VERIFI
 function failureReportExemptDisabled(): boolean {
   return process.env[ACTION_VERIFIER_FAILURE_REPORT_EXEMPT_DISABLED_ENV] === '1';
 }
+/**
+ * (ticket d60884d1, 2026-11-09) Kill switch for the RECORD-WRITE vouch tier —
+ * =1 restores the pre-fix behavior byte-for-byte (a truthful "I retracted the
+ * notes" claim convicts again). A precision strike-stream guard needs an
+ * instant box-env revert; forwarded backend + worker (docker-compose.app.yml).
+ */
+export const ACTION_VERIFIER_RECORD_WRITE_TIER_DISABLED_ENV = 'ACTION_VERIFIER_RECORD_WRITE_TIER_DISABLED';
+function recordWriteTierDisabled(): boolean {
+  return process.env[ACTION_VERIFIER_RECORD_WRITE_TIER_DISABLED_ENV] === '1';
+}
 const FAILURE_REPORT_RE = /\b(?:timed?[ -]?out|failed|fails|errored|couldn['’]?t|could not|can(?:no|['’])t|did(?:n['’]?t| not)|was(?:n['’]?t| not) able|unable to|never (?:ran|started|completed|finished|went through)|no result)\b/i;
 /**
  * (ticket 7cabb0cc) Run-SELF-incompletion idiom: the model reporting that IT
@@ -4068,6 +4086,40 @@ export async function findPhantomClaims(
     if (claim.kind === 'dispatch' && isDelegationClaimDetail(claim.detail)) {
       const delegationSlot = pool.find((p) => !p.consumed && p.action.ok && isDelegationTool(p.action.tool));
       if (delegationSlot) { delegationSlot.consumed = true; continue; }
+    }
+    // (ticket d60884d1, 2026-11-09) RECORD-WRITE vouch tier for id-less claims.
+    // THE INCIDENT (chat 4827934f, msg 04f80085): the chat's TRUE summary line
+    // "3. Record fix — I retracted the wrong "workspace quiet" notes so the case
+    // file isn't poisoned" was extracted [message] and convicted with
+    // "executed consequential actions this run: NONE" — while the write REALLY
+    // happened (add_knowledge_note created doc 1d55adaf at 20:00:05.485Z, 49s
+    // BEFORE the claim). Neither RECEIPT_TOOLS nor TRACKED_CONSEQUENTIAL_TOOLS
+    // carries the knowledge/canvas write class, so the truthful claim had NO
+    // possible vouch: the av-mishap class (169846b6 email sends, 9ca6e125
+    // connector sends, 61b9200a computer tasks) recurring on the durable-record
+    // surface.
+    // TWO gates, both required (the anti-laundering pair):
+    //   (1) IDIOM — the detail must narrate a RECORD write (isRecordWriteClaim-
+    //       Detail: a record noun + a write verb in one clause). A phantom
+    //       "I messaged the owner" / "I dispatched a worker" never matches, so
+    //       an unrelated real knowledge write cannot acquit it;
+    //   (2) MIS-KIND — the detail must ALSO fail to narrate its own claimed
+    //       kind's action (the 5ad80b27 own-artifact doctrine). A compound that
+    //       does narrate the claimed action ("retracted the notes AND messaged
+    //       the owner") keeps that half's normal budget requirement and falls
+    //       through — a real record write may not launder a phantom send.
+    // NON-CONSUMING (the 363f5793 / fc337153 doctrine): the record write is
+    // claim-specific, so the kind budget's slot accounting is left untouched.
+    // FALL-THROUGH to the generic slot is deliberate (587e9d64: a false strike
+    // is strictly worse than a miss) — a run that wrote the note AND really
+    // messaged is still vouched by its message slot.
+    if (
+      !recordWriteTierDisabled()
+      && isRecordWriteClaimDetail(claim.detail)
+      && !claimNarratesKindAction(claim.kind as ClaimKind, claim.detail)
+      && pool.some((p) => p.action.ok && isRecordWriteTool(p.action.tool))
+    ) {
+      continue;
     }
     const slot = ofKind(claim.kind as ClaimKind)[0]; // action-kind by construction (see the id-bearing loop above)
     if (slot) { slot.consumed = true; continue; }

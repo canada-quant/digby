@@ -3,7 +3,7 @@
  * harness-written evidence channel the guard/verifier resolve claims against.
  * Leaf module, no mocks needed.
  */
-import { extractReceipt, receiptHeads, receiptMatchesClaim, RECEIPT_HEAD_CHARS, RECEIPT_TOOLS, sha256, CONTROL_COORD_RECEIPT_TOOLS } from './run-receipts';
+import { extractReceipt, receiptHeads, receiptMatchesClaim, RECEIPT_HEAD_CHARS, RECEIPT_TOOLS, sha256, CONTROL_COORD_RECEIPT_TOOLS, RECORD_WRITE_RECEIPT_TOOLS } from './run-receipts';
 import { answerKeyBlockedMessage } from './answer-key-guard';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -70,7 +70,14 @@ describe('RECEIPT_TOOLS', () => {
     // 2026-10-16: the Telegram push minted no receipt, so "I notified the owner"
     // was unverifiable — specimen: FS wake 2026-10-16 09:00Z send, delivered, no
     // row; joins NOTIFY_RECEIPT_TOOLS with ids {channel} only).
-    expect(RECEIPT_TOOLS.size).toBe(61);
+    // +5 = RECORD_WRITE_RECEIPT_TOOLS (ticket d60884d1, 2026-11-09): add_knowledge_note /
+    // add_knowledge_file / add_knowledge_gmail / create_canvas / update_canvas. The
+    // durable-record half of the av-mishap class — a really-written knowledge note was
+    // unvouchable on BOTH verifier lanes, so a TRUE "I retracted the wrong notes" claim
+    // was convicted phantom with "executed consequential actions this run: NONE" (chat
+    // 4827934f msg 04f80085; doc 1d55adaf created 49s earlier, in the PRIOR run — which
+    // is why the receipt, not only the parts lane, is what closes it).
+    expect(RECEIPT_TOOLS.size).toBe(66);
     expect(RECEIPT_TOOLS.has('merge_pull_request')).toBe(true);
     expect(RECEIPT_TOOLS.has('stage_upload')).toBe(true);
     expect(RECEIPT_TOOLS.has('store_secret')).toBe(true);
@@ -78,6 +85,7 @@ describe('RECEIPT_TOOLS', () => {
     expect(RECEIPT_TOOLS.has('list_owner_questions')).toBe(true);
     expect(RECEIPT_TOOLS.has('answer_owner_question')).toBe(true);
     expect(RECEIPT_TOOLS.has('notify_user')).toBe(true);
+    for (const t of RECORD_WRITE_RECEIPT_TOOLS) expect(RECEIPT_TOOLS.has(t)).toBe(true);
     for (const t of CONTROL_COORD_RECEIPT_TOOLS) expect(RECEIPT_TOOLS.has(t)).toBe(true);
     for (const t of ['send_chat_message', 'file_feedback', 'update_feedback', 'git_commit', 'git_push', 'open_pull_request', 'verify', 'run_command',
       'set_chat_autonomy', 'goal_create', 'goal_update', 'goal_premise_set', 'todo_create', 'todo_update',

@@ -284,15 +284,47 @@ export function serpResumeDecision(input: {
 // JS-shell) still short-circuits to null and the hedge is ignored (#85). Only
 // the single-target hot tools hedge — scrape_batch legitimately takes longer.
 // Metric web_fetch_path per direct-tier call. Kill switch WEB_HEDGE_DISABLED=1;
-// WEB_HEDGE_MS overrides the 12 s trigger.
+// WEB_HEDGE_MS overrides the trigger. The DEFAULT is per-tool since c58d3cdd:
+// 6 s for scrape_as_markdown, 12 s for search_engine (see below).
 const HEDGED_TOOLS = new Set(['search_engine', 'scrape_as_markdown']);
 export const WEB_HEDGE_DEFAULT_MS = 12_000;
+/**
+ * SCRAPE-only hedge trigger (ticket c58d3cdd, 2026-11-09).
+ *
+ * The hedge bounds a scrape's wall clock only in proportion to how EARLY it
+ * starts the gateway, and 12 s starts it too late to matter. Prod, the 3 h
+ * window ending 21:00:12Z (437 rows): every >20 s row was a hedged scrape the
+ * DIRECT tier won late — `directMs` 20980 and 30386, both
+ * `hedged:true, winner:"direct"` — while the one row the GATEWAY won
+ * (`directMs` 19420) proves the gateway answers ~7.4 s after being started
+ * (12 s trigger → 19.42 s answer). So the gateway is fast once asked; the user's
+ * 20-30 s wait is the 12 s of silence before we ask it. At a 6 s trigger the
+ * same gateway answer lands ~13.4 s, ahead of a direct call still grinding
+ * toward 21-30 s.
+ *
+ * NON-LOSSY BY CONSTRUCTION, which is why this is a trigger and not a cap:
+ * both tiers still race and the first useful answer wins, so a fast direct
+ * scrape is unaffected and an empty gateway still hands the last word to the
+ * direct call. Lowering a TRIGGER can only move work forward in time; it can
+ * never discard an answer that would have arrived. (A post-hedge CAP on the
+ * direct tier was tried and rejected: dropping the direct call from the race
+ * leaves the gateway's own 2-retry × 30 s budget as the only bound, which can
+ * land PAST the slow direct answer it was meant to beat.)
+ *
+ * search_engine keeps the 12 s default: it has its own bounded answer (the PE-06
+ * adaptive hedge drops its trigger to 0 under miss pressure), and no >20 s
+ * search rows appear in the window this was derived from. One measured lever,
+ * one tool. WEB_HEDGE_MS still overrides BOTH triggers; WEB_HEDGE_DISABLED=1
+ * still disables the hedge entirely.
+ */
+export const WEB_HEDGE_SCRAPE_DEFAULT_MS = 6_000;
 export function webHedgeMs(toolName: string): number {
   if (!HEDGED_TOOLS.has(toolName)) return 0;
   const v = String(process.env.WEB_HEDGE_DISABLED ?? '').trim().toLowerCase();
   if (v === '1' || v === 'true' || v === 'on') return 0;
   const n = Number(process.env.WEB_HEDGE_MS);
-  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : WEB_HEDGE_DEFAULT_MS;
+  if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+  return toolName === 'scrape_as_markdown' ? WEB_HEDGE_SCRAPE_DEFAULT_MS : WEB_HEDGE_DEFAULT_MS;
 }
 type DirectOutcome = { kind: 'ok'; value: string } | { kind: 'empty' } | { kind: 'deterministic'; err?: any } | { kind: 'error'; err: any };
 

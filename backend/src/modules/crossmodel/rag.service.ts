@@ -874,6 +874,7 @@ export async function retrieveChunks(
         FROM project_chunks pc
         JOIN project_documents pd ON pd.id = pc."documentId"
         WHERE pc."projectId" = ANY($2::text[])
+          AND pc.embedding IS NOT NULL -- un-embedded (imported) chunks are never ranked
         ORDER BY pc.embedding <=> $1::vector
         LIMIT 20
       `, vectorStr, scopeIds)
@@ -890,6 +891,7 @@ export async function retrieveChunks(
       FROM project_chunks pc
       JOIN project_documents pd ON pd.id = pc."documentId"
       WHERE pc."projectId" = $2
+        AND pc.embedding IS NOT NULL -- un-embedded (imported) chunks are never ranked
       ORDER BY pc.embedding <=> $1::vector
       LIMIT 20
     `, vectorStr, projectId);
@@ -959,6 +961,7 @@ export async function retrieveChunks(
             FROM project_chunks pc
             JOIN project_documents pd ON pd.id = pc."documentId"
             WHERE pc."projectId" = ANY($2::text[]) AND pc."userId" = $3
+              AND pc.embedding IS NOT NULL -- un-embedded (imported) chunks are never ranked
             ORDER BY pc.embedding <=> $1::vector
             LIMIT ${GLOBAL_ARM_LIMIT}
           `, vectorStr, outsideIds, userId) as Promise<any[]>,
@@ -1170,6 +1173,7 @@ export async function retrieveGlobalChunks(
       FROM project_chunks pc
       JOIN project_documents pd ON pd.id = pc."documentId"
       WHERE pc."projectId" = ANY($2::text[]) AND pc."userId" = $3
+        AND pc.embedding IS NOT NULL -- un-embedded (imported) chunks are never ranked
       ORDER BY pc.embedding <=> $1::vector
       LIMIT 20
     `, vectorStr, ownedIds, userId);

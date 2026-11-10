@@ -26,6 +26,9 @@
 
 import { randomUUID } from 'crypto';
 import { isFrameworkProjectRow, instanceOwnRepoSlugSoft, frameworkGuardMessage, type FrameworkGuardAction } from './framework-project';
+// TICKET d3d2ac90: framework-row visibility is ADMIN-only — the folder tree
+// must not carry the framework row (or any of its fields) to a non-admin.
+import { isFrameworkAdminUser } from './framework-admin';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
@@ -160,6 +163,13 @@ export async function getProjectAccess(projectId: string, userId: string): Promi
     include: { members: true },
   });
   if (!project) return null;
+  // TICKET d3d2ac90 (owner directive 2026-11-09): the platform's framework
+  // project is ADMIN-ONLY. Nearly every goal/todo/plan read and write funnels
+  // through this access primitive, so the refusal lands here (null = the
+  // existing 404 idiom, so existence never leaks). Ordinary user projects are
+  // untouched: the row is checked first, and the role is only read when the row
+  // IS the framework surface.
+  if (isFrameworkProjectRow(project, instanceOwnRepoSlugSoft()) && !(await isFrameworkAdminUser(userId))) return null;
   if (project.userId === userId) return { project, role: 'owner' };
   const member = (project.members as Array<{ userId: string; role: string }>).find((m) => m.userId === userId);
   let rank = member ? (ROLE_RANK[member.role as ProjectRole] ?? 0) : 0;
@@ -2386,8 +2396,15 @@ export async function moveFolder(opts: { userId: string; folderId: string; newPa
  * ONLY the individually-stamped folders (their descendants stay hidden — they
  * are restored WITH their archived ancestor).
  */
-export async function getFolderTree(opts: { userId: string; archived?: boolean }) {
+export async function getFolderTree(opts: { userId: string; archived?: boolean; isAdmin?: boolean }) {
   const { userId } = opts;
+  // TICKET d3d2ac90 (owner directive 2026-11-09): the framework project row is
+  // ADMIN-ONLY. Non-admins get a tree with no framework row at all — no id, no
+  // name, no repoUrl, no counts — so FrameworkTab can never find it and the
+  // sidebar/pickers never see it. `isAdmin` is passed by HTTP edges that
+  // already hold req.user; a caller without it (the agent `list_projects`
+  // tool) resolves the role from the DB, failing closed.
+  const admin = opts.isAdmin ?? (await isFrameworkAdminUser(userId));
 
   // Owned projects
   const ownedProjects = await prisma.crossModelProject.findMany({
@@ -2436,7 +2453,7 @@ export async function getFolderTree(opts: { userId: string; archived?: boolean }
     : (p: any) => !underArchived(p); // default: hide archived subtrees entirely
 
   return {
-    owned: ownedProjects.filter(visible).map((p: any) => ({
+    owned: ownedProjects.filter(visible).filter((p: any) => admin || !isFrameworkProject(p)).map((p: any) => ({
       id: p.id,
       name: p.name,
       description: p.description,

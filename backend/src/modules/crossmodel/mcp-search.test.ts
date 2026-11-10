@@ -303,6 +303,58 @@ describe('routeMcpTool — hedged gateway', () => {
   });
 });
 
+// ── c58d3cdd (2026-11-09): the SCRAPE hedge trigger is 6 s, search stays 12 s ──
+// Derived from the 3 h window ending 21:00:12Z: every >20 s row was a hedged
+// scrape the DIRECT tier won late (20980, 30386 ms) while the gateway, when it
+// did run, answered ~7.4 s after starting. Asking it 6 s earlier moves that
+// answer ahead of the direct call without discarding any result.
+describe('webHedgeMs — scrape trigger (ticket c58d3cdd)', () => {
+  beforeEach(() => {
+    jest.resetModules();
+    mockPost.mockReset(); mockGet.mockReset(); mockTryDirect.mockReset(); mockMetric.mockReset();
+    mockDirectAvailable.mockReturnValue(true);
+    delete process.env.MCP_DIGBY_TOKEN;
+    delete process.env.WEB_HEDGE_DISABLED;
+    delete process.env.WEB_HEDGE_MS;
+  });
+  const load = () => require('./mcp-search') as typeof import('./mcp-search');
+
+  it('scrape hedges at 6 s, search keeps 12 s, scrape_batch never hedges', () => {
+    const { webHedgeMs, WEB_HEDGE_SCRAPE_DEFAULT_MS, WEB_HEDGE_DEFAULT_MS } = load();
+    expect(WEB_HEDGE_SCRAPE_DEFAULT_MS).toBe(6_000);
+    expect(WEB_HEDGE_DEFAULT_MS).toBe(12_000);
+    expect(webHedgeMs('scrape_as_markdown')).toBe(6_000);
+    expect(webHedgeMs('search_engine')).toBe(12_000);
+    expect(webHedgeMs('scrape_batch')).toBe(0);
+  });
+
+  it('WEB_HEDGE_MS still overrides BOTH triggers (an operator flattens it to one knob)', () => {
+    process.env.WEB_HEDGE_MS = '1500';
+    const { webHedgeMs } = load();
+    expect(webHedgeMs('scrape_as_markdown')).toBe(1500);
+    expect(webHedgeMs('search_engine')).toBe(1500);
+  });
+
+  it('WEB_HEDGE_DISABLED=1 still zeroes the scrape trigger', () => {
+    process.env.WEB_HEDGE_DISABLED = '1';
+    const { webHedgeMs } = load();
+    expect(webHedgeMs('scrape_as_markdown')).toBe(0);
+    expect(webHedgeMs('search_engine')).toBe(0);
+  });
+
+  it('the 6 s trigger is NON-LOSSY: a direct scrape that beats it still wins, gateway never called', async () => {
+    const { Readable } = require('stream') as typeof import('stream');
+    const sse = (t: string) => Readable.from([`data: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: t }] } })}\n\n`]);
+    mockDirectAvailable.mockReturnValue(true);
+    mockTryDirect.mockResolvedValue('DIRECT'); // settles immediately — inside the 6 s window
+    const { callMcpTool } = load();
+    expect(await callMcpTool('scrape_as_markdown', { url: 'https://example.com/fast' })).toBe('DIRECT');
+    expect(mockPost).not.toHaveBeenCalled(); // the gateway was never started
+    expect(mockGet).not.toHaveBeenCalled();
+    void sse; // helper kept for symmetry with the neighbouring describe blocks
+  });
+});
+
 // ── PE-06 (2026-09-28): adaptive hedge for the DIRECT search tier + miss-class telemetry ──
 describe('routeMcpTool — adaptive hedge (backlog audit PE-06)', () => {
   const { Readable } = require('stream') as typeof import('stream');

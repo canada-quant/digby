@@ -10,6 +10,13 @@ import { getLatestProjectStatus } from './fleet/project-status.service';
 import { resolveViewModeForRequest } from './view/view-mode';
 import { displayParentNestingDisabled } from './platform/display-parent';
 import { isFrameworkProject, frameworkProjectRefusal } from './platform/platform.service';
+// TICKET d3d2ac90 (owner directive 2026-11-09): the Framework surface is
+// ADMIN-ONLY. These are GENERIC project routes — they keep serving every
+// ordinary user's own projects untouched — so the gate is ROW-level: resolve
+// the row, and if it is the platform's framework project refuse a non-admin
+// instead of serializing it. Server-side is the boundary; the Management tab
+// hiding the label is only the UI half.
+import { frameworkRowRefused, isFrameworkAdmin, FRAMEWORK_ADMIN_REFUSAL_BODY } from './platform/framework-admin';
 // TICKET dca83b85: the framework identity ALSO comes from the pure leaf here —
 // getProject reads it on the RESPONSE shape below, and the platform.service
 // barrel can be mocked away in controller suites (the leaf cannot).
@@ -41,6 +48,21 @@ async function getProjectForUser(projectId: string, userId: string, requireOwner
   return { project, role: member.role as 'viewer' | 'editor' | 'admin' };
 }
 
+/**
+ * TICKET d3d2ac90 — the ROW gate for these generic project routes. TRUE means
+ * "this row is the framework surface and the caller is not an admin": the
+ * handler must answer with the refusal body and serialize NOTHING about the row
+ * (no name, repo, branch, chats, documents, members, counts or ids).
+ */
+function refuseFrameworkRow(req: Request, project: unknown): boolean {
+  return frameworkRowRefused(req, project as any);
+}
+
+/** The uniform non-admin refusal (never carries framework data). */
+function sendFrameworkRefusal(res: Response): void {
+  res.status(403).json(FRAMEWORK_ADMIN_REFUSAL_BODY);
+}
+
 // ── List projects ─────────────────────────────────────────────────────────────
 export async function listProjects(req: Request, res: Response) {
   try {
@@ -53,6 +75,9 @@ export async function listProjects(req: Request, res: Response) {
     const tree = await platformService.getFolderTree({
       userId,
       archived: String(req.query.archived) === 'true',
+      // TICKET d3d2ac90: the framework row is admin-only — decided here from
+      // the already-authenticated request (no extra query).
+      isAdmin: isFrameworkAdmin(req.user),
     });
     res.json(tree);
   } catch (err) {
@@ -130,6 +155,8 @@ export async function getProjectSessions(req: Request, res: Response) {
     const { id } = req.params;
     const result = await getProjectForUser(id, userId);
     if (!result) return res.status(404).json({ error: 'Project not found' });
+    // TICKET d3d2ac90: framework lanes are admin-only — refusal BEFORE any read.
+    if (refuseFrameworkRow(req, result.project)) return sendFrameworkRefusal(res);
     const { listProjectSessions } = await import('./platform/project-sessions');
     const includeArchived = String(req.query.archived ?? '') === '1' || String(req.query.archived ?? '') === 'true';
     // The index is OWNER-scoped (lanes belong to the project owner's account) — a member reads the owner's rows.
@@ -164,6 +191,8 @@ export async function getProjectUsage(req: Request, res: Response) {
     const { id } = req.params;
     const result = await getProjectForUser(id, userId);
     if (!result) return res.status(404).json({ error: 'Project not found' });
+    // TICKET d3d2ac90: framework spend/token internals are admin-only.
+    if (refuseFrameworkRow(req, result.project)) return sendFrameworkRefusal(res);
     const ownerId = (result.project as any).userId ?? userId;
     res.json(await projectUsage(id, ownerId));
   } catch (err: any) {
@@ -182,6 +211,12 @@ export async function getProject(req: Request, res: Response) {
     if (!result) {
       return res.status(404).json({ error: 'Project not found' });
     }
+
+    // TICKET d3d2ac90 (owner directive 2026-11-09): the framework project is
+    // ADMIN-ONLY. Refuse BEFORE reading chats/documents/members/supervisor rows
+    // so a regular user gets no repoUrl, branch, lane titles, chat ids or
+    // counts — and no query work is done on their behalf.
+    if (refuseFrameworkRow(req, result.project)) return sendFrameworkRefusal(res);
 
     const { project } = result;
 
@@ -581,6 +616,16 @@ export async function getPublicProject(req: Request, res: Response) {
       return res.status(404).json({ error: 'Project not found or not public' });
     }
 
+    // TICKET d3d2ac90 (owner directive 2026-11-09): the platform's framework
+    // project is ADMIN-ONLY. `shareProject` already refuses to mint a link for
+    // it, but this route is mounted BEFORE the auth guard — a pre-guard row or
+    // DB drift carrying isPublic+shareToken would publish the platform's lane
+    // titles to the anonymous internet. Answer exactly like a non-public
+    // project (no existence signal).
+    if (isFrameworkProject(project)) {
+      return res.status(404).json({ error: 'Project not found or not public' });
+    }
+
     res.json({
       id: project.id,
       name: project.name,
@@ -655,6 +700,10 @@ export async function createProjectChat(req: Request, res: Response) {
       return res.status(404).json({ error: 'Project not found or no access' });
     }
 
+    // TICKET d3d2ac90: creating chats inside the framework project is admin-only
+    // (the tab that offers it is admin-only too).
+    if (refuseFrameworkRow(req, result.project)) return sendFrameworkRefusal(res);
+
     // Editors and owners can create chats; viewers cannot
     if (result.role === 'viewer') {
       return res.status(403).json({ error: 'Viewers cannot create chats in this project' });
@@ -709,9 +758,12 @@ export async function getProjectWorkspace(req: Request, res: Response) {
     const { id } = req.params;
     const project = await prisma.crossModelProject.findFirst({
       where: { id, OR: [{ userId }, { members: { some: { userId } } }] },
-      select: { id: true },
+      select: { id: true, repoUrl: true },
     });
     if (!project) return res.status(404).json({ error: 'Project not found' });
+    // TICKET d3d2ac90: the framework workspace (repo URL, branch, mirror path)
+    // is an admin-only internal — no framework metadata in a user response.
+    if (refuseFrameworkRow(req, project)) return sendFrameworkRefusal(res);
     const { getWorkspace } = await import('./coding/project-workspace.service');
     const ws = await getWorkspace(id);
     res.json({ success: true, data: ws });
@@ -751,8 +803,11 @@ export async function syncProjectWorkspace(req: Request, res: Response) {
   try {
     const userId = req.user!.id;
     const { id } = req.params;
-    const project = await prisma.crossModelProject.findFirst({ where: { id, userId }, select: { id: true } });
+    const project = await prisma.crossModelProject.findFirst({ where: { id, userId }, select: { id: true, repoUrl: true } });
     if (!project) return res.status(404).json({ error: 'Project not found' });
+    // TICKET d3d2ac90: syncing the framework workspace commits platform knowledge
+    // — admin-only, same boundary as the tab that offers the button.
+    if (refuseFrameworkRow(req, project)) return sendFrameworkRefusal(res);
     const { syncKnowledgeToRepo } = await import('./coding/project-workspace.service');
     const result = await syncKnowledgeToRepo(id);
     res.json({ success: true, data: result });

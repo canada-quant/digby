@@ -79,6 +79,11 @@ import { normalizePremises, premiseEvictionNotice, readPremises, type KpiRefusal
 import { decideTodoCreateAssignee, todoAssigneeRequiredEnforced } from './todo-assignee-policy';
 import { isKpiPremise } from './kpi-of-record';
 import { outOfScopeProjectRefusal } from './fleet-tool-scope';
+// TICKET d3d2ac90 (owner directive 2026-11-09): the framework project's goals
+// and todos are ADMIN-ONLY — gated in this module's own access copy so
+// /platform/goals cannot serve the platform agenda to a regular user.
+import { isFrameworkProjectRow, instanceOwnRepoSlugSoft } from './framework-project';
+import { isFrameworkAdminUser } from './framework-admin';
 // GOAL-PRIORITY-SPEND (2026-10-20): the pure ranking rules (P1..P4, owner-set wins).
 import {
   parseGoalPriorityInput, parseGoalDueAtInput, decidePriorityWrite, priorityRefusalNote, ownerTextBacksRanking,
@@ -1150,6 +1155,13 @@ export async function getProjectAccess(projectId: string, userId: string): Promi
     include: { members: true },
   });
   if (!project) return null;
+  // TICKET d3d2ac90 (owner directive 2026-11-09): the platform's framework
+  // project is ADMIN-ONLY. This is the goals/todos copy of the access primitive
+  // (deliberately a copy — goals.service cannot statically import
+  // platform.service without a module cycle), so the gate must live in BOTH or
+  // a regular user reaches the platform agenda through /platform/goals while
+  // /folders refuses it. Null = the existing 404 idiom (no existence leak).
+  if (isFrameworkProjectRow(project, instanceOwnRepoSlugSoft()) && !(await isFrameworkAdminUser(userId))) return null;
   if (project.userId === userId) return { project, role: 'owner' };
   const member = (project.members as Array<{ userId: string; role: string }>).find((m) => m.userId === userId);
   let rank = member ? (ROLE_RANK[member.role as ProjectRole] ?? 0) : 0;

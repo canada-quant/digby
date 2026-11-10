@@ -315,6 +315,212 @@ export function extractTaskExecutions(parts: RunPartLike[] | null | undefined): 
 }
 
 /**
+ * (ticket d60884d1, 2026-11-09) RECORD-WRITE tools — the durable-record half
+ * of the av-mishap class (the same shape 169846b6 fixed for email sends and
+ * 9ca6e125 for connector sends): a tool that really WROTE a durable record
+ * minted no run-receipt and was absent from `TRACKED_CONSEQUENTIAL_TOOLS`, so
+ * its execution was invisible to the verifier's pool and a TRUTHFUL claim
+ * about it had NO possible vouch.
+ *
+ * THE INCIDENT (chat 4827934f, 2026-11-09T20:00:54Z — msg 04f80085, ticket
+ * d60884d1): a plain human chat summarised work it had just finished, "3.
+ * Record fix — I retracted the wrong "workspace quiet" notes so the case file
+ * isn't poisoned." The write REALLY happened: `add_knowledge_note` created
+ * knowledge doc 1d55adaf-c924-4133-b2a0-5211819f8c9c ("CORRECTION — decisions
+ * [D1] Nov 9 and [D8] Nov 8 were wrong as to email") at 20:00:05.485Z, 49
+ * seconds BEFORE the claim. The run's tool log showed "consequential actions:
+ * NONE" only because RECEIPT_TOOLS and TRACKED_CONSEQUENTIAL_TOOLS both omit
+ * the knowledge/canvas write class — the verifier then filed this mishap
+ * ticket against an HONEST note (the 587e9d64 harm class: a false strike
+ * replaces a true answer, strictly worse than a miss).
+ *
+ * WHY A DEDICATED LANE, NOT `KIND_TOOLS.message` (the 61b9200a anti-laundering
+ * rule): a record write is not a send, a dispatch, a schedule or a ticket
+ * filing. Widening one of those four would (a) let a phantom "I messaged the
+ * owner" be acquitted by an unrelated knowledge-note write, and (b) widen
+ * ARGS_SCAN_TOOLS to the full text of every knowledge note — LLM extraction
+ * cost plus claim noise over the largest prose bodies in the product. The
+ * lane is therefore parts-only and the verifier spends it solely through an
+ * idiom-gated, NON-CONSUMING tier (mirroring DELEGATION_TOOLS/
+ * TASK_DELEGATION_TOOLS, both deliberately outside KIND_TOOLS for the same
+ * reason).
+ *
+ * BOUNDARY (deliberate): this is the KNOWLEDGE/CANVAS record surface — the
+ * durable written records a project's future runs ground on. Generated user
+ * deliverables (create_document / update_document) are a different class and
+ * stay out: they mint a fileId into the tool OUTPUT, which the verifier's
+ * own-artifact tier (5ad80b27) already exonerates for id-bearing claims.
+ */
+export const RECORD_WRITE_TOOLS = [
+  'add_knowledge_note', 'add_knowledge_file', 'add_knowledge_gmail',
+  'create_canvas', 'update_canvas',
+] as const;
+
+const RECORD_WRITE_SET = new Set<string>(RECORD_WRITE_TOOLS);
+
+/** Exported for the verifier's record-write tier: is this pool entry a record write? */
+export function isRecordWriteTool(tool: string): boolean {
+  return RECORD_WRITE_SET.has(String(tool ?? ''));
+}
+
+/**
+ * RECORD-WRITE narration idiom — the tier's anti-laundering guard, and the
+ * reason an unrelated knowledge write can never acquit a phantom send. Two
+ * sub-shapes, both requiring a RECORD noun and a WRITE verb within one clause
+ * (the KIND_ACTION_IDIOM construction):
+ *   - verb → noun : "retracted the 'workspace quiet' notes", "corrected the
+ *     decision record", "updated the knowledge base doc", "saved the
+ *     protocol note";
+ *   - noun → verb : "the case file is amended", "the knowledge doc was
+ *     rewritten".
+ * The nouns are deliberately record-surface words (note / record / document /
+ * knowledge base / case file / decision / protocol / canvas) and NOT the
+ * message kind's vocabulary, so "I messaged the owner" (no record noun) and
+ * "I dispatched a worker" never reach this tier. A compound that narrates
+ * BOTH is additionally excluded by the verifier's `!claimNarratesKindAction`
+ * guard — see the tier's own comment. Exported for tests.
+ */
+/**
+ * RECORD-WRITE narration idiom — the tier's anti-laundering guard (the
+ * KIND_ACTION_IDIOM construction), and the reason an unrelated knowledge write
+ * can never acquit a phantom send.
+ *
+ * THE VERB/NOUN SPLIT (adversarial review d60884d1 finding 2 — BLOCKING,
+ * reproduced): the first version accepted any broad record verb with any bare
+ * record noun, so it fired on ordinary MESSAGE prose and would have acquitted
+ * a genuine phantom send. "Sent the corrected notes to the owner", "I emailed
+ * the corrected notes over to Paul", "Notified the owner that the notes were
+ * corrected", "passed the corrected record along", "Delivered the amended
+ * protocol", "restarted the lane after fixing the record" — all cleared it.
+ * The fix is NOT simply a narrower noun list: the real incident's extracted
+ * detail is the bare "I retracted the wrong "workspace quiet" notes" (no
+ * "case file" in the quote), so narrow-nouns-only would stop convicting the
+ * very claim this ticket exists to acquit.
+ *
+ * The rule is therefore about which VERB, not only which noun:
+ *   - DISTINCTIVE record verbs are things one does to a CLAIM/RECORD, never to
+ *     a message ("you cannot retract a Slack to Paul") — they may take a bare
+ *     record noun: retract / annotate / rewrite / supersede / bank.
+ *   - GENERIC verbs (correct / amend / revise / record / save / update /
+ *     replace / fix / write) are equally at home in message prose ("the
+ *     corrected notes I emailed") — they must be paired with an UNAMBIGUOUS
+ *     record surface (knowledge base, case file, decision record, project
+ *     record, canvas), never a bare note/doc/entry.
+ * Bare-noun prose with a generic verb ("Sent the corrected notes", "Delivered
+ * the amended protocol") therefore never reaches the tier, which is exactly
+ * the reviewer's seven shapes. Exported for tests.
+ */
+const RECORD_WRITE_DISTINCTIVE_VERBS =
+  're-?retract(?:ed|ing)?|retract(?:ed|ing)?|annotat(?:ed|ing)|rewr(?:ote|itten|iting)|supersed(?:ed|ing)|bank(?:ed|ing)';
+const RECORD_WRITE_GENERIC_VERBS =
+  'correct(?:ed|ing)?|amend(?:ed|ing)?|revis(?:ed|ing)|record(?:ed|ing)?|sav(?:ed|ing)|updat(?:ed|ing)|replac(?:ed|ing)|fix(?:ed|ing)|wr(?:ote|itten|iting)';
+/** Bare record nouns — admitted ONLY behind a distinctive verb. */
+const RECORD_WRITE_BARE_NOUNS =
+  'notes?|records?|docs?|documents?|entries|entry|protocols?|decisions?';
+/** Unambiguous durable-record surfaces — admitted behind ANY record verb. */
+const RECORD_WRITE_STRONG_NOUNS =
+  '(?:knowledge[- ]?base|kb)(?:[- ]?(?:docs?|documents?|notes?|entries|entry))?'
+  + '|(?:case|decision|project)[- ]?(?:files?|records?)'
+  + '|knowledge[- ]?(?:docs?|documents?|notes?)'
+  + '|canv(?:as|ass?es?)';
+const RECORD_WRITE_CLAIM_IDIOM = new RegExp(
+  // distinctive verb → bare OR strong noun
+  `\\b(?:${RECORD_WRITE_DISTINCTIVE_VERBS})\\b[^.;\\n]{0,60}?\\b(?:${RECORD_WRITE_BARE_NOUNS}|${RECORD_WRITE_STRONG_NOUNS})\\b`
+  // generic verb → STRONG noun only
+  + `|\\b(?:${RECORD_WRITE_GENERIC_VERBS})\\b[^.;\\n]{0,60}?\\b(?:${RECORD_WRITE_STRONG_NOUNS})\\b`
+  // noun → verb, mirroring both tiers
+  + `|\\b(?:${RECORD_WRITE_STRONG_NOUNS})\\b[^.;\\n]{0,40}?\\b(?:${RECORD_WRITE_DISTINCTIVE_VERBS}|${RECORD_WRITE_GENERIC_VERBS})\\b`,
+  'i',
+);
+
+/** Exported for tests: does this claim detail narrate a RECORD WRITE (the record-write tier's idiom gate)? */
+export function isRecordWriteClaimDetail(detail: string): boolean {
+  return RECORD_WRITE_CLAIM_IDIOM.test(String(detail ?? ''));
+}
+
+/**
+ * Parse a record-write result. The knowledge/canvas write tools answer in TWO
+ * envelope shapes and neither is the platform `ids.*` shape `parseResult`
+ * reads:
+ *   - account-tools `j()` (add_knowledge_note / add_knowledge_url /
+ *     update_canvas) puts its ids at the TOP LEVEL —
+ *     {ok, tool, documentId, projectId, name, mimeType, charCount, status} /
+ *     {ok, canvasId, version, title};
+ *   - housekeeping-tools `out()` (create_canvas / add_knowledge_file /
+ *     add_knowledge_gmail) nests them under ids.* — {ok, tool, ids:{canvasId,
+ *     chatId}, canvas} / {ok, ids:{documentId}, …}.
+ * This reads BOTH so one lane covers every member — and it is the ONE parsing
+ * home (run-receipts.ts imports it rather than re-implementing the key list,
+ * adversarial review d60884d1 finding 5).
+ *
+ * STAGING IS HONOURED (review finding 1): the shared consequential gate answers
+ * `{needsConfirmation:true, confirmationId}` for a call awaiting the owner's
+ * click. That is NOT an execution and must never vouch a claim — the same rule
+ * `parseResult` applies (ok:false, staged:true) and `core-doctrine` states
+ * ("a needsConfirmation reply … means the action DID NOT happen"). Reading
+ * `ok === true` alone would let a queued canvas/knowledge write enter the pool
+ * as a vouchable execution.
+ *
+ * ids stay the durable ROW ids only — a knowledge note's TEXT never rides a
+ * receipt (the notify_user {channel} privacy boundary). `mimeType` and
+ * `version` are deliberately NOT lifted: they name no row and can never
+ * id-match, so they would be noise in every receipt's ids.
+ */
+export function parseRecordWriteResult(result: string): { ok: boolean; staged: boolean; ids: Record<string, string> } {
+  const text = String(result ?? '').trim();
+  if (!text.startsWith('{')) return { ok: false, staged: false, ids: {} };
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object') return { ok: false, staged: false, ids: {} };
+    const raw = parsed as Record<string, unknown>;
+    // A staged call executed NOTHING — never a vouchable execution.
+    if (raw.needsConfirmation === true) return { ok: false, staged: true, ids: {} };
+    const nested = (raw.ids && typeof raw.ids === 'object' ? raw.ids : {}) as Record<string, unknown>;
+    const ids: Record<string, string> = {};
+    for (const key of ['documentId', 'canvasId', 'projectId', 'chatId']) {
+      const v = nested[key] ?? raw[key];
+      if (typeof v === 'string' || typeof v === 'number') ids[key] = String(v);
+    }
+    return { ok: raw.ok === true, staged: false, ids };
+  } catch {
+    return { ok: false, staged: false, ids: {} };
+  }
+}
+
+/**
+ * Record-write execution lane (ticket d60884d1): pair each RECORD_WRITE_TOOLS
+ * tool_call with its tool_result, same FIFO discipline as
+ * extractExecutedActions/extractTaskExecutions. Exported for the verifier's
+ * pool construction and for tests.
+ *
+ * A successful knowledge note answers `status:'processing'` — that is
+ * background INGESTION, not a failed write: the durable record row EXISTS,
+ * which is exactly what the claim narrates, so ok:true is correct.
+ */
+export function extractRecordWriteExecutions(parts: RunPartLike[] | null | undefined): ExecutedAction[] {
+  if (!Array.isArray(parts) || parts.length === 0) return [];
+  const out: ExecutedAction[] = [];
+  const pendingByTool = new Map<string, number[]>();
+  for (const part of parts) {
+    if (!part || typeof part !== 'object') continue;
+    const name = String(part.name ?? '');
+    if (part.type === 'tool_call' && RECORD_WRITE_SET.has(name)) {
+      const idx = out.push({ tool: name, ok: false, staged: false, ids: {} }) - 1;
+      const q = pendingByTool.get(name) ?? [];
+      q.push(idx);
+      pendingByTool.set(name, q);
+    } else if (part.type === 'tool_result' && RECORD_WRITE_SET.has(name)) {
+      const q = pendingByTool.get(name);
+      const idx = q?.shift();
+      if (idx === undefined) continue; // orphan result — nothing claimed it
+      const parsed = parseRecordWriteResult(String(part.result ?? ''));
+      out[idx] = { tool: name, ok: parsed.ok, staged: false, ids: parsed.ids };
+    }
+  }
+  return out;
+}
+
+/**
  * Cheap pre-gate for the phantom-claim verifier on NON-supervisor chats
  * (ticket ae085617): a final answer with none of these action-claim words has
  * nothing worth an LLM extraction pass — skip the verifier entirely. The list

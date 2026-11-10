@@ -22,7 +22,7 @@
  */
 
 import { createHash } from 'crypto';
-import { parseResult } from '../platform/executed-actions';
+import { parseResult, parseRecordWriteResult } from '../platform/executed-actions';
 import { INFRA_PROBE_SUBJECT_RE, PLATFORM_OBSERVE_TOOLS, isDeployObservationClaimText, DEPLOY_HEALTH_OBSERVATION_TOOLS, deployObservationTierDisabled } from './evidence-tools';
 import { parsePrDiffLine } from './pr-diff-shape';
 import { attributionOfStampText, artifactAttributionDisabled } from './artifact-attribution';
@@ -173,6 +173,30 @@ export const SUPERVISOR_STATE_RECEIPT_TOOLS: readonly string[] = [
  * like the supervisor-state tools keep STATE_EXECUTED_TOOLS.
  */
 export const NOTIFY_RECEIPT_TOOLS: readonly string[] = ['notify_user'];
+
+/**
+ * RECORD-WRITE receipt class (ticket d60884d1, 2026-11-09): the durable-record
+ * writes (`add_knowledge_note` / `add_knowledge_file` / `add_knowledge_gmail`
+ * / `create_canvas` / `update_canvas`). These minted NO receipt, so a
+ * truthfully narrated write was unvouchable on BOTH verifier lanes — and the
+ * CROSS-WAKE lane is the one that matters, because a chat routinely summarises
+ * a write on its NEXT turn: the incident (chat 4827934f, msg 04f80085) said
+ * "I retracted the wrong "workspace quiet" notes" 49 seconds after
+ * add_knowledge_note created doc 1d55adaf — in the PRIOR run. The parts lane
+ * cannot see across a run boundary, so a parts-only fix would not have covered
+ * the incident at all; the receipt is what makes the cross-wake tier
+ * (CROSS_WAKE_WINDOW_MS) able to exonerate a truthful restatement.
+ *
+ * ids carry the durable ROW ids only (documentId / canvasId / projectId /
+ * chatId) — never a note's TEXT, which is the accepted privacy boundary this
+ * class shares with notify_user's {channel}.
+ */
+export const RECORD_WRITE_RECEIPT_TOOLS: readonly string[] = [
+  'add_knowledge_note', 'add_knowledge_file', 'add_knowledge_gmail',
+  'create_canvas', 'update_canvas',
+];
+
+export const RECORD_WRITE_RECEIPT_TOOLS_SET: ReadonlySet<string> = new Set(RECORD_WRITE_RECEIPT_TOOLS);
 
 /**
  * WEB-PROBE receipt class (ticket 66007a6e, 2026-10-20): the read-only web
@@ -344,6 +368,10 @@ export const RECEIPT_TOOLS: ReadonlySet<string> = new Set([
   ...CONTROL_COORD_RECEIPT_TOOLS,
   ...SUPERVISOR_STATE_RECEIPT_TOOLS,
   ...NOTIFY_RECEIPT_TOOLS,
+  // record writes (ticket d60884d1) — the durable-record half of the av-mishap
+  // class; see RECORD_WRITE_RECEIPT_TOOLS above for why the receipt (not only
+  // the parts lane) is what makes a cross-wake restatement vouchable.
+  ...RECORD_WRITE_RECEIPT_TOOLS,
 ]);
 
 /**
@@ -625,6 +653,23 @@ export function extractReceipt(
     const parsed = parseResult(tool, text);
     if (parsed.staged) return stagedReceipt(base, text);
     return { ...base, ok: parsed.ok, ids: { ...parsed.ids } };
+  }
+
+  // ── RECORD-WRITE receipt class (ticket d60884d1) — the knowledge/canvas write
+  // tools answer in TWO shapes that the shared envelopes cannot both cover:
+  // the account-tools j() envelope carries its ids at the TOP LEVEL
+  // ({ok, tool, documentId, …} / {ok, canvasId, version, title}) while
+  // housekeeping-tools' out() envelope nests them under ids.*.
+  // ONE PARSING HOME (adversarial review d60884d1 finding 5): the key list,
+  // both envelope shapes and the STAGING rule are implemented once, in
+  // executed-actions.parseRecordWriteResult, which this lane imports — the
+  // parts lane and the receipt lane can therefore never drift apart (a queued
+  // needsConfirmation call is `staged`, never an execution, on both).
+  if (RECORD_WRITE_RECEIPT_TOOLS_SET.has(tool)) {
+    if (NOT_EXECUTED_RES.some((re) => re.test(text))) return { ...base, ok: false, ids: {} };
+    const parsed = parseRecordWriteResult(text);
+    if (parsed.staged) return stagedReceipt(base, text);
+    return { ...base, ok: parsed.ok, ids: parsed.ids };
   }
 
   if (PLATFORM_OBSERVE_TOOLS.has(tool)) {

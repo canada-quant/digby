@@ -20,6 +20,10 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
 import { relocateFolderChildren } from '../platform/folder-tree-ops';
+// TICKET d3d2ac90 (owner directive 2026-11-09): framework-project lanes are
+// admin-only — a session read must not disclose the platform's transcripts,
+// plan, diff or topology to a regular user.
+import { frameworkChatHiddenForUser } from '../platform/framework-admin';
 import { pgSafeDeep } from '../memory/text-utils';
 import { storeDeleteChatScoped, type StoreDeleteClient } from '../memory/context-store';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
@@ -308,6 +312,12 @@ export async function getSessionForUser(
   });
   const state = (chat as any)?.codingState;
   if (!chat || !state) return null;
+
+  // TICKET d3d2ac90 (owner directive 2026-11-09): a lane filed in the platform's
+  // framework project is ADMIN-ONLY — its transcript, plan, diff and topology
+  // must not reach a regular user even by direct id. Answered as not-found (the
+  // existing 404 idiom), so existence never leaks.
+  if (await frameworkChatHiddenForUser(chat, userId)) return null;
 
   let allowed = chat.userId === userId;
   if (!allowed && minAccess === 'read' && chat.projectId) {

@@ -30,6 +30,9 @@ import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
 import { validate } from '../../../middleware/validate';
 import { rejectChild } from '../../../middleware/auth';
+// TICKET d3d2ac90 (owner directive 2026-11-09): the framework project row is
+// ADMIN-ONLY inside the folder list served here.
+import { isFrameworkAdmin } from './framework-admin';
 import { RedisRateLimitStore } from '../../../middleware/redis-rate-limit-store';
 import {
   authenticatePlatform,
@@ -251,7 +254,9 @@ router.delete('/chats/:id', requireScope('chats:write'), validate(platformChatId
 // GET /folders?archived= — owned + shared folders (flat lists with parentId/depth/path; client assembles the tree); archived=true = the Archived browse view
 router.get('/folders', requireScope('folders:read'), validate(platformListFoldersSchema), handle(async (req, res) => {
   const archived = (req.query as { archived?: boolean }).archived === true;
-  res.json(await platform.getFolderTree({ userId: uid(req), archived }));
+  // TICKET d3d2ac90 (owner directive 2026-11-09): the framework project row is
+  // ADMIN-ONLY — a regular caller's folder list must not carry it (or its repo).
+  res.json(await platform.getFolderTree({ userId: uid(req), archived, isAdmin: isFrameworkAdmin(req.user) }));
 }));
 
 // POST /folders {name, parentId?, emoji?, color?, systemPrompt?}

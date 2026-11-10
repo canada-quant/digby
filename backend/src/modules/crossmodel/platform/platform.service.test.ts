@@ -270,6 +270,9 @@ import * as platform from './platform.service';
 import crossModelService from '../crossmodel.service';
 import { startLiveRun, endLiveRun } from '../coding/live-runs';
 import { MIN_INTERVAL_SEC } from '../coding/schedule.service';
+// TICKET d3d2ac90: the framework-admin role memo is process-wide; this suite
+// resets it between cases.
+import { __resetFrameworkAdminCache } from './framework-admin';
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 const OWNER = 'u-owner';
@@ -4219,6 +4222,15 @@ describe('framework surface guards (ticket 9471d338)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    // TICKET d3d2ac90: the framework project's access gate is ADMIN-only, so the
+    // account that owns the platform surface is an ADMIN here — otherwise these
+    // tests would be asserting the new authorization layer instead of the
+    // rename/move/delete guards they were written for (the gate would 404 first
+    // and the guard under test would never run).
+    mockPrisma.user.findUnique.mockResolvedValue({ id: OWNER, role: 'ADMIN', email: 'owner@example.com' });
+    // The role memo is process-wide (60 s); drop it so a later case's fixture
+    // is not served the previous case's answer.
+    __resetFrameworkAdminCache();
   });
 
   it('updateProject refuses a RENAME (403, nothing written) but still allows settings', async () => {
@@ -4292,14 +4304,42 @@ describe('framework surface guards (ticket 9471d338)', () => {
       .rejects.toMatchObject({ statusCode: 403, message: expect.stringContaining('filed under') });
   });
 
-  it('getFolderTree stamps isFrameworkProject on owned rows (the sidebar + Management filter marker)', async () => {
+  it('getFolderTree stamps isFrameworkProject on owned rows for an ADMIN (the sidebar + Management filter marker)', async () => {
     mockPrisma.crossModelProject.findMany.mockResolvedValue([
       { ...frameworkRow(), _count: { chats: 2, documents: 0 }, members: [], archivedAt: null },
       { ...PROJECT, _count: { chats: 1, documents: 0 }, members: [], archivedAt: null },
     ]);
     mockPrisma.projectMember.findMany.mockResolvedValue([]);
-    const tree = await platform.getFolderTree({ userId: OWNER });
+    const tree = await platform.getFolderTree({ userId: OWNER, isAdmin: true });
     expect(tree.owned.find((p: any) => p.id === FW)?.isFrameworkProject).toBe(true);
     expect(tree.owned.find((p: any) => p.id === PROJECT.id)?.isFrameworkProject).toBe(false);
+  });
+
+  // TICKET d3d2ac90 (owner directive 2026-11-09): the framework row is
+  // ADMIN-ONLY. A non-admin's tree carries NO framework row at all — not a
+  // flag-stripped one — so neither the sidebar nor FrameworkTab can see its id,
+  // name, repo or counts.
+  it('getFolderTree drops the framework row entirely for a non-admin', async () => {
+    mockPrisma.crossModelProject.findMany.mockResolvedValue([
+      { ...frameworkRow(), _count: { chats: 2, documents: 0 }, members: [], archivedAt: null },
+      { ...PROJECT, _count: { chats: 1, documents: 0 }, members: [], archivedAt: null },
+    ]);
+    mockPrisma.projectMember.findMany.mockResolvedValue([]);
+    const tree = await platform.getFolderTree({ userId: OWNER, isAdmin: false });
+    expect(tree.owned.find((p: any) => p.id === FW)).toBeUndefined();
+    expect(JSON.stringify(tree)).not.toContain('example-org/crossmodel');
+    // Ordinary projects are untouched.
+    expect(tree.owned.find((p: any) => p.id === PROJECT.id)).toBeDefined();
+  });
+
+  it('getFolderTree defaults FAIL-CLOSED: no isAdmin flag → the role is read, and an unresolvable row drops the framework', async () => {
+    mockPrisma.crossModelProject.findMany.mockResolvedValue([
+      { ...frameworkRow(), _count: { chats: 2, documents: 0 }, members: [], archivedAt: null },
+      { ...PROJECT, _count: { chats: 1, documents: 0 }, members: [], archivedAt: null },
+    ]);
+    mockPrisma.projectMember.findMany.mockResolvedValue([]);
+    mockPrisma.user.findUnique.mockResolvedValue({ id: OWNER, role: 'USER', email: 'owner@example.com' });
+    const tree = await platform.getFolderTree({ userId: OWNER }); // agent tool path: no flag
+    expect(tree.owned.find((p: any) => p.id === FW)).toBeUndefined();
   });
 });

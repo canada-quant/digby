@@ -40,6 +40,22 @@ export default function ManagementPage() {
   const router = useRouter();
   const [authed, setAuthed] = useState(false);
   const [loading, setLoading] = useState(true);
+  // TICKET d3d2ac90 (owner directive 2026-11-09: "only ADMINS should ever have
+  // access to the Framework tab and acess to see anything related to the acutal
+  // framework"). `isAdmin` is null until the server says who we are — NOTHING
+  // framework-shaped may render or fetch while it is null, so a slow or failed
+  // /auth/me can never flash the platform's repo/branch/agenda.
+  const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
+  // A `?tab=framework` deep link is PARKED here, never honoured directly: it is
+  // applied only after the role comes back ADMIN. `?tab=framework` typed by a
+  // regular user therefore lands on the Dashboard and never mounts FrameworkTab
+  // (mount is what fires the projects/workspace/goals/digests reads).
+  const [pendingFrameworkTab] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get('tab');
+    return tab === 'framework';
+  });
   // Dashboard Fleet-summary click-through: the wake note's message id the
   // Supervisor Chat tab should expand + scroll to (Issue 7).
   const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
@@ -50,7 +66,11 @@ export default function ManagementPage() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const tab = params.get('tab');
-      if (tab === 'inbox' || tab === 'supervisor' || tab === 'logs' || tab === 'schedules' || tab === 'framework') return tab;
+      if (tab === 'inbox' || tab === 'supervisor' || tab === 'logs' || tab === 'schedules' || tab === 'framework') {
+        // 'framework' is the one tab whose DEEP LINK depends on the caller's
+        // role — park it (see pendingFrameworkTab) and start on the Dashboard.
+        return tab === 'framework' ? 'dashboard' : tab;
+      }
     }
     return 'dashboard';
   });
@@ -61,6 +81,21 @@ export default function ManagementPage() {
         // Digby Kids: fleet management is adult-only (the backend rejects child
         // accounts with 403) — bounce them back to chat like Account does.
         if ((u as any)?.isChild) { router.replace('/'); return; }
+        // TICKET d3d2ac90: server-confirmed ADMIN only. The backend enforces the
+        // same boundary on every framework surface — this decides what the nav
+        // offers, never whether the data is protected.
+        //
+        // The predicate MIRRORS the server's (view/view-mode.ts isAdminViewer):
+        // ADMIN role, OR the owner e-mail on production. Every other frontend
+        // admin gate in this codebase carries that second leg
+        // (admin/page.tsx isAdminUser, account/page.tsx), and the backend's
+        // last-admin guard (account-security.service) exists precisely because
+        // the owner row may not carry role='ADMIN'. Omitting it here would hide
+        // the tab from the one person entitled to it while the server would have
+        // served them — the review's finding 1.
+        const admin = u?.role === 'ADMIN' || (u?.email ?? '').toLowerCase() === 'example-user@example.com';
+        setIsAdmin(admin);
+        if (admin && pendingFrameworkTab) setActiveTab('framework');
         setAuthed(true); setLoading(false);
       })
       .catch((err) => {
@@ -69,7 +104,7 @@ export default function ManagementPage() {
         if (isDefinitiveAuthFailure(err)) router.push('/login');
         else console.warn('getCurrentUser failed (non-auth) — staying put', err);
       });
-  }, [router]);
+  }, [router, pendingFrameworkTab]);
 
   if (loading || !authed) {
     return (
@@ -99,8 +134,18 @@ export default function ManagementPage() {
           <ScrollableTabBar
             ariaLabel="Management sections"
             value={activeTab}
-            onChange={setActiveTab}
-            tabs={TABS}
+            // TICKET d3d2ac90: even a programmatic switch to 'framework' is
+            // refused for a non-admin — the nav below is the only legitimate
+            // route to the tab, and the backend refuses the data regardless.
+            onChange={(next) => {
+              if (next === 'framework' && isAdmin !== true) return;
+              setActiveTab(next);
+            }}
+            // TICKET d3d2ac90: the Framework tab is offered to server-confirmed
+            // ADMINs only. Non-admins never see the label (and never get the
+            // deep link, see pendingFrameworkTab) — the backend refuses the data
+            // either way.
+            tabs={isAdmin === true ? TABS : TABS.filter((t) => t.id !== 'framework')}
           />
         </div>
       </div>

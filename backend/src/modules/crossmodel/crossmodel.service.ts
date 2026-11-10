@@ -6,6 +6,10 @@ import { getArchiveHiddenProjectIds, chatArchiveExclusion } from './archive-scop
 import { CHAT_LIST_ANCESTOR_HOPS, missingParentIds, spliceAncestors } from './chat-list-lineage';
 import { displayParentNestingDisabled } from './platform/display-parent';
 import { annotateCredentialPaste } from './platform/credential-paste';
+// TICKET d3d2ac90 (owner directive 2026-11-09): framework-project lanes are
+// ADMIN-ONLY — resolved once here so every chat read/write path that funnels
+// through getChatAccess inherits the boundary instead of each route re-deciding.
+import { frameworkChatHiddenForUser, frameworkProjectIdSoft, isFrameworkAdminUser } from './platform/framework-admin';
 
 /** The ticket-f95e1e30 map step: attach the one-tap vault flag to a transcript
  *  DTO row. Value-free and additive — a row with nothing to say is returned
@@ -202,6 +206,12 @@ export class CrossModelService {
     });
 
     if (!chat) return { access: 'none', exists: false };
+    // TICKET d3d2ac90 (owner directive 2026-11-09): a lane inside the platform's
+    // framework project is admin-only. Answering 'none' (not 403) keeps the
+    // existing not-found idiom, so a non-admin cannot even confirm the chat
+    // exists. The user's OWN supervisor lane is untouched — the leg is keyed on
+    // the framework project id, never on the supervisor flags.
+    if (await frameworkChatHiddenForUser(chat, userId)) return { access: 'none', exists: false };
     if (chat.userId === userId) return { access: 'owner', exists: true };
 
     if (chat.projectId) {
@@ -316,6 +326,16 @@ export class CrossModelService {
     if (excludedProjectIds.length) {
       const scopeClause = { OR: [{ projectId: null }, { projectId: { notIn: excludedProjectIds } }] };
       whereClause.AND = [...(Array.isArray(whereClause.AND) ? whereClause.AND : whereClause.AND ? [whereClause.AND] : []), scopeClause];
+    }
+    // Framework scope (TICKET d3d2ac90, owner directive 2026-11-09): chats filed
+    // in the platform's framework project are ADMIN-ONLY. A non-admin's list must
+    // not even count them. Both lookups are 60 s memos on a singleton row/role.
+    if (!(await isFrameworkAdminUser(userId))) {
+      const fwId = await frameworkProjectIdSoft();
+      if (fwId) {
+        const fwClause = { OR: [{ projectId: null }, { projectId: { not: fwId } }] };
+        whereClause.AND = [...(Array.isArray(whereClause.AND) ? whereClause.AND : whereClause.AND ? [whereClause.AND] : []), fwClause];
+      }
     }
     // The bare visibility scope (before any narrowing filter) — the lineage
     // completion below re-uses it so a pulled-in ancestor is exactly as

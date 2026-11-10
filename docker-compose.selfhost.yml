@@ -188,6 +188,9 @@ services:
       - AUDIT_SINK_URL=${AUDIT_SINK_URL:-}
       - AUDIT_SINK_SECRET=${AUDIT_SINK_SECRET:-}
       - AUDIT_SINK_SECRET_KEY=${AUDIT_SINK_SECRET_KEY:-}
+      # Opt-in for an http / LAN / loopback collector. Without it such a target
+      # is refused and the delivery is burned (terminal, not retried).
+      - AUDIT_SINK_ALLOW_PRIVATE=${AUDIT_SINK_ALLOW_PRIVATE:-}
       - AUDIT_SINK_ENABLED=${AUDIT_SINK_ENABLED:-}
       - DATABASE_URL=postgresql://admin:${POSTGRES_PASSWORD:-digby-local-password-change-me}@postgres:5432/admin_db?sslmode=disable
       - REDIS_URL=redis://redis:6379
@@ -445,6 +448,9 @@ services:
       - AUDIT_SINK_URL=${AUDIT_SINK_URL:-}
       - AUDIT_SINK_SECRET=${AUDIT_SINK_SECRET:-}
       - AUDIT_SINK_SECRET_KEY=${AUDIT_SINK_SECRET_KEY:-}
+      # Opt-in for an http / LAN / loopback collector. Without it such a target
+      # is refused and the delivery is burned (terminal, not retried).
+      - AUDIT_SINK_ALLOW_PRIVATE=${AUDIT_SINK_ALLOW_PRIVATE:-}
       - AUDIT_SINK_ENABLED=${AUDIT_SINK_ENABLED:-}
       # Deploy-health probe target — same container-internal Caddy rationale
       # as the backend service above (c75b5f34 follow-up, review finding 2).

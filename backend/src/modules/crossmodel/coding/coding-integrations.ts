@@ -33,6 +33,17 @@ import logger from '../../../utils/logger';
 
 const S = (o: any) => (typeof o === 'string' ? o : String(o ?? ''));
 const labelArg = (args: any): string | undefined => (args?.label ? S(args.label) : undefined);
+/**
+ * A numeric arg that must stay ABSENT when the caller did not send it — so the
+ * wrapper's own defaults apply (ticket 77db3707: plaid_get_transactions' lesson
+ * applies here too, a truthiness/`Number()` check would turn an omitted `offset`
+ * into 0 AND a meaningful 0 into a default). NaN / non-finite is "not provided".
+ */
+const optionalCountArg = (v: any): number | undefined => {
+  if (v === undefined || v === null || v === '') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+};
 /** github_get_file_contents answer ceiling — GitHub's contents API serves files up to 1 MB. */
 const GITHUB_FILE_READ_MAX_CHARS = 120_000;
 
@@ -247,8 +258,16 @@ export async function executeIntegrationTool(userId: string, name: string, args:
       case 'gmail_search': {
         const pre = await googleReadPrecheck(userId, args);
         if (pre) return pre;
-        return (await google.getGmailMessages(userId, S(args.query), 10))
-          || 'No Gmail messages matched that query in any connected account.';
+        // Pagination (ticket 77db3707): the old hard-coded `10` returned a page of a
+        // larger result set with no way to reach the rest — the live defect behind an
+        // "inbox quiet" verdict while 191 matching messages were unreachable.
+        // Unknown args keep the wrapper defaults (25 per page, offset 0).
+        return (await google.getGmailMessages(
+          userId,
+          S(args.query),
+          optionalCountArg(args.limit),
+          optionalCountArg(args.offset),
+        )) || 'No Gmail messages matched that query in any connected account.';
       }
       case 'drive_search': {
         const pre = await googleReadPrecheck(userId, args);

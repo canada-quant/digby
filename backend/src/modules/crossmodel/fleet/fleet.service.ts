@@ -52,6 +52,10 @@ import { OWNER_DIGEST_KIND } from '../chat-agent/machine-wake';
 // run — the dashboard's headline "running" signal reported 0 during real runs.
 import { isChatBusy, getBusyChatIds } from '../chat-agent/chat-busy';
 import { instanceOwnRepoSlugSoft, isFrameworkProjectRow } from '../platform/framework-project';
+// TICKET d3d2ac90 (owner directive 2026-11-09): framework-project rows, lanes
+// and digests are ADMIN-ONLY — resolved here so the digest read can subtract
+// the platform project from a non-admin's dashboard.
+import { frameworkProjectIdSoft, isFrameworkAdminUser } from '../platform/framework-admin';
 // Supervisor OFF switch (owner 2026-09-26): the Management surfaces carry the
 // switch state + the harness-composed status line.
 import { getSupervisorSwitchState, type SupervisorSwitchState } from '../platform/supervisor-switch';
@@ -1511,6 +1515,12 @@ export async function getProjectDigests(
   const projects = [...directProjects, ...inheritedProjects];
   const nameById = new Map(projects.map((p) => [p.id, p.name]));
   const hiddenProjects = new Set(hidden.projectIds);
+  // TICKET d3d2ac90: framework project rows are ADMIN-ONLY (see the filter below).
+  const frameworkHiddenProjectIds = new Set<string>();
+  if (!(await isFrameworkAdminUser(userId))) {
+    const fwId = await frameworkProjectIdSoft();
+    if (fwId) frameworkHiddenProjectIds.add(fwId);
+  }
   // Archived folders leave Project Pulse like hidden fleet artifacts do —
   // their subtrees ride along via the same path-prefix idiom used above
   // (the sweep also stops generating rows for them; this hides the stale ones).
@@ -1548,6 +1558,11 @@ export async function getProjectDigests(
     // survive via the widened projects query above; the UNGROUPED bucket
     // (projectId null) is not a project row and always survives.
     .filter((r: any) => !r.projectId || nameById.has(r.projectId))
+    // TICKET d3d2ac90 (owner directive 2026-11-09): the platform's framework
+    // project is ADMIN-ONLY. Its digest row carries the platform agenda, lane
+    // counts and program state — a non-admin dashboard must not render it even
+    // for a stale/legacy row the sweep once wrote.
+    .filter((r: any) => !(r.projectId && frameworkHiddenProjectIds.has(r.projectId)))
     .filter((r: any) => !(r.projectId && hiddenProjects.has(r.projectId)))
     .map((r: any) => {
       const updatedAt = (r.updatedAt instanceof Date ? r.updatedAt : new Date(r.updatedAt)).toISOString();

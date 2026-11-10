@@ -32,7 +32,7 @@ const mockPrisma: any = {
   crossModelProject: { findUnique: jest.fn(), findMany: jest.fn() },
   chatCodingState: { findUnique: jest.fn(), update: jest.fn(), findMany: jest.fn(), delete: jest.fn(async () => ({})) },
   projectMember: { findUnique: jest.fn(), findMany: jest.fn() },
-  user: { findMany: jest.fn() }, // messageAuthors resolution (f89d1213)
+  user: { findMany: jest.fn(), findUnique: jest.fn() }, // messageAuthors resolution (f89d1213) + framework admin resolution (d3d2ac90)
   chatFile: { findMany: jest.fn() }, // chip → ChatFile fileId injection (c6e8edda)
   pendingChatMessage: { findMany: jest.fn() }, // queued-user-message enrichment (c0b2b0c8)
   chatSchedule: { groupBy: jest.fn() },
@@ -134,6 +134,7 @@ jest.mock('./memory/context-store', () => ({
 }));
 
 import crossModelService from './crossmodel.service';
+import { __resetFrameworkAdminCache } from './platform/framework-admin';
 
 /** Flush the fire-and-forget dynamic-import chain (microtasks + a macrotask). */
 async function flushSideEffects(): Promise<void> {
@@ -143,6 +144,9 @@ async function flushSideEffects(): Promise<void> {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // The framework-admin role memo (60 s, per user) survives clearAllMocks, so a
+  // case that pins u-owner as ADMIN would leak into the next one (d3d2ac90).
+  __resetFrameworkAdminCache();
   mockEnsure.mockResolvedValue({ id: 'sup1' });
   // Archive scope (archive-scope.ts): no archived folders by default — the
   // hidden-project resolution short-circuits on its first empty query.
@@ -415,9 +419,28 @@ describe('updateChat — project moves (coding-chat re-homing)', () => {
     expect(mockPrisma.chatCodingState.update).not.toHaveBeenCalled();
   });
 
-  it('a framework lane (chat filed in the framework project) cannot move OUT: 400, nothing written', async () => {
+  it('d3d2ac90: a NON-ADMIN gets 404 "Chat not found" for a framework lane — the move-out guard is never reached', async () => {
     mockChatAccess({ ...CHAT, projectId: 'fw-proj' }, null);
     mockPrisma.crossModelProject.findUnique.mockResolvedValue({ id: 'fw-proj', repoUrl: 'https://github.com/example-org/crossmodel' });
+    // Not an admin: the framework lane is not even visible to this caller.
+    mockPrisma.user.findUnique.mockResolvedValue({ id: OWNER, role: 'USER', email: 'o@example.com' });
+
+    // The old 400 said "Framework lanes cannot move out" — which itself told a
+    // non-admin that this chat IS a framework lane. The admin-only gate answers
+    // not-found first, so neither the chat nor its framework membership leaks.
+    await expect(crossModelService.updateChat(CHAT.id, OWNER, { projectId: 'plain-2' }))
+      .rejects.toMatchObject({ statusCode: 404, message: 'Chat not found' });
+    expect(mockGetProjectAccess).not.toHaveBeenCalled();
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(mockPrisma.crossModelChat.update).not.toHaveBeenCalled();
+    expect(mockPrisma.chatCodingState.update).not.toHaveBeenCalled();
+  });
+
+  it('an ADMIN still gets the explicit 400 for a framework lane moving OUT: nothing written', async () => {
+    mockChatAccess({ ...CHAT, projectId: 'fw-proj' }, null);
+    mockPrisma.crossModelProject.findUnique.mockResolvedValue({ id: 'fw-proj', repoUrl: 'https://github.com/example-org/crossmodel' });
+    // d3d2ac90: the ADMIN path is unchanged — the hard guard still owns this case.
+    mockPrisma.user.findUnique.mockResolvedValue({ id: OWNER, role: 'ADMIN', email: 'o@example.com' });
 
     await expect(crossModelService.updateChat(CHAT.id, OWNER, { projectId: 'plain-2' }))
       .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('Framework lanes') });

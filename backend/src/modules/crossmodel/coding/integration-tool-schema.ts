@@ -85,8 +85,16 @@ export const INTEGRATION_TOOL_SCHEMA = [
   {
     type: 'function' as const,
     function: {
-      name: 'gmail_search', description: 'Search the user\'s Gmail (e.g. a thread describing the task).',
-      parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+      name: 'gmail_search', description: 'Search the user\'s Gmail (e.g. a thread describing the task). PAGINATED: every answer is marked [COMPLETE …] or [INCOMPLETE — N match(es) NOT shown]; resend the SAME query with offset=<the one the marker names> to retrieve the rest. An [INCOMPLETE] answer is a PARTIAL sample — never report "no email" / "inbox quiet" / "nothing new" from it; an absence claim needs either a [COMPLETE] answer or a real "No messages found".',
+      parameters: {
+        type: 'object',
+        properties: {
+          query:  { type: 'string' },
+          limit:  { type: 'number', description: 'Max messages to return in this page (default 25, max 300). The total match count is always reported.' },
+          offset: { type: 'number', description: 'Skip this many matches and return the next `limit` (default 0) — the pagination handle an [INCOMPLETE] answer names.' },
+        },
+        required: ['query'],
+      },
     },
   },
   {

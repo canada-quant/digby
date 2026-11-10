@@ -7,6 +7,9 @@
 
 import { Router } from 'express';
 import { rejectChild } from '../../../middleware/auth';
+// TICKET d3d2ac90 (owner directive 2026-11-09): the platform's cron/queue
+// inventory is a framework-internals surface — ADMIN only.
+import { requireFrameworkAdmin } from '../platform/framework-admin';
 import controller from './coding.controller';
 import streamController from './coding-stream.controller';
 
@@ -73,7 +76,12 @@ router.post('/coding/projects/:projectId/knowledge', controller.commitCanvasKnow
 
 // Durable cron supervision (Phase 3): cron_jobs rows + agent_runs queue counts
 // (worker-claimed schedulers keep firing across deploys — see docs/durable-cron-phase3.md).
-router.get('/coding/cron-status', controller.getCronStatus.bind(controller));
+// Durable cron supervision — a FRAMEWORK-OPS surface: the cron_jobs rows
+// (schedules, lease owners) plus fleet-wide agent_runs queue counts. TICKET
+// d3d2ac90 (owner directive 2026-11-09): admin-only. It had NO ownership or
+// role scoping at all, so any authenticated account could read the platform's
+// job inventory. Non-admin → 403 before a single row is queried.
+router.get('/coding/cron-status', requireFrameworkAdmin(), controller.getCronStatus.bind(controller));
 
 // Individual session
 // NOTE: /coding/sessions/running MUST precede /coding/sessions/:id (Express

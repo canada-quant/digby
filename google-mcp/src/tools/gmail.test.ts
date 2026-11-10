@@ -19,8 +19,9 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { messagesGet, attachmentsGet } = vi.hoisted(() => ({
+const { messagesGet, messagesList, attachmentsGet } = vi.hoisted(() => ({
   messagesGet: vi.fn(),
+  messagesList: vi.fn(),
   attachmentsGet: vi.fn(),
 }));
 
@@ -31,6 +32,7 @@ vi.mock('googleapis', () => ({
       users: {
         messages: {
           get: messagesGet,
+          list: messagesList,
           attachments: { get: attachmentsGet },
         },
       },
@@ -38,7 +40,7 @@ vi.mock('googleapis', () => ({
   },
 }));
 
-import { extractBody, htmlToText, gmailGetAttachment, gmailReadMessage } from './gmail.js';
+import { extractBody, htmlToText, gmailGetAttachment, gmailListMessages, gmailReadMessage } from './gmail.js';
 
 const b64url = (s: string) => Buffer.from(s, 'utf-8').toString('base64url');
 
@@ -275,5 +277,193 @@ describe('gmailReadMessage render — filename-first download handle (2026-10-02
     expect(out).toContain('filename="20260130-statements-9107-.pdf"');
     expect(out).toContain('attachmentIds rotate per fetch and expire within ~2 minutes');
     expect(out).toContain('messageId="19e7026ea59247b1"');
+  });
+});
+
+// ── Pagination / completeness contract — ticket 77db3707 ─────────────────────
+//
+// THE LIVE DEFECT (reproduced 2026-11-09 on the Sunday Market mailbox): the query
+// `newer_than:45d from:reedsmith.com` answered "Showing 10 message(s) of ~201 total
+// match(es) … More matches exist beyond this page — narrow the query (sender / date
+// range / subject)". The sender filter was already the narrowest possible scope and
+// neither the tool schema nor any parameter could reach rows 11–201, so ~191 matching
+// messages were unreachable from the agent side. The consumer (litigation-pulse) read
+// the 10-row sample as "workspace fully quiet — zero messages" while counsel traffic
+// was continuous through the window.
+//
+// ACCEPTANCE: seed 30 matching messages → gmail_search must return all 30, or return
+// a page handle that ACTUALLY retrieves rows 11–30; "no results" must be impossible
+// unless total == 0.
+
+/**
+ * A Gmail messages.list fake over `n` seeded messages. Honours maxResults and
+ * pageToken like the real API, and reports Gmail's approximate resultSizeEstimate.
+ */
+function seedMailbox(n: number, opts: { estimate?: number; pageSize?: number } = {}) {
+  const pageSize = opts.pageSize ?? 100;
+  const ids = Array.from({ length: n }, (_, i) => `msg${String(i + 1).padStart(3, '0')}`);
+  const calls: Array<{ maxResults?: number; pageToken?: string; q?: string }> = [];
+  messagesList.mockImplementation(async (req: any) => {
+    calls.push({ maxResults: req.maxResults, pageToken: req.pageToken, q: req.q });
+    const from = req.pageToken ? Number(req.pageToken) : 0;
+    const take = Math.min(req.maxResults ?? pageSize, pageSize, n - from);
+    const slice = ids.slice(from, from + take);
+    const next = from + take < n ? String(from + take) : undefined;
+    return {
+      data: {
+        messages: slice.map(id => ({ id })),
+        nextPageToken: next,
+        resultSizeEstimate: opts.estimate ?? n,
+      },
+    };
+  });
+  // Every seeded message renders a minimal metadata row.
+  messagesGet.mockImplementation(async (req: any) => ({
+    data: {
+      id: req.id,
+      snippet: `snippet for ${req.id}`,
+      labelIds: [],
+      payload: { headers: [
+        { name: 'Subject', value: `Subject ${req.id}` },
+        { name: 'From', value: 'Reed Smith <counsel@reedsmith.com>' },
+        { name: 'To', value: 'example-user@example.com' },
+        { name: 'Date', value: 'Mon, 3 Nov 2026 10:00:00 -0800' },
+      ] },
+    },
+  }));
+  return { ids, calls };
+}
+
+describe('gmail_search pagination + completeness marker (ticket 77db3707)', () => {
+  beforeEach(() => {
+    messagesGet.mockReset();
+    messagesList.mockReset();
+  });
+
+  it('ACCEPTANCE: 30 seeded matches are ALL retrievable — page 1 (limit 10) plus the offsets it names', async () => {
+    seedMailbox(30);
+
+    // Page 1: the exact shape that used to be a dead end.
+    const p1 = await gmailListMessages('tok', 'newer_than:45d from:reedsmith.com', 10, false, 0);
+    expect(p1).toContain('Showing 1–10 message(s) of ~30 total match(es)');
+    expect(p1).toContain('[INCOMPLETE — ~20 match(es) NOT shown');
+    // The marker must name a WORKING handle, not "narrow the query".
+    expect(p1).toContain('offset=10');
+    expect(p1).not.toContain('narrow the query (sender / date range / subject)');
+
+    const p2 = await gmailListMessages('tok', 'newer_than:45d from:reedsmith.com', 10, false, 10);
+    expect(p2).toContain('Showing 11–20 message(s)');
+    expect(p2).toContain('msg011'); // rows 11–20 really are the SECOND ten
+    expect(p2).toContain('offset=20');
+
+    const p3 = await gmailListMessages('tok', 'newer_than:45d from:reedsmith.com', 10, false, 20);
+    expect(p3).toContain('Showing 21–30 message(s)');
+    expect(p3).toContain('msg030');
+    expect(p3).toContain('[COMPLETE');
+
+    // All 30 ids were actually seen across the three pages — nothing unreachable.
+    const seen = new Set(
+      [p1, p2, p3].flatMap(p => [...p.matchAll(/ID: (msg\d{3})/g)].map(m => m[1])),
+    );
+    expect(seen.size).toBe(30);
+  });
+
+  it('a fully-returned result set is marked [COMPLETE] — the only shape that supports an absence claim', async () => {
+    seedMailbox(6);
+    const out = await gmailListMessages('tok', 'newer_than:14d from:reedsmith.com', 10, false, 0);
+    expect(out).toContain('Showing 1–6 message(s) of ~6 total match(es)');
+    expect(out).toContain('[COMPLETE');
+    expect(out).not.toContain('[INCOMPLETE');
+  });
+
+  it('INCOMPLETE always states the exact remaining count AND forbids a quiet verdict', async () => {
+    seedMailbox(201);
+    const out = await gmailListMessages('tok', 'from:reedsmith.com', 10, false, 0);
+    expect(out).toContain('~191 match(es) NOT shown');
+    expect(out).toContain('do NOT report "no email" / "inbox quiet" / "nothing new"');
+    expect(out).toContain('offset=10');
+  });
+
+  it('an over-estimating resultSizeEstimate still terminates: an exhausted walk is [COMPLETE], never an infinite paging loop', async () => {
+    // Gmail's resultSizeEstimate is documented as approximate; 30 real rows, estimate says 201.
+    seedMailbox(30, { estimate: 201 });
+    const out = await gmailListMessages('tok', 'q', 10, false, 20);
+    expect(out).toContain('[COMPLETE');
+    expect(out).toContain('estimates are approximate and it overcounted');
+    expect(out).not.toContain('rows 41+');
+  });
+
+  it('a genuinely empty result set still says "No messages found" (the zero-result path stays as it was)', async () => {
+    seedMailbox(0);
+    const out = await gmailListMessages('tok', 'from:nobody', 10, false, 0);
+    expect(out).toBe('No messages found for query: from:nobody');
+  });
+
+  it('an offset past the end never reads as an empty mailbox', async () => {
+    seedMailbox(6);
+    const out = await gmailListMessages('tok', 'from:reedsmith.com', 10, false, 50);
+    expect(out).toContain('No messages could be retrieved at offset 50');
+    expect(out).toContain('NOT empty');
+    expect(out).toContain('WALK FAILURE');
+    expect(out).not.toMatch(/^No messages found for query/);
+  });
+
+  it('multi-page walks within ONE call still work (default page size, deep offset)', async () => {
+    // pageSize 100 forces the internal do/while to page; offset 5 of 250 rows.
+    seedMailbox(250);
+    const out = await gmailListMessages('tok', '', 3, false, 5);
+    expect(out).toContain('Showing 6–8 message(s) of ~250 total match(es)');
+    expect(out).toContain('msg006');
+    expect(out).toContain('offset=8');
+  });
+});
+
+// ── REVIEW FIXES (adversarial review of ticket 77db3707) ─────────────────────
+// Three blocking findings, all on the absence-truth path this ticket exists to fix.
+// Each probe below is the reviewer's own reproduction, pinned as a replay.
+
+describe('absence truth survives the failure paths (review fixes)', () => {
+  beforeEach(() => {
+    messagesGet.mockReset();
+    messagesList.mockReset();
+  });
+
+  it('BLOCKING-1: every metadata fetch failing must NOT certify "absence is supported"', async () => {
+    // 6 ids walked, ALL messages.get reject (a 429 during a long sweep is the likely real trigger).
+    seedMailbox(6);
+    messagesGet.mockImplementation(async () => { throw new Error('429 rateLimitExceeded'); });
+
+    const out = await gmailListMessages('tok', 'from:reedsmith.com', 10, false, 0);
+    expect(out).not.toContain('absence claim about THIS query+window is supported');
+    expect(out).toContain('could not be RENDERED');
+    expect(out).toContain('rendered ZERO rows, so it proves nothing about the mailbox');
+    expect(out.toLowerCase()).toContain('do not report "no email"');
+  });
+
+  it('BLOCKING-2: a genuinely EMPTY result set at offset > 0 must not claim "NOT empty"', async () => {
+    seedMailbox(0); // zero matches, estimate 0
+    const out = await gmailListMessages('tok', 'from:nobody', 10, false, 50);
+    expect(out).not.toContain('is NOT empty');
+    expect(out).not.toContain('The query does have matches');
+    // A truly empty result set is truthfully "No messages found" at ANY offset — the
+    // defect was the false "NOT empty / does have matches" claim, now unreachable.
+    expect(out).toBe('No messages found for query: from:nobody');
+  });
+
+  it('BLOCKING-3: a blank-id page advertising a large estimate never yields the bare "No messages found"', async () => {
+    // The walk gets no usable ids but Gmail reports 201 matches — a walk failure, not an empty box.
+    messagesList.mockResolvedValue({ data: { messages: [{}, { id: undefined }], resultSizeEstimate: 201 } });
+    const out = await gmailListMessages('tok', 'from:reedsmith.com', 10, false, 0);
+    expect(out).not.toMatch(/^No messages found/);
+    expect(out).toContain('WALK FAILURE');
+    expect(out).toContain('~201');
+  });
+
+  it('N1: an UNDER-reported estimate never renders "~0 NOT shown" beside a live cursor', async () => {
+    seedMailbox(250, { estimate: 5 }); // estimate lies low; 250 real rows
+    const out = await gmailListMessages('tok', '', 10, false, 0);
+    expect(out).toContain('[INCOMPLETE');
+    expect(out).not.toContain('~0 match(es) NOT shown');
+    expect(out).toContain('offset=10');
   });
 });

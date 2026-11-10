@@ -79,7 +79,12 @@ afterAll(async () => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockedVerify.mockImplementation((token: string) => {
-    if (token === 'good-token') return { userId: 'u1', email: 'a@b.c', role: 'USER' };
+    // TICKET d3d2ac90: /coding/cron-status is an ADMIN-only framework-ops
+    // surface, so the "allowed" fixture must be an admin; the non-admin case is
+    // asserted explicitly below.
+    if (token === 'good-token') return { userId: 'u1', email: 'a@b.c', role: 'ADMIN' };
+    if (token === 'user-token') return { userId: 'u2', email: 'u@b.c', role: 'USER' };
+    if (token === 'child-token') return { userId: 'u3', email: 'c@b.c', role: 'USER', isChild: true };
     throw new Error('bad token');
   });
 });
@@ -139,5 +144,47 @@ describe('GET /api/crossmodel/coding/cron-status', () => {
       jobs: [],
       runs: { queued: 0, running: 0, interrupted: 0, failedLast24h: 0, completedLast24h: 0 },
     });
+  });
+
+  // ── TICKET d3d2ac90 (owner directive 2026-11-09) ──────────────────────────
+  // "only ADMINS should ever have access to the Framework tab and acess to see
+  // anything related to the acutal framework". cron-status is pure framework
+  // bookkeeping (job inventory + global queue depth) with no owner-scoping of
+  // its own, so it is the sharpest probe of the gate.
+  it('d3d2ac90: 403s a signed-in USER before a single jobs/queue row is read', async () => {
+    const res = await fetch(`${base}/api/crossmodel/coding/cron-status`, {
+      headers: { authorization: 'Bearer user-token' },
+    });
+    expect(res.status).toBe(403);
+    const body: any = await res.json();
+    expect(body.code).toBe('FRAMEWORK_ADMIN_ONLY');
+    // No framework internals in the refusal — not even a count.
+    expect(JSON.stringify(body)).not.toMatch(/cron_jobs|queued|running|jobs/);
+    expect(mockPrisma.cronJob.findMany).not.toHaveBeenCalled();
+    expect(mockPrisma.agentRun.groupBy).not.toHaveBeenCalled();
+    expect(mockPrisma.agentRun.count).not.toHaveBeenCalled();
+  });
+
+  it('d3d2ac90: 403s a CHILD account with no framework data (router child gate)', async () => {
+    const res = await fetch(`${base}/api/crossmodel/coding/cron-status`, {
+      headers: { authorization: 'Bearer child-token' },
+    });
+    expect(res.status).toBe(403);
+    // Either refusal arm satisfies the directive: a child is refused 403 and
+    // nothing about the platform's jobs/queue is read or serialized.
+    const body: any = await res.json();
+    expect(body.code).toBe('CHILD_ACCOUNT_FORBIDDEN');
+    expect(mockPrisma.cronJob.findMany).not.toHaveBeenCalled();
+    expect(mockPrisma.agentRun.groupBy).not.toHaveBeenCalled();
+  });
+
+  it('d3d2ac90: the ADMIN caller still gets the full supervision payload', async () => {
+    mockPrisma.cronJob.findMany.mockResolvedValue([]);
+    mockPrisma.agentRun.groupBy.mockResolvedValue([]);
+    mockPrisma.agentRun.count.mockResolvedValue(0);
+    const res = await fetch(`${base}/api/crossmodel/coding/cron-status`, {
+      headers: { authorization: 'Bearer good-token' },
+    });
+    expect(res.status).toBe(200);
   });
 });

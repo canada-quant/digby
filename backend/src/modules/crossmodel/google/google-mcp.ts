@@ -311,11 +311,17 @@ function firstSurfaced(errors: unknown[]): string {
  * Previously only queried the first connected account — users with multiple
  * Google accounts (e.g. example-user@example.com) would never see emails from
  * non-primary accounts.
+ *
+ * `maxResults` / `offset` (ticket 77db3707) are the page handle: a page is a
+ * SAMPLE of the account's result set, and gmail-mcp marks every answer
+ * [COMPLETE …] or [INCOMPLETE — N match(es) NOT shown] with the offset that
+ * reaches the rest. Omitting them keeps the historical 25-per-page default.
  */
 export async function getGmailMessages(
   userId: string,
   query = '',
-  maxResults = 25,
+  maxResults?: number,
+  offset?: number,
 ): Promise<string> {
   try {
     const accounts = await getAllValidTokens(userId);
@@ -325,7 +331,8 @@ export async function getGmailMessages(
     // Fan-out: query every connected account simultaneously
     const { sections, failureText } = await fanOut(accounts, 'gmail_list_messages', {
       query: query || undefined,
-      maxResults,
+      ...(maxResults === undefined ? {} : { maxResults }),
+      ...(offset === undefined ? {} : { offset }),
     });
 
     if (sections.length === 0) return failureText;

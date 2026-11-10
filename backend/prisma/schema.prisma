@@ -1292,7 +1292,7 @@ model ProjectChunk {
   projectId  String?
   userId     String
   content    String                      @db.Text // contextualized chunk (Kimi-prepended context sentence)
-  embedding  Unsupported("vector(1536)") // OpenAI text-embedding-3-small, 1536 dims
+  embedding  Unsupported("vector(1536)")? // OpenAI text-embedding-3-small, 1536 dims. NULLABLE since project-bundle import: a restored chunk has no vector (vectors are model-bound and never copied), so it stays NULL until re-embedded. Retrieval legs filter `embedding IS NOT NULL`.
   chunkIndex Int // position in document (0-based)
   tokenCount Int      @default(0)
   metadata   Json? // { page?, section?, sourceUrl?, fileName }

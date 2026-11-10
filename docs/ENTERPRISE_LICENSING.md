@@ -72,9 +72,35 @@ Two ways, in order of preference:
    > instance silently stayed on the built-in anchor. Both
    > `docker-compose.app.yml` (backend **and** worker) and
    > `docker-compose.selfhost.yml` (backend **and** worker) now forward it, as
-   > do `AUDIT_SINK_URL` / `AUDIT_SINK_SECRET` / `AUDIT_SINK_SECRET_KEY`. On a
-   > **Helm** install the equivalent is `backend.extraEnv`. If you are on a build
-   > older than that fix, only option 1 (bake it in) works.
+   > do `AUDIT_SINK_URL` / `AUDIT_SINK_SECRET` / `AUDIT_SINK_SECRET_KEY` /
+   > `AUDIT_SINK_ALLOW_PRIVATE`. `docker-compose.selfhost.published.yml` and
+   > `docker-compose.airgap.yml` forward the same five, and
+   > `docker-compose.prod.yml` — the emergency fallback that
+   > `deploy-selective.sh` pins as `COMPOSE_FILE`, and that `deploy.sh` /
+   > `ec2-setup.sh` / `migrate-to-rds.sh` still invoke — forwards them to its
+   > **backend** (that file defines no `worker` service at all).
+   >
+   > ⚠ On that prod.yml path only the **licence anchor** takes effect: it is
+   > read in-process (`licence.token.ts`). The audit-sink **dispatcher** does
+   > NOT run there — it is a cron job registered in `worker.ts`, and that
+   > backend has no `command:` override, so events enqueue but are never
+   > delivered. Use a compose file with a worker (app/selfhost/airgap) or the
+   > Helm chart if you need live SIEM export. On a
+   > **Helm** install the equivalent is the operator `.env` Secret consumed by
+   > `envFrom` on all three Deployments, with `backend.extraEnv` for a one-off
+   > override. If you are on a build older than that fix, only option 1 (bake
+   > it in) works.
+   >
+   > A CI-pinned regression test, `scripts/deploy/audit-licence-env-forwarding.63514e72.test.sh`,
+   > walks every production compose deploy path and fails if any backend/worker
+   > container stops forwarding these five **in its `environment:` list** (a
+   > `build.args:` entry does not count — it is build-time only), if a compose
+   > file grows an `env_file:` (which would void the allowlist premise), if
+   > `prod.yml` grows a worker that this file forgot, if `deploy-selective.sh`
+   > stops pinning `prod.yml`, or if any of the chart's three Deployments
+   > (backend / relay / worker) loses its `envFrom` — checked per Deployment, so
+   > a duplicated block cannot mask a missing one. Add a new deploy path → add
+   > it there.
    >
    > Blank (`DIGBY_LICENCE_PUBLIC_KEY=`) is treated exactly like unset — the
    > built-in anchor — so leaving the line empty is safe.
