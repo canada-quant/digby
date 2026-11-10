@@ -413,6 +413,77 @@ Refusals are reserved for a device the fleet has positively observed at a lock s
 - The `computer_task` tool-result header renders `· prelogin_input: unavailable`, so the typed fact
   reaches the calling lane on **successful** runs too — it is the capability, not just an error.
 
+#### 5.1a `input` — what happened to THIS RUN's input (ticket cc8f290b, 2026-11-10)
+
+**`prelogin_input` is a per-DEVICE capability fact and it says nothing about the run in front of
+you.** That is the hole the 2026-11-10 incident fell through. Two `computer_task` runs on the
+paired Mac `examplelabtenant-mbp-1` (agent v0.9.25) both reported `prelogin_input: unavailable`, and one
+sub-agent claimed it had typed a Terminal command and read `bash: aws: command not found` back.
+The calling lane could not tell apart two **opposite** facts:
+
+| What actually happened | Expires on its own? |
+|---|---|
+| The owner was active, so the observe-only gate **refused** every input action before dispatch | **Yes** — the moment the owner stops typing |
+| Input was **never armed** on the device (nothing could have landed) | **No** — retrying is pointless |
+
+Both rendered as the same words, so a lane either banks a fabricated command output or abandons a
+device that was merely gated for the duration of one owner session.
+
+The envelope therefore carries a **separate, per-RUN verdict**
+(`backend/src/modules/crossmodel/computer-agent/input-verdict.ts`), composed from the only two exits
+an input action has — dispatched to the device, or refused by the gate:
+
+```json
+"input": { "kind": "refused_owner_active", "dispatched": 0, "refused": 3 }
+```
+
+| `kind` | Means | Rendered in the header |
+|---|---|---|
+| `refused_owner_active` | ≥1 input action was refused because the **owner was present** and the owner-presence gate turned the run camera-only. The refusal **expires on its own** when they stop. | ` · input: REFUSED (owner active — N actions never dispatched…), NOT armed for this run` |
+| `refused_camera_only` | ≥1 input action was refused because the session was camera-only **by construction** (a read-only observation worker asked for `inputMode:'observe'`). The owner need never have been present, and the gate **never lifts** for that session. | ` · input: REFUSED (camera-only session — N actions never dispatched; input was never armed for this run, and it does not expire)` |
+| `unproven` | Input actions were dispatched and nothing proved delivery. | ` · input: unproven (N dispatched, no delivery evidence — treat any claimed on-screen typing as unverified)` |
+| `proven` | A harness positive-control probe (real chord → pixel/frontmost comparison) proved input lands this session. | ` · input: proven (a harness probe changed the screen…; N dispatched actions had no separate delivery evidence)` |
+| `none_attempted` | The model never emitted an input action — the device was never asked. | *(nothing — a camera-only report keeps its historical bytes)* |
+
+**Both refusal causes refuse at the SAME dispatch gate, and that is exactly why they are separate
+kinds.** Tiering them together is what the adversarial review of this change caught: a camera-only
+observation worker that was *never allowed* input would have been reported as "owner active", sending
+a lane to wait out a gate that never lifts — the same defect class this ticket exists to end, and a
+direct contradiction of the `OBSERVE-ONLY (owner active…)` / `OBSERVE-ONLY (camera; no input was
+possible)` distinction the same header already draws.
+
+**Ranking is deliberate and conservative:** a refusal **outranks** `proven`. Input that arrived
+*before* the owner sat down does not make a **later** refused action delivered, and the dangerous
+misreading is a lane applying a proven run's verdict to a refused action. `unproven` is never
+rendered as success — it states exactly what is known. And `proven` states its own limit: a probe
+passing is a receipt for the *harness's* chord, **not** for every keystroke the model dispatched.
+
+**This does not widen the closed `prelogin_input` vocabulary.** §5.1's `status`/`blockedNow`/`reason`
+wire shape is unchanged (and `prelogin-credential-model.c468f922.test.ts` still holds it to three
+keys). `input` answers a different question — "what happened to MY run" vs "can this DEVICE accept
+input at a login window" — and conflating the two is the `c468f922` bug class.
+
+#### 5.1b Captured is not delivered — `visionCalls` vs `visionCallsWithImage`
+
+**Ticket cc8f290b's first symptom was a counting gap.** Both incident envelopes advertised
+`frames: 5` / `frames: 9` with `degenerateFrames=0` while the sub-agent had **no image content at
+all**: `frameProvenance.frames` counts **captures** (stamped the instant the harness receives
+pixels) and nothing ever compared that number against **deliveries**.
+
+Root cause: the forced wrap-up in `computer-loop.ts` stripped every image and then asked the model
+to "summarize concretely what you did and saw" — so on a run that hit the step cap or the deadline,
+the request that **produces the final answer** carried zero image parts. The harness counters now
+carry `visionCalls` (every request) and `visionCallsWithImage` (requests that actually carried an
+`input_image`), and the header states the gap:
+
+```
+ · 2 vision calls carried NO image
+```
+
+The wrap-up now re-attaches the newest frame (history stays stripped — the context discipline is
+unchanged) and names its pixel space; with no frame available it says so explicitly rather than
+inviting the model to describe a screen it cannot see.
+
 **The card is a STATUS surface, not a control.** Enabling the brokered channel drives root tooling
 on the device (`kickstart`, a PF anchor, `pfctl`; or TermService and a firewall rule), and the paired
 agent runs as the logged-in user with no dispatchable command for it — its broker vocabulary is

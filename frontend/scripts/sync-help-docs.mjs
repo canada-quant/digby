@@ -81,6 +81,12 @@ const ALLOWLIST = [
     description: 'How deep Digby thinks per message: the Checked / Updated pill, "Dig deeper", and why there is no depth setting (the old Advanced tab was removed 2026-10-27, ticket c99b404a).',
   },
   {
+    source: 'docs/INLINE_CHARTS.md',
+    slug: 'charts-in-chat',
+    category: 'Using Digby',
+    description: 'Ask for a graph and get a real chart inline in the answer — the supported visual set, the spec schema, and the safe fallbacks.',
+  },
+  {
     source: 'docs/ASKING_BIGGER.md',
     slug: 'asking-bigger',
     category: 'Using Digby',

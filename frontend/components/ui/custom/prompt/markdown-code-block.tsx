@@ -23,6 +23,8 @@ import { cn } from '@/lib/utils';
 import { Check, Copy } from 'lucide-react';
 import { memo, useEffect, useState } from 'react';
 import { codeToHtml } from 'shiki';
+import { isMermaidFenceLanguage } from '@/lib/mermaid-fence';
+import { MermaidDiagram } from './mermaid-diagram';
 
 const SHIKI_CACHE_MAX = 100;
 const shikiHtmlCache = new Map<string, { code: string; html: string }>();
@@ -83,13 +85,20 @@ export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
   language: string;
 }) {
   const lang = (language || 'text').toLowerCase();
+  // A ```mermaid fence is a DIAGRAM, not code (feedback ticket 3d674f10): route
+  // it to the in-app renderer, which keeps the source behind its own
+  // "View source" toggle instead of dumping it as plaintext. Every other fence
+  // (including an unknown one) keeps the highlight-and-copy code frame.
+  const isDiagram = isMermaidFenceLanguage(lang);
+  // Hooks below must run unconditionally, so they stay ABOVE the diagram branch.
   const shikiLang = KNOWN_LANGS.has(lang) ? lang : 'text';
   // Seed from the highlight cache — a remount (chat switch) renders highlighted
   // code on the FIRST paint instead of flashing the plain <pre> for a beat.
-  const [html, setHtml] = useState<string | null>(() => shikiCacheGet(shikiLang, code));
+  const [html, setHtml] = useState<string | null>(() => (isDiagram ? null : shikiCacheGet(shikiLang, code)));
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
+    if (isDiagram) return;
     const cached = shikiCacheGet(shikiLang, code);
     if (cached) { setHtml(cached); return; }
     let cancelled = false;
@@ -118,6 +127,9 @@ export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
   };
 
   return (
+    isDiagram ? (
+      <MermaidDiagram code={code} />
+    ) : (
     <div className="not-prose my-4 overflow-hidden rounded-xl border border-line bg-bg-2 font-sans">
       <div className="flex items-center justify-between border-b border-line px-3.5 py-1.5">
         <span className="font-mono text-[11.5px] text-ink-3 select-none">
@@ -147,6 +159,7 @@ export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
         </div>
       )}
     </div>
+    )
   );
 });
 

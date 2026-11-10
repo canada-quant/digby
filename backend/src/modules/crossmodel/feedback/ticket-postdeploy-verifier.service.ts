@@ -234,8 +234,26 @@ export async function verifyTicketRow(row: VerifierRow, now: Date = new Date()):
     }
   }
 
-  // ── Measure over [anchor, now] and rule ──
-  const measurement = await evaluateAcceptanceMetric(metric, firstLiveAt);
+  // ── Measure over the TRAILING window, and rule ──
+  //
+  // ROLLING WINDOW (log-signal family 3b17aeb9, 2026-11-10). The window is the
+  // trailing `windowHours`, anchored no earlier than firstLiveAt:
+  //     windowStart = max(firstLiveAt, now − windowHours)
+  // — exactly the contract evaluateAcceptanceMetric documents for this caller
+  // (ticket-metric.ts: "the post-deploy verifier passes
+  // max(firstLiveAt, now − windowHours) so pre-deploy rows never count").
+  //
+  // The verifier used to pass `firstLiveAt` ALONE, so the window grew without
+  // bound. Once a class was fixed, every residual row written between the fix
+  // landing and the last box reaching the new build stayed inside the window
+  // FOREVER: a `<=` bar could never fall back under its target, so the ticket
+  // reopened on every tick and could never return to deployed_verified. The
+  // measured case is 3b17aeb9/80c96d11 — reopened at "measured 4" on a target
+  // of 2, ~40 minutes after the fix went live. A trailing window lets residue
+  // age OUT, which is what "the class stopped recurring" has to mean.
+  const rolling = now.getTime() - metric.windowHours * 3600_000 > firstLiveAt.getTime();
+  const anchor = rolling ? new Date(now.getTime() - metric.windowHours * 3600_000) : firstLiveAt;
+  const measurement = await evaluateAcceptanceMetric(metric, anchor);
   if (!measurement.measurable) {
     if (ver.lastVerdict !== 'unmeasurable') {
       await writeTicket(row, { verification: { ...ver, lastVerdict: 'unmeasurable', lastVerdictAt: now.toISOString(), lastDetail: measurement.detail.slice(0, 200) } });

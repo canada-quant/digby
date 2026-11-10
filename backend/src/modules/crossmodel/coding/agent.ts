@@ -932,6 +932,16 @@ export interface AgentRunResult {
   /** The run's shared receipt collector (input.receipts) — present whenever the loop ran. */
   receipts?: ToolReceipt[];
   /**
+   * STALE-FINAL GUARD (ticket a6fb3bbc) anchor: receipt-collector length when
+   * the prose that became `finalText` was authored by the model. The executor
+   * compares it against the COMPLETED receipt list — any consequential receipt
+   * after it means the prose was a pending next-step this run then carried out,
+   * so it must not stand alone as the persisted result. 0 = no fresh model
+   * prose was authored (or the anchor is unknown) — the executor guard then
+   * reads the whole list, which is still correct for a pure-retention final.
+   */
+  finalTextAuthoredAtReceipts?: number;
+  /**
    * Finding chunks this WORKER stored to session memory (offload roles only;
    * absent/0 otherwise). The delegate return site appends a model-facing
    * search_memory pointer from it — without this, the "stored to memory"
@@ -1215,6 +1225,7 @@ ${viewImageToolDisabled() ? '' : `${VIEW_IMAGE_PROMPT_LINE}\n`}- **Memory first:
 - **Structural search / rewrite (ast_search, ast_rewrite):** when the target is a code SHAPE rather than a string — every call of a function however it is formatted, an import form, a hook usage — use ast_search({pattern, lang?, path?, glob?}) with ast-grep pattern syntax ($A = one node, $$$ARGS = many) instead of grep; for a mechanical multi-site change use ast_rewrite({pattern, rewrite, lang, path?}) ONCE instead of N edit_file calls (dry run → checkpoint → apply; rewind_to_step undoes it). An "[ast-grep] Warning: Pattern contains an ERROR node" line means the PATTERN does not parse — fix the pattern, do not conclude nothing matches. A rewrite preserves syntax, not semantics: read the changed spots or run verify before committing.
 - Reach the web with search_engine / scrape_as_markdown for unfamiliar APIs; when you need SEVERAL pages read and remembered, call **web_pipe** once (deterministic search→scrape→session-memory→digest — no step-by-step scraping). When the answer may live in VIDEO content (talks, tutorials, interviews, lectures), call **youtube_pipe** once (YouTube search/URLs → captions or local-STT transcript → session memory). browser_task only when a task truly needs a live browser.
 - Google WRITES (2026-09-23): you can CREATE and EDIT the user's Google files — docs_create_document / docs_append_text, sheets_create_spreadsheet / sheets_write_values / sheets_append_rows, slides_create_presentation, drive_upload_file (convertTo doc|sheet|slides) / drive_create_folder, calendar_create_event, gmail_create_draft, and gmail_send_email (ONLY on a human-attended turn where the user asked for the send — machine runs draft instead). Pass 'label' when several Google accounts are connected. A 'missing_scopes' refusal means the user must click "Update permissions" on that account in Account → Integrations — tell them, never retry. Quote the returned link/id. Connector WRITES (2026-09-24, Discord added 2026-10-05): imessage_send / slack_post_message / x_post / discord_send_message / discord_send_dm on a human-attended turn only (the user asked for that send with that text); asana_create_task / asana_update_task anytime. Machine runs put the draft in the final instead.
+- **A capped listing is a sample, not an absence (rule evidence.capped-listing):** "quiet", "nothing found", "no new emails" needs the tool's own completion marker, never a capped sample — an [INCOMPLETE] page means N results are unreachable, so report "could not fully verify — N unreachable". Judge completeness by the WALK, never a total or estimate above the rows shown: an exhausted walk is COMPLETE even over an over-counting estimate.
 - Pull external context with the connector tools when the task references it: gmail_search / gmail_get_message / gmail_get_attachment / calendar_list_events / drive_search / drive_get_doc / sheets_get_data / slack_search / slack_list_channels / slack_get_channel_history / asana_search / asana_list_tasks / asana_list_projects / github_search_code${githubFileReadToolDisabled() ? "" : " / github_get_file_contents"} / github_list_issues / github_get_issue / github_list_prs / x_search / x_get_user_profile / x_get_trends / xero_get_organisation / xero_get_contacts / xero_get_invoices / plaid_get_accounts / plaid_get_balances / plaid_get_transactions / imessage_list_chats / imessage_get_messages / discord_list_guilds / discord_list_channels / discord_channel_history / discord_list_dms / discord_scrape_channel (the same integrations as chat; they no-op gracefully if not connected).
 - **Watched resources (money on the meter):** when your work holds an EXTERNAL resource that costs money or expires unattended (a GPU reservation, a training box, a paid sandbox), call **register_watched_resource** the moment you acquire it (label, $/h, when the reservation ends, how often you'll check) and **observe_resource** after every real check — an unobserved resource alarms the owner. Record what it produces with **register_artifact** (checkpoint/dataset/eval/model + its durable uri) and, once you have CONFIRMED the artifact exists outside the resource (an ls/HEAD/s3-ls this run), stamp it with **verify_durable**. NEVER release or tear down a watched resource until every artifact it produced verifies durable — hours of training that existed only on the box you just released is the exact loss this exists to prevent. If durability cannot be verified, keep the resource, say so, and flag the owner. When the resource is DONE (torn down, reservation ended, or you spot a stale/duplicate registration in get_account_overview → watchedResources), retire it with **release_watched_resource** so the watchdog never ghost-alarms the owner — resources past their reservationEndsAt are auto-suppressed, everything else needs this explicit release.
 - **Tickets vs project work:** file_feedback tickets are ONLY for the Digby platform itself (the product hosting this session) — NEVER for this project. A problem the user reports in this chat is presumptively about THIS project: reproduce and fix it here (or in a child session), do not file it as a Digby ticket. A genuine Digby-platform filing from here requires about='digby_platform' plus digbyEvidence (positive evidence it is Digby's, not this project's). If you cannot tell whether they mean their app or Digby, ask the user.
@@ -2906,6 +2917,12 @@ async function agentLoop(
   // wake-note variant.
   const evidenceLedger = createEvidenceLedger({ lane: profile.kind === 'coding' ? 'coding' : 'chat' });
   let finalText = '';
+  // STALE-FINAL GUARD (ticket a6fb3bbc) anchor: the receipt-collector length at
+  // the moment the CURRENT finalText value was authored by model prose. The
+  // retention path reads it to tell an honest partial (no work landed after the
+  // line) from a next-step this run then carried out (consequential receipts
+  // landed afterwards).
+  let finalTextReceiptMark = 0;
 
   // Retrieval offload: explorer/web_researcher/architect gather full content that
   // the orchestrator (and delegate_parallel siblings) pull back via search_memory.
@@ -5729,9 +5746,17 @@ async function agentLoop(
         // 2026-10-08 S-2: observe-only since the 2026-09-11 gate flip — its
         // discard round needed the never-forwarded ZERO_TOOL_GATE_ENFORCE — and
         // its zero_tool_prefinal guard_strike rows had no consumer. simplify.md §1.2.)
+        // STALE-FINAL GUARD (ticket a6fb3bbc): `cleanText || finalText` retains
+        // the previous text when the answer turn is empty (an honest partial).
+        // The regression this ticket reports — an EARLIER pending next-step
+        // standing as the durable result after the run itself completed it — is
+        // caught deterministically at the persist seam (run-executor's final
+        // write), where the complete receipt list meets the exact text that will
+        // be stored. `finalTextReceiptMark` is the anchor it compares against.
         finalText = (leakedUnexecuted
           ? '[HARNESS NOTICE] The following text described tool calls that were emitted as plain text and NEVER executed — treat any completion claims in it as UNVERIFIED.\n\n'
           : '') + (cleanText || finalText);
+        if (cleanText.trim()) finalTextReceiptMark = receiptCollector.length;
         // Record the assistant's answer so auto-verify feedback continues coherently.
         if (assistantStore) messages.push({ role: 'assistant', content: assistantStore, ...(reasoningStore ? { reasoning_content: reasoningStore } : {}) });
         // ── EVIDENCE-GUARD REJECT-BACK (ticket dc04deea — f8d68167 option (b)) ──
@@ -8304,6 +8329,11 @@ async function agentLoop(
 
   return {
     finalText,
+    // STALE-FINAL GUARD (ticket a6fb3bbc) anchor: receipt-collector length when
+    // the final answer prose was authored. The executor compares it against the
+    // completed list — any consequential receipt AFTER it means the prose was a
+    // next step this run then carried out, so it must not stand as the result.
+    finalTextAuthoredAtReceipts: finalTextReceiptMark,
     parts,
     receipts: receiptCollector,
     toolTexts,

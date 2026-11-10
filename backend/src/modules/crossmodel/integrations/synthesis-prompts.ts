@@ -34,6 +34,7 @@ When the question asks for a complete standalone artifact (essay, report, busine
   ...COMPLETE full content here — not a summary or outline of what you plan to write...
   [/CANVAS]
 - Canvas types: document (essays/reports/plans), code (add lang= attribute), html (web pages), mermaid (diagrams)
+- A mermaid CANVAS draws the diagram in the editor panel; a \`\`\`mermaid fence in the answer body draws it inline in the message — prefer the fence for a diagram that belongs to the answer, the canvas when the user will edit it.
 - For code canvases, also include lang: [CANVAS:type=code,lang=python,title=CSV Parser Script]
 - DO NOT use canvas for: conversational answers, short Q&A, factual questions, brief lists
 - CRITICAL: The canvas block MUST contain the ENTIRE finished document, not a description of it

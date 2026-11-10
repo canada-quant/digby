@@ -57,6 +57,7 @@ import {
 } from "./frame-readability";
 import { looksLikeLeakedChatToolCall } from "../chat-agent/tool-call-leak";
 import { preloginRefusalNotice } from "./prelogin-refusal";
+import { inputVerdict, wrapUpInstruction, type ObserveGateCause } from "./input-verdict";
 import {
   finalFrameClaim,
   finalFrameRecord,
@@ -807,6 +808,19 @@ function userImageMessage(text: string, base64: string): VisionInputItem {
   };
 }
 
+/** Ticket cc8f290b — did this request actually carry a picture?
+ *
+ *  A frame is CAPTURED when `stampFrame` sees pixels and DELIVERED when the
+ *  vision request contains an `input_image` part. Those two numbers were never
+ *  compared, which is how an envelope could report `frames: 5` beside a model
+ *  that had never seen one of them. Counting at the single place every request
+ *  is built makes the gap impossible to hide. */
+function carriesImage(input: VisionInputItem[]): boolean {
+  return input.some(
+    (item) => "role" in item && item.content.some((c) => c.type === "input_image"),
+  );
+}
+
 /** cu-diag 2026-09-25 fix #1: the display/geometry facts an observation
  *  carries (agent ≥ 0.6.1; every field undefined on older agents — the panel
  *  and the event log simply omit them). Forwarded into the screenshot frame
@@ -1471,7 +1485,27 @@ export async function runComputerAgentSession(
       inputProven: false,
       frontmostChanges: 0,
       probeFrameReplays: 0,
+      // Ticket cc8f290b: DELIVERED vs CAPTURED. `frames` counts captures; these
+      // count the vision requests that actually carried an image part, so a
+      // run whose every request went out blind is visible from the envelope.
+      visionCalls: 0,
+      visionCallsWithImage: 0,
     };
+    // Ticket cc8f290b — INPUT ATTEMPT ACCOUNTING. The envelope has always been
+    // able to say the device's CAPABILITY (`prelogin_input`); it could not say
+    // what happened to THIS run's input actions, which is the ambiguity that let
+    // a sub-agent's fabricated Terminal output look plausible. These two counts
+    // are measured at the only two places an input action can end: dispatched to
+    // the device, or refused by the observe-only gate before dispatch.
+    let inputDispatched = 0;
+    let inputRefused = 0;
+    // Ticket cc8f290b (adversarial review B1): WHY the gate was armed. Both
+    // causes refuse at the same site, but they mean opposite things and expire
+    // differently — an owner-presence refusal lifts when the owner stops
+    // typing; a camera-only session refuses input for its whole life by
+    // construction. Reporting the owner as the cause of a camera-only refusal
+    // would send a lane to wait out a gate that never lifts.
+    let observeGateCause: ObserveGateCause = input.inputMode === "observe" ? "camera_only" : "owner_active";
     const noteGeometry = (o: ComputerObservation) => {
       if (o.imageWidth && o.imageHeight) counters.frameGeometry = `${o.imageWidth}×${o.imageHeight}`;
       const g = obsGeometry(o);
@@ -1645,6 +1679,9 @@ export async function runComputerAgentSession(
     if (presence0.active) {
       if (input.machineTriggered === true && !observeOnly) {
         observeOnly = true;
+        // Ticket cc8f290b: the gate is armed because the OWNER is present —
+        // this refusal lapses on its own once they stop using the machine.
+        observeGateCause = "owner_active";
         presenceGated = true;
         instructions = composeInstructions(true);
         presenceNote = `\n\nOWNER ACTIVE — CAMERA-ONLY: the owner appears to be using this ${selection.platform === 'windows' ? 'PC' : 'Mac'} right now (${presence0.reason}). This machine-triggered run may only LOOK (screenshot) — every input action is refused. Report what you see; do not plan interaction.`;
@@ -1686,6 +1723,11 @@ export async function runComputerAgentSession(
 
         let result;
         try {
+          // Ticket cc8f290b: count DELIVERED alongside CAPTURED. Every vision
+          // request is built here, so this is the one place the two numbers can
+          // be compared — the defect was that nothing ever did.
+          counters.visionCalls = (counters.visionCalls ?? 0) + 1;
+          if (carriesImage(inputItems)) counters.visionCallsWithImage = (counters.visionCallsWithImage ?? 0) + 1;
           result = await visionChat({
             instructions,
             input: inputItems,
@@ -1927,6 +1969,11 @@ export async function runComputerAgentSession(
           // output so it sees a hard capability limit, exactly like the
           // degeneration guard above.
           if (observeOnly && OBSERVE_REFUSED_ACTIONS.has(action.name)) {
+            // Ticket cc8f290b: an input action that dies HERE never reached the
+            // device. Counting it is what lets the envelope say "refused by the
+            // owner-active gate" instead of leaving a lane to guess between a
+            // policy refusal and dead input capability.
+            inputRefused += 1;
             logger.warn(
               `computer loop: refused ${action.name} in observe-only session (step ${steps}) — input action never dispatched (ticket 8fe9429c)`,
             );
@@ -1983,6 +2030,11 @@ export async function runComputerAgentSession(
             action.name === "paste" ||
             action.name === "scroll";
           const prevFrontmost = lastFrontmost;
+          // Ticket cc8f290b: this action IS about to reach the device. Counted
+          // with the SAME vocabulary the observe-only gate refuses with, so the
+          // envelope's "refused / dispatched" pair is measured at the only two
+          // exits an input action has.
+          if (OBSERVE_REFUSED_ACTIONS.has(action.name)) inputDispatched += 1;
           const obs = stampFrame(await driver.execute(action));
           lastDispatch = {
             actionName: action.name,
@@ -2009,6 +2061,9 @@ export async function runComputerAgentSession(
             const p = ownerPresence(obs);
             if (p.active) {
               observeOnly = true;
+              // Ticket cc8f290b: mid-run owner presence arms the gate for the
+              // same expiring reason as the start-of-run case.
+              observeGateCause = "owner_active";
               instructions = composeInstructions(true);
               ownerPresenceResult = { active: true, reason: p.reason, gated: true };
               presenceGateWarning =
@@ -2706,18 +2761,49 @@ export async function runComputerAgentSession(
     // Ran out of steps / hit the deadline without an answer → force a wrap-up.
     if (!finalText) {
       try {
+        // ── Ticket cc8f290b: THE WRAP-UP MUST CARRY THE CURRENT FRAME ───────
+        // THE DEFECT. This call used to read:
+        //     stripOlderImages(inputItems);
+        //     inputItems.push({ … "Summarize concretely what you did and saw" … });
+        //     await visionChat({ input: inputItems, … });
+        // `stripOlderImages` rewrites EVERY user-role `input_image` part into
+        // EARLIER_FRAME_PLACEHOLDER text — including the newest one — so the
+        // request carried zero image parts while asking the model to describe
+        // what it SAW. On a run that hit the step cap or the deadline that call
+        // produces the final answer, so the answer was written blind; the
+        // envelope still reported `frames: 5` / `frames: 9` because captures are
+        // counted at `stampFrame`, never compared against deliveries. That is
+        // exactly the reported symptom: harness measurements in, no image
+        // content, not a single window described.
+        //
+        // THE FIX: strip the HISTORY (still correct — image payloads dominate
+        // the request and the model grounds on the CURRENT screen) and then
+        // re-attach the newest capture, so the wrap-up sees the screen it is
+        // asked about. The placeholder's own words — "the CURRENT frame is
+        // attached below" — become true again.
         stripOlderImages(inputItems);
+        const wrapFrame = lastShotB64;
+        const wrapGeometry = counters.frameGeometry || "";
         inputItems.push({
           role: "user",
           content: [
-            // Wrap-up re-quote rides the same never-silent rule (24afad95):
-            // 16K cap + explicit marker when exceeded.
             {
               type: "input_text",
-              text: `Answer the ORIGINAL task now: "${taskLine}". Summarize concretely what you did and saw, and anything left for the user. Do NOT narrate next steps.`,
+              // Ticket cc8f290b: never ask "what did you see" over a request
+              // that carries no picture. The instruction lives in the pure leaf
+              // so BOTH branches are provable by running them (a hand-retyped
+              // template can drift from its test — the final-frame-claim.ts
+              // lesson).
+              text: wrapUpInstruction({ taskLine, frameGeometry: wrapGeometry, hasFrame: !!wrapFrame }),
             },
+            // Attached BELOW the text, matching userImageMessage's part order.
+            ...(wrapFrame
+              ? [{ type: "input_image" as const, image_url: `data:image/jpeg;base64,${wrapFrame}` }]
+              : []),
           ],
         });
+        counters.visionCalls = (counters.visionCalls ?? 0) + 1;
+        if (carriesImage(inputItems)) counters.visionCallsWithImage = (counters.visionCallsWithImage ?? 0) + 1;
         const wrap = await visionChat({
           instructions,
           input: inputItems,
@@ -2831,6 +2917,11 @@ export async function runComputerAgentSession(
       ...(ownerPresenceResult.active || ownerPresenceResult.gated ? { ownerPresence: ownerPresenceResult } : {}),
       // cu-diag fix #3: harness-measured counters for the tool-result header.
       harness: counters,
+      // Ticket cc8f290b: what happened to THIS RUN's input, measured by the
+      // harness at the only two exits an input action has. Kept apart from
+      // `prelogin` (a per-DEVICE capability fact) because conflating the two is
+      // precisely what let a fabricated Terminal output look plausible.
+      input: inputVerdict({ dispatched: inputDispatched, refused: inputRefused, inputProven, frontmostChanges: counters.frontmostChanges }),
       // Ticket a7f604ab: the session's frame provenance summary, so a caller
       // that never saw an intermediate event can still machine-prove what the
       // frames were. Frames lost to a probe rewind are counted (never silently

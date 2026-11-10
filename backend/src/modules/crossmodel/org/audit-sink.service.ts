@@ -63,6 +63,8 @@ export const AUDIT_SINK_KEY_ENV = 'AUDIT_SINK_SECRET_KEY';
 export const AUDIT_SINK_ALLOW_PRIVATE_ENV = 'AUDIT_SINK_ALLOW_PRIVATE';
 /** Master switch: '0'/'false' stops the dispatcher from sending at all. */
 export const AUDIT_SINK_ENABLED_ENV = 'AUDIT_SINK_ENABLED';
+/** Kill switch for the durable-cron dispatch pass ('1' = skip the pass entirely). */
+export const AUDIT_SINK_DISPATCH_DISABLED_ENV = 'AUDIT_SINK_DISPATCH_DISABLED';
 
 /**
  * Attempt schedule, in seconds. 6 attempts ≈ 8 hours of trying, which covers a
@@ -485,6 +487,27 @@ export async function dispatchAuditDeliveries(options?: {
 }
 
 // ── Dispatcher loop ─────────────────────────────────────────────────────────
+
+/**
+ * The DURABLE-CRON entry point for audit SIEM delivery (todo 63514e72).
+ *
+ * `worker.ts` registers this as cron job `audit-sink-dispatch`; it lives HERE so
+ * the behaviour a deployed worker actually performs is unit-testable without
+ * importing the whole worker process (whose module tree needs ~30 mocks). The
+ * 2026-11-10 prod-path bug was precisely a wiring gap — the job existed in
+ * worker.ts, the compose file started no worker, and every event enqueued
+ * undelivered — so the delivery arm is proven against a real loopback receiver
+ * in audit-sink-prod-path.63514e72.test.ts.
+ *
+ * Returns the ≤200-char cron_jobs.lastStatus summary (undefined when idle): an
+ * unconfigured instance must not write a status line every 30 s forever.
+ */
+export async function runAuditSinkDispatchOnce(env: NodeJS.ProcessEnv = process.env): Promise<void | string> {
+  if ((env[AUDIT_SINK_DISPATCH_DISABLED_ENV] ?? '') === '1') return; // kill-switch
+  const result = await dispatchAuditDeliveries({ env });
+  if (result.scanned === 0) return;
+  return `scanned=${result.scanned} delivered=${result.delivered} failed=${result.failed}`;
+}
 
 let dispatcherTimer: NodeJS.Timeout | null = null;
 const DISPATCH_INTERVAL_MS = 30_000;

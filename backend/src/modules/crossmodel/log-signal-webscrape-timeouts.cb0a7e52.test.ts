@@ -201,10 +201,16 @@ describe('log-signal family cb0a7e52/6da0db0a/0c9d23e2/acacd214 — designed tie
     expect(await tryDirectBrightData('scrape_as_markdown', { url: 'https://slow.example.com/x' })).toBeNull();
     // ONE request, ONE warn — the exact catch-all line the fingerprint normalizes
     // (note the double space: `${err.response?.status || ''} ${err.message}` with
-    // no HTTP status on a client-side timeout). The 60000 IS the code's own
-    // DEFAULT_TIMEOUT_MS as the axios config it sends (not an authored string).
+    // no HTTP status on a client-side timeout).
+    // c58d3cdd (2026-11-10): the DEFAULT scrape attempt ceiling is now 12 s, not
+    // 60 s — WEB_DIRECT_SCRAPE_TIMEOUT_MS caps it so the hedged gateway can win
+    // inside mcp-search's wall. The axios config used to be the raw
+    // DEFAULT_TIMEOUT_MS (60_000); it is now the capped value. An EXPLICIT
+    // caller override still bypasses the cap (pinned separately in
+    // brightdata-direct.test.ts). The 60000 in the message below is the
+    // simulated provider error's own text, unaffected by this cap.
     expect(mockPost).toHaveBeenCalledTimes(1);
-    expect(mockPost.mock.calls[0][2]).toMatchObject({ timeout: 60_000 });
+    expect(mockPost.mock.calls[0][2]).toMatchObject({ timeout: 12_000 });
     expect(logger.warn).toHaveBeenCalledWith(
       'BrightData direct: scrape_as_markdown failed:  timeout of 60000ms exceeded',
       expect.objectContaining({ source: 'brightdata-direct', tool: 'scrape_as_markdown' }),

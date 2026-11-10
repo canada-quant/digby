@@ -262,6 +262,63 @@ else
   check "§8 carries >= 14 redact rules (found ${nred:-0})" "0" "1"
 fi
 
+# ── H. THE ALB EIP CLASS (ticket c32c3f4b, second exposure wave) ────────────
+# The first fix closed the DOMAIN/name classes and still shipped the shared app
+# ALB's two live Elastic IPs: docs/MCP_GATEWAY.md printed `mcp.digby.ai → the
+# ALB (two addresses)` and the `alb-name` redact rewrote the hostname to
+# `example-alb` while both addresses sat unchanged on the next line. The result
+# read as scrubbed BECAUSE the placeholder was there. No forbid class listed the
+# addresses, so the fail-closed gate could not fire.
+#
+# This leg pins the ADDRESS SHAPE, not just today's two values: a future re-cut
+# that names the ALB by a NEW EIP must still be caught by the deny list, and the
+# prevent-the-class-from-silently-disappearing half is leg H3.
+echo "-- H the shared-ALB / fleet-host EIP class"
+# Assembled at run time, exactly like every specimen above: this file SHIPS in
+# the public tree, so a literal here would re-publish the addresses the incident
+# is about and would be the one file still leaking after the fix.
+ALB_EIP_A="16.""52"".""248"".""197"
+ALB_EIP_B="16.""55"".""57"".""136"
+FLEET_EIP="89.""124"".""36"".""202"
+h=0
+for val in "$ALB_EIP_A" "$ALB_EIP_B" "$FLEET_EIP"; do
+  h=$((h+1))
+  mk_repo "$SBX/h$h"
+  # The exact shape that leaked: a scrubbed hostname with the raw addresses
+  # immediately beneath it, so the block LOOKS sanitised.
+  plant "$SBX/h$h" docs/GW.md "mcp host -> example-alb.ca-central-1.elb.amazonaws.com
+               ($val, $ALB_EIP_B)"
+  rc=$(export_tree "$SBX/h$h" "$SBX/out-h$h")
+  check "ALB-EIP export #$h clean" "0" "$rc"
+  check "ALB-EIP specimen #$h ABSENT from the exported tree" "0" "$(count_token "$SBX/out-h$h" "$val")"
+done
+# The placeholder that redaction writes must be present, proving the rule
+# actually fired (an ABSENT-only assertion also passes on an empty export).
+grep -qaE "203\.0\.113\.2[67]" "$SBX/out-h1/docs/GW.md" 2>/dev/null \
+  && check "ALB-EIP replaced with the RFC 5737 placeholder" "0" "0" \
+  || check "ALB-EIP replaced with the RFC 5737 placeholder" "0" "1"
+
+# ── H3. the class is REGISTERED in the policy (anti-silent-deletion) ───────
+# Same reasoning as leg G: deleting the rules and the legs that fail would look
+# green. Assert the registration directly.
+echo "-- H3 the ALB-EIP forbid class is still registered"
+for lab in alb-eip fleet-host-eip; do
+  grep -qE "^forbid\s+${lab}\s" "$RULES" \
+    && check "forbid class '${lab}' registered" "0" "0" \
+    || check "forbid class '${lab}' registered" "0" "1"
+done
+# And a REDACT beside it: forbid-only aborts the export instead of sanitising.
+# Assert by the REPLACEMENT value, not by the specimen's spelling — the first
+# draft of this leg grepped the literal with single backslashes and went red the
+# moment the rule was corrected to tolerate the escaped spelling (`\\?\.`). A
+# test that pins the old spelling punishes the fix.
+n_alb_redact=$(grep -cE '^redact.*\s203\.0\.113\.2[67]$' "$RULES" || true)
+if [ "${n_alb_redact:-0}" -ge 2 ]; then
+  check "ALB EIPs carry redact rules (found ${n_alb_redact}, not gate-only)" "0" "0"
+else
+  check "ALB EIPs carry redact rules (found ${n_alb_redact:-0}, not gate-only)" "0" "1"
+fi
+
 echo
 echo "internal-infra-denylist.test.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1

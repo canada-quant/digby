@@ -474,7 +474,11 @@ describe('budgets + facts', () => {
     // duplicate owner card asked for values already supplied). Compressed once before
     // pinning (364 → 310 chars, at its semantic floor); measured worst case 17,772
     // (core budget 17,958 unchanged — it already holds; the floor moves to 17,792).
-    expect(coreMeasured).toBeLessThan(17_772 + 20);
+    // 2026-11-09 (ticket d8ba75f4): rule evidence.capped-listing joined the evidence section
+    // (a litigation-pulse routine read a 10-row page of a ~201-match search as "workspace quiet
+    // / zero new emails"; a source-scoped re-read contradicted it outright). Measured 17,788 → 18,196
+    // (+408, the landed bullet line); the floor pin moves with the measurement (18,196 + 20).
+    expect(coreMeasured).toBeLessThan(18_196 + 20);
 
     expect(roleMeasured).toBeLessThan(28_000);
   });

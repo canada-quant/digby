@@ -182,6 +182,14 @@ describe("24afad95 — a ~4KB computer_task task arrives INTACT (replay of the 2
     expect(src).toMatch(/TASK_TEXT_CHAR_CAP = 16_000/);
     expect(src).toMatch(/\[TASK TRUNCATED at \$\{TASK_TEXT_CHAR_CAP\} chars/); // the never-silent marker
     // The wrap-up re-quote rides the same capped+marked text (no second clip).
-    expect(src).toMatch(/Answer the ORIGINAL task now: "\$\{taskLine\}"/);
+    // cc8f290b moved the instruction into the pure `wrapUpInstruction` leaf so
+    // the blind/no-frame branches became provable by running them; the
+    // GUARANTEE is unchanged and is pinned at BOTH ends — the loop still hands
+    // its capped+marked `taskLine` over verbatim, and the leaf still quotes that
+    // same variable (never a second clip of the raw message).
+    expect(src).toMatch(/wrapUpInstruction\(\{\s*taskLine,/);
+    const leaf = fs.readFileSync(path.join(__dirname, "input-verdict.ts"), "utf8");
+    expect(leaf).toMatch(/Answer the ORIGINAL task now: "\$\{args\.taskLine\}"/);
+    expect(leaf).not.toMatch(/\.slice\(/); // no cap lives in the leaf — one cap, upstream
   });
 });

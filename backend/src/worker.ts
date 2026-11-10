@@ -392,13 +392,12 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       return `pruned=${result.deleted} orgs=${result.organizations}`;
     },
     'audit-sink-dispatch': async () => {
-      if (process.env.AUDIT_SINK_DISPATCH_DISABLED === '1') return; // kill-switch
-      const { dispatchAuditDeliveries } = await import('./modules/crossmodel/org/audit-sink.service');
-      const result = await dispatchAuditDeliveries();
-      // Silent when there is nothing to do: an unconfigured instance must not
-      // write a status line every 30 s forever.
-      if (result.scanned === 0) return;
-      return `scanned=${result.scanned} delivered=${result.delivered} failed=${result.failed}`;
+      // todo 63514e72: the pass itself lives in audit-sink.service so the exact
+      // behaviour this cron performs is unit-testable (audit-sink-prod-path
+      // test) without booting the whole worker process. Keep the kill switch
+      // and the idle-silence rule INSIDE that seam, never duplicated here.
+      const { runAuditSinkDispatchOnce } = await import('./modules/crossmodel/org/audit-sink.service');
+      return runAuditSinkDispatchOnce();
     },
     'premise-check': async () => {
       if (process.env.PREMISE_CHECK_DISABLED === '1') return; // kill-switch (PROJECT_DIGEST_DISABLED pattern; the service re-checks it too)

@@ -41,6 +41,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { toast } from 'sonner';
 import { markdownTableComponents } from '@/components/ui/custom/prompt/markdown-table';
+import { MermaidDiagram } from '@/components/ui/custom/prompt/mermaid-diagram';
 
 // ─── Canvas Markdown Renderer ─────────────────────────────────────────────────
 // Mirrors the chat MarkdownContent component: shared markdown tables, styled
@@ -427,19 +428,24 @@ function CanvasEditor({
 
         {/* CODE / MERMAID: code view OR edit textarea */}
         {(canvas.type === 'code' || canvas.type === 'mermaid') && (
-          isEditing ? editBody : (
+          isEditing ? editBody : canvas.type === 'mermaid' ? (
+            /* MERMAID — rendered in-app (feedback ticket 3d674f10). Before this
+               the preview printed the raw source and told the reader to paste it
+               at mermaid.live; the diagram now draws here and the source stays
+               behind the renderer's own "View source" toggle. */
+            <div className="h-full flex flex-col">
+              <ScrollArea className="flex-1">
+                <MermaidDiagram code={stripCodeFences(canvas.content)} bare />
+              </ScrollArea>
+              {readOnly && (
+                <p className="flex-shrink-0 border-t border-line px-4 py-2 text-[12px] text-ink-3">
+                  Read-only{canvas.language ? ` · ${canvas.language}` : ''}
+                </p>
+              )}
+            </div>
+          ) : (
             <ScrollArea className="h-full">
               <div className="p-4 sm:p-5">
-                {canvas.type === 'mermaid' && (
-                  <p className="text-[12.5px] text-ink-3 mb-3 flex items-center gap-1.5 flex-wrap">
-                    <GitBranch className="size-3 flex-shrink-0" />
-                    Copy this diagram code and paste it at{' '}
-                    <a href="https://mermaid.live" target="_blank" rel="noopener noreferrer" className="text-ink underline decoration-line-2 underline-offset-[3px]">
-                      mermaid.live
-                    </a>{' '}
-                    to render it.
-                  </p>
-                )}
                 {readOnly && (
                   <p className="mb-3 text-[12px] text-ink-3">Read-only{canvas.language ? ` · ${canvas.language}` : ''}</p>
                 )}

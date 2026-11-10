@@ -85,7 +85,7 @@ import { join } from 'path';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import redisClient from '../../../config/redis';
-import { isDockerAvailable, SANDBOX_HOMES_ROOT, containerMountDestinations } from './container.service';
+import { isDockerAvailable, SANDBOX_HOMES_ROOT, containerMountDestinations, isUnstartableContainerError, dockerFailureReason } from './container.service';
 import { CODING_WORKSPACE_ROOT } from './workspace.service';
 import {
   perUserSubtreeAppliesTo, perUserSubtreeSetting, listSubtreeKeysSync, ensureUserSubtreeSync,
@@ -1310,12 +1310,31 @@ export async function ensureUserDevContainer(userId: string): Promise<string | n
       exists = false;
     }
     if (exists) {
-      await docker(['start', name]);
-      await ensureDevMemoryCeiling(name); // live-grow legacy containers (db25c401)
-      await markDevGitSafe(name);
-      await ensureSessionUser(name);
-      healthyMemo.set(userId, Date.now());
-      return name;
+      try {
+        await docker(['start', name]);
+        await ensureDevMemoryCeiling(name); // live-grow legacy containers (db25c401)
+        await markDevGitSafe(name);
+        await ensureSessionUser(name);
+        healthyMemo.set(userId, Date.now());
+        return name;
+      } catch (startErr: any) {
+        // SELF-HEAL (ticket c715e8c2). This is the path that wedged a real
+        // user's shared container for hours: Docker's "is marked for removal
+        // and cannot be started" is PERMANENT for `start`, and the old code let
+        // it escape to the outer catch, which just logged and returned null —
+        // leaving the condemned object in place so every later run re-entered
+        // the SAME dead name (prod digby-dev-83e4fbf9-e18 at 19:58Z, 21:00Z and
+        // 23:26Z). Remove the condemned object and fall through to a fresh
+        // create; the workspace lives on the volume, so nothing durable is lost.
+        // Every OTHER start error re-throws to the outer catch unchanged — a
+        // daemon blip must never destroy a container that may still be good.
+        const reason = String(startErr?.stderr || startErr?.message || '');
+        if (!isUnstartableContainerError(reason)) throw startErr;
+        logger.warn(`dev-container: ${name} is un-startable (${dockerFailureReason(startErr)}) — removing the condemned object and re-provisioning`);
+        healthyMemo.delete(userId);
+        await docker(['rm', '-f', name]).catch(() => {});
+        exists = false; // fall through to the create path below
+      }
     }
 
     const authKey = await getCredentialValueDecrypted(userId, 'tailscale', 'TS_AUTHKEY');

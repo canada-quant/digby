@@ -43,10 +43,11 @@ import { LOOP_METRIC_KINDS, recordLoopMetric } from './loop-metrics.service';
 import { agentSendHeader, isAgentSendHeader, ownerDispatchEligible, ownerDispatchHeader } from './agent-send-header';
 import {
   AGENT_SEND_FANOUT_WINDOW_SEC,
-  agentFanoutBucket,
+  agentFanoutCutoffScore,
   agentFanoutMaxTargets,
   agentFanoutObserveDisabled,
   agentFanoutSourceKey,
+  agentFanoutSourcePooled,
   agentFanoutTripKey,
   agentFanoutTripped,
   agentFanoutWindowKey,
@@ -686,37 +687,45 @@ async function observeAgentSendFanout(opts: {
     // Redis is imported dynamically: config/redis validates env at import and
     // process.exit(1)s in a bare Jest worker (config/redis.ts's own note).
     const redis = (await import('../../../config/redis')).default;
-    // FIXED window bucket, not a sliding TTL: expiring on every send would push
-    // the TTL out continuously, so while a source stayed active the set never
-    // died and targets added hours earlier still counted — the window silently
-    // became "600s since this source last sent" and the row's own `windowSec`
-    // would mis-state what it measured. Each bucket is a separate key that ages
-    // out on its own, so a slow 80-minute sweep no longer reads as 9 targets in
-    // 10 minutes and a steady roster sender files one honest row per window
-    // instead of re-tripping forever.
-    const bucket = agentFanoutBucket();
-    const winKey = agentFanoutWindowKey(sourceKey, bucket);
-    await redis.sAdd(winKey, String(opts.targetChatId));
-    // A little slack past the window so a bucket key still resolves at its own
-    // edges; it can never outlive its bucket's relevance (a later send lands in
-    // a DIFFERENT key), so no immortal-counter class here.
+    // TRUE sliding window, not a sliding TTL and not a fixed bucket.
+    //  · A TTL pushed on every send never expires while the source is active, so
+    //    members from hours ago keep counting ("600s since last send").
+    //  · A fixed bucket (floor(now/window)) splits a sweep that straddles an edge:
+    //    measured against the incident's own shape it missed a 9-chat/12-min
+    //    sweep in 600/600 clock alignments and the reported 12-chat/12-min event
+    //    in 55% — the detector wrote NO row for the event it was built for.
+    // A score-trimmed sorted set has neither failure: trim everything older than
+    // now-window, then the cardinality IS "distinct targets in the trailing
+    // window" at this instant, independent of any clock edge.
+    const now = Date.now();
+    const winKey = agentFanoutWindowKey(sourceKey);
+    const cutoff = agentFanoutCutoffScore(now);
+    // Trim first so the count never includes stale members even if a later step
+    // fails; ZADD then refreshes this target's recency so an ongoing conversation
+    // with one lane stays a single member.
+    await redis.zRemRangeByScore(winKey, 0, cutoff);
+    await redis.zAdd(winKey, [{ score: now, value: String(opts.targetChatId) }]);
+    // Expiry is a GC backstop only (the trim above is what defines the window);
+    // it is refreshed per send, and harmless because the trim bounds the COUNT.
     await redis.expire(winKey, AGENT_SEND_FANOUT_WINDOW_SEC * 2);
-    const targets = Number(await redis.sCard(winKey)) || 0;
+    const targets = Number(await redis.zCard(winKey)) || 0;
     const cap = agentFanoutMaxTargets();
     if (!agentFanoutTripped(targets, cap)) return;
 
-    // ONE row per source per WINDOW (bucketed NX trip marker) — a 20-chat sweep
-    // must not emit 12 near-identical rows and drown the signal it reports.
-    const claimed = await redis.set(agentFanoutTripKey(sourceKey, bucket), '1', { NX: true, EX: AGENT_SEND_FANOUT_WINDOW_SEC * 2 });
+    // ONE row per source per window (NX trip marker) — a 20-chat sweep must not
+    // emit 12 near-identical rows and drown the signal it reports.
+    const claimed = await redis.set(agentFanoutTripKey(sourceKey), '1', { NX: true, EX: AGENT_SEND_FANOUT_WINDOW_SEC });
     if (claimed !== 'OK') return;
 
     // ids only, never message prose — the row must be readable without
     // re-exposing whatever a sweep was asking lanes to print.
-    const members: string[] = await redis.sMembers(winKey).catch(() => []);
-    const attributed = !!opts.sourceChatId;
+    const members: string[] = await redis.zRange(winKey, 0, -1).catch(() => []);
+    const attributed = !agentFanoutSourcePooled(opts.sourceChatId);
+    // userId rides the row so an UNATTRIBUTED sweep is still attributable to an
+    // account — without it the signal names neither sender nor owner.
     logger.warn(
-      `agent-send fan-out: source ${sourceKey} sent to ${targets} DISTINCT chats in ${AGENT_SEND_FANOUT_WINDOW_SEC}s (cap ${cap})${attributed ? '' : ' — sender UNATTRIBUTED (no source chat id on the send)'}`,
-      { source: 'agent-send-fanout', sourceKey, targets, cap, attributed },
+      `agent-send fan-out: source ${sourceKey} sent to ${targets} DISTINCT chats in ${AGENT_SEND_FANOUT_WINDOW_SEC}s (cap ${cap})${attributed ? '' : ' — sender UNATTRIBUTED (no source chat id; POOLED across this user\'s agent sends)'}`,
+      { source: 'agent-send-fanout', sourceKey, userId: opts.userId, targets, cap, attributed },
     );
     recordLoopMetric({
       kind: LOOP_METRIC_KINDS.AGENT_SEND_FANOUT_OBSERVE,
@@ -725,7 +734,9 @@ async function observeAgentSendFanout(opts: {
       unit: 'distinct_targets',
       meta: {
         sourceChatId: opts.sourceChatId ?? null,
+        userId: opts.userId,
         attributed,
+        pooled: !attributed,
         targets,
         cap,
         windowSec: AGENT_SEND_FANOUT_WINDOW_SEC,

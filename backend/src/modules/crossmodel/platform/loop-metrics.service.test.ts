@@ -569,6 +569,12 @@ describe('LOOP_METRIC_KINDS', () => {
       // was left to consume the cooperative Redis cancel key. meta =
       // { seam, leaseExpiredMs, requestedBy? }.
       STOP_ORPHAN_FINALIZED: 'stop_orphan_finalized',
+      // ticket a6fb3bbc (2026-11-10): the STALE-FINAL GUARD — a coding run's
+      // answer turn produced no fresh prose, so its earlier finalText would have
+      // been retained verbatim, while the run's OWN later receipts completed the
+      // work that text named as a pending next step. The harness note listing
+      // those outcome receipts now leads the persisted final.
+      STALE_FINAL_SUPERSEDED: 'stale_final_superseded',
       // Review 2026-09-13 issue 11: supervisor-first triage — answered by the
       // supervisor (answer_owner_question).
       OWNER_QUESTION_SUPERVISOR_ANSWERED: 'owner_question_supervisor_answered',

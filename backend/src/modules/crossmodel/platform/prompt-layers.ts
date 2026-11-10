@@ -135,7 +135,12 @@ export const LAYER_BUDGETS: Readonly<Record<PromptLayerId, number>> = {
   // during the zero-gap drain, so a shipped fix read as ABSENT four times). NO
   // re-pin: compressed to 193 chars so the EXISTING ceiling absorbs it — measured
   // worst case 17,461 < 17,958 (17,267 + 193 + 1 newline); +4% would be 18,160.
-  core: 17_958,
+  // 2026-11-09 (ticket d8ba75f4): rule evidence.capped-listing joined the evidence
+  // section (a litigation-pulse routine read a 10-row page of a ~201-match search as
+  // "workspace quiet / zero new emails"; a source-scoped re-read contradicted it outright).
+  // Measured 17,788 → 18,196 (+408, the landed bullet line). Budget = measured + 4%
+  // exact ceil (18,924); the floor pin in prompt-layers.test.ts moves to 18,216.
+  core: 18_924,
   // facts: 3,400 → 4,050 (backlog audit 2026-09-28): the FRAMEWORK BACKLOG line
   // (docs/FRAMEWORK_BACKLOG.md is the Fleet Supervisor's living backlog) joined
   // the supervisor-audience block — every-purpose-act render measured 3,893;

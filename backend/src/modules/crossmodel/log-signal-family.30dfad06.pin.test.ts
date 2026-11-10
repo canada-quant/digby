@@ -263,24 +263,33 @@ describe('30dfad06 — the BrightData direct 500 is a bounded failover record, n
     expect(terminal[0][1]?.logClass).toBeUndefined();
   });
 
-  it('the retry is BOUNDED at 3 attempts (no unbounded storm) and each retry is an INFO line, not a warn', async () => {
+  it('the retry is BOUNDED at 3 attempts (no unbounded storm) and each retry announcement is logExternal-tagged, so it stops filing', async () => {
     mockPost.mockRejectedValue(Object.assign(new Error('Request failed with status code 500'), { response: { status: 500, data: '' } }));
     const { tryDirectBrightData } = load();
     await tryDirectBrightData('scrape_as_markdown', { url: 'https://example.com' }, { remaining: 10 } as any);
 
     expect(mockPost).toHaveBeenCalledTimes(3);
-    // retries are logged at info ("transient … retrying") — only the terminal
-    // failure escalates, so one degraded scrape is ONE sweep row. Since the
-    // 2026-11-06 re-adjudication that terminal row is emitted via logExternal
-    // (logger.log, logClass:'external'), NOT logger.warn — the level is still
-    // 'warn', so it persists and stays visible; only the tier tag moved.
+    // retries are announced ONCE per attempt (attempts 1 and 2 only — the
+    // third attempt's failure is terminal). Ticket 73fc96b4: those
+    // announcements are logExternal (logClass:'external'), NOT logger.warn —
+    // the level is still 'warn' so they persist and stay visible, but
+    // isNonFaultLogRow() drops them from ticketing. Bounded by construction,
+    // so they can never storm; before this they filed a weekly ticket forever.
     const warnMsgs = (freshLogger().warn as jest.Mock).mock.calls.map((c: any[]) => String(c[0]));
-    const logMsgs = (freshLogger().log as jest.Mock).mock.calls.map((c: any[]) => String(c[0]?.message || ''));
+    const logRecs = (freshLogger().log as jest.Mock).mock.calls.map((c: any[]) => c[0] || {});
+    const logMsgs = logRecs.map((r: any) => String(r.message || ''));
     expect(warnMsgs.filter(m => m.includes('scrape_as_markdown failed'))).toHaveLength(0);
     expect(logMsgs.filter(m => m.includes('scrape_as_markdown failed'))).toHaveLength(1);
     // the retry lines are a DIFFERENT message shape, so they cannot masquerade
     // as the fingerprint row — and they carry their own tool tag.
-    expect(warnMsgs.filter(m => m.includes('transient 500'))).toHaveLength(2); // attempts 1 and 2 only
+    expect(warnMsgs.filter(m => m.includes('transient 500'))).toHaveLength(0); // no longer untagged warns
+    const retryRecs = logRecs.filter((r: any) => String(r.message || '').includes('transient 500'));
+    expect(retryRecs).toHaveLength(2); // attempts 1 and 2 only
+    for (const r of retryRecs) {
+      expect(r.level).toBe('warn');          // still persisted + visible
+      expect(r.logClass).toBe('external');   // but the sweep will not ticket it
+      expect(r.tool).toBe('bd-request-retry');
+    }
   });
 });
 

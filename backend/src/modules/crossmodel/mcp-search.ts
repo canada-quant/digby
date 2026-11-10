@@ -326,6 +326,48 @@ export function webHedgeMs(toolName: string): number {
   if (Number.isFinite(n) && n >= 0) return Math.floor(n);
   return toolName === 'scrape_as_markdown' ? WEB_HEDGE_SCRAPE_DEFAULT_MS : WEB_HEDGE_DEFAULT_MS;
 }
+
+/**
+ * HARD WALL for a hedged web call (ticket c58d3cdd, 2026-11-10).
+ *
+ * The hedge TRIGGER cannot bound a call, and neither can any single ceiling:
+ * a hedged scrape has TWO independent budgets that are each far past the
+ * user-facing bar, and capping one still leaves the other —
+ *   direct leg  (brightdata-direct.ts)  60 s per attempt × 1.5 = 90 s wall
+ *   gateway leg (this file)             search 90 s × 4 attempts
+ *                                       scrape 30 s × 2 attempts
+ * so a 12 s→6 s trigger change bought at most 6 s of a 90 s wait (~6.7 %).
+ * (Corrected 2026-11-10: this comment previously said "30 s × 2 ≈ 62 s" for
+ *  the gateway leg. That is the SCRAPE bound only — search_engine is
+ *  `timeoutMs :1144 = 90_000` and `maxRetries :994 = 4`, i.e. a far larger
+ *  budget, and the measured >20 s rows below are on the SEQUENTIAL fast-miss
+ *  path. A comment that understates the real budget by 3× is how the next
+ *  lane mis-sizes the lever.)
+ * Measured post-deploy (window ending 00:26:28Z, 15 hedged scrape calls):
+ * FOUR calls exceeded 20 s inside a SEVEN-minute span — 81421, 91137, 58315,
+ * 34672 ms — and the two worst rows carry `directMs: 60008,
+ * directClass:"timeout"`, i.e. the direct ceiling firing while the gateway
+ * then took ~91 s end-to-end.
+ *
+ * So this bounds the CALL rather than either leg: when neither tier has
+ * produced a useful answer within the wall, the call returns the tier's
+ * existing degraded contract (null) instead of keeping the user waiting.
+ *
+ * TRADE-OFF, stated plainly: a call that WOULD have been served at 25-90 s now
+ * returns nothing at 18 s. That is a deliberate latency-over-completeness
+ * choice for an interactive tool whose callers already handle null as the
+ * degraded class (gatewayTier does exactly this when its budget is exhausted).
+ * Kill switch: WEB_HEDGE_WALL_MS=0 restores the unbounded race byte-for-byte.
+ */
+export const WEB_HEDGE_WALL_DEFAULT_MS = 18_000;
+export function webHedgeWallMs(toolName: string): number {
+  if (!HEDGED_TOOLS.has(toolName)) return 0;
+  const v = String(process.env.WEB_HEDGE_DISABLED ?? '').trim().toLowerCase();
+  if (v === '1' || v === 'true' || v === 'on') return 0;
+  const n = Number(process.env.WEB_HEDGE_WALL_MS);
+  if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+  return WEB_HEDGE_WALL_DEFAULT_MS;
+}
 type DirectOutcome = { kind: 'ok'; value: string } | { kind: 'empty' } | { kind: 'deterministic'; err?: any } | { kind: 'error'; err: any };
 
 // ── Adaptive hedge for the DIRECT search tier (backlog audit PE-06, 2026-09-28) ──
@@ -773,7 +815,10 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
     const planMeta = { hedgeMs, adaptive: plan.adaptive, directMissRate: Number(plan.missRate.toFixed(3)), directWindow: plan.n, ...(plan.windowSource ? { windowSource: plan.windowSource } : {}) };
     let gatewayP: Promise<any> | null = null;
     const gateway = () => gatewayP ?? (gatewayP = gatewayTier(toolName, args, timeoutMsOverride, opts));
-    const finish = (direct: DirectOutcome, hedged: boolean): Promise<any> | any => {
+    // ONE wall value for the whole call: both the sequential fast-miss branch
+    // and the hedged race below are bounded by the same budget from t0.
+    const wallMs = webHedgeWallMs(toolName);
+    const finish = async (direct: DirectOutcome, hedged: boolean): Promise<any> => {
       const directMs = Date.now() - t0;
       if (direct.kind === 'ok') {
         recordWebFetchPath(toolName, { winner: 'direct', hedged, directOutcome: 'ok', directMs, ...planMeta }, directMs);
@@ -813,6 +858,37 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
       // Message text is UNCHANGED (fingerprint + existing greps keep matching).
       const missLine = `Digby Web Search: DIRECT ${toolName} returned nothing after ${directMs} ms (${directClass}) — ${hedged ? 'the hedged gateway call is already running' : 'trying the gateway'}`;
       if (hedged) logger.info(missLine); else logExternal(missLine, { source: 'web-search', tool: toolName });
+      // SEQUENTIAL FAST-MISS (ticket c58d3cdd, 2026-11-10): the direct tier
+      // answered nothing BEFORE the hedge trigger fired, so no wall was armed —
+      // and this awaited `gateway()` unbounded. Production proves that is the
+      // DOMINANT >20 s class, not the hedged race: rows at 62_475 ms and
+      // 56_703 ms, both `hedged:false, winner:"gateway", directMs:~7_200` on
+      // search_engine. The gateway budget waited on here is 90 s × 4 attempts
+      // for search (this file's :1144 / :994 — NOT the 30 s × 2 the old comment
+      // claimed), so it can never settle inside the bar. Bound it by the SAME
+      // wall; on expiry return the degraded (null) contract the hedged race
+      // already returns for its own wall.
+      if (wallMs > 0) {
+        const remaining = Math.max(0, wallMs - (Date.now() - t0));
+        const gw = await Promise.race([
+          gateway().then((v) => ({ src: 'gateway' as const, v })),
+          new Promise<{ src: 'wall' }>((res) => {
+            const t = setTimeout(() => res({ src: 'wall' as const }), remaining);
+            t.unref?.();
+          }),
+        ]);
+        if (gw.src === 'wall') {
+          const waitedMs = Date.now() - t0;
+          recordWebFetchPath(toolName, { winner: 'none', hedged, directOutcome: 'wall_timeout', directMs: waitedMs, wallMs, directClass, ...planMeta }, waitedMs);
+          logger.warn(
+            `Digby Web Search: sequential ${toolName} gateway await hit the ${wallMs} ms wall — returning the degraded (null) contract (ticket c58d3cdd)`,
+            { source: 'web-search', tool: toolName },
+          );
+          return null;
+        }
+        recordWebFetchPath(toolName, { winner: gw.v ? 'gateway' : 'none', hedged, directOutcome: 'empty', directMs, directClass, directStatus: directMiss?.status, ...ladderMeta(directMiss), ...planMeta }, Date.now() - t0);
+        return gw.v;
+      }
       return gateway().then((v) => {
         recordWebFetchPath(toolName, { winner: v ? 'gateway' : 'none', hedged, directOutcome: 'empty', directMs, directClass, directStatus: directMiss?.status, ...ladderMeta(directMiss), ...planMeta }, Date.now() - t0);
         return v;
@@ -828,10 +904,34 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
       const first = await Promise.race([directP, trigger]);
       if (first !== HEDGE) return finish(first as DirectOutcome, false);
       // Direct is slow — race it against the gateway; first useful answer wins.
-      const winner = await Promise.race([
-        directP.then((d) => ({ src: 'direct' as const, d })),
-        gateway().then((v) => ({ src: 'gateway' as const, v })),
-      ]);
+      // The WALL bounds the CALL (not either leg): see webHedgeWallMs above.
+      type HedgedWinner =
+        | { src: 'direct'; d: DirectOutcome }
+        | { src: 'gateway'; v: any }
+        | { src: 'wall' };
+      let wallTimer: NodeJS.Timeout | undefined;
+      const racers: Array<Promise<HedgedWinner>> = [
+        directP.then((d): HedgedWinner => ({ src: 'direct', d })),
+        gateway().then((v): HedgedWinner => ({ src: 'gateway', v })),
+      ];
+      if (wallMs > 0) {
+        const remaining = Math.max(0, wallMs - (Date.now() - t0));
+        racers.push(new Promise<HedgedWinner>((res) => {
+          wallTimer = setTimeout(() => res({ src: 'wall' }), remaining);
+          wallTimer.unref?.();
+        }));
+      }
+      const winner = await Promise.race(racers);
+      if (wallTimer) clearTimeout(wallTimer);
+      if (winner.src === 'wall') {
+        const waitedMs = Date.now() - t0;
+        recordWebFetchPath(toolName, { winner: 'none', hedged: true, directOutcome: 'wall_timeout', directMs: waitedMs, wallMs, ...planMeta }, waitedMs);
+        logger.warn(
+          `Digby Web Search: hedged ${toolName} hit the ${wallMs} ms wall with neither tier answered — returning the degraded (null) contract (ticket c58d3cdd)`,
+          { source: 'web-search', tool: toolName },
+        );
+        return null;
+      }
       if (winner.src === 'direct') return finish(winner.d, true);
       if (winner.v) {
         const waitMs = Date.now() - t0;
@@ -850,7 +950,29 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
         }).catch(() => {});
         return winner.v;
       }
-      // The gateway came back empty first — the direct call is the last hope.
+      // The gateway came back empty first — the direct call is the last hope,
+      // but it is STILL bounded by the same wall (ticket c58d3cdd): awaiting it
+      // unbounded is exactly the 60-90 s tail this wall exists to remove.
+      if (wallMs > 0) {
+        const remaining = Math.max(0, wallMs - (Date.now() - t0));
+        const late = await Promise.race([
+          directP.then((d) => ({ src: 'direct' as const, d })),
+          new Promise<{ src: 'wall' }>((res) => {
+            const t = setTimeout(() => res({ src: 'wall' as const }), remaining);
+            t.unref?.();
+          }),
+        ]);
+        if (late.src === 'wall') {
+          const waitedMs = Date.now() - t0;
+          recordWebFetchPath(toolName, { winner: 'none', hedged: true, directOutcome: 'wall_timeout', directMs: waitedMs, wallMs, ...planMeta }, waitedMs);
+          logger.warn(
+            `Digby Web Search: hedged ${toolName} — gateway answered empty and the direct tier passed the ${wallMs} ms wall; returning the degraded (null) contract (ticket c58d3cdd)`,
+            { source: 'web-search', tool: toolName },
+          );
+          return null;
+        }
+        return finish(late.d, true);
+      }
       return finish(await directP, true);
     }
     return finish(await directP, false);

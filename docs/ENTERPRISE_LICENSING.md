@@ -74,22 +74,26 @@ Two ways, in order of preference:
    > **and** the worker of `docker-compose.selfhost.yml`,
    > `docker-compose.selfhost.published.yml` and `docker-compose.airgap.yml` —
    > as do `AUDIT_SINK_URL` / `AUDIT_SINK_SECRET` / `AUDIT_SINK_SECRET_KEY` /
-   > `AUDIT_SINK_ALLOW_PRIVATE`.
+   > `AUDIT_SINK_ALLOW_PRIVATE`. `docker-compose.app.yml` (the blue-green
+   > production path) forwards all five to its backend **and** worker too.
    >
    > A production operator may also run the emergency-fallback stack
    > (`docker-compose.prod.yml`), which is not part of the self-host
-   > distribution shipped here. It forwards the five to its **backend** only —
-   > that file defines no `worker` service at all — so on that path the
-   > **licence anchor** takes effect (it is read in-process in
-   > `licence.token.ts`) but the audit-sink **dispatcher** does not: it is a
-   > cron job registered in `worker.ts`, and that backend has no `command:`
-   > override, so events enqueue and are never delivered.
+   > distribution shipped here. It forwards the five to its **backend** and its
+   > **worker**, and since **2026-11-10** it defines a `worker` service at all
+   > (`command: ["node","dist/worker.js"]`, `CODING_WORKER_CONCURRENCY=0` — a
+   > CRON-ONLY worker that serves the Postgres-leased cron tier and never claims
+   > an agent run). Before that fix the file had no worker: the licence anchor
+   > took effect there but the audit-sink **dispatcher** — a cron job registered
+   > in `worker.ts` and served only by `dist/worker.js` — never ran, so events
+   > enqueued and were never delivered.
    >
-   > Use a compose file that defines a **worker** (`docker-compose.selfhost.yml`,
-   > `docker-compose.selfhost.published.yml` or `docker-compose.airgap.yml`) when
-   > you need live SIEM export: the audit-sink **dispatcher** is a cron job
-   > registered in `worker.ts`, so a stack whose backend has no `command:`
-   > override will enqueue events that are never delivered. On a
+   > The general rule that bug taught: the audit-sink **dispatcher** is a cron
+   > job registered in `worker.ts`, not a route or a boot hook. A stack whose
+   > backend has no `command:` override and that starts no worker will enqueue
+   > events that are never delivered, no matter how many env values it
+   > forwards. Use a compose file that defines a **worker** when you need live
+   > SIEM export. On a
    > **Helm** install the equivalent is the operator `.env` Secret consumed by
    > `envFrom` on all three Deployments, with `backend.extraEnv` for a one-off
    > override. If you are on a build older than that fix, only option 1 (bake

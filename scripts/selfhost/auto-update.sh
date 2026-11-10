@@ -14,8 +14,34 @@
 # Env knobs:
 #   DIGBY_REPO_DIR         repo checkout on the host      (default: /opt/digby)
 #   DIGBY_BRANCH           branch to track                (default: main)
+#   DIGBY_INSTANCE         deployment kind                (default: prod)
 #   DIGBY_COMPOSE_PROFILES compose profiles, comma-sep    (default: none; e.g. "mcp,tools")
 #   DIGBY_UPDATE_FORCE=1   hard-reset a dirty checkout to origin instead of bailing
+#
+# ── ISOLATION BOUNDARY (ticket c75b5f34 / todo 844d1c7d) ──────────────────────
+# This script is the ONLY path by which a self-hosted/Edge box advances its own
+# source. Before this guard it advanced along `origin` + `main` UNCONDITIONALLY,
+# so an Edge whose `origin` was the production repo silently tracked PRODUCTION
+# MAIN: every merge to prod main rebuilt the customer's instance, and the box's
+# schema/features moved with a repo it does not own. That is the coupling this
+# guard severs.
+#
+# Production (DIGBY_INSTANCE unset/empty/'prod') keeps the historical behaviour
+# unchanged — every pre-existing deployment is unaffected.
+#
+# A NON-prod instance ('selfhost' / 'edge' / anything else) must track ITS OWN
+# branch/fork: if the checkout's `origin` resolves to the production repo, the
+# update REFUSES (exit 3) instead of fast-forwarding into production's history.
+# There is no production fallback by design, matching instance-targets.ts, the
+# red-window guard and digby-backup.sh. Normalization is case-insensitive and
+# strips the URL wrapper / `.git` / trailing slash, because the GitHub API
+# resolves `example-org/crossmodel` to the production repo (a case-sensitive
+# literal match was a real bypass, already recorded in the red-window guard).
+#
+# Remedy (operator, on the box): point `origin` at the instance's own fork and
+# set DIGBY_BRANCH to its branch —
+#   sudo DIGBY_REMOTE=ssh://git@github.com/<org>/<fork>.git \
+#        DIGBY_REPO_DIR=/opt/digby ./scripts/selfhost/provision-update-checkout.sh
 #
 # SOURCE REVISION (ticket b37bf85f). This script is the sanctioned update path,
 # so it is the one place that KNOWS which commit the build is about to read: it
@@ -32,9 +58,57 @@ BRANCH="${DIGBY_BRANCH:-main}"
 COMPOSE_FILE="docker-compose.selfhost.yml"
 PROFILES="${DIGBY_COMPOSE_PROFILES:-}"
 
+# The production repo — the single target a non-prod instance must never track.
+# Mirrors PROD_REPO in backend/src/modules/crossmodel/platform/instance-targets.ts.
+PROD_REPO_SLUG="example-org/crossmodel"
+INSTANCE_KIND="${DIGBY_INSTANCE:-prod}"
+
 log() { echo "[digby-auto-update $(date -Is)] $*"; }
 
 cd "$REPO_DIR"
+
+# ── ISOLATION BOUNDARY (ticket c75b5f34 / todo 844d1c7d) ─────────────────────
+# Runs BEFORE the fetch, so a misconfigured Edge never even gets production's
+# objects into its object store. Production keeps the historical behaviour.
+if [ "$INSTANCE_KIND" != "prod" ]; then
+  # Normalize like normalizeGithubRepoTarget: lowercase, strip the URL wrapper,
+  # `.git` and trailing slash. `example-org/crossmodel` resolves to the
+  # PRODUCTION repo on GitHub, so a case-sensitive literal match is a bypass.
+  origin_url="$(git remote get-url origin 2>/dev/null || true)"
+  # Strip credentials, the scheme (https://, ssh://, git://…), the scp-like
+  # `git@github.com:` and `git@github.com/` forms, a `.git` suffix and trailing
+  # slashes. ORDER MATTERS (review D3): the credential strip must come FIRST.
+  # `https://x-access-token:ghs_…@github.com/example-org/crossmodel` otherwise
+  # normalizes to `x-access-token:ghs_…@github.com/example-org/crossmodel`, which
+  # matches neither the slug nor the old host-prefixed compare — a BYPASS that
+  # let a deploy-token URL through the guard. Any URL shape with userinfo
+  # (`user:token@`, `token@`) is now reduced to its host/path before comparison.
+  origin_norm="$(printf '%s' "$origin_url" \
+    | sed -E 's#^([a-z][a-z0-9+.-]*://)?[^/@]*@#\1#' \
+    | tr '[:upper:]' '[:lower:]' \
+    | sed -E 's#^[a-z][a-z0-9+.-]*://##; s#^git@github\.com[:/]#github.com/#; s#^github\.com[:/]#github.com/#; s#\.git/?$##; s#/*$##')"
+  # Compare on the SLUG (host prefix stripped) so a bare `owner/repo` spelling —
+  # which is what a local `insteadOf` mapping or a hand-set remote can yield —
+  # cannot slip past a host-only comparison.
+  origin_slug="$(printf '%s' "$origin_norm" | sed -E 's#^github\.com/##')"
+  if [ -z "$origin_slug" ]; then
+    log "ERROR: ISOLATION BOUNDARY — DIGBY_INSTANCE=${INSTANCE_KIND} has no resolvable 'origin' remote in ${REPO_DIR}."
+    log "       Refusing to update: there is no production fallback by design (ticket c75b5f34)."
+    log "       Fix: provision a checkout of THIS instance's own fork — see scripts/selfhost/provision-update-checkout.sh"
+    exit 3
+  fi
+  if [ "$origin_slug" = "$PROD_REPO_SLUG" ]; then
+    log "ERROR: ISOLATION BOUNDARY — DIGBY_INSTANCE=${INSTANCE_KIND} refuses to track the PRODUCTION repo (${PROD_REPO_SLUG})."
+    # NEVER print origin_url: a credential-bearing remote URL would land the token
+    # in the journal (review D3). The normalized slug is safe.
+    log "       origin resolves to ${origin_slug}, which is the production line; auto-updating from it would move this instance with prod main."
+    log "       Fix (on the box): repoint origin at this instance's own fork, e.g."
+    log "         sudo DIGBY_REMOTE=ssh://git@github.com/<org>/<fork>.git DIGBY_REPO_DIR=${REPO_DIR} \\"
+    log "              ${REPO_DIR}/scripts/selfhost/provision-update-checkout.sh"
+    exit 3
+  fi
+  log "isolation boundary ok: DIGBY_INSTANCE=${INSTANCE_KIND} tracks ${origin_norm} (branch ${BRANCH})"
+fi
 
 # A dirty tree usually means someone hand-edited the checkout; don't silently
 # stomp it. Force with DIGBY_UPDATE_FORCE=1.

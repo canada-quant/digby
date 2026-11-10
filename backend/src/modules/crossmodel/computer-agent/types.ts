@@ -290,6 +290,28 @@ export interface ComputerAgentResult {
     blockedNow: boolean;
     reason: string;
   };
+  /** Ticket cc8f290b — WHAT HAPPENED TO THIS RUN'S INPUT, as one closed
+   *  verdict, kept deliberately SEPARATE from `prelogin` above.
+   *
+   *  `prelogin` answers the per-DEVICE capability question ("can input be
+   *  posted at a login window?" — `unavailable` everywhere today because no
+   *  helper ships). It says nothing about this run, which is the hole the
+   *  incident fell through: two envelopes read `prelogin_input: unavailable`
+   *  while a sub-agent claimed it had typed a Terminal command and read its
+   *  output. The calling lane could not tell "the owner was active, so the gate
+   *  refused every keystroke" from "input was never armed", and those are
+   *  opposite: one expires when the owner stops typing, the other does not.
+   *
+   *  This field is the per-RUN answer, measured by the harness at the only two
+   *  exits an input action has (dispatched to the device / refused by the
+   *  observe-only gate). Absent when the session never started. */
+  input?: {
+    kind: 'none_attempted' | 'refused_owner_active' | 'refused_camera_only' | 'proven' | 'unproven';
+    /** Input actions that reached the device this run. */
+    dispatched: number;
+    /** Input actions the observe-only gate refused before dispatch. */
+    refused: number;
+  };
   /** Ticket c468f922 (owner ruling 2026-10-29): BROKERED REMOTE ACCESS for the
    *  selected device — the OS's own remote channel (macOS Screen Sharing /
    *  Windows RDP), hardened tunnel-only per the owner's TeamViewer-shaped
@@ -434,4 +456,17 @@ export interface ComputerHarnessCounters {
    *  VOID the attempt instead of trusting a stale screen. Optional so every
    *  existing caller/harness literal keeps its exact shape. */
   probeFrameReplays?: number;
+  /** Ticket cc8f290b — DELIVERED vs CAPTURED frames. `frameProvenance.frames`
+   *  counts CAPTURES (stamped the moment the harness receives pixels); it says
+   *  nothing about how many of them ever reached the model as an IMAGE. The
+   *  incident's envelope read `frames: 5` / `frames: 9` while the sub-agent had
+   *  no image content at all, because the run's final answer came from the
+   *  forced wrap-up call, which stripped every frame before asking. Counting
+   *  the vision calls that actually carried an image is the fact that makes
+   *  that class visible from the tool result alone.
+   *
+   *  Optional so every existing caller/harness literal keeps its exact shape. */
+  visionCalls?: number;
+  /** Vision calls whose request carried at least one image part. */
+  visionCallsWithImage?: number;
 }

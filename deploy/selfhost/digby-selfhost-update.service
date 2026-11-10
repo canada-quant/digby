@@ -12,6 +12,15 @@ Type=oneshot
 # Path to the digby/crossmodel repo checkout on THIS host.
 Environment=DIGBY_REPO_DIR=/opt/digby
 Environment=DIGBY_BRANCH=main
+# ISOLATION BOUNDARY (ticket c75b5f34). This unit is the SELF-HOST/Edge updater,
+# so it MUST arm the boundary. Without this line auto-update.sh falls back to
+# INSTANCE_KIND=prod (its default) and the production-repo guard is skipped
+# entirely: the box fast-forwards PRODUCTION main on every fire — the exact defect
+# this todo closes. docker-compose.selfhost.yml sets DIGBY_INSTANCE=selfhost for
+# the CONTAINERS; that env never reaches this host-level unit, so it has to be
+# armed here as well. Production does not install this unit (deploy-blue-green.sh
+# and deploy.sh never reference it) and leaves the variable unset.
+Environment=DIGBY_INSTANCE=selfhost
 # Uncomment if you run optional compose profiles (e.g. MCP servers):
 #Environment=DIGBY_COMPOSE_PROFILES=mcp
 # Uncomment to hard-reset a dirty checkout instead of bailing:

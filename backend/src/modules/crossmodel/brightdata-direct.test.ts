@@ -791,3 +791,50 @@ describe('engine failover (ticket c58d3cdd) — a Google block/captcha SERP retr
     expect(onMiss).not.toHaveBeenCalled();
   });
 });
+
+// ── c58d3cdd (2026-11-10): cap the DIRECT-scrape attempt ceiling ──
+// The default was 60 s per attempt × BD_TOTAL_BUDGET_FACTOR 1.5 = a 90 s wall.
+// Post-deploy production rows carry directMs:60008 / directClass:"timeout" —
+// the 60 s ceiling firing while the hedged gateway then took ~91 s end-to-end.
+describe('scrape direct attempt ceiling (ticket c58d3cdd)', () => {
+  beforeEach(() => {
+    jest.resetModules();
+    mockPost.mockReset();
+    process.env.BRIGHTDATA_API_TOKEN = 'test-token';
+    delete process.env.WEB_DIRECT_SCRAPE_TIMEOUT_MS;
+  });
+  function load() {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require('./brightdata-direct');
+  }
+  const sentTimeout = () => mockPost.mock.calls[0][2].timeout;
+
+  it('a DEFAULT scrape is capped at 12 s (was 60 s), so the gateway can win inside the wall', async () => {
+    mockPost.mockResolvedValue({ data: '# Page\ncontent' });
+    const { tryDirectBrightData, WEB_DIRECT_SCRAPE_TIMEOUT_MS } = load();
+    expect(WEB_DIRECT_SCRAPE_TIMEOUT_MS).toBe(12_000);
+    await tryDirectBrightData('scrape_as_markdown', { url: 'https://example.com' });
+    expect(sentTimeout()).toBe(12_000);
+  });
+
+  it('an EXPLICIT caller override is never capped (the browser agent / web_pipe use a 45 s window)', async () => {
+    mockPost.mockResolvedValue({ data: '# Page\ncontent' });
+    const { tryDirectBrightData } = load();
+    await tryDirectBrightData('scrape_as_markdown', { url: 'https://example.com' }, 45_000);
+    expect(sentTimeout()).toBe(45_000);
+  });
+
+  it('WEB_DIRECT_SCRAPE_TIMEOUT_MS tunes the default; search is NOT affected by the scrape cap', async () => {
+    process.env.WEB_DIRECT_SCRAPE_TIMEOUT_MS = '8000';
+    mockPost.mockResolvedValue({ data: '# Page\ncontent' });
+    expect(sentTimeout).toBeDefined();
+    const { tryDirectBrightData } = load();
+    await tryDirectBrightData('scrape_as_markdown', { url: 'https://example.com' });
+    expect(sentTimeout()).toBe(8_000);
+    // search keeps its own 60 s default — the cap is scrape-only on purpose
+    mockPost.mockReset();
+    mockPost.mockResolvedValue({ data: '{"organic":[{"link":"https://x.example"}]}' });
+    await tryDirectBrightData('search_engine', { query: 'q' });
+    expect(mockPost.mock.calls[0][2].timeout).toBe(60_000);
+  });
+});

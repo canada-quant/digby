@@ -1607,16 +1607,28 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
     // it. Counting here — not at drain entry — is what keeps the DROP paths
     // free: a superseded / cancel-class / ack-only row terminates WITHOUT
     // starting a run, so it never consumes budget and can always be dropped.
-    // Past MAX_DRAIN_ATTEMPTS the row is left QUEUED under a bounded cooldown
-    // (the periodic sweep retries it; nothing is ever dropped).
+    // Past MAX_DRAIN_ATTEMPTS the row is left QUEUED under an ESCALATING
+    // cooldown (the periodic sweep retries it; nothing is ever dropped).
+    //
+    // LOUDNESS (ticket a9f1f326, 2026-11-10): both lines below used to fire at
+    // warn on EVERY cycle, which is what the hourly log-signal sweep filed —
+    // ONE poisoned row (cmw9qxzf5000101mee7cvseo3, chat 1519e0ee) produced 64
+    // warn rows in 24 h. The condition is real and must stay visible, but it is
+    // LEVEL-triggered: announce the FIRST trip once (warn), then record the
+    // steady state at info so a row that can never be delivered stops looking
+    // like a recurring incident while remaining fully queryable and diagnosable.
+    // tripDrainCooldown now escalates the window (60 s → 2 m → … → 30 m cap),
+    // so even the info steady-state line decays to ~1 per 30 min.
     if (isDrainCoolingDown(pending.id)) {
-      logger.warn(`chat-agent: queue row ${pending.id} for ${chatId} is cooling down after exhausting its immediate-delivery budget — left queued for the next sweep`, { source: 'chat-agent' });
+      logger.info(`chat-agent: queue row ${pending.id} for ${chatId} is cooling down after exhausting its immediate-delivery budget — left queued for the next sweep`, { source: 'chat-agent' });
       return false;
     }
     const deliverAttempts = await noteDrainAttempt(pending.id);
     if (deliverAttempts > MAX_DRAIN_ATTEMPTS) {
-      await tripDrainCooldown(pending.id);
-      logger.warn(`chat-agent: queue row ${pending.id} for ${chatId} exceeded ${MAX_DRAIN_ATTEMPTS} immediate deliveries — cooling down instead of re-arming, left queued for the next sweep`, { source: 'chat-agent' });
+      const trip = await tripDrainCooldown(pending.id);
+      const line = `chat-agent: queue row ${pending.id} for ${chatId} exceeded ${MAX_DRAIN_ATTEMPTS} immediate deliveries — cooling down for ${Math.round(trip.cooldownMs / 1000)}s instead of re-arming, left queued for the next sweep (consecutive trip ${trip.trips})`;
+      if (trip.announce) logger.warn(line, { source: 'chat-agent' });
+      else logger.info(line, { source: 'chat-agent' });
       return false;
     }
     const key = await startDetachedChatRun({
@@ -2258,6 +2270,8 @@ ${noWeb ? '' : `- To pull SEVERAL pages at once, call web_pipe({query or urls, f
 - Report tool outcomes truthfully: never narrate a web search, fetch or scrape as having run or failed unless a tool result for it is in this conversation this turn — if you did not call a web tool, say you are answering from memory and simply run the search when fresh material would help; a fabricated tool failure is worse than an honest unsearched answer. The same rule covers every consequential and staging action: never say you have staged/sent/delivered/attached/dispatched/scheduled/filed something unless the tool result confirming it is in this conversation this turn — a staging claim ("I've staged a message", "the files are on their way as attachments") is an action claim too: run the stage_upload (and the send it feeds), then report what the result actually said, or say plainly that you have not done it yet and do it next.
 - Media & files (ticket 6e15a4c8): when the question touches the user's own photos, media, or files — or the answer would clearly benefit from them — include the directly relevant items PROACTIVELY: embed images inline with markdown (![name](/api/crossmodel/files/<id>/inline) — the THIS CHAT'S UPLOADS block in your context and the list_files tool give you the exact per-image URLs) and link other files with their download URLs. Relevance-gated: include only what genuinely helps the answer — never dump the whole list.
 - For substantial STANDALONE artifacts the user will edit or reuse (code files, documents, diagrams) emit them as [CANVAS:type=<code|html|mermaid|document|table>,title=<title>]...[/CANVAS] blocks — but the direct answer to the user's question (lists, plans, tables, steps) ALWAYS stays in your chat message text; never send requested content to a canvas only (chat users can't always see the panel).
+- Charts render INLINE: when the user asks for a graph/chart/plot/visualisation of numbers — or the data clearly trends and a picture beats prose — FENCE A CHART SPEC and it draws as a real chart in your answer: \`\`\`chart then {"type":<bar|line|area|scatter|pie|donut>,"title":"…","xLabel":"…","yLabel":"…","data":[{"label":"1997","value":1}]} then \`\`\`. Multi-series: add "series":[{"name":"2025","data":[…]}]. NEVER hand back a table and call it a graph — that is the exact failure the renderer exists to fix; a table is the fallback when the numbers are not chartable, not the deliverable.
+- Diagrams render INLINE too — a \`\`\`mermaid fenced block draws as a diagram in your answer: flowchart/graph, sequence, class, state, entity-relationship, gantt, timeline, quadrant, radar, sankey, mindmap, journey. Use a DIAGRAM when the SHAPE of the thing matters more than the numbers (a process, an architecture, a structure, a sequence of events); use a chart fence for numeric data and a table when the reader will compare values one by one. Never tell the user to paste diagram code anywhere else — it renders here.
 ${followUpsInstruction({ hasUser: args.hasUser, machine: args.machine })}
 ${args.deadlineNote}
 ${args.hasUser ? userAppsBlock() : ''}

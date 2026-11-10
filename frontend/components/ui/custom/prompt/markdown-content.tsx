@@ -26,6 +26,7 @@ import { WorktreeOpenContext } from '@/lib/worktree-open-context';
 import { memo, useContext, useMemo, useState } from 'react';
 import { WorktreeFileLink } from './worktree-file-link';
 import { MarkdownCodeBlock } from './markdown-code-block';
+import { MarkdownChart } from './markdown-chart';
 import { markdownTableComponents } from './markdown-table';
 import { AudioFilePlayer, AuthedFileImage, FileLinkCard, authedImageTarget, isInlineImageUrl, parseFileLinkHref, rewriteFileSchemeLinks } from './file-link-card';
 import { ImageLightbox } from './image-lightbox';
@@ -199,6 +200,16 @@ export const MarkdownContent = memo(function MarkdownContent({ children, compact
                 {children}
               </code>
             );
+          }
+          const lang = (match?.[1] || 'text').toLowerCase();
+          // ```chart (ticket 8886dd25): the ONE inline visual schema. A model
+          // asked for a graph now emits a chart spec and it renders as a real
+          // SVG chart instead of a table with prose claiming it is a graph.
+          // MarkdownChart decides render-vs-fallback itself, so a malformed
+          // spec degrades to a data table (or the ordinary code block) and can
+          // never break the bubble.
+          if (lang === 'chart') {
+            return <MarkdownChart source={nodeText(children).replace(/\n$/, '')} />;
           }
           return (
             <MarkdownCodeBlock

@@ -829,6 +829,46 @@ async function containerGitOk(name: string, sessionId: string): Promise<boolean>
 }
 
 /**
+ * Is this the daemon saying the container OBJECT is mid-delete — a state
+ * `docker start` can never clear? (ticket c715e8c2)
+ *
+ * Docker's refusal: `Error response from daemon: container is marked for
+ * removal and cannot be started` (the id is elided in some versions, present in
+ * others, so both shapes match). Only removing the object recovers it.
+ *
+ * DELIBERATELY NARROW — this predicate authorizes a DESTRUCTIVE `rm`. A daemon
+ * blip ("Cannot connect to the Docker daemon"), a vanished container ("No such
+ * container") or any other start error leaves a container that may still be
+ * perfectly good, and must NOT be deleted: those are transient or already
+ * handled by the rebind path. Only the condemned-object refusal qualifies.
+ *
+ * Unanchored on purpose: real stderr carries `failed to start containers: <name>`
+ * on one line and the daemon's refusal on another, in either order.
+ */
+export function isUnstartableContainerError(stderr: string | undefined | null): boolean {
+  const head = String(stderr || '').slice(0, 400);
+  return /Error response from daemon:\s*(?:container\s+)?(?:[0-9a-f]{12,64}\s+)?is marked for removal/i.test(head);
+}
+
+/**
+ * The USEFUL reason a docker call failed, bounded for log ingestion.
+ * (ticket c715e8c2 diagnostic half)
+ *
+ * `execFile` sets `err.message` to `Command failed: docker run -d --name … -v …`
+ * — the whole command line — while the daemon's actual refusal sits on
+ * `err.stderr`. Logging only `.message` pushed the real reason past the log
+ * cap, which is why prod rows for a blocked lane read
+ * `(Command failed: docker run -d --name digby-code-…` with no cause. Prefer
+ * stderr's first non-empty line, then the message. Never throws.
+ */
+export function dockerFailureReason(err: any, max = 240): string {
+  const raw = String(err?.stderr || err?.message || '');
+  const line = raw.split('\n').map((l) => l.trim()).find((l) => l.length > 0) || '';
+  const out = (line || raw).trim();
+  return out ? out.slice(0, max) : 'unknown';
+}
+
+/**
  * Ensure the session's container exists and is running. Returns true if the
  * container is usable, false if we should fall back to in-process execution.
  */
@@ -898,8 +938,30 @@ export async function ensureSessionContainer(sessionId: string): Promise<boolean
     const running = (await docker(['ps', '--filter', `name=^${name}$`, '--format', '{{.Names}}'])).trim();
     if (running === name) { await noteContainerMountMode(name); await ensureSessionUserRow(name); await ensureGhCli(name); return true; }
     // Exists but stopped? Start it.
-    const exists = (await docker(['ps', '-a', '--filter', `name=^${name}$`, '--format', '{{.Names}}'])).trim();
-    if (exists === name) { await docker(['start', name]); await noteContainerMountMode(name); await markGitSafe(name); await ensureSessionUserRow(name); await ensureGhCli(name); return true; }
+    let exists = (await docker(['ps', '-a', '--filter', `name=^${name}$`, '--format', '{{.Names}}'])).trim();
+    if (exists === name) {
+      try {
+        await docker(['start', name]);
+        await noteContainerMountMode(name); await markGitSafe(name); await ensureSessionUserRow(name); await ensureGhCli(name); return true;
+      } catch (startErr: any) {
+        // SELF-HEAL (ticket c715e8c2). A container Docker has condemned
+        // ("is marked for removal and cannot be started") can NEVER be started
+        // again — only removed. Letting this throw to the outer catch used to
+        // leave the ghost object in place and memo the session failed, so every
+        // later run re-entered the SAME dead name and the lane got
+        // "isolated execution is temporarily unavailable" for hours (prod:
+        // digby-dev-83e4fbf9-e18 wedged at 19:58Z/21:00Z/23:26Z).
+        // `rm -f` clears it; the worktree lives on the workspace volume, so the
+        // fresh create below loses nothing durable. ANY other start error is
+        // re-thrown — a daemon blip must never delete a good container.
+        const stderr = String(startErr?.stderr || startErr?.message || '');
+        if (!isUnstartableContainerError(stderr)) throw startErr;
+        logger.warn(`coding container: ${name} is un-startable (${dockerFailureReason(startErr)}) — removing the condemned object and re-provisioning`);
+        await docker(['rm', '-f', name]).catch(() => {});
+        exists = '';                       // fall through to a fresh create
+        failedSessions.delete(sessionId);  // a condemned object is not a provisioning verdict
+      }
+    }
 
     // Non-root default image, no extra caps, memory-capped; idles on `sleep
     // infinity`. --init: PID 1 is tini, reaping orphaned background children.
@@ -984,7 +1046,10 @@ export async function ensureSessionContainer(sessionId: string): Promise<boolean
     logger.info(`coding container: started ${name} (whole-volume mount) for session ${sessionId}`);
     return true;
   } catch (err: any) {
-    logger.warn(`coding container: ensure failed for ${sessionId} (${err.message}) — falling back to in-process`);
+    // Log the DAEMON's reason, not execFile's command line (ticket c715e8c2):
+    // `.message` is `Command failed: docker run -d --name … -v …`, which pushed
+    // the actual cause past the log cap and left prod rows uninformative.
+    logger.warn(`coding container: ensure failed for ${sessionId} (${dockerFailureReason(err)}) — falling back to in-process`);
     failedSessions.set(sessionId, Date.now());
     return false;
   }

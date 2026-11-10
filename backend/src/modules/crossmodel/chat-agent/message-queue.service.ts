@@ -384,8 +384,36 @@ const drainAttemptKey = (id: string) => `chat:pendingattempt:${id}`;
 const DRAIN_ATTEMPT_TTL_SEC = 60 * 5;
 /** Immediate-chain attempts before the drain stops starting runs for one row. */
 export const MAX_DRAIN_ATTEMPTS = 3;
-/** Quiet window after the bound trips — no run is started for the row. */
+/** Quiet window after the FIRST trip — no run is started for the row. */
 const DRAIN_COOLDOWN_MS = 60_000;
+/**
+ * Ceiling on the ESCALATED quiet window (ticket a9f1f326, 2026-11-10).
+ *
+ * The pre-fix bound had a single fixed 60 s cooldown, so a row that can NEVER
+ * be delivered (its persist fails deterministically) cycled forever: 3 fresh
+ * run-starts → trip → 60 s → repeat, re-triggering the same `exceeded N
+ * immediate deliveries` warn on EVERY cycle. Measured in prod: ONE row
+ * (cmw9qxzf5000101mee7cvseo3, chat 1519e0ee) produced 64 warn rows in 24 h,
+ * 2–4 minutes apart — the log line was level-triggered in the long run because
+ * nothing carried the trip count across the cooldown.
+ *
+ * Each consecutive trip now doubles the window (60 s, 2 m, 4 m … capped here),
+ * so a permanently poisoned row costs ~1 run-start per 30 minutes instead of
+ * per minute, and — see the announce policy below — logs ONCE instead of
+ * forever. A TRANSIENT fault still heals without operator action: the trip
+ * count is cleared the moment the row is CONSUMED, and a healed row simply
+ * resumes on the next sweep inside the current window (at most one window of
+ * extra latency, which is the price of not hammering a failing persist).
+ */
+const DRAIN_COOLDOWN_MAX_MS = 30 * 60_000;
+/**
+ * How long a row's ESCALATION history is remembered (ticket a9f1f326). It must
+ * outlive every cooldown — otherwise each window would reset the backoff to
+ * 60 s and the escalation would be decorative. Cleared on CONSUME (the honest
+ * "this row works again" reset) and expired here so a long-lived worker cannot
+ * leak rows.
+ */
+const DRAIN_TRIP_RETENTION_MS = 24 * 60 * 60_000;
 /**
  * Local ledger entry lifetime. Must EXCEED a failing delivery cycle: if it were
  * shorter than a typical failing run, the count would reset to 1 every cycle and
@@ -400,6 +428,13 @@ const LOCAL_ATTEMPT_WINDOW_MS = 10 * 60_000;
  * budget). Pruned on every write so a long-lived worker cannot leak rows.
  */
 const localDrainLedger = new Map<string, { n: number; at: number } | { until: number }>();
+/**
+ * CONSECUTIVE-TRIP escalation state, kept SEPARATE from `localDrainLedger` on
+ * purpose: `isDrainCoolingDown` deletes the ledger entry when a cooldown
+ * expires, so escalation state stored there would be wiped exactly when the
+ * next decision needs it. See DRAIN_TRIP_RETENTION_MS.
+ */
+const drainTrips = new Map<string, { trips: number; at: number }>();
 let lastLocalPrune = 0;
 
 function pruneLocalLedger(now: number): void {
@@ -408,6 +443,9 @@ function pruneLocalLedger(now: number): void {
   for (const [id, entry] of localDrainLedger) {
     const dead = 'until' in entry ? entry.until <= now : now - entry.at > LOCAL_ATTEMPT_WINDOW_MS;
     if (dead) localDrainLedger.delete(id);
+  }
+  for (const [id, entry] of drainTrips) {
+    if (now - entry.at > DRAIN_TRIP_RETENTION_MS) drainTrips.delete(id);
   }
 }
 
@@ -447,19 +485,49 @@ export async function noteDrainAttempt(id: string): Promise<number> {
 }
 
 /**
- * Trip the cooldown for a row that exhausted its budget. Resets BOTH counters
- * so a later recovery starts from a clean slate instead of inheriting a
- * lifetime tally (a permanently stuck row then costs one run-start per
- * cooldown, never a hot loop, and a transient fault heals on the next sweep).
+ * Trip the cooldown for a row that exhausted its budget, ESCALATING the window
+ * on each consecutive trip (ticket a9f1f326).
+ *
+ * The pre-fix cut reset BOTH counters and always cooled for a fixed 60 s, so a
+ * permanently undeliverable row re-earned 3 run-starts and re-announced itself
+ * forever (measured: 64 warns / 24 h for ONE row). Two things change here:
+ *
+ *  - the WINDOW doubles per consecutive trip, capped at
+ *    DRAIN_COOLDOWN_MAX_MS, so a poisoned row costs ~1 run-start per 30 min;
+ *  - the caller announces the FIRST trip only (`announce: true`), then logs the
+ *    steady state at info. The condition is unchanged and still recorded on
+ *    every trip — it is just no longer RE-announced every window, which is what
+ *    made a level-triggered condition look like a recurring incident.
+ *
+ * The attempt counter is still reset (both legs) so a RECOVERED row does not
+ * inherit a lifetime tally; the escalation history is kept separately in
+ * `drainTrips` and cleared by consume.
  */
-export async function tripDrainCooldown(id: string): Promise<void> {
-  localDrainLedger.set(id, { until: Date.now() + DRAIN_COOLDOWN_MS });
+export async function tripDrainCooldown(
+  id: string,
+): Promise<{ trips: number; cooldownMs: number; announce: boolean }> {
+  const now = Date.now();
+  pruneLocalLedger(now);
+  const prior = drainTrips.get(id);
+  const trips = (prior && now - prior.at <= DRAIN_TRIP_RETENTION_MS ? prior.trips : 0) + 1;
+  drainTrips.set(id, { trips, at: now });
+  // 60s, 2m, 4m, 8m, 16m, then pinned at the 30m ceiling.
+  const cooldownMs = Math.min(DRAIN_COOLDOWN_MS * 2 ** (trips - 1), DRAIN_COOLDOWN_MAX_MS);
+  localDrainLedger.set(id, { until: now + cooldownMs });
   await redisClient.del(drainAttemptKey(id)).catch(() => 0);
+  return { trips, cooldownMs, announce: trips === 1 };
 }
 
 /** Clear the attempt budget for rows that were CONSUMED (a successful delivery). */
 async function clearDrainAttempts(ids: string[]): Promise<void> {
-  for (const id of ids) localDrainLedger.delete(id);
+  for (const id of ids) {
+    localDrainLedger.delete(id);
+    // A CONSUMED row is the honest "this row works again" reset — the next time
+    // it fails it starts over from the 60 s window and announces itself once
+    // (ticket a9f1f326). Kept separate from the ledger entry above, which
+    // isDrainCoolingDown also deletes on expiry.
+    drainTrips.delete(id);
+  }
   await Promise.all(ids.map((id) => redisClient.del(drainAttemptKey(id)).catch(() => 0)));
 }
 
@@ -473,6 +541,11 @@ async function clearDrainAttempts(ids: string[]): Promise<void> {
  */
 export function __resetDrainAttemptLedgerForTests(): void {
   localDrainLedger.clear();
+  // The escalation history is separate state (see drainTrips) — a fixture that
+  // only cleared the ledger would carry a prior case's trip count into the next
+  // one and skip its announce, re-creating exactly the cross-case bleed this
+  // helper exists to prevent.
+  drainTrips.clear();
   lastLocalPrune = 0;
 }
 

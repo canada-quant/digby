@@ -39,6 +39,7 @@ import { type SerpProviderError } from './serp-provider-guard';
 // decides whether ToolCache may re-serve a computer_task result, so it is a
 // correctness surface — see the leaf's header.
 import { isComputerTaskRefusal } from './computer-agent/refusal-classify';
+import { renderInputVerdict } from './computer-agent/input-verdict';
 // WEB-2 route policy (goal 9ecd595e / WRP-1 D1·D2·D3): a PURE leaf — the
 // paraphrase guard, the hard recency bound, the source-class ladder and the
 // bounded backoff, all decision values a test can pin without a network.
@@ -494,6 +495,29 @@ export function formatComputerTaskToolResult(result: ComputerAgentResult): strin
     ? ` · prelogin_input: ${result.prelogin.status}` +
       (result.prelogin.blockedNow ? ' · BLOCKED NOW (lock/login screen)' : '')
     : '';
+  // ── Ticket cc8f290b (2026-11-10): WHAT HAPPENED TO THIS RUN'S INPUT ────────
+  // The reported ambiguity: two envelopes read `prelogin_input: unavailable`
+  // while a sub-agent claimed it had typed a Terminal command and read
+  // `bash: aws: command not found` back. `prelogin_input` is a per-DEVICE
+  // capability fact and says nothing about this run, so a lane could not tell
+  // "the owner was active and the gate refused every keystroke" (expires) from
+  // "input was never armed" (does not). Both were the same words.
+  //
+  // `input` is the per-RUN measurement, and its two dangerous verdicts are
+  // rendered LOUD — the same idiom the harness counters already use. Rendered
+  // only when the verdict is noteworthy, so a camera-only or fully-proven
+  // session keeps a byte-identical historical header.
+  const inputLine = result.input ? renderInputVerdict(result.input) : '';
+  // Ticket cc8f290b: DELIVERED vs CAPTURED. `frames: N captured` counts
+  // captures; if fewer vision requests carried an image than were made, say so —
+  // that is the shape of the incident (frames reported, no image ever reached
+  // the model).
+  const blindCalls =
+    typeof result.harness?.visionCalls === 'number' &&
+    typeof result.harness?.visionCallsWithImage === 'number'
+      ? result.harness.visionCalls - result.harness.visionCallsWithImage
+      : 0;
+  const blindLine = blindCalls > 0 ? ` · ${blindCalls} vision call${blindCalls === 1 ? '' : 's'} carried NO image` : '';
   // ── Ticket f2bcfdd4 (2026-11-07): RUN IDENTITY + THE FINAL FRAME ───────────
   // The reported failure: four dispatches on a paired Windows box where a lane
   // could not tell a CURRENT observation from a stale one — two returned no
@@ -520,7 +544,7 @@ export function formatComputerTaskToolResult(result: ComputerAgentResult): strin
       : ` · final frame: CAPTURE FAILED (${clean(result.finalFrame.error)}) — the last screen this run produced was NOT recorded`
     : '';
   const label = `${COMPUTER_TASK_UNVERIFIED_LABEL}\n`;
-  return `${banner}[Computer task result — steps: ${result.steps}${runLine}${macLine}${deviceLine}${observeLine}${harnessLine}${frameProvenanceLine}${finalFrameLine}${preloginLine}]\n${label}${text}`;
+  return `${banner}[Computer task result — steps: ${result.steps}${runLine}${macLine}${deviceLine}${observeLine}${harnessLine}${frameProvenanceLine}${blindLine}${finalFrameLine}${preloginLine}${inputLine}]\n${label}${text}`;
 }
 
 // ── Per-user storage quota (adversarial review M1) ──────────────────────────────

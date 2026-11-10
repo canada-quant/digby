@@ -402,6 +402,16 @@ export const LOOP_METRIC_KINDS = {
    *  meta = { ticket: 'e8f71984', seam: 'final_persist', chars?, families?,
    *  glueRatio?, terminatorDensity?, wordRatio? } */
   DEGENERATE_FINAL: 'degenerate_final',
+  /** ticket a6fb3bbc (2026-11-10) — STALE-FINAL GUARD: a coding run's answer
+   *  turn produced no fresh prose, so the earlier finalText would have been
+   *  retained VERBATIM, while this run's own receipts then completed the work
+   *  that text described as a pending next step (chat 5733cf5f: the durable
+   *  final read "Open the fix PR …, then merge it" after the run opened #376
+   *  and merged it). The harness note naming those outcomes now LEADS the
+   *  persisted final. value = the number of superseding outcome receipts;
+   *  meta = { tools[], outcomeCount, retainedChars, step }. Kill switch
+   *  STALE_FINAL_GUARD_DISABLED=1. */
+  STALE_FINAL_SUPERSEDED: 'stale_final_superseded',
   /** seat governance (audit E3, 2026-09-27 — model-roles.service
    *  assertAssignable): a frontier-class registry model (provider-class.ts)
    *  was assigned to, or probed on, a governed chat / supervisor seat or its

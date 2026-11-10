@@ -70,6 +70,7 @@ import { finishRunAgreementMeta, FINISH_RUN_AGREEMENT_METRIC } from './finish-ru
 import { noteChatRunStarted } from '../platform/delegation-tasks'; // build 2026-10-08 D-1 (SHADOW ledger)
 // Degenerate-final detection (ticket e8f71984): EXTREME-output-only, observe-and-mark.
 import { detectDegenerateFinal, DEGENERATE_FINAL_TICKET } from './degenerate-final';
+import { applyStaleFinalGuard, staleFinalGuardDisabled } from './stale-final-guard';
 import { scheduleRunWrapupNote } from './schedule-cadence';
 import { machineFiringEffortApplies, machineFiringEffortDecision, machineFiringEffortStepdownDisabled } from './machine-firing-effort';
 // P5 SHADOW firing-size predictor (coding option D step 2, 2026-10-04):
@@ -2908,7 +2909,43 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
     // "never throws — telemetry must not take the loop down"). The crash-persist
     // seam below carries an explicit wrapper only as belt-and-braces; the two
     // intentionally differ in style, not in safety.
-    const finalPersistText = result.finalText || deliveredStreamText() || '';
+    const finalPersistText0 = result.finalText || deliveredStreamText() || '';
+    // STALE-FINAL GUARD (ticket a6fb3bbc): a durable final whose prose predates
+    // this run's own consequential receipts is a REGRESSED next-step, not the
+    // result — the incident's row read "Open the fix PR …, then merge it" after
+    // the run had opened and merged it. Applied ONLY at this seam: the complete
+    // receipt list meets the exact text being persisted, so no later round can
+    // regress it back. Never deletes the retained text; the note names the
+    // receipts; kill switch STALE_FINAL_GUARD_DISABLED=1 restores the old row.
+    const sfVerdict = applyStaleFinalGuard({
+      finalText: finalPersistText0,
+      receipts: result.receipts,
+      // D2: NO `?? 0` — an unknown anchor means "not model prose at a known
+      // point" (stop marker / error note / backstop / streamed fallback) and the
+      // guard must not fire on it.
+      authoredAtReceiptIndex: result.finalTextAuthoredAtReceipts,
+      // abnormal ends never fire: the text is a harness marker, not a result.
+      abnormal: result.modelErrored === true || isRunCancelled(id) || isRunShutdownInterrupted(id),
+      disabled: staleFinalGuardDisabled(),
+    });
+    const finalPersistText = sfVerdict.finalText;
+    if (sfVerdict.stale) {
+      result.finalText = finalPersistText;
+      // LEAD the transcript and strike the superseded prose — a tail push would
+      // leave the stale next-step as the rendered headline in the parts view
+      // (mirrors the evidence-guard replace lane at :2483/:2489).
+      for (let i = result.parts.length - 1; i >= 0; i -= 1) {
+        const pp: any = result.parts[i];
+        if (pp?.type === 'text' && !pp.marker) { pp.struck = true; break; }
+      }
+      result.parts.unshift({ type: 'text', text: sfVerdict.notice, marker: 'guard', ts: new Date().toISOString() });
+      recordLoopMetric({
+        kind: LOOP_METRIC_KINDS.STALE_FINAL_SUPERSEDED,
+        sessionId: id, runId: claimed.id, stamp: runMetricStamp,
+        value: sfVerdict.outcomes.length,
+        meta: { tools: sfVerdict.outcomes.map((r: { tool: string }) => r.tool).slice(0, 8), outcomeCount: sfVerdict.outcomes.length, finalChars: finalPersistText.length, authoredAtReceipts: result.finalTextAuthoredAtReceipts ?? 0 },
+      });
+    }
     const degenerateVerdict = detectDegenerateFinal(finalPersistText);
     if (degenerateVerdict.degenerate) {
       const degenerateScore = degenerateVerdict.score;

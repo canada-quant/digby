@@ -1072,6 +1072,63 @@ one** (hand-edited files) — set `DIGBY_UPDATE_FORCE=1` in the unit to
 hard-reset instead. It restarts the whole stack on update, which briefly
 interrupts running coding sessions; they auto-resume from checkpoint.
 
+#### The isolation boundary: an Edge never tracks production `main`
+
+The updater advances along the checkout's **`origin`** and `DIGBY_BRANCH`. On a
+production install that is the Digby repo and `main` — correct. On a
+self-hosted / Edge install, tracking production `main` would mean **every merge
+to Digby's own main rebuilds your instance**, moving its schema and features
+with a repo you do not own. That is refused explicitly.
+
+`DIGBY_INSTANCE` names the deployment kind. Unset (or `prod`) is production and
+keeps the historical behaviour above — nothing changes for an existing box.
+Any other value (`selfhost`, `edge`, …) puts the updater behind the isolation
+boundary:
+
+- it reads the checkout's `origin` **before** fetching (so production objects
+  never even enter the object store);
+- if `origin` resolves to the production repo — in **any** spelling (`https://`,
+  `ssh://`, scp-like `git@github.com:`, a `.git` suffix, a trailing slash, or
+  different casing, which GitHub resolves to the production repo) — it exits
+  **3** and refuses;
+- if there is no `origin` at all, it also exits **3** rather than falling back
+  to production;
+- otherwise it logs the repo/branch it tracks and updates normally.
+
+```ini
+# in the unit / a drop-in, for a self-hosted or Edge install:
+Environment=DIGBY_INSTANCE=selfhost
+```
+
+> **Already set in the shipped unit, and that matters.** `deploy/selfhost/digby-selfhost-update.service`
+> now ships `Environment=DIGBY_INSTANCE=selfhost`, so a fresh install is behind the
+> boundary with no extra step. It was **not** there before: the unit set only
+> `DIGBY_REPO_DIR` and `DIGBY_BRANCH`, and `auto-update.sh` defaults the kind to
+> `prod` when the variable is unset — so the guard below was skipped entirely and a
+> box installed from the shipped unit kept fast-forwarding **production** `main`
+> after every upstream merge. If your box was installed before this change, add the
+> line with a drop-in (`sudo systemctl edit digby-selfhost-update.service`, then
+> `sudo systemctl daemon-reload`) or re-copy the unit.
+
+Point the box at **its own** fork before enabling the timer, or every fire will
+refuse (which is the intended, loud failure — not a silent production pull):
+
+```bash
+sudo DIGBY_REMOTE=ssh://git@github.com/<your-org>/<your-fork>.git \
+     DIGBY_REPO_DIR=/opt/digby ./scripts/selfhost/provision-update-checkout.sh
+```
+
+`DIGBY_REMOTE` is **required** — `provision-update-checkout.sh` has no production
+default either, for the same reason: provisioning a box onto the production repo is
+worse than updating from it, because it also registers a deploy key there.
+
+The same boundary is enforced by `backend/src/modules/crossmodel/platform/instance-targets.ts`,
+`scripts/deploy/red-window-guard.sh` and `scripts/backup/digby-backup.sh`, so the
+whole autonomous loop — merge, deploy, probe, backup — resolves targets from the
+instance's own environment. `scripts/selfhost/auto-update.test.sh` pins it
+(production still proceeds; every production-repo spelling is refused before any
+fetch).
+
 #### If your tree is NOT a git checkout
 
 The updater opens with `git fetch`, so a directory that was copied or rsynced
@@ -1098,8 +1155,13 @@ turns the directory into a checkout driven by a **read-only** deploy key:
 ```bash
 sudo ./scripts/selfhost/provision-update-checkout.sh --keygen   # prints ONLY the public key
 # register that key on your repo as a READ-ONLY deploy key, then:
-sudo DIGBY_REPO_DIR=/opt/digby ./scripts/selfhost/provision-update-checkout.sh
+sudo DIGBY_REMOTE=ssh://git@github.com/<your-org>/<your-fork>.git \
+     DIGBY_REPO_DIR=/opt/digby ./scripts/selfhost/provision-update-checkout.sh
 ```
+
+`DIGBY_REMOTE` is required at this step (it has no production default); `--keygen`
+above does not need it. Omitting it now fails fast rather than quietly pointing the
+box at Digby's own repo.
 
 It verifies `github.com`'s host key against GitHub's published fingerprints
 before pinning `known_hosts`, and it excludes operator/runtime state

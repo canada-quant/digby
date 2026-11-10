@@ -558,3 +558,137 @@ describe('unfetchable target (loop #19): the model gets the reason + sandbox alt
     expect(mockMetric).toHaveBeenCalledWith(expect.objectContaining({ kind: 'web_fetch_path', meta: expect.objectContaining({ tool: 'scrape_as_markdown', directOutcome: 'unfetchable', reason: 'raw IP address host 203.0.113.18' }) }));
   });
 });
+
+// ── c58d3cdd (2026-11-10): the HARD WALL bounds the CALL, not either leg ──
+// Measured why a trigger cannot work: a hedged scrape owns two independent
+// budgets — direct 60 s × 1.5 = 90 s, gateway 30 s × 2 attempts ≈ 62 s — so
+// the 12 s→6 s trigger change bought ≤6 s of a ~90 s wait. Post-deploy, 4 of
+// 15 hedged scrape calls exceeded 20 s in 7 minutes (81421, 91137, 58315,
+// 34672 ms); the two worst carry directMs:60008/directClass:"timeout".
+describe('webHedgeWallMs — hard wall for a hedged call (ticket c58d3cdd)', () => {
+  beforeEach(() => {
+    jest.resetModules();
+    mockPost.mockReset(); mockGet.mockReset(); mockTryDirect.mockReset(); mockMetric.mockReset();
+    mockDirectAvailable.mockReturnValue(true);
+    delete process.env.MCP_DIGBY_TOKEN;
+    delete process.env.WEB_HEDGE_DISABLED;
+    delete process.env.WEB_HEDGE_MS;
+    delete process.env.WEB_HEDGE_WALL_MS;
+  });
+  const load = () => require('./mcp-search') as typeof import('./mcp-search');
+
+  it('defaults to 18 s for the hedged single-target tools; batches are never walled', () => {
+    const { webHedgeWallMs, WEB_HEDGE_WALL_DEFAULT_MS } = load();
+    expect(WEB_HEDGE_WALL_DEFAULT_MS).toBe(18_000);
+    expect(webHedgeWallMs('scrape_as_markdown')).toBe(18_000);
+    expect(webHedgeWallMs('search_engine')).toBe(18_000);
+    expect(webHedgeWallMs('scrape_batch')).toBe(0);
+  });
+
+  it('WEB_HEDGE_WALL_MS=0 is the kill switch; an explicit value tunes it', () => {
+    process.env.WEB_HEDGE_WALL_MS = '0';
+    expect(load().webHedgeWallMs('scrape_as_markdown')).toBe(0);
+    jest.resetModules();
+    process.env.WEB_HEDGE_WALL_MS = '5000';
+    expect(load().webHedgeWallMs('scrape_as_markdown')).toBe(5000);
+  });
+
+  it('WEB_HEDGE_DISABLED=1 also disables the wall (one kill switch for the whole hedge)', () => {
+    process.env.WEB_HEDGE_DISABLED = '1';
+    expect(load().webHedgeWallMs('scrape_as_markdown')).toBe(0);
+  });
+
+  it('neither tier answers in time → the wall returns the degraded null contract and records directOutcome wall_timeout', async () => {
+    process.env.WEB_HEDGE_MS = '10';
+    process.env.WEB_HEDGE_WALL_MS = '80';
+    mockDirectAvailable.mockReturnValue(true);
+    // Both tiers stall well past the wall.
+    mockTryDirect.mockImplementation(() => new Promise((res) => setTimeout(() => res('DIRECT-TOO-LATE'), 5000)));
+    mockGet.mockResolvedValue({ status: 200, data: 'ok' });
+    mockPost.mockImplementation(() => new Promise((res) => setTimeout(() => res({ headers: { 'content-type': 'text/event-stream' }, data: require('stream').Readable.from(['']) }), 5000)));
+    const { callMcpTool } = load();
+    const t0 = Date.now();
+    const out = await callMcpTool('scrape_as_markdown', { url: 'https://example.com/stall' });
+    const elapsed = Date.now() - t0;
+    expect(out).toBeNull(); // the degraded contract, not a hang
+    expect(elapsed).toBeLessThan(1200); // bounded by the wall, not by either leg
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mockMetric).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'web_fetch_path',
+      meta: expect.objectContaining({ tool: 'scrape_as_markdown', hedged: true, winner: 'none', directOutcome: 'wall_timeout', wallMs: 80 }),
+    }));
+  });
+
+  it('the gateway-empty-first path is ALSO walled — an unbounded await on direct is what produces the 60-90 s tail', async () => {
+    process.env.WEB_HEDGE_MS = '10';
+    process.env.WEB_HEDGE_WALL_MS = '80';
+    // MCP_DIGBY_TOKEN unset → the gateway tier answers null at once, so the code
+    // reaches the "gateway came back empty, direct is the last hope" branch.
+    mockTryDirect.mockImplementation(() => new Promise((res) => setTimeout(() => res('DIRECT-TOO-LATE'), 5000)));
+    const { callMcpTool } = load();
+    const t0 = Date.now();
+    const out = await callMcpTool('search_engine', { query: 'q' });
+    const elapsed = Date.now() - t0;
+    expect(out).toBeNull();
+    expect(elapsed).toBeLessThan(1200);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mockMetric).toHaveBeenCalledWith(expect.objectContaining({
+      meta: expect.objectContaining({ tool: 'search_engine', hedged: true, directOutcome: 'wall_timeout', wallMs: 80 }),
+    }));
+  });
+
+  // ── The SEQUENTIAL fast-miss path (2026-11-10, ticket c58d3cdd) ──────────
+  // Production proved the DOMINANT >20 s class was never the hedged race: the
+  // direct tier answered nothing BEFORE the trigger fired, so no wall was
+  // armed and the branch awaited gateway() unbounded. Rows at 62_475 ms and
+  // 56_703 ms both carry hedged:false, winner:"gateway", directMs:~7_200 on
+  // search_engine — whose gateway budget is 90 s × 4 attempts (:1144 / :994).
+  it('the SEQUENTIAL fast-miss is walled too — direct empties before the trigger, gateway stalls (the 62 s row)', async () => {
+    process.env.MCP_DIGBY_TOKEN = 'tok';
+    process.env.WEB_HEDGE_MS = '5000'; // trigger far out: direct settles FIRST → sequential
+    process.env.WEB_HEDGE_WALL_MS = '80';
+    mockTryDirect.mockResolvedValue(null); // fast miss, well before the 5 s trigger
+    mockGet.mockResolvedValue({ status: 200, data: 'ok' }); // gateway health probe
+    mockPost.mockImplementation(() => new Promise((res) => setTimeout(
+      () => res({ headers: { 'content-type': 'text/event-stream' }, data: require('stream').Readable.from(['']) }), 5000)));
+    const { callMcpTool } = load();
+    const t0 = Date.now();
+    const out = await callMcpTool('search_engine', { query: 'q' });
+    const elapsed = Date.now() - t0;
+    expect(out).toBeNull(); // degraded contract, NOT a 60-90 s wait
+    expect(elapsed).toBeLessThan(1200); // bounded by the wall, not the 90 s × 4 budget
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mockMetric).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'web_fetch_path',
+      meta: expect.objectContaining({
+        tool: 'search_engine', hedged: false, winner: 'none',
+        directOutcome: 'wall_timeout', wallMs: 80,
+      }),
+    }));
+  });
+
+  it('the sequential path still SERVES a gateway answer that beats the wall', async () => {
+    process.env.MCP_DIGBY_TOKEN = 'tok';
+    process.env.WEB_HEDGE_MS = '5000';
+    process.env.WEB_HEDGE_WALL_MS = '2000'; // generous: the gateway answers inside it
+    mockTryDirect.mockResolvedValue(null);
+    mockGet.mockResolvedValue({ status: 200, data: 'ok' });
+    mockPost.mockResolvedValue({
+      headers: { 'content-type': 'text/event-stream' },
+      data: require('stream').Readable.from([
+        `data: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'GATEWAY-OK' }] } })}\n\n`,
+      ]),
+    });
+    const { callMcpTool } = load();
+    expect(await callMcpTool('search_engine', { query: 'q' })).toBeTruthy();
+  });
+
+  it('a fast answer still wins inside the wall — the wall never truncates a served call', async () => {
+    process.env.WEB_HEDGE_MS = '10';
+    process.env.WEB_HEDGE_WALL_MS = '5000';
+    mockDirectAvailable.mockReturnValue(true);
+    mockTryDirect.mockImplementation(() => new Promise((res) => setTimeout(() => res('DIRECT'), 30)));
+    const { callMcpTool } = load();
+    expect(await callMcpTool('scrape_as_markdown', { url: 'https://example.com/ok' })).toBe('DIRECT');
+  });
+});

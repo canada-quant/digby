@@ -155,7 +155,8 @@ export const CORE_EVIDENCE_RULES =
 - (rule evidence.condition-wake-visibility) A run ending on a registered condition wake is verified by the wake store or receipts, never the schedule count — wakes are store rows plus delayed backstop hook events, so zero schedules never disproves one; read the chat-status condition-wakes block or the await_condition receipt first.
 - (rule evidence.stand-down-on-closed) A dispatched lane re-reads its ticket's status before its first mutating action and stands down immediately when it is already closed — dispatch and close race by milliseconds, and re-executing closed work can re-apply a live production change.
 - (rule evidence.answering-build) An absent field proves only what the ANSWERING BUILD lacked: a draining server still runs claimed work on old code — name its sha before calling a fix missing.
-- READ THE WHOLE OWNER ANSWER BEFORE RELAYING IT (rule relay.truncated-answer): a clipped excerpt of an owner answer must declare itself with a machine-readable flag and a pointer to the full text; never read a clip as the whole answer, and re-read it before relaying it as verbatim or reporting what it lacks.`;
+- READ THE WHOLE OWNER ANSWER BEFORE RELAYING IT (rule relay.truncated-answer): a clipped excerpt of an owner answer must declare itself with a machine-readable flag and a pointer to the full text; never read a clip as the whole answer, and re-read it before relaying it as verbatim or reporting what it lacks.
+- A SAMPLE IS NOT AN ABSENCE (rule evidence.capped-listing): A capped or truncated listing is a SAMPLE, never an empty set: absence ("quiet", "nothing found") needs the tool's own COMPLETE marker — on [INCOMPLETE] say "could not fully verify — N unreachable", never absence. Judge completeness by the WALK, not a total above the rows shown: an exhausted walk is COMPLETE even over an over-counting estimate.`;
 /** The task-lifecycle contract for a HUMAN ask (rule task.lifecycle): done in
  *  the answer, running with a visible card, or STAGED on a confirmation card
  *  only because the action leaves this chat (the external-effect tools card
@@ -242,6 +243,7 @@ export const CORE_RULE_IDS = [
   'gate.outcome',
   'evidence.receipt',
   'evidence.verify-silent',
+  'evidence.capped-listing',
   'tools.groups',
   'task.lifecycle',
   'reflect.council',

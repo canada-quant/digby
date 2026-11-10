@@ -356,3 +356,80 @@ describe('ticketDoneBarBoardLine (the [BOARD] done-bar line)', () => {
     expect(await ticketDoneBarBoardLine(NOW)).toBeNull();
   });
 });
+
+/**
+ * ROLLING WINDOW (log-signal family 3b17aeb9, 2026-11-10).
+ *
+ * The verifier measured over `[firstLiveAt, now]` — an UNBOUNDED window — while
+ * `certainEarlyVerdict` treats a `<=` bar as monotonic ("counts only grow, so a
+ * measured > target is CERTAIN fail"). Together those made a permanent,
+ * one-way latch: every residual row written between the fix landing and the
+ * last box reaching the new build stayed inside the window forever, so
+ * `3b17aeb9`/`80c96d11` reopened at "measured 4" against a target of 2 roughly
+ * 40 minutes after `564ba137` went live, and could never return to
+ * deployed_verified.
+ *
+ * The anchor is now the TRAILING window — `max(firstLiveAt, now − windowHours)`
+ * — which is what evaluateAcceptanceMetric documents for this caller. Residue
+ * ages out, so "the class stopped recurring" can actually be measured.
+ */
+describe('rolling measurement window (3b17aeb9)', () => {
+  // The ACCEPTANCE count is the LAST app_error_log.count of a ruling — when a
+  // pre-fix baseline is measured it runs earlier (metricVacuity →
+  // measureAcceptanceBaseline), and `beforeEach` does not reset this mock, so
+  // reading calls[0] would silently assert on a previous test's window.
+  const acceptanceWindowStart = (): Date => {
+    const { appErrorLog } = require('../../../config/database').default;
+    const calls = appErrorLog.count.mock.calls;
+    return calls[calls.length - 1][0].where.createdAt.gte as Date;
+  };
+  const freshCount = () => {
+    const { appErrorLog } = require('../../../config/database').default;
+    appErrorLog.count.mockReset();
+  };
+
+  it('anchors at now − windowHours (NOT firstLiveAt) once the window has rolled', async () => {
+    freshCount();
+    setMeasured(0);
+    await verifyTicketRow(row({
+      context: { acceptanceMetric: METRIC, verification: { firstLiveAt: ANCHORED_25H_AGO } },
+    }), NOW);
+    // 24h bar, 25h-old anchor ⇒ the trailing 24h, i.e. pre-fix residue excluded.
+    expect(acceptanceWindowStart().toISOString()).toBe(new Date(NOW.getTime() - 24 * 3600_000).toISOString());
+    expect(acceptanceWindowStart().toISOString()).not.toBe(ANCHORED_25H_AGO);
+  });
+
+  it('still measures from firstLiveAt when the window has NOT rolled (a smoke run counts its own rows)', async () => {
+    freshCount();
+    setMeasured(1);
+    await verifyTicketRow(row({
+      context: { acceptanceMetric: { ...METRIC, windowHours: 24 }, verification: { firstLiveAt: ANCHORED_1H_AGO } },
+    }), NOW);
+    expect(acceptanceWindowStart().toISOString()).toBe(ANCHORED_1H_AGO);
+  });
+
+  it('THE LATCH: a passing trailing window reaches deployed_verified even though a 25h-old anchor saw residue', async () => {
+    // Under the pre-fix unbounded window the same row measured >target ⇒ reopen
+    // ⇒ a fresh lane every tick, forever. Rolling makes the verdict reflect the
+    // LAST 24h, which is what the bar promised to measure.
+    setMeasured(0);
+    const verdict = await verifyTicketRow(row({
+      context: { acceptanceMetric: METRIC, verification: { firstLiveAt: ANCHORED_25H_AGO } },
+    }), NOW);
+    expect(verdict).toBe('deployed_verified');
+  });
+
+  it('a trailing window still OVER target reopens (the bar is not weakened)', async () => {
+    // DETECTOR-RECALL REPLAY — this replays the verifier's PRIOR true positive
+    // (a bar genuinely over target auto-reopening, pinned since 6665fff6) and
+    // asserts it STILL fires after the rolling-window change. The change
+    // corrects the WINDOW; it must never become a FAIL→pass relaxation.
+    freshCount();
+    setMeasured(5);
+    const verdict = await verifyTicketRow(row({
+      context: { acceptanceMetric: METRIC, verification: { firstLiveAt: ANCHORED_25H_AGO } },
+    }), NOW);
+    expect(verdict).toBe('reopened');
+    expect(updateMock.mock.calls[0][0].data.context.verification.lastMeasured).toBe(5);
+  });
+});

@@ -97,9 +97,95 @@ async function store(): Promise<BrokerRedis> {
 }
 
 /** The logger, loaded on first use (same reason as `store`). */
-async function log(): Promise<{ warn: (...a: unknown[]) => void }> {
+async function log(): Promise<{ warn: (...a: unknown[]) => void; info: (...a: unknown[]) => void }> {
   const mod = await import('../../../utils/logger');
-  return mod.default as unknown as { warn: (...a: unknown[]) => void };
+  return mod.default as unknown as { warn: (...a: unknown[]) => void; info: (...a: unknown[]) => void };
+}
+
+/**
+ * WARN COALESCING (ticket 35c3bf9b, log-signal family bba09037, 2026-11-10).
+ *
+ * `loadBrokeredSession` is on the RELAY POLL path — it runs per frame poll, so
+ * when Redis wedges (the D4 timeout firing, which is designed) the pre-fix code
+ * wrote one warn PER POLL. Measured in prod: 67 warn rows in 24 h whose
+ * timestamps come in bursts a few SECONDS apart (03:01:13 / 02:56:15 /
+ * 01:32:42 / 01:32:38 / 23:28:44 / 23:26:30) separated by 1–2 quiet hours. That
+ * shape is the defect: a handful of short wedges, each drowning the table.
+ *
+ * The warn itself is the visibility record and must survive — a Redis that
+ * cannot answer is a real degradation and the fleet must be able to see it. So
+ * the FIRST failure of an episode is a warn (persisted, files), repeats inside
+ * the same episode are demoted to info (not persisted by the warn+ transport)
+ * and carry the suppressed count, and the episode re-arms after
+ * GRANT_WARN_EPISODE_MS of quiet. A sustained outage therefore keeps emitting a
+ * bounded heartbeat rather than going silent.
+ *
+ * Pure and synchronous by design (a Map lookup): it is called on the failure
+ * path, where the store has ALREADY let us down, so it must not be able to
+ * throw or await anything of its own.
+ */
+export const GRANT_WARN_EPISODE_MS = 5 * 60_000;
+const lastGrantWarnAt = new Map<string, number>();
+const suppressedSinceLastWarn = new Map<string, number>();
+
+/** Should this failure be a persisted warn, or a demoted repeat? Returns the
+ *  number of failures coalesced since the last warn (for the diagnostic). */
+export function shouldWarnGrantFailure(
+  operation: string,
+  now: number = Date.now(),
+): { warn: boolean; suppressed: number } {
+  const last = lastGrantWarnAt.get(operation);
+  if (last !== undefined && now - last < GRANT_WARN_EPISODE_MS) {
+    suppressedSinceLastWarn.set(operation, (suppressedSinceLastWarn.get(operation) ?? 0) + 1);
+    return { warn: false, suppressed: suppressedSinceLastWarn.get(operation)! };
+  }
+  const suppressed = suppressedSinceLastWarn.get(operation) ?? 0;
+  lastGrantWarnAt.set(operation, now);
+  suppressedSinceLastWarn.delete(operation);
+  return { warn: true, suppressed };
+}
+
+/** TEST-ONLY: drop the coalescing state (module state, like the drain ledger). */
+export function __resetGrantWarnCoalescingForTests(): void {
+  lastGrantWarnAt.clear();
+  suppressedSinceLastWarn.clear();
+}
+
+/**
+ * Report one store failure with the coalescing above. Never throws: logging
+ * must never break the auth path (this module's standing contract).
+ *
+ * `source` is set EXPLICITLY (ticket 35c3bf9b): without it the transport derives
+ * the source from the stack, so prod rows carried
+ * `/app/dist/modules/crossmodel/imessage/brokered-session.store.js:130:49` as
+ * their `source` — a compiled line number, which made the sweep's fingerprint
+ * meaningless and unmatchable against the source tree.
+ */
+async function reportGrantFailure(operation: string, agentId: string, e: unknown): Promise<void> {
+  try {
+    const logger = await log();
+    const detail = e instanceof Error ? e.message : String(e);
+    const { warn, suppressed } = shouldWarnGrantFailure(operation);
+    // PRINTF-TOKEN DEFENCE (adversarial review F7, 2026-11-10). Using the
+    // two-argument form is not enough: winston's splat transform still scans the
+    // MESSAGE for `%[scdjifoO%]`, and when it finds one it consumes the meta
+    // object we just built — re-destroying `source`/`operation` and re-opening
+    // the exact defect ticket 35c3bf9b closed. It needs only ONE `%s`-shaped
+    // token in a node-redis error text ("ERR wrong number of arguments for 'get'
+    // command") or a `%`-encoded key to re-arm. Escaping the interpolated half
+    // is the local, self-contained fix: `%%` renders as a literal `%` and no
+    // token survives for splat to match. The rest of the line is our own text.
+    const safeDetail = detail.replace(/%/g, '%%');
+    const line =
+      `brokered-session: could not read grant (${operation} failed: ${safeDetail}; agent=${agentId.slice(0, 8)})`
+      + (suppressed > 0 ? ` — ${suppressed} further failure(s) coalesced in the last ${Math.round(GRANT_WARN_EPISODE_MS / 60000)} min` : '')
+      + ' — reading as no-session (the safe direction: the window fold can only make a verdict STRICTER)';
+    // COALESCED BY OPERATION, deliberately NOT by agentId (review F6): both
+    // devices' failures are the SAME underlying condition (Redis unreadable), so
+    // per-device keying would emit one warn per device — the flood this closes.
+    if (warn) logger.warn(line, { source: 'brokered-session', operation });
+    else logger.info(line, { source: 'brokered-session', operation });
+  } catch { /* logging never breaks the path */ }
 }
 
 /**
@@ -194,7 +280,15 @@ export async function loadBrokeredSession(agentId: string): Promise<BrokeredSess
     const redis = await store();
     return parseGrant(await bounded(redis.get(sessionKey(agentId)), 'loadBrokeredSession'));
   } catch (e) {
-    try { (await log()).warn('brokered-session: could not read grant', e); } catch { /* logging never breaks the path */ }
+    // COALESCED + OBJECT-FORM (ticket 35c3bf9b). Two defects in the pre-fix
+    // line, and it was ONE line: `warn('…could not read grant', e)` passed the
+    // Error as a winston SPLAT argument, so (a) the transport formatted the
+    // error INTO the message — which is why prod rows read
+    // `brokered-session: could not read grant loadBrokeredSession timed out
+    // after 750ms`, two sentences fused — and (b) every meta key was destroyed,
+    // including `source`, so the row's source fell back to the compiled stack
+    // frame. See utils/log-level.ts's logExternal contract for the same trap.
+    await reportGrantFailure('loadBrokeredSession', agentId, e);
     return null;
   }
 }

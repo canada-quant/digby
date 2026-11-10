@@ -26,6 +26,34 @@ const UNLOCKER_ZONE = process.env.BRIGHTDATA_WEB_UNLOCKER_ZONE || 'web_unlocker1
 const DEFAULT_TIMEOUT_MS = 60_000;
 
 /**
+ * DIRECT-scrape attempt ceiling (ticket c58d3cdd, 2026-11-10).
+ *
+ * The direct BrightData scrape leg defaults to 60 s per attempt, and bdRequest
+ * multiplies that by BD_TOTAL_BUDGET_FACTOR 1.5 → a 90 s wall. Measured
+ * post-deploy: rows 00:10:37.768Z (81421 ms) and 00:12:22.719Z (91137 ms) both
+ * carry `directMs: 60008, directClass:"timeout"` — the 60 s attempt ceiling
+ * firing while the gateway then took ~91 s end-to-end.
+ *
+ * A scrape does not get better by being waited on: the unlocker either returns
+ * the page quickly or holds a hard-blocked target. Capping the DIRECT attempt
+ * lets the hedged gateway (asked at 6 s, measured ~7.4 s to answer) deliver the
+ * user's answer inside mcp-search's hedged-call wall instead of being outrun by
+ * a direct leg still burning its minute.
+ *
+ * ONLY the default is capped: an explicit caller override (the browser agent's
+ * 45 s window, web_pipe's 45 s) is passed through untouched — those callers
+ * deliberately allow a longer scrape. Set WEB_DIRECT_SCRAPE_TIMEOUT_MS to tune;
+ * 0 or negative falls back to the default.
+ */
+export const WEB_DIRECT_SCRAPE_TIMEOUT_MS = 12_000;
+function scrapeDirectTimeoutMs(timeoutMs: number): number {
+  if (timeoutMs !== DEFAULT_TIMEOUT_MS) return timeoutMs; // explicit caller override always wins
+  const n = Number(process.env.WEB_DIRECT_SCRAPE_TIMEOUT_MS);
+  if (Number.isFinite(n) && n > 0) return Math.floor(n);
+  return WEB_DIRECT_SCRAPE_TIMEOUT_MS;
+}
+
+/**
  * Deterministic content failure: BrightData answered, but the target page has
  * no extractable content (PDF, image, JS-shell SPA, hard block). This is NOT a
  * plumbing failure — retrying the same page via the gateway tier (the SAME
@@ -227,6 +255,56 @@ function hostOf(url: string): string | null {
 export function rememberPolicyRefusal(url: string, now: number = Date.now()): void {
   const h = hostOf(url);
   if (h) policyRefusedHosts.set(h, now + POLICY_REFUSAL_MEMO_MS);
+}
+
+/**
+ * WHOSE VERDICT IS AN UPSTREAM REJECTION? (log-signal family bba09037,
+ * 2026-11-10 — tickets e9ea5bdf / 25ad8233 / 16cceb09.)
+ *
+ * `DirectUpstreamError` is NOT homogeneous, but the warn at the catch site was —
+ * untagged, once per attempt — so the hourly sweep fingerprinted the whole class
+ * and filed a weekly RULE 1 ticket for the vendor judging ONE request. The three
+ * live members, verbatim from prod:
+ *   - `invalid_path` (http=400) "this endpoint is not supported"
+ *   - `sr_rate_limit` (http=429) "auto-throttled due to low success rate;
+ *     decrease your request rate to 14/min"
+ *   - `failed_query_rejected` (http=429) "this query recently failed…
+ *     try again after a minimum of 15 seconds"
+ * Each is a statement about the REQUEST or the TARGET, holds for one attempt,
+ * and self-heals (a supported URL, a slower cadence, 15 s later) — and the
+ * gateway tier still answers the call, so the user is SERVED. Filing them is
+ * what buried the classes that are OURS.
+ *
+ * STAYS AN UNTAGGED warn — these must keep filing, they are the 2026-08-06
+ * invisible-outage class: a revoked/absent token, a disabled zone, and an
+ * ACL/IP refusal (`client_10030`, `client_10020`, `auth_*`) are OUR config
+ * being wrong, they never heal on retry, and every search answers
+ * 200-with-nothing until an operator fixes them. This is the same split the
+ * raw catch-all below already makes for `http_5xx`/`net_*` (tagged) versus
+ * `http_401/402/403` (untagged, must escalate), and the same treatment ticket
+ * 73fc96b4 gave the transient-retry announcement above.
+ *
+ * Message text is UNCHANGED — the fingerprint, the operator greps and each
+ * test's `stringContaining` keep matching; only the logClass tag moves, the
+ * same retirement the web-search miss line got (family 281d04c2). Recall is
+ * not blunted: every fall-through still calls noteMiss, so the web_fetch_path
+ * loop_metric carries directClass, and the tag only excludes the row from
+ * TICKETING — the row itself is still written and queryable.
+ */
+export const VENDOR_VERDICT_UPSTREAM_CODES = new Set([
+  'invalid_path',
+  'sr_rate_limit',
+  'failed_query_rejected',
+  'repeat_query_rejected',
+]);
+
+/** True when an upstream rejection code is the VENDOR's verdict about this
+ *  request/target/rate (tag `external`), false when it is OUR config or
+ *  credentials being broken (must stay an untagged warn that files). */
+export function isVendorVerdictUpstreamCode(code: unknown): boolean {
+  const c = String(code ?? '');
+  if (!c) return false;
+  return c.startsWith('policy_') || VENDOR_VERDICT_UPSTREAM_CODES.has(c);
 }
 /** Why the cloud fetcher cannot serve this URL, or null when it looks fetchable. */
 export function classifyUnfetchableTarget(url: string, now: number = Date.now()): string | null {
@@ -494,7 +572,20 @@ async function bdRequest(body: Record<string, any>, timeoutMs: number, retryBudg
       // stacking another full-timeout attempt behind a slow failure.
       if (Date.now() + backoff >= deadline) throw err;
       if (retryBudget) retryBudget.remaining--;
-      logger.warn(
+      // The retry ANNOUNCEMENT is designed observability, not a fault (ticket
+      // 73fc96b4). It is bounded by construction — at most BD_MAX_ATTEMPTS-1
+      // notices per call — and names the vendor's own transient edge blip
+      // (5xx/network) that the retry exists to absorb, so it can never storm.
+      // Untagged it filed a weekly log-signal ticket forever: its own family
+      // queue adjudicated it 0-true-defect across three batches and it
+      // reopened twice. logExternal tags it logClass:'external' (still level
+      // warn and still PERSISTED, so it stays visible) and isNonFaultLogRow()
+      // drops it from ticketing — the same treatment 564ba137 gave its
+      // terminal sibling. Recall is NOT blunted: the TERMINAL escalation is
+      // emitted separately below (logExternal for vendor 5xx/network, an
+      // untagged warn for our-own-budget/owner-actionable classes), and every
+      // call still records its directClass on the web_fetch_path loop_metric.
+      logExternal(
         `BrightData direct: transient ${err.response?.status || err.code || err.message} ` +
         `(attempt ${attempt}/${BD_MAX_ATTEMPTS}) — retrying in ${backoff}ms`,
         { source: 'brightdata-direct', tool: 'bd-request-retry' },
@@ -785,7 +876,9 @@ export async function tryDirectBrightData(
       const url = String(args.url || '');
       const why = classifyUnfetchableTarget(url);
       if (why) throw new DirectUnfetchableTargetError(url, why); // deterministic — skips the gateway too
-      return await directScrapeMarkdown(url, timeoutMs, undefined, creds);
+      // c58d3cdd: cap the DIRECT attempt ceiling (default-only; an explicit
+      // caller override such as the browser agent's 45 s passes through).
+      return await directScrapeMarkdown(url, scrapeDirectTimeoutMs(timeoutMs), undefined, creds);
     }
     if (toolName === 'scrape_batch') {
       const urls: string[] = Array.isArray(args.urls) ? args.urls.slice(0, 5) : [];
@@ -809,11 +902,15 @@ export async function tryDirectBrightData(
                 { source: 'brightdata-direct', tool: 'scrape_batch' },
               );
             } else if (e instanceof DirectUpstreamError) {
-              logger.warn(
+              // Same two-class split as the single-scrape catch below (family
+              // bba09037): the vendor's verdict on one URL is tagged external;
+              // OUR config being broken stays an untagged warn that files.
+              const batchMessage =
                 `BrightData direct: scrape_batch URL ${String(u).slice(0, 60)} UPSTREAM rejection` +
-                ` (x-brd-err-code=${e.code}, http=${e.status}) — ${e.message}`,
-                { source: 'brightdata-direct', tool: 'scrape_batch' },
-              );
+                ` (x-brd-err-code=${e.code}, http=${e.status}) — ${e.message}`;
+              const batchMeta = { source: 'brightdata-direct', tool: 'scrape_batch' };
+              if (isVendorVerdictUpstreamCode(e.code)) logExternal(batchMessage, batchMeta);
+              else logger.warn(batchMessage, batchMeta);
             }
             if (e instanceof DirectUpstreamError && String(e.code).startsWith('policy_')) rememberPolicyRefusal(String(u));
             return `## ${u}\n\n[scrape failed: ${e.message}]`;
@@ -839,15 +936,31 @@ export async function tryDirectBrightData(
     }
     // Upstream rejection (ACL/zone/credentials refused): loud + specific —
     // config is broken, not the page. Still null (gateway may route around).
+    //
+    // TWO LOUDNESS CLASSES (log-signal family bba09037, 2026-11-10): the unit is
+    // not homogeneous. OUR config being wrong (revoked/absent token, disabled
+    // zone, ACL/IP refusal — `client_10030` / `client_10020` / `auth_*`) stays an
+    // UNTAGGED warn, because that is the 2026-08-06 invisible-outage class: it
+    // never heals on retry and every search answers 200-with-nothing until an
+    // operator fixes it, so the hourly sweep MUST keep filing it. The VENDOR's
+    // verdict about one request/target/rate (`invalid_path`, `sr_rate_limit`,
+    // `failed_query_rejected`, `repeat_query_rejected`, `policy_*`) is tagged
+    // `logExternal` — it self-heals, the gateway tier still serves the call, and
+    // it was the only thing those tickets were reporting.
     if (err instanceof DirectUpstreamError) {
       // A POLICY refusal is about the TARGET, not our config: memo the host so
       // the next attempt fails fast with guidance instead of another round trip.
       if (String(err.code).startsWith('policy_') && args?.url) rememberPolicyRefusal(String(args.url));
-      logger.warn(
+      const upstreamMessage =
         `BrightData direct: ${toolName} UPSTREAM rejection (x-brd-err-code=${err.code}, http=${err.status})` +
-        ` — ${err.message}; falling back to gateway tier`,
-        { source: 'brightdata-direct', tool: toolName },
-      );
+        ` — ${err.message}; falling back to gateway tier`;
+      const upstreamMeta = { source: 'brightdata-direct', tool: toolName };
+      // Message text is IDENTICAL across both arms (the fingerprint, the operator
+      // greps and every `stringContaining` assertion keep matching) — only the
+      // logClass tag moves. logExternal is the OBJECT form, so a printf token in
+      // the vendor's own error text cannot splat the tag away (family 5ae52ca3).
+      if (isVendorVerdictUpstreamCode(err.code)) logExternal(upstreamMessage, upstreamMeta);
+      else logger.warn(upstreamMessage, upstreamMeta);
       noteMiss(classifyDirectMiss(err));
       return null;
     }

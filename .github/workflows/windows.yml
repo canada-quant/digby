@@ -364,3 +364,129 @@ jobs:
             publish/**
           if-no-files-found: error
           retention-days: 30
+
+  # f521eca9 — INSTALL-LEVEL acceptance. The unit suite pins that the SOURCE
+  # derives both version stamps from <Version>; the build job's gate pins the
+  # BUILT exe. Neither proves what a real INSTALL leaves on disk and in the
+  # uninstall registry — which is exactly the surface the owner hit (Windows
+  # showed 1.0.4 while the app said 1.0.2). This job runs the real per-user
+  # installer twice over on a Windows runner:
+  #
+  #   PATH A (upgrade):  the OLD 1.0.4 installer -> assert the defect
+  #                      (exe FileVersion 1.0.2.0 while DisplayVersion says 1.0.4)
+  #                      -> 1.0.5 over it -> assert all four surfaces = 1.0.5
+  #   PATH B (clean):    uninstall -> fresh 1.0.5 -> assert all four surfaces
+  #
+  # and evaluates the update GATE on the observed numbers (IsNewer(feed, app)
+  # in UpdateCheck.cs), so "no stale 1.0.4 offer" is asserted without a GUI.
+  # The WebView2 no-prompt dialog itself is NOT automatable headless and the
+  # script prints it as an explicit residual rather than claiming it.
+  installer-acceptance:
+    name: Windows installer acceptance (install-level)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      # fetch-depth 0: PATH A installs the REAL 1.0.4 build, recovered from the
+      # git blob at 9aae84f11f. That blob is the authentic pre-fix artifact —
+      # rebuilding it is impossible (NSIS output is not reproducible), so the
+      # committed one is the only sound source of the broken build.
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Tolerant fetch: refs that predate windows-shell/ upload no artifact
+      # (same contract as the build job's resolve step). A missing artifact
+      # prints a notice instead of failing, so this job never red-windows a
+      # ref that legitimately has no installer.
+      - name: Download the built installer
+        id: dl
+        uses: actions/download-artifact@v4
+        with:
+          name: digby-windows-${{ github.sha }}
+          path: publish
+        continue-on-error: true
+
+      - name: Notice when there is no installer on this ref
+        if: steps.dl.outcome != 'success'
+        shell: pwsh
+        run: Write-Host "::notice::no installer artifact on this ref — install-level acceptance skipped"
+
+      - name: Recover the OLD 1.0.4 installer from git history
+        id: old
+        if: steps.dl.outcome == 'success'
+        shell: pwsh
+        env:
+          # The pre-fix build (PR #2816). Its exe carried FileVersion 1.0.2.0
+          # while DisplayVersion said 1.0.4 — the reported defect.
+          OLD_SHA: 9aae84f11f
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'Digby-Setup-104.exe'
+          Add-Content -Path $env:GITHUB_OUTPUT -Value 'available=false'
+
+          # THE PUBLIC TREE IS A PARENTLESS RE-CUT
+          # (scripts/publish/export-public-tree.sh §5): it carries a single
+          # commit, so an object that exists in the PRIVATE history is simply
+          # ABSENT there. That is structural, not a defect — and this job
+          # already establishes the same tolerant contract one step above
+          # ("a missing artifact prints a notice instead of failing, so this
+          # job never red-windows a ref that legitimately has no installer").
+          # The upgrade path cannot be replayed without the pre-fix artifact,
+          # so SKIP with a notice instead of red-windowing the public build.
+          #
+          # The two cases are distinguished EXPLICITLY and this is not a
+          # blanket "git failures are fine": an ABSENT object means "not in
+          # this history" and skips, while a PRESENT object that fails to
+          # extract is a real error and still throws below. Private CI, where
+          # the object does exist, runs the full upgrade acceptance unchanged.
+          cmd /c "git cat-file -e $env:OLD_SHA 2>NUL"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::notice::$env:OLD_SHA is not in this repository's history (public re-cut) — install-level upgrade acceptance skipped"
+            exit 0
+          }
+
+          # cmd redirection, NOT a pwsh pipeline: `git show | Set-Content` decodes
+          # the stream as text and corrupts a 75 MB binary.
+          cmd /c "git show ${env:OLD_SHA}:frontend/public/Digby-Setup.exe > `"$out`""
+          if ($LASTEXITCODE -ne 0) { throw "git show failed ($LASTEXITCODE) for $env:OLD_SHA" }
+          $size = (Get-Item $out).Length
+          Write-Host "old 1.0.4 installer: $out ($size bytes)"
+          if ($size -lt 70000000) {
+            throw "recovered 'old' installer is only $size bytes — not the real artifact (LFS pointer, bad sha, or a text-corrupted stream?)"
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value 'available=true'
+
+      - name: Run install-level acceptance (upgrade + clean install)
+        id: acc
+        if: steps.dl.outcome == 'success' && steps.old.outputs.available == 'true'
+        shell: pwsh
+        run: |
+          $old = Join-Path $env:RUNNER_TEMP 'Digby-Setup-104.exe'
+          $log = Join-Path $env:RUNNER_TEMP 'installer-acceptance.log'
+          Start-Transcript -Path $log -Force | Out-Null
+          $code = 1
+          try {
+            ./windows-shell/acceptance/Test-InstallerAcceptance.ps1 `
+              -OldInstallerPath $old `
+              -NewInstallerPath ./publish/Digby-Setup.exe `
+              -FeedJsonPath ./frontend/public/windows-latest.json
+            $code = 0
+          } catch {
+            Write-Host "::error::installer acceptance FAILED: $($_.Exception.Message)"
+            $code = 1
+          } finally {
+            Stop-Transcript | Out-Null
+            Write-Host "log: $log"
+          }
+          exit $code
+
+      - name: Upload acceptance log
+        if: always() && steps.dl.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-acceptance-${{ github.sha }}
+          path: ${{ runner.temp }}/installer-acceptance.log
+          if-no-files-found: warn
+          retention-days: 14

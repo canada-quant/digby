@@ -42,13 +42,16 @@ set -euo pipefail
 
 REPO_DIR="${DIGBY_REPO_DIR:-/opt/digby}"
 KEY="${DIGBY_DEPLOY_KEY:-/root/.ssh/digby-selfhost-deploy}"
-REMOTE="${DIGBY_REMOTE:-ssh://git@github.com/example-org/crossmodel.git}"
+REMOTE="${DIGBY_REMOTE:-}"
 BRANCH="${DIGBY_BRANCH:-main}"
 
 log() { echo "[provision-update $(date -u +%H:%M:%SZ)] $*"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 # ── --keygen: create the key, print the PUBLIC half only ──────────────────────
+# NOTE: this runs BEFORE the DIGBY_REMOTE requirement below. `--keygen` only mints
+# a keypair and must stay usable with no remote decided yet (the docs' step 1 calls
+# it with no DIGBY_REMOTE). Its "register on $REMOTE" line is informational only.
 if [ "${1:-}" = "--keygen" ]; then
   mkdir -p "$(dirname "$KEY")" && chmod 700 "$(dirname "$KEY")"
   if [ -f "$KEY" ]; then
@@ -64,6 +67,27 @@ if [ "${1:-}" = "--keygen" ]; then
   cat "$KEY.pub"
   echo
   exit 0
+fi
+
+# ── ISOLATION BOUNDARY (ticket c75b5f34 / todo 844d1c7d) ──────────────────────
+# This script exists ONLY to point a self-hosted/Edge box at ITS OWN repo. It used
+# to default DIGBY_REMOTE to the PRODUCTION repo, so the command the docs told an
+# operator to run —
+#     sudo DIGBY_REPO_DIR=/opt/digby ./provision-update-checkout.sh
+# — silently provisioned the box to TRACK PRODUCTION: the exact coupling
+# auto-update.sh now refuses at UPDATE time. Refusing only at update time is too
+# late — by then the checkout exists and a deploy key has already been registered
+# on the production repo. So the default is gone: DIGBY_REMOTE is REQUIRED.
+# Deliberately placed AFTER --keygen (which needs no remote) and BEFORE any
+# root/checkout/host-key work, so a misconfigured run fails on the real cause.
+if [ -z "$REMOTE" ]; then
+  die "DIGBY_REMOTE is required — this box must track ITS OWN fork, not production.
+       There is deliberately no production default (ticket c75b5f34): a box
+       provisioned onto production main would rebuild itself with every upstream
+       merge, moving its schema with a repo you do not own.
+       Pass your own repo, e.g.:
+         sudo DIGBY_REMOTE=ssh://git@github.com/<org>/<fork>.git \\
+              DIGBY_REPO_DIR=${REPO_DIR} $0"
 fi
 
 [ "$(id -u)" = "0" ] || die "run as root (the unit runs as root)"

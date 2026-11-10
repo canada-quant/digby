@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-10T00:44:45.501Z",
+  "generatedAt": "2026-11-10T06:21:57.243Z",
   "docs": [
     {
       "slug": "self-host",
@@ -713,6 +713,56 @@
           "depth": 2,
           "text": "For operators",
           "id": "for-operators"
+        }
+      ]
+    },
+    {
+      "slug": "charts-in-chat",
+      "title": "Charts in chat — ask for a graph, get a graph",
+      "description": "Ask for a graph and get a real chart inline in the answer — the supported visual set, the spec schema, and the safe fallbacks.",
+      "category": "Using Digby",
+      "source": "docs/INLINE_CHARTS.md",
+      "filename": "charts-in-chat.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Why this exists",
+          "id": "why-this-exists"
+        },
+        {
+          "depth": 2,
+          "text": "Using it — you don't have to do anything special",
+          "id": "using-it--you-dont-have-to-do-anything-special"
+        },
+        {
+          "depth": 3,
+          "text": "The supported visual set",
+          "id": "the-supported-visual-set"
+        },
+        {
+          "depth": 3,
+          "text": "Fields",
+          "id": "fields"
+        },
+        {
+          "depth": 2,
+          "text": "When a chart can't be drawn",
+          "id": "when-a-chart-cant-be-drawn"
+        },
+        {
+          "depth": 2,
+          "text": "Safety",
+          "id": "safety"
+        },
+        {
+          "depth": 2,
+          "text": "Accessibility",
+          "id": "accessibility"
+        },
+        {
+          "depth": 2,
+          "text": "Related",
+          "id": "related"
         }
       ]
     },

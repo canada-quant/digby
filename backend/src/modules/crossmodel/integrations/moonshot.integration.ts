@@ -1644,6 +1644,7 @@ When the user is asking for a complete standalone artifact (essay, report, busin
 Canvas types: document (essays/reports/letters/plans), code (scripts/functions/classes), html (web pages/components), mermaid (flowcharts/diagrams)
 For code canvases, also include lang: [CANVAS:type=code,lang=python,title=CSV Parser Script]
 For mermaid canvases: [CANVAS:type=mermaid,title=System Architecture]
+A mermaid CANVAS draws the diagram in the editor panel; a \`\`\`mermaid fenced block in your answer body draws it inline in the message — use the fence when the diagram belongs to the answer, the canvas when the user will edit or reuse it.
 
 DO NOT use canvas for: conversational answers, short Q&A, factual questions, lists under 200 words, follow-up clarifications.
 DO use canvas for: complete documents, full code files, HTML pages, essays, business plans, emails/letters, templates, technical specs, README files, one-pagers, guides.

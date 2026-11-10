@@ -398,9 +398,26 @@ the customer before doing it.** When the choice is "restore from last night" vs
 "fix forward", fixing forward is usually right on a customer instance; a data
 loss they did not agree to is never the support engineer's call.
 
-> **Gap, stated:** this repository has no rehearsed self-host rollback or
-> restore drill. Treat every rollback as a first-time procedure on that box,
-> take the dump first, and do not promise a tested outcome.
+> **Gap, stated:** the self-host **rollback** path remains unrehearsed — treat
+> every rollback as a first-time procedure on that box, take the dump first, and
+> do not promise a tested outcome.
+>
+> The self-host **restore** half is no longer prose: `scripts/backup/edge-restore-drill.sh`
+> is that rehearsal with the acceptance checks moved inside it (row-count parity,
+> pgvector present, zero null embeddings, source untouched), and it exits non-zero
+> on any of them. Run it before you need it:
+>
+> ```bash
+> # The self-host compose network does not publish 5432, so dump from inside the
+> # database container (SOURCE_DOCKER_CONTAINER is only ever SELECTed):
+> sudo SOURCE_DOCKER_CONTAINER=digby-postgres ./scripts/backup/edge-restore-drill.sh --docker
+> ```
+>
+> Passwords are redacted from everything it prints, so its output is safe to
+> paste into a ticket or to leave in `journalctl -u`.
+>
+> A drill that has never been run on *this* box still proves nothing — the script
+> makes it cheap and unambiguous, not automatic.
 
 ### 5.4 After a rollback
 
@@ -1040,3 +1057,91 @@ schema-safe *from that cutover*. That was checked, not assumed.
    (17 asserts) — the key never reaches stdout/stderr, it lands 0600 in a 0700
    dir, a broken key is removed rather than left for provisioning to trip on,
    and a missing parameter fails SOFT so a stale box never becomes a dead one.
+
+### 8.5 Self-host secret custody — a separate identity, and the guard that keeps it separate
+
+**Status, stated plainly: the policy and its guard are committed; the principal
+itself is NOT created yet, and neither are the parameters.** This section
+documents the intended split so the next operator (or firing) does not have to
+rediscover it, and so the *wrong* shortcut is visibly refused.
+
+#### Why two identities
+
+`/digby/selfhost/update-deploy-key` holds the private half of the box's
+read-only deploy key (§8.3a). The identity that can read that key must **not** be
+the identity that can also reboot production, drive backups, reach RDS or
+authorise IAM. Those are different blast radii and they belong to different
+principals.
+
+| Identity | Holds | Deliberately does NOT hold |
+|---|---|---|
+| `digby-operator` (cloud lane) | EC2 read/diagnostics, the `docs/iam/digby-operator-*.json` grants | **no** `/digby/selfhost/*` SSM access |
+| `digby-selfhost-deployer` (proposed) | SSM read/write **only** on `/digby/selfhost*`, decrypt via `alias/aws/ssm` | no EC2 lifecycle, no backup, no RDS, no IAM |
+
+**The tempting shortcut, and why it is refused.** `ssm:PutParameter` on
+`/digby/selfhost/*` is denied to `digby-operator` (probed 2026-11-10:
+`AccessDeniedException … no identity-based policy allows`, RC 254 — as is
+`GetParameter`, `DeleteParameter` and `GetParametersByPath`). The one-line "fix"
+is to bolt those grants onto `digby-operator`. That would hand **the cloud deploy
+credential** access to the **self-host private key** — collapsing the split that
+exists to contain exactly that. Use the dedicated principal instead.
+
+#### The artifact (paste-ready)
+
+`docs/iam/digby-selfhost-deployer-policy.json` — three statements: the
+`/digby/selfhost` path and its subtree, `alias/aws/ssm` decrypt restricted to
+`kms:ViaService = ssm.ca-central-1.amazonaws.com`, every SSM statement
+region-pinned to `ca-central-1`. Same shape as the two existing
+`docs/iam/digby-operator-*.json` artifacts.
+
+To create the principal (owner-attended console — the lane cannot):
+
+1. IAM → Users → **Create user** `digby-selfhost-deployer` (no console access).
+2. Attach the JSON above as an inline policy (or a customer-managed policy of the
+   same name).
+3. Prefer a role assumed only by the self-host provisioning path over a
+   long-lived user key; if a user key is unavoidable, rotate it with the other
+   host credentials.
+4. Create `/digby/selfhost/update-deploy-key` as a **SecureString** (the §8.3a
+   boot unit fails soft until it exists).
+5. Grant the **box's instance role** `ssm:GetParameter` (with decryption) on that
+   one parameter. This is a *third* identity and it is not optional: §8.3a reads
+   the key at **boot, as the instance role**, not as `digby-selfhost-deployer`.
+   The deployer principal above serves the *operator* path; the box cannot read
+   the parameter without its own grant. Because the boot unit fails soft
+   (`ExecStart=-…`, exit 0), a missing grant is **silent apart from stderr** —
+   the box still boots and still looks healthy while auto-update stays
+   unprovisioned.
+
+**`AUDIT_SINK_SECRET_KEY` and `DIGBY_LICENCE_PUBLIC_KEY` do NOT go in SSM.**
+Both are read from **process env** at runtime — `audit-sink.service.ts` reads
+`AUDIT_SINK_SECRET_KEY`, and `resolveLicencePublicKeyKeyPem` reads
+`DIGBY_LICENCE_PUBLIC_KEY`. The backend contains **no SSM SDK call sites at all**
+(no `SSMClient`, no `GetParameterCommand`), so an SSM parameter created for
+either would be written and never read: a silent no-op that *looks* provisioned
+in the console. They belong in the box's `.env`, which
+`docker-compose.prod.yml` and `docker-compose.selfhost.yml` each forward
+explicitly on **both** the backend and worker services (there is no `env_file:`,
+so an unlisted variable reaches no container). Custody for them is the `.env`
+file plus the licence-key handling in `docs/ENTERPRISE_LICENSING.md §2` —
+widening the `digby-selfhost-deployer` policy to reach them would be a separate
+decision, not a provisioning step.
+
+#### The guard
+
+`scripts/selfhost/selfhost-iam-separation.test.sh` — static, no AWS, no network,
+wired into CI by the `scripts/selfhost/*.test.sh` glob in `ci.yml`. It fails if
+**either** direction of the split erodes:
+
+* the self-host policy gains any `ec2:(Reboot|Stop|Start|Terminate|Run)`,
+  `backup:`, `rds:`, `iam:`, `organizations:` or `sts:AssumeRole` action;
+* any `docs/iam/digby-operator-*.json` gains a `/digby/selfhost` resource, or
+  `ssm:PutParameter` on that path;
+* an SSM resource becomes a wildcard (which would reach `/example/ca/rds/*`);
+* an SSM statement loses its `ca-central-1` region condition;
+* the bootstrap script's default parameter drifts outside `/digby/selfhost`.
+
+It carries two negative controls so a matcher that matches nothing cannot pass
+silently: the forbidden-action regex must reject `ec2:RebootInstances` and must
+accept `ssm:GetParameter`. Mutation-proven on 2026-11-10 — each of the three
+erosion classes above was injected into a scratch copy and the guard exited 1.

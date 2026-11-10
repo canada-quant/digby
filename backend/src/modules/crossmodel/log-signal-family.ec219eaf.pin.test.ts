@@ -229,7 +229,17 @@ describe('8d10c799 — the DIRECT search miss announces its own fallback to the 
   it('the handoff RETURNS the gateway leg — the request is served, not dropped', () => {
     const at = src.indexOf('returned nothing after');
     expect(at).toBeGreaterThan(0);
-    const after = src.slice(at, at + 700);
+    // The walled block below this line is longer than the old one-liner, so the
+    // window has to cover the whole handoff (ticket c58d3cdd, 2026-11-10).
+    const after = src.slice(at, at + 2600);
+    // PINNED INTENT (unchanged by the wall): the gateway leg is INVOKED and its
+    // value is what the handoff RETURNS. An empty/thrown gateway is still
+    // recorded as `none`, never silently swallowed into a success.
+    expect(after).toContain('gateway()');
+    expect(after).toContain('return gw.v;');
+    expect(after).toContain("winner: gw.v ? 'gateway' : 'none'");
+    // The pre-wall shape must still exist for the WEB_HEDGE_WALL_MS=0 path, so
+    // the kill switch restores the unbounded handoff byte-for-byte.
     expect(after).toContain('return gateway().then((v) => {');
   });
 });
