@@ -243,15 +243,33 @@ export function webSearchMissingOnInstance(env: NodeJS.ProcessEnv = process.env)
 }
 
 /**
- * First-admin bootstrap for a NON-production instance: the address named by
- * SELFHOST_ADMIN_EMAIL becomes ADMIN when it registers or next signs in (the
- * docs used to offer only a psql UPDATE). Never on production (role changes
- * there go through Account → Admin → Users), never with the var unset.
+ * Exact-match half of the first-admin bootstrap for a NON-production
+ * instance: true when `email` IS the address named by SELFHOST_ADMIN_EMAIL.
+ * Never on production, never with the var unset. (The one-time "no admin
+ * exists yet" gate is a database question and lives in auth.service.)
  */
 export function selfhostAdminEmailFor(email: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
   if (isProdInstance(env)) return false;
   const want = String(env.SELFHOST_ADMIN_EMAIL ?? '').trim().toLowerCase();
   return !!want && want === String(email ?? '').trim().toLowerCase();
+}
+
+/**
+ * Is this address ELIGIBLE for the one-time first-admin bootstrap on a
+ * NON-production instance? Eligible when it is the SELFHOST_ADMIN_EMAIL
+ * address, or when that variable is UNSET (any address — the first registrant,
+ * so a fresh install has a usable admin instead of none at all). Never on
+ * production.
+ *
+ * Eligibility is only half the rule: the caller must also confirm, inside the
+ * same transaction, that the instance has NO ADMIN yet. Once an admin exists
+ * nothing is ever auto-promoted again (audit 2026-11-10, P0).
+ */
+export function selfhostAdminCandidateFor(email: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (isProdInstance(env)) return false;
+  const want = String(env.SELFHOST_ADMIN_EMAIL ?? '').trim();
+  if (!want) return true;
+  return selfhostAdminEmailFor(email, env);
 }
 
 /** The hostname users know this instance by ("digby.example.test"), for copy that used to say "digby.ai". */
@@ -489,12 +507,12 @@ export function computeInstanceSetup(env: NodeJS.ProcessEnv = process.env, enric
       configured: adminEmail,
       required: false,
       summary: adminEmail
-        ? 'The address in SELFHOST_ADMIN_EMAIL becomes an administrator when it registers or next signs in.'
-        : 'No bootstrap address is set: the first registered user is a normal user until promoted.',
+        ? 'The address in SELFHOST_ADMIN_EMAIL becomes an administrator when it registers or next signs in — while the instance has no admin yet.'
+        : 'No bootstrap address is set: the first user to register becomes the administrator.',
       help: HELP_ANCHORS.setup,
       missing: adminEmail ? [] : ['SELFHOST_ADMIN_EMAIL'],
       present: adminEmail ? ['SELFHOST_ADMIN_EMAIL'] : [],
-      hint: adminEmail ? undefined : 'Set SELFHOST_ADMIN_EMAIL=you@example.com in .env and restart; that account is promoted at its next sign-in. Existing admins can also promote users under Account → Admin → Users.',
+      hint: adminEmail ? undefined : 'Optional: set SELFHOST_ADMIN_EMAIL=you@example.com in .env before you register to choose the first administrator; with it unset, the first registered user is promoted. Existing admins can also promote users under Account → Admin → Users.',
     });
   }
 

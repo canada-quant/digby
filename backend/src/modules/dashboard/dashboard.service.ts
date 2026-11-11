@@ -1,10 +1,26 @@
 import prisma from '../../config/database';
 
+/**
+ * Dashboard statistics and activity feed.
+ *
+ * TENANCY (audit 2026-11-10, P0): both reads used to be instance-wide. The
+ * activity feed included every user's name + e-mail and the counts covered
+ * every tenant's rows, so any signed-in account could read the whole instance's
+ * activity. Both now default to the CALLER's rows; an admin may ask for the
+ * instance-wide view with `scope=all` (the route/controller gates that on
+ * `isAdminViewer`).
+ */
 export class DashboardService {
   /**
-   * Get dashboard statistics
+   * Get dashboard statistics. `scopeAll` is the admin-only instance-wide view;
+   * the default is the caller's own rows.
    */
-  async getStats() {
+  async getStats(userId: string, scopeAll = false) {
+    // Users are an INSTANCE fact, not a per-user resource: "how many accounts
+    // exist" has no owner-scoped meaning, so the user counts stay global (they
+    // carry no PII — a number). Every tenant-owned resource below is scoped.
+    const ownedBy = scopeAll ? {} : { userId };
+
     const [
       totalUsers,
       activeUsers,
@@ -30,21 +46,21 @@ export class DashboardService {
       }),
 
       // Total AI chats
-      prisma.aIChat.count(),
+      prisma.aIChat.count({ where: ownedBy }),
 
       // Total content
-      prisma.content.count(),
+      prisma.content.count({ where: ownedBy }),
 
       // Published content
       prisma.content.count({
-        where: { status: 'PUBLISHED' },
+        where: { ...ownedBy, status: 'PUBLISHED' },
       }),
 
       // Total CRM contacts
-      prisma.cRMContact.count(),
+      prisma.cRMContact.count({ where: ownedBy }),
 
       // Total Kanban boards
-      prisma.kanbanBoard.count(),
+      prisma.kanbanBoard.count({ where: ownedBy }),
     ]);
 
     return {
@@ -69,10 +85,12 @@ export class DashboardService {
   }
 
   /**
-   * Get recent activities
+   * Get recent activities. Defaults to the caller's own feed; `scopeAll` is
+   * the admin-only instance-wide feed.
    */
-  async getRecentActivities(limit: number = 10) {
+  async getRecentActivities(userId: string, limit: number = 10, scopeAll = false) {
     const activities = await prisma.activity.findMany({
+      ...(scopeAll ? {} : { where: { userId } }),
       take: limit,
       orderBy: { createdAt: 'desc' },
       include: {

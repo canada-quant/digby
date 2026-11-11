@@ -14,6 +14,7 @@ import {
   instanceSiteLabel,
   integrationsMissingOnInstance,
   selfhostAdminEmailFor,
+  selfhostAdminCandidateFor,
   oauthRedirectUri,
   redactSetupForViewer,
   webSearchMissingOnInstance,
@@ -243,6 +244,19 @@ describe('first-admin bootstrap (SELFHOST_ADMIN_EMAIL)', () => {
     expect(feature(SELFHOST, 'admin_bootstrap')).toMatchObject({ state: 'off', missing: ['SELFHOST_ADMIN_EMAIL'] });
     expect(feature({ ...SELFHOST, SELFHOST_ADMIN_EMAIL: 'a@b.c' }, 'admin_bootstrap').state).toBe('ready');
     expect(computeInstanceSetup(PROD).features.find((f) => f.key === 'admin_bootstrap')).toBeUndefined();
+  });
+
+  // Audit 2026-11-10 (P0): promotion is one-time and, with the var unset, the
+  // FIRST registrant is eligible — so a fresh install always has an admin.
+  it('candidate: the configured address when set, ANY address when unset, never on production', () => {
+    expect(selfhostAdminCandidateFor('paul@example.com', { ...SELFHOST, SELFHOST_ADMIN_EMAIL: 'paul@example.com' })).toBe(true);
+    expect(selfhostAdminCandidateFor('other@example.com', { ...SELFHOST, SELFHOST_ADMIN_EMAIL: 'paul@example.com' })).toBe(false);
+    expect(selfhostAdminCandidateFor('anyone@example.com', SELFHOST)).toBe(true); // unset ⇒ first user
+    expect(selfhostAdminCandidateFor('paul@example.com', { NODE_ENV: 'production', SELFHOST_ADMIN_EMAIL: 'paul@example.com' } as NodeJS.ProcessEnv)).toBe(false);
+    expect(selfhostAdminCandidateFor('anyone@example.com', PROD)).toBe(false);
+  });
+  it('the unset-variable copy says the first registrant is promoted', () => {
+    expect(feature(SELFHOST, 'admin_bootstrap')!.summary).toContain('first user to register becomes the administrator');
   });
 });
 

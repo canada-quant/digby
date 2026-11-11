@@ -30,11 +30,14 @@ cp selfhost.env.example .env
 docker compose -f docker-compose.selfhost.yml up -d --build
 ```
 
-Then open **http://localhost:8080** and register your account. Put your email
-in `SELFHOST_ADMIN_EMAIL` in `.env` **before** you register (or before your
-next sign-in) and that account becomes ADMIN on this instance — admin
-surfaces, cloud-link pairing and the setup checklist need it. Without the
-variable, promote by hand:
+Then open **http://localhost:8080** and register your account. The **first
+registered user becomes ADMIN** on a fresh instance, so it is usable with no
+extra setup. To choose a different account instead, put its email in
+`SELFHOST_ADMIN_EMAIL` in `.env` **before** you register (or before its next
+sign-in) and that account becomes ADMIN — admin surfaces, cloud-link pairing
+and the setup checklist need it. Promotion is one-time: once any admin exists,
+no other account is auto-promoted (promote by hand from Account → Admin →
+Users, or with psql):
 
 ```bash
 docker exec digby-postgres psql -U admin -d admin_db \
@@ -288,7 +291,7 @@ model to call. The lineup adapts to whatever you configure; no frontier key
 | `SELFHOST_PUBLIC_URL` | the URL browsers use. Cookie scope, OAuth redirects and share links derive from it |
 | `SELFHOST_PORT` / `SELFHOST_BIND_ADDR` | Caddy's bind (`8080`, all interfaces by default) |
 | `COOKIE_SECURE` | `true` once you are on HTTPS. Leaving it `false` under TLS is a downgrade |
-| `SELFHOST_ADMIN_EMAIL` | the account that registers with this address becomes ADMIN |
+| `SELFHOST_ADMIN_EMAIL` | the address that becomes the first ADMIN (only while the instance has none). Leave unset to promote the first registered user |
 | `DIGBY_IMAGE_REGISTRY` / `DIGBY_IMAGE_TAG` | published-image path only: which images to pull |
 
 ### 4. Leave empty until you want the feature
@@ -1281,8 +1284,11 @@ worktrees — back it up too if you have uncommitted session work that matters.
 - **The Mac agent pairs with digby.ai instead of this instance** — the install
   command was typed without the API URL argument; copy it from the Your Mac
   card (it carries `DIGBY_INSTALL_HOST` and your `/api`).
-- **Not an admin on your own instance** — set `SELFHOST_ADMIN_EMAIL` in `.env`
-  to your address and sign in again (or run the psql line under *Quick start*).
+- **Not an admin on your own instance** — on a fresh install the first
+  registered user is ADMIN; if another account already holds that role, set
+  `SELFHOST_ADMIN_EMAIL` in `.env` to your address and sign in again **while no
+  admin exists** (or run the psql line under *Quick start*, or promote yourself
+  from Account → Admin → Users).
 
 ## Connecting this instance to a cloud Digby (Digby Edge, Phase 3)
 

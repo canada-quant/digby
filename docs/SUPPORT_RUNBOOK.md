@@ -128,7 +128,7 @@ Without the migrate log an upgrade ticket is not diagnosable.
 | Double Checker always "skipped" | single-model instance — checker resolves to the lead's own model | `Account → Admin → Endpoints → Model roles` | **not a bug.** Point the checker at a different model, or accept the skip. `CHECKER_SAME_MODEL_GUARD_DISABLED=1` forces a same-model two-sample run |
 | Login fails / session won't stick behind TLS | `COOKIE_SECURE` mismatch | `.env` | `COOKIE_SECURE=true` only with real HTTPS; `false` on LAN http |
 | Redirect to wrong host | `SELFHOST_PUBLIC_URL` stale — frontend bakes `NEXT_PUBLIC_API_URL` at build time | `.env` vs address bar | fix `.env`, then **rebuild** `--build`, a restart is not enough |
-| Everyone is a plain member, no admin surfaces | no account promoted | `docker exec digby-postgres psql -U admin -d admin_db -c "select email,role from users;"` | set `SELFHOST_ADMIN_EMAIL` and re-sign-in, or promote by hand (§4) |
+| Everyone is a plain member, no admin surfaces | no account promoted | `docker exec digby-postgres psql -U admin -d admin_db -c "select email,role from users;"` | set `SELFHOST_ADMIN_EMAIL` and re-sign-in **while no admin exists**, or promote by hand (§4). On a fresh install the first registered user is ADMIN |
 | "not set up on this instance" on Integrations | feature keys unset | `Account → Admin → Setup` lists missing env names | install the keys; it is a config state, not an error |
 | An abusive IP / account / guest must be blocked | — | `GET /api/crossmodel/admin/security/denylist` (admin) | `POST` the same path with `{subjectType, subjectValue, reason, permanent}`. Subjects: `account`, `guest`, `email`, `ip`, `cidr`. A temporary ban needs `expiresAt`; `permanent:true` means forever. Lift with `DELETE …/:id` — a **soft** revoke that keeps the row (who lifted it, when, why) as history. Takes effect at once on the process that wrote it, within 5 s elsewhere |
 
@@ -136,8 +136,8 @@ Without the migrate log an upgrade ticket is not diagnosable.
 instance: it names every unconfigured feature **and the env var still missing**,
 so it usually ends the ticket without a log dive.
 
-Promote an admin by hand (this is the documented escape hatch when
-`SELFHOST_ADMIN_EMAIL` was unset at registration):
+Promote an admin by hand (the documented escape hatch when the instance already
+has an admin — `SELFHOST_ADMIN_EMAIL` only promotes while none exists):
 
 ```bash
 docker exec digby-postgres psql -U admin -d admin_db \

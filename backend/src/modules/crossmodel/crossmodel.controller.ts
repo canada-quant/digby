@@ -3850,7 +3850,7 @@ export class CrossModelController {
    */
   async getWebSearchConfig(req: Request, res: Response) {
     const user = (req as any).user;
-    if (user?.role !== 'ADMIN' && user?.email !== 'example-user@example.com') {
+    if (!isAdminViewer(user)) {
       return res.status(403).json({ error: 'Forbidden: admin access required' });
     }
     try {
@@ -3871,7 +3871,7 @@ export class CrossModelController {
    */
   async updateWebSearchConfig(req: Request, res: Response) {
     const user = (req as any).user;
-    if (user?.role !== 'ADMIN' && user?.email !== 'example-user@example.com') {
+    if (!isAdminViewer(user)) {
       return res.status(403).json({ error: 'Forbidden: admin access required' });
     }
     try {
