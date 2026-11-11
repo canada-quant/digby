@@ -179,9 +179,24 @@ describe('self-host boot fixes (2026-11-10)', () => {
   it('lets the worker drain past its 25-min soft yield before Docker kills it', () => {
     for (const text of [read(SOURCE), read(TARGET)]) {
       const worker = serviceBlock(text, 'worker');
-      // The worker asks runs to hand off at 25 min (1500000 ms) and exits;
-      // Docker's 30-min grace is the hard backstop, so no SIGKILL mid-run.
-      expect(worker).toContain('WORKER_DRAIN_MAX_MS=${WORKER_DRAIN_MAX_MS:-1500000}');
+      // THREE ordered budgets (corrected 2026-11-11, review PR #16 blocker B3):
+      //   soft yield 25 min  <  hard bound 29 min  <  docker grace 30 min
+      // The first cut of this fix shipped the hard bound EQUAL to the yield
+      // (1500000 for both), which made requestDrainYield unreachable — the
+      // draining worker hard-interrupted instead of handing the run off — and
+      // silently dropped the default bound from 6 h to 25 min. Every anchor is
+      // asserted so a future edit cannot re-collapse the window in one file only.
+      const num = (name: string) => {
+        const m = worker.match(new RegExp(`${name}=\\$\\{${name}:-([0-9]+)\\}`));
+        return m ? Number(m[1]) : NaN;
+      };
+      const soft = num('DRAIN_YIELD_AFTER_MS');
+      const hard = num('WORKER_DRAIN_MAX_MS');
+      expect({ soft, hard }).toEqual({ soft: 1_500_000, hard: 1_740_000 });
+      // Soft yield strictly inside the hard bound: a runway of at least a minute.
+      expect(hard - soft).toBeGreaterThanOrEqual(60_000);
+      // Hard bound strictly inside Docker's grace, or the SIGKILL path is back.
+      expect(hard).toBeLessThan(30 * 60 * 1000);
       expect(worker).toContain('stop_grace_period: 30m');
     }
   });

@@ -170,7 +170,8 @@ Two consequences worth knowing:
 - **Updating is `pull`, not `git pull`.** `DIGBY_IMAGE_TAG` selects what you
   run; the `migrate` service applies schema migrations on the way up, exactly as
   in the source path. The worker drains in-flight coding runs before it restarts
-  (up to 25 minutes, backed by a 30-minute Docker grace — see *Updating*).
+  (a 25-minute soft hand-off inside a 29-minute bound, inside a 30-minute Docker
+  grace — see *Updating*).
 
 ### The frontend image is hostname-portable
 
@@ -1027,14 +1028,29 @@ DEPLOY_SHA=$(git rev-parse HEAD) docker compose -f docker-compose.selfhost.yml u
 The `migrate` service applies any new schema migrations on the way up.
 
 **Stopping the worker is a drain, not a kill.** On `up -d`, `stop` or a reboot
-the worker stops claiming new runs, asks its active runs to hand off at their
-next step boundary after 25 minutes (`WORKER_DRAIN_MAX_MS=1500000`), and exits.
-Docker gives it a 30-minute grace period (`stop_grace_period: 30m`), so the
-process normally finishes before the SIGKILL. `docker compose up -d` waits for
-that drain before it starts the new worker: on a busy box an upgrade can take up
-to ~25 minutes, and in-flight coding runs finish (or checkpoint) instead of
-being cut off at 45 seconds. Raise `WORKER_DRAIN_MAX_MS` to wait longer, but
-keep it below the 30-minute grace.
+the worker stops claiming new runs and exits when idle. Three ordered budgets
+govern how long that may take, and **each must stay strictly inside the next**:
+
+| Budget | Shipped value | Env | What happens |
+|---|---|---|---|
+| Soft yield | 25 min | `DRAIN_YIELD_AFTER_MS=1500000` | Active runs are asked to hand off at their next step boundary; a run that does is moved to the new worker from its checkpoint. |
+| Hard bound | 29 min | `WORKER_DRAIN_MAX_MS=1740000` | Runs still active are interrupted (checkpoints retained) so the retiring worker can exit. |
+| Docker grace | 30 min | `stop_grace_period: 30m` | The outer backstop; past it Docker SIGKILLs the container. |
+
+The order matters, and it is not cosmetic. The drain loop checks the yield and
+the bound at the same elapsed instant, so setting `WORKER_DRAIN_MAX_MS` **equal
+to or below** `DRAIN_YIELD_AFTER_MS` makes the soft yield unreachable: the
+worker then interrupts the run instead of handing it off. Equal to 25 minutes
+also silently replaces the 6-hour default bound, so every coding run longer than
+25 minutes dies on every `up -d` — the exact opposite of the intent. That
+misconfiguration shipped in the first cut of this fix and is now both clamped in
+code (`drainWindow()`) and pinned by tests.
+
+`docker compose up -d` waits for the drain before it starts the new worker: on a
+busy box an upgrade can take up to ~29 minutes, and in-flight coding runs finish
+(or checkpoint and resume) instead of being cut off at 45 seconds. Raise the
+yield and the bound together if you want a longer window, and keep the bound
+below `stop_grace_period`.
 
 `DEPLOY_SHA` is the source revision stamp. Compose forwards it as a build arg,
 the Dockerfiles bake it into the images (`org.opencontainers.image.revision`)
@@ -1238,9 +1254,34 @@ fork, and the loop runs end-to-end on your copy.
 
 ## Backups
 
-Back up **three things together**: the database, the **`.env`**, and the
-coding-workspaces volume. A database dump alone is not a restore — the `.env`
-holds the keys that decrypt what is inside the database.
+Back up **the database, the `.env`, and the coding-workspaces volume together**.
+A database dump alone is not a restore — the `.env` holds the keys that decrypt
+what is inside the database.
+
+**Quiesce first, and know what you are getting.** `pg_dump` takes a consistent
+snapshot *of its own transaction*: that is enough for a normal restore, but it is
+**not** a point-in-time backup of a database being written to, so rows committed
+after the dump started are simply absent. For the "only path back" after a bad
+migration, either stop the writers first or take a real snapshot:
+
+```bash
+# Preferred for a migration rollback: stop the writers, THEN dump. Nothing is
+# half-written and the dump matches one wall-clock instant.
+docker compose -f docker-compose.selfhost.published.yml stop backend worker relay
+docker exec digby-postgres pg_dump -U admin -d admin_db -Fc --no-owner \
+  > digby-db-$(date +%F).dump
+docker compose -f docker-compose.selfhost.published.yml start backend worker relay
+
+# Alternative for a LARGE instance where stopping is unacceptable: a filesystem
+# snapshot of the postgres volume. This is crash-consistent (like pulling the
+# power), so keep the WAL with it — `pg_dump` above stays the portable form.
+docker compose -f docker-compose.selfhost.published.yml stop postgres
+docker run --rm -v digby_postgres_data:/data -v "$PWD":/backup alpine \
+  tar czf /backup/digby-pgdata-$(date +%F).tgz -C /data .
+docker compose -f docker-compose.selfhost.published.yml start postgres
+```
+
+Run the rest of the backup with the stack quiesced the same way:
 
 ```bash
 # 1. Database (custom format: restorable with pg_restore, no ownership noise)
@@ -1249,12 +1290,28 @@ docker exec digby-postgres pg_dump -U admin -d admin_db -Fc --no-owner \
 
 # 2. .env — JWT_SECRET, JWT_REFRESH_SECRET, POSTGRES_PASSWORD, and the
 #    *_TOKEN_ENCRYPTION_KEY values that decrypt every stored OAuth token.
-cp .env digby-env-$(date +%F).bak
+#    Write it 0600: it is a key copy, not a config file.
+install -m 600 .env digby-env-$(date +%F).bak
 
-# 3. Coding workspaces (uncommitted session work)
+# 3. Coding workspaces (uncommitted session work), plus the other stateful volumes
 docker run --rm -v digby_coding_workspaces:/data -v "$PWD":/backup alpine \
   tar czf /backup/digby-workspaces-$(date +%F).tgz -C /data .
+for vol in digby_coding_session_env digby_feedback_images digby_caddy_data \
+           digby_browser_contexts; do
+  docker run --rm -v "$vol":/data -v "$PWD":/backup alpine \
+    tar czf "/backup/${vol}-$(date +%F).tgz" -C /data .
+done
 ```
+
+> **These artefacts are secrets and must never be committed.** `digby-db-*.dump`
+> contains every message and stored token; `digby-env-*.bak` is a plaintext copy
+> of `JWT_SECRET` and the `*_TOKEN_ENCRYPTION_KEY` values. `.gitignore` already
+> excludes `*.dump`, `*.tgz`, `*.bak` and `*env*.bak` — but **choose a backup
+> directory outside the repository anyway** (`-v "$PWD":/backup` above writes to
+> the repo root only because that is where an operator is standing). A `git add
+> -A` in a source install would otherwise stage the dump, and ignoring `.env`
+> does not ignore `.env`'s `.bak`. Prefer an encrypted, off-host target; a
+> mounted path such as `-v /mnt/backups:/backup` is the safer habit.
 
 > **The `.env` is part of the backup, not optional.** The `*_TOKEN_ENCRYPTION_KEY`
 > values decrypt every OAuth token in the database and are **not rotatable in
@@ -1291,9 +1348,20 @@ docker compose -f docker-compose.selfhost.published.yml up -d
 curl -s http://localhost:8080/api/health
 ```
 
-`/api/health` returning `{"status":"ok",…}` means the backend is up and the
-database is reachable. Sign in, then open Settings → Integrations to confirm the
-accounts decrypt.
+`/api/health` returning **HTTP 200** with `{"status":"healthy",…}` means the
+backend is up and the database is reachable. Read those two fields, not a
+generic "ok" — `status` is `healthy` or `unhealthy` (there is no `ok` value),
+the endpoint answers **503** when `db` or `redis` is not `connected`, and a
+restored stack that cannot reach its database reports exactly that:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8080/api/health   # 200
+curl -s http://localhost:8080/api/health | grep -o '"status":"[a-z]*"'        # "status":"healthy"
+```
+
+Non-production instances also return `db`, `redis` and `revision`, so this is
+the fastest check that the restore came up on the build you expect. Then sign in
+and open Settings → Integrations to confirm the accounts decrypt.
 
 > A server-side digest script exists for Digby's own hosted service; it is not
 > part of this repository. The commands above are the documented self-host

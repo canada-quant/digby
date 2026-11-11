@@ -237,6 +237,10 @@ services:
       - ZAI_API_KEY=${ZAI_API_KEY:-}
       - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
       - DASHSCOPE_UTILITY_MODEL=${DASHSCOPE_UTILITY_MODEL:-}
+      # The documented single-model-box escape hatch (selfhost.env.example):
+      # let the Double Checker run when it resolves to the lead's own model.
+      # Documented since 2026-10 but never forwarded, so it did nothing here.
+      - CHECKER_SAME_MODEL_GUARD_DISABLED=${CHECKER_SAME_MODEL_GUARD_DISABLED:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - HF_API_KEY=${HF_API_KEY:-}
       # Decision gate (Jev / TypeSafe) — 2026-09-29: not forwarded before, so a self-hosted
@@ -483,6 +487,10 @@ services:
       - ZAI_API_KEY=${ZAI_API_KEY:-}
       - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
       - DASHSCOPE_UTILITY_MODEL=${DASHSCOPE_UTILITY_MODEL:-}
+      # The documented single-model-box escape hatch (selfhost.env.example):
+      # let the Double Checker run when it resolves to the lead's own model.
+      # Documented since 2026-10 but never forwarded, so it did nothing here.
+      - CHECKER_SAME_MODEL_GUARD_DISABLED=${CHECKER_SAME_MODEL_GUARD_DISABLED:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - HF_API_KEY=${HF_API_KEY:-}
       # Decision gate (Jev / TypeSafe) — 2026-09-29: not forwarded before, so a self-hosted
@@ -572,6 +580,16 @@ services:
       - NODE_OPTIONS=--max-old-space-size=2560
       # 4 concurrent coding runs is a sane default for a home box; tune up/down.
       - CODING_WORKER_CONCURRENCY=${CODING_WORKER_CONCURRENCY:-4}
+      # Deploy/stop drain window (self-host fix 2026-11-10, corrected 2026-11-11):
+      # THREE ordered budgets, each strictly inside the next, so the soft yield
+      # can actually fire before the loop's hard exit:
+      #   soft yield 25m (1500000 ms) < hard bound 29m (1740000 ms) < docker grace 30m.
+      # Setting the hard bound EQUAL to the yield (the first cut of this fix shipped
+      # 1500000 for both) makes requestDrainYield unreachable — the draining worker
+      # then hard-interrupts instead of handing the run off. Keep the yield strictly
+      # below the bound, and the bound strictly below stop_grace_period.
+      - DRAIN_YIELD_AFTER_MS=${DRAIN_YIELD_AFTER_MS:-1500000}
+      - WORKER_DRAIN_MAX_MS=${WORKER_DRAIN_MAX_MS:-1740000}
       - CODING_WORKSPACE_ROOT=/app/coding-workspaces
       - CODING_CONTAINER_MODE=1
       - CODING_WORKSPACE_VOLUME=digby_coding_workspaces
@@ -599,7 +617,7 @@ services:
       timeout: 5s
       retries: 10
       start_period: 45s
-    stop_grace_period: 45s
+    stop_grace_period: 30m
 
   frontend:
     # digest: ghcr.io/canada-quant/digby-frontend@sha256:cef6484886169198e380b61c4225c297b6e3eb5dd4070493b901d51a3c0c1f3a
