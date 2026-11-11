@@ -169,7 +169,8 @@ Two consequences worth knowing:
   `docker compose ... pull && up -d` to update.
 - **Updating is `pull`, not `git pull`.** `DIGBY_IMAGE_TAG` selects what you
   run; the `migrate` service applies schema migrations on the way up, exactly as
-  in the source path.
+  in the source path. The worker drains in-flight coding runs before it restarts
+  (up to 25 minutes, backed by a 30-minute Docker grace — see *Updating*).
 
 ### The frontend image is hostname-portable
 
@@ -586,7 +587,9 @@ multipart `/audio/transcriptions` with a tiny silent WAV) — not just
   defaults to the Helper seat. The agent can still send a trivial pass to the
   Helper with `delegate({model:"helper"})`.
 - **Registering endpoints alone assigns NO seats.** A seat you don't assign
-  stays on its cloud built-in and needs that provider's API key. On a keyless
+  stays on its cloud built-in and needs that provider's API key — except the
+  **lead and supervisor**, which use the first of Kimi → GLM → DeepSeek → Qwen
+  whose key is set, so any ONE of the four gives a working chat. On a keyless
   box a dead seat shows a badge naming the exact variable to add (e.g.
   "add MOONSHOT_API_KEY") in Model roles, and the section's **Provider API
   keys on this instance** panel lists each built-in provider variable
@@ -594,9 +597,9 @@ multipart `/audio/transcriptions` with a tiny silent WAV) — not just
   `DASHSCOPE_API_KEY`) as set/missing with what it serves — key values never
   leave the server. In chat, a dead lead seat fails fast naming the same
   variable (instead of hanging on "Still writing the answer"), and a dead
-  Double Checker/council seat is skipped with an honest note. At minimum,
-  assign the Digby lead seat to one of your endpoint models — or add the
-  named key to the backend `.env` and restart.
+  Double Checker/council seat is skipped with an honest note. At minimum, add
+  ONE of those four keys — or assign the Digby lead seat to one of your
+  endpoint models.
 - An embeddings override must yield 1536-dimension vectors, and switching
   embedding models means re-ingesting previously embedded documents. A
   configured embeddings override that stops resolving FAILS the embed call
@@ -1023,6 +1026,16 @@ DEPLOY_SHA=$(git rev-parse HEAD) docker compose -f docker-compose.selfhost.yml u
 
 The `migrate` service applies any new schema migrations on the way up.
 
+**Stopping the worker is a drain, not a kill.** On `up -d`, `stop` or a reboot
+the worker stops claiming new runs, asks its active runs to hand off at their
+next step boundary after 25 minutes (`WORKER_DRAIN_MAX_MS=1500000`), and exits.
+Docker gives it a 30-minute grace period (`stop_grace_period: 30m`), so the
+process normally finishes before the SIGKILL. `docker compose up -d` waits for
+that drain before it starts the new worker: on a busy box an upgrade can take up
+to ~25 minutes, and in-flight coding runs finish (or checkpoint) instead of
+being cut off at 45 seconds. Raise `WORKER_DRAIN_MAX_MS` to wait longer, but
+keep it below the 30-minute grace.
+
 `DEPLOY_SHA` is the source revision stamp. Compose forwards it as a build arg,
 the Dockerfiles bake it into the images (`org.opencontainers.image.revision`)
 and the backend reports it as `revision` on `GET /api/health`. Setting it is
@@ -1225,18 +1238,66 @@ fork, and the loop runs end-to-end on your copy.
 
 ## Backups
 
-Everything that matters lives in the `digby_postgres_data` volume:
+Back up **three things together**: the database, the **`.env`**, and the
+coding-workspaces volume. A database dump alone is not a restore — the `.env`
+holds the keys that decrypt what is inside the database.
 
 ```bash
-docker exec digby-postgres pg_dump -U admin -d admin_db | gzip > digby-backup-$(date +%F).sql.gz
+# 1. Database (custom format: restorable with pg_restore, no ownership noise)
+docker exec digby-postgres pg_dump -U admin -d admin_db -Fc --no-owner \
+  > digby-db-$(date +%F).dump
+
+# 2. .env — JWT_SECRET, JWT_REFRESH_SECRET, POSTGRES_PASSWORD, and the
+#    *_TOKEN_ENCRYPTION_KEY values that decrypt every stored OAuth token.
+cp .env digby-env-$(date +%F).bak
+
+# 3. Coding workspaces (uncommitted session work)
+docker run --rm -v digby_coding_workspaces:/data -v "$PWD":/backup alpine \
+  tar czf /backup/digby-workspaces-$(date +%F).tgz -C /data .
 ```
 
-The coding-workspaces volume (`digby_coding_workspaces`) holds session
-worktrees — back it up too if you have uncommitted session work that matters.
+> **The `.env` is part of the backup, not optional.** The `*_TOKEN_ENCRYPTION_KEY`
+> values decrypt every OAuth token in the database and are **not rotatable in
+> place**. Restoring a dump into a stack with a different `.env` brings the rows
+> back but leaves every connected integration undecryptable — the only fix is
+> re-authorising each account. `POSTGRES_PASSWORD` must match too, or the
+> restore target cannot load the dump at all.
+
+### Restore
+
+Source installs: swap `docker-compose.selfhost.published.yml` for
+`docker-compose.selfhost.yml` below.
+
+```bash
+# 1. Stop the stack (volumes are kept).
+docker compose -f docker-compose.selfhost.published.yml down
+
+# 2. Put the MATCHING .env back (same JWT + encryption keys as the dump).
+cp digby-env-2026-11-10.bak .env
+
+# 3. Recreate an EMPTY database, then load the dump into it.
+docker compose -f docker-compose.selfhost.published.yml up -d --wait postgres
+docker exec digby-postgres dropdb -U admin --if-exists admin_db
+docker exec digby-postgres createdb -U admin admin_db
+docker exec -i digby-postgres pg_restore -U admin -d admin_db --no-owner \
+  < digby-db-2026-11-10.dump
+
+# 4. Restore the workspaces volume (only if you backed it up).
+docker run --rm -v digby_coding_workspaces:/data -v "$PWD":/backup alpine \
+  sh -c 'cd /data && tar xzf /backup/digby-workspaces-2026-11-10.tgz'
+
+# 5. Start everything and verify.
+docker compose -f docker-compose.selfhost.published.yml up -d
+curl -s http://localhost:8080/api/health
+```
+
+`/api/health` returning `{"status":"ok",…}` means the backend is up and the
+database is reachable. Sign in, then open Settings → Integrations to confirm the
+accounts decrypt.
 
 > A server-side digest script exists for Digby's own hosted service; it is not
-> part of this repository. The one-liner above is the documented self-host
-> backup.
+> part of this repository. The commands above are the documented self-host
+> backup + restore.
 
 ## Troubleshooting
 

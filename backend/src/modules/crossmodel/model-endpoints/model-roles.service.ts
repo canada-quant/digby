@@ -316,6 +316,54 @@ const MUST_STREAM_BUILT_INS = new Set(['kimi-k3', 'kimi-k2.6']);
 const AGENT_BUILT_IN_MODEL_IDS = ['kimi-k3', 'glm-5.3', 'deepseek-flash', 'qwen3.6-27b'];
 
 /**
+ * Seats whose UNSET model follows whichever provider key this instance
+ * actually has (self-host P0, 2026-11-10): the install promise is "at least
+ * ONE model provider key, or chat has no model to call", but the lead and
+ * supervisor defaulted to kimi-k3 — a Moonshot model — so a DeepSeek-only,
+ * Z.AI-only or DashScope-only box had an unservable lead. An explicit admin
+ * override always wins; only the untouched default is provider-aware.
+ */
+const PROVIDER_AWARE_ROLES = new Set<ModelRoleKey>(['chat_orchestrator', 'supervisor']);
+/** Last resort when no agent built-in is servable — the pre-fix default, so
+ *  the existing named-fix error (add MOONSHOT_API_KEY) is unchanged. */
+const AGENT_FALLBACK_MODEL_ID = 'kimi-k3';
+/** The servability walk is memoized: resolveRoleModel runs per model call,
+ *  and the answer only changes when .env changes (30 s, like the role cache). */
+const SERVABILITY_WALK_TTL_MS = 30_000;
+let agentDefaultCache: { model: string; expiresAt: number } | null = null;
+
+/**
+ * Pure ordering contract: the first candidate the probe reports servable
+ * (`reason === null`), else `fallback`. The probe is injected so the walk is
+ * unit-testable without the provider graph; a throwing probe skips its leg.
+ */
+export async function firstServableModel(
+  probe: (spec: string) => Promise<{ reason: string | null }>,
+  candidates: readonly string[],
+  fallback: string,
+): Promise<string> {
+  for (const id of candidates) {
+    try {
+      if ((await probe(id)).reason === null) return id;
+    } catch { /* a probe hiccup must not sink the seat — try the next leg */ }
+  }
+  return fallback;
+}
+
+/** The agent default for THIS instance, memoized for 30 s. Fail-open to the
+ *  pre-fix default: a resolution hiccup must never leave a seat empty. */
+async function providerAwareAgentDefault(): Promise<string> {
+  if (agentDefaultCache && agentDefaultCache.expiresAt > Date.now()) return agentDefaultCache.model;
+  let model = AGENT_FALLBACK_MODEL_ID;
+  try {
+    const { seatServability } = await import('../coding/coding-model');
+    model = await firstServableModel(seatServability, AGENT_BUILT_IN_MODEL_IDS, AGENT_FALLBACK_MODEL_ID);
+  } catch { /* fail open to the built-in default */ }
+  agentDefaultCache = { model, expiresAt: Date.now() + SERVABILITY_WALK_TTL_MS };
+  return model;
+}
+
+/**
  * The built-in ids an admin may assign to a seat — ONE source of truth for the
  * save-time gate (assertAssignable) and the UI picker (`builtInOptions` on the
  * role view). Non-chat seats take no built-in ids (their '' default IS the
@@ -423,7 +471,11 @@ let cache: { config: ModelRoleConfig; expiresAt: number } | null = null;
 let inFlight: Promise<ModelRoleConfig> | null = null;
 
 /** Test hook + mutation invalidation. */
-export function clearModelRoleCache(): void { cache = null; inFlight = null; }
+export function clearModelRoleCache(): void {
+  cache = null;
+  inFlight = null;
+  agentDefaultCache = null;
+}
 
 /**
  * Pure: the stored row → current-key overrides + fallbacks. Legacy seat keys
@@ -522,8 +574,11 @@ export async function resolveRoleFallback(key: ModelRoleKey | string): Promise<s
  * Project-supervisor preflight 2026-09-14: what a role runs when it has NO
  * override of its own. A plain seat → its built-in default; an inheriting seat
  * → the parent seat's RESOLVED model (parent override, else parent default).
- * Pure over the already-read overrides, so every consumer (resolve, list,
- * test) agrees byte-for-byte on the unset value.
+ * Pure over the already-read overrides.
+ *
+ * This is the DEFINITIONAL default. The run/view/test paths use
+ * `roleDefaultModelForRun`, which is identical except that the provider-aware
+ * lead/supervisor seats pick the first servable agent built-in instead.
  */
 export function roleDefaultModel(key: ModelRoleKey, overrides: RoleOverrides): string {
   const def = ROLE_BY_KEY[key];
@@ -537,13 +592,35 @@ export function roleDefaultModel(key: ModelRoleKey, overrides: RoleOverrides): s
 /** The model spec a role runs on: the admin override, else the built-in default
  *  (or, for an inheriting seat, the parent seat's resolved model). Legacy seat
  *  keys resolve their current seat; the retired `utility_fallback` key resolves
- *  the utility seat's custom fallback ('' when none). Unknown keys → ''. */
+ *  the utility seat's custom fallback ('' when none). Unknown keys → ''.
+ *
+ *  Self-host P0 (2026-11-10): an UNSET lead/supervisor seat resolves to the
+ *  first agent built-in whose provider key is present on this instance, so one
+ *  provider key is enough for a working chat. An override always wins. */
 export async function resolveRoleModel(key: ModelRoleKey | string): Promise<string> {
   if (key === LEGACY_UTILITY_FALLBACK_KEY) return resolveRoleFallback('utility');
   const k = normalizeRoleKey(key);
   if (!k) return '';
   const overrides = await getModelRoleOverrides();
-  return overrides[k] || roleDefaultModel(k, overrides);
+  if (overrides[k]) return overrides[k];
+  return roleDefaultModelForRun(k, overrides);
+}
+
+/**
+ * The EFFECTIVE unset default (async because the provider-aware seats probe
+ * what this instance can serve). An inheriting seat follows its parent's
+ * override, then the parent's provider-aware default. Pure otherwise.
+ */
+async function roleDefaultModelForRun(key: ModelRoleKey, overrides: RoleOverrides): Promise<string> {
+  const def = ROLE_BY_KEY[key];
+  const parentKey = def.inheritsFrom;
+  if (parentKey) {
+    if (overrides[parentKey]) return overrides[parentKey];
+    if (PROVIDER_AWARE_ROLES.has(parentKey)) return providerAwareAgentDefault();
+    return ROLE_BY_KEY[parentKey].defaultModel;
+  }
+  if (PROVIDER_AWARE_ROLES.has(key)) return providerAwareAgentDefault();
+  return def.defaultModel;
 }
 
 // ── Admin surface ─────────────────────────────────────────────────────────────
@@ -786,7 +863,7 @@ export async function listModelRoles(userId?: string): Promise<ModelRoleView[]> 
     // the RESOLVED parent model as its defaultModel, so the admin UI's
     // "Default — <model>" label (and servability badge) shows what actually
     // runs when unset, not the '' placeholder the definition holds.
-    const defaultModel = roleDefaultModel(r.key, overrides);
+    const defaultModel = await roleDefaultModelForRun(r.key, overrides);
     const effective = override || defaultModel;
     const { reason: unservableReason, missingEnvKey } = await roleServability(r.key, effective);
     // Custom fallback (owner 2026-09-15): same stale-spec signal as the seat.
@@ -1915,7 +1992,7 @@ export async function testModelRole(roleKeyIn: string, candidate?: string, opts?
   // DashScope fallback) so the button verifies what would actually serve.
   // Project-supervisor preflight 2026-09-14: an inheriting seat's '' probes
   // the PARENT's resolved model (what it would actually run), never ''.
-  let spec = value || roleDefaultModel(roleKey, overrides);
+  let spec = value || await roleDefaultModelForRun(roleKey, overrides);
   let target = value || `built-in default (${spec || 'chain'})`;
   if (roleKey === 'utility' && !spec) {
     spec = process.env.DEEPSEEK_API_KEY ? 'deepseek-flash' : 'qwen3.6-27b';

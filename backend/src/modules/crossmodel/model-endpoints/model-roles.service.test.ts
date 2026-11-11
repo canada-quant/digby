@@ -120,6 +120,7 @@ import {
   roleTestTimeoutMs,
   roleTestCustomTimeoutMs,
   ROLE_TEST_TIMEOUT_MS,
+  firstServableModel,
 } from './model-roles.service';
 
 const REG = {
@@ -293,6 +294,9 @@ describe('project_supervisor seat (inherits from supervisor)', () => {
   });
 
   it('listModelRoles: servability is judged on the INHERITED effective model (keyless parent provider badges the child too)', async () => {
+    // Explicit seats, so the provider-aware UNSET default (2026-11-10) cannot
+    // silently re-seat the parent onto a keyed provider and hide the badge.
+    mockStoreGet.mockResolvedValue({ roles: { supervisor: 'kimi-k3' } });
     mockSeatServability.mockImplementation(async (m: any) =>
       m === 'kimi-k3'
         ? { reason: 'its model "kimi-k3" needs the MOONSHOT_API_KEY environment variable that is not set on this instance', missingEnvKey: 'MOONSHOT_API_KEY' }
@@ -301,11 +305,11 @@ describe('project_supervisor seat (inherits from supervisor)', () => {
     expect(roles.find(r => r.key === 'project_supervisor')).toMatchObject({ servable: false, missingEnvKey: 'MOONSHOT_API_KEY' });
     expect(roles.find(r => r.key === 'supervisor')).toMatchObject({ servable: false, missingEnvKey: 'MOONSHOT_API_KEY' });
     // Re-seating the child onto a live provider clears ITS badge independently.
-    mockStoreGet.mockResolvedValue({ roles: { project_supervisor: 'deepseek-flash' } });
+    mockStoreGet.mockResolvedValue({ roles: { supervisor: 'kimi-k3', project_supervisor: 'deepseek-flash' } });
     clearModelRoleCache();
     const roles2 = await listModelRoles();
     expect(roles2.find(r => r.key === 'project_supervisor')).toMatchObject({ servable: true, effective: 'deepseek-flash' });
-    expect(roles2.find(r => r.key === 'supervisor')).toMatchObject({ servable: false });
+    expect(roles2.find(r => r.key === 'supervisor')).toMatchObject({ servable: false, effective: 'kimi-k3' });
   });
 
   it('updateModelRoles validates it like the other agent seats: built-ins save, unflagged registry specs 400, reasoning built-ins are FINE (streaming seat)', async () => {
@@ -337,6 +341,100 @@ describe('project_supervisor seat (inherits from supervisor)', () => {
     expect(mockResolveProviderForRun).toHaveBeenCalledWith('deepseek-flash');
     expect(r).toMatchObject({ ok: true, target: 'built-in default (deepseek-flash)' });
     expect(r.detail).toContain('first tokens');
+  });
+});
+
+// ── Provider-aware lead default (self-host P0, 2026-11-10): the install
+//    promise is "at least ONE model provider key, or chat has no model to
+//    call". Before this, chat_orchestrator/supervisor defaulted to kimi-k3
+//    (Moonshot), so a DeepSeek-only / Z.AI-only / DashScope-only box had an
+//    unservable lead even though its key was valid.
+describe('provider-aware lead/supervisor default (self-host P0)', () => {
+  const ENV_KEYS = ['MOONSHOT_API_KEY', 'ZAI_API_KEY', 'DEEPSEEK_API_KEY', 'DASHSCOPE_API_KEY'] as const;
+  /** The REAL seatServability contract, reduced to built-in → provider key. */
+  const ENV_FOR: Record<string, string> = {
+    'kimi-k3': 'MOONSHOT_API_KEY',
+    'glm-5.3': 'ZAI_API_KEY',
+    'deepseek-flash': 'DEEPSEEK_API_KEY',
+    'qwen3.6-27b': 'DASHSCOPE_API_KEY',
+  };
+  let saved: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    saved = Object.fromEntries(ENV_KEYS.map(k => [k, process.env[k]]));
+    for (const k of ENV_KEYS) delete process.env[k];
+    mockSeatServability.mockImplementation(async (m: any) => {
+      const key = ENV_FOR[m];
+      return key && !process.env[key]
+        ? { reason: `its model "${m}" needs the ${key} environment variable`, missingEnvKey: key }
+        : { reason: null };
+    });
+  });
+
+  afterEach(() => {
+    for (const k of ENV_KEYS) {
+      if (saved[k] !== undefined) process.env[k] = saved[k]!;
+      else delete process.env[k];
+    }
+  });
+
+  it('only DEEPSEEK_API_KEY → deepseek-flash for the lead, supervisor and the inheriting project supervisor', async () => {
+    process.env.DEEPSEEK_API_KEY = 'sk-deepseek';
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('deepseek-flash');
+    expect(await resolveRoleModel('supervisor')).toBe('deepseek-flash');
+    expect(await resolveRoleModel('project_supervisor')).toBe('deepseek-flash');
+  });
+
+  it('only MOONSHOT_API_KEY → kimi-k3 (the pre-fix default, unchanged)', async () => {
+    process.env.MOONSHOT_API_KEY = 'sk-moonshot';
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('kimi-k3');
+    expect(await resolveRoleModel('supervisor')).toBe('kimi-k3');
+  });
+
+  it('only ZAI_API_KEY → glm-5.3', async () => {
+    process.env.ZAI_API_KEY = 'id.secret';
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('glm-5.3');
+    expect(await resolveRoleModel('supervisor')).toBe('glm-5.3');
+  });
+
+  it('only DASHSCOPE_API_KEY → qwen3.6-27b', async () => {
+    process.env.DASHSCOPE_API_KEY = 'sk-dashscope';
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('qwen3.6-27b');
+    expect(await resolveRoleModel('supervisor')).toBe('qwen3.6-27b');
+  });
+
+  it('no provider keys → kimi-k3, so the existing named-fix error is unchanged', async () => {
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('kimi-k3');
+    expect(await resolveRoleModel('supervisor')).toBe('kimi-k3');
+  });
+
+  it('an explicit admin override always wins — no servability probe is made', async () => {
+    mockStoreGet.mockResolvedValue({ roles: { chat_orchestrator: 'glm-5.3', supervisor: 'deepseek-flash' } });
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('glm-5.3');
+    expect(await resolveRoleModel('supervisor')).toBe('deepseek-flash');
+    expect(await resolveRoleModel('project_supervisor')).toBe('deepseek-flash'); // follows the override
+    expect(mockSeatServability).not.toHaveBeenCalled();
+  });
+
+  it('memoizes the walk: repeated model-call resolutions probe at most once per candidate', async () => {
+    process.env.DEEPSEEK_API_KEY = 'sk-deepseek';
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('deepseek-flash');
+    expect(await resolveRoleModel('supervisor')).toBe('deepseek-flash');
+    expect(await resolveRoleModel('project_supervisor')).toBe('deepseek-flash');
+    // kimi-k3, glm-5.3, deepseek-flash = ONE walk (3 probes), not 3 per seat.
+    expect(mockSeatServability).toHaveBeenCalledTimes(3);
+  });
+
+  it('firstServableModel walks the priority order, skips throwing probes, and falls back', async () => {
+    const probe = jest.fn(async (m: string) => ({ reason: m === 'glm-5.3' ? null : 'no key' }));
+    expect(await firstServableModel(probe, ['kimi-k3', 'glm-5.3', 'deepseek-flash'], 'kimi-k3')).toBe('glm-5.3');
+    expect(probe.mock.calls.map(c => c[0])).toEqual(['kimi-k3', 'glm-5.3']);
+
+    const none = jest.fn(async () => ({ reason: 'no key' }));
+    expect(await firstServableModel(none, ['kimi-k3', 'glm-5.3'], 'kimi-k3')).toBe('kimi-k3');
+
+    const boom = jest.fn(async () => { throw new Error('probe down'); });
+    expect(await firstServableModel(boom, ['kimi-k3'], 'kimi-k3')).toBe('kimi-k3');
   });
 });
 

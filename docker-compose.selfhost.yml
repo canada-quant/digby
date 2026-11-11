@@ -226,6 +226,10 @@ services:
       - ZAI_API_KEY=${ZAI_API_KEY:-}
       - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
       - DASHSCOPE_UTILITY_MODEL=${DASHSCOPE_UTILITY_MODEL:-}
+      # The documented single-model-box escape hatch (selfhost.env.example):
+      # let the Double Checker run when it resolves to the lead's own model.
+      # Documented since 2026-10 but never forwarded, so it did nothing here.
+      - CHECKER_SAME_MODEL_GUARD_DISABLED=${CHECKER_SAME_MODEL_GUARD_DISABLED:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - HF_API_KEY=${HF_API_KEY:-}
       # Decision gate (Jev / TypeSafe) — 2026-09-29: not forwarded before, so a self-hosted
@@ -480,6 +484,10 @@ services:
       - ZAI_API_KEY=${ZAI_API_KEY:-}
       - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
       - DASHSCOPE_UTILITY_MODEL=${DASHSCOPE_UTILITY_MODEL:-}
+      # The documented single-model-box escape hatch (selfhost.env.example):
+      # let the Double Checker run when it resolves to the lead's own model.
+      # Documented since 2026-10 but never forwarded, so it did nothing here.
+      - CHECKER_SAME_MODEL_GUARD_DISABLED=${CHECKER_SAME_MODEL_GUARD_DISABLED:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - HF_API_KEY=${HF_API_KEY:-}
       # Decision gate (Jev / TypeSafe) — 2026-09-29: not forwarded before, so a self-hosted
@@ -569,6 +577,11 @@ services:
       - NODE_OPTIONS=--max-old-space-size=2560
       # 4 concurrent coding runs is a sane default for a home box; tune up/down.
       - CODING_WORKER_CONCURRENCY=${CODING_WORKER_CONCURRENCY:-4}
+      # Deploy/stop drain window (self-host fix 2026-11-10): the worker's own
+      # soft yield asks active runs to hand off after 25 min (1500000 ms), then
+      # the process exits. Docker's stop_grace_period below is 30m, so a normal
+      # `up -d` / stop / reboot no longer SIGKILLs it mid-run.
+      - WORKER_DRAIN_MAX_MS=${WORKER_DRAIN_MAX_MS:-1500000}
       - CODING_WORKSPACE_ROOT=/app/coding-workspaces
       - CODING_CONTAINER_MODE=1
       - CODING_WORKSPACE_VOLUME=digby_coding_workspaces
@@ -596,7 +609,7 @@ services:
       timeout: 5s
       retries: 10
       start_period: 45s
-    stop_grace_period: 45s
+    stop_grace_period: 30m
 
   frontend:
     build:

@@ -77,6 +77,15 @@ function imageFor(composeText: string, service: string): string | undefined {
     ?.trim();
 }
 
+/** The full text of a named service block (2-space key → next service key). */
+function serviceBlock(composeText: string, service: string): string {
+  const start = composeText.indexOf(`  ${service}:`);
+  if (start < 0) return '';
+  const rest = composeText.slice(start);
+  const next = rest.slice(1).search(/\n {2}[a-z0-9][a-z0-9_-]*:\s*\n/);
+  return next >= 0 ? rest.slice(0, next + 1) : rest;
+}
+
 describe('published compose is a faithful render of the source compose', () => {
   it('the committed file matches a fresh render (no drift)', () => {
     // Render into a scratch copy of the tree so the check never rewrites the
@@ -150,6 +159,31 @@ describe('published compose is a faithful render of the source compose', () => {
     expect(text).toContain('./branding:/branding:ro');
     // The operator-facing port knob must survive the transform.
     expect(text).toContain('${SELFHOST_PORT:-8080}');
+  });
+});
+
+describe('self-host boot fixes (2026-11-10)', () => {
+  it('forwards CHECKER_SAME_MODEL_GUARD_DISABLED to backend AND worker — documented, previously unreachable', () => {
+    for (const text of [read(SOURCE), read(TARGET)]) {
+      for (const svc of ['backend', 'worker']) {
+        expect({
+          svc,
+          forwarded: serviceBlock(text, svc).includes(
+            'CHECKER_SAME_MODEL_GUARD_DISABLED=${CHECKER_SAME_MODEL_GUARD_DISABLED:-}',
+          ),
+        }).toEqual({ svc, forwarded: true });
+      }
+    }
+  });
+
+  it('lets the worker drain past its 25-min soft yield before Docker kills it', () => {
+    for (const text of [read(SOURCE), read(TARGET)]) {
+      const worker = serviceBlock(text, 'worker');
+      // The worker asks runs to hand off at 25 min (1500000 ms) and exits;
+      // Docker's 30-min grace is the hard backstop, so no SIGKILL mid-run.
+      expect(worker).toContain('WORKER_DRAIN_MAX_MS=${WORKER_DRAIN_MAX_MS:-1500000}');
+      expect(worker).toContain('stop_grace_period: 30m');
+    }
   });
 });
 
@@ -276,6 +310,24 @@ describe('publish workflow and render script agree', () => {
     const wf = read(WORKFLOW);
     expect(wf).toContain('target: production');
     expect(wf).toContain('target: build');
+  });
+});
+
+describe('env example survives Docker Compose parsing', () => {
+  it('has no `KEY=   # comment` line — Compose reads the comment as the VALUE', () => {
+    // Measured on Compose v5.0.2: `A=   # note` parses as A="# note" (an
+    // empty value before # does not strip it), which made DASHSCOPE_API_KEY
+    // and TYPESAFE_API_KEY look configured and then 401. Comments belong on
+    // their own line above the key. Checked for commented-out examples too,
+    // since an operator uncomments them.
+    const env = read(path.join(REPO_ROOT, 'selfhost.env.example'));
+    const bad: string[] = [];
+    env.split('\n').forEach((line, i) => {
+      const bare = line.replace(/^#\s?/, '');
+      const m = bare.match(/^([A-Za-z_][A-Za-z0-9_]*)=\s+#/);
+      if (m) bad.push(`${i + 1}:${m[1]}`);
+    });
+    expect(bad).toEqual([]);
   });
 });
 
