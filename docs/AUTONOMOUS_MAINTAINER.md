@@ -1,0 +1,542 @@
+# The autonomous maintainer
+
+This repository is maintained by a **recurring Digby lane** running the pipeline in
+this document, plus a small amount of **deterministic GitHub automation** that makes
+the pipeline's rules enforceable rather than advisory.
+
+The point is not "an AI merges things". The point is that **the merge rules are
+mechanical**: they are evaluated against GitHub metadata, they are byte-bound to an
+exact commit, and they cannot be satisfied by who you are.
+
+> **Nothing here trusts author identity.** A pull request from the repository owner,
+> from an outside contributor, or from another agent travels the *same* path and is
+> blocked by the *same* checks. There is no "trusted author" shortcut and no blanket
+> auto-merge: auto-merge is only ever enabled *after* every gate has passed on the
+> current head, and a new commit invalidates all of it.
+
+---
+
+## 1. The pieces
+
+| Piece | Where | What it guarantees |
+| --- | --- | --- |
+| Policy | `.github/maintainer/policy.json` | One machine-readable file: required checks, security-sensitive paths, priorities, attestation rules. Changing the rules is a reviewable diff. |
+| Gate logic | `.github/maintainer/gate.mjs` | Pure decision function. No network, no checkout. Deterministic: same inputs ⇒ same verdict. |
+| Intake logic | `.github/maintainer/intake.mjs` | Pure triage: priority, labels, route, and the next action for the lane. |
+| Gate self-test | `.github/maintainer/gate.test.mjs` | `node --test` — 34 behavioural tests pinning how the gate *fails*. The gate must be green to be trusted. |
+| Gate workflow | `.github/workflows/maintainer-gate.yml` | Runs the gate on every PR event and publishes the required check. |
+| Intake workflow | `.github/workflows/maintainer-intake.yml` | Triages a new issue/PR once, deterministically, with an evidence comment. |
+| Post-merge workflow | `.github/workflows/maintainer-postmerge.yml` | Verifies the *merge result*: required checks on the merge commit, and (opt-in) the dogfood revision. |
+| Lane scripts | `scripts/maintainer/*.mjs` | What the recurring lane runs: `gate-run`, `attest`, `postmerge`, `revert`. |
+
+The existing `ci.yml` is unchanged and remains the source of the four required
+checks. Nothing in this pipeline replaces, weakens or duplicates it.
+
+---
+
+## 2. State machine
+
+Every item is a GitHub issue or pull request. **GitHub is the state store** — labels
+plus evidence comments — so a lane firing that starts cold can resume from the
+repository alone. No separate database, no local ledger that can drift.
+
+```text
+                          ┌──────────────────────┐
+   issue opened ────────► │ INTAKE (deterministic)│
+                          └──────────┬───────────┘
+                                     │
+              ┌──────────────────────┼───────────────────────┐
+              ▼                      ▼                       ▼
+      security-sensitive        needs reproduction         triaged (P1–P3)
+      (label + park)            (label, ask, park)              │
+              │                      │                          ▼
+              │                      │                    IN PROGRESS
+              │                      │                  branch + PR opened
+              │                      │                          │
+              │                      │                          ▼
+              │                      │              ┌───────────────────────┐
+              │                      │              │ REQUIRED CI on head   │
+              │                      │              └──────────┬────────────┘
+              │                      │                         │ green
+              │                      │                         ▼
+              │                      │              ┌───────────────────────┐
+              │                      │              │ INDEPENDENT REVIEW    │
+              │                      │              │ of the exact head     │
+              │                      │              └──────────┬────────────┘
+              │                      │                         │ verdict
+              │                      │              ┌──────────┴──────────┐
+              │                      │              ▼                     ▼
+              │                      │           pass                  fail
+              │                      │              │                     │
+              │                      │              ▼                     ▼
+              │                      │      ┌───────────────┐      REPAIR (new
+              │                      │      │ GATE: pass    │       commit ⇒ back
+              │                      │      │ check + auto- │       to CI)
+              │                      │      │ merge enabled │
+              │                      │      └───────┬───────┘
+              │                      │              ▼
+              │                      │        MERGED (exact head)
+              │                      │              │
+              │                      │              ▼
+              │                      │      POST-MERGE VERIFY
+              │                      │       ├─ verified ──► DONE
+              │                      │       └─ failed ────► REVERT / FOLLOW-UP PR
+              ▼                      ▼
+         OWNER / private        AWAITING REPRO (parked; lane may add a
+         security channel        reproduction itself and continue)
+```
+
+Transitions the lane must never shortcut:
+
+- **→ MERGED** requires a `pass` verdict from the gate on the head that is merged.
+- **fail → MERGED** is impossible: a `fail` verdict writes `attestation_not_pass`.
+- **new commit → MERGED** is impossible without a fresh attestation: the payload
+  names a `head_sha`, and the gate ignores attestations for any other head.
+- **post-merge failed → main fixed by bot** is impossible: the only mechanism is a
+  revert *pull request* that passes the same gate.
+
+---
+
+## 3. Intake
+
+Intake is deterministic (`intake.mjs`), not a judgement call:
+
+| Priority | Trigger |
+| --- | --- |
+| **P0** | The report names a security concern (`security`, `vulnerab`, `CVE-…`, `XSS`, `SSRF`, auth bypass, leaked credential) **or** names a security-sensitive path. Label `security-sensitive`, route `security`, park. |
+| **P1** | A breakage report (`crash`, `won't start/boot/install`, `data loss`, `upgrade fails`, `regression`) **with** a reproduction. |
+| **P2** | Ordinary defect. A report **without** a reproduction gets `maintainer:needs-repro` and is not worked until one exists (or the lane produces one). |
+| **P3** | Docs, typos, polish, feature requests. |
+
+Two rules that are deliberately conservative:
+
+1. **Under-classifying a security report is the expensive mistake.** A false P0 costs
+   a private conversation; a false P3 costs a disclosure. So the security matcher is
+   broad and a hit routes to the private channel (`SECURITY.md`), never to a public
+   discussion of exploitability.
+2. **A reproduction is required, and the lane may supply it.** "Cannot reproduce" is
+   an acceptable outcome — but it is recorded, and the item is parked rather than
+   guessed at. The lane may build the reproduction itself (in the isolated
+   environment of § 7) and continue.
+
+Intake is idempotent: it fingerprints (title, state, labels, decision) and writes one
+comment carrying `<!-- digby-maintainer-intake:<fp> -->`. A re-run with the same
+fingerprint is a no-op. Changing the item changes the fingerprint, which produces a
+new triage — once.
+
+---
+
+## 4. Security-sensitive paths
+
+`policy.json → security_sensitive_paths` (globs). Touching any of them adds two
+requirements that cannot be waived:
+
+1. `security_reviewed: true` in the attestation, **and**
+2. `security_paths_reviewed` must list **every** security-sensitive file the PR
+   touches — not a sample, not the directory. The gate computes the list itself from
+   the changed files and refuses if one is missing.
+
+The current set covers auth, credentials, secrets, crypto, permissions, tenancy,
+every change to `.github/workflows/**` and `.github/maintainer/**` (a change to the
+gate must be reviewed as a security change — that is the point), the Prisma schema,
+compose files, `deploy/**` and the publish scripts. Extending it is a one-line diff
+to `policy.json` and is itself a security-sensitive change.
+
+**SECURITY.md governs disclosure.** A security issue never gets a public plan, a
+public reproduction, or a public fix discussion. The lane's job on a P0 is to route
+and stop, not to be helpful in public.
+
+---
+
+## 5. Evidence schema — the attestation
+
+An attestation is a fenced JSON payload in a PR comment, between hidden markers, so
+it renders as prose for a human and parses as data for the gate.
+
+```text
+<!-- digby-maintainer-attestation:begin -->
+```json
+{ …payload… }
+```
+<!-- digby-maintainer-attestation:end -->
+```
+
+### Payload
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `schema_version` | yes | Must equal `policy.attestation.schema_version` (currently `1`). |
+| `head_sha` | yes | The **exact** commit reviewed. Anything else and the gate ignores the block. |
+| `base_sha` | no | The base the reviewer diffed against (recorded, not enforced). |
+| `pr` | no | Pull request number. |
+| `verdict` | yes | `"pass"` or `"fail"`. Only `"pass"` can satisfy the gate. |
+| `generated_at` | yes | ISO-8601. Older than `max_age_hours` (72) ⇒ `attestation_expired`. |
+| `author.identity` / `author.model` | yes | Who implemented: e.g. `lane:b3228585` / `deepseek-flash`. |
+| `reviewer.identity` / `reviewer.model` / `reviewer.role` | yes | Who reviewed. The model **must differ** from `author.model`. |
+| `checks_reviewed` | yes | Every name in `policy.required_checks`, so a reviewer cannot attest without having seen the CI verdict. |
+| `findings[]` | yes | `{severity, summary, resolved}`. `blocker`/`major` **unresolved** ⇒ `open_blocking_findings`. |
+| `tests.fail_first` | yes | `true` for a source change. A docs/test/CI-only change may use `false` **with** `tests.waiver_reason`. |
+| `tests.command` | for source changes | The command that was run. |
+| `security_reviewed` | when security paths touched | Must be `true`. |
+| `security_paths_reviewed[]` | when security paths touched | Must cover every security-sensitive changed file. |
+| `digest` | yes | `sha256` over the canonical (key-sorted) payload **excluding** `digest` itself. |
+
+### Why the digest matters
+
+The comment is editable by anyone with write access, and an attestation is just text.
+The digest catches **accidental and hand edits**: change one byte of `verdict` in the
+posted block and the gate reports `digest_mismatch`. Be precise about what that is
+worth — it is an unkeyed `sha256` over public data, so anyone who rewrites the payload
+can recompute the digest. It proves **integrity**, not **authenticity**, and not
+authorship.
+
+Authenticity comes from a different control: the gate ignores an attestation unless it
+was posted by an identity in `policy.attestation.allowed_attestation_authors`, and it
+records the comment author in its evidence. Independence (the reviewer is a different
+model than the implementer) is enforced from the payload and is a real check.
+
+So the honest summary is three-layered, and each layer is separately recorded:
+
+| Layer | Mechanism | What it defeats |
+| --- | --- | --- |
+| Integrity | `digest` (unkeyed sha256) | Hand edits and accidental corruption |
+| Authenticity | authorised comment author | A stranger posting themselves a "pass" |
+| Independence | reviewer model ≠ author model | A reviewer sharing the author's blind spots |
+
+What **no** layer defeats on its own: a maintainer who deliberately writes a false
+attestation. This repository has exactly one account with write access, so that
+residual risk is structural, not something a workflow can remove. It is recorded in
+the attestation (who, which model, which head, which findings) so that a false one is
+attributable after the fact rather than invisible.
+
+### Independence
+
+`policy.attestation.require_distinct_reviewer_model` is `true`. The review must be
+performed by a **different model** than the one that implemented the change — a
+reviewer that shares the author's model shares its blind spots, and "independent"
+would be a claim rather than a fact. `require_distinct_identity` is available and
+currently `false`, because one account (the owner's) holds every write permission on
+this repository; the reviewer is distinguished by model and seat, and both are
+recorded in the payload for audit.
+
+`attest.mjs` refuses to attest a head that is not the current head, so a racing push
+cannot be attested by mistake.
+
+---
+
+## 6. Merge
+
+```text
+required CI on head (ci.yml: 4 checks)
+  AND gate verdict "pass" on that same head
+  AND attestation bound to that head (digest valid, findings clear, security covered)
+        │
+        ▼
+  label maintainer:merge-ready
+  native auto-merge enabled (squash)
+        │
+        ▼
+  GitHub merges the EXACT head once every required check is green
+```
+
+Three properties worth stating plainly:
+
+1. **Exact head or nothing.** Every check run the gate reads is filtered to
+   `head_sha === pr.head.sha`. A green run on an older commit does not count
+   (`check_stale`). The merge API call passes `sha`, so GitHub itself refuses a merge
+   if the branch moved between evaluation and merge.
+2. **A new commit resets everything.** `synchronize` re-triggers the gate, the old
+   attestation now names a different head, and auto-merge is re-evaluated. There is no
+   "approved once".
+3. **Auto-merge is enabled, not performed.** The gate turns on GitHub's native
+   auto-merge after a PASS; GitHub waits for the required checks. The lane never holds
+   a token that merges on a timer, and a red required check cancels the merge
+   automatically.
+
+`maintainer:blocked` is applied on every non-pass verdict, so a lane (and a human
+scanning the list) sees *why* nothing is happening without opening the check.
+
+### Pull requests that predate the gate
+
+`policy.json → attestation.legacy_prs` is a **finite list of PR numbers** that were
+already open when this gate landed. Those pull requests are exempt: the gate returns
+`pass` with `eligible_for_auto_merge: false`, so it never blocks them and never merges
+them, and `gate-run.mjs` skips label reconciliation entirely — the pipeline does not
+mutate someone else's pull request. Their own binding wave rule governs them.
+
+There is deliberately **no date-based exemption**. One was implemented, review found it
+unacceptable, and it was removed: a fixed cutoff instant silently exempts every PR
+opened before it (including, in practice, the pull request that introduced this gate)
+and — because the check keyed on `created_at` alone — keeps re-exempting every *future*
+head pushed to those branches. That is a permanent hole for brand-new unreviewed code.
+A number list cannot do that: PR numbers are unique and immutable, and an entry stops
+mattering the moment its pull request closes.
+
+When the last listed pull request closes, delete the list (leave `[]`). It is a
+migration artifact, not a standing category.
+
+### Branch protection
+
+`main` is protected with (configured and read back in § 5 of the PR that introduced
+this pipeline; the state is verifiable with the command below):
+
+- the four `ci.yml` checks **required**, with `strict` on (the branch must be up to
+  date with `main` before merging),
+- `maintainer · exact-head attestation` **required** — the gate's own check,
+- **1 approving review**, dismiss-stale-reviews on, require-last-push-approval on,
+- `enforce_admins: true`, no force pushes, no deletions, no branch deletion.
+
+```bash
+gh api repos/OWNER/REPO/branches/main/protection \
+  --jq '{checks:.required_status_checks, reviews:.required_pull_request_reviews}'
+gh api repos/OWNER/REPO --jq '{allow_auto_merge, allow_squash_merge, delete_branch_on_merge}'
+```
+
+Changing the required-check list is therefore a change to a protected branch's
+configuration, not to a workflow — and is recorded in the organisation audit log.
+
+**Break-glass (deliberate, documented, and narrow).** Requiring the gate's own check
+means a broken gate blocks every merge, including the PR that fixes the gate. The
+escape hatch is: an admin temporarily removes `maintainer · exact-head attestation`
+from the required list, merges the gate fix through the four CI checks plus a manual
+review, then **restores it in the same sitting** and records both actions. This is
+strictly worse than a passing gate and is never used to land a feature — if you find
+yourself reaching for it twice for the same reason, the gate is misdesigned and the
+gate is what needs reviewing.
+
+---
+
+## 7. Where untrusted code may run
+
+The rule that keeps `pull_request_target` safe here:
+
+> **The gate never checks out the pull request, and never runs its code.**
+
+`maintainer-gate.yml` checks out `github.event.repository.default_branch` — the
+trusted copy of the gate logic itself — and then talks only to the GitHub API. There
+is no `actions/checkout` of the head SHA anywhere in that workflow, so there is nothing
+from the contributing branch on the machine to execute.
+
+When a change *does* need execution (running a reproduction, testing a fix), the lane
+does it under these constraints:
+
+1. **Isolated.** A fresh container / throwaway clone at the exact head, never the
+   lane's own workspace, never the deployed lab instance.
+2. **Sanitized.** No repository secrets, no cloud credentials, no deploy keys, no
+   tailnet membership. The environment is stripped to what a build needs.
+3. **Network-limited.** A reproduction that wants to talk to the internet does so
+   through a stub (the pattern `selfhost-cleanroom.yml` already uses for model
+   endpoints) — a stranger's report does not get a credential because it asked.
+4. **No writes back.** Untrusted code never holds a token that can push, label, or
+   comment. The lane pushes the *fix*, not the report.
+
+Forks and untrusted contributors get **no secrets**: GitHub's default is already
+read-only for `pull_request`, required checks run without credentials (see the header
+of `ci.yml`), and the pipeline adds no secret of its own. There is no new repository
+secret anywhere in this design — the only credential used is the ephemeral
+`GITHUB_TOKEN` of each run, scoped per workflow and expired when it ends.
+
+---
+
+## 8. The recurring lane
+
+The Fleet Supervisor arms **one** recurring 120-minute firing on the maintainer lane.
+Each firing is stateless by design and reconstitutes its work from GitHub.
+
+### 8.1 Issue → branch → pull request
+
+```bash
+# 0. what is there? (labels ARE the state)
+gh issue list  -R OWNER/REPO --state open --limit 50 --json number,title,labels
+gh pr list     -R OWNER/REPO --state open --limit 50 --json number,headRefOid,labels
+
+# 1. pick the highest-priority item whose next action is `triage` / `implement`
+#    (intake.mjs → nextAction decides; a `maintainer:triaged` label means done)
+
+# 2. branch from CURRENT origin/main, in a throwaway clone — never a stale snapshot
+git fetch origin && git checkout -b fix/<slug> origin/main
+
+# 3. write the reproduction FIRST, watch it fail, then fix
+#    (the fail-first test IS the evidence; a test written after the fix proves nothing)
+
+# 4. verify locally before pushing
+cd backend && npm ci && npx prisma generate && npx tsc --noEmit && npm run lint && npm test
+cd ../frontend && npm ci && npx tsc --noEmit && npm run lint && npm test && npm run build
+
+# 5. push and open the PR (the body must answer "how was this verified")
+git push -u origin fix/<slug>
+gh pr create --base main --title "fix(...): ..." --body-file /tmp/body.md
+```
+
+The PR opens `--draft` only while CI is expected to be red; a draft is never
+merge-eligible (`pr_is_draft`).
+
+### 8.2 Review — by someone else
+
+The lane **does not review its own work**. It hands the exact head to an independent
+reviewer and waits:
+
+```bash
+HEAD=$(gh pr view "$PR" -R OWNER/REPO --json headRefOid --jq .headRefOid)
+
+# a reviewer seat with a DIFFERENT model than the implementer
+# (delegate role:"reviewer", or a dedicated session on another model), given:
+#   - the exact head SHA
+#   - the diff
+#   - the reproduction/test output
+#   - the CI verdict on that head
+#   - the security-sensitive file list from the gate's own evidence
+# it returns a report in the shape attest.mjs accepts.
+```
+
+The reviewer's brief is deliberately adversarial: find what is wrong, not confirm what
+is right. Findings are structured, and an unresolved `blocker`/`major` blocks the
+merge mechanically — the reviewer's opinion becomes a required field, not a comment
+that can be scrolled past.
+
+Then the lane records it:
+
+```bash
+node scripts/maintainer/attest.mjs --pr "$PR" --report /tmp/review.json \
+  --reviewer-identity "reviewer:digby-code-seat" --reviewer-model "glm-5.3" \
+  --author-identity "lane:b3228585" --author-model "deepseek-flash"
+```
+
+`attest.mjs` re-reads the PR, refuses a head that has moved, computes the digest and
+posts the block. The `issue_comment` trigger then re-runs the gate, which re-validates
+everything from scratch.
+
+### 8.3 Repair
+
+On `repair` (a `fail` verdict, or a red required check):
+
+1. read the gate's blocking reason codes — they are machine-readable
+   (`check_not_green:<name>`, `open_blocking_findings:<n>`,
+   `security_paths_not_reviewed:<n>`, …),
+2. fix on the branch, push — this creates a new head and resets every gate,
+3. re-run the reviewer on the new head, re-attest.
+
+The lane never argues with a `block` by editing the attestation. Editing it changes
+the digest and it is rejected (`digest_mismatch`).
+
+### 8.4 What the lane may and may not do
+
+| May | May not |
+| --- | --- |
+| Triage, label, comment with evidence | Merge without a `pass` verdict on the head |
+| Open branches, PRs, revert PRs | Force-push `main`, rewrite history, delete branches mid-review |
+| Run the gate and enable auto-merge on PASS | Enable auto-merge on a `block` |
+| Probe the dogfood health endpoint | Touch Cloud production / `digby.ai` |
+| Escalate to the owner | Change repository visibility, publish a release, move `:latest` |
+
+---
+
+## 9. Post-merge verification, dogfood and rollback
+
+`maintainer-postmerge.yml` runs on every push to `main`.
+
+**Leg 1 — required checks on the merge commit.** All four required checks must be
+`success` **on the merge commit itself**. An `absent` check is reported as `absent`
+and fails the leg: a skipped workflow is not a pass.
+
+**Leg 2 — dogfood (opt-in).** If the repository variable `DOGFOOD_HEALTH_URL` is set,
+the workflow probes it and requires the reported `revision` to be the merge commit.
+`docs/SELF_HOST.md` § *Checking which revision an instance runs* documents `revision`
+as the value baked into the image, so a mismatch means the instance is running
+something other than what was merged — a silent failure this leg exists to catch.
+
+If the variable is unset the leg reports `configured: false`, and the workflow's
+summary says so. **That is not a pass.** It is an honest "not configured", and it is
+visible in the artifact.
+
+The dogfood target is the Self-Hosted lab instance managed by the established
+`examplegatewaynode` runbook (see `docs/SELFHOST_BRIGHTDATA_ACCEPTANCE_AND_RENAME_2026-11-10.md`
+for the lab's shape). It is **never** Cloud production `digby.ai`, and never the
+sealed evidence host. Deployment identifiers are not committed here: the lane reads
+them from its own environment.
+
+### Rollback
+
+On a failed post-merge verification:
+
+```bash
+# 1. open the revert PR (never a force-push, never a history rewrite)
+node scripts/maintainer/revert.mjs --sha "$MERGE_SHA" --original-pr "$PR" \
+  --reason "post-merge verification failed: <leg> <reason>"
+
+# 2. the revert PR travels the SAME gate: required CI + its own attestation on its
+#    own head. Reverting is not a bypass.
+```
+
+Simultaneously, a **follow-up issue** is opened with the failure evidence so the
+defect is not lost when the revert lands. The revert restores service; the follow-up
+fixes the cause; they are separate items on purpose.
+
+For a dogfood instance specifically, the established rollback is the documented
+`pull` + `up -d` to the previous pinned tag (`docs/SELF_HOST.md` § Pinning a release),
+performed by the lane on the lab host — never by mutating `main`.
+
+---
+
+## 10. Audit trail
+
+Everything needed to reconstruct a decision is retained, and all of it is public-safe:
+
+| Question | Where the answer lives |
+| --- | --- |
+| Why was this PR blocked? | The `maintainer · exact-head attestation` check run (summary lists every reason code) |
+| Who reviewed, on what model, at what commit? | The attestation comment payload (`reviewer`, `head_sha`, `generated_at`) |
+| Has the attestation been edited since? | `digest` + comment `created_at`/`updated_at` |
+| Which CI verdict did the reviewer see? | `checks_reviewed` + the check-run ids on that head |
+| Why was this issue P0? | The intake comment (`priority`, `route`, `reasons`, fingerprint) |
+| Was the merge verified after landing? | `postmerge-<sha>` workflow artifact (30-day retention) |
+| Who changed the rules? | Git history of `.github/maintainer/policy.json` — and it is a security-sensitive path |
+| Who changed protection? | The organisation audit log (`protected_branch.*` events) |
+
+The check run is the primary artifact because it is **immutable per head** and
+**visible from the PR**: it cannot be edited after the fact the way a comment can.
+
+---
+
+## 11. Failure escalation
+
+| Situation | Action |
+| --- | --- |
+| Gate self-tests red | Stop. Nothing merges until the gate is trusted. Fix the gate first. |
+| Attestation rejected as `digest_mismatch` | Treat as tampering. Do not re-attest to "get past" it — investigate, then re-review from a clean head. |
+| A required check is red for infrastructure reasons | Re-run the check. Never re-attest to work around a red check, and never edit `policy.json` to drop a check. |
+| The gate blocks for a reason the lane believes is wrong | Fix the *reason* or change the *policy* in a reviewed PR. Never bypass. |
+| `gh` / the API is unavailable | Record it, do not merge, retry next firing. |
+| Two lanes both touch one item | Stop one. Labels + the example below are the tiebreak: whoever has the branch owns it. |
+| Repeated identical failure (≥3 firings) | Stop retrying. Open an issue with the evidence and escalate to the owner. |
+| Security-sensitive item | Route per `SECURITY.md` and stop being helpful in public. |
+
+---
+
+## 12. Non-negotiables
+
+1. `main` is never force-pushed and its history is never rewritten.
+2. No required check is ever removed to make a merge possible.
+3. No attestation is ever hand-edited.
+4. No secret is added to this repository — the pipeline uses the ephemeral
+   `GITHUB_TOKEN` only.
+5. No repository visibility change, no release/tag, no `:latest` move from this
+   pipeline.
+6. Deployment identifiers and credentials never appear in a commit, comment or log.
+7. The owner's own pull requests are not special: they go through the same gate.
+
+---
+
+## 13. Trying it locally
+
+```bash
+# the gate's own tests (no install, ~0.1s)
+node --test .github/maintainer/
+
+# evaluate a PR without writing anything
+GITHUB_TOKEN=… GITHUB_REPOSITORY=owner/repo PR_NUMBER=42 \
+  node scripts/maintainer/gate-run.mjs --json
+
+# what would intake decide for this issue body?
+node -e "import('./.github/maintainer/intake.mjs').then(m=>console.log(m.triageIssue({title:'…',body:'…'}, require('./.github/maintainer/policy.json'))))"
+```

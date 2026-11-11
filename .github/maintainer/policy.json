@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "default_branch": "main",
+  "merge_method": "squash",
+  "delete_branch_on_merge": true,
+  "self_check_name": "maintainer \u00b7 exact-head attestation",
+  "auto_merge_label": "maintainer:merge-ready",
+  "blocked_label": "maintainer:blocked",
+  "revert_label": "maintainer:revert",
+  "triaged_label": "maintainer:triaged",
+  "needs_repro_label": "maintainer:needs-repro",
+  "security_label": "security-sensitive",
+  "required_checks": [
+    "backend \u00b7 typecheck + lint",
+    "backend \u00b7 jest",
+    "frontend \u00b7 typecheck + lint + test + build",
+    "secret scan (gitleaks)"
+  ],
+  "attestation": {
+    "marker": "digby-maintainer-attestation",
+    "schema_version": 1,
+    "max_age_hours": 72,
+    "legacy_prs": [13, 15, 16, 17, 18, 19, 20],
+    "allowed_attestation_authors": ["example-org"],
+    "forbidden_reviewer_models": ["unset", "unknown", "n/a", "none", ""],
+    "require_distinct_identity": false,
+    "require_distinct_reviewer_model": true,
+    "allowed_severities": ["blocker", "major", "minor", "note"],
+    "blocking_severities": ["blocker", "major"]
+  },
+  "security_sensitive_paths": [
+    "backend/src/**/auth/**",
+    "backend/src/**/*auth*",
+    "backend/src/**/*secret*",
+    "backend/src/**/secrets/**",
+    "backend/src/**/*crypto*",
+    "backend/src/**/*permission*",
+    "backend/src/**/*tenan*",
+    "backend/src/**/credentials/**",
+    "backend/prisma/**",
+    "backend/src/server.ts",
+    ".github/workflows/**",
+    ".github/maintainer/**",
+    ".gitleaks.toml",
+    "docker-compose*.yml",
+    "deploy/**",
+    "scripts/publish/**",
+    "scripts/maintainer/**"
+  ],
+  "waivable_paths": [
+    "docs/**",
+    "**/*.md",
+    "LICENSE",
+    "CODE_OF_CONDUCT.md",
+    "selfhost.env.example",
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "**/*.test.mjs",
+    "**/__tests__/**",
+    "**/tests/**",
+    "package-lock.json",
+    "**/package-lock.json"
+  ],
+  "never_waivable_paths": [
+    ".github/workflows/**",
+    ".github/maintainer/**",
+    "scripts/maintainer/**",
+    "backend/src/server.ts",
+    "deploy/**",
+    "scripts/publish/**"
+  ],
+  "priorities": {
+    "p0": "labelled security-sensitive, or breaks install/upgrade/first-chat",
+    "p1": "data loss, tenancy/isolation, authn/authz, secret handling",
+    "p2": "ordinary defect with a reproduction",
+    "p3": "docs, polish, feature request"
+  }
+}

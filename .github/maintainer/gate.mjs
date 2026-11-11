@@ -1,0 +1,500 @@
+// The exact-head merge gate — pure, dependency-free decision logic.
+//
+// DESIGN RULE: this module NEVER touches the network and NEVER sees a checkout of
+// the pull request's own code. Its inputs are GitHub API *metadata* (PR object,
+// check runs, comments, changed files). That is what makes the gate safe to run
+// from a workflow that holds a write-scoped token: there is no untrusted code on
+// the machine to run.
+//
+// The decision is deterministic: same inputs => same verdict. Every blocking
+// reason has a stable machine-readable code so a lane can act on it without
+// parsing prose.
+
+import { createHash } from 'node:crypto';
+
+export function sha256(text) {
+  return createHash('sha256').update(String(text), 'utf8').digest('hex');
+}
+
+/**
+ * Stable JSON: object keys sorted, arrays in order.
+ * `undefined` is REJECTED rather than coerced — JSON cannot carry it, so silently
+ * stringifying it would let two different payloads share one digest.
+ */
+export function canonicalJson(value) {
+  if (value === undefined) throw new Error('canonicalJson: undefined is not representable');
+  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+  if (value && typeof value === 'object') {
+    const keys = Object.keys(value).sort();
+    for (const k of keys) {
+      if (value[k] === undefined) {
+        throw new Error(`canonicalJson: undefined value for key "${k}" (JSON cannot carry it)`);
+      }
+    }
+    return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalJson(value[k])).join(',') + '}';
+  }
+  if (value === null) return 'null';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error('canonicalJson: non-finite number');
+    return JSON.stringify(value === 0 ? 0 : value);
+  }
+  if (typeof value === 'boolean') return JSON.stringify(value);
+  return JSON.stringify(String(value));
+}
+
+/** Digest of an attestation payload: everything except the digest field itself. */
+export function digestOf(payload) {
+  const clone = { ...payload };
+  delete clone.digest;
+  return sha256(canonicalJson(clone));
+}
+
+/** Minimal glob: ** (any depth), * (one segment), ? (one char). No brace expansion. */
+export function globToRegExp(glob) {
+  let out = '^';
+  for (let i = 0; i < glob.length; i += 1) {
+    const c = glob[i];
+    if (c === '*') {
+      if (glob[i + 1] === '*') {
+        if (glob[i + 2] === '/') {
+          out += '(?:.*/)?';
+          i += 2;
+        } else {
+          out += '.*';
+          i += 1;
+        }
+      } else {
+        out += '[^/]*';
+      }
+    } else if (c === '?') {
+      out += '[^/]';
+    } else if ('.+^$()[]{}|\\'.includes(c)) {
+      out += '\\' + c;
+    } else {
+      out += c;
+    }
+  }
+  return new RegExp(out + '$');
+}
+
+export function matchesAnyPath(filename, globs = []) {
+  const name = String(filename || '');
+  return globs.some((g) => globToRegExp(g).test(name));
+}
+
+const HARD_CI_RE = /^\.github\/|^scripts\/maintainer\//;
+
+function categoryOf(filename) {
+  const f = String(filename || '');
+  if (/(^|\/)package-lock\.json$/.test(f)) return 'deps';
+  if (HARD_CI_RE.test(f)) return 'ci';
+  if (/(^|\/)(__tests__|tests?)\/|\.(test|spec)\.[cm]?[jt]sx?$/.test(f)) return 'tests';
+  if (/(^docs\/|\.mdx?$|^LICENSE|^CODE_OF_CONDUCT\.md$|^selfhost\.env\.example$|^README)/.test(f)) return 'docs';
+  return 'source';
+}
+
+/**
+ * Classify a PR's changed files.
+ * `waivable` = every touched file is docs/tests/ci/lockfile, i.e. the change
+ * cannot alter shipped behaviour and a fail-first behavioural test would be
+ * meaningless. Derived from `policy.waivable_paths`, minus `policy.never_waivable_paths`
+ * (the gate's own code can never be waived, however it is categorised).
+ */
+export function classifyFiles(files = [], policy = {}) {
+  const waivableGlobs = policy.waivable_paths || [];
+  const neverGlobs = policy.never_waivable_paths || [];
+  const entries = files.map((f) => {
+    const filename = typeof f === 'string' ? f : f.filename;
+    const category = categoryOf(filename);
+    const never = matchesAnyPath(filename, neverGlobs);
+    const waivable =
+      !never && (matchesAnyPath(filename, waivableGlobs) || category === 'docs' || category === 'tests' || category === 'deps');
+    return { filename, category, waivable, never_waivable: never };
+  });
+  const securitySensitive = entries
+    .filter((e) => matchesAnyPath(e.filename, policy.security_sensitive_paths || []))
+    .map((e) => e.filename);
+  const categories = [...new Set(entries.map((e) => e.category))].sort();
+  const waivable = entries.length > 0 && entries.every((e) => e.waivable && !e.never_waivable);
+  return { entries, securitySensitive, categories, waivable };
+}
+
+/** Extract fenced attestation payloads from PR comments, in comment order. */
+export function parseAttestations(comments = [], marker = 'digby-maintainer-attestation') {
+  const re = new RegExp(
+    '<!--\\s*' + marker + ':begin\\s*-->([\\s\\S]*?)<!--\\s*' + marker + ':end\\s*-->',
+    'g',
+  );
+  const found = [];
+  for (const comment of comments) {
+    const body = String((comment && comment.body) || '');
+    let m;
+    while ((m = re.exec(body)) !== null) {
+      const inner = m[1];
+      const fence = inner.match(/```json\s*\n([\s\S]*?)\n```/);
+      const raw = (fence ? fence[1] : inner).trim();
+      try {
+        found.push({
+          comment_id: comment.id,
+          comment_author: (comment.user && comment.user.login) || null,
+          created_at: comment.created_at || null,
+          payload: JSON.parse(raw),
+          parse_error: null,
+        });
+      } catch (err) {
+        found.push({
+          comment_id: comment.id,
+          comment_author: (comment.user && comment.user.login) || null,
+          created_at: comment.created_at || null,
+          payload: null,
+          parse_error: String((err && err.message) || err),
+        });
+      }
+    }
+  }
+  return found;
+}
+
+function str(value) {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+/** Newest-first by created_at, with comment id as a stable tiebreak. */
+function newestFirst(a, b) {
+  const ta = Date.parse(a.created_at || '') || 0;
+  const tb = Date.parse(b.created_at || '') || 0;
+  if (tb !== ta) return tb - ta;
+  return Number(b.comment_id || 0) - Number(a.comment_id || 0);
+}
+
+/** Schema + semantic validation of one attestation payload against the gate context. */
+export function validateAttestation(payload, ctx) {
+  const { pr, policy, nowMs, securitySensitive = [], waivable = false, requiredChecks = [] } = ctx;
+  const a = policy.attestation || {};
+  const problems = [];
+  const p = payload || {};
+
+  if (p.schema_version !== a.schema_version) problems.push('schema_version_mismatch');
+  if (p.head_sha !== pr.head.sha) problems.push('attestation_not_bound_to_head');
+  // An attestation is only about the PR it was posted on. A payload naming a
+  // different PR is either a copy-paste or an attempt to reuse a strong
+  // attestation from elsewhere; neither is acceptable.
+  if (p.pr !== undefined && p.pr !== pr.number) problems.push('attestation_wrong_pr');
+  if (p.verdict !== 'pass') problems.push('verdict_not_pass');
+
+  const reviewer = p.reviewer || {};
+  const author = p.author || {};
+  if (!str(reviewer.identity)) problems.push('reviewer_identity_missing');
+  if (!str(reviewer.model)) problems.push('reviewer_model_missing');
+  if (!str(reviewer.role)) problems.push('reviewer_role_missing');
+  if (!str(author.identity)) problems.push('author_identity_missing');
+
+  // Placeholder values must never satisfy the independence check: a reviewer
+  // model of "unset" is not a different model, it is a missing one.
+  const forbidden = (a.forbidden_reviewer_models || []).map((m) => String(m).toLowerCase());
+  if (forbidden.includes(String(reviewer.model || '').toLowerCase())) problems.push('reviewer_model_placeholder');
+  if (forbidden.includes(String(author.model || '').toLowerCase())) problems.push('author_model_placeholder');
+
+  if (a.require_distinct_reviewer_model && str(reviewer.model) && reviewer.model === author.model) {
+    problems.push('reviewer_model_equals_author_model');
+  }
+  if (a.require_distinct_identity && str(reviewer.identity) && reviewer.identity === pr.user.login) {
+    problems.push('reviewer_identity_equals_pr_author');
+  }
+  if (str(reviewer.identity) && str(author.identity) && reviewer.identity === author.identity) {
+    problems.push('reviewer_identity_equals_implementer');
+  }
+
+  const generatedMs = Date.parse(p.generated_at || '');
+  if (!Number.isFinite(generatedMs)) problems.push('generated_at_invalid');
+  else if (nowMs - generatedMs > (a.max_age_hours || 72) * 3600 * 1000) problems.push('attestation_expired');
+  else if (generatedMs - nowMs > 15 * 60 * 1000) problems.push('generated_at_in_future');
+
+  // HONESTY NOTE: the digest detects accidental or hand edits. It is an unkeyed
+  // hash over public data, so anyone who rewrites the payload can recompute it.
+  // The real control is WHO posted the comment (checked in evaluate()) plus the
+  // reviewer identity record. The digest is integrity, not authenticity.
+  if (str(p.digest) && p.digest !== digestOf(p)) problems.push('digest_mismatch');
+  if (!str(p.digest)) problems.push('digest_missing');
+
+  if (!Array.isArray(p.checks_reviewed)) {
+    problems.push('checks_reviewed_missing');
+  } else {
+    const missing = requiredChecks.filter((name) => !p.checks_reviewed.includes(name));
+    if (missing.length > 0) problems.push('checks_not_reviewed:' + missing.join('|'));
+  }
+
+  if (!Array.isArray(p.findings)) {
+    problems.push('findings_missing');
+  } else {
+    const blocking = p.findings.filter(
+      (f) => f && (a.blocking_severities || ['blocker', 'major']).includes(f.severity) && f.resolved !== true,
+    );
+    if (blocking.length > 0) problems.push('open_blocking_findings:' + blocking.length);
+    const bad = p.findings.filter((f) => !f || !(a.allowed_severities || []).includes(f.severity));
+    if (bad.length > 0) problems.push('finding_severity_invalid');
+  }
+
+  if (securitySensitive.length > 0) {
+    if (p.security_reviewed !== true) problems.push('security_review_missing');
+    if (Array.isArray(p.security_paths_reviewed)) {
+      const missed = securitySensitive.filter((f) => !p.security_paths_reviewed.includes(f));
+      if (missed.length > 0) problems.push('security_paths_not_reviewed:' + missed.length);
+    } else {
+      problems.push('security_paths_reviewed_missing');
+    }
+  }
+
+  const tests = p.tests || {};
+  if (!waivable) {
+    if (tests.fail_first !== true) problems.push('no_fail_first_test');
+    if (typeof tests.command !== 'string' || tests.command.trim() === '') problems.push('test_command_missing');
+  } else if (tests.fail_first !== true) {
+    if (!str(tests.waiver_reason)) problems.push('waiver_reason_missing');
+  }
+
+  return problems;
+}
+
+/**
+ * One required check, on this head, newest run wins.
+ *
+ * GitHub returns check runs NEWEST FIRST, so taking the last element would read
+ * the OLDEST run of a re-run job — a green that has since gone red. We sort
+ * explicitly instead of trusting the order.
+ */
+export function checkVerdictFor(name, checks, headSha) {
+  const onHead = (checks || []).filter((c) => c && c.name === name && c.head_sha === headSha);
+  if (onHead.length === 0) {
+    const anyName = (checks || []).some((c) => c && c.name === name);
+    return { verdict: anyName ? 'stale' : 'missing', run: null };
+  }
+  const sorted = [...onHead].sort((a, b) => {
+    const ta = Date.parse(a.completed_at || a.started_at || '') || 0;
+    const tb = Date.parse(b.completed_at || b.started_at || '') || 0;
+    if (tb !== ta) return tb - ta;
+    return Number(b.id || 0) - Number(a.id || 0);
+  });
+  const latest = sorted[0];
+  const ok = latest.status === 'completed' && latest.conclusion === 'success';
+  return {
+    verdict: latest.status === 'completed' ? latest.conclusion : latest.status,
+    ok,
+    run: latest,
+  };
+}
+
+function checkVerdict(checks, pr, requiredChecks) {
+  const reasons = [];
+  const perCheck = {};
+  const runIds = {};
+  for (const name of requiredChecks) {
+    const { verdict, ok, run } = checkVerdictFor(name, checks, pr.head.sha);
+    perCheck[name] = verdict;
+    if (run) runIds[name] = run.id;
+    if (verdict === 'missing') reasons.push('check_missing:' + name);
+    else if (verdict === 'stale') reasons.push('check_stale:' + name);
+    else if (!ok) reasons.push('check_not_green:' + name + '=' + verdict);
+  }
+  return { reasons, perCheck, runIds };
+}
+
+/**
+ * The gate decision.
+ *
+ * @returns {{decision:'pass'|'block', reasons:string[], notes:string[],
+ *            evidence:object, eligible_for_auto_merge:boolean}}
+ */
+export function evaluate({ pr, checks = [], comments = [], files = [], policy, now = new Date().toISOString() }) {
+  if (!pr || !pr.head || !pr.head.sha) throw new Error('evaluate: pr.head.sha is required');
+  if (!policy) throw new Error('evaluate: policy is required');
+
+  const nowMs = Date.parse(now);
+  const a = policy.attestation || {};
+  const requiredChecks = policy.required_checks || [];
+  const cls = classifyFiles(files, policy);
+  const reasons = [];
+  const notes = [];
+  const evidence = {
+    gate_version: policy.schema_version,
+    head_sha: pr.head.sha,
+    base_ref: (pr.base && pr.base.ref) || null,
+    pr_number: pr.number,
+    author: (pr.user && pr.user.login) || null,
+    required_checks: requiredChecks,
+    changed_files: cls.entries.length,
+    categories: cls.categories,
+    security_sensitive_paths: cls.securitySensitive,
+    waivable: cls.waivable,
+    generated_at: now,
+  };
+
+  // 1. Legacy window. A FINITE list of pull request NUMBERS that were already open
+  //    when this gate landed; their own binding wave rule governs them. A PR number
+  //    is unique and immutable, so an entry can only ever mean that one pull
+  //    request, and it stops mattering once it closes.
+  //
+  //    There is deliberately NO date-based exemption. One was tried and removed: a
+  //    fixed cutoff instant silently exempts every PR opened before it (including
+  //    the pull request that introduced this gate) and, worse, keeps re-exempting
+  //    every FUTURE head pushed to those branches — a permanent hole for a
+  //    brand-new unreviewed commit. An explicit list cannot do that.
+  //
+  //    A legacy PR is never BLOCKED and never auto-merged: it takes the pre-gate
+  //    path exactly as before. gate-run.mjs also skips label reconciliation, so
+  //    the pipeline never mutates someone else's pull request.
+  const legacyList = Array.isArray(a.legacy_prs) ? a.legacy_prs : [];
+  if (legacyList.includes(pr.number)) {
+    notes.push('legacy_pr_exempt');
+    notes.push('legacy_by_explicit_list');
+    evidence.legacy = true;
+    evidence.legacy_prs = legacyList;
+    return { decision: 'pass', reasons, notes, evidence, eligible_for_auto_merge: false };
+  }
+
+  // 2. Shape of the PR.
+  if (pr.state && pr.state !== 'open') reasons.push('pr_not_open:' + pr.state);
+  if (pr.draft === true) reasons.push('pr_is_draft');
+  if (pr.base && pr.base.ref !== policy.default_branch) reasons.push('base_not_default_branch:' + pr.base.ref);
+  if (cls.securitySensitive.length > 0) notes.push('security_sensitive_paths_touched');
+
+  // 3. Truncation guard: the changed-file list is paginated, and a partial list
+  //    would silently drop a security-sensitive file — and with it the security
+  //    review requirement. The PR object carries the true count for free.
+  if (typeof pr.changed_files === 'number' && pr.changed_files > cls.entries.length) {
+    reasons.push(`changed_files_truncated:${cls.entries.length}/${pr.changed_files}`);
+  }
+
+  // 4. Required CI on the exact head.
+  const checksResult = checkVerdict(checks, pr, requiredChecks);
+  reasons.push(...checksResult.reasons);
+  evidence.checks = checksResult.perCheck;
+  evidence.check_run_ids = checksResult.runIds;
+
+  // 5. The attestation, bound to this exact head AND posted by an authorised identity.
+  const parsed = parseAttestations(comments, a.marker);
+  const forHead = parsed.filter((p) => p.payload && p.payload.head_sha === pr.head.sha);
+  const otherHeads = parsed.filter((p) => p.payload && p.payload.head_sha !== pr.head.sha);
+  if (otherHeads.length > 0) notes.push('attestations_for_other_heads_ignored:' + otherHeads.length);
+
+  if (forHead.length === 0) {
+    const malformed = parsed.filter((p) => p.parse_error);
+    if (malformed.length > 0) reasons.push('attestation_unparseable');
+    reasons.push('attestation_missing_for_head');
+  } else {
+    const allowedAuthors = (a.allowed_attestation_authors || []).map((x) => String(x).toLowerCase());
+    // WHO may post an attestation. Two separate concerns, deliberately separated:
+    //
+    //   (i)  An attestation from an arbitrary commenter must never count — anyone
+    //        who can comment could otherwise post themselves a "pass" and merge.
+    //        So the comment author must be an authorised maintainer identity.
+    //   (ii) Whether that maintainer may be the PR AUTHOR is a different question,
+    //        and on this repository the honest answer is yes: there is exactly ONE
+    //        account with write access, so a "commenter must differ from the PR
+    //        author" rule would make the pipeline impossible and push work around
+    //        it. Independence is therefore enforced at the REVIEWER MODEL level
+    //        (a different model reviewed it) and recorded in the payload — not
+    //        faked by an identity check that cannot hold here.
+    //
+    //        When the repository gains a second maintainer, set
+    //        `require_distinct_identity: true` and this becomes a real check.
+    const trusted = allowedAuthors.length
+      ? forHead.filter((p) => allowedAuthors.includes(String(p.comment_author || '').toLowerCase()))
+      : [];
+
+    const untrusted = forHead.filter((p) => !trusted.includes(p));
+    if (untrusted.length > 0) notes.push('untrusted_attestations_ignored:' + untrusted.length);
+    if (trusted.length === 0) reasons.push('attestation_author_not_authorised');
+
+    // Visible, not silent: when the attestation was posted by the same account that
+    // opened the PR, say so in the evidence so the residual risk is on the record.
+    if (trusted.some((p) => String(p.comment_author || '').toLowerCase() === String((pr.user && pr.user.login) || '').toLowerCase())) {
+      notes.push('attestation_posted_by_pr_author_identity_model_separation_governs');
+    }
+
+    // A FAIL on this head is sticky: a lone "pass" comment cannot erase a
+    // reviewer's block. This is scoped to the CURRENT head, so fixing the code
+    // produces a new head with a clean slate — the block is cleared by repairing
+    // the work, never by out-commenting it.
+    const anyFail = forHead.find((p) => p.payload && p.payload.verdict !== 'pass');
+    if (anyFail) reasons.push('attestation_fail_on_record');
+
+    const newest = [...trusted].sort(newestFirst)[0];
+    if (newest) {
+      const problems = validateAttestation(newest.payload, {
+        pr,
+        policy,
+        nowMs,
+        securitySensitive: cls.securitySensitive,
+        waivable: cls.waivable,
+        requiredChecks,
+      });
+      reasons.push(...problems);
+      evidence.attestation = {
+        comment_id: newest.comment_id,
+        comment_author: newest.comment_author,
+        verdict: newest.payload.verdict,
+        reviewer: newest.payload.reviewer || null,
+        author: newest.payload.author || null,
+        generated_at: newest.payload.generated_at,
+        digest: newest.payload.digest || null,
+        problems,
+      };
+    }
+    evidence.independence = (a.require_distinct_identity ? 'identity' : 'model') + '-level';
+  }
+
+  const unique = [...new Set(reasons)];
+  return {
+    decision: unique.length === 0 ? 'pass' : 'block',
+    reasons: unique,
+    notes,
+    evidence,
+    eligible_for_auto_merge: unique.length === 0,
+  };
+}
+
+/** Markdown summary for a check run or a PR comment. */
+export function summarise(result) {
+  const lines = [];
+  lines.push(`**${result.decision === 'pass' ? 'PASS' : 'BLOCK'}** — exact-head gate for \`${result.evidence.head_sha}\``);
+  if (result.evidence.legacy) {
+    lines.push('');
+    lines.push(
+      'Legacy pull request (open before the gate landed; exempt by number). The gate does not block it, and this pipeline will never auto-merge or mutate it.',
+    );
+  }
+  if (result.reasons.length > 0) {
+    lines.push('');
+    lines.push('Blocking reasons:');
+    for (const r of result.reasons) lines.push(`- \`${r}\``);
+  }
+  if (result.notes.length > 0) {
+    lines.push('');
+    lines.push('Notes: ' + result.notes.map((n) => `\`${n}\``).join(', '));
+  }
+  const checks = Object.entries(result.evidence.checks || {});
+  if (checks.length > 0) {
+    lines.push('');
+    lines.push('| required check | result | run |');
+    lines.push('| --- | --- | --- |');
+    for (const [name, verdict] of checks) {
+      const id = (result.evidence.check_run_ids || {})[name];
+      lines.push(`| ${name} | ${verdict} | ${id ? `[\`${id}\`](https://github.com/check-runs/${id})` : '—'} |`);
+    }
+  }
+  if (result.evidence.attestation) {
+    const at = result.evidence.attestation;
+    lines.push('');
+    lines.push(
+      `Attestation: comment \`${at.comment_id}\` by \`${at.comment_author}\`, reviewer \`${(at.reviewer && at.reviewer.model) || '?'}\` ` +
+        `(\`${(at.reviewer && at.reviewer.identity) || '?'}\`), digest \`${String(at.digest).slice(0, 12)}\`.`,
+    );
+  } else {
+    lines.push('');
+    lines.push('No attestation bound to this head. See `docs/AUTONOMOUS_MAINTAINER.md` § Attestation.');
+  }
+  lines.push('');
+  lines.push('_Policy: `.github/maintainer/policy.json`. Nothing here is satisfied by author identity._');
+  return lines.join('\n');
+}

@@ -3,6 +3,14 @@
 Thanks for your interest. This guide covers the mechanics so your contribution
 lands quickly.
 
+> **How pull requests are merged here.** Every pull request — from a maintainer, an
+> outside contributor or an automated agent — goes through the same gate: the four
+> required CI checks **plus** an independent-review attestation bound to the exact
+> commit being merged. There is no trusted-author shortcut. The full pipeline, the
+> attestation format and what a reviewer must cover are documented in
+> [`docs/AUTONOMOUS_MAINTAINER.md`](./docs/AUTONOMOUS_MAINTAINER.md). Read it before
+> a large change: it tells you exactly what "ready to merge" means.
+
 ## Before you start
 
 - **Security issues** — never a public issue. Follow [`SECURITY.md`](./SECURITY.md).
