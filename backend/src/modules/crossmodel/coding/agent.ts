@@ -4013,10 +4013,13 @@ async function agentLoop(
       // several cheap early compactions instead of one 100% cliff that
       // summarizes everything at once. ──
       if (messagesChars(messages) > compactionTriggerChars(effectiveContextBudget())) { // audit 2026-10-06 T1-1: learned ceiling caps a family budget
-        // build 2026-10-08 C-1: chat FAST PATH — on a chat seat with a ≤150k-char budget, a deterministic clear of
-        // old tool results replaces the ~9 s LLM summary when it gets under the trigger (owner canary acts; the rest
-        // record a shadow row). Otherwise the summariser below runs exactly as before. CHAT_CONTEXT_CLEARING=off.
-        const clearDecision = chatClearingDecision({ profileKind: profile.kind, budgetChars: effectiveContextBudget(), userId: input.userId });
+        // build 2026-10-08 C-1: chat FAST PATH — on an ORDINARY chat seat (never the fleet / project
+        // supervisor, which keeps the summariser), a deterministic clear of old tool results replaces
+        // the ~9 s LLM summary when it gets under the trigger (owner canary acts; the rest record a
+        // shadow row). The gate is the SEAT, not a budget size: Phase 3 sizes a chat run to the model's
+        // window, so a 1M-char glm-5.3 chat must still get the fast path (2026-11-11 PR #17 review).
+        // Otherwise the summariser below runs exactly as before. CHAT_CONTEXT_CLEARING=off.
+        const clearDecision = chatClearingDecision({ profileKind: profile.kind, budgetChars: effectiveContextBudget(), userId: input.userId, supervisorTools: profile.supervisorTools });
         const fastCleared = clearDecision
           ? chatFastPathClear(messages, { decision: clearDecision, beforeChars: messagesChars(messages), budgetChars: effectiveContextBudget(), triggerChars: compactionTriggerChars(effectiveContextBudget()), step, sessionId: input.sessionId, runId: input.runId, stamp: metricStamp })
           : null;
