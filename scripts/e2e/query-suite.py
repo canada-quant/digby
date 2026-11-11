@@ -1047,13 +1047,26 @@ TOOL_ERROR_RE = re.compile(
 TASK_RESULT_HEADER_RE = re.compile(r"^!?\[(?:Browser agent result|Computer task result)\s*[—-][^\n]*\]\s*$", re.M)
 
 
+# The structured tool-error header (tool-executor.ts `toolErrorText`, `[tool_error code=… retryable=…] `,
+# shipped 2026-11-10). It PREFIXES the human sentence, so every `^`-anchored alternative in TOOL_ERROR_RE
+# stops matching at the head: 'Tool call failed: …', 'Error: …' and 'No result from Xero — …' all became
+# INVISIBLE, i.e. a failed document tool scored PASS in the very check written to catch that (the
+# 2026-10-04 Xero gap). Measured against the seven codes the producer can emit: invalid_arguments, auth,
+# rate_limit, timeout and unknown no-matched outright; not_found/unavailable survived only by accident,
+# because their SENTENCE happens to contain an unanchored alternative — which is not a property to rely on.
+# Same anchor the backend's own consumer uses (coding/run-read-cache.ts STRUCTURED_TOOL_ERROR_RE), so the
+# classifier and its data source agree on the envelope's grammar. TOOL_ERROR_RE itself is left untouched:
+# the header is checked FIRST and the old regex still decides every headerless result byte-for-byte.
+STRUCTURED_TOOL_ERROR_RE = re.compile(r"^\[tool_error code=[a-z_]+ retryable=(?:true|false)\]", re.I)
+
+
 def tool_errors_of(parts):
     """[[name, head]] for each persisted tool_result whose head reads as a failure. Pure."""
     out = []
     for p in parts if isinstance(parts, list) else []:
         if isinstance(p, dict) and p.get('type') == 'tool_result' and isinstance(p.get('result'), str):
             head = TASK_RESULT_HEADER_RE.sub('', p['result']).strip()[:300]
-            if TOOL_ERROR_RE.search(head):
+            if STRUCTURED_TOOL_ERROR_RE.search(head) or TOOL_ERROR_RE.search(head):
                 out.append([str(p.get('name') or ''), head[:160]])
     return out
 
@@ -1725,6 +1738,37 @@ def self_test():
           'the INTERACTION UNAVAILABLE banner above the header is still a failed browser_task')
     check([n for n, _ in tool_errors_of([{'type': 'tool_result', 'name': 'computer_task', 'result': '[COMPUTER_TASK — UNAVAILABLE]\nNo usable Mac is paired.\n[Computer task result — steps: 0 · mac: not connected]\n'}])] == ['computer_task'],
           'a computer_task UNAVAILABLE banner is still a failure')
+    # REGRESSION (PR #18 consumer residual, 2026-11-11) — the structured error envelope must read as a
+    # FAILURE. tool-executor.ts emits '[tool_error code=… retryable=…] <sentence>'; the header prefixes the
+    # sentence, so TOOL_ERROR_RE's ^-anchored alternatives stop matching at the head and a failed document
+    # tool scored PASS. Every code the producer can emit is pinned here, not just the one that was reported:
+    # invalid_arguments / auth / rate_limit / timeout / unknown no-matched at all, while not_found and
+    # unavailable survived only because their sentence contains an unanchored alternative by accident.
+    for _code in ('invalid_arguments', 'not_found', 'auth', 'rate_limit', 'timeout', 'unavailable', 'unknown'):
+        for _retryable in ('true', 'false'):
+            _env = f'[tool_error code={_code} retryable={_retryable}] Tool call failed: boom.'
+            check([n for n, _ in tool_errors_of([{'type': 'tool_result', 'name': 'create_document', 'result': _env}])] == ['create_document'],
+                  f'the structured tool-error envelope ({_code}/{_retryable}) is a failure')
+    # The exact shipped shape the review named, with its real body.
+    check([n for n, _ in tool_errors_of([{'type': 'tool_result', 'name': 'create_document', 'result':
+            '[tool_error code=invalid_arguments retryable=true] Tool call failed: `sheets` must be an array of rows; '
+            'correct the arguments and retry (call list_files if you need current file ids).'}])] == ['create_document'],
+          'the shipped invalid_arguments document-tool envelope is a failure, not a PASS')
+    # Old text is UNCHANGED — the header branch is additive, so every pre-existing marker still decides.
+    for _old in ('Tool call failed: timeout', 'Error: boom', 'Request failed with status code 500',
+                 'Xero Organisation was rejected by Xero (HTTP 401)',
+                 'No result from Xero — the integration may not be connected'):
+        check([n for n, _ in tool_errors_of([{'type': 'tool_result', 'name': 'xero_get_invoices', 'result': _old}])] == ['xero_get_invoices'],
+              f'headerless failure text still reads as a failure: {_old!r}')
+    # And the fix must not overshoot: a successful result stays a success (no 'never caches a failure as a
+    # success' fix may invert into 'everything is a failure', which would fail every document case).
+    for _ok in ('Created report.xlsx (id 7f3a, 12 KB).', 'Found 3 emails: a, b, c'):
+        check(tool_errors_of([{'type': 'tool_result', 'name': 'create_document', 'result': _ok}]) == [],
+              f'a successful result is never a failure: {_ok!r}')
+    # A tool name that merely LOOKS like the header is not one: the anchor requires the real grammar
+    # (`[tool_error code=<word> retryable=<bool>]` at the very start), so prose mentioning it is not a failure.
+    check(tool_errors_of([{'type': 'tool_result', 'name': 'x', 'result': 'see [tool_error code=x] for details'}]) == [],
+          'the header grammar is anchored — prose mentioning [tool_error] is not a failure')
     v, rs = evaluate_turn({'tools_any': ['plaid_get_accounts'], 'prefetch_ok': 'plaid', 'read_only': True}, {**rec, 'tools': [], 'prefetched': ['plaid']}, {'id': 'a', 'content': 'Chase checking'})
     check(v == 'WARN' and 'prefetch' in rs[0], 'an integration answer grounded by the controller prefetch is a WARN, not a FAIL')
     v, _ = evaluate_turn({'tools_any': ['plaid_get_accounts'], 'prefetch_ok': 'plaid'}, {**rec, 'tools': [], 'prefetched': ['google']}, {'id': 'a', 'content': 'x'})
