@@ -109,6 +109,24 @@ const DOC_SIGN_IN_MSG = 'Document tools need a signed-in account. Ask the user t
 const DOC_TOOL_NAMES = new Set(['create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image']);
 
 /**
+ * Machine-readable classification for a failed tool call. The model and
+ * telemetry both read the prefix emitted by toolErrorText; the human sentence
+ * after it stays the model-visible text.
+ */
+export type ToolErrorCode = 'invalid_arguments' | 'not_found' | 'auth' | 'rate_limit' | 'timeout' | 'unavailable' | 'unknown';
+
+/**
+ * Render a tool error as a stable, parseable header followed by the human
+ * sentence: `[tool_error code=invalid_arguments retryable=true] …`.
+ *
+ * The header exists so a caller never has to regex English to learn whether a
+ * failure is retryable. The sentence is unchanged — this only prefixes it.
+ */
+export function toolErrorText(input: { code: ToolErrorCode; retryable: boolean; message: string }): string {
+  return `[tool_error code=${input.code} retryable=${input.retryable}] ${input.message}`;
+}
+
+/**
  * Ticket f2bcfdd4 (2026-11-07) — tools whose result is an OBSERVATION OF A LIVE
  * SURFACE and must therefore never be replayed from the cache.
  *
@@ -116,8 +134,8 @@ const DOC_TOOL_NAMES = new Set(['create_document', 'read_document', 'update_docu
  * pipeline invocation (a coding run spans hours) — long, but NOT unbounded, and
  * in practice the refusals that stay cached below are written and re-read
  * inside a single run; see the write-back site for why that matters. Keyed by
- * the lowercased tool
- * args, so a lane that dispatched the same task text twice got the FIRST
+ * the lowercased tool name and the (case-preserving) args, so a lane that
+ * dispatched the same task text twice got the FIRST
  * dispatch's report back — verbatim, provenance and all — as though it
  * described the screen the second dispatch had just driven. That is exactly the
  * reported failure #2: "the returned text had no nonce and matched the prior
@@ -1501,10 +1519,14 @@ export class ToolCache {
   }
 
   private normalizeKey(toolName: string, args: Record<string, any>): string {
-    // Normalize: lowercase tool name, sort args keys, trim string values
+    // Normalize the TOOL NAME only: lowercased, args keys sorted, string
+    // values trimmed. String args keep their CASE — URLs, paths, branch names
+    // and search queries are case-sensitive, so lowercasing them collapsed
+    // `https://Example.com/Path` and `https://example.com/path` into one key
+    // and served the second call the first call's body as a cache HIT.
     const normalizedArgs: Record<string, any> = {};
     for (const [key, value] of Object.entries(args)) {
-      normalizedArgs[key] = typeof value === 'string' ? value.trim().toLowerCase() : value;
+      normalizedArgs[key] = typeof value === 'string' ? value.trim() : value;
     }
     return `${toolName.toLowerCase()}:${JSON.stringify(normalizedArgs, Object.keys(normalizedArgs).sort())}`;
   }
@@ -2489,16 +2511,24 @@ export class ToolCache {
       // and a warn (not error) in app_error_logs for the signature.
       if (error?.code === 'owner_unresolved' || error instanceof GeneratedFileOwnerError) {
         logger.warn(`ToolExecutor: ${toolName} refused (generated_file_owner_unresolved) user=${this.userId}`);
-        return String(error?.message || GENERATED_FILE_OWNER_MSG);
+        return toolErrorText({ code: 'not_found', retryable: false, message: String(error?.message || GENERATED_FILE_OWNER_MSG) });
       }
       logger.error(`ToolExecutor: ${toolName} failed: ${error.message}`);
       // Document-tool failures are usually model-fixable input problems (bad
       // sheets shape, invalid JSON, oversize content) — invite a corrected
       // retry instead of telling the model to abandon the user's document.
       if (DOC_TOOL_NAMES.has(toolName)) {
-        return `Tool call failed: ${error.message} — correct the arguments and retry (call list_files if you need current file ids).`;
+        return toolErrorText({
+          code: 'invalid_arguments',
+          retryable: true,
+          message: `Tool call failed: ${error.message} — correct the arguments and retry (call list_files if you need current file ids).`,
+        });
       }
-      return `Tool call failed: ${error.message}. DO NOT retry this tool. Use the information you already have to answer the user's question directly.`;
+      return toolErrorText({
+        code: 'unknown',
+        retryable: false,
+        message: `Tool call failed: ${error.message}. DO NOT retry this tool. Use the information you already have to answer the user's question directly.`,
+      });
     }
   }
 

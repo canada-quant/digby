@@ -384,7 +384,10 @@ export async function buildLearningsBlock(
 // derail breaker, and auto-filed a mishap whose failure texts were file
 // excerpts.
 const FAILURE_MARKERS: RegExp[] = [
-  /^Tool \S+ failed:/,                    // executeCodingTool catch-all
+  // tool-executor's catch-all, now carrying the machine-readable header
+  // (`[tool_error code=… retryable=…] Tool call failed: …`); the bare form is
+  // kept for historical transcripts.
+  /^(?:\[tool_error code=\w+ retryable=(?:true|false)\] )?Tool \S+ failed:/,
   /^\{\s*"ok":\s*false/,                  // platform tools' structured refusal envelope (JSON.stringify …,null,1)
   /^Verify FAILED at/,                    // verify tool
   /^git commit failed:/,
@@ -393,7 +396,10 @@ const FAILURE_MARKERS: RegExp[] = [
   // tools.ts schedule_self rejection, authored `⚠️ schedule_self FAILED — …`;
   // .{0,3} tolerates the emoji+space prefix, ^ pins it to the envelope start.
   /^.{0,3}schedule_\w+ FAILED — no schedule was created/,
-  /^Tool "[^"]+" exceeded \d+s and was aborted/,         // agent-loop hard-timeout backstop (agent.ts)
+  // agent-loop hard-timeout backstop (agent.ts). "was aborted" is the old
+  // wording, kept for historical transcripts; the tool is not cancelled, so
+  // the current text says its result was discarded.
+  /^Tool "[^"]+" exceeded \d+s and (?:was aborted|its result was discarded)/,
   // Document-tools existence refusals (tool-executor.ts: read_document /
   // update_document / fill_pdf_form) — harness-authored envelopes at result
   // position 0. Ticket 718a04a5 (2026-09-20): a kimi-k3 lane emitted ~210
