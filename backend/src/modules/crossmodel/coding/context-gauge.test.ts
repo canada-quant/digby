@@ -18,7 +18,7 @@ jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: j
 
 import series from './__fixtures__/context-gauge-glm-series.json';
 import logger from '../../../utils/logger';
-import { __resetCanaryWarningsForTests } from '../platform/canary-user-ids';
+import { __resetCanaryWarningsForTests, setCanaryWarnSink } from '../platform/canary-user-ids';
 import {
   ContextGauge,
   CONTEXT_EDIT_KIND,
@@ -69,6 +69,8 @@ beforeEach(() => {
   delete process.env.CHAT_CONTEXT_CLEARING;
   process.env.CONTEXT_GAUGE_CANARY_USER_IDS = CANARY; // the operator's configured canary (the shipped default is empty)
   __resetCanaryWarningsForTests();
+  // the canary leaf has NO logger import (PR #20 review B1) — route its warns at the mocked logger
+  setCanaryWarnSink((line) => (logger as any).warn(line));
 });
 
 describe('tier-1 shadow — REPLAY of 4 real post-T1 GLM lane runs (context.md §3)', () => {

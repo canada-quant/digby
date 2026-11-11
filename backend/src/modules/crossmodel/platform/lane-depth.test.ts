@@ -38,7 +38,7 @@ import {
 import { presetPlan } from './compute-policy-gate';
 import type { TurnClass, TurnPlan } from './turn-plan';
 import logger from '../../../utils/logger';
-import { __resetCanaryWarningsForTests } from './canary-user-ids';
+import { __resetCanaryWarningsForTests, setCanaryWarnSink } from './canary-user-ids';
 
 /** A test canary id — the personal UUID that used to ship here must not appear anywhere in the source. */
 const CANARY = '11111111-2222-4333-8444-555555555555';
@@ -49,6 +49,8 @@ beforeEach(() => {
   for (const k of ENV_KEYS) delete process.env[k];
   process.env.LANE_CANARY_USER_IDS = CANARY; // the operator's configured canary (the shipped default is empty)
   __resetCanaryWarningsForTests();
+  // the canary leaf has NO logger import (PR #20 review B1) — route its warns at the mocked logger
+  setCanaryWarnSink((line) => (logger as any).warn(line));
   __resetLaneDepthConfigForTests();
   mockStoreGet.mockReset();
   mockStoreGet.mockResolvedValue(null);

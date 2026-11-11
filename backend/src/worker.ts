@@ -60,6 +60,14 @@ import { primeDecisionModesOnce } from './modules/crossmodel/platform/decision-g
 import { refreshDecisionBackends } from './modules/crossmodel/platform/decision-gate-backends';
 import { finishWorkerShutdown } from './modules/crossmodel/coding/worker-shutdown';
 import { runWithTelemetryRun } from './utils/run-telemetry-context';
+import { installCanaryWarnSink } from './modules/crossmodel/platform/canary-user-ids';
+
+// PR #20 review B1: platform/canary-user-ids.ts is a LEAF by contract — it must not import
+// utils/logger (→ config/env, which validates the environment and process.exit(1)s at load,
+// breaking suites that merely import a canary seam). The worker executes the agent turns where
+// the canary seams run, and its env is validated by now, so route the ONE-per-process
+// "canary is silently off" lines to the real logger here and they keep landing in app_error_logs.
+installCanaryWarnSink((line) => logger.warn(line));
 
 /** Compose healthcheck target: touched every tick — a wedged worker goes stale. */
 const ALIVE_FILE = '/tmp/worker-alive';

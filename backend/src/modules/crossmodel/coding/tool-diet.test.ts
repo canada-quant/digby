@@ -129,7 +129,7 @@ import {
   calledToolNames, guestToolSubset, schemaChars,
 } from './tool-diet';
 import { TOOL_GROUP_META_TOOLS, ToolGroupSession, groupForTool } from './tool-groups';
-import { __resetCanaryWarningsForTests } from '../platform/canary-user-ids';
+import { __resetCanaryWarningsForTests, setCanaryWarnSink } from '../platform/canary-user-ids';
 import logger from '../../../utils/logger';
 import { __resetLearnedToolLimitsForTests } from './provider-limits';
 import { __resetSeatInvalidRequestLatchesForTests } from './seat-invalid-request';
@@ -177,6 +177,8 @@ beforeEach(() => {
   for (const k of ['TOOL_GROUPS_DISABLED', 'TOOL_GROUPS_ALWAYS', 'GUEST_TOOL_SUBSET_DISABLED', 'CHAT_TOOL_GROUPS_DISABLED', 'CUSTOM_ENDPOINT_TOOLS_MAX', 'TOOL_DIET_CANARY_USER_IDS']) delete process.env[k];
   process.env.TOOL_DIET_CANARY_USER_IDS = CANARY; // the operator's configured canary (the shipped default is empty)
   __resetCanaryWarningsForTests();
+  // the canary leaf has NO logger import (PR #20 review B1) — route its warns at the mocked logger
+  setCanaryWarnSink((line) => (logger as any).warn(line));
   mockExecuteCodingTool.mockResolvedValue('probe result: ok');
 });
 afterEach(() => {

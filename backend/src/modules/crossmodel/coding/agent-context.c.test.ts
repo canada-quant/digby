@@ -156,6 +156,15 @@ import type { AgentProfile } from './agent-profiles';
 /** A test canary id for the chat fast path (the shipped default canary list is empty). */
 const CANARY = '11111111-2222-4333-8444-555555555555';
 
+/**
+ * A small-window chat seat (qwen3.6-27b: 120k chars). The C-1 fast-path assertions pin the
+ * CLEARING trigger, so they run on a seat at least as wide as the chat profile's 60k budget:
+ * the budget is min(profile, seat) here, and once model-sized budgets land it is the profile
+ * budget unchanged (half of 120k = 60k). Behaviour-neutral today, shape-compatible with the
+ * Phase 3 accounting work so the two do not collide in the same expression.
+ */
+const SMALL_SEAT = 'qwen3.6-27b';
+
 const CODING: AgentProfile = {
   kind: 'coding', maxSteps: 8, maxDelegations: 0, contextCharBudget: 90_000,
   workspaceTools: false, planReminders: false, memorySource: 'coding',
@@ -164,9 +173,9 @@ const CHAT: AgentProfile = {
   kind: 'chat', maxSteps: 8, maxDelegations: 0, contextCharBudget: 60_000,
   workspaceTools: false, planReminders: false, memorySource: 'chat',
 };
-const makeInput = (profile: AgentProfile, userId = 'u1'): AgentRunInput => ({
+const makeInput = (profile: AgentProfile, userId = 'u1', model = 'glm-5.3'): AgentRunInput => ({
   worktree: '/tmp/c-context-test', sessionId: 'sess-c-ctx', projectId: 'p1', userId,
-  permissionMode: 'auto', model: 'glm-5.3', projectName: 'test', branch: 'main', profile,
+  permissionMode: 'auto', model, projectName: 'test', branch: 'main', profile,
   doctrineOverride: 'You are a test agent.', history: [], userMessage: 'Pay the hydro bill.', emit: jest.fn(),
 });
 const FINAL = { content: 'Done.', reasoning: '', toolCalls: [], finishReason: 'stop' };
@@ -252,7 +261,7 @@ describe('C-1 chat fast path in the loop', () => {
 
   it('the configured canary: the compaction trigger is answered by a deterministic clear — no LLM summary call', async () => {
     drive();
-    const input = makeInput(CHAT, CANARY);
+    const input = makeInput(CHAT, CANARY, SMALL_SEAT);
     const result = await runCodingAgent(input);
     expect(result.finalText).toContain('Done.');
     expect(mockUtilityChat).not.toHaveBeenCalled();
@@ -270,7 +279,7 @@ describe('C-1 chat fast path in the loop', () => {
 
   it('any other user: a shadow row, then the summariser exactly as before', async () => {
     drive();
-    await runCodingAgent(makeInput(CHAT, 'someone-else'));
+    await runCodingAgent(makeInput(CHAT, 'someone-else', SMALL_SEAT));
     expect(mockUtilityChat).toHaveBeenCalled();
     const r = rows('context_edit', 'chat_clear');
     expect(r.length).toBeGreaterThan(0);
@@ -280,7 +289,7 @@ describe('C-1 chat fast path in the loop', () => {
   it('CHAT_CONTEXT_CLEARING=off: no row, the summariser as before', async () => {
     process.env.CHAT_CONTEXT_CLEARING = 'off';
     drive();
-    await runCodingAgent(makeInput(CHAT, CANARY));
+    await runCodingAgent(makeInput(CHAT, CANARY, SMALL_SEAT));
     expect(mockUtilityChat).toHaveBeenCalled();
     expect(rows('context_edit', 'chat_clear')).toEqual([]);
   });
