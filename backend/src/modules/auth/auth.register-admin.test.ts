@@ -7,7 +7,10 @@
  * variable unset a fresh install had no admin at all.
  *
  * Pins the fixed posture:
- *  (i)   with SELFHOST_ADMIN_EMAIL unset, the FIRST registered user is ADMIN;
+ *  (i)   with SELFHOST_ADMIN_EMAIL unset the instance is fail-closed: the FIRST
+ *        registered user stays USER and nobody is auto-promoted. Only the
+ *        explicit SELFHOST_ADMIN_FIRST_SIGNUP=1 opt-in lets the first
+ *        registrant bootstrap, and only while no usable admin exists;
  *  (ii)  once an admin exists, a later SELFHOST_ADMIN_EMAIL match stays USER;
  *  (iii) production is untouched (the same address stays USER);
  *  plus the login half of the rule (only promote while no admin exists, and
