@@ -1,6 +1,7 @@
 /**
  * platform/lane-depth.ts — roster 2026-10-06 Team A (A-1 … A-4). Pins:
- *   - the store config defaults (every feature shadow, the OWNER canary when the row has no list; [] = nobody) and the
+ *   - the store config defaults (every feature shadow, the LANE_CANARY_USER_IDS env list when the row has no list —
+ *     empty by default, so shadow acts for nobody until configured; [] = nobody) and the
  *     per-feature act rule (act = everyone incl. guests, shadow = the canary only, off = nobody) + every kill switch;
  *   - A-2 Standard vs Checked: a checker is dropped only on a confident lower-lane read with stakes < 0.6, contested
  *     < 0.5 and no trait rule pointing up, and never on a follow-up in a checked / research session (2026-10-20
@@ -36,12 +37,22 @@ import {
 } from './lane-depth';
 import { presetPlan } from './compute-policy-gate';
 import type { TurnClass, TurnPlan } from './turn-plan';
+import logger from '../../../utils/logger';
+import { __resetCanaryWarningsForTests } from './canary-user-ids';
 
-const OWNER = LANE_CANARY_DEFAULT_USER_IDS[0];
+/** A test canary id — the personal UUID that used to ship here must not appear anywhere in the source. */
+const CANARY = '11111111-2222-4333-8444-555555555555';
 const ENV_KEYS = ['LANE_DEPTH_DISABLED', 'LANE_CHECKER_DISABLED', 'LANE_RESEARCH_ROUTING_DISABLED', 'LANE_FAIL_OPEN_DISABLED', 'KEYWORD_L3_RETIRE_DISABLED', 'TURN_PLAN_DISABLED',
   'LANE_STANDARD_THRESHOLD', 'LANE_CHECKER_STAKES_CEILING', 'LANE_CHECKER_CONTESTED_CEILING', 'LANE_RESEARCH_THRESHOLD', 'LANE_RESEARCH_EXPLICIT_FLOOR', 'QUICK_PRESET_FREE_DISABLED', 'LANE_CHECKER_POOL_DISABLED',
-  'LANE_CHECKER_FOLLOW_UP_DISABLED'];
-beforeEach(() => { for (const k of ENV_KEYS) delete process.env[k]; __resetLaneDepthConfigForTests(); mockStoreGet.mockReset(); mockStoreGet.mockResolvedValue(null); });
+  'LANE_CHECKER_FOLLOW_UP_DISABLED', 'LANE_CANARY_USER_IDS'];
+beforeEach(() => {
+  for (const k of ENV_KEYS) delete process.env[k];
+  process.env.LANE_CANARY_USER_IDS = CANARY; // the operator's configured canary (the shipped default is empty)
+  __resetCanaryWarningsForTests();
+  __resetLaneDepthConfigForTests();
+  mockStoreGet.mockReset();
+  mockStoreGet.mockResolvedValue(null);
+});
 
 const cls = (over: Partial<TurnClass> & { probs?: Partial<Record<'quick' | 'standard' | 'checked' | 'research', number>> } = {}): TurnClass => {
   const probs = { quick: 0.02, standard: 0.95, checked: 0.02, research: 0.01, ...(over.probs ?? {}) };
@@ -52,11 +63,14 @@ const tp = (c: TurnClass | null, over: Partial<TurnPlan> = {}): TurnPlan => ({ l
 const ACTS = (over: Partial<Record<'checker' | 'research' | 'failOpen', boolean>> = {}): Pick<LaneDepthAccess, 'acts'> => ({ acts: { checker: false, research: false, failOpen: false, ...over } });
 
 describe('store config + the per-feature act rule', () => {
-  it('defaults: every feature shadow, the OWNER canary when the row carries no list; an explicit [] is nobody', () => {
+  it('defaults: every feature shadow, the env canary when the row carries no list (empty by default); an explicit [] is nobody', () => {
     const d = laneDepthConfigFrom(null);
     expect(d.modes).toEqual({ checker: 'shadow', research: 'shadow', failOpen: 'shadow' });
-    expect(d.canaryUserIds).toEqual([OWNER]);
+    expect(d.canaryUserIds).toEqual([CANARY]); // LANE_CANARY_USER_IDS
     expect(d.canaryDefault).toBe(true);
+    // the shipped default (audit 2026-11-10): no env, no row ⇒ NOBODY acts
+    expect(laneDepthConfigFrom(null, {}).canaryUserIds).toEqual([]);
+    expect(LANE_CANARY_DEFAULT_USER_IDS).toEqual([]);
     const empty = laneDepthConfigFrom({ laneCanaryUserIds: [] });
     expect(empty.canaryUserIds).toEqual([]);
     expect(empty.canaryDefault).toBe(false);
@@ -69,11 +83,11 @@ describe('store config + the per-feature act rule', () => {
     const cfg = laneDepthConfigFrom({ laneChecker: 'act', laneResearch: 'shadow', laneFailOpen: 'off' });
     expect(laneFeatureActs(cfg, 'checker', null)).toBe(true);
     expect(laneFeatureActs(cfg, 'checker', 'someone')).toBe(true);
-    expect(laneFeatureActs(cfg, 'research', OWNER)).toBe(true);
+    expect(laneFeatureActs(cfg, 'research', CANARY)).toBe(true);
     expect(laneFeatureActs(cfg, 'research', 'someone')).toBe(false);
     expect(laneFeatureActs(cfg, 'research', null)).toBe(false);
-    expect(laneFeatureActs(cfg, 'failOpen', OWNER)).toBe(false);
-    expect(laneDepthAccessFrom(cfg, OWNER)).toMatchObject({ canary: true, acts: { checker: true, research: true, failOpen: false } });
+    expect(laneFeatureActs(cfg, 'failOpen', CANARY)).toBe(false);
+    expect(laneDepthAccessFrom(cfg, CANARY)).toMatchObject({ canary: true, acts: { checker: true, research: true, failOpen: false } });
   });
 
   it.each([
@@ -85,7 +99,7 @@ describe('store config + the per-feature act rule', () => {
   ])('%s=1 turns %j off even in act', (key, off) => {
     const cfg = laneDepthConfigFrom({ laneChecker: 'act', laneResearch: 'act', laneFailOpen: 'act' });
     process.env[key] = '1';
-    for (const f of ['checker', 'research', 'failOpen'] as const) expect(laneFeatureActs(cfg, f, OWNER)).toBe(!off.includes(f));
+    for (const f of ['checker', 'research', 'failOpen'] as const) expect(laneFeatureActs(cfg, f, CANARY)).toBe(!off.includes(f));
   });
 
   it('laneDepthConfig reads the store row once per 30 s; a read failure = the defaults (nothing widens on an error)', async () => {
@@ -98,6 +112,24 @@ describe('store config + the per-feature act rule', () => {
     const cfg = await laneDepthConfig();
     expect(cfg.modes.checker).toBe('shadow');
     expect((await laneDepthFor('someone')).acts).toEqual({ checker: false, research: false, failOpen: false });
+  });
+
+  it('shadow + an EMPTY canary list: nobody acts, and ONE warn per feature per process names LANE_CANARY_USER_IDS', async () => {
+    delete process.env.LANE_CANARY_USER_IDS;
+    const warn = (logger as any).warn as jest.Mock;
+    warn.mockClear();
+    expect((await laneDepthFor(CANARY)).acts).toEqual({ checker: false, research: false, failOpen: false });
+    __resetLaneDepthConfigForTests(); // a fresh resolution must NOT warn again
+    expect((await laneDepthFor('someone')).acts).toEqual({ checker: false, research: false, failOpen: false });
+    const lines = warn.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('LANE_CANARY_USER_IDS'));
+    expect(lines).toHaveLength(3); // laneChecker / laneResearch / laneFailOpen, one line each
+    expect(lines[0]).toBe('lane-depth: laneChecker is in shadow mode but LANE_CANARY_USER_IDS is empty — no account is acting on it');
+  });
+
+  it('shadow + a configured canary id: that id acts, nobody else', async () => {
+    const cfg = await laneDepthConfig();
+    expect(laneDepthAccessFrom(cfg, CANARY).acts).toEqual({ checker: true, research: true, failOpen: true });
+    expect(laneDepthAccessFrom(cfg, 'someone-else').acts).toEqual({ checker: false, research: false, failOpen: false });
   });
 });
 
@@ -237,7 +269,7 @@ describe('A-3 — research by lane', () => {
   });
 
   const routing = (level: string, reasonKey = 'default_ensemble', extra: Record<string, unknown> = {}) => ({ level, reason: 'r', suggestCode: false, reasonKey, source: 'heuristic', ...extra });
-  const BASE = { seam: 'web' as const, userId: OWNER, chatId: 'c1', message: 'explain the history of X', images: 0, documents: 0, autoRouted: true, segment: 'user', isSupervisorChat: false, isChild: false, escalation: false };
+  const BASE = { seam: 'web' as const, userId: CANARY, chatId: 'c1', message: 'explain the history of X', images: 0, documents: 0, autoRouted: true, segment: 'user', isSupervisorChat: false, isChild: false, escalation: false };
   const mkDeps = (plan: TurnPlan | null | 'hang', acts = true): ResearchRouteDeps & { rows: any[]; asked: jest.Mock } => {
     const rows: any[] = [];
     const asked = jest.fn(async () => (plan === 'hang' ? new Promise<TurnPlan | null>(() => {}) : plan));

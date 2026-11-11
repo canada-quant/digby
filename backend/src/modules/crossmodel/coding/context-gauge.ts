@@ -34,10 +34,12 @@
  *  - the CHAT FAST PATH (CHAT_CONTEXT_CLEARING = off | shadow | canary | act,
  *    default canary): on a chat seat with a ≤150k-char budget, a compaction
  *    trigger first tries a deterministic clear of old tool results (no network
- *    call); it ACTS for the owner canary (or everyone under `act`) only when
- *    the clear gets the transcript under the trigger, and otherwise the LLM
- *    summariser runs exactly as before (tier 2). Everyone else gets a shadow
- *    row saying what the clear would have done.
+ *    call); it ACTS for the operator's configured canary
+ *    (CONTEXT_GAUGE_CANARY_USER_IDS — empty by default, so nobody until it is
+ *    set) or for everyone under `act`, only when the clear gets the transcript
+ *    under the trigger, and otherwise the LLM summariser runs exactly as before
+ *    (tier 2). Everyone else gets a shadow row saying what the clear would
+ *    have done.
  *
  * Prices come from cost.ts priceFor (list rates; the cached-input rate when a
  * model documents one) so the dollar fields move with the price table.
@@ -46,6 +48,7 @@
 import { createHash } from 'crypto';
 import { priceFor, type Price } from './cost';
 import { recordLoopMetric, type MetricStamp } from '../platform/loop-metrics.service';
+import { parseCanaryUserIds, warnCanaryEmptyOnce } from '../platform/canary-user-ids';
 import {
   applyToolResultClears,
   clearOldToolResults,
@@ -60,8 +63,16 @@ import {
 /** The ONE loop_metrics kind for every row this module (and the history repair) writes — meta.event discriminates. */
 export const CONTEXT_EDIT_KIND = 'context_edit';
 
-/** The owner canary (build 2026-10-08 engineering rules). */
-export const OWNER_CANARY_USER_ID = '83e4fbf9-e18c-42f1-9bf7-7a99caf9d9c4';
+/**
+ * The default canary list — EMPTY (audit 2026-11-10): shadow / canary acts for nobody until
+ * CONTEXT_GAUGE_CANARY_USER_IDS (comma-separated) names an account. Exported for tests.
+ */
+export const CONTEXT_GAUGE_CANARY_DEFAULT_USER_IDS: readonly string[] = Object.freeze([]);
+/** CONTEXT_GAUGE_CANARY_USER_IDS — comma-separated ids, trimmed, empties dropped, de-duplicated. */
+export function contextGaugeCanaryUserIds(env: NodeJS.ProcessEnv = process.env): string[] {
+  const parsed = parseCanaryUserIds(env.CONTEXT_GAUGE_CANARY_USER_IDS);
+  return parsed.length ? parsed : [...CONTEXT_GAUGE_CANARY_DEFAULT_USER_IDS];
+}
 
 function envOn(name: string): boolean {
   const v = String(process.env[name] ?? '').trim().toLowerCase();
@@ -98,14 +109,20 @@ export const CHAT_CLEAR_HEAD_CHARS = 400;
 /**
  * Whether a compaction trigger on this run tries the chat fast path, and in
  * which mode. Null = not a chat seat with a small budget, or switched off.
+ * `canaryUserIds` defaults to the CONTEXT_GAUGE_CANARY_USER_IDS env list
+ * (empty by default — shadow / canary then acts for nobody).
  */
-export function chatClearingDecision(o: { profileKind: string; budgetChars: number; userId?: string | null }): 'act' | 'shadow' | null {
+export function chatClearingDecision(o: { profileKind: string; budgetChars: number; userId?: string | null; canaryUserIds?: readonly string[] }): 'act' | 'shadow' | null {
   if (o.profileKind !== 'chat') return null;
   if (!(o.budgetChars > 0) || o.budgetChars > CHAT_CLEARING_MAX_BUDGET_CHARS) return null;
   const mode = chatContextClearingMode();
   if (mode === 'off') return null;
   if (mode === 'act') return 'act';
-  if (mode === 'canary' && o.userId === OWNER_CANARY_USER_ID) return 'act';
+  const canary = o.canaryUserIds ?? contextGaugeCanaryUserIds();
+  if (!canary.length) {
+    warnCanaryEmptyOnce('context-gauge:chatClearing', `context-gauge: CHAT_CONTEXT_CLEARING is in ${mode} mode but CONTEXT_GAUGE_CANARY_USER_IDS is empty — no account is acting on it`);
+  }
+  if (mode === 'canary' && !!o.userId && canary.includes(o.userId)) return 'act';
   return 'shadow';
 }
 

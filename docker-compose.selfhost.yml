@@ -243,6 +243,13 @@ services:
       - IMAGE_CUSTOM_TIMEOUT_MS=${IMAGE_CUSTOM_TIMEOUT_MS:-}
       - IMAGE_PROBE_TIMEOUT_MS=${IMAGE_PROBE_TIMEOUT_MS:-}
       - IMAGE_PROBE_TIMEOUT_DISABLED=${IMAGE_PROBE_TIMEOUT_DISABLED:-}
+      # Act-path canaries (audit 2026-11-10): the lane checker / chat
+      # context-clearing fast path / progressive tool disclosure act only for
+      # these ids in shadow mode. Empty by default — no account acts until one
+      # is listed (selfhost.env.example explains the three lists).
+      - LANE_CANARY_USER_IDS=${LANE_CANARY_USER_IDS:-}
+      - CONTEXT_GAUGE_CANARY_USER_IDS=${CONTEXT_GAUGE_CANARY_USER_IDS:-}
+      - TOOL_DIET_CANARY_USER_IDS=${TOOL_DIET_CANARY_USER_IDS:-}
       # Web search. Two options, both optional (search degrades gracefully):
       #  a) --profile mcp runs the local brightdata-mcp gateway → set
       #     MCP_DIGBY_URL=http://brightdata-mcp:8000/mcp + MCP_DIGBY_TOKEN
@@ -492,6 +499,11 @@ services:
       - IMAGE_CUSTOM_TIMEOUT_MS=${IMAGE_CUSTOM_TIMEOUT_MS:-}
       - IMAGE_PROBE_TIMEOUT_MS=${IMAGE_PROBE_TIMEOUT_MS:-}
       - IMAGE_PROBE_TIMEOUT_DISABLED=${IMAGE_PROBE_TIMEOUT_DISABLED:-}
+      # Act-path canaries (audit 2026-11-10): same three lists as the backend
+      # service above — the worker runs the agent turns where they act.
+      - LANE_CANARY_USER_IDS=${LANE_CANARY_USER_IDS:-}
+      - CONTEXT_GAUGE_CANARY_USER_IDS=${CONTEXT_GAUGE_CANARY_USER_IDS:-}
+      - TOOL_DIET_CANARY_USER_IDS=${TOOL_DIET_CANARY_USER_IDS:-}
       - MCP_DIGBY_TOKEN=${MCP_DIGBY_TOKEN:-}
       - MCP_DIGBY_URL=${MCP_DIGBY_URL:-}
       - BRIGHTDATA_API_TOKEN=${BRIGHTDATA_API_TOKEN:-}

@@ -5,7 +5,8 @@
  * Before this module the turn plan (platform/turn-plan.ts) chose only the LEAD model (the Quick lane + the per-turn
  * model pick); whether a turn got a Double Checker or the research council still came 100 % from the keyword presets
  * (readiness report 2026-10-06 §2: 20 / 31 non-Quick plain turns ran a different checker decision than the turn
- * plan's own lane). Three act paths move depth onto the lanes, each behind its own store flag + the owner canary:
+ * plan's own lane). Three act paths move depth onto the lanes, each behind its own store flag + the operator's
+ * configured canary (empty by default):
  *
  *   A-2  CHECKER BY LANE (`laneChecker`): lane standard ⇒ no Double Checker, lane checked ⇒ the checker, picked from
  *        the checker pool in a different model family than the lead (fail-open: the double_checker seat). The plan
@@ -37,7 +38,8 @@
  *       off    = nobody acts (the would-act is still recorded on the lane_depth row)
  *       shadow = only the per-feature CANARY acts; everyone else records the would-act
  *       act    = every eligible human turn acts (guests included)
- *   laneCanaryUserIds: string[]   (absent ⇒ [the owner, 83e4fbf9-…] — "starts on the owner canary"; [] = nobody)
+ *   laneCanaryUserIds: string[]   (absent ⇒ the LANE_CANARY_USER_IDS env list — empty by default, so shadow acts
+ *                                   for nobody until the operator configures one; [] = nobody)
  *
  * Every path FAILS OPEN to today's behaviour: a read error, a missing / uncalibrated answer (except the A-4 flag,
  * whose whole point is a lane fail-open), an unservable pool model ⇒ the preset / the seat. Never a supervisor chat,
@@ -58,6 +60,7 @@
 import logger from '../../../utils/logger';
 import type { DepthPlan, DepthPreset } from './compute-policy-gate';
 import { ceilingFromEnv, QUICK_LANE_FOLLOW_UP_CEILING } from './quick-lane-guards';
+import { parseCanaryUserIds, warnCanaryEmptyOnce } from './canary-user-ids';
 import { ghostModeDisabled } from '../chat-agent/ghost-runtime';
 import {
   decideTurnPlan, firstUsable, ruleAdjustedLane, turnPlanDisabled, TURN_PLAN_PRIOR_TURNS, TURN_PLAN_TIMEOUT_MS,
@@ -76,8 +79,16 @@ export type LaneFeatureMode = 'off' | 'shadow' | 'act';
 export const LANE_FEATURES: readonly LaneFeature[] = ['checker', 'research', 'failOpen'];
 /** The store field per feature (['instance','turn-plan'] / 'config'). */
 export const LANE_FEATURE_FIELDS: Readonly<Record<LaneFeature, string>> = { checker: 'laneChecker', research: 'laneResearch', failOpen: 'laneFailOpen' };
-/** The owner (roster 2026-10-06: new act paths start on the owner canary). Used only when the row has no laneCanaryUserIds. */
-export const LANE_CANARY_DEFAULT_USER_IDS: readonly string[] = Object.freeze(['83e4fbf9-e18c-42f1-9bf7-7a99caf9d9c4']);
+/**
+ * The default canary list — EMPTY (audit 2026-11-10): a fresh install names no account, so shadow acts for nobody
+ * until LANE_CANARY_USER_IDS (or the store row, which wins) names one. Exported for tests.
+ */
+export const LANE_CANARY_DEFAULT_USER_IDS: readonly string[] = Object.freeze([]);
+/** LANE_CANARY_USER_IDS — comma-separated ids, trimmed, empties dropped, de-duplicated. */
+export function laneCanaryUserIds(env: NodeJS.ProcessEnv = process.env): string[] {
+  const parsed = parseCanaryUserIds(env.LANE_CANARY_USER_IDS);
+  return parsed.length ? parsed : [...LANE_CANARY_DEFAULT_USER_IDS];
+}
 
 export const LANE_DEPTH_METRIC = 'lane_depth';
 export const LANE_RESEARCH_METRIC = 'lane_research';
@@ -105,19 +116,19 @@ function featureKilled(f: LaneFeature, env: NodeJS.ProcessEnv): boolean {
 export interface LaneDepthConfig {
   modes: Record<LaneFeature, LaneFeatureMode>;
   canaryUserIds: string[];
-  /** true when the row carries no laneCanaryUserIds (the owner default applies). */
+  /** true when the row carries no laneCanaryUserIds (the env default applies). */
   canaryDefault: boolean;
 }
 
 const modeOf = (v: unknown): LaneFeatureMode => (v === 'off' || v === 'act' || v === 'shadow' ? v : 'shadow');
 
-/** The row → the config (pure; absent fields take the defaults: every feature 'shadow', the owner canary). */
-export function laneDepthConfigFrom(row: unknown): LaneDepthConfig {
+/** The row → the config (pure; absent fields take the defaults: every feature 'shadow', the LANE_CANARY_USER_IDS list — empty unless configured). */
+export function laneDepthConfigFrom(row: unknown, env: NodeJS.ProcessEnv = process.env): LaneDepthConfig {
   const r = row && typeof row === 'object' && !Array.isArray(row) ? row as Record<string, unknown> : {};
   const modes = {} as Record<LaneFeature, LaneFeatureMode>;
   for (const f of LANE_FEATURES) modes[f] = modeOf(r[LANE_FEATURE_FIELDS[f]]);
   const listed = Array.isArray(r.laneCanaryUserIds);
-  const ids = listed ? (r.laneCanaryUserIds as unknown[]).filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim()) : [...LANE_CANARY_DEFAULT_USER_IDS];
+  const ids = listed ? (r.laneCanaryUserIds as unknown[]).filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim()) : laneCanaryUserIds(env);
   return { modes, canaryUserIds: [...new Set(ids)], canaryDefault: !listed };
 }
 
@@ -127,7 +138,19 @@ const CONFIG_TTL_MS = 30_000;
 let configCache: { cfg: LaneDepthConfig; expiresAt: number } | null = null;
 export function __resetLaneDepthConfigForTests(): void { configCache = null; }
 
-/** The live config (30 s cache; a read failure = the defaults — shadow + the owner canary, so nothing widens on an error). */
+/**
+ * Audit 2026-11-10: a shadow feature with an EMPTY canary list acts for nobody. Say so once per process, naming the
+ * env var to set, instead of leaving the silent no-op to be discovered by reading the source.
+ */
+function warnEmptyCanaryModes(cfg: LaneDepthConfig): void {
+  if (cfg.canaryUserIds.length) return;
+  for (const f of LANE_FEATURES) {
+    if (cfg.modes[f] !== 'shadow') continue;
+    warnCanaryEmptyOnce(`lane-depth:${f}`, `lane-depth: ${LANE_FEATURE_FIELDS[f]} is in shadow mode but LANE_CANARY_USER_IDS is empty — no account is acting on it`);
+  }
+}
+
+/** The live config (30 s cache; a read failure = the defaults — shadow + the configured canary, so nothing widens on an error). */
 export async function laneDepthConfig(): Promise<LaneDepthConfig> {
   if (configCache && configCache.expiresAt > Date.now()) return configCache.cfg;
   let cfg: LaneDepthConfig;
@@ -137,6 +160,7 @@ export async function laneDepthConfig(): Promise<LaneDepthConfig> {
   } catch {
     cfg = laneDepthConfigFrom(null);
   }
+  warnEmptyCanaryModes(cfg);
   configCache = { cfg, expiresAt: Date.now() + CONFIG_TTL_MS };
   return cfg;
 }

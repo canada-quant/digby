@@ -14,12 +14,15 @@ jest.mock('../platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
 }));
+jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 
 import series from './__fixtures__/context-gauge-glm-series.json';
+import logger from '../../../utils/logger';
+import { __resetCanaryWarningsForTests } from '../platform/canary-user-ids';
 import {
   ContextGauge,
   CONTEXT_EDIT_KIND,
-  OWNER_CANARY_USER_ID,
+  CONTEXT_GAUGE_CANARY_DEFAULT_USER_IDS,
   STEER_MARKER_TEXT,
   TIER1_TRIGGER_TOKENS,
   chatClearingDecision,
@@ -29,6 +32,9 @@ import {
 } from './context-gauge';
 import type { ContextMessage } from './context-clearing';
 import type { Price } from './cost';
+
+/** A test canary id — the personal UUID that used to ship here must not appear anywhere in the source. */
+const CANARY = '11111111-2222-4333-8444-555555555555';
 
 /** Z.ai list (context.md §2): $1.40 in / $0.26 cached / $4.40 out — pinned here so the replay is independent of the meter table. */
 const GLM_LIST: Price = { in: 1.4, out: 4.4, cachedIn: 0.26 };
@@ -61,6 +67,8 @@ beforeEach(() => {
   mockRecordLoopMetric.mockClear();
   delete process.env.CONTEXT_GAUGE_DISABLED;
   delete process.env.CHAT_CONTEXT_CLEARING;
+  process.env.CONTEXT_GAUGE_CANARY_USER_IDS = CANARY; // the operator's configured canary (the shipped default is empty)
+  __resetCanaryWarningsForTests();
 });
 
 describe('tier-1 shadow — REPLAY of 4 real post-T1 GLM lane runs (context.md §3)', () => {
@@ -167,19 +175,38 @@ function chatTurn(): ContextMessage[] {
 const sizeOf = (ms: ContextMessage[]) => ms.reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : 0) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0), 0);
 
 describe('chat fast path', () => {
-  it('mode switch: default canary — the owner canary ACTS, everyone else shadows; act / shadow / off; never a supervisor-sized budget or a coding run', () => {
+  it('mode switch: default canary — the configured canary ACTS, everyone else shadows; act / shadow / off; never a supervisor-sized budget or a coding run', () => {
     expect(chatContextClearingMode()).toBe('canary');
-    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: OWNER_CANARY_USER_ID })).toBe('act');
+    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: CANARY })).toBe('act');
     expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: 'someone-else' })).toBe('shadow');
     expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: null })).toBe('shadow'); // guests
-    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 1_000_000, userId: OWNER_CANARY_USER_ID })).toBeNull(); // supervisors keep the summariser
-    expect(chatClearingDecision({ profileKind: 'coding', budgetChars: 100_000, userId: OWNER_CANARY_USER_ID })).toBeNull();
+    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 1_000_000, userId: CANARY })).toBeNull(); // supervisors keep the summariser
+    expect(chatClearingDecision({ profileKind: 'coding', budgetChars: 100_000, userId: CANARY })).toBeNull();
     process.env.CHAT_CONTEXT_CLEARING = 'act';
     expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: 'someone-else' })).toBe('act');
     process.env.CHAT_CONTEXT_CLEARING = 'shadow';
-    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: OWNER_CANARY_USER_ID })).toBe('shadow');
+    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: CANARY })).toBe('shadow');
     process.env.CHAT_CONTEXT_CLEARING = 'off';
-    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: OWNER_CANARY_USER_ID })).toBeNull();
+    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: CANARY })).toBeNull();
+  });
+
+  it('the shipped default canary list is EMPTY: canary mode acts for nobody until CONTEXT_GAUGE_CANARY_USER_IDS names an account', () => {
+    expect(CONTEXT_GAUGE_CANARY_DEFAULT_USER_IDS).toEqual([]);
+    delete process.env.CONTEXT_GAUGE_CANARY_USER_IDS;
+    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: CANARY })).toBe('shadow');
+    process.env.CONTEXT_GAUGE_CANARY_USER_IDS = ` ${CANARY} ,, ${CANARY} `; // trimmed, de-duplicated
+    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: CANARY })).toBe('act');
+  });
+
+  it('an empty canary list warns ONCE per process, naming CONTEXT_GAUGE_CANARY_USER_IDS', () => {
+    delete process.env.CONTEXT_GAUGE_CANARY_USER_IDS;
+    const warn = (logger as any).warn as jest.Mock;
+    warn.mockClear();
+    chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: CANARY });
+    chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: CANARY });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain('CONTEXT_GAUGE_CANARY_USER_IDS');
+    expect(String(warn.mock.calls[0][0])).toContain('no account is acting on it');
   });
 
   it('act: clears old results under the trigger with NO network call; the newest rounds stay raw; one cleared row', () => {
