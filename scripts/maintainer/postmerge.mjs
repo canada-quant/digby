@@ -54,19 +54,51 @@ export function revisionMatches(health, expectedSha) {
   return { ok, why: ok ? 'matches' : `want ${want.slice(0, 12)} got ${rev.slice(0, 12)}` };
 }
 
+/**
+ * Wait (bounded) for the required checks on a commit to conclude.
+ *
+ * WHY THIS EXISTS — a real race, caught on this pipeline's first merge: the
+ * post-merge workflow is triggered by the same `push` event that starts CI, so it
+ * necessarily begins while the checks are still `in_progress`. Reading them
+ * immediately classifies every required check as `red:...=in_progress` and fails
+ * the verification on a perfectly good merge — which, per the runbook, would have
+ * opened a revert for every successful merge. Correct behaviour is to wait for the
+ * checks to settle (bounded), and to report `timeout` honestly if they do not.
+ */
+async function awaitChecks(sha, requiredChecks, { timeoutMs = 30 * 60 * 1000, pollMs = 15_000 } = {}) {
+  const started = Date.now();
+  let last = null;
+  for (;;) {
+    const checks = await getCheckRuns(sha);
+    const pending = [];
+    const per = {};
+    for (const name of requiredChecks) {
+      const { verdict, ok, run } = checkVerdictFor(name, checks, sha);
+      per[name] = verdict;
+      const notSettled = run && run.status !== 'completed';
+      if (notSettled || verdict === 'missing') pending.push(name);
+      void ok;
+    }
+    last = { checks, per, pending };
+    if (pending.length === 0) return { ...last, settled: true, waitedMs: Date.now() - started };
+    if (Date.now() - started > timeoutMs) {
+      return { ...last, settled: false, waitedMs: Date.now() - started };
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
 async function verifyMainChecks(sha, requiredChecks) {
-  const checks = await getCheckRuns(sha);
-  const per = {};
+  const { checks, per, pending, settled } = await awaitChecks(sha, requiredChecks);
   const problems = [];
+  if (!settled) problems.push(`checks_did_not_settle:${pending.join('|')}`);
   for (const name of requiredChecks) {
-    // Newest run wins. GitHub returns check runs NEWEST FIRST, so the last element
-    // is the OLDEST — reading it would report an earlier green after a re-run went red.
     const { verdict, ok } = checkVerdictFor(name, checks, sha);
     per[name] = verdict;
     // `absent` is reported honestly and FAILS the leg: a skipped workflow is not a pass.
-    if (verdict === 'missing') problems.push(`absent:${name}`);
-    else if (verdict === 'stale') problems.push(`absent:${name}`);
-    else if (!ok) problems.push(`red:${name}=${verdict}`);
+    if (verdict === 'missing' || verdict === 'stale') problems.push(`absent:${name}`);
+    else if (!ok && verdict !== 'in_progress' && verdict !== 'queued') problems.push(`red:${name}=${verdict}`);
+    else if (!ok) problems.push(`unsettled:${name}=${verdict}`);
   }
   return { ok: problems.length === 0, per, problems };
 }
