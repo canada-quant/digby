@@ -1302,11 +1302,13 @@ worktrees — back it up too if you have uncommitted session work that matters.
 - **The Mac agent pairs with digby.ai instead of this instance** — the install
   command was typed without the API URL argument; copy it from the Your Mac
   card (it carries `DIGBY_INSTALL_HOST` and your `/api`).
-- **Not an admin on your own instance** — on a fresh install the first
-  registered user is ADMIN; if another account already holds that role, set
-  `SELFHOST_ADMIN_EMAIL` in `.env` to your address and sign in again **while no
-  admin exists** (or run the psql line under *Quick start*, or promote yourself
-  from Account → Admin → Users).
+- **Not an admin on your own instance** — a fresh install promotes **nobody**
+  automatically (fail-closed): the first account to register stays a plain user
+  unless `SELFHOST_ADMIN_EMAIL` named that exact address, or
+  `SELFHOST_ADMIN_FIRST_SIGNUP=1` was already in `.env` before it registered.
+  Set `SELFHOST_ADMIN_EMAIL` to your address and sign in again **while the
+  instance has no usable admin** (or run the psql line under *Quick start*, or
+  promote yourself from Account → Admin → Users).
 
 ## Connecting this instance to a cloud Digby (Digby Edge, Phase 3)
 
