@@ -117,6 +117,9 @@ export function draftOwnerUserId(): string | null {
   return currentOwnerUserId;
 }
 
+/** Account-transition subscribers (see onDraftOwnerChange). */
+const ownerListeners = new Set<(prev: string | null, next: string | null) => void>();
+
 /**
  * Point the store at the signed-in account.
  *
@@ -129,11 +132,33 @@ export function draftOwnerUserId(): string | null {
 export function setDraftOwner(userId?: string | null): void {
   const next = userId || null;
   if (next === currentOwnerUserId) return;
+  // Notify FIRST, while `currentOwnerUserId` still names the outgoing account:
+  // a mounted composer uses this to flush text typed under the old account into
+  // the OLD namespace and blank its box. The clear below then wipes that flush,
+  // so the text does not outlive the account even for the account itself.
+  const prev = currentOwnerUserId;
+  for (const listener of [...ownerListeners]) {
+    try { listener(prev, next); } catch { /* a listener must not break the transition */ }
+  }
   // A real transition (login from anonymous, logout, expiry, account switch):
   // nothing from the previous owner may survive it.
   drafts.clear();
   totalChars = 0;
   currentOwnerUserId = next;
+}
+
+/**
+ * Subscribe to account transitions. A mounted composer uses this because the
+ * account can change WHILE it is on screen (`/auth/me` resolving after mount,
+ * a logout, an account switch) and the text it is holding belongs to whoever
+ * was signed in when it was TYPED — not to whoever is signed in when the
+ * cleanup finally runs.
+ */
+export function onDraftOwnerChange(
+  listener: (prev: string | null, next: string | null) => void,
+): () => void {
+  ownerListeners.add(listener);
+  return () => { ownerListeners.delete(listener); };
 }
 
 /**

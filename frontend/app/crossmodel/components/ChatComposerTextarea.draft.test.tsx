@@ -29,6 +29,7 @@ import {
   HOME_DRAFT_KEY,
   __resetDraftsForTests,
   clearAllDrafts,
+  draftOwnerUserId,
   readDraft,
   setDraftOwner,
   writeDraft,
@@ -204,6 +205,56 @@ describe('composer draft — cross-account isolation, executed (review B1)', () 
     const asA = mount(HOME_DRAFT_KEY);
     expect(asA.textarea.value).toBe('');
     asA.unmount();
+  });
+});
+
+describe('composer draft — MOUNT BEFORE BOOTSTRAP (review D1)', () => {
+  /**
+   * The ordering the reviewer reproduced and my earlier cut failed: page.tsx
+   * initialises `user` to null and /auth/me is ASYNC, while the home composer
+   * renders unconditionally. So the composer is on screen under the anonymous
+   * owner before the account is known. Every earlier test called
+   * setDraftOwner(A) BEFORE mount(), so none could catch this.
+   */
+  it('A types pre-bootstrap, logs out, and B (also mounting pre-bootstrap) reads nothing', () => {
+    // Genuine page load: nothing known yet.
+    expect(draftOwnerUserId()).toBeNull();
+    const asA = mount(HOME_DRAFT_KEY);
+
+    // /auth/me resolves for alice WHILE her composer is already mounted.
+    setDraftOwner(A);
+    type(asA.textarea, 'A private draft: my salary is 123k');
+
+    // Logout, exactly as page.tsx performLogout does it. act(): the transition
+    // notifies the mounted composer, which blanks its box.
+    act(() => { clearAllDrafts(); setDraftOwner(null); });
+    asA.unmount(); // A's composer cleanup runs last
+
+    // B lands on the page and mounts BEFORE bob's own bootstrap resolves.
+    const asB = mount(HOME_DRAFT_KEY);
+    expect(asB.textarea.value).toBe('');
+    setDraftOwner(B); // bob's /auth/me resolves
+    expect(asB.textarea.value).not.toContain('salary');
+    expect(readDraft(HOME_DRAFT_KEY)).toBe('');
+    asB.unmount();
+  });
+
+  it('an account switch while the composer is mounted does not carry the text across', () => {
+    setDraftOwner(A);
+    const c = mount(HOME_DRAFT_KEY);
+    type(c.textarea, 'typed while alice was signed in');
+
+    clearAllDrafts();
+    // Wrapped: the transition notifies mounted composers, which is a React
+    // state update (the box is blanked) — exactly what a browser would flush.
+    act(() => { setDraftOwner(B); }); // account switch in the same tab
+
+    expect(c.textarea.value).toBe('');       // the box is blanked
+    expect(readDraft(HOME_DRAFT_KEY)).toBe(''); // and B has no draft
+    c.unmount();
+    const asB = mount(HOME_DRAFT_KEY);
+    expect(asB.textarea.value).toBe('');
+    asB.unmount();
   });
 });
 

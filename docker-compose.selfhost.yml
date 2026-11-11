@@ -638,6 +638,11 @@ services:
         - DIGBY_BRAND_SPINNER=${DIGBY_BRAND_SPINNER:-}
         - DIGBY_BRAND_SPINNER_STATIC=${DIGBY_BRAND_SPINNER_STATIC:-}
         - DIGBY_BRAND_FAVICON_16=${DIGBY_BRAND_FAVICON_16:-}
+        # Client-identity trust depth for the /api proxy (lib/proxy-headers.ts):
+        # how many proxies APPEND to X-Forwarded-For in front of the frontend
+        # container. 1 (default) = Caddy alone. Set 2 for a CDN in front of
+        # Caddy. Invalid values fall back to 1; 0 disables IP forwarding.
+        - DIGBY_TRUSTED_PROXY_HOPS=${DIGBY_TRUSTED_PROXY_HOPS:-}
         - DIGBY_BRAND_FAVICON_32=${DIGBY_BRAND_FAVICON_32:-}
         - DIGBY_BRAND_ICON_192=${DIGBY_BRAND_ICON_192:-}
         - DIGBY_BRAND_ICON_512=${DIGBY_BRAND_ICON_512:-}

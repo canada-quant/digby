@@ -4,7 +4,7 @@ import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useRef, 
 
 import { SW_RELOAD_EVENT, stashDraft, takeStashedDraft } from '@/lib/sw-update-draft';
 import { enterKeySubmits, isTouchPrimary } from '@/lib/composer-enter';
-import { clearDraft, draftOwnerUserId, readDraft, writeDraft } from '@/lib/draft-store';
+import { clearDraft, draftOwnerUserId, onDraftOwnerChange, readDraft, writeDraft } from '@/lib/draft-store';
 
 export interface ChatComposerHandle {
   getValue: () => string;
@@ -185,13 +185,33 @@ const ChatComposerTextarea = memo(
     useEffect(() => { applyRef.current = apply; }, [apply]);
     useEffect(() => {
       draftKeyRef.current = draftKey;
-      const owner = draftOwnerUserId();
       const stored = readDraft(draftKey);
       // Never clobber text already present (a prefill, the SW stash, or an
       // imperative setValue that landed first).
       if (stored && !textRef.current.trim()) applyRef.current(stored);
-      return () => { writeDraft(draftKey, textRef.current, owner); };
+      return () => { writeDraft(draftKey, textRef.current, draftOwnerUserId()); };
     }, [draftKey]);
+
+    // ACCOUNT TRANSITIONS WHILE MOUNTED (review D1, 2026-11-11).
+    //
+    // Pinning only the UNMOUNT write is not enough, and the earlier attempt here
+    // was a real regression: the home composer renders BEFORE /auth/me resolves,
+    // so a mount-time owner capture is `null` on every genuine page load. Logout
+    // then cleared the store and the unmount cleanup re-wrote the text into the
+    // ANONYMOUS bucket — which is exactly the bucket the next person on this
+    // browser reads. Every test called setDraftOwner() before mounting, so none
+    // could see it.
+    //
+    // React runs a transition's setState AFTER the store has already switched
+    // owners, so this cannot be solved by re-reading the owner in cleanup. It is
+    // solved by reacting to the transition itself: flush what was typed into the
+    // OUTGOING account's namespace, then blank the box so nothing is left in
+    // memory to be written anywhere later. The store clears right after, so the
+    // flushed text does not outlive the account either.
+    useEffect(() => onDraftOwnerChange((prev) => {
+      if (textRef.current.trim()) writeDraft(draftKeyRef.current, textRef.current, prev);
+      if (textRef.current) applyRef.current('');
+    }), []);
 
     const attachRef = useCallback((el: HTMLTextAreaElement | null) => {
       innerRef.current = el;

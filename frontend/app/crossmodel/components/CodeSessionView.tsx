@@ -37,7 +37,7 @@ import { moveItem, queueFromError, queueRefusalMessage, refusalCodeFromError, wi
 import QueuedBubbleControls from './QueuedBubbleControls';
 import { queuedBubbleActions, pendingRowIdFor, queuedSlotFor, PENDING_ROW_PREFIX } from '@/lib/queued-bubble-actions';
 import { dedupById } from '@/lib/transcript-dedup';
-import { draftOwnerUserId, writeDraft } from '@/lib/draft-store';
+import { draftOwnerUserId, onDraftOwnerChange, writeDraft } from '@/lib/draft-store';
 import { errorToastSignature, shouldToastError } from '@/lib/error-toast-dedup';
 import { displayModelId } from '@/lib/model-alias';
 import { usePreferences, TEXT_SIZE_MAP } from '@/lib/preferences';
@@ -1107,11 +1107,15 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // ChatComposerTextarea (imperative handle); hasText mirrors empty↔non-empty
   // flips for the send/steer buttons (same pattern as the chat page).
   const composerRef = useRef<ChatComposerHandle>(null);
-  // Account the view mounted under (review B1, 2026-11-11): a failed send
-  // re-stages its text through lib/draft-store, and that write must land in the
-  // namespace of the person who typed it — never in whatever bucket happens to
-  // be current if the account changed while the request was in flight.
+  // NOT a mount-time owner capture (review D1, 2026-11-11): the view mounts
+  // before /auth/me resolves, so a mount capture is `null` on every genuine
+  // page load. These writes pin the account that was signed in when the SEND
+  // STARTED, which is the account the typed text actually belongs to.
   const draftOwnerRef = useRef<string | null>(draftOwnerUserId());
+  useEffect(() => {
+    draftOwnerRef.current = draftOwnerUserId();
+    return onDraftOwnerChange((prev) => { draftOwnerRef.current = prev; });
+  }, []);
   // Voice input (0c256c3a): shared hook (same as plain chat) — send/steer paths
   // call voice.discardRecording() so a committed draft is never re-injected.
   const voice = useVoiceComposer({ composerRef });
