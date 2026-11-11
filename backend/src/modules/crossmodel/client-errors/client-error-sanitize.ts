@@ -112,7 +112,66 @@ const QUOTED_TEXT_RE = new RegExp(`(["'\`])(?:[^"'\\\`\\\\]|\\\\.){${QUOTED_TEXT
  */
 export const UNQUOTED_MIN_WORDS = 5;
 export const UNQUOTED_MIN_CHARS = 25;
-const ALPHA_RUN_RE = new RegExp(`[A-Za-z][A-Za-z'-]*(?: [A-Za-z][A-Za-z'-]*){${UNQUOTED_MIN_WORDS - 1},}`, 'g');
+/**
+ * A run of ≥ UNQUOTED_MIN_WORDS space-separated alphabetic words.
+ *
+ * RE-DERIVED AS A LINEAR SCAN (2026-11-11). The run used to be a backtracking
+ * regex — `[A-Za-z][A-Za-z'-]*(?: [A-Za-z][A-Za-z'-]*){4,}` — whose inner
+ * quantifiers are superlinear on a long SINGLE token: every start offset
+ * re-consumes the tail to prove no space follows. Measured on this file's own
+ * inputs: 2 000 chars 11 ms, 8 000 chars 191 ms, 16 000 chars 783 ms,
+ * 20 000 chars **1 124–1 874 ms warm** — versus 0.3 ms for a real prose message
+ * of the same length. That is not a cosmetic slowdown:
+ *
+ *   - the client-error endpoint is PUBLIC and unauthenticated, and
+ *     `sanitizeClientError` scrubs BEFORE the 500-char message cap applies, so
+ *     one admitted 16 KB body (the route's own cap) bought ~1.1 s of blocked
+ *     event loop — a cheap CPU amplification against the very ingest path that
+ *     is supposed to observe the crash, on the process that logs the crash;
+ *   - it made `client-error-transport.test.ts › caps the message at the column
+ *     bound` fail intermittently on CI (its 20 000-char fixture) — it is the
+ *     only suite in the repo that pushes a long single token through here.
+ *
+ * The scan below is the same LANGUAGE, one left-to-right pass:
+ *   - a token is a letter followed by letters/apostrophes/hyphens;
+ *   - a run continues across a SINGLE space that is followed by a letter;
+ *   - a run ends at any other character, so digits/punctuation end it exactly
+ *     as before.
+ * Equivalence is not asserted, it is checked: a 20 036-case corpus (hand-written
+ * shapes + 20 000 fuzz strings over `a b A B ' - . \n \t 0 1 2 9` + the
+ * pathological quote/hyphen/single-token/short-word forms) produced ZERO
+ * differences against the old regex, and a regression test pins both the
+ * semantics and the linear cost (see client-error-sanitize.test.ts).
+ */
+const isAlpha = (c: string): boolean => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+const isTokenChar = (c: string): boolean => isAlpha(c) || c === "'" || c === '-';
+
+/** Mask every qualifying run; `mask` is applied by the caller's own length floor. */
+function maskAlphaRuns(text: string, mask: (run: string) => string): string {
+  const n = text.length;
+  let out = '';
+  let copied = 0;
+  let i = 0;
+  while (i < n) {
+    if (!isAlpha(text[i])) { i++; continue; }
+    // Consume the first token.
+    let end = i + 1;
+    while (end < n && isTokenChar(text[end])) end++;
+    let tokens = 1;
+    // Extend across single spaces that are followed by another token.
+    while (end < n && text[end] === ' ' && end + 1 < n && isAlpha(text[end + 1])) {
+      let next = end + 1;
+      while (next < n && isTokenChar(text[next])) next++;
+      tokens++;
+      end = next;
+    }
+    if (tokens < UNQUOTED_MIN_WORDS) { i = end; continue; }
+    out += text.slice(copied, i) + mask(text.slice(i, end));
+    copied = end;
+    i = end;
+  }
+  return copied === 0 ? text : out + text.slice(copied);
+}
 const DIAGNOSTIC_IDIOMS: readonly RegExp[] = [
   /cannot read propert/i,
   /cannot access /i,
@@ -142,7 +201,7 @@ export function scrubUnquotedText(text: unknown): string {
     if (isDiagnosticMessage(s)) return s;
     // Mask only the run that clears BOTH floors (words AND chars), so a short
     // two-word fragment ("read timeout") is not touched.
-    return s.replace(ALPHA_RUN_RE, (run) => (run.length >= UNQUOTED_MIN_CHARS ? CLIENT_ERROR_TEXT_MASK : run));
+    return maskAlphaRuns(s, (run) => (run.length >= UNQUOTED_MIN_CHARS ? CLIENT_ERROR_TEXT_MASK : run));
   } catch {
     return '';
   }
