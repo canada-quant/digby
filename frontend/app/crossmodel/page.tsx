@@ -74,7 +74,7 @@ import { usePolling, isAbortError } from '@/lib/use-polling';
 // Sidebar live refresh (ticket d6b2eef5): delta merge + watermark helpers.
 import { CHAT_LIST_LIVE_ACTIVE_MS, CHAT_LIST_LIVE_IDLE_MS, CHAT_LIST_LIVE_LIMIT, mergeChatRows, newestUpdatedAt, unknownRunningIds } from '@/lib/chat-list-live';
 import { createRetainedCache, CHAT_LIST_CACHE_MAX, CHAT_LIST_CACHE_TTL_MS } from '@/lib/chat-view-cache';
-import { chatDraftKey, HOME_DRAFT_KEY } from '@/lib/draft-store';
+import { clearAllDrafts, chatDraftKey, draftOwnerUserId, HOME_DRAFT_KEY, setDraftOwner, syncDraftOwnerFromAuth } from '@/lib/draft-store';
 import { useChatListEvents } from '@/lib/chat-events';
 import { chatFlavorFromRow, chatFlavorFetchFallback } from '@/lib/chat-flavor';
 import { trackVisitEvent } from '@/lib/visitor-analytics';
@@ -859,6 +859,14 @@ export default function CrossModelPage() {
     // (ticket b5734922) — drop it so a second account in the same tab can never
     // first-paint rows retained for the first.
     chatListCache.clear();
+    // Composer drafts are module-scoped too (review B1, 2026-11-11): an unsent
+    // draft is routinely more sensitive than the messages themselves, so it
+    // must not survive the account that typed it. CLEAR first, then switch the
+    // owner — a composer unmounting from this logout writes back through the
+    // owner it captured on mount, so the text cannot land in the next person's
+    // slots either way.
+    clearAllDrafts();
+    setDraftOwner(null);
     setUser(null);
     setChats([]);
     setCurrentChatId(null);
@@ -1349,6 +1357,10 @@ export default function CrossModelPage() {
       .then((u) => {
         setAuthBootFailed(false);
         setUser(u);
+        // Composer drafts are account-scoped (review B1, 2026-11-11): point the
+        // store at the resolved identity before the chat view mounts and reads
+        // its slot. Switching accounts clears every slot.
+        syncDraftOwnerFromAuth(u?.id, hadToken);
       })
       .catch((err) => {
         // 05303f58: only a definitive 401 (the api client already tried the
@@ -1374,6 +1386,12 @@ export default function CrossModelPage() {
         // "no cross-account first paint" guarantee local instead of dependent
         // on routing internals.
         chatListCache.clear();
+        // Same reasoning for composer drafts (review B1, 2026-11-11) — and here
+        // the token dies WITHOUT a logout handler running, so this is the only
+        // thing standing between an expired session and the next sign-in
+        // seeing the previous account's unsent text.
+        clearAllDrafts();
+        setDraftOwner(null);
         if (hadToken) {
           localStorage.removeItem('accessToken');
           toast.error('Your session expired. Please sign back in.', {

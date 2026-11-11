@@ -4,7 +4,7 @@ import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useRef, 
 
 import { SW_RELOAD_EVENT, stashDraft, takeStashedDraft } from '@/lib/sw-update-draft';
 import { enterKeySubmits, isTouchPrimary } from '@/lib/composer-enter';
-import { clearDraft, readDraft, writeDraft } from '@/lib/draft-store';
+import { clearDraft, draftOwnerUserId, readDraft, writeDraft } from '@/lib/draft-store';
 
 export interface ChatComposerHandle {
   getValue: () => string;
@@ -174,15 +174,23 @@ const ChatComposerTextarea = memo(
     // effect depends ONLY on the key — the host's onEmptyChange is an inline
     // arrow, so `apply` gets a new identity every render, and depending on it
     // would persist+re-read the draft on every keystroke.
+    //
+    // Account scoping (review B1, 2026-11-11): the OWNER is captured here too,
+    // and the unmount write is pinned to it. Logging out clears the store and
+    // switches the owner, and THIS composer's cleanup then runs — pinned, it
+    // re-writes into the (now empty) previous owner's namespace, which nothing
+    // will ever read, instead of dropping the text into the anonymous bucket
+    // the next person on this browser is about to use.
     const applyRef = useRef(apply);
     useEffect(() => { applyRef.current = apply; }, [apply]);
     useEffect(() => {
       draftKeyRef.current = draftKey;
+      const owner = draftOwnerUserId();
       const stored = readDraft(draftKey);
       // Never clobber text already present (a prefill, the SW stash, or an
       // imperative setValue that landed first).
       if (stored && !textRef.current.trim()) applyRef.current(stored);
-      return () => { writeDraft(draftKey, textRef.current); };
+      return () => { writeDraft(draftKey, textRef.current, owner); };
     }, [draftKey]);
 
     const attachRef = useCallback((el: HTMLTextAreaElement | null) => {

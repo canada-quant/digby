@@ -51,8 +51,9 @@ describe('send failure — retract the echo and restore the draft', () => {
     expect(CATCH).toContain('if (message && !cur.trim()) {');
     expect(CATCH).toContain('composerRef.current.setValue(message);');
     // The view may have unmounted mid-send (chat switch) — then the draft goes
-    // straight into the per-chat store.
-    expect(CATCH).toContain('writeDraft(draftKey, message);');
+    // straight into the per-chat store, pinned to the account that typed it
+    // (review B1: a write must never land in whatever bucket is current).
+    expect(CATCH).toContain('writeDraft(draftKey, message, draftOwnerRef.current);');
   });
 
   it('also restores a failed hand-off send (home composer already cleared)', () => {
@@ -64,7 +65,28 @@ describe('send failure — retract the echo and restore the draft', () => {
   });
 
   it('re-stages attachments the send had already consumed', () => {
-    expect(CATCH).toContain('if (!overrideMessage && atts.length) plainCfg.restoreAttachments?.(atts);');
+    // Review M3 (2026-11-11): NOT gated on !overrideMessage — a home-composer
+    // hand-off passes overrideMessage and STILL empties the bar via
+    // takeAttachments, so the old gate silently dropped staged files whenever
+    // the first send of a new chat failed.
+    expect(CATCH).toContain('if (atts.length) plainCfg.restoreAttachments?.(atts);');
+    expect(CATCH).not.toContain('if (!overrideMessage && atts.length) plainCfg.restoreAttachments?.(atts);');
+  });
+
+  it('the busy-queue failure path retracts its echo and restores the draft (review M3a)', () => {
+    // The queue call runs AFTER the echo was appended and the composer cleared,
+    // so a queue that never reached the server must undo both. Pinned on the
+    // onFailed branch of the queuePlainBehindLive call.
+    const queued = region(VIEW, 'void queuePlainBehindLive(', '        });\n        return;\n      }');
+    expect(queued).toContain('onFailed: () => {');
+    expect(queued).toContain('const withoutEcho = messagesRef.current.filter(m => m.id !== echoId);');
+    expect(queued).toContain('plainCfg.onTranscriptChange?.(withoutEcho);');
+    expect(queued).toContain('composerRef.current.setValue(message);');
+    expect(queued).toContain('plainCfg.restoreAttachments?.(atts);');
+    // The producer must actually invoke it on both failure branches.
+    const producer = region(VIEW, 'const queuePlainBehindLive = async', 'const send = async (');
+    expect(producer).toContain("opts?.onFailed?.('Could not queue the message.');");
+    expect(producer).toContain('opts?.onFailed?.(');
   });
 
   it('still stops the running state and shows the failure', () => {

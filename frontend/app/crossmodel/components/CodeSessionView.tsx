@@ -37,7 +37,7 @@ import { moveItem, queueFromError, queueRefusalMessage, refusalCodeFromError, wi
 import QueuedBubbleControls from './QueuedBubbleControls';
 import { queuedBubbleActions, pendingRowIdFor, queuedSlotFor, PENDING_ROW_PREFIX } from '@/lib/queued-bubble-actions';
 import { dedupById } from '@/lib/transcript-dedup';
-import { writeDraft } from '@/lib/draft-store';
+import { draftOwnerUserId, writeDraft } from '@/lib/draft-store';
 import { errorToastSignature, shouldToastError } from '@/lib/error-toast-dedup';
 import { displayModelId } from '@/lib/model-alias';
 import { usePreferences, TEXT_SIZE_MAP } from '@/lib/preferences';
@@ -1107,6 +1107,11 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // ChatComposerTextarea (imperative handle); hasText mirrors empty↔non-empty
   // flips for the send/steer buttons (same pattern as the chat page).
   const composerRef = useRef<ChatComposerHandle>(null);
+  // Account the view mounted under (review B1, 2026-11-11): a failed send
+  // re-stages its text through lib/draft-store, and that write must land in the
+  // namespace of the person who typed it — never in whatever bucket happens to
+  // be current if the account changed while the request was in flight.
+  const draftOwnerRef = useRef<string | null>(draftOwnerUserId());
   // Voice input (0c256c3a): shared hook (same as plain chat) — send/steer paths
   // call voice.discardRecording() so a committed draft is never re-injected.
   const voice = useVoiceComposer({ composerRef });
@@ -3451,15 +3456,20 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // stream, so the queue request rides a THROWAWAY EventSource that only
   // listens for the server's `queued` ack (it persists the message, drains it
   // automatically when the turn finishes, and ends this connection).
-  const queuePlainBehindLive = async (sid: string, message: string, plainCfg: PlainSessionProps, uploadIds: string[], opts?: { onQueued?: (info: { pendingId: string | null; position: number | null }) => void }) => {
+  const queuePlainBehindLive = async (sid: string, message: string, plainCfg: PlainSessionProps, uploadIds: string[], opts?: { onQueued?: (info: { pendingId: string | null; position: number | null }) => void; onFailed?: (reason: string) => void }) => {
     let url: string;
     try {
       url = await buildPlainStreamUrl({ chatId: sid, message, mode: plainCfg.mode, modeSource: plainCfg.modeSource, webSearch: plainCfg.webSearch, uploadIds });
     } catch {
+      // Review M3a (2026-11-11): the caller already appended the optimistic
+      // echo and cleared the composer, so a silent return here left a phantom
+      // "queued" bubble that no drain would ever deliver. Report the failure so
+      // it can retract the bubble and put the draft back.
       toast.error('Could not queue the message.');
+      opts?.onFailed?.('Could not queue the message.');
       return;
     }
-    if (activeIdRef.current !== sid) return;
+    if (activeIdRef.current !== sid) { opts?.onFailed?.('The chat was closed before the message could be queued.'); return; }
     const qes = new EventSource(url);
     plainQueueEsRef.current?.close();
     plainQueueEsRef.current = qes;
@@ -3601,6 +3611,27 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             }
             void refreshQueue(sid);
           },
+          // Review M3a (2026-11-11): the echo below was already appended and
+          // the composer cleared, so a queue that never reached the server must
+          // take both back — otherwise the user is shown a "queued" bubble that
+          // no drain ever delivers, with their text gone.
+          onFailed: () => {
+            const withoutEcho = messagesRef.current.filter(m => m.id !== echoId);
+            plainCfg.onTranscriptChange?.(withoutEcho);
+            setMessages(withoutEcho);
+            setPendingSteerIds(prev => {
+              if (!prev.has(echoId)) return prev;
+              const next = new Set(prev);
+              next.delete(echoId);
+              return next;
+            });
+            const cur = composerRef.current?.getValue() ?? '';
+            if (message && !cur.trim()) {
+              if (composerRef.current) composerRef.current.setValue(message);
+              else writeDraft(draftKey, message, draftOwnerRef.current);
+            }
+            if (atts.length) plainCfg.restoreAttachments?.(atts);
+          },
         });
         return;
       }
@@ -3635,10 +3666,16 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
           const cur = composerRef.current?.getValue() ?? '';
           if (message && !cur.trim()) {
             if (composerRef.current) composerRef.current.setValue(message);
-            else writeDraft(draftKey, message); // the view unmounted mid-send
+            else writeDraft(draftKey, message, draftOwnerRef.current); // the view unmounted mid-send
           }
-          // The bar was only emptied by THIS send when the composer was too.
-          if (!overrideMessage && atts.length) plainCfg.restoreAttachments?.(atts);
+          // Re-stage the chips whenever THIS send emptied the bar. Not gated on
+          // !overrideMessage (review M3, 2026-11-11): a home-composer hand-off
+          // passes overrideMessage AND still consumes the bar through
+          // takeAttachments, so gating here silently dropped staged files on a
+          // failed first send — the same loss the text restore above exists to
+          // prevent. takeAttachments() having been called is exactly the
+          // condition, so restore whenever there is anything to restore.
+          if (atts.length) plainCfg.restoreAttachments?.(atts);
         }
         toast.error(err instanceof Error && /Could not send this message/.test(err.message)
           ? err.message

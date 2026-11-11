@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { forwardedHeaders } from '@/lib/proxy-headers';
+import { forwardedHeaders, trustedProxyHops } from '@/lib/proxy-headers';
 
 // Disable Next.js body parsing for this route — we stream the raw body directly to the backend
 // This is critical for multipart/form-data file uploads which break when buffered through arrayBuffer()
@@ -82,8 +82,10 @@ async function proxyRequest(request: NextRequest, path: string[]) {
     // user-agent, accept and the X-Digby-Visitor fallback. Without these the
     // backend saw the frontend container for every user (guest geolocation and
     // per-IP limits collapsed) and the visitor header never arrived. The trust
-    // rule lives in lib/proxy-headers.ts.
-    Object.assign(headers, forwardedHeaders(request.headers));
+    // rule lives in lib/proxy-headers.ts — DIGBY_TRUSTED_PROXY_HOPS says how
+    // many proxies append to the chain (default 1) and the candidate must
+    // parse as a real IP before it is forwarded.
+    Object.assign(headers, forwardedHeaders(request.headers, trustedProxyHops()));
 
     const options: RequestInit = {
       method: request.method,
