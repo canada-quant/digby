@@ -1275,8 +1275,16 @@ docker compose -f docker-compose.selfhost.published.yml start backend worker rel
 # Alternative for a LARGE instance where stopping is unacceptable: a filesystem
 # snapshot of the postgres volume. This is crash-consistent (like pulling the
 # power), so keep the WAL with it — `pg_dump` above stays the portable form.
+#
+# ⚠ VOLUME NAMES. This compose sets `name: digby-selfhost`, so every volume that
+# has no explicit `name:` is PROJECT-PREFIXED at runtime: the postgres volume is
+# `digby-selfhost_digby_postgres_data`, NOT `digby_postgres_data`. Passing the
+# un-prefixed name makes Docker CREATE a new empty volume and tar nothing — exit
+# 0, a "successful" backup with no data in it. Resolve the name, never assume it:
+PG_VOL=$(docker volume ls -q | grep -E '(^|_)digby_postgres_data$' | head -1)
+[ -n "$PG_VOL" ] || { echo "postgres volume not found — check docker volume ls"; }
 docker compose -f docker-compose.selfhost.published.yml stop postgres
-docker run --rm -v digby_postgres_data:/data -v "$PWD":/backup alpine \
+docker run --rm -v "$PG_VOL":/data -v "$PWD":/backup alpine \
   tar czf /backup/digby-pgdata-$(date +%F).tgz -C /data .
 docker compose -f docker-compose.selfhost.published.yml start postgres
 ```
@@ -1293,20 +1301,25 @@ docker exec digby-postgres pg_dump -U admin -d admin_db -Fc --no-owner \
 #    Write it 0600: it is a key copy, not a config file.
 install -m 600 .env digby-env-$(date +%F).bak
 
-# 3. Coding workspaces (uncommitted session work), plus the other stateful volumes
-docker run --rm -v digby_coding_workspaces:/data -v "$PWD":/backup alpine \
-  tar czf /backup/digby-workspaces-$(date +%F).tgz -C /data .
-for vol in digby_coding_session_env digby_feedback_images digby_caddy_data \
-           digby_browser_contexts; do
+# 3. Coding workspaces (uncommitted session work), plus the other stateful volumes.
+#    Resolve each by suffix: the compose gives `digby_coding_workspaces`,
+#    `digby_coding_session_env` and `digby_feedback_images` an EXPLICIT `name:`
+#    (unprefixed), while `digby_caddy_data` and `digby_browser_contexts` are
+#    project-prefixed like postgres. Matching on the suffix is correct for both.
+for want in digby_coding_workspaces digby_coding_session_env digby_feedback_images \
+            digby_caddy_data digby_browser_contexts; do
+  vol=$(docker volume ls -q | grep -E "(^|_)${want}$" | head -1)
+  if [ -z "$vol" ]; then echo "skip $want: no such volume (see docker volume ls)"; continue; fi
   docker run --rm -v "$vol":/data -v "$PWD":/backup alpine \
-    tar czf "/backup/${vol}-$(date +%F).tgz" -C /data .
+    tar czf "/backup/${want}-$(date +%F).tgz" -C /data .
 done
 ```
 
 > **These artefacts are secrets and must never be committed.** `digby-db-*.dump`
 > contains every message and stored token; `digby-env-*.bak` is a plaintext copy
 > of `JWT_SECRET` and the `*_TOKEN_ENCRYPTION_KEY` values. `.gitignore` already
-> excludes `*.dump`, `*.tgz`, `*.bak` and `*env*.bak` — but **choose a backup
+> excludes `*.dump`, `*.tgz` and `*.bak` (plus named `digby-db-*` / `digby-env-*` /
+`digby-*-*.tgz` patterns) — but **choose a backup
 > directory outside the repository anyway** (`-v "$PWD":/backup` above writes to
 > the repo root only because that is where an operator is standing). A `git add
 > -A` in a source install would otherwise stage the dump, and ignoring `.env`
@@ -1359,8 +1372,10 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8080/api/health   # 20
 curl -s http://localhost:8080/api/health | grep -o '"status":"[a-z]*"'        # "status":"healthy"
 ```
 
-Non-production instances also return `db`, `redis` and `revision`, so this is
-the fastest check that the restore came up on the build you expect. Then sign in
+Every instance returns `db` and `redis` (both `connected` when healthy); only
+`revision` and `apiPrefixes` are added on NON-production instances, so on a
+self-hosted box this is also the fastest check that the restore came up on the
+build you expect. Then sign in
 and open Settings → Integrations to confirm the accounts decrypt.
 
 > A server-side digest script exists for Digby's own hosted service; it is not
