@@ -75,10 +75,17 @@ function logAdminBootstrap(input: {
   // that answers "how often does a stranger bootstrap an instance?" without a
   // log dive.
   void import('../crossmodel/platform/loop-metrics.service')
-    .then(({ recordLoopMetric }) => recordLoopMetric({
-      kind: 'selfhost_admin_bootstrap',
-      meta: { reason: input.reason, actorKind: input.actor === 'system' ? 'system' : 'user', userIdHash: createHash('sha256').update(input.userId).digest('hex').slice(0, 16) },
-    } as any))
+    .then(async ({ recordLoopMetric }) => {
+      const { LOOP_METRIC_KINDS } = await import('../crossmodel/platform/loop-metric-kinds');
+      recordLoopMetric({
+        kind: LOOP_METRIC_KINDS.SELFHOST_ADMIN_BOOTSTRAP,
+        meta: {
+          reason: input.reason,
+          actorKind: input.actor === 'system' ? 'system' : 'user',
+          userIdHash: createHash('sha256').update(input.userId).digest('hex').slice(0, 16),
+        },
+      } as any);
+    })
     .catch(() => undefined);
 }
 

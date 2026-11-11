@@ -946,6 +946,12 @@ export const LOOP_METRIC_KINDS = {
   /** A successful POST /api/auth/change-password (2026-10-12): meta {userIdHash, refreshTokensRevoked, accessCutoff}
    *  — a hash of the user id, never the address, a password or a hash of one. */
   AUTH_PASSWORD_CHANGED: 'auth_password_changed',
+  /** A self-host instance auto-promoted its FIRST administrator (security fix 2026-11-11, PR #15 B1):
+   *  meta { reason: 'configured-email' | 'first-signup' | 'sole-user', actorKind: 'system' | 'user',
+   *  userIdHash }. Promotion is fail-closed by default, so a row here means an operator explicitly
+   *  opted in (SELFHOST_ADMIN_EMAIL or SELFHOST_ADMIN_FIRST_SIGNUP=1) — the counter that answers
+   *  "how often does a stranger bootstrap an instance?" without a log dive. Never carries the address. */
+  SELFHOST_ADMIN_BOOTSTRAP: 'selfhost_admin_bootstrap',
   /** A wildcard-hook wake also carried pending rows of sibling hooks on the same target (2026-09-24). */
   HOOK_SIBLING_DRAIN: 'hook_sibling_drain',
   /** A hook/schedule wake on a plain chat carried queued AGENT report-ups as a rider — value = rows; meta {origin, chars, remaining, hookId|scheduleId} (hardening loop iteration 7, 2026-09-24). */
