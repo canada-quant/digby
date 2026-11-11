@@ -55,6 +55,7 @@ jest.mock('../../utils/logger', () => ({
 
 import prisma from '../../config/database';
 import { getStats, getRecentActivities } from './dashboard.controller';
+import dashboardService from './dashboard.service';
 
 const mockDb = prisma as any;
 
@@ -142,5 +143,76 @@ describe('GET /api/dashboard/stats tenancy', () => {
     await getStats(mkReq(USER_A, { scope: 'all' }), res, jest.fn());
     expect(res.statusCode).toBe(403);
     expect(mockDb.aIChat.count).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * FAIL-CLOSED scope (independent review 2026-11-11, PR #15 F3).
+ *
+ * The tenancy fix depended on `where: { userId }` actually narrowing the read.
+ * It does NOT when the id is missing: Prisma DROPS an `undefined` value from a
+ * `where`, so `{ userId: undefined }` is the SAME query as `{}` — every row,
+ * i.e. the instance-wide leak this suite exists to prevent, restored by an
+ * absent caller. Both handlers must therefore refuse before any query runs, and
+ * the service must throw rather than fall back to the broad read.
+ *
+ * These cases were missing when the fix landed, so the next refactor that
+ * dropped an auth guard would have reopened the leak silently.
+ */
+describe('missing caller id is refused, never widened to the instance feed', () => {
+  it('activities: no req.user ⇒ 401 and NO query is made', async () => {
+    const res = mkRes();
+    await getRecentActivities(mkReq(undefined), res, jest.fn());
+
+    expect(res.statusCode).toBe(401);
+    expect(res.body).toEqual({ error: 'Unauthorized' });
+    expect(mockDb.activity.findMany).not.toHaveBeenCalled();
+  });
+
+  it('activities: an empty-string id is treated as missing (not as a user)', async () => {
+    const res = mkRes();
+    await getRecentActivities(mkReq({ id: '   ', role: 'USER' }), res, jest.fn());
+
+    expect(res.statusCode).toBe(401);
+    expect(mockDb.activity.findMany).not.toHaveBeenCalled();
+  });
+
+  it('stats: no req.user ⇒ 401 and NO query is made', async () => {
+    const res = mkRes();
+    await getStats(mkReq(undefined), res, jest.fn());
+
+    expect(res.statusCode).toBe(401);
+    expect(res.body).toEqual({ error: 'Unauthorized' });
+    expect(mockDb.aIChat.count).not.toHaveBeenCalled();
+    expect(mockDb.activity.findMany).not.toHaveBeenCalled();
+  });
+
+  it('stats: an empty-string id is treated as missing too', async () => {
+    const res = mkRes();
+    await getStats(mkReq({ id: '', role: 'USER' }), res, jest.fn());
+    expect(res.statusCode).toBe(401);
+    expect(mockDb.aIChat.count).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The service half of the same guarantee. Reaching the service directly (a
+   * future caller that forgets the controller) must THROW, not degrade to an
+   * unscoped read — the throw is what makes the failure loud.
+   */
+  it('the service itself throws on a missing/blank userId instead of reading every row', async () => {
+    for (const bad of ['', '   ', undefined as any]) {
+      await expect(dashboardService.getStats(bad, false)).rejects.toThrow(/userId is required/i);
+      await expect(dashboardService.getRecentActivities(bad, 10, false)).rejects.toThrow(/userId is required/i);
+    }
+    // …and no scoped read happened on the way to those throws.
+    expect(mockDb.aIChat.count).not.toHaveBeenCalled();
+    expect(mockDb.activity.findMany).not.toHaveBeenCalled();
+  });
+
+  it('scope=all still works with no id (the admin view is instance-wide by definition)', async () => {
+    const res = mkRes();
+    await getStats(mkReq(ADMIN, { scope: 'all' }), res, jest.fn());
+    expect(res.statusCode).toBe(200);
+    expect(res.body.data.chats.total).toBe(3);
   });
 });

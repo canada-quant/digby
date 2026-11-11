@@ -43,8 +43,14 @@ const SELFHOST_ADMIN_BOOTSTRAP_LOCK_KEY = 742019331;
  * 2026-11-11, M1). A `role='ADMIN'` row that is deactivated (`isActive:false`)
  * or soft-deleted (`deletedAt` set) cannot administer anything, so counting it
  * would strand the instance with no way in: every bootstrap path would decline
- * ("an admin exists") while no usable admin actually does. Same predicate as
- * account-security.service.countRemainingAdmins — one definition, two callers.
+ * ("an admin exists") while no usable admin actually does.
+ *
+ * Same USABILITY predicate (isActive + deletedAt) as
+ * account-security.service.countRemainingAdmins. It is the usability half only,
+ * NOT the whole of that function: countRemainingAdmins also excludes the acting
+ * user and adds a prod-only `email: OWNER_EMAIL` arm. Neither applies here —
+ * bootstrap never runs on prod (selfhostAdminBootstrapMode returns 'off' there),
+ * and there is no acting user to exclude on a fresh instance.
  */
 const USABLE_ADMIN_WHERE = { role: 'ADMIN' as const, isActive: true, deletedAt: null };
 

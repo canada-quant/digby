@@ -109,7 +109,9 @@ fs.writeFileSync(p,s);
 ' "$DIR/.env" "$ADMIN_EMAIL"
     say "SELFHOST_ADMIN_EMAIL=$ADMIN_EMAIL — this account becomes ADMIN"
   else
-    say "SELFHOST_ADMIN_EMAIL is empty — the FIRST registered user becomes ADMIN."
+    say "SELFHOST_ADMIN_EMAIL is empty — NOBODY is auto-promoted (fail-closed"
+    say "default). Create your account, then promote it by psql, or set"
+    say "SELFHOST_ADMIN_EMAIL in .env and re-run."
   fi
   say "REVIEW $DIR/.env now — the deployment starts with whatever is in it."
   [ "$ASSUME_YES" = "1" ] || { printf 'Continue? [y/N] '; read -r a; case "$a" in y|Y) ;; *) die "aborted — edit .env and re-run";; esac; }
@@ -147,18 +149,26 @@ Digby is UP at $BASE
   Open that address in a browser and register your account.
 
   FIRST ADMIN — read this before you register:
-    The first account created becomes ADMIN automatically (promotion is
-    one-time; once an admin exists nothing else is auto-promoted). To choose a
-    different account, set SELFHOST_ADMIN_EMAIL in $DIR/.env BEFORE the stack
-    starts: the account that registers (or next signs in) with that address
-    becomes ADMIN while no admin exists yet.
+    Registering does NOT make you an administrator. Promotion is fail-closed by
+    default, so an air-gapped box cannot be taken over by whoever signs up first.
+    To nominate your admin, set ONE of these in $DIR/.env BEFORE the stack starts:
+      SELFHOST_ADMIN_EMAIL=you@example.com   ← recommended; that exact address
+                                              becomes ADMIN when it registers
+                                              (or next signs in)
+      SELFHOST_ADMIN_FIRST_SIGNUP=1          ← only with the email unset: the
+                                              instance's FIRST registered account
+                                              becomes ADMIN (private box only)
+    Promotion is one-time: it happens only while the instance has no USABLE admin
+    (a deactivated or deleted admin does not count, so you can always recover).
 $( if [ -n "$ADMIN_EMAIL" ]; then
      echo "    This install set SELFHOST_ADMIN_EMAIL=$ADMIN_EMAIL —"
      echo "    register with that exact address and you are the admin."
    else
-     echo "    It is EMPTY on this install, so the FIRST registered user becomes"
-     echo "    ADMIN. To choose someone else, set SELFHOST_ADMIN_EMAIL in .env"
-     echo "    before the first registration and restart backend + worker."
+     echo "    It is EMPTY on this install, so NOBODY is auto-promoted. Either set"
+     echo "    SELFHOST_ADMIN_EMAIL (or SELFHOST_ADMIN_FIRST_SIGNUP=1) in .env and"
+     echo "    restart backend + worker, or promote your account by hand:"
+     echo "      docker exec digby-postgres psql -U admin -d admin_db \\"
+     echo "        -c \"UPDATE users SET role='ADMIN' WHERE email='you@example.com';\""
    fi )
   Operator notes:
     * This install NEVER contacts a registry. If something tries to, the image
