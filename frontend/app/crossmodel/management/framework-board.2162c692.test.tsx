@@ -119,8 +119,23 @@ const render = (snap: FrameworkSnapshot) =>
       onOpenChat: () => {},
       onRetry: () => {},
       onSyncWorkspace: () => {},
+      onProvisionWorkspace: () => {},
     }),
   );
+
+it('offers a Provision workspace action when the workspace is not provisioned', () => {
+  const html = render(snapshot({
+    workspace: {
+      provider: 'github',
+      repoUrl: 'https://github.com/example-org/digby-selfhost-lab',
+      defaultBranch: 'main',
+      provisioned: false,
+      workspaceAt: null,
+      knowledgeBranch: null,
+    },
+  }));
+  expect(html).toContain('Provision workspace');
+});
 
 describe('resolveFrameworkBoard — provenance (ticket 2162c692)', () => {
   it('a digest row WITH goalProgress is the preferred source (real pace/ETA kept)', () => {
@@ -258,9 +273,9 @@ describe('FrameworkTab source pins — the collapsed `?? []` may not come back',
     expect(idxUnavailable).toBeLessThan(idxEmpty);
   });
 
-  it('the tab stays a READ-ONLY surface (no rename/move/delete/share affordances added)', () => {
+  it('the tab\'s only project writes are workspace provisioning + knowledge sync (no rename/move/delete/share)', () => {
     const calls = [...TAB.matchAll(/projectsApi\.([a-zA-Z]+)\(/g)].map((m) => m[1]);
-    expect([...new Set(calls)].sort()).toEqual(['getWorkspace', 'list', 'sessions', 'syncWorkspace']);
+    expect([...new Set(calls)].sort()).toEqual(['configureWorkspace', 'getWorkspace', 'list', 'sessions', 'syncWorkspace']);
     const platformCalls = [...TAB.matchAll(/platformFleetApi\.([a-zA-Z]+)\(/g)].map((m) => m[1]);
     expect([...new Set(platformCalls)].sort()).toEqual(['listGoals']);
   });

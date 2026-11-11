@@ -111,14 +111,6 @@ export async function configureWorkspace(
   if (p.repoProvider === 'blank') {
     throw Object.assign(new Error('Legacy blank coding projects keep their session-chained workspaces'), { status: 409 });
   }
-  // Framework surface (ticket 9471d338): the platform's own project IS its
-  // repo — re-pointing it would strip the identity every guard and the
-  // Management tab resolve from. Re-pinning other projects is unchanged.
-  const { isFrameworkProjectRow, instanceOwnRepoSlugSoft, frameworkGuardMessage } = await import('../platform/framework-project');
-  if (isFrameworkProjectRow(p, instanceOwnRepoSlugSoft())) {
-    throw Object.assign(new Error(frameworkGuardMessage('repoint')), { status: 403 });
-  }
-
   const provider = opts.provider ?? (opts.repoUrl ? 'github' : 'local');
   const repoUrl = opts.repoUrl ?? null;
   if (repoUrl) {
@@ -127,6 +119,21 @@ export async function configureWorkspace(
   }
   if ((provider === 'github' || provider === 'git') && !repoUrl) {
     throw Object.assign(new Error('repoUrl is required for github/git workspaces'), { status: 400 });
+  }
+
+  // Framework surface (ticket 9471d338): the platform's own project IS its
+  // repo — REPOINTING it would strip the identity every guard and the
+  // Management tab resolve from. An idempotent same-target configure (the
+  // Management tab's "Provision workspace" action re-sends the existing
+  // target to trigger ensureProvisioned) and a label-only re-pin are NOT
+  // re-points and must be allowed. Re-pinning other projects is unchanged.
+  const { isFrameworkProjectRow, instanceOwnRepoSlugSoft, frameworkGuardMessage } = await import('../platform/framework-project');
+  if (isFrameworkProjectRow(p, instanceOwnRepoSlugSoft())) {
+    const frameworkLabelOnly = opts.repoUrl === undefined && opts.provider === undefined && opts.defaultBranch === undefined;
+    const frameworkSameTarget = p.repoProvider === provider && (p.repoUrl ?? null) === repoUrl;
+    if (!frameworkLabelOnly && !frameworkSameTarget) {
+      throw Object.assign(new Error(frameworkGuardMessage('repoint')), { status: 403 });
+    }
   }
 
   if (p.repoProvider) {
