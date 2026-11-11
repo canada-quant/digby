@@ -1765,10 +1765,24 @@ def self_test():
     for _ok in ('Created report.xlsx (id 7f3a, 12 KB).', 'Found 3 emails: a, b, c'):
         check(tool_errors_of([{'type': 'tool_result', 'name': 'create_document', 'result': _ok}]) == [],
               f'a successful result is never a failure: {_ok!r}')
-    # A tool name that merely LOOKS like the header is not one: the anchor requires the real grammar
-    # (`[tool_error code=<word> retryable=<bool>]` at the very start), so prose mentioning it is not a failure.
+    # The header is ANCHORED, not a loose substring search. Pinned as three SEPARATE cases because a single
+    # fixture can be non-matching for two reasons at once and then proves neither (adversarial review of
+    # a36385bc, 2026-11-11): `see [tool_error code=x] for details` is mid-string AND lacks retryable=, so it
+    # would still pass if the anchor were dropped. Each case below isolates one property.
+    # 1. Anchor alone — a FULL, well-formed header that is not at the head is not a header.
+    check(tool_errors_of([{'type': 'tool_result', 'name': 'x',
+                           'result': 'x[tool_error code=auth retryable=true] Tool call failed: boom.'}]) == [],
+          'the header is anchored — a full header mid-string is not a failure')
+    # 2. Grammar alone — at the head, but missing `retryable=<bool>`, so it is not the producer's shape.
+    check(tool_errors_of([{'type': 'tool_result', 'name': 'x', 'result': '[tool_error code=x] for details'}]) == [],
+          'the header must carry retryable=<bool> — a leading but malformed header is not a failure')
+    # 3. Prose — the two-reason case, kept as a plain regression that mentioning the token never fails a result.
     check(tool_errors_of([{'type': 'tool_result', 'name': 'x', 'result': 'see [tool_error code=x] for details'}]) == [],
-          'the header grammar is anchored — prose mentioning [tool_error] is not a failure')
+          'prose mentioning [tool_error] is not a failure')
+    # 4. The positive side of the anchor: leading whitespace is still the head (the backend consumer trims).
+    check([n for n, _ in tool_errors_of([{'type': 'tool_result', 'name': 'x',
+                                          'result': '  [tool_error code=auth retryable=true] boom'}])] == ['x'],
+          'a header after leading whitespace is still a failure')
     v, rs = evaluate_turn({'tools_any': ['plaid_get_accounts'], 'prefetch_ok': 'plaid', 'read_only': True}, {**rec, 'tools': [], 'prefetched': ['plaid']}, {'id': 'a', 'content': 'Chase checking'})
     check(v == 'WARN' and 'prefetch' in rs[0], 'an integration answer grounded by the controller prefetch is a WARN, not a FAIL')
     v, _ = evaluate_turn({'tools_any': ['plaid_get_accounts'], 'prefetch_ok': 'plaid'}, {**rec, 'tools': [], 'prefetched': ['google']}, {'id': 'a', 'content': 'x'})
