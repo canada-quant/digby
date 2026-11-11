@@ -106,9 +106,30 @@ import type { RetrievedFinding } from './coding-retrieval.service';
 import type { UpdateContextInput } from '../langgraph/types';
 
 const HISTORY_TURNS = 24; // prior-turn context window (same as the stream controller)
-/** Machine-triggered runs' history window (P6 — v1#35/B8): the last 2
- *  wake/report pairs only; the run journal carries the rest. */
-export const MACHINE_HISTORY_TURNS = 2;
+/**
+ * Machine-triggered runs' DEFAULT history window (wake/report pairs).
+ *
+ * P6 (v1#35/B8) cut this from 24 to 2: a machine firing used to re-ship
+ * ~70-80k chars of near-identical machine chrome on every wake, a
+ * pattern-completion corpus. Two turns was too tight for continuity — a
+ * supervisor wake could not see the previous two or three rounds of its own
+ * survey→act→verify cycle. Audit 2026-11-10 Phase 3 raises the default to 6:
+ * enough verbatim rounds to stay coherent, still a fraction of the 24-turn
+ * user window, and the run journal keeps carrying the FULL history (10 rows /
+ * 4k chars) for everything older.
+ *
+ * Override MACHINE_HISTORY_TURNS (integer, clamped 2..24).
+ */
+export const MACHINE_HISTORY_TURNS = 6;
+/** The effective machine history window: MACHINE_HISTORY_TURNS clamped to
+ *  [2, 24], defaulting to MACHINE_HISTORY_TURNS when unset / unparseable. */
+export function machineHistoryTurns(): number {
+  const raw = String(process.env.MACHINE_HISTORY_TURNS ?? '').trim();
+  if (!raw) return MACHINE_HISTORY_TURNS;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return MACHINE_HISTORY_TURNS;
+  return Math.min(24, Math.max(2, Math.trunc(n)));
+}
 const PARTIAL_PERSIST_MS = 8_000; // throttle incremental transcript saves
 
 /**
@@ -1170,10 +1191,11 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
   // MACHINE-run history diet (P6 — v1#35, spark B8): schedule/hook/machine
   // firings used to re-ship up to 24 wake/report pairs (~70-80k chars of
   // near-identical machine chrome — a pattern-completion corpus) on EVERY
-  // firing. They now load only the LAST 2 pairs; their cross-run memory is the
-  // run JOURNAL block, which the agent injects DEEPER for machine runs
-  // (10 rows / 4k chars — run-journal.service). User-present runs unchanged.
-  const historyTurns = triggerKind !== 'user' ? MACHINE_HISTORY_TURNS : HISTORY_TURNS;
+  // firing. They now load only the last machineHistoryTurns() pairs (default
+  // 6, was 2); their cross-run memory is the run JOURNAL block, which the agent
+  // injects DEEPER for machine runs (10 rows / 4k chars —
+  // run-journal.service). User-present runs unchanged.
+  const historyTurns = triggerKind !== 'user' ? machineHistoryTurns() : HISTORY_TURNS;
   // Harness status cards (origin session_status / project_status, 2026-09-15)
   // are written FOR the owner into the session chat as assistant rows; they
   // are not the model's own turns and must never reach it as history — a

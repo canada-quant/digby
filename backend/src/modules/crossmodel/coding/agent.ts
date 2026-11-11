@@ -162,7 +162,7 @@ import { isUserMcpToolName, userMcpDisabled, textMentionsUserMcpServer } from '.
 import type { UserMcpRunTools } from '../user-mcp/user-mcp.service';
 // NOTE: imported up here (not further down) because CHAT_ORCH_TOOLS below reads
 // CHAT_PROFILE_PLATFORM_TOOLS at MODULE SCOPE — the import must precede that use.
-import { AgentProfile, CODING_PROFILE, CHAT_PROFILE_PLATFORM_TOOLS } from './agent-profiles';
+import { AgentProfile, CODING_PROFILE, CHAT_PROFILE_PLATFORM_TOOLS, chatContextCharBudget, chatContextModelSizedDisabled } from './agent-profiles';
 
 // Roles whose gathered content is offloaded to session retrieval memory (so the
 // orchestrator/coder can pull full detail back via search_memory).
@@ -1718,17 +1718,23 @@ async function agentLoop(
   let leadHttpFallbackThisStep = false;
   let primaryContextBudget: number | undefined; // the primary seat's window, restored on revert
   let primarySeatSpec: string | undefined;
-  // Compaction trigger sized to the MODEL for coding runs (Kimi K3's 1M window
-  // gets ~200k tokens of transcript, GLM ~120k — not one 22k-token default).
-  // Chat profiles keep their own budgets (interactive latency/cost is the
-  // binding constraint there), capped by the model's real window so a large
-  // profile budget (the supervisor's 1M chars, owner 2026-09-11) can never
-  // exceed a small-window custom seat.
+  // Compaction trigger sized to the MODEL (Kimi K3's 800k window gets ~200k
+  // tokens of transcript, GLM ~120k — not one 22k-token default). Coding runs
+  // take the seat's whole char budget. CHAT runs used to be pinned to the
+  // profile constant (80k/100k chars ≈ 2.5% of a 1M-token seat) — audit
+  // 2026-11-10 Phase 3: they now size to the seat too (half the window, 1M
+  // chars ceiling, never below a profile that already fits, and still capped
+  // by the seat when the profile is larger — see
+  // agent-profiles.chatContextCharBudget). CHAT_CONTEXT_MODEL_SIZED_DISABLED=1
+  // restores the old min(profile, seat) exactly.
   // `let` (ticket fe6f0b0b): the main-seat transient failover below re-sizes the
   // budget to the failover seat's window mid-run.
-  let contextBudget = profile.kind === 'coding'
-    ? (provider.contextChars ?? profile.contextCharBudget)
-    : Math.min(profile.contextCharBudget, provider.contextChars ?? Number.POSITIVE_INFINITY);
+  const budgetForSeat = (seatContextChars: number | null | undefined): number => {
+    if (profile.kind === 'coding') return seatContextChars ?? profile.contextCharBudget;
+    if (chatContextModelSizedDisabled()) return Math.min(profile.contextCharBudget, seatContextChars ?? Number.POSITIVE_INFINITY);
+    return chatContextCharBudget(profile.contextCharBudget, seatContextChars);
+  };
+  let contextBudget = budgetForSeat(provider.contextChars);
   // ── audit 2026-10-06 T1-1: the budget the compaction trigger and the
   //  `context` event use. A FAMILY-inferred custom-endpoint budget
   //  (coding-model.ts registryContextBudget) is capped by a ceiling learned
@@ -1747,7 +1753,13 @@ async function agentLoop(
     if (registryContextFamilyDisabled()) return {};
     const seatContextSource = provider.contextCharsSource ?? 'builtin';
     const eff = effectiveContextBudget();
-    const budgetSource = eff < contextBudget ? 'size_rejection' : provider.contextChars === contextBudget ? seatContextSource : 'profile';
+    // audit 2026-11-10 Phase 3: a chat budget derived from the seat's window
+    // (not the profile constant) names the seat, so the event does not claim
+    // the profile binds when the model's window does.
+    const budgetSource = eff < contextBudget ? 'size_rejection'
+      : provider.contextChars === contextBudget ? seatContextSource
+        : profile.kind === 'chat' && contextBudget !== profile.contextCharBudget ? seatContextSource
+          : 'profile';
     return { budgetSource, seatContextSource };
   };
   // Token/cost meter: one accumulator per top-level run; workers inherit it via
@@ -3440,7 +3452,7 @@ async function agentLoop(
         primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec;
         provider = fb.provider;
         seatModelSpec = fb.model;
-        contextBudget = fb.provider.contextChars ?? profile.contextCharBudget;
+        contextBudget = budgetForSeat(fb.provider.contextChars);
         leadFallbackState = 'active';
       }
     }
@@ -3473,9 +3485,7 @@ async function agentLoop(
         provider = fb.provider;
         primaryProvider = fb.provider; // sticky for the run — a deterministic rejection does not lapse mid-run
         seatModelSpec = fb.model;
-        contextBudget = profile.kind === 'coding'
-          ? (fb.provider.contextChars ?? profile.contextCharBudget)
-          : Math.min(profile.contextCharBudget, fb.provider.contextChars ?? Number.POSITIVE_INFINITY);
+        contextBudget = budgetForSeat(fb.provider.contextChars);
         leadFallbackState = 'none';
       } else {
         emit('progress', { message: `Seat ${provider.label} was rejected deterministically (${INVALID_REQUEST_KIND_LABELS[latch.kind]}) and no fallback is servable here — trying it anyway`, stage: 'seat-fallback' });
@@ -4624,7 +4634,7 @@ async function agentLoop(
             if (primaryContextBudget === undefined) { primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec; }
             provider = fb.provider;
             seatModelSpec = fb.model;
-            contextBudget = fb.provider.contextChars ?? profile.contextCharBudget;
+            contextBudget = budgetForSeat(fb.provider.contextChars);
             if (sticky) { primaryProvider = fb.provider; primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec; leadFallbackState = 'none'; } else leadFallbackState = 'armed';
             grantRetryStep();
             continue; // retry this step on the fallback seat — same request
@@ -4696,9 +4706,7 @@ async function agentLoop(
             provider = fb.provider;
             primaryProvider = fb.provider; // the inspected content stays in the transcript — the swap is sticky for the run
             seatModelSpec = fb.model;
-            contextBudget = profile.kind === 'coding'
-              ? (fb.provider.contextChars ?? profile.contextCharBudget)
-              : Math.min(profile.contextCharBudget, fb.provider.contextChars ?? Number.POSITIVE_INFINITY);
+            contextBudget = budgetForSeat(fb.provider.contextChars);
             primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec;
             leadFallbackState = 'none';
             grantRetryStep();
@@ -4800,9 +4808,7 @@ async function agentLoop(
             provider = fb.provider;
             primaryProvider = fb.provider; // sticky: a deterministic rejection does not lapse mid-run
             seatModelSpec = fb.model;
-            contextBudget = profile.kind === 'coding'
-              ? (fb.provider.contextChars ?? profile.contextCharBudget)
-              : Math.min(profile.contextCharBudget, fb.provider.contextChars ?? Number.POSITIVE_INFINITY);
+            contextBudget = budgetForSeat(fb.provider.contextChars);
             primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec;
             leadFallbackState = 'none';
             grantRetryStep();
@@ -5227,7 +5233,7 @@ async function agentLoop(
             // Re-size the transcript budget to the failover seat's window — a
             // registry fallback's conservative 160k must not inherit glm-5.3's
             // 4M (and a bigger failover seat legitimately WIDENS it).
-            contextBudget = next.contextChars ?? profile.contextCharBudget;
+            contextBudget = budgetForSeat(next.contextChars);
             transientRecoveries = 0; // a fresh backoff table on the new seat
             codingSeatFallback = {
               role: 'coding_default', from: fromSpec, fromLabel, to: cand.to,
