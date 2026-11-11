@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { forwardedHeaders } from '@/lib/proxy-headers';
 
 // Disable Next.js body parsing for this route — we stream the raw body directly to the backend
 // This is critical for multipart/form-data file uploads which break when buffered through arrayBuffer()
@@ -76,6 +77,13 @@ async function proxyRequest(request: NextRequest, path: string[]) {
     if (cookies) {
       headers['cookie'] = cookies;
     }
+
+    // Client identity (audit 2026-11-10 #4): the client IP chain, X-Real-IP,
+    // user-agent, accept and the X-Digby-Visitor fallback. Without these the
+    // backend saw the frontend container for every user (guest geolocation and
+    // per-IP limits collapsed) and the visitor header never arrived. The trust
+    // rule lives in lib/proxy-headers.ts.
+    Object.assign(headers, forwardedHeaders(request.headers));
 
     const options: RequestInit = {
       method: request.method,

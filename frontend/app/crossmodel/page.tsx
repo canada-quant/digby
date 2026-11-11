@@ -74,6 +74,7 @@ import { usePolling, isAbortError } from '@/lib/use-polling';
 // Sidebar live refresh (ticket d6b2eef5): delta merge + watermark helpers.
 import { CHAT_LIST_LIVE_ACTIVE_MS, CHAT_LIST_LIVE_IDLE_MS, CHAT_LIST_LIVE_LIMIT, mergeChatRows, newestUpdatedAt, unknownRunningIds } from '@/lib/chat-list-live';
 import { createRetainedCache, CHAT_LIST_CACHE_MAX, CHAT_LIST_CACHE_TTL_MS } from '@/lib/chat-view-cache';
+import { chatDraftKey, HOME_DRAFT_KEY } from '@/lib/draft-store';
 import { useChatListEvents } from '@/lib/chat-events';
 import { chatFlavorFromRow, chatFlavorFetchFallback } from '@/lib/chat-flavor';
 import { trackVisitEvent } from '@/lib/visitor-analytics';
@@ -4547,6 +4548,11 @@ export default function CrossModelPage() {
           // never re-fire without a remount (it keys off chatId) — the converted
           // chat would hang on the opening spinner.
           <CodeSessionView key={codeChatId ? `${codeChatId}:${codeChatPlain ? 'plain' : 'coding'}` : `chatless-${chatlessActive!.nonce}`} chatId={codeChatId} isKid={isKid} onRunningChange={handleCodeRunning}
+            // Per-conversation composer draft (audit 2026-11-10 #1): the view
+            // is remounted by the key above on every switch, so the typed text
+            // is restored from / written to this slot (lib/draft-store) rather
+            // than dying with the old mount. Chatless fallback = no identity.
+            draftKey={chatDraftKey(codeChatId, chatlessActive?.guest ? activeGuestId : null) ?? undefined}
             // 7acaa7ba: member view — a project member opening the owner's coding
             // session sees a read-only composer (server enforces CODING_OWNER_ONLY).
             viewerId={user?.id ?? null}
@@ -4705,6 +4711,16 @@ export default function CrossModelPage() {
                 if (s.length) setAttachments([]);
                 return s.map(a => ({ uploadId: a.uploadId, filename: a.filename, type: a.type, localPreview: a.localPreview }));
               },
+              // Send failure (audit 2026-11-10 #3): the bar was emptied above
+              // before the URL build, so a failed send puts its chips back
+              // (prepended, deduped — the user may have staged more since).
+              restoreAttachments: (atts) => setAttachments(prev => {
+                const seen = new Set(prev.map(a => a.uploadId));
+                const back = atts
+                  .filter(a => !seen.has(a.uploadId))
+                  .map(a => ({ uploadId: a.uploadId, filename: a.filename, type: a.type, preview: '', localPreview: a.localPreview }));
+                return back.length ? [...back, ...prev] : prev;
+              }),
               attachmentsBar: attachments.length > 0 || attachmentRejections.length > 0 ? (
                 <>
                   <AttachmentChips attachments={attachments} onRemove={(i) => setAttachments(prev => prev.filter((_, j) => j !== i))} />
@@ -4828,6 +4844,9 @@ export default function CrossModelPage() {
                 size="home"
                 composerRef={composerRef}
                 textareaRef={textareaRef}
+                // Home draft (audit 2026-11-10 #1): survives a route change
+                // (/account and back) — the page unmounts on those.
+                draftKey={HOME_DRAFT_KEY}
                 onSubmit={submitFromComposer}
                 onEmptyChange={handleComposerEmptyChange}
                 onPaste={handlePaste}
