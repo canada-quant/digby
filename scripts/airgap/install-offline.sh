@@ -83,11 +83,15 @@ fs.writeFileSync(p,s);
   chmod 600 "$DIR/.env"
   say "generated JWT_SECRET and JWT_REFRESH_SECRET locally; chmod 600"
 
-  # First admin. Leaving it empty is SAFE now: the first registered user is
-  # promoted (audit 2026-11-10), so a fresh install is never adminless. Naming
-  # an address here chooses that account instead. It must be written BEFORE
-  # `up -d`: the backend reads SELFHOST_ADMIN_EMAIL from its container env at
-  # start, so setting it afterwards needs a restart.
+  # First admin. Leaving it empty is SAFE: NOBODY is auto-promoted (fail-closed
+  # default, 2026-11-11) — the first registered user does NOT become admin, so a
+  # freshly published instance cannot be taken over by whoever signs up first.
+  # Naming an address here chooses that account instead; it becomes ADMIN when it
+  # registers (or next signs in) while the instance has no usable admin. An
+  # operator who WANTS the first-registrant convenience on a private box sets
+  # SELFHOST_ADMIN_FIRST_SIGNUP=1 instead. It must be written BEFORE `up -d`: the
+  # backend reads these from its container env at start, so setting them
+  # afterwards needs a restart.
   ADMIN_EMAIL=$(grep -E '^SELFHOST_ADMIN_EMAIL=' "$DIR/.env" 2>/dev/null | cut -d= -f2- || true)
   if [ -z "$ADMIN_EMAIL" ] && [ "$ASSUME_YES" != "1" ]; then
     printf 'Admin email (the account that becomes ADMIN, blank to skip): '

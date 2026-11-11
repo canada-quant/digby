@@ -255,21 +255,60 @@ export function selfhostAdminEmailFor(email: string | null | undefined, env: Nod
 }
 
 /**
+ * The explicit opt-in for the "first registrant becomes admin" convenience on a
+ * fresh NON-production install. FAIL-CLOSED BY DEFAULT (audit 2026-11-10 P0
+ * follow-up, 2026-11-11): an unset SELFHOST_ADMIN_EMAIL used to make EVERY
+ * address a bootstrap candidate, so on a published self-host — whose Caddy
+ * binds `0.0.0.0:8080` and whose install runs anonymously — whoever reached
+ * `POST /api/auth/register` first became the instance ADMIN before the operator
+ * ever opened the box. Promotion is now opt-in by BOTH the operator's hand
+ * (SELFHOST_ADMIN_EMAIL) and, for the no-address case, this flag.
+ */
+export const SELFHOST_ADMIN_FIRST_SIGNUP_FLAG = 'SELFHOST_ADMIN_FIRST_SIGNUP';
+
+/** Is the "first registrant may bootstrap" convenience explicitly turned ON? (default OFF) */
+export function selfhostFirstSignupOptIn(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = String(env[SELFHOST_ADMIN_FIRST_SIGNUP_FLAG] ?? '').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'on' || raw === 'yes';
+}
+
+/** How this instance may bootstrap its first administrator. `off` = nobody, ever (the default). */
+export type SelfhostAdminBootstrapMode = 'configured-email' | 'first-signup' | 'off';
+
+/**
+ * Which bootstrap rule this instance is on.
+ *
+ *   'configured-email' — SELFHOST_ADMIN_EMAIL names the one address that may
+ *                        become the first admin. THE recommended posture.
+ *   'first-signup'     — SELFHOST_ADMIN_EMAIL is unset AND the operator opted in
+ *                        with SELFHOST_ADMIN_FIRST_SIGNUP=1: the instance's very
+ *                        first registered account may bootstrap.
+ *   'off'              — neither: no account is auto-promoted. An operator
+ *                        promotes by hand (Account → Admin → Users, or the psql
+ *                        line in docs/SELF_HOST.md).
+ *
+ * Never anything but 'off' on production.
+ */
+export function selfhostAdminBootstrapMode(env: NodeJS.ProcessEnv = process.env): SelfhostAdminBootstrapMode {
+  if (isProdInstance(env)) return 'off';
+  if (String(env.SELFHOST_ADMIN_EMAIL ?? '').trim()) return 'configured-email';
+  return selfhostFirstSignupOptIn(env) ? 'first-signup' : 'off';
+}
+
+/**
  * Is this address ELIGIBLE for the one-time first-admin bootstrap on a
- * NON-production instance? Eligible when it is the SELFHOST_ADMIN_EMAIL
- * address, or when that variable is UNSET (any address — the first registrant,
- * so a fresh install has a usable admin instead of none at all). Never on
- * production.
+ * NON-production instance? NEVER on production, and never with the variable
+ * unset unless the operator opted in explicitly (SELFHOST_ADMIN_FIRST_SIGNUP).
  *
  * Eligibility is only half the rule: the caller must also confirm, inside the
- * same transaction, that the instance has NO ADMIN yet. Once an admin exists
- * nothing is ever auto-promoted again (audit 2026-11-10, P0).
+ * same transaction, that the instance has no USABLE ADMIN yet. Once an admin
+ * exists nothing is ever auto-promoted again (audit 2026-11-10, P0).
  */
 export function selfhostAdminCandidateFor(email: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (isProdInstance(env)) return false;
-  const want = String(env.SELFHOST_ADMIN_EMAIL ?? '').trim();
-  if (!want) return true;
-  return selfhostAdminEmailFor(email, env);
+  const mode = selfhostAdminBootstrapMode(env);
+  if (mode === 'configured-email') return selfhostAdminEmailFor(email, env);
+  if (mode === 'first-signup') return true;
+  return false; // 'off' — fail closed
 }
 
 /** The hostname users know this instance by ("digby.example.test"), for copy that used to say "digby.ai". */
@@ -499,20 +538,28 @@ export function computeInstanceSetup(env: NodeJS.ProcessEnv = process.env, enric
 
   if (selfHosted) {
     const adminEmail = has(env, 'SELFHOST_ADMIN_EMAIL');
+    const firstSignup = selfhostFirstSignupOptIn(env);
+    const mode = selfhostAdminBootstrapMode(env);
     features.push({
       key: 'admin_bootstrap',
       label: 'First administrator',
       group: 'instance',
-      state: adminEmail ? 'ready' : 'off',
-      configured: adminEmail,
+      // `off` now means "no automatic promotion" — which is a supported, safe
+      // posture, not a missing feature (review 2026-11-11, fail-closed default).
+      state: mode === 'off' ? 'off' : 'ready',
+      configured: mode !== 'off',
       required: false,
-      summary: adminEmail
-        ? 'The address in SELFHOST_ADMIN_EMAIL becomes an administrator when it registers or next signs in — while the instance has no admin yet.'
-        : 'No bootstrap address is set: the first user to register becomes the administrator.',
+      summary: mode === 'configured-email'
+        ? 'The address in SELFHOST_ADMIN_EMAIL becomes an administrator when it registers or next signs in — while the instance has no usable admin yet.'
+        : mode === 'first-signup'
+          ? 'SELFHOST_ADMIN_EMAIL is unset and SELFHOST_ADMIN_FIRST_SIGNUP is on: the first user to register becomes the administrator, while the instance has no usable admin yet.'
+          : 'No automatic administrator promotion: accounts stay plain users until an admin promotes one (Account → Admin → Users). Set SELFHOST_ADMIN_EMAIL to nominate the first administrator by address.',
       help: HELP_ANCHORS.setup,
-      missing: adminEmail ? [] : ['SELFHOST_ADMIN_EMAIL'],
-      present: adminEmail ? ['SELFHOST_ADMIN_EMAIL'] : [],
-      hint: adminEmail ? undefined : 'Optional: set SELFHOST_ADMIN_EMAIL=you@example.com in .env before you register to choose the first administrator; with it unset, the first registered user is promoted. Existing admins can also promote users under Account → Admin → Users.',
+      missing: mode === 'off' ? ['SELFHOST_ADMIN_EMAIL'] : [],
+      present: adminEmail ? ['SELFHOST_ADMIN_EMAIL'] : firstSignup ? ['SELFHOST_ADMIN_FIRST_SIGNUP'] : [],
+      hint: mode === 'off'
+        ? 'Recommended: set SELFHOST_ADMIN_EMAIL=you@example.com in .env before you register, and that account becomes the first administrator. To let whoever registers first become admin instead (convenient on a private LAN box, unsafe on a public one), set SELFHOST_ADMIN_FIRST_SIGNUP=1. Either way, an existing admin can promote users under Account → Admin → Users.'
+        : undefined,
     });
   }
 

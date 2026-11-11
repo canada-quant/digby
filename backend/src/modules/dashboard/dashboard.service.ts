@@ -12,14 +12,32 @@ import prisma from '../../config/database';
  */
 export class DashboardService {
   /**
+   * Assert the caller's scope is real before any query runs.
+   *
+   * WHY (review 2026-11-11, PR #15): `{ userId }` with `userId === undefined` is
+   * DROPPED by Prisma's where-builder — it does not match "no user", it matches
+   * EVERY row. So a missing caller id silently turns the tenant-scoped read back
+   * into the instance-wide one this PR exists to close. Failing closed here means
+   * an absent id is an ERROR, never a broader read.
+   */
+  private assertScope(userId: string | null | undefined, scopeAll: boolean): string {
+    if (scopeAll) return String(userId ?? '');
+    if (typeof userId !== 'string' || userId.trim() === '') {
+      throw new Error('dashboard: a userId is required for the caller-scoped view (refusing to fall back to the instance-wide feed)');
+    }
+    return userId;
+  }
+
+  /**
    * Get dashboard statistics. `scopeAll` is the admin-only instance-wide view;
    * the default is the caller's own rows.
    */
   async getStats(userId: string, scopeAll = false) {
+    const scopedUserId = this.assertScope(userId, scopeAll);
     // Users are an INSTANCE fact, not a per-user resource: "how many accounts
     // exist" has no owner-scoped meaning, so the user counts stay global (they
     // carry no PII — a number). Every tenant-owned resource below is scoped.
-    const ownedBy = scopeAll ? {} : { userId };
+    const ownedBy = scopeAll ? {} : { userId: scopedUserId };
 
     const [
       totalUsers,
@@ -89,8 +107,9 @@ export class DashboardService {
    * the admin-only instance-wide feed.
    */
   async getRecentActivities(userId: string, limit: number = 10, scopeAll = false) {
+    const scopedUserId = this.assertScope(userId, scopeAll);
     const activities = await prisma.activity.findMany({
-      ...(scopeAll ? {} : { where: { userId } }),
+      ...(scopeAll ? {} : { where: { userId: scopedUserId } }),
       take: limit,
       orderBy: { createdAt: 'desc' },
       include: {

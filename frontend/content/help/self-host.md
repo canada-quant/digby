@@ -30,16 +30,36 @@ cp selfhost.env.example .env
 docker compose -f docker-compose.selfhost.yml up -d --build
 ```
 
-Then open **http://localhost:8080** and register your account. Put your email
-in `SELFHOST_ADMIN_EMAIL` in `.env` **before** you register (or before your
-next sign-in) and that account becomes ADMIN on this instance — admin
-surfaces, cloud-link pairing and the setup checklist need it. Without the
-variable, promote by hand:
+Then open **http://localhost:8080** and **register your account — it does NOT
+become an administrator by itself.** Promotion is fail-closed by default, so a
+freshly published instance cannot be taken over by whoever registers first.
+
+Nominate your administrator one of two ways, both in `.env` **before** you
+register (or before that account's next sign-in):
+
+- **`SELFHOST_ADMIN_EMAIL=you@example.com`** — recommended. That exact address
+  becomes ADMIN; nobody else ever does automatically.
+- **`SELFHOST_ADMIN_FIRST_SIGNUP=1`** (with `SELFHOST_ADMIN_EMAIL` unset) — the
+  instance's first registered account becomes ADMIN. Convenient on a private
+  box; unsafe on a public one, because the first stranger to sign up wins.
+
+With neither set, every account stays a plain user and you promote by hand from
+Account → Admin → Users, or with psql:
 
 ```bash
 docker exec digby-postgres psql -U admin -d admin_db \
   -c "UPDATE users SET role='ADMIN' WHERE email='you@example.com';"
 ```
+
+Whichever path you use, promotion is **one-time**: it only happens while the
+instance has no *usable* admin — a deactivated or deleted admin does not count,
+so you can always recover. Once a usable admin exists, no other account is ever
+auto-promoted. Every automatic promotion is logged with its reason and actor
+(`selfhost admin bootstrap: … promoted to ADMIN (reason=…, actor=…)`) so the
+event is never silent.
+
+Admin surfaces, cloud-link pairing and the setup checklist need an admin, so
+promote before you go looking for them.
 
 Then go to **Account → Admin → Setup**: it lists every feature of this
 instance — ready, partly set up, not set up — with the env names still missing,
@@ -288,7 +308,8 @@ model to call. The lineup adapts to whatever you configure; no frontier key
 | `SELFHOST_PUBLIC_URL` | the URL browsers use. Cookie scope, OAuth redirects and share links derive from it |
 | `SELFHOST_PORT` / `SELFHOST_BIND_ADDR` | Caddy's bind (`8080`, all interfaces by default) |
 | `COOKIE_SECURE` | `true` once you are on HTTPS. Leaving it `false` under TLS is a downgrade |
-| `SELFHOST_ADMIN_EMAIL` | the account that registers with this address becomes ADMIN |
+| `SELFHOST_ADMIN_EMAIL` | the address that becomes the first ADMIN (only while the instance has no **usable** admin). With it unset nobody is auto-promoted unless `SELFHOST_ADMIN_FIRST_SIGNUP=1`, which promotes the first registered user |
+| `SELFHOST_ADMIN_FIRST_SIGNUP` | opt-in (`1`) for the "first registrant becomes admin" convenience, used only when `SELFHOST_ADMIN_EMAIL` is unset. Safe on a private box; **not** on a public host |
 | `DIGBY_IMAGE_REGISTRY` / `DIGBY_IMAGE_TAG` | published-image path only: which images to pull |
 
 ### 4. Leave empty until you want the feature
@@ -1281,8 +1302,11 @@ worktrees — back it up too if you have uncommitted session work that matters.
 - **The Mac agent pairs with digby.ai instead of this instance** — the install
   command was typed without the API URL argument; copy it from the Your Mac
   card (it carries `DIGBY_INSTALL_HOST` and your `/api`).
-- **Not an admin on your own instance** — set `SELFHOST_ADMIN_EMAIL` in `.env`
-  to your address and sign in again (or run the psql line under *Quick start*).
+- **Not an admin on your own instance** — on a fresh install the first
+  registered user is ADMIN; if another account already holds that role, set
+  `SELFHOST_ADMIN_EMAIL` in `.env` to your address and sign in again **while no
+  admin exists** (or run the psql line under *Quick start*, or promote yourself
+  from Account → Admin → Users).
 
 ## Connecting this instance to a cloud Digby (Digby Edge, Phase 3)
 

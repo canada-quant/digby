@@ -8,6 +8,20 @@ function wantsAllScope(req: Request): boolean {
 }
 
 /**
+ * The authenticated caller's id, or null when there is none.
+ *
+ * FAIL CLOSED (review 2026-11-11, PR #15): auth middleware is supposed to attach
+ * `req.user`, but a route mounted before it — or a future refactor that drops the
+ * guard — would leave `user` undefined, and `userId: undefined` in a Prisma
+ * `where` matches EVERY row rather than none. Neither handler may ever run a
+ * tenant-scoped query without a real id, so both refuse here.
+ */
+function callerId(req: Request): string | null {
+  const id = (req as any)?.user?.id;
+  return typeof id === 'string' && id.trim() !== '' ? id : null;
+}
+
+/**
  * @swagger
  * /api/dashboard/stats:
  *   get:
@@ -34,7 +48,14 @@ export const getStats = async (req: Request, res: Response, next: NextFunction) 
       return res.status(403).json({ error: 'Forbidden: admin access required' });
     }
 
-    const stats = await dashboardService.getStats(user.id, scopeAll);
+    const userId = callerId(req);
+    if (!userId) {
+      // Fail CLOSED: no caller id means no tenant scope, and an unscoped read is
+      // exactly the instance-wide leak this guards (review 2026-11-11).
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const stats = await dashboardService.getStats(userId, scopeAll);
 
     res.json({
       success: true,
@@ -78,7 +99,9 @@ export const getRecentActivities = async (req: Request, res: Response, next: Nex
     }
 
     const limit = req.query.limit ? parseInt(req.query.limit as string) : 10;
-    const activities = await dashboardService.getRecentActivities(user.id, limit, scopeAll);
+    const userId = callerId(req);
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' }); // fail closed (review 2026-11-11)
+    const activities = await dashboardService.getRecentActivities(userId, limit, scopeAll);
 
     res.json({
       success: true,
