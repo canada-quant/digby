@@ -103,5 +103,5 @@ cert.pem
 *.tgz
 digby-db-*.dump
 digby-env-*.bak
-digby-workspaces-*.tgz
+digby_coding_workspaces-*.tgz
 digby-pgdata-*.tgz

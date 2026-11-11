@@ -436,6 +436,30 @@ describe('provider-aware lead/supervisor default (self-host P0)', () => {
     const boom = jest.fn(async () => { throw new Error('probe down'); });
     expect(await firstServableModel(boom, ['kimi-k3'], 'kimi-k3')).toBe('kimi-k3');
   });
+
+  // 2026-11-11 (PR #16, exact-head review msg f290606b): the fallback-equality
+  // guard in updateModelRoles compared the fallback against the DEFINITIONAL
+  // default (roleDefaultModel), while every run path resolves through the
+  // PROVIDER-AWARE default (roleDefaultModelForRun). On a box with only one
+  // provider key the two disagree, so the guard refused a legitimately
+  // different fallback and accepted one that can never take over. Pinned
+  // behaviourally through updateModelRoles — the admin-facing surface.
+  it('the fallback-equality guard compares against the PROVIDER-AWARE effective model (DeepSeek-only box)', async () => {
+    process.env.DEEPSEEK_API_KEY = 'sk-deepseek';
+    statefulStore(); // no admin overrides: both seats sit on their provider-aware default
+
+    // (a) "accepts a dead one" — the seat ALREADY runs deepseek-flash here, so a
+    // fallback of deepseek-flash can never take over. Must be refused.
+    await expect(updateModelRoles({}, undefined, { fallbacks: { chat_orchestrator: 'deepseek-flash' } }))
+      .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('same model the seat already runs') });
+
+    // (b) "rejects the correct fallback" — kimi-k3 is genuinely DIFFERENT from
+    // what this box runs, so it is a valid fallback and must be accepted.
+    statefulStore();
+    await expect(updateModelRoles({}, undefined, { fallbacks: { chat_orchestrator: 'kimi-k3' } }))
+      .resolves.toBeTruthy();
+    expect(await resolveRoleFallback('chat_orchestrator')).toBe('kimi-k3');
+  });
 });
 
 // ── Seat renames + custom fallbacks (owner 2026-09-15: "remove the names …

@@ -1373,7 +1373,13 @@ export async function updateModelRoles(
   // created it).
   for (const [k, fb] of Object.entries(existing.fallbacks)) {
     const key = k as ModelRoleKey;
-    const effective = existing.overrides[key] || roleDefaultModel(key, existing.overrides);
+    // Provider-aware (2026-11-11, PR #16 review msg f290606b): the guard must
+    // compare against what the seat will ACTUALLY run, not the definitional
+    // default. On a DeepSeek-only box the lead's unset default is
+    // `deepseek-flash`, so comparing against the static `kimi-k3` both accepted
+    // a fallback that can never take over and refused a legitimately different
+    // one. Same resolver the run paths use.
+    const effective = existing.overrides[key] || await roleDefaultModelForRun(key, existing.overrides);
     if (fb && effective && fb === effective) {
       throw new AppError(400, `The fallback for "${ROLE_BY_KEY[key].persona}" is the same model the seat already runs (${fb}) — pick a different model, or clear the fallback to keep Digby's built-in behaviour.`);
     }

@@ -1353,8 +1353,11 @@ docker exec -i digby-postgres pg_restore -U admin -d admin_db --no-owner \
   < digby-db-2026-11-10.dump
 
 # 4. Restore the workspaces volume (only if you backed it up).
+#    The filename is EXACTLY the one the backup loop above writes — the volume
+#    name, not a shortened form: `digby_coding_workspaces-<date>.tgz`. Restoring
+#    from a renamed copy fails with "No such file"; keep the name as produced.
 docker run --rm -v digby_coding_workspaces:/data -v "$PWD":/backup alpine \
-  sh -c 'cd /data && tar xzf /backup/digby-workspaces-2026-11-10.tgz'
+  sh -c 'cd /data && tar xzf /backup/digby_coding_workspaces-2026-11-10.tgz'
 
 # 5. Start everything and verify.
 docker compose -f docker-compose.selfhost.published.yml up -d
