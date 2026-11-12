@@ -4,6 +4,18 @@ Run the entire Digby stack on your own machine or server — your own database,
 UI, coding worker, STT, MCP integrations, and model providers. Nothing talks to
 digby.ai unless you configure it to.
 
+> **🧭 Where this sits in the product family.** Digby ships as **two editions
+> sharing one core**: this **open-source Self-Hosted** product (the repository you
+> are reading) and our **private Cloud** at digby.ai. Cloud's production source
+> and deploy workflows live in a private repository and are not published here;
+> nothing in this repository deploys digby.ai, and no operator of this instance
+> inherits any of Digby's production targets. **Enterprise is not a third
+> codebase** — it is a supported, licensed delivery of *this same hardened core*,
+> with our technical staff doing the installation and support under the
+> commercial licence. Everything you see in this tree is what an Enterprise
+> customer runs, and you supply your own backends: MCP servers and their tokens,
+> your own Google OAuth app, your own model endpoints and your own database.
+
 > **🔒 Isolation boundary: your self-hosted Digby self-improves on ITS OWN copy only.** `docker-compose.selfhost.yml` sets `DIGBY_INSTANCE=selfhost`: the instance's autonomous loop (merge → deploy → verify → auto-fix) resolves its repo/DB/deploy targets from YOUR environment — never Digby's repository, DB, or infrastructure. Any attempt to resolve a production target from this instance hard-fails with an `ISOLATION BOUNDARY` error by design; to let it improve itself, point it at YOUR fork (see *Updating* / the `GITHUB_REPO_SLUG` notes in `selfhost.env.example`). This instance shares no secrets, database, or deploy path with digby.ai.
 
 > **Distribution:** two install paths, both supported.
@@ -18,6 +30,13 @@ digby.ai unless you configure it to.
 - Docker + Docker Compose v2
 - ~8 GB RAM recommended (4 GB floor without the STT service; STT alone caps at 4g)
 - At least one LLM provider API key (DeepSeek, Moonshot, Z.AI, DashScope) — or your own OpenAI-compatible endpoint assigned to the seats (no frontier keys are read anywhere since 2026-09-22)
+
+> **What is actually required, and what merely degrades?** The full per-role
+> matrix — every model seat, Postgres + pgvector, Redis, object storage, Bright
+> Data, Google OAuth and `digby-mcp`, each with the code that proves it and the
+> hard-boot-vs-soft-failure distinction — is
+> **[SELFHOST_REQUIRED_VS_OPTIONAL.md](./SELFHOST_REQUIRED_VS_OPTIONAL.md)**.
+> Size your install from that page, not from this list.
 
 ## Quick start
 
@@ -206,6 +225,11 @@ Optional profiles:
 # `--profile mcp-platform` (see docs/MCP_GATEWAY.md and docs/DIGBY_MCP.md).
 docker compose -f docker-compose.selfhost.yml --profile mcp up -d --build
 
+# Platform MCP server — THIS instance's own API as MCP tools, so an external
+# MCP client can drive Digby as a user with a SCOPED dgt_… token. Required
+# component, opt-in profile, loopback-only (127.0.0.1:8206) and rate-limited.
+docker compose -f docker-compose.selfhost.yml --profile mcp-platform up -d --build
+
 # Adminer DB UI on http://localhost:9521
 docker compose -f docker-compose.selfhost.yml --profile tools up -d
 
@@ -326,6 +350,27 @@ The **files** in the asset directory are served live at `/branding/asset/*`,
 so you can swap a logo, spinner or icon with **no rebuild** (just hard-reload
 the page; the route sends `Cache-Control: max-age=60`).
 
+**What you cannot rebrand, by design — the instance-scoped lines.** A few
+sentences describe facts about OUR production topology (Canadian hardware, data
+stored in Canada, "double-checked answers"), so a self-hosted instance does not
+render them at all and there is no variable to switch them on:
+
+- the **social-card footer** (L2/R2b) — production says "Models on Canadian
+  hardware · data stored in Canada · answers double-checked"; a self-host card
+  reads "Private AI you run yourself", asserting neither.
+- the **default `<meta name="description">` and JSON-LD**, when you have not set
+  `DIGBY_BRAND_DESCRIPTION`. Production's sentence carries the same residency
+  claim; a self-host gets a neutral one instead.
+- the **"every answer double-checked"** claim specifically is gone on a
+  self-host even though `DIGBY_BRAND_DESCRIPTION` is yours to set: a
+  single-model instance renders **no check pill at all** (see "A single-model
+  instance gets no second opinion" above), so the default does not promise one.
+  If your instance really does run an independent checker on a different model,
+  set `DIGBY_BRAND_DESCRIPTION` to say so — that is your claim to make, not ours.
+
+Set `DIGBY_BRAND_DESCRIPTION` (or `DIGBY_BRAND_TAGLINE` for the card's sibling
+text) to replace these with wording that is true of *your* deployment.
+
 ### The asset directory
 
 Create `branding/` next to the compose file (the compose file mounts it
@@ -430,6 +475,75 @@ empty for the stock Digby identity.
 | `DIGBY_BRAND_THEME_COLOR` / `_DARK` | browser-chrome + PWA theme colour per scheme | `#ffffff` / `#171717` |
 | `DIGBY_BRAND_BACKGROUND_COLOR` / `_DARK` | PWA splash background per scheme | `#ffffff` / `#171717` |
 | `DIGBY_BRANDING_DIR` | where the asset route reads from (already set to `/branding` by the compose file) | unset (route 404s) |
+
+### Instance identity — the origin this instance claims for itself
+
+A self-hosted instance must not tell the world it is digby.ai. Before the L2
+decoupling wave (todo 3c01f38c) the tree hardcoded `https://digby.ai` in the
+OAuth fallbacks, the platform-identity system prompt, the coding workspace's
+git author, the admin-delete protected-account default, and every canonical /
+Open Graph / sitemap / JSON-LD URL. All of those now resolve from this
+instance's own configuration, and **with nothing set they return the shipped
+Digby values byte-for-byte** — production is unaffected.
+
+| Variable | Surface it drives | Default |
+|---|---|---|
+| `SELFHOST_PUBLIC_URL` | **the one key most operators need.** The public origin for OAuth callbacks, share links, webhook URLs, the frontend's canonical/OG/sitemap/JSON-LD, and the host the model is told it is running at | `http://localhost:8080` in the compose file |
+| `NEXT_PUBLIC_SITE_URL` | overrides the frontend's public origin when it differs from the API origin (e.g. a CDN in front). **Baked at BUILD time** — rebuild the frontend after changing it | `SELFHOST_PUBLIC_URL` |
+| `DIGBY_GIT_AUTHOR_NAME` / `DIGBY_GIT_AUTHOR_EMAIL` | who agent-made commits in coding workspaces are attributed to. Unset = the shipped Digby identity | `Digby` / `digby@digby.ai` |
+| `ADMIN_DELETE_PROTECTED_EMAILS` | accounts an admin may never delete or deactivate. **On a self-host this defaults to EMPTY** — the shipped default protects a production smoke account that does not exist on your box | production: `claudebot@digby.ai`; self-host: empty |
+| `DIGBY_OPERATOR_CONTACT_EMAIL` | the address `/privacy`, `/terms`, the footer and the schema.org contact node tell readers to write to. Read at REQUEST time (forwarded in the container's `environment:`), so no rebuild is needed. **On a self-host, unset means no contact address is shown at all** rather than pointing your users at ours | production: `digby@digby.ai`; self-host: unset (no mailto) |
+
+Canonical URLs and social cards are baked at build time, so after changing
+`SELFHOST_PUBLIC_URL` or `NEXT_PUBLIC_SITE_URL`:
+
+```bash
+docker compose -f docker-compose.selfhost.yml up -d --build frontend
+```
+
+### What a self-host does not serve (Cloud-only public surfaces)
+
+The shipped marketing site and help centre describe **digby.ai's hosted cloud**.
+Some of that is legitimately about you — the self-hosting guide, the platform
+API, the MCP server — and some of it is not: pages that assert facts about our
+own infrastructure, or document desktop clients that sign into our account.
+
+A build with `DIGBY_INSTANCE` set to anything other than `prod` therefore
+withholds the following. Production sets no `DIGBY_INSTANCE`, so **nothing here
+changes on digby.ai**.
+
+| Surface | Withheld on a self-host | Why |
+|---|---|---|
+| The 30 generated city × sector landing pages (`/ai-legal-victoria`, …) | yes — not generated, not in the sitemap, not in the footer | they assert "data stored in Canada (AWS Canada Central, Montréal)", "models on Canadian hardware" and a Victoria tuning lab: true of our cloud, false about your server |
+| `/help/macos-app`, `/help/imessage-agent`, `/help/imessage-agent-install`, `/help/api-reference` | yes — absent from `/help` **and 404 at their own URLs** | they document desktop/iMessage clients that pair with digby.ai, a one-line installer that fetches a tarball from digby.ai, and our backend's endpoint inventory |
+| `/help/self-host`, `/help/platform-api`, `/help/digby-mcp`, and the rest | no — served as before | they describe software you actually run |
+| `/privacy` and `/terms` operator + contact | rewritten to name **you** as the operator and to use `DIGBY_OPERATOR_CONTACT_EMAIL` | telling your users that Digby operates your instance is false, and routing their privacy requests to our mailbox is worse |
+
+Digby is still named throughout as the **software** (the AGPL requires the
+attribution, and your users should be able to find the upstream project); what
+changes is only the claim about who runs this instance. Set
+`DIGBY_BRAND_NAME` and `DIGBY_OPERATOR_CONTACT_EMAIL` to put your own name and
+address on those pages. **If you set neither, the page says the instance is run
+by its own operator and explicitly not by Digby** — it never falls back to
+naming us, because that would be the false claim this section exists to remove.
+
+**Which of these need a rebuild, and which do not** (review D1/D2/D4, 2026-11-11):
+
+- `/privacy`, `/terms`, `/help` and `/sitemap.xml` are rendered **per request**,
+  so `DIGBY_BRAND_NAME` and `DIGBY_OPERATOR_CONTACT_EMAIL` reach them from the
+  container's runtime environment. `docker-compose.selfhost.yml` forwards both
+  in **both** places (build args *and* `environment:`) precisely because these
+  routes read the runtime copy — an earlier revision forwarded them as build
+  args only, which silently rendered the operator as "Digby".
+- The **30 city × sector pages are not served at all** on a self-host (they
+  assert facts about Digby's own cloud). They are prerendered, so the
+  from-source compose passes `--build-arg DIGBY_INSTANCE=selfhost`; on an
+  **image-pull install** (published/airgap) there is no build step, so the
+  request path 404s them instead.
+
+```bash
+docker compose -f docker-compose.selfhost.yml up -d --build frontend
+```
 
 ### Reduced motion, and what happens when a file is missing
 
@@ -979,20 +1093,43 @@ Until that call is made the Telegram card says *Webhook not registered* and
 messages to the bot go nowhere.
 
 **The Mac agent** (iMessage, browser, computer use) pairs against **this**
-instance: the one-liner on Account → Integrations → Your Mac fetches the
-installer script and the agent from your own server and passes your `/api` as
-the pairing URL —
+instance: the one-liner on Account → Integrations → Your Mac builds its command
+from your own origin and passes your `/api` as the pairing URL —
 `curl -fsSL <SELFHOST_PUBLIC_URL>/install-digby-agent.sh | DIGBY_INSTALL_HOST=<SELFHOST_PUBLIC_URL> bash -s -- <code> <SELFHOST_PUBLIC_URL>/api`.
 A hand-typed install must pass the same second argument, or the agent pairs
-with digby.ai. Agent self-updates come from your server too — when
-`SELFHOST_PUBLIC_URL` is https; on a plain-http instance the agent ignores
-update adverts, so re-run the update one-liner from the Your Mac card.
+with digby.ai.
 
-**The desktop app** (`Digby.dmg` / `Digby-Setup.exe`) is a different matter:
-the installers this instance serves are the production builds and sign into
-digby.ai, not here — the Integrations tab and the public site hide the download
-links on a self-host. Use the browser (Add to Home Screen on phones) or rebuild
-the app with your own home / update URLs (`macos-app/README.md`).
+Self-contained installs need the agent tarball at `/digby-imessage-agent.tar.gz`
+on your own origin. A stock Self-Hosted image does **not** include it (see the
+desktop paragraph below) — publish your own build there, or use the pairing
+flow your instance documents for a tarball hosted elsewhere. Agent
+self-updates come from your server too — only when `SELFHOST_PUBLIC_URL` is
+https; on a plain-http instance the agent ignores update adverts.
+
+**The desktop app and the published installers** (`Digby.dmg`,
+`Digby-Setup.exe`, `DigbyAgent.pkg`, `digby-imessage-agent.tar.gz`) and the two
+update feeds (`desktop-latest.json`, `windows-latest.json`) are production
+builds: the apps sign into digby.ai and each feed's `url` is an absolute
+`https://digby.ai/...` origin. A Self-Hosted build does not ship them — the
+image removes all six from `public/` at build time, and the Integrations tab and
+the public site hide the download links. Use the browser (Add to Home Screen on
+phones) or rebuild the app with your own home / update URLs
+(`macos-app/README.md`).
+
+Two details worth knowing:
+
+- **The pruning runs when `DIGBY_INSTANCE` is set to anything other than
+  `prod`** — which `docker-compose.selfhost.yml` does for you. A bare
+  `docker build frontend` with no build args is treated as production and keeps
+  every artifact, so if you build the frontend image by hand, pass
+  `--build-arg DIGBY_INSTANCE=selfhost`.
+- The removal covers both places the files can appear in the build: `public/`
+  itself and the copy Next's output-file tracer puts under
+  `.next/standalone/**/public` (the runtime image is assembled from that
+  standalone bundle, so pruning only `public/` would not be enough).
+
+The hosted digby.ai build sets no `DIGBY_INSTANCE`, so it is unchanged.
+Pinned by `frontend/lib/selfhost-artifact-posture.test.ts`.
 
 **GitHub without an OAuth app:** you can skip creating the OAuth app entirely
 and paste a personal access token in the UI (Account → Integrations → GitHub).
@@ -1122,7 +1259,7 @@ sudo DIGBY_REMOTE=ssh://git@github.com/<your-org>/<your-fork>.git \
 default either, for the same reason: provisioning a box onto the production repo is
 worse than updating from it, because it also registers a deploy key there.
 
-The same boundary is enforced by `backend/src/modules/crossmodel/platform/instance-targets.ts`,
+The same boundary is enforced by `backend/src/modules/digby/platform/instance-targets.ts`,
 `scripts/deploy/red-window-guard.sh` and `scripts/backup/digby-backup.sh`, so the
 whole autonomous loop — merge, deploy, probe, backup — resolves targets from the
 instance's own environment. `scripts/selfhost/auto-update.test.sh` pins it

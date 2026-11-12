@@ -59,6 +59,7 @@ const readIfPresent = (p: string): string | null => {
 const BASE_COMPOSE = 'docker-compose.base.yml';
 const SELFHOST_COMPOSE = 'docker-compose.selfhost.yml';
 const PUBLISHED_COMPOSE = 'docker-compose.selfhost.published.yml';
+const AIRGAP_COMPOSE = 'docker-compose.airgap.yml';
 const AUTH_PROXY = 'mcp-gateway/auth-proxy.js';
 
 /** Service names — the only lines at exactly two spaces ending in ':'. */
@@ -225,5 +226,39 @@ describe('gateway auth-proxy fails CLOSED', () => {
   it('accepts the key from either X-API-Key or Authorization: Bearer', () => {
     expect(proxy).toContain("req.headers['x-api-key']");
     expect(proxy).toMatch(/authorization/);
+  });
+});
+
+describe('the limiter knobs are actually forwarded to the container (L4/R2)', () => {
+  // WHY (review finding, L4 parity): the rate-limiter remediation added
+  // MCP_RATE_LIMIT_MAX / _PEER_MAX / _WINDOW_MS to digby-mcp/src/rate-limit.ts
+  // and docs/DIGBY_MCP.md tells the operator to raise them on a 429. This
+  // service has NO env_file, so a value in .env reaches the container ONLY if
+  // it is listed in the compose `environment:` block — documenting a knob that
+  // is not forwarded ships advice that cannot work.
+  //
+  // Measured before this test existed: the public export forwarded ZERO of the
+  // three knobs in any compose while the ported doc claimed all four composes
+  // did. The test is what makes that class fail here instead of at an
+  // operator's 429.
+  const KNOBS = ['MCP_RATE_LIMIT_MAX', 'MCP_RATE_LIMIT_PEER_MAX', 'MCP_RATE_LIMIT_WINDOW_MS'];
+
+  it('every compose that ships digby-mcp forwards all three knobs', () => {
+    for (const file of [BASE_COMPOSE, SELFHOST_COMPOSE, PUBLISHED_COMPOSE, AIRGAP_COMPOSE]) {
+      const text = readIfPresent(file);
+      if (text === null) continue; // BASE_COMPOSE is withheld from the public export (scrub-rules)
+      const block = serviceBlock(text, 'digby-mcp');
+      for (const knob of KNOBS) {
+        const forwarded = new RegExp(`- ${knob}=\\$\\{${knob}:-\\}`).test(block);
+        expect({ file, knob, forwarded }).toEqual({ file, knob, forwarded: true });
+      }
+    }
+  });
+
+  it('selfhost.env.example documents the knobs it forwards (operator-visible configuration)', () => {
+    const env = read('selfhost.env.example');
+    for (const knob of KNOBS) {
+      expect(env).toMatch(new RegExp(`^# ${knob}=$`, 'm'));
+    }
   });
 });

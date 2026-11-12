@@ -63,6 +63,59 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=6144
         run: npm test
 
+  digby-mcp:
+    # Platform MCP server (deploy run 43138082760, 2026-11-12): the private tree
+    # landed a server.ts that imported a rate-limiter name rate-limit.ts no
+    # longer exported. CI was GREEN on that sha and the deploy then died in the
+    # image build at `RUN npm run build` with TS2305/TS2304, leaving production
+    # on the previous sha. Cause of the blind spot: this package had NO job in
+    # THIS public gate, so its only compile was the deploy Dockerfile — i.e.
+    # AFTER merge. backend/scripts/digby-mcp.rate-limit.test.ts imports this
+    # package's rate-limit.ts across the boundary, so the module was partly
+    # exercised, but nothing type-checked server.ts, which is where the break
+    # was. Kept in lockstep with the private ci.yml job of the same name.
+    name: digby-mcp · build + tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: digby-mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: digby-mcp/package-lock.json
+      - name: Install
+        run: npm ci
+      # Same command shape as the Dockerfile's build step. This is the step that
+      # would have caught the break before merge.
+      - name: Type-check + build
+        run: npm run build
+      # The deploy image build's exact dependency shape, dry: prune to prod deps
+      # and prove the BUILT server still BOOTS (catches a prod dep accidentally
+      # sitting in devDependencies). Bounded: server.ts self-invokes runHttp()
+      # at module load, so a bare import would start a listener and hang.
+      - name: Prod-deps boot smoke
+        run: |
+          set -euo pipefail
+          npm prune --omit=dev
+          MCP_SERVER_PORT=8199 node dist/server.js &
+          SRV=$!
+          trap 'kill $SRV 2>/dev/null || true' EXIT
+          for i in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:8199/health >/dev/null 2>&1; then
+              echo "prod-deps boot OK — dist/server.js serves /health"
+              exit 0
+            fi
+            sleep 0.2
+          done
+          echo "::error::dist/server.js did not answer /health within 10s under prod deps"
+          exit 1
+      - name: Docker image build (deploy shape)
+        run: docker build -t digby-mcp:ci .
+
   frontend:
     name: frontend · typecheck + lint + test + build
     runs-on: ubuntu-latest

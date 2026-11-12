@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-10T06:21:57.243Z",
+  "generatedAt": "2026-11-12T06:05:44.993Z",
   "docs": [
     {
       "slug": "self-host",
@@ -96,6 +96,16 @@
         },
         {
           "depth": 3,
+          "text": "Instance identity — the origin this instance claims for itself",
+          "id": "instance-identity--the-origin-this-instance-claims-for-itself"
+        },
+        {
+          "depth": 3,
+          "text": "What a self-host does not serve (Cloud-only public surfaces)",
+          "id": "what-a-self-host-does-not-serve-cloud-only-public-surfaces"
+        },
+        {
+          "depth": 3,
           "text": "Reduced motion, and what happens when a file is missing",
           "id": "reduced-motion-and-what-happens-when-a-file-is-missing"
         },
@@ -183,6 +193,141 @@
           "depth": 2,
           "text": "Connecting this instance to a cloud Digby (Digby Edge, Phase 3)",
           "id": "connecting-this-instance-to-a-cloud-digby-digby-edge-phase-3"
+        }
+      ]
+    },
+    {
+      "slug": "selfhost-required-vs-optional",
+      "title": "What a Self-Hosted Digby needs — required vs optional, per role",
+      "description": "What a Self-Hosted Digby needs: required vs optional, per role — every model seat, pgvector, Redis, object storage, Bright Data, Google OAuth and digby-mcp, verified from code.",
+      "category": "Self-hosting & Digby Edge",
+      "source": "docs/SELFHOST_REQUIRED_VS_OPTIONAL.md",
+      "filename": "selfhost-required-vs-optional.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "The one distinction that matters",
+          "id": "the-one-distinction-that-matters"
+        },
+        {
+          "depth": 2,
+          "text": "Hard boot requirements (exit 1 without them)",
+          "id": "hard-boot-requirements-exit-1-without-them"
+        },
+        {
+          "depth": 3,
+          "text": "PostgreSQL: pgvector is not optional",
+          "id": "postgresql-pgvector-is-not-optional"
+        },
+        {
+          "depth": 2,
+          "text": "Roles and services",
+          "id": "roles-and-services"
+        },
+        {
+          "depth": 3,
+          "text": "Generation (chat) seats",
+          "id": "generation-chat-seats"
+        },
+        {
+          "depth": 3,
+          "text": "Embeddings",
+          "id": "embeddings"
+        },
+        {
+          "depth": 3,
+          "text": "Rerank",
+          "id": "rerank"
+        },
+        {
+          "depth": 3,
+          "text": "Redis",
+          "id": "redis"
+        },
+        {
+          "depth": 3,
+          "text": "Object storage (S3 / any bucket)",
+          "id": "object-storage-s3--any-bucket"
+        },
+        {
+          "depth": 3,
+          "text": "Bright Data (web search / scraping)",
+          "id": "bright-data-web-search--scraping"
+        },
+        {
+          "depth": 3,
+          "text": "Google OAuth",
+          "id": "google-oauth"
+        },
+        {
+          "depth": 3,
+          "text": "digby-mcp (the platform MCP server)",
+          "id": "digby-mcp-the-platform-mcp-server"
+        },
+        {
+          "depth": 2,
+          "text": "Minimum viable configuration",
+          "id": "minimum-viable-configuration"
+        },
+        {
+          "depth": 2,
+          "text": "Checking your own instance",
+          "id": "checking-your-own-instance"
+        }
+      ]
+    },
+    {
+      "slug": "selfhost-brightdata",
+      "title": "Bright Data on a Self-Hosted Digby — the operator's own account, end to end",
+      "description": "Configure Bright Data on your own Self-Hosted instance: your own account and key, encrypted custody, what redaction does and does not cover, and exactly how search degrades when unset.",
+      "category": "Self-hosting & Digby Edge",
+      "source": "docs/SELFHOST_BRIGHTDATA_OPERATOR_GUIDE.md",
+      "filename": "selfhost-brightdata.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "The one rule",
+          "id": "the-one-rule"
+        },
+        {
+          "depth": 2,
+          "text": "Credential custody",
+          "id": "credential-custody"
+        },
+        {
+          "depth": 2,
+          "text": "Redaction — what is guaranteed, and what is not",
+          "id": "redaction--what-is-guaranteed-and-what-is-not"
+        },
+        {
+          "depth": 2,
+          "text": "Enabling it — and the restart question",
+          "id": "enabling-it--and-the-restart-question"
+        },
+        {
+          "depth": 2,
+          "text": "What happens with no credential — explicit, non-fatal, and never a lie",
+          "id": "what-happens-with-no-credential--explicit-non-fatal-and-never-a-lie"
+        },
+        {
+          "depth": 2,
+          "text": "Egress guards (applies to every fetch the key enables)",
+          "id": "egress-guards-applies-to-every-fetch-the-key-enables"
+        },
+        {
+          "depth": 2,
+          "text": "Cloud-default gate — and how to verify it yourself",
+          "id": "cloud-default-gate--and-how-to-verify-it-yourself"
+        },
+        {
+          "depth": 2,
+          "text": "Failure modes worth knowing before you debug",
+          "id": "failure-modes-worth-knowing-before-you-debug"
+        },
+        {
+          "depth": 2,
+          "text": "What this page does not cover",
+          "id": "what-this-page-does-not-cover"
         }
       ]
     },
@@ -475,6 +620,11 @@
           "id": "auth-model-per-user-pass-through--never-shared-key"
         },
         {
+          "depth": 3,
+          "text": "Why a scoped dgt… token, and not your JWT",
+          "id": "why-a-scoped-dgt-token-and-not-your-jwt"
+        },
+        {
           "depth": 2,
           "text": "Tools",
           "id": "tools"
@@ -498,6 +648,11 @@
           "depth": 3,
           "text": "Container",
           "id": "container"
+        },
+        {
+          "depth": 3,
+          "text": "Boundary — what this server is, and what it is not",
+          "id": "boundary--what-this-server-is-and-what-it-is-not"
         },
         {
           "depth": 2,

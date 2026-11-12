@@ -842,6 +842,9 @@ services:
     environment:
       - DIGBY_API_URL=${DIGBY_API_URL:-http://backend:4000}
       - NODE_OPTIONS=--max-old-space-size=512
+      - MCP_RATE_LIMIT_MAX=${MCP_RATE_LIMIT_MAX:-}
+      - MCP_RATE_LIMIT_PEER_MAX=${MCP_RATE_LIMIT_PEER_MAX:-}
+      - MCP_RATE_LIMIT_WINDOW_MS=${MCP_RATE_LIMIT_WINDOW_MS:-}
     networks:
       - digby-network
     restart: unless-stopped
