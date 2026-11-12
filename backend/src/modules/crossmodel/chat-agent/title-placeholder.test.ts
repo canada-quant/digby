@@ -31,4 +31,17 @@ describe('title-placeholder', () => {
     expect(isStaleChatTitle('InvestiGators Book Order', 'what is the book order?')).toBe(false);
     expect(isStaleChatTitle('New chat', 'the question')).toBe(false); // lowercase c — not the stock placeholder
   });
+
+  // Ticket 17fb04cd: a legitimate generated title that differs from the
+  // question only in case was treated as a local-fallback placeholder, so the
+  // run-end repair replaced it with the raw first message. The local fallback
+  // is a CASE-PRESERVED prefix, so these comparisons must be case-sensitive.
+  it('keeps a generated title that only capitalises the question', () => {
+    expect(isStaleChatTitle('Test Image Generator', 'test image generator')).toBe(false);
+    expect(isStaleChatTitle('Test Image Generator', 'test image generator please')).toBe(false);
+    expect(isStaleChatTitle('What Is The Capital Of France', 'what is the capital of france')).toBe(false);
+    // ...while the same-case fallback shape is still stale.
+    expect(isStaleChatTitle('test image generator', 'test image generator')).toBe(true);
+    expect(isStaleChatTitle('test image generator', 'test image generator please')).toBe(true);
+  });
 });

@@ -15,6 +15,13 @@ describe('isPlaceholderChatTitle (owner 2026-09-22: the sidebar kept the raw fir
     expect(isPlaceholderChatTitle('Latest AI Trends and Releases on X', MSG)).toBe(false);
     expect(isPlaceholderChatTitle('Missed CDW Equinox Conference Call Transcript', 'i missed an important conference call at 9am today')).toBe(false);
   });
+  // Ticket 17fb04cd: case-only overlap with the question is a real title, not
+  // the placeholder. Mirrors the server's case-sensitive fallback shape.
+  it('a title that only capitalises the question is not a placeholder', () => {
+    expect(isPlaceholderChatTitle('Test Image Generator', 'test image generator')).toBe(false);
+    expect(isPlaceholderChatTitle('What Is The Capital Of France', 'what is the capital of france')).toBe(false);
+    expect(isPlaceholderChatTitle('test image generator', 'test image generator')).toBe(true);
+  });
   it('without a first message only the stock shapes count', () => {
     expect(isPlaceholderChatTitle('Some Real Title', null)).toBe(false);
     expect(isPlaceholderChatTitle('New Conversation', null)).toBe(true);

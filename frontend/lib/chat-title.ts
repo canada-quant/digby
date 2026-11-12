@@ -19,11 +19,15 @@ export function isPlaceholderChatTitle(title: string | null | undefined, firstUs
   if (t.endsWith('…') || t.endsWith('...')) return true;
   const msg = String(firstUserMessage ?? '').replace(/\s+/g, ' ').trim();
   if (!msg) return false;
-  const tl = t.toLowerCase();
-  const ml = msg.toLowerCase();
-  if (tl === ml.slice(0, 60).trim()) return true;
-  if (t.length >= 20 && ml.includes(tl)) return true;
-  const head = ml.slice(0, 20);
-  if (head.length > 10 && tl.startsWith(head)) return true;
+  // Case sensitivity is load-bearing (ticket 17fb04cd): the server's local
+  // fallback is a case-preserving prefix of the message, so a case-insensitive
+  // comparison wrongly treats a legitimate title that merely capitalises the
+  // question ("Test Image Generator" vs "test image generator") as the
+  // placeholder. Mirrors isStaleChatTitle in
+  // backend/src/modules/crossmodel/chat-agent/title-placeholder.ts.
+  if (t === msg.slice(0, 60).trim()) return true;
+  if (t.length >= 20 && msg.startsWith(t)) return true;
+  const head = msg.slice(0, 20);
+  if (head.length > 10 && t.startsWith(head)) return true;
   return false;
 }

@@ -13,12 +13,17 @@ export function placeholderTitle(message: string): string {
 
 // Stale shapes worth repairing (legacy heuristics, audit p10 + ticket 26385762):
 // the frontend placeholder itself, any '…'-terminated truncation, the stock
-// placeholders, the raw question verbatim, a near-empty title, or any
-// ≥20-char substring of the question (local-fallback truncation patterns).
+// placeholders, the raw question verbatim, a near-empty title, or a
+// ≥20-char CASE-PRESERVED prefix of the question (the local-fallback shape).
+//
+// Case sensitivity is load-bearing (ticket 17fb04cd): the local fallback is
+// cleanQuestionForTitle(message).substring(0, 60), which preserves the
+// message's case. A case-insensitive `includes` also matched a legitimate
+// generated title that merely capitalised the question ("Test Image
+// Generator" vs "test image generator"), so the run-end repair treated the
+// good title as a placeholder and overwrote it with the raw question.
 export function isStaleChatTitle(title: string, message: string): boolean {
   const trimmedMsg = message.substring(0, 60).trim();
-  const titleLc = title.toLowerCase();
-  const msgLc = message.toLowerCase();
   return (
     title === placeholderTitle(message) ||
     title.endsWith('…') ||
@@ -26,7 +31,7 @@ export function isStaleChatTitle(title: string, message: string): boolean {
     title === 'New Chat' ||
     title === trimmedMsg ||
     title.length <= 3 ||
-    (title.length >= 20 && msgLc.includes(titleLc)) ||
-    (trimmedMsg.length > 10 && titleLc.startsWith(trimmedMsg.substring(0, 20).toLowerCase()))
+    (title.length >= 20 && trimmedMsg.startsWith(title)) ||
+    (trimmedMsg.length > 10 && title.startsWith(trimmedMsg.substring(0, 20)))
   );
 }

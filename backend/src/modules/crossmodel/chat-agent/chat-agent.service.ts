@@ -8738,7 +8738,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         if (!title) return;
         if (!isStaleChatTitle(title, message)) return;
         const newTitle = await moonshotIntegration.generateGhostTitle(message, assistantContent.substring(0, 300), ghostEndpoint.spec);
-        if (!newTitle || newTitle === 'New Conversation' || newTitle === 'New Chat' || newTitle === title) return;
+        if (!newTitle || newTitle === 'New Conversation' || newTitle === 'New Chat' || newTitle === title || isStaleChatTitle(newTitle, message)) return;
         const wrote = await prisma.crossModelChat.updateMany({ where: { id: chatId, userId, isSupervisor: false, title, ...titlePinGuard() }, data: { title: newTitle } })
           .catch((err: any) => { logger.warn(`chat-agent: ghost title repair write failed for chat ${chatId}: ${err?.message || err}`, { source: 'chat-agent' }); return null; });
         if (wrote && wrote.count > 0) {
@@ -8775,7 +8775,13 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
           const cleanQ = cleanQuestionForTitle(message);
           newTitle = cleanQ.length >= 4 ? cleanQ.substring(0, 60) : null;
         }
-        if (!newTitle || newTitle === title) return;
+        // Never replace a title with a value that is itself placeholder-shaped
+        // (ticket 17fb04cd): a failed title chain falls back to the raw
+        // question, so without this guard a good title misjudged as stale — or
+        // any model outage — could overwrite it with the original first
+        // message. The current title is already stale on this path, so
+        // standing down loses nothing.
+        if (!newTitle || newTitle === title || isStaleChatTitle(newTitle, message)) return;
         // Compare-and-swap write guard (PR #367 blocking review — the same
         // turn-1 double-writer race, other side): the where carries the STALE
         // title read above, so count===0 means another writer (the late
