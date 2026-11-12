@@ -261,9 +261,10 @@ interface SurfaceProps {
   onOpenChat: (chatId: string) => void;
   onRetry: () => void;
   onSyncWorkspace: () => void;
+  onProvisionWorkspace: () => void;
 }
 
-export function FrameworkSurface({ snapshot, loading, error, onOpenChat, onRetry, onSyncWorkspace }: SurfaceProps) {
+export function FrameworkSurface({ snapshot, loading, error, onOpenChat, onRetry, onSyncWorkspace, onProvisionWorkspace }: SurfaceProps) {
   if (loading) {
     return (
       <div className="flex items-center justify-center py-16 text-muted-foreground" aria-busy="true">
@@ -331,7 +332,14 @@ export function FrameworkSurface({ snapshot, loading, error, onOpenChat, onRetry
                 {workspace.defaultBranch ? <code className="rounded bg-muted px-1">{workspace.defaultBranch}</code> : null}
               </span>
             )}
-            {workspace && !workspace.provisioned && <span className="text-amber-600 dark:text-amber-400">workspace not provisioned</span>}
+            {workspace && !workspace.provisioned && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="text-amber-600 dark:text-amber-400">workspace not provisioned</span>
+                <Button variant="outline" size="sm" className="h-7" onClick={onProvisionWorkspace}>
+                  <RefreshCw className="mr-1.5 size-3.5" /> Provision workspace
+                </Button>
+              </span>
+            )}
             <span className="inline-flex items-center gap-1">
               <FileCode2 className="size-3.5" />
               <a href={BACKLOG.url} target="_blank" rel="noreferrer" className="underline decoration-dotted underline-offset-2 hover:text-foreground">
@@ -539,6 +547,21 @@ export function FrameworkTab() {
     router.push(`/crossmodel?chatId=${encodeURIComponent(chatId)}`);
   }, [router]);
 
+  const provisionWorkspace = useCallback(async () => {
+    if (!snap?.project || !snap.workspace) return;
+    try {
+      await projectsApi.configureWorkspace(snap.project.id, {
+        repoUrl: snap.workspace.repoUrl ?? undefined,
+        provider: (snap.workspace.provider as 'github' | 'git' | 'local' | null) ?? undefined,
+        defaultBranch: snap.workspace.defaultBranch || undefined,
+      });
+      toast.success('Workspace provisioned');
+      void load();
+    } catch (e: any) {
+      toast.error(e?.response?.data?.error || 'Workspace provisioning failed');
+    }
+  }, [snap?.project, snap?.workspace, load]);
+
   const syncWorkspace = useCallback(async () => {
     if (!snap?.project) return;
     try {
@@ -558,6 +581,7 @@ export function FrameworkTab() {
       onOpenChat={openChat}
       onRetry={() => void load()}
       onSyncWorkspace={() => void syncWorkspace()}
+      onProvisionWorkspace={() => void provisionWorkspace()}
     />
   );
 }

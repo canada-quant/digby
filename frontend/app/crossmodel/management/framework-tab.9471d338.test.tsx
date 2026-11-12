@@ -123,6 +123,7 @@ const renderSurface = (over: { snapshot?: any; loading?: boolean; error?: string
       onOpenChat: () => {},
       onRetry: () => {},
       onSyncWorkspace: () => {},
+      onProvisionWorkspace: () => {},
     }),
   );
 
@@ -219,17 +220,19 @@ describe('FrameworkSurface — rendered states', () => {
 });
 
 describe('FrameworkSurface — hardening pins (no user-project affordances)', () => {
-  it('the only project-API calls the surface makes are reads + knowledge sync', () => {
+  it('the only project-API calls are reads + workspace provisioning + knowledge sync', () => {
     // Extract every projectsApi.<method>( reference in the tab file; the set
     // must be exactly the read surface + sync (a rename/delete/archive/share
     // affordance would have to call something else).
     const calls = [...TAB.matchAll(/projectsApi\.([a-zA-Z]+)\(/g)].map((m) => m[1]);
-    expect([...new Set(calls)].sort()).toEqual(['getWorkspace', 'list', 'sessions', 'syncWorkspace']);
+    expect([...new Set(calls)].sort()).toEqual(['configureWorkspace', 'getWorkspace', 'list', 'sessions', 'syncWorkspace']);
   });
 
   it('the only write affordance offered in the UI is the knowledge sync button', () => {
     expect(TAB).toContain('Sync knowledge');
     expect(TAB).toContain('onSyncWorkspace');
+    expect(TAB).toContain('Provision workspace');
+    expect(TAB).toContain('onProvisionWorkspace');
   });
 
   it('states its hardened contract in the UI copy', () => {
