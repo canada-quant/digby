@@ -8,8 +8,10 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
+  autoMergeAction,
   canonicalJson,
   checkVerdictFor,
   classifyFiles,
@@ -17,6 +19,7 @@ import {
   evaluate,
   globToRegExp,
   matchesAnyPath,
+  mayMutate,
   parseAttestations,
   sha256,
   summarise,
@@ -567,4 +570,69 @@ test('nextAction: a red required check sends the item to repair, not merge', () 
   const act = nextAction({ kind: 'pr', item, checks, attestation: { verdict: 'pass' }, policy: POLICY });
   assert.equal(act.action, 'repair');
   assert.ok(act.reason.startsWith('ci_not_green'));
+});
+
+// REGRESSION (adversarial review, 2026-11-11): native auto-merge is a STANDING
+// instruction — GitHub merges when the required checks go green without re-consulting
+// the gate. The gate used to merely decline to re-arm on a BLOCK, so an auto-merge armed
+// by an earlier PASS survived a later blocked commit and would have merged it on the four
+// ci.yml checks alone (the attestation is not a required context). Every non-pass verdict
+// must map to an ACTIVE 'disable'. This test fails if anyone reintroduces "do nothing".
+test('REGRESSION: every non-pass verdict ACTIVELY disarms native auto-merge', () => {
+  assert.equal(autoMergeAction({ eligible_for_auto_merge: true }), 'enable');
+  assert.equal(autoMergeAction({ eligible_for_auto_merge: false }), 'disable');
+  // The dangerous shape: a blocked verdict must never read as "leave it alone".
+  assert.equal(autoMergeAction({ decision: 'block', eligible_for_auto_merge: false }), 'disable');
+  assert.equal(autoMergeAction({ decision: 'pass', eligible_for_auto_merge: false }), 'disable');
+  // A malformed/undefined verdict must fail CLOSED (disarm), never open.
+  assert.equal(autoMergeAction(undefined), 'disable');
+  assert.equal(autoMergeAction({}), 'disable');
+});
+
+// REGRESSION (adversarial review round 3): a legacy PR must never be WRITTEN to, on ANY
+// write path. The rule used to live only in some call sites, so publishCheck stamped an
+// attestation check onto PRs 13/15-20 on every gate event (verified: all seven carried
+// one) while the doc promised they were "never mutated". mayMutate is now the single
+// predicate; this test pins the decision.
+test('REGRESSION: mayMutate refuses every write to a legacy PR', () => {
+  assert.equal(mayMutate({ evidence: { legacy: true } }), false);
+  assert.equal(mayMutate({ evidence: { legacy: true }, eligible_for_auto_merge: true }), false);
+  assert.equal(mayMutate({ evidence: {} }), true);
+  assert.equal(mayMutate({}), true);
+  assert.equal(mayMutate(undefined), true);
+});
+
+// REGRESSION (adversarial review round 3): moving a rule into a pure function pins the
+// DECISION, not the WIRING — deleting the caller's guard left all tests green. This reads
+// the caller's own source and fails if any write path stops consulting the predicate.
+// It is deliberately a source assertion: there is no way to unit-test the wiring of a
+// top-level script that runs main() on import, and a missing guard is exactly the defect.
+test('REGRESSION: every write path in gate-run.mjs consults mayMutate BEFORE writing', () => {
+  const src = readFileSync(new URL('../../scripts/maintainer/gate-run.mjs', import.meta.url), 'utf8');
+  const fnBody = (name) => {
+    const start = src.indexOf(`async function ${name}(`);
+    assert.ok(start !== -1, `${name} not found`);
+    const next = src.indexOf('\nasync function ', start + 1);
+    return src.slice(start, next === -1 ? src.length : next);
+  };
+  // Strip comments so a mention in prose cannot satisfy the assertion — review round 4
+  // showed `// mayMutate(result) would go here` passed the naive regex.
+  const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+  for (const fn of ['publishCheck', 'reconcileLabels', 'enableAutoMerge', 'mergeAtHead']) {
+    const code = stripComments(fnBody(fn));
+    const guardAt = code.search(/mayMutate\s*\(|action\s*===\s*'skip'/);
+    assert.ok(
+      guardAt !== -1,
+      `${fn} must consult mayMutate() (a legacy PR must never be mutated) — a comment does not count`,
+    );
+    // ORDERING: the guard must precede the first write. Review round 4 showed that moving
+    // the real guard below the POST still passed, which is the defect wearing a fix.
+    const firstWriteAt = code.search(/\bapi\s*\(|check-runs/);
+    if (firstWriteAt !== -1) {
+      assert.ok(
+        guardAt < firstWriteAt,
+        `${fn} must check mayMutate() BEFORE its first write (guard at ${guardAt}, write at ${firstWriteAt})`,
+      );
+    }
+  }
 });

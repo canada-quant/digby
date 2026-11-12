@@ -454,7 +454,43 @@ export function evaluate({ pr, checks = [], comments = [], files = [], policy, n
   };
 }
 
-/** Markdown summary for a check run or a PR comment. */
+/**
+ * What to do with GitHub's native auto-merge for this verdict: 'enable', 'disable' or
+ * 'skip'.
+ *
+ * WHY A PURE FUNCTION. Native auto-merge is a STANDING instruction: once armed, GitHub
+ * merges as soon as the required checks are green, without re-consulting this gate. So
+ * "do nothing" on a BLOCK is a defect — an auto-merge armed by an earlier PASS would
+ * survive a later commit the gate rejected and merge it on the four ci.yml checks alone
+ * (the attestation is not a required context; see docs/AUTONOMOUS_MAINTAINER.md §6).
+ * Every non-pass verdict must therefore map to an ACTIVE disarm, and this function is
+ * the single place that decision is made so the behaviour is testable without a network.
+ *
+ * 'skip' is reserved for a LEGACY pull request (policy.attestation.legacy_prs): those
+ * predate the gate and their own wave rule governs them, so the pipeline must not write
+ * to them at all — including disarming an auto-merge a human armed. Keeping this here
+ * (rather than only in the caller) means the "never mutate a legacy PR" rule is covered
+ * by the same test as the disarm rule.
+ */
+export function autoMergeAction(result) {
+  if (result && result.evidence && result.evidence.legacy) return 'skip';
+  return result && result.eligible_for_auto_merge ? 'enable' : 'disable';
+}
+
+/**
+ * May this pipeline WRITE to the pull request at all (check run, label, auto-merge)?
+ *
+ * A LEGACY pull request (policy.attestation.legacy_prs) predates the gate and its own wave
+ * rule governs it, so the answer is no — for every write path, not just auto-merge. This
+ * exists as ONE predicate because the rule was previously enforced in some call sites and
+ * not others: `publishCheck` stamped an attestation check onto PRs 13/15-20 on every gate
+ * event (verified: all seven carried one) while the doc promised they were "never mutated".
+ * A single predicate with a test is what keeps the promise true.
+ */
+export function mayMutate(result) {
+  return !(result && result.evidence && result.evidence.legacy);
+}
+
 export function summarise(result) {
   const lines = [];
   lines.push(`**${result.decision === 'pass' ? 'PASS' : 'BLOCK'}** — exact-head gate for \`${result.evidence.head_sha}\``);

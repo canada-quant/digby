@@ -1,0 +1,196 @@
+// Behavioural tests for the workflow_run PR-REsolution fallback in gate-run.mjs.
+//
+// WHY THIS FILE EXISTS (review finding B1, PR #23): §14 of
+// docs/AUTONOMOUS_MAINTAINER.md claimed the `workflow_run` PR-resolution fallback
+// "is unit-exercised and … was verified against a stubbed transport", but no
+// committed test referenced resolvePrNumber / prNumberForHeadSha / readEventHeadSha
+// / readEventPr — the only evidence was an ad-hoc repro pasted into a commit
+// message. This file is that missing test.
+//
+// They are BEHAVIOURAL: the transport is stubbed at global fetch (the single
+// egress point of gh.mjs `api()`), so the real envelope-shaping code runs.
+//
+// FAIL-FIRST: reverting the `.body` destructure in prNumberForHeadSha
+//   const { body } = await api(...)   ->   const body = await api(...)
+// makes `body` the ENVELOPE {status, body, headers}; Array.isArray() is then
+// false, the resolver returns null forever, and every case below that expects a
+// resolved number fails while the ambiguity cases still pass. That is exactly the
+// MAJOR-1 defect this pins: a dead resolver that would have exited 2 on every
+// CI-completed run.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { resolvePrNumber } from '../../scripts/maintainer/gate-run.mjs';
+
+const REPO = 'canada-quant/digby';
+const SHA = '7ad5b2c8c2d59fda19a37fdf071959254f3c71bd';
+const PR = 23;
+
+const ENV_KEYS = ['PR_NUMBER', 'GATE_HEAD_SHA', 'GITHUB_EVENT_PATH', 'GITHUB_REPOSITORY', 'GITHUB_TOKEN'];
+
+/** Run `fn` with a patched process.env, restoring every key afterwards. */
+async function withEnv(patch, fn) {
+  const saved = new Map(ENV_KEYS.map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+/** Write an event payload to a temp file and return its path. */
+function eventFile(payload) {
+  const dir = mkdtempSync(join(tmpdir(), 'maint-event-'));
+  const path = join(dir, 'event.json');
+  writeFileSync(path, JSON.stringify(payload), 'utf8');
+  return path;
+}
+
+/**
+ * Stub the ONE egress point: `api()` in gh.mjs calls global fetch and re-shapes the
+ * Response into the {status, body, headers} envelope. Stubbing fetch (not api)
+ * keeps that shaping code in the test, which is where MAJOR-1 lived.
+ */
+async function withFetchStub(routes, fn) {
+  const real = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    calls.push({ url: u, method: (init && init.method) || 'GET' });
+    for (const [match, handler] of routes) {
+      if (u.includes(match)) {
+        const { status = 200, json } = handler;
+        return new Response(JSON.stringify(json), {
+          status,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+    }
+    throw new Error(`unstubbed fetch: ${u}`);
+  };
+  try {
+    return await fn(calls);
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+const baseEnv = {
+  PR_NUMBER: undefined,
+  GATE_HEAD_SHA: undefined,
+  GITHUB_REPOSITORY: REPO,
+  GITHUB_TOKEN: 'stub-token',
+};
+
+test('workflow_run with an EMPTY pull_requests array (fork shape) resolves via the sha fallback', async () => {
+  // THE regression: fork heads carry workflow_run.pull_requests = []. Without the
+  // sha fallback every CI-completed run died before evaluating anything.
+  const ev = eventFile({
+    workflow_run: { head_sha: SHA, pull_requests: [] },
+  });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub(
+      [[`/commits/${SHA}/pulls`, { json: [{ number: PR, state: 'open' }] }]],
+      async (calls) => {
+        assert.equal(await resolvePrNumber(), PR);
+        assert.equal(calls.length, 1);
+        assert.ok(calls[0].url.endsWith(`/repos/${REPO}/commits/${SHA}/pulls`));
+      },
+    );
+  });
+});
+
+test('workflow_run pull_requests[0] is used and NO network call is made', async () => {
+  const ev = eventFile({ workflow_run: { head_sha: SHA, pull_requests: [{ number: PR }] } });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub([], async (calls) => {
+      assert.equal(await resolvePrNumber(), PR);
+      assert.equal(calls.length, 0, 'an unambiguous payload must not hit the network');
+    });
+  });
+});
+
+test('workflow_run with TWO OPEN pull_requests on one head does NOT take [0] blindly', async () => {
+  // Two OPEN PRs can share a head sha (one against main, one against a batch
+  // branch). Picking [0] could gate/label/disarm the WRONG pull request.
+  //
+  // `state: 'open'` on BOTH is load-bearing, not decoration: without it the
+  // resolver's open-filter empties the list and the throw comes from the EMPTY
+  // path, so `open.length === 1` could be mutated to `>= 1` (the blind [0] pick)
+  // with every test still green. Caught by an independent review, which ran that
+  // exact mutation against the committed suite. With state present, the list stays
+  // length 2 and only an explicit ambiguity check can throw.
+  const ev = eventFile({
+    workflow_run: {
+      head_sha: SHA,
+      pull_requests: [{ number: 11, state: 'open' }, { number: 12, state: 'open' }],
+    },
+  });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub(
+      [[`/commits/${SHA}/pulls`, { json: [{ number: 11, state: 'open' }, { number: 12, state: 'open' }] }]],
+      async () => {
+        await assert.rejects(resolvePrNumber, /could not resolve a pull request/);
+      },
+    );
+  });
+});
+
+test('a pull_request event resolves from pull_request.number with no network call', async () => {
+  const ev = eventFile({ pull_request: { number: PR, head: { sha: SHA } } });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub([], async (calls) => {
+      assert.equal(await resolvePrNumber(), PR);
+      assert.equal(calls.length, 0);
+    });
+  });
+});
+
+test('PR_NUMBER in the environment wins over any event payload', async () => {
+  await withEnv({ ...baseEnv, PR_NUMBER: String(PR), GITHUB_EVENT_PATH: undefined }, async () => {
+    await withFetchStub([], async (calls) => {
+      assert.equal(await resolvePrNumber(), PR);
+      assert.equal(calls.length, 0);
+    });
+  });
+});
+
+test('the sha lookup ignores CLOSED pull requests and throws when none is open', async () => {
+  const ev = eventFile({ workflow_run: { head_sha: SHA, pull_requests: [] } });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub(
+      [[`/commits/${SHA}/pulls`, { json: [{ number: 19, state: 'closed' }, { number: 20, state: 'closed' }] }]],
+      async () => {
+        await assert.rejects(resolvePrNumber, /could not resolve a pull request/);
+      },
+    );
+  });
+});
+
+test('a 404 from the sha endpoint throws loudly instead of gating something else', async () => {
+  const ev = eventFile({ workflow_run: { head_sha: SHA, pull_requests: [] } });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub([[`/commits/${SHA}/pulls`, { status: 404, json: { message: 'Not Found' } }]], async () => {
+      await assert.rejects(resolvePrNumber, /could not resolve a pull request/);
+    });
+  });
+});
+
+test('an unreadable event file falls through to a loud error, never a silent pass', async () => {
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: join(tmpdir(), 'definitely-not-here.json') }, async () => {
+    await withFetchStub([], async () => {
+      await assert.rejects(resolvePrNumber, /could not resolve a pull request/);
+    });
+  });
+});

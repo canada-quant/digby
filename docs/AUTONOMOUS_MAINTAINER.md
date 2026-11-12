@@ -23,8 +23,8 @@ exact commit, and they cannot be satisfied by who you are.
 | Policy | `.github/maintainer/policy.json` | One machine-readable file: required checks, security-sensitive paths, priorities, attestation rules. Changing the rules is a reviewable diff. |
 | Gate logic | `.github/maintainer/gate.mjs` | Pure decision function. No network, no checkout. Deterministic: same inputs ⇒ same verdict. |
 | Intake logic | `.github/maintainer/intake.mjs` | Pure triage: priority, labels, route, and the next action for the lane. |
-| Gate self-test | `.github/maintainer/gate.test.mjs` | `node --test` — 34 behavioural tests pinning how the gate *fails*. The gate must be green to be trusted. |
-| Gate workflow | `.github/workflows/maintainer-gate.yml` | Runs the gate on every PR event and publishes the required check. |
+| Gate self-test | `.github/maintainer/*.test.mjs` | `node --test` — 59 behavioural tests pinning how the gate *fails*: 51 gate-logic tests in `gate.test.mjs` and 8 PR-resolution tests in `gate-run.test.mjs`. The gate must be green to be trusted. |
+| Gate workflow | `.github/workflows/maintainer-gate.yml` | Runs the gate on every PR event, on every PR comment, and on `workflow_run` completion of `ci.yml`; publishes the `gate` + attestation checks (published, not branch-protection-required — see §6). |
 | Intake workflow | `.github/workflows/maintainer-intake.yml` | Triages a new issue/PR once, deterministically, with an evidence comment. |
 | Post-merge workflow | `.github/workflows/maintainer-postmerge.yml` | Verifies the *merge result*: required checks on the merge commit, and (opt-in) the dogfood revision. |
 | Lane scripts | `scripts/maintainer/*.mjs` | What the recurring lane runs: `gate-run`, `attest`, `postmerge`, `revert`. |
@@ -247,7 +247,12 @@ Three properties worth stating plainly:
    if the branch moved between evaluation and merge.
 2. **A new commit resets everything.** `synchronize` re-triggers the gate, the old
    attestation now names a different head, and auto-merge is re-evaluated. There is no
-   "approved once".
+   "approved once". This is enforced actively, not by convention: GitHub's native
+   auto-merge is a *standing instruction* that merges as soon as the required checks are
+   green without re-consulting this gate, so a PASS armed on one head would otherwise
+   survive a later commit the gate BLOCKS. Every non-pass verdict therefore calls
+   `disablePullRequestAutoMerge` (`gate-run.mjs → disableAutoMerge`) and disarms it,
+   not merely declines to re-arm it.
 3. **Auto-merge is enabled, not performed.** The gate turns on GitHub's native
    auto-merge after a PASS; GitHub waits for the required checks. The lane never holds
    a token that merges on a timer, and a red required check cancels the merge
@@ -277,32 +282,62 @@ migration artifact, not a standing category.
 
 ### Branch protection
 
-`main` is protected with (configured and read back in § 5 of the PR that introduced
-this pipeline; the state is verifiable with the command below):
+`main` is protected with (configured and read back; the state is verifiable with the
+command below):
 
-- the four `ci.yml` checks **required**, with `strict` on (the branch must be up to
-  date with `main` before merging),
-- `maintainer · exact-head attestation` **required** — the gate's own check,
-- **1 approving review**, dismiss-stale-reviews on, require-last-push-approval on,
-- `enforce_admins: true`, no force pushes, no deletions, no branch deletion.
+- the four `ci.yml` checks **required**, with `strict` **off** (`false`).
+  **`strict:false` means nothing proves the head is current.** Do not read a currency
+  guarantee into the gate: `gate.mjs` contains no ahead/behind or mergeable-state logic
+  at all (`grep -nE 'behind|ahead|mergeable_state|compare' .github/maintainer/gate.mjs`
+  → no matches). Its only base test is `base_not_default_branch`, and `check_stale`
+  means "a check of this name exists on a *different* commit", not "the branch is behind
+  main". **Known gap:** a PR whose four checks ran against an older base can merge. The
+  fix is to turn `strict` on (safe, and recommended); until then this is an accepted,
+  documented gap — not a guarantee.
+- **no required approving review** (`required_pull_request_reviews: null`) — the
+  independent-review requirement is enforced by the *gate* from a machine-verifiable
+  attestation on the exact head, not by GitHub's review counter, which a same-account
+  lane cannot satisfy on its own PR.
+- `maintainer · exact-head attestation` is **published but NOT in `required_status_checks`**,
+  and the reason is ordinary: **a required check that reports `failure` blocks every
+  merge.** The gate blocks whenever CI is in progress or no attestation exists
+  (`check_not_green:*=in_progress`, `attestation_missing_for_head` — check run
+  `130757394556` on `daee15bf`), which is the normal state of a PR before review. So
+  requiring it blocked `main` for every principal including the owner
+  (`enforce_admins: true`) until it was removed. There is no GitHub-mechanism mystery
+  here; a required check simply has to be able to report success, and this one cannot
+  before a review exists.
+- `enforce_admins: true`, no force pushes, no deletions.
 
 ```bash
 gh api repos/OWNER/REPO/branches/main/protection \
-  --jq '{checks:.required_status_checks, reviews:.required_pull_request_reviews}'
+  --jq '{checks:.required_status_checks, reviews:.required_pull_request_reviews, admins:.enforce_admins}'
 gh api repos/OWNER/REPO --jq '{allow_auto_merge, allow_squash_merge, delete_branch_on_merge}'
 ```
 
 Changing the required-check list is therefore a change to a protected branch's
 configuration, not to a workflow — and is recorded in the organisation audit log.
 
-**Break-glass (deliberate, documented, and narrow).** Requiring the gate's own check
-means a broken gate blocks every merge, including the PR that fixes the gate. The
-escape hatch is: an admin temporarily removes `maintainer · exact-head attestation`
-from the required list, merges the gate fix through the four CI checks plus a manual
-review, then **restores it in the same sitting** and records both actions. This is
-strictly worse than a passing gate and is never used to land a feature — if you find
-yourself reaching for it twice for the same reason, the gate is misdesigned and the
-gate is what needs reviewing.
+**Known gap: the attestation is not branch-protection-enforceable.** Because the
+attestation check legitimately fails until a review exists, it cannot be a required
+context without deadlocking every PR. Until it is enforced structurally, a principal who
+ignores the gate could merge after the four `ci.yml` checks alone. The way to close it is
+**not** to require a check that must fail first: it is to publish, from a PR-anchored
+`pull_request` workflow running trusted default-branch logic, a check whose *passing*
+state is "CI green AND attestation valid" — one check that can be required because it
+has a reachable success path. A GitHub App token is the alternative (a PAT cannot publish
+check runs: `403 You must authenticate via a GitHub App`). Both are recorded as open work
+in §14, not as done.
+
+**Break-glass (deliberate, documented, and narrow).** The attestation is not a required
+check today, so a broken gate does not block merges through the four CI checks and
+break-glass is unnecessary. If a required gate check is added later, a broken gate would
+block every merge including the PR that fixes it; the escape hatch is then: an admin
+temporarily removes that one context, merges the gate fix through the four CI checks plus
+a manual review, then **restores it in the same sitting** and records both actions, and
+§12.2 is updated rather than left falsified. This is strictly worse than a passing gate
+and is never used to land a feature — if you find yourself reaching for it twice for the
+same reason, the gate is misdesigned and the gate is what needs reviewing.
 
 ---
 
@@ -516,7 +551,16 @@ The check run is the primary artifact because it is **immutable per head** and
 ## 12. Non-negotiables
 
 1. `main` is never force-pushed and its history is never rewritten.
-2. No required check is ever removed to make a merge possible.
+2. No required check is ever removed to make a **feature** merge possible. The one
+   permitted removal is of a check that **deadlocks every merge** because it can only
+   pass after the very review it gates — and even then it is a deliberate, recorded
+   configuration change, announced in the runbook, never a quiet step taken to land a
+   specific PR. This happened once, during activation: `maintainer · exact-head
+   attestation` was briefly required, blocked all merges (it reports `failure` until an
+   attestation exists), and was removed. The organisation audit log shows
+   `required_status_check.create` ×5 and a later `required_status_check.destroy` by
+   `example-org`; both are visible above board and neither is a pattern to repeat. If you
+   find yourself removing a required check more than once, the gate is misdesigned.
 3. No attestation is ever hand-edited.
 4. No secret is added to this repository — the pipeline uses the ephemeral
    `GITHUB_TOKEN` only.
@@ -540,3 +584,46 @@ GITHUB_TOKEN=… GITHUB_REPOSITORY=owner/repo PR_NUMBER=42 \
 # what would intake decide for this issue body?
 node -e "import('./.github/maintainer/intake.mjs').then(m=>console.log(m.triageIssue({title:'…',body:'…'}, require('./.github/maintainer/policy.json'))))"
 ```
+---
+
+## 14. Activation record
+
+What is **ACTIVE** on this repository, as opposed to merely implemented in the tree.
+Every row was read back from the GitHub API, not assumed from the code:
+
+| Piece | State | Evidence |
+| --- | --- | --- |
+| `ci.yml` four checks, unchanged | ACTIVE, and the four are **required** on `main` | `required_status_checks.contexts` = the four contexts |
+| `maintainer · exact-head attestation` check | **PUBLISHED, NOT required** | `required_status_checks.contexts` does not list it; see §6 "Known gap" for why it cannot be, and what would fix it |
+| Gate workflow (`pull_request_target`) | **ACTIVE but never PASSES on an organic PR event** — see caveat | at `be6da94`: `pull_request_target` 10 runs — **0 success** / 5 failure / 4 cancelled; `issue_comment` 1 — 0 success / 1 failure; `workflow_dispatch` 9 — 9 success. Integers drift as runs accrue; the durable fact is **0 success on any organic PR event**, and every PASS so far came from a manual dispatch |
+| `workflow_run` (CI-completed) re-trigger | **WIRED, 0 production runs — NOT yet proven live** | the trigger added by this PR has never fired (`workflow_run` run count: 0), and it activates only once this merges to the default branch. Do not read it as working until a real run is observed. Its **PR-resolution fallback is unit-exercised** by `.github/maintainer/gate-run.test.mjs` — 8 behavioural tests that stub the transport (`globalThis.fetch`, the single egress of `api()`) and cover the fork shape (`workflow_run.pull_requests: []` → sha lookup), the unambiguous `[0]` payload, the two-PR ambiguity that must throw rather than pick, closed-only results, and a 404. One is **fail-first**: reverting the `.body` destructure in `prNumberForHeadSha` (the MAJOR-1 dead-resolver defect) takes that test from pass to fail, so the coverage is not decorative |
+| Intake workflow | ACTIVE — one `triage` check per opened issue/PR | check `130757216598` on `daee15bf` |
+| Post-merge workflow | ACTIVE — verifies the merge result on every push to `main` | run `43089400448` on `3e86b632`: `verdict=verified`, `ci.ok=true` over all four checks, artifact `13888069194` |
+| Auto-merge (repo setting) | ACTIVE | `allow_auto_merge: true`; enabled per PR only after a PASS |
+| Dogfood deploy leg | **NOT ACTIVE — `configured: false`** | `DOGFOOD_HEALTH_URL` unset; the leg reports `ok: null`, which is **not** a pass |
+| Pull requests that predate the gate | exempt by number, never mutated | `policy.json → legacy_prs` |
+
+### Known environment constraints
+
+- **A personal access token cannot publish check runs.** `POST /repos/{o}/{r}/check-runs`
+  answers `403 You must authenticate via a GitHub App.` Check-run creation is a
+  GitHub-App capability; inside Actions the ephemeral `GITHUB_TOKEN` has it
+  (`permissions: checks: write`), a PAT does not. A lane therefore cannot publish a
+  verdict from its own shell — it must let the workflow publish it, or accept the
+  local dry run's `published: false` result, which is reported explicitly rather
+  than silently.
+- **The attestation check reports `failure` until an attestation exists** (see §6), which
+  is why it cannot be a required context: a required check that must fail before review
+  deadlocks every merge. Check `130757394556` on `daee15bf` is the worked example —
+  `conclusion: failure`, title `BLOCK — 5 reason(s)`, reasons `check_not_green:*=in_progress`
+  plus `attestation_missing_for_head`. **Do not** explain this by a GitHub
+  `pull_request_target` counting rule: an earlier draft did, citing
+  `GET /commits/<sha>/status`, and that read was refuted as non-discriminating — it
+  returns `{"state":"pending","total_count":0}` for *every* commit in this repo, including
+  `3e86b632` and `95361f28`, which met their required checks and merged. `/status` reads
+  legacy commit statuses (none are written here); check runs live at `/check-runs`.
+  The gap-closer is a single PR-anchored check whose passing state means "CI green AND
+  attestation valid" — a check with a *reachable success path* can be required.
+- **`DOGFOOD_HEALTH_URL` is unset**, so the dogfood leg reports
+  `configured: false`. That is not a pass; it is an honest "not configured". Set the
+  repository *variable* (no credential involved) to activate it.
