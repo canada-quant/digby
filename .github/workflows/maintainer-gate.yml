@@ -59,9 +59,38 @@ on:
         required: true
         type: string
 
-# Least privilege: the gate writes ONLY checks, labels and (on PASS) auto-merge.
+# Least privilege for a gate — with ONE deliberate widening.
+#
+#   contents: write is REQUIRED for the auto-merge arming step, and read is not
+#   enough. The GraphQL mutations enablePullRequestAutoMerge /
+#   disablePullRequestAutoMerge are merge-class operations; a GITHUB_TOKEN with
+#   only `contents: read` answers them 403 "Resource not accessible by
+#   integration".
+#
+#   Observed live, both directions:
+#     - gate run 43167467546 (workflow_dispatch): decision "pass",
+#       eligible_for_auto_merge true — and the ENABLE mutation answered that
+#       same 403. A passing head that cannot be armed is the direct evidence
+#       that the workflow permission, not the repo setting, was the blocker
+#       (allow_auto_merge was already true).
+#     - gate run 43168554157 (pull_request_target, PR #30's head): verdict
+#       BLOCK with five reasons (four check_not_green:*=in_progress plus
+#       attestation_missing_for_head — CI was still running) and the DISARM
+#       mutation answered 403. The follow-up state read confirmed the PR was
+#       not armed, so no harm resulted — but the disarm CAPABILITY was absent.
+#
+#   Risk accepted: this workflow never checks out the pull request and only
+#   executes the reviewed gate scripts from the default branch (see the
+#   pull_request_target note above), so the widened token is reachable only by
+#   trusted, gate-reviewed code. The same permission also empowers
+#   mergeAtHead (PUT /pulls/{n}/merge) in that trusted script; the workflow
+#   passes only --enable-auto-merge today, and any change to that flag line is
+#   itself a workflow diff this same gate reviews. The fail-first test
+#   `.github/maintainer/gate-workflow.test.mjs` pins this block — and that no
+#   job-scoped block narrows it — so a future "least privilege" cleanup cannot
+#   silently re-break arming.
 permissions:
-  contents: read
+  contents: write
   checks: write
   pull-requests: write
   issues: write

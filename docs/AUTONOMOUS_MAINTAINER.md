@@ -485,10 +485,14 @@ summary says so. **That is not a pass.** It is an honest "not configured", and i
 visible in the artifact.
 
 The dogfood target is the Self-Hosted lab instance managed by the established
-`examplegatewaynode` runbook (see `docs/SELFHOST_BRIGHTDATA_ACCEPTANCE_AND_RENAME_2026-11-10.md`
-for the lab's shape). It is **never** Cloud production `digby.ai`, and never the
-sealed evidence host. Deployment identifiers are not committed here: the lane reads
-them from its own environment.
+`examplegatewaynode` runbook (⚠ DANGLING REFERENCE 2026-11-12: the companion page
+`docs/SELFHOST_BRIGHTDATA_ACCEPTANCE_AND_RENAME_2026-11-10.md` it cites does not
+exist anywhere in the repository's history — no commit ever added or deleted it —
+so this is a pointer to a document that never landed, not a recent prune; the
+surviving operator material is `docs/SELFHOST_BRIGHTDATA_OPERATOR_GUIDE.md`). It
+is **never** Cloud production `digby.ai`, and never the sealed evidence host.
+Deployment identifiers are not committed here: the lane reads them from its own
+environment.
 
 ### Rollback
 
@@ -612,6 +616,19 @@ Every row was read back from the GitHub API, not assumed from the code:
   verdict from its own shell — it must let the workflow publish it, or accept the
   local dry run's `published: false` result, which is reported explicitly rather
   than silently.
+- **Auto-merge arming needs `contents: write`, and read is not enough.** The GraphQL
+  mutations `enablePullRequestAutoMerge` / `disablePullRequestAutoMerge` are
+  merge-class operations. A gate `GITHUB_TOKEN` with only `contents: read` answers
+  them `403 Resource not accessible by integration` — observed live on both
+  directions: the ENABLE mutation failing on a passing, eligible head (gate run
+  43167467546, decision "pass" / `eligible_for_auto_merge: true`), and the DISARM
+  mutation failing on a blocked head (gate run 43168554157, PR #30's head — verdict
+  BLOCK with five reasons: four `check_not_green:*=in_progress` while CI was still
+  running, plus `attestation_missing_for_head`). The workflow therefore grants
+  `contents: write` (see the comment on the `permissions:` block), and
+  `.github/maintainer/gate-workflow.test.mjs` pins the block so a future
+  least-privilege cleanup cannot silently re-break arming. The repo-level
+  `allow_auto_merge` setting was already `true`; that alone was never the blocker.
 - **The attestation check reports `failure` until an attestation exists** (see §6), which
   is why it cannot be a required context: a required check that must fail before review
   deadlocks every merge. Check `130757394556` on `daee15bf` is the worked example —

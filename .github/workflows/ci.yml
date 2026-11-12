@@ -116,6 +116,25 @@ jobs:
       - name: Docker image build (deploy shape)
         run: docker build -t digby-mcp:ci .
 
+  maintainer:
+    # The maintainer's own pin suite. Runs on PR heads here (and on every push
+    # to main) so that a workflow/permissions regression is visible on the PR
+    # itself before merge, not only when the gate next self-tests on main.
+    # Same invocation as the gate's "Gate self-test" step. NOTE: this check is
+    # ADVISORY until it is added to the branch-protection required contexts —
+    # a red pin suite alone does not block a merge; it is meant to be seen
+    # (and gated on) by the review that reads the PR.
+    name: maintainer · gate pin suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Run the maintainer pin suite
+        run: node --test .github/maintainer/
+
   frontend:
     name: frontend · typecheck + lint + test + build
     runs-on: ubuntu-latest
