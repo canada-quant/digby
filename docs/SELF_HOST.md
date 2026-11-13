@@ -315,7 +315,6 @@ model to call. The lineup adapts to whatever you configure; no frontier key
 | `SELFHOST_ADMIN_EMAIL` | the account that registers with this address becomes ADMIN |
 | `DIGBY_IMAGE_REGISTRY` / `DIGBY_IMAGE_TAG` | published-image path only: which images to pull |
 
-
 ### 4. Leave empty until you want the feature
 
 The MCP integration servers, Telegram, email-as-Digby, the hosted browser,
@@ -323,63 +322,52 @@ Xero/Plaid, the coding sandbox and the self-improvement loop are all off until
 their keys exist. Nothing breaks by leaving them unset — the Setup checklist
 lists exactly which env names are still missing, per feature.
 
-### 5. The Deploy button (optional, published-image installs only)
+## AI serving plans (the plan→direct quota ladder)
 
-`Manager → Framework → Deployment` can queue a **pull-and-recreate** of the
-running stack from the published images, so an operator never needs SSH plus a
-remembered command to take a fix. It is **off by default** and needs four
-host-side steps, because the backend never runs docker itself — it only writes
-an atomic request file; a systemd path unit does the work. The host needs
-`python3` on PATH (the script parses the request and writes the status with
-it — same as the auto-updater):
+If you hold a **coding-plan / subscription key** for a provider (Moonshot,
+Alibaba/DashScope, Z.AI, DeepSeek) **and** a **direct pay-as-you-go key** for
+the same provider, Digby can spend the plan quota first and fall over to the
+direct key automatically: **Account → Admin → Endpoints → "AI serving
+plans"**. Enter both keys per provider (they are stored AES-256-GCM-encrypted
+and are write-only — the UI only ever shows a masked preview), optionally set
+soft quota thresholds (requests/minute, requests/day, tokens/day), and watch
+the live leg, today's counters and the failover log in the same panel.
 
-1. **Enable it in `.env`**: `DEPLOY_ENABLED=1` (the button stays read-only
-   otherwise) and mount the state dir (already wired in the compose:
-   `./deploy-state:/deploy-state`).
-2. **Copy the three host files** from the repo to the deployment directory:
-   `deploy/selfhost/deploy.sh`, `digby-deploy.service`, `digby-deploy.path`
-   (keep the script executable).
-3. **Install the units** — the shipped files default to `DIGBY_DIR=/opt/digby`;
-   if your deployment directory differs, override with a drop-in
-   (`systemctl edit digby-deploy.service`: reset `ExecStart=` to your path and
-   set `Environment=DIGBY_DIR=/your/dir`, `ReadWritePaths=-/your/dir/deploy-state`
-   (`ProtectSystem=strict` blocks writes outside it), and — only when the dir
-   is under `/home` — `ProtectHome=`; also `systemctl edit digby-deploy.path`
-   to point `PathModified=` at your dir), then:
-   `sudo systemctl daemon-reload && sudo systemctl enable --now digby-deploy.path`
-4. **Create the state dir with the right owner** — the backend container runs
-   the server as uid/gid 1001, so the directory must be writable by it:
-   `mkdir -p deploy-state && sudo chown 1001:1001 deploy-state`
-   (the backend image's entrypoint also chowns the mount on boot).
+How it routes: while the plan leg is inside its quota every seat served by
+that provider's built-in chain uses the plan key; on a quota rejection, an
+auth failure or a billing-worded rejection the leg flips to the direct key for
+the SAME models and retries the in-flight step once; when the quota window
+rolls over (UTC day) the leg reverts to the plan key automatically. Soft
+thresholds only *prefer* the direct leg — the provider's own rejection is the
+authoritative flip. The existing built-in fallback chains stay the final
+safety net beneath both legs, so a misconfigured ladder can never make a seat
+unservable (it falls back to the provider key in your `.env`).
 
-What one click does: `docker compose -f docker-compose.selfhost.published.yml
-pull` + `up -d --wait` at the release your `.env` pins (the button **never
-changes `DIGBY_IMAGE_TAG`** — a pinned install stays pinned), then a health
-probe of the backend; the card shows the result, tag, revision and log tail.
-A deploy is reported `success` only when the stack comes back **healthy**.
+`SERVING_PLANS_DISABLED=1` in `.env` restores pure environment-key resolution
+for every provider (kill switch; unset = the ladder is active whenever keys
+are configured in the UI).
 
-Boundaries, stated honestly:
+### Optional: run your own LiteLLM gateway (profile `llm-router`)
 
-- It deploys **published releases only**. Fork-only changes that are not
-  merged and released upstream are not included — the flow is fork fix → PR →
-  merge → publish → Deploy.
-- A source-build deploy (checkout + toolchain) is deliberately not exposed.
-- On a **non-production instance** (`DIGBY_INSTANCE=selfhost|edge|…`, which
-  the shipped unit arms) the deploy script enforces an isolation boundary
-  (ticket c75b5f34) keyed on the **resolved registry**: pulling this repo's
-  own published channel proceeds (that is the button's purpose); a registry
-  that resolves to the cloud production repo refuses. Point
-  `DIGBY_IMAGE_REGISTRY` at your instance's own registry to deploy a fork.
-  The production repo's slug is redacted from this public tree (the shipped
-  default is a placeholder): set `DIGBY_PROD_REGISTRY=<real slug>` in the
-  unit's environment for the refusal to key on the real production repo —
-  without it the boundary still refuses interpolation, quoting and YAML-key
-  shapes it cannot resolve, but the slug compare matches only the placeholder.
-  `up -d --wait` needs **Docker Compose ≥ v2.17** — on older compose every
-  deploy fails with `unknown flag: --wait`.
-- It is not a rollback: a failed deploy is reported as failed with its log —
-  the previous release tag can be restored by re-running with that tag via
-  `.env`.
+The ladder does not need LiteLLM. If you *additionally* want a standalone
+LiteLLM proxy to point custom endpoints at, this stack ships an opt-in
+service:
+
+```sh
+# write your LiteLLM config (https://docs.litellm.ai/docs/proxy/configs)
+# — llm-router.config.example.yaml in the repo root is a working starting
+#   point: `cp llm-router.config.example.yaml llm-router.config.yaml` and edit
+#   the model list + keys. WITHOUT a file at the mount path Docker creates a
+#   root-owned DIRECTORY in its place and the service fails to start.
+$EDITOR llm-router.config.yaml
+docker compose --profile llm-router up -d llm-router
+```
+
+It listens on the internal network as `llm-router:4000` (no host port —
+reach it through the caddy reverse proxy or `docker compose exec`). The
+config path is overridable via `LLM_ROUTER_CONFIG_PATH` in `.env`. Nothing in
+Digby depends on this service; it exists for operators who specifically want
+a LiteLLM gateway of their own.
 
 ### The shared-secret rule for a public install
 
@@ -586,6 +574,7 @@ changes on digby.ai**.
 | `/help/macos-app`, `/help/imessage-agent`, `/help/imessage-agent-install`, `/help/api-reference` | yes — absent from `/help` **and 404 at their own URLs** | they document desktop/iMessage clients that pair with digby.ai, a one-line installer that fetches a tarball from digby.ai, and our backend's endpoint inventory |
 | `/help/self-host`, `/help/platform-api`, `/help/digby-mcp`, and the rest | no — served as before | they describe software you actually run |
 | `/privacy` and `/terms` operator + contact | rewritten to name **you** as the operator and to use `DIGBY_OPERATOR_CONTACT_EMAIL` | telling your users that Digby operates your instance is false, and routing their privacy requests to our mailbox is worse |
+| Organization / Service JSON-LD jurisdiction (`areaServed`, `address`, `contactPoint.areaServed`) | yes — omitted from the structured data on every page | schema.org would otherwise place YOUR organization in a country you never named; no default is true of every operator, so a self-host claims none (see `lib/site/seo.ts`) |
 
 Digby is still named throughout as the **software** (the AGPL requires the
 attribution, and your users should be able to find the upstream project); what
@@ -906,7 +895,7 @@ cut slow challengers at once, as before 2026-09-26),
 fits per backend). Everything fails open: a bad backends row is the plain
 seat chain, and challengers can only add telemetry.
 
-#### Laya behind LiteLLM (a typed-decision proxy serving e.g. `exampleaccel-laya`)
+#### Laya behind LiteLLM (a typed-decision proxy serving e.g. `agx-laya`)
 
 A LiteLLM proxy can front Laya as a **typed-decision model on the chat
 route**: `POST <base URL>/chat/completions` with `{ model, messages:[{ role:
@@ -921,7 +910,7 @@ flagged, not guessed:
 > target it with bare chat completions.** A bare
 > completion (with or without `logprobs`) is refused by the gateway's own
 > guard, in ~30 ms, HTTP 400, body verbatim: `litellm.BadRequestError:
-> exampleaccel-laya is a typed-decision model, not a chat model. Send "questions":
+> agx-laya is a typed-decision model, not a chat model. Send "questions":
 > {key: {...}} ... or "preset": ...`. The guard fires BEFORE logprobs is
 > considered, so an `allowed_openai_params` pin cannot bypass it and no model
 > can read token logprobs out of it — only the questions shape above answers
@@ -940,7 +929,7 @@ flagged, not guessed:
 > retiring the endpoint.
 
 1. If the proxy also serves chat models (the usual LiteLLM case — one
-   endpoint listing `exampleaccel-laya` next to the chat / embedding ids), keep the
+   endpoint listing `agx-laya` next to the chat / embedding ids), keep the
    endpoint as **OpenAI-compatible chat** and, on the decision model's row in
    the Endpoints dialog, tick **[typed decisions]** and set **max state chars
    ≈ 3800** (the proxy silently truncates the state at 1,024 input tokens;
@@ -952,7 +941,7 @@ flagged, not guessed:
 2. If the proxy serves ONLY decision models, register it with Server type
    **Typed-decision proxy** (`systemone_chat`) instead; Test then requires
    `GET /models` and probes the first listed model through the chat route.
-3. Model roles → Decision gate → add `<label>:exampleaccel-laya` as a challenger (or
+3. Model roles → Decision gate → add `<label>:agx-laya` as a challenger (or
    the seat Test button / the model's **Verify** button run one typed noul +
    choice through the chat route).
 
@@ -960,7 +949,7 @@ flagged, not guessed:
 LiteLLM-style gateway registered as Server type **OpenAI-compatible** lists
 its decision routes next to chat models. The endpoint **Test** button is
 kind-aware for them: a model flagged **[typed decisions]** (or kind
-"decision", or a decision id like `exampleaccel-laya`) is never sent the 1-token chat
+"decision", or a decision id like `agx-laya`) is never sent the 1-token chat
 probe — a chat sibling answers the auth probe and the decision model is
 probed with one typed decision through the chat route; when the endpoint has
 no chat sibling, the typed-decision probe is the verdict. A model that

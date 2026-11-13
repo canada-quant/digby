@@ -204,9 +204,12 @@ export function breadcrumbLd(trail: { href: string; label: string }[]) {
 /** Service schema for the pages that sell the product (not for the guides). */
 export function serviceLd(p: SitePage, env: LegalEnv = process.env) {
   // L2 review finding 3: `areaServed` on a Service node is a factual claim the
-  // operator never made — a self-host's Service node must not name a country
-  // for them. Cloud ⇒ byte-identical (the Canadian-hardware + residency facts
-  // are true there and the header comment above stays accurate).
+  // operator never made — a self-host's Service node must not claim it for
+  // them. Cloud ⇒ byte-identical (the Canadian-hardware + residency facts
+  // are true there and the header comment above stays accurate). The offer
+  // descriptions' Canadian-hardware prose is a separate, pre-existing thread
+  // (content.ts), tracked as a follow-up — this node only drops the claim
+  // schema.org reads as jurisdiction.
   const selfHost = isSelfHostedBuild(env);
   return {
     '@context': 'https://schema.org',

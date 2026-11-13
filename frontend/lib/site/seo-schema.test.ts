@@ -73,7 +73,10 @@ describe('structured data', () => {
   });
 
   it('the Organization is a Canadian entity with a resolvable @id', () => {
-    const org = organizationLd() as Record<string, unknown>;
+    // Explicit env map (review round: the no-arg call reads process.env, so a
+    // machine that exports DIGBY_INSTANCE=selfhost — e.g. an operator running
+    // the suite on their own install — would flip this Cloud half red.)
+    const org = organizationLd({}) as Record<string, unknown>;
     expect(org['@id']).toBe('https://digby.ai/#organization');
     expect(org.address).toMatchObject({ addressCountry: 'CA' });
     expect(org.knowsLanguage).toEqual(['en-CA', 'fr-CA']);

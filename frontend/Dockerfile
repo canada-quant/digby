@@ -47,7 +47,7 @@ ENV NEXT_PUBLIC_META_PIXEL_DISABLED=$NEXT_PUBLIC_META_PIXEL_DISABLED
 ARG NEXT_PUBLIC_MARKDOWN_WALL_REPAIR_DISABLED=
 ENV NEXT_PUBLIC_MARKDOWN_WALL_REPAIR_DISABLED=$NEXT_PUBLIC_MARKDOWN_WALL_REPAIR_DISABLED
 # Stream drops (2026-10-20): '1' = a guest's dropped answer is "send again" (no reconnect through
-# /session/:id/stream, app/crossmodel/guest-reconnect.ts); no window 'online' resync; no stream_drop /
+# /session/:id/stream, app/digby/guest-reconnect.ts); no window 'online' resync; no stream_drop /
 # stream_resume beacons (lib/stream-drop-beacon.ts).
 ARG NEXT_PUBLIC_GUEST_STREAM_RECONNECT_DISABLED=
 ENV NEXT_PUBLIC_GUEST_STREAM_RECONNECT_DISABLED=$NEXT_PUBLIC_GUEST_STREAM_RECONNECT_DISABLED
@@ -77,13 +77,17 @@ ENV DIGBY_INSTANCE=$DIGBY_INSTANCE
 # follow-up round): this key has a REQUEST-time half and a BUILD-time half, and
 # only the first changes without a rebuild.
 # REQUEST-time (no rebuild — `docker-compose.selfhost*.yml` forwards it in
-# `environment:`): /privacy, /terms, /help and the JSON-LD contactPoint, the
-# force-dynamic routes that read the container environment per request.
+# `environment:`): the /privacy and /terms JSON-LD contact point and the footer
+# address those pages render, read from the container environment per request.
+# Their page-body operator sentence resolves once per server process (module
+# scope), so a changed value shows there after a container restart. /help is
+# force-dynamic but renders nothing from THIS key (it rebrands via
+# DIGBY_BRAND_NAME).
 # BUILD-time (needs `docker compose up -d --build frontend`): the login and
 # chat-home footers and the pre-rendered marketing-site footer read the
-# module-scope branding snapshot resolved once at build time (SiteChrome.tsx
-# `const branding = brandingFromEnv()`), so a pulled image carries the value
-# baked when the image was built. See lib/site/compose-env-contract.test.ts
+# branding snapshot resolved once at build (useBranding() seeded by the root
+# and digby layouts), so a pulled image carries the value baked when the image
+# was built. See lib/site/compose-env-contract.test.ts
 # for the forwarding pin, and SELF_HOST.md's DIGBY_OPERATOR_CONTACT_EMAIL row.
 # The ARG below is kept ONLY so a build-time default is expressible; unset =
 # Cloud behaviour on Cloud, and on a self-host = no address is shown at all.
