@@ -23,7 +23,7 @@
  * pinned by src assertions below plus the fresh builds in the PR body.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import {
   isOriginlessSelfHost,
   pageMetadata,
@@ -177,8 +177,12 @@ describe('wiring — the root-layout and chat-home suppressions are really in th
   // The two trees' only divergence on this surface: the chat home lives at
   // app/digby/ in the private tree and app/crossmodel/ in the public one
   // (mirrored as HUNKS, never whole-file — the D1 mirror rule). Resolve from
-  // the filesystem so the same test file pins both.
-  const CHAT_LAYOUT = readFileSync(`${process.cwd()}/app/digby/layout.tsx`, 'utf8').length > 0
+  // the filesystem so the same test file pins both. Probe with existsSync:
+  // readFileSync THROWS ENOENT on the tree that lacks the path (it does not
+  // return '' — a `.length > 0` fallback never evaluates), which killed this
+  // whole file at collection time on the public tree and silently dropped the
+  // suite count (169→158) while looking like a green run.
+  const CHAT_LAYOUT = existsSync(`${process.cwd()}/app/digby/layout.tsx`)
     ? 'app/digby/layout.tsx'
     : 'app/crossmodel/layout.tsx';
   const read = (rel: string) => readFileSync(`${process.cwd()}/${rel}`, 'utf8');
