@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-13T11:17:31.823Z",
+  "generatedAt": "2026-11-13T11:25:00.807Z",
   "docs": [
     {
       "slug": "self-host",
@@ -75,14 +75,9 @@
           "id": "4-leave-empty-until-you-want-the-feature"
         },
         {
-          "depth": 2,
-          "text": "AI serving plans (the plan→direct quota ladder)",
-          "id": "ai-serving-plans-the-plandirect-quota-ladder"
-        },
-        {
           "depth": 3,
-          "text": "Optional: run your own LiteLLM gateway (profile llm-router)",
-          "id": "optional-run-your-own-litellm-gateway-profile-llm-router"
+          "text": "5. The Deploy button (optional, published-image installs only)",
+          "id": "5-the-deploy-button-optional-published-image-installs-only"
         },
         {
           "depth": 3,
