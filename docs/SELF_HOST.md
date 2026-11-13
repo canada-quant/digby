@@ -552,7 +552,10 @@ OAuth fallbacks, the platform-identity system prompt, the coding workspace's
 git author, the admin-delete protected-account default, and every canonical /
 Open Graph / sitemap / JSON-LD URL. All of those now resolve from this
 instance's own configuration, and **with nothing set they return the shipped
-Digby values byte-for-byte** — production is unaffected.
+Digby values byte-for-byte** — production is unaffected. (One exception,
+below: with nothing set on a self-host build, the canonical, `og:url`,
+robots.txt and sitemap surfaces no longer fall back to the shipped values —
+they are relative, omitted, or request-derived, so nothing claims our origin.)
 
 | Variable | Surface it drives | Default |
 |---|---|---|
@@ -568,6 +571,25 @@ Canonical URLs and social cards are baked at build time, so after changing
 ```bash
 docker compose -f docker-compose.selfhost.yml up -d --build frontend
 ```
+
+**Published/airgap installs without a configured origin** (the default image
+pull — the image is shared, so it cannot bake any one operator's URL, and the
+compose files' `http://localhost:8080` placeholder counts as unconfigured too)
+emit no absolute canonical or `og:url` at all: every page that carried a
+canonical now hoists a RELATIVE one (`<link rel="canonical" href="/about">`),
+and `/robots.txt` + `/sitemap.xml` derive the origin from each REQUEST (the
+`Host` the crawler reached, or `X-Forwarded-Host` when a proxy sets it —
+`X-Forwarded-Proto: https` is respected when your proxy sets it, which the
+shipped Caddy does), so they always advertise the origin the crawler actually
+reached. No rebuild is needed. Two residual surfaces still name the built-in
+origin on such an install: the social-card images (`og:image`/`twitter:image`)
+and the JSON-LD `@id`/`url` fields — both are tracked for their own focused
+fix; canonicals, `og:url`, robots and the sitemap are clean. Setting
+`SELFHOST_PUBLIC_URL` to a real origin restores absolute canonicals/`og:url`
+on the routes that read it per request once the change reaches the process
+(a `docker compose up -d` re-creates the container, which is that moment); the
+prerendered pages keep whatever the image was built with, which is relative —
+the operator's own origin resolves it.
 
 ### What a self-host does not serve (Cloud-only public surfaces)
 
