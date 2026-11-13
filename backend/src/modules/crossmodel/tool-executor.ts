@@ -2391,9 +2391,9 @@ export class ToolCache {
           });
           const dims = img.width && img.height ? `${img.width}×${img.height} ` : '';
           const refNote = img.referenceMode === 'native'
-            ? `; reference image used natively${img.editLegSource === 'fallback' ? ' (on a same-key edit-capable fallback leg, not the seated model)' : ''}`
+            ? `; reference image used natively${img.provider === 'custom' ? ' via the model\'s own POST /images/edits route' : ''}${img.editLegSource === 'fallback' ? ' (on a same-key edit-capable fallback leg, not the seated model)' : ''}`
             : img.referenceMode === 'described'
-              ? '; the reference image was DESCRIBED by the Image reader seat and folded into the prompt (this model takes text only)'
+              ? '; the reference image was DESCRIBED by the Image reader seat and folded into the prompt (this model takes text only — flag the endpoint model [edits] if its backend serves POST /images/edits)'
               : '';
           // 09a03aef: never a silent swap — if the serving model is not the
           // seated model, the tool result says so in one line the agent relays.

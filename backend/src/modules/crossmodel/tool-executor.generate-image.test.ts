@@ -264,6 +264,29 @@ describe('generate_image — success path', () => {
     expect(mockRecordLoopMetric.mock.calls[0][0].meta).not.toHaveProperty('editLegSource', 'fallback');
   });
 
+  it('521417cc: a custom [edits] leg serving the edit names its OWN native route in the tool result (not the DashScope wording)', async () => {
+    mockPrisma.generatedFile.findFirst.mockResolvedValue({ id: 'ref-1', userId: 'u1', filename: 'earlier.png', format: 'png', mimeType: 'image/png', data: PNG.toString('base64') });
+    mockGenerateImage.mockResolvedValue(okImage({ model: 'qwen-image-2.1-turbo', spec: 'lab-qwen-image-2.1-turbo', provider: 'custom', referenceMode: 'native', editLegSource: 'seat' }));
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'make the boat blue', referenceFileId: 'ref-1' });
+    // The receipt says WHICH path ran: the model's own edit route, natively.
+    expect(out).toContain('reference image used natively via the model\'s own POST /images/edits route');
+    expect(out).not.toContain('DESCRIBED');
+    expect(out).not.toContain('fallback leg');
+    await flush();
+    expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'image_generation',
+      meta: expect.objectContaining({ referenceMode: 'native', model: 'qwen-image-2.1-turbo', provider: 'custom' }),
+    }));
+  });
+
+  it('a described reference on an endpoint model tells the admin HOW to get the native path (the [edits] flag)', async () => {
+    mockLoadAttachment.mockResolvedValue({ type: 'image', filename: 'sketch.png', mimeType: 'image/png', base64: PNG.toString('base64'), ownerUserId: 'u1' });
+    mockGenerateImage.mockResolvedValue(okImage({ provider: 'custom', referenceMode: 'described' }));
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'render this sketch as a poster', referenceUploadId: 'up-1' });
+    expect(out).toContain('DESCRIBED by the Image reader seat');
+    expect(out).toContain('flag the endpoint model [edits]');
+  });
+
   it('WI-P 2026-09-25: an edit served by an implicit same-key fallback leg names the fallback in the receipt and stamps editLegSource in the metric', async () => {
     mockPrisma.generatedFile.findFirst.mockResolvedValue({ id: 'ref-1', userId: 'u1', filename: 'earlier.png', format: 'png', mimeType: 'image/png', data: PNG.toString('base64') });
     mockGenerateImage.mockResolvedValue(okImage({ model: 'qwen-image-2.0', spec: 'qwen-image-2.0', referenceMode: 'native', editLegSource: 'fallback' }));

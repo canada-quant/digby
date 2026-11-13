@@ -1389,3 +1389,193 @@ describe('09a03aef — no silent model substitution on the image chain', () => {
     expect(mockedPost.mock.calls[0][2].timeout).toBeLessThanOrEqual(480_000);
   });
 });
+
+/**
+ * Ticket 521417cc (2026-11-12): custom (registry) image endpoints were
+ * HARDCODED text-only — legForSpec built every custom leg with `edits: false`,
+ * so a reference could only ever be DESCRIBED by the Image reader and folded
+ * into the prompt, even on a backend that serves POST /images/edits (the lab
+ * Qwen-Image-2.1 shim: measured 1-ref 1024² @30.7 s, live 200 through LiteLLM).
+ *
+ * These pins cover BOTH sides of the new flag:
+ *   - flagged [edits] + a reference → POST {imagesBase}/images/edits, multipart
+ *     `image` carrying the reference BYTES + model/prompt/size/n/response_format,
+ *     referenceMode 'native', the Image reader never consulted;
+ *   - unflagged (today's shape, and what the fix must not disturb) → the
+ *     generations route with NO image input, referenceMode 'described'.
+ */
+describe('521417cc — a custom [edits] endpoint takes the native /images/edits path', () => {
+  const ref = png(64, 48);
+  const reference = { bytes: ref, mimeType: 'image/png', name: 'boat.png' };
+  const b64 = { data: { created: 1, data: [{ b64_json: png(512, 512).toString('base64') }] } };
+
+  it('FLAGGED: posts multipart to {imagesBase}/images/edits with the reference bytes, model/prompt/size/n/response_format, and stamps referenceMode native', async () => {
+    setEnv({});
+    mockGetModelRoleOverrides.mockResolvedValue({ image_generate: 'my-comfy:sdxl' });
+    mockResolveRegistryModel.mockResolvedValue({ ...REG_IMAGE, edits: true });
+    mockedPost.mockResolvedValueOnce(b64);
+    const img = await generateImage({ prompt: 'Make the boat blue', aspect: 'portrait', reference });
+    // THE ROUTE: the model's OWN edit endpoint, not /images/generations.
+    expect(mockedPost.mock.calls[0][0]).toBe('http://10.0.0.5:8188/v1/images/edits');
+    const [url, body, opts] = mockedPost.mock.calls[0];
+    expect(url).not.toContain('/images/generations');
+    // The reference rides as PIXEL INPUT — never a description in the prompt.
+    const wire = body.getBuffer();
+    expect(Buffer.isBuffer(wire)).toBe(true);
+    expect(wire.includes(ref)).toBe(true);
+    const text = wire.toString('binary');
+    expect(text).toContain('filename="reference.png"');
+    expect(text).toContain('name="model"');
+    expect(text).toContain('sdxl');
+    expect(text).toContain('Make the boat blue');
+    expect(text).toContain('896x1152'); // the portrait grid, same CUSTOM_SIZES as the generations leg
+    expect(text).toContain('b64_json');
+    // Multipart headers + the registry key; never a JSON content-type.
+    expect(opts.headers['content-type']).toContain('multipart/form-data');
+    expect(opts.headers.Authorization).toBe('Bearer sk-registry-secret');
+    expect(opts.headers['Content-Type']).toBeUndefined();
+    // The Image reader is NEVER consulted for a native edit.
+    expect(mockDescribe).not.toHaveBeenCalled();
+    expect(img).toMatchObject({ model: 'sdxl', provider: 'custom', referenceMode: 'native', mimeType: 'image/png' });
+    expect(img.editLegSource).toBe('seat'); // the seated leg served — not a fallback join
+  });
+
+  it('FLAGGED honors the imagesUrl override (tailnet-direct base) for the EDIT route too — never a split brain between generations and edits', async () => {
+    setEnv({});
+    mockGetModelRoleOverrides.mockResolvedValue({ image_generate: 'my-comfy:sdxl' });
+    mockResolveRegistryModel.mockResolvedValue({ ...REG_IMAGE, imagesUrl: 'http://100.64.0.1:4001/v1', edits: true });
+    mockedPost.mockResolvedValueOnce(b64);
+    await generateImage({ prompt: 'x', reference });
+    expect(mockedPost.mock.calls[0][0]).toBe('http://100.64.0.1:4001/v1/images/edits');
+  });
+
+  it('UNFLAGGED (absent): keeps the pre-521417cc shape byte-identically — /images/generations, no image input, the reference DESCRIBED', async () => {
+    setEnv({});
+    mockGetModelRoleOverrides.mockResolvedValue({ image_generate: 'my-comfy:sdxl' });
+    mockResolveRegistryModel.mockResolvedValue(REG_IMAGE); // no `edits` key at all
+    mockDescribe.mockResolvedValue('A wooden fishing boat moored at a pier.');
+    mockedPost.mockResolvedValueOnce(b64);
+    const img = await generateImage({ prompt: 'Make the boat blue', reference });
+    expect(mockedPost.mock.calls[0][0]).toBe('http://10.0.0.5:8188/v1/images/generations');
+    const [, body] = mockedPost.mock.calls[0];
+    expect(typeof body).toBe('object'); // JSON, not a multipart form
+    expect(Object.keys(body)).toEqual(['model', 'prompt', 'size', 'n', 'response_format']);
+    expect(body.prompt).toContain('Reference image (described');
+    expect(mockDescribe).toHaveBeenCalledTimes(1);
+    expect(img.referenceMode).toBe('described');
+  });
+
+  it('UNFLAGGED (explicit false) is identical to absent — the default-false contract', async () => {
+    setEnv({});
+    mockGetModelRoleOverrides.mockResolvedValue({ image_generate: 'my-comfy:sdxl' });
+    mockResolveRegistryModel.mockResolvedValue({ ...REG_IMAGE, edits: false });
+    mockDescribe.mockResolvedValue('A boat.');
+    mockedPost.mockResolvedValueOnce(b64);
+    const img = await generateImage({ prompt: 'x', reference });
+    expect(mockedPost.mock.calls[0][0]).toBe('http://10.0.0.5:8188/v1/images/generations');
+    expect(img.referenceMode).toBe('described');
+  });
+
+  it('a FLAGGED leg with NO reference still generates (never an edit route for a plain generation)', async () => {
+    setEnv({});
+    mockGetModelRoleOverrides.mockResolvedValue({ image_generate: 'my-comfy:sdxl' });
+    mockResolveRegistryModel.mockResolvedValue({ ...REG_IMAGE, edits: true });
+    mockedPost.mockResolvedValueOnce(b64);
+    const img = await generateImage({ prompt: 'a red fox' });
+    expect(mockedPost.mock.calls[0][0]).toBe('http://10.0.0.5:8188/v1/images/generations');
+    expect(img.referenceMode).toBe('none');
+  });
+
+  it('a 404 on the flagged edit route is a REAL provider error naming the model — never a silent regenerate (a wrong flag must be visible)', async () => {
+    setEnv({});
+    mockGetModelRoleOverrides.mockResolvedValue({ image_generate: 'my-comfy:sdxl' });
+    mockResolveRegistryModel.mockResolvedValue({ ...REG_IMAGE, edits: true });
+    mockedPost.mockRejectedValue(httpError(404, { detail: 'Not Found' }));
+    const err = await generateImage({ prompt: 'x', reference }).catch(e => e);
+    expect(err).toBeInstanceOf(ImageGenerationError);
+    expect(mockDescribe).not.toHaveBeenCalled(); // no silent fall-through to "describe then regenerate"
+    expect(err.message).toContain('404');
+  });
+
+  it('REVIEW 521417cc: negativePrompt is NEVER forwarded on the edit route — strict OpenAI-shape servers 400 an unrecognized argument', async () => {
+    setEnv({});
+    mockGetModelRoleOverrides.mockResolvedValue({ image_generate: 'my-comfy:sdxl' });
+    mockResolveRegistryModel.mockResolvedValue({ ...REG_IMAGE, edits: true });
+    mockedPost.mockResolvedValueOnce(b64);
+    await generateImage({ prompt: 'Make the boat blue', reference, negativePrompt: 'blurry, watermark' });
+    const wire = mockedPost.mock.calls[0][1].getBuffer().toString('binary');
+    // The documented contract is "supported by the DashScope models; ignored
+    // elsewhere" — an OpenAI-shaped edit leg must IGNORE it, not forward it.
+    expect(wire).not.toContain('negative_prompt');
+    expect(wire).not.toContain('blurry, watermark');
+  });
+
+  it('REVIEW 521417cc: a 404 on the flagged edit route names the [edits] chip as the cause (the remedy at the failure site)', async () => {
+    setEnv({});
+    mockGetModelRoleOverrides.mockResolvedValue({ image_generate: 'my-comfy:sdxl' });
+    mockResolveRegistryModel.mockResolvedValue({ ...REG_IMAGE, edits: true });
+    mockedPost.mockRejectedValue(httpError(404, { detail: 'Not Found' }));
+    const err = await generateImage({ prompt: 'x', reference }).catch(e => e);
+    expect(err.message).toContain('[edits]');
+    expect(err.message).toContain('unset that chip');
+  });
+
+  it('REVIEW 521417cc: an UNFLAGGED 404 carries NO [edits] advice (the hint is only ever about a flag that was actually set)', async () => {
+    setEnv({});
+    mockGetModelRoleOverrides.mockResolvedValue({ image_generate: 'my-comfy:sdxl' });
+    mockResolveRegistryModel.mockResolvedValue(REG_IMAGE);
+    mockDescribe.mockResolvedValue('A wooden fishing boat moored at a pier.');
+    mockedPost.mockRejectedValue(httpError(404, { detail: 'Not Found' }));
+    const err = await generateImage({ prompt: 'x', reference }).catch(e => e);
+    expect(err.message).not.toContain('unset that chip');
+  });
+
+  it('DELTA-REVIEW 2026-11-13: a FLAGGED leg failing on a PLAIN generation (no reference) names NO edit route — the hint is gated on the request path, not the flag', async () => {
+    // The bug this pins: the hint was gated only on `lastLeg.editsUrl`, so a
+    // flagged model used for a plain generation (which posts to
+    // /images/generations) had its 404 reported as a /images/edits failure —
+    // naming the wrong route and prescribing a remedy that would not fix it.
+    setEnv({});
+    mockGetModelRoleOverrides.mockResolvedValue({ image_generate: 'my-comfy:sdxl' });
+    mockResolveRegistryModel.mockResolvedValue({ ...REG_IMAGE, edits: true });
+    mockedPost.mockRejectedValue(httpError(404, { detail: 'Not Found' }));
+    const err = await generateImage({ prompt: 'a red fox' }).catch(e => e); // NO reference → generations route
+    expect(mockedPost.mock.calls[0][0]).toBe('http://10.0.0.5:8188/v1/images/generations');
+    expect(err.message).not.toContain('unset that chip');
+    expect(err.message).not.toContain('/images/edits');
+  });
+
+  it('the flagged edit leg honors the per-entry imageTimeoutMs (a slow local editor is why the knob exists)', async () => {
+    setEnv({});
+    mockGetModelRoleOverrides.mockResolvedValue({ image_generate: 'my-comfy:sdxl' });
+    mockResolveRegistryModel.mockResolvedValue({ ...REG_IMAGE, edits: true, imageTimeoutMs: 480_000 });
+    mockedPost.mockResolvedValueOnce(b64);
+    await generateImage({ prompt: 'x', aspect: 'portrait', reference });
+    const opts = mockedPost.mock.calls[0][2];
+    expect(opts.timeout).toBeGreaterThanOrEqual(480_000 - 2_000);
+    expect(opts.timeout).toBeLessThanOrEqual(480_000);
+  });
+
+  it('a 202 async-job handoff is polled on the EDIT submit too (the shared OpenAI envelope reader)', async () => {
+    jest.useFakeTimers();
+    try {
+      setEnv({});
+      mockGetModelRoleOverrides.mockResolvedValue({ image_generate: 'my-comfy:sdxl' });
+      mockResolveRegistryModel.mockResolvedValue({ ...REG_IMAGE, edits: true });
+      // Submit → 202 + job id (an `object` naming a job corroborates the id);
+      // poll → done. extractAsyncJobId refuses a bare uncorroborated id.
+      mockedPost.mockResolvedValueOnce({ status: 202, data: { id: 'job-7', object: 'image.generation.job', status: 'in_progress' }, headers: {} });
+      mockedGet.mockResolvedValueOnce({ data: { id: 'job-7', status: 'completed', output: [{ b64_json: png(512, 512).toString('base64') }] } });
+      const promise = generateImage({ prompt: 'x', reference });
+      await jest.advanceTimersByTimeAsync(2_000); // first poll fires
+      const img = await promise;
+      expect(mockedPost.mock.calls[0][0]).toBe('http://10.0.0.5:8188/v1/images/edits');
+      // Polled the derived job route off the SAME images base.
+      expect(mockedGet.mock.calls[0][0]).toBe('http://10.0.0.5:8188/v1/images/jobs/job-7');
+      expect(img.referenceMode).toBe('native');
+      expect(mockDescribe).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});

@@ -407,7 +407,7 @@ describe('10. ticket 04c8ffd1 — per-model image timeout input', () => {
     expect(SECTION).toContain("patchModel(idx, m => withManualFlag({ ...m, imageTimeoutMs: positiveIntOrUndefined(raw) }, 'imageTimeoutMs'));");
     expect(withManualFlag({ id: 'x', image: true }, 'imageTimeoutMs').manualFlags).toEqual(['imageTimeoutMs']);
     // The type is part of the ManualFlag union (source pin — the type is not exported).
-    expect(SECTION).toMatch(/\| 'unservable' \| 'imageTimeoutMs';/);
+    expect(SECTION).toMatch(/\| 'imageTimeoutMs' \| 'edits';/);
     // The api type carries the field with the 04c8ffd1 doc.
     expect(API).toContain('imageTimeoutMs?: number;');
     const t = API.match(/export interface EndpointModel \{[\s\S]*?\n\}/);
@@ -433,5 +433,55 @@ describe('10. ticket 04c8ffd1 — per-model image timeout input', () => {
     expect(API).toContain('export const IMAGE_TEST_WAIT_MS = 810_000;');
     expect(API).toMatch(/export function roleTestWaitMs\(role: string, model\?: string\): number \{\s*\n?\s*if \(role === 'image_generate'\) return IMAGE_TEST_WAIT_MS;/);
     expect(API).toContain('IMAGE_PROBE_HARD_CAP_GRACE_MS');
+  });
+});
+
+/**
+ * Ticket 521417cc (2026-11-12): custom (registry) image endpoints were
+ * hardcoded text-only. This is the ADMIN surface for the new capability — the
+ * [edits] chip on an [image] model row, its manual-flag protection (a Detect
+ * capabilities run must never clear an admin assertion), and the saved-row
+ * summary marker.
+ */
+describe('11. ticket 521417cc — the [edits] chip (native /images/edits capability)', () => {
+  it('the chip exists with the right on-state, the manual-flag toggle path, and a title that states the consequence of a wrong flag', () => {
+    expect(SECTION).toContain("{ key: 'edits', label: 'edits', on: m.edits === true, flip: () => toggleEdits(i)");
+    // Toggling goes through withManualFlag, so Detect capabilities keeps it.
+    expect(SECTION).toContain('patchModel(idx, m => withManualFlag({ ...m, edits: m.edits === true ? undefined : true }, \'edits\'));');
+    expect(withManualFlag({ id: 'x', image: true }, 'edits').manualFlags).toEqual(['edits']);
+    // The union member exists (source pin — the type is not exported).
+    expect(SECTION).toMatch(/\| 'imageTimeoutMs' \| 'edits';/);
+    // The api type carries the field so the dialog can round-trip it.
+    expect(API).toContain('edits?: boolean;');
+  });
+
+  it('the chip renders OFF for an unflagged model and ON when the entry is flagged (a real render, not just source text)', () => {
+    const off = renderToStaticMarkup(createElement(ModelFlagChips, {
+      chips: [{ key: 'edits', label: 'edits', on: false, flip: () => {}, title: 't', manual: false }],
+    }));
+    expect(off).toContain('edits');
+    // The on-state applies the accent classes; off does not.
+    const on = renderToStaticMarkup(createElement(ModelFlagChips, {
+      chips: [{ key: 'edits', label: 'edits', on: true, flip: () => {}, title: 't', manual: true }],
+    }));
+    expect(on).toContain('border-brand-accent');
+    expect(on).not.toBe(off);
+    // A manual flag is starred in the label — the "kept by Detect capabilities" contract.
+    expect(on).toContain('edits*');
+    expect(off).not.toContain('edits*');
+  });
+
+  it('the saved-row summary marks an [edits]-flagged image model, gated on [image]', () => {
+    expect(SECTION).toContain("{m.image && m.edits === true ? ' · edits' : ''}");
+  });
+
+  it('`edits` is NEVER in the capability-detect FLAG_FIELDS — a re-detect can never clear an admin assertion', () => {
+    // The chip is an assertion ABOUT the backend, like [calibrated]; detection
+    // has no probe for /images/edits and must not normalize the field away.
+    expect(SECTION).toContain("{ key: 'edits', label: 'edits', on: m.edits === true");
+    const DETECT = readSrc('../../../../backend/src/modules/crossmodel/model-endpoints/capability-detect.ts');
+    const flagFields = DETECT.match(/const FLAG_FIELDS = \[[^\]]*\]/);
+    expect(flagFields).not.toBeNull();
+    expect(flagFields![0]).not.toContain('edits');
   });
 });

@@ -108,6 +108,12 @@ export interface EndpointModel {
    *  route — the only registry models the Image generator seat accepts
    *  (2026-09-24). Distinct from [vision] (image INPUT). */
   image?: boolean;
+  /** 2026-11-12 (ticket 521417cc): this [image] model also serves an
+   *  OpenAI-compatible native POST /images/edits (multipart `image`) — a
+   *  reference upload takes the pixel-conditioned edit path instead of being
+   *  described by the Image reader and folded into the prompt. Unset = text-only
+   *  (the pre-521417cc behaviour: a described reference). */
+  edits?: boolean;
   /** 2026-10-23 (04c8ffd1): per-model image-generation timeout in ms for
    *  [image]-flagged registry models — slow local backends (Qwen-Image behind
    *  LiteLLM, 5-10 min/generation) need 300000-600000. Backend clamps

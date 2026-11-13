@@ -116,6 +116,16 @@ export interface EndpointModelEntry {
    *  the IMAGE_CUSTOM_TIMEOUT_MS env, else the 120 s default. Read by
    *  image-generate.ts legForSpec. Meaningless on non-image models. */
   imageTimeoutMs?: number;
+  /** 2026-11-12 (ticket 521417cc): this [image]-flagged model ALSO serves an
+   *  OpenAI-compatible native EDIT route, POST <images base>/images/edits
+   *  (multipart: `image` file + model/prompt/size/n/response_format), so a
+   *  reference upload takes the pixel-conditioned edit path instead of being
+   *  described by the Image reader and folded into the prompt. Default UNSET =
+   *  text-only (the pre-521417cc behaviour — a described reference). Never set
+   *  by detection and never auto-cleared: it is an ADMIN assertion about the
+   *  backend (like [calibrated]), because a wrong flag turns every reference
+   *  request into a 404 on this leg. Read by image-generate.ts legForSpec. */
+  edits?: boolean;
   /** 2026-10-25 (todo 87b020c4, owner ruling oq_7af5537b): per-model BASE-URL
    *  override for the images route of an [image]-flagged model — the image leg
    *  posts to <imagesUrl>/images/generations (and derives its async job polls
@@ -366,6 +376,12 @@ function validateModels(models: EndpointModelEntry[]): EndpointModelEntry[] {
     if (m.matryoshka === true) entry.matryoshka = true;
     if (m.thinking === 'off') entry.thinking = 'off';
     if (m.image === true) entry.image = true;
+    // 2026-11-12 (ticket 521417cc): the model takes a native POST /images/edits
+    // reference — whitelist copy (a flag missing here is silently dropped on
+    // save), present-only when true, exactly like [image]/[calibrated]. Gated on
+    // [image] like the resolution copy below: an edit route on a model with no
+    // generation route is dead state the runtime never reads.
+    if (m.image === true && m.edits === true) entry.edits = true;
     // 2026-10-23 (04c8ffd1): per-model image timeout, clamped on save (house style: normalize, never reject the whole save).
     if (typeof m.imageTimeoutMs === 'number' && Number.isFinite(m.imageTimeoutMs) && m.imageTimeoutMs > 0) {
       entry.imageTimeoutMs = Math.min(IMAGE_MODEL_TIMEOUT_MAX_MS, Math.max(IMAGE_MODEL_TIMEOUT_MIN_MS, Math.floor(m.imageTimeoutMs)));
@@ -377,7 +393,10 @@ function validateModels(models: EndpointModelEntry[]): EndpointModelEntry[] {
     // 404 every call and mis-derive the async job poll); http(s) URL-parse;
     // garbage is dropped silently.
     if (typeof m.imagesUrl === 'string') {
-      const u = m.imagesUrl.trim().replace(/\/+$/, '').replace(/\/images\/generations$/i, '').replace(/\/+$/, '');
+      // 521417cc review: now that an [edits] route exists, '…/images/edits' is
+      // the URL an admin is MOST likely to paste here — fold it back to the
+      // base too, or the leg builds '…/images/edits/images/generations' (404).
+      const u = m.imagesUrl.trim().replace(/\/+$/, '').replace(/\/images\/(generations|edits)$/i, '').replace(/\/+$/, '');
       if (u && u.length <= 2048 && /^https?:\/\//i.test(u)) {
         try { new URL(u); entry.imagesUrl = u; } catch { /* garbage — dropped */ }
       }
@@ -1091,6 +1110,12 @@ export interface RegistryModelResolution {
    *  Present ONLY when true (consumers test `=== true`, like the other flags) —
    *  the existing resolution pins stay byte-identical for unflagged models. */
   image?: true;
+  /** 2026-11-12 (ticket 521417cc): the model also serves a native POST
+   *  <images base>/images/edits (multipart reference) — a reference upload takes
+   *  the pixel-conditioned edit path on this leg. Present ONLY when true (same
+   *  present-only convention as `image`), so every text-only resolution stays
+   *  byte-identical. Absent = the pre-521417cc described-reference fallback. */
+  edits?: true;
   /** 2026-10-23 (04c8ffd1): the entry's per-model image timeout (already clamped at save). Present ONLY when set. */
   imageTimeoutMs?: number;
   /** 2026-10-25 (todo 87b020c4): the entry's per-model images-route base-URL
@@ -1224,6 +1249,7 @@ export async function resolveRegistryModel(spec: string, userId?: string): Promi
         thinkingOff: entry.thinking === 'off',
         providerShape: String(row.providerShape || PROVIDER_SHAPE_OPENAI_CHAT),
         ...(entry.image === true ? { image: true as const } : {}),
+        ...(entry.image === true && entry.edits === true ? { edits: true as const } : {}),
         ...(typeof entry.imageTimeoutMs === 'number' && entry.imageTimeoutMs > 0 ? { imageTimeoutMs: entry.imageTimeoutMs } : {}),
         ...(typeof entry.imagesUrl === 'string' && entry.imagesUrl ? { imagesUrl: entry.imagesUrl } : {}),
         ...(entry.calibrated === true ? { calibrated: true as const } : {}),
