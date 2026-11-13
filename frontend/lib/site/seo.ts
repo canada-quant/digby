@@ -131,8 +131,8 @@ export function pageMetadata(args: {
   // absolute URL to claim — and Next would absolutize a relative one against
   // metadataBase (the shipped digby.ai), so passing a relative value here is a
   // silent no-op. Instead the absolute claims are OMITTED and the page hoists
-  // a relative canonical <link> (see SiteShell / app/digby/layout.tsx). An
-  // hreflang set is omitted for the same reason: it is a bundle of absolute
+  // a relative canonical <link> (see SiteShell / app/crossmodel/layout.tsx).
+  // An hreflang set is omitted for the same reason: it is a bundle of absolute
   // alternate claims, and an originless build cannot make one truthfully.
   const originless = isOriginlessSelfHost();
   const images = args.fileImages ? {} : { images: [{ url: OG_IMAGE, width: 1200, height: 630, alt: `${branding.name} — ${branding.tagline}` }] };
