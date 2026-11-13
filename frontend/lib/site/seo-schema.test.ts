@@ -73,11 +73,47 @@ describe('structured data', () => {
   });
 
   it('the Organization is a Canadian entity with a resolvable @id', () => {
-    const org = organizationLd();
+    const org = organizationLd() as Record<string, unknown>;
     expect(org['@id']).toBe('https://digby.ai/#organization');
     expect(org.address).toMatchObject({ addressCountry: 'CA' });
     expect(org.knowsLanguage).toEqual(['en-CA', 'fr-CA']);
-    expect(org.contactPoint[0].areaServed).toBe('CA');
+    expect((org.contactPoint as Record<string, unknown>[])[0].areaServed).toBe('CA');
+  });
+
+  it('L2 finding 3: jurisdiction claims follow the instance — omitted on a self-host, shipped byte-for-byte on Cloud', () => {
+    // /privacy and /terms are force-dynamic and tell a self-host's readers the
+    // instance is "run by its own operator, not by Digby" — the JSON-LD those
+    // pages emit must not contradict them by placing the Organization in
+    // Canada. Omission, not a substitute default: no country is true of every
+    // operator, so a self-host claims none. Cloud is byte-identical to the
+    // shipped node (pinned by the test above and here).
+    const CLOUD = {} as Record<string, string | undefined>;
+    const SELFHOST = { DIGBY_INSTANCE: 'selfhost' } as Record<string, string | undefined>;
+
+    const selfOrg = organizationLd(SELFHOST) as Record<string, unknown>;
+    const cloudOrg = organizationLd(CLOUD) as Record<string, unknown>;
+    expect(selfOrg.areaServed).toBeUndefined();
+    expect(selfOrg.address).toBeUndefined();
+    expect((selfOrg.contactPoint as Record<string, unknown>[])[0].areaServed).toBeUndefined();
+    expect(cloudOrg.areaServed).toEqual({ '@type': 'Country', name: 'Canada' });
+    expect(cloudOrg.address).toEqual({ '@type': 'PostalAddress', addressCountry: 'CA' });
+    expect((cloudOrg.contactPoint as Record<string, unknown>[])[0].areaServed).toBe('CA');
+    // The fields a self-host keeps are unchanged — only the claims are dropped.
+    expect(selfOrg['@id']).toBe(cloudOrg['@id']);
+    expect(selfOrg.knowsLanguage).toEqual(['en-CA', 'fr-CA']);
+
+    // The full graph a self-host renders carries the self-host nodes, and the
+    // Service node drops its country claim the same way.
+    const p = SITE_PAGES.find((x) => x.group === 'product')!;
+    const trail = [{ href: `/${p.slug}`, label: p.nav }];
+    const selfGraph = pageGraphLd(p, trail, { env: SELFHOST }) as Record<string, unknown>[];
+    const selfSvc = selfGraph.find((n) => n['@type'] === 'Service') as Record<string, unknown>;
+    expect(selfSvc).toBeTruthy();
+    expect(selfSvc.areaServed).toBeUndefined();
+    expect((selfGraph.find((n) => n['@type'] === 'Organization') as Record<string, unknown>).areaServed).toBeUndefined();
+    const cloudGraph = pageGraphLd(p, trail, { env: CLOUD }) as Record<string, unknown>[];
+    expect((cloudGraph.find((n) => n['@type'] === 'Service') as Record<string, unknown>).areaServed)
+      .toEqual({ '@type': 'Country', name: 'Canada' });
   });
 
   it('breadcrumbs are positional, absolute and start at the chat home', () => {
