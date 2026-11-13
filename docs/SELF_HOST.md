@@ -417,6 +417,15 @@ render them at all and there is no variable to switch them on:
 - the **social-card footer** (L2/R2b) — production says "Models on Canadian
   hardware · data stored in Canada · answers double-checked"; a self-host card
   reads "Private AI you run yourself", asserting neither.
+- the **marketing CTA subline** (todo 3d99ed08) — production reads "No account
+  needed. Models and data stay in Canada." (FR: "Sans compte. Modèles et
+  données restent au Canada."); a self-host reads "No account needed. Your
+  instance, your rules." (FR: "Sans compte. Votre instance, vos règles.") —
+  true of any install, residency-free.
+- the **default `<title>` suffix**, when you have not set
+  `DIGBY_BRAND_TITLE_SUFFIX` — production composes `NAME — Private, Canadian
+  AI Assistant`; a self-host composes `NAME — Private AI you run yourself`
+  (see the knob table below).
 - the **default `<meta name="description">` and JSON-LD**, when you have not set
   `DIGBY_BRAND_DESCRIPTION`. Production's sentence carries the same residency
   claim; a self-host gets a neutral one instead.
@@ -520,8 +529,8 @@ empty for the stock Digby identity.
 | `DIGBY_BRAND_NAME_SHORT` | home-screen name, `apple-mobile-web-app-title` — max 16 chars | `DIGBY_BRAND_NAME` |
 | `DIGBY_BRAND_TAGLINE` | the login panel's one-liner and social-card alt text — max 140 chars | `Ask once. Get the best of every AI.` |
 | `DIGBY_BRAND_DESCRIPTION` | meta description + PWA manifest description — max 400 chars | Digby's shipped description |
-| `DIGBY_BRAND_TITLE` | the full `<title>` default (overrides the composed `NAME — SUFFIX`) | `NAME — Private, Canadian AI Assistant` |
-| `DIGBY_BRAND_TITLE_SUFFIX` | the half after the em dash in the composed title | `Private, Canadian AI Assistant` |
+| `DIGBY_BRAND_TITLE` | the full `<title>` default (overrides the composed `NAME — SUFFIX`) | `NAME — Private, Canadian AI Assistant` (self-host: `NAME — Private AI you run yourself`) |
+| `DIGBY_BRAND_TITLE_SUFFIX` | the half after the em dash in the composed title | `Private, Canadian AI Assistant` (self-host: `Private AI you run yourself` — instance-aware, L2/R2b round 4) |
 | `DIGBY_BRAND_LOGO_ALT` | accessible text for logo imagery | `DIGBY_BRAND_NAME` |
 | `DIGBY_BRAND_LOGO` | full logo | `/digbyhat.png` |
 | `DIGBY_BRAND_LOGO_COMPACT` | compact mark | `DIGBY_BRAND_LOGO` |
@@ -551,7 +560,7 @@ Digby values byte-for-byte** — production is unaffected.
 | `NEXT_PUBLIC_SITE_URL` | overrides the frontend's public origin when it differs from the API origin (e.g. a CDN in front). **Baked at BUILD time** — rebuild the frontend after changing it | `SELFHOST_PUBLIC_URL` |
 | `DIGBY_GIT_AUTHOR_NAME` / `DIGBY_GIT_AUTHOR_EMAIL` | who agent-made commits in coding workspaces are attributed to. Unset = the shipped Digby identity | `Digby` / `digby@digby.ai` |
 | `ADMIN_DELETE_PROTECTED_EMAILS` | accounts an admin may never delete or deactivate. **On a self-host this defaults to EMPTY** — the shipped default protects a production smoke account that does not exist on your box | production: `claudebot@digby.ai`; self-host: empty |
-| `DIGBY_OPERATOR_CONTACT_EMAIL` | the address `/privacy`, `/terms`, the footer and the schema.org contact node tell readers to write to. Read at REQUEST time (forwarded in the container's `environment:`), so no rebuild is needed. **On a self-host, unset means no contact address is shown at all** rather than pointing your users at ours | production: `digby@digby.ai`; self-host: unset (no mailto) |
+| `DIGBY_OPERATOR_CONTACT_EMAIL` | the address `/privacy`, `/terms` and the schema.org contact node tell readers to write to. `/privacy` and `/terms` are dynamic routes and read it at REQUEST time — no rebuild needed for them, footer and JSON-LD included; the `/learn` index renders per request too, so its JSON-LD follows the runtime value. The marketing-site footer on the statically-generated marketing pages, the Organization JSON-LD those pages and the prerendered `/learn/<slug>` guides emit, and the prerendered login page's footer are baked at BUILD time. The in-app footer links render from the branding snapshot the server resolves once (a client bundle cannot read the env var) — at build on a prerendered route, at server start on a dynamic one; rebuild (or restart, for the dynamic case) to change them. **On a self-host, unset means no contact address is shown at all** rather than pointing your users at ours | production: `digby@digby.ai`; self-host: unset (no mailto) |
 
 Canonical URLs and social cards are baked at build time, so after changing
 `SELFHOST_PUBLIC_URL` or `NEXT_PUBLIC_SITE_URL`:
