@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-12T06:05:44.993Z",
+  "generatedAt": "2026-11-13T11:46:26.015Z",
   "docs": [
     {
       "slug": "self-host",
@@ -73,6 +73,11 @@
           "depth": 3,
           "text": "4. Leave empty until you want the feature",
           "id": "4-leave-empty-until-you-want-the-feature"
+        },
+        {
+          "depth": 3,
+          "text": "5. The Deploy button (optional, published-image installs only)",
+          "id": "5-the-deploy-button-optional-published-image-installs-only"
         },
         {
           "depth": 3,

@@ -586,6 +586,7 @@ changes on digby.ai**.
 | `/help/macos-app`, `/help/imessage-agent`, `/help/imessage-agent-install`, `/help/api-reference` | yes — absent from `/help` **and 404 at their own URLs** | they document desktop/iMessage clients that pair with digby.ai, a one-line installer that fetches a tarball from digby.ai, and our backend's endpoint inventory |
 | `/help/self-host`, `/help/platform-api`, `/help/digby-mcp`, and the rest | no — served as before | they describe software you actually run |
 | `/privacy` and `/terms` operator + contact | rewritten to name **you** as the operator and to use `DIGBY_OPERATOR_CONTACT_EMAIL` | telling your users that Digby operates your instance is false, and routing their privacy requests to our mailbox is worse |
+| Organization / Service JSON-LD jurisdiction (`areaServed`, `address`, `contactPoint.areaServed`) | yes — omitted from the structured data on every page of a self-host build | schema.org would otherwise place YOUR organization in a country you never named; no default is true of every operator, so a self-host claims none (see `lib/site/seo.ts`) |
 
 Digby is still named throughout as the **software** (the AGPL requires the
 attribution, and your users should be able to find the upstream project); what
@@ -597,12 +598,21 @@ naming us, because that would be the false claim this section exists to remove.
 
 **Which of these need a rebuild, and which do not** (review D1/D2/D4, 2026-11-11):
 
-- `/privacy`, `/terms`, `/help` and `/sitemap.xml` are rendered **per request**,
-  so `DIGBY_BRAND_NAME` and `DIGBY_OPERATOR_CONTACT_EMAIL` reach them from the
-  container's runtime environment. `docker-compose.selfhost.yml` forwards both
-  in **both** places (build args *and* `environment:`) precisely because these
-  routes read the runtime copy — an earlier revision forwarded them as build
-  args only, which silently rendered the operator as "Digby".
+- `/privacy` and `/terms` are rendered **per request**, so `DIGBY_BRAND_NAME`
+  and `DIGBY_OPERATOR_CONTACT_EMAIL` reach their JSON-LD and footer surfaces
+  from the container's runtime environment; their page-body operator sentence
+  resolves at the next server-process start. `/help` renders per request too
+  but reads its branding snapshot at module scope and renders nothing from
+  `DIGBY_OPERATOR_CONTACT_EMAIL`; `/sitemap.xml` reads neither key; the
+  login, chat-home and marketing footers are prerendered **static**, so they
+  follow the build-time copy (a rebuild changes them). Compose interpolates
+  `${…}` at container **creation**: after editing `.env`, re-create with
+  `docker compose up -d frontend` — a bare `docker restart` keeps the old
+  environment. `docker-compose.selfhost.yml` forwards both keys in **both**
+  places (build args *and* `environment:`) precisely because the runtime copy
+  governs these routes and the build copy governs the prerendered ones — an
+  earlier revision forwarded them as build args only, which silently rendered
+  the operator as "Digby".
 - The **30 city × sector pages are not served at all** on a self-host (they
   assert facts about Digby's own cloud). They are prerendered, so the
   from-source compose passes `--build-arg DIGBY_INSTANCE=selfhost`; on an

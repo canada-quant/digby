@@ -10,6 +10,8 @@ import { SITE_NAME, SITE_URL, type Faq, type LearnArticle, type SitePage } from 
 import { pricingOfferDescription, pricingOfferPrice } from './pricing';
 import { brandText, brandingFromEnv } from '@/lib/branding';
 import { operatorContactEmail } from './legal';
+import type { LegalEnv } from './legal';
+import { isSelfHostedBuild } from './instance';
 
 // Shared branding core (todo d2d32b57): a self-hosted operator's name /
 // description / logo replace Digby's in every metadata + schema.org node.
@@ -103,7 +105,16 @@ export function learnArticleMetadata(a: LearnArticle): Metadata {
  */
 export const SAME_AS_PROFILES: string[] = [];
 
-export function organizationLd() {
+export function organizationLd(env: LegalEnv = process.env) {
+  // L2 review finding 3 (the page must not contradict its own JSON-LD): the
+  // jurisdiction fields are factual claims about WHO operates the instance.
+  // /privacy and /terms are force-dynamic and say "run by its own operator,
+  // not by Digby" on a self-host — the Organization node must not then claim
+  // the org is located in / serves Canada. Cloud ⇒ byte-identical to the
+  // shipped node; a self-host omits the claim entirely (omission is the
+  // no-false-claim answer: schema.org jurisdiction is not a branding field,
+  // and no default could be true of every operator).
+  const selfHost = isSelfHostedBuild(env);
   return {
     '@context': 'https://schema.org',
     '@type': 'Organization',
@@ -114,19 +125,21 @@ export function organizationLd() {
     // Review finding 9: on a self-host the operator's own address (or none) —
     // schema.org must not attribute our mailbox to their organization. Cloud is
     // unchanged, since operatorContactEmail() === CONTACT_EMAIL there.
-    email: operatorContactEmail() ?? undefined,
-    areaServed: { '@type': 'Country', name: 'Canada' },
-    // No street address: Digby publishes no registered office, and schema.org
-    // `address` is a factual claim, not a branding field. Country + region of
-    // operation is all that is true today ("Canadian HQ" in the org sense).
-    address: { '@type': 'PostalAddress', addressCountry: 'CA' },
+    email: operatorContactEmail(env) ?? undefined,
+    ...(selfHost ? {} : {
+      areaServed: { '@type': 'Country', name: 'Canada' },
+      // No street address: Digby publishes no registered office, and schema.org
+      // `address` is a factual claim, not a branding field. Country + region of
+      // operation is all that is true today ("Canadian HQ" in the org sense).
+      address: { '@type': 'PostalAddress', addressCountry: 'CA' },
+    }),
     knowsLanguage: ['en-CA', 'fr-CA'],
     contactPoint: [{
       '@type': 'ContactPoint',
       contactType: 'customer support',
-      email: operatorContactEmail() ?? undefined,
+      email: operatorContactEmail(env) ?? undefined,
       availableLanguage: ['en-CA', 'fr-CA'],
-      areaServed: 'CA',
+      ...(selfHost ? {} : { areaServed: 'CA' }),
     }],
     description: DEFAULT_DESCRIPTION,
     ...(SAME_AS_PROFILES.length ? { sameAs: [...SAME_AS_PROFILES] } : {}),
@@ -189,7 +202,15 @@ export function breadcrumbLd(trail: { href: string; label: string }[]) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** Service schema for the pages that sell the product (not for the guides). */
-export function serviceLd(p: SitePage) {
+export function serviceLd(p: SitePage, env: LegalEnv = process.env) {
+  // L2 review finding 3: `areaServed` on a Service node is a factual claim the
+  // operator never made — a self-host's Service node must not claim it for
+  // them. Cloud ⇒ byte-identical (the Canadian-hardware + residency facts
+  // are true there and the header comment above stays accurate). The offer
+  // descriptions' Canadian-hardware prose is a separate, pre-existing thread
+  // (content.ts), tracked as a follow-up — this node only drops the claim
+  // schema.org reads as jurisdiction.
+  const selfHost = isSelfHostedBuild(env);
   return {
     '@context': 'https://schema.org',
     '@type': 'Service',
@@ -199,7 +220,7 @@ export function serviceLd(p: SitePage) {
     description: p.description,
     url: absoluteUrl(`/${p.slug}`),
     provider: { '@id': `${SITE_URL}/#organization` },
-    areaServed: { '@type': 'Country', name: 'Canada' },
+    ...(selfHost ? {} : { areaServed: { '@type': 'Country', name: 'Canada' } }),
     availableLanguage: ['en-CA', 'fr-CA'],
     // The offer line, derived from the owner's pricing decision in
     // lib/site/pricing.ts — never a hard-coded price. While the price is
@@ -232,9 +253,13 @@ export function webPageLd(p: SitePage) {
  * The whole graph for one landing page, in dependency order. Pages that are not
  * a product offer (the guides, the legal pages) pass `service: false`.
  */
-export function pageGraphLd(p: SitePage, trail: { href: string; label: string }[], opts: { service?: boolean } = {}) {
-  const graph: unknown[] = [organizationLd(), websiteLd(), webPageLd(p), breadcrumbLd(trail)];
-  if (opts.service === true || (opts.service !== false && SERVICE_PAGE_GROUPS.includes(p.group))) graph.push(serviceLd(p));
+export function pageGraphLd(p: SitePage, trail: { href: string; label: string }[], opts: { service?: boolean; env?: LegalEnv } = {}) {
+  // The env pass-through (L2 review finding 3): a graph built for a self-host
+  // must carry the self-host Organization/Service nodes, not the Cloud ones —
+  // every caller that can know the instance passes env, and the default keeps
+  // the module-scope behaviour for build-time static routes.
+  const graph: unknown[] = [organizationLd(opts.env), websiteLd(), webPageLd(p), breadcrumbLd(trail)];
+  if (opts.service === true || (opts.service !== false && SERVICE_PAGE_GROUPS.includes(p.group))) graph.push(serviceLd(p, opts.env));
   if (p.faqs?.length) graph.push(faqLd(p.faqs));
   return graph;
 }

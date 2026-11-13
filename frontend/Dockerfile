@@ -73,12 +73,24 @@ ENV DIGBY_INSTANCE=$DIGBY_INSTANCE
 # without a rebuild. Unset = the shipped Digby identity, byte-for-byte.
 # L2 decoupling (todo 3c01f38c): the operator's OWN contact address for the
 # login/chat-home footers and for /privacy and /terms.
-# CONTRACT (corrected by the L2/R2–R7 review round 3): this is a REQUEST-time
-# key, not a build-time one. Every surface that renders it is either
-# force-dynamic (/privacy, /terms) or a client component reading the branding
-# snapshot the server resolves per request, so `docker-compose.selfhost*.yml`
-# forwards it in `environment:` and a pulled image needs NO rebuild to change it
-# (see lib/site/compose-env-contract.test.ts, which pins the forwarding).
+# CONTRACT (corrected by the L2/R2–R7 review round 3; precision fix from its
+# follow-up round): this key has a REQUEST-time half and a BUILD-time half, and
+# only the first changes without a rebuild.
+# REQUEST-time (no rebuild): the /privacy and /terms JSON-LD contact point and
+# the footer address those pages render, read from the container environment
+# per request. Their page-body operator sentence resolves at server start, so
+# a changed value reaches it on the next server-process start (compose
+# interpolates ${...} at container CREATION — edit .env, then `docker compose
+# up -d frontend` to re-create; a bare `docker restart` keeps the old env).
+# /help is force-dynamic but renders nothing from THIS key (it rebrands via
+# DIGBY_BRAND_NAME).
+# BUILD-time (needs `docker compose up -d --build frontend`): the login page,
+# the chat-home footer and the pre-rendered marketing-site footer are
+# statically prerendered — a fresh build of the exact tree confirms
+# `○ /crossmodel (Static)` with the address baked into crossmodel.html — so a
+# pulled image carries the value baked when the image was built. See
+# lib/site/compose-env-contract.test.ts
+# for the forwarding pin, and SELF_HOST.md's DIGBY_OPERATOR_CONTACT_EMAIL row.
 # The ARG below is kept ONLY so a build-time default is expressible; unset =
 # Cloud behaviour on Cloud, and on a self-host = no address is shown at all.
 ARG DIGBY_OPERATOR_CONTACT_EMAIL=
