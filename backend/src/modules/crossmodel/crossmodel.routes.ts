@@ -13,6 +13,7 @@
  */
 import { Router, Request, Response, NextFunction } from 'express';
 import controller from './crossmodel.controller';
+import { getDeployStatus, postDeploy } from './platform/deploy.controller';
 import { getViewMode, putViewMode } from './view/view-mode.controller';
 import { getInstanceSetup } from './platform/instance-setup.controller';
 import confirmationsController from './confirmations.controller';
@@ -673,6 +674,24 @@ router.get('/admin/deep-research-usage', controller.getAdminDeepResearchUsage);
  * Returns high-level admin stats: total users, chats, signups, open tickets (admin only).
  */
 router.get('/admin/stats', controller.getAdminStats);
+
+// ── Deployment (self-host) — admin-only; the host path unit runs deploy.sh ──
+// The backend only reads status.json and writes an atomic request.json under
+// /deploy-state. It never runs docker itself (the socket proxy is filtered).
+/**
+ * GET /api/crossmodel/admin/deploy/status
+ * Returns the self-host deploy status: enabled flag, pending request, and the
+ * last deploy result (tag, revision, log tail) from status.json (admin only).
+ */
+router.get('/admin/deploy/status', getDeployStatus);
+/**
+ * POST /api/crossmodel/admin/deploy
+ * Requests a self-host deploy: writes an atomic request.json under
+ * /deploy-state; the host systemd path unit then runs deploy.sh, which pulls
+ * the published release and recreates the stack. The backend never runs
+ * docker itself (admin only).
+ */
+router.post('/admin/deploy', postDeploy);
 
 /**
  * GET /api/crossmodel/admin/users

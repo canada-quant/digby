@@ -2891,3 +2891,29 @@ export const weatherApi = {
     return response.data.data || { available: false };
   },
 };
+
+/** Self-host deployment state (Framework → Deployment card). */
+export interface DeployStatus {
+  at: string;
+  mode: string;
+  tag: string;
+  result: 'success' | 'failed';
+  /** Why a deploy failed, when the host script recorded it. */
+  reason?: string | null;
+  revision?: string | null;
+  logTail?: string;
+  by?: string;
+}
+
+export const deployApi = {
+  /** Admin-only: last deploy, whether one is queued, and whether the button is armed. */
+  status: async (): Promise<{ enabled: boolean; pending: boolean; status: DeployStatus | null } | null> => {
+    const response = await apiClient.get('/crossmodel/admin/deploy/status');
+    return response.data?.data ?? null;
+  },
+  /** Admin-only: queue one pull-and-recreate (the host path unit runs it). */
+  deployNow: async (opts: { mode?: string; tag?: string } = {}) => {
+    const response = await apiClient.post('/crossmodel/admin/deploy', opts);
+    return response.data?.data;
+  },
+};

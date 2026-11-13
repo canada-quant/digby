@@ -324,6 +324,12 @@ services:
       # First admin: the account registered (or next signed in) with this email
       # becomes ADMIN on THIS instance — no psql needed (Account → Admin → Setup).
       - SELFHOST_ADMIN_EMAIL=${SELFHOST_ADMIN_EMAIL:-}
+      # Self-host deployment button (2026-11-12): the backend writes an atomic
+      # request under /deploy-state; a host systemd path unit runs deploy.sh,
+      # which pulls the published release and recreates the stack. The backend
+      # never runs docker itself (the socket proxy is filtered).
+      - DEPLOY_ENABLED=${DEPLOY_ENABLED:-}
+      - DEPLOY_STATE_DIR=/deploy-state
       # Telegram needs a real TLS public URL, then ONE setWebhook call
       # (Account → Admin → Setup → Telegram prints it).
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
@@ -349,6 +355,7 @@ services:
       - digby_coding_workspaces:/app/coding-workspaces
       - digby_coding_session_env:/app/coding-session-env
       - digby_feedback_images:/app/feedback-images
+      - ./deploy-state:/deploy-state
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -554,6 +561,12 @@ services:
       # First admin: the account registered (or next signed in) with this email
       # becomes ADMIN on THIS instance — no psql needed (Account → Admin → Setup).
       - SELFHOST_ADMIN_EMAIL=${SELFHOST_ADMIN_EMAIL:-}
+      # Self-host deployment button (2026-11-12): the backend writes an atomic
+      # request under /deploy-state; a host systemd path unit runs deploy.sh,
+      # which pulls the published release and recreates the stack. The backend
+      # never runs docker itself (the socket proxy is filtered).
+      - DEPLOY_ENABLED=${DEPLOY_ENABLED:-}
+      - DEPLOY_STATE_DIR=/deploy-state
       # Telegram needs a real TLS public URL, then ONE setWebhook call
       # (Account → Admin → Setup → Telegram prints it).
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
@@ -582,6 +595,7 @@ services:
       - digby_coding_workspaces:/app/coding-workspaces
       - digby_coding_session_env:/app/coding-session-env
       - digby_feedback_images:/app/feedback-images
+      - ./deploy-state:/deploy-state
     depends_on:
       migrate:
         condition: service_completed_successfully

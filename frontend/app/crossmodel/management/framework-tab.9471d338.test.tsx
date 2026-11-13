@@ -233,6 +233,10 @@ describe('FrameworkSurface — hardening pins (no user-project affordances)', ()
     expect(TAB).toContain('onSyncWorkspace');
     expect(TAB).toContain('Provision workspace');
     expect(TAB).toContain('onProvisionWorkspace');
+    expect(TAB).toContain('Deploy now');
+    expect(TAB).toContain('canada-quant/digby');
+    expect(TAB).toContain('Fork-only changes');
+    expect(TAB).toContain('DEPLOY_ENABLED');
   });
 
   it('states its hardened contract in the UI copy', () => {

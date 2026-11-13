@@ -96,3 +96,6 @@ cert.pem
 
 # Maintainer review scratch (throwaway copies of .github/maintainer) — never commit.
 .fftmp/
+
+# Self-host deploy button state (deploy.sh output, registry error text) — never commit.
+deploy-state/

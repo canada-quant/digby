@@ -315,12 +315,71 @@ model to call. The lineup adapts to whatever you configure; no frontier key
 | `SELFHOST_ADMIN_EMAIL` | the account that registers with this address becomes ADMIN |
 | `DIGBY_IMAGE_REGISTRY` / `DIGBY_IMAGE_TAG` | published-image path only: which images to pull |
 
+
 ### 4. Leave empty until you want the feature
 
 The MCP integration servers, Telegram, email-as-Digby, the hosted browser,
 Xero/Plaid, the coding sandbox and the self-improvement loop are all off until
 their keys exist. Nothing breaks by leaving them unset — the Setup checklist
 lists exactly which env names are still missing, per feature.
+
+### 5. The Deploy button (optional, published-image installs only)
+
+`Manager → Framework → Deployment` can queue a **pull-and-recreate** of the
+running stack from the published images, so an operator never needs SSH plus a
+remembered command to take a fix. It is **off by default** and needs four
+host-side steps, because the backend never runs docker itself — it only writes
+an atomic request file; a systemd path unit does the work. The host needs
+`python3` on PATH (the script parses the request and writes the status with
+it — same as the auto-updater):
+
+1. **Enable it in `.env`**: `DEPLOY_ENABLED=1` (the button stays read-only
+   otherwise) and mount the state dir (already wired in the compose:
+   `./deploy-state:/deploy-state`).
+2. **Copy the three host files** from the repo to the deployment directory:
+   `deploy/selfhost/deploy.sh`, `digby-deploy.service`, `digby-deploy.path`
+   (keep the script executable).
+3. **Install the units** — the shipped files default to `DIGBY_DIR=/opt/digby`;
+   if your deployment directory differs, override with a drop-in
+   (`systemctl edit digby-deploy.service`: reset `ExecStart=` to your path and
+   set `Environment=DIGBY_DIR=/your/dir`, `ReadWritePaths=-/your/dir/deploy-state`
+   (`ProtectSystem=strict` blocks writes outside it), and — only when the dir
+   is under `/home` — `ProtectHome=`; also `systemctl edit digby-deploy.path`
+   to point `PathModified=` at your dir), then:
+   `sudo systemctl daemon-reload && sudo systemctl enable --now digby-deploy.path`
+4. **Create the state dir with the right owner** — the backend container runs
+   the server as uid/gid 1001, so the directory must be writable by it:
+   `mkdir -p deploy-state && sudo chown 1001:1001 deploy-state`
+   (the backend image's entrypoint also chowns the mount on boot).
+
+What one click does: `docker compose -f docker-compose.selfhost.published.yml
+pull` + `up -d --wait` at the release your `.env` pins (the button **never
+changes `DIGBY_IMAGE_TAG`** — a pinned install stays pinned), then a health
+probe of the backend; the card shows the result, tag, revision and log tail.
+A deploy is reported `success` only when the stack comes back **healthy**.
+
+Boundaries, stated honestly:
+
+- It deploys **published releases only**. Fork-only changes that are not
+  merged and released upstream are not included — the flow is fork fix → PR →
+  merge → publish → Deploy.
+- A source-build deploy (checkout + toolchain) is deliberately not exposed.
+- On a **non-production instance** (`DIGBY_INSTANCE=selfhost|edge|…`, which
+  the shipped unit arms) the deploy script enforces an isolation boundary
+  (ticket c75b5f34) keyed on the **resolved registry**: pulling this repo's
+  own published channel proceeds (that is the button's purpose); a registry
+  that resolves to the cloud production repo refuses. Point
+  `DIGBY_IMAGE_REGISTRY` at your instance's own registry to deploy a fork.
+  The production repo's slug is redacted from this public tree (the shipped
+  default is a placeholder): set `DIGBY_PROD_REGISTRY=<real slug>` in the
+  unit's environment for the refusal to key on the real production repo —
+  without it the boundary still refuses interpolation, quoting and YAML-key
+  shapes it cannot resolve, but the slug compare matches only the placeholder.
+  `up -d --wait` needs **Docker Compose ≥ v2.17** — on older compose every
+  deploy fails with `unknown flag: --wait`.
+- It is not a rollback: a failed deploy is reported as failed with its log —
+  the previous release tag can be restored by re-running with that tag via
+  `.env`.
 
 ### The shared-secret rule for a public install
 
