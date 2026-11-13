@@ -90,8 +90,12 @@ describe('structured data', () => {
     // Canada. Omission, not a substitute default: no country is true of every
     // operator, so a self-host claims none. Cloud is byte-identical to the
     // shipped node (pinned by the test above and here).
+    // NOTE (D1 residual, todo 89c05fc8): the self-host env here carries a
+    // CONFIGURED origin so this test stays about jurisdiction — the @id/url
+    // relativization an originless self-host now applies is pinned in
+    // publish-images.89c05fc8.test.ts.
     const CLOUD = {} as Record<string, string | undefined>;
-    const SELFHOST = { DIGBY_INSTANCE: 'selfhost' } as Record<string, string | undefined>;
+    const SELFHOST = { DIGBY_INSTANCE: 'selfhost', SELFHOST_PUBLIC_URL: 'https://acme.example' } as Record<string, string | undefined>;
 
     const selfOrg = organizationLd(SELFHOST) as Record<string, unknown>;
     const cloudOrg = organizationLd(CLOUD) as Record<string, unknown>;
@@ -101,8 +105,12 @@ describe('structured data', () => {
     expect(cloudOrg.areaServed).toEqual({ '@type': 'Country', name: 'Canada' });
     expect(cloudOrg.address).toEqual({ '@type': 'PostalAddress', addressCountry: 'CA' });
     expect((cloudOrg.contactPoint as Record<string, unknown>[])[0].areaServed).toBe('CA');
-    // The fields a self-host keeps are unchanged — only the claims are dropped.
-    expect(selfOrg['@id']).toBe(cloudOrg['@id']);
+    // The fields a self-host keeps are unchanged — only the claims are dropped,
+    // and (D1 residual, todo 89c05fc8) @id/url follow the instance's own
+    // CONFIGURED origin instead of the shipped one.
+    expect(selfOrg['@id']).toBe('https://acme.example/#organization');
+    expect(selfOrg.url).toBe('https://acme.example');
+    expect(selfOrg.name).toBe(cloudOrg.name);
     expect(selfOrg.knowsLanguage).toEqual(['en-CA', 'fr-CA']);
 
     // The full graph a self-host renders carries the self-host nodes, and the
@@ -120,7 +128,9 @@ describe('structured data', () => {
   });
 
   it('breadcrumbs are positional, absolute and start at the chat home', () => {
-    const ld = breadcrumbLd([{ href: '/industries', label: 'Industries' }, { href: '/industries-legal', label: 'Legal' }]);
+    // Env pinned explicitly (reviewer N1, 89c05fc8) — see the note in
+    // content.test.ts; ldBase() is env-sensitive now.
+    const ld = breadcrumbLd([{ href: '/industries', label: 'Industries' }, { href: '/industries-legal', label: 'Legal' }], {});
     expect(ld.itemListElement).toHaveLength(3);
     ld.itemListElement.forEach((el, i) => {
       expect(el.position).toBe(i + 1);
