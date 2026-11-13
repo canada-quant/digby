@@ -6,9 +6,10 @@
  * FAQPage where a page has FAQs, Article on the guides).
  */
 import type { Metadata } from 'next';
-import { CONTACT_EMAIL, SITE_NAME, SITE_URL, type Faq, type LearnArticle, type SitePage } from './content';
+import { SITE_NAME, SITE_URL, type Faq, type LearnArticle, type SitePage } from './content';
 import { pricingOfferDescription, pricingOfferPrice } from './pricing';
 import { brandText, brandingFromEnv } from '@/lib/branding';
+import { operatorContactEmail } from './legal';
 
 // Shared branding core (todo d2d32b57): a self-hosted operator's name /
 // description / logo replace Digby's in every metadata + schema.org node.
@@ -110,7 +111,10 @@ export function organizationLd() {
     name: branding.name,
     url: SITE_URL,
     logo: `${SITE_URL}${branding.assets.icon512}`,
-    email: CONTACT_EMAIL,
+    // Review finding 9: on a self-host the operator's own address (or none) —
+    // schema.org must not attribute our mailbox to their organization. Cloud is
+    // unchanged, since operatorContactEmail() === CONTACT_EMAIL there.
+    email: operatorContactEmail() ?? undefined,
     areaServed: { '@type': 'Country', name: 'Canada' },
     // No street address: Digby publishes no registered office, and schema.org
     // `address` is a factual claim, not a branding field. Country + region of
@@ -120,7 +124,7 @@ export function organizationLd() {
     contactPoint: [{
       '@type': 'ContactPoint',
       contactType: 'customer support',
-      email: CONTACT_EMAIL,
+      email: operatorContactEmail() ?? undefined,
       availableLanguage: ['en-CA', 'fr-CA'],
       areaServed: 'CA',
     }],

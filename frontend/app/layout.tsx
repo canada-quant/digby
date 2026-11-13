@@ -11,6 +11,7 @@ import { VisitorAnalytics } from './VisitorAnalytics';
 import { ClientErrorReporter } from './ClientErrorReporter';
 import { MetaPixel } from './MetaPixel';
 import { brandingFromEnv } from '@/lib/branding';
+import { SITE_URL } from '@/lib/site/content';
 
 // Digby Frontier type system (2026-10-06 redesign): Geist is the UI sans,
 // Newsreader the serif for headings + assistant answers, Geist Mono for model
@@ -63,9 +64,13 @@ export const viewport: Viewport = {
 const MANIFEST_HREF = branding.isDefault ? '/manifest.json' : '/branding/manifest';
 
 export const metadata: Metadata = {
-  // metadataBase: every relative canonical / Open Graph URL resolves on the
-  // production domain (2026-10-14 SEO pass — lib/site/seo.ts).
-  metadataBase: new URL('https://digby.ai'),
+  // metadataBase: every relative canonical / Open Graph URL resolves on THIS
+  // instance's own origin (2026-10-14 SEO pass — lib/site/seo.ts). L2 decoupling
+  // (todo 3c01f38c): was a hardcoded digby.ai literal, which made a self-host's
+  // social cards and canonicals point at production — relative OG images
+  // (lib/site/seo.ts OG_IMAGE) resolve against this base, so a shared link from
+  // a self-host rendered OUR card, residency line included. Unset ⇒ identical.
+  metadataBase: new URL(SITE_URL),
   title: { default: branding.title, template: '%s' },
   description: branding.description,
   applicationName: branding.name,

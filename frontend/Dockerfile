@@ -6,6 +6,11 @@ WORKDIR /app
 
 ARG NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+# The public origin this instance claims for itself — canonical URLs, OG/Twitter
+# cards, sitemap, JSON-LD (L2 decoupling, todo 3c01f38c). Baked at BUILD time by
+# the static routes; unset = the shipped digby.ai origin, byte-for-byte.
+ARG NEXT_PUBLIC_SITE_URL=
+ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL
 # Thinking stays hidden (2026-10-04, lib/reasoning-visibility.ts): '1' restores the reasoning rows at build time.
 ARG NEXT_PUBLIC_HIDE_REASONING_DISABLED=
 ENV NEXT_PUBLIC_HIDE_REASONING_DISABLED=$NEXT_PUBLIC_HIDE_REASONING_DISABLED
@@ -66,6 +71,18 @@ ENV DIGBY_INSTANCE=$DIGBY_INSTANCE
 # so a change needs `docker compose up -d --build frontend`. Asset FILES in the
 # operator directory are served live at /branding/asset/* and can be swapped
 # without a rebuild. Unset = the shipped Digby identity, byte-for-byte.
+# L2 decoupling (todo 3c01f38c): the operator's OWN contact address for the
+# login/chat-home footers and for /privacy and /terms.
+# CONTRACT (corrected by the L2/R2–R7 review round 3): this is a REQUEST-time
+# key, not a build-time one. Every surface that renders it is either
+# force-dynamic (/privacy, /terms) or a client component reading the branding
+# snapshot the server resolves per request, so `docker-compose.selfhost*.yml`
+# forwards it in `environment:` and a pulled image needs NO rebuild to change it
+# (see lib/site/compose-env-contract.test.ts, which pins the forwarding).
+# The ARG below is kept ONLY so a build-time default is expressible; unset =
+# Cloud behaviour on Cloud, and on a self-host = no address is shown at all.
+ARG DIGBY_OPERATOR_CONTACT_EMAIL=
+ENV DIGBY_OPERATOR_CONTACT_EMAIL=$DIGBY_OPERATOR_CONTACT_EMAIL
 ARG DIGBY_BRAND_NAME=
 ENV DIGBY_BRAND_NAME=$DIGBY_BRAND_NAME
 ARG DIGBY_BRAND_NAME_SHORT=

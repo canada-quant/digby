@@ -625,9 +625,20 @@ services:
       - HOSTNAME=0.0.0.0
       - DIGBY_INSTANCE=selfhost
       - NEXT_PUBLIC_API_URL=${SELFHOST_PUBLIC_URL:-http://localhost:8080}/api
+      - SELFHOST_PUBLIC_URL=${SELFHOST_PUBLIC_URL:-http://localhost:8080}
+      - NEXT_PUBLIC_SITE_URL=${NEXT_PUBLIC_SITE_URL:-${SELFHOST_PUBLIC_URL:-}}
       # Server-side /api/[...path] catch-all proxy target (internal).
       - BACKEND_URL=http://backend:4000
       - NODE_OPTIONS=--max-old-space-size=640
+      # ── Operator identity at REQUEST time (L2/R2 review, defects D1/D2) ──
+      # /privacy, /terms, /help and /sitemap.xml are force-dynamic so a
+      # published/airgap install can correct them without a rebuild — but a
+      # dynamic route reads the RUNTIME env, and a build arg does NOT reach it.
+      # Without these two lines the operator name silently falls back to
+      # "Digby" and the configured contact address is dropped: the exact false
+      # claim this wave removes. Forwarded in BOTH places on purpose.
+      - DIGBY_BRAND_NAME=${DIGBY_BRAND_NAME:-}
+      - DIGBY_OPERATOR_CONTACT_EMAIL=${DIGBY_OPERATOR_CONTACT_EMAIL:-}
       # ── Branding, runtime half (docs/SELF_HOST.md § Branding) ──
       # ONLY the asset directory is read at request time: files dropped in it
       # are served live at /branding/asset/* and can be swapped WITHOUT a

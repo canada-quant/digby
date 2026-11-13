@@ -1,7 +1,16 @@
+import { isSelfHostedBuild } from './instance';
+
 /**
  * UI strings for the public site chrome + blocks (2026-10-16 redesign). Pages
  * are English except /ia-souveraine-canada (fr-CA), whose header, menu, ask
  * bar, prompt card, "Keep reading" and footer chrome must read in French too.
+ *
+ * The CTA subline is INSTANCE-AWARE (L2/R2b review round 4, the public port):
+ * the shipped line claimed "Models and data stay in Canada" — true of the
+ * Digby cloud, a FALSE data-residency claim on every self-host. Chrome strings
+ * sit OUTSIDE neutralizeHostedClaims() (that rewrites SitePage data), so the
+ * claim is resolved here: a self-host gets the instance-neutral subline, the
+ * cloud keeps the shipped one byte-for-byte.
  */
 
 export interface SiteStrings {
@@ -87,8 +96,20 @@ const FR: SiteStrings = {
   },
 };
 
-export function siteStrings(lang?: string): SiteStrings {
-  return lang?.toLowerCase().startsWith('fr') ? FR : EN;
+/** L2/R2b: the self-host CTA subline — no residency claim, true of any install. */
+const SELFHOST_CTA_SUB_EN = 'No account needed. Your instance, your rules.';
+const SELFHOST_CTA_SUB_FR = 'Sans compte. Votre instance, vos règles.';
+
+export function siteStrings(lang?: string, env: Record<string, string | undefined> = process.env): SiteStrings {
+  const fr = lang?.toLowerCase().startsWith('fr') === true;
+  const base = fr ? FR : EN;
+  // L2/R2b: the subline is a residency CLAIM, and this resolver runs in the
+  // chrome (outside neutralizeHostedClaims), so it carries the switch itself.
+  // Cloud ⇒ the shipped string, byte-for-byte; self-host ⇒ instance-neutral.
+  if (isSelfHostedBuild(env)) {
+    return { ...base, ctaSub: fr ? SELFHOST_CTA_SUB_FR : SELFHOST_CTA_SUB_EN };
+  }
+  return base;
 }
 
 /** "01", "02" … */

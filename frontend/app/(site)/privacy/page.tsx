@@ -2,9 +2,23 @@ import { pageMetadata, breadcrumbLd, organizationLd, websiteLd } from '@/lib/sit
 import { Breadcrumbs, JsonLd } from '../_components/SiteChrome';
 import { SiteShell } from '../_components/SiteShell';
 import { brandingFromEnv } from '@/lib/branding';
+import { legalOperator } from '@/lib/site/legal';
 
 // Shared branding core (todo d2d32b57): server component, resolved at build.
 const BRANDING = brandingFromEnv();
+// L2 decoupling (todo 3c01f38c): WHO operates THIS instance. On a self-host the
+// operator is whoever runs the server, not Digby — the sentence and the contact
+// address both come from the resolver (Cloud is byte-identical; see legal.ts).
+const OPERATOR = legalOperator();
+
+// WHO OPERATES THIS INSTANCE MUST BE READ AT REQUEST TIME (review finding 2,
+// 2026-11-11). These two routes were prerendered (Next logged them `○ Static`),
+// which freezes the build-time env into the HTML — so on a published/airgap
+// install (image pull, no build args) DIGBY_INSTANCE and the operator's contact
+// address could never reach the page, and /privacy kept asserting that DIGBY
+// operates the reader's server. Same precedent as SELFHOST_PUBLIC_URL (review
+// D4): identity is request-time, static is only safe for content.
+export const dynamic = 'force-dynamic';
 
 // Moved from /crossmodel/privacy (2026-10-14 — "crossmodel was the old name");
 // next.config.ts + proxy.ts 308 the legacy URL here. Server component inside
@@ -32,7 +46,7 @@ export default function PrivacyPolicyPage() {
 
           <h2 className="text-lg font-semibold mt-6 mb-3">1. Introduction</h2>
           <p className="text-sm leading-relaxed mb-4">
-            Digby (&quot;we&quot;, &quot;our&quot;, or &quot;us&quot;) operates the digby.ai platform. This Privacy Policy explains how we collect, use, and protect your personal information when you use our multi-model AI chat service.
+            {OPERATOR.operatorSentence()}
           </p>
 
           <h2 className="text-lg font-semibold mt-6 mb-3">2. Information We Collect</h2>
@@ -87,10 +101,18 @@ export default function PrivacyPolicyPage() {
 
           <h2 className="text-lg font-semibold mt-6 mb-3">9. Contact</h2>
           <p className="text-sm leading-relaxed mb-4">
-            If you have questions about this Privacy Policy, please contact us at{' '}
-            <a href="mailto:digby@digby.ai" className="text-primary underline underline-offset-4 hover:opacity-80">
-              digby@digby.ai
-            </a>.
+            If you have questions about this Privacy Policy, please contact us
+            {OPERATOR.contactEmail ? (
+              <>
+                {' at '}
+                <a href={`mailto:${OPERATOR.contactEmail}`} className="text-primary underline underline-offset-4 hover:opacity-80">
+                  {OPERATOR.contactEmail}
+                </a>
+                .
+              </>
+            ) : (
+              ' through the operator of this instance.'
+            )}
           </p>
 
           <div className="border-t pt-6 mt-8">
