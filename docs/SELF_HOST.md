@@ -600,15 +600,19 @@ naming us, because that would be the false claim this section exists to remove.
 
 - `/privacy` and `/terms` are rendered **per request**, so `DIGBY_BRAND_NAME`
   and `DIGBY_OPERATOR_CONTACT_EMAIL` reach their JSON-LD and footer surfaces
-  from the container's runtime environment (their page-body operator sentence
-  resolves at server start). `/help` renders per request too but reads its
-  branding snapshot at module scope — a change shows after a container
-  restart — and renders nothing from `DIGBY_OPERATOR_CONTACT_EMAIL`;
-  `/sitemap.xml` reads neither key. `docker-compose.selfhost.yml` forwards
-  both in **both** places (build args *and* `environment:`) precisely because
-  the runtime copy governs these routes and the prerendered ones — an earlier
-  revision forwarded them as build args only, which silently rendered the
-  operator as "Digby".
+  from the container's runtime environment; their page-body operator sentence
+  resolves at the next server-process start. `/help` renders per request too
+  but reads its branding snapshot at module scope and renders nothing from
+  `DIGBY_OPERATOR_CONTACT_EMAIL`; `/sitemap.xml` reads neither key; the
+  login, chat-home and marketing footers are prerendered **static**, so they
+  follow the build-time copy (a rebuild changes them). Compose interpolates
+  `${…}` at container **creation**: after editing `.env`, re-create with
+  `docker compose up -d frontend` — a bare `docker restart` keeps the old
+  environment. `docker-compose.selfhost.yml` forwards both keys in **both**
+  places (build args *and* `environment:`) precisely because the runtime copy
+  governs these routes and the build copy governs the prerendered ones — an
+  earlier revision forwarded them as build args only, which silently rendered
+  the operator as "Digby".
 - The **30 city × sector pages are not served at all** on a self-host (they
   assert facts about Digby's own cloud). They are prerendered, so the
   from-source compose passes `--build-arg DIGBY_INSTANCE=selfhost`; on an

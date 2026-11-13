@@ -631,11 +631,13 @@ services:
       - BACKEND_URL=http://backend:4000
       - NODE_OPTIONS=--max-old-space-size=640
       # ── Operator identity at REQUEST time (L2/R2 review, defects D1/D2) ──
-      # /privacy, /terms, /help and /sitemap.xml are force-dynamic so a
+      # /privacy and /terms are force-dynamic so a
       # published/airgap install can correct them without a rebuild — but a
       # dynamic route reads the RUNTIME env, and a build arg does NOT reach it.
-      # Without these two lines the operator name silently falls back to
-      # "Digby" and the configured contact address is dropped: the exact false
+      # (/help is dynamic too but renders no contact address; /sitemap.xml
+      # reads neither key.) Without these two lines the operator name
+      # silently falls back to "Digby" and the configured contact address is
+      # dropped from those pages: the exact false
       # claim this wave removes. Forwarded in BOTH places on purpose.
       - DIGBY_BRAND_NAME=${DIGBY_BRAND_NAME:-}
       - DIGBY_OPERATOR_CONTACT_EMAIL=${DIGBY_OPERATOR_CONTACT_EMAIL:-}
