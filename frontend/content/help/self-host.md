@@ -569,6 +569,24 @@ Canonical URLs and social cards are baked at build time, so after changing
 docker compose -f docker-compose.selfhost.yml up -d --build frontend
 ```
 
+**Published/airgap installs without a configured origin** (the default image
+pull — the image is shared, so it cannot bake any one operator's URL, and the
+compose files' `http://localhost:8080` placeholder counts as unconfigured too)
+emit no absolute canonical or `og:url` at all: every page that carried a
+canonical now hoists a RELATIVE one (`<link rel="canonical" href="/about">`),
+and `/robots.txt` + `/sitemap.xml` derive the origin from each REQUEST (the
+`Host` the crawler reached, or `X-Forwarded-Host` when a proxy sets it —
+`X-Forwarded-Proto: https` is respected when your proxy sets it, which the
+shipped Caddy does), so they always advertise the origin the crawler actually
+reached. No rebuild is needed. Two residual surfaces still name the built-in
+origin on such an install: the social-card images (`og:image`/`twitter:image`)
+and the JSON-LD `@id`/`url` fields — both are tracked for their own focused
+fix; canonicals, `og:url`, robots and the sitemap are clean. Setting
+`SELFHOST_PUBLIC_URL` to a real origin (even at runtime, no rebuild) restores
+absolute canonicals/`og:url` on every route that reads it per request; the
+prerendered pages keep whatever the image was built with, which is relative —
+the operator's own origin resolves it.
+
 ### What a self-host does not serve (Cloud-only public surfaces)
 
 The shipped marketing site and help centre describe **digby.ai's hosted cloud**.

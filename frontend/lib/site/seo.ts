@@ -8,7 +8,7 @@
 import type { Metadata } from 'next';
 import { SITE_NAME, SITE_URL, type Faq, type LearnArticle, type SitePage } from './content';
 import { pricingOfferDescription, pricingOfferPrice } from './pricing';
-import { brandText, brandingFromEnv } from '@/lib/branding';
+import { DEFAULT_SITE_URL, brandText, brandingFromEnv, resolveSiteUrl } from '@/lib/branding';
 import { operatorContactEmail } from './legal';
 import type { LegalEnv } from './legal';
 import { isSelfHostedBuild } from './instance';
@@ -28,6 +28,89 @@ export const OG_IMAGE = '/opengraph-image';
 
 export const absoluteUrl = (path: string) => (path === '/' ? SITE_URL : `${SITE_URL}${path.startsWith('/') ? path : `/${path}`}`);
 
+/**
+ * D1 publish-images canonicals (todo b1e970ac, design in #3061's body): a
+ * PUBLISHED image is built with DIGBY_INSTANCE=selfhost and deliberately NO
+ * origin key — a shared image cannot bake one operator's URL — so SITE_URL
+ * falls back to the shipped digby.ai and every static route would bake OUR
+ * canonical/og:url into a stranger's install. On that build (and only it: an
+ * operator who sets NEXT_PUBLIC_SITE_URL / SELFHOST_PUBLIC_URL keeps their
+ * absolute URLs) pageMetadata omits the absolute claims and the page hoists a
+ * RELATIVE canonical <link> instead — the operator's own origin is the source
+ * of truth at crawl time. PURE + env-parameterized so a test can execute both
+ * halves (the D3 house pattern).
+ *
+ * The compose placeholder (http://localhost:8080) counts as UNCONFIGURED: the
+ * selfhost composes forward it as a default, so an operator who pulled the
+ * image and fronted it with their own domain without setting the key would
+ * otherwise have /privacy claim localhost while the sitemap (request-derived)
+ * claims the real host — the page-contradicts-its-own-metadata defect class.
+ * An operator genuinely serving on localhost:8080 loses nothing: the relative
+ * canonical and the request-derived sitemap both resolve to localhost:8080.
+ */
+export const COMPOSE_PLACEHOLDER_ORIGIN = 'http://localhost:8080';
+
+/**
+ * Does a resolved origin count as UNCONFIGURED? The shipped digby.ai fallback
+ * (review N4: compare normalized, not raw — `HTTP://LOCALHOST:8080` or
+ * `http://localhost:8080/` are the same placeholder with case/path noise, and
+ * an exact string compare would treat them as a real configured origin and
+ * bake loopback absolutes). `new URL(…).origin` lowercases scheme+host and
+ * strips any path.
+ */
+function countsAsUnconfigured(origin: string): boolean {
+  if (origin === DEFAULT_SITE_URL) return true;
+  try {
+    return new URL(origin).origin.toLowerCase() === COMPOSE_PLACEHOLDER_ORIGIN;
+  } catch {
+    return true;
+  }
+}
+
+export function isOriginlessSelfHost(env: Record<string, string | undefined> = process.env): boolean {
+  if (!isSelfHostedBuild(env)) return false;
+  return countsAsUnconfigured(resolveSiteUrl(env));
+}
+
+/**
+ * The base origin a self-host's robots.txt / sitemap.xml advertise (D1 leg 2).
+ * A CONFIGURED origin wins (it matches the canonicals the build baked — the
+ * CDN-in-front case keeps sitemap and canonical agreeing); with no real origin
+ * (shipped default or compose placeholder) the REQUEST the crawler arrived on
+ * is the truth. Cloud never calls this — its routes keep SITE_URL byte-for-byte.
+ * PURE + parameterized (header map and env) so a test can execute both halves.
+ */
+export function selfHostBaseOrigin(h: { get(name: string): string | null }, env: Record<string, string | undefined> = process.env): string {
+  const configured = resolveSiteUrl(env);
+  if (!countsAsUnconfigured(configured)) return configured;
+  return selfHostRequestOrigin(h, env) ?? configured;
+}
+
+/**
+ * The origin a self-host's OWN request arrived on (D1 leg 2): x-forwarded-host
+ * (set by the proxy in front of the instance) then host, with
+ * x-forwarded-proto for the scheme. Review N3: a malformed x-forwarded-host
+ * falls back to a VALID host header rather than discarding the request's
+ * origin — one bad proxy header must not restore the digby.ai claim this
+ * module exists to remove. IPv6 authorities are still rejected (benign: the
+ * caller falls back to the configured origin, never an invented one). Cloud
+ * answers null — it never reads the request, so its robots/sitemap keep the
+ * shipped origin byte-for-byte. PURE + parameterized (header map and env) so
+ * a test can execute both halves.
+ */
+export function selfHostRequestOrigin(h: { get(name: string): string | null }, env: Record<string, string | undefined> = process.env): string | null {
+  if (!isSelfHostedBuild(env)) return null;
+  const candidate = (raw: string | null): string | null => {
+    const host = (raw ?? '').split(',')[0].trim();
+    return /^[a-z0-9.-]+(?::\d+)?$/i.test(host) ? host : null;
+  };
+  const rawHost = candidate(h.get('x-forwarded-host')) ?? candidate(h.get('host'));
+  if (!rawHost) return null;
+  const rawProto = (h.get('x-forwarded-proto') ?? 'http').split(',')[0].trim().toLowerCase();
+  const proto = rawProto === 'https' ? 'https' : 'http';
+  return `${proto}://${rawHost}`;
+}
+
 export function pageMetadata(args: {
   path: string;
   title: string;
@@ -44,18 +127,28 @@ export function pageMetadata(args: {
   fileImages?: boolean;
 }): Metadata {
   const url = absoluteUrl(args.path);
+  // D1 (todo b1e970ac): on an originless self-host build there is no truthful
+  // absolute URL to claim — and Next would absolutize a relative one against
+  // metadataBase (the shipped digby.ai), so passing a relative value here is a
+  // silent no-op. Instead the absolute claims are OMITTED and the page hoists
+  // a relative canonical <link> (see SiteShell / app/digby/layout.tsx). An
+  // hreflang set is omitted for the same reason: it is a bundle of absolute
+  // alternate claims, and an originless build cannot make one truthfully.
+  const originless = isOriginlessSelfHost();
   const images = args.fileImages ? {} : { images: [{ url: OG_IMAGE, width: 1200, height: 630, alt: `${branding.name} — ${branding.tagline}` }] };
   return {
     title: { absolute: args.title },
     description: args.description,
     keywords: args.keywords,
-    alternates: {
-      canonical: url,
-      ...(args.languages ? { languages: Object.fromEntries(Object.entries(args.languages).map(([l, p]) => [l, absoluteUrl(p)])) } : {}),
-    },
+    alternates: originless
+      ? {}
+      : {
+          canonical: url,
+          ...(args.languages ? { languages: Object.fromEntries(Object.entries(args.languages).map(([l, p]) => [l, absoluteUrl(p)])) } : {}),
+        },
     openGraph: {
       type: args.type ?? 'website',
-      url,
+      ...(originless ? {} : { url }),
       title: args.title,
       description: args.description,
       siteName: branding.name,

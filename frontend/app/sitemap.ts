@@ -1,6 +1,8 @@
 import type { MetadataRoute } from 'next';
+import { headers } from 'next/headers';
 import { LEARN_ARTICLES, sitePagesFor } from '@/lib/site/content';
-import { absoluteUrl, pageLanguages } from '@/lib/site/seo';
+import { DEFAULT_SITE_URL } from '@/lib/branding';
+import { absoluteUrl, pageLanguages, selfHostBaseOrigin } from '@/lib/site/seo';
 
 /**
  * /sitemap.xml — every public, indexable page (lib/site/content.ts is the
@@ -22,27 +24,42 @@ const latest = (dates: string[]) => dates.reduce((a, b) => (b > a ? b : a), SITE
 // and the gate telling the same story.
 export const dynamic = 'force-dynamic';
 
-export default function sitemap(): MetadataRoute.Sitemap {
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  // D1 publish-images canonicals (todo b1e970ac), completing the robots leg:
+  // robots.txt now points `Sitemap:` at the origin the REQUEST arrived on, so
+  // an originless published install whose sitemap still listed digby.ai URLs
+  // would contradict it — the same defect class (a shared image baking one
+  // operator's URL). Same rule as robots.ts: a self-host's entries follow the
+  // request origin; Cloud keeps the shipped SITE_URL byte-for-byte (headers()
+  // unavailable ⇒ null ⇒ SITE_URL).
+  let origin: string | null = null;
+  try {
+    const base = selfHostBaseOrigin(await headers());
+    origin = base === DEFAULT_SITE_URL ? null : base;
+  } catch {
+    origin = null;
+  }
+  const url = (path: string) => (origin ? (path === '/' ? origin : `${origin}${path.startsWith('/') ? path : `/${path}`}`) : absoluteUrl(path));
   return [
-    { url: absoluteUrl('/'), lastModified: day(SITE_UPDATED), changeFrequency: 'weekly', priority: 1 },
+    { url: url('/'), lastModified: day(SITE_UPDATED), changeFrequency: 'weekly', priority: 1 },
     ...sitePagesFor().map((p) => {
       const languages = pageLanguages(p);
       return {
-        url: absoluteUrl(`/${p.slug}`),
+        url: url(`/${p.slug}`),
         lastModified: day(p.updated),
         changeFrequency: 'monthly' as const,
         priority: p.group === 'canada' ? 0.9 : p.group === 'compare' ? 0.8 : p.group === 'local' ? 0.6 : 0.7,
-        ...(languages ? { alternates: { languages: Object.fromEntries(Object.entries(languages).map(([l, path]) => [l, absoluteUrl(path)])) } } : {}),
+        ...(languages ? { alternates: { languages: Object.fromEntries(Object.entries(languages).map(([l, path]) => [l, url(path)])) } } : {}),
       };
     }),
-    { url: absoluteUrl('/learn'), lastModified: day(latest(LEARN_ARTICLES.map((a) => a.updated))), changeFrequency: 'weekly', priority: 0.7 },
+    { url: url('/learn'), lastModified: day(latest(LEARN_ARTICLES.map((a) => a.updated))), changeFrequency: 'weekly', priority: 0.7 },
     ...LEARN_ARTICLES.map((a) => ({
-      url: absoluteUrl(`/learn/${a.slug}`),
+      url: url(`/learn/${a.slug}`),
       lastModified: day(a.updated),
       changeFrequency: 'monthly' as const,
       priority: 0.6,
     })),
-    { url: absoluteUrl('/privacy'), lastModified: day(PRIVACY_UPDATED), changeFrequency: 'yearly', priority: 0.3 },
-    { url: absoluteUrl('/terms'), lastModified: day(LEGAL_UPDATED), changeFrequency: 'yearly', priority: 0.3 },
+    { url: url('/privacy'), lastModified: day(PRIVACY_UPDATED), changeFrequency: 'yearly', priority: 0.3 },
+    { url: url('/terms'), lastModified: day(LEGAL_UPDATED), changeFrequency: 'yearly', priority: 0.3 },
   ];
 }
