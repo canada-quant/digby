@@ -81,11 +81,13 @@ ENV DIGBY_INSTANCE=$DIGBY_INSTANCE
 # address those pages render, read from the container environment per request.
 # Their page-body operator sentence resolves once per server process (module
 # scope), so a changed value shows there after a container restart.
-# BUILD-time (needs `docker compose up -d --build frontend`): the login and
-# chat-home footers and the pre-rendered marketing-site footer read the
-# BrandingProvider snapshot resolved once at build (root layout +
-# crossmodel/layout.tsx), so a pulled image carries the value baked when the
-# image was built. See lib/site/compose-env-contract.test.ts
+# SERVER-START (container restart, no rebuild): the chat-home footer — a
+# dynamic route whose layout snapshot (root layout + crossmodel/layout.tsx)
+# resolves once per server process, so a restart applies a change.
+# BUILD-time (needs `docker compose up -d --build frontend`): the login page
+# and the pre-rendered marketing-site footer read the BrandingProvider
+# snapshot resolved once at build, so a pulled image carries the value baked
+# when the image was built. See lib/site/compose-env-contract.test.ts
 # for the forwarding pin, and SELF_HOST.md's DIGBY_OPERATOR_CONTACT_EMAIL row.
 # The ARG below is kept ONLY so a build-time default is expressible; unset =
 # Cloud behaviour on Cloud, and on a self-host = no address is shown at all.

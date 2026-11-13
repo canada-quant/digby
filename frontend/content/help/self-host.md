@@ -598,12 +598,17 @@ naming us, because that would be the false claim this section exists to remove.
 
 **Which of these need a rebuild, and which do not** (review D1/D2/D4, 2026-11-11):
 
-- `/privacy`, `/terms`, `/help` and `/sitemap.xml` are rendered **per request**,
-  so `DIGBY_BRAND_NAME` and `DIGBY_OPERATOR_CONTACT_EMAIL` reach them from the
-  container's runtime environment. `docker-compose.selfhost.yml` forwards both
-  in **both** places (build args *and* `environment:`) precisely because these
-  routes read the runtime copy — an earlier revision forwarded them as build
-  args only, which silently rendered the operator as "Digby".
+- `/privacy` and `/terms` are rendered **per request**, so `DIGBY_BRAND_NAME`
+  and `DIGBY_OPERATOR_CONTACT_EMAIL` reach their JSON-LD and footer surfaces
+  from the container's runtime environment (their page-body operator sentence
+  resolves at server start). `/help` renders per request too but reads its
+  branding snapshot at module scope — a change shows after a container
+  restart — and renders nothing from `DIGBY_OPERATOR_CONTACT_EMAIL`;
+  `/sitemap.xml` reads neither key. `docker-compose.selfhost.yml` forwards
+  both in **both** places (build args *and* `environment:`) precisely because
+  the runtime copy governs these routes and the prerendered ones — an earlier
+  revision forwarded them as build args only, which silently rendered the
+  operator as "Digby".
 - The **30 city × sector pages are not served at all** on a self-host (they
   assert facts about Digby's own cloud). They are prerendered, so the
   from-source compose passes `--build-arg DIGBY_INSTANCE=selfhost`; on an
