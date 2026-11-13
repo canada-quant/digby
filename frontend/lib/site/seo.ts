@@ -29,6 +29,31 @@ export const OG_IMAGE = '/opengraph-image';
 export const absoluteUrl = (path: string) => (path === '/' ? SITE_URL : `${SITE_URL}${path.startsWith('/') ? path : `/${path}`}`);
 
 /**
+ * D1 residual (todo 89c05fc8): the base every schema.org `@id`/`url`/`logo`/
+ * `image` is built on. Cloud and an origin-configured self-host keep SITE_URL
+ * (absolute, byte-identical to the shipped nodes). An ORIGINLESS self-host
+ * uses '' — the `ld+json` script is emitted VERBATIM (Next never rewrites it
+ * against metadataBase), so a relative @id ('/#organization') reaches the
+ * consumer, and JSON-LD 1.1 resolves it against the document's own base.
+ * Omitting the ids instead would break the graph's internal references (the
+ * publisher/@id links), so RELATIVE is the honest carrier — the JSON-LD
+ * counterpart of the relative canonical D1 hoists into the page.
+ */
+const ldBase = (env: Record<string, string | undefined> = process.env) => (isOriginlessSelfHost(env) ? '' : resolveSiteUrl(env));
+
+/** The root an LD node's `url` claims — '/' on an originless build (an empty
+ *  string would be a malformed claim, not a relative one). */
+const ldRoot = (env: Record<string, string | undefined> = process.env) => ldBase(env) || '/';
+
+/** absoluteUrl's JSON-LD twin: absolute on Cloud / an origin-configured
+ *  self-host, relative on an originless build. Identical output to
+ *  absoluteUrl whenever ldBase() is SITE_URL, so Cloud nodes stay
+ *  byte-identical. Env-parameterized like the other pure helpers (D3 house
+ *  pattern) so a test can execute both halves. */
+export const ldAbsoluteUrl = (path: string, env: Record<string, string | undefined> = process.env) =>
+  path === '/' ? ldRoot(env) : `${ldBase(env)}${path.startsWith('/') ? path : `/${path}`}`;
+
+/**
  * D1 publish-images canonicals (todo b1e970ac, design in #3061's body): a
  * PUBLISHED image is built with DIGBY_INSTANCE=selfhost and deliberately NO
  * origin key — a shared image cannot bake one operator's URL — so SITE_URL
@@ -135,7 +160,22 @@ export function pageMetadata(args: {
   // An hreflang set is omitted for the same reason: it is a bundle of absolute
   // alternate claims, and an originless build cannot make one truthfully.
   const originless = isOriginlessSelfHost();
-  const images = args.fileImages ? {} : { images: [{ url: OG_IMAGE, width: 1200, height: 630, alt: `${branding.name} — ${branding.tagline}` }] };
+  // D1 residual (todo 89c05fc8): on an originless build the metadata API
+  // cannot carry a truthful image. A RELATIVE url is impossible — Next joins
+  // it against metadataBase (the shipped digby.ai) in resolveAndValidateImage
+  // — and OMITTING the key would hand the field back to the colocated
+  // opengraph-image/twitter-image files, which re-absolutize the same way
+  // (mergeStaticMetadata fills them only when this segment has no `images`
+  // own-property). An explicit EMPTY array is the one honest carrier: the
+  // own-property suppresses the file fill and the emitter loops zero times,
+  // so NO og:image/twitter:image is emitted at all — the same omission rule
+  // D1 shipped for og:url. Cloud and origin-configured self-hosts keep the
+  // real images (their own origin is truthful there).
+  const images = args.fileImages
+    ? (originless ? { images: [] } : {})
+    : (originless
+        ? { images: [] }
+        : { images: [{ url: OG_IMAGE, width: 1200, height: 630, alt: `${branding.name} — ${branding.tagline}` }] });
   return {
     title: { absolute: args.title },
     description: args.description,
@@ -157,7 +197,17 @@ export function pageMetadata(args: {
       ...(args.publishedTime ? { publishedTime: args.publishedTime } : {}),
       ...(args.modifiedTime ? { modifiedTime: args.modifiedTime } : {}),
     },
-    twitter: { card: 'summary_large_image', title: args.title, description: args.description, ...(args.fileImages ? {} : { images: [OG_IMAGE] }) },
+    twitter: {
+      // D1 residual (89c05fc8): summary_large_image PROMISES an image; an
+      // originless build emits none, so the card drops to plain 'summary'.
+      card: originless ? 'summary' : 'summary_large_image',
+      title: args.title,
+      description: args.description,
+      // D1 residual (89c05fc8): same images rule as openGraph — an explicit
+      // empty array on an originless build both suppresses the colocated
+      // twitter-image file fill (mergeStaticMetadata) and emits no tag.
+      ...(args.fileImages ? (originless ? { images: [] } : {}) : (originless ? { images: [] } : { images: [OG_IMAGE] })),
+    },
     robots: { index: true, follow: true },
   };
 }
@@ -208,13 +258,14 @@ export function organizationLd(env: LegalEnv = process.env) {
   // no-false-claim answer: schema.org jurisdiction is not a branding field,
   // and no default could be true of every operator).
   const selfHost = isSelfHostedBuild(env);
+  const base = ldBase(env);
   return {
     '@context': 'https://schema.org',
     '@type': 'Organization',
-    '@id': `${SITE_URL}/#organization`,
+    '@id': `${base}/#organization`,
     name: branding.name,
-    url: SITE_URL,
-    logo: `${SITE_URL}${branding.assets.icon512}`,
+    url: base || '/',
+    logo: `${base}${branding.assets.icon512}`,
     // Review finding 9: on a self-host the operator's own address (or none) —
     // schema.org must not attribute our mailbox to their organization. Cloud is
     // unchanged, since operatorContactEmail() === CONTACT_EMAIL there.
@@ -239,24 +290,26 @@ export function organizationLd(env: LegalEnv = process.env) {
   };
 }
 
-export function websiteLd() {
+export function websiteLd(env: LegalEnv = process.env) {
+  const base = ldBase(env);
   return {
     '@context': 'https://schema.org',
     '@type': 'WebSite',
-    '@id': `${SITE_URL}/#website`,
+    '@id': `${base}/#website`,
     name: branding.name,
-    url: SITE_URL,
+    url: base || '/',
     inLanguage: ['en-CA', 'fr-CA'],
-    publisher: { '@id': `${SITE_URL}/#organization` },
+    publisher: { '@id': `${base}/#organization` },
   };
 }
 
-export function softwareApplicationLd() {
+export function softwareApplicationLd(env: LegalEnv = process.env) {
+  const base = ldBase(env);
   return {
     '@context': 'https://schema.org',
     '@type': 'SoftwareApplication',
     name: branding.name,
-    url: SITE_URL,
+    url: base || '/',
     applicationCategory: 'ProductivityApplication',
     operatingSystem: 'Web, macOS, Windows, iOS, Android',
     // No `price` while the owner's pricing card is open (oq_88a750bc): a
@@ -264,16 +317,16 @@ export function softwareApplicationLd() {
     // (lib/site/pricing.ts) restores the money properties everywhere at once.
     offers: { '@type': 'Offer', ...pricingOfferPrice(), description: pricingOfferDescription() },
     description: DEFAULT_DESCRIPTION,
-    publisher: { '@id': `${SITE_URL}/#organization` },
+    publisher: { '@id': `${base}/#organization` },
   };
 }
 
-export function breadcrumbLd(trail: { href: string; label: string }[]) {
+export function breadcrumbLd(trail: { href: string; label: string }[], env: LegalEnv = process.env) {
   const items = [{ href: '/', label: branding.name }, ...trail];
   return {
     '@context': 'https://schema.org',
     '@type': 'BreadcrumbList',
-    itemListElement: items.map((t, i) => ({ '@type': 'ListItem', position: i + 1, name: t.label, item: absoluteUrl(t.href) })),
+    itemListElement: items.map((t, i) => ({ '@type': 'ListItem', position: i + 1, name: t.label, item: ldAbsoluteUrl(t.href, env) })),
   };
 }
 
@@ -304,15 +357,16 @@ export function serviceLd(p: SitePage, env: LegalEnv = process.env) {
   // (content.ts), tracked as a follow-up — this node only drops the claim
   // schema.org reads as jurisdiction.
   const selfHost = isSelfHostedBuild(env);
+  const base = ldBase(env);
   return {
     '@context': 'https://schema.org',
     '@type': 'Service',
-    '@id': `${absoluteUrl(`/${p.slug}`)}#service`,
+    '@id': `${ldAbsoluteUrl(`/${p.slug}`, env)}#service`,
     name: p.nav === SITE_NAME ? SITE_NAME : `${SITE_NAME} — ${p.nav}`,
     serviceType: 'AI assistant',
     description: p.description,
-    url: absoluteUrl(`/${p.slug}`),
-    provider: { '@id': `${SITE_URL}/#organization` },
+    url: ldAbsoluteUrl(`/${p.slug}`, env),
+    provider: { '@id': `${base}/#organization` },
     ...(selfHost ? {} : { areaServed: { '@type': 'Country', name: 'Canada' } }),
     availableLanguage: ['en-CA', 'fr-CA'],
     // The offer line, derived from the owner's pricing decision in
@@ -325,8 +379,9 @@ export function serviceLd(p: SitePage, env: LegalEnv = process.env) {
   };
 }
 
-export function webPageLd(p: SitePage) {
-  const url = absoluteUrl(`/${p.slug}`);
+export function webPageLd(p: SitePage, env: LegalEnv = process.env) {
+  const url = ldAbsoluteUrl(`/${p.slug}`, env);
+  const base = ldBase(env);
   return {
     '@context': 'https://schema.org',
     '@type': 'WebPage',
@@ -336,9 +391,9 @@ export function webPageLd(p: SitePage) {
     description: p.description,
     inLanguage: p.lang ?? 'en-CA',
     dateModified: p.updated,
-    isPartOf: { '@id': `${SITE_URL}/#website` },
-    about: { '@id': `${SITE_URL}/#organization` },
-    publisher: { '@id': `${SITE_URL}/#organization` },
+    isPartOf: { '@id': `${base}/#website` },
+    about: { '@id': `${base}/#organization` },
+    publisher: { '@id': `${base}/#organization` },
   };
 }
 
@@ -351,7 +406,7 @@ export function pageGraphLd(p: SitePage, trail: { href: string; label: string }[
   // must carry the self-host Organization/Service nodes, not the Cloud ones —
   // every caller that can know the instance passes env, and the default keeps
   // the module-scope behaviour for build-time static routes.
-  const graph: unknown[] = [organizationLd(opts.env), websiteLd(), webPageLd(p), breadcrumbLd(trail)];
+  const graph: unknown[] = [organizationLd(opts.env), websiteLd(opts.env), webPageLd(p, opts.env), breadcrumbLd(trail, opts.env)];
   if (opts.service === true || (opts.service !== false && SERVICE_PAGE_GROUPS.includes(p.group))) graph.push(serviceLd(p, opts.env));
   if (p.faqs?.length) graph.push(faqLd(p.faqs));
   return graph;
@@ -368,7 +423,8 @@ export function faqLd(faqs: Faq[]) {
   };
 }
 
-export function articleLd(a: LearnArticle) {
+export function articleLd(a: LearnArticle, env: LegalEnv = process.env) {
+  const base = ldBase(env);
   return {
     '@context': 'https://schema.org',
     '@type': 'Article',
@@ -376,10 +432,10 @@ export function articleLd(a: LearnArticle) {
     description: a.description,
     datePublished: a.published,
     dateModified: a.updated,
-    mainEntityOfPage: absoluteUrl(`/learn/${a.slug}`),
-    author: { '@id': `${SITE_URL}/#organization` },
-    publisher: { '@id': `${SITE_URL}/#organization` },
-    image: `${SITE_URL}/opengraph-image`,
+    mainEntityOfPage: ldAbsoluteUrl(`/learn/${a.slug}`, env),
+    author: { '@id': `${base}/#organization` },
+    publisher: { '@id': `${base}/#organization` },
+    image: `${base}/opengraph-image`,
     inLanguage: 'en-CA',
   };
 }

@@ -36,9 +36,19 @@ export const metadata: Metadata = {
     description: DEFAULT_DESCRIPTION,
     siteName: branding.name,
     locale: 'en_CA',
-    images: [{ url: OG_IMAGE, width: 1200, height: 630, alt: `${branding.name} — ${branding.tagline}` }],
+    // D1 residual (89c05fc8): same rule as og:url — on an originless build an
+    // explicit EMPTY images array is the only carrier that emits NO tag (a
+    // relative url would absolutize against metadataBase = the shipped
+    // digby.ai, and omitting the key would let the colocated file-convention
+    // images back in). This route has no colocated files, but the array also
+    // keeps the layout self-consistent with pageMetadata's rule.
+    images: ORIGINLESS
+      ? []
+      : [{ url: OG_IMAGE, width: 1200, height: 630, alt: `${branding.name} — ${branding.tagline}` }],
   },
-  twitter: { card: 'summary_large_image', title: DEFAULT_TITLE, description: DEFAULT_DESCRIPTION, images: [OG_IMAGE] },
+  // D1 residual (89c05fc8): summary_large_image PROMISES an image — an
+  // originless build emits none, so the card drops to plain 'summary'.
+  twitter: { card: ORIGINLESS ? 'summary' : 'summary_large_image', title: DEFAULT_TITLE, description: DEFAULT_DESCRIPTION, images: ORIGINLESS ? [] : [OG_IMAGE] },
 };
 
 const HOME_JSON_LD = JSON.stringify([organizationLd(), websiteLd(), softwareApplicationLd()]).replace(/</g, '\\u003c');

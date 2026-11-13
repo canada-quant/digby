@@ -581,11 +581,19 @@ and `/robots.txt` + `/sitemap.xml` derive the origin from each REQUEST (the
 `Host` the crawler reached, or `X-Forwarded-Host` when a proxy sets it —
 `X-Forwarded-Proto: https` is respected when your proxy sets it, which the
 shipped Caddy does), so they always advertise the origin the crawler actually
-reached. No rebuild is needed. Two residual surfaces still name the built-in
-origin on such an install: the social-card images (`og:image`/`twitter:image`)
-and the JSON-LD `@id`/`url` fields — both are tracked for their own focused
-fix; canonicals, `og:url`, robots and the sitemap are clean. Setting
-`SELFHOST_PUBLIC_URL` to a real origin restores absolute canonicals/`og:url`
+reached. No rebuild is needed. The social-card images and the JSON-LD ids
+follow the same rule (89c05fc8): `og:image`/`twitter:image` are omitted
+outright (a relative image URL would be re-absolutized against the build's
+placeholder origin by the framework, so omission is the only honest carrier —
+and the Twitter card drops to `summary`, since `summary_large_image` promises
+an image), while the JSON-LD `@id`/`url`/`logo`/`image` fields go RELATIVE
+(`/#organization`, `/about`) — JSON-LD resolves them against the document's
+own base, so they always name the origin actually serving the page, and the
+graph's internal cross-references stay intact. The custom 404 page carries
+the same gate (a 404 render resolves its metadata through a different
+framework path that would otherwise re-emit the card image). Canonicals,
+`og:url`, robots, the sitemap, the card images and the JSON-LD are all clean.
+Setting `SELFHOST_PUBLIC_URL` to a real origin restores absolute canonicals/`og:url`
 on the routes that read it per request once the change reaches the process
 (a `docker compose up -d` re-creates the container, which is that moment); the
 prerendered pages keep whatever the image was built with, which is relative —
