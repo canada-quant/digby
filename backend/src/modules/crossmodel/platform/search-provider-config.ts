@@ -231,7 +231,7 @@ export function __stopWebSearchStorePrimer(): void {
 export async function resolveSearchCredentials(): Promise<ResolvedSearchCreds | null> {
   const envToken = (process.env.BRIGHTDATA_API_TOKEN || '').trim();
   if (envToken) {
-    return { token: envToken, zone: envUnlockerZone() || DEFAULT_UNLOCKER_ZONE, serpZone: resolveSerpZone(null, null), source: 'env' };
+    return { token: envToken, zone: envUnlockerZone(), serpZone: resolveSerpZone(null, null), source: 'env' };
   }
   const store = await resolveStoreBrightDataCredentials();
   if (store) {
