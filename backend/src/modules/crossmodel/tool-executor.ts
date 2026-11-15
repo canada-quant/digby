@@ -1135,7 +1135,7 @@ export const TOOL_DEFINITIONS = [
     type: 'function' as const,
     function: {
       name: 'scrape_as_markdown',
-      description: 'Read ONE specific webpage verbatim, returned as Markdown. Use when you need the exact content of a known URL (the user gave it, or precision matters — quotes, tables, numbers). For reading and digesting SEVERAL pages, call web_pipe instead.',
+      description: 'Read ONE specific webpage verbatim, returned as Markdown. Use when you need the exact content of a known URL (the user gave it, or precision matters — quotes, tables, numbers). For reading and digesting SEVERAL pages, call web_pipe instead. Site notes: x.com/twitter, reddit, instagram and facebook are login-walled or datacenter-blocked (use browser_task instead); TikTok is a JS app shell (browser_task); Google News /read/ links are redirect wrappers — scrape the real article URL from the search result instead. A refusal message means the host was measured as blocked (Bright Data policy) or login-walled — take the stated alternative, do NOT retry the same URL.',
       parameters: {
         type: 'object',
         properties: {
@@ -1232,7 +1232,7 @@ export const TOOL_DEFINITIONS = [
     type: 'function' as const,
     function: {
       name: 'web_pipe',
-      description: 'Deterministic research pipeline in ONE call: searches the web (or takes your URLs), reads the top pages in parallel, and returns a compact digest of key facts with sources — a fast helper model does the reading so the pages never flood your context. Prefer this over search_engine + scrape chains whenever you need MULTIPLE pages understood; use scrape_as_markdown only for one specific page you must read verbatim.',
+      description: 'Deterministic research pipeline in ONE call: searches the web (or takes your URLs), reads the top pages in parallel, and returns a compact digest of key facts with sources — a fast helper model does the reading so the pages never flood your context. Prefer this over search_engine + scrape chains whenever you need MULTIPLE pages understood; use scrape_as_markdown only for one specific page you must read verbatim. Sources that are BrightData-policy-blocked (persisted 7-day refusals) or login-walled socials (x.com, instagram, tiktok, facebook) are dropped from the read step with the reason — the digest tells you which; for those sites prefer browser_task, or search snippets when only facts are needed. reddit.com defeats every chat-tool path INCLUDING the cloud browser (measured: reCAPTCHA) — use search snippets for reddit facts.',
       parameters: {
         type: 'object',
         properties: {

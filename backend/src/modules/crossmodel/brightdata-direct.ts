@@ -18,6 +18,8 @@ import logger from '../../utils/logger';
 import { logExternal } from '../../utils/log-level';
 import { isZoneErrorCode } from './platform/brightdata-zone';
 import { recordZoneFailure } from './platform/search-config-state';
+import { bindInstanceStore, guidanceFor, playbookFor, refusedUntilSync } from './scrape-strategy';
+import { notePolicyRefusal as persistPolicyRefusalHost } from './scrape-strategy';
 
 const BD_REQUEST_URL = 'https://api.brightdata.com/request';
 const TOKEN = process.env.BRIGHTDATA_API_TOKEN;
@@ -253,6 +255,13 @@ function hostOf(url: string): string | null {
   try { return new URL(url).hostname.toLowerCase(); } catch { return null; }
 }
 export function rememberPolicyRefusal(url: string, now: number = Date.now()): void {
+  // 2026-11-15 (scrape-strategy): the runtime memo below fails fast in THIS
+  // process; ALSO persist the host (7-day TTL, BrightData's own message) so
+  // every process converges and restarts keep the memory. Fire-and-forget.
+  try {
+    const h = (() => { try { return new URL(url).hostname.toLowerCase(); } catch { return ''; } })();
+    if (h) persistPolicyRefusalHost(h);
+  } catch { /* telemetry only */ }
   const h = hostOf(url);
   if (h) policyRefusedHosts.set(h, now + POLICY_REFUSAL_MEMO_MS);
 }
@@ -318,10 +327,21 @@ export function classifyUnfetchableTarget(url: string, now: number = Date.now())
   const until = policyRefusedHosts.get(host);
   if (until && until > now) return `BrightData refused this host by policy (policy_20020) within the last ${Math.round(POLICY_REFUSAL_MEMO_MS / 60000)} min`;
   if (until) policyRefusedHosts.delete(host);
+  // 2026-11-15 (scrape-strategy): the curated per-host playbook — a hard
+  // refuse here fails fast BEFORE the call is burned; unfetchableGuidance
+  // appends the WHY + the better path.
+  const play = playbookFor(url);
+  if (play?.refuse) return `refused by the site playbook: ${play.guidance}`;
+  // OBSERVED policy refusals — persisted (7-day TTL) and seeded from the
+  // 2026-11-15 incident, so the first call on a refused host fails fast.
+  const lifts = refusedUntilSync(url);
+  if (lifts) return `BrightData refused this host by policy (observed) — the refusal lifts ${lifts}; do not spend scrape calls on it until then`
   return null;
 }
 /** The text the model receives instead of "no content" — names the reason and the working alternative. */
 export function unfetchableGuidance(url: string, reason: string): string {
+  const extra = guidanceFor(url);
+  if (extra) return `${reason}. ${extra}`;
   return `[unfetchable target] The cloud fetcher cannot reach ${url.slice(0, 200)}: ${reason}. It serves public hostnames on ports 80/443 only. `
     + `To read this endpoint run it from the sandbox instead, e.g. run_command: curl -sS --max-time 20 '${url.slice(0, 200).replace(/'/g, "'\\''")}'`;
 }
@@ -392,6 +412,10 @@ export async function resolveDirectBrightDataCreds(): Promise<DirectBrightDataCr
   // store read failure degrades to "no store creds" — the gateway tier and
   // the not-configured message own the rest, never a thrown error.
   try {
+    // scrape-strategy (2026-11-15): bind + hydrate the observed-refusal store
+    // here — the creds path is already async/dynamic (import-light), and a
+    // fresh process should see persisted refusals before its first scrape.
+    void bindInstanceStore().catch(() => {});
     const { resolveStoreBrightDataCredentials, resolveWireZone } = await import('./platform/search-provider-config');
     const store = await resolveStoreBrightDataCredentials();
     if (store) {
