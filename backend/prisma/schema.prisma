@@ -3002,6 +3002,7 @@ model SearchProviderConfig {
   apiKeyEnc String   @db.Text // encrypted at rest; never returned by any API
   zone      String?  // Bright Data zone name (default web_unlocker1 at resolve time)
   serpZone  String?  // 2026-11-15: dedicated SERP-type zone for search_engine (falls back to `zone` when null)
+  browserZone String? // 2026-11-15: scraping-browser zone (browser_api type) — consumed by the --profile mcp gateway container
   enabled   Boolean  @default(true)
   updatedBy String?  // admin email/id who last saved
   createdAt DateTime @default(now())

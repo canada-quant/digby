@@ -2483,6 +2483,15 @@ export interface WebSearchConfigStatus {
   activeSerpZones: string[];
   /** The STORED serp zone (null = none; search falls back to the unlocker zone). */
   serpZone: string | null;
+  /** The scraping-browser zone (browser_api type) — the browser_* tools' zone,
+   *  consumed by the local --profile mcp gateway container. */
+  browserZone: string | null;
+  /** The browser zone that resolves right now (store -> env). */
+  resolvedBrowserZone: string | null;
+  /** The account's TYPE for resolvedBrowserZone ('browser_api' is the goal). */
+  browserZoneType: string | null;
+  /** The account's browser_api-type zones (the browser zone picker). */
+  activeBrowserZones: string[];
   /** true = the resolved zone exists on the account · false = it does NOT (every
    *  search answers HTTP 200 + empty body) · null = could not be checked. */
   zoneVerified: boolean | null;
@@ -2559,7 +2568,7 @@ export const adminApi = {
   /** Save (or clear) the Bright Data key/zone for self-hosted/Edge search.
    *  Body: { apiKey?, zone?, enabled?, clear? } — apiKey required the first
    *  time. The response is the status; the key is never echoed back. */
-  saveWebSearchConfig: async (input: { apiKey?: string; zone?: string; serpZone?: string; enabled?: boolean; clear?: boolean }): Promise<WebSearchConfigStatus> => {
+  saveWebSearchConfig: async (input: { apiKey?: string; zone?: string; serpZone?: string; browserZone?: string; enabled?: boolean; clear?: boolean }): Promise<WebSearchConfigStatus> => {
     const response = await apiClient.put('/crossmodel/admin/web-search-config', input);
     return response.data.data;
   },
