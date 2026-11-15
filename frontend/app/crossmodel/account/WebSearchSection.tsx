@@ -70,6 +70,7 @@ export function WebSearchSection() {
   const [loadError, setLoadError] = useState(false);
   const [apiKey, setApiKey] = useState('');
   const [zone, setZone] = useState('');
+  const [serpZone, setSerpZone] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
 
@@ -78,6 +79,7 @@ export function WebSearchSection() {
       const s = await adminApi.getWebSearchConfig();
       setStatus(s);
       setZone(s.zone ?? '');
+      setSerpZone(s.serpZone ?? '');
       setLoadError(false);
     } catch {
       setLoadError(true);
@@ -88,12 +90,13 @@ export function WebSearchSection() {
 
   useEffect(() => { void load(); }, [load]);
 
-  const save = useCallback(async (input: { apiKey?: string; zone?: string; enabled?: boolean; clear?: boolean }): Promise<void> => {
+  const save = useCallback(async (input: { apiKey?: string; zone?: string; serpZone?: string; enabled?: boolean; clear?: boolean }): Promise<void> => {
     setSaving(true);
     try {
       const s = await adminApi.saveWebSearchConfig(input);
       setStatus(s);
       setZone(s.zone ?? '');
+      setSerpZone(s.serpZone ?? '');
       setApiKey('');
       toast.success(input.clear ? 'Web-search configuration cleared' : 'Web-search configuration saved');
     } catch (err: any) {
@@ -199,6 +202,22 @@ export function WebSearchSection() {
               <Badge variant="outline">unverified{status.zoneProbeError ? ` — ${status.zoneProbeError}` : ''}</Badge>
             )}
           </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">Search zone (search_engine)</span>
+            <span className="flex items-center gap-1.5">
+              <span className="font-mono" data-testid="web-search-serp-zone-in-use">
+                {status.resolvedSerpZone}
+                {status.serpZone === null ? ' (unlocker fallback)' : ''}
+              </span>
+              {status.serpZoneType === 'serp' && <Badge variant="secondary">serp</Badge>}
+              {status.serpZoneType === 'unblocker' && (
+                <Badge variant="outline">unblocker — set a SERP zone for cleaner search</Badge>
+              )}
+              {(status.serpZoneType === null || (status.serpZoneType !== 'serp' && status.serpZoneType !== 'unblocker')) && (
+                <Badge variant="outline">unverified</Badge>
+              )}
+            </span>
+          </div>
         </div>
       )}
 
@@ -252,14 +271,39 @@ export function WebSearchSection() {
             onChange={(e) => setZone(e.target.value)}
             disabled={saving}
           />
+          <p className="text-[11px] text-muted-foreground">
+            Web unlocker zone — page reads (scrape_as_markdown / web_pipe) and screenshots.
+          </p>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="bd-serp-zone">Search zone — SERP (optional)</Label>
+          <Input
+            id="bd-serp-zone"
+            type="text"
+            list="bd-serp-zone-options"
+            placeholder="mcp_serp"
+            value={serpZone}
+            onChange={(e) => setSerpZone(e.target.value)}
+            disabled={saving}
+          />
+          <datalist id="bd-serp-zone-options">
+            {(status?.activeSerpZones ?? []).map((z) => <option key={z} value={z} />)}
+          </datalist>
+          <p className="text-[11px] text-muted-foreground">
+            A <code className="rounded bg-muted px-1">serp</code>-type zone — the purpose-built product for{' '}
+            <code className="rounded bg-muted px-1">search_engine</code> (parsed results, no bot-defense fighting).
+            {(status?.activeSerpZones ?? []).length > 0
+              ? ` This account's serp zones: ${(status?.activeSerpZones ?? []).join(', ')}.`
+              : ' This account has no serp-type zone — leave empty and search keeps riding the unlocker zone.'}
+          </p>
         </div>
       </div>
 
       <div className="flex items-center gap-2">
         <Button
           size="sm"
-          disabled={saving || (!apiKey.trim() && !status?.storeConfigured && zone === (status?.zone ?? ''))}
-          onClick={() => void save({ ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}), ...(zone !== (status?.zone ?? '') ? { zone: zone.trim() } : {}) })}
+          disabled={saving || (!apiKey.trim() && !status?.storeConfigured && zone === (status?.zone ?? '') && serpZone === (status?.serpZone ?? ''))}
+          onClick={() => void save({ ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}), ...(zone !== (status?.zone ?? '') ? { zone: zone.trim() } : {}), ...(serpZone !== (status?.serpZone ?? '') ? { serpZone: serpZone.trim() } : {}) })}
         >
           {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
           Save

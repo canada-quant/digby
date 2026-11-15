@@ -251,6 +251,9 @@ services:
       - MCP_DIGBY_URL=${MCP_DIGBY_URL:-}
       - BRIGHTDATA_API_TOKEN=${BRIGHTDATA_API_TOKEN:-}
       - BRIGHTDATA_WEB_UNLOCKER_ZONE=${BRIGHTDATA_WEB_UNLOCKER_ZONE:-web_unlocker1}
+      # 2026-11-15: dedicated SERP zone for search_engine (a `serp`-type zone;
+      # empty = search rides the unlocker zone, the legacy behavior)
+      - BRIGHTDATA_SERP_ZONE=${BRIGHTDATA_SERP_ZONE:-}
       # web_pipe's ordinary-HTML direct-fetch fallback (2026-11-05, ticket
       # 07258fa8). Forwarded so a self-hosted operator can actually turn it OFF
       # from .env with no deploy — the documented switch (see .env.example) was
@@ -503,6 +506,9 @@ services:
       - MCP_DIGBY_URL=${MCP_DIGBY_URL:-}
       - BRIGHTDATA_API_TOKEN=${BRIGHTDATA_API_TOKEN:-}
       - BRIGHTDATA_WEB_UNLOCKER_ZONE=${BRIGHTDATA_WEB_UNLOCKER_ZONE:-web_unlocker1}
+      # 2026-11-15: dedicated SERP zone for search_engine (a `serp`-type zone;
+      # empty = search rides the unlocker zone, the legacy behavior)
+      - BRIGHTDATA_SERP_ZONE=${BRIGHTDATA_SERP_ZONE:-}
       # web_pipe's ordinary-HTML direct-fetch fallback — same switch as the
       # backend service above. The WORKER runs the agent/coding turns where
       # web_pipe actually executes, so without it here the operator's .env
@@ -903,6 +909,9 @@ services:
     environment:
       - BRIGHTDATA_API_TOKEN=${BRIGHTDATA_API_TOKEN:-}
       - BRIGHTDATA_WEB_UNLOCKER_ZONE=${BRIGHTDATA_WEB_UNLOCKER_ZONE:-web_unlocker1}
+      # 2026-11-15: dedicated SERP zone for search_engine (a `serp`-type zone;
+      # empty = search rides the unlocker zone, the legacy behavior)
+      - BRIGHTDATA_SERP_ZONE=${BRIGHTDATA_SERP_ZONE:-}
       - BRIGHTDATA_BROWSER_ZONE=${BRIGHTDATA_BROWSER_ZONE:-scraping_browser1}
       - MCP_API_KEY=${MCP_DIGBY_TOKEN:-}
       - NODE_OPTIONS=--max-old-space-size=768

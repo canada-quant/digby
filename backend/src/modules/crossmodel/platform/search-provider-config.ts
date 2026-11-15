@@ -37,7 +37,7 @@
 import logger from '../../../utils/logger';
 import { lastZoneFailure, clearZoneFailure, recordSearchConfigState } from './search-config-state';
 import { noteWebSearchStoreArmed } from './instance-setup';
-import { probeAccountZones, unblockerZones, zoneSaveErrorMessage, type ZoneProbe } from './brightdata-zone';
+import { probeAccountZones, unblockerZones, serpZones, zoneSaveErrorMessage, type ZoneProbe } from './brightdata-zone';
 
 // BOTH heavy imports are LAZY (dynamic, cached): this service is reached from
 // the search tier via dynamic import (brightdata-direct's credential
@@ -77,11 +77,14 @@ const ZONE_RE = /^[A-Za-z0-9._-]{1,64}$/;
 export interface StoreSearchCreds {
   token: string;
   zone: string | null;
+  serpZone: string | null;
 }
 
 export interface ResolvedSearchCreds {
   token: string;
   zone: string;
+  /** The zone SEARCH actually uses: serpZone (store/env), else the unlocker zone. */
+  serpZone: string;
   /** 'env' = BRIGHTDATA_API_TOKEN (store ignored for the key) · 'store' = admin-set. */
   source: 'env' | 'store';
 }
@@ -113,6 +116,21 @@ export interface WebSearchConfigStatus {
    * the thing that is broken.
    */
   resolvedZone: string | null;
+  /**
+   * 2026-11-15: the zone SEARCH (search_engine / web_pipe's search leg) actually
+   * uses — the resolved SERP zone when one is configured, else the unlocker
+   * wire zone (the pre-2026-11-15 behavior). A Bright Data account with a
+   * `serp`-type zone should route search there: it is the purpose-built
+   * product (parsed SERP JSON via /request + brd_json=1, no captcha fighting)
+   * while the unlocker zone scrapes through bot defenses.
+   */
+  resolvedSerpZone: string | null;
+  /** The account's zone TYPE for resolvedSerpZone ('serp' is the goal; 'unblocker' = riding the unlocker; null = unknown). */
+  serpZoneType: string | null;
+  /** The account's serp-type zones (the picker for the SERP zone field). */
+  activeSerpZones: string[];
+  /** The STORED serp zone (null = none saved; search falls back to the unlocker zone). */
+  serpZone: string | null;
   /**
    * Whether `resolvedZone` was confirmed against the account's own zone list
    * (GET /zone/get_active_zones). true = exists · false = DOES NOT EXIST, every
@@ -162,7 +180,7 @@ export async function resolveStoreBrightDataCredentials(): Promise<StoreSearchCr
     if (row && row.enabled) {
       try {
         const token = cred.decryptValue(row.apiKeyEnc);
-        if (token.trim()) value = { token, zone: row.zone ? row.zone : null };
+        if (token.trim()) value = { token, zone: row.zone ? row.zone : null, serpZone: row.serpZone ? row.serpZone : null };
       } catch {
         // JWT_SECRET rotated since the key was saved — unreadable, resolve null.
         logger.warn('web-search config: stored Bright Data key no longer decrypts (JWT_SECRET rotated?) — re-enter it in Admin → Settings → Web search', { source: 'search-provider-config' });
@@ -213,11 +231,11 @@ export function __stopWebSearchStorePrimer(): void {
 export async function resolveSearchCredentials(): Promise<ResolvedSearchCreds | null> {
   const envToken = (process.env.BRIGHTDATA_API_TOKEN || '').trim();
   if (envToken) {
-    return { token: envToken, zone: envUnlockerZone(), source: 'env' };
+    return { token: envToken, zone: envUnlockerZone() || DEFAULT_UNLOCKER_ZONE, serpZone: resolveSerpZone(null, null), source: 'env' };
   }
   const store = await resolveStoreBrightDataCredentials();
   if (store) {
-    return { token: store.token, zone: resolveWireZone(store.zone), source: 'store' };
+    return { token: store.token, zone: resolveWireZone(store.zone), serpZone: resolveSerpZone(store.serpZone, store.zone), source: 'store' };
   }
   return null;
 }
@@ -252,6 +270,25 @@ export function resolveWireZone(storeZone: string | null | undefined): string {
   return String(storeZone ?? '').trim() || envUnlockerZone() || DEFAULT_UNLOCKER_ZONE;
 }
 
+/**
+ * THE search-zone resolution (2026-11-15): which zone name goes on the wire for
+ * search_engine's SERP ladder. ORDER: a stored serpZone is the operator's
+ * explicit choice → then env BRIGHTDATA_SERP_ZONE → then the UNLOCKER wire zone
+ * (the pre-2026-11-15 behavior, so an upgrade without a serp zone changes
+ * nothing). `storeZone` (the unlocker store row zone) is needed only for that
+ * final fallback leg so the env-unlocker zone precedence rules hold.
+ */
+export function resolveSerpZone(storeSerpZone: string | null | undefined, storeZone: string | null | undefined): string {
+  return String(storeSerpZone ?? '').trim()
+    || envSerpZone()
+    || resolveWireZone(storeZone);
+}
+
+/** The env SERP zone name, or '' when unset. */
+function envSerpZone(): string {
+  return (process.env.BRIGHTDATA_SERP_ZONE || '').trim();
+}
+
 /** The env zone name, or '' when unset (the fallback for a store credential that names no zone). */
 function envUnlockerZone(): string {
   return (process.env.BRIGHTDATA_WEB_UNLOCKER_ZONE || '').trim();
@@ -282,17 +319,29 @@ export async function getWebSearchConfigStatus(opts: { skipZoneProbeCache?: bool
   // yield '' when BRIGHTDATA_WEB_UNLOCKER_ZONE is unset while brightdata-direct
   // falls back to the default, so normalize that one case.
   const resolvedZone = resolved ? (resolved.zone || DEFAULT_UNLOCKER_ZONE) : null;
+  // 2026-11-15: what search actually rides — the resolved SERP zone (falls
+  // back to the unlocker wire zone when no serp zone is configured).
+  const resolvedSerpZone = resolved ? (resolved.serpZone || DEFAULT_UNLOCKER_ZONE) : null;
   let zoneVerified: boolean | null = null;
   let zoneProbeError: string | null = null;
   let activeZones: string[] = [];
+  let activeSerpZones: string[] = [];
+  let serpZoneType: string | null = null;
   if (resolved && resolvedZone) {
     const probe: ZoneProbe = await probeAccountZones(resolved.token, { skipCache: opts.skipZoneProbeCache });
     if (probe.ok) {
       activeZones = unblockerZones(probe.zones);
+      activeSerpZones = serpZones(probe.zones);
       const all = probe.zones.map(z => z.name);
       // Verify against EVERY zone the account has (any type): naming a
       // residential/serp zone by mistake must not read as "does not exist".
       zoneVerified = all.includes(resolvedZone);
+      // The account's own TYPE for the zone search rides — the UI's honest
+      // verdict: 'serp' is the purpose-built product, 'unblocker' means search
+      // is riding the unlocker (works, captcha-prone on google).
+      if (resolvedSerpZone) {
+        serpZoneType = probe.zones.find(z => z.name === resolvedSerpZone)?.type ?? null;
+      }
       // A zone confirmed to exist is GOOD again — drop any rejection recorded
       // before the fix, so a repaired config stops rendering the old failure
       // (reviewer F3).
@@ -316,12 +365,16 @@ export async function getWebSearchConfigStatus(opts: { skipZoneProbeCache?: bool
     storeReadable: !!row && storePreview !== null,
     storePreview,
     zone: row?.zone ?? null,
+    serpZone: row?.serpZone ?? null,
     enabled: row ? row.enabled : false,
     source: resolved ? resolved.source : null,
     envPrecedence: !!(process.env.BRIGHTDATA_API_TOKEN || '').trim(),
     updatedAt: row ? row.updatedAt.toISOString() : null,
     updatedBy: row?.updatedBy ?? null,
     resolvedZone,
+    resolvedSerpZone,
+    serpZoneType,
+    activeSerpZones,
     zoneVerified,
     zoneProbeError,
     activeZones,
@@ -336,6 +389,13 @@ export interface SaveWebSearchConfigInput {
   apiKey?: string;
   /** Zone name (e.g. web_unlocker1). Empty string clears it (default applies). */
   zone?: string;
+  /**
+   * 2026-11-15: dedicated SERP-type zone for search_engine. Empty string clears
+   * it (search falls back to the unlocker zone). Validated TYPE-AWARE: a zone
+   * that exists but is not `serp`-type is refused with the account's serp
+   * zones named (best-effort, like the zone check).
+   */
+  serpZone?: string;
   /** Enable/disable the stored key (env creds unaffected). */
   enabled?: boolean;
   /** Delete the stored configuration entirely. */
@@ -396,6 +456,39 @@ async function storedToken(existing: any): Promise<string> {
 }
 
 /**
+ * Type-aware SERP zone validation (2026-11-15): a zone that exists but is NOT
+ * `serp`-type gets search nothing (a `browser_api`/`res_rotating` zone answers
+ * differently; an `unblocker` zone works but is the captcha-prone path the
+ * field exists to move OFF of). Refuse at save time with the account's actual
+ * serp zones named. Best-effort by the same contract as validateZoneOnSave:
+ * an unreachable probe never blocks the operator.
+ */
+async function validateSerpZoneOnSave(args: {
+  apiKey?: string;
+  serpZone: string | null | undefined;
+  existing: any;
+}): Promise<void> {
+  const { apiKey, serpZone, existing } = args;
+  if (serpZone === undefined && apiKey === undefined) return;
+  if (serpZone === null || serpZone === '') return; // cleared — search rides the unlocker zone, always valid
+
+  const token = (apiKey !== undefined ? String(apiKey).trim() : '') || await storedToken(existing);
+  if (!token) return; // nothing to probe with — save unverified
+
+  const probe = await probeAccountZones(token);
+  if (!probe.ok) return; // provider unreachable → save unverified, never block
+  const named = probe.zones.find(z => z.name === serpZone);
+  if (!named) return; // does not exist — the generic zone check's territory; here we only type-check
+  if (named.type === 'serp') return;
+
+  const serpNames = serpZones(probe.zones);
+  throw new Error(
+    `serpZone "${serpZone}" is a ${named.type}-type zone, not a SERP zone — search_engine needs a \`serp\`-type zone`
+    + (serpNames.length ? ` (this account's serp zones: ${serpNames.join(', ')})` : ' (this account has no serp-type zone — leave the field empty and search keeps riding the unlocker zone)'),
+  );
+}
+
+/**
  * Save (or clear) the stored Bright Data configuration. Throws Error with an
  * operator-actionable message on validation failures (the route maps it to a
  * 400). After a save the resolver cache is cleared, so the next search uses
@@ -436,6 +529,15 @@ export async function saveWebSearchConfig(
     } else zone = z;
   }
 
+  let serpZone: string | null | undefined;
+  if (input.serpZone !== undefined) {
+    const sz = String(input.serpZone).trim();
+    if (sz === '') serpZone = null;
+    else if (sz.length > MAX_ZONE_LEN || !ZONE_RE.test(sz)) {
+      throw new Error(`serpZone must be 1-${MAX_ZONE_LEN} chars of letters, digits, dots, dashes or underscores (got "${sz.slice(0, 40)}").`);
+    } else serpZone = sz;
+  }
+
   const prisma = await db();
   const existing = await prisma.searchProviderConfig.findUnique({ where: { provider: SEARCH_PROVIDER_BRIGHTDATA } });
   if (!existing && apiKeyEnc === undefined) {
@@ -453,6 +555,7 @@ export async function saveWebSearchConfig(
   // (no token yet, provider unreachable), the save proceeds UNVERIFIED — an
   // unverifiable provider must never block an operator from fixing a zone.
   await validateZoneOnSave({ apiKey: plaintextKey, zone, existing });
+  await validateSerpZoneOnSave({ apiKey: plaintextKey, serpZone, existing });
 
   if (existing) {
     await prisma.searchProviderConfig.update({
@@ -460,6 +563,7 @@ export async function saveWebSearchConfig(
       data: {
         ...(apiKeyEnc !== undefined ? { apiKeyEnc } : {}),
         ...(zone !== undefined ? { zone } : {}),
+        ...(serpZone !== undefined ? { serpZone } : {}),
         ...(input.enabled !== undefined ? { enabled: !!input.enabled } : {}),
         updatedBy: by,
       },
@@ -470,6 +574,7 @@ export async function saveWebSearchConfig(
         provider: SEARCH_PROVIDER_BRIGHTDATA,
         apiKeyEnc: apiKeyEnc as string,
         zone: zone ?? null,
+        serpZone: serpZone ?? null,
         enabled: input.enabled === undefined ? true : !!input.enabled,
         updatedBy: by,
       },

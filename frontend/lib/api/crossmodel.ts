@@ -2472,6 +2472,17 @@ export interface WebSearchConfigStatus {
   /** The zone the backend ACTUALLY uses now (row → env → default) — the value
    *  to SHOW; `zone` is only the stored value (ticket 02f8c83f). */
   resolvedZone: string | null;
+  /** 2026-11-15: the zone SEARCH actually rides — the resolved SERP zone when
+   *  one is configured, else the unlocker `resolvedZone` (the legacy path). */
+  resolvedSerpZone: string | null;
+  /** The account's TYPE for resolvedSerpZone: 'serp' = the purpose-built
+   *  product · 'unblocker' = riding the unlocker (captcha-prone on google) ·
+   *  null = unverified. */
+  serpZoneType: string | null;
+  /** The account's serp-type zones (the SERP zone picker). */
+  activeSerpZones: string[];
+  /** The STORED serp zone (null = none; search falls back to the unlocker zone). */
+  serpZone: string | null;
   /** true = the resolved zone exists on the account · false = it does NOT (every
    *  search answers HTTP 200 + empty body) · null = could not be checked. */
   zoneVerified: boolean | null;
@@ -2548,7 +2559,7 @@ export const adminApi = {
   /** Save (or clear) the Bright Data key/zone for self-hosted/Edge search.
    *  Body: { apiKey?, zone?, enabled?, clear? } — apiKey required the first
    *  time. The response is the status; the key is never echoed back. */
-  saveWebSearchConfig: async (input: { apiKey?: string; zone?: string; enabled?: boolean; clear?: boolean }): Promise<WebSearchConfigStatus> => {
+  saveWebSearchConfig: async (input: { apiKey?: string; zone?: string; serpZone?: string; enabled?: boolean; clear?: boolean }): Promise<WebSearchConfigStatus> => {
     const response = await apiClient.put('/crossmodel/admin/web-search-config', input);
     return response.data.data;
   },

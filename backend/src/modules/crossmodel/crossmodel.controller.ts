@@ -3875,11 +3875,12 @@ export class CrossModelController {
       return res.status(403).json({ error: 'Forbidden: admin access required' });
     }
     try {
-      const body = req.body as { apiKey?: string; zone?: string; enabled?: boolean; clear?: boolean };
+      const body = req.body as { apiKey?: string; zone?: string; serpZone?: string; enabled?: boolean; clear?: boolean };
       const status = await saveWebSearchConfig(
         {
           ...(body.apiKey !== undefined ? { apiKey: String(body.apiKey) } : {}),
           ...(body.zone !== undefined ? { zone: String(body.zone) } : {}),
+          ...(body.serpZone !== undefined ? { serpZone: String(body.serpZone) } : {}),
           ...(body.enabled !== undefined ? { enabled: !!body.enabled } : {}),
           ...(body.clear !== undefined ? { clear: !!body.clear } : {}),
         },
