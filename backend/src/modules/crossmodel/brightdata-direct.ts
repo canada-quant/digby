@@ -363,6 +363,15 @@ let _warnedNoToken = false;
 export interface DirectBrightDataCreds {
   token: string;
   zone: string;
+  /**
+   * 2026-11-15: the zone SEARCH actually rides — the resolved SERP zone when
+   * one is configured (store serpZone / env BRIGHTDATA_SERP_ZONE), else the
+   * unlocker `zone` (the pre-2026-11-15 behavior). Scrapes/screenshots keep
+   * using `zone`; directSearchEngine's rungs use this. Optional so legacy
+   * creds objects (tests, older callers) keep working — the rungs fall back
+   * to `zone`.
+   */
+  serpZone?: string;
   /** 'env' | 'store' — which side supplied the token (telemetry/status). */
   source: 'env' | 'store';
 }
@@ -370,7 +379,12 @@ export interface DirectBrightDataCreds {
 /** The env-only credentials, or null when BRIGHTDATA_API_TOKEN is unset (fast path — no store read). */
 function envCreds(): DirectBrightDataCreds | null {
   if (!TOKEN) return null;
-  return { token: TOKEN, zone: UNLOCKER_ZONE, source: 'env' };
+  return { token: TOKEN, zone: UNLOCKER_ZONE, serpZone: resolveEnvSerpZone(), source: 'env' };
+}
+
+/** The env SERP zone, else the unlocker zone (the no-serp-zone behavior). */
+function resolveEnvSerpZone(): string {
+  return (process.env.BRIGHTDATA_SERP_ZONE || '').trim() || UNLOCKER_ZONE;
 }
 
 /** The last store resolution seen in this process (a one-slot memo so the
@@ -425,7 +439,7 @@ export async function resolveDirectBrightDataCreds(): Promise<DirectBrightDataCr
     // here — the creds path is already async/dynamic (import-light), and a
     // fresh process should see persisted refusals before its first scrape.
     void bindInstanceStore().catch(() => {});
-    const { resolveStoreBrightDataCredentials, resolveWireZone } = await import('./platform/search-provider-config');
+    const { resolveStoreBrightDataCredentials, resolveWireZone, resolveSerpZone } = await import('./platform/search-provider-config');
     const store = await resolveStoreBrightDataCredentials();
     if (store) {
       // F1 (ticket 02f8c83f): the zone on the wire MUST come from the one
@@ -433,7 +447,8 @@ export async function resolveDirectBrightDataCreds(): Promise<DirectBrightDataCr
       // admin panel report a different zone than the tier actually used, which
       // is how a dead stored zone rendered as verified (and a good one as dead)
       // on every compose install (the env zone is always set there).
-      const creds = { token: store.token, zone: resolveWireZone(store.zone), source: 'store' as const };
+      // 2026-11-15: same single-resolver rule for the SEARCH zone (serpZone).
+      const creds = { token: store.token, zone: resolveWireZone(store.zone), serpZone: resolveSerpZone(store.serpZone, store.zone), source: 'store' as const };
       _lastStoreCreds = { at: Date.now(), creds };
       return creds;
     }
@@ -832,7 +847,12 @@ async function directSearchEngineWithFailover(
 export async function directSearchEngine(query: string, engine: 'google' | 'bing' = 'google', timeoutMs = DEFAULT_TIMEOUT_MS, creds?: DirectBrightDataCreds): Promise<string> {
   const base = engine === 'bing' ? 'https://www.bing.com/search' : 'https://www.google.com/search';
   const url = `${base}?q=${encodeURIComponent(query)}&brd_json=1`;
-  const text = await bdRequest({ zone: creds ? creds.zone : UNLOCKER_ZONE, url, format: 'raw' }, timeoutMs, undefined, creds);
+  // 2026-11-15: search rides the resolved SERP zone (a `serp`-type zone is the
+  // purpose-built product — parsed JSON, no captcha fighting) and falls back
+  // to the unlocker zone when none is configured. Same request shape either
+  // way: /request + brd_json=1.
+  const zone = creds ? (creds.serpZone || creds.zone) : resolveEnvSerpZone();
+  const text = await bdRequest({ zone, url, format: 'raw' }, timeoutMs, undefined, creds);
   // Sanity: parsed SERP JSON must carry results; a block/captcha page would not.
   if (!/"organic"\s*:/.test(text)) throw new DirectSerpShapeError(classifySerpBody(text));
   logger.info(`BrightData direct: SERP ok for "${query.slice(0, 50)}" (${text.length} chars)`);

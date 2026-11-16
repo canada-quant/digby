@@ -84,6 +84,15 @@ export function unblockerZones(zones: ActiveZone[]): string[] {
     .filter(Boolean);
 }
 
+/** The SERP-type zone names on an account (2026-11-15: the search tier's
+ *  purpose-built zones — the SERP-zone field picker + save-time type check). */
+export function serpZones(zones: ActiveZone[]): string[] {
+  return zones
+    .filter(z => String(z.type || '').toLowerCase() === 'serp')
+    .map(z => z.name)
+    .filter(Boolean);
+}
+
 let _cache: { at: number; key: string; probe: ZoneProbe } | null = null;
 
 /** Test seam: forget the cached zone list. */
