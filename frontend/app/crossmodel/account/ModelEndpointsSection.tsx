@@ -118,7 +118,7 @@ export function isDecisionModelReport(report: Pick<DetectedModelReport, 'results
 }
 
 /** The flags the admin may set by hand — each manual change is remembered in `manualFlags`. */
-type ManualFlag = 'vision' | 'image' | 'matryoshka' | 'calibrated' | 'thinking' | 'decision' | 'maxStateChars' | 'maxTools' | 'reasoningEffort' | 'providerClass' | 'kind' | 'contextWindow' | 'usdPerMTokIn' | 'usdPerMTokOut' | 'unservable' | 'imageTimeoutMs';
+type ManualFlag = 'vision' | 'image' | 'matryoshka' | 'calibrated' | 'thinking' | 'decision' | 'maxStateChars' | 'maxTools' | 'reasoningEffort' | 'providerClass' | 'kind' | 'contextWindow' | 'usdPerMTokIn' | 'usdPerMTokOut' | 'unservable' | 'imageTimeoutMs' | 'edits';
 
 /** A non-negative USD/M price from an input (blank / garbage / negative → unset). */
 function priceOrUndefined(raw: string): number | undefined {
@@ -183,7 +183,7 @@ function completionAuthNote(r: EndpointTestResult): string {
 
 // ── Pure presentational pieces (rendered by the layout test with react-dom/server) ──
 
-export interface ModelChip { key: string; label: string; on: boolean; flip: () => void; title: string; manual?: boolean }
+export interface ModelChip { key: string; label: string; on: boolean; flip: () => void; title: string; manual?: boolean; disabled?: boolean }
 
 /** The flag chips of one model row — a wrapping line, never nowrap. */
 export function ModelFlagChips({ chips }: { chips: ModelChip[] }) {
@@ -193,9 +193,15 @@ export function ModelFlagChips({ chips }: { chips: ModelChip[] }) {
         <button
           key={chip.key}
           type="button"
-          onClick={chip.flip}
+          // aria-disabled + an onClick guard, NOT `disabled` (delta review
+          // 2026-11-13): a real `disabled` button suppresses pointer events, so
+          // its `title` — the only place the "why is this greyed out" text lives
+          // — never appears, hiding the very remedy it documents.
+          aria-disabled={chip.disabled || undefined}
+          onClick={chip.disabled ? undefined : chip.flip}
           className={cn(
             'rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors',
+            chip.disabled && 'cursor-not-allowed opacity-40',
             chip.on
               ? 'border-brand-accent bg-brand-accent/10 text-brand-text'
               : 'text-muted-foreground hover:border-muted-foreground/50',
@@ -359,7 +365,7 @@ export function EndpointDialogLegend() {
       <p>max tools = the largest tools array the server accepts; OpenAI-like models accept at most 128 tools — Digby trims the long tail automatically (core + doctrine tools first); set max tools when the server says otherwise (per model, or the endpoint default above). Kill switch TOOL_LIMIT_TRIM_DISABLED=1 keeps the cap but trims first-N instead.</p>
       <p>effort = whether the model accepts reasoning_effort with tools on /chat/completions; custom endpoints do NOT receive reasoning_effort unless flagged supported. OpenAI reasoning models behind LiteLLM reject reasoning_effort with tools on /chat/completions: add `reasoning_effort: none` under litellm_params for that model group, or route it via /v1/responses. A deterministic 400 (tools over the cap, effort refused, unsupported parameter, model not found, context too long) moves the seat to its fallback and latches it for 30 min (SEAT_INVALID_REQUEST_FALLBACK_DISABLED=1 turns that off).</p>
       <p>class = provider family behind the proxy (sets the default tool cap) · ctx = context window in tokens (sizes the transcript budget).</p>
-      <p>vision = accepts image input · image = generates pictures via an OpenAI-shaped /images/generations route (assignable to the Image generator seat) · MRL = Matryoshka embedding model, truncated to 1536 client-side · no-think = disable thinking on every call (default-thinking models on the Helper / Utility seats).</p>
+      <p>vision = accepts image input · image = generates pictures via an OpenAI-shaped /images/generations route (assignable to the Image generator seat) · MRL = Matryoshka embedding model, truncated to 1536 client-side · no-think = thinking-off directive on every call to this model (leave it off when you want its reasoning).</p>
       <p>image timeout (ms) = the per-model image-generation wait (04c8ffd1, 2026-10-23): slow local backends (Qwen-Image behind LiteLLM, 5-10 min/generation) die at the shipped 120 s cap — set 300000-600000 (clamped 30000-720000); the whole-call budget scales up with it, and the seat's Test button probes at this raised budget too. Instance-wide default: the IMAGE_CUSTOM_TIMEOUT_MS env; a per-model value wins.</p>
       <p>calibrated = a DECISION backend whose probabilities you assert are calibrated (an act purpose may act on them without a fitted temperature; never for Laya) · typed decisions = a DECISION model behind an OpenAI-compatible proxy (LiteLLM → Laya, e.g. exampleaccel-laya): the gate calls it through /chat/completions with a questions map instead of the logprob readout · max state chars = the decision gate truncates the state to this many characters for the model (Laya ≈ 1200; Laya behind LiteLLM ≈ 3800; blank = no cap).</p>
       <p>Detect capabilities probes each model (≤4 at a time, ~20 s per probe) and sets these flags with evidence; a flag you set by hand (marked *) is kept.</p>
@@ -492,6 +498,13 @@ export function ModelEndpointsSection() {
   const toggleFlag = (idx: number, flag: 'vision' | 'image' | 'matryoshka' | 'calibrated') =>
     patchModel(idx, m => withManualFlag({ ...m, [flag]: !m[flag] }, flag));
 
+  // 'edits' chip (ticket 521417cc, 2026-11-12): the [image] model also serves a native
+  // POST /images/edits route, so a reference upload takes the pixel-conditioned edit path
+  // instead of the Image reader describing it into the prompt. Admin assertion, never
+  // touched by detection — a wrong flag 404s every reference request on this leg.
+  const toggleEdits = (idx: number) =>
+    patchModel(idx, m => withManualFlag({ ...m, edits: m.edits === true ? undefined : true }, 'edits'));
+
   // 'no-think' chip: thinking 'off' ⇄ unset (the server default).
   const toggleThinking = (idx: number) =>
     patchModel(idx, m => withManualFlag({ ...m, thinking: m.thinking === 'off' ? undefined : 'off' }, 'thinking'));
@@ -530,9 +543,10 @@ export function ModelEndpointsSection() {
       { key: 'vision', label: 'vision', on: !!m.vision, flip: () => toggleFlag(i, 'vision'), title: 'Accepts image input', manual: manual.has('vision') },
       { key: 'image', label: 'image', on: !!m.image, flip: () => toggleFlag(i, 'image'), title: 'Image GENERATION model served on an OpenAI-shaped POST /images/generations route (b64_json) — the only registry models the Image generator seat accepts. Distinct from vision (image INPUT).', manual: manual.has('image') },
       { key: 'matryoshka', label: 'MRL', on: !!m.matryoshka, flip: () => toggleFlag(i, 'matryoshka'), title: 'Matryoshka-trained EMBEDDING model (Qwen3-Embedding, text-embedding-3, nomic v1.5…): when it returns more than 1536 dimensions Digby truncates to 1536 + renormalizes client-side. Only for MRL models — truncating anything else corrupts retrieval.', manual: manual.has('matryoshka') },
-      { key: 'no-think', label: 'no-think', on: m.thinking === 'off', flip: () => toggleThinking(i), title: 'Send the thinking-disable directive (chat_template_kwargs.enable_thinking=false) on every call. Use for default-thinking models (Qwen3…) on the Helper / Utility seats — those are called non-streaming and a thinking model spends the whole budget reasoning, returning nothing.', manual: manual.has('thinking') },
+      { key: 'no-think', label: 'no-think', on: m.thinking === 'off', flip: () => toggleThinking(i), title: 'Send the thinking-disable directive (chat_template_kwargs.enable_thinking=false) on EVERY call to this model — agent turns included. Use it when a default-thinking model (Qwen3…) serves fast non-streaming seats (Helper / Utility: titles, digests, follow-ups) where thinking can burn the whole token budget and answer nothing. LEAVE IT OFF when you WANT the reasoning — browser/computer use, complex orchestration, checker work. Also: auto-pickers treat a no-think model as a fast-lane model only. A server that genuinely rejects the directive (HTTP 400/422) drops it once and remembers; transient errors (429 rate limits) never disable it.', manual: manual.has('thinking') },
       { key: 'typed-decisions', label: 'typed decisions', on: m.decision === 'systemone_chat', flip: () => toggleTypedDecisions(i), title: 'DECISION backends behind an OpenAI-compatible PROXY (LiteLLM fronting Laya — llm.example.test exampleaccel-laya): this model answers typed decisions through POST /chat/completions with a questions map and a JSON answers envelope in the message content. The Decision gate then calls it with the systemone_chat transport instead of the logprob readout (which such a proxy refuses: "a typed-decision model, not a chat model"). Set max state chars ≈ 3800 next to it (the proxy silently cuts the state at 1,024 input tokens). Never flag a chat model.', manual: manual.has('decision') },
       { key: 'calibrated', label: 'calibrated', on: !!m.calibrated, flip: () => toggleFlag(i, 'calibrated'), title: 'DECISION backends only: you assert this server returns CALIBRATED probabilities (TypeSafe Jev; JevK5 applies its fitted temperature server-side). Unset = uncalibrated — an act purpose it answers is downgraded to shadow until the readiness job fits a temperature for it on Digby\'s own labels. Laya ships over-confident (ECE ≈ 0.3–0.5 raw): leave it unset.', manual: manual.has('calibrated') },
+      { key: 'edits', label: 'edits', on: m.edits === true, flip: () => toggleEdits(i), disabled: !m.image, title: 'This image GENERATION model also serves a native POST /images/edits route (OpenAI-shaped multipart: image file + model/prompt/size/n/response_format). With it ON, a reference upload takes the pixel-conditioned EDIT path (referenceMode native) instead of the Image reader describing the reference into the prompt. Leave it OFF for a text-only backend: a wrong flag 404s every reference request on this leg. Only meaningful next to [image] — the save drops it otherwise, so the chip is disabled until [image] is on.', manual: manual.has('edits') },
       { key: 'retired', label: 'retired', on: m.unservable === true, flip: () => toggleRetired(i), title: 'RETIRED (2026-10-06): listed for provenance but never served — the gateway route behind this model was torn down, so every call 400s "Invalid model name" (a deterministic rejection retries cannot fix). The spec stops resolving (seats fall back to their built-in and badge resolves:false), the catalog card goes servable:false, and no automatic pick ever routes here. Un-retiring is a human decision.', manual: manual.has('unservable') },
     ];
   };
@@ -783,6 +797,7 @@ export function ModelEndpointsSection() {
                         {kind !== 'chat' && ` · ${kind}`}
                         {m.vision && ' · vision'}
                         {m.image && ' · image'}
+                        {m.image && m.edits === true ? ' · edits' : ''}
                         {m.image && m.imageTimeoutMs ? ` · timeout ${Math.round(m.imageTimeoutMs / 1000)}s` : ''}
                         {m.matryoshka && ' · MRL'}
                         {m.thinking === 'off' && ' · no-think'}

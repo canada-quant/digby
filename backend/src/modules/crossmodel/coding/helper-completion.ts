@@ -156,9 +156,23 @@ export async function postNonStreamingCompletion(
       return await postWithEffortLadder(p, { ...payload, ...THINKING_OFF_EXTRA }, headers, opts.timeout);
     } catch (err: any) {
       const status = err?.response?.status;
-      if (typeof status === 'number' && status >= 400 && status < 500) {
+      // 2026-11-16 (title-outage root cause): ONLY a directive VERDICT latches.
+      // A 429 (rate limit), 401/403 (auth) or 404 (model) rejects the REQUEST,
+      // not the param — latching on those permanently re-enabled thinking for a
+      // model whose directive works fine. Measured case: one busy-minute 429 on
+      // the utility 27B latched the directive off; every later title call then
+      // spent its whole 1536-token budget on reasoning and answered EMPTY (the
+      // keyless instance has no second leg), so chats fell back to raw-question
+      // titles for the rest of the process lifetime.
+      const directiveRejected = status === 400 || status === 422;
+      if (typeof status === 'number' && status >= 400 && status < 500 && directiveRejected) {
         thinkingOffRejected.add(latchKey);
         logger.warn(`helper-completion: ${p.model} (${p.label}) rejected the thinking-off directive (HTTP ${status}) — retrying without it; latched off for this model`);
+      } else if (typeof status === 'number' && status >= 400 && status < 500) {
+        // Transient/unrelated 4xx (429/401/403/404): retry once without the
+        // directive (the direct answer may still land), but NEVER latch — the
+        // directive itself was not judged.
+        logger.warn(`helper-completion: ${p.model} (${p.label}) answered HTTP ${status} WITH the thinking-off directive (not a directive verdict — not latching); retrying without it this call only`);
       } else {
         throw err;
       }
