@@ -735,15 +735,26 @@ function missLabel(err: unknown): string {
  * that the ladder is failing over FROM costs ~150–2,400 ms, so a failover rung
  * still gets several times the budget that a real engine-specific answer needs.
  * NOTE the honest limit of this band: the rung trace only records MISSES, so a
- * successful failover rung's latency is unmeasured — 6 s is deliberately the
+ * successful failover rung's latency is unmeasured — 6 s was deliberately the
  * CONSERVATIVE end of the directed 4–6 s experiment, halving the worst-case hang
  * (12 s -> 6 s) rather than cutting to the 4 s floor on no evidence.
+ *
+ * RAISED 6 s -> 15 s (self-host incident, 2026-11-15). The 6 s cap was now
+ * measured killing the SUCCESSFUL path, not just a hang: with google /search
+ * captcha-blocked through web_unlocker2, the bing failover rung returned a
+ * VALID organic SERP at ~7.4 s (measured live with the stored store
+ * credentials) — the cap severed it ~1.4 s before it landed, so every
+ * search_engine call failed with "timeout of 6000ms exceeded" and web_pipe's
+ * circuit opened behind it. The "answers quickly or hangs" reading was an
+ * artifact of the miss-only trace: a SLOW SUCCESS was invisible. 15 s covers
+ * the measured 7.4 s bing answer with ~2x headroom while staying under the
+ * 90 s direct wall; rung 0 and the remaining-wall contract are untouched.
  * It remains a CEILING, not a floor — when the caller's own timeout is small,
  * the remaining-wall computation still wins (the "rung 2 gets the remainder"
  * contract is unchanged), and rung 0 — the only rung a caller's timeout ever
  * sized — is untouched, so the direct-class contract cannot shift.
  */
-export const BD_SERP_FAILOVER_RUNG_CAP_MS = 6_000;
+export const BD_SERP_FAILOVER_RUNG_CAP_MS = 15_000;
 
 /** Run the engine ladder for ONE search. Rethrows the LAST engine-specific miss
  *  so telemetry keeps its class; any other error propagates untouched. */

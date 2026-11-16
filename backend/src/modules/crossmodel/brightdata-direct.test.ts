@@ -739,7 +739,7 @@ describe('engine failover (ticket c58d3cdd) — a Google block/captcha SERP retr
   // engine-specific miss answers in ~150–2,400 ms in production, so the failover
   // rung must NOT inherit the whole remaining wall: pre-fix, the rung-1 bing
   // attempt inherited ~60 s and production burned ~29 s on it (directMs 30–45 s).
-  it('caps a failover rung at 6s while rung 0 keeps the caller timeout (ticket c58d3cdd)', async () => {
+  it('caps a failover rung at 15s while rung 0 keeps the caller timeout (c58d3cdd; raised 2026-11-15 — a measured 7.4 s SUCCESSFUL bing rung was severed by the 6 s cap)', async () => {
     const seen: Array<{ url: string; timeout: number }> = [];
     mockPost.mockImplementation(async (_u: string, body: any, cfg: any) => {
       seen.push({ url: body.url, timeout: cfg.timeout });
@@ -749,13 +749,13 @@ describe('engine failover (ticket c58d3cdd) — a Google block/captcha SERP retr
     const { tryDirectBrightData, BD_SERP_FAILOVER_RUNG_CAP_MS } = load();
     const onMiss = jest.fn();
     expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss })).toBeNull();
-    // The time-boxed 4–6s experiment (ticket c58d3cdd, 2026-11-09) shipped at the
-    // CONSERVATIVE end: the rung trace only records MISSES, so a successful
-    // failover rung's latency is unmeasured and 4s would be a guess. Pin the band,
-    // not just the number, so a future tightening is a deliberate act.
-    expect(BD_SERP_FAILOVER_RUNG_CAP_MS).toBe(6_000);
-    expect(BD_SERP_FAILOVER_RUNG_CAP_MS).toBeGreaterThanOrEqual(4_000);
-    expect(BD_SERP_FAILOVER_RUNG_CAP_MS).toBeLessThanOrEqual(6_000);
+    // The cap was RAISED 6 s -> 15 s (self-host incident, 2026-11-15): the
+    // miss-only rung trace hid SLOW SUCCESSES — a bing rung answering a valid
+    // organic SERP at ~7.4 s was severed ~1.4 s before landing. Pin the band
+    // around the new ceiling so a future change is a deliberate act.
+    expect(BD_SERP_FAILOVER_RUNG_CAP_MS).toBe(15_000);
+    expect(BD_SERP_FAILOVER_RUNG_CAP_MS).toBeGreaterThanOrEqual(12_000);
+    expect(BD_SERP_FAILOVER_RUNG_CAP_MS).toBeLessThanOrEqual(15_000);
     expect(seen).toHaveLength(2);
     // rung 0 is the ONLY rung the caller sized — untouched.
     expect(seen[0].timeout).toBe(60_000);
