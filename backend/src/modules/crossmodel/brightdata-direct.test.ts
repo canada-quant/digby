@@ -17,13 +17,14 @@ jest.mock('axios', () => ({ __esModule: true, default: { post: (...a: any[]) => 
 
 // scrape-strategy's bindInstanceStore dynamically imports the context store;
 // mock it so the r2-B3 pin can observe the bind (storeGet reached) without a
-// real prisma client.
-const mockStoreGet = jest.fn(async () => ({}));
-const mockStorePut = jest.fn(async () => ({}));
+// real prisma client. (Typing the IMPLEMENTATION's params avoids both the
+// TS2556 zero-param-spread and this @types/jest version's generic-arg order.)
+const mockStoreGet = jest.fn(async (_ns: string[], _key: string): Promise<Record<string, unknown>> => ({}));
+const mockStorePut = jest.fn(async (_ns: string[], _key: string, _value: unknown): Promise<void> => { });
 jest.mock('./memory/context-store', () => ({
   __esModule: true,
-  storeGet: (...a: any[]) => mockStoreGet(...a),
-  storePut: (...a: any[]) => mockStorePut(...a),
+  storeGet: (...a: any[]) => mockStoreGet(...(a as [string[], string])),
+  storePut: (...a: any[]) => mockStorePut(...(a as [string[], string, unknown])),
 }));
 
 describe('tryDirectBrightData', () => {

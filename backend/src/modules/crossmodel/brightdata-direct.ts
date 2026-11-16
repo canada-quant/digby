@@ -336,7 +336,7 @@ export function classifyUnfetchableTarget(url: string, now: number = Date.now())
   // OBSERVED policy refusals — persisted (7-day TTL) and seeded from the
   // 2026-11-15 incident, so the first call on a refused host fails fast.
   const lifts = refusedUntilSync(url);
-  if (lifts) return `BrightData refused this host by policy (observed) — the refusal lifts ${lifts}; do not spend scrape calls on it until then`
+  if (lifts) return `BrightData refused this host by policy (observed) — the refusal lifts ${lifts}; do not spend scrape calls on it until then`;
   return null;
 }
 /** The text the model receives instead of "no content" — names the reason and the working alternative. */
