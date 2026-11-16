@@ -18,6 +18,9 @@ import logger from '../../utils/logger';
 import { logExternal } from '../../utils/log-level';
 import { isZoneErrorCode } from './platform/brightdata-zone';
 import { recordZoneFailure } from './platform/search-config-state';
+import { bindInstanceStore, guidanceFor, playbookFor, refusedUntilSync } from './scrape-strategy';
+import { isRedditScrapeUrl, redditHtmlToMarkdown } from './reddit-direct';
+import { notePolicyRefusal as persistPolicyRefusalHost } from './scrape-strategy';
 
 const BD_REQUEST_URL = 'https://api.brightdata.com/request';
 const TOKEN = process.env.BRIGHTDATA_API_TOKEN;
@@ -253,6 +256,13 @@ function hostOf(url: string): string | null {
   try { return new URL(url).hostname.toLowerCase(); } catch { return null; }
 }
 export function rememberPolicyRefusal(url: string, now: number = Date.now()): void {
+  // 2026-11-15 (scrape-strategy): the runtime memo below fails fast in THIS
+  // process; ALSO persist the host (7-day TTL, BrightData's own message) so
+  // every process converges and restarts keep the memory. Fire-and-forget.
+  try {
+    const h = (() => { try { return new URL(url).hostname.toLowerCase(); } catch { return ''; } })();
+    if (h) persistPolicyRefusalHost(h);
+  } catch { /* telemetry only */ }
   const h = hostOf(url);
   if (h) policyRefusedHosts.set(h, now + POLICY_REFUSAL_MEMO_MS);
 }
@@ -318,10 +328,21 @@ export function classifyUnfetchableTarget(url: string, now: number = Date.now())
   const until = policyRefusedHosts.get(host);
   if (until && until > now) return `BrightData refused this host by policy (policy_20020) within the last ${Math.round(POLICY_REFUSAL_MEMO_MS / 60000)} min`;
   if (until) policyRefusedHosts.delete(host);
+  // 2026-11-15 (scrape-strategy): the curated per-host playbook — a hard
+  // refuse here fails fast BEFORE the call is burned; unfetchableGuidance
+  // appends the WHY + the better path.
+  const play = playbookFor(url);
+  if (play?.refuse) return `refused by the site playbook: ${play.guidance}`;
+  // OBSERVED policy refusals — persisted (7-day TTL) and seeded from the
+  // 2026-11-15 incident, so the first call on a refused host fails fast.
+  const lifts = refusedUntilSync(url);
+  if (lifts) return `BrightData refused this host by policy (observed) — the refusal lifts ${lifts}; do not spend scrape calls on it until then`;
   return null;
 }
 /** The text the model receives instead of "no content" — names the reason and the working alternative. */
 export function unfetchableGuidance(url: string, reason: string): string {
+  const extra = guidanceFor(url);
+  if (extra) return `${reason}. ${extra}`;
   return `[unfetchable target] The cloud fetcher cannot reach ${url.slice(0, 200)}: ${reason}. It serves public hostnames on ports 80/443 only. `
     + `To read this endpoint run it from the sandbox instead, e.g. run_command: curl -sS --max-time 20 '${url.slice(0, 200).replace(/'/g, "'\\''")}'`;
 }
@@ -381,6 +402,14 @@ export function noteStoreCredsForAvailability(creds: { token: string; zone: stri
  *  cached 30 s server-side). This is the ONE resolution path; direct calls
  *  take creds as a parameter so tests can pin the order deterministically. */
 export async function resolveDirectBrightDataCreds(): Promise<DirectBrightDataCreds | null> {
+  // scrape-strategy (2026-11-15, review r2-B3): bind + hydrate the observed-
+  // refusal store FIRST — an env-token deployment (the common shape) early-
+  // returns below, which used to skip the bind entirely and leave the
+  // persistent refusal memory inert on those boxes (no store read AND no
+  // write: newly observed refusals stayed process-local for 60 min only).
+  // Fire-and-forget, fail-open by contract — a bind failure degrades to the
+  // static playbook + the runtime memo, never a thrown error.
+  void bindInstanceStore().catch(() => {});
   const env = envCreds();
   if (env) return env; // env precedence — the store can never override it
   // Dynamic import on purpose (ticket 6f4d42f2): brightdata-direct is loaded
@@ -392,6 +421,10 @@ export async function resolveDirectBrightDataCreds(): Promise<DirectBrightDataCr
   // store read failure degrades to "no store creds" — the gateway tier and
   // the not-configured message own the rest, never a thrown error.
   try {
+    // scrape-strategy (2026-11-15): bind + hydrate the observed-refusal store
+    // here — the creds path is already async/dynamic (import-light), and a
+    // fresh process should see persisted refusals before its first scrape.
+    void bindInstanceStore().catch(() => {});
     const { resolveStoreBrightDataCredentials, resolveWireZone } = await import('./platform/search-provider-config');
     const store = await resolveStoreBrightDataCredentials();
     if (store) {
@@ -797,6 +830,28 @@ export async function directSearchEngine(query: string, engine: 'google' | 'bing
 
 /** Scrape one URL to markdown via the unlocker zone (data_format: markdown). */
 export async function directScrapeMarkdown(url: string, timeoutMs = DEFAULT_TIMEOUT_MS, retryBudget?: BdRetryBudget, creds?: DirectBrightDataCreds): Promise<string> {
+  // 2026-11-15 (reddit-direct): www.reddit.com is fetched RAW and parsed
+  // LOCALLY — BrightData's markdown conversion of reddit's JS-app HTML is an
+  // empty shell, while the server HTML carries fully-structured shreddit
+  // elements. One normal unlocker request, the content extracted by our own
+  // parser. Reddit pages are big (600 KB+) — a 30 s budget floor.
+  if (isRedditScrapeUrl(url)) {
+    const budget = Math.max(timeoutMs, 30_000);
+    const raw = await bdRequest({ zone: creds ? creds.zone : UNLOCKER_ZONE, url, format: 'raw' }, budget, retryBudget, creds);
+    const md = redditHtmlToMarkdown(String(raw), url);
+    if (md) {
+      logger.info(`BrightData direct: reddit scrape parsed locally for "${url.slice(0, 60)}" (${md.length} chars — own parser, no markdown-conversion dependency)`);
+      return md;
+    }
+    // Review r2-B2: the honest contract, NOT a second call. Falling through to
+    // the generic markdown-conversion request below burned a SECOND unlocker
+    // call on a path measured dead for reddit (the 123-char shell) and
+    // returned that shell as a successful string — a fake empty with zero
+    // guidance. DirectEmptyBodyError keeps the ladder honest: the gateway
+    // tier may still serve the call, and the model is told what happened.
+    logger.warn(`BrightData direct: reddit parse yielded nothing for "${url.slice(0, 60)}" — reddit's HTML shape may have changed`, { source: 'brightdata-direct', tool: 'scrape_as_markdown' });
+    throw new DirectEmptyBodyError(`reddit parse failed for ${url.slice(0, 120)} — the page was fetched but the local shreddit parser found no known structure (HTML shape change?); the markdown-conversion path is not retried because it is measured dead for reddit`);
+  }
   const text = await bdRequest({ zone: creds ? creds.zone : UNLOCKER_ZONE, url, format: 'raw', data_format: 'markdown' }, timeoutMs, retryBudget, creds);
   logger.info(`BrightData direct: scrape ok for "${url.slice(0, 60)}" (${text.length} chars)`);
   return text;
