@@ -265,6 +265,11 @@ export async function bindInstanceStore(): Promise<void> {
       get: (ns, key) => storeGet(ns, key),
       put: (ns, key, value) => storePut(ns, key, value as any),
     });
+    // Hydrate on the FIRST bind too (review r2-B3): the early-return guard
+    // above only refreshes an already-bound store, so a fresh process that
+    // binds once never read the persisted refusals — _syncMap (the sync
+    // pre-flight's map) stayed seed-only until some later refusals() call.
+    void refusals();
   } catch (err: any) {
     logger.info(`scrape-strategy: instance store unavailable (${err?.message || err}) — static playbook + runtime memo only`, { source: 'scrape-strategy' });
   }

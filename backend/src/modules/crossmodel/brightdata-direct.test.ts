@@ -15,6 +15,17 @@ jest.mock('../../utils/logger', () => ({
 const mockPost = jest.fn();
 jest.mock('axios', () => ({ __esModule: true, default: { post: (...a: any[]) => mockPost(...a) } }));
 
+// scrape-strategy's bindInstanceStore dynamically imports the context store;
+// mock it so the r2-B3 pin can observe the bind (storeGet reached) without a
+// real prisma client.
+const mockStoreGet = jest.fn(async () => ({}));
+const mockStorePut = jest.fn(async () => ({}));
+jest.mock('./memory/context-store', () => ({
+  __esModule: true,
+  storeGet: (...a: any[]) => mockStoreGet(...a),
+  storePut: (...a: any[]) => mockStorePut(...a),
+}));
+
 describe('tryDirectBrightData', () => {
   beforeEach(() => {
     jest.resetModules();
@@ -845,6 +856,43 @@ describe('scrape direct attempt ceiling (ticket c58d3cdd)', () => {
     const { tryDirectBrightData } = load();
     await tryDirectBrightData('scrape_as_markdown', { url: 'https://example.com' }, 45_000);
     expect(sentTimeout()).toBe(45_000);
+  });
+
+  it('REDDIT (review r2-B2): a reddit shape change yields ONE call and the HONEST empty contract — never a second markdown-conversion request returning the dead shell as success', async () => {
+    // FAIL-FIRST PIN. At repair head e08c21c a null reddit parse fell through
+    // to the generic path — a SECOND unlocker request with data_format:
+    // 'markdown' (measured dead for reddit: the 123-char shell) — and
+    // returned that shell as a successful string. The honest contract is the
+    // empty body (DirectEmptyBodyError semantics: the gateway tier may still
+    // serve the call), burned calls: exactly ONE.
+    mockPost.mockResolvedValue({ data: '<div>reddit html shape changed beyond recognition</div>' }); // parse yields null
+    const { tryDirectBrightData, DirectEmptyBodyError: DEB } = load();
+    await expect(tryDirectBrightData('scrape_as_markdown', { url: 'https://www.reddit.com/r/MachineLearning/' }, 45_000))
+      .rejects.toBeInstanceOf(DEB);
+    expect(mockPost).toHaveBeenCalledTimes(1); // the raw reader fetch ONLY
+    const body = mockPost.mock.calls[0][1];
+    expect(body.data_format).toBeUndefined();
+  });
+
+  it('REDDIT (review r2-B3): the persistent refusal memory binds on ENV-token deployments too — resolveDirectBrightDataCreds with an env token still hydrates the store-backed refusal map', async () => {
+    // FAIL-FIRST PIN. At repair head e08c21c bindInstanceStore() sat AFTER
+    // the env early-return in resolveDirectBrightDataCreds, so on an
+    // env-token deployment (the common shape) _store stayed null: observed
+    // refusals never persisted and never hydrated across processes. Contract:
+    // an env-token resolution STILL binds the instance store and hydrates it
+    // (storeGet reached) — the store bind must precede the env early-return.
+    process.env.DATABASE_URL = 'postgresql://test';
+    process.env.BRIGHTDATA_API_TOKEN = 'test-token'; // env creds → early-return path
+    mockStoreGet.mockClear();
+    try {
+      const { resolveDirectBrightDataCreds } = load();
+      const creds = await resolveDirectBrightDataCreds();
+      expect(creds?.source).toBe('env');
+      await new Promise((r) => setTimeout(r, 20)); // the bind is fire-and-forget
+      expect(mockStoreGet).toHaveBeenCalled();     // the store was bound AND read
+    } finally {
+      delete process.env.DATABASE_URL;
+    }
   });
 
   it('WEB_DIRECT_SCRAPE_TIMEOUT_MS tunes the default; search is NOT affected by the scrape cap', async () => {

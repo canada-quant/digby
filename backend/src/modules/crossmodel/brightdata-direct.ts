@@ -402,6 +402,14 @@ export function noteStoreCredsForAvailability(creds: { token: string; zone: stri
  *  cached 30 s server-side). This is the ONE resolution path; direct calls
  *  take creds as a parameter so tests can pin the order deterministically. */
 export async function resolveDirectBrightDataCreds(): Promise<DirectBrightDataCreds | null> {
+  // scrape-strategy (2026-11-15, review r2-B3): bind + hydrate the observed-
+  // refusal store FIRST — an env-token deployment (the common shape) early-
+  // returns below, which used to skip the bind entirely and leave the
+  // persistent refusal memory inert on those boxes (no store read AND no
+  // write: newly observed refusals stayed process-local for 60 min only).
+  // Fire-and-forget, fail-open by contract — a bind failure degrades to the
+  // static playbook + the runtime memo, never a thrown error.
+  void bindInstanceStore().catch(() => {});
   const env = envCreds();
   if (env) return env; // env precedence — the store can never override it
   // Dynamic import on purpose (ticket 6f4d42f2): brightdata-direct is loaded
@@ -835,7 +843,14 @@ export async function directScrapeMarkdown(url: string, timeoutMs = DEFAULT_TIME
       logger.info(`BrightData direct: reddit scrape parsed locally for "${url.slice(0, 60)}" (${md.length} chars — own parser, no markdown-conversion dependency)`);
       return md;
     }
+    // Review r2-B2: the honest contract, NOT a second call. Falling through to
+    // the generic markdown-conversion request below burned a SECOND unlocker
+    // call on a path measured dead for reddit (the 123-char shell) and
+    // returned that shell as a successful string — a fake empty with zero
+    // guidance. DirectEmptyBodyError keeps the ladder honest: the gateway
+    // tier may still serve the call, and the model is told what happened.
     logger.warn(`BrightData direct: reddit parse yielded nothing for "${url.slice(0, 60)}" — reddit's HTML shape may have changed`, { source: 'brightdata-direct', tool: 'scrape_as_markdown' });
+    throw new DirectEmptyBodyError(`reddit parse failed for ${url.slice(0, 120)} — the page was fetched but the local shreddit parser found no known structure (HTML shape change?); the markdown-conversion path is not retried because it is measured dead for reddit`);
   }
   const text = await bdRequest({ zone: creds ? creds.zone : UNLOCKER_ZONE, url, format: 'raw', data_format: 'markdown' }, timeoutMs, retryBudget, creds);
   logger.info(`BrightData direct: scrape ok for "${url.slice(0, 60)}" (${text.length} chars)`);
