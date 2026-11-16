@@ -2479,6 +2479,10 @@ export interface WebSearchConfigStatus {
    *  product · 'unblocker' = riding the unlocker (captcha-prone on google) ·
    *  null = unverified. */
   serpZoneType: string | null;
+  /** 2026-11-16 (reviewer b1): true = resolvedSerpZone exists on the account ·
+   * false = it does NOT — every search_engine call is dead · null = could not
+   * be checked. */
+  serpZoneVerified: boolean | null;
   /** The account's serp-type zones (the SERP zone picker). */
   activeSerpZones: string[];
   /** The STORED serp zone (null = none; search falls back to the unlocker zone). */

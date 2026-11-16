@@ -127,6 +127,8 @@ export interface WebSearchConfigStatus {
   resolvedSerpZone: string | null;
   /** The account's zone TYPE for resolvedSerpZone ('serp' is the goal; 'unblocker' = riding the unlocker; null = unknown). */
   serpZoneType: string | null;
+  /** 2026-11-16 (reviewer b1): whether resolvedSerpZone EXISTS on the account — false = it does not, search is dead. */
+  serpZoneVerified: boolean | null;
   /** The account's serp-type zones (the picker for the SERP zone field). */
   activeSerpZones: string[];
   /** The STORED serp zone (null = none saved; search falls back to the unlocker zone). */
@@ -327,6 +329,7 @@ export async function getWebSearchConfigStatus(opts: { skipZoneProbeCache?: bool
   let activeZones: string[] = [];
   let activeSerpZones: string[] = [];
   let serpZoneType: string | null = null;
+  let serpZoneVerified: boolean | null = null;
   if (resolved && resolvedZone) {
     const probe: ZoneProbe = await probeAccountZones(resolved.token, { skipCache: opts.skipZoneProbeCache });
     if (probe.ok) {
@@ -340,7 +343,12 @@ export async function getWebSearchConfigStatus(opts: { skipZoneProbeCache?: bool
       // verdict: 'serp' is the purpose-built product, 'unblocker' means search
       // is riding the unlocker (works, captcha-prone on google).
       if (resolvedSerpZone) {
-        serpZoneType = probe.zones.find(z => z.name === resolvedSerpZone)?.type ?? null;
+        const serpNamed = probe.zones.find(z => z.name === resolvedSerpZone);
+        serpZoneType = serpNamed?.type ?? null;
+        // 2026-11-16 (reviewer b1): the SERP zone gets the same existence
+        // verdict as the unlocker zone — false means "the zone search rides
+        // does not exist", not merely "unknown type".
+        serpZoneVerified = !!serpNamed;
       }
       // A zone confirmed to exist is GOOD again — drop any rejection recorded
       // before the fix, so a repaired config stops rendering the old failure
@@ -374,6 +382,7 @@ export async function getWebSearchConfigStatus(opts: { skipZoneProbeCache?: bool
     resolvedZone,
     resolvedSerpZone,
     serpZoneType,
+    serpZoneVerified,
     activeSerpZones,
     zoneVerified,
     zoneProbeError,
@@ -478,7 +487,23 @@ async function validateSerpZoneOnSave(args: {
   const probe = await probeAccountZones(token);
   if (!probe.ok) return; // provider unreachable → save unverified, never block
   const named = probe.zones.find(z => z.name === serpZone);
-  if (!named) return; // does not exist — the generic zone check's territory; here we only type-check
+  // 2026-11-16 (reviewer b1): a zone that does not exist is REFUSED here, not
+  // silently saved. The generic zone check never sees serpZone (it validates
+  // only the unlocker leg), and the status surface showed a typo'd serp zone
+  // as "unverified" — so a nonexistent serpZone previously saved cleanly while
+  // every search_engine call answered HTTP 200 + empty body (client_10002),
+  // the exact invisible-outage class the unlocker check exists to make
+  // impossible. Same refusal copy as the unlocker leg, serp-names substituted.
+  if (!named) {
+    const serpNames = serpZones(probe.zones);
+    const listed = serpNames.length ? serpNames.join(', ') : probe.zones.map(z => z.name).join(', ');
+    throw new Error(
+      `Search zone "${serpZone}" does not exist on this Bright Data account (provider err-code client_10002 / HTTP 407 "Zone not found"). `
+      + 'Left as is, every search_engine call would answer HTTP 200 with an empty body — the settings page would look healthy while search is dead. '
+      + `Active zones on this account: ${listed || '(none listed)'}. `
+      + 'Save again with one of those zone names (a `serp`-type zone for search), or clear the Search zone field to keep riding the unlocker zone. The API key itself is fine — do not rotate it.',
+    );
+  }
   if (named.type === 'serp') return;
 
   const serpNames = serpZones(probe.zones);

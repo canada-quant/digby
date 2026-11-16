@@ -32,6 +32,7 @@ import axios from 'axios';
 import logger from '../../utils/logger';
 import { logExternal } from '../../utils/log-level';
 import { tryDirectBrightData, directBrightDataAvailable, noteStoreCredsForAvailability, DirectEmptyBodyError, DirectUnfetchableTargetError, unfetchableGuidance, type DirectMissInfo } from './brightdata-direct';
+import { isRedditScrapeUrl } from './reddit-direct';
 import { extractPdfText } from './pdf-extract';
 // serp-provider-guard is a PURE leaf (zero imports) — safe to import here without
 // touching any partial-factory mock contract on this module (module-mock rule).
@@ -815,9 +816,27 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
     const planMeta = { hedgeMs, adaptive: plan.adaptive, directMissRate: Number(plan.missRate.toFixed(3)), directWindow: plan.n, ...(plan.windowSource ? { windowSource: plan.windowSource } : {}) };
     let gatewayP: Promise<any> | null = null;
     const gateway = () => gatewayP ?? (gatewayP = gatewayTier(toolName, args, timeoutMsOverride, opts));
+    // Review r2-B1: THE READER OWNS REDDIT. The gateway tier is the OLD path
+    // (BrightData MCP, data_format:'markdown') — measured to answer reddit
+    // with the 123-char shell this PR's reader replaces. Racing it against
+    // the slow raw reader (10-20 s through the unlocker) let the gateway win
+    // at ~7 s and ship the shell, and burned a second BrightData call on
+    // every reddit scrape slower than the 6 s hedge trigger. For reddit URLs
+    // the gateway leg is suppressed outright: the reader answers alone,
+    // bounded by the 45 s wall below.
+    const redditOwned = toolName === 'scrape_as_markdown' && isRedditScrapeUrl(String(args.url || ''));
+    const redditGateway = (): Promise<any> => {
+      if (redditOwned) {
+        logger.info(`Digby Web Search: scrape_as_markdown("${String(args.url || '').slice(0, 60)}") is a reddit URL — the direct reader owns it; the gateway leg is suppressed (its markdown conversion is measured dead for reddit)`);
+        return Promise.resolve(null);
+      }
+      return gateway();
+    };
     // ONE wall value for the whole call: both the sequential fast-miss branch
     // and the hedged race below are bounded by the same budget from t0.
-    const wallMs = webHedgeWallMs(toolName);
+    const wallMs = redditOwned
+      ? Math.max(webHedgeWallMs(toolName), 45_000)
+      : webHedgeWallMs(toolName);
     const finish = async (direct: DirectOutcome, hedged: boolean): Promise<any> => {
       const directMs = Date.now() - t0;
       if (direct.kind === 'ok') {
@@ -871,7 +890,7 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
       if (wallMs > 0) {
         const remaining = Math.max(0, wallMs - (Date.now() - t0));
         const gw = await Promise.race([
-          gateway().then((v) => ({ src: 'gateway' as const, v })),
+          redditGateway().then((v) => ({ src: 'gateway' as const, v })),
           new Promise<{ src: 'wall' }>((res) => {
             const t = setTimeout(() => res({ src: 'wall' as const }), remaining);
             t.unref?.();
@@ -889,7 +908,7 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
         recordWebFetchPath(toolName, { winner: gw.v ? 'gateway' : 'none', hedged, directOutcome: 'empty', directMs, directClass, directStatus: directMiss?.status, ...ladderMeta(directMiss), ...planMeta }, Date.now() - t0);
         return gw.v;
       }
-      return gateway().then((v) => {
+      return redditGateway().then((v) => {
         recordWebFetchPath(toolName, { winner: v ? 'gateway' : 'none', hedged, directOutcome: 'empty', directMs, directClass, directStatus: directMiss?.status, ...ladderMeta(directMiss), ...planMeta }, Date.now() - t0);
         return v;
       });
@@ -912,7 +931,7 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
       let wallTimer: NodeJS.Timeout | undefined;
       const racers: Array<Promise<HedgedWinner>> = [
         directP.then((d): HedgedWinner => ({ src: 'direct', d })),
-        gateway().then((v): HedgedWinner => ({ src: 'gateway', v })),
+        redditGateway().then((v): HedgedWinner => ({ src: 'gateway', v })),
       ];
       if (wallMs > 0) {
         const remaining = Math.max(0, wallMs - (Date.now() - t0));
