@@ -65,16 +65,18 @@ export interface HostPlay {
  * belong to the Scraping Browser; dedicated social scrapers/datasets exist).
  */
 /**
- * reddit.com — MEASURED dead on every plain-scrape path (2026-11-15): the
- * unlocker returns 200/123-char shells for www AND old.reddit, and plain HTTP
- * from a datacenter box gets 403. Hard-refused at pre-flight so the ~10 s
- * burn never happens; the guidance names the working route (browser_task)
- * and the operator-level structured option (per-record-billed dataset — the
- * chat tools never spend that meter).
+ * reddit.com — measured dead on every PLAIN scrape path (2026-11-15): the
+ * unlocker's markdown conversion returns 200/123-char shells for www AND
+ * old.reddit, plain datacenter HTTP 403s, and the cloud browser gets a
+ * reCAPTCHA. Digby's OWN reader (reddit-direct.ts, same PR) works AROUND it:
+ * ONE raw unlocker fetch + a LOCAL shreddit parse. This playbook entry is
+ * GUIDANCE ONLY — `refuse` here would be a kill switch for the reader
+ * (classifyUnfetchableTarget fires in tryDirectBrightData BEFORE
+ * directScrapeMarkdown, which routes reddit to the reader). Keep the browser
+ * honesty (reCAPTCHA) so nobody routes reddit through browser_task.
  */
-const REFUSE_REDDIT: HostPlay = {
-  refuse: true,
-  guidance: 'reddit.com defeats every chat-tool path (measured 2026-11-15): the unlocker markdown is an empty shell, old.reddit soft-blocks to the homepage, the .json endpoints answer empty, plain HTTP 403s, and even the CLOUD BROWSER gets a reCAPTCHA challenge ("not for bots"). The raw unlocker fetch DOES carry the page HTML, but the tools do not parse it. For reddit facts use search snippets; for structured reddit data an operator can buy the Bright Data Reddit scraper/dataset (billed per record, async) — the chat tools do not spend that meter.',
+const GUIDANCE_REDDIT: HostPlay = {
+  guidance: 'reddit.com is read by Digby\'s own reddit reader (raw fetch + local parse) — a normal scrape_as_markdown/web_pipe call works; do NOT rewrite to old.reddit (measured 2026-11-15: the unlocker\'s markdown conversion is a 123-char shell there too) and do NOT use browser_task (the cloud browser gets a reCAPTCHA — "not for bots"). If the reader yields nothing the HTML shape changed — see reddit-direct.ts.',
 };
 
 const PLAYBOOK: Record<string, HostPlay> = {
@@ -96,8 +98,8 @@ const PLAYBOOK: Record<string, HostPlay> = {
   'tiktok.com': {
     guidance: 'TikTok is a JS-heavy app shell that plain scraping cannot render — use browser_task (the cloud browser).',
   },
-  'www.reddit.com': REFUSE_REDDIT,
-  'reddit.com': REFUSE_REDDIT,
+  'www.reddit.com': GUIDANCE_REDDIT,
+  'reddit.com': GUIDANCE_REDDIT,
 };
 
 /**

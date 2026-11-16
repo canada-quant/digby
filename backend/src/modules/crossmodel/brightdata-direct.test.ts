@@ -797,6 +797,29 @@ describe('engine failover (ticket c58d3cdd) — a Google block/captcha SERP retr
 // Post-deploy production rows carry directMs:60008 / directClass:"timeout" —
 // the 60 s ceiling firing while the hedged gateway then took ~91 s end-to-end.
 describe('scrape direct attempt ceiling (ticket c58d3cdd)', () => {
+
+  it('reddit scrape_as_markdown REACHES the reddit reader (PR #44 review r1: the playbook refuse made the reader unreachable dead code)', async () => {
+    // FAIL-FIRST PIN: at head 3f009cce the playbook hard-refused reddit.com in
+    // classifyUnfetchableTarget, which tryDirectBrightData consults BEFORE
+    // directScrapeMarkdown — so the reddit reader (reddit-direct.ts), its
+    // fixtures and the 45 s wall were UNREACHABLE. This pin holds the seam:
+    // a reddit URL must reach the HTTP layer with format:'raw' (the reader's
+    // raw fetch) and return the locally-parsed markdown, never
+    // DirectUnfetchableTargetError.
+    const { readFileSync } = require('fs');
+    const { join } = require('path');
+    const feedHtml = readFileSync(join(__dirname, '__fixtures__/reddit-feed.html'), 'utf8');
+    mockPost.mockResolvedValue({ data: feedHtml });
+    const { tryDirectBrightData } = load();
+    const out = await tryDirectBrightData('scrape_as_markdown', { url: 'https://www.reddit.com/r/MachineLearning/' }, 45_000);
+    expect(out).toBeTruthy();
+    expect(out).toContain('r/MachineLearning');
+    // the reader's contract: ONE raw unlocker request, no data_format:'markdown'
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    const body = mockPost.mock.calls[0][1];
+    expect(body.format).toBe('raw');
+    expect(body.data_format).toBeUndefined();
+  });
   beforeEach(() => {
     jest.resetModules();
     mockPost.mockReset();

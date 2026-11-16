@@ -34,19 +34,24 @@ describe('scrape-strategy — the curated playbook', () => {
     }
   });
 
-  it('reddit: MEASURED dead on every datacenter path — hard-refused with browser_task guidance (2026-11-15)', () => {
-    // The old.reddit rewrite shipped first and was killed by measurement: the
-    // unlocker returned 200/123-char shells for www AND old.reddit, and plain
-    // HTTP from a datacenter box got 403. A rewrite that does not deliver
-    // content is a false promise — the host is now HARD-REFUSED at pre-flight
-    // (no ~10 s burn per attempt) with the real route in the guidance.
-    const play = playbookFor('https://www.reddit.com/r/MachineLearning/comments/abc123/post/');
-    expect(play?.refuse).toBe(true);
-    // the guidance must NOT claim the browser rescues reddit — the cloud
-    // browser was measured hitting a reCAPTCHA there ("not for bots")
+  it('reddit: read by Digby\'s OWN reader — NEVER hard-refused (PR #44 review: the refuse made the reader unreachable)', () => {
+    // HISTORY: the old.reddit rewrite shipped first and was killed by
+    // measurement (200/123-char shells for www AND old.reddit; plain datacenter
+    // HTTP 403), so the host was briefly HARD-REFUSED at pre-flight. That
+    // refuse then made the reddit reader (reddit-direct.ts, same PR) UNREACHABLE:
+    // classifyUnfetchableTarget fires in tryDirectBrightData BEFORE
+    // directScrapeMarkdown, so a refuse entry here is a kill switch for the
+    // reader. The reader works AROUND the measurement (raw fetch + local
+    // shreddit parse), so the correct contract is: guidance, never refuse.
+    for (const u of ['https://www.reddit.com/r/MachineLearning/', 'https://reddit.com/r/news/']) {
+      const play = playbookFor(u);
+      expect(play?.refuse).toBeUndefined();
+      expect(play?.guidance).toContain('own reddit reader');
+    }
+    // the browser path is still measured dead — the guidance keeps saying so
+    const play = playbookFor('https://www.reddit.com/r/MachineLearning/');
     expect(play?.guidance).toContain('reCAPTCHA');
-    expect(play?.guidance).not.toContain('use browser_task');
-    expect(play?.guidance).not.toContain('rewritten to old.reddit.com');
+    // no silent old.reddit rewrite either (identity, pinned above and here)
     expect(rewriteForScraping('https://www.reddit.com/r/MachineLearning/'))
       .toBe('https://www.reddit.com/r/MachineLearning/');
   });
