@@ -32,6 +32,7 @@ import axios from 'axios';
 import logger from '../../utils/logger';
 import { logExternal } from '../../utils/log-level';
 import { tryDirectBrightData, directBrightDataAvailable, noteStoreCredsForAvailability, DirectEmptyBodyError, DirectUnfetchableTargetError, unfetchableGuidance, type DirectMissInfo } from './brightdata-direct';
+import { isRedditScrapeUrl } from './reddit-direct';
 import { extractPdfText } from './pdf-extract';
 // serp-provider-guard is a PURE leaf (zero imports) — safe to import here without
 // touching any partial-factory mock contract on this module (module-mock rule).
@@ -817,7 +818,13 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
     const gateway = () => gatewayP ?? (gatewayP = gatewayTier(toolName, args, timeoutMsOverride, opts));
     // ONE wall value for the whole call: both the sequential fast-miss branch
     // and the hedged race below are bounded by the same budget from t0.
-    const wallMs = webHedgeWallMs(toolName);
+    const wallMs = (toolName === 'scrape_as_markdown' && isRedditScrapeUrl(String(args.url || '')))
+      // 2026-11-15 (reddit-direct): the built-in reddit reader fetches the RAW
+      // page (600 KB+, 10-20 s measured through the unlocker) — the generic
+      // 18 s wall would truncate the only working path. Reddit scrapes get a
+      // 45 s wall, the same window the browser agent already uses.
+      ? Math.max(webHedgeWallMs(toolName), 45_000)
+      : webHedgeWallMs(toolName);
     const finish = async (direct: DirectOutcome, hedged: boolean): Promise<any> => {
       const directMs = Date.now() - t0;
       if (direct.kind === 'ok') {

@@ -19,6 +19,7 @@ import { logExternal } from '../../utils/log-level';
 import { isZoneErrorCode } from './platform/brightdata-zone';
 import { recordZoneFailure } from './platform/search-config-state';
 import { bindInstanceStore, guidanceFor, playbookFor, refusedUntilSync } from './scrape-strategy';
+import { isRedditScrapeUrl, redditHtmlToMarkdown } from './reddit-direct';
 import { notePolicyRefusal as persistPolicyRefusalHost } from './scrape-strategy';
 
 const BD_REQUEST_URL = 'https://api.brightdata.com/request';
@@ -821,6 +822,21 @@ export async function directSearchEngine(query: string, engine: 'google' | 'bing
 
 /** Scrape one URL to markdown via the unlocker zone (data_format: markdown). */
 export async function directScrapeMarkdown(url: string, timeoutMs = DEFAULT_TIMEOUT_MS, retryBudget?: BdRetryBudget, creds?: DirectBrightDataCreds): Promise<string> {
+  // 2026-11-15 (reddit-direct): www.reddit.com is fetched RAW and parsed
+  // LOCALLY — BrightData's markdown conversion of reddit's JS-app HTML is an
+  // empty shell, while the server HTML carries fully-structured shreddit
+  // elements. One normal unlocker request, the content extracted by our own
+  // parser. Reddit pages are big (600 KB+) — a 30 s budget floor.
+  if (isRedditScrapeUrl(url)) {
+    const budget = Math.max(timeoutMs, 30_000);
+    const raw = await bdRequest({ zone: creds ? creds.zone : UNLOCKER_ZONE, url, format: 'raw' }, budget, retryBudget, creds);
+    const md = redditHtmlToMarkdown(String(raw), url);
+    if (md) {
+      logger.info(`BrightData direct: reddit scrape parsed locally for "${url.slice(0, 60)}" (${md.length} chars — own parser, no markdown-conversion dependency)`);
+      return md;
+    }
+    logger.warn(`BrightData direct: reddit parse yielded nothing for "${url.slice(0, 60)}" — reddit's HTML shape may have changed`, { source: 'brightdata-direct', tool: 'scrape_as_markdown' });
+  }
   const text = await bdRequest({ zone: creds ? creds.zone : UNLOCKER_ZONE, url, format: 'raw', data_format: 'markdown' }, timeoutMs, retryBudget, creds);
   logger.info(`BrightData direct: scrape ok for "${url.slice(0, 60)}" (${text.length} chars)`);
   return text;
