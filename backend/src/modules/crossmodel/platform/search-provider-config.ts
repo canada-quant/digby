@@ -479,14 +479,20 @@ async function validateSerpZoneOnSave(args: {
 }): Promise<void> {
   const { apiKey, serpZone, existing } = args;
   if (serpZone === undefined && apiKey === undefined) return;
-  if (serpZone === null || serpZone === '') return; // cleared — search rides the unlocker zone, always valid
+  // 2026-11-16 (re-review blocker 1): validate the zone that will ACTUALLY be
+  // stored after this save — a key rotation (apiKey only, serpZone undefined)
+  // previously fell through the guards with serpZone===undefined and threw
+  // `Search zone "undefined" does not exist`, blocking every rotation on a
+  // reachable provider. Same nextStore derivation as validateZoneOnSave.
+  const nextStoreSerpZone = typeof serpZone === 'string' ? serpZone : (serpZone === null ? null : (existing?.serpZone ?? null));
+  if (nextStoreSerpZone === null) return; // cleared or none stored — search rides the unlocker zone, always valid
 
   const token = (apiKey !== undefined ? String(apiKey).trim() : '') || await storedToken(existing);
   if (!token) return; // nothing to probe with — save unverified
 
   const probe = await probeAccountZones(token);
   if (!probe.ok) return; // provider unreachable → save unverified, never block
-  const named = probe.zones.find(z => z.name === serpZone);
+  const named = probe.zones.find(z => z.name === nextStoreSerpZone);
   // 2026-11-16 (reviewer b1): a zone that does not exist is REFUSED here, not
   // silently saved. The generic zone check never sees serpZone (it validates
   // only the unlocker leg), and the status surface showed a typo'd serp zone
@@ -498,7 +504,7 @@ async function validateSerpZoneOnSave(args: {
     const serpNames = serpZones(probe.zones);
     const listed = serpNames.length ? serpNames.join(', ') : probe.zones.map(z => z.name).join(', ');
     throw new Error(
-      `Search zone "${serpZone}" does not exist on this Bright Data account (provider err-code client_10002 / HTTP 407 "Zone not found"). `
+      `Search zone "${nextStoreSerpZone}" does not exist on this Bright Data account (provider err-code client_10002 / HTTP 407 "Zone not found"). `
       + 'Left as is, every search_engine call would answer HTTP 200 with an empty body — the settings page would look healthy while search is dead. '
       + `Active zones on this account: ${listed || '(none listed)'}. `
       + 'Save again with one of those zone names (a `serp`-type zone for search), or clear the Search zone field to keep riding the unlocker zone. The API key itself is fine — do not rotate it.',
@@ -508,7 +514,7 @@ async function validateSerpZoneOnSave(args: {
 
   const serpNames = serpZones(probe.zones);
   throw new Error(
-    `serpZone "${serpZone}" is a ${named.type}-type zone, not a SERP zone — search_engine needs a \`serp\`-type zone`
+    `serpZone "${nextStoreSerpZone}" is a ${named.type}-type zone, not a SERP zone — search_engine needs a \`serp\`-type zone`
     + (serpNames.length ? ` (this account's serp zones: ${serpNames.join(', ')})` : ' (this account has no serp-type zone — leave the field empty and search keeps riding the unlocker zone)'),
   );
 }

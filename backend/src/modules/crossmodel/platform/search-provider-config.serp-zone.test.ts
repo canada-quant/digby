@@ -162,6 +162,30 @@ describe('search-provider-config SERP zone (PR #41 / reviewer b2) — store legs
       expect(mockedRow.update).toHaveBeenCalled();
     });
 
+    it('API-KEY-ONLY rotation is never blocked by the serp-zone check (re-review blocker 1)', async () => {
+      // The store row has a VALID serp zone; the operator rotates only the key
+      // (serpZone omitted). Pre-fix this threw `Search zone "undefined"...`.
+      mockedProbe.mockResolvedValue({ ok: true, zones: ZONES });
+      mockedRow.findUnique.mockResolvedValue(makeRow({ zone: 'web_unlocker1', serpZone: 'mcp_serp' }) as any);
+      mockedRow.update.mockResolvedValue(makeRow({ serpZone: 'mcp_serp' }) as any);
+      await expect(saveWebSearchConfig({ apiKey: 'brd-rotated-key' }, 'admin@edge.local')).resolves.toBeTruthy();
+      expect(mockedRow.update).toHaveBeenCalled();
+    });
+
+    it('API-KEY-ONLY rotation with NO stored serp zone also saves clean', async () => {
+      mockedProbe.mockResolvedValue({ ok: true, zones: ZONES });
+      mockedRow.findUnique.mockResolvedValue(makeRow({ serpZone: null }) as any);
+      mockedRow.update.mockResolvedValue(makeRow() as any);
+      await expect(saveWebSearchConfig({ apiKey: 'brd-rotated-key-2' }, 'admin@edge.local')).resolves.toBeTruthy();
+    });
+
+    it('a key rotation onto an account where the STORED serp zone does not exist is refused (the b1 guard, correctly derived)', async () => {
+      mockedProbe.mockResolvedValue({ ok: true, zones: ZONES }); // no 'gone_serp' on the new account
+      mockedRow.findUnique.mockResolvedValue(makeRow({ zone: 'web_unlocker1', serpZone: 'gone_serp' }) as any);
+      await expect(saveWebSearchConfig({ apiKey: 'brd-rotated-key-3' }, 'admin@edge.local'))
+        .rejects.toThrow(/"gone_serp" does not exist on this Bright Data account/);
+    });
+
     it('ALLOWS clearing the serp zone (null) — search rides the unlocker zone', async () => {
       mockedRow.findUnique.mockResolvedValue(makeRow({ serpZone: 'mcp_serp' }) as any);
       mockedRow.update.mockResolvedValue(makeRow() as any);

@@ -209,7 +209,7 @@ export function WebSearchSection() {
                 {status.resolvedSerpZone}
                 {status.serpZone === null ? ' (unlocker fallback)' : ''}
               </span>
-{status.serpZoneVerified === false && (
+              {status.serpZoneVerified === false && (
                 <Badge variant="destructive">does not exist — search is dead</Badge>
               )}
               {status.serpZoneVerified !== false && status.serpZoneType === 'serp' && <Badge variant="secondary">serp</Badge>}
@@ -218,7 +218,6 @@ export function WebSearchSection() {
               )}
               {status.serpZoneVerified !== false && (status.serpZoneType === null || (status.serpZoneType !== 'serp' && status.serpZoneType !== 'unblocker')) && (
                 <Badge variant="outline">unverified</Badge>
-              )}
               )}
             </span>
           </div>
