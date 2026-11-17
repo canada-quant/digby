@@ -5158,6 +5158,31 @@
         "description": "Body: { prompt, aspect?, style?, polish?, negativePrompt?, referenceUploadId?, referenceFileId?, chatId? }\nChild sub-accounts are rejected (Digby Kids)."
       }
     },
+    "/api/crossmodel/videos/generate": {
+      "post": {
+        "summary": "Generate a short video clip on the Video generator seat (video-generate.ts) — the REST mirror of the generate_video tool; the result is saved as a generated file.",
+        "tags": [
+          "crossmodel"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Body: { prompt, aspect?, duration?, referenceUploadId?, referenceFileId?, chatId? }\nChild sub-accounts are rejected (Digby Kids)."
+      }
+    },
     "/api/crossmodel/fleet-notice": {
       "get": {
         "summary": "{ notice: {text, expiresAt, updatedAt} | null, active, maxChars, maxDays }",
