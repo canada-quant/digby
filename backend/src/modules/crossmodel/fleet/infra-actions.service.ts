@@ -65,13 +65,20 @@
  *                             6 h does not leave it refusing with cooldown:true
  *                             while nothing was reclaimed. Regenerable data
  *                             only — never volumes, containers, or the coding
- *                             workspaces volume. Host-level: the platform tool
+ *                             workspaces volume. After the builder prune the
+ *                             kind ALSO sweeps DANGLING images (`docker image
+ *                             prune -f`, ticket dd1d4076) — best-effort, its
+ *                             failure is noted on the receipt, never fatal.
+ *                             Host-level: the platform tool
  *                             executes it only for admin users / supervisor
  *                             chats (platform-tools.ts infra_action).
  *                             NOTE: the coding box's socket proxy grants
  *                             CONTAINERS/IMAGES/INFO only (docker-compose.base
  *                             .yml) — an ARMED prune through it answers 403
  *                             until ops adds BUILD=1; the receipt names that.
+ *                             (BUILD=1 is now IN the selfhost compose files —
+ *                             ticket dd1d4076 — so a fresh selfhost deploy
+ *                             needs no extra step.)
  *                             CLI NOTE: `--keep-storage` is DEPRECATED on
  *                             docker ≥ 28 in favour of `--max-used-space`
  *                             (still accepted as an alias for now); `-a`
@@ -193,7 +200,26 @@ export function pruneBuildCacheArgs(env: NodeJS.ProcessEnv = process.env): strin
   return ['builder', 'prune', '-af', '--filter', `until=${pruneUntil(env)}`, ...(keep > 0 ? ['--keep-storage', `${keep}GB`] : [])];
 }
 
-/** gp3 list price in ca-central-1 (USD per GiB-month, 2026-09) — the cost line's rate; override per region. */
+/** `docker image prune -f`: DANGLING images only — deliberately NO `-a`, which
+ *  removes every image no container uses (the ticket dd1d4076 safety constraint
+ *  "dangling images ONLY" wins over its `-af` spelling). The IMAGES section the
+ *  socket proxy already grants, so this leg needs no BUILD=1. */
+export const IMAGE_PRUNE_CMD = 'docker image prune -f';
+
+/**
+ * 2026-11-17 (self-host clean slate): growth proposals are PROVIDER-GENERIC by
+ * default. The product must not assume it knows the operator's hosting stack —
+ * hardcoded AWS/EBS/region/pricing manufactured a false purchase proposal
+ * ("+$16.28/month") on self-hosted boxes whose root volume is bare metal.
+ * An exact command + cost is emitted ONLY on explicit opt-in:
+ *   INFRA_VOLUME_PROVIDER=aws-ebs  (+ INFRA_VOLUME_ID, AWS_REGION,
+ *   INFRA_GP3_USD_PER_GB_MONTH optional overrides)
+ */
+export type VolumeProvider = 'generic' | 'aws-ebs';
+export function volumeProvider(env: NodeJS.ProcessEnv = process.env): VolumeProvider {
+  return String(env.INFRA_VOLUME_PROVIDER || '').trim().toLowerCase() === 'aws-ebs' ? 'aws-ebs' : 'generic';
+}
+/** gp3 list price (USD per GiB-month) — the aws-ebs cost line's default rate. */
 export const GP3_USD_PER_GB_MONTH_DEFAULT = 0.088;
 export function gp3UsdPerGbMonth(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env.INFRA_GP3_USD_PER_GB_MONTH);
@@ -215,12 +241,16 @@ export interface VolumeGrowthProposal {
   usedPct: number;
   proposedSizeGib: number;
   deltaGib: number;
-  usdPerGibMonth: number;
-  monthlyCostDeltaUsd: number;
-  /** the exact modify-volume command (volume id filled from args/INFRA_VOLUME_ID, else a placeholder) */
-  command: string;
-  /** how to find the volume id when it is a placeholder */
-  discoverCommand: string;
+  /** the per-GiB rate used — null in generic mode (no invented prices) */
+  usdPerGibMonth: number | null;
+  /** the projected monthly delta — null in generic mode */
+  monthlyCostDeltaUsd: number | null;
+  /** the exact resize command — ONLY on provider opt-in; null in generic mode */
+  command: string | null;
+  /** how to find the volume id (aws-ebs only; null in generic mode) */
+  discoverCommand: string | null;
+  /** 'generic' (default — no hosting assumptions) | 'aws-ebs' (operator opt-in) */
+  provider: VolumeProvider;
   /** the in-guest steps after the EBS grow (online, no reboot) */
   followUp: string;
   proposalOnly: true;
@@ -246,9 +276,15 @@ export function proposeVolumeGrowth(
   const forUsage = Math.ceil((st.usedBytes / VOLUME_GROWTH_TARGET_USED_FRACTION) / GIB / step) * step;
   const proposedSizeGib = Math.max(forUsage, currentSizeGib + step);
   const deltaGib = proposedSizeGib - currentSizeGib;
-  const usdPerGibMonth = opts.usdPerGibMonth ?? gp3UsdPerGbMonth();
-  const monthlyCostDeltaUsd = Math.round(deltaGib * usdPerGibMonth * 100) / 100;
-  const region = opts.region || process.env.AWS_REGION || 'ca-central-1';
+  const provider = volumeProvider();
+  // Region: NEVER a built-in default (2026-11-17) — a silent 'ca-central-1'
+  // assumed the product's own production cloud on every self-host box. AWS
+  // values come from AWS_REGION (or the caller) and are used only in aws-ebs
+  // mode; generic mode needs none.
+  const region = opts.region || process.env.AWS_REGION || '';
+  const awsRate = opts.usdPerGibMonth ?? gp3UsdPerGbMonth();
+  const usdPerGibMonth = provider === 'aws-ebs' ? awsRate : null;
+  const monthlyCostDeltaUsd = provider === 'aws-ebs' ? Math.round(deltaGib * awsRate * 100) / 100 : null;
   const volumeId = opts.volumeId || null;
   const instanceId = opts.instanceId || null;
   return {
@@ -257,9 +293,18 @@ export function proposeVolumeGrowth(
     instanceId,
     host: opts.host,
     currentSizeGib, usedGib, freeGib, usedPct, proposedSizeGib, deltaGib, usdPerGibMonth, monthlyCostDeltaUsd,
-    command: `aws ec2 modify-volume --region ${region} --volume-id ${volumeId ?? '<volume-id>'} --size ${proposedSizeGib}`,
-    discoverCommand: `aws ec2 describe-volumes --region ${region} --filters Name=attachment.instance-id,Values=${instanceId ?? `<instance-id of ${opts.host}>`} --query 'Volumes[].[VolumeId,Size,Attachments[0].Device]' --output table`,
-    followUp: 'then on the box (online, no reboot): sudo growpart /dev/nvme0n1 1 && sudo resize2fs /dev/nvme0n1p1 (xfs: sudo xfs_growfs /) — verify with df -h and the next box_health row',
+    provider,
+    ...(provider === 'aws-ebs'
+      ? {
+          command: `aws ec2 modify-volume --region ${region || '<region>'} --volume-id ${volumeId ?? '<volume-id>'} --size ${proposedSizeGib}`,
+          discoverCommand: `aws ec2 describe-volumes --region ${region || '<region>'} --filters Name=attachment.instance-id,Values=${instanceId ?? `<instance-id of ${opts.host}>`} --query 'Volumes[].[VolumeId,Size,Attachments[0].Device]' --output table`,
+          followUp: 'then on the box (online, no reboot): sudo growpart /dev/nvme0n1 1 && sudo resize2fs /dev/nvme0n1p1 (xfs: sudo xfs_growfs /) — verify with df -h and the next box_health row',
+        }
+      : {
+          command: null,
+          discoverCommand: null,
+          followUp: `Root-volume growth is a hosting decision — this volume is not identified as provider-managed, so no command or price is assumed. If it IS cloud-managed, set INFRA_VOLUME_PROVIDER=aws-ebs (plus INFRA_VOLUME_ID and AWS_REGION) and re-run for the exact command and cost; on your own hardware, add or replace the disk. In-guest follow-up after any resize: sudo growpart <disk> <part> && sudo resize2fs <part> (xfs: xfs_growfs) — verify with df -h`,
+        }),
     proposalOnly: true,
   };
 }
@@ -721,7 +766,8 @@ export async function runInfraAction(req: InfraActionRequest): Promise<InfraActi
     const pct = (u: { usedBytes: number; freeBytes: number } | null) => (u && u.usedBytes + u.freeBytes > 0 ? Math.round((u.usedBytes / (u.usedBytes + u.freeBytes)) * 100) : null);
     const desired: Record<string, unknown> = {
       host: target, command, until: pruneUntil(), keepStorageGb: pruneKeepStorageGb(),
-      scope: 'BuildKit build cache only — never volumes, containers, images in use, or the coding workspaces volume',
+      imagePruneCommand: IMAGE_PRUNE_CMD,
+      scope: 'BuildKit build cache + DANGLING images only — never volumes, containers, images in use, or the coding workspaces volume',
       ...(before ? { diskPctBefore: pct(before), diskFreeGbBefore: Math.round((before.freeBytes / 1e9) * 10) / 10 } : {}),
     };
     if (!armed) {
@@ -733,11 +779,30 @@ export async function runInfraAction(req: InfraActionRequest): Promise<InfraActi
     try {
       const { stdout } = await docker(args, 10 * 60_000);
       const reclaimed = parseReclaimedSpace(stdout);
+      // Dangling-image sweep (ticket dd1d4076): the disk-alert playbook's "(plus
+      // docker image prune)" as a lever step — DANGLING only (no `-a`, see
+      // IMAGE_PRUNE_CMD), the IMAGES section the socket proxy already grants.
+      // Best-effort: the builder prune above is the primary reclaim; an
+      // image-prune failure is noted on the receipt, not fatal.
+      let imageReclaimed: string | null = null;
+      let imagePruneError: string | null = null;
+      try {
+        const img = await docker(['image', 'prune', '-f'], 5 * 60_000);
+        imageReclaimed = parseReclaimedSpace(img.stdout);
+      } catch (imgErr: any) {
+        imagePruneError = String(imgErr?.message ?? imgErr).slice(0, 160);
+      }
       let after: { totalBytes: number; freeBytes: number; usedBytes: number } | null = null;
       try { after = await readMountUsage('/'); } catch { /* best-effort */ }
       return finish({
         ...base, host, executed: true,
-        desired: { ...desired, ...(reclaimed ? { reclaimed } : {}), ...(after ? { diskPctAfter: pct(after), diskFreeGbAfter: Math.round((after.freeBytes / 1e9) * 10) / 10 } : {}) },
+        desired: {
+          ...desired,
+          ...(reclaimed ? { reclaimed } : {}),
+          ...(imageReclaimed ? { imagePruneReclaimed: imageReclaimed } : {}),
+          ...(imagePruneError ? { imagePruneError } : {}),
+          ...(after ? { diskPctAfter: pct(after), diskFreeGbAfter: Math.round((after.freeBytes / 1e9) * 10) / 10 } : {}),
+        },
       });
     } catch (err: any) {
       const text = String(err?.message ?? err);

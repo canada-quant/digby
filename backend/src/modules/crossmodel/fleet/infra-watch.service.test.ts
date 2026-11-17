@@ -420,11 +420,18 @@ describe('box health', () => {
 
   it('renders the disk alert with the box, the numbers, the ordered playbook and the verify step', () => {
     const text = renderBoxAlert({ kind: 'disk', host: 'box-a', severity: 'critical', diskPct: 99, diskFreeGb: 1.4 }, NOW);
-    expect(text.startsWith('[INFRA ALERT — disk critical] box-a root disk at 99% (1.4 GB free) at 20:00Z.')).toBe(true);
+    expect(text.startsWith('[INFRA ALERT — disk critical] box-a root disk at 99% (1.4 GB free) at 20:00Z')).toBe(true);
     expect(text).toContain('dispatch_platform_task "Reclaim disk on box-a"');
     expect(text).toContain('NEVER prune volumes or containers');
     expect(text).toContain('owner spend');
     expect(text).toContain('verify');
+    // 2026-11-17 (clean slate): NO internal-stack narrative, NO provider assumption
+    expect(text).not.toContain('main stops deploying');
+    expect(text).not.toContain('deploy pipeline refuses');
+    expect(text).not.toContain('aws ec2');
+    expect(text).not.toContain('gp3');
+    expect(text).toContain('INFRA_VOLUME_PROVIDER'); // the opt-in is named, never assumed
+    expect(text).toContain('model weight caches'); // the real reclaim lever before spend
   });
 });
 
