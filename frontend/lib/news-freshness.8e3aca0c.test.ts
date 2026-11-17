@@ -52,6 +52,33 @@ describe('labelAgeDays', () => {
     expect(labelAgeDays('2026-11-06', NOW)).toBe(2);
   });
 
+  it('DST regression (PR #52): ages by calendar days across a DST transition', () => {
+    // Root-cause coverage for the fractional-age defect #49's review Major 1
+    // named: elapsed-ms day math returned 13.04 (or 12.96) where the chip needs
+    // the calendar-day count 13. Nov 4 2026 -> Oct 22 2026 in America/New_York
+    // spans the Nov 1 fall-back (a 25-hour day), so local-midnight ms deltas are
+    // off by an hour. FAILS on the pre-#52 elapsed-ms implementation (13.04),
+    // passes on calendar-day math. TZ is set per-case because the rest of the
+    // suite (and the reference NOW) must keep the runner's zone.
+    const prevTz = process.env.TZ;
+    try {
+      process.env.TZ = 'America/New_York';
+      const now = new Date(2026, 10, 4, 12, 0, 0); // Wed 2026-11-04, midday EST
+      expect(labelAgeDays('Oct 22, 2026', now)).toBe(13);
+      expect(labelAgeDays('2026-10-22', now)).toBe(13);
+      // Spring-forward span: Mar 15 2026 -> Feb 27 2026 crosses Mar 8 2026
+      // (a 23-hour day) — calendar days = 16, ms math says 15.96.
+      const springNow = new Date(2026, 2, 15, 12, 0, 0);
+      expect(labelAgeDays('Feb 27, 2026', springNow)).toBe(16);
+      // Same-zone no-transition sanity: unchanged behavior.
+      expect(labelAgeDays('Nov 4, 2026', now)).toBe(0);
+      expect(labelAgeDays('Nov 3, 2026', now)).toBe(1);
+    } finally {
+      if (prevTz === undefined) delete process.env.TZ;
+      else process.env.TZ = prevTz;
+    }
+  });
+
   it('returns null on undatable labels (they render verbatim, they do not age)', () => {
     expect(labelAgeDays('', NOW)).toBeNull();
     expect(labelAgeDays('10/28', NOW)).toBeNull();
