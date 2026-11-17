@@ -292,6 +292,52 @@ test('an explicit GATE_HEAD_SHA still resolves even on a main-shaped event', asy
 // throw, never publish a verdict, never touch an open PR. Mutation M7 (deleting the
 // skip branch in main()) survived the resolver-level tests above, so this one drives
 // the real `main()` entry point as the workflow does.
+// REMOVED DEAD CODE, REAL CONTRACT PINNED HERE. 630def4e added an
+// `if (GATE_HEAD_SHA) throw` branch to main() claiming to catch "the event resolved
+// to no pull request" when the operator overrode the head. It was UNREACHABLE: with
+// GATE_HEAD_SHA set, resolvePrNumber() skips the default-branch guard, runs the
+// sha->PR lookup, and on a miss THROWS its own "could not resolve a pull request"
+// error before main()'s `if (!n)` block can run; on a hit it returns a number.
+// resolvePrNumber either returns a positive number or throws — the ONLY falsy return
+// is the documented default-branch path taken when NO override is set (pinned below),
+// which is exactly the path that must exit 0 with a skip payload. The branch was
+// deleted; these tests pin the observable contract it only claimed to implement.
+//
+// FAIL-FIRST: revert the default-branch guard to `if (readEventIsDefaultBranchWorkflowRun()) return null;`
+// (dropping the `!process.env.GATE_HEAD_SHA` exemption) and this test's
+// resolvePrNumber-level assertion fails, because the override stops being honoured.
+test('an explicit GATE_HEAD_SHA on an unresolvable main-shaped event fails loudly, never silently skips', async () => {
+  const ev = eventFile({
+    workflow_run: { event: 'push', head_branch: 'main', head_sha: SHA, pull_requests: [] },
+    repository: { default_branch: 'main' },
+  });
+  await withEnv({ ...baseEnv, GATE_HEAD_SHA: SHA, GITHUB_EVENT_PATH: ev }, async () => {
+    // No open PR for this sha -> the resolver must throw LOUDLY rather than return null
+    // (a null would let main() print a "skipped" payload and exit 0).
+    await withFetchStub(
+      [[`/commits/${SHA}/pulls`, { json: [] }]],
+      async () => {
+        await assert.rejects(resolvePrNumber, /could not resolve a pull request/);
+      },
+    );
+  });
+});
+
+test('resolvePrNumber never returns a falsy value — the invariant that made main()\'s (removed) GATE_HEAD_SHA branch unreachable', async () => {
+  // Every exit path: a resolved number, or a throw. A null/0/undefined return would be the
+  // only way main()'s `if (!n)` GATE_HEAD_SHA branch could ever execute.
+  const ev = eventFile({
+    workflow_run: { event: 'push', head_branch: 'main', head_sha: SHA, pull_requests: [] },
+    repository: { default_branch: 'main' },
+  });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub([], async () => {
+      // Default-branch guard with NO override: this is the documented null path.
+      assert.equal(await resolvePrNumber(), null, 'the no-override default-branch event is the ONLY null path');
+    });
+  });
+});
+
 test('the CLI exits 0 with a skip payload on a main-shaped CI completion (no verdict published)', async () => {
   const ev = eventFile({
     workflow_run: { event: 'push', head_branch: 'main', head_sha: SHA, pull_requests: [] },

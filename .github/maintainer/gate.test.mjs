@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs';
 import {
   autoMergeAction,
   canonicalJson,
+  jobExitCode,
   checkVerdictFor,
   classifyFiles,
   digestOf,
@@ -635,4 +636,77 @@ test('REGRESSION: every write path in gate-run.mjs consults mayMutate BEFORE wri
       );
     }
   }
+});
+
+// ---------------------------------------------------------------------------
+// jobExitCode — the WORKFLOW job's exit code (PR #50 independent-review blocker).
+//
+// The early pull_request_target evaluation honestly BLOCKs while CI is still
+// running (check_not_green:*=in_progress), and that job's own check run lands on
+// the PR head NEVER to be repainted (the post-CI workflow_run re-trigger's job
+// check lands on the default-branch sha). A non-zero exit there pinned every PR
+// at UNSTABLE — mergeStateStatus is computed from ALL check runs and is
+// name-agnostic, so the 630def4e job rename did not fix it. The exit code must
+// therefore reflect whether the verdict was DELIVERED, not the verdict itself.
+// FAIL-FIRST: revert jobExitCode to `return result.decision === 'pass' ? 0 : 1`
+// and the "block delivered" cases below fail.
+// ---------------------------------------------------------------------------
+test('jobExitCode: a PUBLISHED block exits 0 — the attestation check run carries the block', () => {
+  assert.equal(jobExitCode({ decision: 'block', checkRunId: { published: true, id: 1 } }), 0);
+  assert.equal(jobExitCode({ decision: 'block', checkRunId: { published: true, id: 1 }, autoMerge: { enabled: false, disarmed: true } }), 0);
+  // An UPDATE of an existing check run is also a delivery.
+  assert.equal(jobExitCode({ decision: 'block', checkRunId: { published: true, id: 123, updated: true } }), 0);
+});
+
+test('jobExitCode: a published PASS exits 0, including with auto-merge armed', () => {
+  assert.equal(jobExitCode({ decision: 'pass', checkRunId: { published: true, id: 1 } }), 0);
+  assert.equal(jobExitCode({ decision: 'pass', checkRunId: { published: true, id: 1 }, autoMerge: { enabled: true } }), 0);
+});
+
+test('jobExitCode: a verdict NOT delivered exits 1, whatever the decision', () => {
+  // publishCheck threw for a non-403 reason — no check run on the head at all.
+  assert.equal(jobExitCode({ decision: 'block', checkRunId: { published: false, reason: 'publish_failed' } }), 1);
+  assert.equal(jobExitCode({ decision: 'pass', checkRunId: { published: false, reason: 'publish_failed' } }), 1);
+  // Missing entirely (defensive: main() always passes one, but the contract must hold).
+  assert.equal(jobExitCode({ decision: 'pass' }), 1);
+});
+
+test('jobExitCode: DOCUMENTED skips still delivered the verdict (exit 0), unknown skips do not', () => {
+  // A legacy PR is never mutated by design — skipping the check run IS the delivery.
+  assert.equal(jobExitCode({ decision: 'block', checkRunId: { published: false, skipped: 'legacy_pr' } }), 0);
+  // A PAT running the gate locally cannot create check runs; the evaluation is
+  // still valid and the workflow never runs this path.
+  assert.equal(jobExitCode({ decision: 'block', checkRunId: { published: false, reason: 'token_cannot_create_check_runs' } }), 0);
+  // Any OTHER skip shape is not a documented delivery — fail loud.
+  assert.equal(jobExitCode({ decision: 'block', checkRunId: { published: false, skipped: 'something_new' } }), 1);
+});
+
+test('jobExitCode: a block-side disarm FAILURE stays loud (exit 1)', () => {
+  // The one block-side danger: an auto-merge left ARMED on a blocked head.
+  assert.equal(jobExitCode({ decision: 'block', checkRunId: { published: true, id: 1 }, autoMerge: { failed: true } }), 1);
+  assert.equal(jobExitCode({ decision: 'block', checkRunId: { published: true, id: 1 }, autoMerge: { enabled: true, disarmed: false, failed: false } }), 1);
+  // A disable that succeeded is fine — that is the block being enforced.
+  assert.equal(jobExitCode({ decision: 'block', checkRunId: { published: true, id: 1 }, autoMerge: { enabled: false, disarmed: true } }), 0);
+});
+
+test('REGRESSION: main()\'s publish path uses jobExitCode, never decision alone', () => {
+  const src = readFileSync(new URL('../../scripts/maintainer/gate-run.mjs', import.meta.url), 'utf8');
+  const mainStart = src.indexOf('async function main()');
+  assert.ok(mainStart !== -1, 'main() not found');
+  // main() ends at its own closing brace, directly before the module-entry
+  // `if (import.meta.url ...)` wrapper (whose catch carries the exit(2)).
+  const entryAt = src.indexOf('if (import.meta.url', mainStart);
+  assert.ok(entryAt !== -1, 'module-entry wrapper not found');
+  const body = src.slice(mainStart, entryAt);
+  // Strip comments: a prose mention of jobExitCode must not satisfy the pin.
+  const stripped = body.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+  const exitLines = stripped.split('\n').filter((l) => l.includes('process.exit('));
+  // Exactly three exits live in main(): the default-branch skip (0), the --json
+  // read (verdict-coded), and the publish path (delivery-coded).
+  assert.equal(exitLines.length, 3, `expected 3 exits in main(), found ${exitLines.length}: ${JSON.stringify(exitLines)}`);
+  const [skipExit, jsonExit, publishExit] = exitLines;
+  assert.match(skipExit, /exit\(0\)/, 'the default-branch skip must exit 0');
+  assert.match(jsonExit, /decision === 'pass' \? 0 : 1/, 'the --json branch (no writes) keeps the verdict exit code');
+  assert.match(publishExit, /jobExitCode\(/, 'the publish path must exit via jobExitCode()');
+  assert.ok(!/decision === 'pass' \? 0 : 1/.test(publishExit), 'the publish path must not exit on the verdict alone');
 });
