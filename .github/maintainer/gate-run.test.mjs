@@ -298,14 +298,17 @@ test('the CLI exits 0 with a skip payload on a main-shaped CI completion (no ver
     repository: { default_branch: 'main' },
   });
   const { spawnSync } = await import('node:child_process');
-  const script = new URL('../../scripts/maintainer/gate-run.mjs', import.meta.url).pathname;
+  const { fileURLToPath } = await import('node:url');
+  // fileURLToPath, not URL.pathname: pathname percent-encodes, so a workspace path
+  // containing a space ("/tmp/mut with space") becomes a module-not-found crash.
+  const script = fileURLToPath(new URL('../../scripts/maintainer/gate-run.mjs', import.meta.url));
   const res = spawnSync(process.execPath, [script, '--json'], {
     encoding: 'utf8',
     env: {
       ...process.env,
       ...baseEnv,
       GITHUB_EVENT_PATH: ev,
-      MAINTAINER_POLICY: new URL('./policy.json', import.meta.url).pathname,
+      MAINTAINER_POLICY: fileURLToPath(new URL('./policy.json', import.meta.url)),
     },
   });
   assert.equal(res.status, 0, `expected exit 0, got ${res.status}: ${res.stderr}`);
