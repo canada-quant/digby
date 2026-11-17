@@ -1796,6 +1796,15 @@ export const LOOP_METRIC_KINDS = {
    *  value = 1 when the retry's answer no longer negates, 0 when it still does (or the retry came back empty);
    *  meta { recovered, model }. One row per replay. */
   IMAGE_CAPABILITY_NEGATION: 'image_capability_negation',
+  /** A human chat turn's DELIVERED answer negated a capability the run actually OFFERED — "no image tool",
+   *  "can't schedule", "no way to search" — for a tool it never called (ticket b7f4c2a9, mishap 2026-11-17:
+   *  three real renders shipped, then two turns of "no image tool is available to me right now" until the user
+   *  pointed at the Files sidebar). THE CLASS, NOT THE INCIDENT: the check reads the run's own surface
+   *  (AgentRunResult.toolsOffered — chat-agent/capability-surface.ts), so any tool is covered; a capability
+   *  that is genuinely absent (video) is left alone. The chat finalize replays the turn ONCE with a generated
+   *  nudge when the run fired no mutating tool. value = 1 when the retry's answer no longer negates, 0 when it
+   *  still does (or the retry came back empty); meta { recovered, tools, model }. One row per replay. */
+  FALSE_CAPABILITY_NEGATION: 'false_capability_negation',
   /** A security attack signal crossed its per-window DISTINCT-TARGET cap (goal 6c5459d9, todo d40084f6;
    *  platform/security-attack-detector.ts + security-incident.service.ts): ONE row per source per 15-minute
    *  fixed window — value = distinct targets at trip; meta { signal ('account_enumeration' | 'forged_token' |

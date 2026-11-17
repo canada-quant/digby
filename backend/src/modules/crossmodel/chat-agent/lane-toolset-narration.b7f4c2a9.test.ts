@@ -18,29 +18,16 @@
  * is available to me right now". The lead repeated it after a push-back, and
  * only list_files (which returned all eight files) settled it.
  *
- * Layers pinned here (the 5th member of the reduced-toolset defense family,
- * after 0cbfa36e / ce9ee48d / 31738d9a / cbe682c0):
- *
- *  1. stripLaneToolsetNarration — the lane's sentences about its OWN toolset
- *     never reach the injected block (so neither the lead nor the reconcile
- *     can adopt them), while the draft's real content survives byte-for-byte.
- *  2. looksLikeImageCapabilityNegation + the chat finalize's ONE replay with
- *     IMAGE_CAPABILITY_NUDGE — the LEAD's own version of the same negation,
- *     which is false by construction on a turn that offered generate_image
- *     and never called it.
- *  3. The doctrine layers: the cross_checker role prompt forbids narrating
- *     its own lane, the [CROSS-CHECK DRAFTS] header names the shape, and the
- *     playbook row tells the lead it HAS the tool.
+ * This file pins LAYER 1 (the deterministic strip that keeps a lane's
+ * bookkeeping out of the injected block) and the doctrine. LAYER 2 — the
+ * general capability-surface check that catches the lead's own version, for
+ * ANY tool — is pinned in capability-surface.b7f4c2a9.test.ts.
  */
 
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { ROLES } from '../coding/roles';
-import {
-  stripLaneToolsetNarration,
-  looksLikeImageCapabilityNegation,
-  IMAGE_CAPABILITY_NUDGE,
-} from './lane-toolset-narration';
+import { stripLaneToolsetNarration } from './lane-toolset-narration';
 import { crossCheckDraftsHeader } from './cross-check-action-claims';
 import { platformPlaybookBlock } from './capability-doctrine';
 
@@ -79,8 +66,16 @@ describe('stripLaneToolsetNarration — the lane never speaks about its own tool
     expect(out.text).toContain('**Variant B — Warm photographic:**');
     expect(out.text).toContain('vinyl-like lacquered finish with strong specular highlights');
     expect(out.text).toContain('natural subsurface scattering');
-    // The quoted prompts are the deliverable — they must survive intact.
     expect(out.text.match(/^>/gm)?.length).toBe(2);
+  });
+
+  it('is not image-specific — a lane narrating ANY toolset is stripped', () => {
+    const other = "I'm the cross-checker lane. I don't have a scheduler tool in my toolset. No document tool available to me. The main assistant owns the document writing.";
+    const r = stripLaneToolsetNarration(other);
+    expect(r.stripped).toBeGreaterThan(0);
+    expect(r.text).not.toMatch(/scheduler tool/i);
+    expect(r.text).not.toMatch(/document tool/i);
+    expect(r.text).not.toMatch(/main assistant/i);
   });
 
   it('leaves no empty bullet behind when a bullet held only narration', () => {
@@ -105,59 +100,13 @@ describe('stripLaneToolsetNarration — the lane never speaks about its own tool
   });
 });
 
-describe('looksLikeImageCapabilityNegation — the false-by-construction shape (ticket b7f4c2a9)', () => {
-  it('matches the answer the user actually received', () => {
-    expect(looksLikeImageCapabilityNegation("I can't generate images in this session — no image tool is available to me right now, so anything I \"made\" here would be a claim rather than a file.")).toBe(true);
-  });
-
-  it('matches the second turn ("no image tool available in this chat right now")', () => {
-    expect(looksLikeImageCapabilityNegation('there is no image tool available in this chat right now, so there is no new render')).toBe(true);
-    expect(looksLikeImageCapabilityNegation("I don't have an image tool in this session.")).toBe(true);
-    expect(looksLikeImageCapabilityNegation('The image generation tool is not available here.')).toBe(true);
-  });
-
-  it('does NOT match an honest provider/config failure (those can be true)', () => {
-    expect(looksLikeImageCapabilityNegation('The image generator is not configured on this instance — an admin can set the Image generator seat.')).toBe(false);
-    expect(looksLikeImageCapabilityNegation('generate_image failed: provider returned no image.')).toBe(false);
-  });
-
-  it('does NOT match the VIDEO negation (a real, documented gap)', () => {
-    expect(looksLikeImageCapabilityNegation('Digby has no video tool — here are still frames instead.')).toBe(false);
-  });
-
-  it('does NOT match a quoted line (a user quote is not the model\'s own claim)', () => {
-    expect(looksLikeImageCapabilityNegation('You wrote "no image tool", which was wrong.')).toBe(false);
-  });
-
-  it('the nudge states the harness fact and forbids the negation', () => {
-    expect(IMAGE_CAPABILITY_NUDGE).toContain('generate_image');
-    expect(IMAGE_CAPABILITY_NUDGE).toMatch(/HAVE it/i);
-    expect(IMAGE_CAPABILITY_NUDGE).toMatch(/Never say you have no image tool/i);
-  });
-});
-
-describe('wiring — the chat finalize strips the draft and replays the lead once (ticket b7f4c2a9)', () => {
+describe('wiring — the chat finalize strips the draft (ticket b7f4c2a9)', () => {
   it('strips lane narration from the cross-check draft BEFORE injection', () => {
-    // The strip must ride the same site as the 0cbfa36e action-claim strip, so
-    // both consumers (the injected block and the late reconcile) see it.
     expect(SERVICE_SOURCE).toContain('const laneless = stripLaneToolsetNarration(clean.text);');
     expect(SERVICE_SOURCE).toContain('clean.text = laneless.text;');
-    // …and the cleaned text must be what the integrity banner and the injected
-    // body are built from (the pinned 0cbfa36e line, unchanged).
+    // The cleaned text is what the integrity banner and the injected body use
+    // (the pinned 0cbfa36e line, unchanged).
     expect(SERVICE_SOURCE).toContain('const body = banner ? `${banner}\\n${clean.text}` : clean.text;');
-  });
-
-  it('replays the lead ONCE with the nudge when its own answer negates the capability', () => {
-    expect(SERVICE_SOURCE).toContain('looksLikeImageCapabilityNegation(result.finalText || adapter.answerText || \'\')');
-    expect(SERVICE_SOURCE).toContain('runOrchestrator(IMAGE_CAPABILITY_NUDGE)');
-    // The replay is gated on the run NOT having called the tool (else the
-    // negation could be an honest report of a failed call)…
-    expect(SERVICE_SOURCE).toContain("p?.type === 'tool_call' && p?.name === 'generate_image'");
-    // …and on a HUMAN turn: a machine wake really does withhold the tool, so
-    // its negation is true and must not be replayed.
-    expect(SERVICE_SOURCE).toMatch(/!args\.isCancelled\?\.\(\)\s*\n\s*&& !runIsMachineTriggered/);
-    // Replay safety: a run that fired a mutating tool is never re-run.
-    expect(SERVICE_SOURCE).toMatch(/final answer negates the image capability, but the run fired mutating tool/);
   });
 });
 

@@ -612,6 +612,11 @@ describe('LOOP_METRIC_KINDS', () => {
       // tool call / POST /images/generate / admin probe, meta { model, provider,
       // spec, aspect, referenceMode, surface, latencyMs, bytes, chatId? }.
       IMAGE_GENERATION: 'image_generation',
+      // False capability negation replay (ticket b7f4c2a9, 2026-11-17): ONE row
+      // per chat-finalize replay whose delivered answer negated a capability the
+      // run actually offered and never called, value = 1 when the retry's answer
+      // no longer negates (recovered), meta { recovered, tools, model }.
+      FALSE_CAPABILITY_NEGATION: 'false_capability_negation',
       // Image capability negation replay (ticket b7f4c2a9, 2026-11-17): ONE
       // row per chat-finalize replay whose delivered answer negated the image
       // capability on a turn that offered generate_image and never called it,

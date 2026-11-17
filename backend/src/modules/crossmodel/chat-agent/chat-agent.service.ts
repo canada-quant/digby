@@ -199,7 +199,8 @@ import { videoCapabilityNote } from './video-capability-note';
 import { youtubeRetrievalNote } from '../coding/youtube-retrieval';
 import { crossCheckArtifactGroundingRule, crossCheckFleetScopeNote, crossCheckLaneClockNote, crossCheckPlatformScopeRule, crossCheckVerifySilenceRule } from './cross-check-scope';
 import { crossCheckDraftsHeader, stripCrossCheckActionClaims } from './cross-check-action-claims';
-import { stripLaneToolsetNarration, looksLikeImageCapabilityNegation, IMAGE_CAPABILITY_NUDGE } from './lane-toolset-narration';
+import { stripLaneToolsetNarration } from './lane-toolset-narration';
+import { findFalseCapabilityNegations, capabilityNegationNudge } from './capability-surface';
 import { crossCheckDraftIntegrityBanner, findPhantomDraftIds } from './cross-check-draft-integrity';
 // Fleet-supervisor durable state (2026-08-22 rebuild) — a LEAF module (prisma +
 // logger only), safe to static-import onto the run-start path.
@@ -5257,50 +5258,65 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       leakCandidate = retry.finalText || '';
     }
   }
-  // ── IMAGE CAPABILITY NEGATION (ticket b7f4c2a9, mishap 2026-11-17) ────────
+  // ── FALSE CAPABILITY NEGATION (ticket b7f4c2a9, mishap 2026-11-17) ────────
   // The lead told the user "I can't generate images in this session — no image
   // tool is available to me right now" on a turn where generate_image WAS
-  // offered, then repeated it after the user pushed back, and only list_files
-  // (8 files) settled it. The Double Checker's draft carried the same
-  // negation from its reduced lane, so the two channels reinforced each other.
-  // generate_image rides EVERY human chat turn (coding/agent.ts
-  // CHAT_ORCH_TOOLS; the only removals are machine-triggered runs and the
-  // kill switches), so a first-person image negation with NO generate_image
-  // call this run is false BY CONSTRUCTION — the 0cbfa36e reasoning. ONE
-  // replay with the nudge (the leak-retry contract: bounded, and only when
-  // the run fired no mutating tool, so nothing re-executes). Machine wakes
-  // keep their honest negation: the harness really does withhold the tool.
-  if (
-    !args.isCancelled?.()
-    && !runIsMachineTriggered
-    && looksLikeImageCapabilityNegation(result.finalText || adapter.answerText || '')
-    && ![...turnToolCallParts, ...((result.parts ?? []) as any[])].some((p: any) => p?.type === 'tool_call' && p?.name === 'generate_image')
-  ) {
-    const unsafeTool = firedReplayUnsafeTool(result.parts as any[]);
-    if (unsafeTool) {
-      logger.warn(`chat-agent: final answer negates the image capability, but the run fired mutating tool '${unsafeTool}' — NOT replaying (side effects already happened)`, { source: 'chat-agent' });
-    } else {
-      logger.warn('chat-agent: final answer negates the image capability on a turn that offered generate_image and never called it — nudging and retrying once (ticket b7f4c2a9)', { source: 'chat-agent' });      send('progress', { message: STATUS.recover.hiccup, stage: 'image-capability' });
-      adapter.resetForRetry();
-      const retry = await runOrchestrator(IMAGE_CAPABILITY_NUDGE).catch((err: any) => {
-        logger.warn(`chat-agent: image-capability retry failed: ${err?.message}`, { source: 'chat-agent' });
-        return null;
-      });
-      if (retry && (retry.finalText || '').trim()) {
-        retrySupersededParts = [...retrySupersededParts, ...((result.parts ?? []) as unknown[])];
-        result = retry;
-        leakRetrySwapped = true; // the negation already streamed — live viewers swap to this text
+  // offered, repeated it after the user pushed back, and only list_files (8
+  // files) settled it. The Double Checker's draft carried the same negation
+  // from its reduced lane, so the two channels reinforced each other.
+  //
+  // THE CLASS, NOT THE INCIDENT: the judgement is made against the surface the
+  // run ACTUALLY offered (result.toolsOffered — coding/agent.ts, the union
+  // over every step, after the machine-triggered removal, the guest subset,
+  // the tool diet, the cap trim and progressive disclosure). A negation about
+  // a tool that was offered and never called is false by construction —
+  // whatever the tool is — so a tool added tomorrow is covered on day one,
+  // while a capability that is genuinely absent (video: no generate_video on
+  // the surface) keeps its honest "no video tool" line and is never replayed.
+  // ONE replay with the generated nudge (the leak-retry contract: bounded,
+  // and only when the run fired no mutating tool, so nothing re-executes).
+  {
+    const offered = result.toolsOffered ?? [];
+    const called = [...turnToolCallParts, ...((result.parts ?? []) as any[])]
+      .filter((p: any) => p?.type === 'tool_call')
+      .map((p: any) => String(p?.name ?? ''));
+    const falseClaims = findFalseCapabilityNegations(result.finalText || adapter.answerText || '', { offered, called });
+    if (!args.isCancelled?.() && falseClaims.length) {
+      const named = [...new Set(falseClaims.flatMap(c => c.tools))];
+      const unsafeTool = firedReplayUnsafeTool(result.parts as any[]);
+      if (unsafeTool) {
+        logger.warn(`chat-agent: final answer negates an offered capability (${named.join(', ')}), but the run fired mutating tool '${unsafeTool}' — NOT replaying (side effects already happened)`, { source: 'chat-agent' });
       } else {
-        logger.warn('chat-agent: image-capability retry returned empty — delivering the original answer', { source: 'chat-agent' });
-      }
-      try {
-        recordLoopMetric({
-          kind: LOOP_METRIC_KINDS.IMAGE_CAPABILITY_NEGATION,
-          sessionId: args.chatId ?? undefined,
-          value: retry && (retry.finalText || '').trim() && !looksLikeImageCapabilityNegation(retry.finalText) ? 1 : 0,
-          meta: { recovered: !!(retry && (retry.finalText || '').trim() && !looksLikeImageCapabilityNegation(retry.finalText)), model: orchestratorModel },
+        logger.warn(`chat-agent: final answer negates an offered capability (${named.join(', ')}) the run never called — nudging and retrying once (ticket b7f4c2a9)`, { source: 'chat-agent' });
+        send('progress', { message: STATUS.recover.hiccup, stage: 'capability' });
+        adapter.resetForRetry();
+        const retry = await runOrchestrator(capabilityNegationNudge(falseClaims, offered)).catch((err: any) => {
+          logger.warn(`chat-agent: capability-negation retry failed: ${err?.message}`, { source: 'chat-agent' });
+          return null;
         });
-      } catch { /* telemetry never breaks the finalize */ }
+        if (retry && (retry.finalText || '').trim()) {
+          retrySupersededParts = [...retrySupersededParts, ...((result.parts ?? []) as unknown[])];
+          result = retry;
+          leakRetrySwapped = true; // the negation already streamed — live viewers swap to this text
+        } else {
+          logger.warn('chat-agent: capability-negation retry returned empty — delivering the original answer', { source: 'chat-agent' });
+        }
+        // Recovered = the delivered text no longer negates an offered-but-uncalled
+        // tool. Read against the RETRY's own surface: a retry that called the
+        // tool has it in `called`, so its honest "it failed" line is not a hit.
+        const retryCalled = [...turnToolCallParts, ...((result.parts ?? []) as any[])]
+          .filter((p: any) => p?.type === 'tool_call')
+          .map((p: any) => String(p?.name ?? ''));
+        const stillFalse = findFalseCapabilityNegations(result.finalText || '', { offered, called: retryCalled });
+        try {
+          recordLoopMetric({
+            kind: LOOP_METRIC_KINDS.FALSE_CAPABILITY_NEGATION,
+            sessionId: args.chatId ?? undefined,
+            value: stillFalse.length ? 0 : 1,
+            meta: { recovered: !stillFalse.length, tools: named.slice(0, 8), model: orchestratorModel },
+          });
+        } catch { /* telemetry never breaks the finalize */ }
+      }
     }
   }
   // ── HARNESS-RECEIPTS-AND-CLAIMS (supervisor SOTA round 3, 2026-10-20; platform/harness-receipts.ts) ──
