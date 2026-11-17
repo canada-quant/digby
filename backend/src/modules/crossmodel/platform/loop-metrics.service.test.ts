@@ -612,6 +612,12 @@ describe('LOOP_METRIC_KINDS', () => {
       // tool call / POST /images/generate / admin probe, meta { model, provider,
       // spec, aspect, referenceMode, surface, latencyMs, bytes, chatId? }.
       IMAGE_GENERATION: 'image_generation',
+      // Image capability negation replay (ticket b7f4c2a9, 2026-11-17): ONE
+      // row per chat-finalize replay whose delivered answer negated the image
+      // capability on a turn that offered generate_image and never called it,
+      // value = 1 when the retry's answer no longer negates (recovered), meta
+      // { recovered, model }.
+      IMAGE_CAPABILITY_NEGATION: 'image_capability_negation',
       // Supervisor upward-chatter + owner-ask follow-through (tt-rd audit 2026-09-27).
       REPORT_UP: 'report_up',
       REPORT_UP_ACK_ONLY: 'report_up_ack_only',

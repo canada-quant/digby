@@ -1788,6 +1788,14 @@ export const LOOP_METRIC_KINDS = {
    *  Kill switch: AGENT_SEND_FANOUT_OBSERVE_DISABLED=1 (release; =1 restores today's agent-send
    *  path verbatim AND writes no row). */
   AGENT_SEND_FANOUT_OBSERVE: 'agent_send_fanout_observe',
+  /** A human chat turn's DELIVERED answer negated the image-generation capability ("no image tool", "I can't
+   *  generate images") on a turn that offered generate_image and never called it (ticket b7f4c2a9, mishap
+   *  2026-11-17: three real renders shipped, then two turns of "no image tool is available to me right now"
+   *  until the user pointed at the Files sidebar). The chat finalize replays the turn ONCE with
+   *  IMAGE_CAPABILITY_NUDGE (chat-agent/lane-toolset-narration.ts) when the run fired no mutating tool.
+   *  value = 1 when the retry's answer no longer negates, 0 when it still does (or the retry came back empty);
+   *  meta { recovered, model }. One row per replay. */
+  IMAGE_CAPABILITY_NEGATION: 'image_capability_negation',
   /** A security attack signal crossed its per-window DISTINCT-TARGET cap (goal 6c5459d9, todo d40084f6;
    *  platform/security-attack-detector.ts + security-incident.service.ts): ONE row per source per 15-minute
    *  fixed window — value = distinct targets at trip; meta { signal ('account_enumeration' | 'forged_token' |
