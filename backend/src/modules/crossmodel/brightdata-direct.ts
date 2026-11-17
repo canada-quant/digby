@@ -363,6 +363,15 @@ let _warnedNoToken = false;
 export interface DirectBrightDataCreds {
   token: string;
   zone: string;
+  /**
+   * 2026-11-15: the zone SEARCH actually rides — the resolved SERP zone when
+   * one is configured (store serpZone / env BRIGHTDATA_SERP_ZONE), else the
+   * unlocker `zone` (the pre-2026-11-15 behavior). Scrapes/screenshots keep
+   * using `zone`; directSearchEngine's rungs use this. Optional so legacy
+   * creds objects (tests, older callers) keep working — the rungs fall back
+   * to `zone`.
+   */
+  serpZone?: string;
   /** 'env' | 'store' — which side supplied the token (telemetry/status). */
   source: 'env' | 'store';
 }
@@ -370,7 +379,12 @@ export interface DirectBrightDataCreds {
 /** The env-only credentials, or null when BRIGHTDATA_API_TOKEN is unset (fast path — no store read). */
 function envCreds(): DirectBrightDataCreds | null {
   if (!TOKEN) return null;
-  return { token: TOKEN, zone: UNLOCKER_ZONE, source: 'env' };
+  return { token: TOKEN, zone: UNLOCKER_ZONE, serpZone: resolveEnvSerpZone(), source: 'env' };
+}
+
+/** The env SERP zone, else the unlocker zone (the no-serp-zone behavior). */
+function resolveEnvSerpZone(): string {
+  return (process.env.BRIGHTDATA_SERP_ZONE || '').trim() || UNLOCKER_ZONE;
 }
 
 /** The last store resolution seen in this process (a one-slot memo so the
@@ -425,7 +439,7 @@ export async function resolveDirectBrightDataCreds(): Promise<DirectBrightDataCr
     // here — the creds path is already async/dynamic (import-light), and a
     // fresh process should see persisted refusals before its first scrape.
     void bindInstanceStore().catch(() => {});
-    const { resolveStoreBrightDataCredentials, resolveWireZone } = await import('./platform/search-provider-config');
+    const { resolveStoreBrightDataCredentials, resolveWireZone, resolveSerpZone } = await import('./platform/search-provider-config');
     const store = await resolveStoreBrightDataCredentials();
     if (store) {
       // F1 (ticket 02f8c83f): the zone on the wire MUST come from the one
@@ -433,7 +447,8 @@ export async function resolveDirectBrightDataCreds(): Promise<DirectBrightDataCr
       // admin panel report a different zone than the tier actually used, which
       // is how a dead stored zone rendered as verified (and a good one as dead)
       // on every compose install (the env zone is always set there).
-      const creds = { token: store.token, zone: resolveWireZone(store.zone), source: 'store' as const };
+      // 2026-11-15: same single-resolver rule for the SEARCH zone (serpZone).
+      const creds = { token: store.token, zone: resolveWireZone(store.zone), serpZone: resolveSerpZone(store.serpZone, store.zone), source: 'store' as const };
       _lastStoreCreds = { at: Date.now(), creds };
       return creds;
     }
@@ -735,15 +750,26 @@ function missLabel(err: unknown): string {
  * that the ladder is failing over FROM costs ~150–2,400 ms, so a failover rung
  * still gets several times the budget that a real engine-specific answer needs.
  * NOTE the honest limit of this band: the rung trace only records MISSES, so a
- * successful failover rung's latency is unmeasured — 6 s is deliberately the
+ * successful failover rung's latency is unmeasured — 6 s was deliberately the
  * CONSERVATIVE end of the directed 4–6 s experiment, halving the worst-case hang
  * (12 s -> 6 s) rather than cutting to the 4 s floor on no evidence.
+ *
+ * RAISED 6 s -> 15 s (self-host incident, 2026-11-15). The 6 s cap was now
+ * measured killing the SUCCESSFUL path, not just a hang: with google /search
+ * captcha-blocked through web_unlocker2, the bing failover rung returned a
+ * VALID organic SERP at ~7.4 s (measured live with the stored store
+ * credentials) — the cap severed it ~1.4 s before it landed, so every
+ * search_engine call failed with "timeout of 6000ms exceeded" and web_pipe's
+ * circuit opened behind it. The "answers quickly or hangs" reading was an
+ * artifact of the miss-only trace: a SLOW SUCCESS was invisible. 15 s covers
+ * the measured 7.4 s bing answer with ~2x headroom while staying under the
+ * 90 s direct wall; rung 0 and the remaining-wall contract are untouched.
  * It remains a CEILING, not a floor — when the caller's own timeout is small,
  * the remaining-wall computation still wins (the "rung 2 gets the remainder"
  * contract is unchanged), and rung 0 — the only rung a caller's timeout ever
  * sized — is untouched, so the direct-class contract cannot shift.
  */
-export const BD_SERP_FAILOVER_RUNG_CAP_MS = 6_000;
+export const BD_SERP_FAILOVER_RUNG_CAP_MS = 15_000;
 
 /** Run the engine ladder for ONE search. Rethrows the LAST engine-specific miss
  *  so telemetry keeps its class; any other error propagates untouched. */
@@ -821,7 +847,12 @@ async function directSearchEngineWithFailover(
 export async function directSearchEngine(query: string, engine: 'google' | 'bing' = 'google', timeoutMs = DEFAULT_TIMEOUT_MS, creds?: DirectBrightDataCreds): Promise<string> {
   const base = engine === 'bing' ? 'https://www.bing.com/search' : 'https://www.google.com/search';
   const url = `${base}?q=${encodeURIComponent(query)}&brd_json=1`;
-  const text = await bdRequest({ zone: creds ? creds.zone : UNLOCKER_ZONE, url, format: 'raw' }, timeoutMs, undefined, creds);
+  // 2026-11-15: search rides the resolved SERP zone (a `serp`-type zone is the
+  // purpose-built product — parsed JSON, no captcha fighting) and falls back
+  // to the unlocker zone when none is configured. Same request shape either
+  // way: /request + brd_json=1.
+  const zone = creds ? (creds.serpZone || creds.zone) : resolveEnvSerpZone();
+  const text = await bdRequest({ zone, url, format: 'raw' }, timeoutMs, undefined, creds);
   // Sanity: parsed SERP JSON must carry results; a block/captcha page would not.
   if (!/"organic"\s*:/.test(text)) throw new DirectSerpShapeError(classifySerpBody(text));
   logger.info(`BrightData direct: SERP ok for "${query.slice(0, 50)}" (${text.length} chars)`);
