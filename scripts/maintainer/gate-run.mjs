@@ -366,6 +366,15 @@ async function main() {
   // no pull_request object — can still find the PR it must gate.
   const n = await resolvePrNumber();
   if (!n) {
+    // GATE_HEAD_SHA is the operator's explicit override and it WINS: if it was set and
+    // the default-branch guard still short-circuited us here, exiting 0 would silently
+    // hide the very evaluation the operator asked for. Fail loudly instead.
+    if (process.env.GATE_HEAD_SHA) {
+      throw new Error(
+        'GATE_HEAD_SHA was set but the event resolved to no pull request ' +
+          '(default-branch CI completion). Refusing to skip an explicitly requested evaluation.',
+      );
+    }
     // A CI completion for the default branch: not a pull-request event, so there is
     // nothing to gate. Report it and exit 0 — a main push must never paint a red gate
     // run, and must never touch an open PR's check run or auto-merge.
