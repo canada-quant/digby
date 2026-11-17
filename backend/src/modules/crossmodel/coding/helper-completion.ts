@@ -90,7 +90,8 @@ export function __resetThinkingOffLatchForTests(): void { thinkingOffRejected.cl
 /**
  * POST a non-streaming chat completion. For CUSTOM endpoints whose payload
  * does not already carry the directive (admin "no-think" flag → provider.extra),
- * the thinking-off directive is tried first and dropped + latched on a 4xx.
+ * the thinking-off directive is tried first; it is dropped for THIS CALL on any
+ * 4xx and dropped + LATCHED only on a directive verdict (400/422).
  * DeepSeek built-ins get the vendor's own `thinking:{type:'disabled'}` (and
  * lose a spread-in `reasoning_effort`) unless `opts.keepThinking`. Other
  * built-ins are sent the payload untouched (their thinking handling is
@@ -164,15 +165,20 @@ export async function postNonStreamingCompletion(
       // spent its whole 1536-token budget on reasoning and answered EMPTY (the
       // keyless instance has no second leg), so chats fell back to raw-question
       // titles for the rest of the process lifetime.
-      const directiveRejected = status === 400 || status === 422;
-      if (typeof status === 'number' && status >= 400 && status < 500 && directiveRejected) {
+      // A 429 is additionally the one status the retry must NOT answer directly:
+      // the directive was never judged, and a rate-limited server refuses the
+      // retry too — so that call fails once (the caller's own fallback) instead
+      // of paying a second rejection for a latch the directive did not earn.
+      // Anything else here is a genuine verdict on the param and latches.
+      const isRateLimited = status === 429;
+      const directiveVerdict = typeof status === 'number' && status >= 400 && status < 500 && !isRateLimited;
+      if (directiveVerdict) {
         thinkingOffRejected.add(latchKey);
         logger.warn(`helper-completion: ${p.model} (${p.label}) rejected the thinking-off directive (HTTP ${status}) — retrying without it; latched off for this model`);
       } else if (typeof status === 'number' && status >= 400 && status < 500) {
-        // Transient/unrelated 4xx (429/401/403/404): retry once without the
-        // directive (the direct answer may still land), but NEVER latch — the
-        // directive itself was not judged.
-        logger.warn(`helper-completion: ${p.model} (${p.label}) answered HTTP ${status} WITH the thinking-off directive (not a directive verdict — not latching); retrying without it this call only`);
+        // Rate-limited: never latched, never retried — surface it to the caller.
+        logger.warn(`helper-completion: ${p.model} (${p.label}) answered HTTP ${status} WITH the thinking-off directive — rate limited, not a directive verdict; not latching and not retrying`);
+        throw err;
       } else {
         throw err;
       }

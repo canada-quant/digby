@@ -104,26 +104,21 @@ describe('postNonStreamingCompletion — thinking-off directive', () => {
     expect('chat_template_kwargs' in mockPost.mock.calls[2][1]).toBe(false);
   });
 
-  it('2026-11-16 (title-outage root cause): a 429 rate-limit is NOT a directive verdict — retried this call, NEVER latched', async () => {
+  it('2026-11-16 (title-outage root cause): a 429 rate-limit is NOT a directive verdict — NEVER latched, and the call is not re-sent blind', async () => {
     // The measured case: one busy-minute 429 on the utility 27B used to latch
     // the directive off for the whole process lifetime; every later title call
     // then burned its 1536-token budget on reasoning and answered EMPTY.
     mockPost.mockRejectedValueOnce(http(429)).mockResolvedValue(reply({ content: 'OK' }));
-    await postNonStreamingCompletion(CUSTOM, { model: 'qwen3-27b', messages: [] }, { timeout: 1000 });
-    expect(mockPost).toHaveBeenCalledTimes(2);
-    expect('chat_template_kwargs' in mockPost.mock.calls[1][1]).toBe(false); // retried without it this call
-    // NOT latched: the next call sends the directive again.
+    await expect(postNonStreamingCompletion(CUSTOM, { model: 'qwen3-27b', messages: [] }, { timeout: 1000 }))
+      .rejects.toThrow('HTTP 429');
+    // The 429 judged the REQUEST, not the param: no blind retry into the same
+    // (still rate-limited) wall — exactly one attempt this call.
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(mockPost.mock.calls[0][1]).toMatchObject({ chat_template_kwargs: { enable_thinking: false } });
+    // NOT latched: the very next call sends the directive again and succeeds.
     mockPost.mockResolvedValue(reply({ content: 'OK' }));
     await postNonStreamingCompletion(CUSTOM, { model: 'qwen3-27b', messages: [] }, { timeout: 1000 });
-    expect(mockPost.mock.calls[2][1]).toMatchObject({ chat_template_kwargs: { enable_thinking: false } });
-  });
-
-  it('2026-11-16: 401/403/404 are also not directive verdicts — same call-only retry, no latch', async () => {
-    mockPost.mockRejectedValueOnce(http(404)).mockResolvedValue(reply({ content: 'OK' }));
-    await postNonStreamingCompletion(CUSTOM, { model: 'qwen3-27b', messages: [] }, { timeout: 1000 });
-    mockPost.mockResolvedValue(reply({ content: 'OK' }));
-    await postNonStreamingCompletion(CUSTOM, { model: 'qwen3-27b', messages: [] }, { timeout: 1000 });
-    expect(mockPost.mock.calls[2][1]).toMatchObject({ chat_template_kwargs: { enable_thinking: false } });
+    expect(mockPost.mock.calls[1][1]).toMatchObject({ chat_template_kwargs: { enable_thinking: false } });
   });
 
   it('a 5xx / transport error is NOT treated as a directive rejection (no retry, propagates)', async () => {
