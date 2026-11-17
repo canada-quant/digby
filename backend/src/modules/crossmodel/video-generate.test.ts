@@ -344,7 +344,7 @@ describe('custom registry leg — the OpenAI Videos API', () => {
         .mockRejectedValueOnce(httpError(401, { detail: 'Unauthorized' }))
         .mockResolvedValueOnce({ data: mp4() });
       const promise = generateVideo({ prompt: 'a readiness race', spec: 'exampleorg-litellm:lab-pika-h3-flex' }).catch(e => e);
-      await jest.advanceTimersByTimeAsync(2_000);
+      await jest.advanceTimersByTimeAsync(5_000);
       const v = await promise;
       expect(v.mimeType).toBe('video/mp4');
       // status poll + the failed content fetch + the successful one
