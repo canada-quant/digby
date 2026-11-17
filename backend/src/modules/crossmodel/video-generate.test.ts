@@ -335,6 +335,25 @@ describe('custom registry leg — the OpenAI Videos API', () => {
     } finally { jest.useRealTimers(); }
   });
 
+  it('a content route that 401s the instant the job reports completed is retried (LiteLLM 1.92 readiness window)', async () => {
+    jest.useFakeTimers();
+    try {
+      mockedPost.mockResolvedValueOnce({ data: { id: 'video_ready', status: 'queued' } });
+      mockedGet
+        .mockResolvedValueOnce({ data: { status: 'completed' } })
+        .mockRejectedValueOnce(httpError(401, { detail: 'Unauthorized' }))
+        .mockResolvedValueOnce({ data: mp4() });
+      const promise = generateVideo({ prompt: 'a readiness race', spec: 'exampleorg-litellm:lab-pika-h3-flex' }).catch(e => e);
+      await jest.advanceTimersByTimeAsync(2_000);
+      const v = await promise;
+      expect(v.mimeType).toBe('video/mp4');
+      // status poll + the failed content fetch + the successful one
+      expect(mockedGet).toHaveBeenCalledTimes(3);
+      expect(mockedGet.mock.calls[1][0]).toBe(`${REG_VIDEO.baseUrl}/videos/video_ready/content`);
+      expect(mockWarn).toHaveBeenCalledWith(expect.stringContaining('content fetch answered 401'));
+    } finally { jest.useRealTimers(); }
+  });
+
   it('a per-model videoTimeoutMs wins over the instance default', async () => {
     mockResolveRegistryModel.mockResolvedValue({ ...REG_VIDEO, videoTimeoutMs: 600_000 });
     mockedPost.mockResolvedValueOnce({ data: { id: 'video_t', status: 'queued' } });
