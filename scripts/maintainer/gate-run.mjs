@@ -43,8 +43,25 @@ export function prNumberFromEnv() {
  * a fork head, an empty `pull_requests` array — so fall back to asking GitHub which open
  * PR owns the head sha. When that is still ambiguous we THROW rather than guess: gating
  * the wrong PR is worse than not gating this event, and the caller sees a red run.
+ *
+ * A `workflow_run` for a NON-PULL-REQUEST branch (a push to main) is NOT ours to gate and
+ * resolves to null. ci.yml runs on `push: [main]` as well as on pull requests, so every
+ * main push emits a CI completion; GitHub's `/commits/<sha>/pulls` answers with an open
+ * PR whenever that main commit is ALSO the merge-base of a PR branch, and the sha
+ * fallback then gated that PR's head against an event about main: the PR was stamped
+ * `attestation_missing_for_head`, its auto-merge was DISARMED, and main's own gate run
+ * went red (observed 44028398594 on main bbb9da00, which evaluated PR #47; same shape on
+ * 44020671639 → #46 and 44021707765/44022133509 → #45). Unresolved is a legitimate
+ * outcome — the caller reports it and skips — so a main completion is silent, never red.
  */
 export async function resolvePrNumber() {
+  // A CI completion for main is the DEFAULT-BRANCH pipeline reporting on a merge; there
+  // is no pull request to evaluate, so resolve to null instead of letting the payload's
+  // pull_requests[] or the sha fallback pick up whatever open PR happens to share that
+  // commit. Checked BEFORE every other source, because a push-to-main completion can
+  // carry either shape. GATE_HEAD_SHA (the operator explicit override) still wins.
+  if (!process.env.GATE_HEAD_SHA && readEventIsDefaultBranchWorkflowRun()) return null;
+
   const direct = process.env.PR_NUMBER || (process.env.GITHUB_EVENT_PATH && readEventPr());
   const num = Number(direct);
   if (Number.isFinite(num) && num > 0) return num;
@@ -57,6 +74,28 @@ export async function resolvePrNumber() {
   throw new Error(
     'could not resolve a pull request for this event (set PR_NUMBER, or ensure the head sha has exactly one open PR)',
   );
+}
+
+/**
+ * True when the event is a `workflow_run` completion for the repository's default branch
+ * (a push to main), i.e. not a pull-request pipeline at all.
+ *
+ * Fail-CLOSED on a missing `repository.default_branch`: if we cannot prove the run was
+ * the default branch we keep the old behaviour (sha fallback / loud throw) rather than
+ * silently skipping a real pull request.
+ */
+function readEventIsDefaultBranchWorkflowRun() {
+  try {
+    const ev = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+    const wf = ev.workflow_run;
+    if (!wf) return false;
+    const branch = (wf.event === 'push' && wf.head_branch) || null;
+    const def = ev.repository && ev.repository.default_branch;
+    if (!branch || !def) return false;
+    return branch === def;
+  } catch {
+    return false;
+  }
 }
 
 function readEventHeadSha() {
@@ -326,6 +365,13 @@ async function main() {
   // resolvePrNumber (not prNumberFromEnv) so the workflow_run re-trigger — which carries
   // no pull_request object — can still find the PR it must gate.
   const n = await resolvePrNumber();
+  if (!n) {
+    // A CI completion for the default branch: not a pull-request event, so there is
+    // nothing to gate. Report it and exit 0 — a main push must never paint a red gate
+    // run, and must never touch an open PR's check run or auto-merge.
+    console.log(JSON.stringify({ skipped: 'not_a_pull_request_event', reason: 'default-branch CI completion' }, null, 2));
+    process.exit(0);
+  }
   const { pr, result } = await buildVerdict(n, { policy });
 
   const evidence = {

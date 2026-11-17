@@ -194,3 +194,96 @@ test('an unreadable event file falls through to a loud error, never a silent pas
     });
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// A MAIN-PUSH CI COMPLETION IS NOT A PULL REQUEST EVENT (observed 2026-11-17).
+//
+// FAIL-FIRST: on the pre-fix resolver every case below threw
+// "could not resolve a pull request" (or gated PR 47 off a main sha), and the live
+// gate answered BLOCK/attestation_missing_for_head for an open PR whenever main
+// moved — stamping its check run red and DISARMING its auto-merge (runs
+// 44028398594 on main bbb9da00 → PR #47; 44020671639 → #46; 44021707765/44022133509
+// → #45). Removing the default-branch guard makes these tests fail again.
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('a CI completion for MAIN resolves to null: it must never gate an open PR', async () => {
+  // The live shape: /commits/<main sha>/pulls answers with an open PR that was
+  // branched from that main commit. Pre-fix that number was gated against an
+  // event about main, and the PR's auto-merge was disarmed.
+  const ev = eventFile({
+    workflow_run: { event: 'push', head_branch: 'main', head_sha: SHA, pull_requests: [] },
+    repository: { default_branch: 'main' },
+  });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub(
+      [[`/commits/${SHA}/pulls`, { json: [{ number: PR, state: 'open' }] }]],
+      async (calls) => {
+        assert.equal(await resolvePrNumber(), null, 'main must not resolve to a PR');
+        assert.equal(calls.length, 0, 'the sha fallback must not even be consulted for main');
+      },
+    );
+  });
+});
+
+test('a CI completion for MAIN with a NON-EMPTY pull_requests array is still not a PR event', async () => {
+  // Belt and braces: if GitHub ever populates pull_requests[] on a push-to-main
+  // completion, the default-branch check must still win.
+  const ev = eventFile({
+    workflow_run: { event: 'push', head_branch: 'main', head_sha: SHA, pull_requests: [{ number: PR }] },
+    repository: { default_branch: 'main' },
+  });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub([], async (calls) => {
+      assert.equal(await resolvePrNumber(), null);
+      assert.equal(calls.length, 0);
+    });
+  });
+});
+
+test('a CI completion for a NON-default branch keeps resolving through the sha fallback', async () => {
+  // The guard must not swallow real pull-request pipelines.
+  const ev = eventFile({
+    workflow_run: { event: 'pull_request', head_branch: 'fix/something', head_sha: SHA, pull_requests: [] },
+    repository: { default_branch: 'main' },
+  });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub(
+      [[`/commits/${SHA}/pulls`, { json: [{ number: PR, state: 'open' }] }]],
+      async () => {
+        assert.equal(await resolvePrNumber(), PR);
+      },
+    );
+  });
+});
+
+test('fail-CLOSED: a main-branch event with no repository.default_branch still THROWS', async () => {
+  // If we cannot PROVE the run was the default branch, keep the old loud behaviour
+  // rather than silently skipping a live pull request.
+  const ev = eventFile({
+    workflow_run: { event: 'push', head_branch: 'main', head_sha: SHA, pull_requests: [] },
+  });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub(
+      [[`/commits/${SHA}/pulls`, { json: [{ number: 19, state: 'closed' }] }]],
+      async () => {
+        await assert.rejects(resolvePrNumber, /could not resolve a pull request/);
+      },
+    );
+  });
+});
+
+test('an explicit GATE_HEAD_SHA still resolves even on a main-shaped event', async () => {
+  // The operator escape hatch must not be swallowed by the default-branch guard.
+  const ev = eventFile({
+    workflow_run: { event: 'push', head_branch: 'main', head_sha: SHA, pull_requests: [] },
+    repository: { default_branch: 'main' },
+  });
+  await withEnv({ ...baseEnv, GATE_HEAD_SHA: SHA, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub(
+      [[`/commits/${SHA}/pulls`, { json: [{ number: PR, state: 'open' }] }]],
+      async () => {
+        assert.equal(await resolvePrNumber(), PR);
+      },
+    );
+  });
+});
