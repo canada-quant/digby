@@ -524,11 +524,13 @@ async function downloadVideo(url: string, model: string, deadline: number): Prom
  * a beat before the proxy's own content route can serve the bytes, and that
  * window answers 401/404/409/425 (not 500). One attempt would fail a render
  * that is, in fact, finished — so a transient auth/not-ready/5xx status is
- * retried up to CONTENT_FETCH_ATTEMPTS times, 2 s apart, inside the call's
- * deadline. A 401 from a genuinely wrong key still fails, just 4 s later.
+ * retried up to CONTENT_FETCH_ATTEMPTS times, 5 s apart (≤ 60 s), inside the
+ * call's deadline — the measured window was still open 12 s after the status
+ * said 'completed', because the proxy's OWN record of the job lags the
+ * provider's. A 401 from a genuinely wrong key still fails, a minute later.
  */
-const CONTENT_FETCH_ATTEMPTS = 4;
-const CONTENT_FETCH_GAP_MS = 2_000;
+const CONTENT_FETCH_ATTEMPTS = 12;
+const CONTENT_FETCH_GAP_MS = 5_000;
 async function downloadVideoWhenReady(url: string, model: string, deadline: number): Promise<Buffer> {
   for (let attempt = 1; ; attempt++) {
     try {
