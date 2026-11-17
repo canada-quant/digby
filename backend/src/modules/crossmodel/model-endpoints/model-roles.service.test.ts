@@ -115,6 +115,7 @@ import {
   FALLBACKABLE_ROLES, LEGACY_ROLE_ALIASES, SEAT_PERSONAS, normalizeRoleKey, normalizeStoredRoleConfig,
   getModelRoleFallbacks, resolveRoleFallback,
   IMAGE_ROLES, IMAGE_BUILT_IN_OPTIONS, builtInOptionsFor, listFixedChains, listBuiltInModelInfo,
+  VIDEO_ROLES, VIDEO_BUILT_IN_OPTIONS,
   IMAGE_PROBE_HARD_CAP_GRACE_MS, FRONTIER_GOVERNED_ROLES,
   scrubError,
   roleTestTimeoutMs,
@@ -200,6 +201,7 @@ describe('role definitions (drift guard)', () => {
       tts: '',                            // speech.ts built-in DashScope qwen3-tts-flash (was OpenAI tts-1)
       decision: 'jev',                    // platform/decision-gate.ts DECISION_BUILT_IN_JEV — TypeSafe Jev (TYPESAFE_API_KEY), readout fallback on deepseek-flash (2026-09-24)
       image_generate: 'qwen-image-3.0',   // image-generate.ts IMAGE_DEFAULT_MODEL — DashScope, 4 s / $0.03 at 1024², edits (2026-09-24)
+      video_generate: 'wan2.7-t2v',       // video-generate.ts VIDEO_DEFAULT_MODEL — DashScope, 5 s 720p ≈ 90 s (2026-11-16)
     });
   });
 
@@ -356,8 +358,10 @@ describe('seat vocabulary (owner 2026-09-15)', () => {
       'vision_describe', 'pdf_ocr', 'browser_agent', 'computer_vision', 'kids', 'asr', 'tts',
       // 2026-09-24 decision seat (platform/decision-gate.ts)
       'decision',
-      // 2026-09-24 image generator seat (image-generate.ts) — appended LAST
+      // 2026-09-24 image generator seat (image-generate.ts)
       'image_generate',
+      // 2026-11-16 video generator seat (video-generate.ts) — appended LAST
+      'video_generate',
     ]);
     expect(SEAT_PERSONAS.chat_orchestrator).toBe('Digby');
     expect(SEAT_PERSONAS.double_checker).toBe('Double Checker');
@@ -383,7 +387,9 @@ describe('seat vocabulary (owner 2026-09-15)', () => {
     // 2026-09-24: the Decision gate seat → custom fallback → built-in jev → built-in deepseek readout.
     // 2026-09-24: the Image generator seat → custom fallback → built-in z-image-turbo → glm-image → cogview-4-250304.
     // 2026-10-03: the Quick answers seat → custom fallback → the Digby seat (helper-seat.ts pickLeadFallback).
-    expect([...FALLBACKABLE_ROLES].sort()).toEqual(['chat_orchestrator', 'chat_quick', 'coding_default', 'coding_helper', 'double_checker', 'project_supervisor', 'supervisor', 'triple_checker', 'utility', 'vision_describe', 'pdf_ocr', 'decision', 'image_generate'].sort());
+    // 2026-11-16: the Video generator seat → custom fallback → built-in
+    // wan2.7-t2v-flash → cogvideox-3.
+    expect([...FALLBACKABLE_ROLES].sort()).toEqual(['chat_orchestrator', 'chat_quick', 'coding_default', 'coding_helper', 'double_checker', 'project_supervisor', 'supervisor', 'triple_checker', 'utility', 'vision_describe', 'pdf_ocr', 'decision', 'image_generate', 'video_generate'].sort());
     for (const r of MODEL_ROLES) expect(r.builtInFallback.length).toBeGreaterThan(20);
   });
 
@@ -1230,6 +1236,7 @@ describe('worker seats: coding_reviewer / coding_architect / coding_explorer', (
 //    admin endpoint and defaults to generate images") — runtime image-generate.ts ──
 describe('Image generator seat (2026-09-24)', () => {
   const REG_IMAGE = { ...REG, coding: false, model: 'sdxl', label: 'my-comfy', baseUrl: 'http://10.0.0.5:8188/v1', image: true as const };
+  const REG_VIDEO = { ...REG, coding: false, model: 'lab-pika-h3-flex', label: 'exampleorg-litellm', baseUrl: 'https://llm.example.test/v1', video: true as const };
   const ENV = ['DASHSCOPE_API_KEY', 'ZAI_API_KEY'] as const;
   let savedEnv: Record<string, string | undefined> = {};
   beforeEach(() => {
@@ -1327,6 +1334,38 @@ describe('Image generator seat (2026-09-24)', () => {
     await expect(updateModelRoles({}, undefined, { fallbacks: { image_generate: 'glm-5.3' } })).rejects.toMatchObject({ statusCode: 400 });
     await expect(updateModelRoles({}, undefined, { fallbacks: { image_generate: 'my-comfy:sdxl' } })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('same model the seat already runs') });
     expect(mockedAxios.post).not.toHaveBeenCalled(); // saving an image seat never probes
+  });
+
+  it('is its own seat class too: VIDEO_ROLES = {video_generate}, builtInOptions = the four video ids, chat ids never offered', () => {
+    expect([...VIDEO_ROLES]).toEqual(['video_generate']);
+    expect(VIDEO_BUILT_IN_OPTIONS).toEqual(['wan2.7-t2v', 'wan2.7-i2v', 'wan2.7-t2v-flash', 'cogvideox-3']);
+    expect(builtInOptionsFor('video_generate')).toEqual([...VIDEO_BUILT_IN_OPTIONS]);
+    for (const id of VIDEO_BUILT_IN_OPTIONS) expect(BUILT_IN_MODEL_IDS.has(id)).toBe(false); // video ids are NOT chat built-ins
+    // Drift guard against the runtime table (video-generate.ts VIDEO_BUILT_INS).
+    const { VIDEO_BUILT_INS, VIDEO_DEFAULT_MODEL } = jest.requireActual('../video-generate');
+    expect(Object.keys(VIDEO_BUILT_INS)).toEqual([...VIDEO_BUILT_IN_OPTIONS]);
+    expect(MODEL_ROLES.find(r => r.key === 'video_generate')).toMatchObject({ persona: 'Video generator', defaultModel: VIDEO_DEFAULT_MODEL, fallbackable: true });
+    expect(SEAT_PERSONAS.video_generate).toBe('Video generator');
+  });
+
+  it('assertAssignable (video): a built-in video id saves; a chat id is "not offered"; a registry spec needs the [video] flag; asFallback follows the same rule', async () => {
+    statefulStore();
+    const roles = await updateModelRoles({ video_generate: 'cogvideox-3' });
+    expect(roles.find(r => r.key === 'video_generate')).toMatchObject({ override: 'cogvideox-3', effective: 'cogvideox-3', builtInOptions: [...VIDEO_BUILT_IN_OPTIONS] });
+    await expect(updateModelRoles({ video_generate: 'kimi-k3' })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('not offered for the "Video generator" seat') });
+    await expect(updateModelRoles({ video_generate: 'cogvideo-4' })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('flagged [video]') });
+    mockResolveRegistryModel.mockResolvedValue(null);
+    await expect(updateModelRoles({ video_generate: 'ghost:t2v' })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('does not resolve') });
+    mockResolveRegistryModel.mockResolvedValue({ ...REG_VIDEO, video: undefined });
+    await expect(updateModelRoles({ video_generate: 'exampleorg-litellm:lab-pika-h3-flex' })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('video toggle') });
+    mockResolveRegistryModel.mockResolvedValue(REG_VIDEO);
+    const saved = await updateModelRoles({ video_generate: 'exampleorg-litellm:lab-pika-h3-flex' });
+    expect(saved.find(r => r.key === 'video_generate')).toMatchObject({ override: 'exampleorg-litellm:lab-pika-h3-flex', resolves: true });
+    // Custom fallback slot: a built-in video id is fine; a chat id is not.
+    await updateModelRoles({}, undefined, { fallbacks: { video_generate: 'wan2.7-t2v-flash' } });
+    expect(await resolveRoleFallback('video_generate')).toBe('wan2.7-t2v-flash');
+    await expect(updateModelRoles({}, undefined, { fallbacks: { video_generate: 'glm-5.3' } })).rejects.toMatchObject({ statusCode: 400 });
+    expect(mockedAxios.post).not.toHaveBeenCalled(); // saving a video seat never probes
   });
 
   it('servability badges the exact env var per built-in (DashScope default, Z.AI override); a registry spec is servable keyless', async () => {

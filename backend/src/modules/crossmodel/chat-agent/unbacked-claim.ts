@@ -1438,7 +1438,7 @@ function inQuoteOrCode(t: string, s: number, at: number): boolean {
 // as before rather than exonerated by a name nobody recognises).
 const EXTRA_WRITE_TOOLS: ReadonlySet<string> = new Set([
   'create_document', 'update_document', 'fill_pdf_form',
-  'browser_task', 'computer_task', 'generate_image', 'dispatch_colleagues',
+  'browser_task', 'computer_task', 'generate_image', 'generate_video', 'dispatch_colleagues',
 ]);
 const PLATFORM_MUTATING_SET: ReadonlySet<string> = new Set(PLATFORM_MUTATING_TOOLS);
 /** The verb tail of a user-MCP tool name that means "this is a READ". The server slug and the

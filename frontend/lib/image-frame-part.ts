@@ -35,3 +35,31 @@ export function imagePartFromFrame(data: any): MessagePart | null {
   if (typeof data.prompt === 'string' && data.prompt) part.prompt = data.prompt;
   return part;
 }
+
+/**
+ * Video twin of `imagePartFromFrame` (generate_video, 2026-11-16). Same rules:
+ * the live `video` frame carries base64 `data` for an instant render PLUS the
+ * lazy `url` / `fileId` the persisted part keeps; a REPLAYED frame (durable log
+ * / cross-instance mirror) is url-only and renders from the lazy url. The
+ * provider's duration/size ride along for the player's caption line.
+ */
+export function videoPartFromFrame(data: any): MessagePart | null {
+  if (!data || typeof data !== 'object') return null;
+  const bytes = typeof data.data === 'string' && data.data ? data.data : '';
+  const url = typeof data.url === 'string' && data.url ? data.url : '';
+  if (!bytes && !url) return null;
+  const part: MessagePart = {
+    type: 'video',
+    mediaType: String(data.mediaType || 'video/mp4'),
+    ...(bytes ? { data: bytes } : {}),
+    name: data.name,
+    source: data.source,
+  };
+  if (url) part.url = url;
+  if (typeof data.fileId === 'string' && data.fileId) part.fileId = data.fileId;
+  if (typeof data.prompt === 'string' && data.prompt) part.prompt = data.prompt;
+  if (typeof data.durationSec === 'number' && Number.isFinite(data.durationSec) && data.durationSec > 0) part.durationSec = data.durationSec;
+  if (typeof data.width === 'number' && Number.isFinite(data.width) && data.width > 0) part.width = data.width;
+  if (typeof data.height === 'number' && Number.isFinite(data.height) && data.height > 0) part.height = data.height;
+  return part;
+}

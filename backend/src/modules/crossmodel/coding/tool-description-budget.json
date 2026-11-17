@@ -29,7 +29,7 @@
   "params": {
     "get_fleet_telemetry.view": 1053,
     "goal_update.progressNote": 489,
-    "infra_action.kind": 597,
+    "infra_action.kind": 665,
     "schedule_message.deltaGate": 486,
     "start_coding_session.projectId": 540,
     "todo_update.progressNote": 527

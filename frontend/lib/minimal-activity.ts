@@ -9,7 +9,7 @@ import type { MessagePart } from './api/coding';
 
 export type ActivityKind =
   | 'terminal' | 'edit' | 'read' | 'web' | 'browser' | 'computer' | 'github' | 'message' | 'routine'
-  | 'session' | 'memory' | 'image' | 'email' | 'calendar' | 'drive' | 'app' | 'other';
+  | 'session' | 'memory' | 'image' | 'video' | 'email' | 'calendar' | 'drive' | 'app' | 'other';
 
 export interface ActivityRow {
   kind: 'activity';
@@ -69,6 +69,8 @@ const RULES: Array<[ActivityKind, RegExp]> = [
   ['browser', /browser/],
   ['computer', /computer_task|computer_/],
   ['image', /generate_image|image_generate/],
+  // 2026-11-16: the video seat's tool folds into its own row.
+  ['video', /generate_video|video_generate/],
   ['web', /web|search_engine|scrape|fetch_url|fetch|serp|url/],
   ['edit', /write_file|edit_file|apply_patch|str_replace|create_file|multi_edit|delete_file|move_file|rename_file|patch/],
   ['read', /read_file|list_files|list_dir|glob|grep|search_files|view_file|find_files|^ls$|file/],
@@ -84,7 +86,7 @@ export function activityKindOf(toolName: string | undefined): ActivityKind {
 
 const TITLES: Record<ActivityKind, string> = {
   terminal: 'Terminal', edit: 'Files', read: 'Files', web: 'Web', browser: 'Browser', computer: 'Your Mac',
-  github: 'GitHub', message: 'Messages', routine: 'Routine', session: 'Session', memory: 'Memory', image: 'Image',
+  github: 'GitHub', message: 'Messages', routine: 'Routine', session: 'Session', memory: 'Memory', image: 'Image', video: 'Video',
   email: 'Email', calendar: 'Calendar', drive: 'Drive', app: 'Apps', other: 'Tools',
 };
 
@@ -131,6 +133,7 @@ function summaryFor(kind: ActivityKind, n: number, labels: string[], firstTool =
     case 'session': return labels.length === 1 ? `Started ${labels[0]}` : n === 1 ? 'Started a session' : `Started ${n} sessions`;
     case 'memory': return n === 1 ? 'Checked memory' : `Checked memory ${n} times`;
     case 'image': return n === 1 ? 'Created an image' : `Created ${n} images`;
+    case 'video': return n === 1 ? 'Created a video' : `Created ${n} videos`;
     case 'email': return n === 1 ? 'Checked email' : `Read ${n} emails`;
     case 'calendar': return 'Checked the calendar';
     case 'drive': return n === 1 ? 'Checked Drive' : `Looked at ${n} files in Drive`;

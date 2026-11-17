@@ -1,29 +1,32 @@
 /**
- * Video-capability note (ticket e3113ec9, 2026-11-01) — a turn-scoped brief
- * appended to the chat doctrine ONLY on a human turn whose message asks for a
- * VIDEO deliverable.
+ * Video-capability note (ticket e3113ec9, 2026-11-01; FLIPPED 2026-11-16 when
+ * the capability shipped) — a turn-scoped brief appended to the chat doctrine
+ * ONLY on a human turn whose message asks for a VIDEO deliverable.
  *
- * Why a turn-scoped note and not only a doctrine row: the incident ran a
- * 60-second advertising Reel request through several turns — generate_image
- * succeeded 4× on reference frames, external-app prompts were written — and the
- * user's complaint was that the capability gap was never disclosed up front
- * («وقتی بلد نیستی ویدیو بسازی چرا وقتمو می‌گیری — همون اول بگو» — "if you can't
- * build videos, say so at the START"). The playbook's trigger → tool table now
- * carries a VIDEO row (that is the durable doctrine), but one row among ~50 is
- * exactly the kind of advice a run drifts from under multi-turn work. This note
- * makes the disclosure STRUCTURAL on the one turn where it matters: it is
- * composed only when the message really is a video ask, so it costs nothing on
- * every other turn.
+ * History, and why the note is still turn-scoped. When it was written, Digby
+ * had NO video generation, and the incident that earned it ran a 60-second
+ * advertising Reel request through several turns — generate_image succeeded 4x
+ * on reference frames, external-app prompts were written — and the user's
+ * complaint was that the gap was never disclosed up front ("if you can't build
+ * videos, say so at the START"). The note made the disclosure STRUCTURAL on the
+ * one turn where it mattered.
+ *
+ * 2026-11-16: the Video generator seat + generate_video shipped, so the note
+ * flipped from "you cannot" to "you CAN, and here is how not to waste the
+ * user's time". The failure mode is now the MIRROR IMAGE of the original: a
+ * lane that does not know the tool exists says "I can't make video" on a turn
+ * where it can (the capability-negation class), or calls it silently and lets
+ * the user wait minutes with no word. So the brief says, in order: you have it,
+ * say it is rendering BEFORE the call, one call per shot, a still is
+ * image-to-video, and never claim the clip is done before the tool returns.
  *
  * ── THE CLASSIFIER IS THE HARD PART, AND IT ERRS TOWARD SILENCE ─────────────
- * A false positive is worse than a miss: it injects "Digby cannot generate
- * video" into a turn where Digby genuinely HAS the capability, which is the
- * capability-negation class the repo already treats as a defect (cf.
- * chat-agent/capability-negation). So this file does NOT match "a video noun
- * near a verb". It evaluates the message SENTENCE BY SENTENCE and asks one
- * structural question: *is a video artifact the OBJECT the user asked to be
- * produced?* Five guards, each earned from an adversarial review (2026-11-01)
- * that refuted a first proximity-based draft with 14 realistic inputs:
+ * A false positive is worse than a miss: it injects a video brief into a turn
+ * that is not a video ask. So this file does NOT match "a video noun near a
+ * verb". It evaluates the message SENTENCE BY SENTENCE and asks one structural
+ * question: *is a video artifact the OBJECT the user asked to be produced?*
+ * Five guards, each earned from an adversarial review (2026-11-01) that refuted
+ * a first proximity-based draft with 14 realistic inputs:
  *
  *   1. ADVICE / MAINTENANCE sentences are not requests to produce anything.
  *      "how do I make ads on facebook", "what is the best way to make a video",
@@ -311,12 +314,12 @@ export function videoCapabilityNote(message: string, env: Record<string, string 
   if (!isVideoGenerationAsk(message)) return '';
   return [
     '## This turn asks for a VIDEO (read this before your first tool call)',
-    'Digby has NO video generation: no text-to-video, no image-to-video, no animation renderer. Do not search for one, do not spend turns on reference frames or planning first, and never imply a video is coming. Say it in your FIRST line, in one sentence, in the same language the user wrote in.',
-    'Then DO what you can in the SAME answer, and name what the user needs on their side:',
-    '- `generate_image` for still frames (a hero frame, per-shot key art) — it works right now and the images land in this chat.',
-    '- A shot list / storyboard table: shot number, duration, camera, subject, action, and the exact on-screen text.',
-    '- A ready-to-paste prompt for the video tool the user actually has — name a vendor only when they named one first; otherwise ask which tool, in that same answer, instead of guessing.',
-    '- A script / voiceover narration with timings, so the Reel is ready to shoot or drop into an editor.',
-    'Never end by implying the video is in progress, queued, or will arrive later.',
+    'You CAN generate video: `generate_video` is in your tool surface on this turn and it works right now. Never say you cannot make video, and never offer a workaround for a capability you have.',
+    'A clip takes 1–5 MINUTES to render. So: say in your FIRST line that you are rendering it, then CALL the tool. Do not spend turns on storyboards or planning first unless the user asked for one.',
+    '- Write the prompt as a SHOT: subject, action/motion, camera movement, setting, style, lighting.',
+    '- One call = one shot. A longer sequence is several `generate_video` calls — tell the user they are separate shots.',
+    '- To bring an attached picture to life (image-to-video), pass its id as `referenceUploadId` (an attachment / chat upload) or `referenceFileId` (an image you generated earlier); the still becomes the first frame.',
+    '- A still picture only, or a key frame, is `generate_image` — faster and cheaper.',
+    'The clip is ALREADY shown in the chat as a player under the tool call and saved to Files. Never claim it is done before the tool returns, and never imply a second clip is coming unless you call the tool again.',
   ].join('\n');
 }
