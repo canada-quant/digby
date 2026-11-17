@@ -158,18 +158,19 @@ export async function postNonStreamingCompletion(
     } catch (err: any) {
       const status = err?.response?.status;
       // 2026-11-16 (title-outage root cause): ONLY a directive VERDICT latches.
-      // A 429 (rate limit), 401/403 (auth) or 404 (model) rejects the REQUEST,
-      // not the param — latching on those permanently re-enabled thinking for a
-      // model whose directive works fine. Measured case: one busy-minute 429 on
-      // the utility 27B latched the directive off; every later title call then
-      // spent its whole 1536-token budget on reasoning and answered EMPTY (the
-      // keyless instance has no second leg), so chats fell back to raw-question
-      // titles for the rest of the process lifetime.
+      // A 429 (rate limit) rejects the REQUEST, not the param — latching on it
+      // permanently re-enabled thinking for a model whose directive works fine.
+      // Measured case: one busy-minute 429 on the utility 27B latched the
+      // directive off; every later title call then spent its whole 1536-token
+      // budget on reasoning and answered EMPTY (the keyless instance has no
+      // second leg), so chats fell back to raw-question titles for the rest of
+      // the process lifetime.
       // A 429 is additionally the one status the retry must NOT answer directly:
       // the directive was never judged, and a rate-limited server refuses the
       // retry too — so that call fails once (the caller's own fallback) instead
       // of paying a second rejection for a latch the directive did not earn.
-      // Anything else here is a genuine verdict on the param and latches.
+      // Every OTHER 4xx (400/404/422, and 401/403 — a rejected credential cannot
+      // become valid on a retry) IS a verdict on the param/route and latches.
       const isRateLimited = status === 429;
       const directiveVerdict = typeof status === 'number' && status >= 400 && status < 500 && !isRateLimited;
       if (directiveVerdict) {

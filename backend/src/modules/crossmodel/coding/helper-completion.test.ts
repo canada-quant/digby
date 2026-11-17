@@ -121,6 +121,20 @@ describe('postNonStreamingCompletion — thinking-off directive', () => {
     expect(mockPost.mock.calls[1][1]).toMatchObject({ chat_template_kwargs: { enable_thinking: false } });
   });
 
+  it('2026-11-16: a 404 latches (it IS a verdict on the directive leg) while a 429 never does — the two arms are not conflated', async () => {
+    // Adversarial-review gap: the 429 exemption must not leak into the other
+    // 4xx. A 404 means this route/model does not take the directive, so it
+    // latches exactly like a 400 — the next call goes WITHOUT it.
+    mockPost.mockRejectedValueOnce(http(404)).mockResolvedValue(reply({ content: 'OK' }));
+    await postNonStreamingCompletion(CUSTOM, { model: 'qwen3-27b', messages: [] }, { timeout: 1000 });
+    expect(mockPost).toHaveBeenCalledTimes(2); // retried once, without the directive
+    expect('chat_template_kwargs' in mockPost.mock.calls[1][1]).toBe(false);
+    mockPost.mockResolvedValue(reply({ content: 'OK' }));
+    await postNonStreamingCompletion(CUSTOM, { model: 'qwen3-27b', messages: [] }, { timeout: 1000 });
+    // LATCHED: the third call never sends the directive again.
+    expect('chat_template_kwargs' in mockPost.mock.calls[2][1]).toBe(false);
+  });
+
   it('a 5xx / transport error is NOT treated as a directive rejection (no retry, propagates)', async () => {
     mockPost.mockRejectedValueOnce(http(503));
     await expect(postNonStreamingCompletion(CUSTOM, { model: 'qwen3-4b', messages: [] }, { timeout: 1000 })).rejects.toThrow('HTTP 503');
