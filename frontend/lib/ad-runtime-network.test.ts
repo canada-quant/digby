@@ -78,13 +78,12 @@ async function capture(componentModule: 'GoogleAdsTag' | 'MetaPixel', adsDisable
   g.window = dom.window;
   g.document = dom.window.document;
   g.localStorage = dom.window.localStorage;
-  // Node >=21 ships a getter-only globalThis.navigator; plain assignment throws
-  // "Cannot set property navigator of #<Object> which has only a getter".
-  // defineProperty (configurable) is the portable way to swap it for the DOM's.
+  // Node 22 exposes globalThis.navigator as a getter-only accessor, so a plain
+  // assignment throws; define it instead.
   Object.defineProperty(g, 'navigator', {
     value: dom.window.navigator,
-    writable: true,
     configurable: true,
+    writable: true,
   });
 
   // Everything the component asked the page to load / execute.
