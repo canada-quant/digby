@@ -12,13 +12,19 @@
 //                  after a PASS, turn on native auto-merge for the PR
 //   --merge        after a PASS, merge at the EXACT head sha (API refuses a moved head)
 //
-// Exit codes: 0 pass · 1 block · 2 error
+// Exit codes — they differ by mode, because in the WORKFLOW the job's own exit
+//   code is itself a published check run on the PR head (see jobExitCode in
+//   gate.mjs for the full rationale and its unit tests):
+//     --json (local, no writes):   0 pass · 1 block · 2 error
+//     publish path (the workflow): 0 verdict DELIVERED (pass or block — the
+//         attestation check run on the head carries the block) · 1 verdict NOT
+//         delivered, or a block-side disarm failed · 2 error
 
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { autoMergeAction, evaluate, mayMutate, summarise } from '../../.github/maintainer/gate.mjs';
+import { autoMergeAction, evaluate, jobExitCode, mayMutate, summarise } from '../../.github/maintainer/gate.mjs';
 import { api, getCheckRuns, getComments, getFiles, getPr, repoRef } from './gh.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -408,7 +414,13 @@ async function main() {
   }
 
   console.log(JSON.stringify(evidence, null, 2));
-  process.exit(result.decision === 'pass' ? 0 : 1);
+  // The verdict was DELIVERED (check run published, or a documented skip): the job
+  // itself is green. A non-zero exit here would paint a failing job check on the PR
+  // head that nothing ever repaints (the workflow_run re-trigger's job check lands
+  // on the default-branch sha), pinning every PR at UNSTABLE — the PR #48/#50
+  // auto-merge refusal. The BLOCK is enforced by the attestation check run, the
+  // maintainer:blocked label and the disarm, not by this exit code.
+  process.exit(jobExitCode({ decision: result.decision, checkRunId: checkId, autoMerge: evidence.auto_merge }));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

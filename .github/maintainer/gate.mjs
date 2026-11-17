@@ -478,6 +478,56 @@ export function autoMergeAction(result) {
 }
 
 /**
+ * The workflow JOB's exit code (PR #50, independent-review blocker).
+ *
+ * The verdict is carried by the `maintainer · exact-head attestation` CHECK RUN that
+ * publishCheck() stamps on the pull request head — never by the gate job's own check
+ * run. This matters because of WHEN each trigger fires:
+ *
+ *   - `pull_request_target` fires the moment a PR is opened/synchronized — BEFORE CI
+ *     has finished, so the honest verdict is BLOCK (check_not_green:*=in_progress).
+ *     The job's own check run lands ON THE PR HEAD and is NEVER repainted: the
+ *     post-CI `workflow_run` re-trigger is a run whose head_sha is the DEFAULT
+ *     BRANCH commit, so its job check lands on main's sha, not the head's. A
+ *     non-zero exit on the early BLOCK therefore leaves a permanently-failing
+ *     non-required check on every PR head (mergeStateStatus is computed from ALL
+ *     check runs, and is name-agnostic — renaming the job does not help), which
+ *     pins the PR at UNSTABLE and makes enablePullRequestAutoMerge refuse with
+ *     "Pull request is in unstable status" even after a later PASS. Observed live:
+ *     PR #48 — attestation SUCCESS + `gate` FAILURE + all required checks SUCCESS,
+ *     auto-merge refused three times; PR #50 head 483ebdd — CI green, UNSTABLE.
+ *
+ * So the exit code reflects whether the gate run DELIVERED its verdict, not the
+ * verdict itself. A BLOCK that was published (or honestly skipped) is a successful
+ * gate run: exit 0. The failing attestation check run on the head IS the block —
+ * that is what disarm+label+UNSTABLE enforce.
+ *
+ * Two failures must still exit 1:
+ *   - the verdict was NOT delivered (publishCheck failed, not merely skipped for a
+ *     legacy PR or a token that cannot create check runs — both documented skips);
+ *   - a BLOCK-side disarm FAILED (autoMerge.failed, or autoMerge still enabled after
+ *     a disable attempt): an armed auto-merge left on a blocked head is the one
+ *     block-side danger, and it must stay loud.
+ */
+export function jobExitCode({ decision, checkRunId, autoMerge } = {}) {
+  const delivered = Boolean(
+    checkRunId &&
+      (checkRunId.published ||
+        checkRunId.skipped === 'legacy_pr' ||
+        checkRunId.reason === 'token_cannot_create_check_runs'),
+  );
+  if (!delivered) return 1;
+  if (
+    decision !== 'pass' &&
+    autoMerge &&
+    (autoMerge.failed === true || autoMerge.enabled === true)
+  ) {
+    return 1;
+  }
+  return 0;
+}
+
+/**
  * May this pipeline WRITE to the pull request at all (check run, label, auto-merge)?
  *
  * A LEGACY pull request (policy.attestation.legacy_prs) predates the gate and its own wave

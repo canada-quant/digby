@@ -48,6 +48,11 @@ paths = [
   # REQUIRED secret scan on every open PR the moment the branch was pushed. Same shape as
   # image-generate.test.ts above: placeholder credentials as test INPUTS proving the
   # redaction code works. Narrow by exact path only — no regexes.
+  # SCOPE WARNING (independent review, 2026-11-17): a gitleaks PATH allowlist suppresses
+  # EVERY rule for the WHOLE file, not just the fixture — a real AWS key or GitHub PAT
+  # later added to this file would be masked too. All 4 historical blobs of the file
+  # (across --all refs) were read before allowing it: only synthetic fixtures. A real
+  # credential in THIS file will not be caught by the scan; review it by hand.
   '''^backend/src/modules/crossmodel/video-generate\.test\.ts$''',
   '''^backend/src/modules/crossmodel/model-endpoints/capability-detect\.test\.ts$''',
   '''^backend/src/modules/crossmodel/rag\.family-[0-9a-f]+\.test\.ts$''',
