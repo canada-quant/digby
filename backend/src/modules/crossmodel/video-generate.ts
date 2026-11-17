@@ -518,6 +518,33 @@ async function downloadVideo(url: string, model: string, deadline: number): Prom
   return bytes;
 }
 
+/**
+ * The CONTENT fetch, with a bounded readiness retry (2026-11-17, measured on
+ * LiteLLM 1.92 + a Pika-H3-Flex shim): the job's status flips to 'completed'
+ * a beat before the proxy's own content route can serve the bytes, and that
+ * window answers 401/404/409/425 (not 500). One attempt would fail a render
+ * that is, in fact, finished — so a transient auth/not-ready/5xx status is
+ * retried up to CONTENT_FETCH_ATTEMPTS times, 2 s apart, inside the call's
+ * deadline. A 401 from a genuinely wrong key still fails, just 4 s later.
+ */
+const CONTENT_FETCH_ATTEMPTS = 4;
+const CONTENT_FETCH_GAP_MS = 2_000;
+async function downloadVideoWhenReady(url: string, model: string, deadline: number): Promise<Buffer> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await downloadVideo(url, model, deadline);
+    } catch (err: any) {
+      const status: number | undefined = err?.response?.status;
+      const transient = status === undefined || status === 401 || status === 403 || status === 404
+        || status === 409 || status === 425 || status === 429 || status >= 500;
+      const remaining = deadline - Date.now();
+      if (err instanceof VideoGenerationError || !transient || attempt >= CONTENT_FETCH_ATTEMPTS || remaining < CONTENT_FETCH_GAP_MS + 5_000) throw err;
+      logger.warn(`video-generate: ${model} content fetch answered ${status ?? 'a network error'} — retrying (${attempt}/${CONTENT_FETCH_ATTEMPTS})`);
+      await sleep(CONTENT_FETCH_GAP_MS);
+    }
+  }
+}
+
 function buildPrompt(prompt: string): string {
   return String(prompt || '').trim().slice(0, PROMPT_MAX_CHARS);
 }
@@ -817,7 +844,7 @@ async function pollJob(leg: VideoLeg, statusUrl: string, jobLabelRaw: string, re
         if (payload == null && !url) {
           throw new VideoGenerationError('provider', `${leg.model} job ${jobLabel} completed with no video${finished.detail ? ` — ${redactKeyMaterial(finished.detail, leg.apiKey).slice(0, 200)}` : ''}`);
         }
-        const bytes = payload?.bytes ?? await downloadVideo(url!, leg.model, req.deadline);
+        const bytes = payload?.bytes ?? await downloadVideoWhenReady(url!, leg.model, req.deadline);
         const out = acceptVideoBytes(bytes, leg.model);
         return { ...out, ...(finished.durationSec ? { durationSec: finished.durationSec } : {}) };
       }
