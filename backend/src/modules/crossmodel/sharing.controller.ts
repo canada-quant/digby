@@ -8,7 +8,7 @@ import prisma from '../../config/database';
 import * as sharingService from './sharing.service';
 // Shared-chat generated images (generate_image tranche B, 2026-09-24): the
 // public byte route reuses the owner routes' image-mime rule and byte sender.
-import { isInlineImageMime, sendGeneratedFileBytes } from './generated-files.controller';
+import { isInlineMediaMime, sendGeneratedFileBytes } from './generated-files.controller';
 import { resolveViewModeForRequest } from './view/view-mode';
 import { minimalMessages } from './view/minimal-view';
 
@@ -44,6 +44,10 @@ export interface SharedChatImage {
   name?: string;
   prompt?: string;
   mediaType?: string;
+  /** 2026-11-16: 'video' for a generated CLIP (generate_video) — the share page
+   *  renders a player instead of a figure. Absent = an image (pre-2026-11-16 rows). */
+  kind?: 'image' | 'video';
+  durationSec?: number;
 }
 
 /** API path of a shared chat's generated-image bytes (public-share.routes.ts). */
@@ -52,9 +56,10 @@ export const sharedChatImagePath = (token: string, fileId: string): string =>
 
 /**
  * Project a message's persisted transcript `parts` onto the PUBLIC share
- * payload. ONLY generated images survive — `type:'image'` + `source:'generated'`
- * with a GeneratedFile id — and only as a field WHITELIST (fileId, the
- * token-scoped url, name, prompt, mediaType). Everything else a transcript
+ * payload. ONLY generated images and generated VIDEOS survive — `type:'image'`
+ * or `type:'video'` with `source:'generated'` and a GeneratedFile id — and only
+ * as a field WHITELIST (fileId, the token-scoped url, name, prompt, mediaType,
+ * durationSec). Everything else a transcript
  * holds is the owner's business and never leaves: tool_call / tool_result /
  * reasoning / subagent parts, browser or computer screenshots (they picture
  * the owner's own screen), plain attachments, and base64 `data` on ANY part
@@ -69,13 +74,19 @@ export function sharedImagesFromParts(parts: unknown, token: string): SharedChat
   for (const p of parts) {
     if (!p || typeof p !== 'object') continue;
     const part = p as Record<string, unknown>;
-    if (part.type !== 'image' || part.source !== 'generated') continue;
+    const isImage = part.type === 'image';
+    const isVideo = part.type === 'video';
+    if ((!isImage && !isVideo) || part.source !== 'generated') continue;
     const fileId = typeof part.fileId === 'string' ? part.fileId.trim() : '';
     if (!fileId) continue; // unroutable without a row id — dropped, never guessed
     const img: SharedChatImage = { fileId, url: sharedChatImagePath(token, fileId) };
     if (typeof part.name === 'string' && part.name) img.name = part.name;
     if (typeof part.prompt === 'string' && part.prompt) img.prompt = part.prompt;
     if (typeof part.mediaType === 'string' && part.mediaType) img.mediaType = part.mediaType;
+    if (isVideo) {
+      img.kind = 'video';
+      if (typeof part.durationSec === 'number' && Number.isFinite(part.durationSec) && part.durationSec > 0) img.durationSec = part.durationSec;
+    }
     out.push(img);
   }
   return out;
@@ -105,11 +116,11 @@ export async function loadSharedGeneratedImageParts(chatId: string): Promise<Map
     SELECT m.id,
            (SELECT jsonb_agg(t.e - 'data' ORDER BY t.ord)
               FROM jsonb_array_elements(m.parts) WITH ORDINALITY AS t(e, ord)
-             WHERE t.e->>'type' = 'image' AND t.e->>'source' = 'generated') AS gen
+             WHERE (t.e->>'type' = 'image' OR t.e->>'type' = 'video') AND t.e->>'source' = 'generated') AS gen
       FROM crossmodel_messages m
      WHERE m."chatId" = ${chatId}
        AND jsonb_typeof(m.parts) = 'array'
-       AND jsonb_path_exists(m.parts, '$[*] ? (@.type == "image" && @.source == "generated")')
+       AND jsonb_path_exists(m.parts, '$[*] ? ((@.type == "image" || @.type == "video") && @.source == "generated")')
   `;
   return new Map(rows.map(r => [r.id, r.gen]));
 }
@@ -284,13 +295,17 @@ export async function getSharedChatImage(req: Request, res: Response) {
     const { chat } = shareLink!;
 
     const file = await prisma.generatedFile.findUnique({ where: { id: fileId } });
-    if (!file || file.userId !== chat.userId || file.chatId !== chat.id || !isInlineImageMime(file.mimeType)) {
+    if (!file || file.userId !== chat.userId || file.chatId !== chat.id || !isInlineMediaMime(file.mimeType)) {
       return notFound();
     }
 
     // `public` (not the owner routes' `private`): the response is the same for
     // every viewer of the link, so a shared cache may keep it for the hour.
-    sendGeneratedFileBytes(res, file, { disposition: 'inline', cacheControl: 'public, max-age=3600' });
+    sendGeneratedFileBytes(res, file, {
+      disposition: 'inline',
+      cacheControl: 'public, max-age=3600',
+      ...(typeof req.headers?.range === 'string' ? { range: req.headers.range } : {}),
+    });
   } catch (err) {
     console.error('getSharedChatImage error:', err);
     res.status(500).json({ error: 'Failed to load image' });

@@ -33,7 +33,10 @@
  *   9. typed_decisions  probeSystemOneServer transport 'chat' → decision:'systemone_chat'.
  *  10. image_generation ONLY for image-looking ids / [image] entries (never spend
  *                       otherwise) → probeImageGenerate.
- *  11. context_window   GET /models metadata (context_length / max_model_len /
+ *  11. video_generation ONLY for video-looking ids / [video] entries (a clip
+ *                       costs more than a still — never spend otherwise) →
+ *                       probeVideoGenerate (the smallest/shortest clip).
+ *  12. context_window   GET /models metadata (context_length / max_model_len /
  *                       context_window / max_context_length) → tokens or blank.
  *
  * The verdicts SET the entry's flags (applyDetectionToEntry — pure; a flag the
@@ -131,7 +134,7 @@ const PROBE_GROUPS: DetectCapability[][] = [
   ['chat_stream', 'tool_calling', 'max_tools'],
   ['reasoning_effort', 'thinking_default', 'vision'],
   ['embeddings', 'rerank', 'typed_decisions'],
-  ['image_generation', 'context_window'],
+  ['image_generation', 'video_generation', 'context_window'],
 ];
 
 interface ProbeContext {
@@ -560,6 +563,11 @@ export function looksLikeImageModel(entry: Pick<EndpointModelEntry, 'id' | 'imag
   return entry.image === true || entry.kind === 'image' || heuristicModelKind(entry.id) === 'image';
 }
 
+/** Video generation is only ever probed for video-looking ids / [video] entries (spend — a clip costs more than a still). Pure. */
+export function looksLikeVideoModel(entry: Pick<EndpointModelEntry, 'id' | 'video' | 'kind'>): boolean {
+  return entry.video === true || entry.kind === 'video' || heuristicModelKind(entry.id) === 'video';
+}
+
 async function probeImageGeneration(ctx: ProbeContext): Promise<DetectedCapabilityResult> {
   const t0 = Date.now();
   if (!looksLikeImageModel(ctx.entry)) {
@@ -585,8 +593,32 @@ async function probeImageGeneration(ctx: ProbeContext): Promise<DetectedCapabili
   }
 }
 
-const CONTEXT_FIELDS = ['context_length', 'max_model_len', 'context_window', 'max_context_length'] as const;
+async function probeVideoGeneration(ctx: ProbeContext): Promise<DetectedCapabilityResult> {
+  const t0 = Date.now();
+  if (!looksLikeVideoModel(ctx.entry)) {
+    return row('video_generation', t0, { ok: true, value: null, evidence: 'id does not look like a video model — not probed (flag [video] or set kind to video to force a probe)', skipped: true });
+  }
+  try {
+    const { probeVideoGenerate, videoProbeTimeoutMs } = await import('../video-generate');
+    // A per-entry videoTimeoutMs raises the detect probe budget with it — a slow
+    // local video backend the admin explicitly unblocked must not be detected
+    // "failed" against the stock probe budget.
+    const { resolveRegistryModel } = await import('./model-endpoints.service');
+    let entryVideoTimeoutMs: number | undefined;
+    try {
+      const reg = await resolveRegistryModel(ctx.spec);
+      entryVideoTimeoutMs = reg?.videoTimeoutMs && reg.videoTimeoutMs > 0 ? reg.videoTimeoutMs : undefined;
+    } catch { /* registry miss — the probe itself reports the skip */ }
+    const budgetMs = Math.max(videoProbeTimeoutMs(), entryVideoTimeoutMs ?? 0);
+    const r = await withTimeout(probeVideoGenerate(ctx.spec, budgetMs), budgetMs + 5_000, 'the video-generation probe');
+    if (r.ok) return row('video_generation', t0, { ok: true, value: true, evidence: redact(`POST /videos/generations (tiny prompt) → ${r.detail}`, ctx.apiKey) });
+    return row('video_generation', t0, { ok: true, value: false, evidence: redact(`POST /videos/generations (tiny prompt) → failed: ${r.detail}`, ctx.apiKey) });
+  } catch (err: any) {
+    return row('video_generation', t0, { ok: false, value: null, evidence: `video-generation probe → ${redact(String(err?.message || err), ctx.apiKey)}` });
+  }
+}
 
+const CONTEXT_FIELDS = ['context_length', 'max_model_len', 'context_window', 'max_context_length'] as const;
 // ── LiteLLM /model/info (audit 2026-10-06 T1-2) ──────────────────────────────
 // LiteLLM's OpenAI-compatible GET /v1/models carries NO context field, so every
 // gateway seat stayed blank and ran at the 160k registry default (7,426
@@ -659,6 +691,7 @@ const PROBES: Record<DetectCapability, (ctx: ProbeContext) => Promise<DetectedCa
   rerank: probeRerankCap,
   typed_decisions: probeTypedDecisions,
   image_generation: probeImageGeneration,
+  video_generation: probeVideoGeneration,
   context_window: probeContextWindow,
   decision: probeDecision,
 };
@@ -679,10 +712,13 @@ async function runProbe(cap: DetectCapability, ctx: ProbeContext): Promise<Detec
   const t0 = Date.now();
   try {
     const entryImageTimeoutMs = ctx.entry.imageTimeoutMs && ctx.entry.imageTimeoutMs > 0 ? ctx.entry.imageTimeoutMs : undefined;
-    const imageBudget = cap === 'image_generation'
+    const entryVideoTimeoutMs = ctx.entry.videoTimeoutMs && ctx.entry.videoTimeoutMs > 0 ? ctx.entry.videoTimeoutMs : undefined;
+    const budget = cap === 'image_generation'
       ? Math.max((await import('../image-generate')).imageProbeTimeoutMs(), entryImageTimeoutMs ?? 0) + 5_000
-      : DETECT_PROBE_TIMEOUT_MS + 5_000;
-    return await withTimeout(PROBES[cap](ctx), imageBudget, `the ${cap} probe`);
+      : cap === 'video_generation'
+        ? Math.max((await import('../video-generate')).videoProbeTimeoutMs(), entryVideoTimeoutMs ?? 0) + 5_000
+        : DETECT_PROBE_TIMEOUT_MS + 5_000;
+    return await withTimeout(PROBES[cap](ctx), budget, `the ${cap} probe`);
   } catch (err: any) {
     return row(cap, t0, { ok: false, value: null, evidence: redact(String(err?.message || err || 'probe failed'), ctx.apiKey) });
   }
@@ -704,7 +740,7 @@ export async function runModelProbes(ctx: ProbeContext, caps: readonly DetectCap
 
 // ── Applying the verdicts (pure) ─────────────────────────────────────────────
 
-const FLAG_FIELDS = ['maxTools', 'reasoningEffort', 'thinking', 'vision', 'matryoshka', 'decision', 'image', 'contextWindow', 'kind', 'providerClass'] as const;
+const FLAG_FIELDS = ['maxTools', 'reasoningEffort', 'thinking', 'vision', 'matryoshka', 'decision', 'image', 'video', 'animate', 'contextWindow', 'kind', 'providerClass'] as const;
 type FlagField = typeof FLAG_FIELDS[number];
 
 /**
@@ -762,6 +798,13 @@ export function applyDetectionToEntry(entry: EndpointModelEntry, results: Detect
   const image = get('image_generation');
   if (image?.value === true) set('image', true);
 
+  // video (2026-11-16): only ever SET, same rule — a failed render may be the
+  // provider's bad minute. A model that proves BOTH image and video keeps both
+  // flags; the kind below prefers chat → decision → image → video in that
+  // order, so an image-capable model is never re-labelled by a video probe.
+  const video = get('video_generation');
+  if (video?.value === true) set('video', true);
+
   const cw = get('context_window');
   if (typeof cw?.value === 'number' && cw.value > 0) set('contextWindow', Math.floor(cw.value));
 
@@ -774,6 +817,7 @@ export function applyDetectionToEntry(entry: EndpointModelEntry, results: Detect
   if (chatCapable) kind = 'chat';
   else if (decision?.value === true || decisionProbe?.value === true) kind = 'decision';
   else if (image?.value === true) kind = 'image';
+  else if (video?.value === true) kind = 'video';
   else if (emb && typeof emb.value === 'number') kind = 'embeddings';
   else if (get('rerank')?.value === true) kind = 'rerank';
   if (kind) set('kind', kind);

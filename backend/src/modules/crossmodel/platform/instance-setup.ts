@@ -309,6 +309,7 @@ const SEAT_RULES: SeatRule[] = [
   { seat: 'asr', key: 'stt', label: 'Speech-to-text', group: 'media', required: false, help: HELP_ANCHORS.models, gap: 'Voice notes and caption-less YouTube videos cannot be transcribed.' },
   { seat: 'tts', key: 'tts', label: 'Text-to-speech', group: 'media', required: false, help: HELP_ANCHORS.models, gap: 'Read-aloud is unavailable.' },
   { seat: 'image_generate', key: 'image_generate', label: 'Image generator', group: 'media', required: false, help: HELP_ANCHORS.models, gap: 'The generate_image tool reports itself unavailable.' },
+  { seat: 'video_generate', key: 'video_generate', label: 'Video generator', group: 'media', required: false, help: HELP_ANCHORS.models, gap: 'The generate_video tool reports itself unavailable.' },
   { seat: 'computer_vision', key: 'computer_vision', label: 'Computer-use vision', group: 'media', required: false, optional: true, help: HELP_ANCHORS.models, gap: 'Computer use on a paired Mac is unavailable.' },
   { seat: 'browser_agent', key: 'browser_agent', label: 'Browser agent', group: 'web', required: false, help: HELP_ANCHORS.models, gap: 'browser_task cannot run its sub-session.' },
   { seat: 'kids', key: 'kids', label: 'Digby Kids', group: 'models', required: false, optional: true, help: HELP_ANCHORS.models, gap: 'Child sub-accounts cannot chat.' },

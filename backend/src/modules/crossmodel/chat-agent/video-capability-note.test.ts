@@ -223,25 +223,26 @@ describe('isVideoGenerationAsk — the ticket e3113ec9 shape', () => {
 describe('videoCapabilityNote — the brief a video ask receives', () => {
   const note = videoCapabilityNote(TICKET_ASK);
 
-  it('states the gap FIRST, absolutely, and forbids burn-turns-then-disclose', () => {
+  it('states the CAPABILITY first, absolutely, and names the tool', () => {
     expect(note.startsWith('## This turn asks for a VIDEO')).toBe(true);
     const firstLine = note.split('\n')[1];
-    expect(firstLine).toContain('NO video generation');
-    expect(firstLine).toContain('no text-to-video, no image-to-video');
-    expect(note).toContain('Say it in your FIRST line');
-    expect(note).toContain('do not spend turns on reference frames or planning first');
-    expect(note).toContain('never imply a video is coming');
+    expect(firstLine).toContain('You CAN generate video');
+    expect(firstLine).toContain('generate_video');
+    expect(note).toContain('Never say you cannot make video');
   });
 
-  it('names what Digby CAN do in the same answer (the alternatives the incident offered too late)', () => {
+  it('warns that a render takes minutes and forbids claiming it is done early', () => {
+    expect(note).toContain('1–5 MINUTES');
+    expect(note).toContain('say in your FIRST line that you are rendering it');
+    expect(note).toContain('Never claim it is done before the tool returns');
+  });
+
+  it('names the real usage shapes (shot prompt, one shot per call, image-to-video, still alternative)', () => {
+    expect(note).toContain('Write the prompt as a SHOT');
+    expect(note).toContain('One call = one shot');
+    expect(note).toContain('referenceUploadId');
+    expect(note).toContain('referenceFileId');
     expect(note).toContain('generate_image');
-    expect(note).toContain('shot list / storyboard table');
-    expect(note).toContain('ready-to-paste prompt');
-    expect(note).toContain('script / voiceover narration');
-  });
-
-  it('never implies the video is in flight — that is the exact lie the ticket reports', () => {
-    expect(note).toContain('Never end by implying the video is in progress, queued, or will arrive later');
   });
 
   it('does not name a vendor the user has not named (prompt hygiene: no model/vendor guesses)', () => {
