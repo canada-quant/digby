@@ -287,3 +287,29 @@ test('an explicit GATE_HEAD_SHA still resolves even on a main-shaped event', asy
     );
   });
 });
+
+// A main-shaped event must make the CLI exit 0 with an explicit skip payload — never
+// throw, never publish a verdict, never touch an open PR. Mutation M7 (deleting the
+// skip branch in main()) survived the resolver-level tests above, so this one drives
+// the real `main()` entry point as the workflow does.
+test('the CLI exits 0 with a skip payload on a main-shaped CI completion (no verdict published)', async () => {
+  const ev = eventFile({
+    workflow_run: { event: 'push', head_branch: 'main', head_sha: SHA, pull_requests: [] },
+    repository: { default_branch: 'main' },
+  });
+  const { spawnSync } = await import('node:child_process');
+  const script = new URL('../../scripts/maintainer/gate-run.mjs', import.meta.url).pathname;
+  const res = spawnSync(process.execPath, [script, '--json'], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      ...baseEnv,
+      GITHUB_EVENT_PATH: ev,
+      MAINTAINER_POLICY: new URL('./policy.json', import.meta.url).pathname,
+    },
+  });
+  assert.equal(res.status, 0, `expected exit 0, got ${res.status}: ${res.stderr}`);
+  const payload = JSON.parse(res.stdout);
+  assert.equal(payload.skipped, 'not_a_pull_request_event');
+  assert.equal(payload.pr, undefined, 'no PR may be evaluated for a main completion');
+});
