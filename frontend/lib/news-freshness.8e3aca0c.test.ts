@@ -45,7 +45,10 @@ describe('labelAgeDays', () => {
     expect(labelAgeDays('today', NOW)).toBe(0);
     expect(labelAgeDays('2 hours ago', NOW)).toBeCloseTo(2 / 24, 5);
     expect(labelAgeDays('3 weeks ago', NOW)).toBe(21);
-    expect(labelAgeDays('Oct 17, 2026', NOW)).toBe(22);
+    // DST-safe: Oct 17 -> Nov 8 2026 crosses the US DST end (Nov 1), so the
+    // local-midnight delta is 22 days + 1 hour. The consumer floors this
+    // to a whole "N days ago" label, so round here — assert the day count.
+    expect(Math.round(labelAgeDays('Oct 17, 2026', NOW) as number)).toBe(22);
     expect(labelAgeDays('2026-11-06', NOW)).toBe(2);
   });
 
