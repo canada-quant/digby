@@ -506,12 +506,28 @@ function acceptVideoBytes(bytes: Buffer, model: string): LegOutput {
   return { bytes, mimeType: sniffed };
 }
 
-/** Provider URLs expire (DashScope signed, Z.AI temporary) — fetch NOW, keep the bytes. */
-async function downloadVideo(url: string, model: string, deadline: number): Promise<Buffer> {
+/**
+ * Provider URLs expire (DashScope signed, Z.AI temporary) — fetch NOW, keep the
+ * bytes. `auth` (2026-11-17, measured): a CUSTOM leg's content route is the
+ * provider's OWN API (`/v1/videos/{id}/content` behind LiteLLM) and needs the
+ * bearer key, while a built-in's is a pre-signed CDN URL that must NOT receive
+ * it — so the key rides only to the submit endpoint's own origin.
+ */
+async function downloadVideo(
+  url: string,
+  model: string,
+  deadline: number,
+  auth?: { apiKey?: string; origin?: string },
+): Promise<Buffer> {
+  const sameOrigin = (() => {
+    if (!auth?.origin) return true;
+    try { return new URL(url).origin === new URL(auth.origin).origin; } catch { return true; }
+  })();
   const resp = await axios.get(url, {
     responseType: 'arraybuffer',
     timeout: clampToDeadline(DOWNLOAD_TIMEOUT_MS, deadline),
     maxContentLength: MAX_VIDEO_OUTPUT_BYTES + 1024,
+    ...(auth?.apiKey && sameOrigin ? { headers: { Authorization: `Bearer ${auth.apiKey}` } } : {}),
   });
   const bytes = Buffer.from(resp.data ?? []);
   if (!bytes.length) throw new VideoGenerationError('provider', `${model}: the video URL returned no bytes`);
@@ -531,10 +547,15 @@ async function downloadVideo(url: string, model: string, deadline: number): Prom
  */
 const CONTENT_FETCH_ATTEMPTS = 12;
 const CONTENT_FETCH_GAP_MS = 5_000;
-async function downloadVideoWhenReady(url: string, model: string, deadline: number): Promise<Buffer> {
+async function downloadVideoWhenReady(
+  url: string,
+  model: string,
+  deadline: number,
+  auth?: { apiKey?: string; origin?: string },
+): Promise<Buffer> {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await downloadVideo(url, model, deadline);
+      return await downloadVideo(url, model, deadline, auth);
     } catch (err: any) {
       const status: number | undefined = err?.response?.status;
       const transient = status === undefined || status === 401 || status === 403 || status === 404
@@ -846,7 +867,7 @@ async function pollJob(leg: VideoLeg, statusUrl: string, jobLabelRaw: string, re
         if (payload == null && !url) {
           throw new VideoGenerationError('provider', `${leg.model} job ${jobLabel} completed with no video${finished.detail ? ` — ${redactKeyMaterial(finished.detail, leg.apiKey).slice(0, 200)}` : ''}`);
         }
-        const bytes = payload?.bytes ?? await downloadVideoWhenReady(url!, leg.model, req.deadline);
+        const bytes = payload?.bytes ?? await downloadVideoWhenReady(url!, leg.model, req.deadline, { apiKey: leg.apiKey, origin: leg.videosUrl });
         const out = acceptVideoBytes(bytes, leg.model);
         return { ...out, ...(finished.durationSec ? { durationSec: finished.durationSec } : {}) };
       }
@@ -932,7 +953,7 @@ async function customVideoLeg(leg: VideoLeg, req: LegRequest, timeoutMs: number)
   const b64: string | undefined = typeof first?.b64_json === 'string' && first.b64_json ? first.b64_json : undefined;
   const inlineUrl: string | undefined = typeof first?.url === 'string' && first.url ? first.url : undefined;
   if (b64 || inlineUrl) {
-    const bytes = b64 ? Buffer.from(b64, 'base64') : await downloadVideo(inlineUrl!, leg.model, req.deadline);
+    const bytes = b64 ? Buffer.from(b64, 'base64') : await downloadVideo(inlineUrl!, leg.model, req.deadline, { apiKey: leg.apiKey, origin: leg.videosUrl });
     return acceptVideoBytes(bytes, leg.model);
   }
   const jobId = extractAsyncJobId(data);

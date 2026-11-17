@@ -335,6 +335,28 @@ describe('custom registry leg — the OpenAI Videos API', () => {
     } finally { jest.useRealTimers(); }
   });
 
+  it('the content fetch carries the bearer key to the submit origin (a custom content route needs it; a signed CDN URL does not)', async () => {
+    mockedPost.mockResolvedValueOnce({ data: { id: 'video_auth', status: 'queued' } });
+    mockedGet
+      .mockResolvedValueOnce({ data: { status: 'completed' } })
+      .mockResolvedValueOnce({ data: mp4() });
+    await generateVideo({ prompt: 'a private clip', spec: 'exampleorg-litellm:lab-pika-h3-flex' });
+    const contentCall = mockedGet.mock.calls[1];
+    expect(contentCall[0]).toBe(`${REG_VIDEO.baseUrl}/videos/video_auth/content`);
+    expect(contentCall[1].headers).toEqual({ Authorization: 'Bearer sk-registry-secret' });
+
+    // A built-in's pre-signed CDN URL is a DIFFERENT origin — the key must not leak to it.
+    setEnv({ DASHSCOPE_API_KEY: 'sk-dash' });
+    mockedPost.mockReset(); mockedGet.mockReset();
+    mockedPost.mockResolvedValueOnce({ data: { output: { task_id: 't-auth' } } });
+    mockedGet
+      .mockResolvedValueOnce({ data: { output: { task_status: 'SUCCEEDED', video_url: 'https://dashscope-oss.example/out.mp4' } } })
+      .mockResolvedValueOnce({ data: mp4() });
+    await generateVideo({ prompt: 'a signed clip', spec: 'wan2.7-t2v' });
+    expect(mockedGet.mock.calls[1][0]).toBe('https://dashscope-oss.example/out.mp4');
+    expect(mockedGet.mock.calls[1][1].headers).toBeUndefined();
+  });
+
   it('a content route that 401s the instant the job reports completed is retried (LiteLLM 1.92 readiness window)', async () => {
     jest.useFakeTimers();
     try {
