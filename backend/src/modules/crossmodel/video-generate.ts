@@ -849,20 +849,31 @@ async function pollJob(leg: VideoLeg, statusUrl: string, jobLabelRaw: string, re
  * the route that actually accepted the submit.
  */
 async function customVideoLeg(leg: VideoLeg, req: LegRequest, timeoutMs: number): Promise<LegOutput> {
-  const body: Record<string, unknown> = {
+  // The OpenAI Videos body is MINIMAL on purpose: LiteLLM (and strict
+  // OpenAI-compatible proxies) raise an unsupported-parameter 400 for keys the
+  // Videos schema does not know, so the legacy extras only ride the legacy
+  // route below.
+  const openAiBody: Record<string, unknown> = {
     model: leg.model,
     prompt: req.prompt,
     // STRING on purpose — see the doc comment (LiteLLM's VideoObject contract).
     seconds: String(req.durationSec),
     size: req.size,
-    n: 1,
-    // The older generations shape + OpenAI-compatible image-style shims read
-    // these; the OpenAI Videos API ignores unknown fields.
-    duration: req.durationSec,
-    response_format: 'b64_json',
   };
-  if (req.reference) body.image_url = referenceDataUrl(req.reference);
-  const post = (url: string) => axios.post(url, body, {
+  // A reference on the OpenAI-Videos route rides as `image_url` — the
+  // convention Sora-compatible shims use (the official field is a multipart
+  // `input_reference`, which a JSON submit cannot carry). Absent = text-to-video.
+  if (req.reference) openAiBody.image_url = referenceDataUrl(req.reference);
+  const legacyBody: Record<string, unknown> = {
+    model: leg.model,
+    prompt: req.prompt,
+    size: req.size,
+    duration: req.durationSec,
+    n: 1,
+    response_format: 'b64_json',
+    ...(req.reference ? { image_url: referenceDataUrl(req.reference) } : {}),
+  };
+  const post = (url: string, body: Record<string, unknown>) => axios.post(url, body, {
     headers: { ...(leg.apiKey ? { Authorization: `Bearer ${leg.apiKey}` } : {}), 'Content-Type': 'application/json' },
     timeout: timeoutMs,
     maxContentLength: 2 * MAX_VIDEO_OUTPUT_BYTES,
@@ -876,13 +887,13 @@ async function customVideoLeg(leg: VideoLeg, req: LegRequest, timeoutMs: number)
   let submitUrl = openAiSubmit;
   let resp: any;
   try {
-    resp = await post(openAiSubmit);
+    resp = await post(openAiSubmit, openAiBody);
   } catch (err: any) {
     const status = err?.response?.status;
     if (status === 404 || status === 405) {
       submitUrl = legacySubmit;
       logger.info(`video-generate: ${leg.model} has no POST /videos route (HTTP ${status}) — retrying the /videos/generations shape`);
-      resp = await post(legacySubmit);
+      resp = await post(legacySubmit, legacyBody);
     } else {
       throw err;
     }
