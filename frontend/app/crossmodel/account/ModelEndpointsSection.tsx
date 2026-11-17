@@ -119,7 +119,7 @@ export function isDecisionModelReport(report: Pick<DetectedModelReport, 'results
 }
 
 /** The flags the admin may set by hand — each manual change is remembered in `manualFlags`. */
-type ManualFlag = 'vision' | 'image' | 'matryoshka' | 'calibrated' | 'thinking' | 'decision' | 'maxStateChars' | 'maxTools' | 'reasoningEffort' | 'providerClass' | 'kind' | 'contextWindow' | 'usdPerMTokIn' | 'usdPerMTokOut' | 'unservable' | 'imageTimeoutMs';
+type ManualFlag = 'vision' | 'image' | 'video' | 'matryoshka' | 'calibrated' | 'thinking' | 'decision' | 'maxStateChars' | 'maxTools' | 'reasoningEffort' | 'providerClass' | 'kind' | 'contextWindow' | 'usdPerMTokIn' | 'usdPerMTokOut' | 'unservable' | 'imageTimeoutMs' | 'videoTimeoutMs' | 'animate';
 
 /** A non-negative USD/M price from an input (blank / garbage / negative → unset). */
 function priceOrUndefined(raw: string): number | undefined {
@@ -184,7 +184,7 @@ function completionAuthNote(r: EndpointTestResult): string {
 
 // ── Pure presentational pieces (rendered by the layout test with react-dom/server) ──
 
-export interface ModelChip { key: string; label: string; on: boolean; flip: () => void; title: string; manual?: boolean }
+export interface ModelChip { key: string; label: string; on: boolean; flip: () => void; title: string; manual?: boolean; disabled?: boolean }
 
 /** The flag chips of one model row — a wrapping line, never nowrap. */
 export function ModelFlagChips({ chips }: { chips: ModelChip[] }) {
@@ -195,8 +195,10 @@ export function ModelFlagChips({ chips }: { chips: ModelChip[] }) {
           key={chip.key}
           type="button"
           onClick={chip.flip}
+          disabled={chip.disabled}
           className={cn(
             'rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors',
+            chip.disabled && 'opacity-40 cursor-not-allowed',
             chip.on
               ? 'border-brand-accent bg-brand-accent/10 text-brand-text'
               : 'text-muted-foreground hover:border-muted-foreground/50',
@@ -493,6 +495,12 @@ export function ModelEndpointsSection() {
   // Every hand toggle is remembered in `manualFlags` so Detect capabilities never overwrites it.
   const toggleFlag = (idx: number, flag: 'vision' | 'image' | 'video' | 'matryoshka' | 'calibrated') =>
     patchModel(idx, m => withManualFlag({ ...m, [flag]: !m[flag] }, flag));
+
+  // 'animate' chip (2026-11-16): the [video] model also turns a reference
+  // STILL into video (the still is the first frame). Admin assertion, never
+  // touched by detection — a wrong flag fails every reference call on this leg.
+  const toggleAnimate = (idx: number) =>
+    patchModel(idx, m => withManualFlag({ ...m, animate: m.animate === true ? undefined : true }, 'animate'));
 
   // 'no-think' chip: thinking 'off' ⇄ unset (the server default).
   const toggleThinking = (idx: number) =>
