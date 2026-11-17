@@ -93,8 +93,10 @@ export function extractDatePortion(raw?: string): string {
 export function labelAgeDays(label: string, now: Date = new Date()): number | null {
   const s = extractDatePortion(label);
   if (!s) return null;
-  const dayStart = (offsetDays: number) =>
-    new Date(now.getFullYear(), now.getMonth(), now.getDate() - offsetDays);
+  // Count calendar days, not elapsed milliseconds: a DST transition inside the
+  // span would otherwise add/subtract an hour and yield e.g. 22.04 days.
+  const dayIndex = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  const daysSince = (d: Date) => (dayIndex(now) - dayIndex(d)) / 86_400_000;
   if (TODAY_WORDS_RE.test(s)) return 0;
   if (YESTERDAY_RE.test(s)) return 1;
   const rel = RELATIVE_AGE_RE.exec(s);
@@ -111,7 +113,7 @@ export function labelAgeDays(label: string, now: Date = new Date()): number | nu
     if (month === undefined || day < 1 || day > 31) return null;
     let year = mf[3] ? parseInt(mf[3], 10) : now.getFullYear();
     if (!mf[3] && new Date(year, month, day).getTime() - now.getTime() > 30 * 86_400_000) year -= 1;
-    return (dayStart(0).getTime() - new Date(year, month, day).getTime()) / 86_400_000;
+    return daysSince(new Date(year, month, day));
   }
   const df = DAY_FIRST_RE.exec(s);
   if (df) {
@@ -120,14 +122,13 @@ export function labelAgeDays(label: string, now: Date = new Date()): number | nu
     if (month === undefined || day < 1 || day > 31) return null;
     let year = df[3] ? parseInt(df[3], 10) : now.getFullYear();
     if (!df[3] && new Date(year, month, day).getTime() - now.getTime() > 30 * 86_400_000) year -= 1;
-    return (dayStart(0).getTime() - new Date(year, month, day).getTime()) / 86_400_000;
+    return daysSince(new Date(year, month, day));
   }
   const iso = ISO_DATE_RE.exec(s);
   if (iso) {
-    return (
-      dayStart(0).getTime() -
-      new Date(parseInt(iso[1], 10), parseInt(iso[2], 10) - 1, parseInt(iso[3], 10)).getTime()
-    ) / 86_400_000;
+    return daysSince(
+      new Date(parseInt(iso[1], 10), parseInt(iso[2], 10) - 1, parseInt(iso[3], 10))
+    );
   }
   return null;
 }
