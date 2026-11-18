@@ -2729,7 +2729,7 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
       mockPrisma.crossModelMessage.create.mockImplementation(async () => ({}));
     }
   };
-  const OWNER = { ...BASE, message: 'what is going on with the speed mission', mode: 'thinking' as const, userId: 'u1', sessionId: null };
+  const OWNER = { ...BASE, message: 'what is going on with the speed mission and what should I do next about it', mode: 'thinking' as const, userId: 'u1', sessionId: null };
 
   it('an empty OWNER turn after tool work (incl. update_supervisor_state) is retried once with the evidence; the recovered answer is delivered and no re-wake is enqueued', async () => {
     await withSupervisorChat(async () => {
@@ -2791,7 +2791,7 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
       await waitFor(() => mockEnqueueDirectWake.mock.calls.length > 0);
       const wake = mockEnqueueDirectWake.mock.calls[0][0];
       expect(wake.targetChatId).toBe('chat-owner-empty-b');
-      expect(wake.prompt).toContain('[OWNER ASK UNANSWERED] The owner asked "what is going on with the speed mission" (msg row-user');
+      expect(wake.prompt).toContain('[OWNER ASK UNANSWERED] The owner asked "what is going on with the speed mission and what should I do next about it" (msg row-user');
       expect(wake.meta).toMatchObject({ kind: 'owner_ask_unanswered', reason: 'empty' });
     });
   });
@@ -3334,6 +3334,12 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
       const drafts: string[] = [];
       process.env.SUPERVISOR_CHECKER_SKIP_DISABLED = '1';
       process.env.ANSWER_FIRST_DISABLED = '1';
+      // The default chat-context mock plans on 'the question' (12 chars), which
+      // the short-ask lane (2026-11-18) routes to single_thinking — no checker,
+      // no reconcile. These tests pin the L2 checker+reconcile path, so the
+      // planned query must clear BOTH lanes: >40 chars AND not a question-word
+      // opener (SIMPLE_OPENER captures any "what/who/how…" lead at ≤160 chars).
+      (buildChatQueryContext as jest.Mock).mockResolvedValue({ queryMessage: 'digby, walk me through the speed mission status and what to do next', systemContext: '', conversationHistory: [], projectId: null });
       workerMock.mockReset();
       workerMock.mockImplementation(async (i: any) => {
         if (String(i.userMessage).includes('YOUR DRAFT ANSWER')) {
@@ -3358,6 +3364,13 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
         delete process.env.ANSWER_FIRST_DISABLED;
         workerMock.mockReset();
         workerMock.mockImplementation(async () => ({ finalText: '' }));
+        // Restore the file-wide default chat-context mock (the factory impl).
+        (buildChatQueryContext as jest.Mock).mockReset().mockImplementation(async () => ({
+          queryMessage: 'the question',
+          systemContext: '',
+          conversationHistory: [{ role: 'user', content: 'earlier' }],
+          projectId: null,
+        }));
       }
       return drafts;
     };

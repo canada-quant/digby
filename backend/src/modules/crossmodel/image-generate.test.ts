@@ -1449,6 +1449,41 @@ describe('521417cc — a custom [edits] endpoint takes the native /images/edits 
     expect(mockedPost.mock.calls[0][0]).toBe('http://100.64.0.1:4001/v1/images/edits');
   });
 
+  // Owner ask 2026-11-18: MULTIPLE references anchor ONE render. Every one
+  // rides the native edit route as an `image[]` part (the OpenAI array form,
+  // verified live against the gateway 2026-11-18); the result states the count.
+  it('MULTI-REFERENCE: 3 references on a [edits] model ride as three image[] parts, referenceCount 3, referenceMode native', async () => {
+    setEnv({});
+    mockGetModelRoleOverrides.mockResolvedValue({ image_generate: 'my-comfy:sdxl' });
+    mockResolveRegistryModel.mockResolvedValue({ ...REG_IMAGE, edits: true });
+    mockedPost.mockResolvedValueOnce(b64);
+    const refs = [png(32, 32), png(48, 48), png(64, 64)].map((bytes, i) => ({ bytes, mimeType: 'image/png' as const, name: `ref${i}.png` }));
+    const img = await generateImage({ prompt: 'The same woman from all three photos, crouching', references: refs });
+    expect(mockedPost.mock.calls[0][0]).toBe('http://10.0.0.5:8188/v1/images/edits');
+    const [, body] = mockedPost.mock.calls[0];
+    const wire = body.getBuffer().toString('binary');
+    // EVERY reference rides — three `image[]` parts, each with its own bytes.
+    expect((wire.match(/name="image\[\]"/g) || []).length).toBe(3);
+    for (const r of refs) expect(body.getBuffer().includes(r.bytes)).toBe(true);
+    expect(wire).not.toContain('name="image"'); // never the singular field when multi
+    expect(mockDescribe).not.toHaveBeenCalled();
+    expect(img).toMatchObject({ referenceMode: 'native', referenceCount: 3 });
+  });
+
+  it('MULTI-REFERENCE on a TEXT-ONLY model: falls back to describing the FIRST reference only, and says so', async () => {
+    setEnv({});
+    mockGetModelRoleOverrides.mockResolvedValue({ image_generate: 'my-comfy:sdxl' });
+    mockResolveRegistryModel.mockResolvedValue(REG_IMAGE); // no edits flag
+    mockDescribe.mockResolvedValue('A wooden fishing boat moored at a pier.');
+    mockedPost.mockResolvedValueOnce(b64);
+    const refs = [png(32, 32), png(48, 48)].map(bytes => ({ bytes, mimeType: 'image/png' as const }));
+    const img = await generateImage({ prompt: 'x', references: refs });
+    expect(mockedPost.mock.calls[0][0]).toBe('http://10.0.0.5:8188/v1/images/generations');
+    expect(mockDescribe).toHaveBeenCalledTimes(1); // the FIRST only — the rest are dropped
+    expect(img.referenceMode).toBe('described');
+    expect(img.referenceCount).toBeUndefined();
+  });
+
   it('UNFLAGGED (absent): keeps the pre-521417cc shape byte-identically — /images/generations, no image input, the reference DESCRIBED', async () => {
     setEnv({});
     mockGetModelRoleOverrides.mockResolvedValue({ image_generate: 'my-comfy:sdxl' });

@@ -2984,6 +2984,16 @@ export class CrossModelController {
         if (!chatId) return res.status(400).json({ error: 'chatId must be one of your own chats' });
       }
 
+      // Owner ask 2026-11-18: `referenceUploadIds` (plural) anchors ONE render
+      // on SEVERAL photos — same resolution, same per-id errors, native edit
+      // route carries every one as `image[]`. Wins over the singular fields.
+      let multiRefs: import('./tool-executor').ImageReference[] | undefined;
+      if (Array.isArray(body.referenceUploadIds) && body.referenceUploadIds.length) {
+        const multi = await te.resolveImageReferences(userId, { referenceUploadIds: body.referenceUploadIds });
+        if (!multi.ok) return res.status(multi.status).json({ error: multi.message });
+        multiRefs = multi.references;
+      }
+
       const ref = await te.resolveImageReference(userId, { referenceFileId: body.referenceFileId, referenceUploadId: body.referenceUploadId });
       if (!ref.ok) return res.status(ref.status).json({ error: ref.message });
 
@@ -3003,7 +3013,7 @@ export class CrossModelController {
       let img: import('./image-generate').GeneratedImage;
       try {
         const { generateImage } = await import('./image-generate');
-        img = await generateImage({ prompt, aspect, style, polish, negativePrompt, reference: ref.reference });
+        img = await generateImage({ prompt, aspect, style, polish, negativePrompt, reference: ref.reference, ...(multiRefs ? { references: multiRefs } : {}) });
       } catch (error: any) {
         await slots.refund();
         const code = typeof error?.code === 'string' ? error.code : 'provider';
@@ -3051,6 +3061,7 @@ export class CrossModelController {
         provider: img.provider,
         referenceMode: img.referenceMode,
         editLegSource: img.editLegSource,
+        referenceCount: img.referenceCount,
         // 09a03aef: API consumers see the same substitution flag the tool path does.
         substitutedFor: img.substitutedFor,
         substitutionReason: img.substitutionReason,

@@ -999,6 +999,42 @@ export async function resolveImageReference(
   return { ok: true };
 }
 
+/**
+ * MULTI-REFERENCE resolution (owner ask 2026-11-18: "use all 3 original images
+ * in one generation"). Resolves EVERY id in `referenceUploadIds` through the
+ * exact same single-reference path (staging upload → durable chat upload →
+ * generated file), so each id gets the same precise per-id error if it fails.
+ * Capped at 4 (the edits multipart stays small and the prompt stays sane);
+ * duplicates are kept (the caller may genuinely want the same photo twice).
+ */
+export const MAX_IMAGE_REFERENCES = 4;
+
+export async function resolveImageReferences(
+  userId: string,
+  args: { referenceUploadIds?: unknown },
+): Promise<{ ok: true; references: ImageReference[] } | { ok: false; message: string; status: 400 | 404 }> {
+  const raw = args.referenceUploadIds;
+  const ids = Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map(v => v.trim()) : [];
+  if (!ids.length) {
+    return { ok: false, status: 400, message: 'referenceUploadIds must be a non-empty list of image ids (from list_chat_uploads / list_files).' };
+  }
+  if (ids.length > MAX_IMAGE_REFERENCES) {
+    return { ok: false, status: 400, message: `referenceUploadIds takes at most ${MAX_IMAGE_REFERENCES} images per render (got ${ids.length}) — pick the strongest anchors.` };
+  }
+  const references: ImageReference[] = [];
+  for (let i = 0; i < ids.length; i++) {
+    const r = await resolveImageReference(userId, { referenceUploadId: ids[i] });
+    if (!r.ok) {
+      return { ok: false, status: r.status, message: `referenceUploadIds[${i}] (${ids[i]}): ${r.message}` };
+    }
+    if (r.reference) references.push(r.reference);
+  }
+  if (!references.length) {
+    return { ok: false, status: 400, message: 'referenceUploadIds resolved to no usable image — every id must be an image.' };
+  }
+  return { ok: true, references };
+}
+
 export type ImageSlots =
   | { ok: true; refund: () => Promise<void> }
   | { ok: false; scope: 'chat_hourly' | 'user_daily'; cap: number; message: string };
@@ -1381,6 +1417,7 @@ export const TOOL_DEFINITIONS = [
           polish: { type: 'boolean', description: 'Let the provider expand/rewrite the prompt for richer detail (slower: tens of seconds). Default false.' },
           negativePrompt: { type: 'string', description: 'Things to avoid (≤500 chars). Supported by the DashScope models; ignored elsewhere.' },
           referenceUploadId: { type: 'string', description: 'Id of an uploaded image to edit or re-style: the uploadId of an attachment, or a chat upload id from list_chat_uploads / list_files. Both work.' },
+          referenceUploadIds: { type: 'array', items: { type: 'string' }, description: 'MULTIPLE uploaded images to anchor ONE render (max 4) — e.g. several photos of the same person so the render holds their identity from every angle. Every id must be an image (same id kinds as referenceUploadId). Wins over referenceUploadId when both are given.' },
           referenceFileId: { type: 'string', description: 'File id of an image generated earlier (from list_files / a previous generate_image result).' },
           chatId: { type: 'string', description: 'Optional. Ignored when this run already belongs to a chat (same rule as create_document).' },
         },
@@ -2319,6 +2356,15 @@ export class ToolCache {
           if (!parsed.ok) return parsed.message;
           const { prompt, aspect, style, polish, negativePrompt } = parsed.input;
 
+          // Owner ask 2026-11-18: `referenceUploadIds` (plural) anchors ONE
+          // render on SEVERAL photos. It wins over the singular fields when
+          // present; the singular path is untouched for every existing caller.
+          let multiRefs: ImageReference[] | undefined;
+          if (Array.isArray(args.referenceUploadIds) && args.referenceUploadIds.length) {
+            const multi = await resolveImageReferences(userId, { referenceUploadIds: args.referenceUploadIds });
+            if (!multi.ok) return multi.message;
+            multiRefs = multi.references;
+          }
           const ref = await resolveImageReference(userId, { referenceFileId: args.referenceFileId, referenceUploadId: args.referenceUploadId });
           if (!ref.ok) return ref.message;
 
@@ -2345,7 +2391,7 @@ export class ToolCache {
           // surfaces from drifting apart.
           const { generateImage, describeImageSubstitution } = await import('./image-generate');
           try {
-            img = await generateImage({ prompt, aspect, style, polish, negativePrompt, reference: ref.reference });
+            img = await generateImage({ prompt, aspect, style, polish, negativePrompt, reference: ref.reference, ...(multiRefs ? { references: multiRefs } : {}) });
           } catch (err: any) {
             await slots.refund();
             const code = typeof err?.code === 'string' ? err.code : 'provider';
@@ -2391,7 +2437,7 @@ export class ToolCache {
           });
           const dims = img.width && img.height ? `${img.width}×${img.height} ` : '';
           const refNote = img.referenceMode === 'native'
-            ? `; reference image used natively${img.provider === 'custom' ? ' via the model\'s own POST /images/edits route' : ''}${img.editLegSource === 'fallback' ? ' (on a same-key edit-capable fallback leg, not the seated model)' : ''}`
+            ? `; ${(img.referenceCount ?? 1) > 1 ? `all ${img.referenceCount} reference images` : 'reference image'} used natively${img.provider === 'custom' ? ' via the model\'s own POST /images/edits route' : ''}${img.editLegSource === 'fallback' ? ' (on a same-key edit-capable fallback leg, not the seated model)' : ''}`
             : img.referenceMode === 'described'
               ? '; the reference image was DESCRIBED by the Image reader seat and folded into the prompt (this model takes text only — flag the endpoint model [edits] if its backend serves POST /images/edits)'
               : '';

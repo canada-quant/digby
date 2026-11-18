@@ -6245,7 +6245,11 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       // A one-sentence lead answer ships immediately (2026-11-18, #67): the
       // full late-wait was pure latency on a trivial turn, and the reconcile
       // still lands into the persisted row when the draft arrives.
-      const finalizeWaitMs = isTrivialAnswer(raw)
+      // KILL-SWITCH CONTRACT (found by crosscheck-reconcile.test.ts): the
+      // fast path is part of the answer-first policy, so it must DIE with it —
+      // under ANSWER_FIRST_DISABLED=1 the old full wait is restored
+      // byte-for-byte (the suite pins exactly that), never a 0 ms wait.
+      const finalizeWaitMs = (answerFirst && isTrivialAnswer(raw))
         ? 0
         : finalizeDraftWaitMs({ answerFirst, plan, injectorWaited: firstInjectAt !== null, lateWaitMs: CROSS_CHECK_LATE_WAIT_MS, stakesBoundMs: STAKES_WAIT_MS });
       if (finalizeWaitMs > CROSS_CHECK_LATE_WAIT_MS && !draftsDelivered) send('progress', keyedProgress('double_checking_stakes', { waitMs: finalizeWaitMs }));

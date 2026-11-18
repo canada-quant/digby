@@ -99,6 +99,12 @@ export interface GenerateImageInput {
    *  (a DashScope edit model, or a custom registry model flagged [edits] — its
    *  own POST /images/edits); otherwise described by the Image reader. */
   reference?: { bytes: Buffer; mimeType: string; name?: string };
+  /** MULTIPLE reference images (owner ask 2026-11-18: anchor one render on
+   *  several photos of the same subject). Native ONLY — an edit-capable leg
+   *  receives every one as `image[]` multipart parts; a text-only leg falls
+   *  back to describing the FIRST (the others are dropped, and the result's
+   *  referenceMode says so). Never mixed with `reference`. */
+  references?: Array<{ bytes: Buffer; mimeType: string; name?: string }>;
   /** Pin exactly ONE leg (a built-in id or '<label>:<modelId>') — the admin probe. Empty = the seat chain. */
   spec?: string;
   /** Smallest size + prompt_extend off — the admin Test button. */
@@ -121,6 +127,11 @@ export interface GeneratedImage {
   referenceMode: ReferenceMode;
   /** Native edits only: 'seat' when the serving leg was in the seat chain, 'fallback' when it joined via IMAGE_EDIT_FALLBACK_CHAIN. */
   editLegSource?: EditLegSource;
+  /** How many reference images the serving leg actually received (owner ask
+   *  2026-11-18). 1 for the single-reference path, N for the multi `image[]`
+   *  path, absent/0 when no reference rode the request. The tool result and
+   *  the REST response surface it so the caller can state the count. */
+  referenceCount?: number;
   /**
    * Ticket 09a03aef (2026-10-24): when the SERVING leg is not the SEAT's
    * effective spec (specs[0] — never runLegs[0]: the edit path narrows the
@@ -655,6 +666,10 @@ interface LegRequest {
   negativePrompt?: string;
   /** Present ONLY for edit-capable DashScope legs (referenceMode 'native'). */
   reference?: { bytes: Buffer; mimeType: string };
+  /** MULTIPLE references (owner ask 2026-11-18) — every one rides the native
+   *  edit route as `image[]` parts. Present only when referenceMode is
+   *  'native' AND more than one reference was supplied. */
+  references?: Array<{ bytes: Buffer; mimeType: string }>;
   /** Absolute wall-clock deadline of the whole generateImage call — every attempt AND the URL download are clamped to it. */
   deadline: number;
 }
@@ -726,7 +741,17 @@ async function openaiImagesEditLeg(leg: ImageLeg, req: LegRequest, size: string,
   const FormData = require('form-data');
   const reference = req.reference!;
   const form = new FormData();
-  form.append('image', reference.bytes, { filename: referenceFilename(reference.mimeType), contentType: reference.mimeType });
+  // Multi-reference (owner ask 2026-11-18): >1 reference rides as `image[]`
+  // parts (the OpenAI-documented array form — verified live against the
+  // gateway 2026-11-18, HTTP 200); a single reference keeps the exact `image`
+  // field the single-reference path has always sent, byte-identically.
+  if (req.references && req.references.length > 1) {
+    for (const r of req.references) {
+      form.append('image[]', r.bytes, { filename: referenceFilename(r.mimeType), contentType: r.mimeType });
+    }
+  } else {
+    form.append('image', reference.bytes, { filename: referenceFilename(reference.mimeType), contentType: reference.mimeType });
+  }
   form.append('model', leg.model);
   form.append('prompt', req.prompt);
   form.append('size', size);
@@ -1150,7 +1175,15 @@ export async function generateImage(input: GenerateImageInput): Promise<Generate
   let promptText = buildPrompt(prompt, input.style);
   /** Specs that joined ONLY through IMAGE_EDIT_FALLBACK_CHAIN — the result stamps editLegSource 'fallback' when one serves. */
   const fallbackSpecs = new Set<string>();
-  if (input.reference?.bytes?.length) {
+  // Owner ask 2026-11-18: `references` (plural) normalizes INTO the single
+  // reference the mode logic already understands — refs[0] drives the
+  // described fallback, and the FULL list rides the native edit route.
+  const allRefs = input.references?.length
+    ? input.references
+    : input.reference?.bytes?.length
+      ? [input.reference]
+      : [];
+  if (allRefs.length) {
     const editLegs = legs.filter(l => l.edits);
     const seatHasEditLeg = editLegs.length > 0;
     // Same-key edit-capable fallbacks (never for a pinned spec): a 429 or a
@@ -1171,7 +1204,7 @@ export async function generateImage(input: GenerateImageInput): Promise<Generate
       runLegs = editLegs;
       referenceMode = 'native';
     } else {
-      const description = await describeReference(input.reference);
+      const description = await describeReference(allRefs[0]);
       promptText += `\nReference image (described by the Image reader — this model takes text only): ${description}`;
       referenceMode = 'described';
     }
@@ -1189,7 +1222,14 @@ export async function generateImage(input: GenerateImageInput): Promise<Generate
     polish: input.polish === true,
     probe: input.probe === true,
     negativePrompt: input.negativePrompt,
-    ...(referenceMode === 'native' ? { reference: { bytes: input.reference!.bytes, mimeType: input.reference!.mimeType } } : {}),
+    ...(referenceMode === 'native'
+      ? {
+          reference: { bytes: allRefs[0].bytes, mimeType: allRefs[0].mimeType },
+          // Multi-reference rides ONLY the native path (owner ask 2026-11-18):
+          // every reference beyond the first goes as an `image[]` part.
+          ...(allRefs.length > 1 ? { references: allRefs.map(r => ({ bytes: r.bytes, mimeType: r.mimeType })) } : {}),
+        }
+      : {}),
     deadline,
   };
 
@@ -1228,6 +1268,7 @@ export async function generateImage(input: GenerateImageInput): Promise<Generate
       return {
         ...out, model: leg.model, provider: leg.provider, spec: leg.spec, latencyMs: Date.now() - t0, referenceMode,
         ...(referenceMode === 'native' ? { editLegSource: (fallbackSpecs.has(leg.spec) ? 'fallback' : 'seat') as EditLegSource } : {}),
+        ...(referenceMode === 'native' ? { referenceCount: allRefs.length } : {}),
         ...(seatSpec && seatSpecReason && leg.spec !== seatSpec
           ? { substitutedFor: seatSpec, substitutionReason: seatSpecReason }
           : {}),

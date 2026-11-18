@@ -629,6 +629,53 @@ describe('generate_image — reference resolution', () => {
     expect(await tc.getOrExecute('generate_image', { prompt: 'restyle this', referenceFileId: 'ref-doc' })).toMatch(/^File report\.pdf is a pdf, not an image/);
     expect(mockGenerateImage).not.toHaveBeenCalled();
   });
+
+  // Owner ask 2026-11-18: referenceUploadIds (plural) — anchor ONE render on
+  // SEVERAL photos. Every id resolves through the SAME single-reference path,
+  // so per-id errors stay precise; the render carries the full list.
+  it('MULTI: two chat-upload ids resolve to ONE render carrying BOTH references (native list, order kept)', async () => {
+    const tc = new ToolCache('u1', RUN_CHAT);
+    mockLoadAttachment.mockResolvedValue(null);
+    // Two durable chat uploads: row read + data read per id, in order.
+    mockPrisma.chatFile.findUnique
+      .mockResolvedValueOnce({ id: 'cf-a', chatId: RUN_CHAT, userId: 'u1', filename: 'front.png', mimeType: 'image/png', sizeBytes: PNG.length })
+      .mockResolvedValueOnce({ data: new Uint8Array(PNG) })
+      .mockResolvedValueOnce({ id: 'cf-b', chatId: RUN_CHAT, userId: 'u1', filename: 'side.png', mimeType: 'image/png', sizeBytes: PNG.length })
+      .mockResolvedValueOnce({ data: new Uint8Array(PNG) });
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'the same woman from all three photos', referenceUploadIds: ['cf-a', 'cf-b'] });
+    expect(out).toContain('File id: file-1');
+    expect(mockGenerateImage).toHaveBeenCalledTimes(1);
+    const call = mockGenerateImage.mock.calls[0][0];
+    expect(call.references).toHaveLength(2);
+    expect(call.references[0]).toMatchObject({ mimeType: 'image/png', name: 'front.png' });
+    expect(call.references[1]).toMatchObject({ mimeType: 'image/png', name: 'side.png' });
+    // Only the plural was given, so the singular field is legitimately absent —
+    // the service normalizes refs[0] into the head internally.
+    expect(call.reference).toBeUndefined();
+  });
+
+  it('MULTI: more than 4 ids is refused BEFORE any resolution or provider call, naming the cap', async () => {
+    const tc = new ToolCache('u1', RUN_CHAT);
+    const out = await tc.getOrExecute('generate_image', { prompt: 'the same woman from every photo', referenceUploadIds: ['a', 'b', 'c', 'd', 'e'] });
+    expect(out).toMatch(/referenceUploadIds takes at most 4 images per render \(got 5\)/);
+    expect(mockLoadAttachment).not.toHaveBeenCalled();
+    expect(mockGenerateImage).not.toHaveBeenCalled();
+    expect(mockRedis.incr).not.toHaveBeenCalled();
+  });
+
+  it('MULTI: a bad SECOND id fails with its index and id named, and the first id is not silently dropped', async () => {
+    const tc = new ToolCache('u1', RUN_CHAT);
+    mockLoadAttachment.mockResolvedValue(null);
+    mockPrisma.chatFile.findUnique
+      .mockResolvedValueOnce({ id: 'cf-ok', chatId: RUN_CHAT, userId: 'u1', filename: 'good.png', mimeType: 'image/png', sizeBytes: PNG.length })
+      .mockResolvedValueOnce({ data: new Uint8Array(PNG) })
+      .mockResolvedValueOnce(null) // second id: not a staging blob…
+      .mockResolvedValueOnce(null); // …nor a durable chat upload
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'the same woman from every photo', referenceUploadIds: ['cf-ok', 'cf-missing'] });
+    expect(out).toMatch(/^referenceUploadIds\[1\] \(cf-missing\): No attachment or chat upload with id cf-missing/);
+    expect(mockGenerateImage).not.toHaveBeenCalled();
+    expect(mockRedis.incr).not.toHaveBeenCalled();
+  });
 });
 
 describe('storeGeneratedImage / inlineGeneratedPath (shared with the REST mirror)', () => {
