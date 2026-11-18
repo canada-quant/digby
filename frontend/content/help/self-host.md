@@ -1312,6 +1312,36 @@ empty revision means the running image predates this stamp (rebuild) or was
 built without `DEPLOY_SHA` (re-run the command above). The auto-updater below
 sets it for you on every update.
 
+### Rolling back an update
+
+```bash
+# 1. find the revision you were on (the health endpoint above, or the image label)
+git log --oneline -5
+# 2. pin the checkout to it and rebuild from that tree
+git checkout <previous-sha>
+DEPLOY_SHA=$(git rev-parse HEAD) docker compose -f docker-compose.selfhost.yml up -d --build
+```
+
+Published-image installs roll back by changing the tag in `.env` and re-running
+the deploy (see *Pinning a release* above).
+
+**The schema does not roll back.** Prisma migrations are forward-only: the
+`migrate` service applies them on the way up and there are no down migrations,
+so an older image runs against a NEWER schema. That is safe for additive
+migrations (the normal case) and breaks when the newer release renamed or
+dropped a column the old code still reads — in that case restore the database
+dump taken before the update (see *Backup*), then start the older image.
+
+Check what the running stack reports after a rollback:
+
+```bash
+curl -s http://localhost:8080/api/health | grep -o '"revision":"[^"]*"'
+docker compose -f docker-compose.selfhost.yml ps
+```
+
+Both should show the older revision and healthy services; if a service is
+unhealthy, `docker logs <container>` names the failing step.
+
 ### Auto-updates (recommended for always-on servers)
 
 A systemd timer pulls `main`, rebuilds, and restarts the stack every 10

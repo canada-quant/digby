@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-18T05:50:26.058Z",
+  "generatedAt": "2026-11-18T17:02:23.115Z",
   "docs": [
     {
       "slug": "self-host",
@@ -173,6 +173,11 @@
           "depth": 3,
           "text": "Checking which revision an instance runs",
           "id": "checking-which-revision-an-instance-runs"
+        },
+        {
+          "depth": 3,
+          "text": "Rolling back an update",
+          "id": "rolling-back-an-update"
         },
         {
           "depth": 3,
