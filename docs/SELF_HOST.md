@@ -736,6 +736,33 @@ docker compose -f docker-compose.selfhost.yml up -d --build
 Cookies are already non-Secure by default here (`COOKIE_SECURE=false`), so
 plain-http LAN login works.
 
+## Login throttling (why a user sees 429)
+
+Three layers, all keyed per account or per IP, so an operator needs to know
+which one fired:
+
+| Layer | Limit | Storage | Clears |
+|---|---|---|---|
+| Per-IP request limit | 20 attempts / 15 min per address | Redis (`rl:auth:`) | with the window |
+| Per-account lockout | 10 failures / 15 min, checked **before** the password is compared | Redis (`login:fail:<sha256(email)>`) | on a successful sign-in, or when the window expires |
+| Exponential cooldown | after 4 failures each retry waits 2^(n-4) s (max 60) | Redis (`login:cool:<…>`) | when the cooldown expires |
+
+The responses differ, and that is deliberate:
+
+- **cooldown** → `429 Too many failed login attempts. Try again in N seconds.`
+- **lockout** → `429 Too many failed login attempts for this account. Try again in 15 minutes.`
+- **per-IP** → `429 Too many authentication attempts. Please try again in 15 minutes.`
+
+A user locked out by their own typos waits it out, or an admin resets their
+password. To clear it immediately:
+
+```bash
+docker exec digby-redis redis-cli --scan --pattern 'login:*' | xargs -r docker exec -i digby-redis redis-cli DEL
+```
+
+All three fail **open** on a Redis outage: a login is never blocked because the
+counter could not be read.
+
 ## TLS with a real domain
 
 Caddy can terminate TLS automatically (Let's Encrypt):
