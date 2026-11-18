@@ -21,11 +21,12 @@
 #       proxy, a CDN, a load balancer), put the HSTS header THERE — the
 #       terminator is the only party that can promise "never plain HTTP to
 #       this origin again":
-#            header Strict-Transport-Security "max-age=31536000; includeSubDomains"
-#       The container's own header below uses the REPLACE form (">"), so an
-#       upstream-set HSTS value wins here and exactly one HSTS header reaches
-#       the browser either way — no need to edit this file when a terminator
-#       sits in front.
+#            header >Strict-Transport-Security "max-age=31536000; includeSubDomains"
+#       Use the REPLACE form (">") at the terminator TOO: this container's
+#       own header below is also ">"-form, and outer-">" + inner-">" is the
+#       only combination that yields exactly one HSTS line (the terminator's
+#       value wins). A bare (append) header at the terminator would stack a
+#       second line on every response.
 #       (done for digby.cql.ca at the host-level Caddy on 2026-11-17.)
 #   5. Rebuild the frontend (NEXT_PUBLIC_API_URL is baked at build time):
 #        docker compose -f docker-compose.selfhost.yml up -d --build
