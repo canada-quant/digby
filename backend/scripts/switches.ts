@@ -89,7 +89,14 @@ function main(argv: string[]): number {
   const today = todayIso();
   const scan = scanRepo();
   if (cmd === 'check') {
-    const v = switchRegistryViolations(scan, today);
+    // The forwarding check asks "does prod's compose deliver this switch?".
+    // docker-compose.app.yml is the CLOUD compose and is absent from the
+    // public/self-host tree, where every switch would otherwise read as
+    // not_forwarded (568 false violations). Skip that class when the file is
+    // missing and say so, instead of drowning the real findings.
+    const composeAvailable = fs.existsSync(path.join(repoRoot(), 'docker-compose.app.yml'));
+    const v = switchRegistryViolations(scan, today).filter(x => composeAvailable || x.kind !== 'not_forwarded');
+    if (!composeAvailable) console.log('ℹ docker-compose.app.yml not in this checkout (self-host tree) — forwarding checks skipped.');
     for (const x of v) console.log(`✗ [${x.kind}] ${x.message}`);
     const stale = staleForwards(scan);
     if (stale.length) console.log(`⚠ docker-compose.app.yml still forwards ${stale.length} switch(es) no code reads (drop the lines): ${stale.join(', ')}`);
