@@ -742,10 +742,27 @@ Caddy can terminate TLS automatically (Let's Encrypt):
 
 1. Point DNS at the machine, open ports 80+443.
 2. Edit `deploy/selfhost/Caddyfile`: replace the `:8080` block header with your
-   domain (`digby.example.com {`).
+   domain (`digby.example.com {`). The file already ships HSTS
+   (`Strict-Transport-Security: max-age=31536000`) from inside the block —
+   once you are on TLS, browsers pin HTTPS automatically; nothing to add.
+   The header uses Caddy's replace form (`>`). If a TLS terminator sits in
+   FRONT of this Caddy, set HSTS there with the replace form too
+   (`header >Strict-Transport-Security "max-age=31536000; includeSubDomains"`)
+   — an outer `>` plus this inner `>` yields exactly one header (the
+   terminator's value wins); a bare `header` there would append a second.
 3. Publish 443 on the caddy service in `docker-compose.selfhost.yml`.
 4. `.env`: `SELFHOST_PUBLIC_URL=https://digby.example.com`, `COOKIE_SECURE=true`.
 5. `docker compose -f docker-compose.selfhost.yml up -d --build`.
+
+> **Upgrading an existing install?** If `install.sh` found an existing
+> `deploy/selfhost/Caddyfile`, it kept yours untouched, so HSTS (and any
+> other hardening added to the shipped file) does NOT reach installs that
+> kept their own file — add the same one line to your site block:
+> `header >Strict-Transport-Security "max-age=31536000"`.
+> (Do NOT hand-edit the file in a git-checkout install: the auto-updater
+> fast-forwards the tracked Caddyfile on update, and refuses to run at all
+> while the working tree is dirty. The `install.sh`-kept file is outside the
+> updater's reach and is the right place for local hardening.)
 
 ## Model providers
 
