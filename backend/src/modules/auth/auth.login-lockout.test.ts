@@ -44,6 +44,8 @@ jest.mock('../../config/env', () => ({
 }));
 
 const mockGet = jest.fn();
+const mockTtl = jest.fn();
+const mockSet = jest.fn();
 const mockDel = jest.fn();
 const mockExec = jest.fn();
 const mockMulti = {
@@ -55,6 +57,8 @@ jest.mock('../../config/redis', () => ({
   __esModule: true,
   default: {
     get: (...a: unknown[]) => mockGet(...a),
+    ttl: (...a: unknown[]) => mockTtl(...a),
+    set: (...a: unknown[]) => mockSet(...a),
     del: (...a: unknown[]) => mockDel(...a),
     multi: () => mockMulti,
   },
@@ -81,6 +85,8 @@ describe('login per-account lockout', () => {
     mockMulti.expire.mockReturnValue(mockMulti);
     mockExec.mockResolvedValue([]);
     mockGet.mockResolvedValue(null);
+    mockTtl.mockResolvedValue(-2); // no cooldown
+    mockSet.mockResolvedValue('OK');
     mockDel.mockResolvedValue(1);
     (prisma.user.findUnique as jest.Mock).mockResolvedValue(USER);
     (prisma.user.findFirst as jest.Mock).mockResolvedValue(null);
@@ -111,6 +117,25 @@ describe('login per-account lockout', () => {
 
     await authService.login({ email: 'paul@cql.ca', password: 'right' } as any);
     expect(mockDel).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a retry inside the exponential cooldown', async () => {
+    mockGet.mockResolvedValue('6');
+    mockTtl.mockResolvedValue(8);
+    (comparePassword as jest.Mock).mockResolvedValue(true);
+
+    await expect(authService.login({ email: 'paul@cql.ca', password: 'right' } as any))
+      .rejects.toMatchObject({ statusCode: 429 });
+    expect(comparePassword).not.toHaveBeenCalled();
+  });
+
+  it('starts a cooldown at the 4th failure, capped, without extending one', async () => {
+    (comparePassword as jest.Mock).mockResolvedValue(false);
+    mockExec.mockResolvedValue([4, 1]);
+    await expect(authService.login({ email: 'paul@cql.ca', password: 'bad' } as any))
+      .rejects.toMatchObject({ statusCode: 401 });
+
+    expect(mockSet).toHaveBeenCalledWith(expect.stringContaining('login:cool:'), '1', { EX: 1, NX: true });
   });
 
   it('fails OPEN when Redis cannot read the counter', async () => {
