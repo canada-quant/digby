@@ -22,6 +22,10 @@
 #       terminator is the only party that can promise "never plain HTTP to
 #       this origin again":
 #            header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+#       The container's own header below uses the REPLACE form (">"), so an
+#       upstream-set HSTS value wins here and exactly one HSTS header reaches
+#       the browser either way — no need to edit this file when a terminator
+#       sits in front.
 #       (done for digby.cql.ca at the host-level Caddy on 2026-11-17.)
 #   5. Rebuild the frontend (NEXT_PUBLIC_API_URL is baked at build time):
 #        docker compose -f docker-compose.selfhost.yml up -d --build
@@ -32,7 +36,14 @@
 	# deployment (a domain block here, or a TLS proxy in front) then pins
 	# HTTPS for a year. No includeSubDomains: a self-hoster may run other
 	# HTTP-only vhosts under the same parent domain.
-	header Strict-Transport-Security "max-age=31536000"
+	# REPLACE form (">"): the backend's helmet() also emits HSTS on secure
+	# requests (max-age=31536000; includeSubDomains by default) — ">" makes
+	# this entrypoint OWN the header: exactly one STS line reaches the
+	# browser, with this file's no-includeSubDomains value, instead of the
+	# two (or three, behind a front terminator) an appended header would
+	# stack. It also lets a front TLS terminator override the policy from
+	# upstream without touching this file.
+	header >Strict-Transport-Security "max-age=31536000"
 
 	# Digby Edge (Phase 3) relay — the relay path families MUST route before
 	# the /api/* catch-all: the edge's outbound WSS tunnel (long-lived upgrade),

@@ -742,10 +742,21 @@ Caddy can terminate TLS automatically (Let's Encrypt):
 
 1. Point DNS at the machine, open ports 80+443.
 2. Edit `deploy/selfhost/Caddyfile`: replace the `:8080` block header with your
-   domain (`digby.example.com {`).
+   domain (`digby.example.com {`). The file already ships HSTS
+   (`Strict-Transport-Security: max-age=31536000`) from inside the block —
+   once you are on TLS, browsers pin HTTPS automatically; nothing to add.
+   The header uses Caddy's replace form (`>`), so if a TLS terminator sits in
+   FRONT of this Caddy, set HSTS there and its value wins — still exactly one
+   header.
 3. Publish 443 on the caddy service in `docker-compose.selfhost.yml`.
 4. `.env`: `SELFHOST_PUBLIC_URL=https://digby.example.com`, `COOKIE_SECURE=true`.
 5. `docker compose -f docker-compose.selfhost.yml up -d --build`.
+
+> **Upgrading an existing install?** `install.sh` and `auto-update.sh` keep
+> your existing `deploy/selfhost/Caddyfile` untouched, so HSTS (and any other
+> hardening added to the shipped file) does NOT reach installs that already
+> have a Caddyfile. To pick it up, add the same one line to your site block:
+> `header >Strict-Transport-Security "max-age=31536000"`.
 
 ## Model providers
 
