@@ -20,6 +20,17 @@ import { evaluateTermsAcceptance, recordTermsAcceptance } from '../crossmodel/or
 
 const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+// Per-account login lockout (2026-11-17): 10 failures in 15 minutes, counted
+// in Redis so every replica sees the same window. See login() for the
+// per-IP-vs-per-account rationale and the fail-open policy.
+const LOGIN_FAIL_MAX = 10;
+const LOGIN_FAIL_WINDOW_SEC = 15 * 60;
+// Exponential cooldown BEFORE the hard lockout: after 4 failures each further
+// attempt must wait 2^(n-4) seconds (capped), so a fast automated loop pays a
+// growing cost instead of a flat 401 until the 10th try. See login().
+const LOGIN_COOL_START = 4;
+const LOGIN_COOL_MAX_SEC = 60;
+
 export interface ChangePasswordInput {
   currentPassword: string;
   newPassword: string;
@@ -269,6 +280,33 @@ export class AuthService {
     // Normalize email to lowercase
     const normalizedEmail = data.email.toLowerCase().trim();
 
+    // Per-ACCOUNT brute-force lockout (2026-11-17). The express-rate-limit gate
+    // in app.ts is per-IP (20/15 min), so a botnet gets 20 guesses per IP
+    // against one account. Count failures per account in Redis (shared across
+    // replicas), short window, fail OPEN on a Redis outage — a lockout that
+    // cannot read its counter must never lock a real user out.
+    const failKey = `login:fail:${createHash('sha256').update(normalizedEmail).digest('hex').slice(0, 32)}`;
+    const coolKey = `login:cool:${failKey.slice('login:fail:'.length)}`;
+    let failed = 0;
+    try {
+      failed = Number((await redisClient.get(failKey)) ?? 0) || 0;
+      // Exponential cooldown (after LOGIN_COOL_START failures): a retry inside
+      // the window is refused before any password work is done.
+      const cool = await redisClient.ttl(coolKey);
+      if (cool > 0) {
+        throw new AppError(429, `Too many failed login attempts. Try again in ${cool} seconds.`);
+      }
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      logger.warn(`login lockout: counter read failed (failing open): ${String(err).slice(0, 120)}`);
+    }
+    if (failed >= LOGIN_FAIL_MAX) {
+      throw new AppError(
+        429,
+        `Too many failed login attempts for this account. Try again in ${Math.round(LOGIN_FAIL_WINDOW_SEC / 60)} minutes.`
+      );
+    }
+
     // Find user (case-insensitive for legacy accounts with mixed-case emails)
     let user = await prisma.user.findUnique({
       where: { email: normalizedEmail },
@@ -288,8 +326,14 @@ export class AuthService {
     const isValidPassword = await comparePassword(data.password, user.password);
 
     if (!isValidPassword) {
+      await this.recordLoginFailure(failKey);
       throw new AppError(401, 'Invalid credentials');
     }
+
+    // A successful sign-in clears the account's failure window and cooldown.
+    try {
+      await redisClient.del([failKey, coolKey]);
+    } catch { /* fail open: the TTL expires the counter anyway */ }
 
     // Self-host first-admin bootstrap (2026-10-20): an already-registered
     // SELFHOST_ADMIN_EMAIL account is promoted at sign-in on a non-production
@@ -399,6 +443,28 @@ export class AuthService {
       accessToken,
       refreshToken: newRefreshToken,
     };
+  }
+
+  /**
+   * Increment an account's failed-login counter without resetting its window:
+   * INCR then set the TTL only when the key has none (NX), so the tenth failure
+   * in a burst cannot extend the lockout indefinitely. Fail open — a Redis
+   * outage degrades to per-IP limiting, never to a blocked login.
+   */
+  private async recordLoginFailure(key: string): Promise<void> {
+    try {
+      const res = await redisClient.multi().incr(key).expire(key, LOGIN_FAIL_WINDOW_SEC, 'NX').exec();
+      // `exec()` returns the command results in order: [incr, expire].
+      const count = Number(Array.isArray(res) ? res[0] : 0) || 0;
+      if (count >= LOGIN_COOL_START) {
+        const coolKey = `login:cool:${key.slice('login:fail:'.length)}`;
+        const ttl = Math.min(2 ** (count - LOGIN_COOL_START), LOGIN_COOL_MAX_SEC);
+        // NX: a later failure must not extend an active cooldown.
+        await redisClient.set(coolKey, '1', { EX: ttl, NX: true });
+      }
+    } catch (err) {
+      logger.warn(`login lockout: counter write failed (failing open): ${String(err).slice(0, 120)}`);
+    }
   }
 
   async logout(token: string) {
