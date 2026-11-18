@@ -195,7 +195,7 @@ services:
       - REDIS_URL=redis://redis:6379
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env — openssl rand -hex 32}
       - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env — openssl rand -hex 32}
-      - JWT_EXPIRES_IN=7d
+      - JWT_EXPIRES_IN=15m
       - JWT_REFRESH_EXPIRES_IN=7d
       # Public URL of THIS instance (what browsers use). CORS allowlist.
       - SELFHOST_PUBLIC_URL=${SELFHOST_PUBLIC_URL:-http://localhost:8080}
@@ -394,7 +394,7 @@ services:
       - REDIS_URL=redis://redis:6379
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env — openssl rand -hex 32}
       - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env — openssl rand -hex 32}
-      - JWT_EXPIRES_IN=7d
+      - JWT_EXPIRES_IN=15m
       - JWT_REFRESH_EXPIRES_IN=7d
       - NODE_OPTIONS=--max-old-space-size=512
     depends_on:
@@ -456,7 +456,7 @@ services:
       - REDIS_URL=redis://redis:6379
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env — openssl rand -hex 32}
       - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env — openssl rand -hex 32}
-      - JWT_EXPIRES_IN=7d
+      - JWT_EXPIRES_IN=15m
       - JWT_REFRESH_EXPIRES_IN=7d
       - SELFHOST_PUBLIC_URL=${SELFHOST_PUBLIC_URL:-http://localhost:8080}
       - FRONTEND_URL=${SELFHOST_PUBLIC_URL:-http://localhost:8080}
