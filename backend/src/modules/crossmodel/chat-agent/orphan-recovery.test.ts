@@ -578,6 +578,17 @@ describe('rule B — escalate ONCE when the recovery budget is spent', () => {
     expect(mockPrisma.crossModelMessage.update).not.toHaveBeenCalled();
   });
 
+  it('CHAT-2: a branch-copied trailing user row (metadata.branchedFrom) is fully silent — never auto-answered, never escalated', async () => {
+    mockPrisma.$queryRaw.mockResolvedValue([
+      orphanRow({ metadata: { branchedFrom: { chatId: 'c-src', messageId: 'm-src' } } }),
+    ]);
+    await sweepOrphanedChatTurns();
+    expect(mockStartDetachedChatRun).not.toHaveBeenCalled();
+    expect(mockEmitHookEventSafe).not.toHaveBeenCalled();
+    expect(mockPrisma.crossModelMessage.create).not.toHaveBeenCalled();
+    expect(mockPrisma.crossModelMessage.update).not.toHaveBeenCalled();
+  });
+
   it('LEGACY machine-origin rows (no clean-message stash, pre-bb2eca92) still escalate directly — never a lossy re-fire', async () => {
     mockPrisma.$queryRaw.mockResolvedValue([
       orphanRow({ id: 'm-sched', chatId: 'c-sched', metadata: { origin: 'schedule' } }),

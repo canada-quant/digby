@@ -41,7 +41,7 @@ import {
   ListChecks, CheckCheck, Play, Square, Activity,
   CheckCircle2, XCircle, AlertCircle, Globe, Mail, MailCheck, Send, Pencil, Check, X, Loader2, Brain, Zap,
   Copy, CopyCheck, Volume2, VolumeX, ThumbsDown, ThumbsUp, RotateCcw, CornerDownRight, Download, ExternalLink,
-  KeyRound, ShieldCheck, Clapperboard,
+  KeyRound, ShieldCheck, Clapperboard, RefreshCw, GitBranch,
 } from 'lucide-react';
 
 /**
@@ -2175,15 +2175,22 @@ let stopPlainReadAloud: (() => void) | null = null;
  * live here. Used by the unified plain transcript; page.tsx can adopt it in a
  * later pass (its own copy is untouched for now).
  */
-export function PlainMessageActions({ content, chatId, modelSet, messageId, isKid, timeLabel, alwaysVisible, onRetry, trailing }: {
+export function PlainMessageActions({ content, chatId, modelSet, messageId, isKid, timeLabel, alwaysVisible, onRetry, onRegenerate, onBranch, trailing }: {
   content: string;
   chatId: string;
   modelSet?: string;
   /** Digby Frontier (2026-10-06): the LATEST answer's row is always visible;
       older rows stay hover/focus-revealed on pointer devices. */
   alwaysVisible?: boolean;
-  /** RotateCcw — re-send the question this answer replied to. */
+  /** RotateCcw — re-send the question this answer replied to (a NEW turn at the
+      bottom). The view offers it only where Regenerate is not offered. */
   onRetry?: () => void;
+  /** CHAT-2 RefreshCw — Regenerate: re-run this (the latest) reply's turn and
+      REPLACE the reply. Undefined = not offered (older reply, member, busy…). */
+  onRegenerate?: () => void;
+  /** CHAT-2 GitBranch — Branch from here: a new chat holding the conversation
+      up to and including this reply. */
+  onBranch?: () => void;
   /** After a 1×16px divider: the transparency pill ("Checked by 2 models"). */
   trailing?: React.ReactNode;
   /** The message's send time (owner 2026-09-17): every stamp lives UNDERNEATH
@@ -2479,6 +2486,18 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
             : <><Volume2 className={ICON} strokeWidth={1.75} /><span className="sr-only">Read aloud</span></>
           }
         </button>
+        {onRegenerate && (
+          <button
+            onClick={onRegenerate}
+            className={iconBtn}
+            aria-label="Regenerate"
+            title="Regenerate — replace this reply with a new one"
+            data-msg-action="regenerate"
+          >
+            <RefreshCw className={ICON} strokeWidth={1.75} />
+            <span className="sr-only">Regenerate</span>
+          </button>
+        )}
         {onRetry && (
           <button
             onClick={onRetry}
@@ -2488,6 +2507,18 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
           >
             <RotateCcw className={ICON} strokeWidth={1.75} />
             <span className="sr-only">Retry</span>
+          </button>
+        )}
+        {onBranch && (
+          <button
+            onClick={onBranch}
+            className={iconBtn}
+            aria-label="Branch from here"
+            title="Branch from here — continue in a new chat"
+            data-msg-action="branch"
+          >
+            <GitBranch className={ICON} strokeWidth={1.75} />
+            <span className="sr-only">Branch from here</span>
           </button>
         )}
         {trailing && (
@@ -2582,6 +2613,91 @@ export function UserMessageCopyButton({ content }: { content: string }) {
         : <><Copy className="size-3.5" /><span className="sr-only">Copy</span></>
       }
     </button>
+  );
+}
+
+/**
+ * CHAT-2 user-message actions — Edit and resend (Pencil) and Branch from here
+ * (GitBranch) — beside the user's bubble, at its bottom-left
+ * (`absolute right-full bottom-0`; the bubble column is `relative`). The
+ * under-bubble line already carries the copy button, the timestamp and the
+ * vault button, so these sit in the free gutter to the bubble's left instead
+ * of crowding it. Touch: always visible; pointer: hover/focus-revealed (the
+ * audit 2026-09-15 idiom). Renders nothing when neither action is offered.
+ */
+export function UserMessageActions({ onEdit, onBranch }: { onEdit?: () => void; onBranch?: () => void }) {
+  if (!onEdit && !onBranch) return null;
+  const btn = 'inline-flex size-6 items-center justify-center rounded-md transition text-muted-foreground/70 hover:text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
+  return (
+    <div
+      data-user-msg-actions
+      className="absolute right-full bottom-0 mr-1 flex items-center gap-0.5 transition-opacity md:opacity-0 md:group-hover/msg:opacity-100 md:focus-within:opacity-100"
+    >
+      {onBranch && (
+        <button onClick={onBranch} className={btn} aria-label="Branch from here" title="Branch from here — continue in a new chat" data-msg-action="branch">
+          <GitBranch className="size-3.5" /><span className="sr-only">Branch from here</span>
+        </button>
+      )}
+      {onEdit && (
+        <button onClick={onEdit} className={btn} aria-label="Edit message" title="Edit and resend" data-msg-action="edit">
+          <Pencil className="size-3.5" /><span className="sr-only">Edit message</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * CHAT-2 Edit and resend — the inline editor that replaces the user's bubble.
+ * Submit (the button, or ⌘/Ctrl+Enter) hands the trimmed text to `onSubmit`;
+ * Cancel (or Escape) restores the bubble untouched. Submitting is disabled for
+ * an empty text and while `busy` (the request is in flight), so a double click
+ * cannot fire twice from here — the server's stale-token check is the backstop.
+ */
+export function UserMessageEditor({ initialContent, onSubmit, onCancel, busy }: {
+  initialContent: string;
+  onSubmit: (content: string) => void;
+  onCancel: () => void;
+  busy?: boolean;
+}) {
+  const [text, setText] = useState(initialContent);
+  const canSubmit = !busy && !!text.trim();
+  const submit = () => { if (canSubmit) onSubmit(text.trim()); };
+  return (
+    <div data-user-msg-editor className="w-full rounded-[20px] border border-line bg-bg-2 px-3 pt-2.5 pb-2 font-sans">
+      <textarea
+        autoFocus
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') { e.preventDefault(); onCancel(); return; }
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); }
+        }}
+        rows={Math.min(10, Math.max(2, text.split('\n').length))}
+        aria-label="Edit your message"
+        className="w-full resize-y bg-transparent text-sm text-ink outline-none [overflow-wrap:anywhere]"
+      />
+      <div className="mt-1.5 flex items-center justify-end gap-2">
+        <span className="mr-auto text-[11px] text-ink-3">Replies after this message will be replaced.</span>
+        <button
+          type="button"
+          onClick={onCancel}
+          className="text-[12px] px-3 py-1 rounded-full border border-border/70 text-foreground/80 hover:bg-muted"
+          data-editor-action="cancel"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={submit}
+          disabled={!canSubmit}
+          className="text-[12px] px-3 py-1 rounded-full bg-foreground text-background disabled:opacity-50"
+          data-editor-action="submit"
+        >
+          {busy ? 'Sending…' : 'Send'}
+        </button>
+      </div>
+    </div>
   );
 }
 

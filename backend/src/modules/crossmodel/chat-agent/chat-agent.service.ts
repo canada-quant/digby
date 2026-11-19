@@ -132,6 +132,7 @@ import { resolveTerminalStepOutcome } from './terminal-step-brief'; // ticket 09
 import { chatSessionRunKey, markGuestSessionRunLive, clearGuestSessionRunLive } from './guest-session-run';
 import { isRetiring, retiringSinceIso } from '../coding/retiring';
 import { clearRunEventMirror, chatRunMirrorTap, guestMirrorId } from './run-event-mirror';
+import { applyChatRerunTruncation, type ChatRerun } from './chat-rerun'; // CHAT-2 regenerate / edit-and-resend
 import { guestStreamAttachDisabled } from './stream-drops';
 import {
   claimChatLiveRun, refreshChatLiveRun, releaseChatLiveRun,
@@ -694,6 +695,24 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
   if (chatId && !(await claimChatLiveRun(chatId, { machineTriggered }))) {
     endLiveRun(key); // release the local slot — another PROCESS owns this chat
     return null;
+  }
+  // CHAT-2 rerun (regenerate / edit-and-resend): the transcript change happens
+  // HERE — after the claim is won, before anything of the run exists — so a
+  // refused send deletes nothing, a double click cannot run two turns (the
+  // loser's expectLastMessageId is stale), and the orphan sweeper's fail-closed
+  // busy probe never sees the half-truncated chat. A refusal releases both
+  // slots and reads as "did not start" (streamQuery answers with an error
+  // frame for a rerun — never the busy queue).
+  if (args.rerun) {
+    const applied = chatId && args.userId
+      ? await applyChatRerunTruncation({ chatId, userId: args.userId, rerun: args.rerun })
+      : ({ ok: false, reason: 'message_gone' } as const);
+    if (!applied.ok) {
+      endLiveRun(key);
+      if (chatId) await releaseChatLiveRun(chatId);
+      return null;
+    }
+    args = { ...args, recoveryForMessageId: args.rerun.userMessageId };
   }
   if (chatId) noteChatRunStarted(chatId); // build 2026-10-08 D-1: this chat's submitted delegation tasks are now worked
   if (chatId) {
@@ -2134,6 +2153,19 @@ export interface ChatAgentRunArgs {
    *     on the row survives untouched — this run never rewrites the user row.
    */
   recoveryForMessageId?: string;
+  /**
+   * CHAT-2 RERUN (regenerate / edit-and-resend — chat-agent/chat-rerun.ts):
+   * set ONLY by streamQuery from a token the message-actions routes minted
+   * (the composer's own stream entry point, so every send policy already ran).
+   * startDetachedChatRun applies the transcript change UNDER the run claim
+   * (applyChatRerunTruncation: the kept user row's later rows deleted, an
+   * edit's new text written onto it) and returns null — nothing changed —
+   * when the transcript moved since the token was minted. On success the run
+   * continues with recoveryForMessageId = rerun.userMessageId: the kept row is
+   * never re-persisted and is excluded from the history load (items 1-5 of the
+   * recovery contract above apply unchanged).
+   */
+  rerun?: ChatRerun;
   /**
    * DIG DEEPER escalation (compute policy, 2026-09-26): this run is the NEXT
    * rung on an earlier assistant message of the same chat — `ofMessageId` is

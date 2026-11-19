@@ -4662,6 +4662,9 @@ export default function CrossModelPage() {
               // guests, kids, coding sessions, supervisor chats or other
               // people's chats). The chatless fallback has no row to carry a pick.
               leadModelChatId: chatlessActive ? undefined : (signedInGhostChatId ?? undefined),
+              // CHAT-2: Regenerate / Edit and resend are owner-only — the same
+              // "viewer's own plain chat" rule (the server enforces it too).
+              ownChatId: chatlessActive ? undefined : (signedInGhostChatId ?? undefined),
               // Depth UX (2026-09-26; roster 2026-10-06 B-3): the wire mode + modeSource of a human send, the
               // research rung's quota (to the Dig-deeper chip) and the Dig-deeper switch — the pure seam
               // buildPlainDepthConfig (plain-session.ts): signed-in = Auto (Digby picks depth and models per

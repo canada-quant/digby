@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T10:02:41.122Z",
+  "generatedAt": "2026-11-19T11:09:09.365Z",
   "docs": [
     {
       "slug": "self-host",
@@ -803,6 +803,11 @@
           "depth": 3,
           "text": "Chat CRUD",
           "id": "chat-crud"
+        },
+        {
+          "depth": 3,
+          "text": "Regenerate, edit and branch",
+          "id": "regenerate-edit-and-branch"
         },
         {
           "depth": 3,

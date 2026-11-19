@@ -65,6 +65,9 @@
       "name": "instances"
     },
     {
+      "name": "message-actions"
+    },
+    {
       "name": "model-endpoints"
     },
     {
@@ -9531,6 +9534,135 @@
           }
         },
         "description": "A Digby / ChatGPT / Claude export file → new chats for the caller. Child\naccounts are refused: imported text never passed through their safety layer.\nChild sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/chats/{id}/messages/{messageId}/regenerate": {
+      "post": {
+        "summary": "Re-run the turn behind the chat's latest reply (owner-only; returns a stream token for GET /stream)",
+        "tags": [
+          "message-actions"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/chats/{id}/messages/{messageId}/edit": {
+      "post": {
+        "summary": "Replace one of your messages, drop everything after it and re-run (owner-only; returns a stream token for GET /stream)",
+        "tags": [
+          "message-actions"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/chats/{id}/messages/{messageId}/branch": {
+      "post": {
+        "summary": "Copy the transcript up to and including this message into a new chat you own",
+        "tags": [
+          "message-actions"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/crossmodel/canvases": {

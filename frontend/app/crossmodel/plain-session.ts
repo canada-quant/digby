@@ -774,6 +774,18 @@ export async function buildPlainStreamUrl(p: PlainSendParams): Promise<string> {
 }
 
 /**
+ * CHAT-2 regenerate / edit-and-resend: the composer's OWN stream endpoint, fed a
+ * token the message-actions route minted (GET /crossmodel/stream?streamToken=…,
+ * the same consume path a >1500-char message takes). The JWT rides the
+ * httpOnly cookie exactly as in buildPlainStreamUrl, so it is refreshed first.
+ */
+export async function buildPlainTokenStreamUrl(streamToken: string): Promise<string> {
+  await ensureFreshAuthCookie();
+  const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api';
+  return `${apiBase}/crossmodel/stream?${new URLSearchParams({ streamToken })}&_t=${Date.now()}`;
+}
+
+/**
  * Plain ATTACH url (P2 increment 2): subscribe to an already-running chat turn
  * — the same URL page.tsx's attachAgentRunIfLive opens. NO message params: the
  * unified endpoint serves the live run's buffered ring + future events. The

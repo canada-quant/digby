@@ -316,6 +316,23 @@ export interface ChatScheduleRow {
   projectedNextFirings: string[] | null;
 }
 
+/** CHAT-2 regenerate / edit: the single-use token for GET /crossmodel/stream?streamToken=… */
+export interface MessageRerunToken {
+  streamToken: string;
+  /** The user message the turn re-runs for (kept; an edit replaces its text). */
+  userMessageId: string;
+  kind: 'regenerate' | 'edit';
+}
+
+/** CHAT-2 branch: the new chat (owned by the caller). */
+export interface MessageBranchResult {
+  id: string;
+  title: string;
+  messageCount: number;
+  sourceChatId: string;
+  branchedFromMessageId: string;
+}
+
 export const crossModelApi = {
   // P4: 'auto' is accepted on create — the server never persists it (stores the
   // L2 'thinking' default); it only steers the first message's routing.
@@ -398,6 +415,37 @@ export const crossModelApi = {
    *  it when the chat's current folder chain already resolves a workspace. */
   convertToCoding: async (id: string, projectId?: string): Promise<CodingSession> => {
     const response = await apiClient.post(`/crossmodel/chats/${id}/coding`, projectId ? { projectId } : {});
+    return response.data.data;
+  },
+
+  /** CHAT-2 Regenerate: re-run the turn behind the chat's LATEST reply (owner-only;
+   *  409 while a turn runs). Changes nothing yet — returns a stream token the view
+   *  opens on GET /crossmodel/stream, the composer's own stream, where every send
+   *  policy applies; the old reply is replaced once that run claims the chat. */
+  regenerateMessage: async (chatId: string, messageId: string, opts?: { mode?: string; modeSource?: string }): Promise<MessageRerunToken> => {
+    const response = await apiClient.post(`/crossmodel/chats/${chatId}/messages/${messageId}/regenerate`, {
+      ...(opts?.mode ? { mode: opts.mode } : {}),
+      ...(opts?.modeSource ? { modeSource: opts.modeSource } : {}),
+    });
+    return response.data.data;
+  },
+
+  /** CHAT-2 Edit and resend: one of the owner's own messages gets `content`; every
+   *  message after it is removed and the turn re-runs — through the same stream token
+   *  flow as regenerateMessage. */
+  editMessage: async (chatId: string, messageId: string, content: string, opts?: { mode?: string; modeSource?: string }): Promise<MessageRerunToken> => {
+    const response = await apiClient.post(`/crossmodel/chats/${chatId}/messages/${messageId}/edit`, {
+      content,
+      ...(opts?.mode ? { mode: opts.mode } : {}),
+      ...(opts?.modeSource ? { modeSource: opts.modeSource } : {}),
+    });
+    return response.data.data;
+  },
+
+  /** CHAT-2 Branch from here: a NEW chat you own holding a copy of the messages up to
+   *  and including `messageId`. The source chat is never changed. */
+  branchFromMessage: async (chatId: string, messageId: string): Promise<MessageBranchResult> => {
+    const response = await apiClient.post(`/crossmodel/chats/${chatId}/messages/${messageId}/branch`);
     return response.data.data;
   },
 

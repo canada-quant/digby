@@ -222,6 +222,9 @@ SSE event types: `init`, `progress`, `model-response`, `chunk`, `followups`, `co
 | POST | `/crossmodel/chats/:id/messages` | Required | Add message (non-streaming) |
 | GET | `/crossmodel/chats/:id/export?format=md\|json` | Owner | Download one chat as Markdown or Digby JSON |
 | POST | `/crossmodel/chats/import` | Required (not child accounts) | Import a Digby, ChatGPT or Claude export file as new chats |
+| POST | `/crossmodel/chats/:id/messages/:messageId/regenerate` | Owner (not child accounts) | Re-run the turn behind the chat's latest reply |
+| POST | `/crossmodel/chats/:id/messages/:messageId/edit` | Owner (not child accounts) | Change one of your messages and re-run from it |
+| POST | `/crossmodel/chats/:id/messages/:messageId/branch` | Read access (not child accounts) | Copy the conversation up to a message into a new chat |
 
 #### Create Chat Request
 ```json
@@ -237,6 +240,38 @@ SSE event types: `init`, `progress`, `model-response`, `chunk`, `followups`, `co
 |-------|------|---------|-------------|
 | `page` | number | 1 | Page number |
 | `limit` | number | 20 | Results per page |
+
+### Regenerate, edit and branch
+
+In the app, hover a message (on a phone the buttons are always shown):
+
+- **Regenerate** (on the latest reply): Digby answers your last message again and the new reply
+  replaces the old one.
+- **Edit** (on your own messages): change the text and press **Send** (or Ctrl/⌘+Enter). Every
+  message after it is removed and Digby answers the edited message.
+- **Branch from here** (on any message): opens a new chat that holds a copy of the conversation up
+  to and including that message, titled "<chat title> (branch)". The original chat is not changed.
+
+Regenerate and Edit are for the chat's owner only. They wait while Digby is still answering or a
+message is queued. Branch works on any chat you can read, and the new chat is yours. None of the
+three appear in supervisor chats or coding sessions. Branch is not offered in a ghost chat (see
+Ghost mode).
+
+What is kept and what is removed: Regenerate and Edit remove only the messages after the message
+being answered, never anything earlier. Files you uploaded to the chat and documents Digby made stay
+on the chat. Feedback you gave on a removed reply is kept, no longer linked to that reply. Facts Digby
+already saved to memory from a removed reply are not taken back. A branch copies only the messages:
+it does not copy the chat's files, instructions, model choice, schedules, sharing or folder.
+
+API: `regenerate` and `edit` (body `{ "content": "…" }` for edit; optional `mode`) change nothing by
+themselves. They return `{ "streamToken": "…", "userMessageId": "…" }`, and you open
+`GET /crossmodel/stream?streamToken=…` to run the turn. The messages are replaced only once that run
+starts, so a refused run (for example a usage limit) leaves the chat as it was. Errors: `404` (no
+access), `403` (not the owner), `409` (a reply is still running, a message is queued, or the reply is
+no longer the latest), `400` (that message cannot be regenerated or edited, or the chat type does not
+support it). `branch` returns `201` with `{ "id", "title", "messageCount", "sourceChatId",
+"branchedFromMessageId" }`; its errors are `404` (no access), `400` (supervisor chat or coding
+session) and `409` (ghost chat).
 
 ### Chat export and import
 
