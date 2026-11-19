@@ -111,11 +111,6 @@
       "repository": "ghcr.io/canada-quant/digby-browser-service",
       "tag": "1.0.3",
       "digest": "sha256:705197a2feb9243bef1ca14d898cc73621bdf74f680c324a6240b123956ea2a8"
-    },
-    "adminer": {
-      "repository": "adminer",
-      "tag": "airgap-3a07decd833c",
-      "digest": "sha256:3a07decd833c2375ea749aa8018250c1db4859a78bd55354f797bfb591733233"
     }
   },
   "_runtimePullNote": "The coding runner image (CODING_RUNNER_IMAGE, default node:20 — backend/src/modules/crossmodel/coding/container.service.ts) is NOT in this lock because the running stack never pulls it; the FIRST CODING SESSION does. An air-gapped install must also carry it or set CODING_RUNNER_IMAGE to a loaded ref. Tracked as an open air-gap gap; see deploy/airgap/README.md."

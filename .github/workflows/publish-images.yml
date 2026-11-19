@@ -212,7 +212,7 @@ jobs:
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
 
-  # ── the optional-profile images ───────────────────────────────────────────
+  # ── the optional-profile images, and the Digby-built infrastructure ────────
   # Each of these is a `build:` block in docker-compose.selfhost.yml. They are
   # optional to run, but publishing them is what lets a source-free install
   # enable `--profile mcp` and `--profile browser` at all: without an image, a
@@ -234,6 +234,13 @@ jobs:
           - { name: digby-mcp,       context: digby-mcp }
           - { name: mcp-gateway,     context: mcp-gateway }
           - { name: browser-service, context: browser-service }
+          # Digby-built infrastructure (docker/images/*) — replaces the
+          # third-party postgres/redis/caddy/socket-proxy/STT images.
+          - { name: postgres,            context: docker/images/postgres }
+          - { name: redis,               context: docker/images/redis }
+          - { name: caddy,               context: docker/images/caddy }
+          - { name: docker-socket-proxy, context: docker/images/docker-socket-proxy }
+          - { name: stt,                 context: docker/images/stt }
     steps:
       - uses: actions/checkout@v4
 

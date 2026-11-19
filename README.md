@@ -304,7 +304,6 @@ branding, and every switch — is [`docs/SELF_HOST.md`](docs/SELF_HOST.md).
 |---------|-----|
 | App (Caddy entrypoint) | http://localhost:8080 |
 | Backend API (debug) | http://localhost:4000/api |
-| DB Admin (Adminer, `--profile tools`) | http://localhost:9521 |
 
 ---
 
@@ -475,7 +474,6 @@ digby/
 | relay | 4100 | **4100** (127.0.0.1 only) |
 | PostgreSQL | 5432 | internal only |
 | Redis | 6379 | internal only |
-| Adminer (`--profile tools`) | 8080 | **9521** (127.0.0.1 only) |
 | MCP gateway / connectors (`--profile mcp`) | 8000 | **8200**–**8207** (127.0.0.1 only) |
 
 ### Deployment

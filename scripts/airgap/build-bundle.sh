@@ -98,7 +98,12 @@ mkdir -p "$WORK"
 # Built images: name -> tag suffix. backend also needs the -build stage for the
 # migrate service (the production stage ships no prisma CLI).
 DIGBY_IMAGES="backend backend-build frontend google-mcp github-mcp x-mcp slack-mcp asana-mcp discord-mcp digby-mcp mcp-gateway browser-service"
-THIRD_PARTY="pgvector/pgvector:pg16 redis:7-alpine ghcr.io/achetronic/parakeet:latest tecnativa/docker-socket-proxy:latest caddy:2-alpine adminer:latest"
+# Infrastructure (postgres, redis, stt, docker-socket-proxy, caddy). Digby builds
+# these itself now (docker/images/*, published as $REGISTRY-<name>). Releases cut
+# before that shipped only the upstream images, so a bundle for such a version
+# falls back to them — the gate builds bundles for the two latest PUBLISHED
+# releases, and both must keep working through the transition.
+LEGACY_INFRA="postgres=pgvector/pgvector:pg16 redis=redis:7-alpine stt=ghcr.io/achetronic/parakeet:latest docker-socket-proxy=tecnativa/docker-socket-proxy:latest caddy=caddy:2-alpine"
 
 # service-ish key -> pullable tag ref. KEYS ARE COMPOSE SERVICE NAMES, because
 # that is what the digest lock and the renderers index by. backend/relay/worker
@@ -116,13 +121,18 @@ done
 echo "brightdata-mcp $REGISTRY-mcp-gateway:$TAG" >> "$WORK/pull.txt"
 echo "browser-service $REGISTRY-browser-service:$TAG" >> "$WORK/pull.txt"
 
-# Third-party, keyed by the compose service that runs them.
-echo "postgres pgvector/pgvector:pg16" >> "$WORK/pull.txt"
-echo "redis redis:7-alpine" >> "$WORK/pull.txt"
-echo "stt ghcr.io/achetronic/parakeet:latest" >> "$WORK/pull.txt"
-echo "docker-socket-proxy tecnativa/docker-socket-proxy:latest" >> "$WORK/pull.txt"
-echo "caddy caddy:2-alpine" >> "$WORK/pull.txt"
-echo "adminer adminer:latest" >> "$WORK/pull.txt"
+# Infrastructure, keyed by the compose service that runs it: the Digby-built
+# image when this release published one, else the upstream image that release
+# shipped with. (adminer is no longer part of the stack.)
+for pair in $LEGACY_INFRA; do
+  svc=${pair%%=*}; legacy=${pair#*=}
+  if docker manifest inspect "$REGISTRY-$svc:$TAG" >/dev/null 2>&1; then
+    echo "$svc $REGISTRY-$svc:$TAG" >> "$WORK/pull.txt"
+  else
+    say "  $svc: $VERSION has no $REGISTRY-$svc image — using the upstream image that release shipped ($legacy)"
+    echo "$svc $legacy" >> "$WORK/pull.txt"
+  fi
+done
 
 while read -r key ref; do
   say "  pulling $ref"
@@ -181,8 +191,8 @@ for(const row of rows){
     process.exit(2);
   }
   const digest=dg.split("@")[1];
-  // PIN THE TAG. Third-party images we depend on publish only `:latest`
-  // (adminer, tecnativa/docker-socket-proxy, parakeet). Shipping a bundle whose
+  // PIN THE TAG. The upstream images older releases depend on publish only
+  // `:latest` (tecnativa/docker-socket-proxy, parakeet). Shipping a bundle whose
   // refs say "latest" would be both unpinnable and indistinguishable between two
   // bundles, so those are RE-TAGGED locally to a digest-derived stable tag. The
   // registry is never contacted at install time, so this local rename is the

@@ -252,8 +252,8 @@ docker compose -f docker-compose.selfhost.yml --profile mcp up -d --build
 # component, opt-in profile, loopback-only (127.0.0.1:8206) and rate-limited.
 docker compose -f docker-compose.selfhost.yml --profile mcp-platform up -d --build
 
-# Adminer DB UI on http://localhost:9521
-docker compose -f docker-compose.selfhost.yml --profile tools up -d
+# Database shell (the old --profile tools Adminer UI was removed)
+docker exec -it digby-postgres psql -U admin -d admin_db
 
 # Hosted hardened browser for browser_task when no Mac is paired
 # (.env: BROWSER_SERVICE_ENABLED=1 + BROWSER_SERVICE_SECRET)
