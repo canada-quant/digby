@@ -21,6 +21,16 @@ export function isUrlBackedGeneratedImage(type: string, data: any): boolean {
     && typeof data.url === 'string' && data.url.length > 0;
 }
 
+/** True for a `video` event whose bytes are recoverable from its lazy url
+ *  (generate_video, 2026-11-16 — a clip is far bigger than a still, so the
+ *  durable copy must drop the base64 even more urgently). */
+export function isUrlBackedGeneratedVideo(type: string, data: any): boolean {
+  return type === 'video'
+    && !!data && typeof data === 'object'
+    && data.source === 'generated'
+    && typeof data.url === 'string' && data.url.length > 0;
+}
+
 /**
  * Slim `context` events in the durable copy (audit 2026-10-06 T9-3). The agent loop emits one `context` per turn
  * whose `sessionUsage` carries `seenRuns` — the usage store's idempotency ledger of up to 50 run ids (≈ 1.9 KB of a
@@ -48,7 +58,7 @@ export function durableEventData<T>(type: string, data: T): T {
     const { seenRuns: _ledger, ...sessionUsage } = (data as any).sessionUsage;
     return { ...(data as any), sessionUsage } as T;
   }
-  if (!isUrlBackedGeneratedImage(type, data)) return data;
+  if (!isUrlBackedGeneratedImage(type, data) && !isUrlBackedGeneratedVideo(type, data)) return data;
   const { data: _bytes, ...rest } = data as any;
   return rest as T;
 }
