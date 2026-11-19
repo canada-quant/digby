@@ -112,6 +112,19 @@
   --warning: var(--warn-ink);
   --info: var(--ink-2);
 
+  /* Speaker colours (CHAT-13): S1…S8 in a diarized transcript (S9+ cycle).
+     Eight hues spread round the wheel at one lightness/chroma so no speaker
+     reads louder than another; readable as text on light surfaces, re-declared
+     lighter in .dark. Utilities: text-speaker-1, bg-speaker-1/10, … */
+  --speaker-1: oklch(0.55 0.15 255);
+  --speaker-2: oklch(0.52 0.13 152);
+  --speaker-3: oklch(0.56 0.17 30);
+  --speaker-4: oklch(0.52 0.17 305);
+  --speaker-5: oklch(0.56 0.13 70);
+  --speaker-6: oklch(0.53 0.1 200);
+  --speaker-7: oklch(0.56 0.17 355);
+  --speaker-8: oklch(0.52 0.11 120);
+
   --fc-button-bg-color: var(--primary);
   --fc-button-hover-bg-color: var(--primary);
   --fc-button-active-bg-color: var(--primary);
@@ -156,6 +169,15 @@
   --sidebar-primary: var(--base-50);
   --sidebar-primary-foreground: var(--base-900);
   --sidebar-ring: var(--base-200);
+
+  --speaker-1: oklch(0.78 0.12 255);
+  --speaker-2: oklch(0.78 0.13 152);
+  --speaker-3: oklch(0.76 0.13 30);
+  --speaker-4: oklch(0.77 0.13 305);
+  --speaker-5: oklch(0.8 0.12 75);
+  --speaker-6: oklch(0.79 0.1 200);
+  --speaker-7: oklch(0.77 0.13 355);
+  --speaker-8: oklch(0.8 0.11 120);
 
 }
 
@@ -316,6 +338,16 @@
   --color-success-border: var(--success-border);
   --color-warning: var(--warning);
   --color-info: var(--info);
+
+  /* Speaker colours (CHAT-13 diarized transcripts) */
+  --color-speaker-1: var(--speaker-1);
+  --color-speaker-2: var(--speaker-2);
+  --color-speaker-3: var(--speaker-3);
+  --color-speaker-4: var(--speaker-4);
+  --color-speaker-5: var(--speaker-5);
+  --color-speaker-6: var(--speaker-6);
+  --color-speaker-7: var(--speaker-7);
+  --color-speaker-8: var(--speaker-8);
 
   /* Digby brand-mark stop colors (the 4-hex gradient, individually addressable:
      bg-brand-blue, text-brand-yellow, from-brand-red/10, …) */

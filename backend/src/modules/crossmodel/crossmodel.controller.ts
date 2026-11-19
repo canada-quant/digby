@@ -2991,19 +2991,38 @@ export class CrossModelController {
    */
   async transcribeAudio(req: Request, res: Response, next: NextFunction) {
     try {
-      const { audio, mimeType = 'audio/webm', filename = 'recording.webm' } = req.body as {
+      const { audio, mimeType = 'audio/webm', filename = 'recording.webm', diarize } = req.body as {
         audio: string;
         mimeType?: string;
         filename?: string;
+        /** CHAT-13: who said what — see speech.ts transcribeAudioDetailed. */
+        diarize?: boolean;
       };
       if (!audio?.trim()) {
         return res.status(400).json({ error: 'audio is required (base64 encoded)' });
       }
+      // Speaker hints are validated before any audio work (or ghost lookup).
+      let hints: import('./speech').DiarizeHints | null = null;
+      if (diarize === true) {
+        const { parseDiarizeHints } = await import('./speech');
+        const parsed = parseDiarizeHints(req.body as Record<string, unknown>);
+        if ('error' in parsed) return res.status(400).json({ error: parsed.error });
+        hints = parsed.hints;
+      }
       const posture = await speechGhostPosture(req, res);
       if (!posture) return;
       const buffer = Buffer.from(audio, 'base64');
+      const ghostOpts = posture.ghost ? { ghost: true } : undefined;
+      if (hints) {
+        // Diarized: the same chain and ghost rules; speakers only from a
+        // self-hosted seat that supports it, else speakers: null + the reason.
+        const { transcribeAudioDetailed } = await import('./speech');
+        const result = await transcribeAudioDetailed(buffer, filename, mimeType, { ...ghostOpts, diarize: hints });
+        logger.info(`transcribeAudio: ${result.text.length} chars transcribed, diarized: ${result.speakers ? `${result.speakers.length} speaker(s)` : `no (${result.speakersReason})`}`);
+        return res.json({ success: true, ...result });
+      }
       const { transcribeAudio } = await import('./speech');
-      const text = await transcribeAudio(buffer, filename, mimeType, posture.ghost ? { ghost: true } : undefined);
+      const text = await transcribeAudio(buffer, filename, mimeType, ghostOpts);
       logger.info(`transcribeAudio: ${text.length} chars transcribed`);
       res.json({ success: true, text });
     } catch (error: any) {
@@ -3026,6 +3045,23 @@ export class CrossModelController {
       const { ghostSpeechPosture } = await import('./speech');
       const [asr, tts] = await Promise.all([ghostSpeechPosture('asr'), ghostSpeechPosture('tts')]);
       res.json({ success: true, data: { asrSelfHosted: asr.selfHosted, ttsSelfHosted: tts.selfHosted } });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * GET /api/crossmodel/speech/capabilities  (CHAT-13)
+   * What the Speech-to-text seat can do beyond plain text right now:
+   * { diarization, reason, maxSpeakers } — diarization is true when the seat's
+   * first leg is self-hosted and its STT server advertises speaker
+   * diarization (speech.ts speechCapabilities). Booleans/codes only — never a
+   * host, model or key.
+   */
+  async speechCapabilities(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const { speechCapabilities } = await import('./speech');
+      res.json({ success: true, data: await speechCapabilities() });
     } catch (error) {
       next(error);
     }

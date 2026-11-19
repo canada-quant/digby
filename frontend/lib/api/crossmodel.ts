@@ -1669,6 +1669,41 @@ export interface GhostSpeechStatus {
   ttsSelfHosted: boolean;
 }
 
+/** Speaker hints for a diarized transcription (CHAT-13). Omit for "work it out". */
+export interface DiarizeHints {
+  numSpeakers?: number;
+  minSpeakers?: number;
+  maxSpeakers?: number;
+}
+
+/** One piece of a diarized transcript: who (S1, S2…), when (seconds), what. */
+export interface SpeakerSegment {
+  speaker: string;
+  start: number;
+  end: number;
+  text: string;
+}
+
+/** Why a diarized transcription came back without speakers (see docs/VOICE.md). */
+export type SpeakersUnavailableReason = 'hosted_provider' | 'seat_unsupported' | 'diarization_failed';
+
+/** POST /transcribe with diarize: true. `speakers` is null when the seat that
+ *  answered could not separate speakers; `speakersReason` says why. */
+export interface DetailedTranscription {
+  text: string;
+  speakers: string[] | null;
+  segments: SpeakerSegment[] | null;
+  turns: { speaker: string; start: number; end: number }[] | null;
+  speakersReason: SpeakersUnavailableReason | null;
+}
+
+/** GET /speech/capabilities: would diarize: true give speakers here? */
+export interface SpeechCapabilities {
+  diarization: boolean;
+  reason: 'not_configured' | 'hosted_provider' | 'seat_unsupported' | null;
+  maxSpeakers: number | null;
+}
+
 export const voiceApi = {
   /**
    * Transcribe audio on the instance's Speech-to-text seat.
@@ -1686,6 +1721,44 @@ export const voiceApi = {
       ...speechScopeBody(scope),
     });
     return response.data.text || '';
+  },
+
+  /**
+   * Transcribe with speaker labels (CHAT-13): the same route with diarize:
+   * true. Speakers come only from a self-hosted seat whose STT server
+   * separates them; otherwise `speakers` is null and `speakersReason` says why.
+   */
+  transcribeDetailed: async (audio: string, mimeType: string, filename: string | undefined, scope: SpeechScope | undefined, hints: DiarizeHints = {}): Promise<DetailedTranscription> => {
+    const response = await apiClient.post('/crossmodel/transcribe', {
+      audio,
+      mimeType,
+      filename: filename || 'recording.webm',
+      ...speechScopeBody(scope),
+      diarize: true,
+      ...(hints.numSpeakers ? { numSpeakers: hints.numSpeakers } : {}),
+      ...(hints.minSpeakers ? { minSpeakers: hints.minSpeakers } : {}),
+      ...(hints.maxSpeakers ? { maxSpeakers: hints.maxSpeakers } : {}),
+    });
+    const d = response.data ?? {};
+    const speakers = Array.isArray(d.speakers) ? d.speakers.map(String) : null;
+    return {
+      text: typeof d.text === 'string' ? d.text : '',
+      speakers,
+      segments: speakers && Array.isArray(d.segments) ? d.segments : null,
+      turns: speakers && Array.isArray(d.turns) ? d.turns : null,
+      speakersReason: speakers ? null : (d.speakersReason ?? 'seat_unsupported'),
+    };
+  },
+
+  /** CHAT-13: would diarize: true separate speakers on this instance? */
+  speechCapabilities: async (): Promise<SpeechCapabilities> => {
+    const response = await apiClient.get('/crossmodel/speech/capabilities');
+    const d = response.data?.data;
+    return {
+      diarization: d?.diarization === true,
+      reason: d?.reason ?? null,
+      maxSpeakers: typeof d?.maxSpeakers === 'number' ? d.maxSpeakers : null,
+    };
   },
 
   /** Ghost mode (2026-11-19): whether the speech seats are self-hosted, i.e.

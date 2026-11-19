@@ -5255,7 +5255,7 @@
             "description": "Authentication required"
           }
         },
-        "description": "Body: { audio: base64String, mimeType?: string, filename?: string, chatId?: string, ghost?: boolean }\n404 chatId not readable · 409 { code: 'GHOST_SPEECH_REFUSED' } ghost chat on a hosted seat."
+        "description": "Body: { audio: base64String, mimeType?: string, filename?: string, chatId?: string, ghost?: boolean,\ndiarize?: boolean, numSpeakers?: number, minSpeakers?: number, maxSpeakers?: number }\ndiarize: true (CHAT-13) answers { text, speakers, segments, turns, speakersReason }: speakers come only\nfrom a self-hosted seat whose STT server supports diarization, else speakers: null + speakersReason.\n400 bad speaker hint · 404 chatId not readable · 409 { code: 'GHOST_SPEECH_REFUSED' } ghost chat on a hosted seat."
       }
     },
     "/api/crossmodel/tts": {
@@ -5331,6 +5331,31 @@
           }
         },
         "description": "True = that seat runs on a self-hosted endpoint, so POST /transcribe (asr) or /tts and /tts/stream (tts) accept a ghost chat's speech."
+      }
+    },
+    "/api/crossmodel/speech/capabilities": {
+      "get": {
+        "summary": "What POST /transcribe with diarize: true would do here (CHAT-13): { diarization, reason, maxSpeakers }.",
+        "tags": [
+          "crossmodel"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "diarization = the Speech-to-text seat is self-hosted and its STT server separates speakers."
       }
     },
     "/api/crossmodel/images/generate": {

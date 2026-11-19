@@ -1,0 +1,72 @@
+--- a/internal/server/handlers.go
++++ b/internal/server/handlers.go
+@@ -215,6 +215,10 @@
+ 	// Diarization path: batch-only speaker attribution, takes precedence over
+ 	// streaming.
+ 	if parseBool(r.FormValue("diarize")) {
++		if s.speakers != nil { // Digby: embedding + clustering diarizer
++			s.handleSpeakerTranscription(w, r, audioData, language)
++			return
++		}
+ 		s.handleDiarizedTranscription(w, r, audioData, language)
+ 		return
+ 	}
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -17,6 +17,7 @@
+ 	"parakeet/internal/asr"
+ 	"parakeet/internal/audio"
+ 	"parakeet/internal/diarization"
++	"parakeet/internal/speakers"
+ )
+ 
+ const apiKeyEnvVar = "PARAKEET_API_KEY"
+@@ -110,6 +111,7 @@
+ 	converter   *audio.Converter
+ 	transcriber *asr.Transcriber
+ 	diarizer    *diarization.Diarizer
++	speakers    *speakers.Diarizer // Digby: diarize=true (digby_speakers.go)
+ 	httpServer  *http.Server
+ 	mux         *http.ServeMux
+ 	apiKey      string
+@@ -176,11 +178,23 @@
+ 		diarizer = d
+ 	}
+ 
++	// Digby: speaker diarization (embedding + clustering), on when its model
++	// is baked in. A broken model fails startup like the others.
++	spk, err := newDigbySpeakers(cfg)
++	if err != nil {
++		transcriber.Close()
++		if diarizer != nil {
++			diarizer.Close()
++		}
++		return nil, err
++	}
++
+ 	s := &Server{
+ 		config:      cfg,
+ 		converter:   converter,
+ 		transcriber: transcriber,
+ 		diarizer:    diarizer,
++		speakers:    spk,
+ 		mux:         http.NewServeMux(),
+ 		apiKey:      os.Getenv(apiKeyEnvVar),
+ 	}
+@@ -207,6 +221,7 @@
+ 	s.mux.HandleFunc("/v1/models", s.requireAuth(s.handleModels))
+ 	s.mux.HandleFunc("/v1/models/load", s.requireAuth(s.handleModelLoad))
+ 	s.mux.HandleFunc("/v1/models/unload", s.requireAuth(s.handleModelUnload))
++	s.mux.HandleFunc("/v1/audio/capabilities", s.requireAuth(s.handleAudioCapabilities))
+ 	s.mux.HandleFunc("/health", s.handleHealth)
+ }
+ 
+@@ -275,5 +290,8 @@
+ 	if s.diarizer != nil {
+ 		s.diarizer.Close()
+ 	}
++	if s.speakers != nil {
++		s.speakers.Close()
++	}
+ 	return nil
+ }

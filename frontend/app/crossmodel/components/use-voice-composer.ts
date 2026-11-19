@@ -31,7 +31,7 @@
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { toast } from 'sonner';
-import { voiceApi, type SpeechScope } from '@/lib/api/crossmodel';
+import { voiceApi, type SpeechScope, type DiarizeHints, type DetailedTranscription } from '@/lib/api/crossmodel';
 import { GHOST_MIC_TOOLTIP } from '@/lib/ghost-mode';
 import type { ChatComposerHandle } from './ChatComposerTextarea';
 
@@ -366,8 +366,16 @@ export async function blobToBase64(blob: Blob): Promise<string> {
  *  configured). Used by the push-to-talk MediaRecorder fallback below and by
  *  hands-free voice (CHAT-7) for each speech segment. `scope` names the chat
  *  the speech is for (ghost mode: the server refuses a hosted seat — 409). */
-export async function transcribeRecording(blob: Blob, mimeType: string, filename = 'recording.webm', scope?: SpeechScope): Promise<string> {
-  return voiceApi.transcribe(await blobToBase64(blob), mimeType, filename, scope);
+export async function transcribeRecording(blob: Blob, mimeType: string, filename?: string, scope?: SpeechScope): Promise<string>;
+/** With `{ diarize }` (CHAT-13): the same call asking for speaker labels — an
+ *  uploaded recording or a meeting, never live dictation or hands-free (one
+ *  speaker by definition). Resolves to the detailed result: `speakers` is
+ *  null when the instance's seat cannot separate speakers. */
+export async function transcribeRecording(blob: Blob, mimeType: string, filename: string | undefined, scope: SpeechScope | undefined, opts: { diarize: DiarizeHints }): Promise<DetailedTranscription>;
+export async function transcribeRecording(blob: Blob, mimeType: string, filename = 'recording.webm', scope?: SpeechScope, opts?: { diarize: DiarizeHints }): Promise<string | DetailedTranscription> {
+  const audio = await blobToBase64(blob);
+  if (opts?.diarize) return voiceApi.transcribeDetailed(audio, mimeType, filename, scope, opts.diarize);
+  return voiceApi.transcribe(audio, mimeType, filename, scope);
 }
 
 /** True when the server refused speech for a ghost chat (409 GHOST_SPEECH_REFUSED). */
