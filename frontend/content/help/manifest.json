@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T08:18:19.154Z",
+  "generatedAt": "2026-11-19T08:59:14.344Z",
   "docs": [
     {
       "slug": "self-host",
@@ -58,6 +58,11 @@
           "depth": 3,
           "text": "1. Generate these (never paste one from a guide, including this one)",
           "id": "1-generate-these-never-paste-one-from-a-guide-including-this-one"
+        },
+        {
+          "depth": 3,
+          "text": "1b. Token lifetimes (you normally leave these alone)",
+          "id": "1b-token-lifetimes-you-normally-leave-these-alone"
         },
         {
           "depth": 3,
