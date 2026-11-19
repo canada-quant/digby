@@ -11,8 +11,8 @@ import apiClient, { API_TIMEOUT_MS } from '../api-client';
 /** What a registry model IS (2026-09-27). Only 'chat' models are selectable for
  *  the chat / agent / coding seats — "coding is a seat choice, not a model
  *  capability" (owner). Mirrors backend EndpointModelKind. */
-export type EndpointModelKind = 'chat' | 'embeddings' | 'rerank' | 'asr' | 'tts' | 'image' | 'decision';
-export const ENDPOINT_MODEL_KINDS: readonly EndpointModelKind[] = ['chat', 'embeddings', 'rerank', 'asr', 'tts', 'image', 'decision'];
+export type EndpointModelKind = 'chat' | 'embeddings' | 'rerank' | 'asr' | 'tts' | 'image' | 'video' | 'decision';
+export const ENDPOINT_MODEL_KINDS: readonly EndpointModelKind[] = ['chat', 'embeddings', 'rerank', 'asr', 'tts', 'image', 'video', 'decision'];
 /** Provider family behind a custom endpoint (drives the default tool cap: openai → 128). */
 export type ProviderClass = 'openai' | 'anthropic' | 'google' | 'moonshot' | 'deepseek' | 'zai' | 'dashscope' | 'other';
 export const PROVIDER_CLASSES: readonly ProviderClass[] = ['openai', 'anthropic', 'google', 'moonshot', 'deepseek', 'zai', 'dashscope', 'other'];
@@ -24,7 +24,7 @@ export const REASONING_EFFORT_SUPPORTS: readonly ReasoningEffortSupport[] = ['su
 /** The capability-detection suite (backend capability-detect.ts), one result row each. */
 export type DetectCapability =
   | 'chat_stream' | 'tool_calling' | 'max_tools' | 'reasoning_effort' | 'thinking_default'
-  | 'vision' | 'embeddings' | 'rerank' | 'typed_decisions' | 'image_generation' | 'context_window'
+  | 'vision' | 'embeddings' | 'rerank' | 'typed_decisions' | 'image_generation' | 'video_generation' | 'context_window'
   /** 2026-09-28: the ONLY probe a typed-decision model gets (the same call Verify makes) — chat
    *  capabilities are not applicable to it and are never probed. */
   | 'decision';
@@ -40,6 +40,7 @@ export const DETECT_CAPABILITY_LABELS: Record<DetectCapability, string> = {
   rerank: 'Rerank (/rerank)',
   typed_decisions: 'Typed decisions (questions body)',
   image_generation: 'Image generation',
+  video_generation: 'Video generation',
   context_window: 'Context window (tokens)',
 };
 
@@ -108,12 +109,32 @@ export interface EndpointModel {
    *  route — the only registry models the Image generator seat accepts
    *  (2026-09-24). Distinct from [vision] (image INPUT). */
   image?: boolean;
+  /** 2026-11-12 (ticket 521417cc): this [image] model also serves an
+   *  OpenAI-compatible native POST /images/edits (multipart `image`) — a
+   *  reference upload takes the pixel-conditioned edit path instead of being
+   *  described by the Image reader and folded into the prompt. Unset = text-only
+   *  (the pre-521417cc behaviour: a described reference). */
+  edits?: boolean;
   /** 2026-10-23 (04c8ffd1): per-model image-generation timeout in ms for
    *  [image]-flagged registry models — slow local backends (Qwen-Image behind
    *  LiteLLM, 5-10 min/generation) need 300000-600000. Backend clamps
    *  [30000, 780000] on save; absent = the IMAGE_CUSTOM_TIMEOUT_MS env, else
    *  the 120 s default. */
   imageTimeoutMs?: number;
+  /** Video GENERATION model served on an OpenAI-compatible POST /videos/generations
+   *  route (2026-11-16) — the only registry models the Video generator seat
+   *  accepts. The backend polls the job until the clip is ready. */
+  video?: boolean;
+  /** 2026-11-16: this [video] model also animates a reference STILL
+   *  (image-to-video: the still is the first frame). Unset = text-to-video only. */
+  animate?: boolean;
+  /** 2026-11-16: per-model video-generation timeout in ms for [video]-flagged
+   *  registry models — a clip takes minutes. Backend clamps [60000, 720000] on
+   *  save; absent = the VIDEO_CUSTOM_TIMEOUT_MS env, else 300 s. */
+  videoTimeoutMs?: number;
+  /** 2026-11-16: per-model BASE-URL override for the videos route of a
+   *  [video]-flagged model (same rule as imagesUrl). */
+  videosUrl?: string;
   /** MRL-trained embedding model: Digby truncates a longer vector to 1536
    *  client-side (Qwen3-Embedding, text-embedding-3, nomic v1.5…). */
   matryoshka?: boolean;
@@ -181,6 +202,8 @@ const KIND_ID_HEURISTICS: Array<[RegExp, EndpointModelKind]> = [
   [/embed/i, 'embeddings'],
   [/whisper|\basr\b|transcri|speech-to-text|stt\b|paraformer/i, 'asr'],
   [/\btts\b|text-to-speech|speech(?!-to)|cosyvoice/i, 'tts'],
+  // 2026-11-16: video ids BEFORE the image rule (both carry `wan2`/`cogvideo`).
+  [/t2v|i2v|text-to-video|image-to-video|cogvideo|\bveo\b|\bsora\b|kling|vidu|hunyuan-video|wan2\.[0-9]+-video/i, 'video'],
   [/dall-e|flux|stable-diffusion|sdxl|cogview|imagen|z-image|wan2|qwen-image|\bimage\b/i, 'image'],
   [/\bjev\b|\blaya\b|systemone|neohorse|\bkev\b/i, 'decision'],
 ];
@@ -205,6 +228,7 @@ export function detectedModelKind(caps: DetectedCapabilities | undefined | null)
   if (get('chat_stream')?.value || get('tool_calling')?.value === true) return 'chat';
   if (get('typed_decisions')?.value === true) return 'decision';
   if (get('image_generation')?.value === true) return 'image';
+  if (get('video_generation')?.value === true) return 'video';
   if (typeof get('embeddings')?.value === 'number') return 'embeddings';
   if (get('rerank')?.value === true) return 'rerank';
   return null;
@@ -215,17 +239,18 @@ export function detectedModelKind(caps: DetectedCapabilities | undefined | null)
  * chat; [image] / [typed decisions] assert their kinds; then the last
  * detection; then the id heuristic; else 'chat'. Pure — mirrors the backend.
  */
-export function modelKindOf(m: Pick<EndpointModel, 'id' | 'kind' | 'coding' | 'image' | 'decision' | 'capabilities'> | null | undefined): EndpointModelKind {
+export function modelKindOf(m: Pick<EndpointModel, 'id' | 'kind' | 'coding' | 'image' | 'video' | 'decision' | 'capabilities'> | null | undefined): EndpointModelKind {
   if (!m) return 'chat';
   if (m.kind && (ENDPOINT_MODEL_KINDS as readonly string[]).includes(m.kind)) return m.kind;
   if (m.coding === true) return 'chat';
   if (m.image === true) return 'image';
+  if (m.video === true) return 'video';
   if (m.decision === 'systemone_chat') return 'decision';
   return detectedModelKind(m.capabilities) ?? heuristicModelKind(m.id) ?? 'chat';
 }
 
 /** Selectable for the chat / agent / coding seats and Account → Coding. Pure. */
-export function isChatCapableModel(m: Pick<EndpointModel, 'id' | 'kind' | 'coding' | 'image' | 'decision' | 'capabilities'> | null | undefined): boolean {
+export function isChatCapableModel(m: Pick<EndpointModel, 'id' | 'kind' | 'coding' | 'image' | 'video' | 'decision' | 'capabilities'> | null | undefined): boolean {
   return modelKindOf(m) === 'chat';
 }
 
@@ -529,6 +554,9 @@ export interface ModelRoleTestResult {
    *  (smallest size the model serves) as base64 — the row renders it under
    *  the Test line so an admin SEES what the seat draws. */
   image?: { mediaType: string; data: string };
+  /** Video generator seat only (2026-11-16): the probe's actual CLIP
+   *  (smallest/shallowest the model serves) as base64 — the row plays it. */
+  video?: { mediaType: string; data: string; durationSec?: number };
 }
 
 // ── Ticket 61d33af9 (2026-10-10): how long the client WAITS on a seat Test ──
@@ -556,6 +584,11 @@ export const ROLE_TEST_CUSTOM_WAIT_MS = 55_000;
  *  download allowance on the probe path — the wait must cover the longest
  *  possible server-concluded probe. */
 export const IMAGE_TEST_WAIT_MS = 810_000;
+/** Video-generator seat client-side wait (2026-11-16): a clip probe runs the
+ *  seat's own budget (VIDEO_PROBE_TIMEOUT_MS 300 s) and a per-model
+ *  videoTimeoutMs (or VIDEO_CUSTOM_TIMEOUT_MS) can raise the custom leg to
+ *  720 s + a download allowance — 810 s covers the longest server-concluded probe. */
+export const VIDEO_TEST_WAIT_MS = 810_000;
 /** Grace over the budget before the streaming reader gives up (backend
  * IMAGE_PROBE_HARD_CAP_GRACE_MS + a round-trip allowance). */
 export const STREAM_GRACE_MS = 15_000;
@@ -566,6 +599,7 @@ export const STREAM_GRACE_MS = 15_000;
  * so its typed timeout answers first when a model is genuinely dead. */
 export function roleTestWaitMs(role: string, model?: string): number {
   if (role === 'image_generate') return IMAGE_TEST_WAIT_MS;
+  if (role === 'video_generate') return VIDEO_TEST_WAIT_MS;
   return typeof model === 'string' && model.includes(':') ? ROLE_TEST_CUSTOM_WAIT_MS : ROLE_TEST_WAIT_MS;
 }
 

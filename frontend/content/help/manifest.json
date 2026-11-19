@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-13T16:21:27.275Z",
+  "generatedAt": "2026-11-19T13:42:13.621Z",
   "docs": [
     {
       "slug": "self-host",
@@ -58,6 +58,11 @@
           "depth": 3,
           "text": "1. Generate these (never paste one from a guide, including this one)",
           "id": "1-generate-these-never-paste-one-from-a-guide-including-this-one"
+        },
+        {
+          "depth": 3,
+          "text": "1b. Token lifetimes (you normally leave these alone)",
+          "id": "1b-token-lifetimes-you-normally-leave-these-alone"
         },
         {
           "depth": 3,
@@ -136,13 +141,33 @@
         },
         {
           "depth": 2,
+          "text": "Login throttling (why a user sees 429)",
+          "id": "login-throttling-why-a-user-sees-429"
+        },
+        {
+          "depth": 2,
           "text": "TLS with a real domain",
           "id": "tls-with-a-real-domain"
         },
         {
           "depth": 2,
+          "text": "Browser notifications (Web Push)",
+          "id": "browser-notifications-web-push"
+        },
+        {
+          "depth": 2,
           "text": "Model providers",
           "id": "model-providers"
+        },
+        {
+          "depth": 3,
+          "text": "Sovereign profile (the default for new installs)",
+          "id": "sovereign-profile-the-default-for-new-installs"
+        },
+        {
+          "depth": 3,
+          "text": "Hosted profile",
+          "id": "hosted-profile"
         },
         {
           "depth": 3,
@@ -153,6 +178,16 @@
           "depth": 2,
           "text": "Web search (optional)",
           "id": "web-search-optional"
+        },
+        {
+          "depth": 3,
+          "text": "Choosing a search provider",
+          "id": "choosing-a-search-provider"
+        },
+        {
+          "depth": 3,
+          "text": "Bright Data",
+          "id": "bright-data"
         },
         {
           "depth": 3,
@@ -176,6 +211,11 @@
         },
         {
           "depth": 3,
+          "text": "Rolling back an update",
+          "id": "rolling-back-an-update"
+        },
+        {
+          "depth": 3,
           "text": "Auto-updates (recommended for always-on servers)",
           "id": "auto-updates-recommended-for-always-on-servers"
         },
@@ -188,6 +228,11 @@
           "depth": 2,
           "text": "Backups",
           "id": "backups"
+        },
+        {
+          "depth": 3,
+          "text": "Restore",
+          "id": "restore"
         },
         {
           "depth": 2,
@@ -776,6 +821,26 @@
         },
         {
           "depth": 3,
+          "text": "Regenerate, edit and branch",
+          "id": "regenerate-edit-and-branch"
+        },
+        {
+          "depth": 3,
+          "text": "Chat export and import",
+          "id": "chat-export-and-import"
+        },
+        {
+          "depth": 3,
+          "text": "Saved prompts",
+          "id": "saved-prompts"
+        },
+        {
+          "depth": 3,
+          "text": "Skills",
+          "id": "skills"
+        },
+        {
+          "depth": 3,
           "text": "Projects",
           "id": "projects"
         },
@@ -808,6 +873,11 @@
           "depth": 3,
           "text": "Users (Admin only)",
           "id": "users-admin-only"
+        },
+        {
+          "depth": 3,
+          "text": "Worker roles (Admin only)",
+          "id": "worker-roles-admin-only"
         },
         {
           "depth": 3,
@@ -929,7 +999,7 @@
     {
       "slug": "asking-bigger",
       "title": "Asking bigger — altitude, depth, and range",
-      "description": "Ask for the outcome, not the task: altitude, depth, and range — three ways to get more from every prompt, with a meta-prompt that upgrades any ask.",
+      "description": "Ask for the outcome, not the task: altitude, depth, and range — three ways to get more from every prompt, a meta-prompt that upgrades any ask, saved prompts you insert with / in any chat, and skills Digby loads when a task matches.",
       "category": "Using Digby",
       "source": "docs/ASKING_BIGGER.md",
       "filename": "asking-bigger.md",
@@ -958,6 +1028,41 @@
           "depth": 2,
           "text": "The one meta-prompt",
           "id": "the-one-meta-prompt"
+        },
+        {
+          "depth": 2,
+          "text": "Saved prompts",
+          "id": "saved-prompts"
+        },
+        {
+          "depth": 2,
+          "text": "Skills",
+          "id": "skills"
+        }
+      ]
+    },
+    {
+      "slug": "voice",
+      "title": "Voice in chat",
+      "description": "Talk to Digby: the mic button, Read aloud, and hands-free voice — a spoken back-and-forth you can interrupt, and exactly what audio leaves your browser.",
+      "category": "Using Digby",
+      "source": "docs/VOICE.md",
+      "filename": "voice.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "The mic button (push-to-talk)",
+          "id": "the-mic-button-push-to-talk"
+        },
+        {
+          "depth": 2,
+          "text": "Read aloud",
+          "id": "read-aloud"
+        },
+        {
+          "depth": 2,
+          "text": "Hands-free voice",
+          "id": "hands-free-voice"
         }
       ]
     },

@@ -220,6 +220,11 @@ SSE event types: `init`, `progress`, `model-response`, `chunk`, `followups`, `co
 | PUT | `/crossmodel/chats/:id` | Required | Update title / mode / projectId |
 | DELETE | `/crossmodel/chats/:id` | Required | Delete chat |
 | POST | `/crossmodel/chats/:id/messages` | Required | Add message (non-streaming) |
+| GET | `/crossmodel/chats/:id/export?format=md\|json` | Owner | Download one chat as Markdown or Digby JSON |
+| POST | `/crossmodel/chats/import` | Required (not child accounts) | Import a Digby, ChatGPT or Claude export file as new chats |
+| POST | `/crossmodel/chats/:id/messages/:messageId/regenerate` | Owner (not child accounts) | Re-run the turn behind the chat's latest reply |
+| POST | `/crossmodel/chats/:id/messages/:messageId/edit` | Owner (not child accounts) | Change one of your messages and re-run from it |
+| POST | `/crossmodel/chats/:id/messages/:messageId/branch` | Chat owner (not child accounts) | Copy the conversation up to a message into a new chat |
 
 #### Create Chat Request
 ```json
@@ -235,6 +240,189 @@ SSE event types: `init`, `progress`, `model-response`, `chunk`, `followups`, `co
 |-------|------|---------|-------------|
 | `page` | number | 1 | Page number |
 | `limit` | number | 20 | Results per page |
+
+### Regenerate, edit and branch
+
+In the app, hover a message (on a phone the buttons are always shown):
+
+- **Regenerate** (on the latest reply): Digby answers your last message again and the new reply
+  replaces the old one.
+- **Edit** (on your own messages): change the text and press **Send** (or Ctrl/⌘+Enter). Every
+  message after it is removed and Digby answers the edited message.
+- **Branch from here** (on any message): opens a new chat that holds a copy of the conversation up
+  to and including that message, titled "<chat title> (branch)". The original chat is not changed.
+
+Regenerate, Edit and Branch are for the chat's owner only (like export). Regenerate and Edit wait
+while Digby is still answering or a message is queued. The new chat a branch creates is yours. None of the
+three appear in supervisor chats or coding sessions. Branch is not offered in a ghost chat (see
+Ghost mode).
+
+What is kept and what is removed: Regenerate and Edit remove only the messages after the message
+being answered, never anything earlier. Files you uploaded to the chat and documents Digby made stay
+on the chat. Feedback you gave on a removed reply is kept, no longer linked to that reply. Facts Digby
+already saved to memory from a removed reply are not taken back. A branch copies only the messages:
+it does not copy the chat's files, instructions, model choice, schedules, sharing or folder.
+
+API: `regenerate` and `edit` (body `{ "content": "…" }` for edit; optional `mode`) change nothing by
+themselves. They return `{ "streamToken": "…", "userMessageId": "…" }`, and you open
+`GET /crossmodel/stream?streamToken=…` to run the turn. The messages are replaced only once that run
+starts, so a refused run (for example a usage limit) leaves the chat as it was. Errors: `404` (no
+access), `403` (not the owner), `409` (a reply is still running, a message is queued, or the reply is
+no longer the latest), `400` (that message cannot be regenerated or edited, or the chat type does not
+support it). `branch` returns `201` with `{ "id", "title", "messageCount", "sourceChatId",
+"branchedFromMessageId" }`; its errors are `404` (no access), `403` (not the owner), `400` (supervisor chat
+or coding session) and `409` (ghost chat).
+
+### Chat export and import
+
+In the app: a chat row's **⋮** menu in the sidebar has **Export Markdown** and **Export JSON**; the
+account menu (your name at the bottom of the sidebar) has **Import chats**.
+
+#### Export
+
+`GET /crossmodel/chats/:id/export?format=md` (the default) or `?format=json` returns the chat as a file
+download (`Content-Disposition: attachment`). Only the chat's **owner** can export it: a chat that does
+not exist or that you have no access to is `404`, and a chat you can read through a shared folder but do
+not own is `403`.
+
+- **Markdown**: the title, created / updated / exported times, then one `## User` or `## Assistant`
+  section per message with its time. Message text is copied as written, so code blocks survive.
+- **JSON**: the versioned Digby chat document below. Digby imports it back (see Import).
+
+```json
+{
+  "format": "digby-chat",
+  "version": 1,
+  "exportedAt": "2026-11-19T12:00:00.000Z",
+  "chat": {
+    "title": "Refactor plan",
+    "createdAt": "2026-11-01T09:00:00.000Z",
+    "updatedAt": "2026-11-02T09:00:00.000Z",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Can you refactor this?",
+        "createdAt": "2026-11-01T09:00:01.000Z",
+        "attachments": [{ "filename": "diagram.png", "type": "image" }]
+      },
+      { "role": "assistant", "content": "## Plan\n...", "createdAt": "2026-11-01T09:00:05.000Z" }
+    ]
+  }
+}
+```
+
+`role` is `user` or `assistant`; `attachments` (names only) appears only on messages that had files.
+The document carries no ids, and it does not include file contents, the chat's instructions or
+settings, the agent's work trail, or model details.
+
+#### Import
+
+`POST /crossmodel/chats/import` with a multipart form field `file` (at most 25 MB). The format is
+detected from the file's contents:
+
+| Source | File | What is imported |
+|--------|------|------------------|
+| Digby | a chat `.json` export (one document, or an array of them) | every message |
+| ChatGPT | `conversations.json` from a ChatGPT data export (unzip it first) | the conversation as you last saw it: the branch ending at the selected message, without edited-away or regenerated-away branches. Hidden system context, tool calls and their output, and reasoning are skipped. |
+| Claude | `conversations.json` from a Claude data export (unzip it first) | each message's text (the `text` field or the `content[]` text blocks). Tool use, tool results and thinking are skipped. |
+
+Each conversation becomes a **new chat owned by you**, filed the way a new chat is. Ids in the file are
+ignored and nothing in it can add to an existing chat. Message times are kept when the file has them.
+Attachments, images and tool output are not imported; a short note such as
+`[attachment not imported: photo.png]` marks where they were.
+
+Limits: 500 conversations per file (a larger file is refused, never half-imported), the first 2,000
+messages of each conversation (the response reports any it dropped), 50,000 messages per file, and
+100,000 characters per message.
+
+Response `201`:
+
+```json
+{
+  "success": true,
+  "data": {
+    "format": "chatgpt",
+    "imported": 2,
+    "skipped": 0,
+    "messageCount": 37,
+    "chats": [{ "id": "…", "title": "Trip planning", "messageCount": 21, "truncatedMessages": 0 }]
+  }
+}
+```
+
+`skipped` counts conversations that were malformed or had no messages to import. Errors: `400` (no
+file, not JSON, a format Digby does not recognize, nothing to import, or over a limit), `413` (file over
+25 MB), `403` (child accounts), `409` (another import of yours is still running).
+
+### Saved prompts
+
+Your personal prompt library: the prompts the chat composer offers when you type `/` at the start of a
+message (in the app: **Account → Prompts**). Every route works on the caller's own prompts only; another
+user's prompt id is `404`, exactly like one that does not exist. Child accounts get `403`.
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | `/crossmodel/prompts` | Required (not child accounts) | List your saved prompts, alphabetical by command |
+| POST | `/crossmodel/prompts` | Required (not child accounts) | Save a new prompt |
+| GET | `/crossmodel/prompts/:id` | Required (not child accounts) | Get one of your prompts |
+| PATCH | `/crossmodel/prompts/:id` | Required (not child accounts) | Edit or rename a prompt (any of `name`, `command`, `body`) |
+| DELETE | `/crossmodel/prompts/:id` | Required (not child accounts) | Delete a prompt |
+
+```json
+{ "name": "Daily standup", "command": "standup", "body": "Summarize yesterday for {{team}} in three bullets." }
+```
+
+- `name`: 1–80 characters, one line.
+- `command`: the slash command without the `/`, matching `^[a-z0-9][a-z0-9-]{0,31}$`. A leading `/` and
+  uppercase letters are accepted and normalized (`"/Standup"` is saved as `standup`). Unique per user.
+- `body`: up to 20,000 characters, not blank, kept exactly as written. `{{placeholder}}` spans are filled
+  in by the composer when the prompt is used; the server stores them as plain text.
+
+`GET /crossmodel/prompts` returns `{ "success": true, "data": { "prompts": [ … ], "limit": 200 } }`, each
+prompt as `{ id, name, command, body, createdAt, updatedAt }`. `POST` answers `201` with the saved prompt,
+`PATCH` `200` with the updated one, `DELETE` `200` with `{ "deleted": true }`.
+
+Errors: `400` (a field out of bounds, an empty `PATCH`, or the limit of 200 prompts per user reached),
+`404` (not found or not yours), `409` (you already have a prompt with that command).
+
+### Skills
+
+Your own SKILL.md skills (in the app: **Account → Skills**). The agent sees each skill's name and
+description in a bounded index and loads the instructions on demand, in chats and coding sessions; in a
+coding session the repository's `.digby/skills/*/SKILL.md` and `.claude/skills/*/SKILL.md` are offered
+too, and a repository skill wins over one of yours with the same name. Every route works on the
+caller's own skills only; another user's skill id is `404`, exactly like one that does not exist.
+Child accounts get `403`.
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | `/crossmodel/skills` | Required (not child accounts) | List your skills (name and description, no instructions), alphabetical |
+| POST | `/crossmodel/skills` | Required (not child accounts) | Add a skill |
+| POST | `/crossmodel/skills/import` | Required (not child accounts) | Add a skill from the text of a `SKILL.md` file |
+| GET | `/crossmodel/skills/:id` | Required (not child accounts) | Get one of your skills, with its instructions |
+| PATCH | `/crossmodel/skills/:id` | Required (not child accounts) | Edit or rename a skill (any of `name`, `description`, `body`) |
+| DELETE | `/crossmodel/skills/:id` | Required (not child accounts) | Delete a skill |
+
+```json
+{ "name": "release-notes", "description": "Write release notes from merged PRs, grouped by area.", "body": "# Steps\n1. …" }
+```
+
+- `name`: matches `^[a-z0-9][a-z0-9-]{0,63}$` (surrounding spaces are trimmed and letters lowercased). Unique
+  per user.
+- `description`: 1–1,024 characters, one line.
+- `body`: the Markdown instructions, up to 64 KB (UTF-8 bytes), not blank, kept exactly as written.
+
+`POST /crossmodel/skills/import` takes `{ "content": "<the SKILL.md text>", "name"?: "<override>" }`. The
+file (at most 64 KB) must start with a YAML front-matter block holding `name` and `description`;
+`when_to_use` / `triggers` are folded into the description, and any other key (such as `allowed-tools`) is
+ignored and listed back as `ignoredKeys`. An invalid file is `400` with the reason.
+
+`GET /crossmodel/skills` returns `{ "success": true, "data": { "skills": [ … ], "limit": 50 } }`. `POST`
+answers `201` with the saved skill, `PATCH` `200` with the updated one, `DELETE` `200` with
+`{ "deleted": true }`.
+
+Errors: `400` (a field out of bounds, an invalid `SKILL.md`, an empty `PATCH`, or the limit of 50 skills
+per user reached), `404` (not found or not yours), `409` (you already have a skill with that name).
 
 ---
 
@@ -331,6 +519,19 @@ Canvas types: `document`, `code`, `html`, `mermaid`, `table`
 | GET | `/users/:id` | Get user |
 | PUT | `/users/:id` | Update user |
 | DELETE | `/users/:id` | Soft-delete user |
+
+### Worker roles (Admin only)
+The coding agent's delegated worker roles (ENG-8). Built-ins ship in the code; an admin can override one
+or add a custom role. A definition is validated by the same schema as the built-ins and can never exceed
+the worker ceiling (no publishing, no delegation, camera-only device access, connector reads only); a
+refused definition is a 400 that lists every reason. See docs/DIGBY_CODE.md, "Worker roles".
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/crossmodel/admin/coding-roles` | Effective roles (built-in / override / custom), the shipped definitions, the tool catalog and the ceiling |
+| PUT | `/crossmodel/admin/coding-roles/:name` | Save a full role definition: override a built-in or create a custom role |
+| DELETE | `/crossmodel/admin/coding-roles/:name` | Restore that built-in, or delete that custom role |
+| POST | `/crossmodel/admin/coding-roles/restore-builtins` | Drop every built-in override in one step (custom roles stay) |
 
 ### Other Modules
 | Module | Base Path | Notes |

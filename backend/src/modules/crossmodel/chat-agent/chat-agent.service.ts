@@ -29,6 +29,8 @@ import logger from '../../../utils/logger';
 import { randomUUID } from 'crypto';
 import { storedModeToPreset } from '../types';
 import { runCodingAgent, runChatWorker } from '../coding/agent';
+import { notifyWebPushLazy } from '../push/web-push-notify';
+import { shouldPushRunFinished } from './run-finished-push';
 import { finishRunAgreementMeta, FINISH_RUN_AGREEMENT_METRIC } from '../coding/finish-run';
 import { toolLaneHintFromPlan } from '../coding/tool-diet';
 import { githubFileReadToolDisabled } from '../coding/integration-tool-schema';
@@ -121,7 +123,7 @@ const isBenchAccountUser = async (userId: string | null | undefined): Promise<bo
 import { createTurnUsageLedger } from './turn-spend';
 import type { UsageAccumulator } from '../coding/cost';
 // WI-O #4c (2026-09-25): a plain chat's stored lead-model pick (crossmodel_chats.leadModel).
-import { chatLeadOverrideForRun } from './chat-lead-model';
+import { chatLeadOverrideForRun, chatLeadRunRefusal } from './chat-lead-model';
 import { ghostModeDisabled, ghostSingleModelPlan } from './ghost-runtime';
 import { resolveGhostEndpointForRun, type ResolvedGhostEndpoint } from '../model-endpoints/ghost-endpoint.service';
 import { frontLoadRunOutcome } from '../platform/run-outcome-line';
@@ -132,6 +134,7 @@ import { resolveTerminalStepOutcome } from './terminal-step-brief'; // ticket 09
 import { chatSessionRunKey, markGuestSessionRunLive, clearGuestSessionRunLive } from './guest-session-run';
 import { isRetiring, retiringSinceIso } from '../coding/retiring';
 import { clearRunEventMirror, chatRunMirrorTap, guestMirrorId } from './run-event-mirror';
+import { applyChatRerunTruncation, type ChatRerun } from './chat-rerun'; // CHAT-2 regenerate / edit-and-resend
 import { guestStreamAttachDisabled } from './stream-drops';
 import {
   claimChatLiveRun, refreshChatLiveRun, releaseChatLiveRun,
@@ -199,6 +202,8 @@ import { videoCapabilityNote } from './video-capability-note';
 import { youtubeRetrievalNote } from '../coding/youtube-retrieval';
 import { crossCheckArtifactGroundingRule, crossCheckFleetScopeNote, crossCheckLaneClockNote, crossCheckPlatformScopeRule, crossCheckVerifySilenceRule } from './cross-check-scope';
 import { crossCheckDraftsHeader, stripCrossCheckActionClaims } from './cross-check-action-claims';
+import { stripLaneToolsetNarration } from './lane-toolset-narration';
+import { findFalseCapabilityNegations, capabilityNegationNudge } from './capability-surface';
 import { crossCheckDraftIntegrityBanner, findPhantomDraftIds } from './cross-check-draft-integrity';
 // Fleet-supervisor durable state (2026-08-22 rebuild) — a LEAF module (prisma +
 // logger only), safe to static-import onto the run-start path.
@@ -262,7 +267,7 @@ import {
   computePolicyEnforcementStamp,
   supervisorCheckerSkipDisabled, withoutSupervisorChecker,
   checkerSameModelAsLead, checkerSameModelGuardDisabled,
-} from './compute-policy-wiring';
+  isTrivialAnswer,} from './compute-policy-wiring';
 import { labelDraftsAgree, labelComputePolicyFacts, draftsAgreeLabelMaterial, draftsAgreeMeta, type ComputePolicyTurnFacts } from './compute-policy-labels';
 import { pickAvoidingFamily, checkerFamilyGuardDisabled } from '../platform/model-pick';
 import { actingSpec, resolveRolePicks, resolveRolePicksBounded, type RolePickRequest, type RolePickResult } from '../platform/role-pick';
@@ -692,6 +697,24 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
   if (chatId && !(await claimChatLiveRun(chatId, { machineTriggered }))) {
     endLiveRun(key); // release the local slot — another PROCESS owns this chat
     return null;
+  }
+  // CHAT-2 rerun (regenerate / edit-and-resend): the transcript change happens
+  // HERE — after the claim is won, before anything of the run exists — so a
+  // refused send deletes nothing, a double click cannot run two turns (the
+  // loser's expectLastMessageId is stale), and the orphan sweeper's fail-closed
+  // busy probe never sees the half-truncated chat. A refusal releases both
+  // slots and reads as "did not start" (streamQuery answers with an error
+  // frame for a rerun — never the busy queue).
+  if (args.rerun) {
+    const applied = chatId && args.userId
+      ? await applyChatRerunTruncation({ chatId, userId: args.userId, rerun: args.rerun })
+      : ({ ok: false, reason: 'message_gone' } as const);
+    if (!applied.ok) {
+      endLiveRun(key);
+      if (chatId) await releaseChatLiveRun(chatId);
+      return null;
+    }
+    args = { ...args, recoveryForMessageId: args.rerun.userMessageId };
   }
   if (chatId) noteChatRunStarted(chatId); // build 2026-10-08 D-1: this chat's submitted delegation tasks are now worked
   if (chatId) {
@@ -2133,6 +2156,19 @@ export interface ChatAgentRunArgs {
    */
   recoveryForMessageId?: string;
   /**
+   * CHAT-2 RERUN (regenerate / edit-and-resend — chat-agent/chat-rerun.ts):
+   * set ONLY by streamQuery from a token the message-actions routes minted
+   * (the composer's own stream entry point, so every send policy already ran).
+   * startDetachedChatRun applies the transcript change UNDER the run claim
+   * (applyChatRerunTruncation: the kept user row's later rows deleted, an
+   * edit's new text written onto it) and returns null — nothing changed —
+   * when the transcript moved since the token was minted. On success the run
+   * continues with recoveryForMessageId = rerun.userMessageId: the kept row is
+   * never re-persisted and is excluded from the history load (items 1-5 of the
+   * recovery contract above apply unchanged).
+   */
+  rerun?: ChatRerun;
+  /**
    * DIG DEEPER escalation (compute policy, 2026-09-26): this run is the NEXT
    * rung on an earlier assistant message of the same chat — `ofMessageId` is
    * that row, `rung` 'verify' (a Level-2-class re-verify with the Double
@@ -3467,6 +3503,21 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // SeatUnservableError verbatim); an unservable checker seat is SKIPPED with
   // an honest progress line instead of dispatching a doomed run. On an
   // instance with the provider keys set (prod) both checks are null — no-ops.
+  //
+  // CHAT-3 (first, so the policy's sentence wins over a servability one): the
+  // instance's model policy re-applies to a STORED per-chat lead pick
+  // (chat-lead-model.ts chatLeadRunRefusal) — a pick saved before
+  // MODEL_PROFILE=sovereign or FRONTIER_SEATS_REFUSE=1 was set fails fast with
+  // the named fix, never a silent fallback to the seat. Only when the override
+  // is what the lead resolved to (a live ghost designation outranks it); an
+  // unpinned chat skips this entirely (default behaviour unchanged).
+  const leadOverrideInEffect = !ghostEndpoint.spec ? chatLeadOverrideForRun(supervisorRow) : null;
+  if (leadOverrideInEffect && seatOrchestrator === leadOverrideInEffect) {
+    const leadPolicyRefusal = await chatLeadRunRefusal(leadOverrideInEffect, runUserId);
+    if (leadPolicyRefusal) {
+      throw new SeatUnservableError(`This chat's lead-model override cannot run: ${leadPolicyRefusal} Change or clear it with the model picker in the composer — a cleared chat runs on the instance's Digby seat.`);
+    }
+  }
   const orchestratorSeatProblem = await seatUnservableReason(seatOrchestrator, runUserId);
   if (orchestratorSeatProblem) {
     throw new SeatUnservableError(`This instance cannot run the lead "Digby" seat${chatLeadOverrideForRun(supervisorRow) ? ` (this chat's lead-model override "${chatLeadOverrideForRun(supervisorRow)}")` : ''}: ${orchestratorSeatProblem}. An admin can assign a custom endpoint model to the seat (Account → Admin → Endpoints → Model roles) or set that API key in the backend environment.`);
@@ -3598,7 +3649,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     && (decisionMode(TURN_PLAN_PURPOSE) === 'act' || await turnPlanCanaryIncludes(userId ?? null).catch(() => false));
   // ── Lane depth (roster 2026-10-06 A-2 / A-4, platform/lane-depth.ts): on a human plain-chat turn the turn plan's LANE
   // may set the checker (standard ⇒ none, checked ⇒ one) and, with no usable answer, the lane fail-open runs "standard
-  // on the seat". Per-feature store flags + the owner canary; every failure keeps the preset. Never a supervisor chat,
+  // on the seat". Per-feature store flags + the operator's configured canary (empty by default); every failure keeps
+  // the preset. Never a supervisor chat,
   // a machine wake, a Dig-deeper rung or a council run (the research LANE routes at the controller, A-3). A chat pinned
   // to a lead model keeps its pin (the pin is the lead MODEL, never the depth).
   // laneTurn = a human plain-chat turn the lane_depth row describes (a research-routed council included);
@@ -4139,6 +4191,18 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
         // observable instead of silently filtered.
         const clean = stripCrossCheckActionClaims(d.text);
         if (clean.stripped) logger.warn(`chat-agent: cross-checker ${d.model} draft carried ${clean.stripped} confabulated action-claim section(s) — stripped before injection (ticket 0cbfa36e)`, { source: 'chat-agent' });
+        // Ticket b7f4c2a9 (mishap 2026-11-17): the lane's sentences about its
+        // OWN toolset ("I'm the cross-checker lane. I don't have image
+        // generation tools … No image generation tool available to me") are
+        // lane bookkeeping, and a draft line saying the LANE lacks a tool was
+        // reconciled into the user-visible answer as "no image tool is
+        // available to me right now". Strip before injection so BOTH consumers
+        // — this block and the late reconcile — see the cleaned draft.
+        const laneless = stripLaneToolsetNarration(clean.text);
+        if (laneless.stripped) {
+          logger.warn(`chat-agent: cross-checker ${d.model} draft narrated its own toolset/lane in ${laneless.stripped} sentence(s) — stripped before injection (ticket b7f4c2a9)`, { source: 'chat-agent' });
+          clean.text = laneless.text;
+        }
         const futureClocks = findFutureObservedTimestamps(clean.text, new Date(), { evidenceHaystacks: d.toolTexts });
         const phantomIds = findPhantomDraftIds(clean.text, `${laneContextCorpus}\n${d.toolTexts.join('\n')}`);
         const banner = crossCheckDraftIntegrityBanner({ futureClocks, phantomIds });
@@ -5244,6 +5308,67 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       leakCandidate = retry.finalText || '';
     }
   }
+  // ── FALSE CAPABILITY NEGATION (ticket b7f4c2a9, mishap 2026-11-17) ────────
+  // The lead told the user "I can't generate images in this session — no image
+  // tool is available to me right now" on a turn where generate_image WAS
+  // offered, repeated it after the user pushed back, and only list_files (8
+  // files) settled it. The Double Checker's draft carried the same negation
+  // from its reduced lane, so the two channels reinforced each other.
+  //
+  // THE CLASS, NOT THE INCIDENT: the judgement is made against the surface the
+  // run ACTUALLY offered (result.toolsOffered — coding/agent.ts, the union
+  // over every step, after the machine-triggered removal, the guest subset,
+  // the tool diet, the cap trim and progressive disclosure). A negation about
+  // a tool that was offered and never called is false by construction —
+  // whatever the tool is — so a tool added tomorrow is covered on day one,
+  // while a capability that is genuinely absent (video: no generate_video on
+  // the surface) keeps its honest "no video tool" line and is never replayed.
+  // ONE replay with the generated nudge (the leak-retry contract: bounded,
+  // and only when the run fired no mutating tool, so nothing re-executes).
+  {
+    const offered = result.toolsOffered ?? [];
+    const called = [...turnToolCallParts, ...((result.parts ?? []) as any[])]
+      .filter((p: any) => p?.type === 'tool_call')
+      .map((p: any) => String(p?.name ?? ''));
+    const falseClaims = findFalseCapabilityNegations(result.finalText || adapter.answerText || '', { offered, called });
+    if (!args.isCancelled?.() && falseClaims.length) {
+      const named = [...new Set(falseClaims.flatMap(c => c.tools))];
+      const unsafeTool = firedReplayUnsafeTool(result.parts as any[]);
+      if (unsafeTool) {
+        logger.warn(`chat-agent: final answer negates an offered capability (${named.join(', ')}), but the run fired mutating tool '${unsafeTool}' — NOT replaying (side effects already happened)`, { source: 'chat-agent' });
+      } else {
+        logger.warn(`chat-agent: final answer negates an offered capability (${named.join(', ')}) the run never called — nudging and retrying once (ticket b7f4c2a9)`, { source: 'chat-agent' });
+        send('progress', { message: STATUS.recover.hiccup, stage: 'capability' });
+        adapter.resetForRetry();
+        const retry = await runOrchestrator(capabilityNegationNudge(falseClaims, offered)).catch((err: any) => {
+          logger.warn(`chat-agent: capability-negation retry failed: ${err?.message}`, { source: 'chat-agent' });
+          return null;
+        });
+        if (retry && (retry.finalText || '').trim()) {
+          retrySupersededParts = [...retrySupersededParts, ...((result.parts ?? []) as unknown[])];
+          result = retry;
+          leakRetrySwapped = true; // the negation already streamed — live viewers swap to this text
+        } else {
+          logger.warn('chat-agent: capability-negation retry returned empty — delivering the original answer', { source: 'chat-agent' });
+        }
+        // Recovered = the delivered text no longer negates an offered-but-uncalled
+        // tool. Read against the RETRY's own surface: a retry that called the
+        // tool has it in `called`, so its honest "it failed" line is not a hit.
+        const retryCalled = [...turnToolCallParts, ...((result.parts ?? []) as any[])]
+          .filter((p: any) => p?.type === 'tool_call')
+          .map((p: any) => String(p?.name ?? ''));
+        const stillFalse = findFalseCapabilityNegations(result.finalText || '', { offered, called: retryCalled });
+        try {
+          recordLoopMetric({
+            kind: LOOP_METRIC_KINDS.FALSE_CAPABILITY_NEGATION,
+            sessionId: args.chatId ?? undefined,
+            value: stillFalse.length ? 0 : 1,
+            meta: { recovered: !stillFalse.length, tools: named.slice(0, 8), model: orchestratorModel },
+          });
+        } catch { /* telemetry never breaks the finalize */ }
+      }
+    }
+  }
   // ── HARNESS-RECEIPTS-AND-CLAIMS (supervisor SOTA round 3, 2026-10-20; platform/harness-receipts.ts) ──
   // What a supervisor MACHINE wake did is stated from the harness record, not
   // the model's own 'ACTIONS TAKEN' text. Phase 1 (here, BEFORE the receipt
@@ -6242,7 +6367,16 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       // No draft yet ⇒ the late reconcile is armed unconditionally (chatId rows).
       // A stakes / verify plan whose lead answered at step 0 never reached the
       // injector's wait — finalize owes it (audit 2026-10-03).
-      const finalizeWaitMs = finalizeDraftWaitMs({ answerFirst, plan, injectorWaited: firstInjectAt !== null, lateWaitMs: CROSS_CHECK_LATE_WAIT_MS, stakesBoundMs: STAKES_WAIT_MS });
+      // A one-sentence lead answer ships immediately (2026-11-18, #67): the
+      // full late-wait was pure latency on a trivial turn, and the reconcile
+      // still lands into the persisted row when the draft arrives.
+      // KILL-SWITCH CONTRACT (found by crosscheck-reconcile.test.ts): the
+      // fast path is part of the answer-first policy, so it must DIE with it —
+      // under ANSWER_FIRST_DISABLED=1 the old full wait is restored
+      // byte-for-byte (the suite pins exactly that), never a 0 ms wait.
+      const finalizeWaitMs = (answerFirst && isTrivialAnswer(raw))
+        ? 0
+        : finalizeDraftWaitMs({ answerFirst, plan, injectorWaited: firstInjectAt !== null, lateWaitMs: CROSS_CHECK_LATE_WAIT_MS, stakesBoundMs: STAKES_WAIT_MS });
       if (finalizeWaitMs > CROSS_CHECK_LATE_WAIT_MS && !draftsDelivered) send('progress', keyedProgress('double_checking_stakes', { waitMs: finalizeWaitMs }));
       const block = await Promise.race([
         checkersUnbounded ?? checkersPromise,
@@ -8738,7 +8872,17 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         if (!title) return;
         if (!isStaleChatTitle(title, message)) return;
         const newTitle = await moonshotIntegration.generateGhostTitle(message, assistantContent.substring(0, 300), ghostEndpoint.spec);
-        if (!newTitle || newTitle === 'New Conversation' || newTitle === 'New Chat' || newTitle === title || isStaleChatTitle(newTitle, message)) return;
+        if (!newTitle || newTitle === 'New Conversation' || newTitle === 'New Chat' || newTitle === title) return;
+        // Ticket 17fb04cd: never overwrite a title with a value that is ITSELF
+        // placeholder-shaped. The local fallback (cleanQuestionForTitle's
+        // 60-char prefix) is exactly that, so a title chain that returns empty
+        // and falls back to the raw question can no longer win here. This is
+        // the guard that makes the repair safe even where the classifier and
+        // the generator disagree.
+        if (isStaleChatTitle(newTitle, message)) {
+          logger.info(`chat-agent: ghost title repair for ${chatId} stood down — candidate "${newTitle}" is itself placeholder-shaped`);
+          return;
+        }
         const wrote = await prisma.crossModelChat.updateMany({ where: { id: chatId, userId, isSupervisor: false, title, ...titlePinGuard() }, data: { title: newTitle } })
           .catch((err: any) => { logger.warn(`chat-agent: ghost title repair write failed for chat ${chatId}: ${err?.message || err}`, { source: 'chat-agent' }); return null; });
         if (wrote && wrote.count > 0) {
@@ -8775,13 +8919,16 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
           const cleanQ = cleanQuestionForTitle(message);
           newTitle = cleanQ.length >= 4 ? cleanQ.substring(0, 60) : null;
         }
-        // Never replace a title with a value that is itself placeholder-shaped
-        // (ticket 17fb04cd): a failed title chain falls back to the raw
-        // question, so without this guard a good title misjudged as stale — or
-        // any model outage — could overwrite it with the original first
-        // message. The current title is already stale on this path, so
-        // standing down loses nothing.
-        if (!newTitle || newTitle === title || isStaleChatTitle(newTitle, message)) return;
+        if (!newTitle || newTitle === title) return;
+        // Ticket 17fb04cd: the candidate must not itself be placeholder-shaped.
+        // The local fallback below IS the raw question (cleanQuestionForTitle's
+        // 60-char prefix) — writing it over a good title is precisely the
+        // reported bug ("Test Image Generator" → "test image generator"). The
+        // stand-down makes a dead utility chain a no-op instead of a downgrade.
+        if (isStaleChatTitle(newTitle, message)) {
+          logger.info(`chat-agent: title repair for ${chatId} stood down — candidate "${newTitle}" is itself placeholder-shaped`);
+          return;
+        }
         // Compare-and-swap write guard (PR #367 blocking review — the same
         // turn-1 double-writer race, other side): the where carries the STALE
         // title read above, so count===0 means another writer (the late
@@ -9590,7 +9737,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // A finished turn continuation (2026-09-28) is the result the user left
     // the tab for — the same wake signal.
     // A round the user STOPPED or a newer message superseded is not a finish (review fixes 5 + 6).
-    if (userId && (args.messageOrigin === 'user' || (args.continuation && !continuationArmed && continuationStop !== 'stopped' && continuationStop !== 'superseded'))) {
+    if (userId && shouldPushRunFinished({ messageOrigin: args.messageOrigin, continuation: !!args.continuation, continuationArmed, continuationStop })) {
       void import('../push/push.service')
         .then((m) => m.pushToUserDevices(userId, {
           title: 'Digby',
@@ -9599,6 +9746,9 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
           data: { kind: 'run_completed' },
         }))
         .catch(() => {});
+      // AGT-1 browser push: the same "your run finished" wake signal for an
+      // opted-in browser. Kind + chat id only (never the answer text).
+      notifyWebPushLazy(userId, { kind: 'run_finished', chatId, continuation: !!args.continuation });
     }
   }
   } finally {

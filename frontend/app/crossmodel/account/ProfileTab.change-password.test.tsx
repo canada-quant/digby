@@ -35,4 +35,9 @@ describe('ProfileTab change password', () => {
     expect(html).not.toContain('data-testid="change-password"');
     expect(html).not.toContain('type="password"');
   });
+
+  it('AGT-1: the browser-notifications opt-in renders for an adult, never for a child account', () => {
+    expect(renderToStaticMarkup(createElement(ProfileTab, { email: 'a@b.c' }))).toContain('data-testid="browser-notifications"');
+    expect(renderToStaticMarkup(createElement(ProfileTab, { isChild: true }))).not.toContain('data-testid="browser-notifications"');
+  });
 });

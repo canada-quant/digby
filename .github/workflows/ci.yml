@@ -41,6 +41,35 @@ jobs:
         working-directory: backend
         run: npm run lint
 
+  dependency-audit:
+    # Security gate (2026-11-19): a patched tree must stay patched. Fails on a
+    # HIGH/CRITICAL advisory in a PRODUCTION dependency (dev-only noise — a
+    # typescript-eslint transitive, a test runner — does not block a merge).
+    # The bar is `--audit-level=high` so a moderate that needs a coordinated
+    # MAJOR (e.g. @tiptap 2 -> 3) does not hold main hostage while it gets its
+    # own PR.
+    name: security · npm audit (prod deps, high+)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+      - name: backend · install + audit
+        working-directory: backend
+        run: |
+          npm ci --omit=dev --ignore-scripts
+          npm audit --omit=dev --audit-level=high
+      - name: frontend · install + audit
+        working-directory: frontend
+        run: |
+          npm ci --omit=dev --ignore-scripts
+          npm audit --omit=dev --audit-level=high
+
   backend-test:
     name: backend · jest
     runs-on: ubuntu-latest
@@ -70,6 +99,7 @@ jobs:
         run: |
           bash scripts/selfhost/deploy.test.sh
           bash scripts/selfhost/auto-update.test.sh
+          bash scripts/selfhost/digby-probe.test.sh
 
   digby-mcp:
     # Platform MCP server (deploy run 43138082760, 2026-11-12): the private tree

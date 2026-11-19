@@ -396,6 +396,7 @@ import {
 import { runCodingAgent, runChatWorker } from '../coding/agent';
 import { isRunActive, subscribeRun, getRunMeta } from '../coding/live-runs';
 import { clearGhostEndpointCache } from '../model-endpoints/ghost-endpoint.service';
+import { clearRegistryModelCache } from '../model-endpoints/model-endpoints.service';
 import moonshotIntegration from '../integrations/moonshot.integration';
 import { buildChatQueryContext } from './chat-context';
 import { searchWithBrightData } from '../mcp-search';
@@ -412,6 +413,9 @@ async function waitFor(pred: () => boolean, ms = 3000): Promise<void> {
   if (!pred()) throw new Error('timed out waiting for run events');
 }
 
+const PROVIDER_ENV_KEYS = ['MOONSHOT_API_KEY', 'ZAI_API_KEY', 'DEEPSEEK_API_KEY', 'DASHSCOPE_API_KEY'] as const;
+const savedProviderEnv = Object.fromEntries(PROVIDER_ENV_KEYS.map(k => [k, process.env[k]]));
+
 beforeEach(() => {
   // MERGE-1 drain bound (2026-11-05): the attempt ledger is MODULE-level and this
   // fixture mints a CONSTANT row id ('pend-1'), so declines from earlier tests
@@ -425,6 +429,22 @@ beforeEach(() => {
   // clock package) — they run with the harness append off; the seam has its own describe
   // ('harness receipts seam') that turns it back on.
   process.env.SUPERVISOR_HARNESS_RECEIPTS_DISABLED = '1';
+  // Provider-aware default hermeticity (review 2026-11-11, PR #16 re-review):
+  // the PR made an UNSET chat_orchestrator default resolve to the first
+  // SERVABLE agent built-in (kimi-k3 → glm-5.3 → deepseek-flash → qwen3.6-27b,
+  // keyed on MOONSHOT/ZAI/DEEPSEEK/DASHSCOPE). This suite pins the unset-seat
+  // default — on a developer box with e.g. ZAI_API_KEY but no MOONSHOT_API_KEY,
+  // 19 assertions flipped to glm-5.3 and the file went red, while keyless CI
+  // stayed green. Scrub the four provider keys for every test (the same
+  // save/scrub/restore model-roles.service.test.ts uses) so the walk always
+  // falls through to the kimi-k3 fallback the assertions expect, on any box.
+  for (const k of PROVIDER_ENV_KEYS) delete process.env[k];
+});
+afterEach(() => {
+  for (const k of PROVIDER_ENV_KEYS) {
+    if (savedProviderEnv[k] !== undefined) process.env[k] = savedProviderEnv[k]!;
+    else delete process.env[k];
+  }
 });
 afterAll(() => {
   delete process.env.SUPERVISOR_HARNESS_RECEIPTS_DISABLED;
@@ -2729,7 +2749,7 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
       mockPrisma.crossModelMessage.create.mockImplementation(async () => ({}));
     }
   };
-  const OWNER = { ...BASE, message: 'what is going on with the speed mission', mode: 'thinking' as const, userId: 'u1', sessionId: null };
+  const OWNER = { ...BASE, message: 'what is going on with the speed mission and what should I do next about it', mode: 'thinking' as const, userId: 'u1', sessionId: null };
 
   it('an empty OWNER turn after tool work (incl. update_supervisor_state) is retried once with the evidence; the recovered answer is delivered and no re-wake is enqueued', async () => {
     await withSupervisorChat(async () => {
@@ -2791,7 +2811,7 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
       await waitFor(() => mockEnqueueDirectWake.mock.calls.length > 0);
       const wake = mockEnqueueDirectWake.mock.calls[0][0];
       expect(wake.targetChatId).toBe('chat-owner-empty-b');
-      expect(wake.prompt).toContain('[OWNER ASK UNANSWERED] The owner asked "what is going on with the speed mission" (msg row-user');
+      expect(wake.prompt).toContain('[OWNER ASK UNANSWERED] The owner asked "what is going on with the speed mission and what should I do next about it" (msg row-user');
       expect(wake.meta).toMatchObject({ kind: 'owner_ask_unanswered', reason: 'empty' });
     });
   });
@@ -3334,6 +3354,12 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
       const drafts: string[] = [];
       process.env.SUPERVISOR_CHECKER_SKIP_DISABLED = '1';
       process.env.ANSWER_FIRST_DISABLED = '1';
+      // The default chat-context mock plans on 'the question' (12 chars), which
+      // the short-ask lane (2026-11-18) routes to single_thinking — no checker,
+      // no reconcile. These tests pin the L2 checker+reconcile path, so the
+      // planned query must clear BOTH lanes: >40 chars AND not a question-word
+      // opener (SIMPLE_OPENER captures any "what/who/how…" lead at ≤160 chars).
+      (buildChatQueryContext as jest.Mock).mockResolvedValue({ queryMessage: 'digby, walk me through the speed mission status and what to do next', systemContext: '', conversationHistory: [], projectId: null });
       workerMock.mockReset();
       workerMock.mockImplementation(async (i: any) => {
         if (String(i.userMessage).includes('YOUR DRAFT ANSWER')) {
@@ -3350,6 +3376,15 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
           (runCodingAgent as jest.Mock)
             .mockResolvedValueOnce({ finalText: `${FSN_PROMISE}\n\n${FSN_CONT}`, parts: [] })
             .mockResolvedValueOnce({ finalText: `${FSN_PROMISE}\n\n${FSN_CONT}`, parts: [] });
+          // A non-trivial analysed query: since the L1b short-ask lane (#68) the
+          // shared 'the question' placeholder counts as a SIMPLE ask, which skips the
+          // reconcile pass these revisions tests exercise.
+          (buildChatQueryContext as jest.Mock).mockImplementationOnce(async () => ({
+            queryMessage: 'Walk me through the rollout plan and its main risks in detail',
+            systemContext: '',
+            conversationHistory: [{ role: 'user', content: 'earlier' }],
+            projectId: null,
+          }));
           const key = await startDetachedChatRun({ ...OWNER, chatId });
           await waitFor(() => !isRunActive(key!));
         }));
@@ -3358,6 +3393,13 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
         delete process.env.ANSWER_FIRST_DISABLED;
         workerMock.mockReset();
         workerMock.mockImplementation(async () => ({ finalText: '' }));
+        // Restore the file-wide default chat-context mock (the factory impl).
+        (buildChatQueryContext as jest.Mock).mockReset().mockImplementation(async () => ({
+          queryMessage: 'the question',
+          systemContext: '',
+          conversationHistory: [{ role: 'user', content: 'earlier' }],
+          projectId: null,
+        }));
       }
       return drafts;
     };
@@ -6004,6 +6046,93 @@ describe('per-chat lead-model override (WI-O #4c — crossmodel_chats.leadModel)
     });
     await waitFor(() => !isRunActive(key!));
     expect(agentMock.mock.calls.at(-1)?.[0].model).toBe('kimi-k3');
+  });
+
+  // ── CHAT-3: the instance's model policy re-applies to a STORED pick at run ──
+  // (chat-lead-model.ts chatLeadRunRefusal) — a pick saved before
+  // MODEL_PROFILE=sovereign / FRONTIER_SEATS_REFUSE=1 was set fails fast with
+  // the named fix; it never runs, and never silently falls back to the seat.
+  describe('CHAT-3 — model policy on the stored pick', () => {
+    const POLICY_ENVS = ['MODEL_PROFILE', 'FRONTIER_SEATS_REFUSE'] as const;
+    const saved = Object.fromEntries(POLICY_ENVS.map(k => [k, process.env[k]]));
+    /** One registry endpoint row (prisma.modelEndpoint.findFirst — resolveRegistryModel's only read). */
+    const withEndpoint = (row: { label: string; baseUrl: string; modelId: string } | null) => {
+      clearRegistryModelCache();
+      mockPrisma.modelEndpoint = {
+        findFirst: jest.fn(async ({ where }: any) => (row && where?.label === row.label
+          ? { id: 'ep-1', ownerUserId: null, label: row.label, providerShape: 'openai_chat', baseUrl: row.baseUrl, apiKeyEnc: null, enabled: true, settings: null, models: [{ id: row.modelId, kind: 'chat' }] }
+          : null)),
+      };
+    };
+    afterEach(() => {
+      for (const k of POLICY_ENVS) { if (saved[k] !== undefined) process.env[k] = saved[k]!; else delete process.env[k]; }
+      delete mockPrisma.modelEndpoint;
+      clearRegistryModelCache();
+    });
+    const runAndCollect = async (chatId: string) => {
+      const key = await startDetachedChatRun({ ...BASE, mode: 'single_thinking', userId: 'u1', chatId, sessionId: null });
+      const events: Array<{ type: string; data: any }> = [];
+      subscribeRun(key!, e => events.push(e));
+      await waitFor(() => !isRunActive(key!));
+      return events;
+    };
+
+    it('MODEL_PROFILE=sovereign: a stored BUILT-IN pick refuses the run with the named fix — the lead never runs, no seat fallback', async () => {
+      process.env.MODEL_PROFILE = 'sovereign';
+      mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title', leadModel: 'deepseek-flash' }));
+      const events = await runAndCollect('chat-lead-sov-builtin');
+      const err = events.find(e => e.type === 'error');
+      expect(err?.data.message).toContain("This chat's lead-model override cannot run");
+      expect(err?.data.message).toContain('MODEL_PROFILE=sovereign');
+      expect(err?.data.message).toContain('model picker');
+      expect(agentMock).not.toHaveBeenCalled();
+    });
+
+    it('MODEL_PROFILE=sovereign: a stored pick on a HOSTED-API endpoint (saved before the switch) is refused the same way', async () => {
+      process.env.MODEL_PROFILE = 'sovereign';
+      withEndpoint({ label: 'legacy', baseUrl: 'https://api.deepseek.com/v1', modelId: 'deepseek-chat' });
+      mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title', leadModel: 'legacy:deepseek-chat' }));
+      const events = await runAndCollect('chat-lead-sov-hosted');
+      expect(events.find(e => e.type === 'error')?.data.message).toContain('api.deepseek.com');
+      expect(agentMock).not.toHaveBeenCalled();
+    });
+
+    it('MODEL_PROFILE=sovereign: a stored SELF-HOSTED pick runs the lead on exactly that model', async () => {
+      process.env.MODEL_PROFILE = 'sovereign';
+      withEndpoint({ label: 'sovereign', baseUrl: 'http://10.0.0.7:8000/v1', modelId: 'qwen3-32b' });
+      mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title', leadModel: 'sovereign:qwen3-32b' }));
+      const events = await runAndCollect('chat-lead-sov-ok');
+      expect(events.some(e => e.type === 'error')).toBe(false);
+      expect(agentMock.mock.calls.at(-1)?.[0].model).toBe('sovereign:qwen3-32b');
+    });
+
+    it('FRONTIER_SEATS_REFUSE=1: a stored frontier-class pick refuses the run; without it the pick runs (observe-only)', async () => {
+      withEndpoint({ label: 'gw', baseUrl: 'https://api.anthropic.com/v1', modelId: 'claude-x' });
+      mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title', leadModel: 'gw:claude-x' }));
+      process.env.FRONTIER_SEATS_REFUSE = '1';
+      const refused = await runAndCollect('chat-lead-frontier-refused');
+      expect(refused.find(e => e.type === 'error')?.data.message).toContain('FRONTIER_SEATS_REFUSE=1');
+      expect(agentMock).not.toHaveBeenCalled();
+      delete process.env.FRONTIER_SEATS_REFUSE;
+      const allowed = await runAndCollect('chat-lead-frontier-observed');
+      expect(allowed.some(e => e.type === 'error')).toBe(false);
+      expect(agentMock.mock.calls.at(-1)?.[0].model).toBe('gw:claude-x');
+    });
+
+    it('a ghost chat with a live designation is never blocked by its stored pick (ghost outranks the override)', async () => {
+      process.env.MODEL_PROFILE = 'sovereign';
+      clearGhostEndpointCache();
+      setGhostDesignationForTests('homelab:abliterated-llama-70b');
+      try {
+        mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title', isSupervisor: false, isProjectSupervisor: false, userId: 'u1', leadModel: 'deepseek-flash', projectId: null, ghostMode: true }));
+        const events = await runAndCollect('chat-lead-ghost');
+        expect(events.some(e => e.type === 'error')).toBe(false);
+        expect(agentMock.mock.calls.at(-1)?.[0].model).toBe('homelab:abliterated-llama-70b');
+      } finally {
+        setGhostDesignationForTests(null);
+        clearGhostEndpointCache();
+      }
+    });
   });
 });
 

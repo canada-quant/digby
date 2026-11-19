@@ -54,6 +54,9 @@ export interface ChatComposerProps {
   composerRef: RefObject<ChatComposerHandle | null>;
   /** Also attaches to the inner <textarea> so hosts can call focus(). */
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  /** Per-conversation draft slot (lib/draft-store) — survives a chat switch /
+      route change. See ChatComposerTextarea's draftKey. */
+  draftKey?: string;
   placeholder?: string;
   /** Send button / submit-key press. The host decides send vs queue (chat) or steer (code). */
   onSubmit: () => void;
@@ -91,6 +94,11 @@ export interface ChatComposerProps {
   hiddenFileInput?: ReactNode;
   dragOver?: boolean;
   dragHandlers?: ChatComposerDragHandlers;
+  /** CHAT-9: "/" at the start of the box opens the saved-prompt picker
+      (ChatComposerTextarea's slashCommands). Pass true only for a signed-in
+      adult — never guests or Digby Kids. The picker floats above the box in a
+      chat and below it on the home hero (size). */
+  slashCommands?: boolean;
 }
 
 /* ── ONE visual language for both variants (P2 item 4 → Digby Frontier) ──── */
@@ -123,6 +131,7 @@ export default function ChatComposer({
   submitOnEnter,
   composerRef,
   textareaRef,
+  draftKey,
   placeholder,
   onSubmit,
   onEmptyChange,
@@ -143,6 +152,7 @@ export default function ChatComposer({
   hiddenFileInput,
   dragOver,
   dragHandlers,
+  slashCommands,
 }: ChatComposerProps) {
   const isCode = variant === 'code';
   // The interrupt control's words (it is icon-only; these are its accessible
@@ -164,13 +174,17 @@ export default function ChatComposer({
       {topContent}
       <div
         data-composer-box
-        className={cn(COMPOSER_BOX, dragOver && 'border-line-2 bg-hover/40')}
+        // `relative`: the anchor the slash picker (CHAT-9) floats from.
+        className={cn(COMPOSER_BOX, 'relative', dragOver && 'border-line-2 bg-hover/40')}
       >
         {/* Textarea — borderless, full width on top. Owns its own draft text
             so typing doesn't re-render the host (see ChatComposerTextarea). */}
         <ChatComposerTextarea
           ref={composerRef}
           textareaRef={textareaRef}
+          draftKey={draftKey}
+          slashCommands={!!slashCommands}
+          slashMenuPlacement={size === 'home' ? 'below' : 'above'}
           onEnterSubmit={onSubmit}
           onEmptyChange={onEmptyChange}
           onPaste={onPaste}

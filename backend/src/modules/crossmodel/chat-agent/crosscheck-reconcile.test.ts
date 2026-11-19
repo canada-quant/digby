@@ -96,9 +96,14 @@ jest.mock('../platform/hooks.service', () => ({
   clearHookDepth: jest.fn(async () => {}),
   stampHookDepth: jest.fn(async () => {}),
 }));
+// The analysed query must NOT be a trivial ask: since the L1b short-ask lane
+// (#68) a <=40-char single clause counts as a SIMPLE question, which skips the
+// step-0 reconcile wait this suite exercises.
+const NON_TRIVIAL_QUERY = 'Walk me through the rollout plan and its main risks in detail';
 jest.mock('./chat-context', () => ({
   buildChatQueryContext: jest.fn(async () => ({
-    queryMessage: 'the question',
+    // Literal (jest.mock factories are hoisted above the const) — keep in step with NON_TRIVIAL_QUERY.
+    queryMessage: 'Walk me through the rollout plan and its main risks in detail',
     systemContext: '',
     conversationHistory: [{ role: 'user', content: 'earlier' }],
     projectId: null,
@@ -148,7 +153,7 @@ describe('L2 cross-check reconcile (step-0 fast answers)', () => {
         ? { finalText: 'RECONCILED-FINAL-OMEGA' }
         : { finalText: 'CHECKER-DRAFT-X' });
 
-    const key = await startDetachedChatRun({ message: 'the question', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-1', sessionId: null });
+    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-1', sessionId: null });
     expect(key).toBe('chat:chat-rc-1');
     const events: Array<{ type: string; data: any }> = [];
     subscribeRun(key!, e => events.push(e));
@@ -182,7 +187,7 @@ describe('L2 cross-check reconcile (step-0 fast answers)', () => {
         ? { finalText: '' }
         : { finalText: 'CHECKER-DRAFT-Y' });
 
-    const key = await startDetachedChatRun({ message: 'the question', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-2', sessionId: null });
+    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-2', sessionId: null });
     const events: Array<{ type: string; data: any }> = [];
     subscribeRun(key!, e => events.push(e));
     await waitFor(() => !isRunActive(key!));
@@ -204,7 +209,7 @@ describe('L2 cross-check reconcile (step-0 fast answers)', () => {
     });
     mockRunChatWorker.mockImplementation(async () => ({ finalText: 'CHECKER-DRAFT-Z' }));
 
-    const key = await startDetachedChatRun({ message: 'the question', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-3', sessionId: null });
+    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-3', sessionId: null });
     await waitFor(() => !isRunActive(key!));
 
     expect(mockRunChatWorker).toHaveBeenCalledTimes(1); // the checker only — no reconcile
@@ -216,11 +221,11 @@ describe('L2 cross-check reconcile (step-0 fast answers)', () => {
 describe('reconcile pass — user-space isolation (2026-10-20 re-review)', () => {
   it('a plain user-space chat: the checker AND the reconcile worker carry projectMemoryIsolated (a granted tool round cannot read the space)', async () => {
     const { buildChatQueryContext } = jest.requireMock('./chat-context') as { buildChatQueryContext: jest.Mock };
-    buildChatQueryContext.mockResolvedValueOnce({ queryMessage: 'the question', systemContext: '', conversationHistory: [{ role: 'user', content: 'earlier' }], projectId: 'userspace', projectMemoryIsolated: true });
+    buildChatQueryContext.mockResolvedValueOnce({ queryMessage: NON_TRIVIAL_QUERY, systemContext: '', conversationHistory: [{ role: 'user', content: 'earlier' }], projectId: 'userspace', projectMemoryIsolated: true });
     mockRunCodingAgent.mockImplementation(async () => ({ finalText: 'ORCH-DRAFT-ISO' }));
     mockRunChatWorker.mockImplementation(async (input: any) =>
       String(input.userMessage).includes('YOUR DRAFT ANSWER') ? { finalText: 'RECONCILED-ISO' } : { finalText: 'CHECKER-DRAFT-ISO' });
-    const key = await startDetachedChatRun({ message: 'the question', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-iso', sessionId: null });
+    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-iso', sessionId: null });
     await waitFor(() => !isRunActive(key!));
     const inputs = mockRunChatWorker.mock.calls.map(([i]: any[]) => i);
     const reconcile = inputs.find((i: any) => String(i.userMessage).includes('YOUR DRAFT ANSWER'));

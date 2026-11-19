@@ -81,6 +81,11 @@ conversation ever routes through a model the admin did not designate.
 - Make you anonymous to the instance: the conversation is still yours, in
   your account, under the instance's normal data handling.
 
+**Branch from here** is not offered in a ghost conversation: a branch is a
+normal chat, so its next turn would send the copied private transcript to the
+instance's normal models. Turn ghost mode off first if you want a branch.
+**Regenerate** and **Edit** work as usual and stay in ghost mode.
+
 If you need a conversation to stay out of memory and learning, flip ghost
 mode on before you start it — on the home screen, press the ghost button
 beside the composer before your first message. Turning it on in an existing

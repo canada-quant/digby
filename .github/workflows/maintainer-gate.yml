@@ -105,7 +105,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  gate:
+  # NOT named `gate`. A GitHub Actions job id becomes a check-run name on the head sha, so
+  # a job called `gate` publishes a non-success `gate` check run on every PR the gate
+  # evaluates. That check is not in policy.required_checks - but mergeStateStatus is
+  # computed from ALL check runs, so a failed `gate` pins the PR at UNSTABLE and the
+  # GraphQL enablePullRequestAutoMerge mutation then refuses with "Pull request is in
+  # unstable status" even when the verdict is PASS (observed on PR #48: three passing
+  # verdicts, auto-merge refused three times). The authoritative verdict check is
+  # `maintainer - exact-head attestation`, published by the script; this job's own status
+  # must simply not collide with a name anyone would read as the verdict.
+  evaluate:
     # For issue_comment events, only comments on PULL REQUESTS matter.
     # For workflow_run (CI completed), only a run that came from a pull request matters —
     # otherwise every push to main would paint a red gate check on main for no reason.

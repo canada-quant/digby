@@ -21,6 +21,7 @@ import { stripToolMarkupForRender } from '@/lib/tool-markup';
 import { classifyAssistantCard, isMachineStampOrigin } from '@/lib/machine-wake';
 import { localizeUtcTimes } from '@/lib/localize-utc-times';
 import VerificationFooter from './VerificationFooter';
+import { claimAutoRead, readAloudBegan, readAloudEnded, readAloudPlaying, readAloudText } from './read-aloud-bus';
 import OwnerInboxCard from './OwnerInboxCard';
 import ProjectStatusCard from './ProjectStatusCard';
 import { TaskCard } from './TaskCard';
@@ -41,7 +42,7 @@ import {
   ListChecks, CheckCheck, Play, Square, Activity,
   CheckCircle2, XCircle, AlertCircle, Globe, Mail, MailCheck, Send, Pencil, Check, X, Loader2, Brain, Zap,
   Copy, CopyCheck, Volume2, VolumeX, ThumbsDown, ThumbsUp, RotateCcw, CornerDownRight, Download, ExternalLink,
-  KeyRound, ShieldCheck,
+  KeyRound, ShieldCheck, Clapperboard, RefreshCw, GitBranch,
 } from 'lucide-react';
 
 /**
@@ -97,8 +98,54 @@ export function GeneratedImageActions({ part }: { part: MessagePart }) {
   );
 }
 
-/** Human elapsed time: 8s · 1m 04s · 12m 30s. */
-export function fmtElapsed(ms: number): string {
+/** Filename for a generated VIDEO's Download action (2026-11-16). */
+export function generatedVideoFilename(part: { fileId?: string; mediaType?: string }): string {
+  const ext = part.mediaType === 'video/webm' ? 'webm' : part.mediaType === 'video/quicktime' ? 'mov' : 'mp4';
+  return `video-${(part.fileId || 'generated').slice(0, 8)}.${ext}`;
+}
+
+/**
+ * Download / Open row under a generated video player (2026-11-16). Same idiom
+ * as the image row: Download is the authed fetch → blob → <a download> flow
+ * (filesApi.downloadGenerated); Open targets the inline byte route, which now
+ * serves video/* with Range support.
+ */
+export function GeneratedVideoActions({ part }: { part: MessagePart }) {
+  const [busy, setBusy] = useState(false);
+  const fileId = part.fileId || '';
+  const filename = generatedVideoFilename(part);
+  const download = async () => {
+    if (busy || !fileId) return;
+    setBusy(true);
+    try {
+      await filesApi.downloadGenerated(fileId, filename);
+    } catch {
+      toast.error('Failed to download video');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mt-1 flex items-center gap-0.5" data-generated-video-actions={fileId}>
+      <Button
+        variant="ghost" size="icon" className="h-7 w-7"
+        title={`Download ${filename}`} aria-label={`Download ${filename}`}
+        disabled={busy} onClick={() => void download()}
+      >
+        {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+      </Button>
+      <Button
+        variant="ghost" size="icon" className="h-7 w-7"
+        title="Open video in a new tab" aria-label="Open video in a new tab"
+        onClick={() => { if (fileId) window.open(filesApi.inlineGeneratedUrl(fileId), '_blank', 'noopener'); }}
+      >
+        <ExternalLink className="h-3.5 w-3.5" />
+      </Button>
+    </div>
+  );
+}
+
+/** Human elapsed time: 8s · 1m 04s · 12m 30s. */export function fmtElapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
@@ -781,7 +828,7 @@ export function StruckDraftBlock({ text, ts, sizes }: { text: string; ts?: strin
 
 const ACTIVITY_ICONS: Record<ActivityKind, typeof Terminal> = {
   terminal: Terminal, edit: FileEdit, read: Search, web: Globe, browser: Globe, computer: Activity, github: Github,
-  message: Send, routine: RotateCcw, session: Users, memory: Brain, image: Zap, email: Send, calendar: RotateCcw,
+  message: Send, routine: RotateCcw, session: Users, memory: Brain, image: Zap, video: Clapperboard, email: Send, calendar: RotateCcw,
   drive: FileEdit, app: Zap, other: Wrench,
 };
 
@@ -961,6 +1008,36 @@ export const AssistantParts = memo(function AssistantParts({ parts, sizes, hideT
       }
       return {
         node: <ExpandableDataImage key={key} src={p.url || `data:${p.mediaType};base64,${p.data}`} alt={p.name || 'attached image'} className="my-1.5 max-h-48 max-w-full rounded-lg object-contain" />,
+        consumed: 0,
+      };
+    }
+    // Generated VIDEOS (generate_video, 2026-11-16): a `video` part renders a
+    // real player (controls, metadata preload so only a Range slice is fetched
+    // until play). The live frame carries base64 `data`; the persisted part
+    // carries the lazy `url` (same cookie-authed inline route the generated
+    // image uses). Caption + Download/Open actions mirror the image figure.
+    if (p.type === 'video' && (p.data || p.url) && p.mediaType) {
+      const dataSrc = p.data ? `data:${p.mediaType};base64,${p.data}` : undefined;
+      const src = p.url || dataSrc || '';
+      const caption = p.name || 'Generated clip';
+      return {
+        node: (
+          <figure
+            key={key}
+            className="my-2 inline-block max-w-full"
+            data-video-source={p.source === 'generated' ? 'generated' : undefined}
+          >
+            <video
+              src={src}
+              controls
+              playsInline
+              preload="metadata"
+              className="max-h-72 max-w-full rounded-lg border border-border bg-black"
+            />
+            <figcaption className="mt-1 text-[10px] text-muted-foreground/80">{caption}</figcaption>
+            {p.fileId && <GeneratedVideoActions part={p} />}
+          </figure>
+        ),
         consumed: 0,
       };
     }
@@ -2089,7 +2166,9 @@ export function PlainMoreInfo({ meta }: { meta: PlainMessageMeta }) {
 
 // One playing TTS clip across ALL action rows (port of page.tsx's shared
 // audioPlayerRef): starting a new read-aloud stops the previous one AND clears
-// its row's speaking state via this module-level stop hook.
+// its row's speaking state via this module-level stop hook. CHAT-7: the same
+// session is also reported to read-aloud-bus.ts, so hands-free voice can see
+// that Digby is speaking and stop it when the user talks over it (barge-in).
 let stopPlainReadAloud: (() => void) | null = null;
 
 /**
@@ -2099,15 +2178,22 @@ let stopPlainReadAloud: (() => void) | null = null;
  * live here. Used by the unified plain transcript; page.tsx can adopt it in a
  * later pass (its own copy is untouched for now).
  */
-export function PlainMessageActions({ content, chatId, modelSet, messageId, isKid, timeLabel, alwaysVisible, onRetry, trailing }: {
+export function PlainMessageActions({ content, chatId, modelSet, messageId, isKid, timeLabel, alwaysVisible, onRetry, onRegenerate, onBranch, trailing, autoReadToken }: {
   content: string;
   chatId: string;
   modelSet?: string;
   /** Digby Frontier (2026-10-06): the LATEST answer's row is always visible;
       older rows stay hover/focus-revealed on pointer devices. */
   alwaysVisible?: boolean;
-  /** RotateCcw — re-send the question this answer replied to. */
+  /** RotateCcw — re-send the question this answer replied to (a NEW turn at the
+      bottom). The view offers it only where Regenerate is not offered. */
   onRetry?: () => void;
+  /** CHAT-2 RefreshCw — Regenerate: re-run this (the latest) reply's turn and
+      REPLACE the reply. Undefined = not offered (older reply, member, busy…). */
+  onRegenerate?: () => void;
+  /** CHAT-2 GitBranch — Branch from here: a new chat holding the conversation
+      up to and including this reply. */
+  onBranch?: () => void;
   /** After a 1×16px divider: the transparency pill ("Checked by 2 models"). */
   trailing?: React.ReactNode;
   /** The message's send time (owner 2026-09-17): every stamp lives UNDERNEATH
@@ -2119,6 +2205,11 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
       them to kids too); the Report-issue control is ADULT-ONLY — same
       `!isKid` gate the legacy transcript's action row applies. */
   isKid?: boolean;
+  /** CHAT-7 hands-free voice: a one-shot token (read-aloud-bus) asking THIS
+      reply to read itself aloud — exactly what pressing Read aloud does. A
+      token is claimed once across every row instance, so a remount never
+      reads the same reply twice. */
+  autoReadToken?: number;
 }) {
   const [copied, setCopied] = useState(false);
   const [ttsLoading, setTtsLoading] = useState(false);
@@ -2174,18 +2265,9 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
     if (speaking) { stopPlainReadAloud?.(); return; }
     stopPlainReadAloud?.();
     setTtsLoading(true);
-    // Strip markdown for cleaner TTS audio (same regex chain as the legacy path).
-    const cleanText = content
-      .replace(/```[\s\S]*?```/g, '')
-      .replace(/`[^`]+`/g, '')
-      .replace(/\*\*([^*]+)\*\*/g, '$1')
-      .replace(/\*([^*]+)\*/g, '$1')
-      .replace(/#+\s/g, '')
-      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
-      .replace(/[#*`>]/g, '')
-      .replace(/\n+/g, ' ')
-      .trim()
-      .slice(0, 4096);
+    // Strip markdown for cleaner TTS audio (same regex chain as the legacy
+    // path — shared with hands-free, which skips replies with nothing to say).
+    const cleanText = readAloudText(content);
     const abort = new AbortController();
     const clipsByIndex = new Map<number, HTMLAudioElement>();
     let stopped = false;
@@ -2202,8 +2284,10 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
       for (const el of clipsByIndex.values()) { el.onended = null; el.onerror = null; el.pause(); }
       setSpeaking(false);
       if (stopPlainReadAloud === stopAll) stopPlainReadAloud = null;
+      readAloudEnded(stopAll);
     };
     stopPlainReadAloud = stopAll;
+    readAloudBegan(stopAll, stopAll);
     const checkNaturalCompletion = () => {
       // Review finding #7 + #10: once the terminal line arrived and every
       // delivered clip has played, either advance past an index that never
@@ -2223,7 +2307,10 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
         return; // still synthesizing — the arriving chunk resumes the queue
       }
       current = nextToPlay;
-      void el.play().catch(() => { stopAll(); toast.error('Failed to play audio'); });
+      // Audible from here (CHAT-7: hands-free raises its speech threshold and
+      // offers barge-in). Reported once play() resolves — a blocked autoplay
+      // ends the session as a failure with no audio, not as "spoke".
+      void el.play().then(() => { if (!stopped) readAloudPlaying(stopAll); }).catch(() => { stopAll(); toast.error('Failed to play audio'); });
     };
     try {
       const outcome = await voiceApi.ttsStream(
@@ -2288,6 +2375,16 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
       setTtsLoading(false);
     }
   };
+
+  // CHAT-7 hands-free: the view hands the newest reply a one-shot token — read
+  // it aloud through the very same handler the speaker button uses (claimed
+  // once, so a remounted row never reads it twice; never toggles a reading
+  // that is already playing off).
+  useEffect(() => {
+    if (autoReadToken === undefined || !claimAutoRead(autoReadToken)) return;
+    if (!speaking) void handleReadAloudProgressive();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoReadToken]);
 
   const handleFeedbackSubmit = async () => {
     if (fbSubmitting) return;
@@ -2403,6 +2500,18 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
             : <><Volume2 className={ICON} strokeWidth={1.75} /><span className="sr-only">Read aloud</span></>
           }
         </button>
+        {onRegenerate && (
+          <button
+            onClick={onRegenerate}
+            className={iconBtn}
+            aria-label="Regenerate"
+            title="Regenerate — replace this reply with a new one"
+            data-msg-action="regenerate"
+          >
+            <RefreshCw className={ICON} strokeWidth={1.75} />
+            <span className="sr-only">Regenerate</span>
+          </button>
+        )}
         {onRetry && (
           <button
             onClick={onRetry}
@@ -2412,6 +2521,18 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
           >
             <RotateCcw className={ICON} strokeWidth={1.75} />
             <span className="sr-only">Retry</span>
+          </button>
+        )}
+        {onBranch && (
+          <button
+            onClick={onBranch}
+            className={iconBtn}
+            aria-label="Branch from here"
+            title="Branch from here — continue in a new chat"
+            data-msg-action="branch"
+          >
+            <GitBranch className={ICON} strokeWidth={1.75} />
+            <span className="sr-only">Branch from here</span>
           </button>
         )}
         {trailing && (
@@ -2506,6 +2627,91 @@ export function UserMessageCopyButton({ content }: { content: string }) {
         : <><Copy className="size-3.5" /><span className="sr-only">Copy</span></>
       }
     </button>
+  );
+}
+
+/**
+ * CHAT-2 user-message actions — Edit and resend (Pencil) and Branch from here
+ * (GitBranch) — beside the user's bubble, at its bottom-left
+ * (`absolute right-full bottom-0`; the bubble column is `relative`). The
+ * under-bubble line already carries the copy button, the timestamp and the
+ * vault button, so these sit in the free gutter to the bubble's left instead
+ * of crowding it. Touch: always visible; pointer: hover/focus-revealed (the
+ * audit 2026-09-15 idiom). Renders nothing when neither action is offered.
+ */
+export function UserMessageActions({ onEdit, onBranch }: { onEdit?: () => void; onBranch?: () => void }) {
+  if (!onEdit && !onBranch) return null;
+  const btn = 'inline-flex size-6 items-center justify-center rounded-md transition text-muted-foreground/70 hover:text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
+  return (
+    <div
+      data-user-msg-actions
+      className="absolute right-full bottom-0 mr-1 flex items-center gap-0.5 transition-opacity md:opacity-0 md:group-hover/msg:opacity-100 md:focus-within:opacity-100"
+    >
+      {onBranch && (
+        <button onClick={onBranch} className={btn} aria-label="Branch from here" title="Branch from here — continue in a new chat" data-msg-action="branch">
+          <GitBranch className="size-3.5" /><span className="sr-only">Branch from here</span>
+        </button>
+      )}
+      {onEdit && (
+        <button onClick={onEdit} className={btn} aria-label="Edit message" title="Edit and resend" data-msg-action="edit">
+          <Pencil className="size-3.5" /><span className="sr-only">Edit message</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * CHAT-2 Edit and resend — the inline editor that replaces the user's bubble.
+ * Submit (the button, or ⌘/Ctrl+Enter) hands the trimmed text to `onSubmit`;
+ * Cancel (or Escape) restores the bubble untouched. Submitting is disabled for
+ * an empty text and while `busy` (the request is in flight), so a double click
+ * cannot fire twice from here — the server's stale-token check is the backstop.
+ */
+export function UserMessageEditor({ initialContent, onSubmit, onCancel, busy }: {
+  initialContent: string;
+  onSubmit: (content: string) => void;
+  onCancel: () => void;
+  busy?: boolean;
+}) {
+  const [text, setText] = useState(initialContent);
+  const canSubmit = !busy && !!text.trim();
+  const submit = () => { if (canSubmit) onSubmit(text.trim()); };
+  return (
+    <div data-user-msg-editor className="w-full rounded-[20px] border border-line bg-bg-2 px-3 pt-2.5 pb-2 font-sans">
+      <textarea
+        autoFocus
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') { e.preventDefault(); onCancel(); return; }
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); }
+        }}
+        rows={Math.min(10, Math.max(2, text.split('\n').length))}
+        aria-label="Edit your message"
+        className="w-full resize-y bg-transparent text-sm text-ink outline-none [overflow-wrap:anywhere]"
+      />
+      <div className="mt-1.5 flex items-center justify-end gap-2">
+        <span className="mr-auto text-[11px] text-ink-3">Replies after this message will be replaced.</span>
+        <button
+          type="button"
+          onClick={onCancel}
+          className="text-[12px] px-3 py-1 rounded-full border border-border/70 text-foreground/80 hover:bg-muted"
+          data-editor-action="cancel"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={submit}
+          disabled={!canSubmit}
+          className="text-[12px] px-3 py-1 rounded-full bg-foreground text-background disabled:opacity-50"
+          data-editor-action="submit"
+        >
+          {busy ? 'Sending…' : 'Send'}
+        </button>
+      </div>
+    </div>
   );
 }
 

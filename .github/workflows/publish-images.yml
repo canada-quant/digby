@@ -212,7 +212,7 @@ jobs:
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
 
-  # ── the optional-profile images ───────────────────────────────────────────
+  # ── the optional-profile images, and the Digby-built infrastructure ────────
   # Each of these is a `build:` block in docker-compose.selfhost.yml. They are
   # optional to run, but publishing them is what lets a source-free install
   # enable `--profile mcp` and `--profile browser` at all: without an image, a
@@ -234,8 +234,29 @@ jobs:
           - { name: digby-mcp,       context: digby-mcp }
           - { name: mcp-gateway,     context: mcp-gateway }
           - { name: browser-service, context: browser-service }
+          # Digby-built infrastructure (docker/images/*) — replaces the
+          # third-party postgres/redis/caddy/socket-proxy/STT images and the
+          # node:20 coding-session sandbox (CODING_RUNNER_IMAGE).
+          - { name: postgres,            context: docker/images/postgres }
+          - { name: redis,               context: docker/images/redis }
+          - { name: caddy,               context: docker/images/caddy }
+          - { name: docker-socket-proxy, context: docker/images/docker-socket-proxy }
+          - { name: stt,                 context: docker/images/stt }
+          - { name: coding-runner,       context: docker/images/coding-runner }
     steps:
       - uses: actions/checkout@v4
+
+      # The STT image exports its ASR models from NVIDIA's checkpoint during the
+      # build: ~15 GB of disk, and an int8 quantisation that peaks above a
+      # hosted runner's RAM (own-images.yml measured the OOM). Make room first.
+      - name: Free disk and add swap (stt only)
+        if: matrix.name == 'stt'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          docker system prune -af >/dev/null || true
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /swapfile-digby && sudo chmod 600 /swapfile-digby && sudo mkswap /swapfile-digby >/dev/null && sudo swapon /swapfile-digby
+          free -h; df -h /
 
       - uses: docker/setup-buildx-action@v3
 

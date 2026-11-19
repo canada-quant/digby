@@ -463,6 +463,13 @@ describe('LOOP_METRIC_KINDS', () => {
       MEMORY_EMBED_BACKFILL: 'memory_embed_backfill',
       AUTH_LOGIN_FAILED: 'auth_login_failed',
       AUTH_PASSWORD_CHANGED: 'auth_password_changed', // change-password (2026-10-12)
+      // Self-host first-admin bootstrap (security fix 2026-11-11, PR #15 B1):
+      // ONE row per automatic ADMIN promotion — meta { reason:
+      // 'configured-email'|'first-signup'|'sole-user', actorKind:'system'|'user',
+      // userIdHash }. Promotion is fail-closed by default, so a row here proves
+      // an operator explicitly opted in; it is the counter behind "how often
+      // does a stranger bootstrap an instance?".
+      SELFHOST_ADMIN_BOOTSTRAP: 'selfhost_admin_bootstrap',
       HOOK_SIBLING_DRAIN: 'hook_sibling_drain',
       // SAA-1.1 Phase 1 (todo eb328629): the deterministic trigger-admission
       // policy's observe row — one per batch it had a NON-default opinion about.
@@ -612,6 +619,20 @@ describe('LOOP_METRIC_KINDS', () => {
       // tool call / POST /images/generate / admin probe, meta { model, provider,
       // spec, aspect, referenceMode, surface, latencyMs, bytes, chatId? }.
       IMAGE_GENERATION: 'image_generation',
+      // False capability negation replay (ticket b7f4c2a9, 2026-11-17): ONE row
+      // per chat-finalize replay whose delivered answer negated a capability the
+      // run actually offered and never called, value = 1 when the retry's answer
+      // no longer negates (recovered), meta { recovered, tools, model }.
+      FALSE_CAPABILITY_NEGATION: 'false_capability_negation',
+      // Image capability negation replay (ticket b7f4c2a9, 2026-11-17): ONE
+      // row per chat-finalize replay whose delivered answer negated the image
+      // capability on a turn that offered generate_image and never called it,
+      // value = 1 when the retry's answer no longer negates (recovered), meta
+      // { recovered, model }.
+      IMAGE_CAPABILITY_NEGATION: 'image_capability_negation',
+      // Video generator seat (owner ask 2026-11-16): ONE row per generate_video
+      // tool call / POST /videos/generate / admin probe.
+      VIDEO_GENERATION: 'video_generation',
       // Supervisor upward-chatter + owner-ask follow-through (tt-rd audit 2026-09-27).
       REPORT_UP: 'report_up',
       REPORT_UP_ACK_ONLY: 'report_up_ack_only',

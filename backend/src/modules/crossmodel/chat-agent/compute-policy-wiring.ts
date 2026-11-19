@@ -240,6 +240,29 @@ export function stakesFinalizeWaitDisabled(env: NodeJS.ProcessEnv = process.env)
  * plain 10 s late-wait without the check the user tapped for. When the
  * injector never waited, finalize now waits the plan's bound instead. Pure.
  */
+/**
+ * A lead answer short enough that waiting for the Double Checker costs more
+ * than it can buy (2026-11-18, upstream #67).
+ *
+ * Measured on a live trivial turn: the answer-first finalize held the reply
+ * for the full late-wait (13 s between "drafts in" and "draft in") so a
+ * one-sentence answer reached the user 25 s after they pressed Enter. A short
+ * answer still gets the reconcile — the draft lands into the persisted row
+ * when it arrives — so the check is not skipped, only the WAIT for it.
+ *
+ * Deliberately narrow: a long answer, a table/list, or anything carrying a
+ * code block keeps the full wait (those are the shapes a cross-check revises).
+ */
+export const TRIVIAL_ANSWER_MAX_CHARS = 320;
+export function isTrivialAnswer(text: string, max = TRIVIAL_ANSWER_MAX_CHARS): boolean {
+  const t = (text || '').trim();
+  if (!t || t.length > max) return false;
+  if (/```/.test(t)) return false;              // a code block is not trivial
+  const lines = t.split('\n').filter(l => l.trim());
+  if (lines.length > 6) return false;            // a list/table keeps the wait
+  return true;
+}
+
 export function finalizeDraftWaitMs(i: { answerFirst: boolean; plan: Pick<DepthPlan, 'checkerWaitMs'>; injectorWaited: boolean; lateWaitMs: number; stakesBoundMs: number }, env: NodeJS.ProcessEnv = process.env): number {
   if (!i.answerFirst || i.injectorWaited || stakesFinalizeWaitDisabled(env)) return i.lateWaitMs;
   const stakes = Math.min(Math.max(0, Number(i.plan.checkerWaitMs) || 0), i.stakesBoundMs);

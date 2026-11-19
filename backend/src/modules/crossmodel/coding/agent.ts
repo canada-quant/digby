@@ -52,12 +52,11 @@ import {
   reasoningEffortLatch,
 } from './coding-model';
 import { mergeSupervisorMaxEffort } from './supervisor-max-effort';
-import { spendModelKey, replaysReasoning } from './coding-model';
+import { spendModelKey, replaysReasoning, type ProviderConfig } from './coding-model';
 import type { MachineFiringEffort } from './machine-firing-effort';
 import {
   resolveWorkerModel, buildWorkerSummary, workerEnvelopeInstruction, parseWorkerEnvelope,
   spliceCompletedDelegationsNote, CompletedDelegation, readOnlyFileWriteRefusal,
-  WORKER_ROLE_SEATS,
 } from './delegation';
 import { isProviderQuotaRejection } from './provider-quota';
 import { workerSeatFailureReason, helperSeatFallbackDisabled, helperSeatAttributionLine, HelperSeatFallback, HELPER_SEAT_ROLE, leadSeatFallbackDisabled, leadSeatConnectionFailure, leadSeatHttpFailure, pickLeadFallback, LEAD_SEAT_ROLE, orderFallbackCandidates } from './helper-seat';
@@ -72,7 +71,7 @@ import { registerRunToolSchemas } from './run-tools-registry';
 import {
   ToolGroupSession, toolGroupsDisabled, toolGroupsAlways, initialToolGroups, toolGroupsSystemNote, toolGroupsProgressLine,
   LIST_TOOL_GROUPS_TOOL, LOAD_TOOLS_TOOL, LIST_TOOL_GROUPS_SCHEMA, LOAD_TOOLS_SCHEMA, TOOL_GROUP_META_TOOLS,
-  laneOnlyToolHintDisabled, laneOnlyToolHint, laneOnlyToolsInQuery,
+  laneOnlyToolHintDisabled, laneOnlyToolHint, laneOnlyToolsInQuery, type ToolGroupId,
 } from './tool-groups';
 // build 2026-10-08 A2 (tool diet): the guest subset + progressive disclosure on human chat turns.
 import {
@@ -84,7 +83,7 @@ import {
 import { readToolLaneHint, decideLaneToolSets, chatLaneDiet, laneDietMeta, type ToolLaneHint, type ChatLaneDiet } from './tool-diet';
 import { reportClipV2Disabled, workerReportCapChars } from './report-clip';
 import { persistWorkerReport, readWorkerReport } from './worker-report-store';
-import { RunReadCache, runReadCacheDisabled } from './run-read-cache';
+import { RunReadCache, runReadCacheDisabled, isReadOnlyToolName } from './run-read-cache';
 import { classifyInvalidRequest, latchSeatInvalidRequest, seatInvalidRequestLatch, INVALID_REQUEST_KIND_LABELS, classifyContentFilter, contentFilterLaneDisabled, contentFilterModelNote } from './seat-invalid-request';
 import { isSystemOrderRejection, systemFirstNormalizeDisabled } from './system-first';
 import { EditCheckpoints } from './edit-checkpoints';
@@ -99,6 +98,7 @@ import { newApprovalId, awaitApproval } from './approval-registry';
 import { newQuestionId, awaitAnswer, QUESTION_TIMEOUT_MS } from './question-registry';
 import { stableStringify } from './pending-durable';
 import { publishConfirmPending, clearConfirmPending } from '../confirm-pending';
+import { notifyWebPushLazy } from '../push/web-push-notify';
 import {
   getUserCodingMemory, getProjectMemory, getSessionMemory, formatCodingMemoryBlock,
 } from './coding-memory.service';
@@ -151,7 +151,10 @@ import { getPlan, applyPlan, planToUpdate, renderPlanReminder, getLastSelfAuditP
 import { noProgressBrakeDisabled, noProgressBrakeThreshold, isProgressTool, noProgressNotice, NO_PROGRESS_RECHECK_EVERY, noProgressBrakeV2Disabled, noProgressEscalationNotice, isChangeTool, NO_PROGRESS_MAX_RUNGS } from './no-progress-brake';
 import { kickCodeIndexSync, buildCodeMatchesBlock } from './code-index.service';
 import { kickLearningsIndexSync, buildLearningsBlock, sliceLearningsForInjection, createFailureLearningNudger, looksLikeToolFailure } from './learnings-index.service';
-import { CodingRole, ROLES, ROLE_TOOLS, toolsForRole, orchestratorRoleGuidance, isCodingRole, isWriterRole } from './roles';
+import { WorkerRole, workerRole, activeRoleNames, orchestratorRoleGuidance, isCodingRole, isWriterRole, type ActiveRole } from './roles';
+import { activeRoleRegistry } from './roles/role-registry';
+import { isHelperTier, seatKeyOf } from './roles/role-schema';
+import { refreshCodingRoles as refreshCodingRolesForRun } from './roles/coding-roles.service';
 import { metricTriggerKindFor } from './metric-trigger-kind';
 import { storeFindings, buildSessionMemoryInventory } from './coding-retrieval.service';
 import { recordVerify, captureVerifyFingerprint, getVerifyState, captureWorktreeTree, readHeadSha, recordVerifyAbsent } from './verify-state';
@@ -160,13 +163,16 @@ import { INTEGRATION_TOOL_SCHEMA, INTEGRATION_TOOL_NAMES, isIntegrationTool, exe
 import { githubFileReadToolDisabled } from './integration-tool-schema';
 import { isUserMcpToolName, userMcpDisabled, textMentionsUserMcpServer } from '../user-mcp/user-mcp-tools';
 import type { UserMcpRunTools } from '../user-mcp/user-mcp.service';
+import { isSkillToolName } from '../skills/skill-tool-names';
+import type { RunSkills } from '../skills/run-skills';
 // NOTE: imported up here (not further down) because CHAT_ORCH_TOOLS below reads
 // CHAT_PROFILE_PLATFORM_TOOLS at MODULE SCOPE — the import must precede that use.
-import { AgentProfile, CODING_PROFILE, CHAT_PROFILE_PLATFORM_TOOLS } from './agent-profiles';
+import { AgentProfile, CODING_PROFILE, CHAT_PROFILE_PLATFORM_TOOLS, chatContextCharBudget, chatContextModelSizedDisabled, codingContextCharBudget, codingContextModelSizedDisabled, type CodingContextBudget } from './agent-profiles';
 
 // Roles whose gathered content is offloaded to session retrieval memory (so the
-// orchestrator/coder can pull full detail back via search_memory).
-const OFFLOAD_ROLES = new Set<CodingRole>(['explorer', 'web_researcher', 'architect']);
+// orchestrator/coder can pull full detail back via search_memory) carry
+// offloadToMemory in their definition (ENG-8; explorer / web_researcher /
+// architect among the built-ins — roles/builtin-roles.json).
 // Tools whose results are worth storing (content-producing reads).
 const OFFLOAD_TOOLS = new Set(['read_file', 'scrape_as_markdown', 'scrape_batch', 'search_engine', 'grep', 'ast_search']);
 // A single orchestrator read bigger than this is stored to RAG and replaced in
@@ -189,6 +195,14 @@ const ASSISTANT_CONTENT_CAP = 16000;
 // now a pathological-only valve (~3x the largest observed trace; reasoning
 // counts toward the context budget, so compaction still self-regulates bloat).
 const ASSISTANT_REASONING_CAP = 200_000;
+// ── PARALLEL READ TOOLS (owner gap audit #3, 2026-11-18) ─────────────────────
+// A turn whose EVERY dispatched call is read-only runs them concurrently (the
+// read cache's own classification — isReadOnlyToolName). Kill switch restores
+// the strict sequential dispatch byte-for-byte.
+export function parallelReadToolsDisabled(): boolean {
+  const v = String(process.env.PARALLEL_READ_TOOLS_DISABLED ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'on';
+}
 // ── Identical-call loop-breaker exemptions (ticket e882204f) ──
 // Tools whose DOCUMENTED use is identical-argument repetition across turns:
 // background-process monitors (start_background_process → read_process_output /
@@ -297,6 +311,10 @@ export const CHAT_ORCH_TOOLS = new Set(['search_engine', 'scrape_as_markdown', '
   // saved as a GeneratedFile). Hidden from machine-triggered runs below;
   // workers never get it (ROLE_TOOLS untouched) so a council never double-spends.
   'generate_image',
+  // Video generation (owner 2026-11-16): the Video generator seat as a tool —
+  // same posture as generate_image (sign-in gated, rate-slotted, saved as a
+  // GeneratedFile), and the same machine-run exclusion below.
+  'generate_video',
   ...INTEGRATION_TOOL_NAMES, ...CHAT_PROFILE_PLATFORM_TOOLS]);
 // fetch_image (e8ef6b04) is CHAT-ONLY — the inverse of VIEW_IMAGE_TOOL's
 // coding-only filter (tool-groups.ts): chat peers get no image parts, so the
@@ -325,7 +343,7 @@ import {
   failureSignature, renderVerifyFeedback, type DigbyConfig,
 } from './verify.service';
 import { runGatedVerifyChain } from './verify-container-slots'; // build 2026-10-09 VS: per-process FIFO + per-container slot
-import { raceToolHardTimeout } from './tool-hard-timeout';
+import { raceToolHardTimeout, toolHardTimeoutText } from './tool-hard-timeout';
 import { messagesChars, compactMessages, clipOversizedMessages, shrinkLargestToolResults, CONTEXT_CHAR_BUDGET, compactionTriggerChars, modelErrorTerminalNote, MEMORY_READ_TOOLS, memoryReadReoffloadSkipDisabled, compactStepDecision } from './compaction';
 import { UsageAccumulator, estimateTurnUsage } from './cost';
 import { trimToPreModel, RunCheckpoint } from './run-state';
@@ -405,85 +423,15 @@ AUTO MODE — DYNAMIC WORKFLOW (mandatory):
 - DEV SERVERS / PREVIEWS: before starting, CHECK the port is free (e.g. \`ss -ltn | grep -q ':3000 ' && echo busy\`); if busy, pick another (3001, 4173, 5173, 8080…) and configure the app accordingly. ALWAYS pass ready.port (+ ready.httpPath or ready.logMatch) to start_background_process — when the server comes up ready, the user's preview pane is configured to that port AUTOMATICALLY. Never tell the user to set the port by hand.
 - The harness auto-continues you while plan steps remain unfinished and auto-verifies at the end. Leave no step pending: complete it, or mark it blocked with a note via update_plan.`;
 
-const DELEGATE_SCHEMA = {
-  type: 'function' as const,
-  function: {
-    name: 'delegate',
-    // build 2026-10-08 A2-3 (tool diet): the camera-only rule for read-only workers is ticket 8fe9429c.
-    description: 'Delegate a focused, self-contained sub-task to a SPECIALIZED worker subagent (orchestrator only). The worker shares this session\'s worktree + permission mode, has a role-appropriate tool set and reports back a summary; todo_id links it to a plan step (marked completed/blocked on return). model: "helper" = the fast low-cost model (fine for mechanical fetch/verify work), "premium" = your own model; omit for the role default. READ-ONLY ROLES (planner/architect/explorer/web_researcher/cross_checker/verifier/reviewer) cannot create or edit files — a file-output brief to one is refused at dispatch (delegate to coder/editor, or write the file yourself from its report) — and their device access is camera-only (they can look at a paired screen, never click or type: do desktop actions yourself). Roles: ' + (Object.keys(ROLES) as CodingRole[]).map(r => `${r} (${ROLES[r].purpose})`).join('; ') + '.',
-    parameters: {
-      type: 'object',
-      properties: {
-        role: { type: 'string', enum: Object.keys(ROLES), description: 'Which specialized worker to run.' },
-        task: { type: 'string', description: 'Complete, self-contained instructions + what to report back.' },
-        title: { type: 'string', description: 'Short label for the sub-task (shown in the UI).' },
-        todo_id: { type: 'number', description: 'Optional plan step id this task fulfils (marked done/blocked on return).' },
-        model: { type: 'string', enum: ['premium', 'helper'], description: 'Optional model tier for this worker: "helper" = fast low-cost model, "premium" = the full orchestrator model. Omit to use the role default.' },
-      },
-      required: ['role', 'task'],
-    },
-  },
-};
-
 const MAX_PARALLEL_WORKERS = 6; // raised 4→6 2026-09-02 (owner throughput review): read-only fan-out, model-tiered workers keep cost bounded
-const DELEGATE_PARALLEL_SCHEMA = {
-  type: 'function' as const,
-  function: {
-    name: 'delegate_parallel',
-    description: `Delegate several INDEPENDENT read-only investigations to run CONCURRENTLY (orchestrator only, up to ${MAX_PARALLEL_WORKERS}). Only non-writing roles are allowed (planner, architect, explorer, web_researcher, verifier, reviewer) — never coder/editor (concurrent writes corrupt the worktree; delegate those one at a time). Returns all workers' summaries together.`,
-    parameters: {
-      type: 'object',
-      properties: {
-        tasks: {
-          type: 'array',
-          description: 'Independent sub-tasks to run in parallel.',
-          items: {
-            type: 'object',
-            properties: {
-              role: { type: 'string', enum: Object.keys(ROLES) },
-              task: { type: 'string' },
-              title: { type: 'string' },
-              todo_id: { type: 'number' },
-              model: { type: 'string', enum: ['premium', 'helper'] },
-            },
-            required: ['role', 'task'],
-          },
-        },
-      },
-      required: ['tasks'],
-    },
-  },
-};
-
 // ── Background delegation (coding/background-delegation.ts) ──
-// The schemas below EXTEND the two above with `background` and add
-// delegate_status; under the kill switch (DELEGATE_BACKGROUND_DISABLED=1) the
-// run offers the two schemas above byte-identically and no delegate_status.
+// buildDelegateSchemas below EXTENDS delegate / delegate_parallel with
+// `background` (the *_BG schemas) and delegateToolSchemas adds delegate_status;
+// under the kill switch (DELEGATE_BACKGROUND_DISABLED=1) the run offers the two
+// plain schemas byte-identically and no delegate_status.
 const BACKGROUND_PARAM = {
   type: 'boolean',
   description: `true = run the worker in the BACKGROUND: the call returns at once with a handle, you keep working, and the report arrives later as a [BACKGROUND WORKER REPORT] harness message. Read-only roles only (never coder/editor); at most ${backgroundWorkerCap()} background workers run at once. Omit/false = the call BLOCKS until the worker finishes.`,
-};
-const DELEGATE_SCHEMA_BG = {
-  type: 'function' as const,
-  function: {
-    name: 'delegate',
-    description: `${DELEGATE_SCHEMA.function.description} BLOCKING vs BACKGROUND: a plain delegate BLOCKS until the worker finishes (fine when its answer is your next step); with other work meanwhile pass background:true — a handle returns at once and the report arrives at a later turn boundary (or via delegate_status). Long, independent work that should outlive this run belongs in its own session (start_coding_session), not a worker.`,
-    parameters: {
-      ...DELEGATE_SCHEMA.function.parameters,
-      properties: { ...DELEGATE_SCHEMA.function.parameters.properties, background: BACKGROUND_PARAM },
-    },
-  },
-};
-const DELEGATE_PARALLEL_SCHEMA_BG = {
-  type: 'function' as const,
-  function: {
-    name: 'delegate_parallel',
-    description: `${DELEGATE_PARALLEL_SCHEMA.function.description} This call BLOCKS until ALL of them finish; pass background:true to start them all in the background instead (one handle each, reports arrive as harness messages — check with delegate_status).`,
-    parameters: {
-      ...DELEGATE_PARALLEL_SCHEMA.function.parameters,
-      properties: { ...DELEGATE_PARALLEL_SCHEMA.function.parameters.properties, background: BACKGROUND_PARAM },
-    },
-  },
 };
 export const DELEGATE_STATUS_TOOL = 'delegate_status';
 const DELEGATE_STATUS_SCHEMA = {
@@ -500,11 +448,97 @@ const DELEGATE_STATUS_SCHEMA = {
     },
   },
 };
+// ENG-8: the role enum and the roster line in the delegate description come from
+// the ACTIVE role registry (built-ins + admin overrides / custom roles). With no
+// overrides the schemas are byte-identical to the former module constants; they
+// are rebuilt only when the registry version changes.
+function buildDelegateSchemas(roles: readonly ActiveRole[]) {
+  const DELEGATE_SCHEMA = {
+    type: 'function' as const,
+    function: {
+      name: 'delegate',
+      // build 2026-10-08 A2-3 (tool diet): the camera-only rule for read-only workers is ticket 8fe9429c.
+      description: 'Delegate a focused, self-contained sub-task to a SPECIALIZED worker subagent (orchestrator only). The worker shares this session\'s worktree + permission mode, has a role-appropriate tool set and reports back a summary; todo_id links it to a plan step (marked completed/blocked on return). model: "helper" = the fast low-cost model (fine for mechanical fetch/verify work), "premium" = your own model; omit for the role default. READ-ONLY ROLES (planner/architect/explorer/web_researcher/cross_checker/verifier/reviewer) cannot create or edit files — a file-output brief to one is refused at dispatch (delegate to coder/editor, or write the file yourself from its report) — and their device access is camera-only (they can look at a paired screen, never click or type: do desktop actions yourself). Roles: ' + roles.map(r => `${r.name} (${r.description})`).join('; ') + '.',
+      parameters: {
+        type: 'object',
+        properties: {
+          role: { type: 'string', enum: roles.map(r => r.name), description: 'Which specialized worker to run.' },
+          task: { type: 'string', description: 'Complete, self-contained instructions + what to report back.' },
+          title: { type: 'string', description: 'Short label for the sub-task (shown in the UI).' },
+          todo_id: { type: 'number', description: 'Optional plan step id this task fulfils (marked done/blocked on return).' },
+          model: { type: 'string', enum: ['premium', 'helper'], description: 'Optional model tier for this worker: "helper" = fast low-cost model, "premium" = the full orchestrator model. Omit to use the role default.' },
+        },
+        required: ['role', 'task'],
+      },
+    },
+  };
+
+  const DELEGATE_PARALLEL_SCHEMA = {
+    type: 'function' as const,
+    function: {
+      name: 'delegate_parallel',
+      description: `Delegate several INDEPENDENT read-only investigations to run CONCURRENTLY (orchestrator only, up to ${MAX_PARALLEL_WORKERS}). Only non-writing roles are allowed (planner, architect, explorer, web_researcher, verifier, reviewer) — never coder/editor (concurrent writes corrupt the worktree; delegate those one at a time). Returns all workers' summaries together.`,
+      parameters: {
+        type: 'object',
+        properties: {
+          tasks: {
+            type: 'array',
+            description: 'Independent sub-tasks to run in parallel.',
+            items: {
+              type: 'object',
+              properties: {
+                role: { type: 'string', enum: roles.map(r => r.name) },
+                task: { type: 'string' },
+                title: { type: 'string' },
+                todo_id: { type: 'number' },
+                model: { type: 'string', enum: ['premium', 'helper'] },
+              },
+              required: ['role', 'task'],
+            },
+          },
+        },
+        required: ['tasks'],
+      },
+    },
+  };
+
+  const DELEGATE_SCHEMA_BG = {
+    type: 'function' as const,
+    function: {
+      name: 'delegate',
+      description: `${DELEGATE_SCHEMA.function.description} BLOCKING vs BACKGROUND: a plain delegate BLOCKS until the worker finishes (fine when its answer is your next step); with other work meanwhile pass background:true — a handle returns at once and the report arrives at a later turn boundary (or via delegate_status). Long, independent work that should outlive this run belongs in its own session (start_coding_session), not a worker.`,
+      parameters: {
+        ...DELEGATE_SCHEMA.function.parameters,
+        properties: { ...DELEGATE_SCHEMA.function.parameters.properties, background: BACKGROUND_PARAM },
+      },
+    },
+  };
+  const DELEGATE_PARALLEL_SCHEMA_BG = {
+    type: 'function' as const,
+    function: {
+      name: 'delegate_parallel',
+      description: `${DELEGATE_PARALLEL_SCHEMA.function.description} This call BLOCKS until ALL of them finish; pass background:true to start them all in the background instead (one handle each, reports arrive as harness messages — check with delegate_status).`,
+      parameters: {
+        ...DELEGATE_PARALLEL_SCHEMA.function.parameters,
+        properties: { ...DELEGATE_PARALLEL_SCHEMA.function.parameters.properties, background: BACKGROUND_PARAM },
+      },
+    },
+  };
+  return { DELEGATE_SCHEMA, DELEGATE_PARALLEL_SCHEMA, DELEGATE_SCHEMA_BG, DELEGATE_PARALLEL_SCHEMA_BG };
+}
+let delegateSchemaMemo: { version: number; schemas: ReturnType<typeof buildDelegateSchemas> } | null = null;
+function delegateSchemas(): ReturnType<typeof buildDelegateSchemas> {
+  const reg = activeRoleRegistry();
+  if (!delegateSchemaMemo || delegateSchemaMemo.version !== reg.version) delegateSchemaMemo = { version: reg.version, schemas: buildDelegateSchemas(reg.roles) };
+  return delegateSchemaMemo.schemas;
+}
+
 /** The delegation schemas this run offers (background-aware unless the kill switch is set). */
 function delegateToolSchemas(): any[] {
+  const d = delegateSchemas();
   return delegateBackgroundDisabled()
-    ? [DELEGATE_SCHEMA, DELEGATE_PARALLEL_SCHEMA]
-    : [DELEGATE_SCHEMA_BG, DELEGATE_PARALLEL_SCHEMA_BG, DELEGATE_STATUS_SCHEMA];
+    ? [d.DELEGATE_SCHEMA, d.DELEGATE_PARALLEL_SCHEMA]
+    : [d.DELEGATE_SCHEMA_BG, d.DELEGATE_PARALLEL_SCHEMA_BG, DELEGATE_STATUS_SCHEMA];
 }
 
 // ── Progressive tool disclosure (2026-09-09) ──
@@ -896,7 +930,7 @@ export interface AgentRunInput {
 const TOOL_HARD_TIMEOUT_MS = 15 * 60 * 1000;
 
 export interface MessagePart {
-  type: 'text' | 'reasoning' | 'tool_call' | 'tool_result' | 'subagent' | 'image';
+  type: 'text' | 'reasoning' | 'tool_call' | 'tool_result' | 'subagent' | 'image' | 'video';
   /** ISO wall-clock time the part was pushed (transcript per-block hover timestamps). */
   ts?: string;
   /**
@@ -972,6 +1006,14 @@ export interface AgentRunResult {
    * provider-killed runs without changing agent_runs.status semantics.
    */
   modelErrored?: boolean;
+  /**
+   * Every tool name this run offered the model (internal names, union over all
+   * steps — ticket b7f4c2a9). The chat finalize judges a capability negation
+   * ("no image tool", "can't schedule") against THIS list: a claim that a tool
+   * was absent when the run offered it and never called it is false by
+   * construction, whatever the tool is. Absent on runs that offered nothing.
+   */
+  toolsOffered?: string[];
   /** The provider's HTTP status on the killing turn (429, 5xx, …), when known. */
   modelErrorStatus?: number;
   /** Which failure class exhausted its budget. */
@@ -1578,7 +1620,7 @@ async function runTool(
   if (tc.name === 'delegate') {
     if (!ctx.delegate) return 'Delegation is not available here (workers cannot delegate further).';
     const role = String(args.role || '');
-    if (!isCodingRole(role)) return `Unknown role "${role}". Valid roles: ${Object.keys(ROLES).join(', ')}.`;
+    if (!isCodingRole(role)) return `Unknown role "${role}". Valid roles: ${activeRoleNames().join(', ')}.`;
     const todoId = args.todo_id != null && !Number.isNaN(Number(args.todo_id)) ? Number(args.todo_id) : undefined;
     // Model tiering (audit #10): only the documented tier names pass through —
     // anything else falls back to the role default (a hallucinated raw model id
@@ -1604,7 +1646,7 @@ async function runTool(
     const tasks = Array.isArray(args.tasks) ? args.tasks.slice(0, MAX_PARALLEL_WORKERS) : [];
     if (!tasks.length) return 'No tasks provided.';
     for (const t of tasks) {
-      if (!isCodingRole(t?.role)) return `Unknown role "${t?.role}". Valid: ${Object.keys(ROLES).join(', ')}.`;
+      if (!isCodingRole(t?.role)) return `Unknown role "${t?.role}". Valid: ${activeRoleNames().join(', ')}.`;
       if (isWriterRole(t.role)) return `Role "${t.role}" writes to the worktree — it cannot run in parallel. Use delegate() for coder/editor one at a time.`;
     }
     let foregroundNote = '';
@@ -1656,6 +1698,16 @@ async function runTool(
     }
     return ctx.userMcp.execute(tc.name, args, { userTurnAt: ctx.userTurnAt, machineTriggered: ctx.machineTriggered, sessionId: ctx.sessionId, runId: ctx.runId ?? null });
   }
+  // SKILL.md skills (ENG-6): load_skill / read_skill_file route to the run's
+  // skill executor (skills/run-skills.ts). It only ever RETURNS TEXT — a
+  // repository skill fenced as repository-provided instructions, an owner skill
+  // as their standing guidance — and never touches the tool list, the
+  // permission mode or an approval. Workers never reach this line (their
+  // allowedTools policy above refuses the names).
+  if (isSkillToolName(tc.name)) {
+    if (!ctx.skills) return JSON.stringify({ ok: false, tool: tc.name, reason: 'not_available', message: `${tc.name} is not available on this run: it carries no skills (the owner adds skills in Account → Skills; a coding session also reads the repository's .digby/skills and .claude/skills).` });
+    return ctx.skills.execute(tc.name, args);
+  }
   if (isIntegrationTool(tc.name)) {
     // Google WRITE tools key their human-turn anchor off userTurnAt (2026-09-23).
     // projectId/sessionId (99145890): the gmail_get_attachment auto-ingest hook
@@ -1674,7 +1726,9 @@ async function runTool(
 async function agentLoop(
   input: AgentRunInput,
   opts: {
-    maxSteps: number; allowSubagents: boolean; eventPrefix?: string; role?: CodingRole; agentLabel?: string;
+    maxSteps: number; allowSubagents: boolean; eventPrefix?: string; role?: WorkerRole; agentLabel?: string;
+    /** ENG-8: the worker's role definition, captured at dispatch so an admin edit mid-run never changes a running worker (absent → looked up by `role`). */
+    roleDef?: ActiveRole;
     /** Orchestrator only: receives the run's background-worker pool so runCodingAgent's finally can close it on a throw. */
     bgHolder?: { pool?: BackgroundWorkerPool };
     /**
@@ -1700,6 +1754,10 @@ async function agentLoop(
   },
 ): Promise<AgentRunResult> {
   const profile = input.profile ?? CODING_PROFILE;
+  // ENG-8: a worker's role (prompt, tool policy, offload) is one definition for
+  // its whole run — the one captured at dispatch, else the active registry's.
+  const roleDef: ActiveRole | undefined = opts.role ? (opts.roleDef ?? workerRole(opts.role)) : undefined;
+  if (opts.role && !roleDef) throw new Error(`Unknown worker role "${opts.role}"`);
   // Registry-aware resolution: '<label>:<modelId>' custom-endpoint specs resolve
   // against model_endpoints (enabled + coding-capable row, key decrypted by the
   // service); anything else falls back to the built-in glm-5.2 — which is what
@@ -1718,17 +1776,46 @@ async function agentLoop(
   let leadHttpFallbackThisStep = false;
   let primaryContextBudget: number | undefined; // the primary seat's window, restored on revert
   let primarySeatSpec: string | undefined;
-  // Compaction trigger sized to the MODEL for coding runs (Kimi K3's 1M window
-  // gets ~200k tokens of transcript, GLM ~120k — not one 22k-token default).
-  // Chat profiles keep their own budgets (interactive latency/cost is the
-  // binding constraint there), capped by the model's real window so a large
-  // profile budget (the supervisor's 1M chars, owner 2026-09-11) can never
-  // exceed a small-window custom seat.
+  // Compaction trigger sized to the MODEL (Kimi K3's 800k window gets ~200k
+  // tokens of transcript, GLM ~120k — not one 22k-token default). Coding runs
+  // take the seat's char budget — and, ENG-4 (2026-11-19), when the seat's
+  // window is KNOWN in tokens (a probed / declared registry window, or the
+  // gateway's /model/info window) a budget derived from it: half the window,
+  // minus room for the seat's output cap and this run's tool schema, inside a
+  // 32k floor / 4M ceiling (agent-profiles.codingContextCharBudget). Each
+  // worker resolves its OWN seat above, so a worker on a different model sizes
+  // to that model. CODING_CONTEXT_MODEL_SIZED_DISABLED=1 restores `seat ??
+  // profile` exactly. CHAT runs used to be pinned to the
+  // profile constant (80k/100k chars ≈ 2.5% of a 1M-token seat) — audit
+  // 2026-11-10 Phase 3: they now size to the seat too (half the window, 1M
+  // chars ceiling, never below a profile that already fits, and still capped
+  // by the seat when the profile is larger — see
+  // agent-profiles.chatContextCharBudget). CHAT_CONTEXT_MODEL_SIZED_DISABLED=1
+  // restores the old min(profile, seat) exactly.
   // `let` (ticket fe6f0b0b): the main-seat transient failover below re-sizes the
   // budget to the failover seat's window mid-run.
-  let contextBudget = profile.kind === 'coding'
-    ? (provider.contextChars ?? profile.contextCharBudget)
-    : Math.min(profile.contextCharBudget, provider.contextChars ?? Number.POSITIVE_INFINITY);
+  type SeatBudgetInput = Pick<ProviderConfig, 'contextChars' | 'contextWindowTokens' | 'contextWindowSource' | 'extra'>;
+  // ENG-4: the JSON size of the tool schema this run offers (set once the tool
+  // list is assembled below — the budget is re-derived then), and the last
+  // coding budget computed (what the log line / event / context_budget row name).
+  let runToolSchemaChars: number | undefined;
+  let codingBudget: CodingContextBudget | undefined;
+  const seatOutputTokens = (seat: SeatBudgetInput): number | undefined => {
+    const v = seat.extra?.max_tokens ?? seat.extra?.max_completion_tokens;
+    return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
+  };
+  const codingBudgetFor = (seat: SeatBudgetInput): CodingContextBudget => (codingContextModelSizedDisabled()
+    ? { chars: seat.contextChars ?? profile.contextCharBudget, source: seat.contextChars != null ? 'seat' : 'profile' } // pre-ENG-4, exactly
+    : codingContextCharBudget(profile.contextCharBudget, {
+      contextChars: seat.contextChars, windowTokens: seat.contextWindowTokens, windowSource: seat.contextWindowSource,
+      outputTokens: seatOutputTokens(seat), toolSchemaChars: runToolSchemaChars,
+    }));
+  const budgetForSeat = (seat: SeatBudgetInput): number => {
+    if (profile.kind === 'coding') { codingBudget = codingBudgetFor(seat); return codingBudget.chars; }
+    if (chatContextModelSizedDisabled()) return Math.min(profile.contextCharBudget, seat.contextChars ?? Number.POSITIVE_INFINITY);
+    return chatContextCharBudget(profile.contextCharBudget, seat.contextChars);
+  };
+  let contextBudget = budgetForSeat(provider);
   // ── audit 2026-10-06 T1-1: the budget the compaction trigger and the
   //  `context` event use. A FAMILY-inferred custom-endpoint budget
   //  (coding-model.ts registryContextBudget) is capped by a ceiling learned
@@ -1747,7 +1834,15 @@ async function agentLoop(
     if (registryContextFamilyDisabled()) return {};
     const seatContextSource = provider.contextCharsSource ?? 'builtin';
     const eff = effectiveContextBudget();
-    const budgetSource = eff < contextBudget ? 'size_rejection' : provider.contextChars === contextBudget ? seatContextSource : 'profile';
+    // audit 2026-11-10 Phase 3: a chat budget derived from the seat's window
+    // (not the profile constant) names the seat, so the event does not claim
+    // the profile binds when the model's window does.
+    // ENG-4: likewise a coding budget derived from the seat's WINDOW names the seat.
+    const budgetSource = eff < contextBudget ? 'size_rejection'
+      : provider.contextChars === contextBudget ? seatContextSource
+        : profile.kind === 'chat' && contextBudget !== profile.contextCharBudget ? seatContextSource
+          : profile.kind === 'coding' && codingBudget !== undefined && codingBudget.source !== 'profile' && codingBudget.source !== 'seat' ? seatContextSource
+            : 'profile';
     return { budgetSource, seatContextSource };
   };
   // Token/cost meter: one accumulator per top-level run; workers inherit it via
@@ -1761,7 +1856,7 @@ async function agentLoop(
     sessionId: input.sessionId, runId: input.runId ?? null,
     anchor: input.intentScopeAnchor ?? (input.userTurnAt ? new Date(input.userTurnAt).toISOString() : null),
   }));
-  const agentLabel = opts.agentLabel || (opts.role ? ROLES[opts.role].label : 'Digby');
+  const agentLabel = opts.agentLabel || (roleDef ? roleDef.label : 'Digby');
   // Run-level provider extras, applied to the chosen seat AND every seat the
   // run later fails over to (each site below calls this). A4 (2026-10-04,
   // machine-firing-effort.ts): a schedule / hook firing on an all-complete
@@ -1810,18 +1905,6 @@ async function agentLoop(
     // GOAL-PRIORITY-SPEND (2026-10-20): the lane's charter goal — run_spend meta.goalId (per-goal spend).
     ...(input.goalId ? { goalId: input.goalId } : {}),
   };
-  // audit 2026-10-06 T1-1: ONE context_budget row per top-level run on a custom
-  // endpoint — which sizing the seat got (registry window / model family /
-  // the 160k default) and the budget the run compacts against. The 48 h
-  // gateway storm was invisible until an audit read `context` events by hand.
-  if (opts.allowSubagents && provider.contextCharsSource) {
-    recordLoopMetric({
-      kind: LOOP_METRIC_KINDS.CONTEXT_BUDGET,
-      sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
-      value: contextBudget, unit: 'chars',
-      meta: { model: provider.model, source: provider.contextCharsSource, seatContextChars: provider.contextChars ?? null, budget: contextBudget, profileBudget: profile.contextCharBudget, profile: profile.kind, outcome: 'run_start' },
-    });
-  }
   // ── LOG ATTRIBUTION (FO firing 48, 2026-09-29): the coding loop's warn
   // sites wrote to app_error_logs with context=null — the audit's errors_4h
   // readout showed the top classes (19 lead-seat rejections, 24 turn
@@ -1913,7 +1996,7 @@ async function agentLoop(
   const autoDoctrine = !opts.role && profile.kind === 'coding' && opts.allowSubagents && input.permissionMode === 'auto'
     ? AUTO_WORKFLOW_DOCTRINE : '';
   const roleGuidance = opts.role
-    ? `${ROLES[opts.role].prompt}${opts.resultEnvelope ? `\n\n${workerEnvelopeInstruction()}` : ''}`
+    ? `${roleDef!.prompt}${opts.resultEnvelope ? `\n\n${workerEnvelopeInstruction()}` : ''}`
     : (profile.kind === 'coding' ? `${orchestratorRoleGuidance()}${autoDoctrine}` : '');
   const baseDoctrine = input.doctrineOverride ?? systemPrompt(input, repoContext, memoryBlock, agentGuide, buildCodingDateTimeBlock(userTimezone));
   const messages: any[] = [
@@ -1991,8 +2074,8 @@ async function agentLoop(
   const allSchemas = [...CODING_TOOL_SCHEMA,
     ...TOOL_DEFINITIONS.filter(t => t.function.name !== 'web_pipe' && t.function.name !== 'youtube_pipe'), // both pipes already in CODING_TOOL_SCHEMA
     ...INTEGRATION_TOOL_SCHEMA];
-  let tools = opts.role
-    ? toolsForRole(opts.role, allSchemas)
+  let tools = roleDef
+    ? allSchemas.filter(t => roleDef.tools.includes(t.function.name))
     : profile.kind === 'coding'
       ? [...allSchemas.filter(t => !CODING_EXCLUDED_TOOLS.has(t.function.name)), ...delegateToolSchemas(), LOAD_TOOL_GROUP_SCHEMA]
       : [...allSchemas.filter(t => CHAT_ORCH_TOOLS.has(t.function.name)),
@@ -2027,7 +2110,7 @@ async function agentLoop(
   // schedules, feeds) never draw unprompted — spend is a human decision. A
   // human turn in the same chat still gets the tool (machineTriggered is set
   // from machineWake/messageOrigin at the chat-agent seam).
-  if (input.machineTriggered === true) tools = tools.filter(t => t.function.name !== 'generate_image');
+  if (input.machineTriggered === true) tools = tools.filter(t => t.function.name !== 'generate_image' && t.function.name !== 'generate_video');
   // view_image kill switch (2026-10-01): the schema leaves every list; the
   // executor refuses a by-name call too (view-image.ts).
   if (viewImageToolDisabled()) tools = tools.filter(t => t.function.name !== VIEW_IMAGE_TOOL);
@@ -2060,12 +2143,78 @@ async function agentLoop(
       for (const line of userMcp.statusLines) emit('progress', { message: line, stage: 'mcp' });
     }
   }
+  // ── SKILL.md SKILLS (ENG-6, skills/run-skills.ts): the caller's own skills
+  //    (Account → Skills) and — in a coding session that owns a worktree — the
+  //    repository's (.digby/skills, .claude/skills; a repository skill wins a
+  //    name clash). The orchestrator / chat lead only (workers keep their role
+  //    policy); never an anonymous run; a child account's run carries none. The
+  //    system prompt gets a BOUNDED index (names + one-line descriptions); the
+  //    bodies load on demand through load_skill / read_skill_file — grouped
+  //    `skills` in tool-groups.ts, so progressive disclosure lists, preloads and
+  //    auto-loads them like the user's MCP tools. No skills ⇒ nothing changes. ──
+  let runSkills: RunSkills | null = null;
+  if (!opts.role && !input.sessionId.startsWith('anon-') && input.userId) {
+    try {
+      const { loadRunSkills } = await import('../skills/run-skills');
+      runSkills = await loadRunSkills({ userId: input.userId, worktree: profile.workspaceTools ? input.worktree : null });
+    } catch (err: any) {
+      logger.warn(`coding agent: skills unavailable this run (non-fatal): ${err?.message || err}`);
+      runSkills = null;
+    }
+    if (runSkills) {
+      const known = new Set(tools.map(t => t?.function?.name as string));
+      const fresh = runSkills.schemas.filter(sc => !known.has(sc.function.name));
+      if (fresh.length) tools = [...tools, ...fresh];
+      if (messages[0]?.role === 'system' && typeof messages[0].content === 'string') messages[0].content += runSkills.index;
+      for (const line of runSkills.statusLines) emit('progress', { message: line, stage: 'skills' });
+      logger.info(`coding agent: ${runSkills.count} skill(s) in the index (${runSkills.repoCount} repository, ${runSkills.userCount} user${runSkills.shadowed.length ? `, ${runSkills.shadowed.length} user skill(s) hidden by a repository skill` : ''})`);
+    }
+  }
+  // ── ENG-4 (2026-11-19): the coding budget reserves room for THIS run's tool
+  //    schema — now that the list is assembled (role tools for a worker, the
+  //    full set + MCP + skills for the orchestrator), re-derive the budget
+  //    against it (only a seat with a known window uses it) and say once per
+  //    run — orchestrator and every worker — which budget the run compacts
+  //    against and where it came from. ──
+  if (profile.kind === 'coding') {
+    runToolSchemaChars = schemaChars(tools);
+    contextBudget = budgetForSeat(provider);
+    const cb = codingBudget!;
+    const derivation = cb.windowTokens !== undefined
+      ? `${cb.windowTokens}-token window: min(half the window, window − ${cb.outputReserveTokens} output − ${cb.toolReserveTokens} tool-schema tokens), bound by ${cb.bound}`
+      : cb.source === 'seat' ? `the seat's own budget (${provider.contextCharsSource ?? 'builtin'})` : 'no seat budget — the profile constant';
+    logger.info({
+      level: 'info',
+      message: `coding agent [${agentLabel}]: context budget ${contextBudget} chars on ${spendModelKey(provider)} — ${cb.source}${codingContextModelSizedDisabled() ? ' (CODING_CONTEXT_MODEL_SIZED_DISABLED)' : ''}: ${derivation}; compacts at ${compactionTriggerChars(effectiveContextBudget())} chars`,
+      sessionId: input.sessionId,
+      ...(input.runId ? { runId: input.runId } : {}),
+      source: 'coding-agent',
+      contextBudget: { chars: contextBudget, budgetSource: cb.source, seatContextChars: provider.contextChars ?? null, seatContextSource: provider.contextCharsSource ?? 'builtin', windowTokens: cb.windowTokens ?? null, outputReserveTokens: cb.outputReserveTokens ?? null, toolReserveTokens: cb.toolReserveTokens ?? null, toolSchemaChars: runToolSchemaChars, worker: !!opts.role },
+    });
+  }
+  // audit 2026-10-06 T1-1: ONE context_budget row per top-level run on a custom
+  // endpoint — which sizing the seat got (registry window / model family /
+  // the 160k default) and the budget the run compacts against. The 48 h
+  // gateway storm was invisible until an audit read `context` events by hand.
+  // ENG-4: recorded after the coding re-derivation above, so `value` is the
+  // budget the run actually compacts against; a coding run adds how it was sized.
+  if (opts.allowSubagents && provider.contextCharsSource) {
+    recordLoopMetric({
+      kind: LOOP_METRIC_KINDS.CONTEXT_BUDGET,
+      sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+      value: contextBudget, unit: 'chars',
+      meta: {
+        model: provider.model, source: provider.contextCharsSource, seatContextChars: provider.contextChars ?? null, budget: contextBudget, profileBudget: profile.contextCharBudget, profile: profile.kind, outcome: 'run_start',
+        ...(profile.kind === 'coding' && codingBudget ? { codingBudgetSource: codingBudget.source, windowTokens: codingBudget.windowTokens ?? null, windowSource: provider.contextWindowSource ?? null } : {}),
+      },
+    });
+  }
 
   // build 2026-10-08 A2-2 (tool diet, coding/tool-diet.ts): progressive tool disclosure BY PROFILE on a
   // signed-in human plain-chat turn — the tool-groups core + the groups the turn text needs + by-name
   // auto-load, add-only (no cap ⇒ no eviction). It never ran in prod: it needed a binding provider cap
   // (built-ins have none) or TOOL_GROUPS_ALWAYS (never forwarded by compose). Store mode shadow (default:
-  // only the owner canary acts, everyone else records the would-miss) / act / off; kill switch
+  // only the configured canary acts, everyone else records the would-miss) / act / off; kill switch
   // CHAT_TOOL_GROUPS_DISABLED=1 (no store read, no row; the global TOOL_GROUPS_DISABLED=1 too). Supervisors,
   // machine wakes, workers and coding lanes keep the full list.
   // build 2026-10-08 A2b: `lane` = the turn plan's lane-aware starting set (acts only where A2 acts; else the shadow
@@ -2078,14 +2227,16 @@ async function agentLoop(
       const decision = decideChatToolGroups(await toolDietConfig(), input.userId);
       const fullNames = new Set<string>(tools.map((t) => t?.function?.name as string).filter(Boolean));
       const text = toolGroupsPromptText(input);
+      // ENG-6: a run that carries skills starts with the `skills` group in view (its index is in the prompt).
+      const skillGroups: ToolGroupId[] = runSkills ? ['skills'] : [];
       const view = chatToolGroupsInitialView([...fullNames], {
         text, triage: runMentionsTicketWork(input),
-        extraGroups: userMcp?.toolCount && textMentionsUserMcpServer(text, userMcp.serverHints) ? ['connector_mcp'] : [],
+        extraGroups: [...(userMcp?.toolCount && textMentionsUserMcpServer(text, userMcp.serverHints) ? ['connector_mcp' as const] : []), ...skillGroups],
       });
       const dietCfg = await toolDietConfig(); // cached (30 s) — the same row A2 just read
       const laneOpts = {
         text, triage: runMentionsTicketWork(input),
-        extraGroups: (userMcp?.toolCount && textMentionsUserMcpServer(text, userMcp.serverHints) ? ['connector_mcp'] : []) as Array<'connector_mcp'>,
+        extraGroups: [...(userMcp?.toolCount && textMentionsUserMcpServer(text, userMcp.serverHints) ? ['connector_mcp' as const] : []), ...skillGroups] as ToolGroupId[],
         keep: (input.extraTools ?? []).map((t) => String(t?.schema?.function?.name ?? '')),
         webDropBelow: dietCfg.laneWebDropBelow, decision: decideLaneToolSets(dietCfg, input.userId, decision.acts),
       };
@@ -2310,9 +2461,12 @@ async function agentLoop(
   const prepareDelegation = async (
     role: string, task: string, title: string, todoId?: number, dOpts?: { model?: string; harnessReview?: boolean },
   ): Promise<string | { execute: (env?: WorkerEnv) => Promise<string> }> => {
-    if (!isCodingRole(role)) return `Unknown role "${role}".`;
-    if (profile.kind !== 'coding' && !['web_researcher', 'cross_checker'].includes(role)) {
-      return `Role "${role}" is not available in chat mode. Available: web_researcher (external facts + bulk ingestion via web_pipe/youtube_pipe), cross_checker.`;
+    // ENG-8: the definition is captured HERE and travels with the worker.
+    const def = workerRole(role);
+    if (!def) return `Unknown role "${role}".`;
+    if (profile.kind !== 'coding' && !def.permissions.chatLane) {
+      const customChatRoles = activeRoleRegistry().roles.filter(r => r.source === 'custom' && r.permissions.chatLane).map(r => `, ${r.name}`).join('');
+      return `Role "${role}" is not available in chat mode. Available: web_researcher (external facts + bulk ingestion via web_pipe/youtube_pipe), cross_checker${customChatRoles}.`;
     }
     if (delegationCount >= profile.maxDelegations) return `Delegation budget reached (${profile.maxDelegations} workers this run). Finish with what the workers have produced or do the remaining work directly.`;
     // File-artifact brief vs read-only role (ticket 68a36304): refuse
@@ -2357,7 +2511,7 @@ async function agentLoop(
     // Explorer unset = the lane's own model). An explicit model on the
     // delegate call wins; a seat this instance cannot serve degrades to
     // the tier rule with a log line — never a refusal for a default.
-    const seatKey = !dOpts?.model ? WORKER_ROLE_SEATS[role] : undefined;
+    const seatKey = !dOpts?.model ? seatKeyOf(def) : undefined;
     let seatModel = seatKey ? await resolveRoleModelForRun(seatKey, '') : '';
     if (seatModel && seatModel !== ruleModel) {
       const seatProblem = await seatUnservableReason(seatModel, input.userId);
@@ -2380,20 +2534,20 @@ async function agentLoop(
     // orchestrator up front, naming the seat and the fix; never dispatch.
     const workerSeatProblem = await seatUnservableReason(workerModel, input.userId);
     if (workerSeatProblem) {
-      return `Cannot run the ${ROLES[role].label} worker on this instance: ${workerSeatProblem}. Do the work yourself, or ask an admin to assign the ${ROLES[role].helperTier || dOpts?.model === 'helper' ? 'Helper seat' : 'coding model'} a servable model (Account → Admin → Endpoints → Model roles).`;
+      return `Cannot run the ${def.label} worker on this instance: ${workerSeatProblem}. Do the work yourself, or ask an admin to assign the ${isHelperTier(def) || dOpts?.model === 'helper' ? 'Helper seat' : 'coding model'} a servable model (Account → Admin → Endpoints → Model roles).`;
     }
     return {
       execute: async (env?: WorkerEnv): Promise<string> => {
         const dEmit = env ? (ev: string, data: any) => env.emitRaw((opts.eventPrefix || '') + ev, data) : emit;
         const workerEnvInput = env ? { isCancelled: env.isCancelled, emit: env.emitRaw, usage: env.usage } : {};
         dEmit('subagent_start', { title, role, model: workerModel, ...(routedBySeat ? { seat: seatKey } : {}), ...(env ? { background: true, handle: env.handle } : {}) });
-        const workerOpts = { maxSteps: ROLES[role].maxSteps, allowSubagents: false, eventPrefix: 'subagent:' as const, role, agentLabel: title || ROLES[role].label, resultEnvelope: true };
+        const workerOpts = { maxSteps: def.maxSteps, allowSubagents: false, eventPrefix: 'subagent:' as const, role, roleDef: def, agentLabel: title || def.label, resultEnvelope: true };
         // Helper-SEAT semantics travel with the worker: a helper-tier role (or
         // an explicit model:'helper') runs the Helper model in its FAST shape —
         // on a DeepSeek built-in that means thinking off, no reasoning_effort
         // (V4.1 Flash thinks by default; mechanical work must stay cheap). An
         // explicit concrete model id or 'premium' keeps the model's own shape.
-        const fastSeat = dOpts?.model === 'helper' || (!dOpts?.model && !!ROLES[role].helperTier);
+        const fastSeat = dOpts?.model === 'helper' || (!dOpts?.model && isHelperTier(def));
         let sub = await agentLoop(
           // machineTriggered stripped like the guard config: the zero-tool
           // gate is top-level-only anyway, but a worker must never inherit
@@ -2781,6 +2935,8 @@ async function agentLoop(
     credentialEnvNames: Object.keys(credEnv).filter((k) => !k.startsWith('GIT_CONFIG_')),
     extraTools: input.extraTools,
     ...(userMcp ? { userMcp } : {}),
+    // ENG-6: the run's skill executor (load_skill / read_skill_file); absent ⇒ those names answer not_available.
+    ...(runSkills ? { skills: runSkills } : {}),
     userTurnAt: input.userTurnAt,
     // Origin-aware machine flag (secret-scrubbing review fix): the executor's
     // triggerKind classification rides the tool ctx so the chat-read
@@ -2808,10 +2964,10 @@ async function agentLoop(
       : {}),
     // Workers are locked to their role's tool policy at execution time; the
     // orchestrator (no role) gets undefined = every tool.
-    allowedTools: opts.role
+    allowedTools: roleDef
       ? new Set(input.noWebTools
-          ? ROLE_TOOLS[opts.role].filter(n => !['search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe'].includes(n))
-          : ROLE_TOOLS[opts.role])
+          ? roleDef.tools.filter(n => !['search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe'].includes(n))
+          : roleDef.tools)
       : undefined,
     // Run-plane identity for file_feedback context (chat pipeline vs coding
     // harness; the worker role for subagents).
@@ -2830,6 +2986,9 @@ async function agentLoop(
           question: approvalPrompt,
           options: ['allow', 'always', 'deny'], tool, ts: Date.now(),
         });
+        // AGT-1 browser push: the approval is waiting on this person. Kind +
+        // chat id only (never the tool or its args); fire-and-forget, never throws.
+        notifyWebPushLazy(input.userId, { kind: 'approval', chatId: confirmChatId });
       }
       // attentionSummary → the fleet supervisor's attention_needed hook event.
       // Phase 4 seed: tool + stable args — an identical re-ask after a restart
@@ -2871,6 +3030,9 @@ async function agentLoop(
         void publishConfirmPending(confirmChatId, {
           kind: 'question', id: questionId, question, options: options || [], ts: Date.now(), expiresAt,
         });
+        // AGT-1 browser push: Digby is asking this person something. Kind +
+        // chat id only (never the question text); fire-and-forget, never throws.
+        notifyWebPushLazy(input.userId, { kind: 'question', chatId: confirmChatId });
       }
       // The question doubles as the fleet supervisor's attention_needed summary.
       // Phase 4 seed: question text + options (see awaitAnswer).
@@ -2929,7 +3091,7 @@ async function agentLoop(
   // Items are stored LIVE as each tool result arrives (fire-and-forget; settled
   // before the worker returns) — mid-flight searchability, same write volume as
   // the old end-of-worker flush.
-  const doOffload = !!opts.role && OFFLOAD_ROLES.has(opts.role);
+  const doOffload = roleDef?.offloadToMemory === true;
   const offloadPending: Promise<number>[] = [];
 
   // GOAL/LOOP harness state (top-level agent only; subagents stay bounded + simple).
@@ -3072,6 +3234,15 @@ async function agentLoop(
   // with no success in between — always a lock, never real work.
   const derailTripCounts = new Map<string, number>();
   const permaWithheld = new Set<string>();
+  // Every tool name this run ACTUALLY OFFERED the model (internal names, the
+  // union over all steps). Ticket b7f4c2a9: the chat finalize needs the run's
+  // real tool surface to judge a capability negation ("no X tool") — a claim
+  // about a tool that was offered and never called is false by construction,
+  // whatever the tool is. Deriving it here (rather than re-deriving the roster
+  // at the seam) keeps the answer honest across every filter that shapes the
+  // list: machine-triggered removal, the guest subset, the tool diet, the
+  // provider cap trim and progressive disclosure.
+  const runOfferedToolNames = new Set<string>();
   // Identical-call loop breaker escalation (autonomy loop #9, 2026-09-20): the
   // one-round withhold fired 23× on one kimi-k3 lane in 26 min (update_document)
   // and 20× on another in 47 min (update_feedback) — a decoder-locked model
@@ -3440,7 +3611,7 @@ async function agentLoop(
         primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec;
         provider = fb.provider;
         seatModelSpec = fb.model;
-        contextBudget = fb.provider.contextChars ?? profile.contextCharBudget;
+        contextBudget = budgetForSeat(fb.provider);
         leadFallbackState = 'active';
       }
     }
@@ -3473,9 +3644,7 @@ async function agentLoop(
         provider = fb.provider;
         primaryProvider = fb.provider; // sticky for the run — a deterministic rejection does not lapse mid-run
         seatModelSpec = fb.model;
-        contextBudget = profile.kind === 'coding'
-          ? (fb.provider.contextChars ?? profile.contextCharBudget)
-          : Math.min(profile.contextCharBudget, fb.provider.contextChars ?? Number.POSITIVE_INFINITY);
+        contextBudget = budgetForSeat(fb.provider);
         leadFallbackState = 'none';
       } else {
         emit('progress', { message: `Seat ${provider.label} was rejected deterministically (${INVALID_REQUEST_KIND_LABELS[latch.kind]}) and no fallback is servable here — trying it anyway`, stage: 'seat-fallback' });
@@ -3879,6 +4048,7 @@ async function agentLoop(
         } else {
           provider = primaryProvider;
           if (primaryContextBudget !== undefined) contextBudget = primaryContextBudget;
+          if (profile.kind === 'coding') codingBudget = codingBudgetFor(provider); // ENG-4: the label follows the seat back (same inputs → same chars)
           if (primarySeatSpec !== undefined) seatModelSpec = primarySeatSpec;
           leadFallbackState = 'none';
         }
@@ -4003,10 +4173,13 @@ async function agentLoop(
       // several cheap early compactions instead of one 100% cliff that
       // summarizes everything at once. ──
       if (messagesChars(messages) > compactionTriggerChars(effectiveContextBudget())) { // audit 2026-10-06 T1-1: learned ceiling caps a family budget
-        // build 2026-10-08 C-1: chat FAST PATH — on a chat seat with a ≤150k-char budget, a deterministic clear of
-        // old tool results replaces the ~9 s LLM summary when it gets under the trigger (owner canary acts; the rest
-        // record a shadow row). Otherwise the summariser below runs exactly as before. CHAT_CONTEXT_CLEARING=off.
-        const clearDecision = chatClearingDecision({ profileKind: profile.kind, budgetChars: effectiveContextBudget(), userId: input.userId });
+        // build 2026-10-08 C-1: chat FAST PATH — on an ORDINARY chat seat (never the fleet / project
+        // supervisor, which keeps the summariser), a deterministic clear of old tool results replaces
+        // the ~9 s LLM summary when it gets under the trigger (the configured canary acts; the rest record a
+        // shadow row). The gate is the SEAT, not a budget size: Phase 3 sizes a chat run to the model's
+        // window, so a 1M-char glm-5.3 chat must still get the fast path (2026-11-11 PR #17 review).
+        // Otherwise the summariser below runs exactly as before. CHAT_CONTEXT_CLEARING=off.
+        const clearDecision = chatClearingDecision({ profileKind: profile.kind, budgetChars: effectiveContextBudget(), userId: input.userId, supervisorTools: profile.supervisorTools });
         const fastCleared = clearDecision
           ? chatFastPathClear(messages, { decision: clearDecision, beforeChars: messagesChars(messages), budgetChars: effectiveContextBudget(), triggerChars: compactionTriggerChars(effectiveContextBudget()), step, sessionId: input.sessionId, runId: input.runId, stamp: metricStamp })
           : null;
@@ -4265,7 +4438,7 @@ async function agentLoop(
           // scheduler notice), then the lane's habitual groups. The legacy
           // account / triage flags are folded into the session from here on.
           const promptText = toolGroupsPromptText(input);
-          for (const g of initialToolGroups({ text: promptText, knownTools: names, chatLane: profile.kind !== 'coding', triage: runMentionsTicketWork(input), supervisor: !!profile.supervisorTools })) toolGroups.load(g);
+          for (const g of initialToolGroups({ text: promptText, knownTools: names, chatLane: profile.kind !== 'coding', triage: runMentionsTicketWork(input), supervisor: !!profile.supervisorTools, skills: !!runSkills })) toolGroups.load(g);
           // User MCP servers (ticket e294f9a4): a prompt naming one of the user's servers preloads their tools.
           if (userMcp?.toolCount && textMentionsUserMcpServer(promptText, userMcp.serverHints)) toolGroups.load('connector_mcp');
           // build 2026-10-08 A2-2: a human chat turn also preloads the non-core tools those turns call most.
@@ -4360,6 +4533,7 @@ async function agentLoop(
       }
       if (finishRun && !lastStep) finishRunLastTools = toolsForModel;
       const offeredNames = new Set<string>(toolsForModel.map((t) => t?.function?.name as string).filter(Boolean));
+      for (const n of offeredNames) runOfferedToolNames.add(n);
       // TRANSCRIPT REPAIR BELT (watch pass #4, 2026-09-08): a tool_calls turn
       // whose ids aren't contiguously answered 400s on EVERY model call until
       // healed — poisoned checkpoints from the inline-notice incident (and any
@@ -4624,7 +4798,7 @@ async function agentLoop(
             if (primaryContextBudget === undefined) { primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec; }
             provider = fb.provider;
             seatModelSpec = fb.model;
-            contextBudget = fb.provider.contextChars ?? profile.contextCharBudget;
+            contextBudget = budgetForSeat(fb.provider);
             if (sticky) { primaryProvider = fb.provider; primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec; leadFallbackState = 'none'; } else leadFallbackState = 'armed';
             grantRetryStep();
             continue; // retry this step on the fallback seat — same request
@@ -4696,9 +4870,7 @@ async function agentLoop(
             provider = fb.provider;
             primaryProvider = fb.provider; // the inspected content stays in the transcript — the swap is sticky for the run
             seatModelSpec = fb.model;
-            contextBudget = profile.kind === 'coding'
-              ? (fb.provider.contextChars ?? profile.contextCharBudget)
-              : Math.min(profile.contextCharBudget, fb.provider.contextChars ?? Number.POSITIVE_INFINITY);
+            contextBudget = budgetForSeat(fb.provider);
             primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec;
             leadFallbackState = 'none';
             grantRetryStep();
@@ -4800,9 +4972,7 @@ async function agentLoop(
             provider = fb.provider;
             primaryProvider = fb.provider; // sticky: a deterministic rejection does not lapse mid-run
             seatModelSpec = fb.model;
-            contextBudget = profile.kind === 'coding'
-              ? (fb.provider.contextChars ?? profile.contextCharBudget)
-              : Math.min(profile.contextCharBudget, fb.provider.contextChars ?? Number.POSITIVE_INFINITY);
+            contextBudget = budgetForSeat(fb.provider);
             primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec;
             leadFallbackState = 'none';
             grantRetryStep();
@@ -5227,7 +5397,7 @@ async function agentLoop(
             // Re-size the transcript budget to the failover seat's window — a
             // registry fallback's conservative 160k must not inherit glm-5.3's
             // 4M (and a bigger failover seat legitimately WIDENS it).
-            contextBudget = next.contextChars ?? profile.contextCharBudget;
+            contextBudget = budgetForSeat(next);
             transientRecoveries = 0; // a fresh backoff table on the new seat
             codingSeatFallback = {
               role: 'coding_default', from: fromSpec, fromLabel, to: cand.to,
@@ -6027,6 +6197,37 @@ async function agentLoop(
       // the pair (assistant record + refusals) is pruned from the replayed
       // transcript after the batch so the model is not shown its own slip.
       const slipRefusals: Array<{ id: string; tool: string; emitted: string; reason: string; intended: string | null; ids: string[]; laneOnly?: boolean }> = [];
+      // ── PARALLEL READ PRE-PHASE (owner gap audit #3, 2026-11-18) ──────────
+      // When EVERY dispatched call this turn is READ-ONLY (the same
+      // classification the read cache trusts — isReadOnlyToolName), run them
+      // CONCURRENTLY: they cannot move state, so execution order is free. The
+      // per-call processing below stays SEQUENTIAL and byte-identical — it
+      // consumes pre-started promises instead of starting its own. A turn with
+      // ANY state-changing call keeps the strict sequential path (order is
+      // load-bearing there). Kill switch PARALLEL_READ_TOOLS_DISABLED=1.
+      const parallelReads = new Map<string, Promise<string>>();
+      if (
+        dispatchCalls.length > 1 &&
+        !parallelReadToolsDisabled() &&
+        dispatchCalls.every((tc) => isReadOnlyToolName(tc.name))
+      ) {
+        for (const tc of dispatchCalls) {
+          let preArgs: any = {}; try { preArgs = JSON.parse(tc.arguments || '{}'); } catch { /* tolerate */ }
+          try { emit('tool_call', { name: tc.name, args: preArgs }); } catch { /* preview best-effort */ }
+        }
+        checkpoint('dispatch', dispatchCalls.map((t) => ({ id: t.id, name: t.name, arguments: t.arguments })));
+        for (const tc of dispatchCalls) {
+          // Start NOW (concurrent), consume LATER in the loop — the loop's own
+          // hard-timeout race and result processing wrap this same promise.
+          parallelReads.set(tc.id, Promise.resolve().then(() => runTool(ctx, tc)));
+        }
+        recordLoopMetric({
+          kind: 'tool_parallel_batch', sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+          value: dispatchCalls.length,
+          meta: { calls: dispatchCalls.map((c) => c.name), parallel: true },
+        });
+        agentWarn(`coding agent [${agentLabel}]: ${dispatchCalls.length} read-only calls dispatched in parallel`);
+      }
       for (const tc of dispatchCalls) {
         // Phase 1: write-ahead checkpoint BEFORE each tool call executes —
         // at-least-once per in-flight turn on kill; completed turns never re-run.
@@ -6088,7 +6289,7 @@ async function agentLoop(
           });
         }
         parts.push(stampPart({ type: 'tool_call', name: tc.name, args: argsPreview }));
-        emit('tool_call', { name: tc.name, args: argsPreview });
+        if (!parallelReads.has(tc.id)) emit('tool_call', { name: tc.name, args: argsPreview }); // pre-emitted by the parallel phase otherwise
 
 // SAA-1.6 PHASE 3b (todo e49dfd07, platform/async-tool-calls.ts +
         // platform/async-tool-registry.ts) — THE ARMED PATH.
@@ -6435,9 +6636,13 @@ async function agentLoop(
             if (intent) ctx.intentKey = intent.idemKey;
             // build 2026-10-09 VS: the hard timer re-arms by the QUEUED ms this call reported (a verify waiting for a slot
             // is never "exceeded 900s"); nothing reported ⇒ the old race exactly (tool-hard-timeout.ts).
+            // PARALLEL READ PRE-PHASE (owner gap audit #3): a read-only call in
+            // a parallel batch was ALREADY started before the loop — consume
+            // that promise (the hard-timeout race and every guard below wrap it
+            // unchanged). Sequential calls start here exactly as before.
             const hardTimedWork = raceToolHardTimeout(
-              runTool(ctx, tc), TOOL_HARD_TIMEOUT_MS,
-              () => `Tool "${tc.name}" exceeded ${Math.round(TOOL_HARD_TIMEOUT_MS / 1000)}s and was aborted. Do not retry it; proceed with what you have.`,
+              parallelReads.get(tc.id) ?? runTool(ctx, tc), TOOL_HARD_TIMEOUT_MS,
+              () => toolHardTimeoutText(tc.name, TOOL_HARD_TIMEOUT_MS),
               () => toolQueuedMs,
             );
             // SAA-1.6 PHASE 3b — race the call against the ELAPSED threshold. The
@@ -6609,6 +6814,31 @@ async function agentLoop(
           emit('image', generatedFileId
             ? { mediaType: img.mediaType, data: img.data, name: img.name, source: img.source, url: inlineGeneratedPath(generatedFileId), fileId: generatedFileId, prompt: img.prompt }
             : { mediaType: img.mediaType, data: img.data, name: img.name, source: img.source, pageUrl: img.pageUrl, app: img.app, ...(img.runNonce ? { runNonce: img.runNonce } : {}), ...(img.frameSeq !== undefined ? { frameSeq: img.frameSeq } : {}), ...(img.isFinalFrame !== undefined ? { isFinalFrame: img.isFinalFrame } : {}) });
+        }
+
+        // Generated VIDEOS (generate_video, 2026-11-16): the same URL-only
+        // persistence as generated images — the clip's bytes live in
+        // generated_files, so the part keeps `url` + `fileId` (+ duration and
+        // size for the player's poster line), and the LIVE `video` event
+        // carries the bytes for an instant render. A distinct part type (not
+        // `image`) so the transcript renders a player, never an <img>.
+        const attachedVideos = typeof (toolCache as any).takeAttachedVideos === 'function' ? toolCache.takeAttachedVideos() : [];
+        for (const vid of attachedVideos) {
+          const fileId = typeof vid.fileId === 'string' && vid.fileId ? vid.fileId : null;
+          if (!fileId) continue;
+          const videoPart: MessagePart = {
+            type: 'video', mediaType: vid.mediaType, url: inlineGeneratedPath(fileId), name: vid.name,
+            source: vid.source, fileId, prompt: vid.prompt,
+            ...(vid.durationSec ? { durationSec: vid.durationSec } : {}),
+            ...(vid.width && vid.height ? { width: vid.width, height: vid.height } : {}),
+          };
+          parts.push(stampPart(videoPart));
+          emit('video', {
+            mediaType: vid.mediaType, data: vid.data, name: vid.name, source: vid.source,
+            url: inlineGeneratedPath(fileId), fileId, prompt: vid.prompt,
+            ...(vid.durationSec ? { durationSec: vid.durationSec } : {}),
+            ...(vid.width && vid.height ? { width: vid.width, height: vid.height } : {}),
+          });
         }
 
         // Run tool receipts (anti-confabulation evidence channel): one harness-
@@ -8369,6 +8599,10 @@ async function agentLoop(
     // both are telemetered + transcripted at fire time regardless.
     ...(helperSeatFallback || codingSeatFallback || leadSeatFallback ? { seatFallback: (helperSeatFallback ?? codingSeatFallback ?? leadSeatFallback)! } : {}),
     ...(toolsTrimmed ? { toolsTrimmed } : {}),
+    // Ticket b7f4c2a9: the real offered surface, for the chat finalize's
+    // capability-negation check (a negation about an offered-but-uncalled tool
+    // is false by construction). Only when something was offered.
+    ...(runOfferedToolNames.size ? { toolsOffered: [...runOfferedToolNames].sort() } : {}),
     ...(toolGroups ? { toolGroupsLoaded: toolGroups.loadedGroups() } : {}),
     ...(webCapState && input.webToolCaps ? { webToolCap: { ...webCapState, refusedTools: [...webCapState.refusedTools], mode: input.webToolCaps.mode } } : {}),
     // build 2026-10-08 F-1: the shadow finish_run record (the finalize seams write the agreement row from it).
@@ -8432,7 +8666,9 @@ export function computeTransientWaitMs(opts: {
  * One-Digby Phase 2: run a single WORKER directly (the chat runner's harness-
  * driven cross-check pre-step — deterministic, not model-reasoned).
  */
-export async function runChatWorker(input: AgentRunInput, role: CodingRole): Promise<AgentRunResult> {
+export async function runChatWorker(input: AgentRunInput, role: WorkerRole): Promise<AgentRunResult> {
+  const roleDef = workerRole(role);
+  if (!roleDef) throw new Error(`Unknown worker role "${role}"`);
   // WI-D: a shared turn ledger (chat-agent) is held for this loop's whole
   // lifetime — the ledger settles (ONE run_spend for the turn) only after the
   // last participant releases, so a checker that outlives the lead still lands.
@@ -8444,7 +8680,7 @@ export async function runChatWorker(input: AgentRunInput, role: CodingRole): Pro
     // Profile maxSteps (when given) OVERRIDES the role default — the L2 drafter
     // scoping (maxSteps 1) was silently ignored here for days: the role's 6
     // rounds ran instead, which is why checkers kept deadline-racing.
-    return await agentLoop(input, { maxSteps: input.profile?.maxSteps ?? ROLES[role].maxSteps, allowSubagents: false, eventPrefix: 'subagent:', role, usageRole: input.usageRole });
+    return await agentLoop(input, { maxSteps: input.profile?.maxSteps ?? roleDef.maxSteps, allowSubagents: false, eventPrefix: 'subagent:', role, roleDef, usageRole: input.usageRole });
   } finally {
     ledger?.release();
   }
@@ -8479,6 +8715,10 @@ export async function runCodingAgent(input: AgentRunInput): Promise<AgentRunResu
     // a completed run leaves no resume checkpoint for lost_on_resume to see).
     // Fire-and-forget, session-scoped; the nightly reconcile sweeps globally.
     void sweepOrphanedBackgroundWorkerTasks({ parentChatId: input.sessionId });
+    // ENG-8: apply the instance's worker-role overrides (admin store, 30 s
+    // cache, fail-open to the last known set / the built-ins) before the run
+    // builds its delegate schema and roster.
+    await refreshCodingRolesForRun();
     return await agentLoop(input, { maxSteps: profile.maxSteps, allowSubagents: true, bgHolder, asyncHolder });
   } finally {
     // Ticket 9ecabc73: order matters — close the async-tool registry FIRST so a

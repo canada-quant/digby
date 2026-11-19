@@ -24,6 +24,7 @@ session-scoped retrieval store, and a hard "green-before-PR" gate.
 6. [Harness primitives — GOAL / LOOP / MONITOR](#harness-primitives--goal--loop--monitor)
 7. [Memory (3 tiers + retrieval RAG)](#memory-3-tiers--retrieval-rag)
 8. [Multi-agent system (roles / delegation / PR gate)](#multi-agent-system)
+   - [Worker roles (definitions, admin overrides)](#worker-roles-definitions-admin-overrides)
 9. [Scaffolding](#scaffolding)
 10. [Frontend](#frontend)
 11. [REST + SSE API reference](#rest--sse-api-reference)
@@ -50,7 +51,7 @@ coding.controller.ts                    coding-stream.controller.ts
    │                                            │
    ▼                                            ▼
 workspace.service (git worktree)        agent.ts  agentLoop()  ── ORCHESTRATOR
-container.service (per-session Docker)     │ delegates → WORKER subagents (roles.ts)
+container.service (per-session Docker)     │ delegates → WORKER subagents (roles/)
    │                                        │ tools: tools.ts + web tool-executor
    ▼                                        ▼
 PostgreSQL (Prisma)  +  pgvector      GLM-5.3 / DeepSeek V4.1 Flash / Kimi K3 (coding-model.ts)
@@ -151,10 +152,18 @@ string (`token` / back-compat `message`) onto the canonical mount
   emits `complete{stopped}`); orphaned row → reset to `ready`.
 - **Tool timeout**: each tool call is raced against a 4-min backstop so one wedged
   tool can't freeze the run.
-- **Compaction** (`compaction.ts`): when the running message array exceeds ~90k
-  chars over the ≤200-step run, the middle is summarized into a recap and the
-  most-recent turns are kept verbatim — without orphaning a tool result from its
-  assistant tool_call.
+- **Compaction** (`compaction.ts`): when the running message array exceeds 70% of
+  the run's context budget over the ≤200-step run, the oldest part is summarized
+  into a recap and the most-recent turns are kept verbatim — without orphaning a
+  tool result from its assistant tool_call. The budget is sized to the seat the
+  run (or worker) resolved (`agent-profiles.codingContextCharBudget`, ENG-4): the
+  built-in model's own budget (e.g. glm-5.3 4M chars, kimi-k3 800k), or — when a
+  custom endpoint's context window is known (probed by Detect capabilities,
+  declared by the admin, or read from the gateway's /model/info) — half that
+  window, minus room for the output cap and the run's tool schema, inside a 32k
+  floor / 4M ceiling. A seat with no budget at all falls back to 90k chars.
+  `CODING_CONTEXT_MODEL_SIZED_DISABLED=1` restores the pre-ENG-4 sizing. Each run
+  logs one `context budget … chars` line naming the budget and its source.
 
 ### SSE events
 
@@ -251,18 +260,21 @@ empty-result rate) in `loop_metrics`.
 
 Orchestrator-worker. The main agent is the **orchestrator** (owns goal + todos,
 all tools + `delegate`/`delegate_parallel`). It delegates scoped work to bounded,
-depth-1 **worker** subagents (`roles.ts`), each with a role prompt + a tool policy.
+depth-1 **worker** subagents, each with a role prompt + a tool policy. The roles
+are data — see [Worker roles](#worker-roles-definitions-admin-overrides) for the format and how an admin
+customizes them.
 
-| Role | Writes? | Purpose |
-|---|---|---|
-| `planner` | no | decompose the goal → todos (read + `update_plan`) |
-| `architect` | no | propose a design/approach before coding |
-| `explorer` | no | map a large codebase → digest + offload to RAG |
-| `web_researcher` | no | gather external facts via web search/scrape → RAG |
-| `coder` | yes | implement a scoped task, verify as it goes |
-| `editor` | yes | surgical refactor/cleanup/docs on named files |
-| `verifier` | no | run the verify chain + inspect the diff; report issues |
-| `reviewer` | no | adversarial correctness/security review of the change set |
+| Role | Writes? | Model seat | Purpose |
+|---|---|---|---|
+| `planner` | no | Architect | decompose the goal → todos (read + `update_plan`) |
+| `architect` | no | Architect | propose a design/approach before coding |
+| `explorer` | no | Explorer | map a large codebase → digest + offload to RAG |
+| `web_researcher` | no | Explorer | gather external facts via web search/scrape → RAG (also delegable from chat) |
+| `cross_checker` | no | Reviewer | answer the user's question independently (the chat lane's Double Checker; also delegable from chat) |
+| `coder` | yes | coding model | implement a scoped task, verify as it goes |
+| `editor` | yes | coding model | surgical refactor/cleanup/docs on named files |
+| `verifier` | no | Helper | run the verify chain + inspect the diff; report issues |
+| `reviewer` | no | Reviewer | adversarial correctness/security review of the change set |
 
 **Guarantees**: read-only roles can't mutate the worktree; `git_push` /
 `open_pull_request` / `delegate` are orchestrator-only; `update_plan` is
@@ -280,11 +292,79 @@ itself); the refusal also covers `delegate_parallel` legs.
   concurrently (writers rejected — concurrent worktree writes corrupt state).
 - **Budgets**: per-run delegation budget `CODING_PROFILE.maxDelegations = 100`
   (the old `MAX_DELEGATIONS = 20` const was removed — the profile budget is the
-  only enforcement); per-role step budgets (`ROLES[role].maxSteps`).
+  only enforcement); per-role step budgets (each definition's `limits.maxSteps`).
 - **PR gate** (`verify-state.ts`): the agent's autonomous `open_pull_request` is
   hard-blocked unless the verify chain passed this session (enforced when a chain
   exists **and** `loop.gatePullRequest`, default true). The human "Open PR" button
   bypasses it (`ctx.prGateBypass`).
+
+### Worker roles (definitions, admin overrides)
+
+Each worker role is a **definition**: the nine built-ins are checked in as
+`backend/src/modules/crossmodel/coding/roles/builtin-roles.json` and validated
+at load by `roles/role-schema.ts` (zod). An invalid built-in fails boot and every
+test that imports `roles.ts`. `roles.parity.test.ts` pins the built-ins to the
+values that were hard-coded before ENG-8.
+
+| Field | Meaning |
+|---|---|
+| `name` | stable id (`^[a-z][a-z0-9_]{1,39}$`); what `delegate({role})` takes |
+| `label`, `description` | UI label; the one-liner the delegate tool and the orchestrator roster show |
+| `prompt` | the worker's system-prompt addendum |
+| `tools` | allow list: tool names or groups (`@read`, `@write`, `@web`, `@web_read`, `@process`, `@retrieve`, `@connectors_read`, `@feedback`) |
+| `modelRole` | the model-roles seat it runs on: `coding_default` (the lane's own coding model), `coding_helper` (the fast Helper), `coding_reviewer`, `coding_architect`, `coding_explorer` (a worker seat that is unset or not servable falls back to the tier rule) |
+| `permissions` | the posture: `writesWorktree`, `runCommands`, `web` (`none`/`read`/`full`), `connectors` (`none`/`read`), `editPlan`, `chatLane`, and `publish` / `delegate` / `deviceInput`, which are fixed at `false` / `false` / `"observe"` |
+| `limits.maxSteps` | the worker's step budget (at most 80, the coder's) |
+| `offloadToMemory` | store what the worker reads in session retrieval memory |
+| `notes` | maintainer notes; never sent to a model |
+
+Example (the built-in verifier):
+
+```json
+{
+  "name": "verifier",
+  "label": "Verifier",
+  "description": "run the verify chain + inspect the diff, report pass/fail and concrete issues (no writes)",
+  "modelRole": "coding_helper",
+  "permissions": { "writesWorktree": false, "runCommands": true, "web": "none", "connectors": "none",
+                   "editPlan": false, "chatLane": false, "publish": false, "delegate": false, "deviceInput": "observe" },
+  "limits": { "maxSteps": 30 },
+  "offloadToMemory": false,
+  "tools": ["@read", "run_command", "verify", "check_ci", "@retrieve", "@feedback"],
+  "prompt": "You are the VERIFIER. Run the verify chain (typecheck → lint → test) …"
+}
+```
+
+**Customizing (admin).** Account → Admin → Settings → **Worker roles** lists the
+effective roles (Built-in / Overridden / Custom). **Edit** saves a full JSON
+definition under the same name: overriding a built-in replaces it, any other
+name adds a custom role (at most 12). **Restore** puts one built-in back,
+**Restore built-ins** drops every override in one step (custom roles stay). The
+same operations are `GET/PUT/DELETE /api/crossmodel/admin/coding-roles[/:name]`
+and `POST /api/crossmodel/admin/coding-roles/restore-builtins` (admin only). Overrides live in
+the instance context store (`['instance','coding-roles']` / `config`), so there
+is no migration and no env var. A save applies at once on the box that took it
+and within 30 s elsewhere; a worker already running keeps the definition it was
+dispatched with.
+
+**Safety rails.** A saved definition goes through the same schema as the
+built-ins, plus a fixed ceiling:
+
+- workers never publish (`git_push` / `open_pull_request`), never delegate,
+  drive a paired device camera-only, and get connector **reads** only. These tools
+  are refused by name, and so is any tool or model seat the schema does not know;
+- every tool must be covered by the posture: `write_file` needs
+  `writesWorktree`, `run_command` needs `runCommands`, `search_engine` needs
+  `web: "full"`, `update_plan` needs `editPlan`, and so on;
+- a chat-lane role may not write or run commands, and an override cannot move a
+  built-in into or out of the chat lane;
+- `writesWorktree` roles never run in `delegate_parallel` or in the background;
+- the session's permission mode (ask / auto) still applies to every worker call.
+
+A row saved under an older, looser rule is ignored at run time and listed under
+"Ignored" in the panel; it never breaks a run. The nine built-in names cannot be
+removed: prompts, the chat lane and the harness's independent review refer to
+them.
 
 ---
 
@@ -398,7 +478,7 @@ Defined in `tools.ts` (`CODING_TOOL_SCHEMA` = `BASE_CODING_TOOL_SCHEMA` +
 `PLATFORM_TOOL_SCHEMA`) + the shared web tools (`tool-executor.ts`) +
 `delegate`/`delegate_parallel` (`agent.ts`). "Roles" = which workers may call it
 (orchestrator has all). Core set below — the full source of truth is `tools.ts` +
-`roles.ts` (`ROLE_TOOLS`).
+`roles/builtin-roles.json` (`ROLE_TOOLS` in `roles.ts`).
 
 | Tool | Mutating | Roles |
 |---|---|---|
@@ -541,14 +621,20 @@ host; that remains best-effort.
 
 ## Extending Digby Code
 
-**Add a worker role** — in `roles.ts`: add the key to `CodingRole`, an entry in
-`ROLES` (prompt, `maxSteps`, `writes`) and `ROLE_TOOLS` (its allowed tools). It's
-auto-listed in `orchestratorRoleGuidance()` and the `delegate` enum. Add a test in
+**Add a worker role** — for one instance, an admin adds a custom role (see
+[Worker roles](#worker-roles-definitions-admin-overrides)); no code change. To ship a new built-in: add the
+definition to `roles/builtin-roles.json`, its name to `BUILTIN_ROLE_NAMES`
+(`roles/role-registry.ts`), and the role to the parity fixture
+(`roles/__fixtures__/pre-eng8-roles.snapshot.json`). It is listed in
+`orchestratorRoleGuidance()` and the `delegate` enum automatically. Add a test in
 `roles.test.ts` asserting its tool policy.
 
 **Add an agent tool** — add a schema to `CODING_TOOL_SCHEMA` (`tools.ts`), a `case`
-in `executeCodingTool`, and (if mutating) add it to `MUTATING_TOOLS`. Grant it to
-roles via `ROLE_TOOLS`. Give it a frontend icon/summary in
+in `executeCodingTool`, and (if mutating) add it to `MUTATING_TOOLS`. To grant it to
+workers, first add it to the worker catalog (`WORKER_TOOL_CAPABILITIES` in
+`roles/role-schema.ts`, with the posture it needs), then list it in
+`roles/builtin-roles.json`; a definition naming a tool outside the catalog fails
+validation. Give it a frontend icon/summary in
 `components/code-transcript.tsx` (`toolIcon`/`toolSummary`).
 
 **Add an SSE event** — `emit('my_event', data)` in `agent.ts`/`tools.ts`; handle
@@ -567,7 +653,10 @@ with a `[sessionId, 'your-namespace']` key; no migration needed.
 ## Testing
 
 Jest (ts-jest). Coding suite: `npx jest src/modules/crossmodel/coding` (from
-`backend/`). Notable specs: `roles.test.ts` (tool policies), `live-runs.test.ts`
+`backend/`). Notable specs: `roles.test.ts` (tool policies), `roles/roles.parity.test.ts`
+(built-ins identical to the pre-ENG-8 values), `roles/role-schema.test.ts` +
+`roles/coding-roles.routes.test.ts` (definition schema, ceiling, overrides),
+`agent-roles.eng8.test.ts` (delegation resolves every role), `live-runs.test.ts`
 (reattach/cancel), `compaction.test.ts` (safe cut), `coding-memory.test.ts`
 (3-tier format), `loop-goal-monitor.test.ts`, `tools.test.ts` (path-escape +
 mutating classification), `scaffolding.service.test.ts`. Tests that transitively
@@ -581,7 +670,11 @@ and `../../../utils/utility-llm`.
 ```
 backend/src/modules/crossmodel/coding/
   agent.ts                    orchestrator + worker loop, delegate(_parallel), compaction hook
-  roles.ts                    8 role defs + tool policies
+  roles.ts                    worker-role facade (ROLES / ROLE_TOOLS / roster)
+  roles/builtin-roles.json    the nine built-in worker role definitions
+  roles/role-schema.ts        definition schema, tool groups + catalog, posture ceiling
+  roles/role-registry.ts      built-ins + admin overrides → the active registry
+  roles/coding-roles.*        admin store, routes and controller (/admin/coding-roles)
   coding-model.ts             model resolution + streaming turn
   tools.ts                    coding tool schemas + executor + permission gate
   plan.service.ts             GOAL: plan/todos

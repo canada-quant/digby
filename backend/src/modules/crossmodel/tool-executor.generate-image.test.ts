@@ -264,6 +264,29 @@ describe('generate_image — success path', () => {
     expect(mockRecordLoopMetric.mock.calls[0][0].meta).not.toHaveProperty('editLegSource', 'fallback');
   });
 
+  it('521417cc: a custom [edits] leg serving the edit names its OWN native route in the tool result (not the DashScope wording)', async () => {
+    mockPrisma.generatedFile.findFirst.mockResolvedValue({ id: 'ref-1', userId: 'u1', filename: 'earlier.png', format: 'png', mimeType: 'image/png', data: PNG.toString('base64') });
+    mockGenerateImage.mockResolvedValue(okImage({ model: 'qwen-image-2.1-turbo', spec: 'lab-qwen-image-2.1-turbo', provider: 'custom', referenceMode: 'native', editLegSource: 'seat' }));
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'make the boat blue', referenceFileId: 'ref-1' });
+    // The receipt says WHICH path ran: the model's own edit route, natively.
+    expect(out).toContain('reference image used natively via the model\'s own POST /images/edits route');
+    expect(out).not.toContain('DESCRIBED');
+    expect(out).not.toContain('fallback leg');
+    await flush();
+    expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'image_generation',
+      meta: expect.objectContaining({ referenceMode: 'native', model: 'qwen-image-2.1-turbo', provider: 'custom' }),
+    }));
+  });
+
+  it('a described reference on an endpoint model tells the admin HOW to get the native path (the [edits] flag)', async () => {
+    mockLoadAttachment.mockResolvedValue({ type: 'image', filename: 'sketch.png', mimeType: 'image/png', base64: PNG.toString('base64'), ownerUserId: 'u1' });
+    mockGenerateImage.mockResolvedValue(okImage({ provider: 'custom', referenceMode: 'described' }));
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'render this sketch as a poster', referenceUploadId: 'up-1' });
+    expect(out).toContain('DESCRIBED by the Image reader seat');
+    expect(out).toContain('flag the endpoint model [edits]');
+  });
+
   it('WI-P 2026-09-25: an edit served by an implicit same-key fallback leg names the fallback in the receipt and stamps editLegSource in the metric', async () => {
     mockPrisma.generatedFile.findFirst.mockResolvedValue({ id: 'ref-1', userId: 'u1', filename: 'earlier.png', format: 'png', mimeType: 'image/png', data: PNG.toString('base64') });
     mockGenerateImage.mockResolvedValue(okImage({ model: 'qwen-image-2.0', spec: 'qwen-image-2.0', referenceMode: 'native', editLegSource: 'fallback' }));
@@ -605,6 +628,53 @@ describe('generate_image — reference resolution', () => {
     mockPrisma.generatedFile.findFirst.mockResolvedValueOnce({ id: 'ref-doc', userId: 'u1', filename: 'report.pdf', format: 'pdf', mimeType: 'application/pdf', data: 'JVBERi0=' });
     expect(await tc.getOrExecute('generate_image', { prompt: 'restyle this', referenceFileId: 'ref-doc' })).toMatch(/^File report\.pdf is a pdf, not an image/);
     expect(mockGenerateImage).not.toHaveBeenCalled();
+  });
+
+  // Owner ask 2026-11-18: referenceUploadIds (plural) — anchor ONE render on
+  // SEVERAL photos. Every id resolves through the SAME single-reference path,
+  // so per-id errors stay precise; the render carries the full list.
+  it('MULTI: two chat-upload ids resolve to ONE render carrying BOTH references (native list, order kept)', async () => {
+    const tc = new ToolCache('u1', RUN_CHAT);
+    mockLoadAttachment.mockResolvedValue(null);
+    // Two durable chat uploads: row read + data read per id, in order.
+    mockPrisma.chatFile.findUnique
+      .mockResolvedValueOnce({ id: 'cf-a', chatId: RUN_CHAT, userId: 'u1', filename: 'front.png', mimeType: 'image/png', sizeBytes: PNG.length })
+      .mockResolvedValueOnce({ data: new Uint8Array(PNG) })
+      .mockResolvedValueOnce({ id: 'cf-b', chatId: RUN_CHAT, userId: 'u1', filename: 'side.png', mimeType: 'image/png', sizeBytes: PNG.length })
+      .mockResolvedValueOnce({ data: new Uint8Array(PNG) });
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'the same woman from all three photos', referenceUploadIds: ['cf-a', 'cf-b'] });
+    expect(out).toContain('File id: file-1');
+    expect(mockGenerateImage).toHaveBeenCalledTimes(1);
+    const call = mockGenerateImage.mock.calls[0][0];
+    expect(call.references).toHaveLength(2);
+    expect(call.references[0]).toMatchObject({ mimeType: 'image/png', name: 'front.png' });
+    expect(call.references[1]).toMatchObject({ mimeType: 'image/png', name: 'side.png' });
+    // Only the plural was given, so the singular field is legitimately absent —
+    // the service normalizes refs[0] into the head internally.
+    expect(call.reference).toBeUndefined();
+  });
+
+  it('MULTI: more than 4 ids is refused BEFORE any resolution or provider call, naming the cap', async () => {
+    const tc = new ToolCache('u1', RUN_CHAT);
+    const out = await tc.getOrExecute('generate_image', { prompt: 'the same woman from every photo', referenceUploadIds: ['a', 'b', 'c', 'd', 'e'] });
+    expect(out).toMatch(/referenceUploadIds takes at most 4 images per render \(got 5\)/);
+    expect(mockLoadAttachment).not.toHaveBeenCalled();
+    expect(mockGenerateImage).not.toHaveBeenCalled();
+    expect(mockRedis.incr).not.toHaveBeenCalled();
+  });
+
+  it('MULTI: a bad SECOND id fails with its index and id named, and the first id is not silently dropped', async () => {
+    const tc = new ToolCache('u1', RUN_CHAT);
+    mockLoadAttachment.mockResolvedValue(null);
+    mockPrisma.chatFile.findUnique
+      .mockResolvedValueOnce({ id: 'cf-ok', chatId: RUN_CHAT, userId: 'u1', filename: 'good.png', mimeType: 'image/png', sizeBytes: PNG.length })
+      .mockResolvedValueOnce({ data: new Uint8Array(PNG) })
+      .mockResolvedValueOnce(null) // second id: not a staging blob…
+      .mockResolvedValueOnce(null); // …nor a durable chat upload
+    const out = await new ToolCache('u1', RUN_CHAT).getOrExecute('generate_image', { prompt: 'the same woman from every photo', referenceUploadIds: ['cf-ok', 'cf-missing'] });
+    expect(out).toMatch(/^referenceUploadIds\[1\] \(cf-missing\): No attachment or chat upload with id cf-missing/);
+    expect(mockGenerateImage).not.toHaveBeenCalled();
+    expect(mockRedis.incr).not.toHaveBeenCalled();
   });
 });
 

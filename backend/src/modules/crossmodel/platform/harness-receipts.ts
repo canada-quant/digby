@@ -181,7 +181,7 @@ const BARE_ID_LABEL: Readonly<Record<string, string>> = {
   hook_update: 'hook', hook_unsubscribe: 'hook', move_chat: 'chat', update_project: 'project',
 };
 /** Prose a non-envelope tool answers when it did NOT execute. */
-const NOT_EXECUTED_PROSE_RE = /^(?:Tool \S+ failed:|Tool "\S+" exceeded \d+s and was aborted\.|Error\b|\[(?:TOOL )?ERROR|[a-z_]+ requires |[a-z_]+ takes .+ not both\.|Ambiguous \S+ id prefix )|\bis restricted to admin users\b/i;
+const NOT_EXECUTED_PROSE_RE = /^(?:(?:\[tool_error code=\w+ retryable=(?:true|false)\] )?Tool \S+ failed:|Tool "\S+" exceeded \d+s and (?:was aborted|its result was discarded)|Error\b|\[(?:TOOL )?ERROR|[a-z_]+ requires |[a-z_]+ takes .+ not both\.|Ambiguous \S+ id prefix )|\bis restricted to admin users\b/i;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 

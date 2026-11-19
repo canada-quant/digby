@@ -1,6 +1,20 @@
 # Air-gap no-egress gate — diagnostic fold (2026-11-07, todo e1578987)
 
-**Status: NOT GREEN. No completion claim.** This document folds the diagnosis once,
+> **Update 2026-11-19 — GREEN, and now nightly (roadmap SEC-3).** The first
+> dispatch on this repository, run **44486726778** (`main` @ `a2649138`,
+> bundles 1.0.2 → 1.0.3), concluded **SUCCESS** in 19m45s with every leg
+> executed: both bundles built and verified, images loaded with no registry,
+> the stack started on the gateway-less network, **L1** egress dead from inside
+> the app network, **L2** health through Caddy, **L3** first admin, **L4–L6**
+> stub endpoint + lead seat + first chat over SSE, **L7** upgrade to 1.0.3 and
+> **L8** rollback to 1.0.2 with no registry contact, **L9** chart air-gap
+> structure, and **L10 zero image pulls for the whole run**. The Option A
+> (tag-addressed) fix and the Caddyfile staging fix below are what made it
+> pass. `airgap-gate.yml` now runs nightly (06:17 UTC) and on demand; the
+> unchanged caveats ("What it does not prove" in the workflow header) still
+> apply. The fold below is kept as the record of how it got there.
+
+**Status at the time of this fold (2026-11-07): NOT GREEN.** This document folds the diagnosis once,
 per the Fleet Supervisor's 19:11Z time-box rule, because the failure is **structural**,
 not another implementation defect that another reclamation tweak can fix.
 

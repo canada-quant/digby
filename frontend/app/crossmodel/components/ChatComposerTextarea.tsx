@@ -1,9 +1,22 @@
 'use client';
 
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { SW_RELOAD_EVENT, stashDraft, takeStashedDraft } from '@/lib/sw-update-draft';
 import { enterKeySubmits, isTouchPrimary } from '@/lib/composer-enter';
+import { clearDraft, draftOwnerUserId, onDraftOwnerChange, readDraft, writeDraft } from '@/lib/draft-store';
+import {
+  BUILTIN_SLASH_COMMANDS,
+  filterSlashCommands,
+  findPlaceholders,
+  insertPromptBody,
+  mergeSlashCommands,
+  nextPlaceholder,
+  slashQuery,
+  type BuiltinSlashCommand,
+} from '@/lib/saved-prompts';
+import { useSavedPrompts } from '@/lib/saved-prompts-store';
+import SlashCommandMenu, { slashOptionId } from './SlashCommandMenu';
 
 export interface ChatComposerHandle {
   getValue: () => string;
@@ -34,7 +47,32 @@ interface ChatComposerTextareaProps {
    */
   onEmptyChange?: (isEmpty: boolean) => void;
   onPaste?: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
+  /**
+   * Draft slot (audit 2026-11-10, frontend-chat-ux #1): the parent keys this
+   * composer to a CONVERSATION (lib/draft-store's chatDraftKey / home slot).
+   * The draft is restored from the store on mount and written back on unmount
+   * (a chat switch or a route change remounts the whole chat view), so text
+   * typed here survives both. Omit to keep the old ephemeral behaviour.
+   */
+  draftKey?: string;
+  /**
+   * Saved prompts as slash commands (CHAT-9). When true, typing "/" at the
+   * very start of the box opens a picker of the user's saved prompts (plus any
+   * built-in commands): type to filter, ↑/↓ to move, Enter or Tab to insert,
+   * Esc to close. Choosing one INSERTS its text — it never sends. The first
+   * `{{placeholder}}` in it is then selected so typing replaces it; Tab jumps
+   * to the next one, Esc finishes. Hosts pass true only for a signed-in adult
+   * (never guests, never Digby Kids). Default off: no picker, no fetch.
+   */
+  slashCommands?: boolean;
+  /** Where the picker floats: 'above' the box (a chat, under its transcript) or 'below' (the home hero). */
+  slashMenuPlacement?: 'above' | 'below';
+  /** Test seam: the built-in registry the picker merges with (default: BUILTIN_SLASH_COMMANDS). */
+  slashBuiltins?: readonly BuiltinSlashCommand[];
 }
+
+/** The open picker: the query (the text after "/") and the highlighted row. */
+interface SlashState { query: string; active: number }
 
 /**
  * The chat draft text lives HERE, not in the giant page component. Typing therefore only re-renders
@@ -45,7 +83,10 @@ interface ChatComposerTextareaProps {
  */
 const ChatComposerTextarea = memo(
   forwardRef<ChatComposerHandle, ChatComposerTextareaProps>(function ChatComposerTextarea(
-    { textareaRef, placeholder, className, onEnterSubmit, onEmptyChange, onPaste, submitOnEnter },
+    {
+      textareaRef, placeholder, className, onEnterSubmit, onEmptyChange, onPaste, submitOnEnter, draftKey,
+      slashCommands = false, slashMenuPlacement = 'above', slashBuiltins = BUILTIN_SLASH_COMMANDS,
+    },
     ref,
   ) {
     const [text, setText] = useState('');
@@ -55,6 +96,23 @@ const ChatComposerTextarea = memo(
     // Previously getValue() fell back to stale `text` state when innerRef.current was null
     // (e.g. during navigation), which could cause stale message content to be sent.
     const textRef = useRef('');
+    // Draft slot for the persist-on-unmount effect. A ref (not the prop) so a
+    // key change's cleanup writes the text to the slot it was typed under.
+    const draftKeyRef = useRef(draftKey);
+
+    // ── Slash picker + placeholder fill (CHAT-9) ──────────────────────────
+    // `slash` is the open picker (null = closed). Esc dismisses it for the
+    // current line: it stays closed until the leading "/" is gone, so someone
+    // who really means to type "/something" is not nagged. `filling` is the
+    // placeholder session after an insert (Tab → next {{placeholder}}).
+    const [slash, setSlash] = useState<SlashState | null>(null);
+    const [filling, setFilling] = useState(false);
+    const slashDismissedRef = useRef(false);
+    // Selection to apply once an inserted body has rendered (see the layout effect below).
+    const pendingSelectionRef = useRef<{ start: number; end: number } | null>(null);
+    const [insertSeq, setInsertSeq] = useState(0);
+    const slashListId = useId();
+    const fillHintId = useId();
 
     const resize = useCallback(() => {
       const el = innerRef.current;
@@ -123,12 +181,19 @@ const ChatComposerTextarea = memo(
       // string, so it slips past the typeof check. Like "undefined"/"null", a whole-value
       // "[object Object]" is always an upstream stringification bug, never something a
       // user types, so blank it rather than display it.
+      // A programmatic value (prefill, voice, send-failure restore) also ends
+      // any slash picker / placeholder fill: it is not the text they were for.
       setValue: (v: string) => {
+        setSlash(null);
+        setFilling(false);
         if (typeof v !== 'string') return apply('');
         const t = v.trim();
         return apply(t === 'undefined' || t === 'null' || t === '[object Object]' ? '' : v);
       },
-      clear: () => apply(''),
+      // A real send clears the slot too: if the user switches away before the
+      // unmount write lands there is nothing to restore (a send failure
+      // re-stages the text itself — CodeSessionView's catch).
+      clear: () => { setSlash(null); setFilling(false); apply(''); clearDraft(draftKeyRef.current); },
       focus: () => innerRef.current?.focus(),
     }), [apply]);
 
@@ -154,6 +219,50 @@ const ChatComposerTextarea = memo(
       return () => window.removeEventListener(SW_RELOAD_EVENT, stash);
     }, [apply]);
 
+    // Per-conversation draft (audit 2026-11-10, frontend-chat-ux #1): restore
+    // the slot for THIS chat on mount, write the text back on unmount. The
+    // effect depends ONLY on the key — the host's onEmptyChange is an inline
+    // arrow, so `apply` gets a new identity every render, and depending on it
+    // would persist+re-read the draft on every keystroke.
+    //
+    // Account scoping (review B1, 2026-11-11): the OWNER is captured here too,
+    // and the unmount write is pinned to it. Logging out clears the store and
+    // switches the owner, and THIS composer's cleanup then runs — pinned, it
+    // re-writes into the (now empty) previous owner's namespace, which nothing
+    // will ever read, instead of dropping the text into the anonymous bucket
+    // the next person on this browser is about to use.
+    const applyRef = useRef(apply);
+    useEffect(() => { applyRef.current = apply; }, [apply]);
+    useEffect(() => {
+      draftKeyRef.current = draftKey;
+      const stored = readDraft(draftKey);
+      // Never clobber text already present (a prefill, the SW stash, or an
+      // imperative setValue that landed first).
+      if (stored && !textRef.current.trim()) applyRef.current(stored);
+      return () => { writeDraft(draftKey, textRef.current, draftOwnerUserId()); };
+    }, [draftKey]);
+
+    // ACCOUNT TRANSITIONS WHILE MOUNTED (review D1, 2026-11-11).
+    //
+    // Pinning only the UNMOUNT write is not enough, and the earlier attempt here
+    // was a real regression: the home composer renders BEFORE /auth/me resolves,
+    // so a mount-time owner capture is `null` on every genuine page load. Logout
+    // then cleared the store and the unmount cleanup re-wrote the text into the
+    // ANONYMOUS bucket — which is exactly the bucket the next person on this
+    // browser reads. Every test called setDraftOwner() before mounting, so none
+    // could see it.
+    //
+    // React runs a transition's setState AFTER the store has already switched
+    // owners, so this cannot be solved by re-reading the owner in cleanup. It is
+    // solved by reacting to the transition itself: flush what was typed into the
+    // OUTGOING account's namespace, then blank the box so nothing is left in
+    // memory to be written anywhere later. The store clears right after, so the
+    // flushed text does not outlive the account either.
+    useEffect(() => onDraftOwnerChange((prev) => {
+      if (textRef.current.trim()) writeDraft(draftKeyRef.current, textRef.current, prev);
+      if (textRef.current) applyRef.current('');
+    }), []);
+
     const attachRef = useCallback((el: HTMLTextAreaElement | null) => {
       innerRef.current = el;
       if (textareaRef) {
@@ -161,16 +270,144 @@ const ChatComposerTextarea = memo(
       }
     }, [textareaRef]);
 
-    return (
+    // ── Slash picker (CHAT-9) ────────────────────────────────────────────
+    // The library loads only while the picker is open (lazily, cached — see
+    // lib/saved-prompts-store), so a composer nobody types "/" into fetches nothing.
+    const slashOpen = slashCommands && slash !== null;
+    const library = useSavedPrompts(slashOpen);
+    const slashItems = useMemo(
+      () => (slash ? filterSlashCommands(mergeSlashCommands(slashBuiltins, library.prompts ?? []), slash.query) : []),
+      [slash, slashBuiltins, library.prompts],
+    );
+    // The highlighted row, never a shadowed one (a saved prompt a built-in overrides).
+    const activeIndex = !slash ? -1
+      : slashItems[slash.active] && !slashItems[slash.active].shadowed ? slash.active
+        : slashItems.findIndex((i) => !i.shadowed);
+    const activeItem = activeIndex >= 0 ? slashItems[activeIndex] : null;
+
+    /** Open / filter / close the picker from the text and caret (on input and caret moves). */
+    const syncSlash = (value: string, caret: number | null) => {
+      if (!slashCommands) return;
+      if (!value.startsWith('/')) slashDismissedRef.current = false;
+      const query = slashDismissedRef.current ? null : slashQuery(value, caret);
+      if (query === null) { setSlash((s) => (s ? null : s)); return; }
+      setSlash((s) => (s && s.query === query ? s : { query, active: 0 }));
+    };
+
+    const moveActive = (delta: 1 | -1) => {
+      const n = slashItems.length;
+      let i = activeIndex;
+      for (let step = 0; step < n; step++) {
+        i = (i + delta + n) % n;
+        if (!slashItems[i].shadowed) break;
+      }
+      setSlash((s) => (s ? { ...s, active: i } : s));
+    };
+
+    /** Insert a prompt in place of the "/query" token. Never sends. */
+    const pickSlashItem = (index: number) => {
+      const item = slashItems[index];
+      if (!item || item.shadowed) return;
+      const current = innerRef.current?.value ?? textRef.current;
+      const { text: next, bodyEnd } = insertPromptBody(current, item.body);
+      const first = findPlaceholders(next).find((s) => s.end <= bodyEnd);
+      pendingSelectionRef.current = first ? { start: first.start, end: first.end } : { start: bodyEnd, end: bodyEnd };
+      // A body that itself starts with "/" must not reopen the picker on itself.
+      slashDismissedRef.current = next.startsWith('/');
+      setSlash(null);
+      setFilling(!!first);
+      setInsertSeq((n) => n + 1);
+      apply(next);
+    };
+
+    // After an insert renders: put the caret (or the first placeholder's
+    // selection) where it belongs, then tell native 'input' listeners (the
+    // hosts' near-limit counters) that the text changed — React's controlled
+    // update fires no event of its own, and the dispatch does not re-enter
+    // onChange (React's value tracker already holds this value).
+    useLayoutEffect(() => {
+      const sel = pendingSelectionRef.current;
+      const el = innerRef.current;
+      if (!sel || !el) return;
+      pendingSelectionRef.current = null;
+      el.focus();
+      el.setSelectionRange(sel.start, sel.end);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }, [insertSeq]);
+
+    // Keep the highlighted row in view as ↑/↓ move through a long library.
+    useEffect(() => {
+      if (!slashOpen || activeIndex < 0) return;
+      const el = typeof document !== 'undefined' ? document.getElementById(slashOptionId(slashListId, activeIndex)) : null;
+      el?.scrollIntoView?.({ block: 'nearest' });
+    }, [slashOpen, activeIndex, slashListId]);
+
+    // The placeholder session ends by itself once nothing is left to fill.
+    const placeholdersLeft = filling ? findPlaceholders(text).length : 0;
+    const fillActive = filling && placeholdersLeft > 0;
+    useEffect(() => {
+      if (filling && placeholdersLeft === 0) setFilling(false);
+    }, [filling, placeholdersLeft]);
+
+    const plainKey = (e: React.KeyboardEvent) => !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
+
+    const textareaEl = (
       <textarea
         ref={attachRef}
         value={text}
-        onChange={(e) => apply(e.target.value)}
+        onChange={(e) => { apply(e.target.value); syncSlash(e.target.value, e.target.selectionStart); }}
+        onSelect={slashCommands ? (e) => syncSlash(e.currentTarget.value, e.currentTarget.selectionStart) : undefined}
         placeholder={placeholder}
         rows={1}
         className={className}
         onPaste={onPaste}
+        {...(slashCommands ? {
+          'aria-autocomplete': 'list' as const,
+          'aria-controls': slashOpen && slashItems.length > 0 ? slashListId : undefined,
+          'aria-activedescendant': slashOpen && activeIndex >= 0 ? slashOptionId(slashListId, activeIndex) : undefined,
+          'aria-describedby': fillActive ? fillHintId : undefined,
+        } : {})}
         onKeyDown={(e) => {
+          // CHAT-9: the open slash picker owns ↑/↓, Enter/Tab (insert) and Esc.
+          // Enter with nothing to choose falls through to the normal submit.
+          if (slashOpen && !e.nativeEvent.isComposing) {
+            if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && activeIndex >= 0) {
+              e.preventDefault();
+              moveActive(e.key === 'ArrowDown' ? 1 : -1);
+              return;
+            }
+            if ((e.key === 'Enter' || e.key === 'Tab') && plainKey(e) && activeItem) {
+              e.preventDefault();
+              pickSlashItem(activeIndex);
+              return;
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              slashDismissedRef.current = true;
+              setSlash(null);
+              return;
+            }
+          }
+          // CHAT-9: after an insert, Tab selects the next {{placeholder}};
+          // Esc ends the session (Tab is ordinary focus movement again).
+          if (fillActive && !e.nativeEvent.isComposing) {
+            if (e.key === 'Tab' && plainKey(e)) {
+              const el = e.currentTarget;
+              const span = nextPlaceholder(el.value, el.selectionEnd ?? 0);
+              if (span) {
+                e.preventDefault();
+                el.setSelectionRange(span.start, span.end);
+                return;
+              }
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              setFilling(false);
+              return;
+            }
+          }
           // 2026-09-14 (ticket 67fc53a7, owner report): Enter semantics are
           // DEVICE-AWARE — desktop: plain Enter submits, Shift+Enter newline;
           // touch-primary: Enter inserts a newline, iMessage-style (send via
@@ -185,6 +422,32 @@ const ChatComposerTextarea = memo(
           }
         }}
       />
+    );
+
+    if (!slashCommands) return textareaEl;
+    return (
+      <>
+        {textareaEl}
+        {fillActive && (
+          <p id={fillHintId} data-placeholder-hint aria-live="polite" className="px-5 pb-1 text-[12px] text-ink-3">
+            {placeholdersLeft === 1 ? '1 placeholder' : `${placeholdersLeft} placeholders`} to fill — type to replace the
+            selection, Tab for the next one, Esc when done.
+          </p>
+        )}
+        {slashOpen && slash && (
+          <SlashCommandMenu
+            listId={slashListId}
+            items={slashItems}
+            activeIndex={activeIndex}
+            query={slash.query}
+            status={library.prompts ? 'ready' : library.error ? 'error' : 'loading'}
+            libraryEmpty={!!library.prompts && library.prompts.length === 0 && slashBuiltins.length === 0}
+            placement={slashMenuPlacement}
+            onHover={(index) => setSlash((s) => (s ? { ...s, active: index } : s))}
+            onPick={pickSlashItem}
+          />
+        )}
+      </>
     );
   }),
 );

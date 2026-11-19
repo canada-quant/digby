@@ -353,6 +353,12 @@ async function handleOrphanedUserRow(
   const meta = asRecord(row.metadata);
   const recovery = asRecord(meta.recovery);
   if (recovery.escalatedAt) return 'silent'; // already escalated — fully silent
+  // CHAT-2 branch copy (message-actions branchChatFromMessage): a branch that
+  // ends on a COPIED user row never had a run — the owner decides whether to
+  // send it (Edit and resend). Re-firing it would start a turn nobody asked
+  // for, outside every send policy. A rerun of the row strips the marker
+  // (chat-rerun applyChatRerunTruncation), so its own run recovers normally.
+  if (meta.branchedFrom) return 'silent';
   // NEVER-ANSWERABLE machine injects (ticket 540176d2): 'machine' is NOT a
   // run origin (ChatAgentRunArgs.messageOrigin is 'user' | 'schedule' |
   // 'hook' | 'agent' | 'webhook'), so no accepted turn ever carries it — it

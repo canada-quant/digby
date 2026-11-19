@@ -21,6 +21,7 @@
  */
 
 import { instanceKind, isProdInstance } from './instance-targets';
+import { modelProfile } from '../../../config/model-profile';
 
 export type SetupState = 'ready' | 'partial' | 'missing' | 'off';
 export type SetupGroup = 'instance' | 'models' | 'web' | 'integrations' | 'messaging' | 'media' | 'coding';
@@ -155,12 +156,14 @@ export function oauthRedirectUri(provider: string, env: NodeJS.ProcessEnv = proc
   return base ? `${base}/api/crossmodel/${provider}/callback` : null;
 }
 
-export type WebSearchMode = 'direct' | 'store' | 'gateway' | 'none';
+export type WebSearchMode = 'direct' | 'store' | 'gateway' | 'provider' | 'none';
 export interface WebSearchStatus {
   configured: boolean;
   mode: WebSearchMode;
   /** Set when a token exists but cannot work as configured (self-host token aimed at the production gateway). */
   problem?: string;
+  /** CHAT-6, mode 'provider' only: the admin-selected search provider's label (SearXNG / Brave Search / Kagi). */
+  provider?: string;
 }
 
 /**
@@ -181,7 +184,20 @@ let _storeArmed: boolean | null = null;
 export function noteWebSearchStoreArmed(armed: boolean | null): void { _storeArmed = armed; }
 export function webSearchStoreArmed(): boolean | null { return _storeArmed; }
 
+/**
+ * CHAT-6: the admin-selected non-Bright-Data search provider (SearXNG / Brave
+ * / Kagi) when it is armed — its label, or null. Noted by the same resolver
+ * (platform/search-provider-config.ts resolveActiveSearchProvider) on every
+ * resolution and by the boot primer, exactly like the store note above.
+ */
+let _activeProvider: string | null = null;
+export function noteWebSearchActiveProvider(label: string | null): void { _activeProvider = label ? String(label) : null; }
+export function webSearchActiveProvider(): string | null { return _activeProvider; }
+
 export function webSearchStatus(env: NodeJS.ProcessEnv = process.env): WebSearchStatus {
+  // CHAT-6: an admin-selected provider IS the search backend (the LIVE env
+  // only, like the store note — a test fixture never sees process-wide notes).
+  if (env === process.env && _activeProvider) return { configured: true, mode: 'provider', provider: _activeProvider };
   if (has(env, 'BRIGHTDATA_API_TOKEN')) return { configured: true, mode: 'direct' };
   // The LIVE env only (a test fixture never sees the process-wide store note).
   if (env === process.env && _storeArmed === true) return { configured: true, mode: 'store' };
@@ -243,15 +259,72 @@ export function webSearchMissingOnInstance(env: NodeJS.ProcessEnv = process.env)
 }
 
 /**
- * First-admin bootstrap for a NON-production instance: the address named by
- * SELFHOST_ADMIN_EMAIL becomes ADMIN when it registers or next signs in (the
- * docs used to offer only a psql UPDATE). Never on production (role changes
- * there go through Account → Admin → Users), never with the var unset.
+ * Exact-match half of the first-admin bootstrap for a NON-production
+ * instance: true when `email` IS the address named by SELFHOST_ADMIN_EMAIL.
+ * Never on production, never with the var unset. (The one-time "no admin
+ * exists yet" gate is a database question and lives in auth.service.)
  */
 export function selfhostAdminEmailFor(email: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
   if (isProdInstance(env)) return false;
   const want = String(env.SELFHOST_ADMIN_EMAIL ?? '').trim().toLowerCase();
   return !!want && want === String(email ?? '').trim().toLowerCase();
+}
+
+/**
+ * The explicit opt-in for the "first registrant becomes admin" convenience on a
+ * fresh NON-production install. FAIL-CLOSED BY DEFAULT (audit 2026-11-10 P0
+ * follow-up, 2026-11-11): an unset SELFHOST_ADMIN_EMAIL used to make EVERY
+ * address a bootstrap candidate, so on a published self-host — whose Caddy
+ * binds `0.0.0.0:8080` and whose install runs anonymously — whoever reached
+ * `POST /api/auth/register` first became the instance ADMIN before the operator
+ * ever opened the box. Promotion is now opt-in by BOTH the operator's hand
+ * (SELFHOST_ADMIN_EMAIL) and, for the no-address case, this flag.
+ */
+export const SELFHOST_ADMIN_FIRST_SIGNUP_FLAG = 'SELFHOST_ADMIN_FIRST_SIGNUP';
+
+/** Is the "first registrant may bootstrap" convenience explicitly turned ON? (default OFF) */
+export function selfhostFirstSignupOptIn(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = String(env[SELFHOST_ADMIN_FIRST_SIGNUP_FLAG] ?? '').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'on' || raw === 'yes';
+}
+
+/** How this instance may bootstrap its first administrator. `off` = nobody, ever (the default). */
+export type SelfhostAdminBootstrapMode = 'configured-email' | 'first-signup' | 'off';
+
+/**
+ * Which bootstrap rule this instance is on.
+ *
+ *   'configured-email' — SELFHOST_ADMIN_EMAIL names the one address that may
+ *                        become the first admin. THE recommended posture.
+ *   'first-signup'     — SELFHOST_ADMIN_EMAIL is unset AND the operator opted in
+ *                        with SELFHOST_ADMIN_FIRST_SIGNUP=1: the instance's very
+ *                        first registered account may bootstrap.
+ *   'off'              — neither: no account is auto-promoted. An operator
+ *                        promotes by hand (Account → Admin → Users, or the psql
+ *                        line in docs/SELF_HOST.md).
+ *
+ * Never anything but 'off' on production.
+ */
+export function selfhostAdminBootstrapMode(env: NodeJS.ProcessEnv = process.env): SelfhostAdminBootstrapMode {
+  if (isProdInstance(env)) return 'off';
+  if (String(env.SELFHOST_ADMIN_EMAIL ?? '').trim()) return 'configured-email';
+  return selfhostFirstSignupOptIn(env) ? 'first-signup' : 'off';
+}
+
+/**
+ * Is this address ELIGIBLE for the one-time first-admin bootstrap on a
+ * NON-production instance? NEVER on production, and never with the variable
+ * unset unless the operator opted in explicitly (SELFHOST_ADMIN_FIRST_SIGNUP).
+ *
+ * Eligibility is only half the rule: the caller must also confirm, inside the
+ * same transaction, that the instance has no USABLE ADMIN yet. Once an admin
+ * exists nothing is ever auto-promoted again (audit 2026-11-10, P0).
+ */
+export function selfhostAdminCandidateFor(email: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  const mode = selfhostAdminBootstrapMode(env);
+  if (mode === 'configured-email') return selfhostAdminEmailFor(email, env);
+  if (mode === 'first-signup') return true;
+  return false; // 'off' — fail closed
 }
 
 /** The hostname users know this instance by ("digby.example.test"), for copy that used to say "digby.ai". */
@@ -309,6 +382,7 @@ const SEAT_RULES: SeatRule[] = [
   { seat: 'asr', key: 'stt', label: 'Speech-to-text', group: 'media', required: false, help: HELP_ANCHORS.models, gap: 'Voice notes and caption-less YouTube videos cannot be transcribed.' },
   { seat: 'tts', key: 'tts', label: 'Text-to-speech', group: 'media', required: false, help: HELP_ANCHORS.models, gap: 'Read-aloud is unavailable.' },
   { seat: 'image_generate', key: 'image_generate', label: 'Image generator', group: 'media', required: false, help: HELP_ANCHORS.models, gap: 'The generate_image tool reports itself unavailable.' },
+  { seat: 'video_generate', key: 'video_generate', label: 'Video generator', group: 'media', required: false, help: HELP_ANCHORS.models, gap: 'The generate_video tool reports itself unavailable.' },
   { seat: 'computer_vision', key: 'computer_vision', label: 'Computer-use vision', group: 'media', required: false, optional: true, help: HELP_ANCHORS.models, gap: 'Computer use on a paired Mac is unavailable.' },
   { seat: 'browser_agent', key: 'browser_agent', label: 'Browser agent', group: 'web', required: false, help: HELP_ANCHORS.models, gap: 'browser_task cannot run its sub-session.' },
   { seat: 'kids', key: 'kids', label: 'Digby Kids', group: 'models', required: false, optional: true, help: HELP_ANCHORS.models, gap: 'Child sub-accounts cannot chat.' },
@@ -481,20 +555,28 @@ export function computeInstanceSetup(env: NodeJS.ProcessEnv = process.env, enric
 
   if (selfHosted) {
     const adminEmail = has(env, 'SELFHOST_ADMIN_EMAIL');
+    const firstSignup = selfhostFirstSignupOptIn(env);
+    const mode = selfhostAdminBootstrapMode(env);
     features.push({
       key: 'admin_bootstrap',
       label: 'First administrator',
       group: 'instance',
-      state: adminEmail ? 'ready' : 'off',
-      configured: adminEmail,
+      // `off` now means "no automatic promotion" — which is a supported, safe
+      // posture, not a missing feature (review 2026-11-11, fail-closed default).
+      state: mode === 'off' ? 'off' : 'ready',
+      configured: mode !== 'off',
       required: false,
-      summary: adminEmail
-        ? 'The address in SELFHOST_ADMIN_EMAIL becomes an administrator when it registers or next signs in.'
-        : 'No bootstrap address is set: the first registered user is a normal user until promoted.',
+      summary: mode === 'configured-email'
+        ? 'The address in SELFHOST_ADMIN_EMAIL becomes an administrator when it registers or next signs in — while the instance has no usable admin yet.'
+        : mode === 'first-signup'
+          ? 'SELFHOST_ADMIN_EMAIL is unset and SELFHOST_ADMIN_FIRST_SIGNUP is on: the first user to register becomes the administrator, while the instance has no usable admin yet.'
+          : 'No automatic administrator promotion: accounts stay plain users until an admin promotes one (Account → Admin → Users). Set SELFHOST_ADMIN_EMAIL to nominate the first administrator by address.',
       help: HELP_ANCHORS.setup,
-      missing: adminEmail ? [] : ['SELFHOST_ADMIN_EMAIL'],
-      present: adminEmail ? ['SELFHOST_ADMIN_EMAIL'] : [],
-      hint: adminEmail ? undefined : 'Set SELFHOST_ADMIN_EMAIL=you@example.com in .env and restart; that account is promoted at its next sign-in. Existing admins can also promote users under Account → Admin → Users.',
+      missing: mode === 'off' ? ['SELFHOST_ADMIN_EMAIL'] : [],
+      present: adminEmail ? ['SELFHOST_ADMIN_EMAIL'] : firstSignup ? ['SELFHOST_ADMIN_FIRST_SIGNUP'] : [],
+      hint: mode === 'off'
+        ? 'Recommended: set SELFHOST_ADMIN_EMAIL=you@example.com in .env before you register, and that account becomes the first administrator. To let whoever registers first become admin instead (convenient on a private LAN box, unsafe on a public one), set SELFHOST_ADMIN_FIRST_SIGNUP=1. Either way, an existing admin can promote users under Account → Admin → Users.'
+        : undefined,
     });
   }
 
@@ -534,23 +616,47 @@ export function computeInstanceSetup(env: NodeJS.ProcessEnv = process.env, enric
   // ── Models ──────────────────────────────────────────────────────────────
   const providers = split(env, PROVIDER_KEYS);
   const endpoints = enrichment.registeredEndpoints ?? null;
-  const anyProvider = providers.present.length > 0 || (endpoints !== null && endpoints > 0);
-  features.push({
-    key: 'model_providers',
-    label: 'Model providers',
-    group: 'models',
-    state: anyProvider ? 'ready' : 'missing',
-    configured: anyProvider,
-    required: true,
-    summary: anyProvider
-      ? `${providers.present.length} provider key${providers.present.length === 1 ? '' : 's'} set${endpoints ? ` and ${endpoints} custom endpoint${endpoints === 1 ? '' : 's'} registered` : ''}.`
-      : 'No model provider is configured, so chat has nothing to call.',
-    help: HELP_ANCHORS.models,
-    missing: anyProvider ? [] : [...PROVIDER_KEYS],
-    present: providers.present,
-    hint: anyProvider ? undefined : 'Set at least one of DEEPSEEK_API_KEY / MOONSHOT_API_KEY / ZAI_API_KEY / DASHSCOPE_API_KEY in .env, or register your own OpenAI-compatible endpoint (Account → Admin → Endpoints) and assign it to the Digby seat under Model roles.',
-    note: 'Seats below show which model calls are servable right now.',
-  });
+  // MODEL_PROFILE=sovereign (roadmap SEC-2): the vendor keys are stripped at
+  // boot and hosted model APIs are refused, so the only providers that count
+  // are the endpoints this operator runs.
+  if (modelProfile(env as NodeJS.ProcessEnv) === 'sovereign') {
+    const sovereignReady = endpoints !== null && endpoints > 0;
+    const sovereignEnv = split(env, ['SOVEREIGN_BASE_URL', 'SOVEREIGN_CHAT_MODEL'] as const);
+    features.push({
+      key: 'model_providers',
+      label: 'Model providers',
+      group: 'models',
+      state: sovereignReady ? 'ready' : 'missing',
+      configured: sovereignReady,
+      required: true,
+      summary: sovereignReady
+        ? `Sovereign profile: ${endpoints} self-hosted endpoint${endpoints === 1 ? '' : 's'} registered; hosted model APIs are refused.`
+        : 'Sovereign profile, but no self-hosted model endpoint is registered yet, so chat has nothing to call.',
+      help: HELP_ANCHORS.models,
+      missing: sovereignReady ? [] : sovereignEnv.missing,
+      present: sovereignEnv.present,
+      hint: sovereignReady ? undefined : 'Set SOVEREIGN_BASE_URL and SOVEREIGN_CHAT_MODEL in .env and restart, or register your own OpenAI-compatible endpoint (Account → Admin → Endpoints) and assign it to the Digby seat under Model roles.',
+      note: 'MODEL_PROFILE=sovereign: hosted vendor keys are ignored. Seats below show which model calls are servable right now.',
+    });
+  } else {
+    const anyProvider = providers.present.length > 0 || (endpoints !== null && endpoints > 0);
+    features.push({
+      key: 'model_providers',
+      label: 'Model providers',
+      group: 'models',
+      state: anyProvider ? 'ready' : 'missing',
+      configured: anyProvider,
+      required: true,
+      summary: anyProvider
+        ? `${providers.present.length} provider key${providers.present.length === 1 ? '' : 's'} set${endpoints ? ` and ${endpoints} custom endpoint${endpoints === 1 ? '' : 's'} registered` : ''}.`
+        : 'No model provider is configured, so chat has nothing to call.',
+      help: HELP_ANCHORS.models,
+      missing: anyProvider ? [] : [...PROVIDER_KEYS],
+      present: providers.present,
+      hint: anyProvider ? undefined : 'Set at least one of DEEPSEEK_API_KEY / MOONSHOT_API_KEY / ZAI_API_KEY / DASHSCOPE_API_KEY in .env, or register your own OpenAI-compatible endpoint (Account → Admin → Endpoints) and assign it to the Digby seat under Model roles.',
+      note: 'Seats below show which model calls are servable right now.',
+    });
+  }
 
   const seats = enrichment.seats ?? null;
   if (seats) {
@@ -571,7 +677,9 @@ export function computeInstanceSetup(env: NodeJS.ProcessEnv = process.env, enric
     configured: ws.configured,
     required: false,
     summary: ws.configured
-      ? (ws.mode === 'direct' ? 'Live search and page reading via the BrightData API.' : ws.mode === 'store' ? 'Live search and page reading via the Bright Data key saved in Admin → Settings → Web search.' : 'Live search and page reading via the MCP gateway.')
+      ? (ws.mode === 'provider'
+        ? `Live search via ${ws.provider} (selected in Admin → Settings → Web search). Page reading uses Bright Data when a key is set, otherwise web_pipe's direct fetch.`
+        : ws.mode === 'direct' ? 'Live search and page reading via the BrightData API.' : ws.mode === 'store' ? 'Live search and page reading via the Bright Data key saved in Admin → Settings → Web search.' : 'Live search and page reading via the MCP gateway.')
       : ws.problem
         ? 'A gateway token is set but aimed at the wrong gateway, so searches fail.'
         : 'Not set up on this instance: Digby answers from its own knowledge and says so; web digests cannot run.',
@@ -582,7 +690,7 @@ export function computeInstanceSetup(env: NodeJS.ProcessEnv = process.env, enric
       ? undefined
       : ws.problem
         ? `${ws.problem}. Set MCP_DIGBY_URL=http://brightdata-mcp:8000/mcp and run the stack with --profile mcp, or set BRIGHTDATA_API_TOKEN for the direct API.`
-        : 'Easiest: paste a Bright Data API key (brightdata.com, Web Unlocker zone) under Account → Admin → Settings → Web search — stored encrypted, live within 30 s, no restart. Or set BRIGHTDATA_API_TOKEN in .env (takes precedence). The MCP gateway (--profile mcp, MCP_DIGBY_URL=http://brightdata-mcp:8000/mcp + an MCP_DIGBY_TOKEN you invent) is optional and needs the env key.',
+        : 'Easiest: paste a Bright Data API key (brightdata.com, Web Unlocker zone) under Account → Admin → Settings → Web search — stored encrypted, live within 30 s, no restart. Or set BRIGHTDATA_API_TOKEN in .env (takes precedence). The MCP gateway (--profile mcp, MCP_DIGBY_URL=http://brightdata-mcp:8000/mcp + an MCP_DIGBY_TOKEN you invent) is optional and needs the env key. For search alone, the same panel can instead point Digby at your own SearXNG instance (no third party, air-gap safe) or take a Brave Search / Kagi API key.',
     profile: ws.configured && ws.mode === 'gateway' ? 'mcp' : undefined,
   });
   // (The 'feeds' feature card was retired with the topic-feeds subsystem,

@@ -38,11 +38,14 @@
 
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { ROLES } from '../coding/roles';
+import { ROLES, ROLE_TOOLS } from '../coding/roles';
 import { crossCheckDraftsHeader, stripCrossCheckActionClaims } from './cross-check-action-claims';
 
 const SERVICE_SOURCE = readFileSync(join(__dirname, 'chat-agent.service.ts'), 'utf8');
-const ROLES_SOURCE = readFileSync(join(__dirname, '../coding/roles.ts'), 'utf8');
+// ENG-8: the built-in role definitions (prompt + maintainer notes) moved from
+// coding/roles.ts into coding/roles/builtin-roles.json — the provenance note
+// rides the cross_checker definition's `notes` (never model-facing).
+const ROLES_SOURCE = readFileSync(join(__dirname, '../coding/roles/builtin-roles.json'), 'utf8');
 const API_DOC = readFileSync(join(__dirname, '../../../../../docs/DIGBY_PLATFORM_API.md'), 'utf8');
 
 /** The incident shape: a cross-check draft negating a platform capability. */
@@ -74,8 +77,9 @@ describe('layer 1 — cross_checker role prompt forbids capability negation from
   });
 
   it('cites the ticket for traceability', () => {
-    // Layered prompts 2026-09-27: the ticket id lives in a `// provenance:`
-    // comment beside the role, never in the model-facing prompt text.
+    // Layered prompts 2026-09-27: the ticket id lives in a provenance note
+    // beside the role (ENG-8: the definition's `notes`), never in the
+    // model-facing prompt text.
     expect(ROLES.cross_checker.prompt).not.toContain('cbe682c0');
     expect(ROLES_SOURCE).toContain('provenance: ticket cbe682c0');
   });
@@ -84,7 +88,9 @@ describe('layer 1 — cross_checker role prompt forbids capability negation from
     // stop_run must NOT have leaked into any worker role grant: the main lane
     // already holds it; widening workers would change permission semantics,
     // which this ticket does not ask for.
-    expect(ROLES_SOURCE).not.toMatch(/ROLE_TOOLS[^=]*=\s*\{[\s\S]*?cross_checker:\s*\[[^\]]*stop_run/);
+    expect(ROLE_TOOLS.cross_checker).not.toContain('stop_run');
+    const def = (JSON.parse(ROLES_SOURCE) as { roles: Array<{ name: string; tools: string[] }> }).roles.find((r) => r.name === 'cross_checker');
+    expect(def?.tools).not.toContain('stop_run');
   });
 });
 

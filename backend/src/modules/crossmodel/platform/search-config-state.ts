@@ -75,6 +75,46 @@ export function __clearZoneFailureForTest(): void {
   _lastZoneFailure = null;
 }
 
+/**
+ * The last failure a NON-Bright-Data search provider returned (CHAT-6) —
+ * SearXNG / Brave / Kagi. Same idea as the zone leaf above: the search tier
+ * records what it OBSERVED, so Admin → Settings → Web search can show "the
+ * active provider is failing: <reason>" instead of a configured-looking panel.
+ * Cleared by the next successful search on that provider and by a save.
+ */
+export interface SearchProviderFailureState {
+  at: number;
+  provider: string;
+  /** The adapter's error class (auth, json_format_disabled, timeout, …). */
+  code: string;
+  status?: number;
+  /** Operator-facing explanation (already sanitized/capped by the adapter). */
+  message: string;
+}
+
+let _lastProviderFailure: SearchProviderFailureState | null = null;
+
+/** Record a provider failure (pure setter — never throws). */
+export function recordSearchProviderFailure(f: SearchProviderFailureState): void {
+  _lastProviderFailure = {
+    at: f.at,
+    provider: String(f.provider || ''),
+    code: String(f.code || ''),
+    ...(typeof f.status === 'number' ? { status: f.status } : {}),
+    message: String(f.message || '').slice(0, 500),
+  };
+}
+
+/** The last provider failure observed by this process, or null. */
+export function lastSearchProviderFailure(): SearchProviderFailureState | null {
+  return _lastProviderFailure;
+}
+
+/** Forget the recorded failure — for one provider (a success on it) or all (a save). */
+export function clearSearchProviderFailure(provider?: string): void {
+  if (!provider || _lastProviderFailure?.provider === provider) _lastProviderFailure = null;
+}
+
 /** The operator-facing failure text for an instance with NO search credentials
  *  configured (ticket 6f4d42f2's ask #3): names the missing configuration and
  *  where to fix it, never the generic unreachable/rate-limited wording. */

@@ -62,6 +62,7 @@
 
 import { randomUUID } from 'crypto';
 import { stripAgentSendHeader } from './agent-send-header';
+import { notifyWebPushLazy } from '../push/web-push-notify';
 
 /** EXECUTION-freshness horizon, NOT a visibility TTL (see the module header):
  *  pending rows stay listed until answered; only EXECUTION is bounded. */
@@ -117,6 +118,10 @@ export async function registerPendingConfirmation(input: {
       ...(input.origin ? { origin: input.origin } : {}),
     },
   });
+  // AGT-1 browser push: a staged action now waits on the owner's Confirm.
+  // Kind + chat id only — never the tool, its args or the summary (push
+  // relays are third parties). Fire-and-forget, after the row exists.
+  notifyWebPushLazy(input.userId, { kind: 'approval', chatId: input.sessionId });
   return {
     confirmationId,
     summary: input.summary,

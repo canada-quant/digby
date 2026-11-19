@@ -25,6 +25,7 @@
  */
 
 import redisClient from '../../config/redis';
+import type { ChatRerun } from './chat-agent/chat-rerun';
 
 const REG_KEY = (token: string) => `cm:streamreg:${token}`;
 const COUNT_KEY = (identity: string) => `cm:streamreg:count:${identity}`;
@@ -51,6 +52,13 @@ export interface StreamQueryRegistration {
   escalationOf?: string;
   /** Guest sessions (audit 2026-09-26): the NAMED anonymous session key (uuid) the client registered — only stored for anonymous registrants. */
   sessionId?: string;
+  /**
+   * CHAT-2 regenerate / edit-and-resend (chat-agent/chat-rerun.ts): minted ONLY
+   * by the message-actions routes after their owner + eligibility checks —
+   * POST /stream/register never accepts it from a body. streamQuery re-validates
+   * it (parseChatRerun) and hands it to startDetachedChatRun.
+   */
+  rerun?: ChatRerun;
 }
 
 /** Identity key for the pending cap: userId for authed, ip:<addr> for anon. */

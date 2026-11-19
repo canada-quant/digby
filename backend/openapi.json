@@ -32,6 +32,9 @@
       "name": "branding"
     },
     {
+      "name": "chat-transfer"
+    },
+    {
       "name": "cloud-link"
     },
     {
@@ -62,6 +65,9 @@
       "name": "instances"
     },
     {
+      "name": "message-actions"
+    },
+    {
       "name": "model-endpoints"
     },
     {
@@ -77,10 +83,19 @@
       "name": "platform"
     },
     {
+      "name": "prompts"
+    },
+    {
       "name": "push"
     },
     {
       "name": "reports"
+    },
+    {
+      "name": "roles"
+    },
+    {
+      "name": "skills"
     },
     {
       "name": "slack"
@@ -5158,6 +5173,31 @@
         "description": "Body: { prompt, aspect?, style?, polish?, negativePrompt?, referenceUploadId?, referenceFileId?, chatId? }\nChild sub-accounts are rejected (Digby Kids)."
       }
     },
+    "/api/crossmodel/videos/generate": {
+      "post": {
+        "summary": "Generate a short video clip on the Video generator seat (video-generate.ts) — the REST mirror of the generate_video tool; the result is saved as a generated file.",
+        "tags": [
+          "crossmodel"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Body: { prompt, aspect?, duration?, referenceUploadId?, referenceFileId?, chatId? }\nChild sub-accounts are rejected (Digby Kids)."
+      }
+    },
     "/api/crossmodel/fleet-notice": {
       "get": {
         "summary": "{ notice: {text, expiresAt, updatedAt} | null, active, maxChars, maxDays }",
@@ -6550,6 +6590,41 @@
         ]
       }
     },
+    "/api/crossmodel/chats/{id}/lead-model": {
+      "get": {
+        "summary": "The composer's per-chat model picker (CHAT-3): { available, current, seat,",
+        "tags": [
+          "crossmodel"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "ghostMode, options } — the options are exactly what PUT /chats/:id\n{ leadModel } accepts for this user (sovereign / frontier policy applied).\nSame access as that write (owner or project editor); minimal-view viewers,\nsupervisor chats and coding sessions get { available: false }.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/crossmodel/chats/{id}/schedules/{scheduleId}": {
       "delete": {
         "summary": "Cancel (disable) one schedule on this chat — the Schedules tab's",
@@ -7014,10 +7089,10 @@
             "description": "Authentication required"
           }
         },
-        "description": "search backend resolves RIGHT NOW ('env' | 'store' | null), the stored\nkey's masked preview (never the key), zone, enabled, env-precedence.\nAdmin-only (role enforced in the controller)."
+        "description": "search backend resolves RIGHT NOW ('env' | 'store' | null), the stored\nkey's masked preview (never the key), zone, enabled, env-precedence.\nCHAT-6: also the active provider (brightdata | searxng | brave | kagi),\nthe SearXNG base URL, masked Brave/Kagi key previews, and the last\nprovider failure observed.\nAdmin-only (role enforced in the controller)."
       },
       "put": {
-        "summary": "Save the Bright Data key/zone for self-hosted/Edge search (admin only,",
+        "summary": "Save the web-search configuration (admin only, ticket 6f4d42f2 + CHAT-6).",
         "tags": [
           "crossmodel"
         ],
@@ -7037,7 +7112,32 @@
             "description": "Authentication required"
           }
         },
-        "description": "ticket 6f4d42f2). Body: { apiKey?, zone?, enabled?, clear? }. The response\nis the status — the key is NEVER echoed back.\nAdmin-only (role enforced in the controller)."
+        "description": "Body: { apiKey?, zone?, serpZone?, enabled?, clear? } for Bright Data;\n{ activeProvider?, searxng?: { baseUrl?, clear? }, brave?: { apiKey?, clear? },\nkagi?: { apiKey?, clear? } } to select / configure SearXNG, Brave or Kagi.\nThe response is the status — a key is NEVER echoed back.\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/admin/web-search-config/test": {
+      "post": {
+        "summary": "Run one fixed probe search on a provider (admin only, CHAT-6). Body:",
+        "tags": [
+          "crossmodel"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "{ provider? } — omitted = the active provider. Returns ok, result count,\nup to three sample results and the provider's honest error when it fails.\nAdmin-only (role enforced in the controller)."
       }
     },
     "/api/crossmodel/admin/settings/supervisors": {
@@ -9410,6 +9510,518 @@
         ]
       }
     },
+    "/api/crossmodel/chats/{id}/export": {
+      "get": {
+        "summary": "Export chat",
+        "tags": [
+          "chat-transfer"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "One chat as Markdown (default) or the versioned Digby JSON document.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/chats/import": {
+      "post": {
+        "summary": "Import chats",
+        "tags": [
+          "chat-transfer"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "A Digby / ChatGPT / Claude export file → new chats for the caller. Child\naccounts are refused: imported text never passed through their safety layer.\nChild sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/chats/{id}/messages/{messageId}/regenerate": {
+      "post": {
+        "summary": "Re-run the turn behind the chat's latest reply (owner-only; returns a stream token for GET /stream)",
+        "tags": [
+          "message-actions"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/chats/{id}/messages/{messageId}/edit": {
+      "post": {
+        "summary": "Replace one of your messages, drop everything after it and re-run (owner-only; returns a stream token for GET /stream)",
+        "tags": [
+          "message-actions"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/chats/{id}/messages/{messageId}/branch": {
+      "post": {
+        "summary": "Copy the transcript up to and including this message into a new chat you own",
+        "tags": [
+          "message-actions"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/prompts": {
+      "get": {
+        "summary": "List the caller's saved prompts, alphabetical by command",
+        "tags": [
+          "prompts"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "post": {
+        "summary": "Save a new prompt (name, command, body); 409 on a command clash, 400 at the 200-prompt cap",
+        "tags": [
+          "prompts"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/prompts/{id}": {
+      "get": {
+        "summary": "Get one of the caller's saved prompts",
+        "tags": [
+          "prompts"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Edit or rename a saved prompt (any of name, command, body)",
+        "tags": [
+          "prompts"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Delete a saved prompt",
+        "tags": [
+          "prompts"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/skills": {
+      "get": {
+        "summary": "List the caller's skills (name, description), alphabetical by name",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "post": {
+        "summary": "Add a skill (name, description, body); 409 on a name clash, 400 at the 50-skill cap",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/skills/import": {
+      "post": {
+        "summary": "Add a skill from the text of a SKILL.md file (front-matter name + description, Markdown body)",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/skills/{id}": {
+      "get": {
+        "summary": "Get one of the caller's skills, with its instructions",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Edit or rename a skill (any of name, description, body)",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Delete a skill",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/crossmodel/canvases": {
       "get": {
         "summary": "List all",
@@ -10844,6 +11456,124 @@
           },
           {
             "name": "stepId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/admin/coding-roles": {
+      "get": {
+        "summary": "effective roles + shipped built-ins + tool catalog + posture ceiling",
+        "tags": [
+          "roles"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/admin/coding-roles/restore-builtins": {
+      "post": {
+        "summary": "drop every built-in override in one action (custom roles stay)",
+        "tags": [
+          "roles"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/admin/coding-roles/{name}": {
+      "put": {
+        "summary": "body: a FULL role definition (builtin-roles.json format); creates a custom role or overrides a built-in",
+        "tags": [
+          "roles"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller).",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "body: a FULL role definition (builtin-roles.json format); creates a custom role or overrides a built-in",
+        "tags": [
+          "roles"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller).",
+        "parameters": [
+          {
+            "name": "name",
             "in": "path",
             "required": true,
             "schema": {
@@ -12296,6 +13026,114 @@
           }
         },
         "description": "Transport availability (client diagnostics: is push configured server-side?).\nChild sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/push/web/config": {
+      "get": {
+        "summary": "Browser push config: the VAPID public key (generated on first use) and the sovereign flag.",
+        "tags": [
+          "push"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/push/web/subscriptions": {
+      "get": {
+        "summary": "List the caller's browsers that have notifications on (no endpoints or keys).",
+        "tags": [
+          "push"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "post": {
+        "summary": "Save this browser's push subscription for the caller (idempotent per endpoint).",
+        "tags": [
+          "push"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/push/web/subscriptions/remove": {
+      "post": {
+        "summary": "Turn notifications off for this browser (by endpoint; caller's own row only).",
+        "tags": [
+          "push"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/push/web/subscriptions/{id}": {
+      "delete": {
+        "summary": "Remove one of the caller's browsers from the device list.",
+        "tags": [
+          "push"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/push/web/test": {
+      "post": {
+        "summary": "Send a test notification to the caller's browsers (spaced: one per 10 s).",
+        "tags": [
+          "push"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
     "/api/crossmodel/reports": {

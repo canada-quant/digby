@@ -149,6 +149,20 @@ jest.mock('./webhook.controller', () => ({
   createChatWebhook: (_req: any, res: any) => res.status(200).json({ ok: true }),
   deleteChatWebhook: (_req: any, res: any) => res.status(200).json({ ok: true }),
 }));
+// Saved prompts (CHAT-9): named handler exports — the real router, zod schemas
+// and rejectChild run; the handlers answer 200 (the service is covered by
+// prompts/prompt-templates.routes.test.ts).
+jest.mock('./prompts/prompt-templates.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return { __esModule: true, listPrompts: ok, createPrompt: ok, getPrompt: ok, updatePrompt: ok, deletePrompt: ok };
+});
+// User skills (ENG-6): same shape — the real router, zod schemas and
+// rejectChild run; the handlers answer 200 (the service is covered by
+// skills/user-skills.routes.test.ts).
+jest.mock('./skills/user-skills.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return { __esModule: true, listSkills: ok, createSkill: ok, importSkill: ok, getSkill: ok, updateSkill: ok, deleteSkill: ok };
+});
 
 // Push registration (M1): the REAL routes + middleware run (that's the
 // posture under test) but the DB-touching service layer is stubbed — same
@@ -158,6 +172,18 @@ jest.mock('./push/push.service', () => ({
   registerPushToken: jest.fn().mockResolvedValue(undefined),
   unregisterPushToken: jest.fn().mockResolvedValue(undefined),
   pushTransportsConfigured: jest.fn(() => ({ expo: true, apns: false, fcm: false })),
+}));
+// Browser Web Push (AGT-1): the /push/web/* routes share the push router —
+// real routes + middleware, stubbed service layer.
+jest.mock('./push/web-push.service', () => ({
+  __esModule: true,
+  getWebPushConfig: jest.fn().mockResolvedValue({ available: true, publicKey: 'stub', sovereign: false }),
+  listWebPushSubscriptions: jest.fn().mockResolvedValue([]),
+  saveWebPushSubscription: jest.fn().mockResolvedValue({ id: 'wp-stub' }),
+  removeWebPushSubscriptionByEndpoint: jest.fn().mockResolvedValue(true),
+  removeWebPushSubscriptionById: jest.fn().mockResolvedValue(true),
+  notifyWebPush: jest.fn().mockResolvedValue({ sent: 0, pruned: 0, failed: 0 }),
+  validateSubscriptionInput: jest.fn(() => ({ ok: true })),
 }));
 
 // Content reports (M2-prep): same pattern — real routes/middleware, stubbed
@@ -211,7 +237,10 @@ import documentsRoutes from './documents.routes';
 import generatedFilesRoutes from './generated-files.routes';
 import canvasRoutes from './canvas.routes';
 import codingRoutes from './coding/coding.routes';
+import codingRolesRoutes from './coding/roles/coding-roles.routes';
 import { webhookAuthedRoutes } from './webhook.routes';
+import promptTemplateRoutes from './prompts/prompt-templates.routes';
+import userSkillRoutes from './skills/user-skills.routes';
 import { pushRoutes } from './push/push.routes';
 import { reportsRoutes } from './reports/reports.routes';
 import { visitorAdminRoutes } from './visitors/visitor.routes';
@@ -237,8 +266,11 @@ function buildApp(): Express {
   app.use('/api/crossmodel', sharingRoutes);
   app.use('/api/crossmodel', documentsRoutes);
   app.use('/api/crossmodel', generatedFilesRoutes); // list/delete + Bearer download — post-guard
+  app.use('/api/crossmodel', promptTemplateRoutes); // CHAT-9 saved prompts — post-guard, per-route rejectChild (mirrors app.ts)
+  app.use('/api/crossmodel', userSkillRoutes); // ENG-6 user skills — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', canvasRoutes);
   app.use('/api/crossmodel', codingRoutes);
+  app.use('/api/crossmodel', codingRolesRoutes); // ENG-8 admin worker roles — post-guard, rejectChild, admin-gated per handler (mirrors app.ts)
   app.use('/api/crossmodel', webhookAuthedRoutes); // webhook token lifecycle — owner-only, behind the guard (the OPEN fire router rides inside crossmodelOpenRoutes)
   app.use('/api/crossmodel/push', pushRoutes); // mobile push registration — behind the guard (mirrors app.ts)
   app.use('/api/crossmodel/reports', reportsRoutes); // content reports (M2-prep) — behind the guard (mirrors app.ts)
@@ -322,6 +354,73 @@ describe('app-level authenticate guard — authed posture preserved', () => {
     });
     expect(res.status).toBe(403);
     expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+  });
+
+  // Saved prompts (CHAT-9): behind the single guard, adult-only.
+  const PROMPT_ID = '123e4567-e89b-12d3-a456-426614174000';
+  const PROMPT_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/prompts'],
+    ['POST', '/api/crossmodel/prompts', { name: 'Standup', command: 'standup', body: 'Summarize {{day}}' }],
+    ['GET', `/api/crossmodel/prompts/${PROMPT_ID}`],
+    ['PATCH', `/api/crossmodel/prompts/${PROMPT_ID}`, { name: 'Renamed' }],
+    ['DELETE', `/api/crossmodel/prompts/${PROMPT_ID}`],
+  ];
+  const promptFetch = (method: string, path: string, body: unknown, auth?: string) =>
+    fetch(`${base}${path}`, {
+      method,
+      headers: { ...(auth ? { authorization: `Bearer ${auth}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+
+  it('saved prompts (CHAT-9): 401 without a token on every route', async () => {
+    for (const [method, path, body] of PROMPT_ROUTES) {
+      expect((await promptFetch(method, path, body)).status).toBe(401);
+    }
+  });
+
+  it('saved prompts (CHAT-9): a child token is 403d on every route', async () => {
+    for (const [method, path, body] of PROMPT_ROUTES) {
+      const res = await promptFetch(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('saved prompts (CHAT-9): an adult token reaches every handler', async () => {
+    for (const [method, path, body] of PROMPT_ROUTES) {
+      expect((await promptFetch(method, path, body, 'good-token')).status).toBe(200);
+    }
+  });
+
+  // User skills (ENG-6): behind the single guard, adult-only.
+  const SKILL_ID = '123e4567-e89b-12d3-a456-426614174001';
+  const SKILL_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/skills'],
+    ['POST', '/api/crossmodel/skills', { name: 'release-notes', description: 'Write release notes.', body: '1. List PRs' }],
+    ['POST', '/api/crossmodel/skills/import', { content: '---\nname: a\ndescription: d\n---\nbody\n' }],
+    ['GET', `/api/crossmodel/skills/${SKILL_ID}`],
+    ['PATCH', `/api/crossmodel/skills/${SKILL_ID}`, { description: 'Renamed' }],
+    ['DELETE', `/api/crossmodel/skills/${SKILL_ID}`],
+  ];
+
+  it('user skills (ENG-6): 401 without a token on every route', async () => {
+    for (const [method, path, body] of SKILL_ROUTES) {
+      expect((await promptFetch(method, path, body)).status).toBe(401);
+    }
+  });
+
+  it('user skills (ENG-6): a child token is 403d on every route', async () => {
+    for (const [method, path, body] of SKILL_ROUTES) {
+      const res = await promptFetch(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('user skills (ENG-6): an adult token reaches every handler', async () => {
+    for (const [method, path, body] of SKILL_ROUTES) {
+      expect((await promptFetch(method, path, body, 'good-token')).status).toBe(200);
+    }
   });
 
   // Archive/restore (owner 2026-09-08): four authed POST routes — behind the
@@ -655,6 +754,38 @@ describe('mobile push registration — posture (M1, roadmap §3.2 item 2)', () =
   });
 });
 
+describe('browser Web Push — posture (AGT-1)', () => {
+  // /push/web/* live on the same authed push router: behind the single guard,
+  // rejectChild (Digby Kids never push). Ownership is pinned in
+  // push/web-push.routes.test.ts.
+  it.each([
+    ['GET', '/push/web/config'],
+    ['GET', '/push/web/subscriptions'],
+    ['POST', '/push/web/subscriptions'],
+    ['POST', '/push/web/subscriptions/remove'],
+    ['DELETE', '/push/web/subscriptions/some-id'],
+    ['POST', '/push/web/test'],
+  ])('401s a no-token %s %s', async (method, p) => {
+    const res = await fetch(`${base}/api/crossmodel${p}`, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      ...(method === 'GET' ? {} : { body: '{}' }),
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it('403s a child token on GET /push/web/config (rejectChild)', async () => {
+    const res = await fetch(`${base}/api/crossmodel/push/web/config`, { headers: { authorization: 'Bearer child-token' } });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+  });
+
+  it('routes an authenticated GET /push/web/config through to the handler', async () => {
+    const res = await fetch(`${base}/api/crossmodel/push/web/config`, { headers: { ...bearer } });
+    expect(res.status).toBe(200);
+  });
+});
+
 describe('content reports — posture (M2-prep, guidelines 1.2/1.4)', () => {
   // POST /api/crossmodel/reports (file) is any-authed-user behind the single
   // guard + rejectChild; GET / + POST /:id/review additionally admin-gated.
@@ -756,6 +887,8 @@ describe('app.ts ordering contract — static tripwire', () => {
       "mountApi(app, '', fleetRoutes)",
       "mountApi(app, '', webhookAuthedRoutes)",
       "mountApi(app, '', visitorAdminRoutes)",
+      "mountApi(app, '', promptTemplateRoutes)",
+      "mountApi(app, '', userSkillRoutes)",
     ]) {
       expect(mountIndex(authed)).toBeGreaterThan(guard);
     }
@@ -789,6 +922,40 @@ describe('app.ts ordering contract — static tripwire', () => {
       const src: string = fs.readFileSync(path.join(__dirname, file), 'utf8');
       // Prefix mounts (router.use('/google', sub)) are fine; bare middleware is not.
       expect(src).not.toMatch(/^\s*router\.use\((?!['"`])/m);
+    }
+  });
+});
+
+describe('admin worker roles (ENG-8) — posture', () => {
+  const ROLE_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/admin/coding-roles'],
+    ['PUT', '/api/crossmodel/admin/coding-roles/doc_auditor', { label: 'Doc auditor' }],
+    ['DELETE', '/api/crossmodel/admin/coding-roles/doc_auditor'],
+    ['POST', '/api/crossmodel/admin/coding-roles/restore-builtins'],
+  ];
+  const send = (method: string, path: string, body: unknown, token?: string) => fetch(`${base}${path}`, {
+    method,
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  it('401s every route without a token (behind the single guard)', async () => {
+    for (const [method, path, body] of ROLE_ROUTES) expect((await send(method, path, body)).status).toBe(401);
+  });
+
+  it('403s a child token on every route (rejectChild)', async () => {
+    for (const [method, path, body] of ROLE_ROUTES) {
+      const res = await send(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('an authed NON-admin reaches the handler, which 403s — never a router hole', async () => {
+    for (const [method, path, body] of ROLE_ROUTES) {
+      const res = await send(method, path, body, 'good-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: 'Forbidden: admin access required' });
     }
   });
 });

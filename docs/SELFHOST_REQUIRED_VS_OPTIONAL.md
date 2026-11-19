@@ -165,6 +165,14 @@ model **not to retry** and to tell the user plainly. Agent tools return
 Full operator configuration, credential custody and redaction: see
 **[SELF_HOST.md](./SELF_HOST.md#web-search-optional)**.
 
+Bright Data is one of four search providers (CHAT-6): an admin can instead
+select a self-hosted **SearXNG**, the **Brave Search API** or the **Kagi Search
+API** in Account → Admin → Settings → Web search
+(`platform/search-provider-config.ts`, `search-providers/`). All are optional;
+none is required to boot. The alternatives cover search only — page reading
+still uses Bright Data when configured. See
+**[SELF_HOST.md → Choosing a search provider](./SELF_HOST.md#choosing-a-search-provider)**.
+
 ### Google OAuth
 
 **Optional — and note what it is not: there is no "sign in with Google".**

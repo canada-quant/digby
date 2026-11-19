@@ -470,10 +470,22 @@ const NOT_BLOCKED_BOUND_MS = 2_000;
 /** The Double Checker worker calls (never the one-shot reconcile pass, whose user message carries the draft). */
 const checkerCalls = () => workerMock.mock.calls.filter(([i]: any[]) => !String(i?.userMessage).includes('YOUR DRAFT ANSWER'));
 
+const PROVIDER_ENV_KEYS = ['MOONSHOT_API_KEY', 'ZAI_API_KEY', 'DEEPSEEK_API_KEY', 'DASHSCOPE_API_KEY'] as const;
+const savedProviderEnv = Object.fromEntries(PROVIDER_ENV_KEYS.map(k => [k, process.env[k]]));
+
 beforeEach(() => {
   redisStore.clear(); // a leaked liveness key must not fail a later claim
   redisLists.clear();
   jest.clearAllMocks();
+  // Provider-aware default hermeticity (review 2026-11-11, PR #16 re-review —
+  // same class as chat-agent.service.test.ts): the PR's provider-aware agent
+  // default resolves an UNSET chat_orchestrator seat to the first SERVABLE
+  // built-in, so on a box with ZAI_API_KEY but no MOONSHOT_API_KEY the lead
+  // resolves to glm-5.3 and the 'B-1 ... not glm-5.3' assertion (which mocks a
+  // pick spec of 'glm-5.3' to prove the pick did NOT lead) fails by collision.
+  // Scrub the four provider keys so the walk falls through to the kimi-k3
+  // fallback on any box — keyed or keyless (CI is keyless and never saw this).
+  for (const k of PROVIDER_ENV_KEYS) delete process.env[k];
   delete process.env.ANSWER_FIRST_DISABLED;
   delete process.env.DIG_DEEPER_DISABLED;
   delete process.env.DEPTH_BUDGET_DISABLED;
@@ -501,6 +513,12 @@ beforeEach(() => {
   mockPrisma.crossModelMessage.findUnique = jest.fn(async () => null);
   mockPrisma.crossModelMessage.update = jest.fn(async (q: any) => q);
   mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title' }));
+});
+afterEach(() => {
+  for (const k of PROVIDER_ENV_KEYS) {
+    if (savedProviderEnv[k] !== undefined) process.env[k] = savedProviderEnv[k]!;
+    else delete process.env[k];
+  }
 });
 
 describe('answer-first — the injector wait (design §5 step 1; chat-agent.service.ts injector block, formerly `CROSS_CHECK_GATE_MS − elapsed`)', () => {

@@ -1,0 +1,517 @@
+'use client';
+
+/**
+ * useHandsFree — hands-free voice for the plain chat composer (CHAT-7).
+ *
+ * Push-to-talk (use-voice-composer.ts) needs a tap per utterance. Hands-free
+ * keeps the microphone open after ONE tap: a client-side voice-activity
+ * detector (hands-free-vad.ts) finds where each utterance starts and ends,
+ * the utterance's clip goes through the SAME transcription call push-to-talk's
+ * recorder uses (transcribeRecording → POST /crossmodel/transcribe → the
+ * Speech-to-text seat), and the text is sent through the host's normal send
+ * path. Replies are read aloud by the existing Read aloud player
+ * (PlainMessageActions), and talking over Digby stops that audio (barge-in).
+ *
+ * Privacy: the microphone is requested only when the user turns hands-free
+ * on; audio is analysed locally for loudness only, a clip is recorded only
+ * once speech starts, and only a finished speech segment is ever uploaded —
+ * nothing streams to the server. Esc, the toggle, a chat switch, the tab
+ * staying hidden for HANDS_FREE_HIDDEN_OFF_MS, or unmount turn it off and
+ * stop every microphone track.
+ *
+ * Not offered inside the Digby desktop shell (the WKWebView has no usable
+ * getUserMedia — ticket 00504a77; the Mac app has its own native voice mode).
+ */
+
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { toast } from 'sonner';
+import {
+  HANDS_FREE_OFF, HANDS_FREE_VAD, HandsFreeController,
+  type HandsFreeMic, type HandsFreeNotice, type HandsFreeSnapshot, type PlaybackPhase, type SegmentRecorder,
+} from './hands-free-vad';
+import {
+  getReadAloudOutcome, getReadAloudPhase, nextAutoReadToken, readAloudText, stopReadAloud, subscribeReadAloud,
+} from './read-aloud-bus';
+import { isDigbyDesktopShell, transcribeRecording } from './use-voice-composer';
+
+/* ── Constants ────────────────────────────────────────────────────────────── */
+
+/** getUserMedia constraints: the browser's echo canceller is what keeps
+ *  Digby's own voice (read aloud through the speakers) out of the mic. */
+export const HANDS_FREE_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+  channelCount: 1,
+};
+
+/** Hidden tab this long → hands-free turns itself off (mic released). */
+export const HANDS_FREE_HIDDEN_OFF_MS = 3 * 60_000;
+/** After a transcript is sent, show "Thinking" until the reply starts (or this long). */
+export const HANDS_FREE_AWAIT_REPLY_MS = 4_000;
+/** After a reply finishes, keep "Thinking" while it reloads and read aloud spins up. */
+export const HANDS_FREE_SETTLE_MS = 3_000;
+
+export type HandsFreePhase = 'off' | 'starting' | 'listening' | 'hearing' | 'thinking' | 'speaking';
+
+export const HANDS_FREE_PHASE_LABELS: Record<HandsFreePhase, string> = {
+  off: 'Hands-free off',
+  starting: 'Starting…',
+  listening: 'Listening',
+  hearing: 'Hearing you',
+  thinking: 'Thinking',
+  speaking: 'Speaking',
+};
+
+/** What the UI shows, from the controller + read-aloud + run state. */
+export function deriveHandsFreePhase(i: {
+  snap: HandsFreeSnapshot;
+  playback: PlaybackPhase;
+  replyRunning: boolean;
+  holdThinking: boolean;
+}): HandsFreePhase {
+  if (i.snap.starting) return 'starting';
+  if (!i.snap.on) return 'off';
+  if (i.snap.vad === 'speech') return 'hearing';
+  if (i.playback === 'speaking') return 'speaking';
+  if (i.snap.transcribing > 0 || i.replyRunning || i.playback === 'loading' || i.holdThinking) return 'thinking';
+  return 'listening';
+}
+
+/* ── Browser adapters ─────────────────────────────────────────────────────── */
+
+/** Can this browser do hands-free at all (and is this not the desktop shell)? */
+export function handsFreeSupported(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  if (isDigbyDesktopShell()) return false;
+  const w = window as any;
+  const md = (navigator as any).mediaDevices;
+  return Boolean(
+    typeof md?.getUserMedia === 'function'
+    && typeof w.MediaRecorder === 'function'
+    && (w.AudioContext || w.webkitAudioContext),
+  );
+}
+
+export const HANDS_FREE_METER_PROCESSOR = 'digby-hands-free-meter';
+
+/** AudioWorklet that reports one RMS level per ~frameMs block, stamped with
+ *  the audio clock — it keeps running when the tab is in the background,
+ *  where main-thread timers are throttled. Loaded from a Blob URL. */
+export const HANDS_FREE_METER_WORKLET = `
+class DigbyHandsFreeMeter extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    const frameMs = (options && options.processorOptions && options.processorOptions.frameMs) || 20;
+    this.size = Math.max(128, Math.round(sampleRate * frameMs / 1000));
+    this.sum = 0;
+    this.count = 0;
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) {
+      for (let i = 0; i < ch.length; i++) this.sum += ch[i] * ch[i];
+      this.count += ch.length;
+      if (this.count >= this.size) {
+        this.port.postMessage({ rms: Math.sqrt(this.sum / this.count), t: currentTime * 1000 });
+        this.sum = 0;
+        this.count = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('${HANDS_FREE_METER_PROCESSOR}', DigbyHandsFreeMeter);
+`;
+
+/**
+ * Open the microphone for hands-free: echo-cancelled mono capture, a level
+ * meter (AudioWorklet, or an AnalyserNode polled every frame where worklets
+ * are unavailable), and a close() that stops every track and the graph. The
+ * AudioContext is created synchronously, inside the toggle's click, so Safari
+ * lets it run.
+ */
+export async function openHandsFreeMic({ onFrame, onEnded }: {
+  onFrame: (rms: number, t: number) => void;
+  onEnded: () => void;
+}): Promise<HandsFreeMic> {
+  const w = window as any;
+  const Ctx = w.AudioContext || w.webkitAudioContext;
+  const ctx: AudioContext = new Ctx();
+  let stream: MediaStream | null = null;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let worklet: AudioWorkletNode | null = null;
+  let closed = false;
+  const nodes: AudioNode[] = [];
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    if (timer) clearInterval(timer);
+    if (worklet) worklet.port.onmessage = null;
+    for (const n of nodes) { try { n.disconnect(); } catch { /* already gone */ } }
+    stream?.getTracks().forEach((tr) => { tr.onended = null; tr.stop(); });
+    try { void Promise.resolve(ctx.close()).catch(() => {}); } catch { /* already closed */ }
+  };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: HANDS_FREE_AUDIO_CONSTRAINTS });
+    if (ctx.state === 'suspended') await Promise.resolve(ctx.resume()).catch(() => {});
+    const source = ctx.createMediaStreamSource(stream);
+    nodes.push(source);
+    // The meter must sit on a path to the destination to be pulled; a zero
+    // gain makes that path silent (nothing from the mic is ever played).
+    const mute = ctx.createGain();
+    mute.gain.value = 0;
+    mute.connect(ctx.destination);
+    nodes.push(mute);
+    if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+      let url = '';
+      try {
+        url = URL.createObjectURL(new Blob([HANDS_FREE_METER_WORKLET], { type: 'text/javascript' }));
+        await ctx.audioWorklet.addModule(url);
+        worklet = new AudioWorkletNode(ctx, HANDS_FREE_METER_PROCESSOR, { processorOptions: { frameMs: HANDS_FREE_VAD.frameMs } });
+      } catch {
+        worklet = null; // fall back to the analyser below
+      } finally {
+        if (url) URL.revokeObjectURL(url);
+      }
+    }
+    if (worklet) {
+      worklet.port.onmessage = (e: MessageEvent) => {
+        if (!closed && e.data && typeof e.data.rms === 'number') onFrame(e.data.rms, e.data.t);
+      };
+      source.connect(worklet);
+      worklet.connect(mute);
+      nodes.push(worklet);
+    } else {
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+      analyser.connect(mute);
+      nodes.push(analyser);
+      const buf = new Float32Array(analyser.fftSize);
+      timer = setInterval(() => {
+        if (closed) return;
+        analyser.getFloatTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+        onFrame(Math.sqrt(sum / buf.length), performance.now());
+      }, HANDS_FREE_VAD.frameMs);
+    }
+    for (const tr of stream.getAudioTracks()) tr.onended = () => { if (!closed) onEnded(); };
+  } catch (err) {
+    close();
+    throw err;
+  }
+  return { stream, close };
+}
+
+/** One MediaRecorder per utterance, on the shared (still-open) mic stream —
+ *  the same recorder + container push-to-talk's fallback uploads. */
+export function createSegmentRecorder(stream: MediaStream): SegmentRecorder {
+  const rec = new MediaRecorder(stream);
+  const chunks: Blob[] = [];
+  let settled = false;
+  rec.ondataavailable = (e: BlobEvent) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+  return {
+    start: () => rec.start(),
+    finish: () => new Promise((resolve) => {
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        const mimeType = rec.mimeType || chunks[0]?.type || 'audio/webm';
+        resolve(chunks.length ? { blob: new Blob(chunks, { type: mimeType }), mimeType } : null);
+      };
+      rec.onstop = done;
+      try {
+        if (rec.state === 'inactive') done();
+        else rec.stop();
+      } catch {
+        done();
+      }
+    }),
+    cancel: () => {
+      settled = true;
+      rec.ondataavailable = null;
+      rec.onstop = null;
+      try { if (rec.state !== 'inactive') rec.stop(); } catch { /* already stopped */ }
+      chunks.length = 0;
+    },
+  };
+}
+
+/** A filename whose extension matches the recorder's container (the STT
+ *  servers sniff it); push-to-talk's historic default otherwise. */
+export function recordingFilename(mimeType: string): string {
+  const m = mimeType.toLowerCase();
+  if (m.includes('mp4') || m.includes('aac')) return 'recording.mp4';
+  if (m.includes('ogg')) return 'recording.ogg';
+  if (m.includes('wav')) return 'recording.wav';
+  return 'recording.webm';
+}
+
+/* ── Hook ─────────────────────────────────────────────────────────────────── */
+
+export interface HandsFreeReply { id: string; content: string }
+
+export interface UseHandsFreeOptions {
+  /** The host offers hands-free here (signed-in plain chat, can send). */
+  available: boolean;
+  /** Turns hands-free off when it changes (the open chat). */
+  resetKey?: string | null;
+  /** A reply is streaming / running. */
+  replyRunning: boolean;
+  /** The newest assistant reply (what Read aloud would read). */
+  latestReply: HandsFreeReply | null;
+  /** Send a finished utterance through the host's NORMAL send path. */
+  onTranscript: (text: string) => void;
+  /** Called as hands-free turns on (e.g. end a push-to-talk recording). */
+  onActivate?: () => void;
+}
+
+export interface HandsFreeApi {
+  /** Render the toggle (host allows it and the browser can do it). */
+  supported: boolean;
+  /** On, or waiting for the microphone. */
+  active: boolean;
+  phase: HandsFreePhase;
+  label: string;
+  /** Text for the aria-live region. */
+  announcement: string;
+  toggle: () => void;
+  stop: () => void;
+  /** The reply whose row should read itself now, with a one-shot token. */
+  autoRead: { id: string; token: number } | null;
+}
+
+type StopReason = 'toggle' | 'esc' | 'hidden';
+
+const NOTICE_TEXT: Record<HandsFreeNotice['kind'], string | null> = {
+  'barge-in': null, // the phase change ("Hearing you") says it
+  empty: 'Didn’t catch that — still listening',
+  'transcribe-failed': 'Couldn’t transcribe that — still listening',
+  'mic-denied': 'Microphone access denied — hands-free is off',
+  'mic-failed': 'Couldn’t start the microphone — hands-free is off',
+  'mic-ended': 'The microphone stopped — hands-free is off',
+};
+
+export function useHandsFree(opts: UseHandsFreeOptions): HandsFreeApi {
+  const { available, resetKey, replyRunning, latestReply } = opts;
+  const optsRef = useRef(opts);
+  useEffect(() => { optsRef.current = opts; });
+
+  // Browser capability is client-only (SSR renders no toggle).
+  const [capable, setCapable] = useState(false);
+  useEffect(() => { setCapable(handsFreeSupported()); }, []);
+  const supported = available && capable;
+
+  const [snap, setSnap] = useState<HandsFreeSnapshot>(HANDS_FREE_OFF);
+  const [holdThinking, setHoldThinking] = useState(false);
+  const [autoRead, setAutoRead] = useState<{ id: string; token: number } | null>(null);
+  const [announcement, setAnnouncement] = useState('');
+  /** A notice's text, consumed by the announcement effect (it outranks the
+   *  plain phase label for that one change). */
+  const noticeTextRef = useRef<string | null>(null);
+  const [noticeSeq, setNoticeSeq] = useState(0);
+  const playback = useSyncExternalStore(subscribeReadAloud, getReadAloudPhase, () => 'idle' as const);
+
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearHold = useCallback(() => {
+    if (holdTimerRef.current) { clearTimeout(holdTimerRef.current); holdTimerRef.current = null; }
+    setHoldThinking(false);
+  }, []);
+  const hold = useCallback((ms: number) => {
+    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    setHoldThinking(true);
+    holdTimerRef.current = setTimeout(() => { holdTimerRef.current = null; setHoldThinking(false); }, ms);
+  }, []);
+  useEffect(() => () => { if (holdTimerRef.current) clearTimeout(holdTimerRef.current); }, []);
+
+  const pushNotice = useCallback((text: string | null) => {
+    if (!text) return;
+    noticeTextRef.current = text;
+    setNoticeSeq((n) => n + 1);
+  }, []);
+
+  const handleNotice = useCallback((n: HandsFreeNotice) => {
+    if (n.kind === 'mic-denied') toast.error('Microphone access denied. Please allow microphone access and try again.');
+    else if (n.kind === 'mic-failed') toast.error('Could not start the microphone. Please check your microphone.');
+    else if (n.kind === 'mic-ended') toast.info('Hands-free stopped — the microphone was disconnected.');
+    else if (n.kind === 'transcribe-failed') toast.error('Transcription failed. Please try again.');
+    pushNotice(NOTICE_TEXT[n.kind]);
+  }, [pushNotice]);
+
+  // One controller per mounted composer. Everything it calls back into is
+  // stable (state setters, the stable callbacks above, refs).
+  const [controller] = useState(() => new HandsFreeController(
+    {
+      openMic: openHandsFreeMic,
+      createRecorder: createSegmentRecorder,
+      transcribe: (seg) => transcribeRecording(seg.blob, seg.mimeType, recordingFilename(seg.mimeType)),
+      onTranscript: (text) => {
+        hold(HANDS_FREE_AWAIT_REPLY_MS);
+        optsRef.current.onTranscript(text);
+      },
+      getPlaybackPhase: getReadAloudPhase,
+      stopPlayback: () => { stopReadAloud(); },
+    },
+    (next, notice) => {
+      setSnap(next);
+      if (notice) handleNotice(notice);
+    },
+  ));
+
+  /** Replies already spoken (or present when hands-free turned on). Both the
+   *  id and the text are kept: a reload can swap an answer's id. */
+  const spokenRef = useRef<HandsFreeReply | null>(null);
+  /** Read aloud failed with no audio this session (e.g. no TTS seat) — stop
+   *  asking every turn; the toggle re-arms it. */
+  const ttsOffRef = useRef(false);
+  const autoReadPendingRef = useRef(false);
+
+  const stopWith = useCallback((reason: StopReason) => {
+    if (!controller.snapshot.on && !controller.snapshot.starting) return;
+    if (reason === 'hidden') {
+      toast.info('Hands-free turned off — the tab was in the background.');
+      pushNotice('Hands-free turned off — the tab was in the background');
+    }
+    controller.stop();
+    clearHold();
+    setAutoRead(null);
+    autoReadPendingRef.current = false;
+  }, [controller, clearHold, pushNotice]);
+
+  const toggle = useCallback(() => {
+    if (controller.snapshot.on || controller.snapshot.starting) { stopWith('toggle'); return; }
+    if (!optsRef.current.available || !handsFreeSupported()) return;
+    optsRef.current.onActivate?.();
+    const lr = optsRef.current.latestReply;
+    spokenRef.current = lr ? { id: lr.id, content: lr.content } : null;
+    ttsOffRef.current = false;
+    autoReadPendingRef.current = false;
+    setAutoRead(null);
+    void controller.start();
+  }, [controller, stopWith]);
+
+  const stop = useCallback(() => stopWith('toggle'), [stopWith]);
+
+  // Off when the chat changes, when the host stops offering it, and on unmount.
+  const keyRef = useRef(resetKey);
+  useEffect(() => {
+    if (keyRef.current === resetKey) return;
+    keyRef.current = resetKey;
+    controller.stop();
+  }, [resetKey, controller]);
+  useEffect(() => { if (!supported) controller.stop(); }, [supported, controller]);
+  useEffect(() => () => controller.stop(), [controller]);
+
+  const active = snap.on || snap.starting;
+
+  // Esc stops everything — unless something else owns Esc right now (the
+  // slash picker preventDefaults it; a dialog / menu closes itself).
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const t = e.target as Element | null;
+      if (t?.closest?.('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]')) return;
+      stopWith('esc');
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [active, stopWith]);
+
+  // A tab left in the background turns hands-free off after a while.
+  useEffect(() => {
+    if (!active) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        if (!timer) timer = setTimeout(() => stopWith('hidden'), HANDS_FREE_HIDDEN_OFF_MS);
+      } else if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    onVisibility();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [active, stopWith]);
+
+  // A reply that just finished keeps "Thinking" while it reloads / read
+  // aloud spins up; a running reply needs no hold (it IS thinking).
+  const prevRunningRef = useRef(replyRunning);
+  useEffect(() => {
+    const was = prevRunningRef.current;
+    prevRunningRef.current = replyRunning;
+    if (!snap.on) return;
+    if (replyRunning) clearHold();
+    else if (was) hold(HANDS_FREE_SETTLE_MS);
+  }, [replyRunning, snap.on, hold, clearHold]);
+
+  // Auto read-aloud: every reply that settles while hands-free is on, once.
+  useEffect(() => {
+    if (!snap.on || replyRunning || !latestReply) return;
+    const last = spokenRef.current;
+    if (last && (last.id === latestReply.id || (!!last.content && last.content === latestReply.content))) return;
+    spokenRef.current = { id: latestReply.id, content: latestReply.content };
+    // Talking over a reply that lands mid-utterance: the user has moved on.
+    // Nothing speakable (e.g. a code-only answer) is skipped, not a failure.
+    if (ttsOffRef.current || !readAloudText(latestReply.content) || controller.snapshot.vad === 'speech') return;
+    autoReadPendingRef.current = true;
+    setAutoRead({ id: latestReply.id, token: nextAutoReadToken() });
+  }, [snap.on, replyRunning, latestReply, controller]);
+
+  // Read aloud took over: its own state shows from here.
+  useEffect(() => { if (playback !== 'idle') clearHold(); }, [playback, clearHold]);
+
+  // An auto-read that ended with no audio at all (no Text-to-speech seat, a
+  // blocked autoplay) — say so once and stop asking. Watched on the bus's own
+  // events (not render snapshots), so a fast failure is never missed; only a
+  // session that STARTED after our request counts (a manual read it replaced
+  // ends first, and is ignored).
+  useEffect(() => {
+    if (!snap.on) return;
+    let sawStart = false;
+    return subscribeReadAloud(() => {
+      if (!autoReadPendingRef.current) { sawStart = false; return; }
+      if (getReadAloudPhase() !== 'idle') { sawStart = true; return; }
+      if (!sawStart) return;
+      sawStart = false;
+      autoReadPendingRef.current = false;
+      if (getReadAloudOutcome() === 'failed') {
+        ttsOffRef.current = true;
+        pushNotice('Read aloud isn’t available — replies won’t be spoken. Still listening');
+      }
+    });
+  }, [snap.on, pushNotice]);
+
+  const phase = deriveHandsFreePhase({ snap, playback, replyRunning, holdThinking });
+
+  // Announce state changes (aria-live). A notice outranks the plain label.
+  const prevPhaseRef = useRef<HandsFreePhase>('off');
+  useEffect(() => {
+    const prev = prevPhaseRef.current;
+    prevPhaseRef.current = phase;
+    const notice = noticeTextRef.current;
+    noticeTextRef.current = null;
+    if (notice) { setAnnouncement(notice); return; }
+    if (prev === phase) return;
+    if (phase === 'off') { setAnnouncement('Hands-free off — microphone released'); return; }
+    if (phase === 'listening' && (prev === 'off' || prev === 'starting')) { setAnnouncement('Hands-free on — listening'); return; }
+    setAnnouncement(HANDS_FREE_PHASE_LABELS[phase]);
+  }, [phase, noticeSeq]);
+
+  return {
+    supported,
+    active,
+    phase,
+    label: HANDS_FREE_PHASE_LABELS[phase],
+    announcement,
+    toggle,
+    stop,
+    autoRead: snap.on ? autoRead : null,
+  };
+}

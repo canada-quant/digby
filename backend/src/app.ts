@@ -3,6 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
+import { apiNoStore } from './middleware/api-no-store';
 import { errorHandler, notFound } from './middleware/error-handler';
 import { authenticate } from './middleware/auth';
 import { denylistIpGuard, denylistIdentityGuard } from './middleware/security-denylist';
@@ -22,9 +23,14 @@ import sharingRoutes from './modules/crossmodel/sharing.routes';
 import documentsRoutes from './modules/crossmodel/documents.routes';
 import generatedFilesRoutes from './modules/crossmodel/generated-files.routes';
 import chatFilesRoutes from './modules/crossmodel/chat-files.routes';
+import chatTransferRoutes from './modules/crossmodel/chat-transfer/chat-transfer.routes';
+import messageActionsRoutes from './modules/crossmodel/message-actions/message-actions.routes';
+import promptTemplateRoutes from './modules/crossmodel/prompts/prompt-templates.routes';
+import userSkillRoutes from './modules/crossmodel/skills/user-skills.routes';
 import generatedFilesPublicRoutes from './modules/crossmodel/generated-files-public.routes';
 import canvasRoutes from './modules/crossmodel/canvas.routes';
 import codingRoutes from './modules/crossmodel/coding/coding.routes';
+import codingRolesRoutes from './modules/crossmodel/coding/roles/coding-roles.routes';
 import codingPublicRoutes from './modules/crossmodel/coding/coding-public.routes';
 import platformRoutes from './modules/crossmodel/platform/platform.routes';
 import fleetRoutes from './modules/crossmodel/fleet/fleet.routes';
@@ -133,6 +139,24 @@ app.use(cookieParser());
 // cannot drain the box behind the ALB, and the underlying lookup FAILS OPEN —
 // a database blip degrades to "bans unenforced", never to "everyone refused".
 app.use('/api', denylistIpGuard);
+
+/**
+ * Cache safety for the API (hardening, 2026-11-18).
+ *
+ * Measured on the live instance: `GET /api/crossmodel/chats` and
+ * `GET /api/auth/me` returned a 200 with NO `Cache-Control` at all. Without an
+ * explicit directive both browsers and shared proxies may apply HEURISTIC
+ * freshness, so a per-user JSON body (chat list, account record) can be served
+ * from cache — stale after logout, and cross-user behind a caching proxy that
+ * keys on the URL alone (`Vary: Origin` does not separate two users on one
+ * origin).
+ *
+ * Default every /api response to `no-store`. A route that deliberately wants
+ * caching sets its own header in the handler, which runs AFTER this middleware
+ * and therefore wins (e.g. GET /api/crossmodel/branding/me sends
+ * `private, max-age=60, must-revalidate` — verified live to survive this).
+ */
+app.use('/api', apiNoStore);
 
 // Health check helper — checks DB and Redis connectivity
 const checkDbConnectivity = async (): Promise<'connected' | 'error'> => {
@@ -548,8 +572,13 @@ mountApi(app, '', sharingRoutes);
 mountApi(app, '', documentsRoutes);
 mountApi(app, '', generatedFilesRoutes); // agent-generated files (list/delete + Bearer download)
 mountApi(app, '', chatFilesRoutes); // persistent per-chat uploads (list/download/inline)
+mountApi(app, '', chatTransferRoutes); // CHAT-5 — export one chat (Markdown / Digby JSON, owner-only) + import Digby / ChatGPT / Claude files
+mountApi(app, '', messageActionsRoutes); // CHAT-2 — regenerate / edit-and-resend (owner-only; re-run through GET /stream) + branch from any message
+mountApi(app, '', promptTemplateRoutes); // CHAT-9 — the caller's saved prompts (/commands in the composer); per-route rejectChild
+mountApi(app, '', userSkillRoutes); // ENG-6 — the caller's SKILL.md skills (Account → Skills; loaded on demand by the agent); per-route rejectChild
 mountApi(app, '', canvasRoutes);
 mountApi(app, '', codingRoutes); // Digby Code — agentic coding tab
+mountApi(app, '', codingRolesRoutes); // ENG-8 — admin worker-role definitions (built-ins + instance overrides / custom roles); admin-gated per handler, rejectChild
 mountApi(app, '', fleetRoutes); // Fleet Management — supervisor settings/overview/thread/queue/log
 mountApi(app, '', modelEndpointsRoutes); // Digby Edge — admin custom model endpoint registry
 mountApi(app, '', instancesRoutes); // Digby Edge Phase 3 — cloud-side instance pairing management (ADMIN)

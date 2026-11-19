@@ -85,3 +85,26 @@ describe('projectsApi.update autoArchiveIdleDays (ticket bb86cee8)', () => {
     expect(mockPut).toHaveBeenCalledWith('/crossmodel/projects/p1', { autoArchiveIdleDays: null });
   });
 });
+
+describe('crossModelApi CHAT-2 message actions', () => {
+  const token = { streamToken: 't-1', userMessageId: 'u-1', kind: 'regenerate' };
+
+  it('regenerateMessage POSTs /chats/:id/messages/:messageId/regenerate with the page mode and unwraps the token', async () => {
+    mockPost.mockResolvedValue({ data: { success: true, data: token } });
+    await expect(crossModelApi.regenerateMessage('c1', 'm1', { mode: 'auto' })).resolves.toEqual(token);
+    expect(mockPost).toHaveBeenCalledWith('/crossmodel/chats/c1/messages/m1/regenerate', { mode: 'auto' });
+  });
+
+  it('editMessage POSTs the new content (+ mode / modeSource when known)', async () => {
+    mockPost.mockResolvedValue({ data: { success: true, data: { ...token, kind: 'edit' } } });
+    await crossModelApi.editMessage('c1', 'm1', 'new text', { mode: 'thinking', modeSource: 'picked' });
+    expect(mockPost).toHaveBeenCalledWith('/crossmodel/chats/c1/messages/m1/edit', { content: 'new text', mode: 'thinking', modeSource: 'picked' });
+  });
+
+  it('branchFromMessage POSTs /chats/:id/messages/:messageId/branch and returns the new chat', async () => {
+    const created = { id: 'c2', title: 'Trip (branch)', messageCount: 3, sourceChatId: 'c1', branchedFromMessageId: 'm1' };
+    mockPost.mockResolvedValue({ data: { success: true, data: created } });
+    await expect(crossModelApi.branchFromMessage('c1', 'm1')).resolves.toEqual(created);
+    expect(mockPost).toHaveBeenCalledWith('/crossmodel/chats/c1/messages/m1/branch');
+  });
+});

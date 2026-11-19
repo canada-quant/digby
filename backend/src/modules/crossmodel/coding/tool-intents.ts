@@ -165,7 +165,7 @@ export function wouldReconcileVerdict(prior: { state: string } | null | undefine
   return null;
 }
 
-const HARD_TIMEOUT_RE = /^Tool "[^"]+" exceeded \d+s and was aborted\./;
+const HARD_TIMEOUT_RE = /^Tool "[^"]+" exceeded \d+s and (?:was aborted|its result was discarded)/;
 const REPLAY_PROSE_RE = /no duplicate was created|is ALREADY merged|^\[idempotent skip\]/i;
 
 /**

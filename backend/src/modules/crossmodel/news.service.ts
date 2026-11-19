@@ -1661,7 +1661,9 @@ async function searchNewsSerpCached(query: string): Promise<string> {
     const hit = await redisClient.get(key);
     if (hit) return hit;
   } catch { /* cache miss on Redis error */ }
-  const result = await searchWithBrightData(query, 'google', undefined, NEWS_SERP_TIMEOUT_MS);
+  // CHAT-6: the news vertical — SearXNG/Brave answer from their news endpoints;
+  // Bright Data (the default) and Kagi keep using plain search, as before.
+  const result = await searchWithBrightData(query, 'google', undefined, NEWS_SERP_TIMEOUT_MS, { vertical: 'news' });
   if (result) {
     try { await redisClient.setEx(key, NEWS_SERP_CACHE_TTL, result); } catch { /* non-critical */ }
   }

@@ -110,6 +110,8 @@ model User {
   agentTokens          AgentToken[]
   pendingChatMessages  PendingChatMessage[]
   chatFiles            ChatFile[]
+  promptTemplates      PromptTemplate[] // CHAT-9 saved prompts (/commands) — Cascade: they go with the account
+  userSkills           UserSkill[] // ENG-6 user-scope SKILL.md skills (Account → Skills) — Cascade: they go with the account
   // ── Fleet supervisor ──
   chatAutonomies       ChatAutonomy[]
   eventHooks           EventHook[]
@@ -120,6 +122,7 @@ model User {
   supervisorStates     SupervisorState[]
   generatedFiles       GeneratedFile[]
   pushTokens           PushToken[]
+  webPushSubscriptions WebPushSubscription[] // AGT-1 browser push (Cascade: account deletion drops them)
   contentReports       ContentReport[] // moderation queue entries (SetNull — trail survives account deletion)
   modelEndpoints       ModelEndpoint[]
   connectedInstances   ConnectedInstance[]
@@ -896,6 +899,46 @@ model PushToken {
   @@map("push_tokens")
 }
 
+/// Browser Web Push subscriptions (AGT-1 — W3C Push API + VAPID). One row per
+/// browser profile that opted in (Account → Profile → Browser notifications);
+/// a user can have several. `endpoint` is the capability URL the browser
+/// vendor's push service issued — globally unique, so a browser that changes
+/// hands (sign out, sign in as someone else, opt in) moves to the new owner
+/// instead of notifying both. The endpoint and keys are never returned by the
+/// list route. A push service 404/410 deletes the row at send time.
+model WebPushSubscription {
+  id            String    @id @default(uuid())
+  userId        String
+  endpoint      String    @unique
+  /// keys.p256dh — the browser's P-256 ECDH public key (base64url, 65 bytes).
+  p256dh        String
+  /// keys.auth — the browser's 16-byte authentication secret (base64url).
+  auth          String
+  userAgent     String? // client-reported, for the settings device list only
+  createdAt     DateTime  @default(now())
+  lastSuccessAt DateTime? // last push the service accepted (2xx)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("web_push_subscriptions")
+}
+
+/// The instance's Web Push VAPID key pair (AGT-1). ONE row (id 'default'),
+/// generated on first use so a self-host install needs zero configuration.
+/// The private key is stored ENCRYPTED (credentials.service encryptValue —
+/// AES-256-GCM, key derived from JWT_SECRET); the public key is what browsers
+/// pin as applicationServerKey, so it must never change while subscriptions
+/// exist (every subscription is bound to it).
+model WebPushVapidKey {
+  id            String   @id
+  publicKey     String
+  privateKeyEnc String   @db.Text
+  createdAt     DateTime @default(now())
+
+  @@map("web_push_vapid_keys")
+}
+
 /// Persistent cross-session memory for authenticated CrossModel users.
 /// Stores key facts extracted from conversations (name, preferences, etc.)
 model UserMemory {
@@ -1478,6 +1521,56 @@ model Activity {
   // insert for its duration).
   @@index([userId, action, createdAt])
   @@map("activities")
+}
+
+/// CHAT-9 — one saved prompt in a user's personal prompt library. Invoked from
+/// the chat composer by typing `/<command>`; choosing it INSERTS `body` into the
+/// composer as plain text (never rendered as HTML, never executed, never sent
+/// without the user pressing Send). `{{placeholder}}` spans in the body are
+/// filled in client-side. Strictly personal: every route is scoped to the
+/// caller's userId (another user's prompt is a 404). The bounds live in the API
+/// (crossmodel/prompts/prompt-templates.service.ts): 200 per user, name <= 80
+/// chars, command ^[a-z0-9][a-z0-9-]{0,31}$, body <= 20,000 chars.
+model PromptTemplate {
+  id        String   @id @default(uuid())
+  userId    String
+  name      String
+  /// The slash-command slug, stored WITHOUT the leading "/". Unique per user.
+  command   String
+  body      String   @db.Text
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, command])
+  @@map("prompt_templates")
+}
+
+/// ENG-6 — one USER-scope skill: a SKILL.md the user added in Account → Skills.
+/// The agent sees only `name` + `description` up front (a bounded index in its
+/// system prompt) and loads `body` on demand with the load_skill tool (the
+/// `skills` tool group). A repository skill with the same name wins inside a
+/// coding session. Strictly personal: every query is scoped to the caller's
+/// userId (another user's skill is a 404). The bounds live in the API
+/// (crossmodel/skills/user-skills.service.ts): 50 per user, name
+/// ^[a-z0-9][a-z0-9-]{0,63}$, description <= 1,024 chars on one line, body
+/// <= 64 KB.
+model UserSkill {
+  id          String   @id @default(uuid())
+  userId      String
+  /// The skill's name (the SKILL.md front-matter `name`). Unique per user.
+  name        String
+  description String
+  /// The Markdown instructions (the SKILL.md body, front-matter stripped).
+  body        String   @db.Text
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, name])
+  @@map("user_skills")
 }
 
 /// Per-user preferences — model set selection (Frontier vs Open Source), etc.
@@ -2998,11 +3091,13 @@ model BrandingPackAsset {
 /// secret — it is config, like BRIGHTDATA_WEB_UNLOCKER_ZONE in env).
 model SearchProviderConfig {
   id        String   @id @default(uuid())
-  provider  String   @unique // 'brightdata' (v1) — slug for future providers
-  apiKeyEnc String   @db.Text // encrypted at rest; never returned by any API
+  provider  String   @unique // 'brightdata' | 'searxng' | 'brave' | 'kagi' (CHAT-6) — one row per provider
+  apiKeyEnc String   @db.Text // encrypted at rest; never returned by any API ('' for searxng, which takes no key)
   zone      String?  // Bright Data zone name (default web_unlocker1 at resolve time)
   serpZone  String?  // 2026-11-15: dedicated SERP-type zone for search_engine (falls back to `zone` when null)
   browserZone String? // 2026-11-15: scraping-browser zone (browser_api type) — consumed by the --profile mcp gateway container
+  baseUrl   String?  // CHAT-6: SearXNG instance base URL (not a secret); null for every other provider
+  active    Boolean  @default(false) // CHAT-6: the selected search backend (searxng/brave/kagi); no active row = Bright Data
   enabled   Boolean  @default(true)
   updatedBy String?  // admin email/id who last saved
   createdAt DateTime @default(now())

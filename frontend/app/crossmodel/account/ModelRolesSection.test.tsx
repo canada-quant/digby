@@ -141,8 +141,13 @@ describe('ModelRolesSection — Image generator seat (owner ask 2026-09-24)', ()
     // the [image]-flagged registry models for BOTH the seat and fallback pickers.
     expect(SECTION).toContain('const options = nonChat || decisionSeat ? registryOptions : registryOptions.filter(o => o.chatCapable);');
     expect(SECTION).toContain('const imageSeat = IMAGE_ROLES.has(role.key);');
-    expect(SECTION).toContain('const seatOptions = imageSeat ? registryOptions.filter(o => o.image) : options;');
+    // 2026-11-16: the video seat joined the same picker rule (a nested ternary).
+    expect(SECTION).toContain('const seatOptions = imageSeat');
+    expect(SECTION).toContain('? registryOptions.filter(o => o.image)');
+    expect(SECTION).toContain(': videoSeat');
+    expect(SECTION).toContain('? registryOptions.filter(o => o.video)');
     expect(SECTION).toContain('image: m.image === true');
+    expect(SECTION).toContain('video: m.video === true');
     expect(SECTION.match(/seatOptions\.map\(o => <option key=\{o\.spec\}/g) || []).toHaveLength(2);
     expect(SECTION).not.toMatch(/\boptions\.map\(o => <option/);
     // Built-ins still flow from the backend — no client-side image-id table.
@@ -170,7 +175,8 @@ describe('ModelRolesSection — Image generator seat (owner ask 2026-09-24)', ()
   it('the Endpoints dialog exposes the [image] flag chip on registry models and the api type carries it', () => {
     expect(API).toContain('image?: boolean;');
     // 2026-09-27: `coding` is no longer a toggle — "coding is a seat choice, not a model capability".
-    expect(ENDPOINTS).toContain("const toggleFlag = (idx: number, flag: 'vision' | 'image' | 'matryoshka' | 'calibrated') =>");
+    // 2026-11-16: 'video' joined the toggle union (the Video generator seat).
+    expect(ENDPOINTS).toContain("const toggleFlag = (idx: number, flag: 'vision' | 'image' | 'video' | 'matryoshka' | 'calibrated') =>");
     expect(ENDPOINTS).not.toContain("toggleFlag(i, 'coding')");
     expect(ENDPOINTS).toContain("{ key: 'image', label: 'image', on: !!m.image, flip: () => toggleFlag(i, 'image')");
     expect(ENDPOINTS).toContain("{m.image && ' · image'}");
@@ -249,7 +255,11 @@ describe('ModelRolesSection — decision backends: per-purpose primary + challen
     expect(SECTION).toContain("const decisionSeat = role.key === DECISION_ROLE_KEY;");
     expect(SECTION).toContain('const options = nonChat || decisionSeat ? registryOptions : registryOptions.filter(o => o.chatCapable);');
     // The other seats keep their filters untouched.
-    expect(SECTION).toContain('const seatOptions = imageSeat ? registryOptions.filter(o => o.image) : options;');
+    // 2026-11-16: the video seat joined the same picker rule (a nested ternary).
+    expect(SECTION).toContain('const seatOptions = imageSeat');
+    expect(SECTION).toContain('? registryOptions.filter(o => o.image)');
+    expect(SECTION).toContain(': videoSeat');
+    expect(SECTION).toContain('? registryOptions.filter(o => o.video)');
     expect(SECTION).toContain("const NON_CHAT_ROLES = new Set(['embeddings', 'rerank', 'asr', 'tts']);");
   });
 

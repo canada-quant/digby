@@ -239,8 +239,11 @@ describe('8d10c799 — the DIRECT search miss announces its own fallback to the 
     expect(after).toContain('return gw.v;');
     expect(after).toContain("winner: gw.v ? 'gateway' : 'none'");
     // The pre-wall shape must still exist for the WEB_HEDGE_WALL_MS=0 path, so
-    // the kill switch restores the unbounded handoff byte-for-byte.
-    expect(after).toContain('return gateway().then((v) => {');
+    // the kill switch restores the unbounded handoff byte-for-byte. (PR #44
+    // review r2-B1: the handoff now routes through redditGateway() — for
+    // reddit URLs it resolves null (the reader owns reddit); for every other
+    // URL it IS the gateway leg. Same invocation-and-return contract.)
+    expect(after).toContain('return redditGateway().then((v) => {');
   });
 });
 

@@ -23,6 +23,7 @@ import { chatReadAccessGranted } from './chat-agent/chat-gate';
 import { sniffMime, sniffAudioMime } from './coding/chat-images';
 import {
   extractDocxText,
+  extractPptxText,
   extractPdfUploadText,
   extractPlainText,
   extractXlsxText,
@@ -278,6 +279,8 @@ export async function previewTextChatFile(req: AuthRequest, res: Response) {
       text = await extractDocxText(buffer);
     } else if (m === XLSX_MIME || m === XLS_MIME) {
       text = await extractXlsxText(buffer);
+    } else if (m === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') {
+      text = await extractPptxText(buffer);
     } else {
       return res.status(415).json({ error: 'This file type has no text preview.' });
     }

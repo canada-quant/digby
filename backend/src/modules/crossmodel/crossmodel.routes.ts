@@ -82,6 +82,15 @@ router.post('/tts/stream', controller.textToSpeechStream);
  */
 router.post('/images/generate', rejectChild, controller.generateImage);
 
+// ── Videos (2026-11-16) ───────────────────────────────────────────────────
+
+/**
+ * POST /api/crossmodel/videos/generate
+ * Generate a short video clip on the Video generator seat (video-generate.ts) — the REST mirror of the generate_video tool; the result is saved as a generated file.
+ * Body: { prompt, aspect?, duration?, referenceUploadId?, referenceFileId?, chatId? }
+ */
+router.post('/videos/generate', rejectChild, controller.generateVideo);
+
 // ── Fleet notice (2026-10-12 credential incident) ─────────────────────────
 // ONE owner-written block every agent of this user reads until it expires —
 // coding lanes, supervisors and chats (platform/fleet-notice.ts). Own row
@@ -450,6 +459,16 @@ router.get('/chats/:id', validate(getChatSchema), controller.getChat);
 router.get('/chats/:id/schedules', validate(getChatSchema), controller.listChatSchedules);
 
 /**
+ * GET /api/crossmodel/chats/:id/lead-model
+ * The composer's per-chat model picker (CHAT-3): { available, current, seat,
+ * ghostMode, options } — the options are exactly what PUT /chats/:id
+ * { leadModel } accepts for this user (sovereign / frontier policy applied).
+ * Same access as that write (owner or project editor); minimal-view viewers,
+ * supervisor chats and coding sessions get { available: false }.
+ */
+router.get('/chats/:id/lead-model', validate(getChatSchema), controller.getChatLeadModel);
+
+/**
  * DELETE /api/crossmodel/chats/:id/schedules/:scheduleId
  * Cancel (disable) one schedule on this chat — the Schedules tab's
  * no-confirmation cancel (the UI offers a short Undo instead). Owner-only;
@@ -611,16 +630,29 @@ router.get('/admin/settings', controller.getAdminSettings);
  * Web-search provider status (admin only — ticket 6f4d42f2): the source the
  * search backend resolves RIGHT NOW ('env' | 'store' | null), the stored
  * key's masked preview (never the key), zone, enabled, env-precedence.
+ * CHAT-6: also the active provider (brightdata | searxng | brave | kagi),
+ * the SearXNG base URL, masked Brave/Kagi key previews, and the last
+ * provider failure observed.
  */
 router.get('/admin/web-search-config', controller.getWebSearchConfig);
 
 /**
  * PUT /api/crossmodel/admin/web-search-config
- * Save the Bright Data key/zone for self-hosted/Edge search (admin only,
- * ticket 6f4d42f2). Body: { apiKey?, zone?, enabled?, clear? }. The response
- * is the status — the key is NEVER echoed back.
+ * Save the web-search configuration (admin only, ticket 6f4d42f2 + CHAT-6).
+ * Body: { apiKey?, zone?, serpZone?, enabled?, clear? } for Bright Data;
+ * { activeProvider?, searxng?: { baseUrl?, clear? }, brave?: { apiKey?, clear? },
+ * kagi?: { apiKey?, clear? } } to select / configure SearXNG, Brave or Kagi.
+ * The response is the status — a key is NEVER echoed back.
  */
 router.put('/admin/web-search-config', controller.updateWebSearchConfig);
+
+/**
+ * POST /api/crossmodel/admin/web-search-config/test
+ * Run one fixed probe search on a provider (admin only, CHAT-6). Body:
+ * { provider? } — omitted = the active provider. Returns ok, result count,
+ * up to three sample results and the provider's honest error when it fails.
+ */
+router.post('/admin/web-search-config/test', controller.testWebSearchConfig);
 
 /**
  * GET /api/crossmodel/admin/settings/supervisors

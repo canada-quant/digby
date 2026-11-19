@@ -112,11 +112,14 @@ import { selectBrowserDriver } from './browser-agent/router';
 import { retryOnModelNotFound } from './langgraph/pipeline-utils';
 import { ToolCache } from './tool-executor';
 
-/** The two prod failure texts, verbatim from ticket 0e7eae65 (timeout, 502). */
+/** The two prod failure texts from ticket 0e7eae65 (timeout, 502), now led by the structured
+ *  error header added 2026-11-10 (audit finding 5); the sentences are unchanged. */
 const PROD_TIMEOUT_TEXT =
+  '[tool_error code=unknown retryable=false] ' +
   'Tool call failed: timeout of 150000ms exceeded. ' +
   'DO NOT retry this tool. Use the information you already have to answer the user\'s question directly.';
 const PROD_502_TEXT =
+  '[tool_error code=unknown retryable=false] ' +
   'Tool call failed: Request failed with status code 502. ' +
   'DO NOT retry this tool. Use the information you already have to answer the user\'s question directly.';
 

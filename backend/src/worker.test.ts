@@ -185,7 +185,14 @@ jest.mock('fs', () => ({
   utimesSync: (...args: any[]) => mockUtimesSync(...args),
 }));
 
-import { startWorker, VOLUME_BOUND_CRON_JOBS } from './worker';
+import {
+  clampYieldAfter,
+  DRAIN_MAX_MS_DEFAULT,
+  DRAIN_YIELD_MIN_LEAD_MS,
+  drainWindow,
+  startWorker,
+  VOLUME_BOUND_CRON_JOBS,
+} from './worker';
 import { finishWorkerShutdown } from './modules/crossmodel/coding/worker-shutdown';
 import { trackBackground, __resetBackgroundTasksForTest } from './utils/background-tasks';
 import { recordRunSpend, recordLoopMetric, flushLoopMetrics } from './modules/crossmodel/platform/loop-metrics.service';
@@ -896,5 +903,100 @@ describe('live worker-slot registry publisher (2026-10-20 — the project-superv
     const w = startWorker({ tickMs: 60_000, concurrency: 0 });
     expect(mockStartWorkerSlotPublisher.mock.calls[0][0]).toMatchObject({ concurrency: 0 });
     await w.stop();
+  });
+});
+
+/* ====================================================================
+ * drain window — soft yield STRICTLY inside the hard bound
+ * (independent review 2026-11-11, PR #16 blocker B3)
+ *
+ * The drain loop reads both halves at the SAME elapsed value:
+ *     while (active.size && Date.now() - t0 < maxMs) {
+ *       if (... Date.now() - t0 >= yieldAfterMs) requestDrainYield(...)
+ * Either the yield is reached while inside the window, or the loop exits
+ * first and requestDrainYield is UNREACHABLE. PR #16 first shipped
+ * WORKER_DRAIN_MAX_MS=1500000 — exactly DRAIN_YIELD_AFTER_MS_DEFAULT — so
+ * the yield was dead code AND the self-host bound silently fell from 6 h
+ * to 25 min. These tests pin the fixed contract by behaviour, not prose.
+ * ==================================================================== */
+describe('drainWindow() — the soft yield is strictly inside the hard bound', () => {
+  const restore = (saved: Record<string, string | undefined>) => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  };
+  const KEYS = ['WORKER_DRAIN_MAX_MS', 'DRAIN_YIELD_AFTER_MS'];
+  let saved: Record<string, string | undefined>;
+  beforeEach(() => { saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]])); });
+  afterEach(() => restore(saved));
+
+  it('the REVIEWED DEFECT config (hard == yield == 1500000) is clamped so the yield can still fire', () => {
+    // This is the exact env PR #16 shipped in both composes. Pre-fix,
+    // drainWindow() did not exist and the loop read 1500000/1500000.
+    process.env.WORKER_DRAIN_MAX_MS = '1500000';
+    process.env.DRAIN_YIELD_AFTER_MS = '1500000';
+    const { maxMs, yieldAfterMs } = drainWindow();
+    expect(maxMs).toBe(1_500_000);
+    // Strictly before the bound — that is the whole invariant.
+    expect(yieldAfterMs).toBeLessThan(maxMs);
+    // ...and by at least the documented runway, so a run can reach its next
+    // step boundary instead of being cut off microseconds before the exit.
+    expect(maxMs - yieldAfterMs).toBeGreaterThanOrEqual(DRAIN_YIELD_MIN_LEAD_MS);
+  });
+
+  it('the SHIPPED self-host pairing is three ordered budgets: 25m yield < 29m bound < 30m docker grace', () => {
+    // Values as forwarded by docker-compose.selfhost[.published].yml.
+    process.env.DRAIN_YIELD_AFTER_MS = '1500000'; // 25 min
+    process.env.WORKER_DRAIN_MAX_MS = '1740000'; // 29 min
+    const { maxMs, yieldAfterMs } = drainWindow();
+    expect(yieldAfterMs).toBe(25 * 60 * 1000);
+    expect(maxMs).toBe(29 * 60 * 1000);
+    expect(yieldAfterMs).toBeLessThan(maxMs);
+    // The docker stop_grace_period is the OUTERMOST budget; the worker must
+    // exit before it or the SIGKILL path returns and the drain is pointless.
+    expect(maxMs).toBeLessThan(30 * 60 * 1000);
+  });
+
+  it('unset env keeps the documented 6 h bound with a 25 min yield — a long run is NOT interrupted at 25 min', () => {
+    delete process.env.WORKER_DRAIN_MAX_MS;
+    delete process.env.DRAIN_YIELD_AFTER_MS;
+    const { maxMs, yieldAfterMs } = drainWindow();
+    expect(maxMs).toBe(DRAIN_MAX_MS_DEFAULT);
+    expect(maxMs).toBe(6 * 60 * 60 * 1000);
+    expect(yieldAfterMs).toBe(25 * 60 * 1000);
+    expect(yieldAfterMs).toBeLessThan(maxMs);
+  });
+
+  it('a yield AFTER the bound is clamped below it (never silently dead)', () => {
+    expect(clampYieldAfter(9_000, 1_000)).toBeLessThan(1_000);
+    // A sub-minute bound has no room for the 60 s lead; half the bound keeps
+    // the ordering anyway rather than inverting it.
+    expect(clampYieldAfter(5_000, 30)).toBeLessThan(30);
+    // A sane request passes through untouched.
+    expect(clampYieldAfter(20, 1_000)).toBe(20);
+  });
+
+  it('BEHAVIOUR: with hard == yield the loop would exit before asking — the clamp makes the ask land', async () => {
+    // Reproduces the reviewed defect at loop level with a tiny window. Without
+    // the clamp, yieldAfterMs == maxMs means `elapsed < maxMs` and
+    // `elapsed >= yieldAfterMs` can never both hold, so requestDrainYield is
+    // never called and the run is hard-interrupted instead.
+    mockClaimNextRun.mockResolvedValueOnce(CLAIM('runB3', 'sessB3')).mockResolvedValue(null);
+    let release!: () => void;
+    mockExecuteClaimedRun.mockImplementation(() => new Promise<void>((r) => { release = r; }));
+    // The real loop hands off at its next step boundary once asked.
+    mockRequestDrainYield.mockImplementation(() => { release(); });
+    const w = startWorker({ tickMs: 60_000, concurrency: 1 });
+    await settle();
+    const r = await Promise.race([
+      w.drain({ pollMs: 2, maxMs: 1_000, yieldAfterMs: 1_000 }), // the defect shape
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error('drain() hung')), 4_000)),
+    ]);
+    expect(mockRequestDrainYield).toHaveBeenCalledWith('sessB3');
+    // Handed off gracefully — NOT shutdown-marked by the hard bound.
+    expect(mockMarkShutdown).not.toHaveBeenCalled();
+    expect(mockCancelRun).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ drained: 1, interrupted: 0 });
+    mockRequestDrainYield.mockReset();
   });
 });

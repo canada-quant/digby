@@ -121,6 +121,35 @@ export interface CrossModelChat {
   updatedAt: string;
 }
 
+/** One choice in the composer's per-chat model picker (CHAT-3). */
+export interface ChatLeadModelOption {
+  /** What PUT /chats/:id { leadModel } stores: a built-in id or '<label>:<modelId>'. */
+  spec: string;
+  name: string;
+  source: 'builtin' | 'registry';
+  vision: boolean;
+}
+
+/**
+ * GET /chats/:id/lead-model (CHAT-3). `available: false` = no picker (a
+ * minimal-view viewer never receives model ids; supervisor chats and coding
+ * sessions take no per-chat lead). `options` are exactly the picks the server
+ * accepts for this user — the instance's model policy (sovereign profile,
+ * frontier refusal) is already applied.
+ */
+export type ChatLeadModelView =
+  | { available: false; reason: 'minimal_view' | 'supervisor' | 'coding_session' }
+  | {
+      available: true;
+      /** The chat's stored pick; null = Default (the instance's Digby seat). */
+      current: string | null;
+      /** What Default resolves to right now (a hint), or null. */
+      seat: string | null;
+      /** A ghost chat answers on the admin's private endpoint whatever the pick. */
+      ghostMode: boolean;
+      options: ChatLeadModelOption[];
+    };
+
 // ── Project types ─────────────────────────────────────────────────────────────
 
 export interface Project {
@@ -287,6 +316,23 @@ export interface ChatScheduleRow {
   projectedNextFirings: string[] | null;
 }
 
+/** CHAT-2 regenerate / edit: the single-use token for GET /crossmodel/stream?streamToken=… */
+export interface MessageRerunToken {
+  streamToken: string;
+  /** The user message the turn re-runs for (kept; an edit replaces its text). */
+  userMessageId: string;
+  kind: 'regenerate' | 'edit';
+}
+
+/** CHAT-2 branch: the new chat (owned by the caller). */
+export interface MessageBranchResult {
+  id: string;
+  title: string;
+  messageCount: number;
+  sourceChatId: string;
+  branchedFromMessageId: string;
+}
+
 export const crossModelApi = {
   // P4: 'auto' is accepted on create — the server never persists it (stores the
   // L2 'thinking' default); it only steers the first message's routing.
@@ -324,8 +370,18 @@ export const crossModelApi = {
     return response.data.data;
   },
 
-  updateChat: async (id: string, data: { title?: string; mode?: 'single' | 'single_thinking' | 'fast' | 'thinking' | 'deep_research' | 'deep_research_all' | 'browser_agent'; projectId?: string | null; systemPrompt?: string | null; ghostMode?: boolean }) => {
+  /** leadModel (CHAT-3, the composer's model picker): a spec from getChatLeadModel's
+   *  options; null clears back to the instance default. Validated server-side (400
+   *  for an unknown pick or one the instance's model policy refuses). */
+  updateChat: async (id: string, data: { title?: string; mode?: 'single' | 'single_thinking' | 'fast' | 'thinking' | 'deep_research' | 'deep_research_all' | 'browser_agent'; projectId?: string | null; systemPrompt?: string | null; ghostMode?: boolean; leadModel?: string | null }) => {
     const response = await apiClient.put(`/crossmodel/chats/${id}`, data);
+    return response.data.data;
+  },
+
+  /** CHAT-3: the composer's per-chat model picker — the chat's stored pick + the
+   *  models PUT /chats/:id { leadModel } accepts for this user. */
+  getChatLeadModel: async (id: string): Promise<ChatLeadModelView> => {
+    const response = await apiClient.get(`/crossmodel/chats/${id}/lead-model`);
     return response.data.data;
   },
 
@@ -359,6 +415,37 @@ export const crossModelApi = {
    *  it when the chat's current folder chain already resolves a workspace. */
   convertToCoding: async (id: string, projectId?: string): Promise<CodingSession> => {
     const response = await apiClient.post(`/crossmodel/chats/${id}/coding`, projectId ? { projectId } : {});
+    return response.data.data;
+  },
+
+  /** CHAT-2 Regenerate: re-run the turn behind the chat's LATEST reply (owner-only;
+   *  409 while a turn runs). Changes nothing yet — returns a stream token the view
+   *  opens on GET /crossmodel/stream, the composer's own stream, where every send
+   *  policy applies; the old reply is replaced once that run claims the chat. */
+  regenerateMessage: async (chatId: string, messageId: string, opts?: { mode?: string; modeSource?: string }): Promise<MessageRerunToken> => {
+    const response = await apiClient.post(`/crossmodel/chats/${chatId}/messages/${messageId}/regenerate`, {
+      ...(opts?.mode ? { mode: opts.mode } : {}),
+      ...(opts?.modeSource ? { modeSource: opts.modeSource } : {}),
+    });
+    return response.data.data;
+  },
+
+  /** CHAT-2 Edit and resend: one of the owner's own messages gets `content`; every
+   *  message after it is removed and the turn re-runs — through the same stream token
+   *  flow as regenerateMessage. */
+  editMessage: async (chatId: string, messageId: string, content: string, opts?: { mode?: string; modeSource?: string }): Promise<MessageRerunToken> => {
+    const response = await apiClient.post(`/crossmodel/chats/${chatId}/messages/${messageId}/edit`, {
+      content,
+      ...(opts?.mode ? { mode: opts.mode } : {}),
+      ...(opts?.modeSource ? { modeSource: opts.modeSource } : {}),
+    });
+    return response.data.data;
+  },
+
+  /** CHAT-2 Branch from here: a NEW chat you own holding a copy of the messages up to
+   *  and including `messageId`. The source chat is never changed. */
+  branchFromMessage: async (chatId: string, messageId: string): Promise<MessageBranchResult> => {
+    const response = await apiClient.post(`/crossmodel/chats/${chatId}/messages/${messageId}/branch`);
     return response.data.data;
   },
 
@@ -809,7 +896,7 @@ export const projectsApi = {
 
 // ── Public shared chat (no auth) ──────────────────────────────────────────────
 
-/** One generated image on a public shared-chat message (generate_image tranche B, 2026-09-24). */
+/** One generated image (or, since 2026-11-16, VIDEO) on a public shared-chat message. */
 export interface SharedChatImage {
   /** GeneratedFile id — the token-scoped byte route is keyed on it. */
   fileId: string;
@@ -819,6 +906,10 @@ export interface SharedChatImage {
   name?: string;
   prompt?: string;
   mediaType?: string;
+  /** 2026-11-16: 'video' for a generated clip — the share page renders a player.
+   *  Absent = an image (pre-2026-11-16 rows). */
+  kind?: 'image' | 'video';
+  durationSec?: number;
 }
 
 export interface SharedChatMessage {
@@ -924,11 +1015,14 @@ export const filesApi = {
   },
 
   /**
-   * Absolute INLINE byte URL of a generated file (image/* only — 415 for
-   * anything else; mirrors chatFilesApi.inlineUrl). Generated images
-   * (2026-09-24) are served here with `Content-Disposition: inline`, so the
-   * URL works both as an authed fetch target (AuthedFileImage) and, on the
-   * cookie/query-token twin route, as a plain `<img src>` / new-tab Open.
+   * Absolute INLINE byte URL of a generated file (image/* and, since
+   * 2026-11-16, video/* — 415 for anything else; mirrors
+   * chatFilesApi.inlineUrl). Generated images are served here with
+   * `Content-Disposition: inline`, so the URL works both as an authed fetch
+   * target (AuthedFileImage) and, on the cookie/query-token twin route, as a
+   * plain `<img src>` / new-tab Open. A generated VIDEO plays from this URL in
+   * a `<video>` element (the route answers Range requests, so seeking and
+   * metadata-only preload work).
    */
   inlineGeneratedUrl: (id: string): string => {
     const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api';
@@ -1450,6 +1544,75 @@ export interface GenerateImageErrorBody {
 export const imagesApi = {
   generate: async (body: GenerateImageRequest): Promise<GenerateImageResult> => {
     const response = await apiClient.post('/crossmodel/images/generate', body);
+    return response.data;
+  },
+};
+
+// ── Videos API (video generation — the Video generator seat, 2026-11-16) ─────
+//
+// POST /crossmodel/videos/generate mirrors the chat's generate_video tool: the
+// backend runs the seat (DashScope wan2.x, Z.AI CogVideoX, or a [video]-flagged
+// custom endpoint), polls the provider's job, stores the clip ONCE as a
+// GeneratedFile and answers with the file id + the two byte routes. A render
+// takes 1–5 minutes, so the request is held open for it.
+
+export type VideoAspect = 'landscape' | 'portrait' | 'square';
+
+export interface GenerateVideoRequest {
+  /** Full shot prompt, 3–2000 characters (subject, action, camera, setting, style, lighting). */
+  prompt: string;
+  /** Shape (default landscape 16:9; portrait 9:16 for Reels/Shorts; square 1:1). */
+  aspect?: VideoAspect;
+  /** Clip length in seconds, 4–10 (default 5). */
+  duration?: number;
+  /** Id of an uploaded image to animate (image-to-video). */
+  referenceUploadId?: string;
+  /** File id of an earlier generated image to animate. */
+  referenceFileId?: string;
+  /** Attribute the file to one of the caller's own chats (Files sidebar). */
+  chatId?: string;
+}
+
+export interface GenerateVideoResult {
+  success: boolean;
+  fileId: string;
+  filename: string;
+  mimeType: string;
+  width?: number;
+  height?: number;
+  durationSec?: number;
+  /** Decoded byte size. */
+  size: number;
+  model: string;
+  provider: 'dashscope' | 'zai' | 'custom' | string;
+  /** 'native' = the reference still was the clip's first frame (image-to-video). */
+  referenceMode: 'none' | 'native';
+  latencyMs: number;
+  /** Relative byte routes (prefix with the API origin for a raw fetch). */
+  inlineUrl: string;
+  downloadUrl: string;
+}
+
+/**
+ * Error body shapes the endpoint answers with, keyed by status:
+ *   429 { error: 'rate_limited', scope: 'chat_hourly' | 'user_daily', cap }
+ *   413 { error: 'quota', message }   422 { error: 'refused', message }
+ *   400 { error: 'no_animate_leg', message }
+ *   503 { error: 'unconfigured', message } (names the seat page + env var)
+ *   502 { error: 'Video generation failed', details }
+ * apiClient rejects with the axios error — read `err.response.data`.
+ */
+export interface GenerateVideoErrorBody {
+  error: string;
+  message?: string;
+  details?: string;
+  scope?: 'chat_hourly' | 'user_daily';
+  cap?: number;
+}
+
+export const videosApi = {
+  generate: async (body: GenerateVideoRequest): Promise<GenerateVideoResult> => {
+    const response = await apiClient.post('/crossmodel/videos/generate', body);
     return response.data;
   },
 };
@@ -2479,6 +2642,10 @@ export interface WebSearchConfigStatus {
    *  product · 'unblocker' = riding the unlocker (captcha-prone on google) ·
    *  null = unverified. */
   serpZoneType: string | null;
+  /** 2026-11-16 (reviewer b1): true = resolvedSerpZone exists on the account ·
+   * false = it does NOT — every search_engine call is dead · null = could not
+   * be checked. */
+  serpZoneVerified: boolean | null;
   /** The account's serp-type zones (the SERP zone picker). */
   activeSerpZones: string[];
   /** The STORED serp zone (null = none; search falls back to the unlocker zone). */
@@ -2501,6 +2668,63 @@ export interface WebSearchConfigStatus {
   activeZones: string[];
   /** A zone rejection the search tier observed: 200 + empty body + client_10002. */
   zoneError: { zone: string; code: string; at: string } | null;
+  /** CHAT-6: the provider every search goes to right now ('brightdata' unless an admin selected another). */
+  activeProvider?: WebSearchProviderId;
+  /** CHAT-6: why the selected provider cannot run (key unreadable…) — search fails honestly, it never falls back. */
+  activeProviderProblem?: string | null;
+  /** CHAT-6: the SearXNG / Brave / Kagi store rows — never a key, only a masked preview. */
+  providers?: Record<AltWebSearchProviderId, AltWebSearchProviderStatus>;
+  /** CHAT-6: the last failure the ACTIVE non-Bright-Data provider returned. */
+  providerError?: { provider: string; code: string; status: number | null; message: string; at: string } | null;
+  /** CHAT-6: the active provider sends queries to a third-party service (false only for SearXNG). */
+  activeProviderHosted?: boolean;
+  /** CHAT-6: MODEL_PROFILE=sovereign — its egress guard covers model APIs only; search providers stay reachable. */
+  sovereignProfile?: boolean;
+  /** CHAT-6: an advisory from the save that produced this status. */
+  saveNotice?: string | null;
+}
+
+/** CHAT-6: every web-search backend an admin can select. */
+export type WebSearchProviderId = 'brightdata' | 'searxng' | 'brave' | 'kagi';
+export type AltWebSearchProviderId = Exclude<WebSearchProviderId, 'brightdata'>;
+
+/** CHAT-6: one SearXNG / Brave / Kagi row as Admin → Settings → Web search shows it. */
+export interface AltWebSearchProviderStatus {
+  configured: boolean;
+  /** SearXNG only (not a secret). */
+  baseUrl: string | null;
+  /** Brave/Kagi only: '••••1234' — the key itself is never returned. */
+  keyPreview: string | null;
+  /** false ONLY when a stored key no longer decrypts (JWT_SECRET rotated) — re-enter it. */
+  readable: boolean;
+  active: boolean;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+/** CHAT-6: the save body for Admin → Settings → Web search. */
+export interface WebSearchConfigSaveInput {
+  apiKey?: string;
+  zone?: string;
+  serpZone?: string;
+  browserZone?: string;
+  enabled?: boolean;
+  clear?: boolean;
+  activeProvider?: WebSearchProviderId;
+  searxng?: { baseUrl?: string; clear?: boolean };
+  brave?: { apiKey?: string; clear?: boolean };
+  kagi?: { apiKey?: string; clear?: boolean };
+}
+
+/** CHAT-6: the admin "Test search" answer. */
+export interface WebSearchTestResult {
+  provider: WebSearchProviderId;
+  ok: boolean;
+  count: number;
+  sample: Array<{ title: string; url: string }>;
+  error: string | null;
+  code: string | null;
+  ms: number;
 }
 
 // ── Instance setup (2026-10-20, self-host setup hardening) ────────────────────
@@ -2568,8 +2792,14 @@ export const adminApi = {
   /** Save (or clear) the Bright Data key/zone for self-hosted/Edge search.
    *  Body: { apiKey?, zone?, enabled?, clear? } — apiKey required the first
    *  time. The response is the status; the key is never echoed back. */
-  saveWebSearchConfig: async (input: { apiKey?: string; zone?: string; serpZone?: string; browserZone?: string; enabled?: boolean; clear?: boolean }): Promise<WebSearchConfigStatus> => {
+  saveWebSearchConfig: async (input: WebSearchConfigSaveInput): Promise<WebSearchConfigStatus> => {
     const response = await apiClient.put('/crossmodel/admin/web-search-config', input);
+    return response.data.data;
+  },
+
+  /** CHAT-6: run one fixed probe search on a provider (the active one when omitted). Spends one query of its quota. */
+  testWebSearchConfig: async (provider?: WebSearchProviderId): Promise<WebSearchTestResult> => {
+    const response = await apiClient.post('/crossmodel/admin/web-search-config/test', provider ? { provider } : {});
     return response.data.data;
   },
 

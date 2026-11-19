@@ -121,7 +121,7 @@ describe('trim tiers', () => {
       'update_plan', 'verify', 'search_memory', 'search_code_semantic', 'web_pipe', 'youtube_pipe', 'start_background_process',
       'read_process_output', 'wait_for_process_output', 'list_processes', 'stop_process', 'ask_user', 'schedule_self',
       'search_engine', 'scrape_as_markdown', 'browser_task', 'computer_task', 'create_document', 'read_document', 'update_document',
-      'list_files', 'fill_pdf_form', 'generate_image', 'delegate', 'delegate_parallel', 'delegate_status', 'load_tool_group', 'list_tool_groups', 'load_tools',
+      'list_files', 'fill_pdf_form', 'generate_image', 'generate_video', 'delegate', 'delegate_parallel', 'delegate_status', 'load_tool_group', 'list_tool_groups', 'load_tools',
     ]);
     const known = new Set<string>([...PLATFORM_READ_TOOLS, ...PLATFORM_MUTATING_TOOLS, ...codingAndWeb]);
     const missing = TOOL_TRIM_PINNED.filter((n) => !known.has(n));

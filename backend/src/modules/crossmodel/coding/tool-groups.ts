@@ -42,11 +42,18 @@
  * CORE_MAX (96) on the real coding and chat lists.
  *
  * Pure leaf: imports only the tool-name leaves (platform-tool-names,
- * tool-scope). No env reads outside the two switch helpers, no prisma.
+ * tool-scope, skills/skill-tool-names). No env reads outside the two switch
+ * helpers, no prisma.
+ *
+ * ENG-6 (SKILL.md skills): the `skills` group holds load_skill / read_skill_file.
+ * Those tools exist only on a run that carries skills (skills/run-skills.ts —
+ * appended by agent.ts like the user's MCP tools), so the group is listed only
+ * there; such a run preloads it (initialToolGroups `skills`).
  */
 
 import { PLATFORM_READ_TOOLS, PLATFORM_MUTATING_TOOLS } from '../platform/platform-tool-names';
 import { SUPERVISOR_ONLY_TOOLS, TRIAGE_TOOLS, TRIAGE_TOOL_GROUP } from './tool-scope';
+import { SKILL_TOOL_NAMES } from '../skills/skill-tool-names';
 
 // ── Gateway tools ────────────────────────────────────────────────────────────
 
@@ -118,11 +125,13 @@ export type ToolGroupId =
   | 'connector_plaid'
   | 'connector_imessage'
   | 'connector_discord'
-  | 'connector_mcp';
+  | 'connector_mcp'
+  | 'skills';
 
 export const TOOL_GROUP_IDS: readonly ToolGroupId[] = [
   'core', 'account', 'triage', 'supervisor', 'platform_reads', 'platform_actions',
   'connector_google', 'connector_github', 'connector_slack', 'connector_asana', 'connector_x', 'connector_xero', 'connector_plaid', 'connector_imessage', 'connector_discord', 'connector_mcp',
+  'skills',
 ];
 
 export const TOOL_GROUP_DESCRIPTIONS: Readonly<Record<ToolGroupId, string>> = Object.freeze({
@@ -142,6 +151,8 @@ export const TOOL_GROUP_DESCRIPTIONS: Readonly<Record<ToolGroupId, string>> = Ob
   connector_imessage: 'iMessage / SMS + Apple Calendar via the paired Mac: list chats, read messages, send, list Calendar.app events.',
   connector_discord: 'Discord: list guilds and channels, read channel messages, send messages, read DMs.',
   connector_mcp: 'The user\'s OWN MCP servers (Account → Integrations → MCP servers): every tool named mcp_<server>_<tool> — services Digby has no built-in connector for.',
+  // ENG-6: SKILL.md skills ride this group (skills/run-skills.ts) — present only on a run that carries skills.
+  skills: 'Skills: load_skill loads the full instructions of a skill listed under "Skills" in your instructions (repository or the owner\'s own); read_skill_file reads a file inside a repository skill\'s folder.',
 });
 
 /** Bound on the always-on core (pinned by tool-groups.test.ts on the REAL lists). */
@@ -161,7 +172,7 @@ export const CORE_TOOL_NAMES: readonly string[] = [
   'start_background_process', 'read_process_output', 'wait_for_process_output', 'list_processes', 'stop_process', 'ask_user', 'schedule_self',
   // web + documents
   'search_engine', 'scrape_as_markdown', 'browser_task', 'computer_task',
-  'create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image',
+  'create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image', 'generate_video',
   // delegation + the gateway
   'delegate', 'delegate_parallel', 'delegate_status', 'load_tool_group', LIST_TOOL_GROUPS_TOOL, LOAD_TOOLS_TOOL,
   // fleet coordination (platform tools the doctrine names on ordinary turns)
@@ -184,6 +195,7 @@ export const ACCOUNT_GROUP_TOOLS: readonly string[] = [
 
 const CORE = new Set(CORE_TOOL_NAMES);
 const ACCOUNT = new Set(ACCOUNT_GROUP_TOOLS);
+const SKILLS = new Set<string>(SKILL_TOOL_NAMES);
 const PLATFORM_READ = new Set<string>(PLATFORM_READ_TOOLS as readonly string[]);
 const PLATFORM_MUTATING = new Set<string>(PLATFORM_MUTATING_TOOLS as readonly string[]);
 
@@ -210,6 +222,7 @@ export function groupForTool(name: string | undefined | null): ToolGroupId {
   if (ACCOUNT.has(n)) return 'account';
   if (TRIAGE_TOOLS.has(n)) return 'triage';
   if (SUPERVISOR_ONLY_TOOLS.has(n)) return 'supervisor';
+  if (SKILLS.has(n)) return 'skills';
   for (const [re, g] of CONNECTOR_PREFIX_GROUPS) if (re.test(n)) return g;
   if (PLATFORM_READ.has(n)) return 'platform_reads';
   if (PLATFORM_MUTATING.has(n)) return 'platform_actions';
@@ -632,12 +645,15 @@ function evictedNote(evicted: ToolGroupId[]): string {
  * then triage when the prompt works the feedback queue, then the supervisor
  * doc tools on a supervisor seat. Loaded in order until the cap binds.
  */
-export function initialToolGroups(opts: { text: string; knownTools: Iterable<string>; chatLane: boolean; triage: boolean; supervisor: boolean }): ToolGroupId[] {
+export function initialToolGroups(opts: { text: string; knownTools: Iterable<string>; chatLane: boolean; triage: boolean; supervisor: boolean; skills?: boolean }): ToolGroupId[] {
   const out = hintGroupsForText(opts.text, opts.knownTools);
   const add = (g: ToolGroupId) => { if (!out.includes(g)) out.push(g); };
   if (opts.chatLane) add('account');
   if (opts.triage) add(TRIAGE_TOOL_GROUP as ToolGroupId);
   if (opts.supervisor) add('supervisor');
+  // ENG-6: a run that carries skills starts with the skills group (1–2 tools) in view — its index is in the prompt,
+  // and the index is only useful with load_skill at hand. Still a preload, never a gate.
+  if (opts.skills) add('skills');
   return out;
 }
 

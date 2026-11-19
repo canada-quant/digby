@@ -24,6 +24,7 @@
     "eval:trajectory:live": "EVAL_TRAJECTORY_LIVE=1 jest src/modules/crossmodel/evals/trajectory/trajectory-live.test.ts --runInBand",
     "eval:trajectory:new": "tsx src/modules/crossmodel/evals/trajectory/new-case.ts",
     "eval:trajectory:calibrate": "tsx src/modules/crossmodel/evals/trajectory/calibrate.ts",
+    "bench": "sh -c 'if [ -f dist/modules/crossmodel/evals/bench/cli.js ]; then echo \"bench → dist/modules/crossmodel/evals/bench (compiled; run npm run build to refresh)\" >&2; exec node dist/modules/crossmodel/evals/bench/cli.js \"$@\"; else exec npx tsx src/modules/crossmodel/evals/bench/cli.ts \"$@\"; fi' bench",
     "switches:check": "tsx scripts/switches.ts check",
     "switches:sync": "tsx scripts/switches.ts sync",
     "switches:report": "tsx scripts/switches.ts report",
@@ -99,5 +100,8 @@
     "ts-jest": "^29.4.11",
     "tsx": "^4.19.2",
     "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "uuid": "^11.1.1"
   }
 }

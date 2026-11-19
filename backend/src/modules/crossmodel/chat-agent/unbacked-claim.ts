@@ -1438,7 +1438,7 @@ function inQuoteOrCode(t: string, s: number, at: number): boolean {
 // as before rather than exonerated by a name nobody recognises).
 const EXTRA_WRITE_TOOLS: ReadonlySet<string> = new Set([
   'create_document', 'update_document', 'fill_pdf_form',
-  'browser_task', 'computer_task', 'generate_image', 'dispatch_colleagues',
+  'browser_task', 'computer_task', 'generate_image', 'generate_video', 'dispatch_colleagues',
 ]);
 const PLATFORM_MUTATING_SET: ReadonlySet<string> = new Set(PLATFORM_MUTATING_TOOLS);
 /** The verb tail of a user-MCP tool name that means "this is a READ". The server slug and the
@@ -1753,7 +1753,7 @@ export { NO_ACTION_TOOL_NOTE, stripNoActionToolNote, insertNoActionToolNote, has
 
 
 /** The run's own bookkeeping — none of these sends, starts or changes anything outside the answer. */
-const NOTE_NEUTRAL_TOOLS: ReadonlySet<string> = new Set(['finish_run', 'update_plan', 'load_tools', 'load_tool_group', 'list_tool_groups']);
+const NOTE_NEUTRAL_TOOLS: ReadonlySet<string> = new Set(['finish_run', 'update_plan', 'load_tools', 'load_tool_group', 'list_tool_groups', 'load_skill']);
 /** Reads the note may treat as "no action": the platform's registered reads plus plain read verbs. An unknown name — any user MCP tool, wait / resolve / set / update verbs — counts as an action, so a misread name only ever leaves the note OFF. */
 const NOTE_READ_TOOLS: ReadonlySet<string> = new Set([...PLATFORM_READ_TOOLS, 'resolve_id']);
 const NOTE_READ_PREFIX_RE = /^(?:get|list|search|read|fetch|find|lookup|describe|scrape|query)_/;

@@ -1,0 +1,24 @@
+# Offline fixture: no prebuilt image (built from environment/), no network,
+# a non-root agent user, the older `memory = "1G"` spelling, a verifier env.
+version = "1.0"
+
+[metadata]
+difficulty = "medium"
+category = "fixture"
+
+[verifier]
+timeout_sec = 60
+user = "root"
+
+[verifier.env]
+FIXTURE_VERIFIER = 'yes'
+
+[agent]
+timeout_sec = 90
+user = "agent"
+
+[environment]
+memory = "1G"
+cpus = 2
+network_mode = "no-network"
+workdir = "/workspace"
