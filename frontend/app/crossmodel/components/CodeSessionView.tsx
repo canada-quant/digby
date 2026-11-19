@@ -73,6 +73,7 @@ import { StreamingWordsContext } from '@/lib/stream-words-context';
 import WorkspacePanel, { openWorkspaceSection, type WorkspaceSection } from './WorkspacePanel';
 import { workspaceSectionIds, WORKSPACE_SECTION_LABELS } from '@/lib/workspace-sections';
 import { BrowserActivityView, BrowserBottomSheet } from './BrowserPanel';
+import { BrowserRunCards } from './BrowserRunCards';
 import {
   EMPTY_BROWSER_ACTIVITY, CLOSED_BROWSER_SHEET, reduceBrowserActivity, nextBrowserSheetState, seedBrowserActivityFromMessages,
   browserPageLabel, type BrowserActivityState, type BrowserSheetState,
@@ -5157,6 +5158,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                     </div>
                   </div>
                 )}
+                {/* AGT-4: the private sign-in form / saved-login card a live browser run waits on. */}
+                <BrowserRunCards activity={browserActivity} />
                 {/* Sponsored slot REMOVED (todo 9a3e82af) — Digby is ad-free in-product. */}
               </div>
             )}
@@ -5174,7 +5177,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 the poll, which unmounts the card. */}
             {pendingChatConfirmations && pendingChatConfirmations.length > 0 && (
               <div className="space-y-2 mt-2">
-                {pendingChatConfirmations.map((p) => (
+                {/* AGT-4: a saved-login card the live run already shows (with all three answers) is not repeated here. */}
+                {pendingChatConfirmations.filter((p) => p.id !== browserActivity.savedLoginConfirm?.confirmationId).map((p) => (
                   <div key={p.id} className="dg-pop rounded-[14px] border border-line bg-raised shadow-(--shadow) p-3.5 font-sans">
                     <div className="text-[13px] font-medium mb-1.5 flex items-center gap-1.5 text-ink"><ShieldCheck className="size-3.5 text-warn" /> Confirm this action?</div>
                     <p className="text-[13.5px] leading-relaxed mb-2.5 whitespace-pre-wrap text-ink-2">{p.question}</p>

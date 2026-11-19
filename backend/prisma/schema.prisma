@@ -113,6 +113,7 @@ model User {
   promptTemplates      PromptTemplate[] // CHAT-9 saved prompts (/commands) — Cascade: they go with the account
   userSkills           UserSkill[] // ENG-6 user-scope SKILL.md skills (Account → Skills) — Cascade: they go with the account
   actionRules          ActionRule[] // SUP-1 the user's own approval rules (Account → Approvals) — Cascade: they go with the account
+  savedLogins          SavedLogin[] // AGT-4 browser-agent saved logins (encrypted) — Cascade: they go with the account
   // ── Fleet supervisor ──
   chatAutonomies       ChatAutonomy[]
   eventHooks           EventHook[]
@@ -1599,6 +1600,30 @@ model ActionRule {
 
   @@unique([userId, scope, match])
   @@map("action_rules")
+}
+
+/// AGT-4 — a browser-agent sign-in the user chose to keep ("Save this login" on
+/// the private credential form). One row per user + site origin; saving again
+/// replaces it. `secretEnc` is the password, AES-256-GCM encrypted at rest with
+/// the stored-API-key helper (coding/credentials.service encryptValue) and never
+/// returned by any API. Reuse always asks first (pending confirmation,
+/// category browser.saved_login_reuse). Ghost chats never write here.
+model SavedLogin {
+  id         String    @id @default(uuid())
+  userId     String
+  /// The page origin it was typed into, canonical ("https://accounts.example.com").
+  origin     String
+  /// The identifier (username or email) — shown in Account → Saved logins.
+  username   String
+  secretEnc  String    @db.Text
+  createdAt  DateTime  @default(now())
+  /// Last time the agent filled it (null = saved, never reused).
+  lastUsedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, origin])
+  @@map("saved_logins")
 }
 
 /// Per-user preferences — model set selection (Frontier vs Open Source), etc.

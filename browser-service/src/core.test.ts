@@ -666,3 +666,56 @@ test('BS-1 D3: with a secret /health stays a healthy 200', async () => {
     await m.closeAll();
   }
 });
+
+// ── AGT-4: takeover input ────────────────────────────────────────────────────
+
+class InputPage extends FakePage {
+  events: string[] = [];
+  mouse = {
+    click: async (x: number, y: number, o?: { button?: string; clickCount?: number }) => { this.events.push(`click:${x},${y}:${o?.button}:${o?.clickCount}`); },
+    move: async (x: number, y: number) => { this.events.push(`move:${x},${y}`); },
+    down: async () => { this.events.push('down'); },
+    up: async () => { this.events.push('up'); },
+    wheel: async (dx: number, dy: number) => { this.events.push(`wheel:${dx},${dy}`); },
+  };
+  keyboard = {
+    press: async (k: string) => { this.events.push(`press:${k}`); },
+    insertText: async (t: string) => { this.events.push(`text:${t.length}`); },
+  };
+}
+
+test('AGT-4: input forwards click / drag / wheel / key / text to the page and persists state', async () => {
+  const m = newMgr();
+  const live = await m.ensureContext('takeover-1');
+  const page = new InputPage();
+  live.page = page as any;
+  const run = (input: any) => executeAction(m, { sessionId: 'takeover-1', action: { name: 'input', input } });
+  assert.strictEqual((await run({ type: 'click', x: 10, y: 20 })).ok, true);
+  assert.strictEqual((await run({ type: 'down', x: 30, y: 40 })).ok, true);
+  assert.strictEqual((await run({ type: 'move', x: 60, y: 40 })).ok, true);
+  assert.strictEqual((await run({ type: 'up', x: 60, y: 40 })).ok, true);
+  assert.strictEqual((await run({ type: 'wheel', dx: 0, dy: 300 })).ok, true);
+  assert.strictEqual((await run({ type: 'key', key: 'Shift+Tab' })).ok, true);
+  assert.strictEqual((await run({ type: 'text', text: 'hunter2-test' })).ok, true);
+  assert.deepStrictEqual(page.events, [
+    'click:10,20:left:1', 'move:30,40', 'down', 'move:60,40', 'move:60,40', 'up', 'wheel:0,300', 'press:Shift+Tab', 'text:12',
+  ]);
+  assert.ok(fs.existsSync(m.statePath('takeover-1')), 'a takeover persists the session state (a sign-in survives)');
+  await m.closeAll();
+});
+
+test('AGT-4: malformed input is a 400 invalid_request, never executed', async () => {
+  const m = newMgr();
+  const live = await m.ensureContext('takeover-2');
+  const page = new InputPage();
+  live.page = page as any;
+  const run = (input: any) => executeAction(m, { sessionId: 'takeover-2', action: { name: 'input', input } });
+  for (const bad of [undefined, { type: 'click', x: -1, y: 5 }, { type: 'click', x: 99999, y: 5 }, { type: 'key', key: 'Control+Alt+Nope' }, { type: 'text', text: '' }, { type: 'warp' }]) {
+    const out = await run(bad);
+    assert.strictEqual(out.ok, false);
+    assert.strictEqual(out.errorCode, 'invalid_request');
+    assert.strictEqual(statusForResponse(out), 400);
+  }
+  assert.deepStrictEqual(page.events, []);
+  await m.closeAll();
+});

@@ -154,6 +154,22 @@ export interface BrowserDriver {
    * failure. Drivers that cannot render pixels simply omit it.
    */
   liveView?(): Promise<LiveViewFrame | null>;
+  /**
+   * AGT-4 — in-app takeover: true when the user can take over this session's
+   * live page from the chat (mouse, keyboard and scroll forwarded into a
+   * browser Digby controls). Only the hosted browser implements it: the cloud
+   * BrightData browser runs behind an MCP gateway with no coordinate input
+   * (and is read-only in the default configuration), and the local Mac driver
+   * keeps its pop-out-on-the-Mac behaviour.
+   */
+  takeoverCapable?(): boolean;
+  /**
+   * AGT-4 — true when the agent may type a user's sign-in details (from the
+   * private credential form or a saved login) into this browser. Only a
+   * browser Digby runs itself qualifies: values never transit a third-party
+   * browser proxy or a device command queue.
+   */
+  credentialFillCapable?(): boolean;
 }
 
 /** One live-view capture for the browser panel. */

@@ -22,9 +22,10 @@ import { AgentTokensTab } from './AgentTokensTab';
 import { PromptsTab } from './PromptsTab';
 import { SkillsTab } from './SkillsTab';
 import { ApprovalsTab } from './ApprovalsTab';
-import { MessageSquarePlus, Plug, Shield, Baby, Code2, KeyRound, SquareSlash, Puzzle, ShieldCheck } from 'lucide-react';
+import { SavedLoginsTab } from './SavedLoginsTab';
+import { MessageSquarePlus, Plug, Shield, Baby, Code2, KeyRound, SquareSlash, Puzzle, ShieldCheck, KeySquare } from 'lucide-react';
 
-type Tab = 'profile' | 'memory' | 'prompts' | 'skills' | 'approvals' | 'appearance' | 'coding' | 'developer' | 'feedback' | 'integrations' | 'admin' | 'kids';
+type Tab = 'profile' | 'memory' | 'prompts' | 'skills' | 'approvals' | 'logins' | 'appearance' | 'coding' | 'developer' | 'feedback' | 'integrations' | 'admin' | 'kids';
 
 interface TabDef {
   id: Tab;
@@ -41,6 +42,8 @@ const TABS: TabDef[] = [
   { id: 'skills',       label: 'Skills',        icon: Puzzle            },
   // SUP-1 — when Digby acts, asks first, or hands an action to you (deep link: ?tab=approvals).
   { id: 'approvals',    label: 'Approvals',     icon: ShieldCheck       },
+  // AGT-4 — sign-ins the browser agent may reuse (saved from the private sign-in form; deep link: ?tab=logins).
+  { id: 'logins',       label: 'Saved logins',  icon: KeySquare         },
   { id: 'appearance',   label: 'Appearance',    icon: Palette           },
   // The Advanced tab (the retired depth-picker's last home, one read-only line
   // since roster 2026-10-06 B-3) was REMOVED 2026-10-27 — ticket c99b404a:
@@ -150,6 +153,7 @@ export default function AccountPage() {
         {activeTab === 'prompts'      && <PromptsTab />}
         {activeTab === 'skills'       && <SkillsTab />}
         {activeTab === 'approvals'    && <ApprovalsTab />}
+        {activeTab === 'logins'       && <SavedLoginsTab />}
         {activeTab === 'coding'       && <CodingTab isAdmin={isAdmin} />}
         {activeTab === 'developer'    && <AgentTokensTab />}
         {activeTab === 'feedback'     && <FeedbackTab />}

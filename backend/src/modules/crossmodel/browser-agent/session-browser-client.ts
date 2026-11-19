@@ -63,6 +63,9 @@ export interface SessionBrowserAction {
   direction?: string;
   amount?: number;
   reasoning?: string;
+  /** AGT-4 — action 'input': one user input event during an in-app takeover
+   *  (browser-service TakeoverInput). Never logged on either side. */
+  input?: Record<string, unknown>;
 }
 
 export interface SessionBrowserActionResponse {

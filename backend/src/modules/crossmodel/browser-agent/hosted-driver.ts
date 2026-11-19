@@ -93,4 +93,15 @@ export class HostedBrowserDriver implements BrowserDriver {
   wasInteractiveRefused(): boolean {
     return false; // never refused while the service is up
   }
+
+  /** AGT-4 — the user can take over this page in-app (input goes straight to
+   *  this session's context through the same per-session token). */
+  takeoverCapable(): boolean {
+    return true;
+  }
+
+  /** AGT-4 — Digby's own browser: sign-in details may be typed here. */
+  credentialFillCapable(): boolean {
+    return true;
+  }
 }

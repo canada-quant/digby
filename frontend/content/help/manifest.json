@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T21:33:28.896Z",
+  "generatedAt": "2026-11-19T21:34:13.324Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1188,6 +1188,51 @@
           "depth": 2,
           "text": "For developers",
           "id": "for-developers"
+        }
+      ]
+    },
+    {
+      "slug": "browser-agent",
+      "title": "The browser agent: signing in, taking over, saved logins",
+      "description": "When a site gets in the way: sign in with the private form (Digby never sees it), save and reuse logins with your OK, take over the live browser yourself, and what happens when a site blocks cloud browsers.",
+      "category": "Using Digby",
+      "source": "docs/BROWSER_AGENT.md",
+      "filename": "browser-agent.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Signing in with the private form",
+          "id": "signing-in-with-the-private-form"
+        },
+        {
+          "depth": 3,
+          "text": "Saving a login",
+          "id": "saving-a-login"
+        },
+        {
+          "depth": 3,
+          "text": "Reusing a saved login",
+          "id": "reusing-a-saved-login"
+        },
+        {
+          "depth": 3,
+          "text": "Managing saved logins",
+          "id": "managing-saved-logins"
+        },
+        {
+          "depth": 2,
+          "text": "Taking over the browser",
+          "id": "taking-over-the-browser"
+        },
+        {
+          "depth": 2,
+          "text": "When a site blocks cloud browsers",
+          "id": "when-a-site-blocks-cloud-browsers"
+        },
+        {
+          "depth": 2,
+          "text": "For admins",
+          "id": "for-admins"
         }
       ]
     },

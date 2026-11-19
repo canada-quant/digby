@@ -63,6 +63,19 @@ export interface PlaywrightPage {
    *  does — `settleAfterNavigate` uses it for the network-idle leg and falls
    *  back to the DOM-stability poll when it is absent or times out. */
   waitForLoadState?(state: string, opts?: { timeout?: number }): Promise<void>;
+  /** AGT-4 takeover input. Optional so a test fake need not implement them;
+   *  real Playwright always has both. */
+  mouse?: {
+    click(x: number, y: number, opts?: { button?: 'left' | 'right' | 'middle'; clickCount?: number }): Promise<void>;
+    move(x: number, y: number, opts?: { steps?: number }): Promise<void>;
+    down(opts?: { button?: 'left' | 'right' | 'middle' }): Promise<void>;
+    up(opts?: { button?: 'left' | 'right' | 'middle' }): Promise<void>;
+    wheel(deltaX: number, deltaY: number): Promise<void>;
+  };
+  keyboard?: {
+    press(key: string): Promise<void>;
+    insertText(text: string): Promise<void>;
+  };
 }
 
 // ── Context manager ──────────────────────────────────────────────────────────
@@ -320,7 +333,89 @@ export interface ActionRequest {
     direction?: string;
     amount?: number;
     reasoning?: string;
+    /** AGT-4 — action 'input': one user input event forwarded during an
+     *  in-app takeover (coordinates are viewport CSS pixels). */
+    input?: TakeoverInput;
   };
+}
+
+/**
+ * AGT-4 — one input event from the user's in-app takeover of this session's
+ * page. Never logged by this service: during a takeover the user may be typing
+ * a password.
+ */
+export type TakeoverInput =
+  | { type: 'click'; x: number; y: number; button?: 'left' | 'right' | 'middle'; clickCount?: number }
+  | { type: 'move'; x: number; y: number }
+  | { type: 'down'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
+  | { type: 'up'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
+  | { type: 'wheel'; x?: number; y?: number; dx: number; dy: number }
+  | { type: 'key'; key: string }
+  | { type: 'text'; text: string };
+
+/** Keys a takeover may press: printable single characters, the named keys
+ *  Playwright knows, and modifier chords like "Shift+Tab" / "Control+a". */
+const TAKEOVER_NAMED_KEYS = new Set([
+  'Enter', 'Tab', 'Backspace', 'Delete', 'Escape', 'Space', 'Home', 'End', 'PageUp', 'PageDown',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Insert',
+  'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
+]);
+const TAKEOVER_MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta']);
+
+export function validTakeoverKey(key: unknown): key is string {
+  if (typeof key !== 'string' || !key || key.length > 40) return false;
+  const parts = key.split('+');
+  const last = parts.pop()!;
+  if (!parts.every((p) => TAKEOVER_MODIFIERS.has(p))) return false;
+  return TAKEOVER_NAMED_KEYS.has(last) || TAKEOVER_MODIFIERS.has(last) || [...last].length === 1;
+}
+
+const VIEWPORT = { width: 1280, height: 900 };
+const inViewport = (x: unknown, y: unknown): boolean =>
+  typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)
+  && x >= 0 && y >= 0 && x <= VIEWPORT.width && y <= VIEWPORT.height;
+
+/** Apply one takeover input to the page. Throws on a malformed event. */
+export async function applyTakeoverInput(page: PlaywrightPage, input: TakeoverInput | undefined): Promise<void> {
+  if (!input || typeof input !== 'object') throw new Error('invalid input: missing event');
+  if (!page.mouse || !page.keyboard) throw new Error('invalid input: this browser cannot take input');
+  const button = (b: unknown) => (b === 'right' || b === 'middle' ? b : 'left') as 'left' | 'right' | 'middle';
+  switch (input.type) {
+    case 'click': {
+      if (!inViewport(input.x, input.y)) throw new Error('invalid input: click outside the page');
+      const clickCount = input.clickCount === 2 || input.clickCount === 3 ? input.clickCount : 1;
+      await page.mouse.click(input.x, input.y, { button: button(input.button), clickCount });
+      return;
+    }
+    case 'move':
+    case 'down':
+    case 'up': {
+      if (!inViewport(input.x, input.y)) throw new Error('invalid input: pointer outside the page');
+      await page.mouse.move(input.x, input.y);
+      if (input.type === 'down') await page.mouse.down({ button: button(input.button) });
+      if (input.type === 'up') await page.mouse.up({ button: button(input.button) });
+      return;
+    }
+    case 'wheel': {
+      const dx = Math.max(-5000, Math.min(5000, Number(input.dx) || 0));
+      const dy = Math.max(-5000, Math.min(5000, Number(input.dy) || 0));
+      if (inViewport(input.x, input.y)) await page.mouse.move(input.x as number, input.y as number);
+      await page.mouse.wheel(dx, dy);
+      return;
+    }
+    case 'key': {
+      if (!validTakeoverKey(input.key)) throw new Error('invalid input: unsupported key');
+      await page.keyboard.press(input.key);
+      return;
+    }
+    case 'text': {
+      if (typeof input.text !== 'string' || !input.text || input.text.length > 2000) throw new Error('invalid input: text must be 1-2000 characters');
+      await page.keyboard.insertText(input.text);
+      return;
+    }
+    default:
+      throw new Error('invalid input: unknown event type');
+  }
 }
 
 export interface ActionResponse {
@@ -704,6 +799,20 @@ export async function executeAction(
           return { ...base, ok: false, error: 'screenshot too large (>3MB raw) — reduce the viewport or scroll before capturing', errorCode: 'screenshot_too_large' };
         }
         return { ...base, ok: true, url: page.url(), screenshotBase64: b64 };
+      }
+      case 'input': {
+        // AGT-4 takeover: the user's own mouse/keyboard event. Persist after,
+        // like click/type — a takeover is often a sign-in, and the login must
+        // survive into the next context. The event itself is never logged.
+        try {
+          await applyTakeoverInput(page, a.input);
+        } catch (e: unknown) {
+          const msg = e instanceof Error ? e.message : String(e);
+          if (msg.startsWith('invalid input:')) return { ...base, error: msg, errorCode: 'invalid_request' };
+          throw e;
+        }
+        await mgr.persist(key);
+        return { ...base, ok: true, url: page.url() };
       }
       case 'close': {
         await mgr.closeContext(key);

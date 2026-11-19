@@ -32,6 +32,7 @@ import {
   browserActionLabel, browserHost, browserPageLabel, browserPath,
   type BrowserActivityEntry, type BrowserActivityState,
 } from '@/lib/browser-activity';
+import { BrowserTakeover } from './BrowserTakeover';
 
 /** URL-bar chrome — InAppBrowser's pill, panel-sized. Computer-use frames
  *  (driver 'computer' — the user's own Mac screen, 2026-09-09) swap the URL
@@ -100,12 +101,16 @@ export function BrowserActivityView({ activity, live, className }: {
   className?: string;
 }) {
   const newestFirst = [...activity.entries].reverse();
+  // AGT-4: while the user is in control the takeover surface replaces the still.
+  const inControl = activity.run?.takeover === 'active';
   return (
     <div className={cn('flex flex-col h-full min-h-0 bg-background', className)}>
       <BrowserUrlBar activity={activity} />
       <div className="flex-1 min-h-0 overflow-y-auto">
+        {/* AGT-4 — "Take over" / "Hand back" for a takeover-capable (hosted) run. */}
+        <BrowserTakeover activity={activity} live={live} fallbackSrc={activity.screenshot?.src} />
         {/* Live view — the latest screenshot (data: URL → lightbox on click). */}
-        {activity.screenshot ? (
+        {inControl ? null : activity.screenshot ? (
           <div className="p-2 border-b border-border">
             <ExpandableDataImage
               src={activity.screenshot.src}

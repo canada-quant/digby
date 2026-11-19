@@ -377,6 +377,15 @@ class ConfirmationsController {
         await resolvePendingConfirmation(id, 'expired');
         return res.json({ success: false, error: 'expired' });
       }
+      // AGT-4: a saved-login reuse card is answered, not executed — a live
+      // browser run is waiting on the row. The rail's Confirm = "Allow once"
+      // (the in-chat card also offers "Always for this site"); Cancel below
+      // = "Don't use". Category id: browser.saved_login_reuse.
+      if (row.tool === 'browser.saved_login_reuse') {
+        const { resolveSavedLoginConfirmation } = await import('./browser-agent/saved-login-consent');
+        const r = await resolveSavedLoginConfirmation({ id, userId, decision: 'once' });
+        return res.json(r.ok ? { success: true, result: 'Allowed once — Digby is signing in.' } : { success: false, error: 'already_resolved' });
+      }
       // Moot auto-resolve (ticket 3ce5f6d0 case A): the requested end state
       // already holds (e.g. the schedule disabled itself) — resolve WITH a
       // receipt; an owner click on a moot card never executes a no-op.

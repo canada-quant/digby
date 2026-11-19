@@ -135,6 +135,12 @@ const ALLOWLIST = [
     description: 'Choose when Digby acts for you, asks first, or hands the last step to you: per-action Allow / Ask / Hand off, rules in plain words, the content check before public posts, and what a rule can never loosen.',
   },
   {
+    source: 'docs/BROWSER_AGENT.md',
+    slug: 'browser-agent',
+    category: 'Using Digby',
+    description: 'When a site gets in the way: sign in with the private form (Digby never sees it), save and reuse logins with your OK, take over the live browser yourself, and what happens when a site blocks cloud browsers.',
+  },
+  {
     source: 'docs/GHOST_MODE.md',
     slug: 'ghost-mode',
     category: 'Using Digby',

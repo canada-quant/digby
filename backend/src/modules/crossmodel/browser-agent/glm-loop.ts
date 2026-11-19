@@ -15,6 +15,21 @@
  *   confirm            — {action, selector, text, reasoning} before a state-changing act
  *   ask_user           — {message} when the model needs the user to decide/clarify
  *   chunk              — final answer text (streamed), then controller emits complete
+ *
+ * AGT-4 (all additive; a run with no login wall, no saved login and no takeover
+ * behaves exactly as before — glm-loop.agt4-parity.test.ts):
+ *   - request_credentials (credential-flow.ts) — offered only on a driver that
+ *     reports credentialFillCapable() (the hosted browser). Frames:
+ *     browser-observation {action:'credential_request' | 'credential_request_resolved'
+ *     | 'saved_login_confirm' | 'saved_login_confirm_resolved' | 'credentials_entered'}.
+ *     Values never reach the model, SSE, the transcript or logs; once a run has
+ *     typed one, everything it emits passes through the known-value scrubber.
+ *   - in-app takeover (takeover.ts) — on a takeoverCapable() driver every frame
+ *     carries {runId, takeover:{capable:true}}; the run pauses between turns for a
+ *     requested takeover and resumes with a fresh observation on hand-back.
+ *   - blocked by a CAPTCHA / bot wall on a cloud or hosted browser — continue on
+ *     the connected computer's browser (the router's selectLocalFallbackDriver
+ *     gate) or, with none online, say so and offer the takeover.
  */
 
 import logger from '../../../utils/logger';
@@ -29,8 +44,19 @@ import {
   BrowserObservation,
   STATE_CHANGING_ACTIONS,
 } from './types';
+import { BrowserRunRecord, chatIdFromSessionKey, endBrowserRun, newRunId, putBrowserRun } from './run-control';
+import { REQUEST_CREDENTIALS_TOOL, handleRequestCredentials, CredentialRunContext } from './credential-flow';
+import { offerTakeoverAndWait, runPendingTakeover, TakeoverRunContext } from './takeover';
+import { scrubCredentialText } from './credential-scrub';
 
 const MAX_STEPS = 12;
+/** AGT-4: how long a blocked run (no connected computer) waits for the user to
+ *  accept the takeover it offered before wrapping up. */
+let TAKEOVER_OFFER_MS = 2 * 60_000;
+/** Test hook: shorten the takeover offer window. */
+export function __setTakeoverOfferMsForTests(ms: number): void {
+  TAKEOVER_OFFER_MS = ms;
+}
 
 export const BROWSER_TOOL_SCHEMA = [
   {
@@ -183,8 +209,11 @@ function buildSystemPrompt(driverKind: 'cloud' | 'local' | 'hosted', readOnlyCei
       'step in their side panel).\n\n' +
       'Be efficient — you have a limited number of steps. When you have enough to answer, call done with a ' +
       'complete, well-written answer (summarize what you found; include key links/values). ' +
-      'If a page needs a login this session does not have, call ask_user ONCE with the login URL — ' +
-      'the user signs in through the popped-out view and the login persists for future tasks in this chat. ' +
+      // AGT-4: sign-in goes through the private credential form (request_credentials) —
+      // the user's values are typed by the browser, never seen by the model.
+      'If a page needs a login this session does not have, call request_credentials with the sign-in fields on ' +
+      'that page (the user fills a private form; you never see the values) — the login then persists for future ' +
+      'tasks in this chat. Never ask the user to type a password into the chat. ' +
       "If the task requires the user's EXISTING everyday browser session or a desktop app, say so " +
       'plainly in done (Digby can use computer use — their real screen — instead). ' +
       'Only call ask_user if you truly cannot continue without the user (e.g. a login or 2FA only they can do). ' +
@@ -522,6 +551,49 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
     { role: 'user', content: message },
   ];
 
+  // ── AGT-4 run state ──────────────────────────────────────────────────────
+  // All of it is inert for a run that never meets a login wall, a takeover or
+  // a bot wall on a cloud browser: no store write, no extra tool, no scrubbing.
+  const runId = newRunId();
+  const runChatId = chatIdFromSessionKey(input.sessionKey) ?? (input.chatId || null);
+  /** Values this run typed into a page — the scrubber's exact-match set. */
+  const knownValues = new Set<string>();
+  const scrub = (t: string): string => (knownValues.size && typeof t === 'string' ? scrubCredentialText(t, knownValues) : t);
+  const takeoverCapableNow = () => driver.takeoverCapable?.() === true;
+  /** Frames of a takeover-capable session carry the run id the takeover endpoints need. */
+  const stamp = (): Record<string, unknown> => (takeoverCapableNow() ? { runId, takeover: { capable: true } } : {});
+  let runRegistered = false;
+  const ensureRegistered = async (): Promise<void> => {
+    const rec: BrowserRunRecord = {
+      runId,
+      userId,
+      chatId: runChatId,
+      sessionKey: selection.kind === 'hosted' ? (input.sessionKey ?? null) : null,
+      driver: selection.kind,
+      takeoverCapable: takeoverCapableNow(),
+      startedAt: started,
+    };
+    await putBrowserRun(rec);
+    runRegistered = true;
+  };
+  let lastUrl: string | undefined;
+  const emitLiveFrame = async (url?: string): Promise<void> => {
+    if (input.liveView === false || typeof driver.liveView !== 'function') return;
+    const lv = await driver.liveView().catch(() => null);
+    if (lv?.screenshotBase64) {
+      sendEvent('browser-observation', {
+        action: 'screenshot', ok: true, live: true, url: ((u) => (u === undefined ? undefined : scrub(u)))(lv.url || url || lastUrl),
+        driver: selection.kind, screenshotBase64: lv.screenshotBase64, mime: lv.mime, ...stamp(),
+      });
+    }
+  };
+  const takeoverCtx = (): TakeoverRunContext => ({
+    runId, userId, driver, driverKind: selection.kind, sendEvent, scrub, emitLiveFrame,
+  });
+  if (takeoverCapableNow()) {
+    await ensureRegistered().catch((e: any) => logger.warn(`browser agent: run record not written (takeover unavailable this run): ${e?.message || e}`));
+  }
+
   let finalText = '';
   let steps = 0;
   // Ticket ccd634fb: did the session END on the model's own answer (done / a plain final turn), and
@@ -531,6 +603,7 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
   let fallbackUsed = false; // one cloud→local re-route per session (b346ce80)
   let degenerateTurns = 0; // consecutive degenerate turn-content strikes (58cad87c)
   let captchaStrikes = 0;  // consecutive CAPTCHA-detected observations (58cad87c)
+  let botWallHandled = false; // AGT-4: one blocked-site fallback / takeover offer per session
   /** 4258335e: which local browser ACTUALLY drove (the agent stamps every
    *  observation) — the disclosure branches on this, never on the request. */
   let localMode: 'digby-profile' | 'attached' | undefined;
@@ -539,15 +612,33 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
   // the calling agentic loop's per-tool budget; the full browser_agent mode
   // keeps the default cap.
   const maxSteps = Math.max(1, Math.min(input.maxSteps ?? MAX_STEPS, MAX_STEPS));
-  const deadlineAt = input.deadlineMs ? started + input.deadlineMs : null;
+  let deadlineAt = input.deadlineMs ? started + input.deadlineMs : null;
+  /** AGT-4: time spent waiting on the user (a form, a confirm card, a takeover)
+   *  does not count against the run's wall-clock budget. */
+  const extendDeadline = (ms: number) => { if (deadlineAt !== null && ms > 0) deadlineAt += ms; };
+  const credentialCtx = (): CredentialRunContext => ({
+    runId, userId, chatId: runChatId, driver, driverKind: selection.kind, sendEvent, knownValues,
+    currentUrl: () => lastUrl, ensureRegistered, onUserWait: extendDeadline, emitLiveFrame,
+  });
 
   try {
     for (let step = 0; step < maxSteps; step++) {
+      // AGT-4: a takeover the owner requested pauses the run HERE, between
+      // turns (never mid-batch, so the tool-call history stays well formed).
+      if (takeoverCapableNow()) {
+        const t = await runPendingTakeover(takeoverCtx());
+        if (t) {
+          extendDeadline(t.pausedMs);
+          if (t.url) lastUrl = t.url;
+          messages.push({ role: 'user', content: t.note });
+        }
+      }
       const onLastStep = step === maxSteps - 1 || (deadlineAt !== null && Date.now() >= deadlineAt);
       const turn = await glmChat({
         messages,
         // On the final allowed step, drop tools so the model must produce an answer.
-        tools: onLastStep ? undefined : BROWSER_TOOL_SCHEMA,
+        // AGT-4: request_credentials only where sign-in details may be typed.
+        tools: onLastStep ? undefined : (driver.credentialFillCapable?.() === true ? [...BROWSER_TOOL_SCHEMA, REQUEST_CREDENTIALS_TOOL] : BROWSER_TOOL_SCHEMA),
         toolChoice: 'auto',
         reasoningEffort: 'high',
         maxTokens: 16384,
@@ -645,6 +736,16 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
           continue;
         }
 
+        if (name === 'request_credentials') {
+          if (driver.credentialFillCapable?.() !== true) {
+            messages.push({ role: 'tool', tool_call_id: tc.id, content: 'request_credentials is not available on this browser — use ask_user for a login the user must do themselves.' });
+            continue;
+          }
+          const credResult = await handleRequestCredentials(credentialCtx(), args);
+          messages.push({ role: 'tool', tool_call_id: tc.id, content: credResult });
+          continue;
+        }
+
         const action = toAction(name, args);
 
         // Always surface a human-readable progress line (the existing UI renders
@@ -654,13 +755,14 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
           sendEvent('confirm', {
             action: action.name,
             selector: action.selector,
-            text: action.text,
+            text: action.text === undefined ? undefined : scrub(action.text),
             reasoning: action.reasoning,
           });
         }
 
         const obs = await driver.execute(action);
         if (obs.mode) localMode = obs.mode; // 4258335e — the local agent stamps the ACTUAL browser mode
+        if (obs.url) lastUrl = obs.url;
 
         // ticket 58cad87c — graceful CAPTCHA stop (the prod incident: a local-driver
         // session hit a CAPTCHA on swapcard, kept retrying, and degenerated into a
@@ -671,7 +773,7 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
         const captchaHere = looksLikeCaptcha(`${obs.error || ''}\n${obs.content || ''}`);
         if (captchaHere) {
           captchaStrikes++;
-          logger.warn(`browser agent: CAPTCHA / human-verification challenge detected at ${obs.url || action.url || 'current page'} (strike ${captchaStrikes})`);
+          logger.warn(`browser agent: CAPTCHA / human-verification challenge detected at ${scrub(obs.url || action.url || 'current page')} (strike ${captchaStrikes})`);
           sendEvent('progress', { message: '⚠️ This page is showing a CAPTCHA / human-verification challenge — I cannot solve those.', stage: 'browsing' });
         } else if (obs.ok) {
           captchaStrikes = 0;
@@ -711,15 +813,17 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
         sendEvent('browser-observation', {
           action: action.name,
           ok: obs.ok,
-          url: obs.url,
+          url: obs.url === undefined ? undefined : scrub(obs.url),
           driver: selection.kind,
-          preview: obs.error ? `⚠️ ${obs.error}` : (obs.content || '').slice(0, 280),
+          preview: obs.error ? `⚠️ ${scrub(obs.error)}` : scrub((obs.content || '').slice(0, 280)),
           reasoning: action.reasoning,
+          ...stamp(),
         });
         if (obs.screenshotBase64) {
           sendEvent('browser-observation', {
-            action: 'screenshot', ok: true, url: obs.url, driver: selection.kind,
+            action: 'screenshot', ok: true, url: obs.url === undefined ? undefined : scrub(obs.url), driver: selection.kind,
             screenshotBase64: obs.screenshotBase64, ...(obs.screenshotMime ? { mime: obs.screenshotMime } : {}),
+            ...stamp(),
           });
         } else if (input.liveView !== false && typeof driver.liveView === 'function') {
           // Live view (2026-09-09): the panel shows the page after EVERY action,
@@ -728,18 +832,85 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
           const lv = await driver.liveView().catch(() => null);
           if (lv?.screenshotBase64) {
             sendEvent('browser-observation', {
-              action: 'screenshot', ok: true, live: true, url: lv.url || obs.url || action.url,
+              action: 'screenshot', ok: true, live: true, url: ((u) => (u === undefined ? undefined : scrub(u)))(lv.url || obs.url || action.url),
               driver: selection.kind, screenshotBase64: lv.screenshotBase64, mime: lv.mime,
+              ...stamp(),
             });
+          }
+        }
+
+        // AGT-4 (after the frames, so the live view shows the blocked page while
+        // a takeover is offered): a CAPTCHA / bot wall on a CLOUD browser (BrightData or the
+        // hosted one) means the site blocks datacenter browsers. Once per
+        // session: continue on the connected computer's browser through the
+        // router's own fallback gate (same availability + capability checks as
+        // the primary route, the explicit device honoured, never a destination
+        // that is not available, never twice — fallbackUsed is shared with
+        // b346ce80 above). With no computer online: say so plainly, and where
+        // the driver's ceiling allows it (takeoverCapable), offer the takeover
+        // and wait for the user. A local session is never moved.
+        let blockedNote = '';
+        let takeoverNote: string | null = null;
+        if (captchaHere && !botWallHandled && (selection.kind === 'cloud' || selection.kind === 'hosted')) {
+          botWallHandled = true;
+          const fb = fallbackUsed
+            ? null
+            : await selectLocalFallbackDriver(userId, { attach: input.attach === true, ...(input.device ? { device: input.device } : {}) }).catch(() => null);
+          if (fb) {
+            fallbackUsed = true;
+            const reason = 'This site blocks cloud browsers (it showed a CAPTCHA / bot check) — continuing on the browser of your connected computer.';
+            logger.warn('browser agent: bot wall on a cloud browser — falling back to the connected computer\'s browser');
+            sendEvent('progress', { message: reason, stage: 'browser-route' });
+            await driver.close().catch(() => {});
+            const wasTakeoverCapable = takeoverCapableNow();
+            selection = { ...fb, reason };
+            driver = fb.driver;
+            captchaStrikes = 0;
+            if (wasTakeoverCapable) {
+              // The live view is now the computer's browser: no in-app takeover there.
+              if (runRegistered) await ensureRegistered().catch(() => {});
+              sendEvent('browser-observation', {
+                action: 'takeover', ok: true, driver: selection.kind, runId, takeover: { capable: false, state: 'ended', reason: 'switched' },
+              });
+            }
+            messages.length = 0;
+            messages.push(
+              { role: 'system', content: buildSystemPrompt(selection.kind, false, input.attach === true) },
+              { role: 'user', content: message },
+            );
+            break; // out of this turn's tool-call batch — re-plan on the computer's browser
+          }
+          const canTakeOver = takeoverCapableNow();
+          sendEvent('progress', {
+            message: canTakeOver
+              ? 'This site blocks cloud browsers (a CAPTCHA / bot check) and no computer of yours is connected to retry from. You can take over the browser in the live view and complete the check yourself — Digby is waiting.'
+              : 'This site blocks cloud browsers (a CAPTCHA / bot check) and no computer of yours is connected to retry from. Open the Digby app on your Mac or PC, then ask again to continue from your own browser.',
+            stage: 'browser-route',
+          });
+          blockedNote = '\nNo computer of the user\'s is connected, so the task cannot continue from their own browser. Say so plainly in done: they can open the Digby app on their Mac or PC and ask again'
+            + (canTakeOver ? ', or take over the browser in the live view.' : '.');
+          if (canTakeOver) {
+            await ensureRegistered().catch(() => {});
+            const t = await offerTakeoverAndWait(takeoverCtx(), 'captcha', TAKEOVER_OFFER_MS);
+            if (t) {
+              extendDeadline(t.pausedMs);
+              if (t.url) lastUrl = t.url;
+              takeoverNote = t.note;
+              captchaStrikes = 0;
+            }
           }
         }
 
         messages.push({
           role: 'tool',
           tool_call_id: tc.id,
-          content: observationForModel(obs) + (captchaHere
-            ? '\n\nNOTE: a CAPTCHA / human-verification challenge is blocking this page. Do NOT retry it and never attempt to bypass or solve it. Call done now with a short report: that the page is CAPTCHA-blocked, plus anything you gathered before the challenge.'
-            : ''),
+          content: takeoverNote
+            // AGT-4: the user took over at the bot wall and handed back — the
+            // fresh observation replaces the "stop and report" note.
+            ? `${scrub(observationForModel(obs))}\n\n${takeoverNote}`
+            : scrub(observationForModel(obs)) + (captchaHere
+              ? '\n\nNOTE: a CAPTCHA / human-verification challenge is blocking this page. Do NOT retry it and never attempt to bypass or solve it. Call done now with a short report: that the page is CAPTCHA-blocked, plus anything you gathered before the challenge.' + blockedNote
+              : ''),
         });
       }
 
@@ -784,8 +955,13 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
     }
   } finally {
     driver.close().catch(() => {});
+    // AGT-4: the run record, any takeover and any unread inbox end with the run.
+    if (runRegistered) await endBrowserRun(runId).catch(() => {});
   }
 
+  // AGT-4: a page can echo a typed value back into the model's answer.
+  finalText = scrub(finalText);
+  knownValues.clear();
   streamFinal(finalText, sendEvent);
 
   // feedback c3c06260: when the session ENDS on a cloud driver that cannot
