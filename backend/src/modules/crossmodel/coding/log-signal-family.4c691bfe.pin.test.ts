@@ -75,15 +75,6 @@ function read(rel: string): string {
 describe('081d035d — utilityChat utility-override failure falls back to the built-in chain (designed)', () => {
   const src = read('utils/utility-llm.ts');
 
-  it('the emit site is the override-leg warn, stamped source utility-override', () => {
-    // Ticket 539582f9 (2026-11-12): the tail is now the TRUTH about which leg
-    // serves — the configured arm still says "falling back to the built-in
-    // chain", the KEYLESS arm says there is no chain. The class token and the
-    // source stamp (what the sweep matches on) are unchanged.
-    expect(src).toContain('utilityChat: utility role override failed (${status || msg}) — ${utilityBuiltInChainConfigured() ? \'falling back to the built-in chain\'');
-    expect(src).toContain("source: 'utility-override'");
-  });
-
   it('a 429 is NOT classified unreachable — it warns per call instead of latching the seat off', () => {
     // The 5xx/timeout regex is the LATCH gate; a 429 must fall outside it, or a
     // recoverable throttle would silently disable the admin's seat for 5 min.

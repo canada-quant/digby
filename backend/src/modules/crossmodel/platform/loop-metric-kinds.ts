@@ -639,6 +639,15 @@ export const LOOP_METRIC_KINDS = {
    *  could never happen and leaving the row `running`/`finishedAt:null`
    *  forever. meta = { seam: 'stop_run'|'stop', leaseExpiredMs, requestedBy? }. */
   STOP_ORPHAN_FINALIZED: 'stop_orphan_finalized',
+  /** ticket 147b0052 (2026-11-12): a stop request landed on a `queued`
+   *  agent_runs row that NO worker had ever claimed (`startedAt` still NULL,
+   *  attempts 0) — the row had no executor by construction, so the cooperative
+   *  Redis cancel key had no consumer and the lane kept reporting
+   *  running:true (sightings: 2 h 11 min and 45 min waits behind two
+   *  `{stopping:true}` answers). The stop path now cancels the row directly
+   *  under a `status:'queued'` guard and writes no cancel key.
+   *  meta = { seam: 'stop_run'|'stop', queuedMs, requestedBy? }. */
+  STOP_QUEUED_FINALIZED: 'stop_queued_finalized',
   // 2026-09-29 (coding/transient-resume.ts): a provider-limit resume was queued (or refused) for a run killed by an exhausted transient lane before it wrote a plan.
   TRANSIENT_RESUME: 'transient_resume',
   /** Independent pre-finish review (coding/independent-review.ts): one row per eligibility decision at the self-audit seam — {ran, reason, model, reportChars, fails, ms, source, dispatched}. */
