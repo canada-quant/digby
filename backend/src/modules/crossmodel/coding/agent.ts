@@ -72,7 +72,7 @@ import { registerRunToolSchemas } from './run-tools-registry';
 import {
   ToolGroupSession, toolGroupsDisabled, toolGroupsAlways, initialToolGroups, toolGroupsSystemNote, toolGroupsProgressLine,
   LIST_TOOL_GROUPS_TOOL, LOAD_TOOLS_TOOL, LIST_TOOL_GROUPS_SCHEMA, LOAD_TOOLS_SCHEMA, TOOL_GROUP_META_TOOLS,
-  laneOnlyToolHintDisabled, laneOnlyToolHint, laneOnlyToolsInQuery,
+  laneOnlyToolHintDisabled, laneOnlyToolHint, laneOnlyToolsInQuery, type ToolGroupId,
 } from './tool-groups';
 // build 2026-10-08 A2 (tool diet): the guest subset + progressive disclosure on human chat turns.
 import {
@@ -161,6 +161,8 @@ import { INTEGRATION_TOOL_SCHEMA, INTEGRATION_TOOL_NAMES, isIntegrationTool, exe
 import { githubFileReadToolDisabled } from './integration-tool-schema';
 import { isUserMcpToolName, userMcpDisabled, textMentionsUserMcpServer } from '../user-mcp/user-mcp-tools';
 import type { UserMcpRunTools } from '../user-mcp/user-mcp.service';
+import { isSkillToolName } from '../skills/skill-tool-names';
+import type { RunSkills } from '../skills/run-skills';
 // NOTE: imported up here (not further down) because CHAT_ORCH_TOOLS below reads
 // CHAT_PROFILE_PLATFORM_TOOLS at MODULE SCOPE — the import must precede that use.
 import { AgentProfile, CODING_PROFILE, CHAT_PROFILE_PLATFORM_TOOLS, chatContextCharBudget, chatContextModelSizedDisabled } from './agent-profiles';
@@ -1677,6 +1679,16 @@ async function runTool(
     }
     return ctx.userMcp.execute(tc.name, args, { userTurnAt: ctx.userTurnAt, machineTriggered: ctx.machineTriggered, sessionId: ctx.sessionId, runId: ctx.runId ?? null });
   }
+  // SKILL.md skills (ENG-6): load_skill / read_skill_file route to the run's
+  // skill executor (skills/run-skills.ts). It only ever RETURNS TEXT — a
+  // repository skill fenced as repository-provided instructions, an owner skill
+  // as their standing guidance — and never touches the tool list, the
+  // permission mode or an approval. Workers never reach this line (their
+  // allowedTools policy above refuses the names).
+  if (isSkillToolName(tc.name)) {
+    if (!ctx.skills) return JSON.stringify({ ok: false, tool: tc.name, reason: 'not_available', message: `${tc.name} is not available on this run: it carries no skills (the owner adds skills in Account → Skills; a coding session also reads the repository's .digby/skills and .claude/skills).` });
+    return ctx.skills.execute(tc.name, args);
+  }
   if (isIntegrationTool(tc.name)) {
     // Google WRITE tools key their human-turn anchor off userTurnAt (2026-09-23).
     // projectId/sessionId (99145890): the gmail_get_attachment auto-ingest hook
@@ -2093,6 +2105,33 @@ async function agentLoop(
       for (const line of userMcp.statusLines) emit('progress', { message: line, stage: 'mcp' });
     }
   }
+  // ── SKILL.md SKILLS (ENG-6, skills/run-skills.ts): the caller's own skills
+  //    (Account → Skills) and — in a coding session that owns a worktree — the
+  //    repository's (.digby/skills, .claude/skills; a repository skill wins a
+  //    name clash). The orchestrator / chat lead only (workers keep their role
+  //    policy); never an anonymous run; a child account's run carries none. The
+  //    system prompt gets a BOUNDED index (names + one-line descriptions); the
+  //    bodies load on demand through load_skill / read_skill_file — grouped
+  //    `skills` in tool-groups.ts, so progressive disclosure lists, preloads and
+  //    auto-loads them like the user's MCP tools. No skills ⇒ nothing changes. ──
+  let runSkills: RunSkills | null = null;
+  if (!opts.role && !input.sessionId.startsWith('anon-') && input.userId) {
+    try {
+      const { loadRunSkills } = await import('../skills/run-skills');
+      runSkills = await loadRunSkills({ userId: input.userId, worktree: profile.workspaceTools ? input.worktree : null });
+    } catch (err: any) {
+      logger.warn(`coding agent: skills unavailable this run (non-fatal): ${err?.message || err}`);
+      runSkills = null;
+    }
+    if (runSkills) {
+      const known = new Set(tools.map(t => t?.function?.name as string));
+      const fresh = runSkills.schemas.filter(sc => !known.has(sc.function.name));
+      if (fresh.length) tools = [...tools, ...fresh];
+      if (messages[0]?.role === 'system' && typeof messages[0].content === 'string') messages[0].content += runSkills.index;
+      for (const line of runSkills.statusLines) emit('progress', { message: line, stage: 'skills' });
+      logger.info(`coding agent: ${runSkills.count} skill(s) in the index (${runSkills.repoCount} repository, ${runSkills.userCount} user${runSkills.shadowed.length ? `, ${runSkills.shadowed.length} user skill(s) hidden by a repository skill` : ''})`);
+    }
+  }
 
   // build 2026-10-08 A2-2 (tool diet, coding/tool-diet.ts): progressive tool disclosure BY PROFILE on a
   // signed-in human plain-chat turn — the tool-groups core + the groups the turn text needs + by-name
@@ -2111,14 +2150,16 @@ async function agentLoop(
       const decision = decideChatToolGroups(await toolDietConfig(), input.userId);
       const fullNames = new Set<string>(tools.map((t) => t?.function?.name as string).filter(Boolean));
       const text = toolGroupsPromptText(input);
+      // ENG-6: a run that carries skills starts with the `skills` group in view (its index is in the prompt).
+      const skillGroups: ToolGroupId[] = runSkills ? ['skills'] : [];
       const view = chatToolGroupsInitialView([...fullNames], {
         text, triage: runMentionsTicketWork(input),
-        extraGroups: userMcp?.toolCount && textMentionsUserMcpServer(text, userMcp.serverHints) ? ['connector_mcp'] : [],
+        extraGroups: [...(userMcp?.toolCount && textMentionsUserMcpServer(text, userMcp.serverHints) ? ['connector_mcp' as const] : []), ...skillGroups],
       });
       const dietCfg = await toolDietConfig(); // cached (30 s) — the same row A2 just read
       const laneOpts = {
         text, triage: runMentionsTicketWork(input),
-        extraGroups: (userMcp?.toolCount && textMentionsUserMcpServer(text, userMcp.serverHints) ? ['connector_mcp'] : []) as Array<'connector_mcp'>,
+        extraGroups: [...(userMcp?.toolCount && textMentionsUserMcpServer(text, userMcp.serverHints) ? ['connector_mcp' as const] : []), ...skillGroups] as ToolGroupId[],
         keep: (input.extraTools ?? []).map((t) => String(t?.schema?.function?.name ?? '')),
         webDropBelow: dietCfg.laneWebDropBelow, decision: decideLaneToolSets(dietCfg, input.userId, decision.acts),
       };
@@ -2814,6 +2855,8 @@ async function agentLoop(
     credentialEnvNames: Object.keys(credEnv).filter((k) => !k.startsWith('GIT_CONFIG_')),
     extraTools: input.extraTools,
     ...(userMcp ? { userMcp } : {}),
+    // ENG-6: the run's skill executor (load_skill / read_skill_file); absent ⇒ those names answer not_available.
+    ...(runSkills ? { skills: runSkills } : {}),
     userTurnAt: input.userTurnAt,
     // Origin-aware machine flag (secret-scrubbing review fix): the executor's
     // triggerKind classification rides the tool ctx so the chat-read
@@ -4314,7 +4357,7 @@ async function agentLoop(
           // scheduler notice), then the lane's habitual groups. The legacy
           // account / triage flags are folded into the session from here on.
           const promptText = toolGroupsPromptText(input);
-          for (const g of initialToolGroups({ text: promptText, knownTools: names, chatLane: profile.kind !== 'coding', triage: runMentionsTicketWork(input), supervisor: !!profile.supervisorTools })) toolGroups.load(g);
+          for (const g of initialToolGroups({ text: promptText, knownTools: names, chatLane: profile.kind !== 'coding', triage: runMentionsTicketWork(input), supervisor: !!profile.supervisorTools, skills: !!runSkills })) toolGroups.load(g);
           // User MCP servers (ticket e294f9a4): a prompt naming one of the user's servers preloads their tools.
           if (userMcp?.toolCount && textMentionsUserMcpServer(promptText, userMcp.serverHints)) toolGroups.load('connector_mcp');
           // build 2026-10-08 A2-2: a human chat turn also preloads the non-core tools those turns call most.

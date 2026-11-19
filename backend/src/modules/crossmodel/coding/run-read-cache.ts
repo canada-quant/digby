@@ -55,6 +55,8 @@ const NON_INVALIDATING: ReadonlySet<string> = new Set([
   'search_memory', 'list_memory', 'search_engine', 'scrape_as_markdown', 'scrape_as_html', 'web_search', 'web_fetch',
   'update_plan', 'think', 'delegate_status', 'list_tool_groups', 'load_tools', 'load_tool_group',
   'get_chat_messages', 'get_run_receipts', 'get_fleet_telemetry', 'list_feedback', 'get_feedback',
+  // ENG-6: SKILL.md skills — pure reads of a skill's text (skills/run-skills.ts).
+  'load_skill', 'read_skill_file',
 ]);
 
 export function isCacheableRead(name: string): boolean {

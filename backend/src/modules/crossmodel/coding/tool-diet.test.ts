@@ -234,6 +234,11 @@ describe('pure pieces', () => {
     expect(wouldMissTools(['search_engine', 'create_project', 'call_in'], new Set(names), view)).toEqual(['create_project']);
     expect(calledToolNames([{ type: 'tool_call', name: 'a' }, { type: 'text' }, { type: 'tool_call', name: 'a' }, { type: 'tool_call', name: 'b' }])).toEqual(['a', 'b']);
   });
+  it('ENG-6: a run that carries skills starts with the skills group in view (extraGroups ["skills"], the agent.ts wiring)', () => {
+    const names = [...runToolSchemasForProbe({ kind: 'chat' }).map((t: any) => t.function.name), 'load_skill'];
+    expect(chatToolGroupsInitialView(names, { text: 'hello', triage: false }).has('load_skill')).toBe(false);
+    expect(chatToolGroupsInitialView(names, { text: 'hello', triage: false, extraGroups: ['skills'] }).has('load_skill')).toBe(true);
+  });
   it('ToolGroupSession.loadTools: single tools, no whole group, no eviction, stops at the cap', () => {
     const s = new ToolGroupSession(['search_engine', 'create_canvas', 'create_project', 'gmail_search']);
     expect(s.loadTools(['create_canvas', 'search_engine', 'nope'])).toEqual(['create_canvas']);

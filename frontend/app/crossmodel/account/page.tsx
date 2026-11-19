@@ -20,9 +20,10 @@ import { KidsTab } from './KidsTab';
 import { CodingTab } from './CodingTab';
 import { AgentTokensTab } from './AgentTokensTab';
 import { PromptsTab } from './PromptsTab';
-import { MessageSquarePlus, Plug, Shield, Baby, Code2, KeyRound, SquareSlash } from 'lucide-react';
+import { SkillsTab } from './SkillsTab';
+import { MessageSquarePlus, Plug, Shield, Baby, Code2, KeyRound, SquareSlash, Puzzle } from 'lucide-react';
 
-type Tab = 'profile' | 'memory' | 'prompts' | 'appearance' | 'coding' | 'developer' | 'feedback' | 'integrations' | 'admin' | 'kids';
+type Tab = 'profile' | 'memory' | 'prompts' | 'skills' | 'appearance' | 'coding' | 'developer' | 'feedback' | 'integrations' | 'admin' | 'kids';
 
 interface TabDef {
   id: Tab;
@@ -35,6 +36,8 @@ const TABS: TabDef[] = [
   { id: 'memory',       label: 'Memory',        icon: Brain             },
   // CHAT-9 — saved prompts, inserted in any chat by typing "/" (deep link: ?tab=prompts).
   { id: 'prompts',      label: 'Prompts',       icon: SquareSlash       },
+  // ENG-6 — SKILL.md skills Digby loads on demand in chats and coding sessions (deep link: ?tab=skills).
+  { id: 'skills',       label: 'Skills',        icon: Puzzle            },
   { id: 'appearance',   label: 'Appearance',    icon: Palette           },
   // The Advanced tab (the retired depth-picker's last home, one read-only line
   // since roster 2026-10-06 B-3) was REMOVED 2026-10-27 — ticket c99b404a:
@@ -142,6 +145,7 @@ export default function AccountPage() {
         {activeTab === 'profile'      && <ProfileTab isChild={!!user?.isChild} email={user?.email} />}
         {activeTab === 'memory'       && <MemoryTab />}
         {activeTab === 'prompts'      && <PromptsTab />}
+        {activeTab === 'skills'       && <SkillsTab />}
         {activeTab === 'coding'       && <CodingTab isAdmin={isAdmin} />}
         {activeTab === 'developer'    && <AgentTokensTab />}
         {activeTab === 'feedback'     && <FeedbackTab />}

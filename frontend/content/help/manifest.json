@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T12:04:08.536Z",
+  "generatedAt": "2026-11-19T12:43:15.691Z",
   "docs": [
     {
       "slug": "self-host",
@@ -836,6 +836,11 @@
         },
         {
           "depth": 3,
+          "text": "Skills",
+          "id": "skills"
+        },
+        {
+          "depth": 3,
           "text": "Projects",
           "id": "projects"
         },
@@ -989,7 +994,7 @@
     {
       "slug": "asking-bigger",
       "title": "Asking bigger — altitude, depth, and range",
-      "description": "Ask for the outcome, not the task: altitude, depth, and range — three ways to get more from every prompt, a meta-prompt that upgrades any ask, and saved prompts you insert with / in any chat.",
+      "description": "Ask for the outcome, not the task: altitude, depth, and range — three ways to get more from every prompt, a meta-prompt that upgrades any ask, saved prompts you insert with / in any chat, and skills Digby loads when a task matches.",
       "category": "Using Digby",
       "source": "docs/ASKING_BIGGER.md",
       "filename": "asking-bigger.md",
@@ -1023,6 +1028,11 @@
           "depth": 2,
           "text": "Saved prompts",
           "id": "saved-prompts"
+        },
+        {
+          "depth": 2,
+          "text": "Skills",
+          "id": "skills"
         }
       ]
     },

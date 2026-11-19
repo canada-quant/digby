@@ -38,6 +38,7 @@ import { INTEGRATION_TOOL_NAMES, GOOGLE_WRITE_TOOL_NAMES, CONNECTOR_WRITE_TOOL_N
 import { isAccountTool } from '../platform/account-tools';
 import { SUPERVISOR_ONLY_TOOLS, TRIAGE_TOOLS } from './tool-scope';
 import { NON_EVIDENCE_TOOLS } from './evidence-tools';
+import { isReadOnlyToolName } from './run-read-cache';
 import { TOOL_TRIM_PINNED } from './provider-limits';
 
 const tool = (name: string) => ({ type: 'function' as const, function: { name, description: name, parameters: { type: 'object', properties: {} } } });
@@ -312,5 +313,49 @@ describe('ToolGroupSession', () => {
     process.env.TOOL_GROUPS_ALWAYS = 'true';
     expect(toolGroupsDisabled()).toBe(true);
     expect(toolGroupsAlways()).toBe(true);
+  });
+});
+
+// ENG-6 — SKILL.md skills ride THIS mechanism (no parallel loader): their two
+// tools form the `skills` group, which a run that carries skills preloads, and
+// which lists / loads / auto-loads like any other group.
+describe('the skills group (ENG-6)', () => {
+  const SKILL_TOOLS = ['load_skill', 'read_skill_file'];
+
+  it('load_skill and read_skill_file are grouped "skills" (never core), with a description; they are reads that evidence nothing', () => {
+    for (const n of SKILL_TOOLS) {
+      expect(groupForTool(n)).toBe('skills');
+      expect(NON_EVIDENCE_TOOLS.has(n)).toBe(true); // a machine run that only loaded a skill attempted no evidence
+      expect(isReadOnlyToolName(n)).toBe(true); // parallel-safe, never flushes the run's read cache
+    }
+    expect(TOOL_GROUP_IDS).toContain('skills');
+    expect(TOOL_GROUP_DESCRIPTIONS.skills).toMatch(/load_skill/);
+  });
+
+  it('initialToolGroups preloads it only for a run that carries skills', () => {
+    expect(initialToolGroups({ text: '', knownTools: [], chatLane: false, triage: false, supervisor: false, skills: true })).toEqual(['skills']);
+    expect(initialToolGroups({ text: '', knownTools: [], chatLane: true, triage: false, supervisor: false, skills: true })).toEqual(['account', 'skills']);
+    expect(initialToolGroups({ text: '', knownTools: [], chatLane: false, triage: false, supervisor: false })).toEqual([]);
+  });
+
+  it('a session lists it, loads it with load_tools({group}) / a "skill" query, and auto-loads it on a by-name call', () => {
+    const names = [...CORE_TOOL_NAMES, ...SKILL_TOOLS, 'gmail_search'];
+    const s = new ToolGroupSession(names);
+    expect(s.listing().groups.find((g) => g.group === 'skills')).toMatchObject({ tools: 2, loaded: 'no', names: SKILL_TOOLS });
+    expect(s.isVisible('load_skill')).toBe(false);
+    expect(s.load('skills')).toMatchObject({ ok: true, group: 'skills', loaded: SKILL_TOOLS });
+
+    const q = new ToolGroupSession(names);
+    expect(q.loadQuery('skill')).toMatchObject({ ok: true, loaded: SKILL_TOOLS });
+
+    const auto = new ToolGroupSession(names);
+    expect(auto.ensureLoadedFor('load_skill')).toMatchObject({ ok: true, group: 'skills', loaded: SKILL_TOOLS });
+    expect(auto.isVisible('read_skill_file')).toBe(true);
+  });
+
+  it('a run WITHOUT skill tools has no skills group to list', () => {
+    const s = new ToolGroupSession([...CORE_TOOL_NAMES, 'gmail_search']);
+    expect(s.available().map((g) => g.id)).not.toContain('skills');
+    expect(s.load('skills')).toMatchObject({ ok: false, reason: 'empty_group' });
   });
 });

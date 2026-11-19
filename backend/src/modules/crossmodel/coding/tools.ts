@@ -219,6 +219,16 @@ export interface ToolContext {
     execute(name: string, args: unknown, ctx: { userTurnAt?: Date; machineTriggered?: boolean; sessionId?: string; runId?: string | null }): Promise<string>;
   };
   /**
+   * SKILL.md skills (ENG-6): the run's load_skill / read_skill_file executor
+   * (skills/run-skills.ts loadRunSkills). Set on the orchestrator / chat lead of
+   * a run that carries skills; absent ⇒ those names answer not_available. It
+   * only returns text — never a permission or an approval.
+   */
+  skills?: {
+    names: ReadonlySet<string>;
+    execute(name: string, args: unknown): Promise<string>;
+  };
+  /**
    * Run a shell command for this session — inside the session's Docker
    * container when container mode is active, else in-process (bash in the
    * backend). Centralizes shell execution so run_command/glob/grep are

@@ -28,6 +28,9 @@ export const NON_EVIDENCE_TOOLS: ReadonlySet<string> = new Set([
   // run — it observes nothing, so it never counts as fresh evidence (zero-tool gate, wake_effort label,
   // production-state grounding, the guard's evidence tiers).
   'finish_run',
+  // ENG-6: SKILL.md skills (skills/run-skills.ts) — reading guidance text observes nothing about the world, so a
+  // machine run that only loaded a skill has not attempted fresh evidence (zero-tool gate, the guard's tiers).
+  'load_skill', 'read_skill_file',
 ]);
 
 /**

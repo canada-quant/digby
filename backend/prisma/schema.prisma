@@ -111,6 +111,7 @@ model User {
   pendingChatMessages  PendingChatMessage[]
   chatFiles            ChatFile[]
   promptTemplates      PromptTemplate[] // CHAT-9 saved prompts (/commands) — Cascade: they go with the account
+  userSkills           UserSkill[] // ENG-6 user-scope SKILL.md skills (Account → Skills) — Cascade: they go with the account
   // ── Fleet supervisor ──
   chatAutonomies       ChatAutonomy[]
   eventHooks           EventHook[]
@@ -1544,6 +1545,32 @@ model PromptTemplate {
 
   @@unique([userId, command])
   @@map("prompt_templates")
+}
+
+/// ENG-6 — one USER-scope skill: a SKILL.md the user added in Account → Skills.
+/// The agent sees only `name` + `description` up front (a bounded index in its
+/// system prompt) and loads `body` on demand with the load_skill tool (the
+/// `skills` tool group). A repository skill with the same name wins inside a
+/// coding session. Strictly personal: every query is scoped to the caller's
+/// userId (another user's skill is a 404). The bounds live in the API
+/// (crossmodel/skills/user-skills.service.ts): 50 per user, name
+/// ^[a-z0-9][a-z0-9-]{0,63}$, description <= 1,024 chars on one line, body
+/// <= 64 KB.
+model UserSkill {
+  id          String   @id @default(uuid())
+  userId      String
+  /// The skill's name (the SKILL.md front-matter `name`). Unique per user.
+  name        String
+  description String
+  /// The Markdown instructions (the SKILL.md body, front-matter stripped).
+  body        String   @db.Text
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, name])
+  @@map("user_skills")
 }
 
 /// Per-user preferences — model set selection (Frontier vs Open Source), etc.

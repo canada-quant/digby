@@ -385,6 +385,45 @@ prompt as `{ id, name, command, body, createdAt, updatedAt }`. `POST` answers `2
 Errors: `400` (a field out of bounds, an empty `PATCH`, or the limit of 200 prompts per user reached),
 `404` (not found or not yours), `409` (you already have a prompt with that command).
 
+### Skills
+
+Your own SKILL.md skills (in the app: **Account → Skills**). The agent sees each skill's name and
+description in a bounded index and loads the instructions on demand, in chats and coding sessions; in a
+coding session the repository's `.digby/skills/*/SKILL.md` and `.claude/skills/*/SKILL.md` are offered
+too, and a repository skill wins over one of yours with the same name. Every route works on the
+caller's own skills only; another user's skill id is `404`, exactly like one that does not exist.
+Child accounts get `403`.
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | `/crossmodel/skills` | Required (not child accounts) | List your skills (name and description, no instructions), alphabetical |
+| POST | `/crossmodel/skills` | Required (not child accounts) | Add a skill |
+| POST | `/crossmodel/skills/import` | Required (not child accounts) | Add a skill from the text of a `SKILL.md` file |
+| GET | `/crossmodel/skills/:id` | Required (not child accounts) | Get one of your skills, with its instructions |
+| PATCH | `/crossmodel/skills/:id` | Required (not child accounts) | Edit or rename a skill (any of `name`, `description`, `body`) |
+| DELETE | `/crossmodel/skills/:id` | Required (not child accounts) | Delete a skill |
+
+```json
+{ "name": "release-notes", "description": "Write release notes from merged PRs, grouped by area.", "body": "# Steps\n1. …" }
+```
+
+- `name`: matches `^[a-z0-9][a-z0-9-]{0,63}$` (surrounding spaces are trimmed and letters lowercased). Unique
+  per user.
+- `description`: 1–1,024 characters, one line.
+- `body`: the Markdown instructions, up to 64 KB (UTF-8 bytes), not blank, kept exactly as written.
+
+`POST /crossmodel/skills/import` takes `{ "content": "<the SKILL.md text>", "name"?: "<override>" }`. The
+file (at most 64 KB) must start with a YAML front-matter block holding `name` and `description`;
+`when_to_use` / `triggers` are folded into the description, and any other key (such as `allowed-tools`) is
+ignored and listed back as `ignoredKeys`. An invalid file is `400` with the reason.
+
+`GET /crossmodel/skills` returns `{ "success": true, "data": { "skills": [ … ], "limit": 50 } }`. `POST`
+answers `201` with the saved skill, `PATCH` `200` with the updated one, `DELETE` `200` with
+`{ "deleted": true }`.
+
+Errors: `400` (a field out of bounds, an invalid `SKILL.md`, an empty `PATCH`, or the limit of 50 skills
+per user reached), `404` (not found or not yours), `409` (you already have a skill with that name).
+
 ---
 
 ### Projects
