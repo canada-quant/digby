@@ -83,7 +83,7 @@ export const CODING_PROFILE: AgentProfile = {
   kind: 'coding',
   maxSteps: 200,
   maxDelegations: 100,
-  contextCharBudget: 90_000,
+  contextCharBudget: 90_000, // only when the seat carries no budget — a resolvable seat sizes the run (codingContextCharBudget)
   workspaceTools: true,
   planReminders: true,
   memorySource: 'coding',
@@ -166,6 +166,158 @@ export function chatContextCharBudget(profileBudget: number, seatContextChars: n
   if (seatContextChars === null || seatContextChars === undefined || !(seatContextChars > 0)) return profileBudget;
   if (profileBudget >= seatContextChars) return seatContextChars;
   return Math.max(profileBudget, Math.min(seatContextChars * CHAT_CONTEXT_WINDOW_FRACTION, CHAT_CONTEXT_CHAR_CEILING));
+}
+
+/**
+ * CODING compaction budget vs the seat's REAL window (ENG-4, 2026-11-19) — the
+ * coding twin of chatContextCharBudget above (PR #17).
+ *
+ * What was already true: a coding run on a resolvable seat never compacted at
+ * the 90k CODING_PROFILE constant (~22k tokens). agent.ts took the seat's own
+ * char budget (provider.contextChars): the built-in table's live-verified
+ * per-model budgets, or, on a custom endpoint, registryContextChars(window) =
+ * clamp(2 × window, 160k, 4M) — "~50% of the window at 4 chars/token" — or a
+ * family / gateway-family / 160k-default guess when no window is published.
+ *
+ * What was wrong: that registry sizing floors at 160k chars (~40k tokens) EVEN
+ * WHEN the endpoint publishes a smaller window, and nothing left room for the
+ * output the seat asks for (max_tokens — 131,072 on a custom endpoint by
+ * default) or for the coding lane's own tool schema (the orchestrator offers
+ * ~230k chars of it on every call, measured 2026-11-19). On a 32k-token
+ * self-hosted model the coding budget was 160k chars — several times the
+ * window — so compaction could not fire before the server rejected the
+ * request; every step past the window paid a 400 and the provider
+ * size-recovery lane. On a 128k window the orchestrator's 262k-char budget
+ * compacted at ~46k tokens of transcript, which with the ~58k-token schema
+ * left almost nothing of the window for the output.
+ *
+ * Now, when the seat's window is KNOWN in tokens — a registry window probed by
+ * Detect capabilities or declared by the admin, or the gateway's own LiteLLM
+ * /model/info window (ProviderConfig.contextWindowTokens):
+ *   share  = window × 4 chars/token × 0.5 — the SAME half-the-window fraction
+ *            PR #17 gives a chat run (CHAT_CONTEXT_WINDOW_FRACTION) and the
+ *            registry sizing already used, so a large window is unchanged;
+ *   fit    = (window − output reserve − tool-schema reserve) × 4 chars/token,
+ *            output reserve = min(the seat's own output cap, window / 4) — the
+ *            per-turn learned-window clamp (coding-model outputBudgetFixForRejection)
+ *            shrinks max_tokens to what is left, so the reserve is the room the
+ *            model is guaranteed to keep for reasoning + answer; tool reserve =
+ *            the run's offered schema at the same 4 chars/token (tool-diet.ts
+ *            measured the chat roster at 208 tools ≈ 49k o200k tokens, ~4.6
+ *            chars/token, so 4 errs on the side of reserving more);
+ *   budget = clamp(min(share, fit), CODING_CONTEXT_CHAR_FLOOR, CODING_CONTEXT_CHAR_CEILING).
+ * The 70% compaction trigger (compaction.ts COMPACTION_TRIGGER_RATIO) is the
+ * slack on top of the fit: even at a denser 3 chars/token the trigger-level
+ * transcript is ~93% of what the fit leaves.
+ *
+ * Unknown window → exactly today: the seat's own char budget (built-ins, whose
+ * per-model budgets are hand-verified fits — see the kimi-k3 output-cap note in
+ * coding-model.ts — and the inferred family / gateway-family / default sizings,
+ * which keep agent.ts's size-rejection self-correction), or the profile's 90k
+ * when the seat carries none.
+ *
+ * FLOOR 32k chars (~8k tokens, trigger ~22k): a window so small that the tool
+ * schema + output reserve already exhaust it cannot be rescued by compaction
+ * (the convergence guard in compaction.ts stops a cut that cannot get under the
+ * trigger after one try, and the provider size-recovery lane is the only net).
+ * The floor only stops the budget collapsing to zero / negative there, which
+ * would trigger a pointless summariser call on the very first step.
+ *
+ * CEILING 4M chars (~1M tokens) — the existing fleet cap (coding-model.ts
+ * REGISTRY_CONTEXT_CHARS_MAX), deliberately NOT chat's 1M: chat's cap guards
+ * the interactive path, while a coding run is unattended long-haul work with no
+ * latency contract (CODING_PROFILE above). The largest seats (glm-5.3,
+ * deepseek-flash) were live-verified at ~1M tokens, and the lanes that run near
+ * it earn ~97% prompt-cache hits (context-gauge.ts) — every compaction is a
+ * prefix edit that throws that cache away and pays a summariser, so a lower cap
+ * would trade cheap cached refills for cache breaks (and re-open the 2026-10-06
+ * T1-1 compaction storm the family sizing fixed). The ceiling bounds any FUTURE
+ * multi-million-token window at the size Digby has measured; no seat exceeds it
+ * today. CODING_CONTEXT_MODEL_SIZED_DISABLED=1 restores the pre-ENG-4 budget
+ * (`seat ?? profile`) exactly.
+ */
+export const CODING_CONTEXT_WINDOW_FRACTION = CHAT_CONTEXT_WINDOW_FRACTION;
+/** The transcript chars-per-token convention every budget in coding/ uses (registryContextChars, the built-in table). */
+export const CODING_CONTEXT_CHARS_PER_TOKEN = 4;
+/** Tool-schema chars per token for the reserve — the transcript convention; slightly conservative vs the ~4.6 tool-diet.ts measured. */
+export const CODING_SCHEMA_CHARS_PER_TOKEN = 4;
+/** The output reserve never takes more than this share of the window. */
+export const CODING_OUTPUT_RESERVE_WINDOW_FRACTION = 0.25;
+/** Output reserve for a seat that names no output cap — coding-model DEFAULT_TURN_MAX_TOKENS (runModelTurn's default). */
+export const CODING_DEFAULT_OUTPUT_RESERVE_TOKENS = 16_384;
+export const CODING_CONTEXT_CHAR_FLOOR = 32_000;
+export const CODING_CONTEXT_CHAR_CEILING = 4_000_000;
+
+/**
+ * Kill switch: CODING_CONTEXT_MODEL_SIZED_DISABLED=1 restores the pre-ENG-4
+ * coding budget exactly — the seat's char budget, else the profile's — without
+ * a deploy.
+ */
+export function codingContextModelSizedDisabled(): boolean {
+  const v = String(process.env.CODING_CONTEXT_MODEL_SIZED_DISABLED ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'on';
+}
+
+/** Where a coding run's budget came from (the log line + the context_budget row name it). */
+export type CodingContextBudgetSource =
+  | 'probed_window'   // a registry window Detect capabilities measured
+  | 'declared_window' // a registry window the admin typed / imported
+  | 'gateway_window'  // the gateway's own LiteLLM /model/info window, read at run time
+  | 'seat'            // no window in tokens: the seat's own char budget (built-in table / family / default guess)
+  | 'profile';        // the seat carries no budget at all: the profile constant (90k)
+
+export interface CodingSeatContext {
+  /** The seat's own transcript budget in chars (ProviderConfig.contextChars). */
+  contextChars?: number | null;
+  /** The seat's REAL window in tokens, when one is measured / declared (ProviderConfig.contextWindowTokens). */
+  windowTokens?: number | null;
+  /** How that window is known (ProviderConfig.contextWindowSource). */
+  windowSource?: 'probed' | 'declared' | 'gateway' | null;
+  /** The output cap the seat sends (max_tokens / max_completion_tokens), when it names one. */
+  outputTokens?: number | null;
+  /** JSON chars of the tool schema the run offers the model (tool-diet schemaChars). */
+  toolSchemaChars?: number | null;
+}
+
+export interface CodingContextBudget {
+  chars: number;
+  source: CodingContextBudgetSource;
+  /** Present when the window is known: the inputs the budget was derived from. */
+  windowTokens?: number;
+  outputReserveTokens?: number;
+  toolReserveTokens?: number;
+  /** min(share, fit) before the floor / ceiling, and which term bound it. */
+  derivedChars?: number;
+  bound?: 'share' | 'fit' | 'floor' | 'ceiling';
+}
+
+const positive = (n: number | null | undefined): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0;
+
+/**
+ * Pure: the compaction budget for a CODING run (orchestrator or worker — each
+ * passes its OWN seat: a worker on a different seat sizes to that seat's
+ * window). See the block comment above for the formula and the constants.
+ */
+export function codingContextCharBudget(profileBudget: number, seat: CodingSeatContext | null | undefined): CodingContextBudget {
+  const w = positive(seat?.windowTokens) ? Math.floor(seat!.windowTokens!) : undefined;
+  if (w === undefined) {
+    if (positive(seat?.contextChars)) return { chars: Math.min(seat!.contextChars!, CODING_CONTEXT_CHAR_CEILING), source: 'seat' };
+    return { chars: profileBudget, source: 'profile' };
+  }
+  const outputCap = positive(seat?.outputTokens) ? Math.floor(seat!.outputTokens!) : CODING_DEFAULT_OUTPUT_RESERVE_TOKENS;
+  const outputReserveTokens = Math.min(outputCap, Math.floor(w * CODING_OUTPUT_RESERVE_WINDOW_FRACTION));
+  const toolReserveTokens = positive(seat?.toolSchemaChars) ? Math.ceil(seat!.toolSchemaChars! / CODING_SCHEMA_CHARS_PER_TOKEN) : 0;
+  const share = Math.floor(w * CODING_CONTEXT_CHARS_PER_TOKEN * CODING_CONTEXT_WINDOW_FRACTION);
+  const fit = (w - outputReserveTokens - toolReserveTokens) * CODING_CONTEXT_CHARS_PER_TOKEN;
+  const derivedChars = Math.min(share, fit);
+  const chars = Math.min(CODING_CONTEXT_CHAR_CEILING, Math.max(CODING_CONTEXT_CHAR_FLOOR, derivedChars));
+  const bound = chars === CODING_CONTEXT_CHAR_CEILING && derivedChars > CODING_CONTEXT_CHAR_CEILING ? 'ceiling'
+    : chars === CODING_CONTEXT_CHAR_FLOOR && derivedChars < CODING_CONTEXT_CHAR_FLOOR ? 'floor'
+      : fit < share ? 'fit' : 'share';
+  const source: CodingContextBudgetSource = seat?.windowSource === 'probed' ? 'probed_window'
+    : seat?.windowSource === 'gateway' ? 'gateway_window'
+      : 'declared_window';
+  return { chars, source, windowTokens: w, outputReserveTokens, toolReserveTokens, derivedChars, bound };
 }
 
 /**
