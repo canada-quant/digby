@@ -220,6 +220,9 @@ describe('the tool schema offers the deck', () => {
     expect(fn.description).toContain('SLIDE DECK');
     expect(fn.description).toContain('OUTLINE FIRST');
     expect(fn.description).toContain('never URLs');
+    // The per-slide guidance rides the slides parameter (the top-level text is held to the 800-char budget).
+    expect(fn.parameters.properties.slides.description).toContain('one point per slide');
+    expect(fn.parameters.properties.slides.description).toContain('speaker notes');
   });
 
   it('update_document takes the same slides schema (one object — they cannot drift)', () => {

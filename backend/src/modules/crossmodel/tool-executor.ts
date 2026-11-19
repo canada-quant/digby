@@ -1468,7 +1468,8 @@ export async function recordVideoGenerationMetric(
  */
 const DECK_SLIDES_SCHEMA = {
   type: 'array',
-  description: `pptx only: the deck outline, one entry per slide (max ${DECK_LIMITS.slides}). layout: title | bullets (default) | two-column | image | quote | section | table. Put the talk track in notes (speaker notes), not on the slide.`,
+  // CHAT-12: the deck-writing guidance lives here (the create_document description is held to the 800-char tool-description budget).
+  description: `pptx only: the deck outline, one entry per slide (max ${DECK_LIMITS.slides}): one point per slide, a title that states it, 3–6 short bullets, the talk track in notes (speaker notes). layout: title | bullets (default) | two-column | image | quote | section | table. \`title\` (+ \`subtitle\`) adds an opening title slide; image = a Digby file id (generate_image / list_files / uploads).`,
   items: {
     type: 'object',
     properties: {
@@ -1652,7 +1653,7 @@ export const TOOL_DEFINITIONS = [
     type: 'function' as const,
     function: {
       name: 'create_document',
-      description: 'Create a downloadable FILE (txt, md, csv, json, xlsx, docx, pdf or pptx) saved to the user\'s Files page — use it whenever the user asks for a document, spreadsheet, report, letter, invoice, slide deck or any artifact to keep or download, instead of pasting a long document into chat. The format follows the filename extension (or `format`). xlsx: `sheets` (array of {name, rows}) for several sheets, or CSV/tab-separated `content` for one. docx: `content` may use markdown (headings, bold/italic, code, bullet/numbered lists, pipe tables, quotes) and renders styled — use it for anything a human will read. pdf: `content` is the body (blank lines split paragraphs), `title` adds a heading. pptx is a SLIDE DECK — use it when the user asks for slides, a deck, a presentation or a pitch: OUTLINE FIRST (the storyline, one point per slide, a title that states the point, 3–6 short bullets, the detail in each slide\'s `notes`), then pass the outline as `slides`; `title` (+ `subtitle`) opens the deck with a title slide; images only from Digby file ids (generate_image / list_files / chat uploads), never URLs. Render the returned download link EXACTLY as returned — never a file: scheme or any other URL shape.',
+      description: 'Create a downloadable FILE (txt, md, csv, json, xlsx, docx, pdf or pptx) saved to the user\'s Files page — use it when the user asks for a document, spreadsheet, report, letter, invoice, SLIDE DECK or any artifact to keep, instead of pasting it into chat. Format follows the filename extension (or `format`). xlsx: `sheets` (array of {name, rows}) or CSV/tab-separated `content`. docx: `content` may use markdown (headings, bold/italic, code, lists, pipe tables, quotes) and renders styled. pdf: `content` is the body, `title` adds a heading. pptx (slides, deck, presentation): OUTLINE FIRST, then pass it as `slides`; images from Digby file ids, never URLs. Render the returned download link EXACTLY as returned — never a file: scheme or any other URL shape.',
       parameters: {
         type: 'object',
         properties: {
