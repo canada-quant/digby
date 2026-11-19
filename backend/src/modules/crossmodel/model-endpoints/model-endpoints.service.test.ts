@@ -1362,6 +1362,7 @@ describe('per-model images-route base-URL override: imagesUrl (87b020c4, 2026-10
       models: [
         { id: 'tailnet', image: true, imagesUrl: 'http://100.64.0.1:4001/v1/' }, // trailing slash stripped
         { id: 'full-route', image: true, imagesUrl: 'http://100.64.0.1:4001/v1/images/generations' }, // pasted route URL folds to its base
+        { id: 'edit-route', image: true, imagesUrl: 'http://100.64.0.1:4001/v1/images/edits' }, // the [edits] route folds to the same base (521417cc review)
         { id: 'padded', image: true, imagesUrl: '  https://images.example.com ' },  // trimmed
         { id: 'not-a-url', image: true, imagesUrl: 'not a url' },                   // dropped — never rejects the save
         { id: 'wrong-scheme', image: true, imagesUrl: 'ftp://x.example.com' },      // dropped — http(s) only
@@ -1373,6 +1374,7 @@ describe('per-model images-route base-URL override: imagesUrl (87b020c4, 2026-10
     expect(created.models).toEqual([
       { id: 'tailnet', image: true, imagesUrl: 'http://100.64.0.1:4001/v1' },
       { id: 'full-route', image: true, imagesUrl: 'http://100.64.0.1:4001/v1' },
+      { id: 'edit-route', image: true, imagesUrl: 'http://100.64.0.1:4001/v1' },
       { id: 'padded', image: true, imagesUrl: 'https://images.example.com' },
       { id: 'not-a-url', image: true },
       { id: 'wrong-scheme', image: true },
@@ -1409,5 +1411,61 @@ describe('per-model images-route base-URL override: imagesUrl (87b020c4, 2026-10
     const chat = await resolveRegistryModel('my-comfy:chat-model', 'u1');
     expect('imagesUrl' in chat!).toBe(false);
     expect(chat!.image).toBeUndefined();
+  });
+});
+
+/**
+ * Ticket 521417cc (2026-11-12): custom (registry) image endpoints were
+ * hardcoded TEXT-ONLY. `edits` is the admin's assertion that the backend ALSO
+ * serves POST <base>/images/edits, so a reference upload takes the native
+ * pixel-conditioned edit path instead of the Image reader describing it.
+ *
+ * Present-ONLY-when-true, exactly like `image` / `calibrated`: every resolution
+ * of an unflagged entry must stay byte-identical to the pre-fix shape.
+ */
+describe('per-model native edit capability: edits (521417cc, 2026-11-12)', () => {
+  it('validateModels copies `edits: true` only alongside [image]; false/truthy-non-true/absent all persist as ABSENT; an update dropping the field clears it', async () => {
+    const created = await createEndpoint({
+      label: 'my-comfy',
+      providerShape: 'openai_chat',
+      baseUrl: 'http://10.0.0.5:8188/v1',
+      apiKey: 'sk-registry',
+      models: [
+        { id: 'qwen-edit', image: true, edits: true },
+        { id: 'explicit-false', image: true, edits: false },        // absent semantics
+        { id: 'truthy-string', image: true, edits: 'yes' as any },  // never coerced
+        { id: 'absent', image: true },
+        { id: 'chat-with-edits', edits: true },                     // meaningless without [image] — dropped
+      ],
+    });
+    expect(created.models).toEqual([
+      { id: 'qwen-edit', image: true, edits: true },
+      { id: 'explicit-false', image: true },
+      { id: 'truthy-string', image: true },
+      { id: 'absent', image: true },
+      { id: 'chat-with-edits' },
+    ]);
+    // Present-only: an update that drops the flag CLEARS it (the revert lever
+    // for a backend that turns out not to serve the edit route).
+    const updated = await updateEndpoint(created.id, { models: [{ id: 'qwen-edit', image: true }] });
+    expect(updated.models).toEqual([{ id: 'qwen-edit', image: true }]);
+  });
+
+  it('resolveRegistryModel carries `edits` present-only — an unflagged entry resolves WITHOUT the key (byte-identical to pre-521417cc)', async () => {
+    await createEndpoint({
+      label: 'my-comfy',
+      providerShape: 'openai_chat',
+      baseUrl: 'http://10.0.0.5:8188/v1',
+      apiKey: 'sk-registry',
+      models: [
+        { id: 'qwen-edit', image: true, edits: true, imagesUrl: 'http://100.64.0.1:4001/v1' },
+        { id: 'text-only', image: true },
+      ],
+    });
+    const editable = await resolveRegistryModel('my-comfy:qwen-edit', 'u1');
+    expect(editable).toMatchObject({ model: 'qwen-edit', image: true, edits: true, imagesUrl: 'http://100.64.0.1:4001/v1' });
+    const textOnly = await resolveRegistryModel('my-comfy:text-only', 'u1');
+    expect(textOnly).toMatchObject({ model: 'text-only', image: true });
+    expect('edits' in textOnly!).toBe(false); // the runtime's reg.edits === true gate never fires
   });
 });

@@ -23,6 +23,13 @@ export const endpointModelSchema = z.object({
   // 2026-09-24 (owner: image generation): the model serves an OpenAI-compatible
   // POST /images/generations route — assignable to the Image generator seat.
   image: z.boolean().optional(),
+  // 2026-11-12 (ticket 521417cc): the [image] model ALSO serves an
+  // OpenAI-compatible native POST /images/edits (multipart reference) — a
+  // reference upload then takes the pixel-conditioned edit path instead of the
+  // described-reference fallback. SHAPE only here: without this member zod
+  // STRIPS the flag on every POST/PATCH (the imageTimeoutMs lesson above) and
+  // the admin UI's toggle would silently never persist.
+  edits: z.boolean().optional(),
   // 2026-10-23 (ticket 04c8ffd1, review blocker): per-model image-generation
   // timeout in ms for [image]-flagged models (slow local backends, 5-10
   // min/generation). SHAPE only at this layer — the service's validateModels

@@ -264,7 +264,7 @@ import {
   computePolicyEnforcementStamp,
   supervisorCheckerSkipDisabled, withoutSupervisorChecker,
   checkerSameModelAsLead, checkerSameModelGuardDisabled,
-} from './compute-policy-wiring';
+  isTrivialAnswer,} from './compute-policy-wiring';
 import { labelDraftsAgree, labelComputePolicyFacts, draftsAgreeLabelMaterial, draftsAgreeMeta, type ComputePolicyTurnFacts } from './compute-policy-labels';
 import { pickAvoidingFamily, checkerFamilyGuardDisabled } from '../platform/model-pick';
 import { actingSpec, resolveRolePicks, resolveRolePicksBounded, type RolePickRequest, type RolePickResult } from '../platform/role-pick';
@@ -6318,7 +6318,16 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       // No draft yet ⇒ the late reconcile is armed unconditionally (chatId rows).
       // A stakes / verify plan whose lead answered at step 0 never reached the
       // injector's wait — finalize owes it (audit 2026-10-03).
-      const finalizeWaitMs = finalizeDraftWaitMs({ answerFirst, plan, injectorWaited: firstInjectAt !== null, lateWaitMs: CROSS_CHECK_LATE_WAIT_MS, stakesBoundMs: STAKES_WAIT_MS });
+      // A one-sentence lead answer ships immediately (2026-11-18, #67): the
+      // full late-wait was pure latency on a trivial turn, and the reconcile
+      // still lands into the persisted row when the draft arrives.
+      // KILL-SWITCH CONTRACT (found by crosscheck-reconcile.test.ts): the
+      // fast path is part of the answer-first policy, so it must DIE with it —
+      // under ANSWER_FIRST_DISABLED=1 the old full wait is restored
+      // byte-for-byte (the suite pins exactly that), never a 0 ms wait.
+      const finalizeWaitMs = (answerFirst && isTrivialAnswer(raw))
+        ? 0
+        : finalizeDraftWaitMs({ answerFirst, plan, injectorWaited: firstInjectAt !== null, lateWaitMs: CROSS_CHECK_LATE_WAIT_MS, stakesBoundMs: STAKES_WAIT_MS });
       if (finalizeWaitMs > CROSS_CHECK_LATE_WAIT_MS && !draftsDelivered) send('progress', keyedProgress('double_checking_stakes', { waitMs: finalizeWaitMs }));
       const block = await Promise.race([
         checkersUnbounded ?? checkersPromise,

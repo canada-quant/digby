@@ -31,14 +31,19 @@
  *
  * REFERENCE IMAGES: Z.AI has NO image-to-image — an `image` / `image_url`
  * field on /images/generations answers 200 with the reference SILENTLY IGNORED
- * (still billed) and /images/edits is 404 (probe 2026-09-24). This module never
- * sends image input on the OpenAI-shaped adapter. A reference goes to an
- * edit-capable DashScope leg (the image part BEFORE the text part; `size` sent
- * explicitly so qwen-image-3.0 does not auto-upscale to 2048²/2.4 MB). When the
- * SEAT chain has no edit-capable leg (a z-image-turbo / glm-image / cogview
- * head), the same-key IMAGE_EDIT_FALLBACK_CHAIN legs still run a TRUE edit
- * (WI-P 2026-09-25; the result stamps editLegSource 'fallback'). Only when
- * no edit-capable leg is servable at all (no DASHSCOPE_API_KEY) does the Image
+ * (still billed) and /images/edits is 404 (probe 2026-09-24), so the Z.AI
+ * built-ins never take image input. A reference goes to an edit-capable
+ * DashScope leg (the image part BEFORE the text part; `size` sent explicitly so
+ * qwen-image-3.0 does not auto-upscale to 2048²/2.4 MB). Ticket 521417cc
+ * (2026-11-12): a CUSTOM (registry) leg whose entry is flagged [edits] takes
+ * the backend's OWN native multipart route, POST {base}/images/edits — the
+ * reference is pixel input, so a self-hosted editor (a Qwen-Image stack behind
+ * LiteLLM, a ComfyUI shim) actually edits instead of regenerating from a
+ * description. An UNFLAGGED custom leg stays text-only: it never enters the
+ * edit run set. When the SEAT chain has no edit-capable leg (a z-image-turbo /
+ * glm-image / cogview head), the same-key IMAGE_EDIT_FALLBACK_CHAIN legs still
+ * run a TRUE edit (WI-P 2026-09-25; the result stamps editLegSource
+ * 'fallback'). Only when no edit-capable leg is servable at all does the Image
  * reader seat DESCRIBE the reference once and the description is folded into
  * the prompt (referenceMode 'described' — the result says so, honestly).
  *
@@ -86,10 +91,20 @@ export interface GenerateImageInput {
   style?: string;
   /** Let the provider expand the prompt (DashScope prompt_extend; Z.AI glm-image quality hd). Slower. Default off. */
   polish?: boolean;
-  /** DashScope negative_prompt (≤500 chars); ignored on the OpenAI-shaped adapter. */
+  /** DashScope negative_prompt (≤500 chars); ignored on the OpenAI-shaped
+   *  adapters (both /images/generations AND /images/edits — see
+   *  openaiImagesEditLeg, ticket 521417cc). */
   negativePrompt?: string;
-  /** A reference image to edit / re-style (edit-capable DashScope legs only; otherwise described). */
+  /** A reference image to edit / re-style. Taken NATIVELY by an edit-capable leg
+   *  (a DashScope edit model, or a custom registry model flagged [edits] — its
+   *  own POST /images/edits); otherwise described by the Image reader. */
   reference?: { bytes: Buffer; mimeType: string; name?: string };
+  /** MULTIPLE reference images (owner ask 2026-11-18: anchor one render on
+   *  several photos of the same subject). Native ONLY — an edit-capable leg
+   *  receives every one as `image[]` multipart parts; a text-only leg falls
+   *  back to describing the FIRST (the others are dropped, and the result's
+   *  referenceMode says so). Never mixed with `reference`. */
+  references?: Array<{ bytes: Buffer; mimeType: string; name?: string }>;
   /** Pin exactly ONE leg (a built-in id or '<label>:<modelId>') — the admin probe. Empty = the seat chain. */
   spec?: string;
   /** Smallest size + prompt_extend off — the admin Test button. */
@@ -112,6 +127,11 @@ export interface GeneratedImage {
   referenceMode: ReferenceMode;
   /** Native edits only: 'seat' when the serving leg was in the seat chain, 'fallback' when it joined via IMAGE_EDIT_FALLBACK_CHAIN. */
   editLegSource?: EditLegSource;
+  /** How many reference images the serving leg actually received (owner ask
+   *  2026-11-18). 1 for the single-reference path, N for the multi `image[]`
+   *  path, absent/0 when no reference rode the request. The tool result and
+   *  the REST response surface it so the caller can state the count. */
+  referenceCount?: number;
   /**
    * Ticket 09a03aef (2026-10-24): when the SERVING leg is not the SEAT's
    * effective spec (specs[0] — never runLegs[0]: the edit path narrows the
@@ -390,6 +410,12 @@ interface ImageLeg {
   retries: number;
   /** The OpenAI-shaped route (zai + custom legs). */
   imagesUrl?: string;
+  /** 2026-11-12 (ticket 521417cc): the model's OWN native edit route, POST
+   *  <images base>/images/edits (multipart `image` + model/prompt/size/n/
+   *  response_format). Present ONLY on a custom leg whose registry entry is
+   *  flagged [edits] — the admin's assertion that the backend serves it. A leg
+   *  without it stays text-only (the described-reference fallback). */
+  editsUrl?: string;
   /** 2026-10-23 (04c8ffd1): the registry entry's per-model image timeout, when
    *  it carried one (drives the call-budget scaling, not the axios timeout —
    *  that is already folded into `timeoutMs`). Present only when set. */
@@ -450,7 +476,11 @@ async function legForSpec(spec: string, skipped: string[], probe = false): Promi
       return null;
     }
     return {
-      spec, model: reg.model, provider: 'custom', apiKey: reg.apiKey ?? '', edits: false, sizes: CUSTOM_SIZES,
+      // 2026-11-12 (ticket 521417cc): the entry's [edits] flag — an ADMIN
+      // assertion that this backend serves POST <base>/images/edits — decides
+      // whether a reference takes the native edit path. Absent/false keeps the
+      // pre-521417cc behaviour byte-identical (text-only → described reference).
+      spec, model: reg.model, provider: 'custom', apiKey: reg.apiKey ?? '', edits: reg.edits === true, sizes: CUSTOM_SIZES,
       // F1 (61d33af9 review): the leg's per-request timeout derives from the probe
       // budget on the PROBE path (env-raised budgets must reach the leg); a normal
       // chain generate keeps the 120 s plan budget. 2026-10-23 (04c8ffd1): a
@@ -465,6 +495,12 @@ async function legForSpec(spec: string, skipped: string[], probe = false): Promi
       // fallback per the ruling: clear imagesUrl and the seat reverts). Chat
       // traffic resolves reg.url / reg.baseUrl and never reads this field.
       imagesUrl: `${reg.imagesUrl ?? reg.baseUrl}/images/generations`,
+      // 2026-11-12 (ticket 521417cc): the native EDIT route, present ONLY when
+      // the admin flagged this entry [edits]. Same images-route BASE as
+      // imagesUrl (the 87b020c4 override wins), so the tailnet-direct flip
+      // carries the edit route with it — never a split-brain where generations
+      // go direct and edits go through the public proxy.
+      ...(reg.edits === true ? { editsUrl: `${reg.imagesUrl ?? reg.baseUrl}/images/edits` } : {}),
       ...(reg.imageTimeoutMs && reg.imageTimeoutMs > 0 ? { imageTimeoutMs: reg.imageTimeoutMs } : {}),
     };
   } catch (err: any) {
@@ -630,6 +666,10 @@ interface LegRequest {
   negativePrompt?: string;
   /** Present ONLY for edit-capable DashScope legs (referenceMode 'native'). */
   reference?: { bytes: Buffer; mimeType: string };
+  /** MULTIPLE references (owner ask 2026-11-18) — every one rides the native
+   *  edit route as `image[]` parts. Present only when referenceMode is
+   *  'native' AND more than one reference was supplied. */
+  references?: Array<{ bytes: Buffer; mimeType: string }>;
   /** Absolute wall-clock deadline of the whole generateImage call — every attempt AND the URL download are clamped to it. */
   deadline: number;
 }
@@ -682,29 +722,70 @@ async function dashscopeImageLeg(leg: ImageLeg, req: LegRequest, size: string, t
 }
 
 /**
- * OpenAI-shaped POST {base}/images/generations — the Z.AI built-ins and any
- * registry model flagged [image]. NEVER carries image input: Z.AI ignores it
- * silently (200, unrelated output, billed — probe 2026-09-24) and a custom
- * /images/edits multipart route is a later item; references reach this
- * adapter only as a written description inside the prompt.
+ * Native custom EDIT route — POST {base}/images/edits (ticket 521417cc,
+ * 2026-11-12). A registry [image] model flagged [edits] serves the OpenAI
+ * multipart edit shape: `image` (the reference file), `model`, `prompt`, `size`,
+ * `n`, `response_format`. The reference rides as pixel input — the model edits
+ * it, so fine detail and identity survive, instead of the Image reader
+ * describing it into the prompt and regenerating from scratch.
  *
- * Ticket 99b5545d (2026-10-24): a slow local backend may answer the submit with
- * HTTP 202 + a job id instead of an image. That is the async-job shape: Digby
- * polls the job's status endpoint (each poll a fresh short request) until it
- * finishes or the whole-call budget (the polling ceiling) runs out. Everything
- * else — 200 sync answers, refusals, error bodies — is byte-identical to the
- * pre-99b5545d path. Only custom (registry) legs take the async route; the
- * built-in providers are synchronous and never answer 202.
+ * Only ever reached when the leg carries an `editsUrl` (the admin's [edits]
+ * assertion) AND the request carries a reference; an unflagged model keeps the
+ * pre-521417cc text-only path byte-identically. The response is the SAME
+ * OpenAI images envelope as /images/generations, so parsing is shared — the
+ * async-job handoff included (a slow local shim may answer 202 here too).
  */
-async function openaiImagesLeg(leg: ImageLeg, req: LegRequest, size: string, timeoutMs: number): Promise<LegOutput> {
-  const body: Record<string, unknown> = { model: leg.model, prompt: req.prompt, size, n: 1, response_format: 'b64_json' };
-  // Z.AI glm-image: `quality: 'hd'` is ~3× slower for the same price — only when the caller asked for polish.
-  if (leg.provider === 'zai' && leg.model === 'glm-image' && req.polish && !req.probe) body.quality = 'hd';
-  const resp = await axios.post(leg.imagesUrl!, body, {
-    headers: { ...(leg.apiKey ? { 'Authorization': `Bearer ${leg.apiKey}` } : {}), 'Content-Type': 'application/json' },
+async function openaiImagesEditLeg(leg: ImageLeg, req: LegRequest, size: string, timeoutMs: number): Promise<LegOutput> {
+  // form-data is lazily required (house style, speech.ts / model-roles.service):
+  // this module stays a leaf with axios + logger as its only static imports.
+  const FormData = require('form-data');
+  const reference = req.reference!;
+  const form = new FormData();
+  // Multi-reference (owner ask 2026-11-18): >1 reference rides as `image[]`
+  // parts (the OpenAI-documented array form — verified live against the
+  // gateway 2026-11-18, HTTP 200); a single reference keeps the exact `image`
+  // field the single-reference path has always sent, byte-identically.
+  if (req.references && req.references.length > 1) {
+    for (const r of req.references) {
+      form.append('image[]', r.bytes, { filename: referenceFilename(r.mimeType), contentType: r.mimeType });
+    }
+  } else {
+    form.append('image', reference.bytes, { filename: referenceFilename(reference.mimeType), contentType: reference.mimeType });
+  }
+  form.append('model', leg.model);
+  form.append('prompt', req.prompt);
+  form.append('size', size);
+  form.append('n', '1');
+  form.append('response_format', 'b64_json');
+  // NO negative_prompt here (ticket 521417cc review, 2026-11-12): the real
+  // OpenAI /images/edits rejects an unrecognized argument with HTTP 400
+  // ("Unrecognized request argument supplied: negative_prompt"), and strict
+  // OpenAI-compatible shims copy that. The field is documented as
+  // "supported by the DashScope models; ignored elsewhere", so an
+  // OpenAI-shaped edit route must IGNORE it rather than forward it — one
+  // forwarded field would 400 every reference request that carries one.
+  const resp = await axios.post(leg.editsUrl!, form, {
+    headers: { ...(leg.apiKey ? { 'Authorization': `Bearer ${leg.apiKey}` } : {}), ...form.getHeaders() },
     timeout: timeoutMs,
+    // The reference upload rides this request too — an explicit body cap
+    // (references are already gated to 5 MB upstream).
     maxContentLength: 2 * MAX_IMAGE_OUTPUT_BYTES,
+    maxBodyLength: 2 * MAX_IMAGE_OUTPUT_BYTES,
   });
+  return readOpenAiImagesResponse(leg, req, resp);
+}
+
+/** A filename the multipart part needs (OpenAI-shape servers key off the
+ *  extension); the mime decides it, PNG is the safe default. */
+function referenceFilename(mimeType: string): string {
+  const ext = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/webp' ? 'webp' : 'png';
+  return `reference.${ext}`;
+}
+
+/** The shared OpenAI images envelope reader: a 202 async-job handoff, then the
+ *  sync {data:[{b64_json|url}]} parse. Used by BOTH the generations and the
+ *  native edits routes (ticket 521417cc). */
+async function readOpenAiImagesResponse(leg: ImageLeg, req: LegRequest, resp: any): Promise<LegOutput> {
   // Ticket 99b5545d: 202 Accepted + job id → poll the status endpoint until the
   // image is ready. validateStatus is axios's DEFAULT (2xx) so a 202 reaches
   // here rather than throwing; treat it as the async-job handoff, never as the
@@ -714,6 +795,9 @@ async function openaiImagesLeg(leg: ImageLeg, req: LegRequest, size: string, tim
     const headerStatusUrl = typeof resp.headers?.location === 'string' && resp.headers.location.trim() ? resp.headers.location : '';
     if (jobId || headerStatusUrl) {
       logger.info(`image-generate: ${leg.model} accepted an async job (${safeJobLabel(jobId || headerStatusUrl)}) — polling until it completes`);
+      // The derived status route strips the /images/generations suffix off
+      // leg.imagesUrl, so it resolves to {base}/images/jobs/{id} whichever
+      // images route (generations or edits) submitted the job.
       return await pollAsyncImageJob(leg, asyncJobStatusUrl(leg, jobId, headerStatusUrl || null, resp.data), jobId || headerStatusUrl, req);
     }
     // No async handoff: a 202 may already carry the image INLINE ({data:[{b64_json|url}]}) —
@@ -741,6 +825,35 @@ async function openaiImagesLeg(leg: ImageLeg, req: LegRequest, size: string, tim
   }
   const bytes = b64 ? Buffer.from(b64, 'base64') : await downloadImage(url!, leg.model, req.deadline);
   return acceptImageBytes(bytes, leg.model);
+}
+
+/**
+ * OpenAI-shaped POST {base}/images/generations — the Z.AI built-ins and any
+ * registry model flagged [image]. NEVER carries image input on THIS route: Z.AI
+ * ignores it silently (200, unrelated output, billed — probe 2026-09-24).
+ * Ticket 521417cc (2026-11-12): a custom leg flagged [edits] sends its
+ * reference through the separate native /images/edits route instead
+ * (openaiImagesEditLeg above); every other leg still receives a reference only
+ * as a written description inside the prompt.
+ *
+ * Ticket 99b5545d (2026-10-24): a slow local backend may answer the submit with
+ * HTTP 202 + a job id instead of an image. That is the async-job shape: Digby
+ * polls the job's status endpoint (each poll a fresh short request) until it
+ * finishes or the whole-call budget (the polling ceiling) runs out. Everything
+ * else — 200 sync answers, refusals, error bodies — is byte-identical to the
+ * pre-99b5545d path. Only custom (registry) legs take the async route; the
+ * built-in providers are synchronous and never answer 202.
+ */
+async function openaiImagesLeg(leg: ImageLeg, req: LegRequest, size: string, timeoutMs: number): Promise<LegOutput> {
+  const body: Record<string, unknown> = { model: leg.model, prompt: req.prompt, size, n: 1, response_format: 'b64_json' };
+  // Z.AI glm-image: `quality: 'hd'` is ~3× slower for the same price — only when the caller asked for polish.
+  if (leg.provider === 'zai' && leg.model === 'glm-image' && req.polish && !req.probe) body.quality = 'hd';
+  const resp = await axios.post(leg.imagesUrl!, body, {
+    headers: { ...(leg.apiKey ? { 'Authorization': `Bearer ${leg.apiKey}` } : {}), 'Content-Type': 'application/json' },
+    timeout: timeoutMs,
+    maxContentLength: 2 * MAX_IMAGE_OUTPUT_BYTES,
+  });
+  return readOpenAiImagesResponse(leg, req, resp);
 }
 
 /** The job id a 202 body carries — OpenAI-flavoured shapes first ({id:…,
@@ -981,6 +1094,15 @@ async function runLeg(leg: ImageLeg, req: LegRequest, size: string, timeoutMs: n
   for (;;) {
     try {
       const attemptTimeout = clampToDeadline(timeoutMs, req.deadline);
+      // Ticket 521417cc (2026-11-12): a custom leg the admin flagged [edits],
+      // carrying a reference, takes the model's OWN native edit route — the
+      // reference is pixel input, not a description. Everything else is
+      // unchanged: DashScope keeps its multimodal route, and a custom leg with
+      // no [edits] flag never sees a reference here at all (it is not in the
+      // edit run set).
+      if (leg.provider === 'custom' && leg.editsUrl && req.reference) {
+        return await openaiImagesEditLeg(leg, req, size, attemptTimeout);
+      }
       return leg.provider === 'dashscope'
         ? await dashscopeImageLeg(leg, req, size, attemptTimeout)
         : await openaiImagesLeg(leg, req, size, attemptTimeout);
@@ -1053,7 +1175,15 @@ export async function generateImage(input: GenerateImageInput): Promise<Generate
   let promptText = buildPrompt(prompt, input.style);
   /** Specs that joined ONLY through IMAGE_EDIT_FALLBACK_CHAIN — the result stamps editLegSource 'fallback' when one serves. */
   const fallbackSpecs = new Set<string>();
-  if (input.reference?.bytes?.length) {
+  // Owner ask 2026-11-18: `references` (plural) normalizes INTO the single
+  // reference the mode logic already understands — refs[0] drives the
+  // described fallback, and the FULL list rides the native edit route.
+  const allRefs = input.references?.length
+    ? input.references
+    : input.reference?.bytes?.length
+      ? [input.reference]
+      : [];
+  if (allRefs.length) {
     const editLegs = legs.filter(l => l.edits);
     const seatHasEditLeg = editLegs.length > 0;
     // Same-key edit-capable fallbacks (never for a pinned spec): a 429 or a
@@ -1074,7 +1204,7 @@ export async function generateImage(input: GenerateImageInput): Promise<Generate
       runLegs = editLegs;
       referenceMode = 'native';
     } else {
-      const description = await describeReference(input.reference);
+      const description = await describeReference(allRefs[0]);
       promptText += `\nReference image (described by the Image reader — this model takes text only): ${description}`;
       referenceMode = 'described';
     }
@@ -1092,7 +1222,14 @@ export async function generateImage(input: GenerateImageInput): Promise<Generate
     polish: input.polish === true,
     probe: input.probe === true,
     negativePrompt: input.negativePrompt,
-    ...(referenceMode === 'native' ? { reference: { bytes: input.reference!.bytes, mimeType: input.reference!.mimeType } } : {}),
+    ...(referenceMode === 'native'
+      ? {
+          reference: { bytes: allRefs[0].bytes, mimeType: allRefs[0].mimeType },
+          // Multi-reference rides ONLY the native path (owner ask 2026-11-18):
+          // every reference beyond the first goes as an `image[]` part.
+          ...(allRefs.length > 1 ? { references: allRefs.map(r => ({ bytes: r.bytes, mimeType: r.mimeType })) } : {}),
+        }
+      : {}),
     deadline,
   };
 
@@ -1131,6 +1268,7 @@ export async function generateImage(input: GenerateImageInput): Promise<Generate
       return {
         ...out, model: leg.model, provider: leg.provider, spec: leg.spec, latencyMs: Date.now() - t0, referenceMode,
         ...(referenceMode === 'native' ? { editLegSource: (fallbackSpecs.has(leg.spec) ? 'fallback' : 'seat') as EditLegSource } : {}),
+        ...(referenceMode === 'native' ? { referenceCount: allRefs.length } : {}),
         ...(seatSpec && seatSpecReason && leg.spec !== seatSpec
           ? { substitutedFor: seatSpec, substitutionReason: seatSpecReason }
           : {}),
@@ -1144,7 +1282,20 @@ export async function generateImage(input: GenerateImageInput): Promise<Generate
     }
   }
   const code: ImageGenerationErrorCode = budgetDied || isTimeout(lastErr) ? 'timeout' : 'provider';
-  throw new ImageGenerationError(code, `Image generation failed${lastLeg ? ` (last leg ${lastLeg.model} via ${lastLeg.provider})` : ''}: ${describeError(lastErr, lastLeg?.apiKey)}`);
+  // 521417cc review (2026-11-12): a wrong [edits] flag is FATAL for reference
+  // requests (by design — never a silent regenerate), but the surfaced error
+  // was just "HTTP 404". When the last leg carried an editsUrl and the backend
+  // answered 404/405, name the cause and the remedy at the failure site: the
+  // chip is the only thing that changes this outcome.
+  // review 2026-11-13: gate on the REQUEST having taken the edit route, not just
+  // the leg being flagged — a flagged model used for a plain generation posts to
+  // /images/generations, so a 404 there must never claim the edit route failed.
+  const editStatus: number | undefined = lastErr?.response?.status;
+  const misFlagged = referenceMode === 'native' && !!lastLeg?.editsUrl && (editStatus === 404 || editStatus === 405);
+  const misFlagHint = misFlagged
+    ? `; this endpoint model is flagged [edits] but answered ${editStatus} on POST /images/edits — unset that chip in Account → Admin → Endpoints if the backend has no edit route`
+    : '';
+  throw new ImageGenerationError(code, `Image generation failed${lastLeg ? ` (last leg ${lastLeg.model} via ${lastLeg.provider})` : ''}: ${describeError(lastErr, lastLeg?.apiKey)}${misFlagHint}`);
 }
 
 export interface ImageProbeResult {

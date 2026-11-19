@@ -117,6 +117,16 @@ export interface EndpointModelEntry {
    *  the IMAGE_CUSTOM_TIMEOUT_MS env, else the 120 s default. Read by
    *  image-generate.ts legForSpec. Meaningless on non-image models. */
   imageTimeoutMs?: number;
+  /** 2026-11-12 (ticket 521417cc): this [image]-flagged model ALSO serves an
+   *  OpenAI-compatible native EDIT route, POST <images base>/images/edits
+   *  (multipart: `image` file + model/prompt/size/n/response_format), so a
+   *  reference upload takes the pixel-conditioned edit path instead of being
+   *  described by the Image reader and folded into the prompt. Default UNSET =
+   *  text-only (the pre-521417cc behaviour — a described reference). Never set
+   *  by detection and never auto-cleared: it is an ADMIN assertion about the
+   *  backend (like [calibrated]), because a wrong flag turns every reference
+   *  request into a 404 on this leg. Read by image-generate.ts legForSpec. */
+  edits?: boolean;
   /** 2026-11-16 (owner ask: "add a video generation model as an option for the
    *  endpoints"): serves the OpenAI **Videos API** — POST <base>/videos
    *  { model, prompt, seconds: "5", size: 'WxH' } → { id, status: 'queued' },
@@ -410,6 +420,12 @@ function validateModels(models: EndpointModelEntry[]): EndpointModelEntry[] {
     if (m.matryoshka === true) entry.matryoshka = true;
     if (m.thinking === 'off') entry.thinking = 'off';
     if (m.image === true) entry.image = true;
+    // 2026-11-12 (ticket 521417cc): the model takes a native POST /images/edits
+    // reference — whitelist copy (a flag missing here is silently dropped on
+    // save), present-only when true, exactly like [image]/[calibrated]. Gated on
+    // [image] like the resolution copy below: an edit route on a model with no
+    // generation route is dead state the runtime never reads.
+    if (m.image === true && m.edits === true) entry.edits = true;
     // 2026-11-16: video generation (the Video generator seat). Whitelist copy
     // like every other flag; the [animate] chip only survives next to [video]
     // (a text-only model can never be a reference leg).
@@ -438,7 +454,10 @@ function validateModels(models: EndpointModelEntry[]): EndpointModelEntry[] {
     // 404 every call and mis-derive the async job poll); http(s) URL-parse;
     // garbage is dropped silently.
     if (typeof m.imagesUrl === 'string') {
-      const u = m.imagesUrl.trim().replace(/\/+$/, '').replace(/\/images\/generations$/i, '').replace(/\/+$/, '');
+      // 521417cc review: now that an [edits] route exists, '…/images/edits' is
+      // the URL an admin is MOST likely to paste here — fold it back to the
+      // base too, or the leg builds '…/images/edits/images/generations' (404).
+      const u = m.imagesUrl.trim().replace(/\/+$/, '').replace(/\/images\/(generations|edits)$/i, '').replace(/\/+$/, '');
       if (u && u.length <= 2048 && /^https?:\/\//i.test(u)) {
         try { new URL(u); entry.imagesUrl = u; } catch { /* garbage — dropped */ }
       }
@@ -1177,6 +1196,12 @@ export interface RegistryModelResolution {
    *  Present ONLY when true (consumers test `=== true`, like the other flags) —
    *  the existing resolution pins stay byte-identical for unflagged models. */
   image?: true;
+  /** 2026-11-12 (ticket 521417cc): the model also serves a native POST
+   *  <images base>/images/edits (multipart reference) — a reference upload takes
+   *  the pixel-conditioned edit path on this leg. Present ONLY when true (same
+   *  present-only convention as `image`), so every text-only resolution stays
+   *  byte-identical. Absent = the pre-521417cc described-reference fallback. */
+  edits?: true;
   /** 2026-11-16: admin flagged this model [video] (serves POST
    *  the OpenAI Videos API at <videosUrl>/videos). Present ONLY when true —
    *  the same present-only convention as `image`. */
@@ -1322,6 +1347,7 @@ export async function resolveRegistryModel(spec: string, userId?: string): Promi
         thinkingOff: entry.thinking === 'off',
         providerShape: String(row.providerShape || PROVIDER_SHAPE_OPENAI_CHAT),
         ...(entry.image === true ? { image: true as const } : {}),
+        ...(entry.image === true && entry.edits === true ? { edits: true as const } : {}),
         ...(entry.video === true ? { video: true as const } : {}),
         ...(entry.video === true && entry.animate === true ? { animate: true as const } : {}),
         ...(typeof entry.videoTimeoutMs === 'number' && entry.videoTimeoutMs > 0 ? { videoTimeoutMs: entry.videoTimeoutMs } : {}),

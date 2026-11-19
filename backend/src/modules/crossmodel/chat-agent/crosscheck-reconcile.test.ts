@@ -153,7 +153,7 @@ describe('L2 cross-check reconcile (step-0 fast answers)', () => {
         ? { finalText: 'RECONCILED-FINAL-OMEGA' }
         : { finalText: 'CHECKER-DRAFT-X' });
 
-    const key = await startDetachedChatRun({ message: 'the question', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-1', sessionId: null });
+    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-1', sessionId: null });
     expect(key).toBe('chat:chat-rc-1');
     const events: Array<{ type: string; data: any }> = [];
     subscribeRun(key!, e => events.push(e));
@@ -187,7 +187,7 @@ describe('L2 cross-check reconcile (step-0 fast answers)', () => {
         ? { finalText: '' }
         : { finalText: 'CHECKER-DRAFT-Y' });
 
-    const key = await startDetachedChatRun({ message: 'the question', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-2', sessionId: null });
+    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-2', sessionId: null });
     const events: Array<{ type: string; data: any }> = [];
     subscribeRun(key!, e => events.push(e));
     await waitFor(() => !isRunActive(key!));
@@ -209,7 +209,7 @@ describe('L2 cross-check reconcile (step-0 fast answers)', () => {
     });
     mockRunChatWorker.mockImplementation(async () => ({ finalText: 'CHECKER-DRAFT-Z' }));
 
-    const key = await startDetachedChatRun({ message: 'the question', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-3', sessionId: null });
+    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-3', sessionId: null });
     await waitFor(() => !isRunActive(key!));
 
     expect(mockRunChatWorker).toHaveBeenCalledTimes(1); // the checker only — no reconcile
@@ -225,7 +225,7 @@ describe('reconcile pass — user-space isolation (2026-10-20 re-review)', () =>
     mockRunCodingAgent.mockImplementation(async () => ({ finalText: 'ORCH-DRAFT-ISO' }));
     mockRunChatWorker.mockImplementation(async (input: any) =>
       String(input.userMessage).includes('YOUR DRAFT ANSWER') ? { finalText: 'RECONCILED-ISO' } : { finalText: 'CHECKER-DRAFT-ISO' });
-    const key = await startDetachedChatRun({ message: 'the question', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-iso', sessionId: null });
+    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-iso', sessionId: null });
     await waitFor(() => !isRunActive(key!));
     const inputs = mockRunChatWorker.mock.calls.map(([i]: any[]) => i);
     const reconcile = inputs.find((i: any) => String(i.userMessage).includes('YOUR DRAFT ANSWER'));

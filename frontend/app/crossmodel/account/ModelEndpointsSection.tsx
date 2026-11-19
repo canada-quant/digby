@@ -119,7 +119,7 @@ export function isDecisionModelReport(report: Pick<DetectedModelReport, 'results
 }
 
 /** The flags the admin may set by hand — each manual change is remembered in `manualFlags`. */
-type ManualFlag = 'vision' | 'image' | 'video' | 'matryoshka' | 'calibrated' | 'thinking' | 'decision' | 'maxStateChars' | 'maxTools' | 'reasoningEffort' | 'providerClass' | 'kind' | 'contextWindow' | 'usdPerMTokIn' | 'usdPerMTokOut' | 'unservable' | 'imageTimeoutMs' | 'videoTimeoutMs' | 'animate';
+type ManualFlag = 'vision' | 'image' | 'video' | 'matryoshka' | 'calibrated' | 'thinking' | 'decision' | 'maxStateChars' | 'maxTools' | 'reasoningEffort' | 'providerClass' | 'kind' | 'contextWindow' | 'usdPerMTokIn' | 'usdPerMTokOut' | 'unservable' | 'imageTimeoutMs' | 'edits' | 'videoTimeoutMs' | 'animate';
 
 /** A non-negative USD/M price from an input (blank / garbage / negative → unset). */
 function priceOrUndefined(raw: string): number | undefined {
@@ -194,10 +194,15 @@ export function ModelFlagChips({ chips }: { chips: ModelChip[] }) {
         <button
           key={chip.key}
           type="button"
-          onClick={chip.flip}
-          disabled={chip.disabled}
+          // aria-disabled + an onClick guard, NOT `disabled` (delta review
+          // 2026-11-13): a real `disabled` button suppresses pointer events, so
+          // its `title` — the only place the "why is this greyed out" text lives
+          // — never appears, hiding the very remedy it documents.
+          aria-disabled={chip.disabled || undefined}
+          onClick={chip.disabled ? undefined : chip.flip}
           className={cn(
             'rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors',
+            chip.disabled && 'cursor-not-allowed opacity-40',
             chip.on
               ? 'border-brand-accent bg-brand-accent/10 text-brand-text'
               : 'text-muted-foreground hover:border-muted-foreground/50',
@@ -495,6 +500,13 @@ export function ModelEndpointsSection() {
   const toggleFlag = (idx: number, flag: 'vision' | 'image' | 'video' | 'matryoshka' | 'calibrated') =>
     patchModel(idx, m => withManualFlag({ ...m, [flag]: !m[flag] }, flag));
 
+  // 'edits' chip (ticket 521417cc, 2026-11-12): the [image] model also serves a native
+  // POST /images/edits route, so a reference upload takes the pixel-conditioned edit path
+  // instead of the Image reader describing it into the prompt. Admin assertion, never
+  // touched by detection — a wrong flag 404s every reference request on this leg.
+  const toggleEdits = (idx: number) =>
+    patchModel(idx, m => withManualFlag({ ...m, edits: m.edits === true ? undefined : true }, 'edits'));
+
   // 'no-think' chip: thinking 'off' ⇄ unset (the server default).
   const toggleThinking = (idx: number) =>
     patchModel(idx, m => withManualFlag({ ...m, thinking: m.thinking === 'off' ? undefined : 'off' }, 'thinking'));
@@ -549,6 +561,7 @@ export function ModelEndpointsSection() {
       { key: 'no-think', label: 'no-think', on: m.thinking === 'off', flip: () => toggleThinking(i), title: 'Send the thinking-disable directive (chat_template_kwargs.enable_thinking=false) on every call. Use for default-thinking models (Qwen3…) on the Helper / Utility seats — those are called non-streaming and a thinking model spends the whole budget reasoning, returning nothing.', manual: manual.has('thinking') },
       { key: 'typed-decisions', label: 'typed decisions', on: m.decision === 'systemone_chat', flip: () => toggleTypedDecisions(i), title: 'DECISION backends behind an OpenAI-compatible PROXY (LiteLLM fronting Laya — llm.example.test exampleaccel-laya): this model answers typed decisions through POST /chat/completions with a questions map and a JSON answers envelope in the message content. The Decision gate then calls it with the systemone_chat transport instead of the logprob readout (which such a proxy refuses: "a typed-decision model, not a chat model"). Set max state chars ≈ 3800 next to it (the proxy silently cuts the state at 1,024 input tokens). Never flag a chat model.', manual: manual.has('decision') },
       { key: 'calibrated', label: 'calibrated', on: !!m.calibrated, flip: () => toggleFlag(i, 'calibrated'), title: 'DECISION backends only: you assert this server returns CALIBRATED probabilities (TypeSafe Jev; JevK5 applies its fitted temperature server-side). Unset = uncalibrated — an act purpose it answers is downgraded to shadow until the readiness job fits a temperature for it on Digby\'s own labels. Laya ships over-confident (ECE ≈ 0.3–0.5 raw): leave it unset.', manual: manual.has('calibrated') },
+      { key: 'edits', label: 'edits', on: m.edits === true, flip: () => toggleEdits(i), disabled: !m.image, title: 'This image GENERATION model also serves a native POST /images/edits route (OpenAI-shaped multipart: image file + model/prompt/size/n/response_format). With it ON, a reference upload takes the pixel-conditioned EDIT path (referenceMode native) instead of the Image reader describing the reference into the prompt. Leave it OFF for a text-only backend: a wrong flag 404s every reference request on this leg. Only meaningful next to [image] — the save drops it otherwise, so the chip is disabled until [image] is on.', manual: manual.has('edits') },
       { key: 'video', label: 'video', on: !!m.video, flip: () => toggleFlag(i, 'video'), title: 'Video GENERATION model served on an OpenAI-compatible POST /videos/generations route (a finished clip in data[0].b64_json / url, or a job id Digby polls) — the only registry models the Video generator seat accepts. Distinct from vision (image INPUT) and image (still GENERATION).', manual: manual.has('video') },
       { key: 'animate', label: 'animate', on: m.animate === true, flip: () => toggleAnimate(i), disabled: !m.video, title: 'This video GENERATION model also turns a reference STILL into video (image-to-video: the still is the first frame). Only meaningful next to [video] — the save drops it otherwise. A wrong flag fails every reference call on this leg.', manual: manual.has('animate') },
       { key: 'retired', label: 'retired', on: m.unservable === true, flip: () => toggleRetired(i), title: 'RETIRED (2026-10-06): listed for provenance but never served — the gateway route behind this model was torn down, so every call 400s "Invalid model name" (a deterministic rejection retries cannot fix). The spec stops resolving (seats fall back to their built-in and badge resolves:false), the catalog card goes servable:false, and no automatic pick ever routes here. Un-retiring is a human decision.', manual: manual.has('unservable') },
@@ -801,6 +814,7 @@ export function ModelEndpointsSection() {
                         {kind !== 'chat' && ` · ${kind}`}
                         {m.vision && ' · vision'}
                         {m.image && ' · image'}
+                        {m.image && m.edits === true ? ' · edits' : ''}
                         {m.image && m.imageTimeoutMs ? ` · timeout ${Math.round(m.imageTimeoutMs / 1000)}s` : ''}
                         {m.video && ' · video'}
                         {m.video && m.animate === true ? ' · animate' : ''}
