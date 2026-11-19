@@ -209,7 +209,10 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
         model: 'glm-5.3-flash',
         envKey: 'ZAI_API_KEY',
         label: 'ZAI direct (GLM-5.3 Flash)',
-        extra: { thinking: { type: 'enabled' }, reasoning_effort: 'low' },
+        // Preserved Thinking (owner gap audit #1): clear_thinking false turns the
+        // capability ON on the standard API endpoint — the vendor REQUIRES the
+        // complete unmodified reasoning_content replayed with it (replaysReasoning).
+        extra: { thinking: { type: 'enabled', clear_thinking: false }, reasoning_effort: 'low' },
         contextChars: 400_000,
         supportsVision: true,
       };
@@ -306,7 +309,8 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
         // on reasoning and came back finish_reason 'length' with EMPTY content.
         // 2026-09-29 (owner: max output everywhere): the vendor's range is
         // [1, 131072] (live-probed) — maxOutputTokensFor.
-        extra: { thinking: { type: 'enabled' }, reasoning_effort: 'max', temperature: 0.6, max_tokens: maxOutputTokensFor('glm-5.3') }, // temp 0.6 carried from 5.2 — no vendor contraindication found
+        // Preserved Thinking (owner gap audit #1): clear_thinking false — see glm-5.3-flash.
+        extra: { thinking: { type: 'enabled', clear_thinking: false }, reasoning_effort: 'max', temperature: 0.6, max_tokens: maxOutputTokensFor('glm-5.3') }, // temp 0.6 carried from 5.2 — no vendor contraindication found
         contextChars: 4_000_000, // ~1M tok — GLM-5.3's real window (docs.z.ai; VERIFIED LIVE 2026-09-10: a 1.15M-token request answered 200 on our key). Prompt caching ($0.26/M cached input) keeps high-fill refills affordable.
       };
   }
@@ -468,11 +472,54 @@ const replayLatchKey = (p: Pick<ProviderConfig, 'url' | 'model'>) => `${String(p
 export function latchReasoningReplayOff(p: Pick<ProviderConfig, 'url' | 'model'>): void { reasoningReplayRejected.add(replayLatchKey(p)); }
 export function reasoningReplayLatchedOff(p: Pick<ProviderConfig, 'url' | 'model'>): boolean { return reasoningReplayRejected.has(replayLatchKey(p)); }
 export function __resetReasoningReplayLatchForTests(): void { reasoningReplayRejected.clear(); }
-/** Does this provider's assistant history carry reasoning_content back (Kimi K3 Preserved Thinking)? */
+/** Does this provider's assistant history carry reasoning_content back?
+ *  Kimi K3 Preserved Thinking (ticket 22c309f4) — and, build 2026-11-18 (owner
+ *  gap audit #1), the OTHER reasoning families whose vendors demand the same:
+ *    - Z.AI GLM-5.3 / GLM-5.3-FLASH: "Preserved Thinking" — the vendor REQUIRES
+ *      the complete, unmodified reasoning_content replayed on every turn and
+ *      warns performance degrades otherwise (docs.z.ai Thinking Mode). The
+ *      standard API endpoint has it OFF by default; the request carries
+ *      `thinking.clear_thinking: false` to turn it ON (see glmPreservedThinkingExtra).
+ *    - MiniMax M3 / M3.1-Flash: "you must retain the full session history,
+ *      including the thinking steps" (vendor docs; the Anthropic-compat surface
+ *      says the same for its thinking blocks — via the gateway these arrive as
+ *      reasoning_content).
+ *  The SAME latch covers every family: a 400 that rejects the replayed field
+ *  gets ONE retry without it and the replay latches OFF for that (endpoint,
+ *  model) for the process. Kill switch KIMI_REASONING_REPLAY_FAMILY_DISABLED=1
+ *  restores the bare-id match for Kimi; GLM_MINIMAX_REASONING_REPLAY_DISABLED=1
+ *  turns the GLM/MiniMax extension off without touching Kimi. */
+export function glmMinimaxReasoningReplayDisabled(): boolean {
+  const v = String(process.env.GLM_MINIMAX_REASONING_REPLAY_DISABLED ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'on';
+}
+const GLM_REASONING_FAMILY_RE = /(?:^|[^a-z0-9])glm-5\.[3-9](?:\.\d+)?(?:-flash)?(?![a-z0-9])/i;
+const MINIMAX_REASONING_FAMILY_RE = /(?:^|[^a-z0-9])minimax[-_ ]?m\d(?:\.\d+)?(?:-flash)?(?![a-z0-9])/i;
 export function replaysReasoning(p: Pick<ProviderConfig, 'model' | 'url' | 'label'>): boolean {
-  if (p.model === 'kimi-k3') return true; // the built-in (and an exact-id custom endpoint) — unchanged
+  // The built-in reasoning families (exact ids): Kimi K3 (ticket 22c309f4) and
+  // the Z.AI GLM-5.3 pair (owner gap audit #1 — the vendor requires the
+  // complete unmodified reasoning_content replayed; clear_thinking: false is
+  // sent with it, see glmPreservedThinkingExtra).
+  if (p.model === 'kimi-k3' || p.model === 'glm-5.3' || p.model === 'glm-5.3-flash') return true;
   if (kimiReasoningReplayFamilyDisabled() || !isCustomEndpointProvider(p)) return false;
-  return contextFamilyFor(p.model) === 'kimi-k3' && !reasoningReplayLatchedOff(p);
+  if (reasoningReplayLatchedOff(p)) return false;
+  const family = contextFamilyFor(p.model);
+  if (family === 'kimi-k3') return true;
+  if (glmMinimaxReasoningReplayDisabled()) return false;
+  // GLM + MiniMax families on custom endpoints (owner gap audit #1): the
+  // vendor contracts above. The latch covers a gateway that rejects the field.
+  return GLM_REASONING_FAMILY_RE.test(p.model) || MINIMAX_REASONING_FAMILY_RE.test(p.model);
+}
+/** Z.AI Preserved Thinking (owner gap audit #1): `clear_thinking: false` turns
+ *  the capability ON on the standard API endpoint (the Coding Plan endpoint has
+ *  it on by default). The vendor REQUIRES the complete, unmodified
+ *  reasoning_content replayed with it — coding-model.ts replaysReasoning()
+ *  covers that side. `thinkingOff` (the admin's per-model switch) wins: a model
+ *  told not to think gets the existing THINKING_OFF_EXTRA, never this. */
+export function glmPreservedThinkingExtra(modelId: string, thinkingOff?: boolean): Record<string, any> {
+  if (thinkingOff) return {};
+  if (!GLM_REASONING_FAMILY_RE.test(String(modelId ?? ''))) return {};
+  return { thinking: { type: 'enabled', clear_thinking: false } };
 }
 /** A 400 body that REJECTS the replayed reasoning field (an unknown / extra / forbidden field) —
  *  never the opposite complaint ("reasoning_content is missing …"), which stripping would worsen. */
@@ -663,7 +710,15 @@ async function resolveProviderForRunInner(model: string | undefined, userId?: st
           // (customEndpointEffortExtra; a rejected value steps down + latches).
           extra: reg.thinkingOff
             ? { ...THINKING_OFF_EXTRA, ...customEndpointThinkingBudgetExtra(reg.model) }
-            : { ...customEndpointThinkingBudgetExtra(reg.model), ...customEndpointEffortExtra(reg) },
+            : {
+                ...customEndpointThinkingBudgetExtra(reg.model),
+                ...customEndpointEffortExtra(reg),
+                // Preserved Thinking for GLM-family seats (owner gap audit #1):
+                // clear_thinking false + the reasoning_content replay
+                // (replaysReasoning) — the vendor contract. No-op for every
+                // other family; THINKING_OFF_EXTRA wins when the admin set it.
+                ...glmPreservedThinkingExtra(reg.model, reg.thinkingOff),
+              },
           // 2026-09-27: a published context window (tokens, from /models
           // metadata via Detect capabilities) sizes the transcript budget at
           // ~50% of the window (chars ≈ 4/token × 0.5), inside the fleet cap;

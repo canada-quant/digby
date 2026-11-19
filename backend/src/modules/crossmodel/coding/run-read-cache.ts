@@ -61,6 +61,20 @@ export function isCacheableRead(name: string): boolean {
   return Object.prototype.hasOwnProperty.call(READ_CACHE_TTL_MS, String(name ?? ''));
 }
 
+/**
+ * Is this tool READ-ONLY — safe to run CONCURRENTLY with its siblings?
+ * (owner gap audit #3, 2026-11-18: the dispatch loop ran a turn's tool calls
+ * strictly one after another, so a fan-out of independent reads cost a model
+ * turn each.) A call is read-only when it is a cacheable platform read OR one
+ * of the NON_INVALIDATING pure local/web reads — the same classification the
+ * read cache already trusts to never move the state it describes. Everything
+ * else (writes, sends, spawns, delegations) stays sequential.
+ */
+export function isReadOnlyToolName(name: string): boolean {
+  const n = String(name ?? '');
+  return isCacheableRead(n) || NON_INVALIDATING.has(n);
+}
+
 /** Canonical JSON (sorted keys, recursively; strings trimmed) of a tool's raw argument string, or null when unparseable. Pure. */
 export function canonicalArgs(argsJson: string | undefined | null): string | null {
   let v: unknown;

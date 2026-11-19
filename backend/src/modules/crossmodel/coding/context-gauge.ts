@@ -32,14 +32,14 @@
  *    guardrails). Switch CONTEXT_CLEARING_ENABLED = off | shadow | act[:share];
  *    readout scripts/framework-audit/context-clearing-readout.js;
  *  - the CHAT FAST PATH (CHAT_CONTEXT_CLEARING = off | shadow | canary | act,
- *    default canary): on a chat seat with a ≤150k-char budget, a compaction
- *    trigger first tries a deterministic clear of old tool results (no network
- *    call); it ACTS for the operator's configured canary
- *    (CONTEXT_GAUGE_CANARY_USER_IDS — empty by default, so nobody until it is
- *    set) or for everyone under `act`, only when the clear gets the transcript
- *    under the trigger, and otherwise the LLM summariser runs exactly as before
- *    (tier 2). Everyone else gets a shadow row saying what the clear would
- *    have done.
+ *    default canary): on an ordinary chat seat (the fleet / project supervisor
+ *    keeps the summariser), a compaction trigger first tries a deterministic
+ *    clear of old tool results (no network call); it ACTS for the operator's
+ *    configured canary (CONTEXT_GAUGE_CANARY_USER_IDS — empty by default, so
+ *    nobody until it is set) or for everyone under `act`, only when the clear
+ *    gets the transcript under the trigger, and otherwise the LLM summariser
+ *    runs exactly as before (tier 2). Everyone else gets a shadow row saying
+ *    what the clear would have done.
  *
  * Prices come from cost.ts priceFor (list rates; the cached-input rate when a
  * model documents one) so the dollar fields move with the price table.
@@ -95,7 +95,20 @@ export function chatContextClearingMode(): ChatClearingMode {
   return 'canary';
 }
 
-/** Chat seats above this budget (supervisors' 1M chars) keep the summariser — context.md Option A item 4. */
+/**
+ * The chat fast path is for ORDINARY chat seats. The fleet / project supervisor
+ * lanes keep the LLM summariser: their transcript is the fleet picture, and a
+ * blunt tool-result clear is the wrong edit there (context.md Option A item 4).
+ *
+ * 2026-11-11 (PR #17 review): this used to be a BUDGET ceiling
+ * (`budgetChars > 150_000`) — a proxy for "this is a supervisor seat", because
+ * the chat profiles were pinned at 80k/100k while a supervisor ran 1M. Phase 3
+ * sizes a chat run to the seat's real window, so an ordinary chat on glm-5.3
+ * now carries 1M chars and kimi-k3 400k: the proxy stopped tracking reality and
+ * silently disabled the fast path on exactly the large-window seats it was
+ * meant to serve, pushing every compaction back to the ~9 s summariser. Gate on
+ * the SEAT (`supervisorTools`, what supervisorProfile sets), not on a number.
+ */
 export const CHAT_CLEARING_MAX_BUDGET_CHARS = 150_000;
 /** Clear down to this share of the budget (the compaction trigger is 0.7) — one batched edit, headroom for the next steps. */
 export const CHAT_CLEAR_TARGET_RATIO = 0.5;
@@ -108,13 +121,20 @@ export const CHAT_CLEAR_HEAD_CHARS = 400;
 
 /**
  * Whether a compaction trigger on this run tries the chat fast path, and in
- * which mode. Null = not a chat seat with a small budget, or switched off.
+ * which mode. Null = not an ordinary chat seat, or switched off.
+ *
+ * The supervisor exclusion is by SEAT (`supervisorTools`, what
+ * supervisorProfile / projectSupervisorProfile set) — never by budget size, so
+ * a model-sized ordinary chat on a 1M-char seat keeps the fast path while the
+ * fleet / project supervisor lanes keep the summariser. See the note on
+ * CHAT_CLEARING_MAX_BUDGET_CHARS for why the budget proxy was retired.
  * `canaryUserIds` defaults to the CONTEXT_GAUGE_CANARY_USER_IDS env list
  * (empty by default — shadow / canary then acts for nobody).
  */
-export function chatClearingDecision(o: { profileKind: string; budgetChars: number; userId?: string | null; canaryUserIds?: readonly string[] }): 'act' | 'shadow' | null {
+export function chatClearingDecision(o: { profileKind: string; budgetChars: number; userId?: string | null; supervisorTools?: boolean; canaryUserIds?: readonly string[] }): 'act' | 'shadow' | null {
   if (o.profileKind !== 'chat') return null;
-  if (!(o.budgetChars > 0) || o.budgetChars > CHAT_CLEARING_MAX_BUDGET_CHARS) return null;
+  if (o.supervisorTools) return null; // the fleet / project supervisor keeps the summariser
+  if (!(o.budgetChars > 0)) return null;
   const mode = chatContextClearingMode();
   if (mode === 'off') return null;
   if (mode === 'act') return 'act';
