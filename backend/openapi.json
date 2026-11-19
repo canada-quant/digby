@@ -12979,10 +12979,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids)."
@@ -12994,10 +13004,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids).",
@@ -13019,10 +13039,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Transport availability (client diagnostics: is push configured server-side?).\nChild sub-accounts are rejected (Digby Kids)."
@@ -13034,10 +13064,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids)."
@@ -13049,10 +13089,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids)."
@@ -13087,10 +13137,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids)."
@@ -13102,10 +13162,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids).",
@@ -13127,10 +13197,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids)."
@@ -13142,10 +13222,20 @@
         "tags": [
           "reports"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids)."
@@ -13155,10 +13245,20 @@
         "tags": [
           "reports"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Requires the ADMIN role.\nChild sub-accounts are rejected (Digby Kids)."
@@ -13170,10 +13270,20 @@
         "tags": [
           "reports"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Requires the ADMIN role.\nChild sub-accounts are rejected (Digby Kids).",
