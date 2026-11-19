@@ -66,7 +66,6 @@ if [ -s "$STATE" ]; then
   SESS_ARGS=(--session "$(cat "$STATE")")
 fi
 
-PROBE_REF="\$DIGBY_DIR/digby-probe.mjs"
 PROBE_RUN="node $PROBE_SCRIPT $BASELINE"
 
 PROMPT="Hourly Digby self-host OPTIMIZATION pass. You are hardening this framework toward PUBLIC RELEASE — not just keeping it alive. Deployment: \$DIGBY_DIR (compose: ./digby-up.sh, see instance config). Source repo: \$DIGBY_DIR/digby-selfhost-lab (upstream = the repo this script lives in). Live app: \$DIGBY_BASE_URL (admin: \$DIGBY_ADMIN_EMAIL / password file \$DIGBY_ADMIN_PW_FILE — read it, never paste it). Playwright: import from the path in DIGBY_PLAYWRIGHT if set. Work in a scratch dir under \$DIGBY_DIR. Persistent backlog: \$DIGBY_DIR/maintenance-backlog.md (create if missing).

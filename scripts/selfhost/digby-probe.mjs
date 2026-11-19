@@ -184,7 +184,7 @@ try {
   // owner conversation whose auto-generated title merely mentioned "probe"
   // (DNS probe, space probe…). The probe's own title rewrite always lands on
   // the exact form, so exact matching still cleans up strays this loop left.
-  const target = pickProbeChat(rows, prevProbeId, PROBE_TITLE);
+  let target = pickProbeChat(rows, prevProbeId, PROBE_TITLE);
   for (const c of sweepableRows(rows, target?.id, PROBE_TITLE)) {
     await api(`/api/crossmodel/chats/${c.id}`, { method: 'DELETE' });
   }

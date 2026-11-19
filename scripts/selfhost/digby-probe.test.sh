@@ -98,9 +98,15 @@ const ok = (desc, cond) => { if (!cond) failures.push(desc); };
     { id: 'owner-dns', title: 'DNS probe failing' },
     { id: 'owner-space', title: 'Space probe launch' },
     { id: 'owner-upper', title: 'Digby-Probe' },
+    { id: 'owner-substr1', title: 'digby-probe notes' },
+    { id: 'owner-substr2', title: 'notes on the digby-probe results' },
     { id: 'owner-other', title: 'Recipe ideas' },
   ];
-  eq('6a: only the probe-owned strays are sweepable', ['owner-upper'], sweepableRows(rows, 'probe-own', 'digby-probe').map(r => r.id));
+  // 'owner-substr1/2' pin the substring-mutation net gap (review r2 M2):
+  // a sweep that matches CONTAINING titles silently deletes those owner
+  // chats, so they must appear in sweepableRows ONLY under exact matching.
+  eq('6a: only the probe-owned strays are sweepable (exact match, no substrings)', ['owner-upper'], sweepableRows(rows, 'probe-own', 'digby-probe').map(r => r.id));
+  eq('6a2: a substring-titled owner chat is NEVER sweepable', false, sweepableRows(rows, 'probe-own', 'digby-probe').some(r => r.id.startsWith('owner-substr')));
   eq('6b: pickProbeChat prefers the recorded id even after the title rewrite', 'probe-own', pickProbeChat(rows, 'probe-own', 'digby-probe').id);
   eq('6c: pickProbeChat falls back to exact title', 'probe-own', pickProbeChat(rows, null, 'digby-probe').id);
   eq('6d: no match -> null (create path)', null, pickProbeChat([{ id: 'x', title: 'other' }], null, 'digby-probe'));
@@ -111,9 +117,12 @@ const ok = (desc, cond) => { if (!cond) failures.push(desc); };
   const src = rf(process.argv[2].replace('-logic.mjs', '.mjs'), 'utf8');
   ok('7a: probe requires DIGBY_BASE_URL from env', /requireEnv\('DIGBY_BASE_URL'\)/.test(src));
   ok('7b: probe imports the shared logic module', /digby-probe-logic\.mjs/.test(src));
-  ok('7c: probe no longer hardcodes an owner URL', !/digby\.cql\.ca/.test(src));
-  ok('7d: probe no longer hardcodes an owner email', !/paul@cql\.ca/.test(src));
-  ok('7e: probe no longer hardcodes owner box paths', !/\/home\/paul/.test(src));
+  // GENERIC shapes, not owner literals (r2-major-2): this file is also in
+  // the publicly served scripts/selfhost dir, so naming the real URL/email/
+  // path here would re-embed exactly what the probe was scrubbed of.
+  ok('7c: probe hardcodes no absolute URL (env only)', !/https?:\/\/\.?[a-z0-9.-]+\.[a-z]{2,}/i.test(src.replace(/process\.env|DIGBY_BASE_URL/g, '')));
+  ok('7d: probe hardcodes no email address', !/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(src));
+  ok('7e: probe hardcodes no home-directory paths', !/\/home\//.test(src));
 }
 
 if (failures.length) {
