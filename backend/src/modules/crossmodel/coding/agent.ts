@@ -84,7 +84,7 @@ import {
 import { readToolLaneHint, decideLaneToolSets, chatLaneDiet, laneDietMeta, type ToolLaneHint, type ChatLaneDiet } from './tool-diet';
 import { reportClipV2Disabled, workerReportCapChars } from './report-clip';
 import { persistWorkerReport, readWorkerReport } from './worker-report-store';
-import { RunReadCache, runReadCacheDisabled } from './run-read-cache';
+import { RunReadCache, runReadCacheDisabled, isReadOnlyToolName } from './run-read-cache';
 import { classifyInvalidRequest, latchSeatInvalidRequest, seatInvalidRequestLatch, INVALID_REQUEST_KIND_LABELS, classifyContentFilter, contentFilterLaneDisabled, contentFilterModelNote } from './seat-invalid-request';
 import { isSystemOrderRejection, systemFirstNormalizeDisabled } from './system-first';
 import { EditCheckpoints } from './edit-checkpoints';
@@ -189,6 +189,14 @@ const ASSISTANT_CONTENT_CAP = 16000;
 // now a pathological-only valve (~3x the largest observed trace; reasoning
 // counts toward the context budget, so compaction still self-regulates bloat).
 const ASSISTANT_REASONING_CAP = 200_000;
+// ── PARALLEL READ TOOLS (owner gap audit #3, 2026-11-18) ─────────────────────
+// A turn whose EVERY dispatched call is read-only runs them concurrently (the
+// read cache's own classification — isReadOnlyToolName). Kill switch restores
+// the strict sequential dispatch byte-for-byte.
+export function parallelReadToolsDisabled(): boolean {
+  const v = String(process.env.PARALLEL_READ_TOOLS_DISABLED ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'on';
+}
 // ── Identical-call loop-breaker exemptions (ticket e882204f) ──
 // Tools whose DOCUMENTED use is identical-argument repetition across turns:
 // background-process monitors (start_background_process → read_process_output /
@@ -6031,6 +6039,37 @@ async function agentLoop(
       // the pair (assistant record + refusals) is pruned from the replayed
       // transcript after the batch so the model is not shown its own slip.
       const slipRefusals: Array<{ id: string; tool: string; emitted: string; reason: string; intended: string | null; ids: string[]; laneOnly?: boolean }> = [];
+      // ── PARALLEL READ PRE-PHASE (owner gap audit #3, 2026-11-18) ──────────
+      // When EVERY dispatched call this turn is READ-ONLY (the same
+      // classification the read cache trusts — isReadOnlyToolName), run them
+      // CONCURRENTLY: they cannot move state, so execution order is free. The
+      // per-call processing below stays SEQUENTIAL and byte-identical — it
+      // consumes pre-started promises instead of starting its own. A turn with
+      // ANY state-changing call keeps the strict sequential path (order is
+      // load-bearing there). Kill switch PARALLEL_READ_TOOLS_DISABLED=1.
+      const parallelReads = new Map<string, Promise<string>>();
+      if (
+        dispatchCalls.length > 1 &&
+        !parallelReadToolsDisabled() &&
+        dispatchCalls.every((tc) => isReadOnlyToolName(tc.name))
+      ) {
+        for (const tc of dispatchCalls) {
+          let preArgs: any = {}; try { preArgs = JSON.parse(tc.arguments || '{}'); } catch { /* tolerate */ }
+          try { emit('tool_call', { name: tc.name, args: preArgs }); } catch { /* preview best-effort */ }
+        }
+        checkpoint('dispatch', dispatchCalls.map((t) => ({ id: t.id, name: t.name, arguments: t.arguments })));
+        for (const tc of dispatchCalls) {
+          // Start NOW (concurrent), consume LATER in the loop — the loop's own
+          // hard-timeout race and result processing wrap this same promise.
+          parallelReads.set(tc.id, Promise.resolve().then(() => runTool(ctx, tc)));
+        }
+        recordLoopMetric({
+          kind: 'tool_parallel_batch', sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+          value: dispatchCalls.length,
+          meta: { calls: dispatchCalls.map((c) => c.name), parallel: true },
+        });
+        agentWarn(`coding agent [${agentLabel}]: ${dispatchCalls.length} read-only calls dispatched in parallel`);
+      }
       for (const tc of dispatchCalls) {
         // Phase 1: write-ahead checkpoint BEFORE each tool call executes —
         // at-least-once per in-flight turn on kill; completed turns never re-run.
@@ -6092,7 +6131,7 @@ async function agentLoop(
           });
         }
         parts.push(stampPart({ type: 'tool_call', name: tc.name, args: argsPreview }));
-        emit('tool_call', { name: tc.name, args: argsPreview });
+        if (!parallelReads.has(tc.id)) emit('tool_call', { name: tc.name, args: argsPreview }); // pre-emitted by the parallel phase otherwise
 
 // SAA-1.6 PHASE 3b (todo e49dfd07, platform/async-tool-calls.ts +
         // platform/async-tool-registry.ts) — THE ARMED PATH.
@@ -6439,8 +6478,12 @@ async function agentLoop(
             if (intent) ctx.intentKey = intent.idemKey;
             // build 2026-10-09 VS: the hard timer re-arms by the QUEUED ms this call reported (a verify waiting for a slot
             // is never "exceeded 900s"); nothing reported ⇒ the old race exactly (tool-hard-timeout.ts).
+            // PARALLEL READ PRE-PHASE (owner gap audit #3): a read-only call in
+            // a parallel batch was ALREADY started before the loop — consume
+            // that promise (the hard-timeout race and every guard below wrap it
+            // unchanged). Sequential calls start here exactly as before.
             const hardTimedWork = raceToolHardTimeout(
-              runTool(ctx, tc), TOOL_HARD_TIMEOUT_MS,
+              parallelReads.get(tc.id) ?? runTool(ctx, tc), TOOL_HARD_TIMEOUT_MS,
               () => toolHardTimeoutText(tc.name, TOOL_HARD_TIMEOUT_MS),
               () => toolQueuedMs,
             );
