@@ -26,7 +26,7 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs/promises';
-import { writeFileSync } from 'fs';
+import { constants as fsConstants, writeFileSync } from 'fs';
 import * as path from 'path';
 import logger from '../../../utils/logger';
 import { withProjectLock } from './project-lock';
@@ -42,6 +42,14 @@ import {
   noteWorktreePlacement, noteMirrorPlacement, forgetPlacement, listPerUserWorktreeDirsSync,
 } from './workspace-layout';
 import { placeNewWorktree, placeNewMirror, recordIsolationMetric } from './workspace-placement';
+// Ticket 42d94f76 (b): git's `fatal:` line must lead the surfaced reason.
+// The helper lives in its own leaf module because platform.service.ts imports
+// it on the provisioning FAILURE path and ten platform suites partially mock
+// THIS module — an export used only on that path was undefined in their mocks
+// and crashed the suites (review finding B1). Re-exported here for callers
+// that already import this module.
+import { leadWithGitCause } from './git-error-cause';
+export { leadWithGitCause };
 
 const execFileAsync = promisify(execFile);
 
@@ -637,6 +645,143 @@ function isGitConfigLockError(err: any): boolean {
     .test(String(err?.message ?? ''));
 }
 
+// ── refs/heads layout self-heal (ticket 42d94f76, 2026-11-12) ───────────────
+// Two consecutive lanes on one web box died at provisioning with
+//   fatal: cannot lock ref 'refs/heads/digby/session-<id>':
+//          unable to create directory for ./refs/heads/digby/session-<id>
+// — a BROKEN `refs/heads/digby` NAMESPACE, not a name collision and not disk
+// pressure. Every session branch lives under `refs/heads/digby/`, so ONE bad
+// namespace entry kills every new lane on that box, before its first tool call.
+// Reproduced against real git (2.39.5) — the exact fatal string comes from
+// git's mkdir of the ref's parent directory failing, in three shapes:
+//   • `refs/heads` (or `refs`) is not writable           → "unable to create directory for …"
+//   • `refs/heads/digby` is a DANGLING SYMLINK           → same "unable to create directory for …"
+//   • a branch literally named `digby` (loose or packed) → "'refs/heads/digby' exists; cannot create …"
+// (`refs/heads/digby` as a plain FILE holding a ref is the third shape's loose
+// form; a garbage file gives "non-directory in the way".) The earlier reading
+// "refs/heads/digby exists as a FILE instead of a directory" is the same
+// family. All three are repairable in place, and each repair was verified
+// against real git: chmod the directory writable, replace a dangling symlink
+// with a real directory, or move the colliding branch aside.
+const REF_LAYOUT_ERROR_RE = new RegExp([
+  /unable to create directory for .*refs\//.source,
+  /'refs\/heads\/[^']+' exists; cannot create/.source,
+  /non-directory in the way/.source,
+  /unable to append to '.*\/logs\/refs\/.*': Not a directory/.source,
+  /Unable to create '.*\/refs\/.*\.lock': (?:Permission denied|Read-only file system)/.source,
+].join('|'), 'i');
+
+/** True for the broken-refs-namespace class that `healRefsHeadsLayout` repairs. */
+function isRefLayoutError(err: any): boolean {
+  return REF_LAYOUT_ERROR_RE.test(String(err?.message ?? ''));
+}
+
+/**
+ * Repair the mirror's `refs/heads` layout so a `digby/<x>` branch can be
+ * created. Best-effort and idempotent: a healthy mirror is left untouched
+ * (one `access` call per level) and every step is individually guarded, so a
+ * repair we cannot perform (a dir owned by another uid) degrades to the
+ * original error instead of a new one. Returns the repairs applied, for the
+ * caller's log line.
+ */
+async function healRefsHeadsLayout(mirror: string, branch: string): Promise<string[]> {
+  const healed: string[] = [];
+  const refsDir = path.join(mirror, 'refs');
+  const headsDir = path.join(refsDir, 'heads');
+
+  // (1) refs / refs/heads must exist and be writable — the "unable to create
+  // directory" shape. Re-adding the write bits is enough for the common
+  // ownership/umask drift; a dir we do not own leaves chmod a no-op and the
+  // retry surfaces git's real error.
+  for (const dir of [refsDir, headsDir]) {
+    try {
+      await fs.access(dir, fsConstants.W_OK);
+    } catch {
+      await fs.mkdir(dir, { recursive: true }).catch(() => {});
+      try {
+        await fs.chmod(dir, 0o755);
+        healed.push(`made ${path.relative(mirror, dir)} writable`);
+      } catch { /* not ours to chmod — the retry reports git's own error */ }
+    }
+  }
+
+  const segs = branch.split('/').slice(0, -1); // namespace segments: digby/session-x → ['digby']
+  if (!segs.length) return healed;            // top-level branch: no namespace dir to repair
+  const nsRel = segs.join('/');               // 'digby'
+  const nsDir = path.join(headsDir, ...segs);
+
+  // (2) A branch named exactly like the namespace (`digby`) blocks the whole
+  // `digby/` directory — the D/F conflict. It may be loose OR only in
+  // packed-refs, so probe git rather than the filesystem. Moving it aside is
+  // safe: it is a stale human/agent-created branch, and the new name is
+  // derived from it so nothing is lost. If the move FAILS the branch is still
+  // there and still holds real work — abort the heal rather than let step 3
+  // delete its loose ref (review finding B2: a concurrent `refs/heads/digby.lock`
+  // made `git branch -m` fail, and step 3 then removed the branch outright).
+  const nsExists = await git(['show-ref', '--verify', '--quiet', `refs/heads/${nsRel}`], mirror)
+    .then(() => true).catch(() => false);
+  if (nsExists) {
+    const aside = `${nsRel}-healed-${Date.now().toString(36)}`;
+    const moved = await git(['branch', '-m', nsRel, aside], mirror).then(() => true).catch(() => false);
+    if (!moved) return healed;                 // live branch we could not move — leave everything alone
+    healed.push(`moved colliding branch ${nsRel} → ${aside}`);
+  }
+
+  // (3) The namespace path itself must be a real, writable DIRECTORY: a
+  // dangling symlink (or a leftover non-ref file) is replaced, a real
+  // directory just needs its write bits.
+  let st: Awaited<ReturnType<typeof fs.lstat>> | null = null;
+  try { st = await fs.lstat(nsDir); } catch { /* absent — git creates it */ }
+  if (st) {
+    if (st.isSymbolicLink()) {
+      const targetOk = await fs.stat(nsDir).then(() => true).catch(() => false);
+      if (!targetOk) {
+        await fs.unlink(nsDir).catch(() => {});
+        await fs.mkdir(nsDir, { recursive: true }).catch(() => {});
+        healed.push(`replaced dangling symlink ${path.relative(mirror, nsDir)}`);
+      }
+    } else if (st.isFile()) {
+      // A plain FILE at the namespace path. Delete it ONLY when git says no
+      // ref lives there: a loose ref file whose branch still exists (packed
+      // stale, or step 2's rename lost a race) must never be dropped — it is
+      // the branch's only copy. Re-probe here rather than trusting step 2,
+      // since a concurrent writer can recreate the ref between the two steps.
+      const stillARef = await git(['show-ref', '--verify', '--quiet', `refs/heads/${nsRel}`], mirror)
+        .then(() => true).catch(() => false);
+      if (!stillARef) {
+        await fs.rm(nsDir, { force: true }).catch(() => {});
+        healed.push(`removed stale ref file ${path.relative(mirror, nsDir)}`);
+      }
+    } else if (st.isDirectory()) {
+      try {
+        await fs.access(nsDir, fsConstants.W_OK);
+      } catch {
+        try {
+          await fs.chmod(nsDir, 0o755);
+          healed.push(`made ${path.relative(mirror, nsDir)} writable`);
+        } catch { /* not ours to chmod */ }
+      }
+    }
+  }
+
+  // (4) The REFLOG namespace blocks the branch the same way, and git reports it
+  // with a different fatal ("unable to append to './logs/refs/heads/digby/session-…':
+  // Not a directory") — the fourth shape, found while reviewing this fix: with a
+  // reflog FILE at logs/refs/heads/digby, moving the branch aside in step 2 left
+  // the add failing for a new reason. Reflog content is diagnostic, not
+  // load-bearing, so it is RENAMED (never deleted) — same principle as step 2.
+  const nsLog = path.join(mirror, 'logs', 'refs', 'heads', ...segs);
+  let logSt: Awaited<ReturnType<typeof fs.lstat>> | null = null;
+  try { logSt = await fs.lstat(nsLog); } catch { /* absent — fine */ }
+  if (logSt && !logSt.isDirectory()) {
+    const asideLog = `${nsLog}-healed-${Date.now().toString(36)}`;
+    const renamed = await fs.rename(nsLog, asideLog).then(() => true).catch(() => false);
+    if (renamed) healed.push(`moved reflog file ${path.relative(mirror, nsLog)} aside`);
+  }
+
+  return healed;
+}
+
 /**
  * `git worktree add` under the cross-process project lock, with a bounded
  * retry on git's transient config-lock class. `freshBranch` names the branch a
@@ -653,11 +798,34 @@ async function addWorktreeSerialized(
   args: string[],
   freshBranch?: string,
 ): Promise<void> {
+  // One ref-layout repair per call (ticket 42d94f76): a broken `refs/heads/digby`
+  // namespace is a PERSISTENT condition, so a retry loop would spin on it — heal
+  // once, then let a second failure surface git's real error.
+  let refHealAttempted = false;
   for (let attempt = 1; ; attempt++) {
     try {
       await withProjectLock(projectId, () => git(args, mirror, 180_000));
       return;
     } catch (err: any) {
+      if (!refHealAttempted && freshBranch && isRefLayoutError(err)) {
+        refHealAttempted = true;
+        // Take the SAME cross-process project lock the add itself takes: the
+        // heal runs `git show-ref` / `git branch -m` and renames paths inside
+        // the shared mirror, which is exactly what this lock serializes across
+        // web + worker + blue/green (review finding B3). A lock we cannot take
+        // degrades to the original error, not a new one.
+        const healed = await withProjectLock(projectId, () => healRefsHeadsLayout(mirror, freshBranch))
+          .catch(() => [] as string[]);
+        if (healed.length) {
+          logger.warn(
+            `coding workspace: repaired a broken refs/heads layout in the mirror for ${projectId} (${healed.join('; ')}) — retrying the worktree add for ${freshBranch} (ticket 42d94f76)`,
+          );
+          await fs.rm(wt, { recursive: true, force: true }).catch(() => {});
+          await git(['worktree', 'prune'], mirror).catch(() => {});
+          continue;
+        }
+        // Nothing repairable: fall through and surface git's own error verbatim.
+      }
       if (attempt >= WORKTREE_ADD_LOCK_ATTEMPTS || !isGitConfigLockError(err)) throw err;
       logger.warn(
         `coding workspace: worktree add hit a git config lock on ${projectId} (attempt ${attempt}/${WORKTREE_ADD_LOCK_ATTEMPTS}) — clearing this attempt's partial state, retrying in ${WORKTREE_ADD_LOCK_RETRY_MS}ms`,
@@ -957,12 +1125,43 @@ const SNAPSHOT_UNSTABLE_RETRY_DELAY_MS = 750;
  * (a training run / test emitting output mid-checkpoint). Named so the warn
  * line and the loop metric say what happened instead of "Command failed".
  */
-export type SnapshotAddErrorClass = 'timeout' | 'unstable' | 'embedded' | 'killed' | 'other';
+export type SnapshotAddErrorClass = 'timeout' | 'unstable' | 'embedded' | 'killed' | 'corrupt' | 'other';
+
+/**
+ * OBJECT-STORE CORRUPTION in the SHARED bare mirror (log-signal family
+ * 598c6299, member e9ae270f, 2026-11-13). The snapshot's `git stash create`
+ * died 26 times over 3 worker-boot episodes with:
+ *
+ *   error: object file …/repos/<projectId>.git/objects/ad/af8cec82… is empty
+ *   fatal: … is not a valid object  (exit code=128, signal=none)
+ *
+ * A ZERO-BYTE loose object (17 of them live on the shared volume: two
+ * concurrent writers over one mirror, or a git killed mid-write) is
+ * unrecoverable garbage — git can never read it and every later traversal
+ * that touches it aborts. Because the mirror is the COMMON object store for
+ * every worktree of that project, this silently kills the checkpoint loop for
+ * ALL its lanes at once, and the lane keeps its previous snapshot with no
+ * warn that says why.
+ *
+ * The classifier is what makes that diagnosable: before this class existed
+ * every such row landed in 'other' and the only text a reader got was "Command
+ * failed: git stash create error: …" — the corruption was named in the payload
+ * but never in the class/meta, so the loop metric could not count it and the
+ * log-signal sweep filed it as an unclassified internal fault.
+ *
+ * Matching is deliberately on git's OWN corruption vocabulary only — never a
+ * bare 'error'/'fatal', which every other snapshot failure carries too.
+ */
+const GIT_OBJECT_CORRUPTION_RE = /object file .* is (?:empty|corrupt)|is not a valid object|unable to read (?:tree|sha1 file|commit|tag)|(?:loose )?object .* is corrupt|bad object named|packfile .* (?:is corrupt|does not match index)/i;
+
 export function classifySnapshotAddError(err: any): SnapshotAddErrorClass {
   const text = `${err?.stderr ?? ''}\n${err?.message ?? ''}`;
   if (err?.killed === true || err?.signal === 'SIGTERM' || /\btimed? ?out\b/i.test(text)) return 'timeout';
   if (/confused by unstable object source data/i.test(text)) return 'unstable';
   if (/does not have a commit checked out/.test(text)) return 'embedded';
+  // Before the signal check: corruption is the CAUSE even when a kill produced
+  // it, and the class a reader needs is the one naming the broken store.
+  if (GIT_OBJECT_CORRUPTION_RE.test(text)) return 'corrupt';
   // Loop #16: "Command failed: git add -A -- ." with EMPTY stderr and no
   // timeout is git dying to an external signal (SIGKILL — the worker box's
   // OOM killer while hashing a big tree; e083ff2e 3× on 2026-09-21 07:49–07:57Z).
@@ -1114,7 +1313,15 @@ async function snapshotWorktreeGitStateUncoalesced(wt: string, sessionId: string
         ? 'files were still being written while git hashed them (retried once with --ignore-errors)'
         : cls === 'killed'
           ? `git was killed by ${err?.signal} while staging (memory pressure on the worker box — retried once after ${SNAPSHOT_KILLED_RETRY_DELAY_MS} ms; the lane keeps its previous snapshot)`
-          : `${String(err?.message ?? err).replace(/\s+/g, ' ').slice(0, 300)} (${describeExecFailure(err)})`;
+          : cls === 'corrupt'
+            // e9ae270f: name the CAUSE and the blast radius. The broken object is
+            // in the project's SHARED bare mirror, so every worktree of that
+            // project loses its checkpoint, not just this lane — and a retry can
+            // never help, because the object will still be empty. The mirror is
+            // re-cloned from origin on the next provision/repair, so the lane
+            // keeping its previous snapshot is the correct degrade.
+            ? `the project's shared bare mirror has a corrupt/empty git object (${String(err?.message ?? err).replace(/\s+/g, ' ').slice(0, 200)}) — every worktree of this project loses its checkpoint until the mirror is re-cloned from origin (the lane keeps its previous snapshot)`
+            : `${String(err?.message ?? err).replace(/\s+/g, ' ').slice(0, 300)} (${describeExecFailure(err)})`;
     logger.warn(`coding workspace: worktree snapshot failed for ${sessionId} [${cls}]: ${why}`);
     void import('../platform/loop-metrics.service')
       .then((m) => m.recordLoopMetric({ kind: m.LOOP_METRIC_KINDS.WORKTREE_SNAPSHOT_FAILED, sessionId, meta: { class: cls, code: err?.code ?? null, signal: err?.signal ?? null } }))

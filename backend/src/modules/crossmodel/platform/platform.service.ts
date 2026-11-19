@@ -77,6 +77,11 @@ import { isWriterRole, spawnAccessRefusal, spawnMemberAccessDisabled } from './s
 import { stampDisplayParent } from './display-parent';
 import { redactGuardChromeMessage } from '../guard-chrome-redact';
 import { sessionBranchName } from '../coding/workspace.service';
+// Ticket 42d94f76 (b): git's `fatal:` line must lead the surfaced reason.
+// Imported from the LEAF module (not workspace.service) because suites that
+// partially `jest.mock('../coding/workspace.service')` would otherwise see it
+// as undefined on the provisioning-failure path and crash (review finding B1).
+import { leadWithGitCause } from '../coding/git-error-cause';
 import {
   createSchedule,
   listSchedulesForUser,
@@ -563,6 +568,34 @@ export async function getChatStatus(opts: { userId: string; chatId: string }) {
       spend24h = { chatUsd: sp.chatUsd, projectUsd: sp.projectUsd };
     } catch { spend24h = null; }
   }
+
+  // NEVER-CLAIMED LANE STATE (ticket 147b0052, ask b): `running:true` cannot tell
+  // a live agent from a row that no worker ever picked up — the sighting lane
+  // read running:true for 2 h 11 min with chatUsd 0.00 while three supervisor
+  // steers queued behind it. Surface the age so a supervisor can distinguish
+  // "the agent is thinking" from "queued, never claimed" without receipts.
+  // Best-effort: a lookup hiccup never breaks the status read (field stays null).
+  let unclaimed: { runId: string; queuedMs: number; since: string | null; stale: boolean } | null = null;
+  if (running) {
+    try {
+      const active = await (prisma as any).agentRun.findFirst({
+        where: { sessionId: chatId, status: 'queued' },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, startedAt: true, createdAt: true },
+      });
+      const { isUnclaimedQueued, queuedUnclaimedMs, NEVER_CLAIMED_MIN_MS } = await import('../coding/orphan-stop');
+      const ms = isUnclaimedQueued(active) ? queuedUnclaimedMs(active) : null;
+      if (active && ms !== null) {
+        unclaimed = {
+          runId: active.id,
+          queuedMs: ms,
+          since: active.createdAt ? new Date(active.createdAt).toISOString() : null,
+          stale: ms >= NEVER_CLAIMED_MIN_MS,
+        };
+      }
+    } catch { /* visibility must never break the status read */ }
+  }
+
   return {
     id: chat.id,
     title: chat.title,
@@ -576,6 +609,10 @@ export async function getChatStatus(opts: { userId: string; chatId: string }) {
     // Queue depth (F3): total pending + the user-typed subset. A user row
     // queued means the chat is NOT honestly "idle" even when running=false.
     queued: { count: queuedCount, userCount: queuedUserCount },
+    // ticket 147b0052 (ask b): a distinct state for "queued, never claimed" so
+    // `running:true` can no longer read as "the agent is thinking". Null unless
+    // the active row is a queued row no worker ever picked up.
+    unclaimed,
     attention: {
       awaitingInput: attention.approvals.length > 0 || attention.questions.length > 0,
       pendingApprovals: attention.approvals,
@@ -3603,7 +3640,11 @@ async function provisionWorktree(
     // failure must never reach the user as a bare/misleading "Project not
     // found" (prod session 7d4360ff-…, 2026-08-16: zero-commit repo, git died
     // on "invalid reference: HEAD", UI reported the project missing).
-    const reason = String(err.message || 'unknown error').slice(0, 440);
+    //
+    // Ticket 42d94f76 (b): a git failure's `fatal:` line is the LAST line of
+    // execFile's message, so a front slice kept only progress chatter ("Preparing
+    // worktree (new br…") and dropped the cause. Lead with the cause, then cap.
+    const reason = leadWithGitCause(String(err.message || 'unknown error')).slice(0, 440);
     await updateSessionState(sessionId, { status: 'error', errorMessage: `${PROVISIONING_FAILED_PREFIX}: ${reason}` }).catch(() => {});
   }
 }

@@ -20,6 +20,9 @@ jest.mock('./memory/user-facts.service', () => ({ syncUserFactRows: jest.fn(), d
 jest.mock('./platform/pending-confirmations', () => ({ getActivePendingForSession: jest.fn(() => null) }));
 const mockRecordMemoryMutation = jest.fn();
 jest.mock('./memory/memory-audit', () => ({
+  // b7e30c3a + d596f206: the real predicate is a pure leg check — a stand-in
+  // keeps these suites off the real module's import graph.
+  noExtractionLegServed: (m: any) => !m?.leg,
   recordMemoryMutation: (...a: any[]) => mockRecordMemoryMutation(...a),
   countVisibleFacts: (facts: Record<string, unknown>) => Object.keys(facts || {}).filter((k) => !k.startsWith('__')).length,
 }));

@@ -92,9 +92,15 @@ const mockLoadDurable: jest.Mock = jest.fn(async () => null);
 // whose lease has lapsed, instead of promising a cancel poll no executor runs.
 const mockIsStopOrphan: jest.Mock = jest.fn(() => false);
 const mockFinalizeOrphan: jest.Mock = jest.fn(async () => ({ finalized: true }));
+// ticket 147b0052: a `queued` row no worker ever claimed has no executor either,
+// so the Stop button cancels it directly under a status:'queued' guard.
+const mockIsUnclaimedQueued: jest.Mock = jest.fn(() => false);
+const mockFinalizeUnclaimed: jest.Mock = jest.fn(async () => ({ finalized: true, cancelKeyNeeded: false }));
 jest.mock('./orphan-stop', () => ({
   isStopOrphan: (...a: any[]) => mockIsStopOrphan(...a),
   finalizeStoppedOrphan: (...a: any[]) => mockFinalizeOrphan(...a),
+  isUnclaimedQueued: (...a: any[]) => mockIsUnclaimedQueued(...a),
+  finalizeUnclaimedStop: (...a: any[]) => mockFinalizeUnclaimed(...a),
 }));
 const mockMarkDurable: jest.Mock = jest.fn(async () => {});
 const mockCurrentIdForFp: jest.Mock = jest.fn(async () => null);
@@ -1117,6 +1123,44 @@ describe('stopRun', () => {
     expect(res.body).toEqual({ success: true, data: { stopping: true, finalized: true } });
     // Leaving the key behind would only kill the session's NEXT legitimate run.
     expect(mockRequestCancel).not.toHaveBeenCalled();
+  });
+
+  /* ── ticket 147b0052: the Stop button on a row NO WORKER EVER CLAIMED ──── */
+  it('a never-claimed queued row is FINALIZED directly — no cancel key, no promise nobody keeps', async () => {
+    // The sighting: a queued row with 0 attempts sat 2 h 11 min while two
+    // {stopping:true} answers promised a poll no executor was running.
+    mockGetActiveRun.mockResolvedValue({ id: 'r1', status: 'queued', startedAt: null, attempts: 0, createdAt: new Date(Date.now() - 131 * 60_000) });
+    mockIsUnclaimedQueued.mockReturnValueOnce(true);
+    mockFinalizeUnclaimed.mockResolvedValueOnce({ finalized: true, queuedMs: 131 * 60_000, cancelKeyNeeded: false });
+    const res = mkRes();
+    await controller.stopRun(mkReq(), res);
+    expect(mockFinalizeUnclaimed).toHaveBeenCalledWith('s1', 'r1', { seam: 'stop' });
+    expect(res.body).toEqual({ success: true, data: { stopping: true, finalized: true } });
+    // A surviving key would cancel the session's NEXT legitimate run at claim.
+    expect(mockRequestCancel).not.toHaveBeenCalled();
+  });
+
+  it('a never-claimed row whose direct write FAILS → 500 with the reason (never a false stopping:true)', async () => {
+    mockGetActiveRun.mockResolvedValue({ id: 'r1', status: 'queued', startedAt: null, attempts: 0 });
+    mockIsUnclaimedQueued.mockReturnValueOnce(true);
+    mockFinalizeUnclaimed.mockResolvedValueOnce({ finalized: false, error: 'connection reset' });
+    const res = mkRes();
+    await controller.stopRun(mkReq(), res);
+    expect(res.statusCode).toBe(500);
+    expect(res.body.error).toContain('connection reset');
+    expect(mockRequestCancel).not.toHaveBeenCalled();
+  });
+
+  it('a worker CLAIMED the never-claimed row mid-write → falls through to the cooperative key', async () => {
+    // The guarded update matched 0 rows: a live executor owns it now, so the
+    // cancel key finally HAS a consumer and is the correct mechanism.
+    mockGetActiveRun.mockResolvedValue({ id: 'r1', status: 'queued', startedAt: null, attempts: 0 });
+    mockIsUnclaimedQueued.mockReturnValueOnce(true);
+    mockFinalizeUnclaimed.mockResolvedValueOnce({ finalized: false, cancelKeyNeeded: true });
+    const res = mkRes();
+    await controller.stopRun(mkReq(), res);
+    expect(mockRequestCancel).toHaveBeenCalledWith('s1');
+    expect(res.body).toEqual({ success: true, data: { stopping: true } });
   });
 
   it('an orphan whose direct write FAILS → 500 with the reason (never a false stopping:true)', async () => {

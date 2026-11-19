@@ -47,6 +47,7 @@ import { LOOP_METRIC_KINDS, queryLoopMetrics, queryLoopMetricOutcomes, queryLoop
 import { fleetEventKpis } from '../platform/fleet-event-rollup.service';
 import { latestBoxHealthRows, latestBoxHealthRowsWithHistory, type BoxShaTransition, type BoxShaState, BOX_SHA_FLAP_WINDOW_MS, fetchDeployRunsWithStatus, fetchMainHead, fetchRepoActionRuns, fetchRepoHead, fetchCompareFiles, isGithubRepoSlug, DEPLOY_REPO, BOX_HEALTH_STALE_MS, type BoxHealthRow, type BackupState, backupProducerHosts, BACKUP_STALE_H, deployWatchBlindReason, infraWatchBlindAlarmDisabled, readDeployWatchBlindState, type DeployWatchBlindState, type WorkflowRunsFetch, servingBuild, type ServingBuild } from './infra-watch.service';
 import { workedAlone } from '../coding/tool-profile';
+import { isWorkerDeployInput } from './deploy-inputs';
 import type { DeployHealth } from './deploy-health';
 
 export const TELEMETRY_VIEWS = ['boxes', 'deploy', 'metrics', 'kinds', 'cards', 'collab', 'fleetEvents', 'errors', 'jobHealth', 'costs', 'overview', 'pulse', 'log', 'digests'] as const;
@@ -767,22 +768,10 @@ export function classifyWorkerLag(files: Array<{ filename: string }> | null | un
   if (!files) return { kind: 'unknown', changed: [], reason: 'compare unavailable — classify by hand: git diff --name-only <box-sha>..main, then apply the worker-input rules from deploy-coding-worker.sh (backend/ minus *.test.ts/*.md/tests//dist//.env, plus docker-compose.app.yml)' };
   const changed = files.map((f) => f.filename);
   if (!changed.length) return { kind: 'expected', changed, reason: 'no changed files at all' };
-  // Mirrors the deploy script's HASH find(1) exactly — keep in sync with
-  // scripts/deploy/deploy-coding-worker.sh (the "Input hash" block).
-  const isWorkerInput = (path: string): boolean => {
-    if (!path.startsWith('backend/')) {
-      // Only the compose file matters beyond backend/ (env overrides/secrets
-      // are box-local files, never in a compare).
-      return path === 'docker-compose.app.yml';
-    }
-    const rest = path.slice('backend/'.length);
-    if (rest.startsWith('node_modules/') || rest.startsWith('dist/') || rest.startsWith('coverage/') || rest.startsWith('tests/') || rest.startsWith('.vscode/') || rest.startsWith('.idea/')) return false;
-    const name = rest.split('/').pop() ?? rest;
-    if (name === '.env' || name.startsWith('.env.') || name === '.gitignore') return false;
-    if (name.endsWith('.test.ts') || name.endsWith('.md') || name.endsWith('.log')) return false;
-    return true;
-  };
-  const inputs = changed.filter(isWorkerInput);
+  // The worker-input rule lives in the deploy-inputs leaf (ticket a36d6cb2):
+  // the ticket close gate asks the same question about the same paths, so one
+  // definition serves both and they cannot drift.
+  const inputs = changed.filter(isWorkerDeployInput);
   if (!inputs.length) {
     const classes: Array<[RegExp, string]> = [
       [/^backend\//, 'a backend test-only or docs-only wave'],

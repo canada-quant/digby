@@ -22,7 +22,7 @@
  */
 
 import prisma from '../../../config/database';
-import { recordExtractionOutcome, parseModelJson, extractionDetailOf } from '../memory/memory-audit';
+import { recordExtractionOutcome, parseModelJson, extractionDetailOf, noExtractionLegServed } from '../memory/memory-audit';
 import { storeGet, storePut } from '../memory/context-store';
 import { utilityChat } from '../../../utils/utility-llm';
 import logger from '../../../utils/logger';
@@ -786,7 +786,8 @@ Keep commands + notes deduped, most useful first, max 12 each, each entry under 
   if (skipLeg) {
     labelCodingMemoryFold(gateP, 'project', 'skipped', input.sessionId);
   } else if (!parsedFold) {
-    recordExtractionOutcome({ userId: input.projectId, source: 'coding_project_fold', outcome: raw.trim() ? 'parse_error' : 'empty', ms: Date.now() - foldStartedAt, budgetTokens: foldBudget, detail: extractionDetailOf(raw), ...foldMeta });
+    const foldOutcome = raw.trim() ? 'parse_error' : 'empty';
+    recordExtractionOutcome({ userId: input.projectId, source: 'coding_project_fold', outcome: foldOutcome, ms: Date.now() - foldStartedAt, budgetTokens: foldBudget, detail: extractionDetailOf(raw), ...(foldOutcome === 'empty' && noExtractionLegServed(foldMeta) ? { noLegServed: true } : {}), ...foldMeta });
   } else {
     // A healthy fold is no longer silent (absence of a parse_error row was
     // the exact shape that hid the dream breakage for two nights).
@@ -944,7 +945,7 @@ Add a command only when this exchange showed it working. Keep every item under 2
     onMeta: (m) => { foldMeta = { leg: m.leg, finishReason: m.finishReason }; },
   });
   const outcome = (o: 'changed' | 'noop' | 'parse_error' | 'empty', detail?: string) =>
-    recordExtractionOutcome({ userId: input.projectId, source: 'coding_project_fold', outcome: o, ms: Date.now() - foldStartedAt, budgetTokens: foldBudget, ...(detail ? { detail } : {}), ...foldMeta });
+    recordExtractionOutcome({ userId: input.projectId, source: 'coding_project_fold', outcome: o, ms: Date.now() - foldStartedAt, budgetTokens: foldBudget, ...(detail ? { detail } : {}), ...(o === 'empty' && noExtractionLegServed(foldMeta) ? { noLegServed: true } : {}), ...foldMeta });
   const parsed = parseStateOps(raw, spec);
   /** N3 label input: the doc as actually stored by this fold (null = nothing written). */
   let projectStored: ProjectCodingMemory | null = null;

@@ -76,7 +76,11 @@ describe('081d035d — utilityChat utility-override failure falls back to the bu
   const src = read('utils/utility-llm.ts');
 
   it('the emit site is the override-leg warn, stamped source utility-override', () => {
-    expect(src).toContain('utilityChat: utility role override failed (${status || msg}) — falling back to the built-in chain');
+    // Ticket 539582f9 (2026-11-12): the tail is now the TRUTH about which leg
+    // serves — the configured arm still says "falling back to the built-in
+    // chain", the KEYLESS arm says there is no chain. The class token and the
+    // source stamp (what the sweep matches on) are unchanged.
+    expect(src).toContain('utilityChat: utility role override failed (${status || msg}) — ${utilityBuiltInChainConfigured() ? \'falling back to the built-in chain\'');
     expect(src).toContain("source: 'utility-override'");
   });
 

@@ -54,6 +54,7 @@ import logger from '../../../utils/logger';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import { repoTargetAllowed } from '../platform/instance-targets';
 import { classifyGithubError, isExplicitStop, noteHarnessRedWake } from './ci-watch.service';
+import { classifyHeadCi } from './head-ci-verdict';
 import type { GithubApi, GateFailure, GatePass, MergeGate, SelfMergePolicy } from './self-merge.service';
 import {
   MERGE_INTENT_NS, MERGE_INTENT_LIST_CAP, MERGE_INTENT_MAX_OPEN_PER_CHAT, MERGE_INTENT_MAX_PER_PASS,
@@ -382,8 +383,6 @@ async function afterMergeDefault(rec: MergeIntentRecord, api: GithubApi, confirm
 const SUMMARY_MAX = 200;
 /** After an update-branch request, a head still BEHIND is waited on (not re-gated / re-requested) this long. */
 export const UPDATE_BRANCH_SETTLE_MS = 10 * 60 * 1000;
-/** A finished check-run with any other conclusion is RED (the G2 gate's own rule). */
-const CI_OK_CONCLUSIONS = ['success', 'neutral', 'skipped'];
 const RED_CI_FIX = 'read the failing checks, fix, push to the PR branch, and retry once CI is green';
 
 /** Compose the ≤200-char cron_jobs.lastStatus line. Pure. */
@@ -619,23 +618,40 @@ async function runMergeIntentPass(
       // lane's next plain push rejected) — even while other checks still run
       // (G2's rule for a finished check; ci-watch would route it within its
       // 20-min settle). Anything else still running is a wait.
+      //
+      // TICKET 9fd8e492 (2026-11-13): the classification is the SAME pure leaf
+      // the gate uses (head-ci-verdict.ts), never local arithmetic. The old
+      // `redRuns` filter counted EVERY completed non-OK check run as CI evidence
+      // — including the maintainer gate's own `maintainer · exact-head
+      // attestation` and `gate` job. Measured on PR #14 head 65575632: four CI
+      // checks success, the only failure an attestation block whose sole reason
+      // was `attestation_missing_for_head` — and this branch handed the lane
+      // "CI is RED on the head sha" (row 10:45:34Z), sending it to look for a
+      // code defect in a head that was never broken.
       const runs = (await api.get(`https://api.github.com/repos/${rec.owner}/${rec.repo}/commits/${rec.headSha}/check-runs?per_page=50`)).data ?? {};
       const checkRuns: any[] = Array.isArray(runs?.check_runs) ? runs.check_runs : [];
       const headRef = pr?.head?.ref ? String(pr.head.ref) : null;
-      const redRuns = checkRuns.filter((r) => r?.status === 'completed' && !CI_OK_CONCLUSIONS.includes(String(r?.conclusion)));
-      if (redRuns.length) {
+      // No statusCount: this cheap pre-check does not read the legacy endpoint,
+      // so no legacy status may decide anything here (the full gates do).
+      const pre = classifyHeadCi({ checkRuns });
+      if (pre.verdict === 'red' && pre.kind === 'ci') {
         await blocked(rec, {
-          outcome: 'blocked', gate: 'ci', cause: 'CI is RED on the head sha',
-          evidence: redRuns.map((r) => `${r?.name ?? 'check'}: ${r?.status}/${r?.conclusion ?? '-'}${r?.html_url ? ` ${r.html_url}` : ''}`).join('\n'),
+          outcome: 'blocked', gate: 'ci', cause: pre.cause,
+          evidence: pre.detail.join('\n'),
           fix: RED_CI_FIX,
         }, { branch: headRef });
         continue;
       }
-      if (checkRuns.some((r) => r?.status !== 'completed')) {
+      if (pre.verdict === 'waiting') {
         // CI is moving: the full-gate backoff and the dispatch-gap count start over.
-        await wait(rec, { waitKind: 'ci_pending', lastGate: 'ci', lastCause: `CI still running on the head (${checkRuns.filter((r) => r?.status !== 'completed').length} check(s))`, gateTransients: 0, dispatchGapPasses: 0 });
+        await wait(rec, { waitKind: 'ci_pending', lastGate: 'ci', lastCause: pre.cause.slice(0, 200), gateTransients: 0, dispatchGapPasses: 0 });
         continue;
       }
+      // A `red` whose kind is 'gate' is the GATE's own opinion, not a failing CI
+      // check: it must NOT short-circuit here. Fall through to the full gate
+      // engine, which owns that verdict — it re-reads the reasons on this exact
+      // head, may find the gate healed, and otherwise reports the REAL reason
+      // (attestation / pending required check) instead of a CI failure.
 
       // (4b) BEHIND (r3 interactions fix): the gates' update-branch rewrites the
       // PR branch, so it is allowed only on a head cleared here — no legacy

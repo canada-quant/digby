@@ -47,6 +47,78 @@ if [ -d "$DEPLOY_STATE" ]; then
   chown nodejs:nodejs "$DEPLOY_STATE" 2>/dev/null || true
 fi
 chown nodejs:nodejs "$WORKSPACE" "$ENVROOT" 2>/dev/null || true
+
+# Provisioning-critical paths (ticket 9f31aa75, 2026-11-12). The non-recursive
+# chown above covers only the ROOT inode, and the deep walk below is gated by a
+# 60-minute freshness marker — so between walks, `repos/` and `worktrees/` and
+# each mirror's control files had NO synchronous repair at all. Whenever
+# something root-owned re-created them (Docker materialises `volume-subpath`
+# directories as root; a root-run runner container can too), EVERY session on
+# the project died at provisioning for up to an hour — the marker-gated walk
+# that would have healed it is only ever EVALUATED at boot, so a boot landing
+# <60min after another container's walk skipped the repair and the drift
+# persisted until the next deploy. Prod 2026-11-12: 5 identical failures
+# 00:19→05:28Z, "could not lock config file config: Permission denied" on
+# `git remote set-url` and "could not create leading directories of
+# …/worktrees/<sid>/.git: Permission denied" on `git worktree add`.
+# Repair them on EVERY boot, synchronously, but keep it BOUNDED (a handful of
+# control entries per mirror): the bulk `objects/` fanout is pruned and left to
+# the background walk, so this stays instant even on a multi-GB volume.
+# Both workspace layouts are covered: legacy `<root>/{repos,worktrees}` and the
+# per-user subtree `<root>/<key>/{repos,worktrees}`.
+# (a) the two container dirs + their DIRECT children (the per-session worktree
+#     root, the per-project mirror): one chown per session/project, never a
+#     walk into the trees themselves.
+for d in repos worktrees; do
+  for base in "$WORKSPACE/$d" "$WORKSPACE"/*/"$d"; do
+    [ -d "$base" ] || continue
+    chown -h nodejs:nodejs "$base" 2>/dev/null || true
+    find "$base" -mindepth 1 -maxdepth 1 -exec chown -h nodejs:nodejs {} + 2>/dev/null || true
+  done
+done
+# (a2) the per-user subtree ROOT itself, and the per-session HOME dirs.
+# `.sandbox-home/<sid>` is ALSO a `volume-subpath` mount (container.service
+# mounts it as the session's durable HOME), so it is root-materialised by the
+# same Docker mechanism — a root-owned per-session HOME breaks the runner's
+# writes just as a root-owned worktree does. Only the immediate `.sandbox-home`
+# dir is a child of `worktrees/`; the per-session dirs inside it are not, so
+# they need this pass. Both layouts: legacy `<root>/worktrees/.sandbox-home`
+# and per-user `<root>/<key>/.sandbox-home` (workspace-layout.ts:303).
+for base in "$WORKSPACE"/*/; do
+  [ -d "$base" ] || continue
+  chown -h nodejs:nodejs "$base" 2>/dev/null || true
+done
+for h in "$WORKSPACE/worktrees/.sandbox-home" "$WORKSPACE"/*/.sandbox-home; do
+  [ -d "$h" ] || continue
+  chown -h nodejs:nodejs "$h" 2>/dev/null || true
+  find "$h" -mindepth 1 -maxdepth 1 -exec chown -h nodejs:nodejs {} + 2>/dev/null || true
+done
+# (b) each bare mirror's control surface: its top-level entries (config, HEAD,
+#     packed-refs, refs/, objects/, …) plus the small trees git must lock or
+#     write — refs/, logs/, info/, hooks/ and the mirror's own worktrees/
+#     control dir. `maxdepth 1` on objects/ chowns the INODE ONLY (so git can
+#     create loose objects) and never descends its fanout: that is the one
+#     unbounded subtree, left to the background walk. ~125 entries per mirror
+#     measured on prod (2026-11-12), i.e. milliseconds.
+# NOTE: plain globs, not `find -exec sh -c '…{} +…' sh {} +`. The `+` form
+# accepts exactly ONE `{}` in the whole argv, so a nested inner `-exec … {} +`
+# inside the script string makes the OUTER find abort with "Only one instance
+# of {} is supported with -exec ... +" — and under `|| true` that abort is
+# SILENT: the repair would do nothing at all. (Cost measured on the affected
+# volume 2026-11-12: 131 entries, 12 ms for this whole block.)
+for mbase in "$WORKSPACE/repos" "$WORKSPACE"/*/repos; do
+  [ -d "$mbase" ] || continue
+  for m in "$mbase"/*.git; do
+    [ -d "$m" ] || continue
+    chown -h nodejs:nodejs "$m" 2>/dev/null || true
+    find "$m" -mindepth 1 -maxdepth 1 -exec chown -h nodejs:nodejs {} + 2>/dev/null || true
+    for c in refs logs info hooks worktrees objects/pack objects/info; do
+      [ -d "$m/$c" ] || continue
+      find "$m/$c" -exec chown -h nodejs:nodejs {} + 2>/dev/null || true
+    done
+  done
+done
+
 REPAIR_MARKER="$ENVROOT/.ownership-repair-at"
 REPAIR_LOCK="$ENVROOT/.ownership-repair.lock"
 if [ -z "$(find "$REPAIR_MARKER" -mmin -60 2>/dev/null)" ]; then

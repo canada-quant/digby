@@ -26,6 +26,9 @@ jest.mock('../platform/loop-metrics.service', () => ({
 }));
 const mockRecordExtractionOutcome: jest.Mock = jest.fn();
 jest.mock('../memory/memory-audit', () => ({
+  // b7e30c3a + d596f206: the real predicate is a pure leg check — a stand-in
+  // keeps these suites off the real module's import graph.
+  noExtractionLegServed: (m: any) => !m?.leg,
   recordExtractionOutcome: (...a: any[]) => mockRecordExtractionOutcome(...a),
   // 2026-09-23: the fold/dream outcome rows keep head+tail of the raw answer via this pure helper.
   extractionDetailOf: (raw: unknown) => String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 240),

@@ -108,6 +108,19 @@ jest.mock('./self-merge.service', () => ({
   classifyMergeWait: (input: any) => input?.failure?.transient
     ?? (Number(input?.apiStatus) >= 500 ? 'server_5xx' : input?.apiStatus === 405 && /in progress|base branch was modified/i.test(String(input?.apiMessage ?? '')) ? 'merge_in_progress' : null),
   mergeWaitOnceMs: (p50: number | null, kind: string) => (kind === 'ci_pending' ? (p50 ? 2 * p50 : 7) : 3),
+  // TICKET 9fd8e492: the wait is PLANNED from the observed CI p50 — mirrored
+  // here (the real planner is pinned in self-merge.service.test.ts) so the tool
+  // path stays observable. The `ci_pending` duration keeps mergeWaitOnceMs's
+  // arithmetic verbatim (2 × p50, or the default when the repo has no history);
+  // what the planner ADDS is the refusal: a p50 ABOVE the single-wait ceiling
+  // cannot reach a verdict, so it skips the sleep entirely and hands the wait to
+  // the merge intent (which re-arms on CI completion).
+  planMergeWait: (p50: number | null, kind: string, maxMs: number = 600_000) => {
+    if (kind !== 'ci_pending') return { p50Ms: 0, waitMs: 3, worthWaiting: true, why: 'api class' };
+    const use = p50 && p50 > 0 ? p50 : null;
+    if (use && use > maxMs) return { p50Ms: use, waitMs: 0, worthWaiting: false, why: 'ci outlasts the wait ceiling' };
+    return { p50Ms: use ?? 0, waitMs: use ? 2 * use : 7, worthWaiting: true, why: 'fits' };
+  },
   repoCiP50Ms: (...a: any[]) => mockRepoCiP50Ms(...a),
   tryAcquireMergeWaitSlot: () => mockAcquireWaitSlot(),
   releaseMergeWaitSlot: (...a: any[]) => mockReleaseWaitSlot(...a),

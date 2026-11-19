@@ -122,7 +122,28 @@ export function extractionDetailOf(raw: unknown, n = 110): string {
  */
 export const EXTRACTION_DETAIL_MAX_CHARS = 260;
 
-export function recordExtractionOutcome(ev: { userId: string; source: MemoryMutationSource; outcome: MemoryExtractionOutcome; ms: number; chatId?: string | null; detail?: string; budgetTokens?: number; leg?: string; finishReason?: string; throttledSkips?: number; clampedFields?: string[] }): void {
+/**
+ * Did the utility layer serve NOTHING for this extraction call?
+ *
+ * `utilityChat` fires its `onMeta` hook ONLY on the success return of each leg
+ * (override / deepseek / dashscope), so a caller's captured `leg` is set IFF
+ * some leg actually produced content. An `empty` outcome with no leg therefore
+ * means the call never got an answer at all — the utility seat was unreachable,
+ * latched, or (on a keyless instance) the only serving leg — NOT that the
+ * extractor saw a valid-but-blank model answer. A blank answer from a HEALTHY
+ * leg keeps `leg` set (whitespace is truthy at the leg, empty after trim) and
+ * still warns, which is the case an operator genuinely wants to see.
+ *
+ * Log-signal tickets b7e30c3a (project) + d596f206 (coding_project_fold): both
+ * variants were this shape, and the elapsed time proved it — ~45 000 ms = the
+ * caller's whole budget burned on the single keyless leg, ~1 ms = the override
+ * was already latched so the call fast-failed having attempted nothing.
+ */
+export function noExtractionLegServed(meta: { leg?: string; finishReason?: string } | null | undefined): boolean {
+  return !meta?.leg;
+}
+
+export function recordExtractionOutcome(ev: { userId: string; source: MemoryMutationSource; outcome: MemoryExtractionOutcome; ms: number; chatId?: string | null; detail?: string; budgetTokens?: number; leg?: string; finishReason?: string; throttledSkips?: number; clampedFields?: string[]; noLegServed?: boolean }): void {
   try {
     recordLoopMetric({
       kind: LOOP_METRIC_KINDS.MEMORY_EXTRACTION,
@@ -138,11 +159,27 @@ export function recordExtractionOutcome(ev: { userId: string; source: MemoryMuta
       // throttledSkips / clampedFields (2026-10-20, profile leg — memory/profile-guard.ts): the turns the
       // per-user throttle skipped since the previous profile call, and the STORED-profile fields that
       // were over the caps (healed by this call). Absent when zero / none.
-      meta: { userId: ev.userId, source: ev.source, outcome: ev.outcome, ...(ev.leg ? { leg: ev.leg } : {}), ...(ev.finishReason ? { finishReason: ev.finishReason } : {}), ...(typeof ev.budgetTokens === 'number' && Number.isFinite(ev.budgetTokens) ? { budgetTokens: ev.budgetTokens } : {}), ...(typeof ev.throttledSkips === 'number' && ev.throttledSkips > 0 ? { throttledSkips: ev.throttledSkips } : {}), ...(ev.clampedFields?.length ? { clampedFields: ev.clampedFields.slice(0, 8) } : {}), ...(ev.detail ? { detail: ev.detail.slice(0, EXTRACTION_DETAIL_MAX_CHARS) } : {}) },
+      meta: { userId: ev.userId, source: ev.source, outcome: ev.outcome, ...(ev.leg ? { leg: ev.leg } : {}), ...(ev.finishReason ? { finishReason: ev.finishReason } : {}), ...(typeof ev.budgetTokens === 'number' && Number.isFinite(ev.budgetTokens) ? { budgetTokens: ev.budgetTokens } : {}), ...(typeof ev.throttledSkips === 'number' && ev.throttledSkips > 0 ? { throttledSkips: ev.throttledSkips } : {}), ...(ev.clampedFields?.length ? { clampedFields: ev.clampedFields.slice(0, 8) } : {}), ...(ev.noLegServed ? { noLegServed: true } : {}), ...(ev.detail ? { detail: ev.detail.slice(0, EXTRACTION_DETAIL_MAX_CHARS) } : {}) },
     });
     if (ev.outcome === 'parse_error' || ev.outcome === 'llm_error' || ev.outcome === 'empty') {
       const via = ev.leg || ev.finishReason ? ` [${[ev.leg, ev.finishReason ? `finish=${ev.finishReason}` : ''].filter(Boolean).join(' ')}]` : '';
-      logger.warn(`memory-audit: extraction ${ev.outcome} (${ev.source}) for ${ev.userId} after ${Math.round(ev.ms)} ms${via}${ev.detail ? `: ${ev.detail.slice(0, EXTRACTION_DETAIL_MAX_CHARS)}` : ''}`);
+      const line = `memory-audit: extraction ${ev.outcome} (${ev.source}) for ${ev.userId} after ${Math.round(ev.ms)} ms${via}${ev.detail ? `: ${ev.detail.slice(0, EXTRACTION_DETAIL_MAX_CHARS)}` : ''}`;
+      // Log-signal tickets b7e30c3a + d596f206 (2026-11-14): an `empty` outcome
+      // where NO leg served the call is not an extraction fault — it is the
+      // upstream utility seat being unreachable / latched, which utilityChat
+      // ALREADY announces on its own dedicated rows ("utility role override
+      // unreachable …", "OUTAGE on a KEYLESS instance …"). Warning here too
+      // duplicated that one cause as a per-call extraction warn: 38 (project) +
+      // 39 (coding_project_fold) rows in 24 h across 15 distinct hours, each
+      // one a second copy of a failure the utility layer had already reported.
+      // The two elapsed signatures were the tell: ~45 000 ms = the caller's
+      // whole 45 s budget burned on the single keyless leg, ~1 ms = the
+      // override was already LATCHED, so the call fast-failed with nothing
+      // attempted. Neither is a memory defect. Info (not warn) keeps the row
+      // out of app_error_logs while the loop_metrics row above keeps it
+      // queryable — recall is preserved, only the duplicate warn is gone.
+      if (ev.outcome === 'empty' && ev.noLegServed) logger.info(line);
+      else logger.warn(line);
     }
   } catch {
     /* telemetry never breaks memory */

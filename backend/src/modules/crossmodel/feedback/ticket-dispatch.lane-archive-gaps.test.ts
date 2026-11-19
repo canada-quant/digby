@@ -47,6 +47,14 @@ const schedules = new Map<string, Sched>();
 const restoreMarkers = new Set<string>();
 let childChats: Array<{ id: string; parentChatId: string; archivedAt: Date | null }> = [];
 let ownerQuestions: Array<{ chatId: string; status: string }> = [];
+/** 05840607: the drain now ALSO reads open owner cards scoped by OWNER
+ *  (`where: { userId, status }`) before dispatching — a different read on the
+ *  same model. A bare `mockRejectedValueOnce` would land on whichever read
+ *  comes first (the drain's, at the top of the drain), silently robbing the
+ *  house-rule pins below of the failure they queue. So failures are dispatched
+ *  by SHAPE: this counter fails the next chatId-scoped (house-rule) read only. */
+let houseRuleQuestionFailures = 0;
+const failNextHouseRuleQuestionRead = (): void => { houseRuleQuestionFailures += 1; };
 let confirmations: Array<{ chatId: string; status: string; expiresAt: Date }> = [];
 let openTodos: Array<{ assigneeChatId: string; status: string }> = [];
 let userMessages: Array<{ chatId: string; role: string; createdAt: Date; metadata: any }> = [];
@@ -77,7 +85,14 @@ const mockPrisma: any = {
     }),
   },
   projectTodo: { findMany: jest.fn(async ({ where }: any) => openTodos.filter((t) => inIds(t.assigneeChatId, where.assigneeChatId) && inIds(t.status, where.status))) },
-  ownerQuestion: { findMany: jest.fn(async ({ where }: any) => ownerQuestions.filter((q) => inIds(q.chatId, where.chatId) && q.status === where.status)) },
+  ownerQuestion: { findMany: jest.fn(async ({ where }: any) => {
+    // 05840607: the drain's own open-card read (owner-scoped) vs the house-rule
+    // read (chatId-scoped). Failures queued by a test target the house-rule
+    // read only, so the drain's read never swallows them.
+    if (where?.chatId === undefined) return ownerQuestions.filter((q) => q.status === where?.status).map((q) => ({ ...q, id: `oq_${q.chatId}`, question: `Ticket ${String(q.chatId).slice(0, 8)} needs a click`, createdAt: new Date() }));
+    if (houseRuleQuestionFailures > 0) { houseRuleQuestionFailures -= 1; throw new Error('db down'); }
+    return ownerQuestions.filter((q) => inIds(q.chatId, where.chatId) && q.status === where.status);
+  }) },
   pendingConfirmation: { findMany: jest.fn(async ({ where }: any) => confirmations.filter((c) => inIds(c.chatId, where.chatId) && c.status === where.status && c.expiresAt > where.expiresAt.gt)) },
   crossModelMessage: { findMany: jest.fn(async ({ where, take }: any) => userMessages.filter((m) => inIds(m.chatId, where.chatId) && m.role === where.role && m.createdAt >= where.createdAt.gte).slice(0, take ?? Infinity)) },
   chatShareLink: { findMany: jest.fn(async ({ where }: any) => shareLinks.filter((x) => inIds(x.chatId, where.chatId))) },
@@ -1115,7 +1130,7 @@ describe('second review fixer (2026-10-21) — house rules, owner-armed chains, 
     lane('hrfail-prev1'); ranAgo('hrfail-prev1', 9 * H);
     lane('hrfail-awai1'); ranAgo('hrfail-awai1', 19 * H);
     tickets = [holder('hrfailho-1', ['hrfail-prev1']), ticket('hrfailaw-2', { status: 'awaiting_verification', context: laneCtx('hrfail-awai1') })];
-    mockPrisma.ownerQuestion.findMany.mockRejectedValueOnce(new Error('db down')).mockRejectedValueOnce(new Error('db down'));
+    failNextHouseRuleQuestionRead(); failNextHouseRuleQuestionRead();
     await drainOpenTicketsToLane();
     expect(mockArchiveChat).not.toHaveBeenCalled();
     await drainOpenTicketsToLane();
@@ -1231,7 +1246,7 @@ describe('third review (2026-10-22) — a lane the owner restored is never re-ar
     lane('cl-hrfail-01'); ranAgo('cl-hrfail-01', 3 * H);
     kv.set('ticket-dispatch:lane-archive-stuck:cl-hrfail-01', String(Date.now() - LANE_ARCHIVE_STUCK_MS - MIN));
     tickets = [closedRow('clhrfai0-1', 'cl-hrfail-01')];
-    mockPrisma.ownerQuestion.findMany.mockRejectedValueOnce(new Error('db down'));
+    failNextHouseRuleQuestionRead();
     await drainOpenTicketsToLane();
     expect(mockArchiveChat).not.toHaveBeenCalled();
     expect(lifecycleNotices()).toHaveLength(0);
@@ -1367,7 +1382,10 @@ describe('third review (2026-10-22) — a lane the owner restored is never re-ar
     expect(new Set(archivedIds())).toEqual(new Set(['ks-closed-01', 'ks-supers-01']));
     for (const c of mockArchiveChat.mock.calls) expect(Object.keys(c[0]).sort()).toEqual(['chatId', 'userId']);
     for (const c of mockPauseSchedulesForLaneArchive.mock.calls) expect(c).toHaveLength(1);
-    expect(mockPrisma.ownerQuestion.findMany).not.toHaveBeenCalled();
+    // 05840607: the drain's OWN open-card read is owner-scoped and runs above
+    // the archive switch — the KILL SWITCH pin is about the house rules, so
+    // only the chatId-scoped (house-rule) read must be absent.
+    expect(mockPrisma.ownerQuestion.findMany.mock.calls.filter((c: any[]) => c[0]?.where?.chatId !== undefined)).toHaveLength(0);
     expect(mockPrisma.activity.findMany).not.toHaveBeenCalled();
   });
 });

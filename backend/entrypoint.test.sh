@@ -97,5 +97,48 @@ sleep 2
 [ -f "$(MARKER)" ] && say "fallback also writes the freshness marker" ok || say "fallback marker missing" bad
 rm -rf "$SBX"
 
+# --- Case: provisioning-critical paths repaired on EVERY boot (ticket 9f31aa75)
+# Prod 2026-11-12 (5 identical failures 00:19→05:28Z): a root-owned mirror
+# `.git/config` — or a root-owned `worktrees/` root — made `git remote set-url`
+# die "could not lock config file config: Permission denied" and `git worktree
+# add` die "could not create leading directories", so EVERY coding session on
+# the project failed at provisioning. Only the ROOT inodes were repaired
+# synchronously; `repos/`, `worktrees/` and each mirror's control files were
+# healed solely by the marker-gated hourly walk, which is only ever EVALUATED
+# at boot — a boot inside another container's 60-min window skipped it and the
+# drift survived until the next deploy. These paths must be repaired on every
+# boot, synchronously, WITHOUT walking the unbounded objects/ fanout.
+new_sandbox
+MIRROR="$SBX/ws/repos/p1.git"
+mkdir -p "$MIRROR/refs/heads" "$MIRROR/logs" "$MIRROR/objects/07" "$MIRROR/objects/pack" "$MIRROR/info" \
+         "$SBX/ws/worktrees/sess1" "$SBX/ws/u1/repos/p2.git" "$SBX/ws/u1/worktrees/sess2" \
+         "$SBX/ws/worktrees/.sandbox-home/sessH" "$SBX/ws/u1/.sandbox-home/sessU"
+touch "$MIRROR/config" "$MIRROR/HEAD" "$MIRROR/refs/heads/main" \
+      "$MIRROR/objects/07/abcdef0123" "$MIRROR/objects/pack/pack-abc.pack" \
+      "$SBX/ws/worktrees/sess1/.git"
+# exact-token match: the chown log records each path as its own argv word
+has_path() { awk -v p="$1" '{for(i=1;i<=NF;i++) if($i==p){f=1;exit}} END{exit !f}' "$CHOWN_LOG"; }
+FAKE_R_DELAY=3
+# THE PROD CONDITION (review B1): a FRESH marker means a sibling container
+# already walked the volume <60min ago, so the deep walk is SKIPPED this boot.
+# That is exactly the window in which the drift used to survive — so the sync
+# repair must still fire with the marker present. Without this touch the case
+# passes even if the repair is (wrongly) moved back inside the marker gate.
+: > "$(MARKER)"
+t0=$SECONDS
+run_entrypoint
+dt=$((SECONDS-t0))
+[ "$dt" -lt 3 ] && say "bounded sync repair keeps boot fast (took ${dt}s)" ok || say "bounded sync repair blocked boot (took ${dt}s)" bad
+[ "$(r_count)" = "0" ] && say "fresh marker really skipped the deep walk (the window under test)" ok || say "setup wrong: deep walk ran despite a fresh marker (r=$(r_count))" bad
+has_path "$SBX/ws/repos" && has_path "$SBX/ws/worktrees" && say "repos/ + worktrees/ roots chowned synchronously" ok || say "repos/ and/or worktrees/ root not chowned (prod failure mode)" bad
+has_path "$MIRROR/config" && say "mirror .git/config chowned synchronously (git remote set-url can lock it)" ok || say "mirror .git/config NOT chowned — 'could not lock config file config' returns" bad
+has_path "$MIRROR/refs/heads" && say "mirror refs/ chowned synchronously (git worktree add can create the branch)" ok || say "mirror refs/ NOT chowned — 'unable to create directory' returns" bad
+has_path "$SBX/ws/worktrees/sess1" && say "existing per-session worktree root chowned synchronously" ok || say "per-session worktree root NOT chowned" bad
+has_path "$MIRROR/objects" && ! has_path "$MIRROR/objects/07" && say "objects/ inode chowned, unbounded fanout NOT walked (bounded)" ok || say "objects/ handling wrong (inode missing or fanout walked)" bad
+has_path "$MIRROR/objects/pack/pack-abc.pack" && say "objects/pack/ chowned synchronously (git fetch writes packs there)" ok || say "objects/pack/ NOT chowned — a fetch dies 'cannot create ... objects/pack'" bad
+has_path "$SBX/ws/u1/worktrees" && has_path "$SBX/ws/u1/repos/p2.git" && say "per-user subtree layout covered (<key>/{repos,worktrees})" ok || say "per-user subtree layout NOT covered" bad
+has_path "$SBX/ws/worktrees/.sandbox-home/sessH" && has_path "$SBX/ws/u1/.sandbox-home/sessU" && say "per-session HOME dirs chowned (volume-subpath, both layouts)" ok || say "per-session .sandbox-home dir NOT chowned" bad
+rm -rf "$SBX"
+
 echo
 if [ "$FAILS" -eq 0 ]; then echo "PASS — $N/$N assertions"; else echo "FAIL — $FAILS of $N assertions failed"; exit 1; fi
