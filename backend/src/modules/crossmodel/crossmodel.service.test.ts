@@ -694,6 +694,12 @@ describe('CHAT-3 — per-chat model picker (write gate + read)', () => {
     await expect(crossModelService.getChatLeadModelView(CHAT.id, OWNER)).resolves.toMatchObject({ available: true, current: null, ghostMode: true });
   });
 
+  it('read: a NON-ADMIN gets admin_only in every view mode (owner decision 2026-11-19) — no model ids', async () => {
+    await expect(crossModelService.getChatLeadModelView(CHAT.id, OWNER, { admin: false })).resolves.toEqual({ available: false, reason: 'admin_only' });
+    await expect(crossModelService.getChatLeadModelView(CHAT.id, OWNER, { admin: false, minimal: false })).resolves.toEqual({ available: false, reason: 'admin_only' });
+    await expect(crossModelService.getChatLeadModelView(CHAT.id, OWNER, { admin: true, minimal: false })).resolves.toMatchObject({ available: true });
+  });
+
   it('read: a minimal-view viewer, a supervisor chat and a coding session get available:false — no model ids, no option walk', async () => {
     await expect(crossModelService.getChatLeadModelView(CHAT.id, OWNER, { minimal: true })).resolves.toEqual({ available: false, reason: 'minimal_view' });
     mockChatAccess({ ...CHAT, isProjectSupervisor: true }, null);

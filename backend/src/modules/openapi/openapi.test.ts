@@ -57,5 +57,18 @@ describe('OpenAPI drift guard', () => {
       const phantom = [...specKeys].filter((k) => !discoveredKeys.has(k)).sort();
       expect(phantom).toEqual([]);
     });
+
+    it('documents every route with the auth posture the scanner infers (no stale `security`)', () => {
+      // Path/method drift alone missed a scanner auth fix (push/reports were
+      // published as public); compare each operation's security too.
+      const spec = JSON.parse(fs.readFileSync(specFile, 'utf8')) as {
+        paths: Record<string, Record<string, { security?: unknown }>>;
+      };
+      const stale = discovered
+        .filter((o) => JSON.stringify(spec.paths[o.path]?.[o.method]?.security) !== JSON.stringify(o.security))
+        .map((o) => `${o.method} ${o.path}`)
+        .sort();
+      expect(stale).toEqual([]);
+    });
   });
 });

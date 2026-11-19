@@ -7,8 +7,10 @@
  *
  *   app.ts:            app.use('<prefix>', <routerIdent>) mounts, in order; a
  *                      bare app.use('<prefix>', authenticate) line is the
- *                      single app-level guard — routers mounted at the same
- *                      prefix AFTER it inherit `authenticate`.
+ *                      single app-level guard — routes mounted AFTER it whose
+ *                      full path lies at or beneath that prefix inherit
+ *                      `authenticate`, whatever sub-prefix their router is
+ *                      mounted at (Express mount-path semantics).
  *   *.routes.ts:       const router = Router() (or export const xRoutes =
  *                      Router()), then router.METHOD('<path>', ...middleware,
  *                      handler) and router.use('<sub>', <subRouterIdent>).
@@ -31,7 +33,9 @@
  *     convention); else the handler identifier camelCase-split into words;
  *     else the first meaningful leading comment line.
  *   - tags:    the module directory name (modules/crossmodel/coding → "coding").
- *   - security: inferred from middleware names (authenticate → user JWT via
+ *   - security: inferred from middleware names in the route's ARGUMENT LIST
+ *     (inline handler bodies are blanked first, so `auth: keys.auth` inside a
+ *     handler is not the `auth` middleware) (authenticate → user JWT via
  *     Bearer/cm_access cookie, optionalAuthenticate → anonymous allowed,
  *     authenticatePlatform → JWT or dgt_ agent token, authenticateAgent →
  *     bridge agent token) + one path heuristic: POST …/webhooks/{chatId}/fire
@@ -199,11 +203,101 @@ function parseImports(src: string, fromFile: string): Map<string, ImportEntry> {
   return map;
 }
 
-/** Whole-word occurrences of known middleware inside a call's argument text. */
+const OPENERS = '([{';
+const CLOSERS = ')]}';
+
+/**
+ * Exclusive end of an expression that starts at `from`: the index of the
+ * first `,` or unmatched closer at bracket depth 0 (string aware). With
+ * `blockOpenIdx` set, instead returns the index of the closer that balances
+ * the bracket at that index.
+ */
+function scanExpressionEnd(src: string, from: number, blockOpenIdx?: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = blockOpenIdx ?? from; i < src.length; i++) {
+    const c = src[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') quote = c;
+    else if (OPENERS.includes(c)) depth++;
+    else if (CLOSERS.includes(c)) {
+      if (depth === 0) return i; // unmatched closer ends a concise body
+      depth--;
+      if (blockOpenIdx !== undefined && depth === 0) return i;
+    } else if (c === ',' && depth === 0 && blockOpenIdx === undefined) return i;
+  }
+  return src.length;
+}
+
+/**
+ * Blank (length-preserving) the BODIES of inline function expressions — arrow
+ * functions (block or concise body) and `function (…) { … }` — in a call's
+ * argument text, leaving the middleware arguments around them intact.
+ *
+ * Middleware is detected by whole-word name matching, so scanning a handler's
+ * body made identifiers in ordinary handler code register as middleware: the
+ * Web Push subscribe handler's `{ …, auth: keys.auth }` matched the `auth`
+ * alias of `authenticate`, documenting that ONE route of the push router as
+ * authenticated and its siblings as public. Middleware is what sits in the
+ * argument list, never what a handler body mentions.
+ */
+function blankInlineFunctionBodies(argsText: string): string {
+  const out = argsText.split('');
+  const blank = (from: number, to: number) => {
+    for (let k = from; k < to; k++) if (out[k] !== '\n') out[k] = ' ';
+  };
+  let quote: string | null = null;
+  for (let i = 0; i < argsText.length; i++) {
+    const c = argsText[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      quote = c;
+      continue;
+    }
+    let bodyFrom = -1;
+    if (c === '=' && argsText[i + 1] === '>') {
+      bodyFrom = i + 2;
+    } else if (/^function\b/.test(argsText.slice(i, i + 9)) && !/\w/.test(argsText[i - 1] ?? '')) {
+      const paramsOpen = argsText.indexOf('(', i);
+      if (paramsOpen === -1) continue;
+      const paramsClose = scanExpressionEnd(argsText, paramsOpen, paramsOpen);
+      const braceIdx = argsText.indexOf('{', paramsClose);
+      if (braceIdx === -1) continue;
+      const end = scanExpressionEnd(argsText, braceIdx, braceIdx);
+      blank(braceIdx, end + 1);
+      i = end;
+      continue;
+    }
+    if (bodyFrom === -1) continue;
+    let j = bodyFrom;
+    while (j < argsText.length && /\s/.test(argsText[j])) j++;
+    const end = argsText[j] === '{'
+      ? scanExpressionEnd(argsText, j, j) + 1 // block body, closing brace included
+      : scanExpressionEnd(argsText, j); // concise body, up to the , or ) that ends it
+    blank(j, end);
+    i = end - 1;
+  }
+  return out.join('');
+}
+
+/**
+ * Whole-word occurrences of known middleware inside a call's argument text.
+ * Inline handler bodies are blanked first (see blankInlineFunctionBodies) so
+ * only the middleware argument positions are considered.
+ */
 function middlewareIn(argsText: string): string[] {
   const found = new Set<string>();
+  const mwText = blankInlineFunctionBodies(argsText);
   for (const name of KNOWN_MIDDLEWARE) {
-    if (new RegExp(`\\b${name}\\b`).test(argsText)) found.add(name);
+    if (new RegExp(`\\b${name}\\b`).test(mwText)) found.add(name);
   }
   // 'auth' is an alias of authenticate — normalize so inference sees one name.
   if (found.has('auth')) {
@@ -212,8 +306,8 @@ function middlewareIn(argsText: string): string[] {
   }
   const scopeRe = /\brequireScope\(\s*'([^']+)'/g;
   let sm: RegExpExecArray | null;
-  while ((sm = scopeRe.exec(argsText))) found.add(`requireScope:${sm[1]}`);
-  if (/\bauthorize\(\s*'ADMIN'/.test(argsText)) found.add('adminOnly');
+  while ((sm = scopeRe.exec(mwText))) found.add(`requireScope:${sm[1]}`);
+  if (/\bauthorize\(\s*'ADMIN'/.test(mwText)) found.add('adminOnly');
   return [...found];
 }
 
@@ -503,12 +597,30 @@ function tagForFile(file: string, backendRoot: string): string {
   return segs.length ? segs[segs.length - 1] : 'app';
 }
 
+/**
+ * Express mount-path semantics: middleware mounted with app.use(mountPath, …)
+ * runs for every request whose path IS mountPath or lies beneath it — so a
+ * guard at /api/crossmodel covers /api/crossmodel/push/register too.
+ */
+function pathCovers(mountPath: string, fullPath: string): boolean {
+  const mount = mountPath.replace(/\/+$/, '');
+  return mount === '' || fullPath === mount || fullPath.startsWith(mount + '/');
+}
+
+/**
+ * @param guards app-level `authenticate` mount paths registered BEFORE this
+ *   router was mounted. Each route is checked against them by its full path
+ *   (pathCovers), never by comparing the router's own mount prefix, so
+ *   mountApi(app, '/push', pushRoutes) after mountApi(app, '', authenticate)
+ *   is guarded exactly like mountApi(app, '', crossmodelRoutes).
+ */
 function scanRouteFile(
   ctx: ScanCtx,
   file: string,
   exported: string,
   prefix: string,
-  inheritedMw: string[]
+  inheritedMw: string[],
+  guards: readonly string[] = []
 ): void {
   const visitKey = `${file}#${exported}@${prefix}`;
   if (ctx.visited.has(visitKey)) return;
@@ -565,7 +677,7 @@ function scanRouteFile(
       const candidate = idents[idents.length - 1];
       const imp = candidate ? imports.get(candidate) : undefined;
       if (imp) {
-        scanRouteFile(ctx, imp.file, imp.exported, joinPaths(prefix, p.path), [...inheritedMw, ...routerMw]);
+        scanRouteFile(ctx, imp.file, imp.exported, joinPaths(prefix, p.path), [...inheritedMw, ...routerMw], guards);
       }
       continue;
     }
@@ -574,7 +686,8 @@ function scanRouteFile(
     const key = `${p.method} ${oasPath}`;
     if (ctx.seen.has(key)) continue; // earlier mount wins — matches Express order
     ctx.seen.add(key);
-    const middleware = [...inheritedMw, ...routerMw, ...middlewareIn(p.argsText)];
+    const guarded = guards.some((g) => pathCovers(g, full));
+    const middleware = [...(guarded ? ['authenticate'] : []), ...inheritedMw, ...routerMw, ...middlewareIn(p.argsText)];
     const { summary, commentRest } = summarize({
       commentLines: leadingCommentLines(src, p.start),
       argsText: p.argsText,
@@ -608,8 +721,13 @@ export function scanBackendRoutes(backendRoot: string): ScannedOperation[] {
   const imports = parseImports(codeView, appFile);
 
   // Guard tracking: a bare app.use('<prefix>', authenticate) line is the
-  // single app-level guard; routers mounted at that prefix AFTER it inherit
-  // `authenticate` (the app.ts ordering contract).
+  // single app-level guard; every route mounted AFTER it whose full path lies
+  // at or beneath that prefix inherits `authenticate` (the app.ts ordering
+  // contract). The check is Express's mount-path match (pathCovers), NOT
+  // equality with the router's own mount prefix: mountApi(app, '/push',
+  // pushRoutes) after mountApi(app, '', authenticate) serves
+  // /api/crossmodel/push/* behind the guard. (Comparing prefixes for equality
+  // once documented the whole push + reports routers as public.)
   //
   // Leg (b) phase 1: app.ts now mounts through `mountApi(app, '<sub>', …)`
   // (api-prefixes.ts), which places the SAME stack under every API prefix. Two
@@ -621,7 +739,7 @@ export function scanBackendRoutes(backendRoot: string): ScannedOperation[] {
   // would duplicate every entry in the spec for no information. That also keeps
   // this scanner's output identical to the committed openapi.json.
   const documentedPrefix = '/api/crossmodel';
-  const guardedPrefixes = new Set<string>();
+  const guards: string[] = [];
   for (const line of codeView.split('\n')) {
     const mountApiM = line.match(/\bmountApi\(\s*app\s*,\s*'([^']*)'\s*,\s*(\w+)/);
     const useM = line.match(/\bapp\.use\(\s*'([^']+)'\s*,\s*(\w+)/);
@@ -629,13 +747,13 @@ export function scanBackendRoutes(backendRoot: string): ScannedOperation[] {
       const prefix = mountApiM ? `${documentedPrefix}${mountApiM[1]}` : useM![1];
       const firstArg = mountApiM ? mountApiM[2] : useM![2];
       if (firstArg === 'authenticate') {
-        guardedPrefixes.add(prefix);
+        guards.push(prefix);
         continue;
       }
       const imp = imports.get(firstArg);
       if (imp) {
-        const inherited = guardedPrefixes.has(prefix) ? ['authenticate'] : [];
-        scanRouteFile(ctx, imp.file, imp.exported, prefix, inherited);
+        // Snapshot: only guards mounted BEFORE this router run ahead of it.
+        scanRouteFile(ctx, imp.file, imp.exported, prefix, [], [...guards]);
       }
       continue;
     }

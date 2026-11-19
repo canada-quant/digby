@@ -1029,12 +1029,16 @@ export class CrossModelService {
    * model ids from them — minimalChatDto drops leadModel too), a supervisor
    * chat (its lead is a platform seat) and a coding session (set_session_model
    * owns its agent) — the same rows updateChat refuses a pick on.
+   * Owner decision 2026-11-19: the picker is ADMIN-only — `admin: false`
+   * answers `admin_only` whatever the view mode (MINIMAL_VIEW_DISABLED=1
+   * included), so a non-admin never sees model choices.
    */
-  async getChatLeadModelView(chatId: string, userId: string, opts: { minimal?: boolean } = {}): Promise<
-    | { available: false; reason: 'minimal_view' | 'supervisor' | 'coding_session' }
+  async getChatLeadModelView(chatId: string, userId: string, opts: { minimal?: boolean; admin?: boolean } = {}): Promise<
+    | { available: false; reason: 'admin_only' | 'minimal_view' | 'supervisor' | 'coding_session' }
     | { available: true; current: string | null; seat: string | null; ghostMode: boolean; options: Array<{ spec: string; name: string; source: 'builtin' | 'registry'; vision: boolean }> }
   > {
     const chat = await this.getChatById(chatId, userId, 'write', { messageLimit: 1 });
+    if (opts.admin === false) return { available: false, reason: 'admin_only' };
     if (opts.minimal) return { available: false, reason: 'minimal_view' };
     if (chat.isSupervisor || chat.isProjectSupervisor) return { available: false, reason: 'supervisor' };
     const codingState = await (prisma as any).chatCodingState.findUnique({ where: { id: chatId }, select: { id: true } });

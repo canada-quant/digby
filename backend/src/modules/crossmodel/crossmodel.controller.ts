@@ -60,6 +60,7 @@ import { searchWithBrightData } from './mcp-search';
 import { boundSerpForContext } from './chat-agent/serp-bound';
 import { runBrowserAgentSession } from './browser-agent';
 import { decideChatGate, mapAttachmentForAgent, chatWriteAccessGranted, chatReadAccessGranted, streamAccessDeniedError } from './chat-agent/chat-gate';
+import { isGhostChatRow } from './chat-agent/ghost-runtime';
 import { parseChatRerun, loadRerunImageAttachments, RERUN_REFUSED_MESSAGES, type ChatRerun } from './chat-agent/chat-rerun';
 
 /**
@@ -378,6 +379,45 @@ async function applyQueueControl(
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
+}
+
+// ── Speech in a ghost chat (2026-11-19, docs/GHOST_MODE.md) ──────────────────
+// MODULE-LEVEL for the same reason as applyQueueControl: the speech handlers
+// are bare route callbacks with no `this`.
+/**
+ * Is this speech request for a ghost conversation? The body may name the chat
+ * the speech is for (`chatId`) — the posture is then read from THAT chat's row
+ * after the same read-access check the neighbouring chat routes use (owner or
+ * project member; anything else is the uniform 404, so a stranger's chat id
+ * never reveals whether it exists, let alone whether it is ghost). The flag is
+ * never taken from the client for a named chat. `ghost: true` without a chat
+ * id (the home composer armed for a ghost chat that does not exist yet) may
+ * only TIGHTEN the posture. Answers null after sending a 400/404 itself.
+ */
+async function speechGhostPosture(req: Request, res: Response): Promise<{ ghost: boolean } | null> {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { chatId?: unknown; ghost?: unknown };
+  let ghost = body.ghost === true;
+  const rawChatId = body.chatId;
+  if (rawChatId === undefined || rawChatId === null || rawChatId === '') return { ghost };
+  if (typeof rawChatId !== 'string') {
+    res.status(400).json({ error: 'chatId must be a string' });
+    return null;
+  }
+  const userId = req.user?.id;
+  const { access, exists } = userId
+    ? await crossModelService.getChatAccess(rawChatId, userId).catch(() => ({ access: 'none' as const, exists: false }))
+    : { access: 'none' as const, exists: false };
+  if (!chatReadAccessGranted({ userId, access, exists })) {
+    res.status(404).json({ error: 'Chat not found' }); // no existence (or posture) leak
+    return null;
+  }
+  const row = await prisma.crossModelChat.findUnique({ where: { id: rawChatId }, select: { ghostMode: true } });
+  if (isGhostChatRow(row)) ghost = true;
+  return { ghost };
+}
+
+function ghostSpeechRefusalBody(err: { message: string; code: string }) {
+  return { error: err.message, code: err.code };
 }
 
 export class CrossModelController {
@@ -1143,15 +1183,17 @@ export class CrossModelController {
    * GET /chats/:id/lead-model — the composer's model picker (CHAT-3): the
    * chat's stored lead pick + the models the write gate accepts for this user.
    * The write itself stays PUT /chats/:id { leadModel } (updateChat below).
-   * A minimal-view viewer gets `available: false` — model ids never leave the
-   * server for them (view/minimal-view.ts).
+   * A non-admin (owner decision 2026-11-19: the picker is admin-only, in every
+   * view mode) or a minimal-view viewer gets `available: false` — model ids
+   * never leave the server for them (view/minimal-view.ts).
    */
   async getChatLeadModel(req: Request, res: Response, next: NextFunction) {
     try {
       const userId = req.user!.id;
       const { id } = req.params as GetChatParams;
+      const admin = isAdminViewer(req.user as any);
       const minimal = (await resolveViewModeForRequest(req as any)) === 'minimal';
-      const data = await crossModelService.getChatLeadModelView(id, userId, { minimal });
+      const data = await crossModelService.getChatLeadModelView(id, userId, { minimal, admin });
       res.json({ success: true, data });
     } catch (error) {
       next(error);
@@ -2915,7 +2957,10 @@ export class CrossModelController {
   /**
    * POST /api/crossmodel/transcribe
    * Transcribe audio on the Speech-to-text (ASR) seat (speech.ts: override →
-   * self-hosted STT → DashScope qwen3-asr-flash).
+   * self-hosted STT → DashScope qwen3-asr-flash). Optional `chatId` (the chat
+   * the speech is for) / `ghost` — see speechGhostPosture: a ghost request runs
+   * on a self-hosted first leg only, with no fallback, else 409
+   * { error, code: 'GHOST_SPEECH_REFUSED' }.
    */
   async transcribeAudio(req: Request, res: Response, next: NextFunction) {
     try {
@@ -2927,14 +2972,35 @@ export class CrossModelController {
       if (!audio?.trim()) {
         return res.status(400).json({ error: 'audio is required (base64 encoded)' });
       }
+      const posture = await speechGhostPosture(req, res);
+      if (!posture) return;
       const buffer = Buffer.from(audio, 'base64');
       const { transcribeAudio } = await import('./speech');
-      const text = await transcribeAudio(buffer, filename, mimeType);
+      const text = await transcribeAudio(buffer, filename, mimeType, posture.ghost ? { ghost: true } : undefined);
       logger.info(`transcribeAudio: ${text.length} chars transcribed`);
       res.json({ success: true, text });
     } catch (error: any) {
+      if (error?.code === 'GHOST_SPEECH_REFUSED') return res.status(409).json(ghostSpeechRefusalBody(error));
       logger.error('Transcription error:', error.response?.data || error.message);
       res.status(500).json({ error: 'Transcription failed', details: error.response?.data?.error?.message || error.message });
+    }
+  }
+
+  /**
+   * GET /api/crossmodel/speech/ghost-status
+   * Whether the mic and Read aloud can work in a ghost chat on this instance:
+   * { asrSelfHosted, ttsSelfHosted } — true when that seat's first leg is a
+   * self-hosted endpoint (speech.ts ghostSpeechPosture), the same decision
+   * POST /transcribe and /tts(/stream) enforce. Booleans only — never a host,
+   * model or key. The client reads it only while a ghost chat is open.
+   */
+  async ghostSpeechStatus(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const { ghostSpeechPosture } = await import('./speech');
+      const [asr, tts] = await Promise.all([ghostSpeechPosture('asr'), ghostSpeechPosture('tts')]);
+      res.json({ success: true, data: { asrSelfHosted: asr.selfHosted, ttsSelfHosted: tts.selfHosted } });
+    } catch (error) {
+      next(error);
     }
   }
 
@@ -2950,12 +3016,15 @@ export class CrossModelController {
       if (!text?.trim()) {
         return res.status(400).json({ error: 'text is required' });
       }
+      const posture = await speechGhostPosture(req, res);
+      if (!posture) return;
       const { textToSpeech } = await import('./speech');
-      const spoken = await textToSpeech(text, voice);
+      const spoken = await textToSpeech(text, voice, posture.ghost ? { ghost: true } : undefined);
       const base64Audio = spoken.audio.toString('base64');
       logger.info(`textToSpeech: ${text.length} chars -> ${base64Audio.length} base64 bytes (${spoken.model}, voice ${spoken.voice}, ${spoken.mimeType})`);
       res.json({ success: true, audio: base64Audio, mimeType: spoken.mimeType, model: spoken.model, voice: spoken.voice });
     } catch (error: any) {
+      if (error?.code === 'GHOST_SPEECH_REFUSED') return res.status(409).json(ghostSpeechRefusalBody(error));
       logger.error('TTS error:', error.response?.data || error.message);
       res.status(500).json({ error: 'Text-to-speech failed', details: error.message });
     }
@@ -2990,6 +3059,23 @@ export class CrossModelController {
     if (!text?.trim()) {
       return res.status(400).json({ error: 'text is required' });
     }
+    // Ghost chat (2026-11-19): decided BEFORE the NDJSON headers commit, so a
+    // refusal is a real 409 the client can read, not an in-stream error line.
+    let ghost = false;
+    try {
+      const posture = await speechGhostPosture(req, res);
+      if (!posture) return;
+      ghost = posture.ghost;
+      if (ghost) {
+        const { ghostSpeechPosture, GhostSpeechRefusedError } = await import('./speech');
+        if (!(await ghostSpeechPosture('tts')).selfHosted) {
+          return res.status(409).json(ghostSpeechRefusalBody(new GhostSpeechRefusedError('tts')));
+        }
+      }
+    } catch (error: any) {
+      logger.error('TTS stream ghost check error:', error?.message || error);
+      return res.status(500).json({ error: 'Text-to-speech failed', details: error?.message });
+    }
     res.status(200);
     res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
@@ -3014,7 +3100,8 @@ export class CrossModelController {
       const result = await synthesizeSpeechProgressively(
         text,
         voice,
-        { dashscopeKey: process.env.DASHSCOPE_API_KEY || '' },
+        // ghost: the first leg only, self-hosted only, no fallback (speech.ts re-checks on its own resolution).
+        { dashscopeKey: process.env.DASHSCOPE_API_KEY || '', ...(ghost ? { ghost: true } : {}) },
         (part, total) => {
           if (clientGone) return;
           write({ type: 'chunk', index: part.index, total, mimeType: part.mimeType, audio: part.audio.toString('base64') });

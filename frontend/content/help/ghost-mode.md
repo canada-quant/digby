@@ -73,6 +73,8 @@ conversation ever routes through a model the admin did not designate.
   otherwise apply.
 - Keeps the conversation out of Digby's per-user memory, out of learning, and
   out of cross-chat surfacing.
+- Turns off the **mic** and **Read aloud** unless the instance's speech
+  models are self-hosted (see **Voice in a ghost conversation** below).
 
 **Does not:**
 
@@ -90,3 +92,44 @@ If you need a conversation to stay out of memory and learning, flip ghost
 mode on before you start it — on the home screen, press the ghost button
 beside the composer before your first message. Turning it on in an existing
 chat applies from the next turn onward.
+
+## Voice in a ghost conversation
+
+The **mic** (push-to-talk) and **Read aloud** send your words somewhere to be
+turned into text or speech: the instance's **Speech-to-text** and
+**Text-to-speech** models, which by default are hosted services (Alibaba
+DashScope). In Chrome and Edge the mic normally uses the browser's own speech
+recognition instead, which sends your voice to the browser's maker. None of
+these is the admin's private endpoint, so in a ghost conversation:
+
+- **The mic and Read aloud are off.** They stay visible but greyed out; hover
+  them for the reason ("speech in a ghost chat would leave the private
+  endpoint"). Pressing them records nothing, sends nothing and reads nothing.
+- **Unless the speech model is self-hosted.** If the admin has assigned the
+  **Speech-to-text (ASR)** seat to a self-hosted endpoint, the mic works in
+  ghost conversations; if the **Text-to-speech** seat is self-hosted, Read
+  aloud works (**Account → Admin → Endpoints → Model roles**). The bundled
+  self-hosted speech-to-text service (`STT_BASE_URL`) counts when no model is
+  assigned to the seat. "Self-hosted" uses the same test as the sovereign
+  egress guard: the endpoint's address is not a hosted model API, or the
+  operator allowed that host explicitly with `SOVEREIGN_EGRESS_ALLOW_HOSTS`.
+  The built-in DashScope speech models are a hosted model API, so they do not
+  qualify unless the operator allowed their host that way.
+- **Even then, the mic never uses the browser's own recognition.** It records
+  while you speak and the recording is transcribed by the self-hosted
+  speech-to-text when you press the mic again. In the Mac app the mic is off
+  in ghost conversations, because the app's recognizer is Apple's.
+- **No fallback.** If the self-hosted speech service fails during a ghost
+  conversation, you see the error. Digby never retries on a hosted service,
+  as it would in a normal chat.
+- **The server enforces it.** Every mic and Read aloud request names its
+  chat. The server reads that chat's ghost setting itself and refuses ghost
+  speech unless the seat is self-hosted, so an old browser tab or a direct API
+  call cannot get around the switch.
+- **Hands-free voice** is not offered in a ghost conversation.
+- On the **home screen**, with the ghost button pressed for the new chat, the
+  mic follows the same rule. **Guests** never have the mic or Read aloud in a
+  ghost conversation.
+
+If you turn ghost mode on while the browser's own recognition is listening,
+or while an answer is being read aloud, it stops at once.

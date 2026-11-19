@@ -81,6 +81,7 @@ jest.mock('./platform/loop-metrics.service', () => ({
 import controller from './crossmodel.controller';
 
 const res = () => { const r: any = { json: jest.fn() }; return r; };
+import { isAdminViewer } from './view/view-mode';
 const req = (body: any) => ({ user: { id: 'u1' }, params: { id: 'c1' }, body }) as any;
 
 describe('updateChat applies every field', () => {
@@ -119,19 +120,26 @@ describe('updateChat applies every field', () => {
 describe('GET /chats/:id/lead-model — the composer picker\'s read (CHAT-3)', () => {
   beforeEach(() => { mockGetChatLeadModelView.mockClear(); mockResolveViewMode.mockClear(); });
 
-  it('a full-view viewer gets the service view for THEIR user id (the service owns the access check)', async () => {
+  it('an ADMIN full-view viewer gets the service view for THEIR user id (the service owns the access check)', async () => {
+    (isAdminViewer as jest.Mock).mockReturnValueOnce(true);
     const r = res();
     const next = jest.fn();
     await (controller as any).getChatLeadModel(req({}), r, next);
     expect(next).not.toHaveBeenCalled();
-    expect(mockGetChatLeadModelView).toHaveBeenCalledWith('c1', 'u1', { minimal: false });
+    expect(mockGetChatLeadModelView).toHaveBeenCalledWith('c1', 'u1', { minimal: false, admin: true });
     expect(r.json).toHaveBeenCalledWith({ success: true, data: { available: true, current: null, seat: 'kimi-k3', ghostMode: false, options: [] } });
   });
 
   it('a minimal-view viewer is passed through as minimal (the service answers available:false, no model ids)', async () => {
     mockResolveViewMode.mockResolvedValueOnce('minimal');
     await (controller as any).getChatLeadModel(req({}), res(), jest.fn());
-    expect(mockGetChatLeadModelView).toHaveBeenCalledWith('c1', 'u1', { minimal: true });
+    expect(mockGetChatLeadModelView).toHaveBeenCalledWith('c1', 'u1', { minimal: true, admin: false });
+  });
+
+  it('a NON-ADMIN in the full view is passed as admin:false (owner decision 2026-11-19: the picker is admin-only)', async () => {
+    (isAdminViewer as jest.Mock).mockReturnValueOnce(false);
+    await (controller as any).getChatLeadModel(req({}), res(), jest.fn());
+    expect(mockGetChatLeadModelView).toHaveBeenCalledWith('c1', 'u1', { minimal: false, admin: false });
   });
 
   it('an access refusal (404 / 403 AppError) goes to next() — the global handler maps it', async () => {

@@ -5095,7 +5095,7 @@
             "description": "Authentication required"
           }
         },
-        "description": "Body: { audio: base64String, mimeType?: string, filename?: string }"
+        "description": "Body: { audio: base64String, mimeType?: string, filename?: string, chatId?: string, ghost?: boolean }\n404 chatId not readable · 409 { code: 'GHOST_SPEECH_REFUSED' } ghost chat on a hosted seat."
       }
     },
     "/api/crossmodel/tts": {
@@ -5120,7 +5120,7 @@
             "description": "Authentication required"
           }
         },
-        "description": "Body: { text: string, voice?: string }"
+        "description": "Body: { text: string, voice?: string, chatId?: string, ghost?: boolean }\n404 chatId not readable · 409 { code: 'GHOST_SPEECH_REFUSED' } ghost chat on a hosted seat."
       }
     },
     "/api/crossmodel/tts/stream": {
@@ -5145,7 +5145,32 @@
             "description": "Authentication required"
           }
         },
-        "description": "POST /api/crossmodel/tts/stream  (ticket 2774d2b7)\nProgressive twin of /tts for read-aloud: each ≤600-char sentence chunk is\nflushed as its own NDJSON line the moment it synthesizes (bounded\nconcurrency), so playback starts after the FIRST chunk instead of after the\nwhole answer. Lines: {\"type\":\"chunk\"|\"done\"|\"error\"|\"ping\", …} — the client\nconcatenates/plays by `index`. Keepalive pings every 20 s ride nginx's idle\ntimer. Body: { text: string, voice?: string }"
+        "description": "POST /api/crossmodel/tts/stream  (ticket 2774d2b7)\nProgressive twin of /tts for read-aloud: each ≤600-char sentence chunk is\nflushed as its own NDJSON line the moment it synthesizes (bounded\nconcurrency), so playback starts after the FIRST chunk instead of after the\nwhole answer. Lines: {\"type\":\"chunk\"|\"done\"|\"error\"|\"ping\", …} — the client\nconcatenates/plays by `index`. Keepalive pings every 20 s ride nginx's idle\ntimer. Body: { text: string, voice?: string, chatId?: string, ghost?: boolean }\n404 chatId not readable · 409 { code: 'GHOST_SPEECH_REFUSED' } (ghost chat on a\nhosted seat) — both answered as JSON before the stream starts."
+      }
+    },
+    "/api/crossmodel/speech/ghost-status": {
+      "get": {
+        "summary": "Whether voice input and Read aloud can work in a ghost chat here: { asrSelfHosted, ttsSelfHosted }.",
+        "tags": [
+          "crossmodel"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "True = that seat runs on a self-hosted endpoint, so POST /transcribe (asr) or /tts and /tts/stream (tts) accept a ghost chat's speech."
       }
     },
     "/api/crossmodel/images/generate": {
@@ -12979,10 +13004,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids)."
@@ -12994,10 +13029,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids).",
@@ -13019,10 +13064,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Transport availability (client diagnostics: is push configured server-side?).\nChild sub-accounts are rejected (Digby Kids)."
@@ -13034,10 +13089,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids)."
@@ -13049,10 +13114,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids)."
@@ -13087,10 +13162,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids)."
@@ -13102,10 +13187,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids).",
@@ -13127,10 +13222,20 @@
         "tags": [
           "push"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids)."
@@ -13142,10 +13247,20 @@
         "tags": [
           "reports"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids)."
@@ -13155,10 +13270,20 @@
         "tags": [
           "reports"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Requires the ADMIN role.\nChild sub-accounts are rejected (Digby Kids)."
@@ -13170,10 +13295,20 @@
         "tags": [
           "reports"
         ],
-        "security": [],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "description": "Requires the ADMIN role.\nChild sub-accounts are rejected (Digby Kids).",
