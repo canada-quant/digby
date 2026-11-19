@@ -9,7 +9,9 @@
  *
  * THE RULE: before every write_file / edit_file on a TOP-LEVEL coding run the
  * file's prior content (or its absence) is snapshotted under the run's own
- * checkpoint directory, tagged with the loop step. `rewind_to_step({step})`
+ * checkpoint directory, tagged with the loop step. apply_patch (ENG-14)
+ * snapshots every file it touches before its first write, all at the call's
+ * step, so one rewind undoes the whole patch. `rewind_to_step({step})`
  * restores every file changed at that step or later to its pre-step content,
  * newest snapshot first so the earliest one wins; files the run created are
  * removed. Only the agent's own edits are undone — commands, verify runs, git
@@ -177,7 +179,7 @@ export class EditCheckpoints implements EditCheckpointSink {
 
 /** The tool's listing text. Pure. */
 export function renderCheckpointIndex(steps: CheckpointStep[], currentStep: number, full: boolean): string {
-  if (!steps.length) return `No checkpoints yet in this run (current step ${currentStep}) — a write_file / edit_file records one.`;
+  if (!steps.length) return `No checkpoints yet in this run (current step ${currentStep}) — a write_file / edit_file / apply_patch records one.`;
   const lines = steps.map((s) => `- step ${s.step}: ${s.files.slice(0, 8).join(', ')}${s.files.length > 8 ? ` (+${s.files.length - 8} more)` : ''}`);
   return [
     `Checkpoints in this run (current step ${currentStep}) — rewind_to_step({step: N}) restores every file changed at step N or later to its pre-step content:`,

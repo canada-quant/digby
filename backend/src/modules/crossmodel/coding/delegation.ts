@@ -101,9 +101,9 @@ export const WORKER_ROLE_SEATS: Partial<Record<CodingRole, 'coding_reviewer' | '
 
 /** A file-WRITING capability the read-only role lacks, as demanded: tool ids
  *  governed by a use-verb, or the incident's possessive "your file-writing
- *  tool" phrasing. Bare mentions of write_file/edit_file (an analysis brief
- *  ABOUT the tool) must not match. */
-const WRITE_TOOL_HINT_RE = /\b(?:(?:use|using|via|with|call|calling|invoke|invoking|run|running)\s+(?:the\s+|your\s+)?(?:write[_-]file|edit[_-]file)\b|your\s+(?:write|writing|file[-\s]writing)\s+tools?\b|file[-\s]writing\s+tools?\b)/i;
+ *  tool" phrasing. Bare mentions of write_file/edit_file/apply_patch (an
+ *  analysis brief ABOUT the tool) must not match. */
+const WRITE_TOOL_HINT_RE = /\b(?:(?:use|using|via|with|call|calling|invoke|invoking|run|running)\s+(?:the\s+|your\s+)?(?:write[_-]file|edit[_-]file|apply[_-]patch)\b|your\s+(?:write|writing|file[-\s]writing)\s+tools?\b|file[-\s]writing\s+tools?\b)/i;
 
 /** Writing verbs, BASE + GERUND forms only. Past tense / participles
  *  (wrote/written/saved/stored/exported/emitted/dumped/persisted) are

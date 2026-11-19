@@ -265,6 +265,8 @@ describe('MUTATING_TOOLS', () => {
       [
         'edit_file', 'ast_rewrite', 'git_commit', 'git_push', 'merge_pull_request', 'open_pull_request', 'rewind_to_step', 'run_command', 'write_file',
         'start_background_process', 'stop_process',
+        // ENG-14: the multi-hunk patch tool writes the worktree like edit_file
+        'apply_patch',
         // P1 platform tools (mutating subset) — see platform/platform-tools.ts
         'archive_chat', 'cancel_schedule', 'create_chat', 'create_project', 'delete_chat',
         'delete_project', 'move_chat', 'move_folder', 'rename_chat', 'schedule_message', 'send_chat_message',

@@ -51,11 +51,14 @@ import {
   WorktreeSnapshot,
 } from './worktree-snapshot.service';
 import { requestRemoteWorktreeFile, requestRemoteWorktreeRaw } from './worktree-remote-read';
+// The binary sniff lives in a pure leaf (ENG-14: apply_patch reuses it from
+// tools.ts, which must stay off this module's prisma/env import chain).
+// Re-exported so callers (worktree-remote-read, tests) are unchanged.
+import { SNIFF_BYTES, isProbablyBinary } from './binary-sniff';
+export { SNIFF_BYTES, isProbablyBinary };
 
 /** Files larger than this are rejected 413 (inline viewer is for source, not blobs). */
 export const MAX_FILE_BYTES = 256 * 1024;
-/** Binary sniff window — NUL byte or a high non-text ratio in this prefix ⇒ 415. */
-export const SNIFF_BYTES = 8192;
 /**
  * Ticket 19fbd876: DOWNLOAD cap for the raw byte route. The inline viewer
  * caps at 256 KB, but the download route exists to hand the owner real
@@ -376,22 +379,6 @@ async function listDirLevel(
   const truncated = entries.length > MAX_TREE_ENTRIES;
   if (truncated) entries = entries.slice(0, MAX_TREE_ENTRIES);
   return { entries, truncated };
-}
-
-/** Binary sniff: a NUL byte is decisive; otherwise >10% non-text codepoints in
- *  the window means this isn't UTF-8-readable source (ticket 999e3dbe: 415). */
-export function isProbablyBinary(buf: Buffer): boolean {
-  if (!buf.length) return false;
-  let suspicious = 0;
-  for (let i = 0; i < buf.length; i++) {
-    const b = buf[i];
-    if (b === 0) return true;
-    // Allowed text bytes: printable ASCII, \t \n \r, and any byte that can be
-    // part of a multi-byte UTF-8 sequence (>= 0x80).
-    if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d && b !== 0x0c && b !== 0x08) suspicious++;
-    else if (b === 0x7f) suspicious++;
-  }
-  return suspicious / buf.length > 0.1;
 }
 
 /** Ownership + worktree-existence prelude shared by both endpoints. Returns

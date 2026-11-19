@@ -13,6 +13,11 @@
  * full connector surface by design): the fixture records the connector list at
  * capture time, and a newer list is substituted at the same position before
  * comparing — any other drift fails.
+ *
+ * A DELIBERATE built-in change updates builtin-roles.json and the fixture in
+ * the same commit and lists every field that moved under the fixture's
+ * `deliberateChanges` (ENG-14: coder / editor `tools` gained apply_patch after
+ * edit_file, and their `prompt` names it — nothing else moved).
  */
 
 jest.mock('../../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn() } }));
