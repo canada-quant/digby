@@ -18,6 +18,7 @@ const TAB_SITES = [
   'app/crossmodel/management/page.tsx',
   'app/crossmodel/projects/[id]/page.tsx',
   'app/crossmodel/account/AdminTab.tsx',
+  'app/crossmodel/assistants/page.tsx', // CHAT-11
 ];
 
 const BACK_SITES = [
@@ -25,6 +26,7 @@ const BACK_SITES = [
   'app/crossmodel/management/page.tsx',
   'app/crossmodel/projects/[id]/page.tsx',
   'app/crossmodel/files/page.tsx',
+  'app/crossmodel/assistants/page.tsx', // CHAT-11
   'app/help/help-index.tsx',
   'app/help/help-doc.tsx',
   'app/login/page.tsx',

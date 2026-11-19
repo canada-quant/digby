@@ -107,7 +107,7 @@ export class CrossModelService {
   /**
    * Create a new chat
    */
-  async createChat(userId: string, title: string, mode: PatienceMode | 'auto' = 'auto', projectId?: string | null, ghostMode = false) {
+  async createChat(userId: string, title: string, mode: PatienceMode | 'auto' = 'auto', projectId?: string | null, ghostMode = false, extra?: { assistantId?: string | null }) {
     // User Space auto-filing (P3 §3): a chat created WITHOUT an explicit
     // folder is filed into the owner's hidden user-space project — every chat
     // is code-CAPABLE from birth, while THE ROUTING RULE (§4) keeps its sends
@@ -134,6 +134,10 @@ export class CrossModelService {
         // updateChat. Plain chats only: the platform's create_chat tool never
         // sets it and supervisor rows are created directly, never here.
         ...(ghostMode ? { ghostMode: true } : {}),
+        // CHAT-11: "Start chat with <assistant>" — the caller's access to the
+        // assistant was checked by assistants.service (and is re-checked on
+        // every run), so the id is stored as given.
+        ...(extra?.assistantId ? { assistant: { connect: { id: extra.assistantId } } } : {}),
         user: {
           connect: { id: userId },
         },
@@ -755,6 +759,7 @@ export class CrossModelService {
         systemPrompt: true, // standing instructions — the Session settings editor reads them (T3b, 2026-09-24)
         leadModel: true, // per-chat lead-seat override (WI-O #4c, 2026-09-25); null = the instance seat
         ghostMode: true, // ghost mode (owner 2026-10-22): the chat's private posture — the UI badge + toggle read it
+        assistantId: true, // CHAT-11: the assistant the chat was started with (getChat resolves the access-checked summary)
         archivedAt: true, // archive is not tombstoning — direct loads carry the state so the UI can offer Restore
         createdAt: true,
         updatedAt: true,

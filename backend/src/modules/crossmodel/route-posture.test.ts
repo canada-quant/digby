@@ -170,6 +170,17 @@ jest.mock('./action-rules/action-rules.controller', () => {
   const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
   return { __esModule: true, listRules: ok, createRule: ok, getRule: ok, updateRule: ok, deleteRule: ok };
 });
+// Assistants (CHAT-11): same shape — the real router, zod schemas and
+// rejectChild run; the handlers answer 200 (the service and the access matrix
+// are covered by assistants/assistants.routes.test.ts).
+jest.mock('./assistants/assistants.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return {
+    __esModule: true,
+    list: ok, gallery: ok, meta: ok, groups: ok, create: ok, get: ok, update: ok, remove: ok,
+    duplicate: ok, shares: ok, share: ok, unshare: ok, startChat: ok,
+  };
+});
 
 // Push registration (M1): the REAL routes + middleware run (that's the
 // posture under test) but the DB-touching service layer is stubbed — same
@@ -251,6 +262,7 @@ import { webhookAuthedRoutes } from './webhook.routes';
 import promptTemplateRoutes from './prompts/prompt-templates.routes';
 import userSkillRoutes from './skills/user-skills.routes';
 import actionRuleRoutes from './action-rules/action-rules.routes';
+import assistantRoutes from './assistants/assistants.routes';
 import { pushRoutes } from './push/push.routes';
 import { reportsRoutes } from './reports/reports.routes';
 import { visitorAdminRoutes } from './visitors/visitor.routes';
@@ -269,6 +281,9 @@ function buildApp(): Express {
   app.use('/api/crossmodel', crossmodelOpenRoutes);
   app.use('/api/crossmodel/platform', platformRoutes); // P3 — self-authenticates (user JWT or scoped dgt_ token)
   app.use('/api/crossmodel', authenticate); // ── the single guard ──
+  // CHAT-11 assistants — post-guard and BEFORE every blanket-rejectChild router (app.ts mounts it right after
+  // childrenRoutes, ahead of projectsRoutes; modelEndpointsRoutes, mounted early here, also carries one).
+  app.use('/api/crossmodel', assistantRoutes);
   app.use('/api/crossmodel', modelEndpointsRoutes); // admin model registry (mounted like app.ts — the ghost-endpoint posture pins ride it)
   app.use('/api/crossmodel', crossmodelRoutes);
   app.use('/api/crossmodel', childrenRoutes);
@@ -461,6 +476,55 @@ describe('app-level authenticate guard — authed posture preserved', () => {
 
   it('approval rules (SUP-1): an adult token reaches every handler', async () => {
     for (const [method, path, body] of ACTION_RULE_ROUTES) {
+      expect((await promptFetch(method, path, body, 'good-token')).status).toBe(200);
+    }
+  });
+
+  // Assistants (CHAT-11): behind the single guard (guests never reach them).
+  // A Digby Kids account may LIST, READ and START A CHAT (the service narrows
+  // a kid to its parent's / an admin's shares); every other route refuses it.
+  const ASSISTANT_ID = '123e4567-e89b-12d3-a456-426614174003';
+  const SHARE_ID = '123e4567-e89b-12d3-a456-426614174004';
+  const ASSISTANT_KID_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/assistants'],
+    ['GET', `/api/crossmodel/assistants/${ASSISTANT_ID}`],
+    ['POST', `/api/crossmodel/assistants/${ASSISTANT_ID}/chats`],
+  ];
+  const ASSISTANT_ADULT_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/assistants/gallery?q=writer&limit=12'],
+    ['GET', '/api/crossmodel/assistants/meta'],
+    ['GET', '/api/crossmodel/assistants/groups'],
+    ['POST', '/api/crossmodel/assistants', { name: 'Brand writer', instructions: 'Write in our voice.', starters: ['Draft a post'] }],
+    ['PATCH', `/api/crossmodel/assistants/${ASSISTANT_ID}`, { description: 'Renamed' }],
+    ['DELETE', `/api/crossmodel/assistants/${ASSISTANT_ID}`],
+    ['POST', `/api/crossmodel/assistants/${ASSISTANT_ID}/duplicate`],
+    ['GET', `/api/crossmodel/assistants/${ASSISTANT_ID}/shares`],
+    ['POST', `/api/crossmodel/assistants/${ASSISTANT_ID}/shares`, { email: 'friend@example.com' }],
+    ['DELETE', `/api/crossmodel/assistants/${ASSISTANT_ID}/shares/${SHARE_ID}`],
+  ];
+
+  it('assistants (CHAT-11): 401 without a token on every route (guests have none)', async () => {
+    for (const [method, path, body] of [...ASSISTANT_KID_ROUTES, ...ASSISTANT_ADULT_ROUTES]) {
+      expect((await promptFetch(method, path, body)).status).toBe(401);
+    }
+  });
+
+  it('assistants (CHAT-11): a child token is 403d on every create / edit / share / delete / duplicate / gallery route', async () => {
+    for (const [method, path, body] of ASSISTANT_ADULT_ROUTES) {
+      const res = await promptFetch(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('assistants (CHAT-11): a child token reaches list / read / start-a-chat (scoped to parent or admin shares in the service)', async () => {
+    for (const [method, path, body] of ASSISTANT_KID_ROUTES) {
+      expect((await promptFetch(method, path, body, 'child-token')).status).toBe(200);
+    }
+  });
+
+  it('assistants (CHAT-11): an adult token reaches every handler', async () => {
+    for (const [method, path, body] of [...ASSISTANT_KID_ROUTES, ...ASSISTANT_ADULT_ROUTES]) {
       expect((await promptFetch(method, path, body, 'good-token')).status).toBe(200);
     }
   });
@@ -934,6 +998,13 @@ describe('app.ts ordering contract — static tripwire', () => {
     ]) {
       expect(mountIndex(authed)).toBeGreaterThan(guard);
     }
+  });
+
+  it('assistants (CHAT-11) mount after the guard and BEFORE the first blanket-rejectChild router (kids reach list / read / start-a-chat)', () => {
+    const guard = mountIndex("mountApi(app, '', authenticate)");
+    const assistants = mountIndex("mountApi(app, '', assistantRoutes)");
+    expect(assistants).toBeGreaterThan(guard);
+    expect(assistants).toBeLessThan(mountIndex("mountApi(app, '', projectsRoutes)"));
   });
 
   it('no crossmodel route file re-introduces router.use(authenticate)', () => {

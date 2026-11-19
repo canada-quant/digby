@@ -87,11 +87,13 @@ export default function FloatingChrome(props: {
   ghostActive?: boolean;
   /** Share the open chat (the host's share dialog) — renders the Share pill. */
   onShare?: () => void;
+  /** CHAT-11: the assistant the open chat was started with — a quiet chip beside the title. */
+  assistant?: { name: string; emoji: string | null } | null;
 }) {
   const {
     isLoggedIn, sidebarOpen, onToggleSidebar, onNewChat,
     showWorkspaceToggle, workspaceOpen, onToggleWorkspace,
-    onLogin, onSignup, chatTitle, ghostActive, onShare,
+    onLogin, onSignup, chatTitle, ghostActive, onShare, assistant,
   } = props;
   const inChat = chatTitle != null;
 
@@ -140,6 +142,20 @@ export default function FloatingChrome(props: {
           and signed-in chats (chat row) both light it. Non-interactive: the
           control itself lives where per-chat controls live (the side panel's
           Settings tab for signed-in chats; the composer toggle for guests). */}
+      {/* CHAT-11: the chat's assistant — a quiet, non-interactive chip (its
+          name and avatar). Only while the viewer may still use the assistant. */}
+      {inChat && assistant && (
+        <span
+          data-testid="chat-assistant-badge"
+          title={`Assistant: ${assistant.name}`}
+          className="flex h-[26px] min-w-0 max-w-[40%] flex-shrink items-center gap-1.5 rounded-full border border-line bg-raised px-2.5 text-[11.5px] font-medium text-ink-2"
+        >
+          <span aria-hidden="true" className="text-[13px] leading-none">{assistant.emoji || '✨'}</span>
+          <span className="sr-only">Assistant: </span>
+          <span className="truncate">{assistant.name}</span>
+        </span>
+      )}
+
       {inChat && ghostActive && (
         <span
           data-testid="ghost-mode-badge"

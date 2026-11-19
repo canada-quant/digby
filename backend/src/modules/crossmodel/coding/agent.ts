@@ -74,6 +74,8 @@ import {
   LIST_TOOL_GROUPS_TOOL, LOAD_TOOLS_TOOL, LIST_TOOL_GROUPS_SCHEMA, LOAD_TOOLS_SCHEMA, TOOL_GROUP_META_TOOLS,
   laneOnlyToolHintDisabled, laneOnlyToolHint, laneOnlyToolsInQuery, type ToolGroupId,
 } from './tool-groups';
+// CHAT-11: an assistant's tool narrowing (pure leaf over the tool-name leaves).
+import { assistantAllowsTool, narrowToolSchemasForAssistant } from '../assistants/assistant-tools';
 // build 2026-10-08 A2 (tool diet): the guest subset + progressive disclosure on human chat turns.
 import {
   TOOL_DIET_METRIC, guestToolSubsetDisabled, guestToolSubset, isGuestSession, chatToolGroupsDisabled, toolDietConfig,
@@ -346,6 +348,10 @@ export const CHAT_ORCH_TOOLS = new Set(['search_engine', 'scrape_as_markdown', '
 // code in its session container (run_command), and the chat sandbox is keyed by
 // the CHAT — the coding roster (and its 128-tool arithmetic) stays unchanged.
 const CODING_EXCLUDED_TOOLS = new Set(['fetch_image', 'run_python']);
+/** CHAT-11: does the run's assistant keep this tool group? (No assistant narrowing ⇒ yes.) */
+function assistantGroupKept(input: { assistantToolGroups?: readonly string[] | null }, group: string): boolean {
+  return !input.assistantToolGroups || input.assistantToolGroups.includes(group);
+}
 function offloadRef(tool: string, args: any): string {
   return String(args?.path || args?.url || (Array.isArray(args?.urls) ? args.urls.join(', ') : '') || args?.query || args?.pattern || tool).slice(0, 300);
 }
@@ -701,6 +707,15 @@ export interface AgentRunInput {
   fleetNotice?: string;
   /** Strip web tools for this run (e.g. the gateway is down — don't grind retries). */
   noWebTools?: boolean;
+  /**
+   * CHAT-11 (assistants/assistant-tools.ts): the tool groups a chat's assistant
+   * keeps. The assembled tool list is FILTERED to these groups plus the
+   * always-on base after every other rule has run (so it can only narrow),
+   * the user-MCP / skills / plugin tools of a group it drops are never loaded,
+   * and executeTool refuses a by-name call outside them. Workers inherit it
+   * with the input. Undefined/null = no narrowing (byte-identical).
+   */
+  assistantToolGroups?: readonly string[] | null;
   /** build 2026-10-08 A2b (coding/tool-diet.ts): the turn plan's lane + needs_live_web for a HUMAN chat turn — a
    *  getter over the plan chat-agent ALREADY computed (zero extra decision calls; null = no classified plan yet).
    *  Read at run start (the lane-aware starting tool set) and again at run end (the shadow row). */
@@ -1680,6 +1695,11 @@ async function runToolUntraced(
   if (ctx.allowedTools && !ctx.allowedTools.has(tc.name)) {
     return `Tool "${tc.name}" is not permitted for your role. You may only use: ${[...ctx.allowedTools].join(', ')}.`;
   }
+  // CHAT-11: a tool outside the chat's assistant groups never runs (the schema
+  // filter is advisory to a decoder that already locked onto a name).
+  if (ctx.assistantToolGroups && !assistantAllowsTool(tc.name, ctx.assistantToolGroups)) {
+    return `Tool "${tc.name}" is not enabled for this chat's assistant. Answer with the tools you have, or tell the user this assistant does not have that capability.`;
+  }
 
   // Background delegation (coding/background-delegation.ts): `background:true`
   // hands the SAME validated task(s) to ctx.delegateBackground, which returns
@@ -2250,7 +2270,7 @@ async function agentLoopBody(
   //    allowed changes on scheduled runs for that server. A broken server's
   //    tools are omitted with ONE progress line. USER_MCP_DISABLED=1 ⇒ none. ──
   let userMcp: UserMcpRunTools | null = null;
-  if (!opts.role && !input.sessionId.startsWith('anon-') && input.userId && !userMcpDisabled()) {
+  if (!opts.role && !input.sessionId.startsWith('anon-') && input.userId && !userMcpDisabled() && assistantGroupKept(input, 'connector_mcp')) {
     try {
       const { loadUserMcpRunTools } = await import('../user-mcp/user-mcp.service');
       userMcp = await loadUserMcpRunTools(input.userId, { machine: input.machineTriggered === true || !input.userTurnAt });
@@ -2276,7 +2296,7 @@ async function agentLoopBody(
   //    `skills` in tool-groups.ts, so progressive disclosure lists, preloads and
   //    auto-loads them like the user's MCP tools. No skills ⇒ nothing changes. ──
   let runSkills: RunSkills | null = null;
-  if (!opts.role && !input.sessionId.startsWith('anon-') && input.userId) {
+  if (!opts.role && !input.sessionId.startsWith('anon-') && input.userId && assistantGroupKept(input, 'skills')) {
     try {
       const { loadRunSkills } = await import('../skills/run-skills');
       runSkills = await loadRunSkills({ userId: input.userId, worktree: profile.workspaceTools ? input.worktree : null });
@@ -2305,7 +2325,7 @@ async function agentLoopBody(
     try {
       const { loadRunPlugins } = await import('../plugins/run-plugins');
       runPlugins = await loadRunPlugins({
-        withTools: !opts.role && !input.sessionId.startsWith('anon-') && !!input.userId,
+        withTools: !opts.role && !input.sessionId.startsWith('anon-') && !!input.userId && assistantGroupKept(input, 'plugins'),
         machine: input.machineTriggered === true || !input.userTurnAt,
         userId: input.userId,
       });
@@ -2319,6 +2339,16 @@ async function agentLoopBody(
       if (fresh.length) tools = [...tools, ...(fresh as typeof tools)];
     }
     for (const line of runPlugins?.statusLines ?? []) emit('progress', { message: line, stage: 'plugins' });
+  }
+  // ── CHAT-11 ASSISTANT NARROWING (assistants/assistant-tools.ts): a chat run
+  //    with an assistant keeps only the assistant's tool groups plus the
+  //    always-on base. Applied LAST — after the profile / role / guest diet /
+  //    machine-run rules, kill switches, user MCP, skills and plugins — so it
+  //    can only remove; executeTool enforces the same set at execution. ──
+  if (input.assistantToolGroups) {
+    const before = tools.length;
+    tools = narrowToolSchemasForAssistant(tools, input.assistantToolGroups);
+    if (tools.length !== before) logger.info(`coding agent [${agentLabel}]: assistant narrowing — ${tools.length} of ${before} tools (groups: ${input.assistantToolGroups.join(', ') || 'base only'})`);
   }
   const pluginHooks = runPlugins?.hooks ?? null;
   // What a hook is told about the run (a fresh object per call; `step` and the seat move).
@@ -3125,10 +3155,12 @@ async function agentLoopBody(
     // Workers are locked to their role's tool policy at execution time; the
     // orchestrator (no role) gets undefined = every tool.
     allowedTools: roleDef
-      ? new Set(input.noWebTools
+      ? new Set((input.noWebTools
           ? roleDef.tools.filter(n => !['search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe'].includes(n))
-          : roleDef.tools)
+          : roleDef.tools).filter(n => assistantAllowsTool(n, input.assistantToolGroups)))
       : undefined,
+    // CHAT-11: the assistant's narrowing, enforced at execution (executeTool).
+    ...(input.assistantToolGroups ? { assistantToolGroups: input.assistantToolGroups } : {}),
     // Run-plane identity for file_feedback context (chat pipeline vs coding
     // harness; the worker role for subagents).
     agentSurface: profile.kind === 'coding' ? 'coding' : 'chat',

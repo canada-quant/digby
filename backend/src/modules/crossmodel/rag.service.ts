@@ -1222,6 +1222,67 @@ export async function retrieveGlobalChunks(
 }
 
 /**
+ * CHAT-11 — retrieval scoped to an ASSISTANT's knowledge: the listed documents
+ * only, and only while they still belong to the assistant's owner (the SQL
+ * filters on BOTH the document id list and the chunk's userId, so an id the
+ * owner no longer owns — or never did — can never surface). Same hybrid shape
+ * as the other legs (pgvector + tsvector, RRF, rerank when available); the
+ * caller never sees the document list, only the ranked passages. Never throws:
+ * a failure degrades to [] and the turn runs without knowledge.
+ */
+export async function retrieveDocumentChunks(
+  query: string,
+  documentIds: readonly string[],
+  ownerId: string,
+  topK: number = 5,
+  embeddingProvider: EmbeddingProvider = 'dashscope',
+): Promise<RetrievedChunk[]> {
+  const ids = [...new Set(documentIds.filter((id) => typeof id === 'string' && id))];
+  if (ids.length === 0 || !ownerId) return [];
+  try {
+    const [queryEmbedding] = await embedTexts([query], embeddingProvider);
+    const vectorStr = `[${queryEmbedding.join(',')}]`;
+
+    const semanticResults: any[] = await prisma.$queryRawUnsafe(`
+      SELECT pc.id, pc."documentId", pd.name as "documentName", pd."mimeType",
+             pc.content, pc."chunkIndex", pc.metadata,
+             (1 - (pc.embedding <=> $1::vector)) as score
+      FROM project_chunks pc
+      JOIN project_documents pd ON pd.id = pc."documentId"
+      WHERE pc."documentId" = ANY($2::text[]) AND pc."userId" = $3 AND pd."userId" = $3
+        AND pc.embedding IS NOT NULL -- un-embedded (imported) chunks are never ranked
+      ORDER BY pc.embedding <=> $1::vector
+      LIMIT 20
+    `, vectorStr, ids, ownerId);
+
+    const keywordResults: any[] = await prisma.$queryRawUnsafe(`
+      SELECT pc.id, pc."documentId", pd.name as "documentName", pd."mimeType",
+             pc.content, pc."chunkIndex", pc.metadata,
+             ts_rank(to_tsvector('english', pc.content), plainto_tsquery('english', $1)) as score
+      FROM project_chunks pc
+      JOIN project_documents pd ON pd.id = pc."documentId"
+      WHERE pc."documentId" = ANY($2::text[]) AND pc."userId" = $3 AND pd."userId" = $3
+        AND to_tsvector('english', pc.content) @@ plainto_tsquery('english', $1)
+      ORDER BY score DESC
+      LIMIT 20
+    `, query, ids, ownerId);
+
+    const merged = reciprocalRankFusion(semanticResults, keywordResults);
+    if (merged.length === 0) return [];
+    if (merged.length > 1 && (await rerankAvailable())) {
+      return (await dashscopeRerank(query, merged, Math.min(topK, merged.length))).slice(0, topK);
+    }
+    return merged.slice(0, topK).map((r: any, i: number) => ({
+      id: r.id, documentId: r.documentId, documentName: r.documentName, mimeType: r.mimeType,
+      content: r.content, chunkIndex: r.chunkIndex, relevanceScore: 1 - i * 0.1, metadata: r.metadata,
+    }));
+  } catch (err: any) {
+    logExternal(`retrieveDocumentChunks error: ${err?.message ?? err} — the turn runs without the assistant's knowledge (returns [])`);
+    return [];
+  }
+}
+
+/**
  * Build a clearly-labeled context block for cross-project knowledge. The model is told it comes
  * from a DIFFERENT project and to attribute it — so cross-project blending never reads as the
  * current chat being about those topics. `header` defaults to the other-projects wording; a

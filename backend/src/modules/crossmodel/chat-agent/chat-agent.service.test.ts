@@ -388,6 +388,14 @@ jest.mock('./chat-context', () => ({
   persistAndEmitCanvases: jest.fn(async () => []),
 }));
 
+// CHAT-11 assistants: the per-run loader is stubbed (default: the chat carries
+// no assistant); the model resolver and the instance model policy run for real.
+const mockLoadAssistantForRun: jest.Mock = jest.fn(async () => ({ ok: false, reason: 'none' }));
+jest.mock('../assistants/assistant-runtime', () => ({
+  ...jest.requireActual('../assistants/assistant-runtime'),
+  loadAssistantForRun: (...a: any[]) => mockLoadAssistantForRun(...a),
+}));
+
 import { __resetDrainAttemptLedgerForTests } from './message-queue.service';
 import {
   startDetachedChatRun, chatAgentRunKey, slimChatModelCards, summarizeToolEvidence,
@@ -6133,6 +6141,129 @@ describe('per-chat lead-model override (WI-O #4c — crossmodel_chats.leadModel)
         clearGhostEndpointCache();
       }
     });
+  });
+});
+
+describe('CHAT-11 — a chat started with an assistant', () => {
+  const agentMock = runCodingAgent as jest.Mock;
+  const POLICY_ENVS = ['MODEL_PROFILE', 'FRONTIER_SEATS_REFUSE'] as const;
+  const saved = Object.fromEntries(POLICY_ENVS.map(k => [k, process.env[k]]));
+  const assistant = (over: Record<string, unknown> = {}) => ({
+    ok: true,
+    assistant: {
+      id: 'asst-1', name: 'Tax helper', emoji: '🧾', instructions: 'Cite the section.', knowledgeDocumentIds: ['doc-1'],
+      ownerId: 'owner-1', toolGroups: null, model: null, viewerIsOwner: false, ...over,
+    },
+  });
+  const chatRow = (over: Record<string, unknown> = {}) => ({ title: 'A proper existing title', isSupervisor: false, isProjectSupervisor: false, userId: 'u1', leadModel: null, projectId: null, ghostMode: false, assistantId: 'asst-1', ...over });
+  const runAndCollect = async (chatId: string) => {
+    const key = await startDetachedChatRun({ ...BASE, mode: 'single_thinking', userId: 'u1', chatId, sessionId: null });
+    const events: Array<{ type: string; data: any }> = [];
+    subscribeRun(key!, e => events.push(e));
+    await waitFor(() => !isRunActive(key!));
+    return events;
+  };
+  beforeEach(() => {
+    agentMock.mockReset();
+    agentMock.mockImplementation(async () => ({ finalText: 'A'.repeat(500), parts: [] }));
+    mockLoadAssistantForRun.mockReset();
+    mockLoadAssistantForRun.mockImplementation(async () => ({ ok: false, reason: 'none' }));
+  });
+  afterEach(() => {
+    for (const k of POLICY_ENVS) { if (saved[k] !== undefined) process.env[k] = saved[k]!; else delete process.env[k]; }
+    agentMock.mockReset();
+    agentMock.mockImplementation(async () => ({ finalText: 'A'.repeat(500) }));
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title' }));
+    mockLoadAssistantForRun.mockReset();
+    mockLoadAssistantForRun.mockImplementation(async () => ({ ok: false, reason: 'none' }));
+  });
+
+  it('loads the assistant for THIS caller and hands it to the context build (instructions + knowledge scope)', async () => {
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => chatRow());
+    mockLoadAssistantForRun.mockImplementation(async () => assistant());
+    await runAndCollect('chat-asst-ctx');
+    expect(mockLoadAssistantForRun).toHaveBeenCalledWith('asst-1', 'u1');
+    const ctxArgs = (buildChatQueryContext as jest.Mock).mock.calls.at(-1)?.[0];
+    expect(ctxArgs.assistant).toMatchObject({ id: 'asst-1', instructions: 'Cite the section.', knowledgeDocumentIds: ['doc-1'], ownerId: 'owner-1' });
+    // No narrowing and no model on this assistant: the lead runs the instance seat with the full tool set.
+    const input = agentMock.mock.calls.at(-1)?.[0];
+    expect(input.model).toBe('kimi-k3');
+    expect(input.assistantToolGroups).toBeUndefined();
+    expect(input.noWebTools).toBeUndefined();
+  });
+
+  it('TOOLS: the assistant\'s groups narrow the lead (and every worker inherits it); dropping web sets noWebTools', async () => {
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => chatRow());
+    mockLoadAssistantForRun.mockImplementation(async () => assistant({ toolGroups: ['memory'] }));
+    await runAndCollect('chat-asst-tools');
+    const input = agentMock.mock.calls.at(-1)?.[0];
+    expect(input.assistantToolGroups).toEqual(['memory']);
+    expect(input.noWebTools).toBe(true);
+    mockLoadAssistantForRun.mockImplementation(async () => assistant({ toolGroups: ['web'] }));
+    await runAndCollect('chat-asst-tools-web');
+    const withWeb = agentMock.mock.calls.at(-1)?.[0];
+    expect(withWeb.assistantToolGroups).toEqual(['web']);
+    expect(withWeb.noWebTools).toBeUndefined();
+  });
+
+  it('MODEL: an admin-set model the instance allows leads the run', async () => {
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => chatRow());
+    mockLoadAssistantForRun.mockImplementation(async () => assistant({ model: 'deepseek-flash' }));
+    const events = await runAndCollect('chat-asst-model');
+    expect(events.some(e => e.type === 'error')).toBe(false);
+    expect(agentMock.mock.calls.at(-1)?.[0].model).toBe('deepseek-flash');
+  });
+
+  it('MODEL: the chat\'s own lead pick outranks the assistant\'s', async () => {
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => chatRow({ leadModel: 'glm-5.3' }));
+    mockLoadAssistantForRun.mockImplementation(async () => assistant({ model: 'deepseek-flash' }));
+    await runAndCollect('chat-asst-chatpick');
+    expect(agentMock.mock.calls.at(-1)?.[0].model).toBe('glm-5.3');
+  });
+
+  it('MODEL_PROFILE=sovereign: a hosted assistant model is IGNORED — the run proceeds on the instance seat, no error (unlike a chat pick)', async () => {
+    process.env.MODEL_PROFILE = 'sovereign';
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => chatRow());
+    mockLoadAssistantForRun.mockImplementation(async () => assistant({ model: 'deepseek-flash' }));
+    const events = await runAndCollect('chat-asst-sovereign');
+    expect(events.some(e => e.type === 'error')).toBe(false);
+    expect(agentMock).toHaveBeenCalled();
+    expect(agentMock.mock.calls.at(-1)?.[0].model).not.toBe('deepseek-flash');
+  });
+
+  it('GHOST: a live ghost designation outranks the assistant model; a ghost chat without one still never takes it', async () => {
+    mockLoadAssistantForRun.mockImplementation(async () => assistant({ model: 'deepseek-flash' }));
+    clearGhostEndpointCache();
+    setGhostDesignationForTests('homelab:abliterated-llama-70b');
+    try {
+      mockPrisma.crossModelChat.findUnique.mockImplementation(async () => chatRow({ ghostMode: true }));
+      await runAndCollect('chat-asst-ghost');
+      expect(agentMock.mock.calls.at(-1)?.[0].model).toBe('homelab:abliterated-llama-70b');
+    } finally {
+      setGhostDesignationForTests(null);
+      clearGhostEndpointCache();
+    }
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => chatRow({ ghostMode: true }));
+    await runAndCollect('chat-asst-ghost-undesignated');
+    expect(agentMock.mock.calls.at(-1)?.[0].model).not.toBe('deepseek-flash');
+  });
+
+  it('LIFECYCLE: an assistant the caller can no longer see (unshared / deleted) runs the chat as a normal chat', async () => {
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => chatRow());
+    mockLoadAssistantForRun.mockImplementation(async () => ({ ok: false, reason: 'not_visible' }));
+    const events = await runAndCollect('chat-asst-gone');
+    expect(events.some(e => e.type === 'error')).toBe(false);
+    expect((buildChatQueryContext as jest.Mock).mock.calls.at(-1)?.[0].assistant).toBeUndefined();
+    const input = agentMock.mock.calls.at(-1)?.[0];
+    expect(input.model).toBe('kimi-k3');
+    expect(input.assistantToolGroups).toBeUndefined();
+  });
+
+  it('a supervisor chat never loads an assistant', async () => {
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => chatRow({ isSupervisor: true, title: 'Fleet Supervisor' }));
+    const key = await startDetachedChatRun({ ...BASE, mode: 'single_thinking', userId: 'u1', chatId: 'chat-asst-sup', sessionId: null, messageOrigin: 'user', userTurnAt: new Date() });
+    await waitFor(() => !isRunActive(key!));
+    expect(mockLoadAssistantForRun).not.toHaveBeenCalled();
   });
 });
 

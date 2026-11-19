@@ -1166,11 +1166,18 @@ export class CrossModelController {
 
       // Minimal view (2026-10-16, view/minimal-view.ts): machinery never leaves the server for this viewer.
       const viewChat: any = (await resolveViewModeForRequest(req as any)) === 'minimal' ? minimalChatDto(chat) : chat;
+      // CHAT-11: the chat's assistant (header chip + empty-chat starters) — only
+      // while the caller may still see it; otherwise the chat reads as normal.
+      const assistantId = (chat as { assistantId?: string | null }).assistantId ?? null;
+      const assistant = assistantId
+        ? await import('./assistants/assistant-runtime').then((m) => m.chatAssistantSummary(assistantId, userId)).catch(() => null)
+        : null;
 
       res.json({
         success: true,
         data: {
           ...viewChat,
+          assistant,
           codeCapable: cap?.codeCapable ?? false,
           hasWorkspaceState: cap?.hasWorkspaceState ?? false,
         },
@@ -2396,13 +2403,29 @@ export class CrossModelController {
               } catch { /* no history is fine */ }
             }
 
+            // CHAT-11: an assistant the child's parent or an admin shared and the
+            // child started this chat with — its instructions only (layered under
+            // the base rules and the parent's guardrails). Access re-checked with
+            // the kid scope; any failure ⇒ none.
+            let kidAssistant: { name: string; instructions: string } | null = null;
+            if (chatId) {
+              try {
+                const row = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { assistantId: true } });
+                if (row?.assistantId) {
+                  const { loadAssistantForRun } = await import('./assistants/assistant-runtime');
+                  const loaded = await loadAssistantForRun(row.assistantId, userId);
+                  if (loaded.ok) kidAssistant = { name: loaded.assistant.name, instructions: loaded.assistant.instructions };
+                }
+              } catch { /* no assistant is fine */ }
+            }
+
             const started = Date.now();
             let kidText = '';
             let kidModel = 'qwen3.6-flash'; // overwritten with the Digby Kids seat's served model
             try {
               const r = await streamKidResponse(
                 message,
-                { age: childRow.childAge, guardrails: childRow.childGuardrails, webContext, history, noLiveWeb: kidNoLiveWeb },
+                { age: childRow.childAge, guardrails: childRow.childGuardrails, webContext, history, noLiveWeb: kidNoLiveWeb, ...(kidAssistant ? { assistant: kidAssistant } : {}) },
                 (delta) => sendEvent('chunk', { content: delta }),
               );
               kidModel = r.model;

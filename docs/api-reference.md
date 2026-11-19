@@ -424,6 +424,46 @@ answers `201` with the saved skill, `PATCH` `200` with the updated one, `DELETE`
 Errors: `400` (a field out of bounds, an invalid `SKILL.md`, an empty `PATCH`, or the limit of 50 skills
 per user reached), `404` (not found or not yours), `409` (you already have a skill with that name).
 
+### Assistants
+
+Assistants bundle standing instructions, up to 4 conversation starters, knowledge (references to the
+owner's own knowledge-base documents), an optional narrowing of the tool groups and, for admins only, a
+model (in the app: **Assistants** in the sidebar; see [ASSISTANTS.md](ASSISTANTS.md)). Every route is
+scoped to the assistants the caller may see (owner, a user or group share, the workspace gallery, or an
+admin); one the caller may not see is `404`, exactly like one that does not exist. Child accounts may only
+list, read and start a chat with assistants their parent or an admin shared with them (`403` elsewhere).
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | `/crossmodel/assistants` | Required | Your assistants (`mine`) and the ones shared with you (`shared`) |
+| GET | `/crossmodel/assistants/gallery` | Required (not child accounts) | The workspace gallery: `q`, `offset`, `limit` (≤ 48) |
+| GET | `/crossmodel/assistants/meta` | Required (not child accounts) | Builder data: limits, tool groups, your documents and workspaces; `models` for admins only |
+| GET | `/crossmodel/assistants/groups` | Required (not child accounts) | The groups you can share with |
+| POST | `/crossmodel/assistants` | Required (not child accounts) | Create an assistant |
+| GET | `/crossmodel/assistants/:id` | Required | Get one assistant |
+| PATCH | `/crossmodel/assistants/:id` | Required (not child accounts) | Edit (owner or admin; knowledge is owner-only) |
+| DELETE | `/crossmodel/assistants/:id` | Required (not child accounts) | Delete (owner or admin); its chats continue as normal chats |
+| POST | `/crossmodel/assistants/:id/duplicate` | Required (not child accounts) | Copy into your own assistants (private, no model, no borrowed knowledge) |
+| GET | `/crossmodel/assistants/:id/shares` | Required (not child accounts) | List shares (owner or admin) |
+| POST | `/crossmodel/assistants/:id/shares` | Required (not child accounts) | Share: `{ "email" }` or `{ "groupId" }` |
+| DELETE | `/crossmodel/assistants/:id/shares/:shareId` | Required (not child accounts) | Stop sharing |
+| POST | `/crossmodel/assistants/:id/chats` | Required | Start a chat with the assistant |
+
+```json
+{ "name": "Brand writer", "emoji": "✍️", "description": "Writes in our voice", "instructions": "Use British spelling.",
+  "starters": ["Draft a launch post"], "knowledgeDocumentIds": ["<document id>"], "toolGroups": ["web", "memory"], "visibility": "shared" }
+```
+
+- `name` 1–80 characters (one line), `description` ≤ 300, `instructions` ≤ 8,000, `starters` ≤ 4 (each
+  ≤ 200), `knowledgeDocumentIds` ≤ 20 of your own documents, `visibility` `private` | `shared` | `org`.
+- `toolGroups`: `null` (the default tool set) or a list of group ids that NARROWS the chat's tools; it can
+  never add a tool.
+- `model`: admins only (`403` for anyone else). It is absent from every response a non-admin receives.
+
+Errors: `400` (a field out of bounds, a document that is not yours, a model the instance does not allow,
+or the limit of 50 assistants per user reached), `403` (not allowed to change it, or a non-admin `model`),
+`404` (not found or not visible to you).
+
 ---
 
 ### Projects
