@@ -36,7 +36,7 @@ import http from 'http';
 import https from 'https';
 import { assertUserMcpUrl, guardedLookup, McpUrlError } from './url-guard';
 
-export type McpTransport = 'streamable_http' | 'sse';
+export type McpTransport = 'streamable_http' | 'sse' | 'stdio';
 export type McpTransportPref = McpTransport | 'auto';
 export type McpErrorClass = 'auth' | 'not_found' | 'timeout' | 'network' | 'protocol' | 'http' | 'blocked_url' | 'too_large' | 'rpc';
 
@@ -67,6 +67,11 @@ export interface McpServerTarget {
   transport: McpTransportPref;
   /** Extra request headers (the user's auth header). Values are never echoed in errors. */
   headers?: Record<string, string>;
+  /** STDIO transport (owner gap audit #12): the command to spawn and its args.
+   *  The child speaks JSON-RPC over stdin/stdout (newline-delimited). Spawned
+   *  with an args ARRAY — never a shell string — so no injection surface. */
+  command?: string;
+  args?: string[];
 }
 
 export interface McpToolAnnotations {
@@ -539,9 +544,149 @@ class LegacySseSession {
   }
 }
 
+/**
+ * STDIO transport (owner gap audit #12, 2026-11-18): a LOCAL MCP server run as
+ * a child process, speaking JSON-RPC over stdin/stdout (newline-delimited —
+ * the MCP stdio transport framing). Spawned with an args ARRAY (never a shell
+ * string — no injection surface), stderr captured bounded for diagnostics, and
+ * the child is killed on terminate. The same `request`/`terminate` surface the
+ * HTTP sessions expose, so connectMcp's handshake and makeConnection work
+ * unchanged. Server→client requests (ping, sampling…) are answered exactly
+ * like the HTTP sessions: ping with {}, everything else -32601.
+ */
+class StdioSession {
+  private nextId = 1;
+  private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+  private buffer = '';
+  private stderrTail = '';
+  private closed = false;
+  private child: import('child_process').ChildProcessWithoutNullStreams | null = null;
+  /** Set by the handshake: the server's declared protocol version (echoed back per the spec). */
+  protocolVersion: string | null = null;
+
+  constructor(private readonly command: string, private readonly args: string[]) {}
+
+  /** Spawn + the initialize handshake. `deadline` bounds the whole startup. */
+  async open(deadline: number): Promise<void> {
+    const { spawn } = await import('child_process');
+    let child: import('child_process').ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(this.command, this.args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (err: any) {
+      throw new McpClientError('network', `failed to start "${this.command}": ${err?.message ?? err}`);
+    }
+    this.child = child;
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => this.onData(chunk));
+    child.stderr.on('data', (chunk: string) => {
+      this.stderrTail = (this.stderrTail + chunk).slice(-2000);
+    });
+    // A child that EXITS (crash, immediate exit, kill) fails every pending
+    // request honestly — never a hang until the deadline.
+    child.once('exit', (code) => {
+      const err = new McpClientError('network', `"${this.command}" exited (code ${code ?? 'signal'})${this.stderrTail ? ` — ${this.stderrTail.slice(-300).trim()}` : ''}`);
+      for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(err); }
+      this.pending.clear();
+    });
+    const spawnFail = new Promise<never>((_, reject) => {
+      child.once('error', (err) => reject(new McpClientError('network', `failed to start "${this.command}": ${err.message}`)));
+      child.once('exit', (code) => { if (!this.closed) reject(new McpClientError('network', `"${this.command}" exited (code ${code ?? 'signal'})${this.stderrTail ? ` — ${this.stderrTail.slice(-300).trim()}` : ''}`)); });
+    });
+    try {
+      await Promise.race([this.ready(), spawnFail, this.deadlineTimer(deadline, 'spawn')]);
+    } catch (err) {
+      await this.terminate();
+      throw err;
+    }
+  }
+
+  /** Resolves once the child is up (spawned, streams attached) — the SHARED
+   *  handshake() in connectMcp then runs over request()/notify(). */
+  private ready(): Promise<void> {
+    return this.child && this.child.pid && !this.closed ? Promise.resolve() : new Promise((resolve, reject) => {
+      const c = this.child!;
+      const ok = () => { c.off('error', fail); resolve(); };
+      const fail = (err: Error) => { c.off('spawn', ok); reject(new McpClientError('network', `failed to start "${this.command}": ${err.message}`)); };
+      c.once('spawn', ok);
+      c.once('error', fail);
+    });
+  }
+
+  private deadlineTimer(deadline: number, what: string): Promise<never> {
+    return new Promise((_, reject) => {
+      const ms = Math.max(1, deadline - Date.now());
+      const t = setTimeout(() => reject(new McpClientError('timeout', `${what} timed out after ${Math.round(ms / 1000)}s`)), ms);
+      (t as any).unref?.();
+    });
+  }
+
+  private send(msg: Record<string, unknown>): void {
+    if (this.closed || !this.child?.stdin.writable) return;
+    try { this.child.stdin.write(JSON.stringify(msg) + '\n'); } catch { /* the child died — pending fail on exit */ }
+  }
+
+  private onData(chunk: string): void {
+    this.buffer += chunk;
+    let nl: number;
+    while ((nl = this.buffer.indexOf('\n')) >= 0) {
+      const line = this.buffer.slice(0, nl).trim();
+      this.buffer = this.buffer.slice(nl + 1);
+      if (!line) continue;
+      let msg: any;
+      try { msg = JSON.parse(line); } catch { continue; } // not JSON — ignore (some servers log to stdout)
+      if (msg?.id === undefined || msg?.id === null) continue; // a notification
+      const p = this.pending.get(Number(msg.id));
+      if (!p) continue;
+      this.pending.delete(Number(msg.id));
+      clearTimeout(p.timer);
+      if (msg.error) {
+        p.reject(new McpClientError('rpc', String(msg.error.message ?? 'RPC error'), undefined, { rpcCode: typeof msg.error.code === 'number' ? msg.error.code : undefined }));
+      } else {
+        p.resolve(msg.result);
+      }
+    }
+  }
+
+  /** A server-bound NOTIFICATION (no id, no response expected) — the shared
+   *  handshake sends notifications/initialized through this. */
+  async notify(msg: Record<string, unknown>, _deadline: number): Promise<void> {
+    this.send(msg);
+  }
+
+  async request(method: string, params: unknown, deadline: number): Promise<any> {
+    if (this.closed) throw new McpClientError('protocol', 'session closed');
+    return new Promise((resolve, reject) => {
+      const id = this.nextId++;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new McpClientError('timeout', `${method} timed out after ${Math.max(1, Math.round((deadline - Date.now()) / 1000))}s`));
+      }, Math.max(1, deadline - Date.now()));
+      (timer as any).unref?.();
+      this.pending.set(id, { resolve, reject, timer });
+      this.send({ jsonrpc: '2.0', id, method, params: params ?? {} });
+    });
+  }
+
+  async terminate(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new McpClientError('protocol', 'session closed')); }
+    this.pending.clear();
+    try { this.child?.stdin.end(); } catch { /* already gone */ }
+    const c = this.child;
+    if (c && c.exitCode === null && !c.killed) {
+      c.kill('SIGTERM');
+      const gone = new Promise<void>((r) => { c.once('exit', () => r()); setTimeout(r, 1500).unref?.(); });
+      await gone;
+      if (c.exitCode === null && !c.killed) { try { c.kill('SIGKILL'); } catch { /* gone */ } }
+    }
+  }
+}
+
 // ── Connection ───────────────────────────────────────────────────────────────
 
-type AnySession = StreamableHttpSession | LegacySseSession;
+type AnySession = StreamableHttpSession | LegacySseSession | StdioSession;
 
 async function handshake(session: AnySession, transport: McpTransport, deadline: number): Promise<McpSessionInfo> {
   const result = await session.request('initialize', {
@@ -579,6 +724,19 @@ function shouldFallBackToSse(err: unknown): boolean {
  * initialize handshake. `timeoutMs` bounds the whole handshake.
  */
 export async function connectMcp(target: McpServerTarget, opts: { timeoutMs: number }): Promise<McpConnection> {
+  // STDIO (owner gap audit #12): a LOCAL server — spawn the command, handshake
+  // over stdio. No URL, no transport fallback, no url-guard (the user typed the
+  // command; it runs with an args ARRAY, never a shell).
+  if (target.transport === 'stdio' || (!target.url && target.command)) {
+    const command = String(target.command ?? '').trim();
+    if (!command) throw new McpClientError('protocol', 'a stdio server needs a command to run');
+    const args = Array.isArray(target.args) ? target.args.map(String) : [];
+    const deadline = Date.now() + Math.max(500, opts.timeoutMs);
+    const session = new StdioSession(command, args);
+    await session.open(deadline);
+    const info = await handshake(session, 'stdio', deadline);
+    return makeConnection(session, info, null as unknown as URL, {});
+  }
   let url: URL;
   try { url = assertUserMcpUrl(target.url); } catch (err) { throw netErrorToMcp(err); }
   const extra = safeExtraHeaders(target.headers);
