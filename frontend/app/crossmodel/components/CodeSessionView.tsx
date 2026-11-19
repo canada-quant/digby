@@ -58,7 +58,7 @@ import { mergeDeltaIntoParts } from '@/lib/reasoning-merge';
 import { trimTrailingTextParts, appendGuardMarkerParts, upsertTaskPartParts } from '@/lib/transcript-parts';
 import { TaskCardActionsContext, TaskResultSection, type TaskCardActions } from './TaskCard';
 import { TASK_EVENT_TYPE, applyTaskToMessages, findSessionResult, messagesHaveTask, mergeChildSessionIntoTask, parseTaskEvent, pendingTasksOf, tasksOfMessage } from '@/lib/task-card';
-import { imagePartFromFrame } from '@/lib/image-frame-part';
+import { imagePartFromFrame, videoPartFromFrame } from '@/lib/image-frame-part';
 
 /** Progress stages that bypass the status-line throttle — harness verdicts a viewer must see (2026-09-08). */
 const URGENT_PROGRESS_STAGES: ReadonlySet<string> = new Set(['zero-tool-gate', 'evidence-guard', 'leak', 'deadline', 'loop', 'resume', 'steer', 'event-log-degraded', 'truncated']);
@@ -2152,6 +2152,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       // prompt (Download / Open row live, not only after a reload) and accepts
       // a url-only replayed frame (the durable log strips the base64).
       else if (type === 'image') { const imagePart = imagePartFromFrame(data); if (imagePart) pushPart(imagePart); }
+      else if (type === 'video') { const videoPart = videoPartFromFrame(data); if (videoPart) pushPart(videoPart); }
       // Harness draft retraction (2026-09-08): the zero-tool gate discarded the
       // draft that just streamed — retract exactly those trailing text chars so
       // the live view stops showing a fabrication the loop never accepted

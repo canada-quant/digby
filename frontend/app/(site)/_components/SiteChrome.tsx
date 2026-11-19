@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import Image from 'next/image';
-import { CHAT_HREF, CONTACT_EMAIL, HEADER_NAV, MENU_PRIMARY, MENU_PRODUCTS, footerColumns } from '@/lib/site/content';
+import { CHAT_HREF, HEADER_NAV, MENU_PRIMARY, MENU_PRODUCTS, footerColumns } from '@/lib/site/content';
+import { operatorContactEmail } from '@/lib/site/legal';
 import { brandingFromEnv } from '@/lib/branding';
 import { siteStrings, two } from '@/lib/site/strings';
 import SiteMenu from './SiteMenu';
@@ -204,7 +205,12 @@ export function SiteFooter({ lang, cta = false }: { lang?: string; cta?: boolean
           </Link>
           <div className="text-right font-mono text-[12px] leading-relaxed text-ink-2">
             <p>© {year} {branding.name} · {t.builtIn} 🇨🇦</p>
-            <a href={`mailto:${CONTACT_EMAIL}`} className="hover:text-ink">{CONTACT_EMAIL}</a>
+            {/* Review finding 9 (L2/R2): /privacy stopped offering OUR mailbox on
+                a self-host; the footer must not keep doing it two inches below.
+                Cloud renders the same address as before. */}
+            {operatorContactEmail() ? (
+              <a href={`mailto:${operatorContactEmail()}`} className="hover:text-ink">{operatorContactEmail()}</a>
+            ) : null}
           </div>
         </div>
       </div>

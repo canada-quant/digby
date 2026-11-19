@@ -37,6 +37,15 @@ mkdir -p "$ENVROOT" 2>/dev/null || true
 #     all containers/restarts. Root-owned files created between walks (the
 #     coding dev containers write as root) are repaired within the hour —
 #     pre-fix EVERY boot repaired them synchronously.
+# Self-host deploy button (2026-11-12): the deploy-state bind mount must be
+# writable by the nodejs server (it writes request.json atomically) — without
+# this chown every POST /admin/deploy answers 500 EACCES (review B2, the
+# 2026-08-20 coding_session_env incident class). Best-effort: absent on
+# deployments without the mount.
+DEPLOY_STATE="${DEPLOY_STATE_DIR:-/deploy-state}"
+if [ -d "$DEPLOY_STATE" ]; then
+  chown nodejs:nodejs "$DEPLOY_STATE" 2>/dev/null || true
+fi
 chown nodejs:nodejs "$WORKSPACE" "$ENVROOT" 2>/dev/null || true
 REPAIR_MARKER="$ENVROOT/.ownership-repair-at"
 REPAIR_LOCK="$ENVROOT/.ownership-repair.lock"

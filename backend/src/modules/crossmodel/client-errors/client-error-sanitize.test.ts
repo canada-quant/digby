@@ -299,60 +299,84 @@ describe('client-error sanitize — source + counters', () => {
     expect(sanitizeClientError({ message: 'x', line: -5 }).line).toBeUndefined();
     expect(sanitizeClientError({ message: 'x', line: 'nope' as never }).line).toBeUndefined();
   });
-});
-/**
- * PERFORMANCE + SEMANTICS PIN (2026-11-11).
+});/**
+ * REGRESSION PIN — the unquoted-prose scrub must be LINEAR in the input length.
  *
- * The unquoted-prose rule used to be a backtracking regex whose inner
- * quantifiers went superlinear on a long SINGLE token: 2 000 chars 11 ms,
- * 16 000 chars 783 ms, 20 000 chars 1 124–1 874 ms warm — while a real prose
- * message of the same length cost 0.3 ms. `sanitizeClientError` scrubs BEFORE
- * the 500-char message cap, and this endpoint is PUBLIC and unauthenticated, so
- * one admitted body bought ~1 s of blocked event loop.
+ * WHY THIS EXISTS. Before this fix the run was a backtracking regex:
+ * `[A-Za-z][A-Za-z'-]*(?: [A-Za-z][A-Za-z'-]*){4,}`. On a long SINGLE token
+ * (no spaces at all) the inner quantifier is re-driven from every start
+ * offset, so the cost is superlinear in the token length while a real prose
+ * message of the same length is free. Measured on this machine, warm, against
+ * this file's own fixture: 2 000 chars ~11 ms, 8 000 chars ~191 ms,
+ * 16 000 chars ~783 ms, 20 000 chars **~1 100-1 900 ms**.
  *
- * It also made `client-error-transport.test.ts › caps the message at the column
- * bound the transport enforces` (a 20 000-char single token) time out on CI at
- * 5 s. That is the regression these two tests pin: the COST (so it cannot come
- * back) and the SEMANTICS (so the rewrite cannot silently change masking).
+ * WHY IT MATTERS BEYOND SPEED. `sanitizeClientError` scrubs BEFORE the
+ * 500-char message cap applies, and the client-error ingest route is PUBLIC
+ * and unauthenticated, so one admitted 16 KB body bought roughly a second of
+ * blocked event loop on the very process that is supposed to be observing the
+ * crash. It is also what makes `client-error-transport.test.ts` › "caps the
+ * message at the column bound the transport enforces" (a 20 000-char single
+ * token) time out at jest's 5 s default on CI — the timeout that blocked the
+ * maintainer pilot.
+ *
+ * THE TEST IS FAIL-FIRST BY CONSTRUCTION: the cost assertion below is
+ * unsatisfiable under the old regex shape and trivially satisfied by a single
+ * left-to-right pass. The semantic assertions that follow pin that the rewrite
+ * did not change WHAT gets masked — a fast scrub that masks the wrong text is
+ * not a fix.
  */
-describe('unquoted-prose scrub — linear cost and unchanged semantics', () => {
-  it('a 20 000-char single token is scrubbed in linear time', () => {
-    const raw = 'TypeError: ' + 'a'.repeat(20_000);
+describe('unquoted-prose scrub — linear cost + unchanged semantics', () => {
+  /** Generous: the linear scan is ~0.2 ms; the old shape was >1 000 ms. */
+  const LINEAR_BUDGET_MS = 250;
+
+  const timeScrub = (raw: string): number => {
     const t0 = process.hrtime.bigint();
-    const out = scrubUnquotedText(raw);
-    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-    // The old shape took ~1 100–1 900 ms WARM and >3 000 ms cold here. A linear
-    // scan is ~0.2 ms; 250 ms is a ~1000x margin that still fails the quadratic
-    // shape on any machine, however contended.
-    expect(ms).toBeLessThan(250);
-    expect(out).toBe(raw); // one token is not ≥5 words, so it is not masked
+    scrubUnquotedText(raw);
+    return Number(process.hrtime.bigint() - t0) / 1e6;
+  };
+
+  it('scrubs a 20 000-char single token in linear time (the CI timeout fixture)', () => {
+    const raw = 'TypeError: ' + 'a'.repeat(20_000);
+    const ms = timeScrub(raw);
+    // FAILS on the pre-fix regex (>1 000 ms warm, worse cold); passes on a scan.
+    expect(ms).toBeLessThan(LINEAR_BUDGET_MS);
+    // A single token is ONE word, so the word floor keeps it intact.
+    expect(scrubUnquotedText(raw)).toBe(raw);
   });
 
-  it('the pathological shapes are linear too (quote- and hyphen-heavy tokens)', () => {
-    for (const raw of ["aaaa'".repeat(4_000), 'aaaa-'.repeat(4_000), 'a '.repeat(10_000)]) {
-      const t0 = process.hrtime.bigint();
-      scrubUnquotedText(raw);
-      const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-      expect(ms).toBeLessThan(250);
+  it('stays linear on the pathological token shapes too', () => {
+    for (const raw of [
+      "aaaa'".repeat(4_000),   // apostrophe-heavy single token
+      'aaaa-'.repeat(4_000),   // hyphen-heavy single token
+      'a '.repeat(10_000),     // 10 000 one-letter words: the word-dense case
+    ]) {
+      expect(timeScrub(raw)).toBeLessThan(LINEAR_BUDGET_MS);
     }
   });
 
-  it('still masks an unquoted sentence, and still leaves short fragments alone', () => {
-    // The BLOCKER-1 class: no quotes at all.
-    expect(scrubUnquotedText('Error: my daughter has a dentist appointment on Thursday')).toBe(`Error: ${CLIENT_ERROR_TEXT_MASK}`);
-    // The two floors: ≥5 words AND ≥25 chars. A short fragment stays.
-    expect(scrubUnquotedText('Error: socket read timeout')).toBe('Error: socket read timeout');
-    // Words exist but the run is under the char floor.
+  it('still masks an unquoted sentence (no quotes at all)', () => {
+    expect(scrubUnquotedText('Error: my daughter has a dentist appointment on Thursday')).toBe(
+      `Error: ${CLIENT_ERROR_TEXT_MASK}`,
+    );
+  });
+
+  it('still applies BOTH floors — a short fragment is left alone', () => {
+    // Under the char floor: 5 words, 9 chars.
     expect(scrubUnquotedText('a b c d e')).toBe('a b c d e');
-    // A framework diagnostic is exempt (its text IS the classification signal).
+    // Under the word floor: long, but only 4 words.
+    expect(scrubUnquotedText('Error: socket read timeout')).toBe('Error: socket read timeout');
+  });
+
+  it('still exempts a framework diagnostic and still ends a run at code punctuation', () => {
     expect(scrubUnquotedText('Cannot read properties of undefined')).toBe('Cannot read properties of undefined');
-    // Digits and code punctuation END a run — an id or a frame is never prose.
     expect(scrubUnquotedText('at Object.<anonymous> (/app/x.ts:1:2)')).toBe('at Object.<anonymous> (/app/x.ts:1:2)');
-    // Hyphens/apostrophes are INTERNAL token chars, not word separators.
+  });
+
+  it('still treats hyphens and apostrophes as INTERNAL token chars, not separators', () => {
     expect(scrubUnquotedText("aa-bb cc'dd ee-ff gg-hh ii-jj")).toBe(CLIENT_ERROR_TEXT_MASK);
   });
 
-  it('is idempotent — masking twice changes nothing', () => {
+  it('is idempotent — scrubbing twice changes nothing', () => {
     const once = scrubUnquotedText('Error: please reset my password tomorrow morning thanks');
     expect(scrubUnquotedText(once)).toBe(once);
   });

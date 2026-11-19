@@ -77,6 +77,9 @@ export interface UserMcpServerView {
   slug: string;
   url: string;
   transport: McpTransportPref;
+  /** STDIO (owner gap audit #12): the command + args of a LOCAL server. */
+  command: string | null;
+  args: string[] | null;
   authHeader: string;
   hasAuth: boolean;
   authPreview: string | null;
@@ -113,6 +116,7 @@ function toView(s: StoredMcpServer, h: StoredMcpHealth): UserMcpServerView {
   const disabled = new Set(s.disabledTools ?? []);
   return {
     id: s.id, name: s.name, slug: s.slug, url: s.urlDisplay, transport: s.transport,
+    command: s.command ?? null, args: s.args ?? null,
     authHeader: s.authHeader, hasAuth: !!s.authEnc, authPreview: s.authPreview,
     authUnreadable: !!s.authEnc && tryDecrypt(s.authEnc) === null,
     enabled: s.enabled, machineWrites: !!s.machineWrites, templateId: s.templateId,
@@ -156,6 +160,10 @@ export interface UserMcpServerInput {
   machineWrites?: boolean;
   disabledTools?: string[];
   templateId?: string | null;
+  /** STDIO (owner gap audit #12): the command to spawn + its args. Present on
+   *  a stdio server; url stays ''. Spawned with an args ARRAY (never a shell). */
+  command?: string;
+  args?: string[];
 }
 
 const HEADER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
@@ -176,8 +184,16 @@ function normalizeUrl(raw: unknown): URL {
   }
 }
 
+/** The McpServerTarget for a stored server — REMOTE (url) or STDIO (command+args). */
+function mcpTargetFor(s: StoredMcpServer, sec: { url: string; authValue: string | null }): { url: string; transport: McpTransportPref; headers?: Record<string, string>; command?: string; args?: string[] } {
+  if (s.transport === 'stdio' || (!sec.url && s.command)) {
+    return { url: '', transport: 'stdio', command: s.command ?? '', args: s.args ?? [] };
+  }
+  return { url: sec.url, transport: s.transport, headers: headersFor(s, sec) };
+}
+
 function normalizeTransport(raw: unknown): McpTransportPref {
-  return raw === 'streamable_http' || raw === 'sse' ? raw : 'auto';
+  return raw === 'streamable_http' || raw === 'sse' || raw === 'stdio' ? raw : 'auto';
 }
 
 function normalizeHeaderName(raw: unknown): string {
@@ -258,7 +274,7 @@ export async function probeAndRecord(s: StoredMcpServer): Promise<UserMcpProbeVi
     result = { ok: false, latencyMs: 0, error: sec.error, errorClass: 'protocol' };
   } else {
     secrets = [sec.authValue, sec.url];
-    result = await probeMcpServer({ url: sec.url, transport: s.transport, headers: headersFor(s, sec) }, { timeoutMs: probeTimeoutMs() });
+    result = await probeMcpServer(mcpTargetFor(s, sec), { timeoutMs: probeTimeoutMs() });
   }
   const view = probeView(result, secrets);
   const now = Date.now();
@@ -328,7 +344,18 @@ export async function createServer(userId: string, input: UserMcpServerInput): P
   const existing = await listUserServers(userId);
   if (existing.length >= maxServersPerUser()) throw bad(`You can add up to ${maxServersPerUser()} MCP servers — remove one first.`);
   const name = normalizeName(input.name);
-  const url = normalizeUrl(input.url);
+  // STDIO (owner gap audit #12): a LOCAL server — command + args, no URL. The
+  // command is stored as typed and spawned with an args ARRAY (never a shell).
+  const isStdio = input.transport === 'stdio' || (!input.url && !!input.command);
+  const command = isStdio ? String(input.command ?? '').trim() : null;
+  if (isStdio && !command) throw bad('A stdio server needs the command to run (e.g. "npx").');
+  if (isStdio && /\s/.test(command!) && !/^\//.test(command!) && !command!.includes('\\')) {
+    // A bare multi-word command is allowed (npm-style "npx -y pkg") — spawn
+    // splits it; but reject shell metacharacters outright.
+    if (/[;&|`$><]/.test(command!)) throw bad('The command must not use shell characters (; & | ` $ > <) — pass arguments in the args list.');
+  }
+  const args = isStdio ? (Array.isArray(input.args) ? input.args.map((a) => String(a).slice(0, 512)).slice(0, 16) : []) : null;
+  const url = isStdio ? '' : normalizeUrl(input.url);
   const authHeader = normalizeHeaderName(input.authHeader ?? (input.authValue ? 'Authorization' : ''));
   const authValue = authHeader ? normalizeAuthValue(authHeader, input.authValue ?? '') : '';
   if (authHeader && !authValue && input.authValue !== undefined && input.authValue !== '') throw bad('The token is empty.');
@@ -341,7 +368,9 @@ export async function createServer(userId: string, input: UserMcpServerInput): P
     slug: uniqueSlug(name, existing.map((e) => e.slug)),
     urlEnc: encryptSecret(url.toString()),
     urlDisplay: redactMcpUrl(url.toString()),
-    transport: normalizeTransport(input.transport),
+    transport: isStdio ? 'stdio' : normalizeTransport(input.transport),
+    command,
+    args,
     authHeader: authValue ? authHeader : '',
     authEnc: authValue ? encryptSecret(authValue) : null,
     authPreview: authValue ? previewOf(authValue) : null,
@@ -378,6 +407,9 @@ export async function updateServer(userId: string, serverId: string, patch: User
     reprobe = true;
   }
   if (patch.transport !== undefined) { next.transport = normalizeTransport(patch.transport); reprobe = true; }
+  // STDIO (owner gap audit #12): command/args patch handling — a change re-probes.
+  if (patch.command !== undefined) { next.command = String(patch.command ?? '').trim().slice(0, 512) || null; reprobe = true; }
+  if (patch.args !== undefined) { next.args = Array.isArray(patch.args) ? patch.args.map((a) => String(a).slice(0, 512)).slice(0, 16) : null; reprobe = true; }
   if (patch.authHeader !== undefined || patch.authValue !== undefined) {
     const header = patch.authHeader !== undefined ? normalizeHeaderName(patch.authHeader) : s.authHeader;
     if (patch.authValue !== undefined) {
@@ -435,10 +467,13 @@ export async function testDraft(userId: string, input: UserMcpServerInput): Prom
   const authHeader = normalizeHeaderName(input.authHeader ?? (input.authValue ? 'Authorization' : ''));
   const authValue = authHeader ? normalizeAuthValue(authHeader, input.authValue ?? '') : '';
   if (!takeProbeSlot(userId)) throw new AppError(429, 'Too many connection tests — wait a few minutes.');
-  const result = await probeMcpServer({
-    url: url.toString(), transport: normalizeTransport(input.transport),
-    headers: authHeader && authValue ? { [authHeader]: authValue } : {},
-  }, { timeoutMs: probeTimeoutMs() });
+  const isStdio = input.transport === 'stdio' || (!input.url && !!input.command);
+  const result = isStdio
+    ? await probeMcpServer({ url: '', transport: 'stdio', command: String(input.command ?? '').trim(), args: Array.isArray(input.args) ? input.args.map(String).slice(0, 16) : [] }, { timeoutMs: probeTimeoutMs() })
+    : await probeMcpServer({
+        url: url.toString(), transport: normalizeTransport(input.transport),
+        headers: authHeader && authValue ? { [authHeader]: authValue } : {},
+      }, { timeoutMs: probeTimeoutMs() });
   return probeView(result, [authValue || null, url.toString()]);
 }
 
@@ -633,6 +668,11 @@ export async function loadUserMcpRunTools(userId: string | null | undefined, opt
       let conn: McpConnection;
       if (sse) {
         conn = await connectMcp({ url: sec.url, transport: 'sse', headers: headersFor(s, sec) }, { timeoutMs: probeTimeoutMs() });
+      } else if (s.transport === 'stdio' || s.command) {
+        // STDIO (owner gap audit #12): a LOCAL server — a FRESH connection per
+        // call (the child lives only for this call; no shared long-lived pool,
+        // so a crashed server can never poison later calls).
+        conn = await connectMcp(mcpTargetFor(s, sec), { timeoutMs: probeTimeoutMs() });
       } else {
         let p = conns.get(s.id);
         if (!p) {

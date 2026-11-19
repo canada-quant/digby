@@ -5459,8 +5459,16 @@ export default function CrossModelPage() {
           <Link href="/terms" className="py-1.5 hover:text-foreground transition-colors md:py-0">Terms<span className="max-md:hidden"> of Service</span></Link>
           <span className="text-muted-foreground/30">·</span>
           <Link href="/privacy" className="py-1.5 hover:text-foreground transition-colors md:py-0">Privacy<span className="max-md:hidden"> Policy</span></Link>
-          <span className="md-only text-muted-foreground/30">·</span>
-          <a href="mailto:digby@digby.ai" className="md-only hover:text-foreground transition-colors">digby@digby.ai</a>
+          {/* L2/R2 review round 3 (blocking): same leak as the login footer — on a
+              self-host this offered OUR mailbox to the operator's own users.
+              Resolve from the branding snapshot; omit the separator too when
+              there is no address to show. */}
+          {branding.contactEmail && (
+            <>
+              <span className="md-only text-muted-foreground/30">·</span>
+              <a href={`mailto:${branding.contactEmail}`} className="md-only hover:text-foreground transition-colors">{branding.contactEmail}</a>
+            </>
+          )}
         </footer>
       )}
 

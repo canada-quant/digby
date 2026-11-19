@@ -117,6 +117,7 @@ const render = (goals: FrameworkBoardGoal[]) =>
       onOpenChat: () => {},
       onRetry: () => {},
       onSyncWorkspace: () => {},
+      onProvisionWorkspace: () => {},
     }),
   );
 

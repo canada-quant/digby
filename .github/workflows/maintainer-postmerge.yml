@@ -1,0 +1,85 @@
+name: Maintainer · post-merge verification
+
+# POST-MERGE. A green pull request that lands onto a red main is not a successful
+# merge, and an install that boots but runs an older revision is not a successful
+# dogfood. This workflow checks the merge result itself, independently of the PR.
+#
+# LEGS
+#   ci      — the REQUIRED checks concluded `success` on the merge commit. If a
+#             required check is ABSENT it is reported as `absent`, never as green
+#             (a skipped workflow must not read as a pass).
+#   dogfood — OPT-IN. If the repository defines the variable
+#             `DOGFOOD_HEALTH_URL`, this probes it and requires the reported
+#             `revision` to be the merge commit. Unset => reported as
+#             "not configured", which is honest, not a pass.
+#
+# WHY A VARIABLE AND NOT A SECRET
+#   No credential is involved: the health endpoint used here must be one that
+#   reports a revision without authentication. Keeping it a *variable* means the
+#   value is not treated as a secret and the public repository carries none.
+#
+# On red, the lane opens a revert or a follow-up (docs/AUTONOMOUS_MAINTAINER.md
+# § Post-merge failure). This workflow never mutates main itself and never
+# force-pushes.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit sha to verify (defaults to the branch head)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  checks: read
+  issues: write
+
+concurrency:
+  group: maintainer-postmerge-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Verify the merge result
+        id: verify
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MERGE_SHA: ${{ github.event.inputs.sha || github.sha }}
+          DOGFOOD_HEALTH_URL: ${{ vars.DOGFOOD_HEALTH_URL }}
+        run: |
+          set +e
+          node scripts/maintainer/postmerge.mjs --sha "$MERGE_SHA" | tee postmerge.json
+          code=${PIPESTATUS[0]}
+          set -e
+          {
+            echo '### Post-merge verification'
+            echo ''
+            echo '```json'
+            cat postmerge.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+
+      - name: Upload the verification record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postmerge-${{ github.sha }}
+          path: postmerge.json
+          if-no-files-found: warn
+          retention-days: 30

@@ -26,6 +26,8 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'fs';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
+import { legalOperator } from '@/lib/site/legal';
+import { resolveContactEmail } from '@/lib/branding';
 
 const LOGIN_PAGE = fileURLToPath(new URL('./page.tsx', import.meta.url));
 const FRONTEND_ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -81,9 +83,18 @@ describe('Login marketing surface (ticket ad9ef768)', () => {
   });
 
   it('trust strip carries only repo-verifiable claims', () => {
-    expect(page).toContain('Live at digby.ai');
-    expect(page).toContain('Self-hostable — MIT licensed');
+    // L2 decoupling (todo 3c01f38c). This pin used to assert
+    // 'Self-hostable — MIT licensed' and 'Live at digby.ai'. Neither survived
+    // contact with the repo: the LICENSE is AGPL-3.0 (so "MIT" was simply
+    // false), and naming digby.ai is not a claim a self-hosted operator can
+    // make about their own instance. The strip now says only what is true of
+    // ANY instance — keep it that way: a claim here must be checkable by
+    // reading this repository.
+    expect(page).toContain('Self-hostable — AGPL-3.0');
     expect(page).toContain('Frontier &amp; open-source models');
+    // The two removed claims must not creep back.
+    expect(page).not.toContain('MIT licensed');
+    expect(page).not.toContain('Live at digby.ai');
   });
 });
 
@@ -152,13 +163,32 @@ describe('Contact-address migration — digby@digby.ai everywhere (ticket ad9ef7
   });
 
   it('ToS, privacy, landing footer and login footer all use digby@digby.ai', () => {
-    for (const rel of [
-      'app/(site)/terms/page.tsx',
-      'app/(site)/privacy/page.tsx',
-      'app/crossmodel/page.tsx',
-      'app/login/page.tsx',
-    ]) {
-      expect(read(join(FRONTEND_ROOT, rel)), `${rel}`).toContain('mailto:digby@digby.ai');
+    // L2 decoupling (todo 3c01f38c, R4): the two legal pages no longer carry the
+    // address as a literal — on a self-host the operator's own contact replaces
+    // it (lib/site/legal.ts). The INTENT of this pin (the shipped address is
+    // digby@digby.ai, never a legacy help@/hello@ alias) is preserved by
+    // asserting the resolver's Cloud output, which those pages render.
+    expect(legalOperator({}).contactEmail).toBe('digby@digby.ai');
+    for (const rel of ['app/(site)/terms/page.tsx', 'app/(site)/privacy/page.tsx']) {
+      expect(read(join(FRONTEND_ROOT, rel)), `${rel}`).toContain('OPERATOR.contactEmail');
+    }
+    // L2/R2–R7 review ROUND 3 (blocking finding 1) — this assertion previously
+    // demanded the literal `mailto:digby@digby.ai` in BOTH footers, which turned
+    // the leak into a defended invariant: on a self-hosted install those two
+    // surfaces routed the operator's own users to OUR mailbox, two inches below
+    // a /privacy page that had just stopped claiming the instance was ours.
+    // The address is now resolved from the branding snapshot (a client component
+    // cannot read DIGBY_OPERATOR_CONTACT_EMAIL from process.env), so the pin
+    // asserts the RESOLVER and the binding: the literal must be gone, and both
+    // surfaces must render `branding.contactEmail` behind a presence guard.
+    expect(resolveContactEmail({})).toBe('digby@digby.ai'); // Cloud: unchanged
+    expect(resolveContactEmail({ DIGBY_INSTANCE: 'selfhost' })).toBeNull();
+    expect(resolveContactEmail({ DIGBY_INSTANCE: 'selfhost', DIGBY_OPERATOR_CONTACT_EMAIL: 'ops@acme.example' })).toBe('ops@acme.example');
+    expect(resolveContactEmail({ DIGBY_INSTANCE: 'selfhost', DIGBY_OPERATOR_CONTACT_EMAIL: 'not-an-address' })).toBeNull();
+    for (const rel of ['app/crossmodel/page.tsx', 'app/login/page.tsx']) {
+      const src = read(join(FRONTEND_ROOT, rel));
+      expect(src, `${rel} still hardcodes our mailbox into a self-host footer`).not.toContain('mailto:digby@digby.ai');
+      expect(src, `${rel} must render the resolved address`).toContain('branding.contactEmail');
     }
   });
 

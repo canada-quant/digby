@@ -13,7 +13,7 @@
 import type { CodingMessage, PlainMessageMeta } from '@/lib/api/coding';
 import { ensureFreshAuthCookie } from '@/lib/api-client';
 import { mergeDeltaIntoParts, splitSummaryLabel } from '@/lib/reasoning-merge';
-import { imagePartFromFrame } from '@/lib/image-frame-part';
+import { imagePartFromFrame, videoPartFromFrame } from '@/lib/image-frame-part';
 import type { ActivePatienceMode } from '@/lib/preferences';
 import { depthPrefToWire, parseCheckState, parseChips, progressTextFor, reduceCheckState, type CheckState, type DepthChip, type DepthQuotaView, type PlainModeSource } from '@/lib/depth-ux';
 import { TASK_EVENT_TYPE, parseTaskEvent } from '@/lib/task-card';
@@ -368,6 +368,14 @@ export function makeLegacyNormalizer(opts: {
         if (!part) return null;
         parts.push(part);
         return { type: 'image', data: part };
+      }
+      // Generated VIDEOS (generate_video, 2026-11-16): the video twin — same
+      // frame shape, a `video` part so the transcript renders a player.
+      case 'video': {
+        const part = videoPartFromFrame(data);
+        if (!part) return null;
+        parts.push(part);
+        return { type: 'video', data: part };
       }
       case 'computer-observation': {
         return data && typeof data === 'object' && typeof data.action === 'string' && data.action

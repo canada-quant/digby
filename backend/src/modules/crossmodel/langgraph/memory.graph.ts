@@ -45,7 +45,7 @@ import { redactInboundHead, redactInboundSecrets } from '../platform/secret-scan
 import { MACHINE_TEXT_RE } from '../chat-agent/machine-wake';
 import { recordMemoryMutation, recordExtractionOutcome, parseModelJson, salvageTruncatedJson, countVisibleFacts as countVisibleFactsInBlob, MemoryMutationSource, type MemoryExtractionOutcome } from '../memory/memory-audit';
 import { profileFieldCapsEnabled, clampUserContextState, boundedProfileFieldsInstruction, claimProfileExtraction, settleProfileExtraction, PROFILE_FIELD_CAPS } from '../memory/profile-guard';
-import { memoryStateOpsEnabled, renderStateForOps, opsInstruction, parseStateOps, applyStateOps, describeOps, type OpsSpec } from '../memory/state-ops';
+import { memoryStateOpsEnabled, renderStateForOps, opsInstruction, parseStateOps, applyStateOps, describeOps, opsJsonSchema, type OpsSpec } from '../memory/state-ops';
 import { memStore, memReplaceRef, enforceScopeCap } from '../memory/unified-memory.service';
 import {
   isUngroundedAnswer, dropUngroundedItem, neutralizeConfirmations, hasConfirmationClaim, UNGROUNDED_ASSISTANT_LABEL, UNGROUNDED_EXTRACTION_RULE,
@@ -95,7 +95,7 @@ function extractionDetail(raw: unknown): string {
   return t.length <= 240 ? t : `${t.slice(0, 120)} … ${t.slice(-110)}`;
 }
 
-async function callExtractionLLM(prompt: string, maxTokens = 512, opts?: { thinking?: boolean; timeoutMs?: number; onMeta?: (m: { leg: string; finishReason?: string }) => void }): Promise<string> {
+async function callExtractionLLM(prompt: string, maxTokens = 512, opts?: { thinking?: boolean; timeoutMs?: number; onMeta?: (m: { leg: string; finishReason?: string }) => void; jsonSchema?: { name: string; schema: Record<string, unknown> } }): Promise<string> {
   // retryNotFound: this runs fire-and-forget AFTER synthesis (off the user's
   // critical path), so it can afford the short DeepSeek retry-on-404 that rides
   // out the daily ~6am UTC provider maintenance window. Without it, background
@@ -106,7 +106,7 @@ async function callExtractionLLM(prompt: string, maxTokens = 512, opts?: { think
     // contentOnly (2026-09-24): every caller parses JSON — a thinking call that
     // exhausts its budget must return '' (→ the non-reasoning fallback answers),
     // never its reasoning_content as the "answer".
-    { maxTokens, temperature: 0.3, timeout: opts?.timeoutMs ?? (thinking ? 90000 : 30000), retryNotFound: true, contentOnly: true, ...(thinking ? { thinking: true } : {}), ...(opts?.onMeta ? { onMeta: opts.onMeta } : {}) }
+    { maxTokens, temperature: 0.3, timeout: opts?.timeoutMs ?? (thinking ? 90000 : 30000), retryNotFound: true, contentOnly: true, ...(thinking ? { thinking: true } : {}), ...(opts?.onMeta ? { onMeta: opts.onMeta } : {}), ...(opts?.jsonSchema ? { jsonSchema: opts.jsonSchema } : {}) }
   );
 }
 
@@ -1726,7 +1726,7 @@ ${opsOn ? opsInstruction(PROFILE_OPS_SPEC) : `Return ONLY valid JSON matching th
   let profileMeta: { leg?: string; finishReason?: string } = {};
   const rowExtras = { budgetTokens: PROFILE_EXTRACTION_BUDGET_TOKENS, throttledSkips: claim.skippedSinceLast, clampedFields: shown?.clampedFields };
   try {
-    const result = await callExtractionLLM(prompt, PROFILE_EXTRACTION_BUDGET_TOKENS, { onMeta: (m) => { profileMeta = { leg: m.leg, finishReason: m.finishReason }; } }); // firing 91: 900→1800 (20.3 % parse_error, tail cut mid-string)
+    const result = await callExtractionLLM(prompt, PROFILE_EXTRACTION_BUDGET_TOKENS, { onMeta: (m) => { profileMeta = { leg: m.leg, finishReason: m.finishReason }; }, jsonSchema: opsJsonSchema(PROFILE_OPS_SPEC, 'profile_ops') }); // firing 91: 900→1800 (20.3 % parse_error, tail cut mid-string)
     let parsedProfile: UserContextState | null = null;
     let salvaged = false;
     let opsDetail: string | undefined;
@@ -1913,7 +1913,7 @@ Keep arrays to max 10 items each (most recent/important first). Keep the summary
     // 2026-10-20: with per-item ops the answer no longer echoes the state, so the budget is fixed.
     const budget = opsOn ? PROJECT_OPS_BUDGET_TOKENS : projectExtractionBudget(shownChars);
     let projectMeta: { leg?: string; finishReason?: string } = {};
-    const result = await callExtractionLLM(prompt, budget, { timeoutMs: 45000, onMeta: (m) => { projectMeta = { leg: m.leg, finishReason: m.finishReason }; } });
+    const result = await callExtractionLLM(prompt, budget, { timeoutMs: 45000, onMeta: (m) => { projectMeta = { leg: m.leg, finishReason: m.finishReason }; }, jsonSchema: opsJsonSchema(PROJECT_OPS_SPEC, 'project_ops') });
     let parsedProject: ProjectContextState | null = null;
     let opsDetail: string | undefined;
     if (opsOn) {
@@ -2069,7 +2069,7 @@ ${THREAD_SUMMARY_GROUNDING_RULES}`}`;
   const t0 = Date.now(); // hoisted: the catch's llm_error row measures real elapsed too (firing 13)
   try {
     let threadMeta: { leg?: string; finishReason?: string } = {};
-    const result = await callExtractionLLM(prompt, 2000, { onMeta: (m) => { threadMeta = { leg: m.leg, finishReason: m.finishReason }; } }); // 2026-09-22: same truncation class as the project node — 10 facts + 5 topics + summary need more than 600
+    const result = await callExtractionLLM(prompt, 2000, { onMeta: (m) => { threadMeta = { leg: m.leg, finishReason: m.finishReason }; }, jsonSchema: opsJsonSchema(THREAD_OPS_SPEC, 'thread_ops') }); // 2026-09-22: same truncation class as the project node — 10 facts + 5 topics + summary need more than 600
     let parsedThread: ConversationThreadState | null = null;
     let opsDetail: string | undefined;
     if (opsOn) {

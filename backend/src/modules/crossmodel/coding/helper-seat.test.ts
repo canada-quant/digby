@@ -359,12 +359,14 @@ describe('log-signal 84dbf9c0 + 2eb4e244 — the llm-exampleorg utility-seat fal
     const detail = "No deployments available for selected model, Try again in 30 seconds. Passed model=labnode-qwen3-8b-utility. pre-call-checks=True, cooldown_list=['0784c8614b3284', 'qwen3-8b'].";
     mockPost
       .mockRejectedValueOnce(http(429, { error: { message: detail } }))
-      .mockRejectedValueOnce(http(429, { error: { message: detail } }))
       .mockResolvedValueOnce(reply('digest'));
     const r = await runHelperSeatCompletion({ ...CALL, caller: 'web_pipe' });
     expect(r.text).toBe('digest');
     expect(r.fallback).toMatchObject({ from: PROD_SPEC, to: 'qwen3.6-27b', status: 'recovered', httpStatus: 429 });
-    expect(postedModels()).toEqual(['labnode-qwen3-8b-utility', 'labnode-qwen3-8b-utility', 'qwen3.6-27b']); // directive try + latched retry, then the built-in
+    // 2026-11-17 (PR #45): a 429 is NOT a directive verdict — the seat call is
+    // NOT re-sent blind into the same rate limit. ONE doomed seat attempt, then
+    // the built-in (which is what the prod row's warn actually described).
+    expect(postedModels()).toEqual(['labnode-qwen3-8b-utility', 'qwen3.6-27b']);
     // providerDetail clips the vendor body at 160 chars (+…) inside the 200-char
     // reason cap — the prod row's truncated tail is this clip, by design.
     const clipped = detail.replace(/\s+/g, ' ').trim().slice(0, 160) + '…';

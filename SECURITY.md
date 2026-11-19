@@ -61,7 +61,11 @@ you expose Digby to the internet:
 - Terminate TLS and set `COOKIE_SECURE=true` (see *TLS with a real domain* in
   [`docs/SELF_HOST.md`](./docs/SELF_HOST.md)).
 - Set `SELFHOST_ADMIN_EMAIL` to an account you control **before** the first
-  registration.
+  registration. Administrator promotion is **fail-closed by default**: with the
+  variable unset, the first person to register does **not** become an admin, so a
+  freshly published instance cannot be taken over by whoever reaches the signup
+  form first. `SELFHOST_ADMIN_FIRST_SIGNUP=1` re-enables the "first registrant
+  becomes admin" convenience — safe on a private network, **not** on a public host.
 - Keep the database and Redis ports unpublished — the compose file binds them
   internally by default.
 - Rotate any provider API key you have ever pasted into a chat, an issue, or a

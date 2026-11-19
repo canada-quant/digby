@@ -19,11 +19,20 @@ export function isPlaceholderChatTitle(title: string | null | undefined, firstUs
   if (t.endsWith('…') || t.endsWith('...')) return true;
   const msg = String(firstUserMessage ?? '').replace(/\s+/g, ' ').trim();
   if (!msg) return false;
-  const tl = t.toLowerCase();
-  const ml = msg.toLowerCase();
-  if (tl === ml.slice(0, 60).trim()) return true;
-  if (t.length >= 20 && ml.includes(tl)) return true;
-  const head = ml.slice(0, 20);
-  if (head.length > 10 && tl.startsWith(head)) return true;
+  // Case-SENSITIVE on purpose (ticket 17fb04cd, mirrors the server's
+  // isStaleChatTitle). The real fallbacks all PRESERVE the question's
+  // capitalisation — the server's cleanQuestionForTitle() never touches case
+  // and the pre-seed is a raw slice — so a case-preserving prefix of the
+  // question is a fallback, while a title-cased rendering of the same words
+  // ("Test Image Generator" for "test image generator") is a REAL generated
+  // title. The old case-insensitive compare convicted the latter, which sent
+  // the client to the server for a "real" title that never came.
+  if (t === msg.slice(0, 60).trim()) return true;
+  // CONTAINMENT, not a prefix: the server's cleanQuestionForTitle() strips
+  // attachment filenames, UUIDs and email addresses ANYWHERE in the message,
+  // so the fallback title is often a mid-message span rather than the head.
+  if (t.length >= 20 && msg.includes(t)) return true;
+  const head = msg.slice(0, 20);
+  if (head.length > 10 && t.startsWith(head)) return true;
   return false;
 }

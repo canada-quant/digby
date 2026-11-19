@@ -188,7 +188,7 @@ describe('pricing reaches the structured data exactly as the owner published it'
     // The owner decided ($0 entry point), so a schema Offer carrying a $0 price
     // is now an OWNED claim rather than the accidental one this PR removed.
     expect(pricingOfferPrice()).toEqual({ price: '0', priceCurrency: 'CAD' });
-    for (const node of [serviceLd(SITE_PAGES[0]), softwareApplicationLd()]) {
+    for (const node of [serviceLd(SITE_PAGES[0], {}), softwareApplicationLd()]) {
       const offers = (node as { offers: { price?: string; priceCurrency?: string; description?: string } }).offers;
       expect(offers.price).toBe('0');
       expect(offers.priceCurrency).toBe('CAD');

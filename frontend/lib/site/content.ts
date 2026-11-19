@@ -44,9 +44,19 @@
  */
 
 import { cityPages } from './cities';
+import { neutralizeHostedClaims } from './hosted-claims';
+import { isSelfHostedBuild } from './instance';
+import { operatorContactEmail } from './legal';
 import { PRICING_FAQ_QUESTION, PRICING_FAQ_QUESTION_FR, PRICING_ROW_VALUE, pricingAnswer, pricingAnswerFr } from './pricing';
+import { siteUrlFromEnv } from '@/lib/branding';
 
-export const SITE_URL = 'https://digby.ai';
+/**
+ * The public origin for THIS instance — canonical URLs, OG, sitemap, JSON-LD.
+ * L2 decoupling (todo 3c01f38c): was a hardcoded `https://digby.ai` literal, so
+ * every self-host emitted canonicals pointing at our production site. Resolved
+ * from the operator's env (see lib/branding resolveSiteUrl); unset ⇒ identical.
+ */
+export const SITE_URL = siteUrlFromEnv();
 export const SITE_NAME = 'Digby';
 export const CONTACT_EMAIL = 'digby@digby.ai';
 /** The public open-source repository (canada-quant/digby), linked from the footer. */
@@ -157,7 +167,8 @@ export interface LearnArticle {
 // Landing pages (order sets footer order within each group)
 // ─────────────────────────────────────────────────────────────────────────────
 
-const CORE_SITE_PAGES: SitePage[] = [
+/** The hand-written marketing pages (no generated city layer). */
+export const CORE_SITE_PAGES: SitePage[] = [
   {
     slug: 'about',
     group: 'company',
@@ -218,12 +229,22 @@ const CORE_SITE_PAGES: SitePage[] = [
       {
         heading: 'Talk to us',
         paragraphs: ['Questions, partnerships or press — email us and a person will reply. Or just start a chat: you don’t need an account.'],
-        links: [{ href: `mailto:${CONTACT_EMAIL}`, label: `Email ${CONTACT_EMAIL}` }],
+        // D3 (L2/R2 review): this page is KEPT on a self-host, so it must not
+        // solicit mail to OUR mailbox — same leaf as the footer + legal pages.
+        ...(operatorContactEmail()
+          ? [{ href: `mailto:${operatorContactEmail()}`, label: `Email ${operatorContactEmail()}` }]
+          : []),
       },
     ],
     faqs: [
       { q: 'Is Digby Canadian?', a: 'Yes. Digby is built in Canada, stores its users’ accounts, conversations, memory and files in Canada, and runs its answering models on Canadian hardware.' },
-      { q: 'How do I contact Digby?', a: `Email ${CONTACT_EMAIL}. For product questions you can also just ask Digby in a chat.` },
+      {
+        q: 'How do I contact Digby?',
+        // Only offered where OUR mailbox is the right one (Cloud).
+        a: operatorContactEmail()
+          ? `Email ${operatorContactEmail()}. For product questions you can also just ask Digby in a chat.`
+          : 'Use the contact details published by the operator of this instance. For product questions you can also just ask in a chat.',
+      },
     ],
     related: ['features', 'sovereign-ai', 'private-ai', 'learn/where-your-data-goes'],
   },
@@ -1714,7 +1735,9 @@ const CORE_SITE_PAGES: SitePage[] = [
       {
         heading: 'Who it is for',
         paragraphs: ['Public sector, health, legal, finance and research organisations that must keep data and inference on infrastructure they control. Interested in a self-hosted or dedicated deployment? Email us.'],
-        links: [{ href: `mailto:${CONTACT_EMAIL}`, label: `Email ${CONTACT_EMAIL}` }],
+        ...(operatorContactEmail()
+          ? [{ href: `mailto:${operatorContactEmail()}`, label: `Email ${operatorContactEmail()}` }]
+          : []),
       },
     ],
     related: ['sovereign-ai', 'open-source-ai', 'compliance', 'digby-vs-discreetly-ai'],
@@ -2086,7 +2109,10 @@ const CORE_SITE_PAGES: SitePage[] = [
         paragraphs: ['No procurement, no install: open digby.ai and ask. If your organisation needs Digby on its own infrastructure, email us.'],
         links: [
           { href: '/', label: 'Try Digby' },
-          { href: `mailto:${CONTACT_EMAIL}`, label: 'Ask about self-hosting' },
+          // D3: a self-host's own page must not send readers to our mailbox.
+          ...(operatorContactEmail()
+            ? [{ href: `mailto:${operatorContactEmail()}`, label: 'Ask about self-hosting' }]
+            : []),
         ],
       },
       {
@@ -2361,7 +2387,36 @@ const CORE_SITE_PAGES: SitePage[] = [
  * template, the sitemap, JSON-LD, the footer and `publicPaths()`, so the
  * generated pages are first-class throughout.
  */
-export const SITE_PAGES: SitePage[] = [...CORE_SITE_PAGES, ...cityPages()];
+/**
+ * The pages a build serves. PURE (env is a parameter — the
+ * platform/instance-identity house rule) so a test can execute BOTH halves
+ * instead of grepping source; L2/R1's green source-text pin certified a broken
+ * image, so this slice is asserted by calling the resolver.
+ *
+ * L2 decoupling (todo 3c01f38c, R2): the 30 generated city × vertical pages
+ * assert facts about OUR cloud — "data stored in Canada (AWS Canada Central,
+ * Montréal)", "models on Canadian hardware", a "Victoria tuning lab". Those are
+ * true of digby.ai and false about the server an operator runs, so a self-host
+ * must not publish them: it would make claims about a stranger's infrastructure.
+ *
+ * Production is the floor: `DIGBY_INSTANCE` unset/prod ⇒ the full set, in the
+ * shipped order, byte-for-byte as before. Every hand-written page stays.
+ */
+export function sitePagesFor(env: Record<string, string | undefined> = process.env): SitePage[] {
+  if (!isSelfHostedBuild(env)) return ALL_SITE_PAGES;
+  return ALL_SITE_PAGES.filter((p) => p.group !== 'local').map((p) => neutralizeHostedClaims(p));
+}
+
+/** The complete page set (hand-written + the 30 generated city pages). */
+const ALL_SITE_PAGES: SitePage[] = [...CORE_SITE_PAGES, ...cityPages()];
+
+/**
+ * Every public landing page, as THIS build serves it. Consumers (the page
+ * template's generateStaticParams, the sitemap, the footer, `getSitePage`,
+ * `publicPaths`) read this, so a gated page is absent everywhere at once
+ * rather than 404ing on one surface while still being advertised on another.
+ */
+export const SITE_PAGES: SitePage[] = sitePagesFor();
 
 export const LEARN_ARTICLES: LearnArticle[] = [
   {
@@ -2864,13 +2919,22 @@ export function footerColumns(): { title: string; links: ContentLink[] }[] {
         ...byGroup('company'),
         { href: '/privacy', label: 'Privacy Policy' },
         { href: '/terms', label: 'Terms of Service' },
-        { href: `mailto:${CONTACT_EMAIL}`, label: 'Contact' },
+        // Review finding 9 (L2/R2): on a self-host, /privacy withholds OUR
+        // mailbox — the footer must not offer it two inches below. Cloud keeps
+        // the shipped address; a self-host shows the operator's own, or no
+        // Contact link at all.
+        ...(operatorContactEmail()
+          ? [{ href: `mailto:${operatorContactEmail()}`, label: 'Contact' }]
+          : []),
         // Public source repository (goal 2ee2aa2d phase 1). Served from the
         // canada-quant/digby carve-out, which is a separate repo from this one.
         { href: OPEN_SOURCE_REPO_URL, label: 'Source code' },
       ],
     },
-  ];
+    // A column whose pages this build does not serve (the city layer on a
+    // self-host) is dropped entirely rather than rendered as a heading with no
+    // links.
+  ].filter((c) => c.links.length > 0);
 }
 
 /** Every indexable public path (sitemap + interlink tests). */
