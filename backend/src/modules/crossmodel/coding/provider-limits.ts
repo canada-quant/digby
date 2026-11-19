@@ -317,7 +317,7 @@ export const TOOL_TRIM_PINNED: readonly string[] = [
   // account tools (the "Doing things for the user" doctrine)
   'get_account_overview', 'list_memory', 'remember_fact', 'forget_fact', 'list_canvases', 'get_canvas', 'list_knowledge_documents',
   'telegram_connect_link', 'get_chat_instructions', 'set_chat_instructions', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas',
-  'notify_user', 'create_share_link', 'revoke_share_link', 'generate_image',
+  'notify_user', 'create_share_link', 'revoke_share_link', 'generate_image', 'generate_video',
 ];
 
 const PINNED = new Set(TOOL_TRIM_PINNED);

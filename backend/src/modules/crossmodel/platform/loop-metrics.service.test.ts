@@ -612,6 +612,13 @@ describe('LOOP_METRIC_KINDS', () => {
       // tool call / POST /images/generate / admin probe, meta { model, provider,
       // spec, aspect, referenceMode, surface, latencyMs, bytes, chatId? }.
       IMAGE_GENERATION: 'image_generation',
+      // Video generator seat (owner ask 2026-11-16): ONE row per generate_video
+      // tool call / POST /videos/generate / admin probe. (The b7f4c2a9 negation
+      // kinds — FALSE_/IMAGE_CAPABILITY_NEGATION — are NOT part of this port:
+      // they ship with the false-negation replay work (PR #47), whose source
+      // does not ride this branch. This assertion pins ONLY what this branch
+      // delivers.)
+      VIDEO_GENERATION: 'video_generation',
       // Supervisor upward-chatter + owner-ask follow-through (tt-rd audit 2026-09-27).
       REPORT_UP: 'report_up',
       REPORT_UP_ACK_ONLY: 'report_up_ack_only',
