@@ -76,6 +76,7 @@ import { usePolling, isAbortError } from '@/lib/use-polling';
 import { CHAT_LIST_LIVE_ACTIVE_MS, CHAT_LIST_LIVE_IDLE_MS, CHAT_LIST_LIVE_LIMIT, mergeChatRows, newestUpdatedAt, unknownRunningIds } from '@/lib/chat-list-live';
 import { createRetainedCache, CHAT_LIST_CACHE_MAX, CHAT_LIST_CACHE_TTL_MS } from '@/lib/chat-view-cache';
 import { clearAllDrafts, chatDraftKey, HOME_DRAFT_KEY, setDraftOwner, syncDraftOwnerFromAuth } from '@/lib/draft-store';
+import { forgetBrowserPushLocally } from '@/lib/web-push';
 import { useChatListEvents } from '@/lib/chat-events';
 import { chatFlavorFromRow, chatFlavorFetchFallback } from '@/lib/chat-flavor';
 import { trackVisitEvent } from '@/lib/visitor-analytics';
@@ -872,6 +873,10 @@ export default function CrossModelPage() {
     // slots either way.
     clearAllDrafts();
     setDraftOwner(null);
+    // AGT-1: this browser's push subscription belongs to the account signing
+    // out — drop it locally so the next person here is not notified for it
+    // (the server prunes the dead endpoint on its next send).
+    void forgetBrowserPushLocally();
     setUser(null);
     setChats([]);
     setCurrentChatId(null);

@@ -29,6 +29,8 @@ import logger from '../../../utils/logger';
 import { randomUUID } from 'crypto';
 import { storedModeToPreset } from '../types';
 import { runCodingAgent, runChatWorker } from '../coding/agent';
+import { notifyWebPushLazy } from '../push/web-push-notify';
+import { shouldPushRunFinished } from './run-finished-push';
 import { finishRunAgreementMeta, FINISH_RUN_AGREEMENT_METRIC } from '../coding/finish-run';
 import { toolLaneHintFromPlan } from '../coding/tool-diet';
 import { githubFileReadToolDisabled } from '../coding/integration-tool-schema';
@@ -9735,7 +9737,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // A finished turn continuation (2026-09-28) is the result the user left
     // the tab for — the same wake signal.
     // A round the user STOPPED or a newer message superseded is not a finish (review fixes 5 + 6).
-    if (userId && (args.messageOrigin === 'user' || (args.continuation && !continuationArmed && continuationStop !== 'stopped' && continuationStop !== 'superseded'))) {
+    if (userId && shouldPushRunFinished({ messageOrigin: args.messageOrigin, continuation: !!args.continuation, continuationArmed, continuationStop })) {
       void import('../push/push.service')
         .then((m) => m.pushToUserDevices(userId, {
           title: 'Digby',
@@ -9744,6 +9746,9 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
           data: { kind: 'run_completed' },
         }))
         .catch(() => {});
+      // AGT-1 browser push: the same "your run finished" wake signal for an
+      // opted-in browser. Kind + chat id only (never the answer text).
+      notifyWebPushLazy(userId, { kind: 'run_finished', chatId, continuation: !!args.continuation });
     }
   }
   } finally {

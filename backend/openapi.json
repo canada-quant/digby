@@ -12730,6 +12730,114 @@
         "description": "Transport availability (client diagnostics: is push configured server-side?).\nChild sub-accounts are rejected (Digby Kids)."
       }
     },
+    "/api/crossmodel/push/web/config": {
+      "get": {
+        "summary": "Browser push config: the VAPID public key (generated on first use) and the sovereign flag.",
+        "tags": [
+          "push"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/push/web/subscriptions": {
+      "get": {
+        "summary": "List the caller's browsers that have notifications on (no endpoints or keys).",
+        "tags": [
+          "push"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "post": {
+        "summary": "Save this browser's push subscription for the caller (idempotent per endpoint).",
+        "tags": [
+          "push"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/push/web/subscriptions/remove": {
+      "post": {
+        "summary": "Turn notifications off for this browser (by endpoint; caller's own row only).",
+        "tags": [
+          "push"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/push/web/subscriptions/{id}": {
+      "delete": {
+        "summary": "Remove one of the caller's browsers from the device list.",
+        "tags": [
+          "push"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/push/web/test": {
+      "post": {
+        "summary": "Send a test notification to the caller's browsers (spaced: one per 10 s).",
+        "tags": [
+          "push"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
     "/api/crossmodel/reports": {
       "post": {
         "summary": "Report a message (content moderation)",

@@ -827,6 +827,55 @@ Caddy can terminate TLS automatically (Let's Encrypt):
 > while the working tree is dirty. The `install.sh`-kept file is outside the
 > updater's reach and is the right place for local hardening.)
 
+## Browser notifications (Web Push)
+
+Each person can turn on browser notifications for their own browsers under
+**Account → Profile → Browser notifications**. It is off until they switch it
+on, and each browser or device opts in separately. Once on, Digby sends a
+notification when:
+
+- it asks them a question (a question card in a chat, or a "Needs owner" card
+  in their Inbox that is delivered to them now — cards batched into the 12-hour
+  decision digest, or held for the Fleet Supervisor, notify when they reach
+  the person, not before);
+- an approval is waiting for them (a tool approval or a staged action to
+  confirm);
+- a run they left finishes in the background (a queued message or a
+  continued task — the same signal the mobile app uses).
+
+Clicking the notification opens the chat. **Send a test** checks the whole
+path. Switching it off, or signing out, removes that browser's subscription.
+Child (Digby Kids) accounts never get browser notifications.
+
+**What leaves your server.** A browser notification is relayed by the
+browser vendor's push service (Google for Chrome, Edge on Android, Opera,
+Samsung Internet and Brave; Mozilla for Firefox; Apple for Safari; Microsoft
+for Edge on Windows). So the message only ever contains a fixed title ("Digby
+has a question", "Approval needed", "Digby finished"), a generic line, and a
+link to the chat by id. It never contains message text, a question, a tool
+name or tool output, and it is encrypted end to end to the browser (RFC 8291).
+This is the same under the sovereign profile; there the settings page says so
+next to the switch.
+
+**Nothing to configure.** On first use the backend creates this instance's
+VAPID key pair and stores it in the database, with the private key encrypted
+under `JWT_SECRET` like the other stored credentials. There are no new
+environment variables. Two things to know:
+
+- Browsers only allow push on a secure origin: HTTPS (see
+  [TLS with a real domain](#tls-with-a-real-domain)) or `localhost`. On a
+  plain-http LAN address the switch is greyed out and says why.
+- Sending needs outbound HTTPS from the backend to those push services. On an
+  air-gapped network the browser usually cannot subscribe either, and the
+  settings page says so. If a send fails, the backend logs one warning and
+  carries on; a chat turn is never held up or failed by a notification.
+
+The VAPID `sub` contact is your `SELFHOST_PUBLIC_URL` when it is a public
+`https://` address. Changing `JWT_SECRET` later makes the stored key
+unreadable. Browser notifications then switch off, with one warning in the
+log. The key is not regenerated, because every browser subscription is tied
+to it.
+
 ## Model providers
 
 ### Sovereign profile (the default for new installs)
