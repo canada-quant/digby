@@ -3369,6 +3369,15 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
           (runCodingAgent as jest.Mock)
             .mockResolvedValueOnce({ finalText: `${FSN_PROMISE}\n\n${FSN_CONT}`, parts: [] })
             .mockResolvedValueOnce({ finalText: `${FSN_PROMISE}\n\n${FSN_CONT}`, parts: [] });
+          // A non-trivial analysed query: since the L1b short-ask lane (#68) the
+          // shared 'the question' placeholder counts as a SIMPLE ask, which skips the
+          // reconcile pass these revisions tests exercise.
+          (buildChatQueryContext as jest.Mock).mockImplementationOnce(async () => ({
+            queryMessage: 'Walk me through the rollout plan and its main risks in detail',
+            systemContext: '',
+            conversationHistory: [{ role: 'user', content: 'earlier' }],
+            projectId: null,
+          }));
           const key = await startDetachedChatRun({ ...OWNER, chatId });
           await waitFor(() => !isRunActive(key!));
         }));
