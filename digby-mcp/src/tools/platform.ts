@@ -5,7 +5,8 @@
  * (`${DIGBY_API_URL}/api/crossmodel/platform`, see docs/DIGBY_PLATFORM_API.md).
  *
  * AUTH: per-user pass-through. Every function takes the caller's `authorization`
- * value ("Bearer <jwt-or-dgt_…>") and forwards it VERBATIM. This server holds no
+ * value ("Bearer <dgt_…>", or a session JWT — accepted upstream, but a scoped
+ * agent token is the supported credential) and forwards it VERBATIM. This server holds no
  * token of its own, no shared secret, and no permission logic — scope
  * enforcement (agent-token scopes) and owner/member scoping live entirely in
  * the backend (middleware/agent-auth.ts + platform.service.ts). Never add an

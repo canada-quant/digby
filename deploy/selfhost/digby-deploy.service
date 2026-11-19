@@ -1,0 +1,41 @@
+[Unit]
+Description=Digby self-host deploy (pull published release, recreate)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+# Deployment directory: override per host with a systemd drop-in, e.g.
+#   systemctl edit digby-deploy.service
+#     [Service]
+#     Environment=DIGBY_DIR=/srv/digby
+# (reset ExecStart= first when overriding it — see docs/SELF_HOST.md). The
+# default matches a compose-from-a-checkout install; /opt/digby installs
+# override DIGBY_DIR and ExecStart together.
+[Service]
+Type=oneshot
+Environment=DIGBY_DIR=/opt/digby
+# ISOLATION BOUNDARY (ticket c75b5f34): docker-compose sets DIGBY_INSTANCE
+# for the CONTAINERS; that env never reaches this HOST-level unit, so it has
+# to be armed here as well — the same lesson as digby-selfhost-update.service.
+# A self-hosted install is non-prod by definition, and with the guard keyed on
+# the RESOLVED registry that is safe: pulling this repo's own published
+# channel proceeds; a registry resolving to the cloud production repo refuses.
+Environment=DIGBY_INSTANCE=selfhost
+ExecStart=/opt/digby/deploy/selfhost/deploy.sh
+TimeoutStartSec=0
+Nice=5
+# Least privilege: the deploy only needs docker + the deploy-state dir.
+# The '-' PREFIX (not a trailing token) makes the path optional: a unit
+# enabled before deploy-state exists must not fail 226/NAMESPACE setup.
+NoNewPrivileges=true
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=-/opt/digby/deploy-state
+# NOTE when overriding DIGBY_DIR via a drop-in: also override
+# ReadWritePaths=<your-dir>/deploy-state ( ProtectSystem=strict blocks
+# writes outside it), the ExecStart path, and digby-deploy.path's
+# PathModified= — and when DIGBY_DIR is under /home, override
+# ProtectHome= (read-only blocks it). See docs/SELF_HOST.md § Deploy button.
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,431 @@
+#!/usr/bin/env node
+// Exact-head gate runner.
+//
+// Reads GitHub METADATA only (PR, check runs, comments, changed files). It never
+// checks out or executes the pull request's code — that is the whole reason this
+// can run with a write-scoped token from the trusted default branch.
+//
+// Modes
+//   (default)      evaluate + publish the check run + reconcile labels
+//   --json         print the verdict as JSON (no writes; safe for local runs)
+//   --enable-auto-merge
+//                  after a PASS, turn on native auto-merge for the PR
+//   --merge        after a PASS, merge at the EXACT head sha (API refuses a moved head)
+//
+// Exit codes — they differ by mode, because in the WORKFLOW the job's own exit
+//   code is itself a published check run on the PR head (see jobExitCode in
+//   gate.mjs for the full rationale and its unit tests):
+//     --json (local, no writes):   0 pass · 1 block · 2 error
+//     publish path (the workflow): 0 verdict DELIVERED (pass or block — the
+//         attestation check run on the head carries the block) · 1 verdict NOT
+//         delivered, or a block-side disarm failed · 2 error
+
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { autoMergeAction, evaluate, jobExitCode, mayMutate, summarise } from '../../.github/maintainer/gate.mjs';
+import { api, getCheckRuns, getComments, getFiles, getPr, repoRef } from './gh.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(HERE, '../..');
+
+export function loadPolicy() {
+  const path = process.env.MAINTAINER_POLICY || resolve(ROOT, '.github/maintainer/policy.json');
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+export function prNumberFromEnv() {
+  const n = process.env.PR_NUMBER || (process.env.GITHUB_EVENT_PATH && readEventPr());
+  const num = Number(n);
+  if (!Number.isFinite(num) || num <= 0) throw new Error('set PR_NUMBER (or run on a pull_request event)');
+  return num;
+}
+
+/**
+ * Resolve the PR to evaluate, including for events that cannot name one directly.
+ *
+ * `workflow_run` (the CI-completed re-trigger) carries no pull_request object and, for
+ * a fork head, an empty `pull_requests` array — so fall back to asking GitHub which open
+ * PR owns the head sha. When that is still ambiguous we THROW rather than guess: gating
+ * the wrong PR is worse than not gating this event, and the caller sees a red run.
+ *
+ * A `workflow_run` for a NON-PULL-REQUEST branch (a push to main) is NOT ours to gate and
+ * resolves to null. ci.yml runs on `push: [main]` as well as on pull requests, so every
+ * main push emits a CI completion; GitHub's `/commits/<sha>/pulls` answers with an open
+ * PR whenever that main commit is ALSO the merge-base of a PR branch, and the sha
+ * fallback then gated that PR's head against an event about main: the PR was stamped
+ * `attestation_missing_for_head`, its auto-merge was DISARMED, and main's own gate run
+ * went red (observed 44028398594 on main bbb9da00, which evaluated PR #47; same shape on
+ * 44020671639 → #46 and 44021707765/44022133509 → #45). Unresolved is a legitimate
+ * outcome — the caller reports it and skips — so a main completion is silent, never red.
+ */
+export async function resolvePrNumber() {
+  // A CI completion for main is the DEFAULT-BRANCH pipeline reporting on a merge; there
+  // is no pull request to evaluate, so resolve to null instead of letting the payload's
+  // pull_requests[] or the sha fallback pick up whatever open PR happens to share that
+  // commit. Checked BEFORE every other source, because a push-to-main completion can
+  // carry either shape. GATE_HEAD_SHA (the operator explicit override) still wins.
+  if (!process.env.GATE_HEAD_SHA && readEventIsDefaultBranchWorkflowRun()) return null;
+
+  const direct = process.env.PR_NUMBER || (process.env.GITHUB_EVENT_PATH && readEventPr());
+  const num = Number(direct);
+  if (Number.isFinite(num) && num > 0) return num;
+
+  const sha = process.env.GATE_HEAD_SHA || (process.env.GITHUB_EVENT_PATH && readEventHeadSha());
+  if (sha) {
+    const bySha = await prNumberForHeadSha(sha);
+    if (bySha) return bySha;
+  }
+  throw new Error(
+    'could not resolve a pull request for this event (set PR_NUMBER, or ensure the head sha has exactly one open PR)',
+  );
+}
+
+/**
+ * True when the event is a `workflow_run` completion for the repository's default branch
+ * (a push to main), i.e. not a pull-request pipeline at all.
+ *
+ * Fail-CLOSED on a missing `repository.default_branch`: if we cannot prove the run was
+ * the default branch we keep the old behaviour (sha fallback / loud throw) rather than
+ * silently skipping a real pull request.
+ */
+function readEventIsDefaultBranchWorkflowRun() {
+  try {
+    const ev = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+    const wf = ev.workflow_run;
+    if (!wf) return false;
+    const branch = (wf.event === 'push' && wf.head_branch) || null;
+    const def = ev.repository && ev.repository.default_branch;
+    if (!branch || !def) return false;
+    return branch === def;
+  } catch {
+    return false;
+  }
+}
+
+function readEventHeadSha() {
+  try {
+    const ev = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+    if (ev.workflow_run && ev.workflow_run.head_sha) return ev.workflow_run.head_sha;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function readEventPr() {
+  try {
+    const raw = readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8');
+    const ev = JSON.parse(raw);
+    if (ev.pull_request && ev.pull_request.number) return ev.pull_request.number;
+    if (ev.issue && ev.issue.number) return ev.issue.number;
+    // A `workflow_run` event (the CI-completed re-trigger) has no pull_request and no
+    // issue object. GitHub populates `workflow_run.pull_requests[]` for same-repository
+    // branches; it is empty for fork heads, which is fine — those have no PR number to
+    // gate here and fall through to an explicit, loud error rather than a silent skip.
+    if (ev.workflow_run) {
+      const list = ev.workflow_run.pull_requests || [];
+      // Take the number only when it is unambiguous. Two open PRs can share one head sha
+      // (e.g. one against main, one against a batch branch); picking [0] blindly could
+      // gate/label/disarm the WRONG pull request. The caller falls back to a sha lookup
+      // which requires exactly one open PR, and throws rather than guessing.
+      if (list.length === 1 && list[0].number) return list[0].number;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** Resolve the PR for a head sha, for events that cannot name one directly. */
+async function prNumberForHeadSha(sha) {
+  const { owner, repo } = repoRef();
+  // api() returns { status, body, headers } — destructure .body, or Array.isArray() is
+  // always false and this resolver silently returns null forever (caught by review).
+  const { body } = await api(`/repos/${owner}/${repo}/commits/${sha}/pulls`, {
+    allowStatus: [200, 404, 422],
+  });
+  const open = (Array.isArray(body) ? body : []).filter((p) => p && p.state === 'open');
+  if (open.length === 1) return open[0].number;
+  return null;
+}
+
+export async function buildVerdict(n, { policy = loadPolicy(), now = new Date().toISOString() } = {}) {
+  const pr = await getPr(n);
+  const [checks, comments, fileInfo] = await Promise.all([getCheckRuns(pr.head.sha), getComments(n), getFiles(n)]);
+  const files = fileInfo.files;
+  const result = evaluate({ pr: { ...pr, changed_files: fileInfo.declaredCount }, checks, comments, files, policy, now });
+  return { pr, checks, comments, files, result };
+}
+
+async function publishCheck(pr, result, policy) {
+  const { owner, repo } = repoRef();
+  const name = policy.self_check_name;
+  // A LEGACY pull request is never mutated by this pipeline — including its check runs.
+  // This guard is here, not only on the label/auto-merge paths, because publishCheck is
+  // called UNCONDITIONALLY before those: without it the pipeline stamps an attestation
+  // check onto PRs 13/15-20 on every gate event, which is exactly the "never mutated"
+  // promise in docs §6/§14 being broken. Verified missing by review: all seven legacy PRs
+  // carried one. Report skipped honestly rather than pretending a check was published.
+  if (!mayMutate(result)) {
+    return { published: false, skipped: 'legacy_pr' };
+  }
+  const body = {
+    name,
+    head_sha: pr.head.sha,
+    status: 'completed',
+    conclusion: result.decision === 'pass' ? 'success' : 'failure',
+    output: {
+      title: result.decision === 'pass' ? `PASS — ${pr.head.sha.slice(0, 8)}` : `BLOCK — ${result.reasons.length} reason(s)`,
+      summary: summarise(result).slice(0, 60000),
+    },
+    details_url: process.env.GATE_DETAILS_URL || `https://github.com/${owner}/${repo}/actions`,
+  };
+
+  // Creating a check run requires a GitHub APP token. Inside Actions the
+  // ephemeral GITHUB_TOKEN qualifies (with `checks: write`); a personal access
+  // token does NOT — it answers 403 "You must authenticate via a GitHub App."
+  //
+  // That is a real constraint of the environment, not an error to crash on: a lane
+  // running the gate locally (a dry run, a bootstrap PR that predates the workflow)
+  // should still get the evaluation, the labels and the merge decision, with the
+  // missing check stated plainly in the output. Silently swallowing it would be
+  // worse — the caller would think a check had been published.
+  try {
+    const existing = (await getCheckRuns(pr.head.sha)).filter(
+      (c) => c.name === name && c.head_sha === pr.head.sha,
+    );
+    // Newest slot first: sorting mirrors checkVerdictFor so a re-run updates the
+    // run the gate will actually read.
+    existing.sort((a, b) => {
+      const ta = Date.parse(a.completed_at || a.started_at || '') || 0;
+      const tb = Date.parse(b.completed_at || b.started_at || '') || 0;
+      return tb - ta;
+    });
+    if (existing.length === 0) {
+      const { body: created } = await api(`/repos/${owner}/${repo}/check-runs`, { method: 'POST', body });
+      return { published: true, id: created.id };
+    }
+    const { body: updated } = await api(`/repos/${owner}/${repo}/check-runs/${existing[0].id}`, {
+      method: 'PATCH',
+      body: { conclusion: body.conclusion, output: body.output, details_url: body.details_url, status: 'completed' },
+    });
+    return { published: true, id: updated.id };
+  } catch (err) {
+    const message = String((err && err.message) || err);
+    const needsApp = /401|403/.test(message) || /GitHub App/i.test(message);
+    return {
+      published: false,
+      reason: needsApp ? 'token_cannot_create_check_runs' : 'publish_failed',
+      detail: message.slice(0, 400),
+      note: needsApp
+        ? 'a personal access token cannot create check runs; only the workflow (GITHUB_TOKEN / a GitHub App) can. The evaluation above is still valid.'
+        : undefined,
+    };
+  }
+}
+
+async function reconcileLabels(pr, result, policy) {
+  const { owner, repo } = repoRef();
+  // A LEGACY pull request is never mutated by this pipeline — not even labelled.
+  // Those PRs were open before the gate existed and their own wave rule governs
+  // them; adding a label would be an uninvited write to someone else's item.
+  if (!mayMutate(result)) return { skipped: 'legacy_pr' };
+  const labels = (pr.labels || []).map((l) => (typeof l === 'string' ? l : l.name));
+  const want = result.eligible_for_auto_merge ? policy.auto_merge_label : policy.blocked_label;
+  const other = result.eligible_for_auto_merge ? policy.blocked_label : policy.auto_merge_label;
+  if (labels.includes(other)) {
+    await api(`/repos/${owner}/${repo}/issues/${pr.number}/labels/${encodeURIComponent(other)}`, {
+      method: 'DELETE',
+      allowStatus: [404],
+    });
+  }
+  if (!labels.includes(want)) {
+    await api(`/repos/${owner}/${repo}/issues/${pr.number}/labels`, { method: 'POST', body: { labels: [want] } });
+  }
+}
+
+/**
+ * Disarm a previously-enabled native auto-merge.
+ *
+ * WHY THIS EXISTS. GitHub's native auto-merge is a standing instruction to the
+ * merge queue: once armed, it merges the branch as soon as the REQUIRED checks go
+ * green — it does not re-consult this gate. So an auto-merge armed by an earlier
+ * PASS survives a later commit that the gate BLOCKS, and with the attestation not
+ * in `required_status_checks` (see docs/AUTONOMOUS_MAINTAINER.md §6) the four
+ * `ci.yml` checks going green would merge a head this gate rejected. Every
+ * non-pass verdict must therefore actively DISARM, not merely decline to arm.
+ */
+/** Read the PR's live auto-merge state. Used to CONFIRM a disarm actually happened. */
+async function readAutoMergeArmed(prNumber) {
+  const { owner, repo } = repoRef();
+  const query =
+    'query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$n){autoMergeRequest{enabledAt}}}}';
+  // A transport/auth/rate-limit failure must not escape as a throw: the contract below is
+  // "unconfirmable -> failed:true", so wrap it and report the state as unknown.
+  try {
+    const { status, body } = await api('/graphql', {
+      method: 'POST',
+      body: { query, variables: { owner, repo, n: prNumber } },
+    });
+    if (body && body.errors) return { ok: false, reason: body.errors.map((e) => e.message).join('; '), status };
+    const pr = body && body.data && body.data.repository && body.data.repository.pullRequest;
+    if (!pr) return { ok: false, reason: 'unexpected GraphQL response shape', status };
+    return { ok: true, armed: Boolean(pr.autoMergeRequest), status };
+  } catch (err) {
+    return { ok: false, reason: `read failed: ${err && err.message}` };
+  }
+}
+
+async function disableAutoMerge(pr) {
+  const query = `mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){pullRequest{number autoMergeRequest{enabledAt}}}}`;
+  let status;
+  let body;
+  try {
+    ({ status, body } = await api('/graphql', {
+      method: 'POST',
+      body: { query, variables: { id: pr.node_id } },
+      allowStatus: [200, 400, 422],
+    }));
+  } catch (err) {
+    // Transport failure: confirm the live state rather than assuming either way.
+    const now = await readAutoMergeArmed(pr.number);
+    return {
+      enabled: now.ok ? now.armed : null,
+      disarmed: false,
+      failed: true,
+      reason: `disarm call failed (${err && err.message}); state ${now.ok ? (now.armed ? 'still ARMED' : 'not armed') : 'unconfirmed'}`,
+    };
+  }
+  const errs = (body && body.errors) || null;
+
+  // A GraphQL error here is usually "auto-merge is not enabled" — the desired end state.
+  // But NOT every error means that: bad credentials, rate limiting or a 5xx would leave a
+  // previously-armed auto-merge ARMED, and since this check is not a required context the
+  // armed auto-merge would still merge the blocked head on the four ci.yml checks alone —
+  // exactly the defect this function exists to prevent. So an error is never assumed
+  // benign: re-read the live state and report what it ACTUALLY is.
+  if (errs) {
+    const now = await readAutoMergeArmed(pr.number);
+    if (now.ok) {
+      return now.armed
+        ? { enabled: true, disarmed: false, failed: true, reason: errs.map((e) => e.message).join('; ') }
+        : { enabled: false, disarmed: true, already: true, reason: errs.map((e) => e.message).join('; ') };
+    }
+    return { enabled: null, disarmed: false, failed: true, reason: `disarm failed and state unconfirmed: ${now.reason}` };
+  }
+  if (status !== 200) return { enabled: null, disarmed: false, failed: true, status };
+
+  // Success must be CONFIRMED from the mutation's own payload, not inferred from a 200:
+  // the returned autoMergeRequest is null when the disarm took effect.
+  const prPayload = body && body.data && body.data.disablePullRequestAutoMerge && body.data.disablePullRequestAutoMerge.pullRequest;
+  if (prPayload && prPayload.autoMergeRequest) {
+    return { enabled: true, disarmed: false, failed: true, status, reason: 'mutation returned but autoMergeRequest still set' };
+  }
+  return { enabled: false, disarmed: true, status };
+}
+
+async function enableAutoMerge(pr, result, policy) {
+  // Every write path consults mayMutate() first: a LEGACY pull request predates the gate
+  // and its own wave rule governs it, so the pipeline must not write to it at all — not
+  // even to disarm an auto-merge a human armed (which would touch PRs 13/15-20).
+  if (!mayMutate(result)) return { skipped: 'legacy_pr' };
+  // The decision lives in gate.mjs (autoMergeAction) so it is unit-tested; this function
+  // only carries it out. 'disable' is an ACTIVE disarm, not a no-op — see autoMergeAction.
+  const action = autoMergeAction(result);
+  if (action === 'skip') return { skipped: 'legacy_pr' };
+  if (action === 'disable') return disableAutoMerge(pr);
+  const query = `mutation($id:ID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:SQUASH}){pullRequest{number autoMergeRequest{enabledAt}}}}`;
+  const { status, body } = await api('/graphql', {
+    method: 'POST',
+    body: { query, variables: { id: pr.node_id } },
+    allowStatus: [200, 400, 422],
+  });
+  if (body && body.errors) return { enabled: false, reason: body.errors.map((e) => e.message).join('; ') };
+  return { enabled: status === 200, status };
+}
+
+async function mergeAtHead(pr, result, policy) {
+  const { owner, repo } = repoRef();
+  // Same rule as every other write path: a LEGACY pull request is never mutated by this
+  // pipeline, and merging is the most destructive write of all.
+  if (!mayMutate(result)) return { merged: false, skipped: 'legacy_pr' };
+  if (!result.eligible_for_auto_merge) return { merged: false, reason: 'gate_blocked' };
+  // `sha` makes GitHub refuse the merge if the head moved since we evaluated it.
+  const { status, body } = await api(`/repos/${owner}/${repo}/pulls/${pr.number}/merge`, {
+    method: 'PUT',
+    body: {
+      sha: pr.head.sha,
+      merge_method: policy.merge_method || 'squash',
+      commit_title: `${pr.title} (#${pr.number})`,
+    },
+    allowStatus: [200, 405, 409, 422],
+  });
+  return { merged: Boolean(body && body.merged), status, message: body && body.message };
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const policy = loadPolicy();
+  // resolvePrNumber (not prNumberFromEnv) so the workflow_run re-trigger — which carries
+  // no pull_request object — can still find the PR it must gate.
+  const n = await resolvePrNumber();
+  if (!n) {
+    // NOTE: GATE_HEAD_SHA can never be set here. With the override set,
+    // resolvePrNumber() skips the default-branch guard, runs the sha->PR lookup and
+    // THROWS its own "could not resolve a pull request" error on a miss — so this
+    // block is reached only on the no-override default-branch path (pinned by
+    // .github/maintainer/gate-run.test.mjs). An earlier `if (GATE_HEAD_SHA) throw`
+    // here was unreachable dead code and was removed.
+    // A CI completion for the default branch: not a pull-request event, so there is
+    // nothing to gate. Report it and exit 0 — a main push must never paint a red gate
+    // run, and must never touch an open PR's check run or auto-merge.
+    console.log(JSON.stringify({ skipped: 'not_a_pull_request_event', reason: 'default-branch CI completion' }, null, 2));
+    process.exit(0);
+  }
+  const { pr, result } = await buildVerdict(n, { policy });
+
+  const evidence = {
+    pr: n,
+    head_sha: pr.head.sha,
+    base_sha: pr.base && pr.base.sha,
+    decision: result.decision,
+    reasons: result.reasons,
+    notes: result.notes,
+    eligible_for_auto_merge: result.eligible_for_auto_merge,
+    evidence: result.evidence,
+  };
+
+  if (args.includes('--json')) {
+    console.log(JSON.stringify(evidence, null, 2));
+    process.exit(result.decision === 'pass' ? 0 : 1);
+  }
+
+  const checkId = await publishCheck(pr, result, policy);
+  evidence.check_run_id = checkId;
+  await reconcileLabels(pr, result, policy);
+
+  if (args.includes('--enable-auto-merge')) {
+    evidence.auto_merge = await enableAutoMerge(pr, result, policy);
+  }
+  if (args.includes('--merge')) {
+    evidence.merge = await mergeAtHead(pr, result, policy);
+  }
+
+  console.log(JSON.stringify(evidence, null, 2));
+  // The verdict was DELIVERED (check run published, or a documented skip): the job
+  // itself is green. A non-zero exit here would paint a failing job check on the PR
+  // head that nothing ever repaints (the workflow_run re-trigger's job check lands
+  // on the default-branch sha), pinning every PR at UNSTABLE — the PR #48/#50
+  // auto-merge refusal. The BLOCK is enforced by the attestation check run, the
+  // maintainer:blocked label and the disarm, not by this exit code.
+  process.exit(jobExitCode({ decision: result.decision, checkRunId: checkId, autoMerge: evidence.auto_merge }));
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main().catch((err) => {
+    console.error('gate-run failed:', err && err.message);
+    process.exit(2);
+  });
+}

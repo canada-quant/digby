@@ -315,7 +315,10 @@ describe('seo builders', () => {
   });
 
   it('breadcrumbs start at the chat home', () => {
-    const ld = breadcrumbLd([{ href: '/learn', label: 'Learn' }]);
+    // Env pinned explicitly (reviewer N1, 89c05fc8): ldBase() is env-sensitive
+    // now, and an operator machine exporting DIGBY_INSTANCE without an origin
+    // key would otherwise relativize these and fail the absolute assertions.
+    const ld = breadcrumbLd([{ href: '/learn', label: 'Learn' }], {});
     expect(ld.itemListElement[0]).toMatchObject({ position: 1, item: 'https://digby.ai' });
     expect(ld.itemListElement[1]).toMatchObject({ position: 2, item: 'https://digby.ai/learn' });
   });

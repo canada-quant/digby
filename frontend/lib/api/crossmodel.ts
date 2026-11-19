@@ -809,7 +809,7 @@ export const projectsApi = {
 
 // ── Public shared chat (no auth) ──────────────────────────────────────────────
 
-/** One generated image on a public shared-chat message (generate_image tranche B, 2026-09-24). */
+/** One generated image (or, since 2026-11-16, VIDEO) on a public shared-chat message. */
 export interface SharedChatImage {
   /** GeneratedFile id — the token-scoped byte route is keyed on it. */
   fileId: string;
@@ -819,6 +819,10 @@ export interface SharedChatImage {
   name?: string;
   prompt?: string;
   mediaType?: string;
+  /** 2026-11-16: 'video' for a generated clip — the share page renders a player.
+   *  Absent = an image (pre-2026-11-16 rows). */
+  kind?: 'image' | 'video';
+  durationSec?: number;
 }
 
 export interface SharedChatMessage {
@@ -924,11 +928,14 @@ export const filesApi = {
   },
 
   /**
-   * Absolute INLINE byte URL of a generated file (image/* only — 415 for
-   * anything else; mirrors chatFilesApi.inlineUrl). Generated images
-   * (2026-09-24) are served here with `Content-Disposition: inline`, so the
-   * URL works both as an authed fetch target (AuthedFileImage) and, on the
-   * cookie/query-token twin route, as a plain `<img src>` / new-tab Open.
+   * Absolute INLINE byte URL of a generated file (image/* and, since
+   * 2026-11-16, video/* — 415 for anything else; mirrors
+   * chatFilesApi.inlineUrl). Generated images are served here with
+   * `Content-Disposition: inline`, so the URL works both as an authed fetch
+   * target (AuthedFileImage) and, on the cookie/query-token twin route, as a
+   * plain `<img src>` / new-tab Open. A generated VIDEO plays from this URL in
+   * a `<video>` element (the route answers Range requests, so seeking and
+   * metadata-only preload work).
    */
   inlineGeneratedUrl: (id: string): string => {
     const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api';
@@ -1450,6 +1457,75 @@ export interface GenerateImageErrorBody {
 export const imagesApi = {
   generate: async (body: GenerateImageRequest): Promise<GenerateImageResult> => {
     const response = await apiClient.post('/crossmodel/images/generate', body);
+    return response.data;
+  },
+};
+
+// ── Videos API (video generation — the Video generator seat, 2026-11-16) ─────
+//
+// POST /crossmodel/videos/generate mirrors the chat's generate_video tool: the
+// backend runs the seat (DashScope wan2.x, Z.AI CogVideoX, or a [video]-flagged
+// custom endpoint), polls the provider's job, stores the clip ONCE as a
+// GeneratedFile and answers with the file id + the two byte routes. A render
+// takes 1–5 minutes, so the request is held open for it.
+
+export type VideoAspect = 'landscape' | 'portrait' | 'square';
+
+export interface GenerateVideoRequest {
+  /** Full shot prompt, 3–2000 characters (subject, action, camera, setting, style, lighting). */
+  prompt: string;
+  /** Shape (default landscape 16:9; portrait 9:16 for Reels/Shorts; square 1:1). */
+  aspect?: VideoAspect;
+  /** Clip length in seconds, 4–10 (default 5). */
+  duration?: number;
+  /** Id of an uploaded image to animate (image-to-video). */
+  referenceUploadId?: string;
+  /** File id of an earlier generated image to animate. */
+  referenceFileId?: string;
+  /** Attribute the file to one of the caller's own chats (Files sidebar). */
+  chatId?: string;
+}
+
+export interface GenerateVideoResult {
+  success: boolean;
+  fileId: string;
+  filename: string;
+  mimeType: string;
+  width?: number;
+  height?: number;
+  durationSec?: number;
+  /** Decoded byte size. */
+  size: number;
+  model: string;
+  provider: 'dashscope' | 'zai' | 'custom' | string;
+  /** 'native' = the reference still was the clip's first frame (image-to-video). */
+  referenceMode: 'none' | 'native';
+  latencyMs: number;
+  /** Relative byte routes (prefix with the API origin for a raw fetch). */
+  inlineUrl: string;
+  downloadUrl: string;
+}
+
+/**
+ * Error body shapes the endpoint answers with, keyed by status:
+ *   429 { error: 'rate_limited', scope: 'chat_hourly' | 'user_daily', cap }
+ *   413 { error: 'quota', message }   422 { error: 'refused', message }
+ *   400 { error: 'no_animate_leg', message }
+ *   503 { error: 'unconfigured', message } (names the seat page + env var)
+ *   502 { error: 'Video generation failed', details }
+ * apiClient rejects with the axios error — read `err.response.data`.
+ */
+export interface GenerateVideoErrorBody {
+  error: string;
+  message?: string;
+  details?: string;
+  scope?: 'chat_hourly' | 'user_daily';
+  cap?: number;
+}
+
+export const videosApi = {
+  generate: async (body: GenerateVideoRequest): Promise<GenerateVideoResult> => {
+    const response = await apiClient.post('/crossmodel/videos/generate', body);
     return response.data;
   },
 };
@@ -2472,6 +2548,21 @@ export interface WebSearchConfigStatus {
   /** The zone the backend ACTUALLY uses now (row → env → default) — the value
    *  to SHOW; `zone` is only the stored value (ticket 02f8c83f). */
   resolvedZone: string | null;
+  /** 2026-11-15: the zone SEARCH actually rides — the resolved SERP zone when
+   *  one is configured, else the unlocker `resolvedZone` (the legacy path). */
+  resolvedSerpZone: string | null;
+  /** The account's TYPE for resolvedSerpZone: 'serp' = the purpose-built
+   *  product · 'unblocker' = riding the unlocker (captcha-prone on google) ·
+   *  null = unverified. */
+  serpZoneType: string | null;
+  /** 2026-11-16 (reviewer b1): true = resolvedSerpZone exists on the account ·
+   * false = it does NOT — every search_engine call is dead · null = could not
+   * be checked. */
+  serpZoneVerified: boolean | null;
+  /** The account's serp-type zones (the SERP zone picker). */
+  activeSerpZones: string[];
+  /** The STORED serp zone (null = none; search falls back to the unlocker zone). */
+  serpZone: string | null;
   /** true = the resolved zone exists on the account · false = it does NOT (every
    *  search answers HTTP 200 + empty body) · null = could not be checked. */
   zoneVerified: boolean | null;
@@ -2548,7 +2639,7 @@ export const adminApi = {
   /** Save (or clear) the Bright Data key/zone for self-hosted/Edge search.
    *  Body: { apiKey?, zone?, enabled?, clear? } — apiKey required the first
    *  time. The response is the status; the key is never echoed back. */
-  saveWebSearchConfig: async (input: { apiKey?: string; zone?: string; enabled?: boolean; clear?: boolean }): Promise<WebSearchConfigStatus> => {
+  saveWebSearchConfig: async (input: { apiKey?: string; zone?: string; serpZone?: string; enabled?: boolean; clear?: boolean }): Promise<WebSearchConfigStatus> => {
     const response = await apiClient.put('/crossmodel/admin/web-search-config', input);
     return response.data.data;
   },
@@ -2889,5 +2980,31 @@ export const weatherApi = {
   getWeather: async (opts?: { signal?: AbortSignal }): Promise<HomeWeather> => {
     const response = await apiClient.get('/crossmodel/weather', { signal: opts?.signal });
     return response.data.data || { available: false };
+  },
+};
+
+/** Self-host deployment state (Framework → Deployment card). */
+export interface DeployStatus {
+  at: string;
+  mode: string;
+  tag: string;
+  result: 'success' | 'failed';
+  /** Why a deploy failed, when the host script recorded it. */
+  reason?: string | null;
+  revision?: string | null;
+  logTail?: string;
+  by?: string;
+}
+
+export const deployApi = {
+  /** Admin-only: last deploy, whether one is queued, and whether the button is armed. */
+  status: async (): Promise<{ enabled: boolean; pending: boolean; status: DeployStatus | null } | null> => {
+    const response = await apiClient.get('/crossmodel/admin/deploy/status');
+    return response.data?.data ?? null;
+  },
+  /** Admin-only: queue one pull-and-recreate (the host path unit runs it). */
+  deployNow: async (opts: { mode?: string; tag?: string } = {}) => {
+    const response = await apiClient.post('/crossmodel/admin/deploy', opts);
+    return response.data?.data;
   },
 };

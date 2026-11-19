@@ -8739,6 +8739,16 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         if (!isStaleChatTitle(title, message)) return;
         const newTitle = await moonshotIntegration.generateGhostTitle(message, assistantContent.substring(0, 300), ghostEndpoint.spec);
         if (!newTitle || newTitle === 'New Conversation' || newTitle === 'New Chat' || newTitle === title) return;
+        // Ticket 17fb04cd: never overwrite a title with a value that is ITSELF
+        // placeholder-shaped. The local fallback (cleanQuestionForTitle's
+        // 60-char prefix) is exactly that, so a title chain that returns empty
+        // and falls back to the raw question can no longer win here. This is
+        // the guard that makes the repair safe even where the classifier and
+        // the generator disagree.
+        if (isStaleChatTitle(newTitle, message)) {
+          logger.info(`chat-agent: ghost title repair for ${chatId} stood down — candidate "${newTitle}" is itself placeholder-shaped`);
+          return;
+        }
         const wrote = await prisma.crossModelChat.updateMany({ where: { id: chatId, userId, isSupervisor: false, title, ...titlePinGuard() }, data: { title: newTitle } })
           .catch((err: any) => { logger.warn(`chat-agent: ghost title repair write failed for chat ${chatId}: ${err?.message || err}`, { source: 'chat-agent' }); return null; });
         if (wrote && wrote.count > 0) {
@@ -8776,6 +8786,15 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
           newTitle = cleanQ.length >= 4 ? cleanQ.substring(0, 60) : null;
         }
         if (!newTitle || newTitle === title) return;
+        // Ticket 17fb04cd: the candidate must not itself be placeholder-shaped.
+        // The local fallback below IS the raw question (cleanQuestionForTitle's
+        // 60-char prefix) — writing it over a good title is precisely the
+        // reported bug ("Test Image Generator" → "test image generator"). The
+        // stand-down makes a dead utility chain a no-op instead of a downgrade.
+        if (isStaleChatTitle(newTitle, message)) {
+          logger.info(`chat-agent: title repair for ${chatId} stood down — candidate "${newTitle}" is itself placeholder-shaped`);
+          return;
+        }
         // Compare-and-swap write guard (PR #367 blocking review — the same
         // turn-1 double-writer race, other side): the where carries the STALE
         // title read above, so count===0 means another writer (the late

@@ -1245,6 +1245,17 @@ export const LOOP_METRIC_KINDS = {
    *  | 'probe'), latencyMs, bytes, chatId?, ok (false on a failure, with
    *  `error` code), rateLimited? (a cap refusal, with `scope`) } */
   IMAGE_GENERATION: 'image_generation',
+  /** a video clip was generated on the Video generator seat (2026-11-16 — the
+   *  generate_video tool, POST /videos/generate, or the admin Test probe):
+   *  value = provider latency ms, unit 'ms'; meta = { model, provider
+   *  ('dashscope' | 'zai' | 'custom'), spec (the seat/leg spec that served),
+   *  aspect, durationSec, referenceMode ('none' | 'native' — native =
+   *  image-to-video), substitutedFor? + substitutionReason? (present ONLY on a
+   *  substituted serve: the SEAT's effective spec that did not serve, and ITS
+   *  failure class 'timeout' | 'provider' | 'unavailable'), surface ('tool' |
+   *  'rest' | 'probe'), latencyMs, bytes, chatId?, ok (false on a failure,
+   *  with `error` code), rateLimited? (a cap refusal, with `scope`) } */
+  VIDEO_GENERATION: 'video_generation',
   // ── Supervisor upward-chatter + owner-ask follow-through (tt-rd audit 2026-09-27) ──
   /** ONE row per project-supervisor → Fleet-Supervisor send_chat_message (platform-tools observeReportUp): meta =
    *  { sourceChatId, targetChatId, chars, hasStateChange, hasAsk, statusOnly } — statusOnly bodies get the advisory line. */

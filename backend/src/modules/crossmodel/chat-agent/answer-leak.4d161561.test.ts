@@ -53,7 +53,7 @@ const ALTERNATIVES = [
   '\\bDSML\\b',
   '\\[MACHINE-TRIGGERED',
   '\\[HARNESS ',
-  '"name"\\s*:\\s*"(?:search_engine|scrape_as_markdown|web_pipe|create_document|generate_image)"',
+  '"name"\\s*:\\s*"(?:search_engine|scrape_as_markdown|web_pipe|create_document|generate_image|generate_video)"',
 ];
 
 interface Fixture {
@@ -146,13 +146,13 @@ const LEAK_FIXTURES: Fixture[] = [
   },
   {
     shape: 'bare function-call JSON object with arguments',
-    matchedBy: '"name"\\s*:\\s*"(?:search_engine|scrape_as_markdown|web_pipe|create_document|generate_image)"',
+    matchedBy: '"name"\\s*:\\s*"(?:search_engine|scrape_as_markdown|web_pipe|create_document|generate_image|generate_video)"',
     detectorFires: true,
     input: 'Let me check.\n{"name": "search_engine", "arguments": {"query": "prime rate"}}\n\nIt is 4.2%.',
   },
   {
     shape: 'name-only call object (a stream-cut call loses its arguments)',
-    matchedBy: '"name"\\s*:\\s*"(?:search_engine|scrape_as_markdown|web_pipe|create_document|generate_image)"',
+    matchedBy: '"name"\\s*:\\s*"(?:search_engine|scrape_as_markdown|web_pipe|create_document|generate_image|generate_video)"',
     detectorFires: true,
     input: 'Let me check.\n{"name": "web_pipe"}\n\nIt is 4.2%.',
   },
@@ -193,7 +193,7 @@ describe('answer-leak 4d161561 \u2014 the delivered answer never carries model s
     // gate's coverage must be extended in the same change (and this pin updated with it).
     for (const alt of ALTERNATIVES) expect(ANSWER_LEAK_RE.source).toContain(alt);
     // Measured 2026-10-31: 180 chars, 9 top-level alternatives. A new alternative moves this number.
-    expect(ANSWER_LEAK_RE.source.length).toBe(180);
+    expect(ANSWER_LEAK_RE.source.length).toBe(195); // 180 + '|generate_video' (15)
     const covered = new Set(LEAK_FIXTURES.map((f) => f.matchedBy));
     for (const alt of ALTERNATIVES) expect(covered.has(alt)).toBe(true);
   });
@@ -278,7 +278,7 @@ describe('answer-leak 4d161561 \u2014 the delivered answer never carries model s
 
   it('the JSON rule covers every tool id the detector names plus the agent loop vocabulary', () => {
     const re = new RegExp(`^(?:${CHAT_TOOL_NAME_RE_SRC})$`);
-    for (const name of ['search_engine', 'scrape_as_markdown', 'web_pipe', 'create_document', 'generate_image', 'get_chat_status', 'run_command']) {
+    for (const name of ['search_engine', 'scrape_as_markdown', 'web_pipe', 'create_document', 'generate_image', 'generate_video', 'get_chat_status', 'run_command']) {
       expect(re.test(name)).toBe(true);
     }
   });

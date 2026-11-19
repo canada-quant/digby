@@ -11,6 +11,8 @@ import { VisitorAnalytics } from './VisitorAnalytics';
 import { ClientErrorReporter } from './ClientErrorReporter';
 import { MetaPixel } from './MetaPixel';
 import { brandingFromEnv } from '@/lib/branding';
+import { SITE_URL } from '@/lib/site/content';
+import { isOriginlessSelfHost } from '@/lib/site/seo';
 
 // Digby Frontier type system (2026-10-06 redesign): Geist is the UI sans,
 // Newsreader the serif for headings + assistant answers, Geist Mono for model
@@ -62,10 +64,25 @@ export const viewport: Viewport = {
  *  file — its installed-app id and P7 pins must never move. */
 const MANIFEST_HREF = branding.isDefault ? '/manifest.json' : '/branding/manifest';
 
+// D1 residual (todo 89c05fc8): the ROOT app/opengraph-image.tsx file
+// convention fills og:image for every route that does not set its own
+// openGraph (login, verify-email, …), absolutizing against metadataBase —
+// the shipped digby.ai on an originless self-host build. An explicit EMPTY
+// images array is an own-property, which suppresses that fill
+// (mergeStaticMetadata) and emits no tag — the same rule pageMetadata and
+// app/digby/layout.tsx apply. Cloud adds NO key here, so its behavior (and
+// this file's og:image) is byte-identical; leaf segments that set their own
+// openGraph still replace this wholesale.
+const ORIGINLESS = isOriginlessSelfHost();
+
 export const metadata: Metadata = {
-  // metadataBase: every relative canonical / Open Graph URL resolves on the
-  // production domain (2026-10-14 SEO pass — lib/site/seo.ts).
-  metadataBase: new URL('https://digby.ai'),
+  // metadataBase: every relative canonical / Open Graph URL resolves on THIS
+  // instance's own origin (2026-10-14 SEO pass — lib/site/seo.ts). L2 decoupling
+  // (todo 3c01f38c): was a hardcoded digby.ai literal, which made a self-host's
+  // social cards and canonicals point at production — relative OG images
+  // (lib/site/seo.ts OG_IMAGE) resolve against this base, so a shared link from
+  // a self-host rendered OUR card, residency line included. Unset ⇒ identical.
+  metadataBase: new URL(SITE_URL),
   title: { default: branding.title, template: '%s' },
   description: branding.description,
   applicationName: branding.name,
@@ -98,6 +115,16 @@ export const metadata: Metadata = {
     ],
     shortcut: branding.assets.favicon32,
   },
+  // D1 residual (todo 89c05fc8): present ONLY on an originless build, where
+  // explicit EMPTY `images` arrays are own-properties that suppress the root
+  // app/opengraph-image.tsx file-convention fill — which (verified on the
+  // live cloud build) fills BOTH og:image AND twitter:image for every route
+  // that sets no metadata of its own (login, verify-email, help, …),
+  // absolutizing against metadataBase = the shipped digby.ai. On Cloud the
+  // keys are absent entirely, so the file convention keeps filling exactly as
+  // before — byte-identical behavior; leaf segments that set their own
+  // openGraph still replace this wholesale.
+  ...(ORIGINLESS ? { openGraph: { images: [] }, twitter: { images: [] } } : {}),
   other: {
     'mobile-web-app-capable': 'yes',
     'apple-mobile-web-app-capable': 'yes',
