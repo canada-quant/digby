@@ -17,6 +17,11 @@
 #     preview), ssh resolving uid 1001, python3, and offline builds: `npm ci`
 #     from a local tarball, npx, yarn, and a native N-API addon compiled by
 #     node-gyp (python3, make, g++) against the image's own Node headers.
+#  3. LANGUAGE SERVERS (ENG-13, the lsp_* tools): typescript-language-server and
+#     pyright-langserver start and answer an LSP `initialize` over stdio, as
+#     uid 1001 with no network, in a worktree with no node_modules/typescript
+#     (so the TypeScript server must find the bundled TypeScript). node:20 has
+#     no language servers, so this part is specific to this image.
 set -euo pipefail
 IMG=${1:?image}; LEGACY=${2:-node:20}
 n=digby-runner-smoke-$$; v=$n-ws
@@ -92,6 +97,11 @@ NAPI_MODULE_INIT() {
   napi_set_named_property(env, exports, "hello", fn); return exports;
 }
 EOF
+# lsp/session.ts' handshake, minimal: one `initialize` frame on stdin, then EOF (the server exits on it).
+cat > "$FIX/lsp-init.sh" <<'EOF'
+body='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"file://'"$PWD"'","capabilities":{}}}'
+{ printf 'Content-Length: %d\r\n\r\n%s' "${#body}" "$body"; sleep 3; } | timeout 60 "$1" --stdio 2>&1 | head -c 20000 || true
+EOF
 tar -C "$FIX" -cf - . | docker exec -i -w "$WT" $n tar -xf -
 
 who=$(run 'echo "$(id -u):$(id -g):$(id -un):$HOME" && touch "$HOME/.probe"')
@@ -131,5 +141,13 @@ run 'cd app && npm install --offline --no-audit --no-fund --silent && rm -rf nod
 [ "$(run 'cd app && node -p "require(\"smoke-dep\")" && npx --no-install smoke-dep && npm run --silent hello && yarn --offline run --silent hello' | tr '\n' ' ')" = 'dep-ok cli-ok 42 42 ' ] || fail 'installed dep / npx / npm run / yarn run'
 run 'cd vendor/addon && node "$(npm root -g)/npm/node_modules/node-gyp/bin/node-gyp.js" rebuild --nodedir=/usr/local --loglevel=error >/dev/null' || fail 'node-gyp build'
 [ "$(run 'cd vendor/addon && node -p "require(\"./build/Release/addon.node\").hello()"')" = native-ok ] || fail 'native addon'
+
+# ── 3. the coding agent's language servers (ENG-13) ─────────────────────────
+[ -z "$(run 'ls -d node_modules/typescript 2>/dev/null')" ] || fail 'the smoke worktree must not carry its own TypeScript'
+for srv in typescript-language-server pyright-langserver; do
+  out=$(run "bash lsp-init.sh $srv")
+  grep -q '"result":{"capabilities":' <<<"$out" && grep -q '"renameProvider"' <<<"$out" || fail "$srv did not answer initialize: $(head -c 400 <<<"$out")"
+done
+echo "language servers (uid 1001, no network): ok ($(run 'echo "typescript-language-server $(typescript-language-server --version), pyright $(node -p "require(\"/opt/digby-lsp/node_modules/pyright/package.json\").version"), bundled typescript $(node -p "require(\"/opt/digby-lsp/node_modules/typescript/package.json\").version")"'))"
 
 echo "session (uid 1001, no network): ok ($(run 'echo "node $(node --version) npm $(npm --version) yarn $(yarn --version) corepack $(corepack --version) $(python3 --version) $(git --version | cut -d" " -f3 | sed "s/^/git /") $(g++ -dumpversion | sed "s/^/g++ /")"'))"

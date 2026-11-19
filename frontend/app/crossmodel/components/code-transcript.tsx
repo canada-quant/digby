@@ -43,7 +43,7 @@ import {
   ListChecks, CheckCheck, Play, Square, Activity,
   CheckCircle2, XCircle, AlertCircle, Globe, Mail, MailCheck, Send, Pencil, Check, X, Loader2, Brain, Zap,
   Copy, CopyCheck, Volume2, VolumeX, ThumbsDown, ThumbsUp, RotateCcw, CornerDownRight, Download, ExternalLink,
-  KeyRound, ShieldCheck, Clapperboard, RefreshCw, GitBranch,
+  KeyRound, ShieldCheck, Clapperboard, RefreshCw, GitBranch, Crosshair, Stethoscope,
 } from 'lucide-react';
 
 /**
@@ -246,8 +246,11 @@ export function GmailAttachmentActions({ args }: { args?: Record<string, unknown
 
 export function toolIcon(name: string) {
   if (name === 'run_command') return Terminal;
-  if (name === 'write_file' || name === 'edit_file' || name === 'apply_patch' || name === 'ast_rewrite') return FileEdit;
-  if (name === 'grep' || name === 'glob' || name === 'ast_search' || name === 'search_engine' || name === 'search_memory' || name === 'web_pipe') return Search;
+  if (name === 'write_file' || name === 'edit_file' || name === 'apply_patch' || name === 'ast_rewrite' || name === 'lsp_rename') return FileEdit;
+  if (name === 'grep' || name === 'glob' || name === 'ast_search' || name === 'search_engine' || name === 'search_memory' || name === 'web_pipe' || name === 'lsp_references') return Search;
+  // ENG-13: the language-server lookups — jump to a definition, check types.
+  if (name === 'lsp_definition') return Crosshair;
+  if (name === 'lsp_diagnostics') return Stethoscope;
   if (name === 'spawn_subagent' || name === 'delegate' || name === 'delegate_parallel') return Users;
   if (name === 'update_plan') return ListChecks;
   if (name === 'verify') return CheckCheck;
@@ -268,6 +271,25 @@ function applyPatchSummary(args: any): string {
   const changes = hunks ? ` · ${hunks} change${hunks === 1 ? '' : 's'}` : '';
   if (edits.length === 1) return `Edited ${edits[0]?.path || 'a file'}${changes}`;
   return edits.length ? `Edited ${edits.length} files${changes}` : 'Edited files';
+}
+
+/** "src/a.ts:12" for a language-server call's { path, line } (just the path when the line is missing). */
+function lspWhere(args: any): string {
+  const p = typeof args?.path === 'string' && args.path ? args.path : '';
+  if (!p) return '';
+  const line = Number(args?.line);
+  return Number.isInteger(line) && line > 0 ? `${p}:${line}` : p;
+}
+
+/** ENG-13: the language-server tools (definition, references, diagnostics, rename) in plain English. */
+function lspSummary(name: string, args: any): string {
+  const where = lspWhere(args);
+  const at = where ? ` · ${where}` : '';
+  if (name === 'lsp_definition') return `Found where it is defined${at}`;
+  if (name === 'lsp_references') return `Found every use${at}`;
+  if (name === 'lsp_diagnostics') return `Checked for type errors · ${where || 'files edited this run'}`;
+  const to = typeof args?.newName === 'string' && args.newName.trim() ? ` to ${args.newName.trim().slice(0, 60)}` : '';
+  return `Renamed a symbol${to}${at}`;
 }
 
 /** Plain-English one-liner for a tool call (owner directive 2026-07-24) —
@@ -294,6 +316,8 @@ export function toolSummary(name: string, args: any): string {
   // ENG-14: apply_patch carries { edits: [{ path, hunks }] } (the backend also
   // accepts the array as a JSON string, or a bare { path, hunks }).
   if (name === 'apply_patch') return applyPatchSummary(args);
+  // ENG-13: lsp_definition / lsp_references / lsp_diagnostics / lsp_rename.
+  if (name === 'lsp_definition' || name === 'lsp_references' || name === 'lsp_diagnostics' || name === 'lsp_rename') return lspSummary(name, args);
   if (name === 'read_file') return `Read ${args?.path || 'a file'}`;
   if (name === 'grep') return `Searched code${args?.pattern ? ` · ${args.pattern}` : ''}`;
   if (name === 'ast_search') return `Searched code structure${args?.pattern ? ` · ${String(args.pattern).slice(0, 60)}` : ''}`;

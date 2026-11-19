@@ -184,6 +184,18 @@ function execTargetName(sessionId: string): string {
   return sharedOverride.get(sessionId) ?? containerName(sessionId);
 }
 
+/**
+ * ENG-13: the `docker` argv for an INTERACTIVE exec (stdin attached) in the
+ * session's exec target — the language-server transport (lsp/transport.ts).
+ * Same target and identity as execInContainer (the shared dev container runs
+ * it as uid 1001 with HOME=/tmp), but no credential env: a language server
+ * needs none of the user's tokens.
+ */
+export function interactiveExecArgv(sessionId: string, cwd: string, argv: string[]): string[] {
+  const identity = sharedOverride.has(sessionId) ? ['-u', '1001:1001', '-e', 'HOME=/tmp'] : [];
+  return ['exec', '-i', '-w', cwd, ...identity, execTargetName(sessionId), ...argv];
+}
+
 /** Every RUNNING container's reap-relevant labels, one `docker ps` read.
  *  Never throws: an unreadable daemon yields [] so the caller keeps today's
  *  answer instead of failing the reap. Only RUNNING containers can host

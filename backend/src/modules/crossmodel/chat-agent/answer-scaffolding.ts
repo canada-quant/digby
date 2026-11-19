@@ -147,7 +147,8 @@ export const CHAT_TOOL_NAME_RE_SRC = 'search_engine|scrape_as_markdown|web_pipe|
   + 'schedule_message|list_schedules|todo_list|goal_list|file_feedback|triage_ticket|asana_search|'
   + 'asana_list_tasks|asana_create_task|slack_search|slack_post_message|gmail_search|drive_search|x_search|'
   + 'browser_task|computer_task|memory_search|search_memory|start_coding_session|run_command|read_file|'
-  + 'write_file|edit_file|apply_patch|grep|glob|list_dir|ast_search|ast_rewrite|delegate|delegate_parallel';
+  + 'write_file|edit_file|apply_patch|grep|glob|list_dir|ast_search|ast_rewrite|delegate|delegate_parallel|'
+  + 'lsp_diagnostics|lsp_definition|lsp_references|lsp_rename';
 
 const TOOL_CALL_JSON_RE = new RegExp(
   `"name"\\s*:\\s*"(?:${CHAT_TOOL_NAME_RE_SRC})"\\s*,\\s*"(?:arguments|parameters|params|args|input)"\\s*:`,

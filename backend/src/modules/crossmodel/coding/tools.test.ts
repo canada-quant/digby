@@ -267,6 +267,8 @@ describe('MUTATING_TOOLS', () => {
         'start_background_process', 'stop_process',
         // ENG-14: the multi-hunk patch tool writes the worktree like edit_file
         'apply_patch',
+        // ENG-13: the language server's cross-file rename writes the worktree too (its queries do not)
+        'lsp_rename',
         // P1 platform tools (mutating subset) — see platform/platform-tools.ts
         'archive_chat', 'cancel_schedule', 'create_chat', 'create_project', 'delete_chat',
         'delete_project', 'move_chat', 'move_folder', 'rename_chat', 'schedule_message', 'send_chat_message',

@@ -147,6 +147,7 @@ const WORKTREE_READONLY_TOOLS = new Set([
   'search_memory', 'search_code_semantic', 'ask_user', 'read_process_output', 'list_processes',
   'search_engine', 'scrape_as_markdown',
   'delegate_status', // background-delegation status read — never touches the worktree
+  'lsp_diagnostics', 'lsp_definition', 'lsp_references', // ENG-13 language-server queries — read only (lsp_rename writes)
 ]);
 /**
  * How long the opening-turn/repair title generation may BLOCK first output.

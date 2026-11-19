@@ -93,7 +93,7 @@ export function suppressedContinuationNote(reason: ContinuationSuppressReason): 
 
 /** Tools whose dispatch genuinely mutates a file in the worktree. */
 export const MUTATING_FILE_TOOLS: ReadonlySet<string> = new Set([
-  'write_file', 'edit_file', 'apply_patch', 'ast_rewrite',
+  'write_file', 'edit_file', 'apply_patch', 'lsp_rename', 'ast_rewrite',
 ]);
 
 /**

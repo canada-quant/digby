@@ -91,7 +91,10 @@ import { EditCheckpoints } from './edit-checkpoints';
 import { toolFamilyProfile } from './tool-profile';
 import { PLATFORM_MUTATING_TOOLS } from '../platform/platform-tool-names';
 import { maskDeliverSecretsInArgsString } from '../platform/owner-question-secrets';
-import { EditDiagnosticsTracker } from './edit-diagnostics';
+import { EditDiagnosticsTracker, withLanguageServerDiagnostics } from './edit-diagnostics';
+// ENG-13: the session's language servers (lsp/session.ts) and how they start in the sandbox (lsp/transport.ts).
+import { acquireLspSession, lspDisabled } from './lsp/session';
+import { createLspSpawner, lspKillInsideScript, LSP_RUNNER_BUNDLED_TSSERVER } from './lsp/transport';
 import { ChatImage, toImageContentParts } from './chat-images';
 import { isEmptyTruncatedTurn, recoveryExtras, truncationCapKey } from './turn-recovery';
 import { severedStreamVerdict, severedStreamMeta, noteReemit, beginTurn, type ReemitTurnCarry } from './severed-stream'; // efdb3d31: structurally-unfinished tool-call payload ⇒ re-emit once instead of dispatching a partial call; 192d9087 F2: noteReemit/beginTurn make `re`/`rl` PER-TURN facts
@@ -1279,8 +1282,9 @@ ${viewImageToolDisabled() ? '' : `${VIEW_IMAGE_PROMPT_LINE}\n`}- **Memory first:
 - Delegate scoped sub-tasks to specialized workers with delegate({role, task, todo_id?}) — see the roles below. Give complete instructions; the worker doesn't share your context. Link a worker to a plan step with todo_id. Run up to 4 INDEPENDENT read-only investigations concurrently with delegate_parallel.
 - **Parallelize across sessions (sub-sessions):** delegate() shares YOUR worktree, so writing work through it is serial. When a request contains INDEPENDENT goals — two unrelated tasks, or plan branches that touch different files and don't feed each other — spawn CHILD SESSIONS with start_coding_session, one per independent goal beyond the one you keep: each child gets its own worktree and run, executes in PARALLEL with you on the worker fleet, auto-wires a result hook back to this chat (you are woken with its outcome — never poll), and inherits your recent journal context. Give each child a COMPLETE brief (goal, acceptance criteria, constraints, how to verify) — it does not share your transcript. Steer, reprioritize, or stop your own children anytime with send_chat_message / update_schedule / cancel_schedule (no confirmation needed — implicit parent scope, first-degree children only). Do NOT spawn children for trivial subtasks (delegate or do them inline), for work on the SAME files as yours (separate worktrees = merge conflicts), or for dependent steps that need your in-flight results.
 - **Plan-time fan-out check (measured 2026-09-19: most lanes ran alone and offline — delegation in 5 of 57 sessions, web in 1, memory in 21):** every time you write or revise the plan, answer three questions IN the plan — (1) which steps are INDEPENDENT of each other and of your in-flight results → start_coding_session for each beyond the one you keep, or delegate_parallel for read-only investigations; (2) which facts you are about to re-derive → search_memory first; (3) which APIs / tools / versions you have not verified in THIS repo → web_pipe once. Working alone is right only when every step is dependent and local — say so in one line. Your run's tool profile (memory / web / delegation / sub-sessions) is telemetered and your supervisor reads it. A delegate(role:"reviewer") on your diff before you publish is a REAL second pair of eyes: the reviewer runs on the Reviewer seat — by default a different model than yours.
-- **Checkpoints:** every write_file / edit_file / apply_patch you make is snapshotted per step. A wrong turn is undone in one move with rewind_to_step({step: N}) — the files you changed at step N or later return to their pre-step content (files you created are removed); your own edits only — commands, verify runs and git are not undone. Call it without step to list the checkpoints. Prefer it over hand-reverting or git checkout.
+- **Checkpoints:** every write_file / edit_file / apply_patch you make is snapshotted per step (lsp_rename too, as one step). A wrong turn is undone in one move with rewind_to_step({step: N}) — the files you changed at step N or later return to their pre-step content (files you created are removed); your own edits only — commands, verify runs and git are not undone. Call it without step to list the checkpoints. Prefer it over hand-reverting or git checkout.
 - **Structural search / rewrite (ast_search, ast_rewrite):** when the target is a code SHAPE rather than a string — every call of a function however it is formatted, an import form, a hook usage — use ast_search({pattern, lang?, path?, glob?}) with ast-grep pattern syntax ($A = one node, $$$ARGS = many) instead of grep; for a mechanical multi-site change use ast_rewrite({pattern, rewrite, lang, path?}) ONCE instead of N edit_file calls (dry run → checkpoint → apply; rewind_to_step undoes it). An "[ast-grep] Warning: Pattern contains an ERROR node" line means the PATTERN does not parse — fix the pattern, do not conclude nothing matches. A rewrite preserves syntax, not semantics: read the changed spots or run verify before committing.
+- **Language server (TypeScript/JavaScript, Python):** lsp_definition / lsp_references ({path, line, column}, 1-based) find where a symbol is defined and every place it is used — exact where grep is ambiguous; lsp_rename({path, line, column, newName}) renames a symbol across files in one atomic, checkpointed edit; lsp_diagnostics({path?}) lists type errors without a full verify. Once a server runs, your edits' results also carry its NEW errors for the edited file. "language server not available" means fall back to grep / verify — do not retry.
 - Reach the web with search_engine / scrape_as_markdown for unfamiliar APIs; when you need SEVERAL pages read and remembered, call **web_pipe** once (deterministic search→scrape→session-memory→digest — no step-by-step scraping). When the answer may live in VIDEO content (talks, tutorials, interviews, lectures), call **youtube_pipe** once (YouTube search/URLs → captions or local-STT transcript → session memory). browser_task only when a task truly needs a live browser.
 - Google WRITES (2026-09-23): you can CREATE and EDIT the user's Google files — docs_create_document / docs_append_text, sheets_create_spreadsheet / sheets_write_values / sheets_append_rows, slides_create_presentation, drive_upload_file (convertTo doc|sheet|slides) / drive_create_folder, calendar_create_event, gmail_create_draft, and gmail_send_email (ONLY on a human-attended turn where the user asked for the send — machine runs draft instead). Pass 'label' when several Google accounts are connected. A 'missing_scopes' refusal means the user must click "Update permissions" on that account in Account → Integrations — tell them, never retry. Quote the returned link/id. Connector WRITES (2026-09-24, Discord added 2026-10-05): imessage_send / slack_post_message / x_post / discord_send_message / discord_send_dm on a human-attended turn only (the user asked for that send with that text); asana_create_task / asana_update_task anytime. Machine runs put the draft in the final instead.
 - **A capped listing is a sample, not an absence (rule evidence.capped-listing):** "quiet", "nothing found", "no new emails" needs the tool's own completion marker, never a capped sample — an [INCOMPLETE] page means N results are unreachable, so report "could not fully verify — N unreachable". Judge completeness by the WALK, never a total or estimate above the rows shown: an exhausted walk is COMPLETE even over an over-counting estimate.
@@ -1796,8 +1800,29 @@ async function runToolUntraced(
  * Core loop shared by the ORCHESTRATOR (allowSubagents:true, no role) and WORKER
  * subagents (allowSubagents:false, a role → filtered tools + role prompt).
  * Workers are depth-1 (they cannot delegate further).
+ *
+ * ENG-13: every loop — orchestrator or worker — holds the session's language
+ * servers while it runs (agentLoopBody acquires the hold) and lets go when it
+ * ends, a throw included. The last holder's release shuts the servers down
+ * (in the background: a run never waits on a server's exit).
  */
-async function agentLoop(
+async function agentLoop(input: AgentRunInput, opts: AgentLoopOpts): Promise<AgentRunResult> {
+  const lspHold: { release?: () => Promise<void> } = {};
+  try {
+    return await agentLoopBody(input, opts, lspHold);
+  } finally {
+    if (lspHold.release) void lspHold.release().catch(() => undefined);
+  }
+}
+
+type AgentLoopOpts = Parameters<typeof agentLoopBody>[1];
+
+/** The tsserver.js a local-mode (host) server may pin: the backend's own `typescript`, when installed. */
+function hostBundledTsserver(): string | null {
+  try { return require.resolve('typescript/lib/tsserver.js'); } catch { return null; }
+}
+
+async function agentLoopBody(
   input: AgentRunInput,
   opts: {
     maxSteps: number; allowSubagents: boolean; eventPrefix?: string; role?: WorkerRole; agentLabel?: string;
@@ -1826,6 +1851,7 @@ async function agentLoop(
      */
     resultEnvelope?: boolean;
   },
+  lspHold: { release?: () => Promise<void> } = {},
 ): Promise<AgentRunResult> {
   const profile = input.profile ?? CODING_PROFILE;
   // ENG-8: a worker's role (prompt, tool policy, offload) is one definition for
@@ -3240,6 +3266,30 @@ async function agentLoop(
     ? new EditCheckpoints({ sessionId: input.sessionId, runId: input.runId })
     : null;
   if (editCheckpoints) ctx.checkpoints = editCheckpoints;
+  // ── LANGUAGE SERVERS (ENG-13): the session's servers (one per language,
+  //  started on the first lsp_* call, shared with this run's workers) ride
+  //  the tool ctx; the edit tools' sink gains the "new errors after this edit"
+  //  pass, which only ever asks a server that is ALREADY running — with none
+  //  running, the typecheck/lint pass above behaves exactly as before. The
+  //  hold is released when this loop ends (agentLoop's finally).
+  if (profile.workspaceTools && !lspDisabled()) {
+    const lspLease = acquireLspSession({
+      sessionId: input.sessionId,
+      worktree: input.worktree,
+      spawn: createLspSpawner({
+        useContainer: () => useContainer,
+        containerMode: () => isContainerMode(),
+        interactiveExecArgv: async (sid, cwd, argv) => (await import('./container.service')).interactiveExecArgv(sid, cwd, argv),
+      }),
+      // Live (getters): a mid-run container recovery flips useContainer.
+      get bundledTsserverPath() { return useContainer ? LSP_RUNNER_BUNDLED_TSSERVER : hostBundledTsserver(); },
+      get clientProcessId() { return useContainer ? null : process.pid; },
+      killInside: async (pid: number) => { if (useContainer) await execShell(lspKillInsideScript(pid), input.worktree, 15_000).catch(() => undefined); },
+    }, { log: (line: string) => logger.info(line) });
+    lspHold.release = lspLease.release;
+    ctx.lsp = lspLease.session;
+    ctx.diagnostics = withLanguageServerDiagnostics(editDiagnostics, lspLease.session);
+  }
   const loopCfg = loopConfig(digbyConfig);
   let lastToolSig = '';
   let repeatCount = 0;

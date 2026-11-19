@@ -191,7 +191,7 @@ export function independentReviewNoDiffSkipDisabled(): boolean {
 
 /** Tools whose call is mutating work by itself (file writes + local git history). */
 export const MUTATING_WORK_TOOLS: ReadonlySet<string> = new Set([
-  'write_file', 'edit_file', 'multi_edit', 'apply_patch', 'delete_file', 'move_file', 'ast_rewrite', 'git_commit', 'git_push',
+  'write_file', 'edit_file', 'multi_edit', 'apply_patch', 'lsp_rename', 'delete_file', 'move_file', 'ast_rewrite', 'git_commit', 'git_push',
 ]);
 
 /** Programs that only read (sub-checked below where a flag can make them write). */

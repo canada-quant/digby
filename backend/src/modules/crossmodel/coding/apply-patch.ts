@@ -249,13 +249,14 @@ export function planFilePatch(content: string, hunks: PatchHunk[]): FilePatchPla
 
 export type PatchTarget = { ok: true; text: string } | { ok: false; reason: string };
 
-/** Read one resolved target for patching, or say why it cannot be patched. Never throws. */
-export async function loadPatchTarget(abs: string): Promise<PatchTarget> {
+/** Read one resolved target for patching, or say why it cannot be patched. Never throws.
+ *  `tool` names the caller in the reasons (ENG-13: lsp_rename loads its targets through this too). */
+export async function loadPatchTarget(abs: string, tool: string = APPLY_PATCH_TOOL): Promise<PatchTarget> {
   let st: Stats;
   try {
     st = await fs.stat(abs);
   } catch (err: any) {
-    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return { ok: false, reason: 'file not found — apply_patch edits EXISTING files; create a new file with write_file' };
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return { ok: false, reason: `file not found — ${tool} edits EXISTING files; create a new file with write_file` };
     return { ok: false, reason: `cannot read it (${err?.code || err?.message || err})` };
   }
   if (st.isDirectory()) return { ok: false, reason: 'is a directory, not a file' };
@@ -269,7 +270,7 @@ export async function loadPatchTarget(abs: string): Promise<PatchTarget> {
   } catch (err: any) {
     return { ok: false, reason: `cannot read it (${err?.code || err?.message || err})` };
   }
-  if (isProbablyBinary(buf.subarray(0, SNIFF_BYTES))) return { ok: false, reason: 'looks binary (NUL bytes / control characters) — apply_patch edits text files only' };
+  if (isProbablyBinary(buf.subarray(0, SNIFF_BYTES))) return { ok: false, reason: `looks binary (NUL bytes / control characters) — ${tool} edits text files only` };
   const text = buf.toString('utf8');
   if (!Buffer.from(text, 'utf8').equals(buf)) return { ok: false, reason: 'is not valid UTF-8 text — rewriting it would corrupt its bytes; edit it with run_command' };
   return { ok: true, text };

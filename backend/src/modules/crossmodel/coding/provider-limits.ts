@@ -291,6 +291,10 @@ export function parseToolCapFromError(message: string | undefined | null): numbe
  *  workspace/web/memory tools, delegation, and the doctrine-mandated
  *  coordination + account tools every playbook row names. Order matters
  *  only relative to other tiers (the list is a set). */
+// ENG-13: the language-server tools (lsp_*) are deliberately NOT pinned: this
+// list is exactly the 128 tools a 128-cap seat keeps (provider-limits.test.ts,
+// "the incident shape"), so they trim with the unknown / platform-action tier.
+// Under tool groups they are the lazily loaded 'lsp' group (tool-groups.ts).
 export const TOOL_TRIM_PINNED: readonly string[] = [
   // workspace core
   'read_file', 'view_image', 'list_dir', 'glob', 'grep', 'write_file', 'edit_file', 'apply_patch', 'run_command', 'ast_search', 'ast_rewrite', 'rewind_to_step',

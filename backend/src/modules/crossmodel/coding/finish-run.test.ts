@@ -235,6 +235,17 @@ describe('FinishRunSession — the LAST call is the finish; it is judged against
     expect(rec).toMatchObject({ valid: false, verified: 2, unverified: 1, byVia: { relayed: 1, tool_result: 1 }, rejected: [expect.objectContaining({ type: 'file_change', ref: 'c/d.ts' })] });
   });
 
+  it('ENG-13: a successful lsp_rename proves file_change for EVERY file its receipt lists; a refusal proves none', async () => {
+    const s = new FinishRunSession();
+    s.observeToolResult('lsp_rename', { path: 'src/b.ts', line: 2, column: 1, newName: 'welcome' },
+      'Renamed greet → welcome in 2 files (3 edits).\n- src/a.ts: 1 edit\n- src/b.ts: 2 edits\n[language server] 1 new error after this edit:', true);
+    s.observeToolResult('lsp_rename', { path: 'src/c.ts', line: 1, column: 1, newName: 'x' },
+      'Tool lsp_rename failed: 1 problem — NOTHING was written (the rename is atomic; every file is unchanged):\n- src/c.ts: edits 1 and 2 overlap', false);
+    s.onCall({ status: 'done', summary: 's', claims: [{ type: 'file_change', ref: 'src/a.ts' }, { type: 'file_change', ref: 'src/b.ts' }, { type: 'file_change', ref: 'src/c.ts' }] }, 0, 1);
+    const rec = await s.finalize({ receipts: [], nudge: { outcome: 'not_needed' }, finalText: 'f' });
+    expect(rec).toMatchObject({ verified: 2, unverified: 1, rejected: [expect.objectContaining({ type: 'file_change', ref: 'src/c.ts' })] });
+  });
+
   it('a session-receipt read failure degrades to "not found", never a throw', async () => {
     const s = new FinishRunSession();
     s.onCall({ status: 'done', summary: 's', claims: [{ type: 'pr_opened', ref: '67' }] }, 0, 1);

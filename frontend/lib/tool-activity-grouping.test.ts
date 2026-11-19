@@ -103,6 +103,11 @@ describe('295068fa — groupToolActivityItems', () => {
     expect(toolKindNoun('some_new_tool')).toEqual(['some new tool', 'some new tool']);
     // ENG-14: apply_patch reads as plain English, never the raw tool name.
     expect(toolKindNoun('apply_patch')).toEqual(['batch of edits', 'batches of edits']);
+    // ENG-13: the language-server tools read as plain English too.
+    expect(toolKindNoun('lsp_definition')).toEqual(['definition lookup', 'definition lookups']);
+    expect(toolKindNoun('lsp_references')).toEqual(['reference search', 'reference searches']);
+    expect(toolKindNoun('lsp_diagnostics')).toEqual(['type check', 'type checks']);
+    expect(toolKindNoun('lsp_rename')).toEqual(['rename', 'renames']);
   });
 
   it('the pill key is uid-first (review N1), positional only as fallback', () => {

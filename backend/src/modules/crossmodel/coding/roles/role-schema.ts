@@ -10,7 +10,7 @@
  *
  * The posture axes are exactly what the harness enforces for a worker today:
  *   - writesWorktree  may mutate the worktree (write_file / edit_file /
- *                     apply_patch / ast_rewrite / git_commit). A writer
+ *                     apply_patch / ast_rewrite / lsp_rename / git_commit). A writer
  *                     never runs in delegate_parallel or in the background
  *                     (agent.ts) and is exempt from the read-only
  *                     file-artifact refusal (delegation.ts
@@ -52,8 +52,12 @@ import type { ModelRoleKey } from '../../model-endpoints/model-roles.service'; /
 // apply_patch (ENG-14): the multi-hunk sibling of edit_file writes like it, so
 // it sits in @write right after it — every writesWorktree role (the built-in
 // coder / editor, and any custom role on @write) gets it; no other role can.
-const READ = ['read_file', 'view_image', 'list_dir', 'glob', 'grep', 'ast_search', 'git_status', 'git_diff', 'git_log', 'git_show'];
-const WRITE = ['write_file', 'edit_file', 'apply_patch', 'ast_rewrite', 'git_commit'];
+// lsp_* (ENG-13, coding/lsp/lsp-tools.ts): the language-server QUERIES
+// (diagnostics, definition, references) only read, so they close @read; the
+// cross-file rename writes the worktree, so it sits in @write after the
+// structural codemod and only writesWorktree roles get it.
+const READ = ['read_file', 'view_image', 'list_dir', 'glob', 'grep', 'ast_search', 'git_status', 'git_diff', 'git_log', 'git_show', 'lsp_diagnostics', 'lsp_definition', 'lsp_references'];
+const WRITE = ['write_file', 'edit_file', 'apply_patch', 'ast_rewrite', 'lsp_rename', 'git_commit'];
 const WEB = ['search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe']; // scrape_batch removed 2026-07-15 — fully subsumed by web_pipe
 // Minimal web READ subset (ticket debbef04): explorer/architect tasks are often
 // pointed at EXTERNAL repos/docs the worktree jail can't reach (e.g. a /tmp

@@ -42,6 +42,9 @@ import { loadRepoHooks, preCommandBlock, runPostEditHooks } from './repo-hooks';
 import { editFileMissDiagnostic, editFileMultiDiagnostic, clipEditFileHint } from './edit-file-hint';
 // ENG-14: the multi-hunk patch tool's pure parse / plan / render + target checks (I/O stays here, on edit_file's helpers).
 import { APPLY_PATCH_MAX_FILE_BYTES, parseApplyPatchArgs, planFilePatch, loadPatchTarget, formatHunkFailure, renderApplyPatchFailure, renderApplyPatchSuccess, type FilePatchPlan } from './apply-patch';
+// ENG-13: the language-server tools (lsp/lsp-tools.ts — schemas + executors; the session's servers ride ctx.lsp).
+import { LSP_TOOL_SCHEMAS, executeLspTool, type LspToolHost, type StagedTextWrite, type StagedCommitResult } from './lsp/lsp-tools';
+import type { LspSession } from './lsp/session';
 import { runGatedVerifyChain } from './verify-container-slots'; // build 2026-10-09 VS: per-process FIFO + per-container slot
 import { startBackgroundProcess, readProcessOutput, stopProcess, listProcesses, waitForProcessOutput, releaseHandle, processSnapshot } from './process.service';
 import { storePut } from '../memory/context-store';
@@ -78,7 +81,7 @@ const execFileAsync = promisify(execFile);
 export type PermissionMode = 'auto' | 'plan' | 'ask';
 
 /** Tools that mutate the worktree, run commands, publish, or mutate the platform — gated by permission mode. */
-export const MUTATING_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'ast_rewrite', 'rewind_to_step', 'run_command', 'git_commit', 'git_push', 'open_pull_request', 'merge_pull_request', 'start_background_process', 'stop_process', ...PLATFORM_MUTATING_TOOLS]);
+export const MUTATING_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'lsp_rename', 'ast_rewrite', 'rewind_to_step', 'run_command', 'git_commit', 'git_push', 'open_pull_request', 'merge_pull_request', 'start_background_process', 'stop_process', ...PLATFORM_MUTATING_TOOLS]);
 /**
  * Tools that ALWAYS need an explicit human approval — even in auto mode (the
  * deterministic choke-point pattern, like the commit-time secret scan below:
@@ -483,6 +486,13 @@ export interface ToolContext {
    *  content per step; rewind_to_step restores. Set by agent.ts on top-level coding runs only. */
   checkpoints?: EditCheckpoints;
   /**
+   * ENG-13: the session's language servers (lsp/session.ts — one per session and
+   * language, started on demand by the lsp_* tools). Set by agent.ts on coding
+   * runs with workspace tools (orchestrator and workers share the session's);
+   * absent ⇒ every lsp_* tool answers "language server not available".
+   */
+  lsp?: LspSession;
+  /**
    * Run-plane identity for the agent feedback loop (file_feedback context
    * capture): which surface this run is on ('coding' harness vs chat pipeline)
    * and, for WORKER subagents, the role. Both are populated by agentLoop from
@@ -836,11 +846,15 @@ const BASE_CODING_TOOL_SCHEMA = [
       },
     },
   },
+  // ENG-13 — the language-server tools (lsp/lsp-tools.ts): diagnostics,
+  // definition, references (reads) and an atomic cross-file rename (a write).
+  // Grouped in the lazily loaded 'lsp' tool group (tool-groups.ts), not the core.
+  ...LSP_TOOL_SCHEMAS,
   {
     type: 'function' as const,
     function: {
       name: 'rewind_to_step',
-      description: 'Undo your own edits: restore every file you changed at step N or later (in THIS run) to its content from before that step — files you created are removed. Only write_file / edit_file / apply_patch changes are undone; commands, verify runs, git operations and post-edit hooks are not. Call WITHOUT step to list the checkpoints (step → files). Use it after a wrong turn instead of hand-reverting or reaching for git.',
+      description: 'Undo your own edits: restore every file you changed at step N or later (in THIS run) to its content from before that step — files you created are removed. Only write_file / edit_file / apply_patch / lsp_rename changes are undone; commands, verify runs, git operations and post-edit hooks are not. Call WITHOUT step to list the checkpoints (step → files). Use it after a wrong turn instead of hand-reverting or reaching for git.',
       parameters: {
         type: 'object',
         properties: {
@@ -2513,16 +2527,34 @@ async function executeApplyPatch(ctx: ToolContext, args: any): Promise<string> {
   }
   if (problems.length) return renderApplyPatchFailure(problems);
 
-  // ONE checkpoint step: every target is snapshotted (pre-patch content) before the first write.
+  const committed = await commitStagedTextWrites(ctx, 'apply_patch', staged.map((s) => ({ path: s.path, abs: s.abs, prior: s.prior, next: s.plan.next })));
+  if (!committed.ok) return committed.message;
+  const receipt = renderApplyPatchSuccess(staged.map((s) => ({ path: s.path, plan: s.plan })), { checkpointed: !!ctx.checkpoints });
+  return cap(`${receipt}${committed.notes.length ? `\n${committed.notes.join('\n')}` : ''}`);
+}
+
+/**
+ * The write phase apply_patch and lsp_rename share (ENG-14, reused by ENG-13):
+ * ONE checkpoint step — every target is snapshotted (its pre-edit content)
+ * before the first write, all at the call's step, so one rewind_to_step undoes
+ * the whole change; then every file is written, healing a root-owned file
+ * exactly like edit_file; a write that still fails midway restores the files
+ * already written (all or nothing). After the writes, per file: the
+ * file_changed event, the diagnostics sink, the repo's post-edit hooks; then
+ * ONE language-server pass over all the files (new errors only, when a server
+ * is already running — edit-diagnostics.ts afterEdit). Validation happens
+ * BEFORE this is called; it never re-checks paths.
+ */
+async function commitStagedTextWrites(ctx: ToolContext, tool: string, staged: StagedTextWrite[]): Promise<StagedCommitResult> {
   for (const s of staged) await ctx.checkpoints?.beforeWrite(s.path, s.abs, s.prior); // never throws
-  const written: typeof staged = [];
+  const written: StagedTextWrite[] = [];
   for (const s of staged) {
     try {
       try {
-        await fs.writeFile(s.abs, s.plan.next, 'utf8');
+        await fs.writeFile(s.abs, s.next, 'utf8');
       } catch (err: any) {
         if (!isPermissionError(err) || !(await healNodeAccess(ctx, s.abs))) throw err;
-        await fs.writeFile(s.abs, s.plan.next, 'utf8');
+        await fs.writeFile(s.abs, s.next, 'utf8');
       }
       written.push(s);
     } catch (err: any) {
@@ -2534,20 +2566,44 @@ async function executeApplyPatch(ctx: ToolContext, args: any): Promise<string> {
         : unrestored.length
           ? `the files already written could NOT all be restored (${unrestored.join(', ')}) — check them with git_diff before going on`
           : `the ${written.length} file(s) already written were restored, so nothing changed`;
-      return `Tool apply_patch failed: writing ${s.path} failed (${why}) — ${undo}.`;
+      return { ok: false, message: `Tool ${tool} failed: writing ${s.path} failed (${why}) — ${undo}.` };
     }
   }
 
   const hooks = await loadRepoHooks(ctx.worktree);
-  const hookNotes: string[] = [];
+  const notes: string[] = [];
   for (const s of staged) {
     ctx.emit('file_changed', { path: s.path, action: 'edit' });
     ctx.diagnostics?.noteEdit(s.path);
     const note = await runPostEditHooks(ctx.execShell, ctx.worktree, hooks, s.path, ctx.sessionId).catch(() => '');
-    if (note) hookNotes.push(note);
+    if (note) notes.push(note);
   }
-  const receipt = renderApplyPatchSuccess(staged.map((s) => ({ path: s.path, plan: s.plan })), { checkpointed: !!ctx.checkpoints });
-  return cap(`${receipt}${hookNotes.length ? `\n${hookNotes.join('\n')}` : ''}`);
+  const lspNote = await lspAfterEditNote(ctx, staged.map((s) => s.path));
+  if (lspNote) notes.push(lspNote);
+  return { ok: true, notes };
+}
+
+/** ENG-13: new language-server errors for just-edited files ('' when no server runs for them). Never throws. */
+async function lspAfterEditNote(ctx: ToolContext, paths: string[]): Promise<string> {
+  try {
+    return (await ctx.diagnostics?.afterEdit?.(paths)) || '';
+  } catch {
+    return '';
+  }
+}
+
+/** ENG-13: what the lsp_* executors need from this module (edit_file's guards, apply_patch's write phase). */
+function lspToolHost(ctx: ToolContext): LspToolHost {
+  return {
+    worktree: ctx.worktree,
+    lsp: ctx.lsp,
+    // Plan mode never runs project code (EXECUTES_CODE): the repository's own TypeScript stays out of the server.
+    allowRepoCode: ctx.permissionMode !== 'plan',
+    resolveReal: (rel) => resolveRealInside(ctx.worktree, rel),
+    rootRefusal: (tool, rel) => rootPathRefusal(tool, ctx.worktree, rel),
+    commit: (tool, staged) => commitStagedTextWrites(ctx, tool, staged),
+    checkpointed: !!ctx.checkpoints,
+  };
 }
 
 // Minimal env for run_command: no provider secrets. PATH/HOME + language-neutral basics.
@@ -2893,6 +2949,8 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         if (rpRoot) return rpRoot;
         const abs = await resolveRealInside(ctx.worktree, String(args.path || ''));
         let content = await fs.readFile(abs, 'utf8');
+        // ENG-13: a RUNNING language server gets the file the agent just read (didOpen / didChange); never starts one.
+        ctx.lsp?.noteRead(String(args.path || ''), content);
         if (args.start_line || args.end_line) {
           const lines = content.split('\n');
           const s = Math.max(1, Number(args.start_line) || 1);
@@ -3208,7 +3266,9 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         // Repo-level postEdit hooks (harness roadmap item 2): the project's own
         // format/lint-fix commands, run deterministically; reported, never blocking.
         const writeHookNote = await runPostEditHooks(ctx.execShell, ctx.worktree, await loadRepoHooks(ctx.worktree), String(args.path || ''), ctx.sessionId).catch(() => '');
-        return `Wrote ${args.path} (${content.length} bytes, ${lines.length} lines).${preview}${writeHookNote ? `\n${writeHookNote}` : ''}`;
+        // ENG-13: new errors from an already-running language server ('' otherwise — no wait, no change).
+        const writeLspNote = await lspAfterEditNote(ctx, [String(args.path || '')]);
+        return `Wrote ${args.path} (${content.length} bytes, ${lines.length} lines).${preview}${writeHookNote ? `\n${writeHookNote}` : ''}${writeLspNote ? `\n${writeLspNote}` : ''}`;
       }
 
       case 'edit_file': {
@@ -3265,12 +3325,22 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
           ...clip(oldStr).map(l => `-${l}`),
           ...clip(newStr).map(l => `+${l}`),
         ].join('\n');
-        return `Edited ${args.path}\n${hunk}${editHookNote ? `\n${editHookNote}` : ''}`;
+        // ENG-13: new errors from an already-running language server ('' otherwise — no wait, no change).
+        const editLspNote = await lspAfterEditNote(ctx, [String(args.path || '')]);
+        return `Edited ${args.path}\n${hunk}${editHookNote ? `\n${editHookNote}` : ''}${editLspNote ? `\n${editLspNote}` : ''}`;
       }
 
       case 'apply_patch':
         // ENG-14 — the multi-hunk sibling of edit_file; see executeApplyPatch.
         return await executeApplyPatch(ctx, args);
+
+      case 'lsp_diagnostics':
+      case 'lsp_definition':
+      case 'lsp_references':
+      case 'lsp_rename':
+        // ENG-13 — the language-server tools (lsp/lsp-tools.ts). lsp_rename is
+        // MUTATING (gated above) and writes through apply_patch's write phase.
+        return cap(await executeLspTool(lspToolHost(ctx), name, args));
 
       case 'run_command': {
         const command = String(args.command || '');

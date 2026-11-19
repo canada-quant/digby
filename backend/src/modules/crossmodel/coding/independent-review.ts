@@ -93,7 +93,7 @@ const AGENT_SEND_HEADER_RE = /^\s*\[AGENT-SENT MESSAGE — [^\]\n]*\]\s*/;
 
 /** Tools whose call means the run DID work a reviewer can inspect. */
 export const REVIEW_WORK_TOOLS: ReadonlySet<string> = new Set([
-  'write_file', 'edit_file', 'multi_edit', 'apply_patch', 'delete_file', 'move_file', 'run_command',
+  'write_file', 'edit_file', 'multi_edit', 'apply_patch', 'lsp_rename', 'delete_file', 'move_file', 'run_command',
 ]);
 
 /** Work tool calls already in the transcript (a resumed run keeps its count). */
