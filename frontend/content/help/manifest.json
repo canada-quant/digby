@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T08:53:39.657Z",
+  "generatedAt": "2026-11-19T09:30:16.829Z",
   "docs": [
     {
       "slug": "self-host",
@@ -58,6 +58,11 @@
           "depth": 3,
           "text": "1. Generate these (never paste one from a guide, including this one)",
           "id": "1-generate-these-never-paste-one-from-a-guide-including-this-one"
+        },
+        {
+          "depth": 3,
+          "text": "1b. Token lifetimes (you normally leave these alone)",
+          "id": "1b-token-lifetimes-you-normally-leave-these-alone"
         },
         {
           "depth": 3,
@@ -136,6 +141,11 @@
         },
         {
           "depth": 2,
+          "text": "Login throttling (why a user sees 429)",
+          "id": "login-throttling-why-a-user-sees-429"
+        },
+        {
+          "depth": 2,
           "text": "TLS with a real domain",
           "id": "tls-with-a-real-domain"
         },
@@ -183,6 +193,11 @@
           "depth": 3,
           "text": "Checking which revision an instance runs",
           "id": "checking-which-revision-an-instance-runs"
+        },
+        {
+          "depth": 3,
+          "text": "Rolling back an update",
+          "id": "rolling-back-an-update"
         },
         {
           "depth": 3,

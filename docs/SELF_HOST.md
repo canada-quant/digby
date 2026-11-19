@@ -286,6 +286,19 @@ Compose hard-fails at startup if either JWT secret is empty (`${VAR:?...}`), but
 a first run is a convenience, not a security boundary (the port is not
 published). Set it anyway.
 
+### 1b. Token lifetimes (you normally leave these alone)
+
+The compose files set both explicitly, and the defaults are the intended
+posture:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `JWT_EXPIRES_IN` | `15m` | access-token TTL. These are stateless — **logout only deletes the refresh row**, so a leaked `cm_access` cookie stays valid until this expires. Keep it short. |
+| `JWT_REFRESH_EXPIRES_IN` | `7d` | refresh-token TTL; the refresh token rotates on every use and is an httpOnly cookie. |
+
+Raising `JWT_EXPIRES_IN` is a real trade-off: fewer `/auth/refresh` calls
+against a window in which a stolen cookie outlives logout.
+
 The same "generate, don't reuse" rule applies to every shared secret in the
 integration block — one per service, each generated fresh:
 
@@ -758,6 +771,33 @@ docker compose -f docker-compose.selfhost.yml up -d --build
 
 Cookies are already non-Secure by default here (`COOKIE_SECURE=false`), so
 plain-http LAN login works.
+
+## Login throttling (why a user sees 429)
+
+Three layers, all keyed per account or per IP, so an operator needs to know
+which one fired:
+
+| Layer | Limit | Storage | Clears |
+|---|---|---|---|
+| Per-IP request limit | 20 attempts / 15 min per address | Redis (`rl:auth:`) | with the window |
+| Per-account lockout | 10 failures / 15 min, checked **before** the password is compared | Redis (`login:fail:<sha256(email)>`) | on a successful sign-in, or when the window expires |
+| Exponential cooldown | after 4 failures each retry waits 2^(n-4) s (max 60) | Redis (`login:cool:<…>`) | when the cooldown expires |
+
+The responses differ, and that is deliberate:
+
+- **cooldown** → `429 Too many failed login attempts. Try again in N seconds.`
+- **lockout** → `429 Too many failed login attempts for this account. Try again in 15 minutes.`
+- **per-IP** → `429 Too many authentication attempts. Please try again in 15 minutes.`
+
+A user locked out by their own typos waits it out, or an admin resets their
+password. To clear it immediately:
+
+```bash
+docker exec digby-redis redis-cli --scan --pattern 'login:*' | xargs -r docker exec -i digby-redis redis-cli DEL
+```
+
+All three fail **open** on a Redis outage: a login is never blocked because the
+counter could not be read.
 
 ## TLS with a real domain
 
@@ -1433,6 +1473,36 @@ If the first two agree with the third, the instance is up to date. A `null` or
 empty revision means the running image predates this stamp (rebuild) or was
 built without `DEPLOY_SHA` (re-run the command above). The auto-updater below
 sets it for you on every update.
+
+### Rolling back an update
+
+```bash
+# 1. find the revision you were on (the health endpoint above, or the image label)
+git log --oneline -5
+# 2. pin the checkout to it and rebuild from that tree
+git checkout <previous-sha>
+DEPLOY_SHA=$(git rev-parse HEAD) docker compose -f docker-compose.selfhost.yml up -d --build
+```
+
+Published-image installs roll back by changing the tag in `.env` and re-running
+the deploy (see *Pinning a release* above).
+
+**The schema does not roll back.** Prisma migrations are forward-only: the
+`migrate` service applies them on the way up and there are no down migrations,
+so an older image runs against a NEWER schema. That is safe for additive
+migrations (the normal case) and breaks when the newer release renamed or
+dropped a column the old code still reads — in that case restore the database
+dump taken before the update (see *Backup*), then start the older image.
+
+Check what the running stack reports after a rollback:
+
+```bash
+curl -s http://localhost:8080/api/health | grep -o '"revision":"[^"]*"'
+docker compose -f docker-compose.selfhost.yml ps
+```
+
+Both should show the older revision and healthy services; if a service is
+unhealthy, `docker logs <container>` names the failing step.
 
 ### Auto-updates (recommended for always-on servers)
 
