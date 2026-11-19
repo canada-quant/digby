@@ -95,7 +95,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
   LOOP_METRIC_KINDS: { INDEX_SWEPT: 'index_swept' },
 }));
 
-import { raceToolHardTimeout } from './tool-hard-timeout';
+import { raceToolHardTimeout, toolHardTimeoutText } from './tool-hard-timeout';
 import { looksLikeToolFailure } from './learnings-index.service';
 import { runVerifyChain } from './verify.service';
 import { verifySlotsForCap, VERIFY_STAGE_PEAK_BYTES, VERIFY_SLOT_HEADROOM } from './verify-container-slots';
@@ -133,6 +133,14 @@ describe('verify mixed-streak replay (ticket 6b878782 — two hard-timeout abort
 
   it('(a) REPLAY legs 1+3: the abort text IS failure-shaped — the breaker counted real failures, never a miscount', () => {
     expect(looksLikeToolFailure(ABORT)).toBe(true);
+  });
+
+  it('(a) the CURRENT (truthful) timeout text and the structured tool-error header are still failure-shaped', () => {
+    // 2026-11-10 audit: the timeout text no longer claims "was aborted", and
+    // tool-executor errors now carry a `[tool_error …]` header. Both must keep
+    // feeding the failure ladder exactly as the old strings did.
+    expect(looksLikeToolFailure(toolHardTimeoutText('verify', HARD))).toBe(true);
+    expect(looksLikeToolFailure('[tool_error code=unknown retryable=false] Tool call failed: socket hang up. DO NOT retry this tool.')).toBe(true);
   });
 
   it('(b) REPLAY leg 2: typecheck with NO marker and ZERO output (wrapper shell died — external SIGKILL/OOM) is terminated+environmental, retried once, surfaced with the literal ticket tail', async () => {

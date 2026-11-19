@@ -4,7 +4,7 @@
 
 **Digby AI** is an agentic chat platform where **every model is an admin-assignable seat** — no model is hard-wired. It answers directly for quick lookups, cross-checks itself with an independent second model for harder questions, and convenes a multi-model research council for deep research, blending everything into one synthesized answer and streaming it in real time. It learns who you are, remembers context across sessions, and turns the bugs and feature requests you submit into shipped code.
 
-> **Model-agnostic by design.** Out of the box the lead seat ships on Kimi K3, the Double Checker on DeepSeek V4.1 Flash and the third council seat on GLM-5.3 — but those are **defaults on editable seats**, not dependencies. Every model call in the product is a seat an administrator can repoint (Account → Admin → Endpoints → Model roles), to another built-in model or to **any OpenAI-compatible server** you run yourself (Ollama, vLLM, LM Studio, an OpenRouter or LiteLLM proxy). A single-endpoint instance is a supported configuration: the Double Checker then resolves to the lead's own model and the independent check is honestly reported as skipped rather than faked. No frontier-provider key is read anywhere.
+> **Model-agnostic by design.** Out of the box the lead seat ships on Kimi K3, the Double Checker on DeepSeek V4.1 Flash and the third council seat on GLM-5.3 — but those are **defaults on editable seats**, not dependencies. Every model call in the product is a seat an administrator can repoint (Account → Admin → Endpoints → Model roles), to another built-in model or to **any OpenAI-compatible server** you run yourself (Ollama, vLLM, LM Studio, an OpenRouter or LiteLLM proxy). A single-endpoint instance is a supported configuration: the Double Checker then resolves to the lead's own model and the independent check is honestly reported as skipped rather than faked. Digby ships no frontier-provider integration and reads no frontier-provider key; a frontier model is called only if an administrator registers one as a custom endpoint and assigns it to a seat. With `MODEL_PROFILE=sovereign` (the default for new self-host installs) hosted model APIs are refused outright and every call stays on servers you run — see [docs/SELF_HOST.md § Sovereign profile](docs/SELF_HOST.md#sovereign-profile-the-default-for-new-installs).
 
 Live at: **[digby.ai](https://digby.ai)**
 
@@ -32,8 +32,9 @@ Live at: **[digby.ai](https://digby.ai)**
 - **The lead seat (`chat_orchestrator`, persona "Digby") orchestrates every depth** — it runs the tools, talks to you, writes the final answer, and reconciles what the checkers found. Out of the box it ships on **Kimi K3**; the production instance seats it on `glm-5.3` with a `kimi-k3` fallback. **Either way it is one editable seat, not a dependency** — point it at any built-in or any OpenAI-compatible endpoint and the whole pipeline follows.
 - **DeepSeek V4.1 Flash** (`deepseek-flash`, reasoning max, 1M context, native vision) — the **Double Checker** (a full agentic peer with its own tool loop) for a verified answer, and a council colleague for deep research (the vendor retired V4 Pro / V4 Flash on 2026-09-10; both legacy ids alias forward)
 - **GLM-5.3** (reasoning max) — the third council seat and the default coding model
-- **No frontier models** (since 2026-09-22) — every model call is an admin-editable seat on the open-model providers (Moonshot, DeepSeek, Z.AI, DashScope) **or your own endpoint**; a seat you cannot serve falls back along its declared chain rather than failing the turn
-- **23 seats, one registry** — lead, Quick lane, both supervisors, both checkers, coding/worker roles, utility, embeddings, reranker, ASR/TTS, image reader, PDF OCR, browser agent, computer-use vision, kids, decision gate, image generation. Nothing in the product calls a model outside a seat.
+- **No built-in frontier models** (since 2026-09-22) — every model call is an admin-editable seat on the open-model providers (Moonshot, DeepSeek, Z.AI, DashScope) **or your own endpoint**; a seat you cannot serve falls back along its declared chain rather than failing the turn. A frontier model runs only when an admin points a seat at one (`FRONTIER_SEATS_REFUSE=1` forbids that on the chat seats)
+- **Sovereign profile** — `MODEL_PROFILE=sovereign` strips the hosted-vendor keys at boot, refuses requests to hosted model APIs, and points every unset seat at your own OpenAI-compatible server (`SOVEREIGN_BASE_URL`); the default for new self-host installs
+- **24 seats, one registry** — lead, Quick lane, both supervisors, both checkers, coding/worker roles, utility, embeddings, reranker, ASR/TTS, image reader, PDF OCR, browser agent, computer-use vision, kids, decision gate, image generation, video generation. Nothing in the product calls a model outside a seat.
 
 ### Memory & Personalization
 - **🧠 User Memory** — Digby remembers facts across every session (name, occupation, tech level, etc.)
@@ -47,8 +48,8 @@ Live at: **[digby.ai](https://digby.ai)**
 - **🔗 Chat Sharing** — Share any conversation via public read-only link
 
 ### Integrations
-- **🔊 Voice Input** — Speech-to-text via the self-hosted STT service (Parakeet), with OpenAI Whisper-1 as fallback
-- **🔈 Text-to-Speech** — Hear any response read aloud (OpenAI Nova voice)
+- **🔊 Voice Input** — Speech-to-text via the bundled self-hosted STT service (NVIDIA Parakeet-TDT-0.6B-v3, CPU) or the ASR seat; the hosted fallback is DashScope qwen3-asr-flash, and there is none under the sovereign profile
+- **🔈 Text-to-Speech** — Hear any response read aloud via the TTS seat (DashScope qwen3-tts-flash by default, or your own OpenAI-compatible TTS endpoint)
 - **📎 File Uploads** — Images, PDFs, Word docs (multi-file, drag-and-drop)
 - **📧 Google Workspace** — Gmail, Calendar, Drive auto-injected when you ask (connect in Account → Integrations)
 - **🖼️ Email Send** — Digby drafts emails and shows a Send/Edit/Cancel confirmation card
@@ -142,6 +143,8 @@ _All three tables describe **built-in defaults**; every row is an editable seat 
 ---
 
 ## 🏗️ Architecture
+
+> The service map, process roles, model seats, data stores and trust boundaries are in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**. This section covers the query pipeline.
 
 ### Agentic Query Pipeline
 
@@ -304,7 +307,6 @@ branding, and every switch — is [`docs/SELF_HOST.md`](docs/SELF_HOST.md).
 |---------|-----|
 | App (Caddy entrypoint) | http://localhost:8080 |
 | Backend API (debug) | http://localhost:4000/api |
-| DB Admin (Adminer, `--profile tools`) | http://localhost:9521 |
 
 ---
 
@@ -389,8 +391,8 @@ GET  /api/crossmodel/stream?streamToken=xxx
 | `PUT` | `/api/crossmodel/preferences` | Required | Set model set (frontier/open_source) |
 | `GET` | `/api/crossmodel/memory` | Required | Get memory facts |
 | `PUT` | `/api/crossmodel/memory` | Required | Update a memory fact |
-| `POST` | `/api/crossmodel/transcribe` | Required | Audio transcription (self-hosted STT first, Whisper-1 fallback) |
-| `POST` | `/api/crossmodel/tts` | Required | Text-to-speech (Nova) |
+| `POST` | `/api/crossmodel/transcribe` | Required | Audio transcription (ASR seat → self-hosted STT → DashScope; no hosted leg under the sovereign profile) |
+| `POST` | `/api/crossmodel/tts` | Required | Text-to-speech (the TTS seat) |
 | `POST` | `/api/crossmodel/upload` | Required | Upload file (base64 JSON) |
 | `POST` | `/api/crossmodel/feedback` | Optional | Submit thumbs up/down |
 | `POST` | `/api/crossmodel/feature-request` | Required | Submit bug report or feature request |
@@ -475,7 +477,6 @@ digby/
 | relay | 4100 | **4100** (127.0.0.1 only) |
 | PostgreSQL | 5432 | internal only |
 | Redis | 6379 | internal only |
-| Adminer (`--profile tools`) | 8080 | **9521** (127.0.0.1 only) |
 | MCP gateway / connectors (`--profile mcp`) | 8000 | **8200**–**8207** (127.0.0.1 only) |
 
 ### Deployment

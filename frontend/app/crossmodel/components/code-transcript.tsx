@@ -41,7 +41,7 @@ import {
   ListChecks, CheckCheck, Play, Square, Activity,
   CheckCircle2, XCircle, AlertCircle, Globe, Mail, MailCheck, Send, Pencil, Check, X, Loader2, Brain, Zap,
   Copy, CopyCheck, Volume2, VolumeX, ThumbsDown, ThumbsUp, RotateCcw, CornerDownRight, Download, ExternalLink,
-  KeyRound, ShieldCheck,
+  KeyRound, ShieldCheck, Clapperboard,
 } from 'lucide-react';
 
 /**
@@ -97,8 +97,54 @@ export function GeneratedImageActions({ part }: { part: MessagePart }) {
   );
 }
 
-/** Human elapsed time: 8s · 1m 04s · 12m 30s. */
-export function fmtElapsed(ms: number): string {
+/** Filename for a generated VIDEO's Download action (2026-11-16). */
+export function generatedVideoFilename(part: { fileId?: string; mediaType?: string }): string {
+  const ext = part.mediaType === 'video/webm' ? 'webm' : part.mediaType === 'video/quicktime' ? 'mov' : 'mp4';
+  return `video-${(part.fileId || 'generated').slice(0, 8)}.${ext}`;
+}
+
+/**
+ * Download / Open row under a generated video player (2026-11-16). Same idiom
+ * as the image row: Download is the authed fetch → blob → <a download> flow
+ * (filesApi.downloadGenerated); Open targets the inline byte route, which now
+ * serves video/* with Range support.
+ */
+export function GeneratedVideoActions({ part }: { part: MessagePart }) {
+  const [busy, setBusy] = useState(false);
+  const fileId = part.fileId || '';
+  const filename = generatedVideoFilename(part);
+  const download = async () => {
+    if (busy || !fileId) return;
+    setBusy(true);
+    try {
+      await filesApi.downloadGenerated(fileId, filename);
+    } catch {
+      toast.error('Failed to download video');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mt-1 flex items-center gap-0.5" data-generated-video-actions={fileId}>
+      <Button
+        variant="ghost" size="icon" className="h-7 w-7"
+        title={`Download ${filename}`} aria-label={`Download ${filename}`}
+        disabled={busy} onClick={() => void download()}
+      >
+        {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+      </Button>
+      <Button
+        variant="ghost" size="icon" className="h-7 w-7"
+        title="Open video in a new tab" aria-label="Open video in a new tab"
+        onClick={() => { if (fileId) window.open(filesApi.inlineGeneratedUrl(fileId), '_blank', 'noopener'); }}
+      >
+        <ExternalLink className="h-3.5 w-3.5" />
+      </Button>
+    </div>
+  );
+}
+
+/** Human elapsed time: 8s · 1m 04s · 12m 30s. */export function fmtElapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
@@ -781,7 +827,7 @@ export function StruckDraftBlock({ text, ts, sizes }: { text: string; ts?: strin
 
 const ACTIVITY_ICONS: Record<ActivityKind, typeof Terminal> = {
   terminal: Terminal, edit: FileEdit, read: Search, web: Globe, browser: Globe, computer: Activity, github: Github,
-  message: Send, routine: RotateCcw, session: Users, memory: Brain, image: Zap, email: Send, calendar: RotateCcw,
+  message: Send, routine: RotateCcw, session: Users, memory: Brain, image: Zap, video: Clapperboard, email: Send, calendar: RotateCcw,
   drive: FileEdit, app: Zap, other: Wrench,
 };
 
@@ -961,6 +1007,36 @@ export const AssistantParts = memo(function AssistantParts({ parts, sizes, hideT
       }
       return {
         node: <ExpandableDataImage key={key} src={p.url || `data:${p.mediaType};base64,${p.data}`} alt={p.name || 'attached image'} className="my-1.5 max-h-48 max-w-full rounded-lg object-contain" />,
+        consumed: 0,
+      };
+    }
+    // Generated VIDEOS (generate_video, 2026-11-16): a `video` part renders a
+    // real player (controls, metadata preload so only a Range slice is fetched
+    // until play). The live frame carries base64 `data`; the persisted part
+    // carries the lazy `url` (same cookie-authed inline route the generated
+    // image uses). Caption + Download/Open actions mirror the image figure.
+    if (p.type === 'video' && (p.data || p.url) && p.mediaType) {
+      const dataSrc = p.data ? `data:${p.mediaType};base64,${p.data}` : undefined;
+      const src = p.url || dataSrc || '';
+      const caption = p.name || 'Generated clip';
+      return {
+        node: (
+          <figure
+            key={key}
+            className="my-2 inline-block max-w-full"
+            data-video-source={p.source === 'generated' ? 'generated' : undefined}
+          >
+            <video
+              src={src}
+              controls
+              playsInline
+              preload="metadata"
+              className="max-h-72 max-w-full rounded-lg border border-border bg-black"
+            />
+            <figcaption className="mt-1 text-[10px] text-muted-foreground/80">{caption}</figcaption>
+            {p.fileId && <GeneratedVideoActions part={p} />}
+          </figure>
+        ),
         consumed: 0,
       };
     }

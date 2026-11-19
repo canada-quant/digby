@@ -36,6 +36,7 @@ import { isBackdropSelfClick, lightboxKeyCloses } from '@/components/ui/custom/p
 // ─── Pure mime routing (unit-tested directly — SSR can't fire fetches) ───────
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 const SHEET_MIMES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   'application/vnd.ms-excel',
@@ -44,7 +45,7 @@ const SHEET_MIMES = new Set([
 /** Mime essence — parameters/case stripped, mirroring the backend's rule. */
 const essence = (m: string) => (m || '').split(';', 1)[0].trim().toLowerCase();
 
-export type PreviewKind = 'image' | 'pdf' | 'text';
+export type PreviewKind = 'image' | 'pdf' | 'text' | 'video';
 
 /**
  * Which preview path a ChatFile takes in the modal — null when nothing can
@@ -60,9 +61,11 @@ export function previewKindForMime(mimeType: string): PreviewKind | null {
   // would be a broken-image icon (server-side transcode is a deferred follow-up).
   if (m === 'image/heic' || m === 'image/heif') return null;
   if (isBlobRenderableImage(m)) return 'image';
+  // 2026-11-16: generated clips + uploaded videos play in the same overlay.
+  if (m.startsWith('video/')) return 'video';
   if (m === 'application/pdf') return 'pdf';
   if (m.startsWith('text/') || m === 'application/json' || m === 'application/xml') return 'text';
-  if (m === DOCX_MIME || SHEET_MIMES.has(m)) return 'text';
+  if (m === DOCX_MIME || m === PPTX_MIME || SHEET_MIMES.has(m)) return 'text';
   return null;
 }
 
@@ -75,7 +78,7 @@ export function previewKindForMime(mimeType: string): PreviewKind | null {
 export function byteInlineOpenable(mimeType: string): boolean {
   const m = essence(mimeType);
   if (m === 'text/html' || m === 'image/svg+xml') return false;
-  return m.startsWith('image/') || m === 'application/pdf' || m.startsWith('text/');
+  return m.startsWith('image/') || m.startsWith('video/') || m === 'application/pdf' || m.startsWith('text/');
 }
 
 // ─── Modal ────────────────────────────────────────────────────────────────────
@@ -99,6 +102,8 @@ export function FilePreviewModal({
 
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState(false);
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [videoError, setVideoError] = useState(false);
   const [textState, setTextState] = useState<TextState>({ status: 'loading' });
 
   // Scroll lock + Esc + focus — identical discipline to ImageLightbox.
@@ -118,19 +123,19 @@ export function FilePreviewModal({
     };
   }, []);
 
-  // pdf → authed byte fetch → objectURL for the iframe.
+  // pdf / video → authed byte fetch → objectURL for the iframe / player.
   useEffect(() => {
-    if (kind !== 'pdf') return;
+    if (kind !== 'pdf' && kind !== 'video') return;
     let cancelled = false;
     let objectUrl: string | null = null;
     fetchChatFileBlob(file.id, 'inline')
       .then((blob) => {
         if (cancelled) return;
-        if (!blob) { setPdfError(true); return; }
+        if (!blob) { if (kind === 'video') setVideoError(true); else setPdfError(true); return; }
         objectUrl = URL.createObjectURL(blob);
-        setPdfUrl(objectUrl);
+        if (kind === 'video') setVideoUrl(objectUrl); else setPdfUrl(objectUrl);
       })
-      .catch(() => { if (!cancelled) setPdfError(true); });
+      .catch(() => { if (!cancelled) { if (kind === 'video') setVideoError(true); else setPdfError(true); } });
     return () => { cancelled = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [kind, file.id]);
 
@@ -202,6 +207,15 @@ export function FilePreviewModal({
               alt={file.filename}
               className="max-w-full max-h-full h-auto rounded-lg object-contain mx-auto"
             />
+          )}
+          {kind === 'video' && (
+            videoError ? (
+              <PreviewError filename={file.filename} />
+            ) : videoUrl ? (
+              <video src={videoUrl} controls playsInline autoPlay className="mx-auto max-h-full max-w-full rounded-lg bg-black" />
+            ) : (
+              <PreviewLoading />
+            )
           )}
           {kind === 'pdf' && (
             pdfError ? (

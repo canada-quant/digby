@@ -125,3 +125,12 @@ test('the permissions block is at workflow scope (not per-job), so every path ge
     assert.ok(parsed[key] !== undefined, `parser must capture the "${key}:" permission line`);
   }
 });
+
+test('the gate JOB is not named gate (a job id becomes a check-run that pins every PR at UNSTABLE)', () => {
+  const text = readFileSync(WORKFLOW, "utf8");
+  const jobs = text.slice(text.indexOf("\njobs:"));
+  const jobIds = jobs.split("\n").filter((l) => /^ {2}[A-Za-z0-9_-]+:$/.test(l)).map((l) => l.trim().replace(":", ""));
+  assert.ok(jobIds.length > 0, "expected to parse at least one job id");
+  assert.ok(!jobIds.includes("gate"), `no job may be named gate - it collides with the merge gates own check-run name (found: ${jobIds.join(", ")})`);
+  assert.ok(jobIds.includes("evaluate"), `expected the gate job id to be evaluate (found: ${jobIds.join(", ")})`);
+});

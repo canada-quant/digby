@@ -201,10 +201,12 @@ describe('getSharedChat — generated images on the public payload', () => {
     expect(sql).toMatch(/WHERE m\."chatId" = \?/);
     // Picture-less messages transfer nothing: the row pre-filter names both the
     // type and the source in the jsonpath.
-    expect(sql).toMatch(/jsonb_path_exists\(m\.parts, '\$\[\*\] \? \(@\.type == "image" && @\.source == "generated"\)'\)/);
+    // 2026-11-16: generated VIDEOS ride the same projection (type 'video'),
+    // so the pre-filter names both types.
+    expect(sql).toMatch(/jsonb_path_exists\(m\.parts, '\$\[\*\] \? \(\(@\.type == "image" \|\| @\.type == "video"\) && @\.source == "generated"\)'\)/);
     expect(sql).toMatch(/jsonb_typeof\(m\.parts\) = 'array'/);
     // Element filter + base64 strip happen in SQL, in transcript order.
-    expect(sql).toMatch(/t\.e->>'type' = 'image' AND t\.e->>'source' = 'generated'/);
+    expect(sql).toMatch(/\(t\.e->>'type' = 'image' OR t\.e->>'type' = 'video'\) AND t\.e->>'source' = 'generated'/);
     expect(sql).toMatch(/jsonb_agg\(t\.e - 'data' ORDER BY t\.ord\)/);
     expect(sql).toMatch(/jsonb_array_elements\(m\.parts\) WITH ORDINALITY/);
   });
