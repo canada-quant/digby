@@ -99,8 +99,10 @@ import { selectBrowserDriver } from './browser-agent/router';
 import { retryOnModelNotFound } from './langgraph/pipeline-utils';
 import { ToolCache } from './tool-executor';
 
-/** The prod failure text, verbatim from ticket 24fe90cb (all three streak texts identical). */
+/** The prod failure text from ticket 24fe90cb (all three streak texts identical), now led by the
+ *  structured error header added 2026-11-10 (audit finding 5); the sentence is unchanged. */
 const PROD_TEXT =
+  '[tool_error code=unknown retryable=false] ' +
   'Tool call failed: Request failed with status code 429. ' +
   'DO NOT retry this tool. Use the information you already have to answer the user\'s question directly.';
 

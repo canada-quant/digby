@@ -150,9 +150,20 @@ jest.mock('./verify-state', () => ({ __esModule: true, recordVerify: jest.fn(asy
 import { runCodingAgent } from './agent';
 import { __resetContextCharCeilingsForTests } from './coding-model';
 import { __resetSeatInvalidRequestLatchesForTests } from './seat-invalid-request';
-import { OWNER_CANARY_USER_ID } from './context-gauge';
 import type { AgentRunInput } from './agent';
 import type { AgentProfile } from './agent-profiles';
+
+/** A test canary id for the chat fast path (the shipped default canary list is empty). */
+const CANARY = '11111111-2222-4333-8444-555555555555';
+
+/**
+ * A small-window chat seat (qwen3.6-27b: 120k chars). The C-1 fast-path assertions pin the
+ * CLEARING trigger, so they run on a seat at least as wide as the chat profile's 60k budget:
+ * the budget is min(profile, seat) here, and once model-sized budgets land it is the profile
+ * budget unchanged (half of 120k = 60k). Behaviour-neutral today, shape-compatible with the
+ * Phase 3 accounting work so the two do not collide in the same expression.
+ */
+const SMALL_SEAT = 'qwen3.6-27b';
 
 const CODING: AgentProfile = {
   kind: 'coding', maxSteps: 8, maxDelegations: 0, contextCharBudget: 90_000,
@@ -182,7 +193,7 @@ const sentToolArgs = (callIdx: number): string[] => (mockSent[callIdx] as any[])
   .filter((m) => m.role === 'assistant' && Array.isArray(m.tool_calls))
   .flatMap((m) => m.tool_calls.map((t: any) => t.function.arguments));
 
-const SWITCHES = ['HISTORY_REPAIR_DISABLED', 'CHAT_CONTEXT_CLEARING', 'CONTEXT_GAUGE_DISABLED'];
+const SWITCHES = ['HISTORY_REPAIR_DISABLED', 'CHAT_CONTEXT_CLEARING', 'CONTEXT_GAUGE_DISABLED', 'CONTEXT_GAUGE_CANARY_USER_IDS'];
 beforeEach(() => {
   jest.clearAllMocks();
   _store.clear();
@@ -193,6 +204,7 @@ beforeEach(() => {
   mockSent.length = 0;
   process.env.AGENT_TRANSIENT_BACKOFF_MS = '1,1,1';
   for (const k of SWITCHES) delete process.env[k];
+  process.env.CONTEXT_GAUGE_CANARY_USER_IDS = CANARY; // the chat fast path acts for this account
   __resetContextCharCeilingsForTests();
   __resetSeatInvalidRequestLatchesForTests();
 });
@@ -279,9 +291,9 @@ describe('C-1 chat fast path in the loop', () => {
     mockRunModelTurn.mockResolvedValueOnce(FINAL);
   };
 
-  it('owner canary: the compaction trigger is answered by a deterministic clear — no LLM summary call', async () => {
+  it('the configured canary: the compaction trigger is answered by a deterministic clear — no LLM summary call', async () => {
     drive();
-    const input = makeInput(CHAT, OWNER_CANARY_USER_ID, CANARY_SEAT);
+    const input = makeInput(CHAT, CANARY, CANARY_SEAT);
     const result = await runCodingAgent(input);
     expect(result.finalText).toContain('Done.');
     // the budget really is model-sized and above the retired clearing ceiling
@@ -302,7 +314,7 @@ describe('C-1 chat fast path in the loop', () => {
   it('the fleet supervisor on the same 1M seat keeps the summariser (gated by seat, not budget)', async () => {
     drive();
     const SUPERVISOR: AgentProfile = { ...CHAT, contextCharBudget: 1_000_000, supervisorTools: true };
-    const input = makeInput(SUPERVISOR, OWNER_CANARY_USER_ID, CANARY_SEAT);
+    const input = makeInput(SUPERVISOR, CANARY, CANARY_SEAT);
     await runCodingAgent(input);
     expect(mockUtilityChat).toHaveBeenCalled();
     expect(rows('context_edit', 'chat_clear')).toEqual([]);
@@ -320,7 +332,7 @@ describe('C-1 chat fast path in the loop', () => {
   it('CHAT_CONTEXT_CLEARING=off: no row, the summariser as before', async () => {
     process.env.CHAT_CONTEXT_CLEARING = 'off';
     drive();
-    await runCodingAgent(makeInput(CHAT, OWNER_CANARY_USER_ID, CANARY_SEAT));
+    await runCodingAgent(makeInput(CHAT, CANARY, CANARY_SEAT));
     expect(mockUtilityChat).toHaveBeenCalled();
     expect(rows('context_edit', 'chat_clear')).toEqual([]);
   });

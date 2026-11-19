@@ -1,16 +1,19 @@
 /**
  * build 2026-10-09 VS — the agent loop's per-tool hard-timeout race (tool-hard-timeout.ts), re-armed by QUEUED
  * time. The incident: lanes' `verify` calls waited in line behind peer chains and were answered
- * `Tool "verify" exceeded 900s and was aborted.` — a failure shape that fed "3× tool-failure streak" tickets for
- * work that had merely been queued. Pinned: with nothing queued the race is the old one exactly (same abort at
+ * `Tool "verify" exceeded 900s …` — a failure shape that fed "3× tool-failure streak" tickets for
+ * work that had merely been queued. Pinned: with nothing queued the race is the old one exactly (same timeout at
  * 15 min, same text); queued time reported during the call (live, in increments — the verify gate's shape)
  * moves the abort out by exactly that much; queued time from an EARLIER call never extends this one; the tool
  * itself is never cancelled. Fake timers only.
+ *
+ * The timeout TEXT is also pinned: the tool is never cancelled, so the model must not be told it "was aborted"
+ * (a mutating call can still land afterwards) — only that its result was discarded and it may still be running.
  */
-import { raceToolHardTimeout } from './tool-hard-timeout';
+import { raceToolHardTimeout, toolHardTimeoutText } from './tool-hard-timeout';
 
 const HARD = 15 * 60 * 1000;
-const ABORT = 'Tool "verify" exceeded 900s and was aborted. Do not retry it; proceed with what you have.';
+const ABORT = toolHardTimeoutText('verify', HARD);
 
 beforeEach(() => { jest.useFakeTimers(); });
 afterEach(() => { jest.useRealTimers(); });
@@ -18,7 +21,14 @@ afterEach(() => { jest.useRealTimers(); });
 function never<T>(): Promise<T> { return new Promise<T>(() => { /* a tool still running */ }); }
 
 describe('raceToolHardTimeout', () => {
-  it('nothing queued ⇒ the old race: aborts at exactly 15 min with the old text', async () => {
+  it('the timeout text is truthful: result discarded, may still be running — never "was aborted"', () => {
+    expect(ABORT).toBe('Tool "verify" exceeded 900s and its result was discarded; it may still be running, so a side effect could land later. Do not retry it blindly; verify before re-running.');
+    expect(ABORT).not.toContain('was aborted');
+    expect(ABORT).toContain('may still be running');
+    expect(toolHardTimeoutText('run_command', 60_000)).toContain('Tool "run_command" exceeded 60s and its result was discarded');
+  });
+
+  it('nothing queued ⇒ the old race: times out at exactly 15 min with the timeout text', async () => {
     const out = raceToolHardTimeout(never<string>(), HARD, () => ABORT, () => 0);
     let settled: string | undefined;
     void out.then(v => { settled = v; });
