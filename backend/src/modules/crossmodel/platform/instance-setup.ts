@@ -21,6 +21,7 @@
  */
 
 import { instanceKind, isProdInstance } from './instance-targets';
+import { modelProfile } from '../../../config/model-profile';
 
 export type SetupState = 'ready' | 'partial' | 'missing' | 'off';
 export type SetupGroup = 'instance' | 'models' | 'web' | 'integrations' | 'messaging' | 'media' | 'coding';
@@ -600,23 +601,47 @@ export function computeInstanceSetup(env: NodeJS.ProcessEnv = process.env, enric
   // ── Models ──────────────────────────────────────────────────────────────
   const providers = split(env, PROVIDER_KEYS);
   const endpoints = enrichment.registeredEndpoints ?? null;
-  const anyProvider = providers.present.length > 0 || (endpoints !== null && endpoints > 0);
-  features.push({
-    key: 'model_providers',
-    label: 'Model providers',
-    group: 'models',
-    state: anyProvider ? 'ready' : 'missing',
-    configured: anyProvider,
-    required: true,
-    summary: anyProvider
-      ? `${providers.present.length} provider key${providers.present.length === 1 ? '' : 's'} set${endpoints ? ` and ${endpoints} custom endpoint${endpoints === 1 ? '' : 's'} registered` : ''}.`
-      : 'No model provider is configured, so chat has nothing to call.',
-    help: HELP_ANCHORS.models,
-    missing: anyProvider ? [] : [...PROVIDER_KEYS],
-    present: providers.present,
-    hint: anyProvider ? undefined : 'Set at least one of DEEPSEEK_API_KEY / MOONSHOT_API_KEY / ZAI_API_KEY / DASHSCOPE_API_KEY in .env, or register your own OpenAI-compatible endpoint (Account → Admin → Endpoints) and assign it to the Digby seat under Model roles.',
-    note: 'Seats below show which model calls are servable right now.',
-  });
+  // MODEL_PROFILE=sovereign (roadmap SEC-2): the vendor keys are stripped at
+  // boot and hosted model APIs are refused, so the only providers that count
+  // are the endpoints this operator runs.
+  if (modelProfile(env as NodeJS.ProcessEnv) === 'sovereign') {
+    const sovereignReady = endpoints !== null && endpoints > 0;
+    const sovereignEnv = split(env, ['SOVEREIGN_BASE_URL', 'SOVEREIGN_CHAT_MODEL'] as const);
+    features.push({
+      key: 'model_providers',
+      label: 'Model providers',
+      group: 'models',
+      state: sovereignReady ? 'ready' : 'missing',
+      configured: sovereignReady,
+      required: true,
+      summary: sovereignReady
+        ? `Sovereign profile: ${endpoints} self-hosted endpoint${endpoints === 1 ? '' : 's'} registered; hosted model APIs are refused.`
+        : 'Sovereign profile, but no self-hosted model endpoint is registered yet, so chat has nothing to call.',
+      help: HELP_ANCHORS.models,
+      missing: sovereignReady ? [] : sovereignEnv.missing,
+      present: sovereignEnv.present,
+      hint: sovereignReady ? undefined : 'Set SOVEREIGN_BASE_URL and SOVEREIGN_CHAT_MODEL in .env and restart, or register your own OpenAI-compatible endpoint (Account → Admin → Endpoints) and assign it to the Digby seat under Model roles.',
+      note: 'MODEL_PROFILE=sovereign: hosted vendor keys are ignored. Seats below show which model calls are servable right now.',
+    });
+  } else {
+    const anyProvider = providers.present.length > 0 || (endpoints !== null && endpoints > 0);
+    features.push({
+      key: 'model_providers',
+      label: 'Model providers',
+      group: 'models',
+      state: anyProvider ? 'ready' : 'missing',
+      configured: anyProvider,
+      required: true,
+      summary: anyProvider
+        ? `${providers.present.length} provider key${providers.present.length === 1 ? '' : 's'} set${endpoints ? ` and ${endpoints} custom endpoint${endpoints === 1 ? '' : 's'} registered` : ''}.`
+        : 'No model provider is configured, so chat has nothing to call.',
+      help: HELP_ANCHORS.models,
+      missing: anyProvider ? [] : [...PROVIDER_KEYS],
+      present: providers.present,
+      hint: anyProvider ? undefined : 'Set at least one of DEEPSEEK_API_KEY / MOONSHOT_API_KEY / ZAI_API_KEY / DASHSCOPE_API_KEY in .env, or register your own OpenAI-compatible endpoint (Account → Admin → Endpoints) and assign it to the Digby seat under Model roles.',
+      note: 'Seats below show which model calls are servable right now.',
+    });
+  }
 
   const seats = enrichment.seats ?? null;
   if (seats) {

@@ -789,8 +789,62 @@ Caddy can terminate TLS automatically (Let's Encrypt):
 
 ## Model providers
 
-The backend adapts its lineup to whichever provider keys are set — with zero
-keys, chat simply has nothing to call. Set any subset in `.env`.
+### Sovereign profile (the default for new installs)
+
+`MODEL_PROFILE=sovereign` keeps every model call on servers you run. It is
+what `selfhost.env.example` (and therefore both installers) ships. An `.env`
+without the line behaves as `hosted`, so an existing install never changes on
+upgrade until you opt in.
+
+What it does, at process boot (backend, worker and relay):
+
+1. **Removes every hosted-vendor key from the process** — `DEEPSEEK_API_KEY`,
+   `MOONSHOT_API_KEY`, `ZAI_API_KEY`, `DASHSCOPE_API_KEY`, `TYPESAFE_API_KEY`,
+   `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, the Gemini / xAI / Cohere keys. The
+   built-in vendor models and every fallback that checks its key become
+   simply "not configured".
+2. **Refuses any outbound request to a hosted model API** at the transport
+   layer (Node `http`/`https` and `fetch`): Moonshot, DeepSeek, Z.AI / BigModel,
+   Alibaba DashScope, TypeSafe, OpenAI, Anthropic, Google Generative Language /
+   Vertex AI, xAI, Mistral, Cohere, Groq, Together, Fireworks, OpenRouter,
+   Perplexity, MiniMax, SiliconFlow, Volcengine. This catches the paths that do
+   not check a key first, whatever the call site. The refused host is logged
+   once. GitHub, Google Workspace connectors, search providers, user MCP servers
+   and your own endpoints are unaffected. Allow a specific host anyway with
+   `SOVEREIGN_EGRESS_ALLOW_HOSTS=host1,host2`.
+3. **Points every unset model seat at your server.** With
+   `SOVEREIGN_BASE_URL` + `SOVEREIGN_CHAT_MODEL` set, the backend registers an
+   endpoint labelled `sovereign` at boot, and the lead, supervisor, checkers,
+   coding, browser agent and Kids seats run that model. Optional
+   `SOVEREIGN_FAST_MODEL`, `SOVEREIGN_VISION_MODEL`, `SOVEREIGN_EMBEDDINGS_MODEL`,
+   `SOVEREIGN_RERANK_MODEL`, `SOVEREIGN_ASR_MODEL`, `SOVEREIGN_TTS_MODEL`,
+   `SOVEREIGN_IMAGE_MODEL` and `SOVEREIGN_VIDEO_MODEL` fill the remaining seats;
+   any of them can live on its own server with `SOVEREIGN_<KIND>_BASE_URL` (and
+   `SOVEREIGN_<KIND>_API_KEY`), which registers a `sovereign-<kind>` endpoint.
+   An explicit seat assignment in **Account → Admin → Endpoints → Model roles**
+   always wins, and model flags you toggle in the UI survive restarts (boot only
+   adds missing model ids and follows a changed URL or key).
+
+Minimal sovereign `.env` (besides the JWT secrets):
+
+```bash
+MODEL_PROFILE=sovereign
+SOVEREIGN_BASE_URL=http://vllm:8000/v1
+SOVEREIGN_CHAT_MODEL=<the model id your server serves>
+```
+
+Without a `SOVEREIGN_*` model for a capability, that capability is off rather
+than sent to a vendor: no embeddings means RAG and memory search are off, no
+TTS means Read aloud is off, and speech-to-text uses the bundled local `stt`
+service. The decision seat stays unset; the harness gates then use their
+deterministic rules. Embedding models must return 1536 dimensions, or be an MRL
+model with more (set `SOVEREIGN_EMBEDDINGS_MATRYOSHKA=1`, e.g. Qwen3-Embedding-4B).
+
+### Hosted profile
+
+With `MODEL_PROFILE=hosted` the backend adapts its lineup to whichever provider
+keys are set — with zero keys, chat simply has nothing to call. Set any subset
+in `.env`.
 
 Beyond env keys, admins can register any OpenAI-compatible server (Ollama,
 vLLM, LM Studio, OpenRouter, …) as a custom model endpoint — no env vars or

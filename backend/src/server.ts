@@ -1,3 +1,4 @@
+import './config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import app from './app';
 import { env } from './config/env';
 import { connectRedis } from './config/redis';
@@ -22,6 +23,17 @@ const startServer = async () => {
     // Test database connection
     await prisma.$connect();
     logger.info('✅ Database connected');
+
+    // MODEL_PROFILE=sovereign (roadmap SEC-2): register the env-defined
+    // self-hosted endpoints so unset seats resolve to them. Non-fatal — a
+    // failure leaves the seats visibly unresolved in the admin panel, and the
+    // vendor keys are already stripped, so nothing falls back to a hosted API.
+    try {
+      const { ensureSovereignEndpoints } = await import('./modules/crossmodel/model-endpoints/sovereign-endpoint');
+      await ensureSovereignEndpoints();
+    } catch (err: any) {
+      logger.warn(`model-profile: sovereign endpoint registration skipped (${err?.message ?? err})`);
+    }
 
     // Clean up stale /tmp upload files from any previous server instance.
     // The in-process setTimeout cleanup is lost on restart, so files can accumulate.

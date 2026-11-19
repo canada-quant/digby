@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T07:42:58.451Z",
+  "generatedAt": "2026-11-19T08:06:47.338Z",
   "docs": [
     {
       "slug": "self-host",
@@ -143,6 +143,16 @@
           "depth": 2,
           "text": "Model providers",
           "id": "model-providers"
+        },
+        {
+          "depth": 3,
+          "text": "Sovereign profile (the default for new installs)",
+          "id": "sovereign-profile-the-default-for-new-installs"
+        },
+        {
+          "depth": 3,
+          "text": "Hosted profile",
+          "id": "hosted-profile"
         },
         {
           "depth": 3,
