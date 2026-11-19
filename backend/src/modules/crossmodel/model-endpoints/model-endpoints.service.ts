@@ -45,6 +45,7 @@ import { resolveMaxTools, isProviderClass, type ProviderClass as VendorProviderC
 // and the GOVERNANCE class (provider-class — 'frontier' | 'open', audit E3 seat
 // badges). Each field below is typed by its meaning.
 import { endpointProviderClass, modelProviderClass, type ProviderClass as GovernanceProviderClass } from './provider-class';
+import { assertEgressAllowed, SovereignEgressRefusedError } from '../../../config/model-profile';
 
 export const PROVIDER_SHAPE_OPENAI_CHAT = 'openai_chat';
 /** A TypeSafe-compatible DECISION server (POST <baseUrl>/systemone, GET
@@ -116,6 +117,42 @@ export interface EndpointModelEntry {
    *  the IMAGE_CUSTOM_TIMEOUT_MS env, else the 120 s default. Read by
    *  image-generate.ts legForSpec. Meaningless on non-image models. */
   imageTimeoutMs?: number;
+  /** 2026-11-16 (owner ask: "add a video generation model as an option for the
+   *  endpoints"): serves the OpenAI **Videos API** — POST <base>/videos
+   *  { model, prompt, seconds: "5", size: 'WxH' } → { id, status: 'queued' },
+   *  GET <base>/videos/{id} until status 'completed', then
+   *  GET <base>/videos/{id}/content for the mp4. That is the shape LiteLLM
+   *  1.92+ routes at /v1/videos and the one a self-hosted Pika-H3-Flex /
+   *  Sora-compatible shim serves (a 67 s render behind a job keeps the HTTP
+   *  timeout out of the picture). A backend that answers a SYNC
+   *  data[0].b64_json / url, or the older <base>/videos/generations shape, is
+   *  also accepted (a 404/405 on /videos retries /videos/generations once).
+   *  The ONLY registry models the Video generator seat accepts
+   *  (model-roles.service assertAssignable; runtime video-generate.ts).
+   *  Meaningless on the chat/coding run path. */
+  video?: boolean;
+  /** 2026-11-16: per-model video-generation timeout in ms for [video]-flagged
+   *  registry models. Local/self-hosted video backends legitimately take
+   *  5-10 min per clip; the shipped 300 s custom-leg cap would kill a render
+   *  mid-flight. Clamped [VIDEO_MODEL_TIMEOUT_MIN_MS, VIDEO_MODEL_TIMEOUT_MAX_MS]
+   *  on save; absent = the VIDEO_CUSTOM_TIMEOUT_MS env, else 300 s. Read by
+   *  video-generate.ts legForSpec. Meaningless on non-video models. */
+  videoTimeoutMs?: number;
+  /** 2026-11-16: this [video]-flagged model ALSO animates a reference STILL
+   *  (image-to-video: the still is the first frame). Default UNSET = text-only
+   *  (a reference request then skips this leg). An ADMIN assertion about the
+   *  backend, like [calibrated] — a wrong flag turns every reference call into a
+   *  provider error on this leg. Read by video-generate.ts legForSpec. */
+  animate?: boolean;
+  /** 2026-11-16: per-model BASE-URL override for the videos route of a
+   *  [video]-flagged model — the video leg posts to <videosUrl>/videos
+   *  INSTEAD of the endpoint's baseUrl, exactly like the image seat's
+   *  imagesUrl (same path-prefix rule, http allowed for private/tailnet
+   *  links: a 67 s render over a tailnet-direct path, e.g.
+   *  http://100.106.130.29:8092/v1, is the documented use). Normalized on
+   *  save; absent = the endpoint's baseUrl. Read by video-generate.ts
+   *  legForSpec. */
+  videosUrl?: string;
   /** 2026-10-25 (todo 87b020c4, owner ruling oq_7af5537b): per-model BASE-URL
    *  override for the images route of an [image]-flagged model — the image leg
    *  posts to <imagesUrl>/images/generations (and derives its async job polls
@@ -206,8 +243,8 @@ export interface EndpointModelEntry {
   unservable?: boolean;
 }
 
-export type EndpointModelKind = 'chat' | 'embeddings' | 'rerank' | 'asr' | 'tts' | 'image' | 'decision';
-export const ENDPOINT_MODEL_KINDS: readonly EndpointModelKind[] = ['chat', 'embeddings', 'rerank', 'asr', 'tts', 'image', 'decision'];
+export type EndpointModelKind = 'chat' | 'embeddings' | 'rerank' | 'asr' | 'tts' | 'image' | 'video' | 'decision';
+export const ENDPOINT_MODEL_KINDS: readonly EndpointModelKind[] = ['chat', 'embeddings', 'rerank', 'asr', 'tts', 'image', 'video', 'decision'];
 
 // 2026-10-23 (ticket 04c8ffd1): the save-time clamp for a per-model image
 // generation timeout (EndpointModelEntry.imageTimeoutMs). The MAX stays
@@ -216,16 +253,23 @@ export const ENDPOINT_MODEL_KINDS: readonly EndpointModelKind[] = ['chat', 'embe
 export const IMAGE_MODEL_TIMEOUT_MIN_MS = 30_000;
 export const IMAGE_MODEL_TIMEOUT_MAX_MS = 720_000; // 12 min — leaves the whole-call budget (≤780 s) real margin under the agent tool's 15-min hard race (review B2: 780+840 left only 60 s for setup+storage)
 
+// 2026-11-16: the save-time clamp for a per-model VIDEO generation timeout.
+// A clip takes minutes, so the floor is higher than the image one and the
+// ceiling is the same 12-min wall (real margin under the agent tool's 15-min
+// hard race, TOOL_HARD_TIMEOUT_MS in coding/agent.ts).
+export const VIDEO_MODEL_TIMEOUT_MIN_MS = 60_000;
+export const VIDEO_MODEL_TIMEOUT_MAX_MS = 720_000;
+
 export type DetectCapability =
   | 'chat_stream' | 'tool_calling' | 'max_tools' | 'reasoning_effort' | 'thinking_default'
-  | 'vision' | 'embeddings' | 'rerank' | 'typed_decisions' | 'image_generation' | 'context_window'
+  | 'vision' | 'embeddings' | 'rerank' | 'typed_decisions' | 'image_generation' | 'video_generation' | 'context_window'
   /** 2026-09-28: the ONLY probe a DECISION model gets (a model flagged decision:'systemone_chat',
    *  kind 'decision', or on a decision-shaped endpoint) — the same typed-decision call /verify
    *  makes; the chat probes are not applicable and are never sent (they 500 on LiteLLM → Laya). */
   | 'decision';
 export const DETECT_CAPABILITIES: readonly DetectCapability[] = [
   'chat_stream', 'tool_calling', 'max_tools', 'reasoning_effort', 'thinking_default',
-  'vision', 'embeddings', 'rerank', 'typed_decisions', 'image_generation', 'context_window',
+  'vision', 'embeddings', 'rerank', 'typed_decisions', 'image_generation', 'video_generation', 'context_window',
   'decision',
 ];
 
@@ -366,6 +410,23 @@ function validateModels(models: EndpointModelEntry[]): EndpointModelEntry[] {
     if (m.matryoshka === true) entry.matryoshka = true;
     if (m.thinking === 'off') entry.thinking = 'off';
     if (m.image === true) entry.image = true;
+    // 2026-11-16: video generation (the Video generator seat). Whitelist copy
+    // like every other flag; the [animate] chip only survives next to [video]
+    // (a text-only model can never be a reference leg).
+    if (m.video === true) entry.video = true;
+    if (m.video === true && m.animate === true) entry.animate = true;
+    if (typeof m.videoTimeoutMs === 'number' && Number.isFinite(m.videoTimeoutMs) && m.videoTimeoutMs > 0) {
+      entry.videoTimeoutMs = Math.min(VIDEO_MODEL_TIMEOUT_MAX_MS, Math.max(VIDEO_MODEL_TIMEOUT_MIN_MS, Math.floor(m.videoTimeoutMs)));
+    }
+    if (typeof m.videosUrl === 'string') {
+      // Fold a pasted FULL route back to its base: '/videos' (the OpenAI
+      // Videos API) or '/videos/generations' (the legacy shape) — the field is
+      // a BASE and the leg appends the route itself.
+      const u = m.videosUrl.trim().replace(/\/+$/, '').replace(/\/videos(?:\/generations)?$/i, '').replace(/\/+$/, '');
+      if (u && u.length <= 2048 && /^https?:\/\//i.test(u)) {
+        try { new URL(u); entry.videosUrl = u; } catch { /* garbage — dropped */ }
+      }
+    }
     // 2026-10-23 (04c8ffd1): per-model image timeout, clamped on save (house style: normalize, never reject the whole save).
     if (typeof m.imageTimeoutMs === 'number' && Number.isFinite(m.imageTimeoutMs) && m.imageTimeoutMs > 0) {
       entry.imageTimeoutMs = Math.min(IMAGE_MODEL_TIMEOUT_MAX_MS, Math.max(IMAGE_MODEL_TIMEOUT_MIN_MS, Math.floor(m.imageTimeoutMs)));
@@ -451,6 +512,11 @@ const KIND_ID_HEURISTICS: Array<[RegExp, EndpointModelKind]> = [
   [/embed/i, 'embeddings'],
   [/whisper|\basr\b|transcri|speech-to-text|stt\b|paraformer/i, 'asr'],
   [/\btts\b|text-to-speech|speech(?!-to)|cosyvoice/i, 'tts'],
+  // 2026-11-16: video ids — tried BEFORE the image rule, because that rule's
+  // `wan2` / `cogview` tokens also appear in video ids (wan2.7-t2v). The
+  // video tokens are specific (t2v / i2v / cogvideo / veo / sora / kling /
+  // vidu / hunyuan-video), so `wan2.7-image` still falls through to 'image'.
+  [/t2v|i2v|text-to-video|image-to-video|cogvideo|\bveo\b|\bsora\b|kling|vidu|hunyuan-video|wan2\.[0-9]+-video/i, 'video'],
   [/dall-e|flux|stable-diffusion|sdxl|cogview|imagen|z-image|wan2|qwen-image|\bimage\b/i, 'image'],
   [/\bjev\b|\blaya\b|systemone|neohorse|\bkev\b/i, 'decision'],
 ];
@@ -482,6 +548,7 @@ export function detectedModelKind(caps: DetectedCapabilities | undefined | null)
   if (get('chat_stream')?.value || get('tool_calling')?.value === true) return 'chat';
   if (get('typed_decisions')?.value === true) return 'decision';
   if (get('image_generation')?.value === true) return 'image';
+  if (get('video_generation')?.value === true) return 'video';
   if (typeof get('embeddings')?.value === 'number') return 'embeddings';
   if (get('rerank')?.value === true) return 'rerank';
   return null;
@@ -502,6 +569,7 @@ export function modelKindOf(entry: EndpointModelEntry | undefined | null): Endpo
   if (entry.kind && (ENDPOINT_MODEL_KINDS as readonly string[]).includes(entry.kind)) return entry.kind;
   if (entry.coding === true) return 'chat';
   if (entry.image === true) return 'image';
+  if (entry.video === true) return 'video';
   if (entry.decision === PROVIDER_SHAPE_SYSTEMONE_CHAT) return 'decision';
   const detected = detectedModelKind(entry.capabilities);
   if (detected) return detected;
@@ -568,10 +636,25 @@ export async function getEndpoint(id: string): Promise<ModelEndpointSummary | nu
   return row ? summarize(row) : null;
 }
 
+/** MODEL_PROFILE=sovereign (roadmap SEC-2): refuse to SAVE an endpoint whose
+ *  base URL is a hosted model API — the egress guard would refuse every call to
+ *  it anyway, so fail at the form instead of at the first chat. */
+function assertSovereignEndpointHost(baseUrl: string): void {
+  let host = '';
+  try { host = new URL(baseUrl).hostname; } catch { return; }
+  try {
+    assertEgressAllowed(host);
+  } catch (err) {
+    if (err instanceof SovereignEgressRefusedError) throw new AppError(400, err.message);
+    throw err;
+  }
+}
+
 export async function createEndpoint(input: EndpointInput): Promise<ModelEndpointSummary> {
   const providerShape = validateShape(input.providerShape);
   const label = normalizeLabel(input.label);
   const baseUrl = normalizeBaseUrl(input.baseUrl);
+  assertSovereignEndpointHost(baseUrl);
   const models = validateModels(input.models);
   const apiKey = String(input.apiKey || '').trim();
   await assertLabelFree(label, null); // v1: instance-wide only
@@ -604,7 +687,10 @@ export async function updateEndpoint(id: string, patch: Partial<EndpointInput>):
     await assertLabelFree(label, existing.ownerUserId ?? null, id);
     data.label = label;
   }
-  if (patch.baseUrl !== undefined) data.baseUrl = normalizeBaseUrl(patch.baseUrl);
+  if (patch.baseUrl !== undefined) {
+    data.baseUrl = normalizeBaseUrl(patch.baseUrl);
+    assertSovereignEndpointHost(data.baseUrl);
+  }
   if (patch.models !== undefined) data.models = validateModels(patch.models) as any;
   if (patch.settings !== undefined) data.settings = validateSettings(patch.settings) as any;
   if (patch.enabled !== undefined) data.enabled = patch.enabled === true;
@@ -1091,6 +1177,18 @@ export interface RegistryModelResolution {
    *  Present ONLY when true (consumers test `=== true`, like the other flags) —
    *  the existing resolution pins stay byte-identical for unflagged models. */
   image?: true;
+  /** 2026-11-16: admin flagged this model [video] (serves POST
+   *  the OpenAI Videos API at <videosUrl>/videos). Present ONLY when true —
+   *  the same present-only convention as `image`. */
+  video?: true;
+  /** 2026-11-16: this [video] model animates a reference still (image-to-video).
+   *  Present ONLY when true. */
+  animate?: true;
+  /** 2026-11-16: the entry's per-model video timeout (clamped at save). Present ONLY when set. */
+  videoTimeoutMs?: number;
+  /** 2026-11-16: the entry's per-model videos-route base-URL override (normalized
+   *  at save). Present ONLY when set — video consumers fall back to baseUrl. */
+  videosUrl?: string;
   /** 2026-10-23 (04c8ffd1): the entry's per-model image timeout (already clamped at save). Present ONLY when set. */
   imageTimeoutMs?: number;
   /** 2026-10-25 (todo 87b020c4): the entry's per-model images-route base-URL
@@ -1224,6 +1322,10 @@ export async function resolveRegistryModel(spec: string, userId?: string): Promi
         thinkingOff: entry.thinking === 'off',
         providerShape: String(row.providerShape || PROVIDER_SHAPE_OPENAI_CHAT),
         ...(entry.image === true ? { image: true as const } : {}),
+        ...(entry.video === true ? { video: true as const } : {}),
+        ...(entry.video === true && entry.animate === true ? { animate: true as const } : {}),
+        ...(typeof entry.videoTimeoutMs === 'number' && entry.videoTimeoutMs > 0 ? { videoTimeoutMs: entry.videoTimeoutMs } : {}),
+        ...(typeof entry.videosUrl === 'string' && entry.videosUrl ? { videosUrl: entry.videosUrl } : {}),
         ...(typeof entry.imageTimeoutMs === 'number' && entry.imageTimeoutMs > 0 ? { imageTimeoutMs: entry.imageTimeoutMs } : {}),
         ...(typeof entry.imagesUrl === 'string' && entry.imagesUrl ? { imagesUrl: entry.imagesUrl } : {}),
         ...(entry.calibrated === true ? { calibrated: true as const } : {}),

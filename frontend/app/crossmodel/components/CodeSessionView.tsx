@@ -37,6 +37,7 @@ import { moveItem, queueFromError, queueRefusalMessage, refusalCodeFromError, wi
 import QueuedBubbleControls from './QueuedBubbleControls';
 import { queuedBubbleActions, pendingRowIdFor, queuedSlotFor, PENDING_ROW_PREFIX } from '@/lib/queued-bubble-actions';
 import { dedupById } from '@/lib/transcript-dedup';
+import { draftOwnerUserId, onDraftOwnerChange, writeDraft } from '@/lib/draft-store';
 import { errorToastSignature, shouldToastError } from '@/lib/error-toast-dedup';
 import { displayModelId } from '@/lib/model-alias';
 import { usePreferences, TEXT_SIZE_MAP } from '@/lib/preferences';
@@ -57,7 +58,7 @@ import { mergeDeltaIntoParts } from '@/lib/reasoning-merge';
 import { trimTrailingTextParts, appendGuardMarkerParts, upsertTaskPartParts } from '@/lib/transcript-parts';
 import { TaskCardActionsContext, TaskResultSection, type TaskCardActions } from './TaskCard';
 import { TASK_EVENT_TYPE, applyTaskToMessages, findSessionResult, messagesHaveTask, mergeChildSessionIntoTask, parseTaskEvent, pendingTasksOf, tasksOfMessage } from '@/lib/task-card';
-import { imagePartFromFrame } from '@/lib/image-frame-part';
+import { imagePartFromFrame, videoPartFromFrame } from '@/lib/image-frame-part';
 
 /** Progress stages that bypass the status-line throttle — harness verdicts a viewer must see (2026-09-08). */
 const URGENT_PROGRESS_STAGES: ReadonlySet<string> = new Set(['zero-tool-gate', 'evidence-guard', 'leak', 'deadline', 'loop', 'resume', 'steer', 'event-log-degraded', 'truncated']);
@@ -870,6 +871,10 @@ export interface PlainSessionProps {
       send button enabled for an attachment-only message. */
   hasAttachments?: boolean;
   takeAttachments?: () => PlainAttachmentRef[];
+  /** Re-stage attachments a FAILED send already snapshotted (audit 2026-11-10
+      #3): takeAttachments empties the page's bar before the URL build, so a
+      throw has to put the chips back — otherwise the retry is text-only. */
+  restoreAttachments?: (atts: PlainAttachmentRef[]) => void;
   attachmentsBar?: React.ReactNode;
   onAttachFiles?: (files: File[]) => void;
   /** bg-ES handoff: the view opened its own SSE for this chat — the page must
@@ -961,13 +966,18 @@ function withLeadSection(lead: WorkspaceSection | null, rest: WorkspaceSection[]
   return lead ? [lead, ...rest.filter(s => s.id !== lead.id)] : rest;
 }
 
-export default function CodeSessionView({ header, chatId, onRunningChange, onTitleChange, initialMessage, initialImages, initialDisplayContent, onInitialMessageConsumed, onChromeChange, panelOpen: panelOpenProp, onPanelOpenChange, plain, isKid, settingsSection, pendingChatConfirmations, onResolvePendingConfirmation, pendingOwnerQuestions, onAnswerOwnerQuestion, onDismissOwnerQuestion, onOpenInbox, onOpenChat, viewerId }: {
+export default function CodeSessionView({ header, chatId, onRunningChange, onTitleChange, initialMessage, initialImages, initialDisplayContent, onInitialMessageConsumed, onChromeChange, panelOpen: panelOpenProp, onPanelOpenChange, plain, isKid, settingsSection, pendingChatConfirmations, onResolvePendingConfirmation, pendingOwnerQuestions, onAnswerOwnerQuestion, onDismissOwnerQuestion, onOpenInbox, onOpenChat, viewerId, draftKey }: {
   /** Owning chat. NULL only in C3 chatId-less plain mode (guest sessions + the
       signed-in createChat-failure fallback): the view then skips the transcript
       GET/attach/liveness probes and sends ride the open /crossmodel/stream
       endpoint (server-side cm_session context). Coding sessions always pass a
       real id. */
   chatId: string | null;
+  /** Per-conversation draft slot (lib/draft-store, audit 2026-11-10 #1): the
+      composer restores/writes the typed text here, so a chat switch or a route
+      change no longer destroys it. Also used by a failed send to re-stage the
+      text if the view unmounted before the catch ran. */
+  draftKey?: string;
   /** Kids-mode account (COPPA). Kids are
       signed IN (user.isChild), so "coding needs auth" is NOT a sufficient guard. */
   isKid?: boolean;
@@ -1097,6 +1107,15 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // ChatComposerTextarea (imperative handle); hasText mirrors empty↔non-empty
   // flips for the send/steer buttons (same pattern as the chat page).
   const composerRef = useRef<ChatComposerHandle>(null);
+  // NOT a mount-time owner capture (review D1, 2026-11-11): the view mounts
+  // before /auth/me resolves, so a mount capture is `null` on every genuine
+  // page load. These writes pin the account that was signed in when the SEND
+  // STARTED, which is the account the typed text actually belongs to.
+  const draftOwnerRef = useRef<string | null>(draftOwnerUserId());
+  useEffect(() => {
+    draftOwnerRef.current = draftOwnerUserId();
+    return onDraftOwnerChange((prev) => { draftOwnerRef.current = prev; });
+  }, []);
   // Voice input (0c256c3a): shared hook (same as plain chat) — send/steer paths
   // call voice.discardRecording() so a committed draft is never re-injected.
   const voice = useVoiceComposer({ composerRef });
@@ -2133,6 +2152,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       // prompt (Download / Open row live, not only after a reload) and accepts
       // a url-only replayed frame (the durable log strips the base64).
       else if (type === 'image') { const imagePart = imagePartFromFrame(data); if (imagePart) pushPart(imagePart); }
+      else if (type === 'video') { const videoPart = videoPartFromFrame(data); if (videoPart) pushPart(videoPart); }
       // Harness draft retraction (2026-09-08): the zero-tool gate discarded the
       // draft that just streamed — retract exactly those trailing text chars so
       // the live view stops showing a fabrication the loop never accepted
@@ -3441,15 +3461,20 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // stream, so the queue request rides a THROWAWAY EventSource that only
   // listens for the server's `queued` ack (it persists the message, drains it
   // automatically when the turn finishes, and ends this connection).
-  const queuePlainBehindLive = async (sid: string, message: string, plainCfg: PlainSessionProps, uploadIds: string[], opts?: { onQueued?: (info: { pendingId: string | null; position: number | null }) => void }) => {
+  const queuePlainBehindLive = async (sid: string, message: string, plainCfg: PlainSessionProps, uploadIds: string[], opts?: { onQueued?: (info: { pendingId: string | null; position: number | null }) => void; onFailed?: (reason: string) => void }) => {
     let url: string;
     try {
       url = await buildPlainStreamUrl({ chatId: sid, message, mode: plainCfg.mode, modeSource: plainCfg.modeSource, webSearch: plainCfg.webSearch, uploadIds });
     } catch {
+      // Review M3a (2026-11-11): the caller already appended the optimistic
+      // echo and cleared the composer, so a silent return here left a phantom
+      // "queued" bubble that no drain would ever deliver. Report the failure so
+      // it can retract the bubble and put the draft back.
       toast.error('Could not queue the message.');
+      opts?.onFailed?.('Could not queue the message.');
       return;
     }
-    if (activeIdRef.current !== sid) return;
+    if (activeIdRef.current !== sid) { opts?.onFailed?.('The chat was closed before the message could be queued.'); return; }
     const qes = new EventSource(url);
     plainQueueEsRef.current?.close();
     plainQueueEsRef.current = qes;
@@ -3591,6 +3616,27 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             }
             void refreshQueue(sid);
           },
+          // Review M3a (2026-11-11): the echo below was already appended and
+          // the composer cleared, so a queue that never reached the server must
+          // take both back — otherwise the user is shown a "queued" bubble that
+          // no drain ever delivers, with their text gone.
+          onFailed: () => {
+            const withoutEcho = messagesRef.current.filter(m => m.id !== echoId);
+            plainCfg.onTranscriptChange?.(withoutEcho);
+            setMessages(withoutEcho);
+            setPendingSteerIds(prev => {
+              if (!prev.has(echoId)) return prev;
+              const next = new Set(prev);
+              next.delete(echoId);
+              return next;
+            });
+            const cur = composerRef.current?.getValue() ?? '';
+            if (message && !cur.trim()) {
+              if (composerRef.current) composerRef.current.setValue(message);
+              else writeDraft(draftKey, message, draftOwnerRef.current);
+            }
+            if (atts.length) plainCfg.restoreAttachments?.(atts);
+          },
         });
         return;
       }
@@ -3603,8 +3649,42 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
         // leave the sidebar "running" dot stuck (review M6b).
         if (activeIdRef.current !== sid) { setRunning(sid, false); return; }
         connectStream(sid, '', { url });
-      } catch {
-        toast.error('Could not send the message.');
+      } catch (err) {
+        // The turn never started (the URL build / >1500-char register threw):
+        // RETRACT the optimistic echo and put the draft back (audit
+        // 2026-11-10, frontend-chat-ux #3). Before this, a failed send left
+        // the message sitting in the transcript with no answer, an empty
+        // composer and nothing to retry with. The echo and the staged
+        // attachments were both consumed BEFORE the URL build, so both are
+        // restored here. The send latch itself is untouched — a retry is just
+        // another send.
+        const withoutEcho = messagesRef.current.filter(m => m.id !== echoId);
+        plainCfg.onTranscriptChange?.(withoutEcho); // guest mirror: drop the echo too
+        setMessages(withoutEcho);
+        // Restore the text for a hand-off too (overrideMessage: the home
+        // composer was already cleared and the view's auto-start consumed the
+        // message — without this a failed long first send loses the prompt).
+        // An escalation's "Dig deeper" label is not a draft, so it is skipped.
+        if (!escalationOf) {
+          // Never clobber text the user started typing while the send was in
+          // flight; otherwise the failed draft is exactly what they had.
+          const cur = composerRef.current?.getValue() ?? '';
+          if (message && !cur.trim()) {
+            if (composerRef.current) composerRef.current.setValue(message);
+            else writeDraft(draftKey, message, draftOwnerRef.current); // the view unmounted mid-send
+          }
+          // Re-stage the chips whenever THIS send emptied the bar. Not gated on
+          // !overrideMessage (review M3, 2026-11-11): a home-composer hand-off
+          // passes overrideMessage AND still consumes the bar through
+          // takeAttachments, so gating here silently dropped staged files on a
+          // failed first send — the same loss the text restore above exists to
+          // prevent. takeAttachments() having been called is exactly the
+          // condition, so restore whenever there is anything to restore.
+          if (atts.length) plainCfg.restoreAttachments?.(atts);
+        }
+        toast.error(err instanceof Error && /Could not send this message/.test(err.message)
+          ? err.message
+          : 'Could not send the message.');
         setLive({ parts: [], pendingApproval: null, running: false });
         setRunning(sid, false);
       }
@@ -5103,6 +5183,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             // newline; touch Enter = newline. (Was: plain chats forced
             // newline-always, coding forced send-always.)
             composerRef={composerRef}
+            draftKey={draftKey}
             onSubmit={() => {
               if (memberViewOnly) return; // 7acaa7ba: members watch; the owner runs
               // Ticket b54efe5d: the send circle has ONE meaning — queue behind

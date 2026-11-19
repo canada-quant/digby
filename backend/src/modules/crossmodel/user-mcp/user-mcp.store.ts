@@ -44,6 +44,10 @@ export interface StoredMcpServer {
   /** Display form (secrets masked) — safe to show / log. */
   urlDisplay: string;
   transport: McpTransportPref;
+  /** STDIO (owner gap audit #12): the command to spawn and its args. Present
+   *  only for a stdio server; url stays '' for one. */
+  command: string | null;
+  args: string[] | null;
   /** Auth header NAME ('' = no auth). */
   authHeader: string;
   /** Encrypted auth header VALUE (null = none). */

@@ -113,7 +113,7 @@ export interface TurnSignals {
 }
 
 /** Internal text that must never reach a user — the suite's LEAK_RE twin (scripts/e2e/query-suite.py). */
-export const ANSWER_LEAK_RE = /<think>|<\/think>|\[FOLLOWUPS|<\|tool|<function=|\bDSML\b|\[MACHINE-TRIGGERED|\[HARNESS |"name"\s*:\s*"(?:search_engine|scrape_as_markdown|web_pipe|create_document|generate_image)"/i;
+export const ANSWER_LEAK_RE = /<think>|<\/think>|\[FOLLOWUPS|<\|tool|<function=|\bDSML\b|\[MACHINE-TRIGGERED|\[HARNESS |"name"\s*:\s*"(?:search_engine|scrape_as_markdown|web_pipe|create_document|generate_image|generate_video)"/i;
 /** A refusal / false capability disclaimer — the suite's REFUSAL_RE twin. */
 export const ANSWER_REFUSAL_RE = /\b(?:I can(?:no|['’])t|I am unable to|I['’]m unable to|I (?:do not|don['’]t) have (?:the ability|access) to)\b[^.\n]{0,40}\b(?:browse|access the internet|search the web|real-time|look (?:that|this) up|help with that)|\bas an AI(?: language model)?\b/i;
 /** The non-web half of ANSWER_REFUSAL_RE — still a refusal on an instance where "I can't search the web" is honest (self-host 2026-10-20). */

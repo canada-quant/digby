@@ -6,7 +6,7 @@
  * mirror label-window-mode-source.test.ts: ghost=true must ride EVERY URL
  * shape the builder can produce — the short-message GET query, the
  * >1500-char register body, the token URL the register returns, and the
- * register-FAILURE fallback — and must be ABSENT when ghost is off, so a
+ * register-FAILURE path (now a throw, audit 2026-11-10 #2) — and must be ABSENT when ghost is off, so a
  * non-ghost conversation never accidentally routes through the admin's
  * endpoint.
  */
@@ -64,13 +64,15 @@ describe('buildPlainStreamUrl — ghost rides every send shape', () => {
     expect(query(url).has('ghost')).toBe(false);
   });
 
-  it('register FAILURE: the direct fallback query still carries ghost (a ghost turn never silently de-ghosts)', async () => {
+  it('register FAILURE: the send fails (never a truncated de-ghosted fallback); the register body carried ghost', async () => {
+    // Audit 2026-11-10 #2: the old truncated GET fallback is gone. The body
+    // is still the only long-message shape, and it carries ghost.
     fetchMock = vi.fn(async () => ({ ok: false, status: 500, json: async () => ({}) }));
     (globalThis as any).fetch = fetchMock;
     const long = 'x'.repeat(1600);
-    const url = await buildPlainStreamUrl({ message: long, mode: 'thinking', webSearch: false, ghost: true });
-    expect(query(url).get('ghost')).toBe('true');
-    expect(query(url).get('message')).toBe(long.substring(0, 1500)); // the truncating fallback shape
+    await expect(buildPlainStreamUrl({ message: long, mode: 'thinking', webSearch: false, ghost: true }))
+      .rejects.toThrow(/Could not send this message/);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).ghost).toBe('true');
   });
 });
 
