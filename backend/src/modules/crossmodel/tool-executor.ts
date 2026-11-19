@@ -113,7 +113,9 @@ const DOC_SIGN_IN_MSG = 'Document tools need a signed-in account. Ask the user t
 // — the catch-all must not tell the model to abandon the user's document.
 // generate_image (2026-09-24) rides the same set: it writes a GeneratedFile row
 // and consumes rate slots — a cached replay would silently skip both.
-const DOC_TOOL_NAMES = new Set(['create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image', 'generate_video']);
+// run_python (CHAT-10) too: the same code against a changed /work is a new run,
+// and its outputs are GeneratedFile rows.
+const DOC_TOOL_NAMES = new Set(['create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image', 'generate_video', 'run_python']);
 
 /**
  * Machine-readable classification for a failed tool call. The model and
@@ -1803,6 +1805,27 @@ export const TOOL_DEFINITIONS = [
       },
     },
   },
+
+  {
+    type: 'function' as const,
+    function: {
+      // CHAT-10 (roadmap): the chat code interpreter — code-interpreter.ts runs it in the
+      // chat's own no-network sandbox (coding/chat-python-sandbox.ts). Offered only where
+      // that sandbox can run (agent.ts filters it per run: signed-in adults, container
+      // runtime up, CHAT_CODE_INTERPRETER_DISABLED unset); chat-only (never a coding lane).
+      name: 'run_python',
+      description: 'Run Python 3 in this chat\'s private sandbox and get back stdout, stderr and any files it writes. Use it for data analysis, charts, file conversion and exact calculations — never estimate what code can compute. Pass `files` to copy the user\'s files IN FULL (no text cut) to /work/input/<filename> first. Save results directly in /work/output/: png/jpg/svg, csv, xlsx, json, txt, md or pdf files are saved to the user\'s Files; images show inline under this call and the rest as file cards, so never embed them again. Installed: numpy, pandas, matplotlib (use savefig), openpyxl, pyarrow. No network (no pip install). /work persists between calls in this chat; each call is a fresh process, 60 s limit by default.',
+      parameters: {
+        type: 'object',
+        properties: {
+          code: { type: 'string', description: 'The complete Python 3 program, run as a script. print() what you need to read back; save charts with plt.savefig(\'/work/output/<name>.png\').' },
+          files: { type: 'array', items: { type: 'string' }, description: 'Optional: up to 10 ids of the user\'s files to copy into /work/input/ before the run — a chat upload id or File id from list_files, or an attachment\'s uploadId (a filename from this chat\'s uploads also works).' },
+          timeoutSec: { type: 'number', description: 'Optional wall-clock limit in seconds (default 60, max 300); the program is killed when it runs out.' },
+        },
+        required: ['code'],
+      },
+    },
+  },
 ];
 
 // ── Request-Scoped Tool Cache ──────────────────────────────────────────────────
@@ -2943,6 +2966,56 @@ export class ToolCache {
           const subNote = video.substitutedFor ? `; NOTE: ${describeVideoSubstitution(video)}. If the user asked for the seated model (${video.substitutedFor}), tell them the switch happened and that raising the endpoint model's videoTimeoutMs (Account → Admin → Endpoints) or VIDEO_CUSTOM_TIMEOUT_MS lets slow backends finish` : '';
           logger.info(`ToolExecutor: generate_video done — ${stored.filename} (${dims}${dur}${mimeType}, ${video.bytes.length} bytes; ${video.model} via ${video.provider}, ${video.latencyMs}ms${video.substitutedFor ? `, SUBSTITUTED for ${video.substitutedFor} (${video.substitutionReason})` : ''}) user=${userId}`);
           return `Generated ${stored.filename} (${dims}${dur}${mimeType}, ${video.bytes.length} bytes; ${video.model} via ${video.provider}, ${(video.latencyMs / 1000).toFixed(1)}s${refNote}${subNote}). File id: ${stored.id}. The video is ALREADY displayed in the chat under this tool call as a player with a Download button and is saved on the user's Files page (/files) — do not embed it again (no markdown, no URL, no base64); describe it briefly and offer one revision.`;
+        }
+
+        // ── Code interpreter (CHAT-10): Python in the chat's own sandbox ─────
+        // Same posture as create_document / generate_image: owner-scoped and
+        // sandboxed (no network, no host access), so no confirmation card; it
+        // runs via WEB_TOOL_NAMES before checkPermission. The sandbox, the input
+        // resolution and the result text live in ./code-interpreter; this case
+        // only lends it the generated-file storage (the per-user quota + the
+        // owner-FK containment every generated file goes through) and the
+        // inline-image queue the agent loop drains under the tool card.
+        case 'run_python': {
+          if (!this.userId) {
+            const { RUN_PYTHON_MSG } = await import('./code-interpreter');
+            return RUN_PYTHON_MSG.signIn;
+          }
+          const ownerId = this.userId;
+          const { runPythonTool } = await import('./code-interpreter');
+          return runPythonTool(args, {
+            userId: ownerId,
+            chatId: this.chatId,
+            storeOutput: async (file) => {
+              try {
+                const quotaErr = await generatedFileQuotaError(ownerId, file.bytes.length, { newRow: true });
+                if (quotaErr) return { ok: false as const, message: quotaErr };
+                const record = await createGeneratedFileRow({
+                  userId: ownerId,
+                  chatId: this.chatId,
+                  filename: file.filename,
+                  format: file.format,
+                  mimeType: file.mimeType,
+                  size: file.bytes.length,
+                  data: file.bytes.toString('base64'),
+                  textContent: file.textContent,
+                });
+                return { ok: true as const, id: record.id };
+              } catch (err: any) {
+                // The program already ran: a storage failure is reported against
+                // the file (the run's output still reaches the model), never as a
+                // tool failure that would invite a re-run of the code.
+                if (err?.code === 'owner_unresolved' || err instanceof GeneratedFileOwnerError) {
+                  return { ok: false as const, message: 'file storage is unavailable for this session (its account could not be resolved) — signing in again fixes it' };
+                }
+                logger.warn(`ToolExecutor: run_python output ${file.filename} not stored: ${String(err?.message ?? err).slice(0, 200)}`);
+                return { ok: false as const, message: 'it could not be saved (a storage error) — tell the user' };
+              }
+            },
+            attachImage: (img) => {
+              this.attachedImages.push({ mediaType: img.mediaType, data: img.data, name: img.name, source: 'generated', fileId: img.fileId });
+            },
+          });
         }
 
         case 'scrape_batch': {

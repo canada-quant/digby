@@ -63,11 +63,14 @@ export interface ToolActivityGroupingOptions {
 }
 
 // update_plan is EXCLUDED: its PlanCard is a distinct, valuable visual that
-// must never fold into a collapsed pill (it breaks the run instead).
+// must never fold into a collapsed pill (it breaks the run instead). The same
+// for run_python (CHAT-10): its "Ran Python" card carries the code, the output
+// and the saved files, and its charts render right under it.
+const UNFOLDED_TOOLS: ReadonlySet<string> = new Set(['update_plan', 'run_python']);
 const isToolSingle = (item: ProseRenderItem): item is Extract<ProseRenderItem, { kind: 'part' }> =>
   item.kind === 'part'
   && (item.part.type === 'tool_call' || item.part.type === 'tool_result')
-  && item.part.name !== 'update_plan';
+  && !UNFOLDED_TOOLS.has(String(item.part.name));
 
 /**
  * Collapse qualifying tool runs. `items` is the output of groupProseParts;
@@ -139,6 +142,7 @@ export function toolKindNoun(name: string): [string, string] {
     case 'apply_patch': return ['batch of edits', 'batches of edits'];
     case 'write_file': return ['file created', 'files created'];
     case 'run_command': return ['command', 'commands'];
+    case 'run_python': return ['Python run', 'Python runs'];
     case 'grep': case 'glob': case 'search_code_semantic': case 'ast_search': return ['code search', 'code searches'];
     case 'ast_rewrite': return ['code rewrite', 'code rewrites'];
     // ENG-13: the language-server tools.

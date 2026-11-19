@@ -50,6 +50,8 @@ export const STATUS = {
     delegate: (n: number, task?: string) => (n > 1
       ? `Digby is splitting this up — ${n} helpers on it…`
       : clip(task, 60) ? `Digby is handing a piece to a helper — ${clip(task, 60)}…` : 'Digby is bringing in a helper…'),
+    /** CHAT-10: the code interpreter (run_python). */
+    python: () => 'Digby is running Python…',
     other: (detail?: string) => (clip(detail, 80) ? `Digby is working on it — ${clip(detail, 80)}…` : 'Digby is working on it…'),
     /** After a tool result lands (shown only while thinking is hidden — the pause after a result used to show the
      *  thinking stream). */
@@ -132,6 +134,7 @@ export function resultPhrase(toolName: string): string {
   if (n === 'search_memory') return 'is checking what it already knows';
   // "is going through the page", not "is reading the page" — the call line already said "Digby is reading <site>…".
   if (n.startsWith('scrape') || n === 'browser_task') return 'is going through the page';
+  if (n === 'run_python') return 'is looking over the output';
   if (/search/i.test(n)) return 'is going through what it found';
   return 'is looking over what came back';
 }

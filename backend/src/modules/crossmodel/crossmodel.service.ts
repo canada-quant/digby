@@ -956,7 +956,16 @@ export class CrossModelService {
    * other people's chats.
    */
   async deleteChat(chatId: string, userId: string) {
-    await this.getChatById(chatId, userId, 'owner');
+    const ownerView = await this.getChatById(chatId, userId, 'owner');
+
+    // CHAT-10: the chat's code-interpreter sandbox goes with it (its /work held
+    // copies of the chat's files). Best-effort; a no-op when the chat never ran
+    // Python or container mode is off. (A ghost chat's Python OUTPUTS go after
+    // the row delete below.)
+    try {
+      const { removeChatPythonSandbox } = await import('./coding/chat-python-sandbox');
+      await removeChatPythonSandbox(chatId);
+    } catch { /* best-effort — never block the delete */ }
 
     // One-Digby merge: a coding chat carries runtime state (container, worktree,
     // session memory) — clean it up best-effort before the row goes (mirrors the
@@ -1011,6 +1020,20 @@ export class CrossModelService {
       const { memClear } = await import('./memory/unified-memory.service');
       await memClear({ type: 'chat', id: chatId }).catch(() => {});
     } catch { /* best-effort */ }
+
+    // CHAT-10: a GHOST chat saves nothing beyond its own lifetime — the files
+    // its code-interpreter runs saved (generated files stamped with the tool's
+    // marker) go with it. A normal chat's outputs stay on the Files page like
+    // any other generated file. After the row delete (a failed delete keeps
+    // them); best-effort, never blocking.
+    if ((ownerView as any)?.ghostMode === true) {
+      try {
+        const { PYTHON_OUTPUT_MARKER } = await import('./code-interpreter-turns');
+        await prisma.generatedFile.deleteMany({ where: { userId, chatId, textContent: { startsWith: PYTHON_OUTPUT_MARKER } } });
+      } catch (err: any) {
+        logger.warn(`deleteChat: ghost chat ${chatId} Python outputs not deleted: ${err?.message ?? err}`);
+      }
+    }
 
     // Attribution for every delete path that funnels here (feedback 138b0347).
     await audit(userId, 'chat.delete', { chatId });

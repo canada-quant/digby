@@ -117,6 +117,12 @@ const ALLOWLIST = [
     description: 'Ask for a graph and get a real chart inline in the answer — the supported visual set, the spec schema, and the safe fallbacks.',
   },
   {
+    source: 'docs/CODE_INTERPRETER.md',
+    slug: 'code-interpreter',
+    category: 'Using Digby',
+    description: 'Python in chat: Digby runs code in a private, offline sandbox to analyse your whole files, draw charts, convert files and calculate exactly — what the Ran Python card shows, the limits, and the admin switch.',
+  },
+  {
     source: 'docs/ASKING_BIGGER.md',
     slug: 'asking-bigger',
     category: 'Using Digby',

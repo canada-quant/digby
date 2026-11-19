@@ -126,6 +126,8 @@ import type { UsageAccumulator } from '../coding/cost';
 // WI-O #4c (2026-09-25): a plain chat's stored lead-model pick (crossmodel_chats.leadModel).
 import { chatLeadOverrideForRun, chatLeadRunRefusal } from './chat-lead-model';
 import { ghostModeDisabled, ghostSingleModelPlan } from './ghost-runtime';
+// CHAT-10: the pure leaf marking ghost chats whose code-interpreter sandbox ends with the turn.
+import { takeGhostPythonTurn } from '../code-interpreter-turns';
 import { resolveGhostEndpointForRun, type ResolvedGhostEndpoint } from '../model-endpoints/ghost-endpoint.service';
 import { frontLoadRunOutcome } from '../platform/run-outcome-line';
 import { endLiveRun, isRunActive, tryStartLiveRun, cancelRun, setRunEventTap, setRunMeta, bindLiveRun, type BoundLiveRun } from '../coding/live-runs';
@@ -2495,8 +2497,19 @@ export async function runChatAgentTurn(args: ChatAgentRunArgs): Promise<void> {
     { kind: 'chat', name: 'chat.turn', runId: currentTelemetryRunId() ?? null, sessionId: args.chatId || null, userId: args.userId || null, ghost: args.ghost === true },
     () => runChatAgentTurnInner(args),
   );
-  if (chatRunTelemetryIdDisabled()) return traced();
-  return runWithTelemetryRun({ runId: `chat-${randomUUID()}`, sessionId: args.chatId || null }, traced);
+  try {
+    if (chatRunTelemetryIdDisabled()) return await traced();
+    return await runWithTelemetryRun({ runId: `chat-${randomUUID()}`, sessionId: args.chatId || null }, traced);
+  } finally {
+    // CHAT-10: a GHOST chat's code-interpreter sandbox lives for one turn — its
+    // outputs were delivered during the turn, and the sandbox (inputs and all)
+    // is removed now. A no-op unless run_python ran in a ghost chat this turn
+    // (the pure leaf's mark); fire-and-forget, never blocks or fails the turn.
+    if (takeGhostPythonTurn(args.chatId)) {
+      const ghostChatId = String(args.chatId);
+      void import('../coding/chat-python-sandbox').then((m) => m.removeChatPythonSandbox(ghostChatId)).catch(() => undefined);
+    }
+  }
 }
 
 async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {

@@ -189,6 +189,8 @@ export const CORE_TOOL_NAMES: readonly string[] = [
   // web + documents
   'search_engine', 'scrape_as_markdown', 'browser_task', 'computer_task',
   'create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image', 'generate_video',
+  // (run_python — the chat code interpreter, CHAT-10 — is core by groupForTool's default rule rather than
+  // listed here: every name here must also be trim-pinned, and TOOL_TRIM_PINNED is full at the 128 cap.)
   // delegation + the gateway
   'delegate', 'delegate_parallel', 'delegate_status', 'load_tool_group', LIST_TOOL_GROUPS_TOOL, LOAD_TOOLS_TOOL,
   // fleet coordination (platform tools the doctrine names on ordinary turns)

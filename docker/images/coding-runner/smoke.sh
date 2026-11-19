@@ -22,6 +22,14 @@
 #     uid 1001 with no network, in a worktree with no node_modules/typescript
 #     (so the TypeScript server must find the bundled TypeScript). node:20 has
 #     no language servers, so this part is specific to this image.
+#  4. CHAT CODE INTERPRETER: a container created the way run_python creates one
+#     (backend/src/modules/crossmodel/coding/chat-python-sandbox.ts
+#     chatPythonCreateArgs: no network, uid 1001, read-only root, tmpfs /work
+#     and /tmp, 2 GB / 1 CPU / 256 pids, no capabilities), the program on stdin
+#     under `timeout` exactly as the tool runs it: numpy, pandas, matplotlib
+#     (a PNG chart), openpyxl (an xlsx round trip) and pyarrow (a parquet round
+#     trip); the network is unreachable, the root is read-only, and the
+#     wall-clock kill answers 124.
 set -euo pipefail
 IMG=${1:?image}; LEGACY=${2:-node:20}
 n=digby-runner-smoke-$$; v=$n-ws
@@ -29,7 +37,7 @@ ROOT=/app/coding-workspaces
 WT=$ROOT/worktrees/smoke-session
 SHOME=$ROOT/worktrees/.sandbox-home/smoke-session
 FIX=$(mktemp -d)
-cleanup() { docker rm -f $n >/dev/null 2>&1 || true; docker volume rm $v >/dev/null 2>&1 || true; rm -rf "$FIX"; }
+cleanup() { docker rm -f $n $n-py >/dev/null 2>&1 || true; docker volume rm $v >/dev/null 2>&1 || true; rm -rf "$FIX"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 sh_in() { local img=$1; shift; docker run --rm --entrypoint sh "$img" -c "$1"; }
@@ -136,6 +144,7 @@ run "PG=\$(cat '$P/pgid'); kill -0 -\"\$PG\" && kill -TERM -\"\$PG\" && for i in
 
 # python3, then offline package and native builds.
 run 'python3 -c "import sqlite3, ssl, json, hashlib; print(sqlite3.sqlite_version)"' >/dev/null || fail python3
+run 'python3 -c "import numpy, pandas, matplotlib, openpyxl, pyarrow"' || fail 'data-analysis libraries (numpy, pandas, matplotlib, openpyxl, pyarrow)'
 run 'cd vendor/smoke-dep && npm pack --silent --pack-destination .. >/dev/null' || fail 'npm pack'
 run 'cd app && npm install --offline --no-audit --no-fund --silent && rm -rf node_modules && npm ci --offline --no-audit --no-fund --silent' || fail 'npm ci (offline)'
 [ "$(run 'cd app && node -p "require(\"smoke-dep\")" && npx --no-install smoke-dep && npm run --silent hello && yarn --offline run --silent hello' | tr '\n' ' ')" = 'dep-ok cli-ok 42 42 ' ] || fail 'installed dep / npx / npm run / yarn run'
@@ -151,3 +160,50 @@ done
 echo "language servers (uid 1001, no network): ok ($(run 'echo "typescript-language-server $(typescript-language-server --version), pyright $(node -p "require(\"/opt/digby-lsp/node_modules/pyright/package.json\").version"), bundled typescript $(node -p "require(\"/opt/digby-lsp/node_modules/typescript/package.json\").version")"'))"
 
 echo "session (uid 1001, no network): ok ($(run 'echo "node $(node --version) npm $(npm --version) yarn $(yarn --version) corepack $(corepack --version) $(python3 --version) $(git --version | cut -d" " -f3 | sed "s/^/git /") $(g++ -dumpversion | sed "s/^/g++ /")"'))"
+
+# ── 4. the chat code interpreter's sandbox (run_python) ─────────────────────
+# chat-python-sandbox.ts chatPythonCreateArgs, flag for flag.
+docker run -d --name $n-py --label digby.chat.python=chat-py-smoke --label digby.chat.python.chat=smoke \
+  --init --user 1001:1001 --network none --read-only \
+  --tmpfs /work:rw,nosuid,nodev,size=1g,uid=1001,gid=1001,mode=0700 \
+  --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 \
+  --memory 2g --memory-swap 2g --cpus 1 --pids-limit 256 \
+  --cap-drop ALL --security-opt no-new-privileges --hostname sandbox -w /work \
+  -e HOME=/work -e MPLBACKEND=Agg -e MPLCONFIGDIR=/tmp/matplotlib -e XDG_CACHE_HOME=/tmp/.cache \
+  -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONUNBUFFERED=1 -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 \
+  "$IMG" sleep infinity >/dev/null
+docker exec $n-py mkdir -p /work/input /work/output
+# Inputs arrive on stdin (docker cp cannot write into a tmpfs mount).
+printf 'month,total\nJan,1200\nFeb,1350\nMar,990\n' | docker exec -i $n-py sh -c 'cat > "$1"' sh /work/input/sales.csv
+py_out=$(docker exec -i -w /work $n-py timeout -k 3 60 python3 -u - <<'PY'
+import numpy as np, pandas as pd, matplotlib.pyplot as plt, pyarrow  # noqa: F401
+df = pd.read_csv('/work/input/sales.csv')
+ax = df.plot(x='month', y='total', kind='bar'); plt.savefig('/work/output/chart.png')
+df.to_excel('/work/output/sales.xlsx', index=False)
+df.to_parquet('/work/output/sales.parquet')
+assert pd.read_excel('/work/output/sales.xlsx')['total'].sum() == 3540
+assert pd.read_parquet('/work/output/sales.parquet').shape == (3, 2)
+import urllib.request
+try:
+    urllib.request.urlopen('http://example.com', timeout=3)
+    print('NETWORK-REACHABLE')
+except Exception:
+    print('network-blocked')
+try:
+    open('/etc/digby-smoke', 'w')
+    print('ROOT-WRITABLE')
+except OSError:
+    print('root-read-only')
+print('total', int(np.sum(df['total'])))
+PY
+) || fail "chat sandbox program failed: $py_out"
+[ "$(echo "$py_out" | tr '\n' ' ')" = 'network-blocked root-read-only total 3540 ' ] || fail "chat sandbox program output: $py_out"
+[ "$(docker exec $n-py sh -c 'head -c 4 /work/output/chart.png | od -An -tx1 | tr -d " \n"')" = '89504e47' ] || fail 'chart.png is not a PNG'
+listing=$(docker exec $n-py sh -c 'cd /work/output && find . -maxdepth 1 -type f -printf "%P\n" | sort | tr "\n" " "')
+[ "$listing" = 'chart.png sales.parquet sales.xlsx ' ] || fail "chat sandbox outputs: $listing"
+set +e
+echo 'import time; time.sleep(30)' | docker exec -i -w /work $n-py timeout -k 3 2 python3 -u - >/dev/null 2>&1
+rc=$?
+set -e
+[ "$rc" = 124 ] || fail "wall-clock kill answered $rc, not 124"
+echo "chat code interpreter sandbox (no network, read-only root): ok ($(docker exec $n-py python3 -c 'import numpy, pandas, matplotlib, openpyxl, pyarrow; print(f"numpy {numpy.__version__} pandas {pandas.__version__} matplotlib {matplotlib.__version__} openpyxl {openpyxl.__version__} pyarrow {pyarrow.__version__}")'))"

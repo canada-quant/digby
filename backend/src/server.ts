@@ -95,6 +95,14 @@ const startServer = async () => {
     // Lets the orchestrator restart its own session over days (schedule_self).
     startCodingScheduleSweeper();
 
+    // Chat code interpreter (CHAT-10): this web process runs the chat turns, so
+    // it reaps the chat Python sandboxes — every 5 minutes, removing those idle
+    // 30 min, past their max age, stopped, or whose chat is gone. Blue/green
+    // safe (a remove is idempotent); a no-op unless CODING_CONTAINER_MODE=1.
+    import('./modules/crossmodel/coding/chat-python-sandbox')
+      .then((m) => m.startChatPythonReaper())
+      .catch((err) => logger.warn(`chat python sandbox reaper did not start: ${err?.message || err}`));
+
     // Plain-chat orphan recovery (ticket 68bc5aec): plain-chat runs have no
     // durable state, so a deploy/restart vanishes them mid-turn — corpse-queued
     // pending messages never drain and unanswered user rows sit forever. This

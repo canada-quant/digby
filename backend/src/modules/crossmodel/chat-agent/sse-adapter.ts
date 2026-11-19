@@ -148,6 +148,38 @@ export function isNonCitationHost(raw: string): boolean {
 }
 
 /** One-line tool description for the live activity feed (coding-UI style). */
+/** CHAT-10: the code interpreter's tool name (mirrors code-interpreter.ts RUN_PYTHON_TOOL — this module stays import-light). */
+export const RUN_PYTHON_TOOL_NAME = 'run_python';
+/** Program text a live run_python card receives (the persisted part keeps the full args). */
+export const LIVE_PYTHON_CODE_CAP = 20_000;
+/** Result text a live run_python card receives (the agent loop's display slice is 8,000 + its marker). */
+export const LIVE_PYTHON_RESULT_CAP = 9_000;
+
+/**
+ * CHAT-10: the chat's live "Ran Python" card shows the program while it runs and
+ * stdout / stderr / saved files when it lands — the same text the persisted
+ * part carries after a reload. Every other tool keeps the bare `detail` snippet.
+ * A minimal viewer never sees either (view/minimal-view.ts reduces `args` to a
+ * label and strips `result`).
+ */
+export function liveToolArgs(name: string, args: any): { args?: Record<string, unknown> } {
+  if (name !== RUN_PYTHON_TOOL_NAME || !args || typeof args !== 'object') return {};
+  const code = typeof args.code === 'string' ? args.code.slice(0, LIVE_PYTHON_CODE_CAP) : '';
+  return {
+    args: {
+      code,
+      ...(Array.isArray(args.files) ? { files: args.files.filter((f: unknown) => typeof f === 'string').slice(0, 10) } : {}),
+      ...(typeof args.timeoutSec === 'number' ? { timeoutSec: args.timeoutSec } : {}),
+    },
+  };
+}
+
+/** CHAT-10: the run_python result text for the live card (see liveToolArgs). */
+export function liveToolResult(name: string, result: any): { result?: string } {
+  if (name !== RUN_PYTHON_TOOL_NAME || typeof result !== 'string') return {};
+  return { result: result.slice(0, LIVE_PYTHON_RESULT_CAP) };
+}
+
 export function toolDetail(name: string, args: any): string {
   if (!args) return name;
   if (args.query) return String(args.query).slice(0, 80);
@@ -285,14 +317,14 @@ export class ChatAgentSSEAdapter {
         this.onReasoning(String(data?.delta ?? ''));
         return;
       case 'tool_call':
-        this.send('agent-activity', { kind: 'tool', label: 'Digby', name: String(data?.name ?? ''), detail: toolDetail(String(data?.name ?? ''), data?.args) });
+        this.send('agent-activity', { kind: 'tool', label: 'Digby', name: String(data?.name ?? ''), detail: toolDetail(String(data?.name ?? ''), data?.args), ...liveToolArgs(String(data?.name ?? ''), data?.args) });
         this.onToolCall(String(data?.name ?? ''), data?.args);
         return;
       case 'tool_result':
         // label (owner 2026-09-15): the lead's results carry the seat too, so
         // the client pairs call↔result per seat when the Double Checker's
         // calls interleave with Digby's on the same stream.
-        this.send('agent-activity', { kind: 'tool_done', label: 'Digby', name: String(data?.name ?? ''), size: typeof data?.result === 'string' ? data.result.length : 0 });
+        this.send('agent-activity', { kind: 'tool_done', label: 'Digby', name: String(data?.name ?? ''), size: typeof data?.result === 'string' ? data.result.length : 0, ...liveToolResult(String(data?.name ?? ''), data?.result) });
         this.onToolResult(String(data?.name ?? ''), data?.result);
         // The pause after a result used to show the thinking stream; with thinking hidden, say what Digby is doing.
         if (!hideReasoningDisabled() && !this.streaming) this.progress(STATUS.tool.afterResult(String(data?.name ?? '')), 'agent');
@@ -469,6 +501,8 @@ export class ChatAgentSSEAdapter {
       this.progress(STATUS.tool.read(hostOf(args?.url)), 'model-searching');
     } else if (name === 'browser_task') {
       this.progress(STATUS.tool.browse(args?.task), 'model-searching');
+    } else if (name === RUN_PYTHON_TOOL_NAME) {
+      this.progress(STATUS.tool.python(), 'agent');
     } else if (name === 'delegate' || name === 'delegate_parallel') {
       this.progress(STATUS.tool.delegate(Array.isArray(args?.tasks) ? args.tasks.length : 0, args?.task || args?.title), 'agent');
     } else {
@@ -508,6 +542,9 @@ export class ChatAgentSSEAdapter {
     // through every one of these doors. Web tools stay harvestable: they ARE
     // what the run read. Kill switch: STORED_MATERIAL_SOURCES_DISABLED=1.
     if (STORED_MATERIAL_TOOLS.has(name) && !storedMaterialSourcesDisabled()) return;
+    // CHAT-10: a run_python result is COMPUTED output (the program's prints), never
+    // a page this answer read — a URL it printed is data, not a citation.
+    if (name === RUN_PYTHON_TOOL_NAME) return;
     const urls = text.match(/https?:\/\/[^\s"'\\)\]}>]+/g) || [];
     let takenFromThisResult = 0;
     for (const u of urls) {

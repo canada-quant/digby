@@ -16,6 +16,11 @@
 #   - the coding agent's language servers (typescript-language-server with a
 #     bundled TypeScript, and pyright-langserver), sha512-pinned npm tarballs —
 #     node:20 has none, and on it the lsp_* tools answer "not available".
+#   - a data-analysis set for the chat code interpreter (run_python —
+#     backend/src/modules/crossmodel/code-interpreter.ts, which runs this image
+#     with no network): numpy, pandas, matplotlib, openpyxl and pyarrow, every
+#     wheel sha256-pinned in data-requirements.txt and installed with
+#     `pip --require-hashes` in a build stage (pip never reaches this image).
 #
 # Users: the harness creates session containers with --user 1001:1001 and adds
 # the uid-1001 passwd row as root (session-user-row.ts); the shared dev container
@@ -24,6 +29,24 @@
 # node:20. The uid-1001 row is baked in too (the same row the harness adds; its
 # getent guard makes that a no-op here).
 ARG DEBIAN_BASE=debian:bookworm-slim
+
+# ── pydata: the chat code interpreter's hash-pinned Python libraries ─────────
+# pip runs here only: `--require-hashes` refuses any file whose sha256 is not in
+# data-requirements.txt, `--only-binary=:all:` never builds from source and
+# `--no-deps` never pulls an unlisted package (the file lists the whole
+# dependency closure). The final image copies the installed tree.
+FROM ${DEBIAN_BASE} AS pydata
+COPY data-requirements.txt /tmp/data-requirements.txt
+RUN --mount=type=secret,id=extra_ca,required=false set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates python3 python3-pip; \
+    if [ -s /run/secrets/extra_ca ]; then cp /run/secrets/extra_ca /usr/local/share/ca-certificates/digby-build-extra.crt; update-ca-certificates; fi; \
+    python3 -m pip install --no-cache-dir --disable-pip-version-check --break-system-packages \
+      --cert /etc/ssl/certs/ca-certificates.crt \
+      --require-hashes --only-binary=:all: --no-deps \
+      --target /opt/digby-pydata -r /tmp/data-requirements.txt; \
+    rm -rf /var/lib/apt/lists/*
+
 FROM ${DEBIAN_BASE}
 
 ARG NODE_VERSION=20.20.2
@@ -120,6 +143,17 @@ RUN --mount=type=secret,id=extra_ca,required=false set -eux; \
     typescript-language-server --version; \
     test -f "$lsp/typescript/lib/tsserver.js"; \
     node -p "'pyright ' + require('$lsp/pyright/package.json').version"
+
+# The data-analysis libraries (the pydata stage above), on Debian's python3 path
+# through a .pth file so no Python version is hard-coded here. Smoke-tested by
+# smoke.sh (imports, a chart, an xlsx and a parquet round trip under the chat
+# sandbox's own container flags).
+COPY --from=pydata /opt/digby-pydata /opt/digby-pydata
+RUN set -eux; \
+    site="$(python3 -c 'import site; print(site.getsitepackages()[0])')"; \
+    mkdir -p "$site"; \
+    echo /opt/digby-pydata > "$site/digby-pydata.pth"; \
+    python3 -c 'import numpy, pandas, matplotlib, openpyxl, pyarrow; print("pydata", numpy.__version__, pandas.__version__, matplotlib.__version__, openpyxl.__version__, pyarrow.__version__)'
 
 COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 

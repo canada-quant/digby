@@ -57,6 +57,8 @@ const CHAT_ORCH_BASE_TOOLS = [
   'search_memory', 'search_code_semantic', 'ask_user',
   'create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form',
   'generate_image', 'generate_video',
+  // CHAT-10: the chat code interpreter.
+  'run_python',
 ];
 // + the lead's call_in (roster 2026-10-06 D-2, chat-agent/call-in.ts) — a leaked call_in line ran nothing.
 const COUNCIL_TOOLS = ['dispatch_colleagues', 'send_note', 'spawn_self', 'call_in'];
@@ -92,6 +94,9 @@ const REPLAY_UNSAFE_TOOLS = new Set<string>([
   'generate_image',
   // generate_video (2026-11-16): same class, and a clip costs more.
   'generate_video',
+  // run_python (CHAT-10): a replay re-runs the program against a /work it already
+  // changed and saves its outputs again as new GeneratedFile rows.
+  'run_python',
   ...CONNECTOR_WRITE_TOOLS,
 ]);
 

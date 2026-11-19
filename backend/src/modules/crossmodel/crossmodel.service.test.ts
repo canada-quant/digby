@@ -34,6 +34,7 @@ const mockPrisma: any = {
   projectMember: { findUnique: jest.fn(), findMany: jest.fn() },
   user: { findMany: jest.fn(), findUnique: jest.fn() }, // messageAuthors resolution (f89d1213) + framework admin resolution (d3d2ac90)
   chatFile: { findMany: jest.fn() }, // chip → ChatFile fileId injection (c6e8edda)
+  generatedFile: { deleteMany: jest.fn(async () => ({ count: 0 })) }, // CHAT-10: a ghost chat's Python outputs go with it
   pendingChatMessage: { findMany: jest.fn() }, // queued-user-message enrichment (c0b2b0c8)
   chatSchedule: { groupBy: jest.fn() },
   activity: { create: jest.fn(async () => ({})) },
@@ -145,6 +146,13 @@ jest.mock('./memory/context-store', () => ({
   __esModule: true,
   ...jest.requireActual('./memory/context-store'),
   storeDeleteChatScoped: (...a: any[]) => mockStoreDeleteChatScoped(...a),
+}));
+
+// CHAT-10: deleteChat removes the chat's code-interpreter sandbox (dynamic import).
+const mockRemoveChatPythonSandbox = jest.fn(async (..._args: any[]) => true);
+jest.mock('./coding/chat-python-sandbox', () => ({
+  __esModule: true,
+  removeChatPythonSandbox: (...a: any[]) => mockRemoveChatPythonSandbox(...a),
 }));
 
 import crossModelService from './crossmodel.service';
@@ -1854,6 +1862,33 @@ describe('deleteChat — audit trail (feedback 138b0347)', () => {
     mockPrisma.chatCodingState.findUnique.mockResolvedValue(null);
     mockStoreDeleteChatScoped.mockRejectedValueOnce(new Error('store down'));
     await expect(crossModelService.deleteChat('c1', 'u1')).resolves.toMatchObject({ message: expect.any(String) });
+  });
+
+  it('CHAT-10: removes the chat\'s code-interpreter sandbox; a normal chat keeps its Python outputs on the Files page', async () => {
+    mockChatAccess({ id: 'c1', userId: 'u1', projectId: null, title: 'T', isSupervisor: false, ghostMode: false } as any, null);
+    mockPrisma.crossModelMessage.findMany.mockResolvedValue([]);
+    mockPrisma.chatCodingState.findUnique.mockResolvedValue(null);
+    await crossModelService.deleteChat('c1', 'u1');
+    expect(mockRemoveChatPythonSandbox).toHaveBeenCalledWith('c1');
+    expect(mockPrisma.generatedFile.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('CHAT-10: a GHOST chat saves nothing beyond its lifetime — its Python outputs (the marker) are deleted with it', async () => {
+    mockChatAccess({ id: 'c1', userId: 'u1', projectId: null, title: 'T', isSupervisor: false, ghostMode: true } as any, null);
+    mockPrisma.crossModelMessage.findMany.mockResolvedValue([]);
+    mockPrisma.chatCodingState.findUnique.mockResolvedValue(null);
+    await crossModelService.deleteChat('c1', 'u1');
+    expect(mockRemoveChatPythonSandbox).toHaveBeenCalledWith('c1');
+    expect(mockPrisma.generatedFile.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1', chatId: 'c1', textContent: { startsWith: '[Python output]' } } });
+  });
+
+  it('CHAT-10: a sandbox-removal failure never blocks the delete', async () => {
+    mockChatAccess({ id: 'c1', userId: 'u1', projectId: null, title: 'T', isSupervisor: false } as any, null);
+    mockPrisma.crossModelMessage.findMany.mockResolvedValue([]);
+    mockPrisma.chatCodingState.findUnique.mockResolvedValue(null);
+    mockRemoveChatPythonSandbox.mockRejectedValueOnce(new Error('docker down'));
+    await expect(crossModelService.deleteChat('c1', 'u1')).resolves.toMatchObject({ message: expect.any(String) });
+    expect(mockPrisma.crossModelChat.delete).toHaveBeenCalledWith({ where: { id: 'c1' } });
   });
 
   it('an audit-write failure never blocks the delete (fail-open, warn only)', async () => {

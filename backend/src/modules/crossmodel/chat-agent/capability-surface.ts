@@ -76,6 +76,8 @@ const USER_NATIVE_NOUNS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
   [/\b(?:screenshot|screenshots|screen)\b/i, ['screenshot', 'computer', 'browser']],
   [/\b(?:upload|uploads|attachment|attachments)\b/i, ['upload', 'file', 'attachment']],
   [/\b(?:stop|cancel|kill)\b/i, ['stop', 'run', 'cancel']],
+  // CHAT-10: "I can't run code / execute Python / use a code interpreter" → run_python's noun.
+  [/\b(?:python|code interpreter|interpreter|sandbox|(?:run|execute|executing|running)\s+(?:the\s+|any\s+|this\s+|that\s+)?(?:code|scripts?|programs?))\b/i, ['python']],
 ];
 
 /** A capability negation sentence, and the offered-but-uncalled tools it claims are absent. */
