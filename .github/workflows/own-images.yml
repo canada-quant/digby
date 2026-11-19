@@ -75,11 +75,13 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Free runner disk (the model export needs ~15 GB)
+      - name: Free runner disk and add swap (the model export needs ~15 GB disk, and its int8 quantisation peaks above the runner's RAM)
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           docker system prune -af >/dev/null || true
-          df -h /
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /swapfile-digby && sudo chmod 600 /swapfile-digby && sudo mkswap /swapfile-digby >/dev/null && sudo swapon /swapfile-digby
+          free -h; df -h /
       - uses: docker/setup-buildx-action@v3
       - name: Build
         uses: docker/build-push-action@v6
