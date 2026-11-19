@@ -1,0 +1,9 @@
+{
+  "manifestVersion": 1,
+  "name": "audit-log",
+  "version": "1.0.0",
+  "description": "Writes one JSON line per tool call (tool, run, step, role, argument names, result size) to the backend log. Observe-only: it never changes a call or a result.",
+  "hooks": [
+    { "point": "afterToolCall", "module": "hooks.js", "export": "afterToolCall", "timeoutMs": 500 }
+  ]
+}

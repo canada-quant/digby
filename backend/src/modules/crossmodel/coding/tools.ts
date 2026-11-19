@@ -231,6 +231,20 @@ export interface ToolContext {
     execute(name: string, args: unknown): Promise<string>;
   };
   /**
+   * Instance plugin tools (ENG-9): the run's plugin_<plugin>_<tool> executor
+   * (plugins/run-plugins.ts loadRunPlugins). Set on the orchestrator / chat
+   * lead of a run whose instance has an enabled plugin with tools; absent ⇒
+   * those names answer not_available. A tool that changes data goes through
+   * the permission mode like a mutating user-MCP tool (agent.ts runTool).
+   */
+  plugins?: {
+    names: ReadonlySet<string>;
+    /** false = the tool changes data (permission mode applies); true / undefined = read-only. */
+    isReadOnly(name: string): boolean | undefined;
+    pluginOf(name: string): string | undefined;
+    execute(name: string, args: unknown): Promise<string>;
+  };
+  /**
    * Run a shell command for this session — inside the session's Docker
    * container when container mode is active, else in-process (bash in the
    * backend). Centralizes shell execution so run_command/glob/grep are

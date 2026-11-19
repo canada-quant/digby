@@ -533,6 +533,17 @@ refused definition is a 400 that lists every reason. See docs/DIGBY_CODE.md, "Wo
 | DELETE | `/crossmodel/admin/coding-roles/:name` | Restore that built-in, or delete that custom role |
 | POST | `/crossmodel/admin/coding-roles/restore-builtins` | Drop every built-in override in one step (custom roles stay) |
 
+### Instance plugins (Admin only)
+Plugins the instance admin installed in `DIGBY_PLUGINS_DIR` (ENG-9): hooks around tool and model calls,
+and declarative tools. A plugin found there starts disabled; enabling it pins the exact files (a later
+change stops it until it is enabled again). There is no route that uploads or writes plugin files.
+`409` when plugins are off on the server (the variable is unset). See docs/PLUGINS.md.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/crossmodel/admin/plugins` | A fresh scan of the plugin directory: each plugin's status (enabled / disabled / changed / invalid / missing), version, hooks and tools |
+| PUT | `/crossmodel/admin/plugins/:name` | Body `{ "enabled": true \| false }`: enable (after loading its hooks once) or disable one plugin |
+
 ### Other Modules
 | Module | Base Path | Notes |
 |--------|-----------|-------|

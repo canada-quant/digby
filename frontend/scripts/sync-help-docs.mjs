@@ -99,6 +99,12 @@ const ALLOWLIST = [
     description: 'Backend REST API reference: authentication, chats, messages, and core endpoints.',
   },
   {
+    source: 'docs/PLUGINS.md',
+    slug: 'plugins',
+    category: 'Platform & Integrations',
+    description: 'Instance plugins: hooks before and after tool and model calls, declarative tools, the package format and the trust model — installed and enabled by the admin.',
+  },
+  {
     source: 'docs/DEPTH_AND_DIG_DEEPER.md',
     slug: 'depth',
     category: 'Using Digby',

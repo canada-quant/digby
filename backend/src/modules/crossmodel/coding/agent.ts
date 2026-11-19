@@ -165,6 +165,12 @@ import { isUserMcpToolName, userMcpDisabled, textMentionsUserMcpServer } from '.
 import type { UserMcpRunTools } from '../user-mcp/user-mcp.service';
 import { isSkillToolName } from '../skills/skill-tool-names';
 import type { RunSkills } from '../skills/run-skills';
+// ENG-9 instance plugins: two pure leaves (no I/O); the loader is imported lazily, only when DIGBY_PLUGINS_DIR is set.
+import { pluginsConfigured } from '../plugins/plugins-env';
+import { isPluginToolName } from '../plugins/plugin-tool-names';
+import type { RunPlugins } from '../plugins/run-plugins';
+import type { HookContextBase } from '../plugins/plugin-hooks';
+import { validateToolArgs } from '../plugins/tool-args-validate';
 // NOTE: imported up here (not further down) because CHAT_ORCH_TOOLS below reads
 // CHAT_PROFILE_PLATFORM_TOOLS at MODULE SCOPE — the import must precede that use.
 import { AgentProfile, CODING_PROFILE, CHAT_PROFILE_PLATFORM_TOOLS, chatContextCharBudget, chatContextModelSizedDisabled, codingContextCharBudget, codingContextModelSizedDisabled, type CodingContextBudget } from './agent-profiles';
@@ -551,6 +557,13 @@ function delegateToolSchemas(): any[] {
 // Same pattern as deferred tools in agent harnesses: a lean default schema,
 // capability on request, nothing lost.
 export const LOAD_TOOL_GROUP_TOOL = 'load_tool_group';
+/**
+ * ENG-9: the harness's own control tools — finishing the run, listing / loading
+ * tool groups, the frontier council. They touch nothing outside the run, so
+ * plugin tool-call hooks neither see nor gate them (a failing required hook
+ * must not stop the run from finishing honestly).
+ */
+const PLUGIN_HOOK_EXEMPT_TOOLS: ReadonlySet<string> = new Set([FINISH_RUN_TOOL, FRONTIER_COUNCIL_TOOL, LOAD_TOOL_GROUP_TOOL, LIST_TOOL_GROUPS_TOOL, LOAD_TOOLS_TOOL]);
 /** detectIntendedTool may return a MODEL-FACING name (the reasoning names what
  *  the model was offered) — every downstream seam keys on internal names. */
 const internalOrNull = (n: string | null): string | null => (n ? internalToolName(n) : null);
@@ -1309,6 +1322,24 @@ function turnEvidenceOf(ctx: ToolContext): ToolCallTurnEvidence {
   };
 }
 
+/**
+ * The permission-mode gate for a tool that CHANGES DATA outside the worktree
+ * (a mutating user-MCP tool, a mutating plugin tool) — the way tools.ts
+ * checkPermission governs a mutating coding tool: PLAN blocks it, ASK asks the
+ * human (auto-denied on an unattended run), AUTO runs it. Returns the refusal
+ * text, or null when the call may run.
+ */
+async function externalChangeGate(ctx: ToolContext, name: string, args: any, where: string): Promise<string | null> {
+  if (ctx.permissionMode === 'plan') return `Blocked in PLAN mode: ${name} changes data ${where}. Present your plan; the user will switch to auto/ask to apply it.`;
+  if (ctx.permissionMode === 'ask' && !ctx.alwaysAllow.has(name)) {
+    if (!ctx.userTurnAt || ctx.machineTriggered === true) return `AUTO-DENIED: ${name} changes data and needs a human approval click, but this is an unattended run in ASK mode. Read-only tools still work; tell the owner in your final summary. Do not retry it this run.`;
+    const decision = await ctx.requestApproval(name, args);
+    if (decision === 'always') ctx.alwaysAllow.add(name);
+    else if (decision !== 'allow') return `The user DENIED this ${name} action. Do not retry it; adjust your approach or ask what they'd prefer.`;
+  }
+  return null;
+}
+
 /** Execute one assembled tool call; returns the string result for the model. */
 async function runTool(
   ctx: ToolContext,
@@ -1688,13 +1719,8 @@ async function runTool(
     // blocks it, ASK asks the human (auto-denied on an unattended run), AUTO
     // runs it. Read-only MCP tools always run.
     if (ctx.userMcp.isReadOnly?.(tc.name) === false) {
-      if (ctx.permissionMode === 'plan') return `Blocked in PLAN mode: ${tc.name} changes data in the user's MCP server. Present your plan; the user will switch to auto/ask to apply it.`;
-      if (ctx.permissionMode === 'ask' && !ctx.alwaysAllow.has(tc.name)) {
-        if (!ctx.userTurnAt || ctx.machineTriggered === true) return `AUTO-DENIED: ${tc.name} changes data and needs a human approval click, but this is an unattended run in ASK mode. Read-only tools still work; tell the owner in your final summary. Do not retry it this run.`;
-        const decision = await ctx.requestApproval(tc.name, args);
-        if (decision === 'always') ctx.alwaysAllow.add(tc.name);
-        else if (decision !== 'allow') return `The user DENIED this ${tc.name} action. Do not retry it; adjust your approach or ask what they'd prefer.`;
-      }
+      const refusal = await externalChangeGate(ctx, tc.name, args, "in the user's MCP server");
+      if (refusal !== null) return refusal;
     }
     return ctx.userMcp.execute(tc.name, args, { userTurnAt: ctx.userTurnAt, machineTriggered: ctx.machineTriggered, sessionId: ctx.sessionId, runId: ctx.runId ?? null });
   }
@@ -1707,6 +1733,19 @@ async function runTool(
   if (isSkillToolName(tc.name)) {
     if (!ctx.skills) return JSON.stringify({ ok: false, tool: tc.name, reason: 'not_available', message: `${tc.name} is not available on this run: it carries no skills (the owner adds skills in Account → Skills; a coding session also reads the repository's .digby/skills and .claude/skills).` });
     return ctx.skills.execute(tc.name, args);
+  }
+  // INSTANCE PLUGIN TOOLS (ENG-9): plugin_<plugin>_<tool> routes to the run's
+  // plugin executor (plugins/run-plugins.ts) — declarative tools only (a prompt
+  // template, or one tool on the plugin's MCP-style endpoint), never plugin JS.
+  // One that changes data passes the SAME permission-mode gate as a mutating
+  // user-MCP tool. Workers never reach this line (allowedTools refuses it).
+  if (isPluginToolName(tc.name)) {
+    if (!ctx.plugins || !ctx.plugins.names.has(tc.name)) return JSON.stringify({ ok: false, tool: tc.name, reason: 'not_available', message: `${tc.name} is not available on this run (no enabled instance plugin offers it — an admin manages plugins in Admin → Settings → Plugins).` });
+    if (ctx.plugins.isReadOnly(tc.name) === false) {
+      const refusal = await externalChangeGate(ctx, tc.name, args, `through the "${ctx.plugins.pluginOf(tc.name) ?? 'instance'}" plugin`);
+      if (refusal !== null) return refusal;
+    }
+    return ctx.plugins.execute(tc.name, args);
   }
   if (isIntegrationTool(tc.name)) {
     // Google WRITE tools key their human-turn anchor off userTurnAt (2026-09-23).
@@ -2170,6 +2209,40 @@ async function agentLoop(
       logger.info(`coding agent: ${runSkills.count} skill(s) in the index (${runSkills.repoCount} repository, ${runSkills.userCount} user${runSkills.shadowed.length ? `, ${runSkills.shadowed.length} user skill(s) hidden by a repository skill` : ''})`);
     }
   }
+  // ── INSTANCE PLUGINS (ENG-9, plugins/run-plugins.ts): what the instance
+  //    admin installed in DIGBY_PLUGINS_DIR and enabled in Admin → Settings →
+  //    Plugins. HOOKS apply to every run (lead, workers, guests — instance
+  //    policy); TOOLS go to the orchestrator / chat lead of a signed-in,
+  //    non-anonymous run, read-only ones only when unattended. Unset
+  //    DIGBY_PLUGINS_DIR or no enabled plugin ⇒ nothing is loaded and nothing
+  //    below changes (no import, no store read, the same messages and tools). ──
+  let runPlugins: RunPlugins | null = null;
+  if (pluginsConfigured()) {
+    try {
+      const { loadRunPlugins } = await import('../plugins/run-plugins');
+      runPlugins = await loadRunPlugins({
+        withTools: !opts.role && !input.sessionId.startsWith('anon-') && !!input.userId,
+        machine: input.machineTriggered === true || !input.userTurnAt,
+        userId: input.userId,
+      });
+    } catch (err: any) {
+      logger.warn(`coding agent: plugins unavailable this run (non-fatal): ${err?.message || err}`);
+      runPlugins = null;
+    }
+    if (runPlugins?.tools) {
+      const known = new Set(tools.map(t => t?.function?.name as string));
+      const fresh = runPlugins.tools.schemas.filter(sc => !known.has(sc.function.name));
+      if (fresh.length) tools = [...tools, ...(fresh as typeof tools)];
+    }
+    for (const line of runPlugins?.statusLines ?? []) emit('progress', { message: line, stage: 'plugins' });
+  }
+  const pluginHooks = runPlugins?.hooks ?? null;
+  // What a hook is told about the run (a fresh object per call; `step` and the seat move).
+  const pluginHookBase = (step: number): HookContextBase => ({
+    runId: input.runId ?? null, sessionId: input.sessionId, userId: input.userId ?? null,
+    kind: profile.kind === 'coding' ? 'coding' : 'chat', role: opts.role ?? 'orchestrator',
+    model: provider.model, permissionMode: String(input.permissionMode), machineTriggered: input.machineTriggered === true, step,
+  });
   // ── ENG-4 (2026-11-19): the coding budget reserves room for THIS run's tool
   //    schema — now that the list is assembled (role tools for a worker, the
   //    full set + MCP + skills for the orchestrator), re-derive the budget
@@ -2228,7 +2301,8 @@ async function agentLoop(
       const fullNames = new Set<string>(tools.map((t) => t?.function?.name as string).filter(Boolean));
       const text = toolGroupsPromptText(input);
       // ENG-6: a run that carries skills starts with the `skills` group in view (its index is in the prompt).
-      const skillGroups: ToolGroupId[] = runSkills ? ['skills'] : [];
+      // ENG-9: a run offered plugin tools starts with the `plugins` group in view too.
+      const skillGroups: ToolGroupId[] = [...(runSkills ? ['skills' as const] : []), ...(runPlugins?.tools ? ['plugins' as const] : [])];
       const view = chatToolGroupsInitialView([...fullNames], {
         text, triage: runMentionsTicketWork(input),
         extraGroups: [...(userMcp?.toolCount && textMentionsUserMcpServer(text, userMcp.serverHints) ? ['connector_mcp' as const] : []), ...skillGroups],
@@ -2937,6 +3011,8 @@ async function agentLoop(
     ...(userMcp ? { userMcp } : {}),
     // ENG-6: the run's skill executor (load_skill / read_skill_file); absent ⇒ those names answer not_available.
     ...(runSkills ? { skills: runSkills } : {}),
+    // ENG-9: the run's plugin-tool executor (plugin_<plugin>_<tool>); absent ⇒ those names answer not_available.
+    ...(runPlugins?.tools ? { plugins: runPlugins.tools } : {}),
     userTurnAt: input.userTurnAt,
     // Origin-aware machine flag (secret-scrubbing review fix): the executor's
     // triggerKind classification rides the tool ctx so the chat-read
@@ -4438,7 +4514,7 @@ async function agentLoop(
           // scheduler notice), then the lane's habitual groups. The legacy
           // account / triage flags are folded into the session from here on.
           const promptText = toolGroupsPromptText(input);
-          for (const g of initialToolGroups({ text: promptText, knownTools: names, chatLane: profile.kind !== 'coding', triage: runMentionsTicketWork(input), supervisor: !!profile.supervisorTools, skills: !!runSkills })) toolGroups.load(g);
+          for (const g of initialToolGroups({ text: promptText, knownTools: names, chatLane: profile.kind !== 'coding', triage: runMentionsTicketWork(input), supervisor: !!profile.supervisorTools, skills: !!runSkills, plugins: !!runPlugins?.tools })) toolGroups.load(g);
           // User MCP servers (ticket e294f9a4): a prompt naming one of the user's servers preloads their tools.
           if (userMcp?.toolCount && textMentionsUserMcpServer(promptText, userMcp.serverHints)) toolGroups.load('connector_mcp');
           // build 2026-10-08 A2-2: a human chat turn also preloads the non-core tools those turns call most.
@@ -4550,9 +4626,21 @@ async function agentLoop(
           meta: { seam: 'transcript_repair' },
         });
       }
+      // ENG-9 PLUGIN beforeModelCall: a hook may ADD system notes to THIS request
+      // only (framed with the plugin's name) — never the model, the seat, the
+      // endpoint or the tool list (routing, the sovereign profile and ghost mode
+      // were settled above, out of a hook's reach) — and the transcript itself is
+      // untouched. No such hook ⇒ the very same `messages` array goes out.
+      let modelMessages = messages;
+      if (pluginHooks?.has('beforeModelCall')) {
+        const notes = await pluginHooks.beforeModelCall(pluginHookBase(step), {
+          model: provider.model, step, messageCount: messages.length, toolNames: lastStep ? [] : [...offeredNames],
+        });
+        if (notes.length) modelMessages = [...messages, ...notes.map((content) => ({ role: 'system' as const, content }))] as typeof messages;
+      }
       const turn = await runModelTurn(
         provider,
-        messages,
+        modelMessages,
         // Model-facing names (tool-scope.ts): the two cold `update_*` admin tools
         // are offered under names that share no prefix with hot tools; emitted
         // names are mapped back to internal names right after the turn.
@@ -4659,6 +4747,13 @@ async function agentLoop(
           });
         }
         if (internal !== tc.name) { tc.emittedName = tc.name; tc.name = internal; }
+      }
+      // ENG-9 PLUGIN afterModelCall — observe only (a frozen summary of the turn; the answer is ignored).
+      if (pluginHooks?.has('afterModelCall')) {
+        await pluginHooks.afterModelCall(pluginHookBase(step), {
+          model: provider.model, step, finishReason: String(turn.finishReason ?? ''), content: String(turn.content ?? ''),
+          toolCalls: turn.toolCalls.map((tc) => ({ id: tc.id, name: tc.name })),
+        });
       }
 
       // N8: label the pending reflection_route decision with what the lane
@@ -6197,6 +6292,35 @@ async function agentLoop(
       // the pair (assistant record + refusals) is pruned from the replayed
       // transcript after the batch so the model is not shown its own slip.
       const slipRefusals: Array<{ id: string; tool: string; emitted: string; reason: string; intended: string | null; ids: string[]; laneOnly?: boolean }> = [];
+      // ── ENG-9 PLUGIN beforeToolCall (plugins/plugin-hooks.ts) ──────────────
+      // ONE pass over the turn's calls BEFORE any of them dispatches (the
+      // parallel read phase included). A hook may DENY a call — it becomes a
+      // pre-flight refusal below and never executes — or REWRITE its arguments:
+      // re-validated against the tool's own schema first, then fed to EVERY
+      // guard that follows (pre-flight, the permission mode, the human approval,
+      // the URL / egress fences, the confirmation protocol), so the human
+      // approves exactly what will run. A hook never approves: `{allow}` only
+      // means "no objection". The model's own assistant record keeps what it
+      // emitted (pushed above); the UI card shows what actually ran. No
+      // beforeToolCall hook ⇒ this block does nothing.
+      const pluginDenials = new Map<string, string>();
+      const pluginRewrites = new Map<string, string[]>();
+      if (pluginHooks?.has('beforeToolCall')) {
+        for (const tc of dispatchCalls) {
+          if (PLUGIN_HOOK_EXEMPT_TOOLS.has(tc.name)) continue;
+          const parsedCallArgs = parseToolArguments(tc.arguments);
+          if (!parsedCallArgs.ok) continue; // a malformed call never executes (runTool rejects it) — nothing to gate
+          const schema = tools.find((t) => t?.function?.name === tc.name)?.function?.parameters;
+          const decision = await pluginHooks.beforeToolCall(pluginHookBase(step), { id: tc.id, name: tc.name, args: parsedCallArgs.args }, (next) => validateToolArgs(schema, next));
+          if (decision.kind === 'deny') {
+            pluginDenials.set(tc.id, decision.text);
+            emit('progress', { message: `Plugin "${decision.plugin}" ${decision.failClosed ? 'could not check' : 'refused'} ${modelToolName(tc.name)} — not run`, stage: 'plugins' });
+          } else if (decision.kind === 'rewrite') {
+            tc.arguments = JSON.stringify(decision.args);
+            pluginRewrites.set(tc.id, decision.plugins);
+          }
+        }
+      }
       // ── PARALLEL READ PRE-PHASE (owner gap audit #3, 2026-11-18) ──────────
       // When EVERY dispatched call this turn is READ-ONLY (the same
       // classification the read cache trusts — isReadOnlyToolName), run them
@@ -6209,6 +6333,7 @@ async function agentLoop(
       if (
         dispatchCalls.length > 1 &&
         !parallelReadToolsDisabled() &&
+        !pluginDenials.size &&
         dispatchCalls.every((tc) => isReadOnlyToolName(tc.name))
       ) {
         for (const tc of dispatchCalls) {
@@ -6379,7 +6504,11 @@ async function agentLoop(
           logger.info(`coding agent [${agentLabel}]: ${autoLoad.message}`);
           toolGroupsStatus();
         }
-        if (finishRun && tc.name === FINISH_RUN_TOOL && offeredNames.has(FINISH_RUN_TOOL)) {
+        const pluginDenial = pluginDenials.get(tc.id);
+        if (pluginDenial !== undefined) {
+          // ENG-9: a plugin hook denied this call in the pass above — it is answered like a pre-flight refusal.
+          preflightResult = pluginDenial;
+        } else if (finishRun && tc.name === FINISH_RUN_TOOL && offeredNames.has(FINISH_RUN_TOOL)) {
           // build 2026-10-08 F-1: the harness owns finish_run — record the RAW arguments (a malformed call is data)
           // against the receipts that exist NOW. build 2026-10-11 FA-3 (stage 2, FINISH_RUN_ACT): a failing check
           // answers the ONE in-loop correction instead of the fixed ACK; nothing else in the run changes.
@@ -6896,7 +7025,21 @@ async function agentLoop(
           if (learningNote) modelResult += `\n\n${learningNote}`;
         }
 
-        messages.push({ role: 'tool', tool_call_id: tc.id, content: modelResult });
+        // ENG-9 PLUGIN afterToolCall: hooks may change the text the MODEL reads
+        // next — and only that. Receipts, the read cache, the finish-run
+        // observation, the evidence ledger and the evidence guard's haystack
+        // (toolTexts) all keep the tool's REAL result, so no hook can manufacture
+        // evidence. A call whose arguments a hook rewrote says so to the model.
+        let modelFacingResult = modelResult;
+        if (pluginHooks && !PLUGIN_HOOK_EXEMPT_TOOLS.has(tc.name)) {
+          const rewrittenBy = pluginRewrites.get(tc.id);
+          if (rewrittenBy) modelFacingResult = `[PLUGIN NOTE — the ${rewrittenBy.map((p) => `"${p}"`).join(', ')} plugin adjusted this call's arguments before it ran.]\n${modelFacingResult}`;
+          if (pluginHooks.has('afterToolCall')) {
+            const callArgs: Record<string, unknown> = argsPreview && typeof argsPreview === 'object' && !Array.isArray(argsPreview) ? argsPreview : {};
+            modelFacingResult = await pluginHooks.afterToolCall(pluginHookBase(step), { id: tc.id, name: tc.name, args: callArgs }, modelFacingResult);
+          }
+        }
+        messages.push({ role: 'tool', tool_call_id: tc.id, content: modelFacingResult });
         // The model quotes from THIS full text, not the 8000-char display
         // slice in parts — feed it to the evidence guard's quote haystack.
         if (modelResult) toolTexts.push(modelResult);

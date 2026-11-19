@@ -83,6 +83,9 @@
       "name": "platform"
     },
     {
+      "name": "plugins"
+    },
+    {
       "name": "prompts"
     },
     {
@@ -11578,6 +11581,66 @@
         "summary": "body: a FULL role definition (builtin-roles.json format); creates a custom role or overrides a built-in",
         "tags": [
           "roles"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller).",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/admin/plugins": {
+      "get": {
+        "summary": "the plugins in DIGBY_PLUGINS_DIR: status, version, hooks, tools",
+        "tags": [
+          "plugins"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/admin/plugins/{name}": {
+      "put": {
+        "summary": "body { enabled: boolean }: enable (pins the plugin's current files) / disable",
+        "tags": [
+          "plugins"
         ],
         "security": [
           {

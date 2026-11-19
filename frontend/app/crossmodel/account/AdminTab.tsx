@@ -25,6 +25,7 @@ import { CloudLinkSection } from './CloudLinkSection';
 // Supervisor OFF switch (owner 2026-09-26): the Settings section's "Supervisors" panel.
 import { SupervisorsSection } from './SupervisorsSection';
 import { CodingRolesSection } from './CodingRolesSection';
+import { PluginsSection } from './PluginsSection';
 import { WebSearchSection } from './WebSearchSection';
 import { SetupSection } from './SetupSection';
 import { DebugModeSection } from './DebugModeSection';
@@ -1106,6 +1107,9 @@ export function AdminTab() {
 
           {/* Worker roles — the coding agent's delegated worker definitions: overrides + custom roles (ENG-8) */}
           <CodingRolesSection />
+
+          {/* Plugins — the instance plugins in the server's plugin directory: hooks + tools, enable / disable (ENG-9) */}
+          <PluginsSection />
 
           {/* Deep Research Daily Limit */}
           <div className="rounded-lg border bg-card p-5 space-y-4">

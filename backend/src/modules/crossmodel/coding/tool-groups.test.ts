@@ -359,3 +359,33 @@ describe('the skills group (ENG-6)', () => {
     expect(s.load('skills')).toMatchObject({ ok: false, reason: 'empty_group' });
   });
 });
+
+// ENG-9 — instance plugin tools (plugin_<plugin>_<tool>) ride THIS mechanism
+// too: grouped `plugins` (never core), preloaded on a run offered plugin tools.
+describe('the plugins group (ENG-9)', () => {
+  const PLUGIN_TOOLS = ['plugin_auditlog_lookup', 'plugin_release_checklist'];
+
+  it('plugin_<plugin>_<tool> is grouped "plugins" (never core), with a description; mcp_ names stay connector_mcp', () => {
+    for (const n of PLUGIN_TOOLS) expect(groupForTool(n)).toBe('plugins');
+    expect(groupForTool('mcp_linear_create_issue')).toBe('connector_mcp');
+    expect(groupForTool('plugin_')).toBe('core'); // not a plugin tool name
+    expect(TOOL_GROUP_IDS).toContain('plugins');
+    expect(TOOL_GROUP_DESCRIPTIONS.plugins).toMatch(/plugin_<plugin>_<tool>/);
+  });
+
+  it('initialToolGroups preloads it only for a run offered plugin tools', () => {
+    expect(initialToolGroups({ text: '', knownTools: [], chatLane: false, triage: false, supervisor: false, plugins: true })).toEqual(['plugins']);
+    expect(initialToolGroups({ text: '', knownTools: [], chatLane: false, triage: false, supervisor: false, skills: true, plugins: true })).toEqual(['skills', 'plugins']);
+    expect(initialToolGroups({ text: '', knownTools: [], chatLane: false, triage: false, supervisor: false })).toEqual([]);
+  });
+
+  it('a session lists it, auto-loads it on a by-name call; a run without plugin tools has no such group', () => {
+    const s = new ToolGroupSession([...CORE_TOOL_NAMES, ...PLUGIN_TOOLS]);
+    expect(s.listing().groups.find((g) => g.group === 'plugins')).toMatchObject({ tools: 2, loaded: 'no' });
+    expect(s.isVisible('plugin_auditlog_lookup')).toBe(false);
+    expect(s.ensureLoadedFor('plugin_release_checklist')).toMatchObject({ ok: true, group: 'plugins' });
+    expect(s.isVisible('plugin_auditlog_lookup')).toBe(true);
+    const none = new ToolGroupSession([...CORE_TOOL_NAMES]);
+    expect(none.available().map((g) => g.id)).not.toContain('plugins');
+  });
+});
