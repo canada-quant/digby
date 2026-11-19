@@ -75,7 +75,7 @@ describe('ObservabilitySection — states', () => {
   it('running: endpoint host, signals, last export, queue, dropped; Langfuse content capture shown', () => {
     const html = render({
       status: status({
-        otlp: { configured: true, enabled: true, endpointHost: 'otel-collector:4318', signals: { traces: true, metrics: true, logs: false }, sampleRatio: 0.1, lastExportOkAt: new Date().toISOString(), queueDepth: 7, dropped: 3 },
+        otlp: { configured: true, enabled: true, endpointHost: 'otel-collector:4318', signals: { traces: true, metrics: true, logs: false }, sampleRatio: 0.1, lastExportOkAt: new Date(Date.now() - 5_000).toISOString(), queueDepth: 7, dropped: 3 },
         langfuse: { configured: true, enabled: true, host: 'langfuse-web:3000', captureContent: true },
       }),
       loading: false, error: false,
