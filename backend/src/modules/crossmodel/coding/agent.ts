@@ -57,7 +57,6 @@ import type { MachineFiringEffort } from './machine-firing-effort';
 import {
   resolveWorkerModel, buildWorkerSummary, workerEnvelopeInstruction, parseWorkerEnvelope,
   spliceCompletedDelegationsNote, CompletedDelegation, readOnlyFileWriteRefusal,
-  WORKER_ROLE_SEATS,
 } from './delegation';
 import { isProviderQuotaRejection } from './provider-quota';
 import { workerSeatFailureReason, helperSeatFallbackDisabled, helperSeatAttributionLine, HelperSeatFallback, HELPER_SEAT_ROLE, leadSeatFallbackDisabled, leadSeatConnectionFailure, leadSeatHttpFailure, pickLeadFallback, LEAD_SEAT_ROLE, orderFallbackCandidates } from './helper-seat';
@@ -152,7 +151,10 @@ import { getPlan, applyPlan, planToUpdate, renderPlanReminder, getLastSelfAuditP
 import { noProgressBrakeDisabled, noProgressBrakeThreshold, isProgressTool, noProgressNotice, NO_PROGRESS_RECHECK_EVERY, noProgressBrakeV2Disabled, noProgressEscalationNotice, isChangeTool, NO_PROGRESS_MAX_RUNGS } from './no-progress-brake';
 import { kickCodeIndexSync, buildCodeMatchesBlock } from './code-index.service';
 import { kickLearningsIndexSync, buildLearningsBlock, sliceLearningsForInjection, createFailureLearningNudger, looksLikeToolFailure } from './learnings-index.service';
-import { CodingRole, ROLES, ROLE_TOOLS, toolsForRole, orchestratorRoleGuidance, isCodingRole, isWriterRole } from './roles';
+import { WorkerRole, workerRole, activeRoleNames, orchestratorRoleGuidance, isCodingRole, isWriterRole, type ActiveRole } from './roles';
+import { activeRoleRegistry } from './roles/role-registry';
+import { isHelperTier, seatKeyOf } from './roles/role-schema';
+import { refreshCodingRoles as refreshCodingRolesForRun } from './roles/coding-roles.service';
 import { metricTriggerKindFor } from './metric-trigger-kind';
 import { storeFindings, buildSessionMemoryInventory } from './coding-retrieval.service';
 import { recordVerify, captureVerifyFingerprint, getVerifyState, captureWorktreeTree, readHeadSha, recordVerifyAbsent } from './verify-state';
@@ -168,8 +170,9 @@ import type { RunSkills } from '../skills/run-skills';
 import { AgentProfile, CODING_PROFILE, CHAT_PROFILE_PLATFORM_TOOLS, chatContextCharBudget, chatContextModelSizedDisabled } from './agent-profiles';
 
 // Roles whose gathered content is offloaded to session retrieval memory (so the
-// orchestrator/coder can pull full detail back via search_memory).
-const OFFLOAD_ROLES = new Set<CodingRole>(['explorer', 'web_researcher', 'architect']);
+// orchestrator/coder can pull full detail back via search_memory) carry
+// offloadToMemory in their definition (ENG-8; explorer / web_researcher /
+// architect among the built-ins — roles/builtin-roles.json).
 // Tools whose results are worth storing (content-producing reads).
 const OFFLOAD_TOOLS = new Set(['read_file', 'scrape_as_markdown', 'scrape_batch', 'search_engine', 'grep', 'ast_search']);
 // A single orchestrator read bigger than this is stored to RAG and replaced in
@@ -420,85 +423,15 @@ AUTO MODE — DYNAMIC WORKFLOW (mandatory):
 - DEV SERVERS / PREVIEWS: before starting, CHECK the port is free (e.g. \`ss -ltn | grep -q ':3000 ' && echo busy\`); if busy, pick another (3001, 4173, 5173, 8080…) and configure the app accordingly. ALWAYS pass ready.port (+ ready.httpPath or ready.logMatch) to start_background_process — when the server comes up ready, the user's preview pane is configured to that port AUTOMATICALLY. Never tell the user to set the port by hand.
 - The harness auto-continues you while plan steps remain unfinished and auto-verifies at the end. Leave no step pending: complete it, or mark it blocked with a note via update_plan.`;
 
-const DELEGATE_SCHEMA = {
-  type: 'function' as const,
-  function: {
-    name: 'delegate',
-    // build 2026-10-08 A2-3 (tool diet): the camera-only rule for read-only workers is ticket 8fe9429c.
-    description: 'Delegate a focused, self-contained sub-task to a SPECIALIZED worker subagent (orchestrator only). The worker shares this session\'s worktree + permission mode, has a role-appropriate tool set and reports back a summary; todo_id links it to a plan step (marked completed/blocked on return). model: "helper" = the fast low-cost model (fine for mechanical fetch/verify work), "premium" = your own model; omit for the role default. READ-ONLY ROLES (planner/architect/explorer/web_researcher/cross_checker/verifier/reviewer) cannot create or edit files — a file-output brief to one is refused at dispatch (delegate to coder/editor, or write the file yourself from its report) — and their device access is camera-only (they can look at a paired screen, never click or type: do desktop actions yourself). Roles: ' + (Object.keys(ROLES) as CodingRole[]).map(r => `${r} (${ROLES[r].purpose})`).join('; ') + '.',
-    parameters: {
-      type: 'object',
-      properties: {
-        role: { type: 'string', enum: Object.keys(ROLES), description: 'Which specialized worker to run.' },
-        task: { type: 'string', description: 'Complete, self-contained instructions + what to report back.' },
-        title: { type: 'string', description: 'Short label for the sub-task (shown in the UI).' },
-        todo_id: { type: 'number', description: 'Optional plan step id this task fulfils (marked done/blocked on return).' },
-        model: { type: 'string', enum: ['premium', 'helper'], description: 'Optional model tier for this worker: "helper" = fast low-cost model, "premium" = the full orchestrator model. Omit to use the role default.' },
-      },
-      required: ['role', 'task'],
-    },
-  },
-};
-
 const MAX_PARALLEL_WORKERS = 6; // raised 4→6 2026-09-02 (owner throughput review): read-only fan-out, model-tiered workers keep cost bounded
-const DELEGATE_PARALLEL_SCHEMA = {
-  type: 'function' as const,
-  function: {
-    name: 'delegate_parallel',
-    description: `Delegate several INDEPENDENT read-only investigations to run CONCURRENTLY (orchestrator only, up to ${MAX_PARALLEL_WORKERS}). Only non-writing roles are allowed (planner, architect, explorer, web_researcher, verifier, reviewer) — never coder/editor (concurrent writes corrupt the worktree; delegate those one at a time). Returns all workers' summaries together.`,
-    parameters: {
-      type: 'object',
-      properties: {
-        tasks: {
-          type: 'array',
-          description: 'Independent sub-tasks to run in parallel.',
-          items: {
-            type: 'object',
-            properties: {
-              role: { type: 'string', enum: Object.keys(ROLES) },
-              task: { type: 'string' },
-              title: { type: 'string' },
-              todo_id: { type: 'number' },
-              model: { type: 'string', enum: ['premium', 'helper'] },
-            },
-            required: ['role', 'task'],
-          },
-        },
-      },
-      required: ['tasks'],
-    },
-  },
-};
-
 // ── Background delegation (coding/background-delegation.ts) ──
-// The schemas below EXTEND the two above with `background` and add
-// delegate_status; under the kill switch (DELEGATE_BACKGROUND_DISABLED=1) the
-// run offers the two schemas above byte-identically and no delegate_status.
+// buildDelegateSchemas below EXTENDS delegate / delegate_parallel with
+// `background` (the *_BG schemas) and delegateToolSchemas adds delegate_status;
+// under the kill switch (DELEGATE_BACKGROUND_DISABLED=1) the run offers the two
+// plain schemas byte-identically and no delegate_status.
 const BACKGROUND_PARAM = {
   type: 'boolean',
   description: `true = run the worker in the BACKGROUND: the call returns at once with a handle, you keep working, and the report arrives later as a [BACKGROUND WORKER REPORT] harness message. Read-only roles only (never coder/editor); at most ${backgroundWorkerCap()} background workers run at once. Omit/false = the call BLOCKS until the worker finishes.`,
-};
-const DELEGATE_SCHEMA_BG = {
-  type: 'function' as const,
-  function: {
-    name: 'delegate',
-    description: `${DELEGATE_SCHEMA.function.description} BLOCKING vs BACKGROUND: a plain delegate BLOCKS until the worker finishes (fine when its answer is your next step); with other work meanwhile pass background:true — a handle returns at once and the report arrives at a later turn boundary (or via delegate_status). Long, independent work that should outlive this run belongs in its own session (start_coding_session), not a worker.`,
-    parameters: {
-      ...DELEGATE_SCHEMA.function.parameters,
-      properties: { ...DELEGATE_SCHEMA.function.parameters.properties, background: BACKGROUND_PARAM },
-    },
-  },
-};
-const DELEGATE_PARALLEL_SCHEMA_BG = {
-  type: 'function' as const,
-  function: {
-    name: 'delegate_parallel',
-    description: `${DELEGATE_PARALLEL_SCHEMA.function.description} This call BLOCKS until ALL of them finish; pass background:true to start them all in the background instead (one handle each, reports arrive as harness messages — check with delegate_status).`,
-    parameters: {
-      ...DELEGATE_PARALLEL_SCHEMA.function.parameters,
-      properties: { ...DELEGATE_PARALLEL_SCHEMA.function.parameters.properties, background: BACKGROUND_PARAM },
-    },
-  },
 };
 export const DELEGATE_STATUS_TOOL = 'delegate_status';
 const DELEGATE_STATUS_SCHEMA = {
@@ -515,11 +448,97 @@ const DELEGATE_STATUS_SCHEMA = {
     },
   },
 };
+// ENG-8: the role enum and the roster line in the delegate description come from
+// the ACTIVE role registry (built-ins + admin overrides / custom roles). With no
+// overrides the schemas are byte-identical to the former module constants; they
+// are rebuilt only when the registry version changes.
+function buildDelegateSchemas(roles: readonly ActiveRole[]) {
+  const DELEGATE_SCHEMA = {
+    type: 'function' as const,
+    function: {
+      name: 'delegate',
+      // build 2026-10-08 A2-3 (tool diet): the camera-only rule for read-only workers is ticket 8fe9429c.
+      description: 'Delegate a focused, self-contained sub-task to a SPECIALIZED worker subagent (orchestrator only). The worker shares this session\'s worktree + permission mode, has a role-appropriate tool set and reports back a summary; todo_id links it to a plan step (marked completed/blocked on return). model: "helper" = the fast low-cost model (fine for mechanical fetch/verify work), "premium" = your own model; omit for the role default. READ-ONLY ROLES (planner/architect/explorer/web_researcher/cross_checker/verifier/reviewer) cannot create or edit files — a file-output brief to one is refused at dispatch (delegate to coder/editor, or write the file yourself from its report) — and their device access is camera-only (they can look at a paired screen, never click or type: do desktop actions yourself). Roles: ' + roles.map(r => `${r.name} (${r.description})`).join('; ') + '.',
+      parameters: {
+        type: 'object',
+        properties: {
+          role: { type: 'string', enum: roles.map(r => r.name), description: 'Which specialized worker to run.' },
+          task: { type: 'string', description: 'Complete, self-contained instructions + what to report back.' },
+          title: { type: 'string', description: 'Short label for the sub-task (shown in the UI).' },
+          todo_id: { type: 'number', description: 'Optional plan step id this task fulfils (marked done/blocked on return).' },
+          model: { type: 'string', enum: ['premium', 'helper'], description: 'Optional model tier for this worker: "helper" = fast low-cost model, "premium" = the full orchestrator model. Omit to use the role default.' },
+        },
+        required: ['role', 'task'],
+      },
+    },
+  };
+
+  const DELEGATE_PARALLEL_SCHEMA = {
+    type: 'function' as const,
+    function: {
+      name: 'delegate_parallel',
+      description: `Delegate several INDEPENDENT read-only investigations to run CONCURRENTLY (orchestrator only, up to ${MAX_PARALLEL_WORKERS}). Only non-writing roles are allowed (planner, architect, explorer, web_researcher, verifier, reviewer) — never coder/editor (concurrent writes corrupt the worktree; delegate those one at a time). Returns all workers' summaries together.`,
+      parameters: {
+        type: 'object',
+        properties: {
+          tasks: {
+            type: 'array',
+            description: 'Independent sub-tasks to run in parallel.',
+            items: {
+              type: 'object',
+              properties: {
+                role: { type: 'string', enum: roles.map(r => r.name) },
+                task: { type: 'string' },
+                title: { type: 'string' },
+                todo_id: { type: 'number' },
+                model: { type: 'string', enum: ['premium', 'helper'] },
+              },
+              required: ['role', 'task'],
+            },
+          },
+        },
+        required: ['tasks'],
+      },
+    },
+  };
+
+  const DELEGATE_SCHEMA_BG = {
+    type: 'function' as const,
+    function: {
+      name: 'delegate',
+      description: `${DELEGATE_SCHEMA.function.description} BLOCKING vs BACKGROUND: a plain delegate BLOCKS until the worker finishes (fine when its answer is your next step); with other work meanwhile pass background:true — a handle returns at once and the report arrives at a later turn boundary (or via delegate_status). Long, independent work that should outlive this run belongs in its own session (start_coding_session), not a worker.`,
+      parameters: {
+        ...DELEGATE_SCHEMA.function.parameters,
+        properties: { ...DELEGATE_SCHEMA.function.parameters.properties, background: BACKGROUND_PARAM },
+      },
+    },
+  };
+  const DELEGATE_PARALLEL_SCHEMA_BG = {
+    type: 'function' as const,
+    function: {
+      name: 'delegate_parallel',
+      description: `${DELEGATE_PARALLEL_SCHEMA.function.description} This call BLOCKS until ALL of them finish; pass background:true to start them all in the background instead (one handle each, reports arrive as harness messages — check with delegate_status).`,
+      parameters: {
+        ...DELEGATE_PARALLEL_SCHEMA.function.parameters,
+        properties: { ...DELEGATE_PARALLEL_SCHEMA.function.parameters.properties, background: BACKGROUND_PARAM },
+      },
+    },
+  };
+  return { DELEGATE_SCHEMA, DELEGATE_PARALLEL_SCHEMA, DELEGATE_SCHEMA_BG, DELEGATE_PARALLEL_SCHEMA_BG };
+}
+let delegateSchemaMemo: { version: number; schemas: ReturnType<typeof buildDelegateSchemas> } | null = null;
+function delegateSchemas(): ReturnType<typeof buildDelegateSchemas> {
+  const reg = activeRoleRegistry();
+  if (!delegateSchemaMemo || delegateSchemaMemo.version !== reg.version) delegateSchemaMemo = { version: reg.version, schemas: buildDelegateSchemas(reg.roles) };
+  return delegateSchemaMemo.schemas;
+}
+
 /** The delegation schemas this run offers (background-aware unless the kill switch is set). */
 function delegateToolSchemas(): any[] {
+  const d = delegateSchemas();
   return delegateBackgroundDisabled()
-    ? [DELEGATE_SCHEMA, DELEGATE_PARALLEL_SCHEMA]
-    : [DELEGATE_SCHEMA_BG, DELEGATE_PARALLEL_SCHEMA_BG, DELEGATE_STATUS_SCHEMA];
+    ? [d.DELEGATE_SCHEMA, d.DELEGATE_PARALLEL_SCHEMA]
+    : [d.DELEGATE_SCHEMA_BG, d.DELEGATE_PARALLEL_SCHEMA_BG, DELEGATE_STATUS_SCHEMA];
 }
 
 // ── Progressive tool disclosure (2026-09-09) ──
@@ -1601,7 +1620,7 @@ async function runTool(
   if (tc.name === 'delegate') {
     if (!ctx.delegate) return 'Delegation is not available here (workers cannot delegate further).';
     const role = String(args.role || '');
-    if (!isCodingRole(role)) return `Unknown role "${role}". Valid roles: ${Object.keys(ROLES).join(', ')}.`;
+    if (!isCodingRole(role)) return `Unknown role "${role}". Valid roles: ${activeRoleNames().join(', ')}.`;
     const todoId = args.todo_id != null && !Number.isNaN(Number(args.todo_id)) ? Number(args.todo_id) : undefined;
     // Model tiering (audit #10): only the documented tier names pass through —
     // anything else falls back to the role default (a hallucinated raw model id
@@ -1627,7 +1646,7 @@ async function runTool(
     const tasks = Array.isArray(args.tasks) ? args.tasks.slice(0, MAX_PARALLEL_WORKERS) : [];
     if (!tasks.length) return 'No tasks provided.';
     for (const t of tasks) {
-      if (!isCodingRole(t?.role)) return `Unknown role "${t?.role}". Valid: ${Object.keys(ROLES).join(', ')}.`;
+      if (!isCodingRole(t?.role)) return `Unknown role "${t?.role}". Valid: ${activeRoleNames().join(', ')}.`;
       if (isWriterRole(t.role)) return `Role "${t.role}" writes to the worktree — it cannot run in parallel. Use delegate() for coder/editor one at a time.`;
     }
     let foregroundNote = '';
@@ -1707,7 +1726,9 @@ async function runTool(
 async function agentLoop(
   input: AgentRunInput,
   opts: {
-    maxSteps: number; allowSubagents: boolean; eventPrefix?: string; role?: CodingRole; agentLabel?: string;
+    maxSteps: number; allowSubagents: boolean; eventPrefix?: string; role?: WorkerRole; agentLabel?: string;
+    /** ENG-8: the worker's role definition, captured at dispatch so an admin edit mid-run never changes a running worker (absent → looked up by `role`). */
+    roleDef?: ActiveRole;
     /** Orchestrator only: receives the run's background-worker pool so runCodingAgent's finally can close it on a throw. */
     bgHolder?: { pool?: BackgroundWorkerPool };
     /**
@@ -1733,6 +1754,10 @@ async function agentLoop(
   },
 ): Promise<AgentRunResult> {
   const profile = input.profile ?? CODING_PROFILE;
+  // ENG-8: a worker's role (prompt, tool policy, offload) is one definition for
+  // its whole run — the one captured at dispatch, else the active registry's.
+  const roleDef: ActiveRole | undefined = opts.role ? (opts.roleDef ?? workerRole(opts.role)) : undefined;
+  if (opts.role && !roleDef) throw new Error(`Unknown worker role "${opts.role}"`);
   // Registry-aware resolution: '<label>:<modelId>' custom-endpoint specs resolve
   // against model_endpoints (enabled + coding-capable row, key decrypted by the
   // service); anything else falls back to the built-in glm-5.2 — which is what
@@ -1806,7 +1831,7 @@ async function agentLoop(
     sessionId: input.sessionId, runId: input.runId ?? null,
     anchor: input.intentScopeAnchor ?? (input.userTurnAt ? new Date(input.userTurnAt).toISOString() : null),
   }));
-  const agentLabel = opts.agentLabel || (opts.role ? ROLES[opts.role].label : 'Digby');
+  const agentLabel = opts.agentLabel || (roleDef ? roleDef.label : 'Digby');
   // Run-level provider extras, applied to the chosen seat AND every seat the
   // run later fails over to (each site below calls this). A4 (2026-10-04,
   // machine-firing-effort.ts): a schedule / hook firing on an all-complete
@@ -1958,7 +1983,7 @@ async function agentLoop(
   const autoDoctrine = !opts.role && profile.kind === 'coding' && opts.allowSubagents && input.permissionMode === 'auto'
     ? AUTO_WORKFLOW_DOCTRINE : '';
   const roleGuidance = opts.role
-    ? `${ROLES[opts.role].prompt}${opts.resultEnvelope ? `\n\n${workerEnvelopeInstruction()}` : ''}`
+    ? `${roleDef!.prompt}${opts.resultEnvelope ? `\n\n${workerEnvelopeInstruction()}` : ''}`
     : (profile.kind === 'coding' ? `${orchestratorRoleGuidance()}${autoDoctrine}` : '');
   const baseDoctrine = input.doctrineOverride ?? systemPrompt(input, repoContext, memoryBlock, agentGuide, buildCodingDateTimeBlock(userTimezone));
   const messages: any[] = [
@@ -2036,8 +2061,8 @@ async function agentLoop(
   const allSchemas = [...CODING_TOOL_SCHEMA,
     ...TOOL_DEFINITIONS.filter(t => t.function.name !== 'web_pipe' && t.function.name !== 'youtube_pipe'), // both pipes already in CODING_TOOL_SCHEMA
     ...INTEGRATION_TOOL_SCHEMA];
-  let tools = opts.role
-    ? toolsForRole(opts.role, allSchemas)
+  let tools = roleDef
+    ? allSchemas.filter(t => roleDef.tools.includes(t.function.name))
     : profile.kind === 'coding'
       ? [...allSchemas.filter(t => !CODING_EXCLUDED_TOOLS.has(t.function.name)), ...delegateToolSchemas(), LOAD_TOOL_GROUP_SCHEMA]
       : [...allSchemas.filter(t => CHAT_ORCH_TOOLS.has(t.function.name)),
@@ -2384,9 +2409,12 @@ async function agentLoop(
   const prepareDelegation = async (
     role: string, task: string, title: string, todoId?: number, dOpts?: { model?: string; harnessReview?: boolean },
   ): Promise<string | { execute: (env?: WorkerEnv) => Promise<string> }> => {
-    if (!isCodingRole(role)) return `Unknown role "${role}".`;
-    if (profile.kind !== 'coding' && !['web_researcher', 'cross_checker'].includes(role)) {
-      return `Role "${role}" is not available in chat mode. Available: web_researcher (external facts + bulk ingestion via web_pipe/youtube_pipe), cross_checker.`;
+    // ENG-8: the definition is captured HERE and travels with the worker.
+    const def = workerRole(role);
+    if (!def) return `Unknown role "${role}".`;
+    if (profile.kind !== 'coding' && !def.permissions.chatLane) {
+      const customChatRoles = activeRoleRegistry().roles.filter(r => r.source === 'custom' && r.permissions.chatLane).map(r => `, ${r.name}`).join('');
+      return `Role "${role}" is not available in chat mode. Available: web_researcher (external facts + bulk ingestion via web_pipe/youtube_pipe), cross_checker${customChatRoles}.`;
     }
     if (delegationCount >= profile.maxDelegations) return `Delegation budget reached (${profile.maxDelegations} workers this run). Finish with what the workers have produced or do the remaining work directly.`;
     // File-artifact brief vs read-only role (ticket 68a36304): refuse
@@ -2431,7 +2459,7 @@ async function agentLoop(
     // Explorer unset = the lane's own model). An explicit model on the
     // delegate call wins; a seat this instance cannot serve degrades to
     // the tier rule with a log line — never a refusal for a default.
-    const seatKey = !dOpts?.model ? WORKER_ROLE_SEATS[role] : undefined;
+    const seatKey = !dOpts?.model ? seatKeyOf(def) : undefined;
     let seatModel = seatKey ? await resolveRoleModelForRun(seatKey, '') : '';
     if (seatModel && seatModel !== ruleModel) {
       const seatProblem = await seatUnservableReason(seatModel, input.userId);
@@ -2454,20 +2482,20 @@ async function agentLoop(
     // orchestrator up front, naming the seat and the fix; never dispatch.
     const workerSeatProblem = await seatUnservableReason(workerModel, input.userId);
     if (workerSeatProblem) {
-      return `Cannot run the ${ROLES[role].label} worker on this instance: ${workerSeatProblem}. Do the work yourself, or ask an admin to assign the ${ROLES[role].helperTier || dOpts?.model === 'helper' ? 'Helper seat' : 'coding model'} a servable model (Account → Admin → Endpoints → Model roles).`;
+      return `Cannot run the ${def.label} worker on this instance: ${workerSeatProblem}. Do the work yourself, or ask an admin to assign the ${isHelperTier(def) || dOpts?.model === 'helper' ? 'Helper seat' : 'coding model'} a servable model (Account → Admin → Endpoints → Model roles).`;
     }
     return {
       execute: async (env?: WorkerEnv): Promise<string> => {
         const dEmit = env ? (ev: string, data: any) => env.emitRaw((opts.eventPrefix || '') + ev, data) : emit;
         const workerEnvInput = env ? { isCancelled: env.isCancelled, emit: env.emitRaw, usage: env.usage } : {};
         dEmit('subagent_start', { title, role, model: workerModel, ...(routedBySeat ? { seat: seatKey } : {}), ...(env ? { background: true, handle: env.handle } : {}) });
-        const workerOpts = { maxSteps: ROLES[role].maxSteps, allowSubagents: false, eventPrefix: 'subagent:' as const, role, agentLabel: title || ROLES[role].label, resultEnvelope: true };
+        const workerOpts = { maxSteps: def.maxSteps, allowSubagents: false, eventPrefix: 'subagent:' as const, role, roleDef: def, agentLabel: title || def.label, resultEnvelope: true };
         // Helper-SEAT semantics travel with the worker: a helper-tier role (or
         // an explicit model:'helper') runs the Helper model in its FAST shape —
         // on a DeepSeek built-in that means thinking off, no reasoning_effort
         // (V4.1 Flash thinks by default; mechanical work must stay cheap). An
         // explicit concrete model id or 'premium' keeps the model's own shape.
-        const fastSeat = dOpts?.model === 'helper' || (!dOpts?.model && !!ROLES[role].helperTier);
+        const fastSeat = dOpts?.model === 'helper' || (!dOpts?.model && isHelperTier(def));
         let sub = await agentLoop(
           // machineTriggered stripped like the guard config: the zero-tool
           // gate is top-level-only anyway, but a worker must never inherit
@@ -2884,10 +2912,10 @@ async function agentLoop(
       : {}),
     // Workers are locked to their role's tool policy at execution time; the
     // orchestrator (no role) gets undefined = every tool.
-    allowedTools: opts.role
+    allowedTools: roleDef
       ? new Set(input.noWebTools
-          ? ROLE_TOOLS[opts.role].filter(n => !['search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe'].includes(n))
-          : ROLE_TOOLS[opts.role])
+          ? roleDef.tools.filter(n => !['search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe'].includes(n))
+          : roleDef.tools)
       : undefined,
     // Run-plane identity for file_feedback context (chat pipeline vs coding
     // harness; the worker role for subagents).
@@ -3011,7 +3039,7 @@ async function agentLoop(
   // Items are stored LIVE as each tool result arrives (fire-and-forget; settled
   // before the worker returns) — mid-flight searchability, same write volume as
   // the old end-of-worker flush.
-  const doOffload = !!opts.role && OFFLOAD_ROLES.has(opts.role);
+  const doOffload = roleDef?.offloadToMemory === true;
   const offloadPending: Promise<number>[] = [];
 
   // GOAL/LOOP harness state (top-level agent only; subagents stay bounded + simple).
@@ -8585,7 +8613,9 @@ export function computeTransientWaitMs(opts: {
  * One-Digby Phase 2: run a single WORKER directly (the chat runner's harness-
  * driven cross-check pre-step — deterministic, not model-reasoned).
  */
-export async function runChatWorker(input: AgentRunInput, role: CodingRole): Promise<AgentRunResult> {
+export async function runChatWorker(input: AgentRunInput, role: WorkerRole): Promise<AgentRunResult> {
+  const roleDef = workerRole(role);
+  if (!roleDef) throw new Error(`Unknown worker role "${role}"`);
   // WI-D: a shared turn ledger (chat-agent) is held for this loop's whole
   // lifetime — the ledger settles (ONE run_spend for the turn) only after the
   // last participant releases, so a checker that outlives the lead still lands.
@@ -8597,7 +8627,7 @@ export async function runChatWorker(input: AgentRunInput, role: CodingRole): Pro
     // Profile maxSteps (when given) OVERRIDES the role default — the L2 drafter
     // scoping (maxSteps 1) was silently ignored here for days: the role's 6
     // rounds ran instead, which is why checkers kept deadline-racing.
-    return await agentLoop(input, { maxSteps: input.profile?.maxSteps ?? ROLES[role].maxSteps, allowSubagents: false, eventPrefix: 'subagent:', role, usageRole: input.usageRole });
+    return await agentLoop(input, { maxSteps: input.profile?.maxSteps ?? roleDef.maxSteps, allowSubagents: false, eventPrefix: 'subagent:', role, roleDef, usageRole: input.usageRole });
   } finally {
     ledger?.release();
   }
@@ -8632,6 +8662,10 @@ export async function runCodingAgent(input: AgentRunInput): Promise<AgentRunResu
     // a completed run leaves no resume checkpoint for lost_on_resume to see).
     // Fire-and-forget, session-scoped; the nightly reconcile sweeps globally.
     void sweepOrphanedBackgroundWorkerTasks({ parentChatId: input.sessionId });
+    // ENG-8: apply the instance's worker-role overrides (admin store, 30 s
+    // cache, fail-open to the last known set / the built-ins) before the run
+    // builds its delegate schema and roster.
+    await refreshCodingRolesForRun();
     return await agentLoop(input, { maxSteps: profile.maxSteps, allowSubagents: true, bgHolder, asyncHolder });
   } finally {
     // Ticket 9ecabc73: order matters — close the async-tool registry FIRST so a

@@ -97,6 +97,7 @@ import {
 import { CHAT_ORCH_TOOLS, WEB_TOOL_NAMES } from './agent';
 import { CODING_TOOL_SCHEMA } from './tools';
 import { ROLE_TOOLS } from './roles';
+import { WORKER_TOOL_CAPABILITIES } from './roles/role-schema';
 import { TOOL_DEFINITIONS } from '../tool-executor';
 import * as google from '../google/google-mcp';
 import * as slack from '../slack/slack-mcp';
@@ -191,6 +192,18 @@ describe('ROLE_TOOLS ↔ schema sync (review NB1 — silent-drop guard)', () => 
       for (const n of names) if (!registered.has(n)) missing.push(`${role}:${n}`);
     }
     expect(missing).toEqual([]);
+  });
+
+  // ENG-8: an admin-defined role may name any tool in the worker catalog
+  // (roles/role-schema.ts) — every one of them must be a real schema too, or a
+  // custom role's grant would silently vanish from its advertised tool set.
+  it('every worker-grantable catalog tool resolves to a registered schema entry', () => {
+    const registered = new Set([
+      ...CODING_TOOL_SCHEMA.map(t => t.function.name),
+      ...TOOL_DEFINITIONS.map(t => t.function.name),
+      ...INTEGRATION_TOOL_NAMES,
+    ]);
+    expect([...WORKER_TOOL_CAPABILITIES.keys()].filter(n => !registered.has(n))).toEqual([]);
   });
 });
 

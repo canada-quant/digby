@@ -24,6 +24,7 @@ import { ModelRolesSection } from './ModelRolesSection';
 import { CloudLinkSection } from './CloudLinkSection';
 // Supervisor OFF switch (owner 2026-09-26): the Settings section's "Supervisors" panel.
 import { SupervisorsSection } from './SupervisorsSection';
+import { CodingRolesSection } from './CodingRolesSection';
 import { WebSearchSection } from './WebSearchSection';
 import { SetupSection } from './SetupSection';
 import { DebugModeSection } from './DebugModeSection';
@@ -1102,6 +1103,9 @@ export function AdminTab() {
 
           {/* Depth policy — the always-Auto switch patience_auto_only (audit 2026-09-26) */}
           <PatienceAutoOnlySection />
+
+          {/* Worker roles — the coding agent's delegated worker definitions: overrides + custom roles (ENG-8) */}
+          <CodingRolesSection />
 
           {/* Deep Research Daily Limit */}
           <div className="rounded-lg border bg-card p-5 space-y-4">

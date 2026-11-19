@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T13:31:42.954Z",
+  "generatedAt": "2026-11-19T13:42:13.621Z",
   "docs": [
     {
       "slug": "self-host",
@@ -873,6 +873,11 @@
           "depth": 3,
           "text": "Users (Admin only)",
           "id": "users-admin-only"
+        },
+        {
+          "depth": 3,
+          "text": "Worker roles (Admin only)",
+          "id": "worker-roles-admin-only"
         },
         {
           "depth": 3,

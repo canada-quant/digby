@@ -289,12 +289,13 @@ describe('log-signal 2c04a365 — [Independent review] worker on the flapping ll
 
   it('the [Independent review] label is the DELEGATE TITLE, not a distinct emit site — the same agent.ts line the 1ece90ad pin replays', () => {
     // Static shape pin (the e194233a precedent): the label rides agentLoop's
-    // workerOpts (title || ROLES label), and the emitting warn is the SAME
+    // workerOpts (title || the role definition's label — ENG-8: the definition
+    // captured at dispatch, was ROLES[role].label), and the emitting warn is the SAME
     // 'rejected the turn' line at agent.ts (3843 in the 1ece90ad pin) — one
     // gateway, one failover lane, two seat specs / labels.
     const fs = require('fs') as typeof import('fs');
     const src = fs.readFileSync(require('path').join(__dirname, 'agent.ts'), 'utf8');
-    const workerOptsAt = src.indexOf("agentLabel: title || ROLES[role].label");
+    const workerOptsAt = src.indexOf("agentLabel: title || def.label");
     expect(workerOptsAt).toBeGreaterThan(-1);
     const warnAt = src.indexOf(') rejected the turn (${leadHttp})');
     expect(warnAt).toBeGreaterThan(-1);
