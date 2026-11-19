@@ -580,7 +580,9 @@ works normally.
 > not** — the operation reports ``accessTokensCutOff: false`` rather than
 > claiming success. That honesty is the correct behaviour, so do not treat it
 > as a failure: the admin UI shows the partial result, and a device holding a
-> live token keeps working until it expires (prod `JWT_EXPIRES_IN` is 7d).
+> live token keeps working until it expires (15 min: `JWT_EXPIRES_IN=15m` in
+> every shipped compose file — it was `7d` until 2026-11-17, which meant a
+> leaked access cookie outlived logout by a week).
 > **Tell the customer that plainly.** The remedy is to **re-run the
 > deactivation once Redis is healthy** — see the idempotent re-revoke above;
 > the frozen provenance is left alone and the revocation is re-applied.
