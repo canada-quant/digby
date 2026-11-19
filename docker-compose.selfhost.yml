@@ -287,6 +287,12 @@ services:
       - IMAGE_CUSTOM_TIMEOUT_MS=${IMAGE_CUSTOM_TIMEOUT_MS:-}
       - IMAGE_PROBE_TIMEOUT_MS=${IMAGE_PROBE_TIMEOUT_MS:-}
       - IMAGE_PROBE_TIMEOUT_DISABLED=${IMAGE_PROBE_TIMEOUT_DISABLED:-}
+      # Context budget & machine-run history (audit 2026-11-10 Phase 3): chat
+      # runs size their compaction budget to the seat's real window (the switch
+      # restores the fixed 80k/100k budgets); machine wakes load the last
+      # MACHINE_HISTORY_TURNS wake/report pairs (default 6, clamped 2..24).
+      - CHAT_CONTEXT_MODEL_SIZED_DISABLED=${CHAT_CONTEXT_MODEL_SIZED_DISABLED:-}
+      - MACHINE_HISTORY_TURNS=${MACHINE_HISTORY_TURNS:-}
       # Video generation (2026-11-16): the same knobs for the Video generator
       # seat. Every video provider is ASYNC — a render takes minutes — so the
       # custom-leg timeout and the probe budget are the two an operator
@@ -610,6 +616,11 @@ services:
       - IMAGE_CUSTOM_TIMEOUT_MS=${IMAGE_CUSTOM_TIMEOUT_MS:-}
       - IMAGE_PROBE_TIMEOUT_MS=${IMAGE_PROBE_TIMEOUT_MS:-}
       - IMAGE_PROBE_TIMEOUT_DISABLED=${IMAGE_PROBE_TIMEOUT_DISABLED:-}
+      # Context budget & machine-run history — same two knobs as the backend
+      # service above; the WORKER executes the chat/coding turns where the
+      # budget and the machine history window are actually read.
+      - CHAT_CONTEXT_MODEL_SIZED_DISABLED=${CHAT_CONTEXT_MODEL_SIZED_DISABLED:-}
+      - MACHINE_HISTORY_TURNS=${MACHINE_HISTORY_TURNS:-}
       # Video generation (2026-11-16): same four as the backend service above.
       - VIDEO_CUSTOM_TIMEOUT_MS=${VIDEO_CUSTOM_TIMEOUT_MS:-}
       - VIDEO_PROBE_TIMEOUT_MS=${VIDEO_PROBE_TIMEOUT_MS:-}
@@ -797,6 +808,11 @@ services:
         - DIGBY_BRAND_SPINNER=${DIGBY_BRAND_SPINNER:-}
         - DIGBY_BRAND_SPINNER_STATIC=${DIGBY_BRAND_SPINNER_STATIC:-}
         - DIGBY_BRAND_FAVICON_16=${DIGBY_BRAND_FAVICON_16:-}
+        # Client-identity trust depth for the /api proxy (lib/proxy-headers.ts):
+        # how many proxies APPEND to X-Forwarded-For in front of the frontend
+        # container. 1 (default) = Caddy alone. Set 2 for a CDN in front of
+        # Caddy. Invalid values fall back to 1; 0 disables IP forwarding.
+        - DIGBY_TRUSTED_PROXY_HOPS=${DIGBY_TRUSTED_PROXY_HOPS:-}
         - DIGBY_BRAND_FAVICON_32=${DIGBY_BRAND_FAVICON_32:-}
         - DIGBY_BRAND_ICON_192=${DIGBY_BRAND_ICON_192:-}
         - DIGBY_BRAND_ICON_512=${DIGBY_BRAND_ICON_512:-}
