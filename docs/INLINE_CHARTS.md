@@ -132,5 +132,8 @@ Every chart carries three things besides the picture:
   (Account → the chat's canvas panel): `[CANVAS:type=…]` blocks. Charts are for
   the answer itself; canvases are for artifacts you keep. Both render in the
   same chat and neither replaces the other.
-- **Downloadable files** (md/docx/pdf/csv/xlsx) are a different route —
-  ask for "a file I can download".
+- **Downloadable files** (md/docx/pdf/csv/xlsx, and **slide decks** as
+  PowerPoint .pptx) are a different route — ask for "a file I can download",
+  or for "slides" / "a deck" / "a presentation" (numbers you want on a slide
+  go in as a table slide). See
+  [Generated files](api-reference.md#generated-files) for what a deck holds.

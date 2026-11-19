@@ -1029,6 +1029,27 @@ export const filesApi = {
     return `${apiBase}/crossmodel/generated-files/${id}/inline`;
   },
 
+  /**
+   * Extracted TEXT of a generated document for the in-panel preview modal
+   * (CHAT-12) — the generated-file twin of chatFilesApi.previewText: a deck
+   * comes back slide by slide (with speaker notes), docx/xlsx read back from
+   * the file, text formats as stored. A TEXT route, never bytes. Raw fetch +
+   * Bearer like the other byte-adjacent routes.
+   */
+  previewGeneratedText: async (id: string): Promise<{ text: string; truncated: boolean }> => {
+    const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api';
+    const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
+    const res = await fetch(`${apiBase}/crossmodel/generated-files/${id}/preview-text`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw { response: { data: err } };
+    }
+    const body = await res.json();
+    return body.data || { text: '', truncated: false };
+  },
+
   /** Download an agent-generated file (raw fetch + Bearer, same pattern as uploadToProject) */
   downloadGenerated: async (id: string, filename: string): Promise<void> => {
     const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api';

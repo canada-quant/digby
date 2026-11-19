@@ -485,6 +485,48 @@ Canvas types: `document`, `code`, `html`, `mermaid`, `table`
 
 ---
 
+### Generated files
+
+Files Digby makes for you in a chat — documents, spreadsheets, slide decks,
+images and videos — are saved to your Files page and to the chat's Files panel,
+and appear in the answer as a download card.
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | `/crossmodel/generated-files` | Required | List your generated files (metadata only; `?chatId=` filters to one chat) |
+| GET | `/crossmodel/generated-files/:id/download` | Required | Download the file |
+| GET | `/crossmodel/generated-files/:id/inline` | Required | Image / video bytes inline (415 for anything else) |
+| GET | `/crossmodel/generated-files/:id/preview-text` | Required | The file's text for the in-app preview: a deck slide by slide with its speaker notes, Word and Excel files read back from the file, text formats as saved (415 for images and videos) |
+| DELETE | `/crossmodel/generated-files/:id` | Required | Delete a generated file |
+
+**Formats:** `txt`, `md`, `csv`, `json`, `xlsx`, `docx`, `pdf` and `pptx`.
+
+#### Slide decks (.pptx)
+
+Ask for slides, a deck, a presentation or a pitch and Digby outlines the
+storyline first, then builds a standard PowerPoint file (`.pptx`, Office Open
+XML) for any presentation app that opens PowerPoint files.
+
+- **Layouts:** title, bullets, two-column, image, quote, section and table.
+  Slides use real slide layouts and placeholders, so the deck stays editable.
+- **Speaker notes** on any slide — the talk track lives there, not on the slide.
+- **Look:** 16:9, a clean brand-neutral theme (`light` by default, or `dark`,
+  `ocean`, `forest`), readable type and consistent margins.
+- **Images** come only from files already in Digby — an image Digby generated
+  or one you uploaded (PNG or JPEG, up to 5 MB each, 20 per deck). Digby never
+  downloads an image from a web address to put it in a deck.
+- **Limits:** up to 60 slides, 12 bullets a slide, tables up to 8 columns × 15
+  rows. A request over a limit is turned down with the reason, never silently cut.
+- **Preview:** the Files panel's Preview shows the deck slide by slide with its
+  speaker notes — read back from the file itself.
+- **Private by design:** the deck is built entirely on your Digby server — no
+  outside service sees its contents, and it works on an air-gapped install.
+
+To change a deck, ask for the change; Digby rebuilds it in place (same file,
+same link).
+
+---
+
 ### Sharing
 
 | Method | Path | Auth | Description |

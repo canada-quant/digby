@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T21:13:58.954Z",
+  "generatedAt": "2026-11-19T21:21:13.323Z",
   "docs": [
     {
       "slug": "self-host",
@@ -858,6 +858,11 @@
           "depth": 3,
           "text": "Canvas",
           "id": "canvas"
+        },
+        {
+          "depth": 3,
+          "text": "Generated files",
+          "id": "generated-files"
         },
         {
           "depth": 3,

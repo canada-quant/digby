@@ -9,7 +9,8 @@
  *
  * `data` (the base64 payload) is NEVER returned by the list endpoint and never
  * logged — only decoded on the byte paths (download + the image-only inline
- * route generate_image parts render from, 2026-09-24).
+ * route generate_image parts render from, 2026-09-24) and on the preview-text
+ * route (CHAT-12), which returns extracted TEXT, never bytes.
  */
 
 import { Response } from 'express';
@@ -17,6 +18,7 @@ import { AuthRequest } from '../../middleware/auth';
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
 import { mimeEssence } from './chat-files.controller';
+import { extractPptxTextFromBuffer } from './pptx-extract';
 
 // ── List the caller's generated files (metadata only — never the payload) ────
 
@@ -215,6 +217,70 @@ export async function inlineGeneratedFile(req: AuthRequest, res: Response) {
   return serveGeneratedFile(req, res, 'inline');
 }
 
+// ── Preview text (the Files panel's in-panel preview modal) ──────────────────
+
+/** Char cap on the preview-text response — the same 50K the chat-files twin applies. */
+export const GENERATED_PREVIEW_MAX_CHARS = 50_000;
+
+const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+/**
+ * GET /api/crossmodel/generated-files/:id/preview-text (CHAT-12)
+ *
+ * Extracted TEXT for the preview modal — the generated-file twin of
+ * chat-files' previewTextChatFile, so a generated document previews in the
+ * same overlay an upload does. Owner only; not-found and not-owned are the
+ * same 404. Images and videos 415 (they preview from the inline byte route).
+ *
+ * The OOXML formats are read back from the STORED BYTES with the same local
+ * extractors uploads use — a deck through the CHAT-8 pptx extractor (slide by
+ * slide, speaker notes attached), docx through mammoth, xlsx through exceljs —
+ * so the preview shows what the file holds. Everything else (txt, md, csv,
+ * json, pdf) returns the row's stored text rendering: for a generated PDF that
+ * is exactly the text it was drawn from, and it keeps this route free of the
+ * vision-OCR path an uploaded PDF may take. All of it is local — no model, no
+ * network. Response: { success, data: { text, truncated } }.
+ *
+ * This is a TEXT route, not a byte re-serve: the inline route's media-only
+ * allowlist (no CSP sandbox here) is untouched.
+ */
+export async function previewTextGeneratedFile(req: AuthRequest, res: Response) {
+  try {
+    const file = await prisma.generatedFile.findUnique({ where: { id: String(req.params.id || '') } });
+    if (!file || file.userId !== req.user!.id) {
+      return res.status(404).json({ error: 'File not found' });
+    }
+    if (isInlineMediaMime(file.mimeType)) {
+      return res.status(415).json({ error: 'Images and videos preview from the inline route, not as text.' });
+    }
+    const m = mimeEssence(file.mimeType || '');
+    let text: string;
+    if (m === PPTX_MIME) {
+      try {
+        text = extractPptxTextFromBuffer(Buffer.from(file.data, 'base64'));
+      } catch (e: any) {
+        logger.warn(`previewTextGeneratedFile: pptx read-back failed for ${file.id}: ${e?.message ?? e}`);
+        text = file.textContent || '[PPTX text extraction failed]';
+      }
+    } else if (m === DOCX_MIME || m === XLSX_MIME) {
+      // Dynamic import: text-extract's module graph (pdf-extract → the seat
+      // call chain) loads only when an office preview is actually asked for.
+      const tx = await import('./text-extract');
+      const buf = Buffer.from(file.data, 'base64');
+      text = m === DOCX_MIME ? await tx.extractDocxText(buf) : await tx.extractXlsxText(buf);
+    } else {
+      text = file.textContent || '';
+    }
+    const truncated = text.length > GENERATED_PREVIEW_MAX_CHARS;
+    return res.json({ success: true, data: { text: truncated ? text.slice(0, GENERATED_PREVIEW_MAX_CHARS) : text, truncated } });
+  } catch (err: any) {
+    logger.error(`previewTextGeneratedFile error: ${err?.message ?? err}`);
+    return res.status(500).json({ error: 'Failed to extract preview text' });
+  }
+}
+
 // ── Delete one file ───────────────────────────────────────────────────────────
 
 export async function deleteGeneratedFile(req: AuthRequest, res: Response) {
@@ -235,5 +301,6 @@ export default {
   listGeneratedFiles,
   downloadGeneratedFile,
   inlineGeneratedFile,
+  previewTextGeneratedFile,
   deleteGeneratedFile,
 };

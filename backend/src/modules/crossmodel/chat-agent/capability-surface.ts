@@ -59,6 +59,8 @@ const USER_NATIVE_NOUNS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
   [/\b(?:image|images|picture|pictures|pic|pics|photo|photos|photograph|illustration|artwork|art|drawing|render|renders|draw|drawn)\b/i, ['image']],
   [/\b(?:doc|docs|document|documents|pdf|pdfs|docx|word|report|write-?up|file|files)\b/i, ['document', 'file', 'pdf']],
   [/\b(?:spreadsheet|spreadsheets|sheet|sheets|excel|xlsx|csv|table)\b/i, ['sheet', 'csv', 'document']],
+  // CHAT-12: "I can't make slides" is false while create_document (pptx) is offered.
+  [/\b(?:slide|slides|deck|decks|presentation|presentations|powerpoint|pptx)\b/i, ['document']],
   [/\b(?:mail|mails|email|emails|inbox)\b/i, ['email', 'gmail']],
   [/\b(?:calendar|meeting|meetings|event|events|appointment)\b/i, ['calendar', 'event']],
   [/\b(?:web|search|google|bing|look ?up|browse|browsing)\b/i, ['search', 'web', 'browser', 'scrape']],

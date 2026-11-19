@@ -64,8 +64,9 @@ describe('ChatFilesSectionView — ready with rows', () => {
   });
 
   it('regression: pdf + png rows still get Preview, zip stays Download-only', () => {
-    // pdf + png previewable, zip is not → exactly 2 Preview buttons.
-    expect(html.match(/Preview/g) || []).toHaveLength(2);
+    // pdf + png uploads previewable, zip is not; the generated xlsx previews as
+    // text since CHAT-12 (generated /preview-text) → exactly 3 Preview buttons.
+    expect(html.match(/Preview/g) || []).toHaveLength(3);
     // 3 uploads + 1 generated → 4 Download buttons.
     expect(html.match(/Download file/g) || []).toHaveLength(4);
   });
@@ -163,11 +164,48 @@ describe('ChatFilesSectionView — generated IMAGE rows (generate_image, 2026-09
     expect(html.match(/Preview/g) || []).toHaveLength(1);
   });
 
-  it('document rows (xlsx) keep the type icon and get NO Preview (regression)', () => {
+  it('document rows (xlsx) keep the type icon — never an image thumbnail — and preview as TEXT (CHAT-12)', () => {
+    // Before CHAT-12 a generated document had no preview route at all; the
+    // regression this pins is unchanged: a document row never takes the image
+    // (inline byte) path — its Preview opens the text modal instead.
     const html = render({ uploads: [], generated: GENERATED, status: 'ready' });
     expect(html).not.toContain('data-authed-file-image');
-    expect(html.match(/Preview/g) || []).toHaveLength(0);
+    expect(html).toContain('lucide-file-spreadsheet');
+    expect(html.match(/Preview/g) || []).toHaveLength(1);
     expect(html.match(/Download file/g) || []).toHaveLength(1);
+  });
+
+  it('a generated DECK row: the presentation icon, the pptx badge, Preview + Download (CHAT-12)', () => {
+    const DECK: GeneratedFileMeta = {
+      id: 'g-deck', filename: 'q3-review.pptx', format: 'pptx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      size: 42 * 1024, createdAt: twoDaysAgo, chatId: 'chat-1',
+    };
+    const html = render({ uploads: [], generated: [DECK], status: 'ready' });
+    expect(html).toContain('lucide-presentation');
+    expect(html).toContain('text-warn');
+    expect(html).toContain('>pptx<');
+    expect(html).not.toContain('data-authed-file-image');
+    expect(html.match(/Preview/g) || []).toHaveLength(1);
+    expect(html.match(/Download file/g) || []).toHaveLength(1);
+    // The modal mounts only after the click — never in static markup.
+    expect(html).not.toContain('role="dialog"');
+  });
+
+  it('a generated PDF stays download-only (the generated inline route is media-only)', () => {
+    const PDF: GeneratedFileMeta = { ...GENERATED[0], id: 'g-pdf', filename: 'r.pdf', format: 'pdf', mimeType: 'application/pdf' };
+    const html = render({ uploads: [], generated: [PDF], status: 'ready' });
+    expect(html.match(/Preview/g) || []).toHaveLength(0);
+  });
+
+  it('an uploaded deck gets the presentation icon too', () => {
+    const html = render({
+      uploads: [{ id: 'u-deck', filename: 'board.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', sizeBytes: 1024, createdAt: twoDaysAgo, uploadId: null }],
+      generated: [],
+      status: 'ready',
+    });
+    expect(html).toContain('lucide-presentation');
+    expect(html.match(/Preview/g) || []).toHaveLength(1);
   });
 
   it('the empty state mentions images', () => {

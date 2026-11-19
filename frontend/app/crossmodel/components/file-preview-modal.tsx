@@ -23,13 +23,19 @@
  * Nothing here widens the backend /inline byte allowlist — docx/xlsx never
  * leave the server as bytes, only as extracted text (the stored-XSS guard,
  * B1, stays exactly as it was).
+ *
+ * CHAT-12: the modal also previews GENERATED documents (`source="generated"`)
+ * through the generated-files /preview-text route — text kinds only (decks,
+ * docx/xlsx, text formats; images/videos keep their own lightbox/player, a
+ * generated PDF stays download-only). A deck renders slide by slide with its
+ * speaker notes (parseDeckPreview over the CHAT-8 extractor's text).
  */
 
 import { useEffect, useRef, useState } from 'react';
 import { Download, ExternalLink, Loader2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
-import { chatFilesApi, type ChatFileMeta } from '@/lib/api/crossmodel';
+import { chatFilesApi, filesApi } from '@/lib/api/crossmodel';
 import { AuthedFileImage, fetchChatFileBlob, isBlobRenderableImage } from '@/components/ui/custom/prompt/file-link-card';
 import { isBackdropSelfClick, lightboxKeyCloses } from '@/components/ui/custom/prompt/image-lightbox';
 
@@ -70,6 +76,48 @@ export function previewKindForMime(mimeType: string): PreviewKind | null {
 }
 
 /**
+ * Preview kind for a GENERATED file (CHAT-12) — text only. Decks, docx/xlsx and
+ * the text formats ride the generated /preview-text route; images and videos
+ * keep their own lightbox / player in the callers, and a generated PDF has no
+ * inline byte route (that route is media-only), so it stays download-only.
+ */
+export function generatedPreviewKindForMime(mimeType: string): PreviewKind | null {
+  return previewKindForMime(mimeType) === 'text' ? 'text' : null;
+}
+
+/** Is this a slide deck (.pptx)? Its preview text is slide by slide. */
+export function isDeckMime(mimeType: string): boolean {
+  return essence(mimeType) === PPTX_MIME;
+}
+
+export interface DeckPreviewSlide {
+  n: number;
+  /** The slide's text lines in reading order (title first when it has one). */
+  lines: string[];
+  notes: string | null;
+}
+
+/**
+ * Split the CHAT-8 extractor's deck text ("Slide N\n…lines…\nNotes: …",
+ * blocks separated by a blank line) into slides. Null when the text is not in
+ * that shape (an extraction-failure note, an empty deck) — the caller then
+ * shows the plain text. Pure; unit-tested directly.
+ */
+export function parseDeckPreview(text: string): DeckPreviewSlide[] | null {
+  const blocks = (text || '').split(/\n\n(?=Slide \d+(?:\n|$))/);
+  const slides: DeckPreviewSlide[] = [];
+  for (const block of blocks) {
+    const m = /^Slide (\d+)(?:\n([\s\S]*))?$/.exec(block);
+    if (!m) return null;
+    const lines = (m[2] ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+    const last = lines[lines.length - 1];
+    const notes = last?.startsWith('Notes: ') ? (lines.pop() as string).slice('Notes: '.length) : null;
+    slides.push({ n: Number(m[1]), lines, notes });
+  }
+  return slides.length ? slides : null;
+}
+
+/**
  * May "Open in new tab" ride the inline BYTE route for this mime? (The old
  * preview path — kept as a secondary action.) Byte-inline-safe minus the
  * scripting-capable essences (html/svg — the B1 sandbox does NOT propagate to
@@ -88,17 +136,31 @@ type TextState =
   | { status: 'ready'; text: string; truncated: boolean }
   | { status: 'error' };
 
+/** Which store the previewed file lives in: a chat upload (default) or a generated file (CHAT-12). */
+export type PreviewSource = 'upload' | 'generated';
+
+/** What the modal needs from either store's row (ChatFileMeta and GeneratedFileMeta both fit). */
+export interface PreviewableFile {
+  id: string;
+  filename: string;
+  mimeType: string;
+}
+
 export function FilePreviewModal({
   file,
+  source = 'upload',
   onClose,
 }: {
-  file: ChatFileMeta;
+  file: PreviewableFile;
+  source?: PreviewSource;
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  const kind = previewKindForMime(file.mimeType);
+  const generated = source === 'generated';
+  const kind = generated ? generatedPreviewKindForMime(file.mimeType) : previewKindForMime(file.mimeType);
+  const deck = isDeckMime(file.mimeType);
 
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState(false);
@@ -139,19 +201,21 @@ export function FilePreviewModal({
     return () => { cancelled = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [kind, file.id]);
 
-  // text/docx/xlsx → extracted text from the preview-text route.
+  // text/docx/xlsx/pptx → extracted text from the preview-text route (the
+  // upload's, or the generated file's — CHAT-12).
   useEffect(() => {
     if (kind !== 'text') return;
     let cancelled = false;
-    chatFilesApi.previewText(file.id)
+    (generated ? filesApi.previewGeneratedText(file.id) : chatFilesApi.previewText(file.id))
       .then((d) => { if (!cancelled) setTextState({ status: 'ready', text: d.text, truncated: d.truncated }); })
       .catch(() => { if (!cancelled) setTextState({ status: 'error' }); });
     return () => { cancelled = true; };
-  }, [kind, file.id]);
+  }, [kind, file.id, generated]);
 
   async function handleDownload() {
     try {
-      await chatFilesApi.download(file.id, file.filename);
+      if (generated) await filesApi.downloadGenerated(file.id, file.filename);
+      else await chatFilesApi.download(file.id, file.filename);
     } catch {
       toast.error('Failed to download file');
     }
@@ -183,7 +247,7 @@ export function FilePreviewModal({
           <span className="flex-1 min-w-0 truncate text-sm font-medium" title={file.filename}>
             {file.filename}
           </span>
-          {kind && byteInlineOpenable(file.mimeType) && (
+          {!generated && kind && byteInlineOpenable(file.mimeType) && (
             <Button variant="ghost" size="icon" className="size-8" title="Open in new tab" aria-label="Open in new tab"
               onClick={() => void handleOpenNewTab()}>
               <ExternalLink className="size-4" />
@@ -238,9 +302,7 @@ export function FilePreviewModal({
                     Showing the first 50,000 characters — download the file for the full contents.
                   </p>
                 )}
-                <pre className="whitespace-pre-wrap break-words rounded-lg bg-muted/40 p-3 text-xs font-mono text-foreground">
-                  {textState.text}
-                </pre>
+                <TextPreview text={textState.text} deck={deck} />
               </div>
             )
           )}
@@ -248,6 +310,50 @@ export function FilePreviewModal({
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * The text body: a deck slide by slide (CHAT-12) when the text parses as one,
+ * else the plain monospace block every other text preview uses.
+ */
+export function TextPreview({ text, deck }: { text: string; deck: boolean }) {
+  const slides = deck ? parseDeckPreview(text) : null;
+  if (!slides) {
+    return (
+      <pre className="whitespace-pre-wrap break-words rounded-lg bg-muted/40 p-3 text-xs font-mono text-foreground">
+        {text}
+      </pre>
+    );
+  }
+  return (
+    <ol className="space-y-3" aria-label={`${slides.length} ${slides.length === 1 ? 'slide' : 'slides'}`} data-deck-preview>
+      {slides.map((s) => (
+        <li key={s.n} className="rounded-lg border bg-muted/40 p-3">
+          <p className="text-[11px] font-medium uppercase tracking-wide text-ink-3">Slide {s.n}</p>
+          {s.lines.length > 0 ? (
+            <>
+              <p className="mt-1 text-sm font-semibold text-foreground break-words">{s.lines[0]}</p>
+              {s.lines.length > 1 && (
+                <ul className="mt-1.5 space-y-0.5 text-sm text-ink-2">
+                  {s.lines.slice(1).map((line, i) => (
+                    <li key={i} className="break-words">{line}</li>
+                  ))}
+                </ul>
+              )}
+            </>
+          ) : (
+            <p className="mt-1 text-sm text-ink-3">No text on this slide.</p>
+          )}
+          {s.notes && (
+            <p className="mt-2 border-t pt-2 text-xs text-ink-3 break-words">
+              <span className="font-medium text-ink-2">Speaker notes: </span>
+              {s.notes}
+            </p>
+          )}
+        </li>
+      ))}
+    </ol>
   );
 }
 

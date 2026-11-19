@@ -289,6 +289,13 @@ describe('MarkdownContent — file links render as cards', () => {
     expect(html).not.toContain(`href="/api/crossmodel/generated-files/`);
   });
 
+  it('a generated DECK link renders a card with the presentation icon (CHAT-12)', () => {
+    const html = render(`[q3-review.pptx](/api/crossmodel/generated-files/${GEN_ID}/download)`);
+    expect(html).toContain('data-file-link-card="generated"');
+    expect(html).toContain('lucide-presentation');
+    expect(html).toContain('aria-label="Download q3-review.pptx"');
+  });
+
   it('a chat-file DOWNLOAD link renders a card', () => {
     const html = render(`[scan.pdf](/api/crossmodel/files/${FILE_ID}/download)`);
     expect(html).toContain('data-file-link-card="chat-file"');

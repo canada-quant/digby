@@ -57,6 +57,8 @@ import { runYoutubePipe } from './coding/youtube-pipe';
 // PURE leaf (zero imports), so no load-order risk on this hot module.
 import { isYoutubeVideoUrl, youtubeEscalationEnabled, youtubeScrapeInterceptMessage, youtubeVideoFailedLabel } from './coding/youtube-retrieval';
 import { generateDocument, fillPdfForm, listPdfFormFields } from './document-generator';
+// CHAT-12: the deck generator's PURE leaf (no imports beyond zip-writer) — deck detection, image ids + caps.
+import { isDeckRequest, deckImageIds, sniffDeckImage, DECK_LIMITS, DECK_LAYOUTS, DECK_THEMES, type DeckImage } from './deck-generator';
 import { loadAttachment } from './upload.controller';
 // Type-only: the runtime call dynamic-imports './browser-agent' (no static cycle).
 import type { BrowserAgentResult } from './browser-agent/types';
@@ -930,6 +932,80 @@ async function readChatFileRow<T>(args: {
 }
 
 /**
+ * CHAT-12 — resolve the image ids a deck outline names (slides[].image) to
+ * bytes, from Digby's OWN storage only: never a URL, never a server-side fetch.
+ * Three sources, the same ones generate_image's references use, with the same
+ * access rules and the same no-existence-leak refusals:
+ *   1. a GeneratedFile this user owns (generate_image output, list_files);
+ *   2. a durable chat upload (chat_files.id — list_chat_uploads / list_files)
+ *      the user can READ (chat read access, no uploader bypass);
+ *   3. a live 15-minute staging upload the user owns (the attachment line).
+ * Size is checked BEFORE bytes are decoded where the row records it; the
+ * bytes are then sniffed (PNG/JPEG only — what a deck embeds). Any refusal
+ * throws a model-fixable Error naming the slide image id.
+ */
+async function resolveDeckImages(userId: string, ids: string[]): Promise<Map<string, DeckImage>> {
+  if (ids.length > DECK_LIMITS.images) {
+    throw new Error(`The deck names ${ids.length} different images (max ${DECK_LIMITS.images}) — use fewer images.`);
+  }
+  const maxMb = DECK_LIMITS.imageBytes / 1024 / 1024;
+  const out = new Map<string, DeckImage>();
+  for (const id of ids) {
+    const label = `Slide image "${id}"`;
+    const accept = (bytes: Buffer, name: string, declared?: string): void => {
+      if (bytes.length > DECK_LIMITS.imageBytes) throw new Error(`${label} (${name}) is ${(bytes.length / 1024 / 1024).toFixed(1)} MB — a deck image must be ${maxMb} MB or smaller.`);
+      if (!sniffDeckImage(bytes)) throw new Error(`${label} (${name}) is not a PNG or JPEG${declared ? ` (it is ${declared})` : ''} — a deck embeds only those two; drop it from the slide or pick another image.`);
+      out.set(id, { bytes, name });
+    };
+    const generated = await prisma.generatedFile.findFirst({ where: { id, userId } });
+    if (generated) {
+      if (!String(generated.mimeType || '').toLowerCase().startsWith('image/')) {
+        throw new Error(`${label} is ${generated.filename} (a ${generated.format} file), not an image.`);
+      }
+      if (typeof generated.size === 'number' && generated.size > DECK_LIMITS.imageBytes) {
+        throw new Error(`${label} (${generated.filename}) is ${(generated.size / 1024 / 1024).toFixed(1)} MB — a deck image must be ${maxMb} MB or smaller.`);
+      }
+      accept(Buffer.from(generated.data, 'base64'), generated.filename, generated.mimeType);
+      continue;
+    }
+    const meta = await readChatFileRow<{ chatId: string; filename: string; mimeType: string; sizeBytes: number }>({
+      where: { id }, select: { chatId: true, filename: true, mimeType: true, sizeBytes: true },
+    });
+    if (meta && (await chatFileReadable(meta.chatId, userId))) {
+      if (isDefinitelyNotImageMime(meta.mimeType)) throw new Error(`${label} is ${meta.filename} (${meta.mimeType}), not an image.`);
+      if (meta.sizeBytes > DECK_LIMITS.imageBytes) throw new Error(`${label} (${meta.filename}) is ${(meta.sizeBytes / 1024 / 1024).toFixed(1)} MB — a deck image must be ${maxMb} MB or smaller.`);
+      const stored = await readChatFileRow<{ data: Uint8Array }>({ where: { id }, select: { data: true } });
+      if (stored?.data) { accept(Buffer.from(stored.data), meta.filename, meta.mimeType); continue; }
+    }
+    const rawUpload = await loadAttachment(id);
+    // An upload owned by a DIFFERENT account reads exactly like a missing one (no existence leak).
+    const upload = rawUpload && rawUpload.ownerUserId != null && rawUpload.ownerUserId !== userId ? null : rawUpload;
+    if (upload) {
+      if (upload.type !== 'image' || !upload.base64) throw new Error(`${label} is a ${upload.type} upload, not an image.`);
+      accept(Buffer.from(upload.base64, 'base64'), upload.filename || id, upload.mimeType);
+      continue;
+    }
+    throw new Error(`${label} is not one of this user's files. Use a File id from generate_image / list_files or an upload id from list_chat_uploads — images are embedded only from Digby's own stored files, never fetched from a URL.`);
+  }
+  return out;
+}
+
+/** The deck-only create/update args, normalized for generateDocument (validation lives in deck-generator). */
+async function deckArgs(userId: string, args: Record<string, any>): Promise<{ slides: unknown; subtitle?: string; theme?: string; images: Map<string, DeckImage> }> {
+  const ids = deckImageIds(args.slides);
+  return {
+    slides: args.slides,
+    subtitle: args.subtitle !== undefined && args.subtitle !== null ? String(args.subtitle) : undefined,
+    theme: args.theme !== undefined && args.theme !== null ? String(args.theme) : undefined,
+    images: ids.length ? await resolveDeckImages(userId, ids) : new Map(),
+  };
+}
+
+/** "pptx, 9 slides, 4 with speaker notes" — the format clause of a create/update result. */
+const docSummary = (doc: { format: string; deck?: { slides: number; notes: number } }) =>
+  doc.deck ? `${doc.format}, ${doc.deck.slides} slide${doc.deck.slides === 1 ? '' : 's'}${doc.deck.notes ? `, ${doc.deck.notes} with speaker notes` : ''}` : doc.format;
+
+/**
  * Resolve a DURABLE per-chat upload (chat_files.id — the id `list_chat_uploads`
  * and `list_files` hand back) as a reference image. Ticket 38c2679c: before
  * this, `referenceUploadId` resolved ONLY against the 15-minute Redis staging
@@ -1385,6 +1461,46 @@ export async function recordVideoGenerationMetric(
 
 // ── Tool Definitions (OpenAI function calling format) ──────────────────────────
 
+/**
+ * CHAT-12 — the deck args create_document / update_document take for a pptx.
+ * One schema object shared by both tools so they can never drift; the caps in
+ * the descriptions are DECK_LIMITS (deck-generator.ts), which enforces them.
+ */
+const DECK_SLIDES_SCHEMA = {
+  type: 'array',
+  // CHAT-12: the deck-writing guidance lives here (the create_document description is held to the 800-char tool-description budget).
+  description: `pptx only: the deck outline, one entry per slide (max ${DECK_LIMITS.slides}): one point per slide, a title that states it, 3–6 short bullets, the talk track in notes (speaker notes). layout: title | bullets (default) | two-column | image | quote | section | table. \`title\` (+ \`subtitle\`) adds an opening title slide; image = a Digby file id (generate_image / list_files / uploads).`,
+  items: {
+    type: 'object',
+    properties: {
+      layout: { type: 'string', enum: [...DECK_LAYOUTS] },
+      title: { type: 'string', description: 'The point of the slide, as a short sentence.' },
+      subtitle: { type: 'string', description: 'title / section slides.' },
+      bullets: { type: 'array', items: { type: 'string' }, description: `Max ${DECK_LIMITS.bullets}, short; **bold** / *italic* allowed; start with two spaces for a sub-point. two-column without columns: split in half. image: shown beside the image.` },
+      columns: {
+        type: 'array',
+        description: 'two-column: exactly two { heading, bullets }.',
+        items: { type: 'object', properties: { heading: { type: 'string' }, bullets: { type: 'array', items: { type: 'string' } } } },
+      },
+      notes: { type: 'string', description: 'Speaker notes for this slide.' },
+      image: { type: 'string', description: 'image slides: a Digby file id — a generate_image File id, a list_files File id or a chat upload id (PNG/JPEG). Never a URL.' },
+      caption: { type: 'string', description: 'image slides: caption under the image (also its alt text).' },
+      quote: { type: 'string' },
+      attribution: { type: 'string', description: 'quote slides: who said it.' },
+      table: {
+        type: 'object',
+        description: `table slides: { header, rows } — max ${DECK_LIMITS.tableCols} columns × ${DECK_LIMITS.tableRows} rows of short cells (full data belongs in an xlsx).`,
+        properties: {
+          header: { type: 'array', items: { type: 'string' } },
+          rows: { type: 'array', items: { type: 'array', items: {} } },
+        },
+      },
+    },
+  },
+};
+const DECK_SUBTITLE_SCHEMA = { type: 'string', description: 'pptx: subtitle on the opening title slide.' };
+const DECK_THEME_SCHEMA = { type: 'string', enum: [...DECK_THEMES], description: 'pptx: colour theme (default light).' };
+
 export const TOOL_DEFINITIONS = [
   {
     type: 'function' as const,
@@ -1537,12 +1653,12 @@ export const TOOL_DEFINITIONS = [
     type: 'function' as const,
     function: {
       name: 'create_document',
-      description: 'Create a downloadable FILE (txt, md, csv, json, xlsx, docx or pdf) saved to the user\'s Files page — use it whenever the user asks for a document, spreadsheet, report, letter, invoice or any artifact to keep or download, instead of pasting a long document into chat. The format follows the filename extension (or `format`). xlsx: `sheets` (array of {name, rows}) for several sheets, or CSV/tab-separated `content` for one. docx: `content` may use markdown (headings, bold/italic, code, bullet/numbered lists, pipe tables, quotes) and renders styled — use it for anything a human will read. pdf: `content` is the body (blank lines split paragraphs), `title` adds a heading. Render the returned download link EXACTLY as returned — never a file: scheme or any other URL shape.',
+      description: 'Create a downloadable FILE (txt, md, csv, json, xlsx, docx, pdf or pptx) saved to the user\'s Files page — use it when the user asks for a document, spreadsheet, report, letter, invoice, SLIDE DECK or any artifact to keep, instead of pasting it into chat. Format follows the filename extension (or `format`). xlsx: `sheets` (array of {name, rows}) or CSV/tab-separated `content`. docx: `content` may use markdown (headings, bold/italic, code, lists, pipe tables, quotes) and renders styled. pdf: `content` is the body, `title` adds a heading. pptx (slides, deck, presentation): OUTLINE FIRST, then pass it as `slides`; images from Digby file ids, never URLs. Render the returned download link EXACTLY as returned — never a file: scheme or any other URL shape.',
       parameters: {
         type: 'object',
         properties: {
           filename: { type: 'string', description: 'File name with extension, e.g. "q3-report.xlsx" or "cover-letter.docx".' },
-          format: { type: 'string', enum: ['txt', 'md', 'csv', 'json', 'xlsx', 'docx', 'pdf'], description: 'Optional explicit format — inferred from the filename extension when omitted.' },
+          format: { type: 'string', enum: ['txt', 'md', 'csv', 'json', 'xlsx', 'docx', 'pdf', 'pptx'], description: 'Optional explicit format — inferred from the filename extension when omitted.' },
           content: { type: 'string', description: 'The full document content (plain text / CSV / markdown / JSON string). For xlsx without `sheets`: one row per line, cells tab- or comma-separated.' },
           sheets: {
             type: 'array',
@@ -1556,7 +1672,10 @@ export const TOOL_DEFINITIONS = [
               required: ['name', 'rows'],
             },
           },
-          title: { type: 'string', description: 'Optional document title (docx/pdf: rendered as a heading).' },
+          title: { type: 'string', description: 'Optional document title (docx/pdf: rendered as a heading; pptx: the deck title and its opening title slide).' },
+          slides: DECK_SLIDES_SCHEMA,
+          subtitle: DECK_SUBTITLE_SCHEMA,
+          theme: DECK_THEME_SCHEMA,
           chatId: { type: 'string', description: 'Optional. Ignored when this run already belongs to a chat — the file is always filed under the chat you are working in. Only a run with no chat context may name one of the user\'s own chats here.' },
         },
         required: ['filename'],
@@ -1597,7 +1716,7 @@ export const TOOL_DEFINITIONS = [
     type: 'function' as const,
     function: {
       name: 'update_document',
-      description: 'Regenerate an existing agent-generated file with NEW content (same filename and format) — use when the user asks to change, extend, or correct a file you created earlier. Pass the full replacement content (or sheets), not a diff. The file keeps its id and its place on the user\'s Files page.',
+      description: 'Regenerate an existing agent-generated file with NEW content (same filename and format) — use when the user asks to change, extend, or correct a file you created earlier. Pass the full replacement content (or sheets, or for a pptx deck the full slides outline), not a diff — read_document shows the current text. The file keeps its id and its place on the user\'s Files page.',
       parameters: {
         type: 'object',
         properties: {
@@ -1615,7 +1734,10 @@ export const TOOL_DEFINITIONS = [
               required: ['name', 'rows'],
             },
           },
-          title: { type: 'string', description: 'Optional replacement title (docx/pdf).' },
+          title: { type: 'string', description: 'Optional replacement title (docx/pdf/pptx).' },
+          slides: DECK_SLIDES_SCHEMA,
+          subtitle: DECK_SUBTITLE_SCHEMA,
+          theme: DECK_THEME_SCHEMA,
         },
         required: ['fileId'],
       },
@@ -2313,12 +2435,15 @@ export class ToolCache {
           if (!this.userId) return DOC_SIGN_IN_MSG;
           const filename = String(args.filename || '').trim();
           if (!filename) return 'create_document needs a `filename` (with extension, e.g. "report.xlsx").';
+          const format = args.format ? String(args.format) : undefined;
           const doc = await generateDocument({
             filename,
-            format: args.format ? String(args.format) : undefined,
+            format,
             content: args.content !== undefined && args.content !== null ? String(args.content) : undefined,
             sheets: normalizeSheets(args.sheets),
             title: args.title ? String(args.title) : undefined,
+            // CHAT-12: a slide deck — the outline + images resolved from the user's own files.
+            ...(isDeckRequest(filename, format) ? await deckArgs(this.userId, args) : {}),
           });
           // M1: enforce the per-user storage quota BEFORE persisting.
           const createQuotaErr = await generatedFileQuotaError(this.userId, doc.buffer.length, { newRow: true });
@@ -2343,8 +2468,8 @@ export class ToolCache {
             data: doc.buffer.toString('base64'),
             textContent: doc.textContent,
           });
-          logger.info(`ToolExecutor: create_document ${filename} (${doc.format}, ${doc.buffer.length} bytes) → file ${record.id} user=${this.userId}`);
-          return `Created ${filename} (${doc.format}, ${doc.buffer.length} bytes). File id: ${record.id}. Saved to the user's Files page (/files) — tell them it's there.\nDownload link (render as-is): ${downloadPath(record.id)}`;
+          logger.info(`ToolExecutor: create_document ${filename} (${docSummary(doc)}, ${doc.buffer.length} bytes) → file ${record.id} user=${this.userId}`);
+          return `Created ${filename} (${docSummary(doc)}, ${doc.buffer.length} bytes). File id: ${record.id}. Saved to the user's Files page (/files) — tell them it's there${doc.deck ? ' (its Preview shows the deck slide by slide)' : ''}.\nDownload link (render as-is): ${downloadPath(record.id)}`;
         }
 
         case 'read_document': {
@@ -2465,6 +2590,7 @@ export class ToolCache {
             content: args.content !== undefined && args.content !== null ? String(args.content) : undefined,
             sheets: normalizeSheets(args.sheets),
             title: args.title ? String(args.title) : undefined,
+            ...(isDeckRequest(existing.filename, existing.format) ? await deckArgs(this.userId, args) : {}),
           });
           // M1: update replaces the row in place — byte cap only, net of the
           // bytes being replaced (the row count doesn't change).
@@ -2481,8 +2607,8 @@ export class ToolCache {
               textContent: doc.textContent,
             },
           });
-          logger.info(`ToolExecutor: update_document ${existing.filename} (${doc.format}, ${doc.buffer.length} bytes) → file ${existing.id} user=${this.userId}`);
-          return `Updated ${existing.filename} (${doc.format}, ${doc.buffer.length} bytes). File id: ${existing.id}. The change is live on the user's Files page (/files).\nDownload link (render as-is): ${downloadPath(existing.id)}`;
+          logger.info(`ToolExecutor: update_document ${existing.filename} (${docSummary(doc)}, ${doc.buffer.length} bytes) → file ${existing.id} user=${this.userId}`);
+          return `Updated ${existing.filename} (${docSummary(doc)}, ${doc.buffer.length} bytes). File id: ${existing.id}. The change is live on the user's Files page (/files).\nDownload link (render as-is): ${downloadPath(existing.id)}`;
         }
 
         case 'list_files': {
