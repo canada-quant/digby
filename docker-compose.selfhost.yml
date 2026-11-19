@@ -196,7 +196,7 @@ services:
       - REDIS_URL=redis://redis:6379
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env — openssl rand -hex 32}
       - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env — openssl rand -hex 32}
-      - JWT_EXPIRES_IN=7d
+      - JWT_EXPIRES_IN=15m
       - JWT_REFRESH_EXPIRES_IN=7d
       # Public URL of THIS instance (what browsers use). CORS allowlist.
       - SELFHOST_PUBLIC_URL=${SELFHOST_PUBLIC_URL:-http://localhost:8080}
@@ -216,7 +216,47 @@ services:
       - STT_API_KEY=${STT_API_KEY:-}
       - STT_MODEL=${STT_MODEL:-whisper-1}
       - YTDLP_PATH=${YTDLP_PATH:-yt-dlp}
-      # Model providers — set at least one in .env
+      # Model profile (roadmap SEC-2). sovereign = model traffic stays on
+      # endpoints this operator runs: the hosted vendor keys below are removed
+      # at boot, requests to hosted model APIs are refused, and unset seats run
+      # the SOVEREIGN_* models. Unset = hosted (the pre-1.1 behaviour), so an
+      # existing install upgrades unchanged; selfhost.env.example sets
+      # sovereign for new installs. Every SOVEREIGN_* knob is documented there.
+      - MODEL_PROFILE=${MODEL_PROFILE:-}
+      - SOVEREIGN_EGRESS_ALLOW_HOSTS=${SOVEREIGN_EGRESS_ALLOW_HOSTS:-}
+      - SOVEREIGN_BASE_URL=${SOVEREIGN_BASE_URL:-}
+      - SOVEREIGN_API_KEY=${SOVEREIGN_API_KEY:-}
+      - SOVEREIGN_CHAT_MODEL=${SOVEREIGN_CHAT_MODEL:-}
+      - SOVEREIGN_CHAT_VISION=${SOVEREIGN_CHAT_VISION:-}
+      - SOVEREIGN_CHAT_BASE_URL=${SOVEREIGN_CHAT_BASE_URL:-}
+      - SOVEREIGN_CHAT_API_KEY=${SOVEREIGN_CHAT_API_KEY:-}
+      - SOVEREIGN_FAST_MODEL=${SOVEREIGN_FAST_MODEL:-}
+      - SOVEREIGN_FAST_BASE_URL=${SOVEREIGN_FAST_BASE_URL:-}
+      - SOVEREIGN_FAST_API_KEY=${SOVEREIGN_FAST_API_KEY:-}
+      - SOVEREIGN_VISION_MODEL=${SOVEREIGN_VISION_MODEL:-}
+      - SOVEREIGN_VISION_BASE_URL=${SOVEREIGN_VISION_BASE_URL:-}
+      - SOVEREIGN_VISION_API_KEY=${SOVEREIGN_VISION_API_KEY:-}
+      - SOVEREIGN_EMBEDDINGS_MODEL=${SOVEREIGN_EMBEDDINGS_MODEL:-}
+      - SOVEREIGN_EMBEDDINGS_MATRYOSHKA=${SOVEREIGN_EMBEDDINGS_MATRYOSHKA:-}
+      - SOVEREIGN_EMBEDDINGS_BASE_URL=${SOVEREIGN_EMBEDDINGS_BASE_URL:-}
+      - SOVEREIGN_EMBEDDINGS_API_KEY=${SOVEREIGN_EMBEDDINGS_API_KEY:-}
+      - SOVEREIGN_RERANK_MODEL=${SOVEREIGN_RERANK_MODEL:-}
+      - SOVEREIGN_RERANK_BASE_URL=${SOVEREIGN_RERANK_BASE_URL:-}
+      - SOVEREIGN_RERANK_API_KEY=${SOVEREIGN_RERANK_API_KEY:-}
+      - SOVEREIGN_ASR_MODEL=${SOVEREIGN_ASR_MODEL:-}
+      - SOVEREIGN_ASR_BASE_URL=${SOVEREIGN_ASR_BASE_URL:-}
+      - SOVEREIGN_ASR_API_KEY=${SOVEREIGN_ASR_API_KEY:-}
+      - SOVEREIGN_TTS_MODEL=${SOVEREIGN_TTS_MODEL:-}
+      - SOVEREIGN_TTS_BASE_URL=${SOVEREIGN_TTS_BASE_URL:-}
+      - SOVEREIGN_TTS_API_KEY=${SOVEREIGN_TTS_API_KEY:-}
+      - SOVEREIGN_IMAGE_MODEL=${SOVEREIGN_IMAGE_MODEL:-}
+      - SOVEREIGN_IMAGE_BASE_URL=${SOVEREIGN_IMAGE_BASE_URL:-}
+      - SOVEREIGN_IMAGE_API_KEY=${SOVEREIGN_IMAGE_API_KEY:-}
+      - SOVEREIGN_VIDEO_MODEL=${SOVEREIGN_VIDEO_MODEL:-}
+      - SOVEREIGN_VIDEO_BASE_URL=${SOVEREIGN_VIDEO_BASE_URL:-}
+      - SOVEREIGN_VIDEO_API_KEY=${SOVEREIGN_VIDEO_API_KEY:-}
+      # Hosted model providers — used only with MODEL_PROFILE=hosted (the
+      # sovereign profile removes these keys at boot).
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - XAI_GROK_API_KEY=${XAI_GROK_API_KEY:-}
       - GOOGLE_GEMINI_API_KEY=${GOOGLE_GEMINI_API_KEY:-}
@@ -226,6 +266,10 @@ services:
       - ZAI_API_KEY=${ZAI_API_KEY:-}
       - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
       - DASHSCOPE_UTILITY_MODEL=${DASHSCOPE_UTILITY_MODEL:-}
+      # The documented single-model-box escape hatch (selfhost.env.example):
+      # let the Double Checker run when it resolves to the lead's own model.
+      # Documented since 2026-10 but never forwarded, so it did nothing here.
+      - CHECKER_SAME_MODEL_GUARD_DISABLED=${CHECKER_SAME_MODEL_GUARD_DISABLED:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - HF_API_KEY=${HF_API_KEY:-}
       # Decision gate (Jev / TypeSafe) — 2026-09-29: not forwarded before, so a self-hosted
@@ -243,6 +287,21 @@ services:
       - IMAGE_CUSTOM_TIMEOUT_MS=${IMAGE_CUSTOM_TIMEOUT_MS:-}
       - IMAGE_PROBE_TIMEOUT_MS=${IMAGE_PROBE_TIMEOUT_MS:-}
       - IMAGE_PROBE_TIMEOUT_DISABLED=${IMAGE_PROBE_TIMEOUT_DISABLED:-}
+      # Context budget & machine-run history (audit 2026-11-10 Phase 3): chat
+      # runs size their compaction budget to the seat's real window (the switch
+      # restores the fixed 80k/100k budgets); machine wakes load the last
+      # MACHINE_HISTORY_TURNS wake/report pairs (default 6, clamped 2..24).
+      - CHAT_CONTEXT_MODEL_SIZED_DISABLED=${CHAT_CONTEXT_MODEL_SIZED_DISABLED:-}
+      - MACHINE_HISTORY_TURNS=${MACHINE_HISTORY_TURNS:-}
+      # Video generation (2026-11-16): the same knobs for the Video generator
+      # seat. Every video provider is ASYNC — a render takes minutes — so the
+      # custom-leg timeout and the probe budget are the two an operator
+      # actually tunes (a self-hosted Pika-H3-Flex-class backend needs a
+      # raised videoTimeoutMs on its endpoint entry, or this env).
+      - VIDEO_CUSTOM_TIMEOUT_MS=${VIDEO_CUSTOM_TIMEOUT_MS:-}
+      - VIDEO_PROBE_TIMEOUT_MS=${VIDEO_PROBE_TIMEOUT_MS:-}
+      - VIDEO_CHAT_HOURLY_CAP=${VIDEO_CHAT_HOURLY_CAP:-}
+      - VIDEO_USER_DAILY_CAP=${VIDEO_USER_DAILY_CAP:-}
       # Web search. Two options, both optional (search degrades gracefully):
       #  a) --profile mcp runs the local brightdata-mcp gateway → set
       #     MCP_DIGBY_URL=http://brightdata-mcp:8000/mcp + MCP_DIGBY_TOKEN
@@ -265,6 +324,13 @@ services:
       - TICKET_DISPATCH_ENABLED=${TICKET_DISPATCH_ENABLED:-}
       - PLATFORM_ENGINEER_CHAT_ID=${PLATFORM_ENGINEER_CHAT_ID:-}
       - TICKET_DISPATCH_DAILY_CAP=${TICKET_DISPATCH_DAILY_CAP:-}
+      # Act-path canaries (audit 2026-11-10): the lane checker / chat
+      # context-clearing fast path / progressive tool disclosure act only for
+      # these ids in shadow mode. Empty by default — no account acts until one
+      # is listed (selfhost.env.example explains the three lists).
+      - LANE_CANARY_USER_IDS=${LANE_CANARY_USER_IDS:-}
+      - CONTEXT_GAUGE_CANARY_USER_IDS=${CONTEXT_GAUGE_CANARY_USER_IDS:-}
+      - TOOL_DIET_CANARY_USER_IDS=${TOOL_DIET_CANARY_USER_IDS:-}
       # Digby Edge (Phase 3): set to 1 to disable the cloud-link tunnel client.
       - CLOUD_LINK_DISABLED=${CLOUD_LINK_DISABLED:-}
       # Optional integrations (need --profile mcp + OAuth app credentials;
@@ -326,7 +392,13 @@ services:
       - USER_MCP_ALLOW_HTTP=${USER_MCP_ALLOW_HTTP:-}
       # First admin: the account registered (or next signed in) with this email
       # becomes ADMIN on THIS instance — no psql needed (Account → Admin → Setup).
+      # Promotion is FAIL-CLOSED by default: with the email unset, nobody is
+      # auto-promoted (2026-11-11 security fix). FIRST_SIGNUP=1 is the explicit
+      # opt-in for the "first registrant becomes admin" convenience — this file is
+      # an allowlist with no `env_file:`, so without the line below that opt-in
+      # would reach no container and the documented escape hatch would be dead.
       - SELFHOST_ADMIN_EMAIL=${SELFHOST_ADMIN_EMAIL:-}
+      - SELFHOST_ADMIN_FIRST_SIGNUP=${SELFHOST_ADMIN_FIRST_SIGNUP:-}
       # Self-host deployment button (2026-11-12): the backend writes an atomic
       # request under /deploy-state; a host systemd path unit runs deploy.sh,
       # which pulls the published release and recreates the stack. The backend
@@ -397,11 +469,15 @@ services:
     environment:
       - NODE_ENV=production
       - RELAY_PORT=4100
+      # Model profile (roadmap SEC-2): the relay makes no model calls, but it
+      # installs the same egress guard so the whole stack behaves alike.
+      - MODEL_PROFILE=${MODEL_PROFILE:-}
+      - SOVEREIGN_EGRESS_ALLOW_HOSTS=${SOVEREIGN_EGRESS_ALLOW_HOSTS:-}
       - DATABASE_URL=postgresql://admin:${POSTGRES_PASSWORD:-digby-local-password-change-me}@postgres:5432/admin_db?sslmode=disable
       - REDIS_URL=redis://redis:6379
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env — openssl rand -hex 32}
       - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env — openssl rand -hex 32}
-      - JWT_EXPIRES_IN=7d
+      - JWT_EXPIRES_IN=15m
       - JWT_REFRESH_EXPIRES_IN=7d
       - NODE_OPTIONS=--max-old-space-size=512
     depends_on:
@@ -469,7 +545,7 @@ services:
       - REDIS_URL=redis://redis:6379
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env — openssl rand -hex 32}
       - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env — openssl rand -hex 32}
-      - JWT_EXPIRES_IN=7d
+      - JWT_EXPIRES_IN=15m
       - JWT_REFRESH_EXPIRES_IN=7d
       - SELFHOST_PUBLIC_URL=${SELFHOST_PUBLIC_URL:-http://localhost:8080}
       - FRONTEND_URL=${SELFHOST_PUBLIC_URL:-http://localhost:8080}
@@ -481,6 +557,52 @@ services:
       - TICKET_DISPATCH_ENABLED=${TICKET_DISPATCH_ENABLED:-}
       - PLATFORM_ENGINEER_CHAT_ID=${PLATFORM_ENGINEER_CHAT_ID:-}
       - TICKET_DISPATCH_DAILY_CAP=${TICKET_DISPATCH_DAILY_CAP:-}
+      # Act-path canaries (audit 2026-11-10): same three lists as the backend
+      # service above — the worker runs the agent turns where they act.
+      - LANE_CANARY_USER_IDS=${LANE_CANARY_USER_IDS:-}
+      - CONTEXT_GAUGE_CANARY_USER_IDS=${CONTEXT_GAUGE_CANARY_USER_IDS:-}
+      - TOOL_DIET_CANARY_USER_IDS=${TOOL_DIET_CANARY_USER_IDS:-}
+      # Model profile (roadmap SEC-2) — same block as the backend: the WORKER
+      # executes the chat/coding turns, so it must strip the same keys. sovereign = model traffic stays on
+      # endpoints this operator runs: the hosted vendor keys below are removed
+      # at boot, requests to hosted model APIs are refused, and unset seats run
+      # the SOVEREIGN_* models. Unset = hosted (the pre-1.1 behaviour), so an
+      # existing install upgrades unchanged; selfhost.env.example sets
+      # sovereign for new installs. Every SOVEREIGN_* knob is documented there.
+      - MODEL_PROFILE=${MODEL_PROFILE:-}
+      - SOVEREIGN_EGRESS_ALLOW_HOSTS=${SOVEREIGN_EGRESS_ALLOW_HOSTS:-}
+      - SOVEREIGN_BASE_URL=${SOVEREIGN_BASE_URL:-}
+      - SOVEREIGN_API_KEY=${SOVEREIGN_API_KEY:-}
+      - SOVEREIGN_CHAT_MODEL=${SOVEREIGN_CHAT_MODEL:-}
+      - SOVEREIGN_CHAT_VISION=${SOVEREIGN_CHAT_VISION:-}
+      - SOVEREIGN_CHAT_BASE_URL=${SOVEREIGN_CHAT_BASE_URL:-}
+      - SOVEREIGN_CHAT_API_KEY=${SOVEREIGN_CHAT_API_KEY:-}
+      - SOVEREIGN_FAST_MODEL=${SOVEREIGN_FAST_MODEL:-}
+      - SOVEREIGN_FAST_BASE_URL=${SOVEREIGN_FAST_BASE_URL:-}
+      - SOVEREIGN_FAST_API_KEY=${SOVEREIGN_FAST_API_KEY:-}
+      - SOVEREIGN_VISION_MODEL=${SOVEREIGN_VISION_MODEL:-}
+      - SOVEREIGN_VISION_BASE_URL=${SOVEREIGN_VISION_BASE_URL:-}
+      - SOVEREIGN_VISION_API_KEY=${SOVEREIGN_VISION_API_KEY:-}
+      - SOVEREIGN_EMBEDDINGS_MODEL=${SOVEREIGN_EMBEDDINGS_MODEL:-}
+      - SOVEREIGN_EMBEDDINGS_MATRYOSHKA=${SOVEREIGN_EMBEDDINGS_MATRYOSHKA:-}
+      - SOVEREIGN_EMBEDDINGS_BASE_URL=${SOVEREIGN_EMBEDDINGS_BASE_URL:-}
+      - SOVEREIGN_EMBEDDINGS_API_KEY=${SOVEREIGN_EMBEDDINGS_API_KEY:-}
+      - SOVEREIGN_RERANK_MODEL=${SOVEREIGN_RERANK_MODEL:-}
+      - SOVEREIGN_RERANK_BASE_URL=${SOVEREIGN_RERANK_BASE_URL:-}
+      - SOVEREIGN_RERANK_API_KEY=${SOVEREIGN_RERANK_API_KEY:-}
+      - SOVEREIGN_ASR_MODEL=${SOVEREIGN_ASR_MODEL:-}
+      - SOVEREIGN_ASR_BASE_URL=${SOVEREIGN_ASR_BASE_URL:-}
+      - SOVEREIGN_ASR_API_KEY=${SOVEREIGN_ASR_API_KEY:-}
+      - SOVEREIGN_TTS_MODEL=${SOVEREIGN_TTS_MODEL:-}
+      - SOVEREIGN_TTS_BASE_URL=${SOVEREIGN_TTS_BASE_URL:-}
+      - SOVEREIGN_TTS_API_KEY=${SOVEREIGN_TTS_API_KEY:-}
+      - SOVEREIGN_IMAGE_MODEL=${SOVEREIGN_IMAGE_MODEL:-}
+      - SOVEREIGN_IMAGE_BASE_URL=${SOVEREIGN_IMAGE_BASE_URL:-}
+      - SOVEREIGN_IMAGE_API_KEY=${SOVEREIGN_IMAGE_API_KEY:-}
+      - SOVEREIGN_VIDEO_MODEL=${SOVEREIGN_VIDEO_MODEL:-}
+      - SOVEREIGN_VIDEO_BASE_URL=${SOVEREIGN_VIDEO_BASE_URL:-}
+      - SOVEREIGN_VIDEO_API_KEY=${SOVEREIGN_VIDEO_API_KEY:-}
+      # Hosted model providers — used only with MODEL_PROFILE=hosted.
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - XAI_GROK_API_KEY=${XAI_GROK_API_KEY:-}
       - GOOGLE_GEMINI_API_KEY=${GOOGLE_GEMINI_API_KEY:-}
@@ -490,6 +612,10 @@ services:
       - ZAI_API_KEY=${ZAI_API_KEY:-}
       - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
       - DASHSCOPE_UTILITY_MODEL=${DASHSCOPE_UTILITY_MODEL:-}
+      # The documented single-model-box escape hatch (selfhost.env.example):
+      # let the Double Checker run when it resolves to the lead's own model.
+      # Documented since 2026-10 but never forwarded, so it did nothing here.
+      - CHECKER_SAME_MODEL_GUARD_DISABLED=${CHECKER_SAME_MODEL_GUARD_DISABLED:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - HF_API_KEY=${HF_API_KEY:-}
       # Decision gate (Jev / TypeSafe) — 2026-09-29: not forwarded before, so a self-hosted
@@ -502,6 +628,16 @@ services:
       - IMAGE_CUSTOM_TIMEOUT_MS=${IMAGE_CUSTOM_TIMEOUT_MS:-}
       - IMAGE_PROBE_TIMEOUT_MS=${IMAGE_PROBE_TIMEOUT_MS:-}
       - IMAGE_PROBE_TIMEOUT_DISABLED=${IMAGE_PROBE_TIMEOUT_DISABLED:-}
+      # Context budget & machine-run history — same two knobs as the backend
+      # service above; the WORKER executes the chat/coding turns where the
+      # budget and the machine history window are actually read.
+      - CHAT_CONTEXT_MODEL_SIZED_DISABLED=${CHAT_CONTEXT_MODEL_SIZED_DISABLED:-}
+      - MACHINE_HISTORY_TURNS=${MACHINE_HISTORY_TURNS:-}
+      # Video generation (2026-11-16): same four as the backend service above.
+      - VIDEO_CUSTOM_TIMEOUT_MS=${VIDEO_CUSTOM_TIMEOUT_MS:-}
+      - VIDEO_PROBE_TIMEOUT_MS=${VIDEO_PROBE_TIMEOUT_MS:-}
+      - VIDEO_CHAT_HOURLY_CAP=${VIDEO_CHAT_HOURLY_CAP:-}
+      - VIDEO_USER_DAILY_CAP=${VIDEO_USER_DAILY_CAP:-}
       - MCP_DIGBY_TOKEN=${MCP_DIGBY_TOKEN:-}
       - MCP_DIGBY_URL=${MCP_DIGBY_URL:-}
       - BRIGHTDATA_API_TOKEN=${BRIGHTDATA_API_TOKEN:-}
@@ -566,7 +702,13 @@ services:
       - USER_MCP_ALLOW_HTTP=${USER_MCP_ALLOW_HTTP:-}
       # First admin: the account registered (or next signed in) with this email
       # becomes ADMIN on THIS instance — no psql needed (Account → Admin → Setup).
+      # Promotion is FAIL-CLOSED by default: with the email unset, nobody is
+      # auto-promoted (2026-11-11 security fix). FIRST_SIGNUP=1 is the explicit
+      # opt-in for the "first registrant becomes admin" convenience — this file is
+      # an allowlist with no `env_file:`, so without the line below that opt-in
+      # would reach no container and the documented escape hatch would be dead.
       - SELFHOST_ADMIN_EMAIL=${SELFHOST_ADMIN_EMAIL:-}
+      - SELFHOST_ADMIN_FIRST_SIGNUP=${SELFHOST_ADMIN_FIRST_SIGNUP:-}
       # Self-host deployment button (2026-11-12): the backend writes an atomic
       # request under /deploy-state; a host systemd path unit runs deploy.sh,
       # which pulls the published release and recreates the stack. The backend
@@ -588,6 +730,16 @@ services:
       - NODE_OPTIONS=--max-old-space-size=2560
       # 4 concurrent coding runs is a sane default for a home box; tune up/down.
       - CODING_WORKER_CONCURRENCY=${CODING_WORKER_CONCURRENCY:-4}
+      # Deploy/stop drain window (self-host fix 2026-11-10, corrected 2026-11-11):
+      # THREE ordered budgets, each strictly inside the next, so the soft yield
+      # can actually fire before the loop's hard exit:
+      #   soft yield 25m (1500000 ms) < hard bound 29m (1740000 ms) < docker grace 30m.
+      # Setting the hard bound EQUAL to the yield (the first cut of this fix shipped
+      # 1500000 for both) makes requestDrainYield unreachable — the draining worker
+      # then hard-interrupts instead of handing the run off. Keep the yield strictly
+      # below the bound, and the bound strictly below stop_grace_period.
+      - DRAIN_YIELD_AFTER_MS=${DRAIN_YIELD_AFTER_MS:-1500000}
+      - WORKER_DRAIN_MAX_MS=${WORKER_DRAIN_MAX_MS:-1740000}
       - CODING_WORKSPACE_ROOT=/app/coding-workspaces
       - CODING_CONTAINER_MODE=1
       - CODING_WORKSPACE_VOLUME=digby_coding_workspaces
@@ -616,7 +768,7 @@ services:
       timeout: 5s
       retries: 10
       start_period: 45s
-    stop_grace_period: 45s
+    stop_grace_period: 30m
 
   frontend:
     build:
@@ -668,6 +820,11 @@ services:
         - DIGBY_BRAND_SPINNER=${DIGBY_BRAND_SPINNER:-}
         - DIGBY_BRAND_SPINNER_STATIC=${DIGBY_BRAND_SPINNER_STATIC:-}
         - DIGBY_BRAND_FAVICON_16=${DIGBY_BRAND_FAVICON_16:-}
+        # Client-identity trust depth for the /api proxy (lib/proxy-headers.ts):
+        # how many proxies APPEND to X-Forwarded-For in front of the frontend
+        # container. 1 (default) = Caddy alone. Set 2 for a CDN in front of
+        # Caddy. Invalid values fall back to 1; 0 disables IP forwarding.
+        - DIGBY_TRUSTED_PROXY_HOPS=${DIGBY_TRUSTED_PROXY_HOPS:-}
         - DIGBY_BRAND_FAVICON_32=${DIGBY_BRAND_FAVICON_32:-}
         - DIGBY_BRAND_ICON_192=${DIGBY_BRAND_ICON_192:-}
         - DIGBY_BRAND_ICON_512=${DIGBY_BRAND_ICON_512:-}

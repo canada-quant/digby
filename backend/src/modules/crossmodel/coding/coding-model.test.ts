@@ -164,7 +164,10 @@ describe('glm-5.3 provider config (owner 2026-09-03 cutover)', () => {
     expect(p.model).toBe('glm-5.3');
     expect(p.url).toContain('api.z.ai');
     // GLM-5.3 hard-fails on thinking:{type:'disabled'} — must be enabled.
-    expect((p.extra as any).thinking).toEqual({ type: 'enabled' });
+    // Preserved Thinking (owner gap audit #1): clear_thinking false turns the
+    // capability ON — the vendor requires the complete unmodified
+    // reasoning_content replayed with it (replaysReasoning covers that side).
+    expect((p.extra as any).thinking).toEqual({ type: 'enabled', clear_thinking: false });
     expect((p.extra as any).reasoning_effort).toBe('max');
     expect((p.extra as any).temperature).toBe(0.6);
     // GLM-5.3's thinking counts against max_tokens: the 16k default let the

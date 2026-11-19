@@ -170,10 +170,11 @@ describe('detectEndpointCapabilities — guards', () => {
   });
 
   it('selectCapabilities: unknown names dropped, empty = the whole suite, duplicates collapsed', () => {
-    // 12 since 2026-09-28: the decision probe joined the suite (a decision model's only probe).
-    expect(selectCapabilities(undefined)).toHaveLength(12);
+    // 13 since 2026-11-16: the video_generation probe joined the suite
+    // (12 = the decision probe's 2026-09-28 addition).
+    expect(selectCapabilities(undefined)).toHaveLength(13);
     expect(selectCapabilities(['vision', 'bogus', 'vision'])).toEqual(['vision']);
-    expect(selectCapabilities([])).toHaveLength(12);
+    expect(selectCapabilities([])).toHaveLength(13);
   });
 });
 
@@ -560,10 +561,10 @@ describe('the whole suite on the incident model', () => {
     const r = await detectEndpointCapabilities(ep.id);
     expect(r).toMatchObject({ endpointId: ep.id, label: 'exampleorg-litellm' });
     expect(r.models).toHaveLength(1);
-    expect(r.models[0].results).toHaveLength(11);
+    expect(r.models[0].results).toHaveLength(12);
     expect(r.models[0].entry).toMatchObject({ id: ASTRA, kind: 'chat', maxTools: 128, reasoningEffort: 'unsupported', providerClass: 'openai', contextWindow: 400000 });
     expect(r.models[0].entry.vision).toBeUndefined();
-    expect(r.models[0].entry.capabilities?.results).toHaveLength(11);
+    expect(r.models[0].entry.capabilities?.results).toHaveLength(12);
     expect(r.models[0].entry.capabilities?.detectedAt).toBe(r.detectedAt);
     const reg = await resolveRegistryModel(`exampleorg-litellm:${ASTRA}`);
     expect(reg).toMatchObject({ chatCapable: true, maxTools: 128, maxToolsSource: 'model', reasoningEffort: 'unsupported', contextWindow: 400000 });

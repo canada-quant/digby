@@ -17,10 +17,36 @@
 #        - "443:443"
 #   4. In .env: SELFHOST_PUBLIC_URL=https://digby.example.com
 #                 COOKIE_SECURE=true
+#   4b. If a TLS terminator sits IN FRONT of this Caddy (a host-level reverse
+#       proxy, a CDN, a load balancer), put the HSTS header THERE — the
+#       terminator is the only party that can promise "never plain HTTP to
+#       this origin again":
+#            header >Strict-Transport-Security "max-age=31536000; includeSubDomains"
+#       Use the REPLACE form (">") at the terminator TOO: this container's
+#       own header below is also ">"-form, and outer-">" + inner-">" yields
+#       exactly one HSTS line (the terminator's value wins). A bare (append)
+#       header at the terminator would stack a second line on every response.
+#       (a host-level HSTS header was added for digby.cql.ca on 2026-11-17;
+#       as of 2026-11-18 it was still the bare form there — two STS lines on
+#       /api/* — so convert it to ">" when hardening.)
 #   5. Rebuild the frontend (NEXT_PUBLIC_API_URL is baked at build time):
 #        docker compose -f docker-compose.selfhost.yml up -d --build
 
 :8080 {
+	# Hardening (public-release audit, 2026-11-17): browsers ignore HSTS on a
+	# plain-HTTP response, so the LAN default is unaffected — but any TLS
+	# deployment (a domain block here, or a TLS proxy in front) then pins
+	# HTTPS for a year. No includeSubDomains: a self-hoster may run other
+	# HTTP-only vhosts under the same parent domain.
+	# REPLACE form (">"): the backend's helmet() also emits HSTS on secure
+	# requests (max-age=31536000; includeSubDomains by default) — ">" makes
+	# this entrypoint OWN the header: exactly one STS line reaches the
+	# browser, with this file's no-includeSubDomains value, instead of the
+	# two (or three, behind a front terminator) an appended header would
+	# stack. It also lets a front TLS terminator override the policy from
+	# upstream without touching this file.
+	header >Strict-Transport-Security "max-age=31536000"
+
 	# Digby Edge (Phase 3) relay — the relay path families MUST route before
 	# the /api/* catch-all: the edge's outbound WSS tunnel (long-lived upgrade),
 	# the cloud-side per-instance HTTP/SSE proxy, and (Phase 5) cloud→edge

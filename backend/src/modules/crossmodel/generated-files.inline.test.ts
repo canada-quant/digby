@@ -24,7 +24,7 @@ jest.mock('./chat-files.controller', () => ({
   mimeEssence: (m: string) => m.split(';', 1)[0].trim().toLowerCase(),
 }));
 
-import { inlineGeneratedFile, downloadGeneratedFile, isInlineImageMime } from './generated-files.controller';
+import { inlineGeneratedFile, downloadGeneratedFile, isInlineImageMime, isInlineVideoMime, isInlineMediaMime, parseByteRange } from './generated-files.controller';
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('png-body')]);
 const IMAGE_ROW = {
@@ -32,8 +32,10 @@ const IMAGE_ROW = {
   mimeType: 'image/png', size: PNG.length, data: PNG.toString('base64'), textContent: '[Generated image] …',
 };
 const PDF_ROW = { ...IMAGE_ROW, id: 'f-pdf', filename: 'report.pdf', format: 'pdf', mimeType: 'application/pdf', data: Buffer.from('%PDF-1.4').toString('base64') };
+const MP4 = Buffer.alloc(64, 7); MP4.writeUInt32BE(64, 0); MP4.write('ftyp', 4, 'ascii'); MP4.write('isom', 8, 'ascii');
+const VIDEO_ROW = { ...IMAGE_ROW, id: 'f-vid', filename: 'video-20261116-120000-a-glacier.mp4', format: 'mp4', mimeType: 'video/mp4', size: MP4.length, data: MP4.toString('base64') };
 
-const mkReq = (over: any = {}): any => ({ params: { id: 'f-img' }, user: { id: 'u-owner' }, ...over });
+const mkReq = (over: any = {}): any => ({ params: { id: 'f-img' }, user: { id: 'u-owner' }, headers: {}, ...over });
 const mkRes = (): any => {
   const res: any = {
     statusCode: 200,
@@ -43,6 +45,7 @@ const mkRes = (): any => {
     json: jest.fn((b: any) => { res.body = b; return res; }),
     setHeader: jest.fn((k: string, v: any) => { res.headers[k] = v; }),
     send: jest.fn((b: any) => { res.body = b; return res; }),
+    end: jest.fn((b?: any) => { if (b !== undefined) res.body = b; return res; }),
   };
   return res;
 };
@@ -75,12 +78,36 @@ describe('inline route', () => {
     expect(res.headers['Content-Type']).toBe('image/jpeg');
   });
 
+  it('serves a generated VIDEO inline with Range support (a <video> seeks, metadata-only preload works)', async () => {
+    mockFindUnique.mockResolvedValue(VIDEO_ROW);
+    // full body
+    const full = mkRes();
+    await inlineGeneratedFile(mkReq({ params: { id: 'f-vid' } }), full);
+    expect(full.statusCode).toBe(200);
+    expect(full.headers['Content-Type']).toBe('video/mp4');
+    expect(full.headers['Accept-Ranges']).toBe('bytes');
+    expect(full.headers['X-Content-Type-Options']).toBe('nosniff');
+    expect(full.body.equals(MP4)).toBe(true);
+    // a byte range → 206 + Content-Range + the slice
+    const part = mkRes();
+    await inlineGeneratedFile(mkReq({ params: { id: 'f-vid' }, headers: { range: 'bytes=0-15' } }), part);
+    expect(part.statusCode).toBe(206);
+    expect(part.headers['Content-Range']).toBe(`bytes 0-15/${MP4.length}`);
+    expect(part.headers['Content-Length']).toBe(16);
+    expect(part.body.equals(MP4.subarray(0, 16))).toBe(true);
+    // an unsatisfiable range → 416 naming the length
+    const bad = mkRes();
+    await inlineGeneratedFile(mkReq({ params: { id: 'f-vid' }, headers: { range: 'bytes=9999-' } }), bad);
+    expect(bad.statusCode).toBe(416);
+    expect(bad.headers['Content-Range']).toBe(`bytes */${MP4.length}`);
+  });
+
   it('415s a non-image (pdf) — only images may render on the app origin from this route', async () => {
     mockFindUnique.mockResolvedValue(PDF_ROW);
     const res = mkRes();
     await inlineGeneratedFile(mkReq({ params: { id: 'f-pdf' } }), res);
     expect(res.statusCode).toBe(415);
-    expect(res.body).toEqual({ error: 'Only images can be shown inline — use the download URL.' });
+    expect(res.body).toEqual({ error: 'Only images and videos can be shown inline — use the download URL.' });
     expect(res.send).not.toHaveBeenCalled();
   });
 
@@ -147,5 +174,31 @@ describe('download twin — unchanged behaviour (regression)', () => {
     const foreign = mkRes();
     await downloadGeneratedFile(mkReq({ user: { id: 'u-other' } }), foreign);
     expect(foreign.statusCode).toBe(404);
+  });
+});
+
+describe('inline mime + range helpers', () => {
+  it('admits image/* (minus svg) and the three video containers, nothing else', () => {
+    expect(isInlineImageMime('image/png')).toBe(true);
+    expect(isInlineImageMime('image/svg+xml')).toBe(false);
+    expect(isInlineVideoMime('video/mp4')).toBe(true);
+    expect(isInlineVideoMime('video/webm')).toBe(true);
+    expect(isInlineVideoMime('video/quicktime')).toBe(true);
+    expect(isInlineVideoMime('video/ogg')).toBe(false);
+    expect(isInlineMediaMime('video/mp4')).toBe(true);
+    expect(isInlineMediaMime('application/pdf')).toBe(false);
+  });
+
+  it('parses a single byte range, ignoring anything it cannot honour', () => {
+    expect(parseByteRange(undefined, 100)).toBeNull();
+    expect(parseByteRange('', 100)).toBeNull();
+    expect(parseByteRange('bytes=0-', 100)).toEqual({ start: 0, end: 99 });
+    expect(parseByteRange('bytes=10-19', 100)).toEqual({ start: 10, end: 19 });
+    expect(parseByteRange('bytes=-10', 100)).toEqual({ start: 90, end: 99 });
+    expect(parseByteRange('bytes=90-999', 100)).toEqual({ start: 90, end: 99 });
+    expect(parseByteRange('bytes=100-', 100)).toBe('unsatisfiable');
+    expect(parseByteRange('bytes=5-2', 100)).toBe('unsatisfiable');
+    expect(parseByteRange('items=0-5', 100)).toBeNull();
+    expect(parseByteRange('bytes=0-5,10-20', 100)).toBeNull();
   });
 });

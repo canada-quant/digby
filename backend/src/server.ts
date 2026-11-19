@@ -1,3 +1,4 @@
+import './config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import app from './app';
 import { env } from './config/env';
 import { connectRedis } from './config/redis';
@@ -11,6 +12,14 @@ import { startFirstPromptRecoverySweeper } from './modules/crossmodel/platform/f
 import { sweepOrphanedRunningSessions } from './modules/crossmodel/coding/coding-data.service';
 import { reconcileOrphanedRuns } from './modules/crossmodel/coding/run-state';
 import { startCloudLinkTunnelIfLinked } from './cloud-link/tunnel-client';
+import { installCanaryWarnSink } from './modules/crossmodel/platform/canary-user-ids';
+
+// PR #20 review B1: platform/canary-user-ids.ts is a LEAF by contract — it must not import
+// utils/logger (→ config/env, which validates the environment and process.exit(1)s at load,
+// breaking suites that merely import a canary seam). The env is validated by the time this
+// entry point runs, so route its ONE-per-process "canary is silently off" lines to the real
+// logger here and they keep landing in app_error_logs.
+installCanaryWarnSink((line) => logger.warn(line));
 
 const PORT = parseInt(env.PORT, 10);
 
@@ -22,6 +31,17 @@ const startServer = async () => {
     // Test database connection
     await prisma.$connect();
     logger.info('✅ Database connected');
+
+    // MODEL_PROFILE=sovereign (roadmap SEC-2): register the env-defined
+    // self-hosted endpoints so unset seats resolve to them. Non-fatal — a
+    // failure leaves the seats visibly unresolved in the admin panel, and the
+    // vendor keys are already stripped, so nothing falls back to a hosted API.
+    try {
+      const { ensureSovereignEndpoints } = await import('./modules/crossmodel/model-endpoints/sovereign-endpoint');
+      await ensureSovereignEndpoints();
+    } catch (err: any) {
+      logger.warn(`model-profile: sovereign endpoint registration skipped (${err?.message ?? err})`);
+    }
 
     // Clean up stale /tmp upload files from any previous server instance.
     // The in-process setTimeout cleanup is lost on restart, so files can accumulate.

@@ -183,12 +183,14 @@ describe('gateway Kimi K3 seat — reasoning replay by family (build 2026-10-08 
     expect(rows[0].meta).toMatchObject({ outcome: 'replayed', model: 'api-optimize-moonshot-kimi-k3', spec: SPEC });
   });
 
-  it('a gateway GLM seat stays untouched (no reasoning_content, no row)', async () => {
+  it('a gateway GLM seat now replays too (owner gap audit #1 — the vendor requires it), with its own row', async () => {
     mockResolveRegistryModel.mockResolvedValue(registryEntry('api-optimize-zai-glm-5.3'));
     mockRunModelTurn.mockResolvedValueOnce(TOOL_TURN('glm thinks in its own channel')).mockResolvedValueOnce(FINAL);
     await runCodingAgent(makeInput('exampleorg-litellm:api-optimize-zai-glm-5.3'));
-    expect(toolCallRecord(1)).not.toHaveProperty('reasoning_content');
-    expect(mockRecordLoopMetric.mock.calls.some((c) => c[0]?.kind === 'reasoning_replay')).toBe(false);
+    expect(toolCallRecord(1)).toHaveProperty('reasoning_content');
+    const rows = mockRecordLoopMetric.mock.calls.map((c) => c[0]).filter((r: any) => r?.kind === 'reasoning_replay');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].meta).toMatchObject({ outcome: 'replayed', model: 'api-optimize-zai-glm-5.3' });
   });
 
   it('kill switch KIMI_REASONING_REPLAY_FAMILY_DISABLED=1 restores the pre-change gateway behaviour', async () => {
