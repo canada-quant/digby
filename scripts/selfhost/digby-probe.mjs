@@ -355,11 +355,16 @@ try {
 // quiet. The comparison still uses the PREVIOUS window (recent, without this
 // run), so a single spike flags once and a sustained shift is absorbed after a
 // few runs; the first run of a shift is what gets reported.
-writeFileSync(OUT, JSON.stringify(results, null, 1));
 // SUSTAINED, not one-off (2026-11-18): a single contended minute on this
 // shared box still produced a 47 -> 177 ms load spike that cleared on the next
 // run. A metric is reported only when it ALSO tripped on the previous run;
 // the current flags are stored so the next pass can tell a spike from a slide.
+//
+// ORDER MATTERS (fixed 2026-11-18): the flags must be computed and attached to
+// `results` BEFORE the baseline is written. The write used to happen first, so
+// every run read back a file with no `flags` field, prevFlags was always {},
+// and EVERY regression was classified as a one-off spike and suppressed — the
+// gate could never fire, and "NO REGRESSIONS" was guaranteed.
 try {
   const prevFile = JSON.parse(readFileSync(OUT, 'utf8'));
   const prevFlags = prevFile.flags || {};
@@ -375,6 +380,7 @@ try {
   if (spikes.length) console.error('SPIKES (not reported — single run):\n' + spikes.join('\n'));
   regressions = sustained;
 } catch { /* first run: nothing to compare */ }
+writeFileSync(OUT, JSON.stringify(results, null, 1));
 
 if (regressions.length) {
   console.error('REGRESSIONS:\n' + regressions.join('\n'));
