@@ -12,7 +12,7 @@ Docker container and streams its work over SSE.
 |---|---|
 | Understand the run loop | `agent.ts` (`agentLoop`) |
 | Add/adjust an agent tool | `tools.ts` (`CODING_TOOL_SCHEMA` + `executeCodingTool`) |
-| Add/adjust a worker role | `roles.ts` (`ROLES`, `ROLE_TOOLS`) |
+| Add/adjust a worker role | `roles/builtin-roles.json` (definitions) + `roles/role-schema.ts` (schema, tool catalog, ceiling); admins override per instance (`roles/coding-roles.service.ts`) |
 | Change how runs stream / reattach | `coding-stream.controller.ts` + `live-runs.ts` |
 | Change REST endpoints | `coding.controller.ts` + `coding.routes.ts` |
 | Goals / todos | `plan.service.ts` |
@@ -26,8 +26,9 @@ Docker container and streams its work over SSE.
 
 ## Invariants (don't break these)
 
-- **Tool policy per role** (`roles.ts`): read-only roles never mutate the worktree;
+- **Tool policy per role** (`roles/builtin-roles.json`, validated by `roles/role-schema.ts`): read-only roles never mutate the worktree;
   `git_push`/`open_pull_request`/`delegate` are orchestrator-only; workers are depth-1.
+  The same ceiling binds admin overrides and custom roles (ENG-8) — the schema refuses a definition past it.
   A role-scoped worker's paired-device access is **camera-only** (ticket 8fe9429c):
   its `browser_task` COMPUTER handoff and any `computer_task` session can screenshot
   and read the screen but never click/type/press keys/quit apps — enforced at the

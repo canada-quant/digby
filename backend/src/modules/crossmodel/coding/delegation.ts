@@ -19,7 +19,9 @@
 
 import { clipAtBoundary, clippedTail, reportClipV2Disabled, workerReportCapChars, workerReportBudgetSentence, LEGACY_REPORT_CAP } from './report-clip';
 import { HELPER_MODEL } from './coding-model';
-import { CodingRole, ROLES } from './roles';
+import { CodingRole, WorkerRole, isHelperTierRole, isWriterRole, workerRole } from './roles';
+import { BUILTIN_ROLES } from './roles/role-registry';
+import { seatKeyOf } from './roles/role-schema';
 
 // ── Worker model tiering (audit #10) ─────────────────────────────────────────
 
@@ -29,7 +31,8 @@ import { CodingRole, ROLES } from './roles';
  *      'premium' (the orchestrator's full model), from the delegate tool's
  *      `model` param; any OTHER non-empty string passes through as a concrete
  *      model id (programmatic callers);
- *   2. the role's helperTier default (roles.ts) — mechanical roles run on the
+ *   2. the role's helperTier default (roles.ts; ENG-8: modelRole
+ *      'coding_helper' in its definition) — mechanical roles run on the
  *      helper model unless the orchestrator escalates;
  *   3. the orchestrator's own model.
  *
@@ -38,7 +41,7 @@ import { CodingRole, ROLES } from './roles';
  * helper (DashScope) has no key, so every helper-tier delegation 401'd until
  * the admin could point the seat at a custom endpoint.
  */
-export function resolveWorkerModel(role: CodingRole, requested: string | undefined, orchestratorModel: string, helperModel: string = HELPER_MODEL, seatModel?: string): string {
+export function resolveWorkerModel(role: WorkerRole, requested: string | undefined, orchestratorModel: string, helperModel: string = HELPER_MODEL, seatModel?: string): string {
   if (requested === 'helper') return helperModel;
   if (requested === 'premium') return orchestratorModel;
   if (requested) return requested;
@@ -47,22 +50,20 @@ export function resolveWorkerModel(role: CodingRole, requested: string | undefin
   // coding_explorer, resolved by the caller) — below an explicit request,
   // above the tier rule. '' / undefined = no seat opinion → the tier rule.
   if (seatModel) return seatModel;
-  return ROLES[role].helperTier ? helperModel : orchestratorModel;
+  return isHelperTierRole(role) ? helperModel : orchestratorModel;
 }
 
-/** Which model-roles seat, if any, speaks for a worker role (harness roadmap
- *  item 4). reviewer + cross_checker share the Reviewer seat (both are second
- *  opinions — independence is the point); planner + architect the Architect
- *  seat; explorer + web_researcher the Explorer seat. coder / editor run the
- *  lane's own model (that IS the coding seat), the verifier the Helper tier. */
-export const WORKER_ROLE_SEATS: Partial<Record<CodingRole, 'coding_reviewer' | 'coding_architect' | 'coding_explorer'>> = {
-  reviewer: 'coding_reviewer',
-  cross_checker: 'coding_reviewer',
-  planner: 'coding_architect',
-  architect: 'coding_architect',
-  explorer: 'coding_explorer',
-  web_researcher: 'coding_explorer',
-};
+/** Which model-roles seat, if any, speaks for a BUILT-IN worker role (harness
+ *  roadmap item 4). reviewer + cross_checker share the Reviewer seat (both are
+ *  second opinions — independence is the point); planner + architect the
+ *  Architect seat; explorer + web_researcher the Explorer seat. coder / editor
+ *  run the lane's own model (that IS the coding seat), the verifier the Helper
+ *  tier. ENG-8: derived from each built-in definition's modelRole; at dispatch
+ *  agent.ts reads the seat of the definition it runs (seatKeyOf — built-in,
+ *  admin override or custom role). */
+export const WORKER_ROLE_SEATS: Partial<Record<CodingRole, 'coding_reviewer' | 'coding_architect' | 'coding_explorer'>> = Object.fromEntries(
+  BUILTIN_ROLES.flatMap((r) => { const seat = seatKeyOf(r); return seat ? [[r.name, seat]] : []; }),
+);
 
 /** Per-role worker seats (harness roadmap item 4) — see WORKER_ROLE_SEATS above. */
 
@@ -159,14 +160,14 @@ function findFileWriteDemand(brief: string): RegExpExecArray | null {
  * mismatch, both re-routes, the read-only escape hatch, and that no budget
  * was consumed.
  */
-export function readOnlyFileWriteRefusal(role: CodingRole, task: string): string | null {
-  if (ROLES[role].writes) return null; // writer roles can produce file artifacts
+export function readOnlyFileWriteRefusal(role: WorkerRole, task: string): string | null {
+  if (isWriterRole(role)) return null; // writer roles can produce file artifacts
   const brief = String(task || '');
   if (!brief) return null;
   const m = findFileWriteDemand(brief);
   if (!m) return null;
   const snippet = brief.slice(Math.max(0, m.index - 40), m.index + m[0].length + 40).replace(/\s+/g, ' ').trim();
-  const label = ROLES[role].label;
+  const label = workerRole(role)?.label ?? role;
   return `[DELEGATION REFUSED — read-only role cannot produce a file artifact (ticket 68a36304)] `
     + `The ${label} worker has NO file-writing tools (its role prompt says "Do NOT modify files"), so this brief's file-output requirement cannot be executed. `
     + `Matched demand: "…${snippet}…". `

@@ -520,6 +520,19 @@ Canvas types: `document`, `code`, `html`, `mermaid`, `table`
 | PUT | `/users/:id` | Update user |
 | DELETE | `/users/:id` | Soft-delete user |
 
+### Worker roles (Admin only)
+The coding agent's delegated worker roles (ENG-8). Built-ins ship in the code; an admin can override one
+or add a custom role. A definition is validated by the same schema as the built-ins and can never exceed
+the worker ceiling (no publishing, no delegation, camera-only device access, connector reads only); a
+refused definition is a 400 that lists every reason. See docs/DIGBY_CODE.md, "Worker roles".
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/crossmodel/admin/coding-roles` | Effective roles (built-in / override / custom), the shipped definitions, the tool catalog and the ceiling |
+| PUT | `/crossmodel/admin/coding-roles/:name` | Save a full role definition: override a built-in or create a custom role |
+| DELETE | `/crossmodel/admin/coding-roles/:name` | Restore that built-in, or delete that custom role |
+| POST | `/crossmodel/admin/coding-roles/restore-builtins` | Drop every built-in override in one step (custom roles stay) |
+
 ### Other Modules
 | Module | Base Path | Notes |
 |--------|-----------|-------|

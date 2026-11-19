@@ -30,6 +30,7 @@ import userSkillRoutes from './modules/crossmodel/skills/user-skills.routes';
 import generatedFilesPublicRoutes from './modules/crossmodel/generated-files-public.routes';
 import canvasRoutes from './modules/crossmodel/canvas.routes';
 import codingRoutes from './modules/crossmodel/coding/coding.routes';
+import codingRolesRoutes from './modules/crossmodel/coding/roles/coding-roles.routes';
 import codingPublicRoutes from './modules/crossmodel/coding/coding-public.routes';
 import platformRoutes from './modules/crossmodel/platform/platform.routes';
 import fleetRoutes from './modules/crossmodel/fleet/fleet.routes';
@@ -577,6 +578,7 @@ mountApi(app, '', promptTemplateRoutes); // CHAT-9 — the caller's saved prompt
 mountApi(app, '', userSkillRoutes); // ENG-6 — the caller's SKILL.md skills (Account → Skills; loaded on demand by the agent); per-route rejectChild
 mountApi(app, '', canvasRoutes);
 mountApi(app, '', codingRoutes); // Digby Code — agentic coding tab
+mountApi(app, '', codingRolesRoutes); // ENG-8 — admin worker-role definitions (built-ins + instance overrides / custom roles); admin-gated per handler, rejectChild
 mountApi(app, '', fleetRoutes); // Fleet Management — supervisor settings/overview/thread/queue/log
 mountApi(app, '', modelEndpointsRoutes); // Digby Edge — admin custom model endpoint registry
 mountApi(app, '', instancesRoutes); // Digby Edge Phase 3 — cloud-side instance pairing management (ADMIN)
