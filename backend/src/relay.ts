@@ -14,6 +14,7 @@
  * the bottom wires the process together.
  */
 
+import './config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import http from 'http';
 // Fail-fast env validation at boot (same zod schema as server.ts/worker.ts):
 // the relay verifies cloud-admin JWTs and resolves dgi_ tunnel tokens, so a

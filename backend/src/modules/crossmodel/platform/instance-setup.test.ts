@@ -196,6 +196,16 @@ describe('computeInstanceSetup — instance, web, messaging, coding', () => {
     expect(feature(SELFHOST, 'desktop_app')).toMatchObject({ state: 'off', configured: false, required: false });
     expect(computeInstanceSetup(PROD).features.find((f) => f.key === 'desktop_app')).toBeUndefined();
   });
+  it('model providers under MODEL_PROFILE=sovereign: only self-hosted endpoints count, and the hint names the SOVEREIGN_* vars', () => {
+    const SOV = { ...SELFHOST, MODEL_PROFILE: 'sovereign' };
+    // A vendor key does NOT make a sovereign instance ready (it is stripped at boot).
+    const bare = feature({ ...SOV, DEEPSEEK_API_KEY: 'k' }, 'model_providers');
+    expect(bare).toMatchObject({ state: 'missing', required: true, missing: ['SOVEREIGN_BASE_URL', 'SOVEREIGN_CHAT_MODEL'] });
+    expect(bare.hint).toContain('SOVEREIGN_BASE_URL');
+    const ready = feature({ ...SOV, SOVEREIGN_BASE_URL: 'http://vllm:8000/v1', SOVEREIGN_CHAT_MODEL: 'glm' }, 'model_providers', { registeredEndpoints: 1 });
+    expect(ready.state).toBe('ready');
+    expect(ready.summary).toContain('hosted model APIs are refused');
+  });
   it('the Mac agent hint carries this instance\'s API URL for the installer', () => {
     expect(feature(SELFHOST, 'mac_agent').hint).toContain('https://digby.example.test/api');
   });

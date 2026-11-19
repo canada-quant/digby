@@ -14,6 +14,7 @@
  *   node dist/scripts/backfill-user-space.js --apply
  */
 
+import '../config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import prisma from '../config/database';
 import { ensureUserSpace } from '../modules/crossmodel/platform/user-space.service';
 

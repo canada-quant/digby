@@ -1923,3 +1923,77 @@ describe('custom-endpoint probe budget (2026-10-07)', () => {
     expect(long).toContain('cold start');
   });
 });
+
+
+// ── MODEL_PROFILE=sovereign (roadmap SEC-2) ─────────────────────────────────
+import { roleDefaultModel as sovRoleDefault, MODEL_ROLES as SOV_ROLES, resolveRoleModel as sovResolve, clearModelRoleCache as sovClearCache } from './model-roles.service';
+import { SOVEREIGN_SEAT_CAPABILITY } from './sovereign-plan';
+
+describe('roleDefaultModel — sovereign profile', () => {
+  const SOV_ENV = ['MODEL_PROFILE', 'SOVEREIGN_BASE_URL', 'SOVEREIGN_CHAT_MODEL', 'SOVEREIGN_FAST_MODEL', 'SOVEREIGN_EMBEDDINGS_MODEL'];
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(() => { for (const k of SOV_ENV) saved[k] = process.env[k]; });
+  afterEach(() => {
+    for (const k of SOV_ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  });
+  const sovereign = () => {
+    process.env.MODEL_PROFILE = 'sovereign';
+    process.env.SOVEREIGN_BASE_URL = 'http://vllm:8000/v1';
+    process.env.SOVEREIGN_CHAT_MODEL = 'glm-awq';
+    process.env.SOVEREIGN_FAST_MODEL = 'qwen-small';
+    process.env.SOVEREIGN_EMBEDDINGS_MODEL = 'qwen-embed';
+  };
+
+  it('hosted (unset): every default is the built-in lineup, byte-identical', () => {
+    for (const k of SOV_ENV) delete process.env[k];
+    for (const r of SOV_ROLES) {
+      const expected = r.inheritsFrom ? SOV_ROLES.find(p => p.key === r.inheritsFrom)!.defaultModel : r.defaultModel;
+      expect(sovRoleDefault(r.key, {})).toBe(expected);
+    }
+  });
+
+  it('sovereign: unset seats run the self-hosted models', () => {
+    sovereign();
+    expect(sovRoleDefault('chat_orchestrator', {})).toBe('sovereign:glm-awq');
+    expect(sovRoleDefault('supervisor', {})).toBe('sovereign:glm-awq');
+    expect(sovRoleDefault('double_checker', {})).toBe('sovereign:glm-awq');
+    expect(sovRoleDefault('coding_default', {})).toBe('sovereign:glm-awq');
+    expect(sovRoleDefault('coding_helper', {})).toBe('sovereign:qwen-small');
+    expect(sovRoleDefault('utility', {})).toBe('sovereign:qwen-small');
+    expect(sovRoleDefault('embeddings', {})).toBe('sovereign:qwen-embed');
+  });
+
+  it('sovereign: inheriting seats follow their parent\'s sovereign default, and an admin override still wins', () => {
+    sovereign();
+    expect(sovRoleDefault('project_supervisor', {})).toBe('sovereign:glm-awq');
+    expect(sovRoleDefault('coding_reviewer', {})).toBe('sovereign:glm-awq');
+    expect(sovRoleDefault('chat_quick', {})).toBe('sovereign:qwen-small');
+    expect(sovRoleDefault('project_supervisor', { supervisor: 'lab:other' })).toBe('lab:other');
+  });
+
+  it('sovereign: a capability the operator did not configure keeps its normal default', () => {
+    sovereign();
+    const rerank = SOV_ROLES.find(r => r.key === 'rerank')!;
+    expect(sovRoleDefault('rerank', {})).toBe(rerank.defaultModel);
+  });
+
+  it('sovereign: the RUN path (resolveRoleModel) serves the self-hosted model ahead of the provider-aware built-in walk', async () => {
+    sovereign();
+    mockStoreGet.mockResolvedValue(null);
+    sovClearCache();
+    expect(await sovResolve('chat_orchestrator')).toBe('sovereign:glm-awq');
+    expect(await sovResolve('supervisor')).toBe('sovereign:glm-awq');
+    expect(await sovResolve('project_supervisor')).toBe('sovereign:glm-awq');
+    expect(await sovResolve('utility')).toBe('sovereign:qwen-small');
+    // An admin override still wins on the run path.
+    mockStoreGet.mockResolvedValue({ roles: { chat_orchestrator: 'lab:picked' } });
+    sovClearCache();
+    expect(await sovResolve('chat_orchestrator')).toBe('lab:picked');
+    sovClearCache();
+  });
+
+  it('every sovereign-mapped seat key is a real seat', () => {
+    const keys = new Set(SOV_ROLES.map(r => r.key as string));
+    for (const k of Object.keys(SOVEREIGN_SEAT_CAPABILITY)) expect(keys.has(k)).toBe(true);
+  });
+});

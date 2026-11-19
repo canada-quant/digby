@@ -17,6 +17,7 @@
  * handlers); the main guard at the bottom wires the process together.
  */
 
+import './config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import os from 'os';
 import fs from 'fs';
 // Fail-fast env validation at worker boot (same zod schema as server.ts): the

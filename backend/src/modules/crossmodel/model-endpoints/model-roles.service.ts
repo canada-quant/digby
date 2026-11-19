@@ -36,6 +36,7 @@ import { resolveRegistryModel } from './model-endpoints.service';
 import { truncateMatryoshka } from './matryoshka';
 import { runToolSchemasIfLoaded } from '../coding/run-tools-registry';
 import { frontierSeatsAllowed, frontierSeatsRefuse } from './provider-class';
+import { sovereignRoleDefault } from './sovereign-plan';
 import { webSearchStatus } from '../platform/instance-setup';
 
 export type ModelRoleKey =
@@ -607,9 +608,17 @@ export function roleDefaultModel(key: ModelRoleKey, overrides: RoleOverrides): s
   const def = ROLE_BY_KEY[key];
   if (def.inheritsFrom) {
     const parent = ROLE_BY_KEY[def.inheritsFrom];
-    return overrides[parent.key] || parent.defaultModel;
+    return overrides[parent.key] || seatBaseDefault(parent);
   }
-  return def.defaultModel;
+  return seatBaseDefault(def);
+}
+
+/** A seat's own default: under MODEL_PROFILE=sovereign the env-defined
+ *  self-hosted model for that seat's capability (sovereign-plan.ts), else the
+ *  built-in default. Inheriting seats read their PARENT through this, so they
+ *  follow the parent's sovereign default too. */
+function seatBaseDefault(def: ModelRoleDef): string {
+  return sovereignRoleDefault(def.key) ?? def.defaultModel;
 }
 
 /** The model spec a role runs on: the admin override, else the built-in default
@@ -637,11 +646,18 @@ export async function resolveRoleModel(key: ModelRoleKey | string): Promise<stri
 async function roleDefaultModelForRun(key: ModelRoleKey, overrides: RoleOverrides): Promise<string> {
   const def = ROLE_BY_KEY[key];
   const parentKey = def.inheritsFrom;
+  // MODEL_PROFILE=sovereign (roadmap SEC-2): the env-defined self-hosted model
+  // wins over the provider-aware built-in walk — with the vendor keys
+  // stripped, every built-in is unservable anyway.
   if (parentKey) {
     if (overrides[parentKey]) return overrides[parentKey];
+    const sovereignParent = sovereignRoleDefault(parentKey);
+    if (sovereignParent) return sovereignParent;
     if (PROVIDER_AWARE_ROLES.has(parentKey)) return providerAwareAgentDefault();
     return ROLE_BY_KEY[parentKey].defaultModel;
   }
+  const sovereign = sovereignRoleDefault(key);
+  if (sovereign) return sovereign;
   if (PROVIDER_AWARE_ROLES.has(key)) return providerAwareAgentDefault();
   return def.defaultModel;
 }

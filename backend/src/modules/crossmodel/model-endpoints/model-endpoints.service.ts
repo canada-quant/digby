@@ -45,6 +45,7 @@ import { resolveMaxTools, isProviderClass, type ProviderClass as VendorProviderC
 // and the GOVERNANCE class (provider-class — 'frontier' | 'open', audit E3 seat
 // badges). Each field below is typed by its meaning.
 import { endpointProviderClass, modelProviderClass, type ProviderClass as GovernanceProviderClass } from './provider-class';
+import { assertEgressAllowed, SovereignEgressRefusedError } from '../../../config/model-profile';
 
 export const PROVIDER_SHAPE_OPENAI_CHAT = 'openai_chat';
 /** A TypeSafe-compatible DECISION server (POST <baseUrl>/systemone, GET
@@ -635,10 +636,25 @@ export async function getEndpoint(id: string): Promise<ModelEndpointSummary | nu
   return row ? summarize(row) : null;
 }
 
+/** MODEL_PROFILE=sovereign (roadmap SEC-2): refuse to SAVE an endpoint whose
+ *  base URL is a hosted model API — the egress guard would refuse every call to
+ *  it anyway, so fail at the form instead of at the first chat. */
+function assertSovereignEndpointHost(baseUrl: string): void {
+  let host = '';
+  try { host = new URL(baseUrl).hostname; } catch { return; }
+  try {
+    assertEgressAllowed(host);
+  } catch (err) {
+    if (err instanceof SovereignEgressRefusedError) throw new AppError(400, err.message);
+    throw err;
+  }
+}
+
 export async function createEndpoint(input: EndpointInput): Promise<ModelEndpointSummary> {
   const providerShape = validateShape(input.providerShape);
   const label = normalizeLabel(input.label);
   const baseUrl = normalizeBaseUrl(input.baseUrl);
+  assertSovereignEndpointHost(baseUrl);
   const models = validateModels(input.models);
   const apiKey = String(input.apiKey || '').trim();
   await assertLabelFree(label, null); // v1: instance-wide only
@@ -671,7 +687,10 @@ export async function updateEndpoint(id: string, patch: Partial<EndpointInput>):
     await assertLabelFree(label, existing.ownerUserId ?? null, id);
     data.label = label;
   }
-  if (patch.baseUrl !== undefined) data.baseUrl = normalizeBaseUrl(patch.baseUrl);
+  if (patch.baseUrl !== undefined) {
+    data.baseUrl = normalizeBaseUrl(patch.baseUrl);
+    assertSovereignEndpointHost(data.baseUrl);
+  }
   if (patch.models !== undefined) data.models = validateModels(patch.models) as any;
   if (patch.settings !== undefined) data.settings = validateSettings(patch.settings) as any;
   if (patch.enabled !== undefined) data.enabled = patch.enabled === true;
