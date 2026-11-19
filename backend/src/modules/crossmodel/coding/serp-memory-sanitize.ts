@@ -55,8 +55,9 @@ const NEVER_EMBED_PREFIXES = [
   'Unexpected non-JSON response from Bright Data',
 ] as const;
 
-/** The thrown-error wrapper shape (tool-executor.ts:1744). */
-const TOOL_CALL_FAILED_RE = /^Tool call failed: /;
+/** The thrown-error wrapper shape (tool-executor.ts:1744), optionally led by
+ *  the structured header (`[tool_error code=… retryable=…] `). */
+const TOOL_CALL_FAILED_RE = /^(?:\[tool_error code=\w+ retryable=(?:true|false)\] )?Tool call failed: /;
 
 /** True when a tool result is one of the harness's explicit search-failure
  *  surfaces — its raw body must never reach session memory. */

@@ -24,6 +24,7 @@ import axios from 'axios';
 import {
   replaysReasoning, runModelTurn, latchReasoningReplayOff, reasoningReplayLatchedOff, __resetReasoningReplayLatchForTests,
   __resetReasoningEffortLatchForTests, stripReasoningContent, isReasoningContentRejection, type ProviderConfig,
+  glmPreservedThinkingExtra, resolveProvider, customEndpointThinkingBudgetExtra,
 } from './coding-model';
 
 const mockPost = (axios as any).post as jest.Mock;
@@ -52,11 +53,38 @@ describe('replaysReasoning — Kimi K3 by family', () => {
     expect(replaysReasoning(GATEWAY_KIMI)).toBe(true);
   });
   it('other gateway families and built-ins do not', () => {
-    expect(replaysReasoning(GATEWAY_GLM)).toBe(false);
     expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'api-optimize-moonshot-kimi-for-coding' })).toBe(false);
-    expect(replaysReasoning({ url: 'https://api.z.ai/x', model: 'glm-5.3', label: 'ZAI direct' })).toBe(false);
     // a built-in-looking provider (not a custom endpoint) with a gateway id never matches by family
     expect(replaysReasoning({ ...GATEWAY_KIMI, label: 'Moonshot direct' })).toBe(false);
+    expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'api-deepseek-v4' })).toBe(false);
+  });
+
+  // Owner gap audit #1 (2026-11-18): GLM + MiniMax join the replay set — the
+  // vendor contracts REQUIRE the complete unmodified reasoning_content replayed
+  // (Z.AI Preserved Thinking; MiniMax full-session retention).
+  it('GLM families replay: the gateway GLM seat, the ZAI direct built-ins, and MiniMax ids', () => {
+    expect(replaysReasoning(GATEWAY_GLM)).toBe(true);
+    expect(replaysReasoning({ url: 'https://api.z.ai/x', model: 'glm-5.3', label: 'ZAI direct' })).toBe(true);
+    expect(replaysReasoning({ url: 'https://api.z.ai/x', model: 'glm-5.3-flash', label: 'ZAI direct' })).toBe(true);
+    expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'api-optimize-zai-glm-5.3-flash' })).toBe(true);
+    expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'minimax-m3.1-flash' })).toBe(true);
+    expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'MiniMax-M3' })).toBe(true);
+    // near-misses stay off
+    expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'glm-5.2' })).toBe(false);
+    expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'notminimax-m3' })).toBe(false);
+  });
+  it('the GLM/MiniMax extension has its own kill switch that leaves Kimi untouched', () => {
+    process.env.GLM_MINIMAX_REASONING_REPLAY_DISABLED = '1';
+    expect(replaysReasoning(GATEWAY_GLM)).toBe(false);
+    expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'minimax-m3' })).toBe(false);
+    expect(replaysReasoning(BUILTIN_KIMI)).toBe(true); // Kimi unaffected
+    expect(replaysReasoning(GATEWAY_KIMI)).toBe(true); // Kimi family unaffected
+    delete process.env.GLM_MINIMAX_REASONING_REPLAY_DISABLED;
+  });
+  it('the latch covers the new families: a rejected GLM replay latches that (endpoint, model) off', () => {
+    latchReasoningReplayOff(GATEWAY_GLM);
+    expect(replaysReasoning(GATEWAY_GLM)).toBe(false);
+    expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'api-optimize-zai-glm-5.3-flash' })).toBe(true); // a DIFFERENT model id is not latched
   });
   it('kill switch KIMI_REASONING_REPLAY_FAMILY_DISABLED=1 restores the bare-id match; a latched endpoint stops', () => {
     process.env.KIMI_REASONING_REPLAY_FAMILY_DISABLED = '1';
@@ -108,5 +136,35 @@ describe('runModelTurn — a gateway that REJECTS reasoning_content', () => {
     const stripped = stripReasoningContent(HISTORY);
     expect(stripped[1]).not.toHaveProperty('reasoning_content');
     expect(HISTORY[1]).toHaveProperty('reasoning_content'); // input untouched
+  });
+});
+
+// ── Owner gap audit #1 (2026-11-18): GLM Preserved Thinking + MiniMax replay ──
+describe('glmPreservedThinkingExtra — clear_thinking false for GLM families only', () => {
+  it('GLM ids get thinking{type:enabled, clear_thinking:false}; everything else gets {}', () => {
+    expect(glmPreservedThinkingExtra('glm-5.3')).toEqual({ thinking: { type: 'enabled', clear_thinking: false } });
+    expect(glmPreservedThinkingExtra('glm-5.3-flash')).toEqual({ thinking: { type: 'enabled', clear_thinking: false } });
+    expect(glmPreservedThinkingExtra('api-optimize-zai-glm-5.3')).toEqual({ thinking: { type: 'enabled', clear_thinking: false } });
+    expect(glmPreservedThinkingExtra('kimi-k3')).toEqual({});
+    expect(glmPreservedThinkingExtra('minimax-m3')).toEqual({});
+    expect(glmPreservedThinkingExtra('deepseek-flash')).toEqual({});
+    expect(glmPreservedThinkingExtra('')).toEqual({});
+  });
+  it('thinkingOff (the admin switch) wins — no thinking extra at all', () => {
+    expect(glmPreservedThinkingExtra('glm-5.3', true)).toEqual({});
+    expect(glmPreservedThinkingExtra('glm-5.3-flash', true)).toEqual({});
+  });
+  it('the ZAI direct GLM built-ins carry clear_thinking:false in their extras', () => {
+    const flash = resolveProvider('glm-5.3-flash');
+    expect(flash.extra.thinking).toEqual({ type: 'enabled', clear_thinking: false });
+    const full = resolveProvider('glm-5.3');
+    expect(full.extra.thinking).toEqual({ type: 'enabled', clear_thinking: false });
+  });
+  it('a custom GLM seat carries clear_thinking:false; a thinkingOff seat does not; other families never do', async () => {
+    // resolveProviderForRunInner is not exported; the extras assembly is pinned
+    // through the exported helpers it composes.
+    expect(glmPreservedThinkingExtra('api-optimize-zai-glm-5.3', false)).toEqual({ thinking: { type: 'enabled', clear_thinking: false } });
+    expect({ ...customEndpointThinkingBudgetExtra('api-optimize-zai-glm-5.3'), ...glmPreservedThinkingExtra('api-optimize-zai-glm-5.3', false) }).toMatchObject({ thinking: { clear_thinking: false } });
+    expect(glmPreservedThinkingExtra('api-optimize-zai-glm-5.3', true)).toEqual({});
   });
 });

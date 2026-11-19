@@ -74,6 +74,7 @@ import { usePolling, isAbortError } from '@/lib/use-polling';
 // Sidebar live refresh (ticket d6b2eef5): delta merge + watermark helpers.
 import { CHAT_LIST_LIVE_ACTIVE_MS, CHAT_LIST_LIVE_IDLE_MS, CHAT_LIST_LIVE_LIMIT, mergeChatRows, newestUpdatedAt, unknownRunningIds } from '@/lib/chat-list-live';
 import { createRetainedCache, CHAT_LIST_CACHE_MAX, CHAT_LIST_CACHE_TTL_MS } from '@/lib/chat-view-cache';
+import { clearAllDrafts, chatDraftKey, HOME_DRAFT_KEY, setDraftOwner, syncDraftOwnerFromAuth } from '@/lib/draft-store';
 import { useChatListEvents } from '@/lib/chat-events';
 import { chatFlavorFromRow, chatFlavorFetchFallback } from '@/lib/chat-flavor';
 import { trackVisitEvent } from '@/lib/visitor-analytics';
@@ -858,6 +859,14 @@ export default function CrossModelPage() {
     // (ticket b5734922) — drop it so a second account in the same tab can never
     // first-paint rows retained for the first.
     chatListCache.clear();
+    // Composer drafts are module-scoped too (review B1, 2026-11-11): an unsent
+    // draft is routinely more sensitive than the messages themselves, so it
+    // must not survive the account that typed it. CLEAR first, then switch the
+    // owner — a composer unmounting from this logout writes back through the
+    // owner it captured on mount, so the text cannot land in the next person's
+    // slots either way.
+    clearAllDrafts();
+    setDraftOwner(null);
     setUser(null);
     setChats([]);
     setCurrentChatId(null);
@@ -1348,6 +1357,10 @@ export default function CrossModelPage() {
       .then((u) => {
         setAuthBootFailed(false);
         setUser(u);
+        // Composer drafts are account-scoped (review B1, 2026-11-11): point the
+        // store at the resolved identity before the chat view mounts and reads
+        // its slot. Switching accounts clears every slot.
+        syncDraftOwnerFromAuth(u?.id, hadToken);
       })
       .catch((err) => {
         // 05303f58: only a definitive 401 (the api client already tried the
@@ -1373,6 +1386,12 @@ export default function CrossModelPage() {
         // "no cross-account first paint" guarantee local instead of dependent
         // on routing internals.
         chatListCache.clear();
+        // Same reasoning for composer drafts (review B1, 2026-11-11) — and here
+        // the token dies WITHOUT a logout handler running, so this is the only
+        // thing standing between an expired session and the next sign-in
+        // seeing the previous account's unsent text.
+        clearAllDrafts();
+        setDraftOwner(null);
         if (hadToken) {
           localStorage.removeItem('accessToken');
           toast.error('Your session expired. Please sign back in.', {
@@ -4547,6 +4566,11 @@ export default function CrossModelPage() {
           // never re-fire without a remount (it keys off chatId) — the converted
           // chat would hang on the opening spinner.
           <CodeSessionView key={codeChatId ? `${codeChatId}:${codeChatPlain ? 'plain' : 'coding'}` : `chatless-${chatlessActive!.nonce}`} chatId={codeChatId} isKid={isKid} onRunningChange={handleCodeRunning}
+            // Per-conversation composer draft (audit 2026-11-10 #1): the view
+            // is remounted by the key above on every switch, so the typed text
+            // is restored from / written to this slot (lib/draft-store) rather
+            // than dying with the old mount. Chatless fallback = no identity.
+            draftKey={chatDraftKey(codeChatId, chatlessActive?.guest ? activeGuestId : null) ?? undefined}
             // 7acaa7ba: member view — a project member opening the owner's coding
             // session sees a read-only composer (server enforces CODING_OWNER_ONLY).
             viewerId={user?.id ?? null}
@@ -4705,6 +4729,16 @@ export default function CrossModelPage() {
                 if (s.length) setAttachments([]);
                 return s.map(a => ({ uploadId: a.uploadId, filename: a.filename, type: a.type, localPreview: a.localPreview }));
               },
+              // Send failure (audit 2026-11-10 #3): the bar was emptied above
+              // before the URL build, so a failed send puts its chips back
+              // (prepended, deduped — the user may have staged more since).
+              restoreAttachments: (atts) => setAttachments(prev => {
+                const seen = new Set(prev.map(a => a.uploadId));
+                const back = atts
+                  .filter(a => !seen.has(a.uploadId))
+                  .map(a => ({ uploadId: a.uploadId, filename: a.filename, type: a.type, preview: '', localPreview: a.localPreview }));
+                return back.length ? [...back, ...prev] : prev;
+              }),
               attachmentsBar: attachments.length > 0 || attachmentRejections.length > 0 ? (
                 <>
                   <AttachmentChips attachments={attachments} onRemove={(i) => setAttachments(prev => prev.filter((_, j) => j !== i))} />
@@ -4828,6 +4862,9 @@ export default function CrossModelPage() {
                 size="home"
                 composerRef={composerRef}
                 textareaRef={textareaRef}
+                // Home draft (audit 2026-11-10 #1): survives a route change
+                // (/account and back) — the page unmounts on those.
+                draftKey={HOME_DRAFT_KEY}
                 onSubmit={submitFromComposer}
                 onEmptyChange={handleComposerEmptyChange}
                 onPaste={handlePaste}
@@ -4850,7 +4887,7 @@ export default function CrossModelPage() {
                   <input ref={fileInputRef} type="file" multiple
                     aria-hidden="true" tabIndex={-1}
                     className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
-                    accept="image/*,audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.pdf,.docx,.xlsx,.xls,.txt,.csv,.json,.xml,.md,.markdown,.log,.out,.diff,.patch,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/plain,text/csv,text/markdown,application/json,text/xml,application/xml"
+                    accept="image/*,audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.pdf,.docx,.xlsx,.pptx,.xls,.txt,.csv,.json,.xml,.md,.markdown,.log,.out,.diff,.patch,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.ms-excel,text/plain,text/csv,text/markdown,application/json,text/xml,application/xml"
                     onChange={handleFileSelect} />
                 )}
                 topContent={

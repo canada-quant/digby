@@ -9,7 +9,7 @@
 import { z } from 'zod';
 import { uuidString } from '../../../utils/zod-uuid';
 
-const transport = z.enum(['auto', 'streamable_http', 'sse']);
+const transport = z.enum(['auto', 'streamable_http', 'sse', 'stdio']);
 
 const serverFields = {
   name: z.string().max(200),
@@ -20,6 +20,12 @@ const serverFields = {
   enabled: z.boolean().optional(),
   machineWrites: z.boolean().optional(),
   templateId: z.string().max(64).nullable().optional(),
+  // STDIO (owner gap audit #12): a LOCAL server — the command to spawn and its
+  // args. The command runs with an args ARRAY (never a shell string), so no
+  // injection surface; the args are bounded (16 × 512 chars) against a
+  // pathological paste.
+  command: z.string().max(512).optional(),
+  args: z.array(z.string().max(512)).max(16).optional(),
 };
 
 export const createUserMcpServerSchema = z.object({
@@ -35,6 +41,8 @@ export const updateUserMcpServerSchema = z.object({
     authValue: serverFields.authValue,
     enabled: serverFields.enabled,
     machineWrites: serverFields.machineWrites,
+    command: serverFields.command,
+    args: serverFields.args,
     disabledTools: z.array(z.string().max(200)).max(500).optional(),
   }).strict(),
   params: z.object({ id: uuidString() }),
@@ -46,6 +54,8 @@ export const testDraftUserMcpServerSchema = z.object({
     transport: serverFields.transport,
     authHeader: serverFields.authHeader,
     authValue: serverFields.authValue,
+    command: serverFields.command,
+    args: serverFields.args,
   }).strict(),
 });
 

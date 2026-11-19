@@ -57,16 +57,62 @@ export async function listGeneratedFiles(req: AuthRequest, res: Response) {
 // router — req.user is set by either path. 404 for not-found AND not-owned
 // (never leak existence across users).
 //
-// INLINE is image-only (generate_image, 2026-09-24): generated_files also holds
+// INLINE is MEDIA-only (generate_image 2026-09-24; generate_video 2026-11-16):
+// generated_files also holds
 // HTML-adjacent formats (md, txt, json) and PDFs — none of those may render on
 // the app origin from this route (no CSP sandbox here; the chat-files inline
 // route owns that machinery). SVG is scripting-capable and is refused too.
-// Everything non-image → 415, exactly like chat-files' serveChatFile.
+// Everything non-media → 415, exactly like chat-files' serveChatFile.
 
 /** True when the stored mime may be served inline by this route. */
 export function isInlineImageMime(mimeType: string): boolean {
   const m = mimeEssence(mimeType || '');
   return m.startsWith('image/') && m !== 'image/svg+xml';
+}
+
+/** True for a generated VIDEO the inline route may serve (2026-11-16): the
+ *  browser plays it from a <video> element. Only the containers Digby actually
+ *  produces — a mislabelled non-video mime is never trusted here (the stored
+ *  bytes were sniffed at create time). */
+export function isInlineVideoMime(mimeType: string): boolean {
+  const m = mimeEssence(mimeType || '');
+  return m === 'video/mp4' || m === 'video/webm' || m === 'video/quicktime';
+}
+
+/** Every mime the inline byte route serves (images + generated videos). */
+export function isInlineMediaMime(mimeType: string): boolean {
+  return isInlineImageMime(mimeType) || isInlineVideoMime(mimeType);
+}
+
+/** Parse a single-range `Range: bytes=start-end` header against a known length.
+ *  Returns null when absent/ignorable (serve the whole body), `'unsatisfiable'`
+ *  for a syntactically valid range outside the body, else the inclusive span.
+ *  Pure + exported for the video-seek tests: a <video> element issues these on
+ *  scrub, and without 206 the browser can only play from the start. */
+export function parseByteRange(header: string | undefined, length: number): { start: number; end: number } | 'unsatisfiable' | null {
+  const raw = String(header ?? '').trim();
+  if (!raw || length <= 0) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(raw);
+  if (!m) return null; // multi-range or an unknown unit — serve the whole body
+  const startRaw = m[1];
+  const endRaw = m[2];
+  if (startRaw === '' && endRaw === '') return null;
+  let start: number;
+  let end: number;
+  if (startRaw === '') {
+    // suffix range: the LAST n bytes
+    const n = Number(endRaw);
+    if (!Number.isFinite(n) || n <= 0) return 'unsatisfiable';
+    start = Math.max(0, length - n);
+    end = length - 1;
+  } else {
+    start = Number(startRaw);
+    end = endRaw === '' ? length - 1 : Number(endRaw);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) return 'unsatisfiable';
+    if (start >= length) return 'unsatisfiable';
+    end = Math.min(end, length - 1);
+  }
+  return { start, end };
 }
 
 /** The columns the byte sender reads — a full GeneratedFile row satisfies it. */
@@ -95,21 +141,43 @@ export interface GeneratedFileBytesRow {
 export function sendGeneratedFileBytes(
   res: Response,
   file: GeneratedFileBytesRow,
-  opts: { disposition: 'attachment' | 'inline'; cacheControl?: string }
+  opts: { disposition: 'attachment' | 'inline'; cacheControl?: string; range?: string }
 ): void {
   const { disposition } = opts;
   const buffer = Buffer.from(file.data, 'base64');
   const safeName = file.filename.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
   res.setHeader('Content-Type', disposition === 'inline' ? mimeEssence(file.mimeType) : file.mimeType);
+  if (disposition === 'inline') {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', opts.cacheControl ?? 'private, max-age=3600');
+    // A generated VIDEO is scrubbed/seeking by the browser: advertise range
+    // support and answer a single-range request with 206 + Content-Range. An
+    // image never sends Range, so its bytes are byte-identical to before.
+    if (isInlineVideoMime(file.mimeType)) {
+      res.setHeader('Accept-Ranges', 'bytes');
+      const span = parseByteRange(opts.range, buffer.length);
+      if (span === 'unsatisfiable') {
+        res.status(416);
+        res.setHeader('Content-Range', `bytes */${buffer.length}`);
+        res.end();
+        return;
+      }
+      if (span) {
+        const chunk = buffer.subarray(span.start, span.end + 1);
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${span.start}-${span.end}/${buffer.length}`);
+        res.setHeader('Content-Length', chunk.length);
+        res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(file.filename)}`);
+        res.end(chunk);
+        return;
+      }
+    }
+  }
   res.setHeader('Content-Length', buffer.length);
   res.setHeader(
     'Content-Disposition',
     `${disposition}; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(file.filename)}`
   );
-  if (disposition === 'inline') {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', opts.cacheControl ?? 'private, max-age=3600');
-  }
   res.send(buffer);
 }
 
@@ -122,12 +190,15 @@ async function serveGeneratedFile(req: AuthRequest, res: Response, disposition: 
     if (!file || file.userId !== req.user.id) {
       return res.status(404).json({ error: 'File not found' });
     }
-    if (disposition === 'inline' && !isInlineImageMime(file.mimeType)) {
-      return res.status(415).json({ error: 'Only images can be shown inline — use the download URL.' });
+    if (disposition === 'inline' && !isInlineMediaMime(file.mimeType)) {
+      return res.status(415).json({ error: 'Only images and videos can be shown inline — use the download URL.' });
     }
 
     logger.info(`GeneratedFile ${disposition}: ${file.filename} (${file.format}, ${file.size} bytes) user=${req.user.id}`);
-    sendGeneratedFileBytes(res, file, { disposition });
+    sendGeneratedFileBytes(res, file, {
+      disposition,
+      ...(disposition === 'inline' && typeof req.headers?.range === 'string' ? { range: req.headers.range } : {}),
+    });
   } catch (err: any) {
     logger.error(`${disposition === 'inline' ? 'inlineGeneratedFile' : 'downloadGeneratedFile'} error:`, err);
     res.status(500).json({ error: disposition === 'inline' ? 'Failed to serve file' : 'Failed to download file' });
