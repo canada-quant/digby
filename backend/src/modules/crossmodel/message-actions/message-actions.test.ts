@@ -9,7 +9,7 @@
  *
  * Pins:
  *  - ownership: a stranger gets 404 (no existence leak), a project member 403
- *    for regenerate / edit; branch needs only read access;
+ *    for regenerate / edit / branch (branch is owner-only, like export);
  *  - 409 while a turn runs or a message is queued — and nothing changes;
  *  - regenerate is offered on the LATEST assistant reply only, re-runs for the
  *    nearest preceding HUMAN message, and refuses a reply to a machine wake;
@@ -259,16 +259,15 @@ describe('ownership (getChatAccess semantics)', () => {
     expect(res.status).toBe(404);
   });
 
-  it('a project member (read or write) gets 403 for regenerate / edit, but may branch into a chat of their own', async () => {
+  it('a project member (read or write) gets 403 for regenerate, edit AND branch (branch is owner-only, like export)', async () => {
+    const chatsBefore = db.chats.size;
     for (const access of ['read', 'write']) {
       mockGetChatAccess.mockResolvedValue({ access, exists: true });
       expect((await regenerate(A3b, MEMBER)).status).toBe(403);
       expect((await edit(U3, 'x', MEMBER)).status).toBe(403);
+      expect((await branch(A1, MEMBER)).status).toBe(403);
     }
-    mockGetChatAccess.mockResolvedValue({ access: 'read', exists: true });
-    const res = await branch(A1, MEMBER);
-    expect(res.status).toBe(201);
-    expect(db.chats.get(res.json.data.id).userId).toBe(MEMBER);
+    expect(db.chats.size).toBe(chatsBefore); // no copy was made
   });
 
   it('child accounts are refused on all three (rejectChild)', async () => {

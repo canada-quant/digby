@@ -4480,7 +4480,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               const lastRowId = history.length ? history[history.length - 1].id : undefined;
               const actionScope: MessageActionScope = {
                 owner: !!plain && !plain.guest && !isKid && !!chatId && plain.ownChatId === chatId,
-                canBranch: !!plain && !plain.guest && !isKid && !!chatId && !plain.ghost && !!onOpenChat,
+                canBranch: !!plain && !plain.guest && !isKid && !!chatId && plain.ownChatId === chatId && !plain.ghost && !!onOpenChat,
                 supportedChat: !!plain && plainLoaded && !supervisorChat,
                 busy: live.running || queuedEchoes.length > 0 || messageActionBusy,
               };

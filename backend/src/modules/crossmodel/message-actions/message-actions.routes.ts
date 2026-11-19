@@ -4,7 +4,7 @@
  * AUTH IS APP-LEVEL: like chat-transfer.routes.ts this router has NO internal
  * `authenticate` — app.ts's single guard covers it. Authorization is per-route
  * in the service: regenerate / edit are OWNER-only (stranger 404, member 403);
- * branch needs read access and only ever creates a chat owned by the caller.
+ * branch is OWNER-only too (like export) and only ever creates a chat owned by the caller.
  * Child accounts are refused on all three (rejectChild): Digby Kids keep the
  * Copy + Read aloud row only, and their turns run on the separate kid path.
  *

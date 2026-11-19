@@ -5,7 +5,7 @@
  * (message-actions.test.ts) and CodeSessionView only wires them.
  *
  * The server is the gate (backend message-actions module: owner-only
- * regenerate / edit, read-access branch, supervisor / coding / ghost refusals,
+ * regenerate / edit / branch (all owner-only), supervisor / coding / ghost refusals,
  * 409 while a turn runs) — this module only keeps the UI honest: an action the
  * server would refuse is never drawn.
  */

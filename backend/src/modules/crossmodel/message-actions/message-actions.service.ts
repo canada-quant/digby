@@ -16,9 +16,9 @@
  *
  * ACCESS follows crossModelService.getChatAccess — the primitive every chat
  * route uses: a stranger (or a framework-hidden lane) gets 404 with no
- * existence leak; regenerate / edit need OWNERSHIP (a project member gets 403);
- * branch needs READ access (any member may fork what they can see into their
- * own chat).
+ * existence leak; regenerate, edit AND branch need OWNERSHIP (a project member
+ * gets 403) — branch matches chat export (CHAT-5), since the copy is the
+ * caller's to keep and export.
  *
  * CHAT KINDS: supervisor chats (fleet / project) and coding sessions are
  * refused — their turns do not run like a plain chat's (supervisor turns carry
@@ -53,6 +53,7 @@ export const MESSAGE_ACTION_ERRORS = {
   notFound: 'Chat not found',
   messageNotFound: 'Message not found in this chat',
   ownerOnly: 'Only the chat owner can regenerate or edit messages',
+  branchOwnerOnly: 'Only the chat owner can branch it',
   supervisor: 'Regenerate, edit and branch are not available in supervisor chats',
   coding: 'Regenerate, edit and branch are not available in coding sessions — use the session controls instead',
   ghostBranch: 'This chat is in ghost mode — branching would copy its private transcript into a normal chat. Turn ghost mode off to branch it.',
@@ -219,7 +220,11 @@ export async function branchChatFromMessage(input: { userId: string; chatId: str
   const { userId, chatId, messageId } = input;
   const { access, exists } = await crossModelService.getChatAccess(chatId, userId);
   if (!exists) throw new AppError(404, MESSAGE_ACTION_ERRORS.notFound);
-  if (access === 'none') throw denied(access, chatId, MESSAGE_ACTION_ERRORS.notFound);
+  // OWNER-only, like chat export (CHAT-5 GET /chats/:id/export): a branch is a
+  // copy the caller then owns (and can export), so read access must not widen
+  // into a durable copy of someone else's chat that outlives their project
+  // membership.
+  if (access !== 'owner') throw denied(access, chatId, MESSAGE_ACTION_ERRORS.branchOwnerOnly);
 
   const chat = await prisma.crossModelChat.findUnique({
     where: { id: chatId },
