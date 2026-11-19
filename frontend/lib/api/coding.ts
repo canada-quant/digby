@@ -106,7 +106,7 @@ export interface CodingCredentialSummary {
 }
 
 export interface MessagePart {
-  type: 'text' | 'reasoning' | 'tool_call' | 'tool_result' | 'subagent' | 'image' | 'task';
+  type: 'text' | 'reasoning' | 'tool_call' | 'tool_result' | 'subagent' | 'image' | 'video' | 'task';
   /** Inline task card (cohesive chat, 2026-09-28 — lib/task-card.ts): the
    *  harness's task contract this part carries (type 'task'). ONE part per
    *  taskId on the assistant row of the turn that started the task, replaced
@@ -136,7 +136,9 @@ export interface MessagePart {
    *  rendered under the tool card with `name` as its caption. 'generated'
    *  (2026-09-24): a picture generate_image made — persisted with a lazy
    *  `url` (/api/crossmodel/generated-files/<fileId>/inline, never base64)
-   *  and rendered as a framed figure with Download / Open actions. */
+   *  and rendered as a framed figure with Download / Open actions.
+   *  2026-11-16: 'generated' also covers a generate_video CLIP (type 'video'),
+   *  rendered as a player with the same actions. */
   source?: 'browser' | 'computer' | 'generated';
   /** Page URL at capture (browser). NOT `url` — that is the lazy image URL. */
   pageUrl?: string;
@@ -147,6 +149,13 @@ export interface MessagePart {
   fileId?: string;
   /** The prompt the image was generated from (source 'generated'). */
   prompt?: string;
+  /** 2026-11-16: a generated VIDEO clip (generate_video) — `type:'video'`,
+   *  source 'generated', a lazy `url` (/api/crossmodel/generated-files/<fileId>/inline,
+   *  never base64 on the persisted part) and a `fileId`. Rendered as a player,
+   *  not a figure. `durationSec` / width / height come from the provider. */
+  durationSec?: number;
+  width?: number;
+  height?: number;
   [k: string]: any;
 }
 

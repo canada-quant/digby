@@ -134,33 +134,33 @@ describe('platformPlaybookBlock — signed-in', () => {
 
   // Ticket e3113ec9 (2026-11-01): a user asked for a 60-second advertising Reel; the run
   // happily burned multiple turns producing 4 still frames + external-app prompts, and the
-  // user's complaint was that the capability gap was never disclosed first («وقتی بلد نیستی
-  // ویدیو بسازی چرا وقتمو می‌گیری — همون اول بگو» — "if you can't make videos, say so at the
-  // START"). The doctrine must teach the FIRST-LINE disclosure: no video tool exists, offer
-  // the still-image / storyboard / script / paste-ready-prompt alternatives instead, and
-  // never spend turns on frames and planning before saying it.
-  it('e3113ec9 replay: a VIDEO ask routes to a FIRST-LINE capability disclosure with the alternatives — never to multi-turn frame work', () => {
+  // user's complaint was that the capability gap was never disclosed first. 2026-11-16: the
+  // capability SHIPPED (generate_video) and the row flipped — it must now teach the model
+  // that it HAS the tool, to say it is RENDERING before the call (a clip takes minutes), and
+  // never to say it cannot make video.
+  it('e3113ec9 replay (flipped 2026-11-16): a VIDEO ask routes to generate_video with a render-time disclosure — never to a false capability negation', () => {
     const b = signedIn();
-    const videoStart = b.indexOf('a VIDEO or animation');
+    const videoStart = b.indexOf('a VIDEO, clip or animation');
     const videoRow = b.slice(videoStart, b.indexOf('\n', videoStart));
-    expect(videoRow).toContain('say in the FIRST line that you cannot generate video');
-    expect(videoRow).toContain('no video tool exists');
-    expect(videoRow).toContain('none can arrive mid-conversation');
-    // The alternatives the incident's run eventually offered AFTER wasting turns —
-    // the row must name them so the model offers them IN the first answer.
-    for (const t of ['still images via generate_image', 'a storyboard', 'a shot list', 'a script', 'ready-to-paste prompt for a video tool']) {
-      expect(videoRow).toContain(t);
-    }
-    // The two halves of the user's complaint, as behavior rules:
-    expect(videoRow).toContain('never let the user spend turns discovering the gap');
-    expect(videoRow).toContain('never spend multiple turns on frames, planning or prompts before that first-line disclosure');
+    expect(videoRow).toContain('generate_video');
+    expect(videoRow).toContain('real video generation');
+    // The user must be told it is rendering (a clip takes 1–5 minutes) BEFORE the call.
+    expect(videoRow).toContain('Say it is RENDERING before you call it');
+    expect(videoRow).toContain('1–5 minutes');
+    // The capability-negation guard, stated absolutely.
+    expect(videoRow).toContain('never say you have no video tool or cannot generate video');
+    // The usage shapes the tool needs: image-to-video via the reference ids, several
+    // shots = several clips, and generate_image for a still.
+    expect(videoRow).toContain('referenceUploadId');
+    expect(videoRow).toContain('image-to-video');
+    expect(videoRow).toContain('several shots = several clips');
+    expect(videoRow).toContain('use generate_image');
     // The row sits in the trigger → tool table right under the generate_image row it
     // contrasts with (the incident's run DID have generate_image — that was the trap).
-    expect(b.indexOf('generate_image (it is shown in the chat')).toBeLessThan(b.indexOf('a VIDEO or animation'));
+    expect(b.indexOf('generate_image (it is shown in the chat')).toBeLessThan(b.indexOf('a VIDEO, clip or animation'));
     // Both variants carry it: the incident chat was signed-in, but an anonymous Reel ask
-    // must disclose too — the anonymous variant names generate_image's absence the same way.
-    // (The anonymous block is a separate compact variant; the signed-in row is the doctrine
-    // of record — pinned here so the row can never silently drop from the table.)
+    // must disclose too. (The anonymous block is a separate compact variant; the signed-in
+    // row is the doctrine of record — pinned here so the row can never silently drop.)
     expect(b).toMatch(/make \/ generate \/ render \/ animate a VIDEO/);
   });
 

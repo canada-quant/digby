@@ -231,7 +231,10 @@ describe('kimi-k3 Preserved Thinking conformance (ticket 22c309f4)', () => {
 
     const assistant = messagesOf(1).find((m) => m.role === 'assistant' && Array.isArray(m.tool_calls));
     expect(assistant).toBeDefined();
-    expect(assistant).not.toHaveProperty('reasoning_content');
+    // Owner gap audit #1: the ZAI direct GLM built-in replays its reasoning too
+    // (Preserved Thinking — the vendor requires the complete unmodified
+    // reasoning_content; clear_thinking: false rides the request extras).
+    expect(assistant).toHaveProperty('reasoning_content');
   });
 
   it('the 200k pathological valve still truncates a runaway trace (with the marker)', async () => {

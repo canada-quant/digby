@@ -183,11 +183,20 @@ export interface RepoSwitchScan {
 }
 
 export function scanRepo(root = repoRoot()): RepoSwitchScan {
+  // docker-compose.app.yml is the CLOUD compose and does not exist in the
+  // public/self-host tree. Reading it unconditionally crashed
+  // `npm run switches:check` with a bare ENOENT stack trace for anyone running
+  // the CLI from a self-host checkout; with no compose to read, "forwarded" is
+  // simply unknown, so the forwarding checks see empty sets (and stay quiet)
+  // instead of the tool dying.
+  const composePath = path.join(root, 'docker-compose.app.yml');
   return {
     backend: scanBackendSwitches(root),
     frontend: scanFrontendSwitches(root),
     families: scanBackendSwitchFamilies(root),
-    compose: composeForwarding(fs.readFileSync(path.join(root, 'docker-compose.app.yml'), 'utf8')),
+    compose: fs.existsSync(composePath)
+      ? composeForwarding(fs.readFileSync(composePath, 'utf8'))
+      : { backend: new Set(), worker: new Set(), frontendArgs: new Set() },
     frontendDockerArgs: dockerfileArgs(fs.readFileSync(path.join(root, 'frontend', 'Dockerfile'), 'utf8')),
   };
 }

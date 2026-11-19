@@ -15,6 +15,7 @@
  *   inside the prod image:  node dist/scripts/decision-gate-export.js --purpose=wake_triage --days=28
  */
 
+import '../config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
