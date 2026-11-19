@@ -121,7 +121,7 @@ const isBenchAccountUser = async (userId: string | null | undefined): Promise<bo
 import { createTurnUsageLedger } from './turn-spend';
 import type { UsageAccumulator } from '../coding/cost';
 // WI-O #4c (2026-09-25): a plain chat's stored lead-model pick (crossmodel_chats.leadModel).
-import { chatLeadOverrideForRun } from './chat-lead-model';
+import { chatLeadOverrideForRun, chatLeadRunRefusal } from './chat-lead-model';
 import { ghostModeDisabled, ghostSingleModelPlan } from './ghost-runtime';
 import { resolveGhostEndpointForRun, type ResolvedGhostEndpoint } from '../model-endpoints/ghost-endpoint.service';
 import { frontLoadRunOutcome } from '../platform/run-outcome-line';
@@ -3467,6 +3467,21 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // SeatUnservableError verbatim); an unservable checker seat is SKIPPED with
   // an honest progress line instead of dispatching a doomed run. On an
   // instance with the provider keys set (prod) both checks are null — no-ops.
+  //
+  // CHAT-3 (first, so the policy's sentence wins over a servability one): the
+  // instance's model policy re-applies to a STORED per-chat lead pick
+  // (chat-lead-model.ts chatLeadRunRefusal) — a pick saved before
+  // MODEL_PROFILE=sovereign or FRONTIER_SEATS_REFUSE=1 was set fails fast with
+  // the named fix, never a silent fallback to the seat. Only when the override
+  // is what the lead resolved to (a live ghost designation outranks it); an
+  // unpinned chat skips this entirely (default behaviour unchanged).
+  const leadOverrideInEffect = !ghostEndpoint.spec ? chatLeadOverrideForRun(supervisorRow) : null;
+  if (leadOverrideInEffect && seatOrchestrator === leadOverrideInEffect) {
+    const leadPolicyRefusal = await chatLeadRunRefusal(leadOverrideInEffect, runUserId);
+    if (leadPolicyRefusal) {
+      throw new SeatUnservableError(`This chat's lead-model override cannot run: ${leadPolicyRefusal} Change or clear it with the model picker in the composer — a cleared chat runs on the instance's Digby seat.`);
+    }
+  }
   const orchestratorSeatProblem = await seatUnservableReason(seatOrchestrator, runUserId);
   if (orchestratorSeatProblem) {
     throw new SeatUnservableError(`This instance cannot run the lead "Digby" seat${chatLeadOverrideForRun(supervisorRow) ? ` (this chat's lead-model override "${chatLeadOverrideForRun(supervisorRow)}")` : ''}: ${orchestratorSeatProblem}. An admin can assign a custom endpoint model to the seat (Account → Admin → Endpoints → Model roles) or set that API key in the backend environment.`);

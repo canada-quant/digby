@@ -1019,6 +1019,33 @@ export class CrossModelService {
   }
 
   /**
+   * CHAT-3 — the composer's model picker (GET /chats/:id/lead-model): the
+   * chat's stored lead pick, what "Default" resolves to, and the options the
+   * write gate would accept (chat-lead-model.ts listChatLeadOptions — sovereign
+   * / frontier policy and the user-scoped registry lookup applied). Same access
+   * as the write it feeds (updateChat's leadModel path: 'write' — owner or
+   * project editor; a stranger gets 404, a reader 403). `available: false`
+   * (no model ids) for a minimal-view viewer (view/minimal-view.ts withholds
+   * model ids from them — minimalChatDto drops leadModel too), a supervisor
+   * chat (its lead is a platform seat) and a coding session (set_session_model
+   * owns its agent) — the same rows updateChat refuses a pick on.
+   */
+  async getChatLeadModelView(chatId: string, userId: string, opts: { minimal?: boolean } = {}): Promise<
+    | { available: false; reason: 'minimal_view' | 'supervisor' | 'coding_session' }
+    | { available: true; current: string | null; seat: string | null; ghostMode: boolean; options: Array<{ spec: string; name: string; source: 'builtin' | 'registry'; vision: boolean }> }
+  > {
+    const chat = await this.getChatById(chatId, userId, 'write', { messageLimit: 1 });
+    if (opts.minimal) return { available: false, reason: 'minimal_view' };
+    if (chat.isSupervisor || chat.isProjectSupervisor) return { available: false, reason: 'supervisor' };
+    const codingState = await (prisma as any).chatCodingState.findUnique({ where: { id: chatId }, select: { id: true } });
+    if (codingState) return { available: false, reason: 'coding_session' };
+    const { listChatLeadOptions, chatLeadSeatModel } = await import('./chat-agent/chat-lead-model');
+    const [options, seat] = await Promise.all([listChatLeadOptions(userId), chatLeadSeatModel()]);
+    const current = typeof chat.leadModel === 'string' && chat.leadModel.trim() ? chat.leadModel.trim() : null;
+    return { available: true, current, seat, ghostMode: chat.ghostMode === true, options };
+  }
+
+  /**
    * Update chat (title, mode, or projectId). Owner or project editor/admin.
    * Moving a chat between projects still requires ownership of the CHAT, and
    * the mover must ALSO hold write access (owner or editor/admin member,
@@ -1051,17 +1078,26 @@ export class CrossModelService {
     // value must be a pick the Digby seat itself offers (built-ins from
     // builtInOptionsFor('chat_orchestrator') or an enabled [coding]-flagged
     // '<label>:<modelId>' registry model — legacy ids alias forward).
+    // CHAT-3: the instance's model policy rides the same gate
+    // (chat-lead-model.ts chatLeadPolicyRefusal — MODEL_PROFILE=sovereign
+    // refuses hosted models, FRONTIER_SEATS_REFUSE=1 refuses frontier-class
+    // ones); a refused pick is a 400 with the policy's own sentence, never a
+    // silent fallback to the seat.
     if (data.leadModel !== undefined) {
       const raw = typeof data.leadModel === 'string' ? data.leadModel.trim() : '';
       if (!raw) {
         data = { ...data, leadModel: null };
       } else {
-        const { resolveChatLeadPick, chatLeadBuiltInOptions } = await import('./chat-agent/chat-lead-model');
-        const resolved = await resolveChatLeadPick(raw, userId);
-        if (!resolved) {
-          throw new AppError(400, `"${raw}" is not a lead model this instance offers: use a built-in (${(await chatLeadBuiltInOptions()).join(' / ')}) or an enabled "<label>:<modelId>" endpoint model flagged [coding].`);
+        const { validateChatLeadPick, chatLeadBuiltInOptions } = await import('./chat-agent/chat-lead-model');
+        const verdict = await validateChatLeadPick(raw, userId);
+        if (!verdict.ok) {
+          if (verdict.message) throw new AppError(400, verdict.message);
+          const builtIns = await chatLeadBuiltInOptions();
+          throw new AppError(400, builtIns.length
+            ? `"${raw}" is not a lead model this instance offers: use a built-in (${builtIns.join(' / ')}) or an enabled "<label>:<modelId>" endpoint model flagged [coding].`
+            : `"${raw}" is not a lead model this instance offers: use an enabled "<label>:<modelId>" model from the instance's own endpoints (built-in hosted models are off on this instance).`);
         }
-        data = { ...data, leadModel: resolved };
+        data = { ...data, leadModel: verdict.spec };
       }
     }
     // Standing instructions (T3b, 2026-09-24): trimmed; '' ⇒ null (cleared).

@@ -396,6 +396,7 @@ import {
 import { runCodingAgent, runChatWorker } from '../coding/agent';
 import { isRunActive, subscribeRun, getRunMeta } from '../coding/live-runs';
 import { clearGhostEndpointCache } from '../model-endpoints/ghost-endpoint.service';
+import { clearRegistryModelCache } from '../model-endpoints/model-endpoints.service';
 import moonshotIntegration from '../integrations/moonshot.integration';
 import { buildChatQueryContext } from './chat-context';
 import { searchWithBrightData } from '../mcp-search';
@@ -6032,6 +6033,93 @@ describe('per-chat lead-model override (WI-O #4c — crossmodel_chats.leadModel)
     });
     await waitFor(() => !isRunActive(key!));
     expect(agentMock.mock.calls.at(-1)?.[0].model).toBe('kimi-k3');
+  });
+
+  // ── CHAT-3: the instance's model policy re-applies to a STORED pick at run ──
+  // (chat-lead-model.ts chatLeadRunRefusal) — a pick saved before
+  // MODEL_PROFILE=sovereign / FRONTIER_SEATS_REFUSE=1 was set fails fast with
+  // the named fix; it never runs, and never silently falls back to the seat.
+  describe('CHAT-3 — model policy on the stored pick', () => {
+    const POLICY_ENVS = ['MODEL_PROFILE', 'FRONTIER_SEATS_REFUSE'] as const;
+    const saved = Object.fromEntries(POLICY_ENVS.map(k => [k, process.env[k]]));
+    /** One registry endpoint row (prisma.modelEndpoint.findFirst — resolveRegistryModel's only read). */
+    const withEndpoint = (row: { label: string; baseUrl: string; modelId: string } | null) => {
+      clearRegistryModelCache();
+      mockPrisma.modelEndpoint = {
+        findFirst: jest.fn(async ({ where }: any) => (row && where?.label === row.label
+          ? { id: 'ep-1', ownerUserId: null, label: row.label, providerShape: 'openai_chat', baseUrl: row.baseUrl, apiKeyEnc: null, enabled: true, settings: null, models: [{ id: row.modelId, kind: 'chat' }] }
+          : null)),
+      };
+    };
+    afterEach(() => {
+      for (const k of POLICY_ENVS) { if (saved[k] !== undefined) process.env[k] = saved[k]!; else delete process.env[k]; }
+      delete mockPrisma.modelEndpoint;
+      clearRegistryModelCache();
+    });
+    const runAndCollect = async (chatId: string) => {
+      const key = await startDetachedChatRun({ ...BASE, mode: 'single_thinking', userId: 'u1', chatId, sessionId: null });
+      const events: Array<{ type: string; data: any }> = [];
+      subscribeRun(key!, e => events.push(e));
+      await waitFor(() => !isRunActive(key!));
+      return events;
+    };
+
+    it('MODEL_PROFILE=sovereign: a stored BUILT-IN pick refuses the run with the named fix — the lead never runs, no seat fallback', async () => {
+      process.env.MODEL_PROFILE = 'sovereign';
+      mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title', leadModel: 'deepseek-flash' }));
+      const events = await runAndCollect('chat-lead-sov-builtin');
+      const err = events.find(e => e.type === 'error');
+      expect(err?.data.message).toContain("This chat's lead-model override cannot run");
+      expect(err?.data.message).toContain('MODEL_PROFILE=sovereign');
+      expect(err?.data.message).toContain('model picker');
+      expect(agentMock).not.toHaveBeenCalled();
+    });
+
+    it('MODEL_PROFILE=sovereign: a stored pick on a HOSTED-API endpoint (saved before the switch) is refused the same way', async () => {
+      process.env.MODEL_PROFILE = 'sovereign';
+      withEndpoint({ label: 'legacy', baseUrl: 'https://api.deepseek.com/v1', modelId: 'deepseek-chat' });
+      mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title', leadModel: 'legacy:deepseek-chat' }));
+      const events = await runAndCollect('chat-lead-sov-hosted');
+      expect(events.find(e => e.type === 'error')?.data.message).toContain('api.deepseek.com');
+      expect(agentMock).not.toHaveBeenCalled();
+    });
+
+    it('MODEL_PROFILE=sovereign: a stored SELF-HOSTED pick runs the lead on exactly that model', async () => {
+      process.env.MODEL_PROFILE = 'sovereign';
+      withEndpoint({ label: 'sovereign', baseUrl: 'http://10.0.0.7:8000/v1', modelId: 'qwen3-32b' });
+      mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title', leadModel: 'sovereign:qwen3-32b' }));
+      const events = await runAndCollect('chat-lead-sov-ok');
+      expect(events.some(e => e.type === 'error')).toBe(false);
+      expect(agentMock.mock.calls.at(-1)?.[0].model).toBe('sovereign:qwen3-32b');
+    });
+
+    it('FRONTIER_SEATS_REFUSE=1: a stored frontier-class pick refuses the run; without it the pick runs (observe-only)', async () => {
+      withEndpoint({ label: 'gw', baseUrl: 'https://api.anthropic.com/v1', modelId: 'claude-x' });
+      mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title', leadModel: 'gw:claude-x' }));
+      process.env.FRONTIER_SEATS_REFUSE = '1';
+      const refused = await runAndCollect('chat-lead-frontier-refused');
+      expect(refused.find(e => e.type === 'error')?.data.message).toContain('FRONTIER_SEATS_REFUSE=1');
+      expect(agentMock).not.toHaveBeenCalled();
+      delete process.env.FRONTIER_SEATS_REFUSE;
+      const allowed = await runAndCollect('chat-lead-frontier-observed');
+      expect(allowed.some(e => e.type === 'error')).toBe(false);
+      expect(agentMock.mock.calls.at(-1)?.[0].model).toBe('gw:claude-x');
+    });
+
+    it('a ghost chat with a live designation is never blocked by its stored pick (ghost outranks the override)', async () => {
+      process.env.MODEL_PROFILE = 'sovereign';
+      clearGhostEndpointCache();
+      setGhostDesignationForTests('homelab:abliterated-llama-70b');
+      try {
+        mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title', isSupervisor: false, isProjectSupervisor: false, userId: 'u1', leadModel: 'deepseek-flash', projectId: null, ghostMode: true }));
+        const events = await runAndCollect('chat-lead-ghost');
+        expect(events.some(e => e.type === 'error')).toBe(false);
+        expect(agentMock.mock.calls.at(-1)?.[0].model).toBe('homelab:abliterated-llama-70b');
+      } finally {
+        setGhostDesignationForTests(null);
+        clearGhostEndpointCache();
+      }
+    });
   });
 });
 

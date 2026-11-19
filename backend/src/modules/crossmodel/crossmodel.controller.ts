@@ -1139,6 +1139,25 @@ export class CrossModelController {
   }
 
   /**
+   * GET /chats/:id/lead-model — the composer's model picker (CHAT-3): the
+   * chat's stored lead pick + the models the write gate accepts for this user.
+   * The write itself stays PUT /chats/:id { leadModel } (updateChat below).
+   * A minimal-view viewer gets `available: false` — model ids never leave the
+   * server for them (view/minimal-view.ts).
+   */
+  async getChatLeadModel(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user!.id;
+      const { id } = req.params as GetChatParams;
+      const minimal = (await resolveViewModeForRequest(req as any)) === 'minimal';
+      const data = await crossModelService.getChatLeadModelView(id, userId, { minimal });
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
    * Update chat (rename; move between projects via projectId)
    */
   async updateChat(req: Request, res: Response, next: NextFunction) {

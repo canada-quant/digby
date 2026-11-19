@@ -121,6 +121,35 @@ export interface CrossModelChat {
   updatedAt: string;
 }
 
+/** One choice in the composer's per-chat model picker (CHAT-3). */
+export interface ChatLeadModelOption {
+  /** What PUT /chats/:id { leadModel } stores: a built-in id or '<label>:<modelId>'. */
+  spec: string;
+  name: string;
+  source: 'builtin' | 'registry';
+  vision: boolean;
+}
+
+/**
+ * GET /chats/:id/lead-model (CHAT-3). `available: false` = no picker (a
+ * minimal-view viewer never receives model ids; supervisor chats and coding
+ * sessions take no per-chat lead). `options` are exactly the picks the server
+ * accepts for this user — the instance's model policy (sovereign profile,
+ * frontier refusal) is already applied.
+ */
+export type ChatLeadModelView =
+  | { available: false; reason: 'minimal_view' | 'supervisor' | 'coding_session' }
+  | {
+      available: true;
+      /** The chat's stored pick; null = Default (the instance's Digby seat). */
+      current: string | null;
+      /** What Default resolves to right now (a hint), or null. */
+      seat: string | null;
+      /** A ghost chat answers on the admin's private endpoint whatever the pick. */
+      ghostMode: boolean;
+      options: ChatLeadModelOption[];
+    };
+
 // ── Project types ─────────────────────────────────────────────────────────────
 
 export interface Project {
@@ -324,8 +353,18 @@ export const crossModelApi = {
     return response.data.data;
   },
 
-  updateChat: async (id: string, data: { title?: string; mode?: 'single' | 'single_thinking' | 'fast' | 'thinking' | 'deep_research' | 'deep_research_all' | 'browser_agent'; projectId?: string | null; systemPrompt?: string | null; ghostMode?: boolean }) => {
+  /** leadModel (CHAT-3, the composer's model picker): a spec from getChatLeadModel's
+   *  options; null clears back to the instance default. Validated server-side (400
+   *  for an unknown pick or one the instance's model policy refuses). */
+  updateChat: async (id: string, data: { title?: string; mode?: 'single' | 'single_thinking' | 'fast' | 'thinking' | 'deep_research' | 'deep_research_all' | 'browser_agent'; projectId?: string | null; systemPrompt?: string | null; ghostMode?: boolean; leadModel?: string | null }) => {
     const response = await apiClient.put(`/crossmodel/chats/${id}`, data);
+    return response.data.data;
+  },
+
+  /** CHAT-3: the composer's per-chat model picker — the chat's stored pick + the
+   *  models PUT /chats/:id { leadModel } accepts for this user. */
+  getChatLeadModel: async (id: string): Promise<ChatLeadModelView> => {
+    const response = await apiClient.get(`/crossmodel/chats/${id}/lead-model`);
     return response.data.data;
   },
 

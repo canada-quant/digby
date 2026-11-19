@@ -61,10 +61,24 @@ jest.mock('../../middleware/error-handler', () => ({
 // import; mocked as the boundary (the real leaf dynamically imports
 // model-roles.service → axios/context-store).
 const mockResolveChatLeadPick = jest.fn(async (pick: string, _userId?: string): Promise<string | null> => (['kimi-k3', 'glm-5.3', 'deepseek-flash'].includes(pick) ? pick : null));
+// CHAT-3: updateChat reads the richer verdict (a POLICY refusal carries its own
+// sentence); by default it wraps the pick-set mock above, so every pin on
+// mockResolveChatLeadPick keeps meaning what it did. A test arms
+// mockValidateChatLeadPick.mockResolvedValueOnce(...) for a policy refusal.
+const mockValidateChatLeadPick = jest.fn(async (pick: string, userId?: string): Promise<any> => {
+  const spec = await mockResolveChatLeadPick(pick, userId);
+  return spec ? { ok: true, spec } : { ok: false, reason: 'not_offered' };
+});
+const mockChatLeadBuiltInOptions = jest.fn(async (): Promise<string[]> => ['kimi-k3', 'glm-5.3', 'deepseek-flash', 'qwen3.6-27b']);
+const mockListChatLeadOptions = jest.fn(async (_userId?: string): Promise<any[]> => []);
+const mockChatLeadSeatModel = jest.fn(async (): Promise<string | null> => 'kimi-k3');
 jest.mock('./chat-agent/chat-lead-model', () => ({
   __esModule: true,
   resolveChatLeadPick: (...a: any[]) => mockResolveChatLeadPick(...(a as [string, string?])),
-  chatLeadBuiltInOptions: jest.fn(async () => ['kimi-k3', 'glm-5.3', 'deepseek-flash', 'qwen3.6-27b']),
+  validateChatLeadPick: (...a: any[]) => mockValidateChatLeadPick(...(a as [string, string?])),
+  chatLeadBuiltInOptions: () => mockChatLeadBuiltInOptions(),
+  listChatLeadOptions: (...a: any[]) => mockListChatLeadOptions(...(a as [string?])),
+  chatLeadSeatModel: () => mockChatLeadSeatModel(),
 }));
 
 // The fleet boundary — the createChat wiring reaches it via DYNAMIC import,
@@ -609,6 +623,93 @@ describe('updateChat — per-chat lead model (WI-O #4c)', () => {
     expect(mockPrisma.crossModelChat.update).toHaveBeenLastCalledWith({
       where: { id: CHAT.id }, data: { mode: 'thinking' },
     });
+  });
+});
+
+// ── CHAT-3: the composer's model picker — write gate + read ─────────────────
+// The write stays PUT /chats/:id { leadModel } (updateChat); CHAT-3 adds the
+// instance's model POLICY to the gate (a refusal is a 400 with the policy's own
+// sentence — never a silent fallback to the seat) and the picker's read
+// (getChatLeadModelView), scoped exactly like the write.
+describe('CHAT-3 — per-chat model picker (write gate + read)', () => {
+  const STRANGER = 'u-stranger';
+  beforeEach(() => {
+    mockChatAccess(CHAT, null);
+    mockPrisma.chatCodingState.findUnique.mockResolvedValue(null); // plain chat
+  });
+
+  it('a POLICY refusal (sovereign / frontier) is a 400 carrying the policy sentence; nothing is written', async () => {
+    mockValidateChatLeadPick.mockResolvedValueOnce({
+      ok: false, reason: 'sovereign',
+      message: '"kimi-k3" is a hosted vendor model and this instance runs MODEL_PROFILE=sovereign — only self-hosted endpoint models can lead a chat here.',
+    });
+    await expect(crossModelService.updateChat(CHAT.id, OWNER, { leadModel: 'kimi-k3' }))
+      .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('MODEL_PROFILE=sovereign') });
+    mockValidateChatLeadPick.mockResolvedValueOnce({ ok: false, reason: 'frontier', message: '"gw:claude-x" is a frontier-class model and this instance refuses frontier models on the Digby seat (FRONTIER_SEATS_REFUSE=1).' });
+    await expect(crossModelService.updateChat(CHAT.id, OWNER, { leadModel: 'gw:claude-x' }))
+      .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('FRONTIER_SEATS_REFUSE=1') });
+    expect(mockPrisma.crossModelChat.update).not.toHaveBeenCalled();
+  });
+
+  it('an unknown pick on an instance with no built-ins (sovereign) names the instance\'s own endpoints, never an empty list', async () => {
+    mockChatLeadBuiltInOptions.mockResolvedValueOnce([]);
+    await expect(crossModelService.updateChat(CHAT.id, OWNER, { leadModel: 'gpt-9' }))
+      .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining("instance's own endpoints") });
+    expect(mockPrisma.crossModelChat.update).not.toHaveBeenCalled();
+  });
+
+  it('ownership: a stranger gets 404 and a project VIEWER 403 — the pick is never written', async () => {
+    await expect(crossModelService.updateChat(CHAT.id, STRANGER, { leadModel: 'deepseek-flash' }))
+      .rejects.toMatchObject({ statusCode: 404 });
+    mockChatAccess(CHAT, 'viewer');
+    await expect(crossModelService.updateChat(CHAT.id, STRANGER, { leadModel: 'deepseek-flash' }))
+      .rejects.toMatchObject({ statusCode: 403 });
+    // A clear is a write too — same gate.
+    await expect(crossModelService.updateChat(CHAT.id, STRANGER, { leadModel: null }))
+      .rejects.toMatchObject({ statusCode: 403 });
+    expect(mockPrisma.crossModelChat.update).not.toHaveBeenCalled();
+  });
+
+  it('ownership: a project EDITOR keeps the existing write scoping (same as mode / ghostMode / set_chat_mode)', async () => {
+    mockChatAccess(CHAT, 'editor');
+    await crossModelService.updateChat(CHAT.id, STRANGER, { leadModel: 'glm-5.3' });
+    expect(mockPrisma.crossModelChat.update).toHaveBeenCalledWith({ where: { id: CHAT.id }, data: { leadModel: 'glm-5.3' } });
+  });
+
+  it('read: the owner\'s plain chat returns the stored pick, the Default hint and the user-scoped options', async () => {
+    const options = [
+      { spec: 'deepseek-flash', name: 'deepseek-flash', source: 'builtin', vision: true },
+      { spec: 'vllm:qwen3-32b', name: 'vllm · qwen3-32b', source: 'registry', vision: false },
+    ];
+    mockListChatLeadOptions.mockResolvedValueOnce(options);
+    mockChatAccess({ ...CHAT, leadModel: 'vllm:qwen3-32b', ghostMode: false }, null);
+    await expect(crossModelService.getChatLeadModelView(CHAT.id, OWNER)).resolves.toEqual({
+      available: true, current: 'vllm:qwen3-32b', seat: 'kimi-k3', ghostMode: false, options,
+    });
+    expect(mockListChatLeadOptions).toHaveBeenCalledWith(OWNER);
+  });
+
+  it('read: no stored pick reads current null (Default); a ghost chat says so', async () => {
+    mockChatAccess({ ...CHAT, leadModel: null, ghostMode: true }, null);
+    await expect(crossModelService.getChatLeadModelView(CHAT.id, OWNER)).resolves.toMatchObject({ available: true, current: null, ghostMode: true });
+  });
+
+  it('read: a minimal-view viewer, a supervisor chat and a coding session get available:false — no model ids, no option walk', async () => {
+    await expect(crossModelService.getChatLeadModelView(CHAT.id, OWNER, { minimal: true })).resolves.toEqual({ available: false, reason: 'minimal_view' });
+    mockChatAccess({ ...CHAT, isProjectSupervisor: true }, null);
+    await expect(crossModelService.getChatLeadModelView(CHAT.id, OWNER)).resolves.toEqual({ available: false, reason: 'supervisor' });
+    mockChatAccess(CHAT, null);
+    mockPrisma.chatCodingState.findUnique.mockResolvedValue({ id: CHAT.id });
+    await expect(crossModelService.getChatLeadModelView(CHAT.id, OWNER)).resolves.toEqual({ available: false, reason: 'coding_session' });
+    expect(mockListChatLeadOptions).not.toHaveBeenCalled();
+  });
+
+  it('read: same scoping as the write — a stranger 404s and a viewer 403s (before any minimal-view answer)', async () => {
+    await expect(crossModelService.getChatLeadModelView(CHAT.id, STRANGER)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(crossModelService.getChatLeadModelView(CHAT.id, STRANGER, { minimal: true })).rejects.toMatchObject({ statusCode: 404 });
+    mockChatAccess(CHAT, 'viewer');
+    await expect(crossModelService.getChatLeadModelView(CHAT.id, STRANGER)).rejects.toMatchObject({ statusCode: 403 });
+    expect(mockListChatLeadOptions).not.toHaveBeenCalled();
   });
 });
 

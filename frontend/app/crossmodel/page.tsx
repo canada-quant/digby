@@ -4638,6 +4638,12 @@ export default function CrossModelPage() {
                   ? () => void toggleChatGhost(ghostTarget.chatId, ghostTarget.on)
                   : undefined,
               ghostSaving: chatGhostSaving,
+              // CHAT-3: the composer's per-chat model picker edits the viewer's
+              // OWN plain chat — the one signed-in eligibility rule the ghost
+              // controls use (lib/ghost-composer.ts ghostEligibleChatId: never
+              // guests, kids, coding sessions, supervisor chats or other
+              // people's chats). The chatless fallback has no row to carry a pick.
+              leadModelChatId: chatlessActive ? undefined : (signedInGhostChatId ?? undefined),
               // Depth UX (2026-09-26; roster 2026-10-06 B-3): the wire mode + modeSource of a human send, the
               // research rung's quota (to the Dig-deeper chip) and the Dig-deeper switch — the pure seam
               // buildPlainDepthConfig (plain-session.ts): signed-in = Auto (Digby picks depth and models per
