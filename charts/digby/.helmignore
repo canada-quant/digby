@@ -1,0 +1,8 @@
+# Patterns excluded from `helm package` (the air-gap bundle ships the .tgz).
+# ci/ holds the live-cluster CI values: fake secrets and local image names that
+# mean nothing on a customer's cluster.
+ci/
+.DS_Store
+*.swp
+*.bak
+*.tmp

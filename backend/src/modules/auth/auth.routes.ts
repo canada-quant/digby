@@ -42,6 +42,51 @@ router.post('/login', authController.login);
 
 /**
  * @swagger
+ * /api/auth/ldap/status:
+ *   get:
+ *     summary: Whether directory (LDAP / Active Directory) sign-in is enabled
+ *     description: >
+ *       Public — the login page asks before offering "Sign in with your
+ *       directory account". Returns only `{ enabled }`; nothing about the
+ *       directory itself. Enabled exactly when LDAP_URL is set (docs/LDAP.md).
+ *     tags: [Auth]
+ */
+router.get('/ldap/status', authController.ldapStatus);
+
+/**
+ * @swagger
+ * /api/auth/ldap/login:
+ *   post:
+ *     summary: Sign in with a directory account
+ *     description: >
+ *       Public, rate-limited with /login, and subject to the same per-account
+ *       lockout. The directory checks the password (service-account search,
+ *       then a bind as the user over LDAPS or StartTLS); an empty password is
+ *       refused before anything is sent. The first sign-in creates (or, when
+ *       the operator allows it, links) the Digby account. Same cookies and body
+ *       as /login. 404 when directory sign-in is off; 401 for a wrong password,
+ *       an unknown or an ambiguous user alike; 503 when the directory is
+ *       unreachable or misconfigured.
+ *     tags: [Auth]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - username
+ *               - password
+ *             properties:
+ *               username:
+ *                 type: string
+ *               password:
+ *                 type: string
+ */
+router.post('/ldap/login', authController.ldapLogin);
+
+/**
+ * @swagger
  * /api/auth/refresh:
  *   post:
  *     summary: Refresh access token

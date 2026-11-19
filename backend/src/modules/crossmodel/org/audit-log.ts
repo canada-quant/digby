@@ -153,6 +153,17 @@ export const AUDIT_ACTIONS = [
   // attacker's own unblock surviving in the denylist table alone.
   'security.denylist.banned',
   'security.denylist.unbanned',
+  // ── Directory (LDAP / Active Directory) sign-in (roadmap SEC-7) ──
+  // The instance-level sibling of the sso.* family: the operator's directory,
+  // configured by env, authenticates the person. `jit.provisioned` and
+  // `account.linked` are the moments a directory entry gains a Digby account;
+  // `admin.granted` / `admin.revoked` are LDAP_ADMIN_GROUP_DN moving the
+  // instance ADMIN role. Recorded in the signed-in user's default org ledger.
+  'ldap.login.succeeded',
+  'ldap.jit.provisioned',
+  'ldap.account.linked',
+  'ldap.admin.granted',
+  'ldap.admin.revoked',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
@@ -215,6 +226,12 @@ const CRITICAL_ACTIONS = new Set<string>([
   // only the ban.
   'security.denylist.banned',
   'security.denylist.unbanned',
+  // Directory sign-in (SEC-7): an account created or adopted by a directory
+  // login, and the directory moving the ADMIN role, are privilege changes.
+  'ldap.jit.provisioned',
+  'ldap.account.linked',
+  'ldap.admin.granted',
+  'ldap.admin.revoked',
 ]);
 
 const WARN_ACTIONS = new Set<string>([

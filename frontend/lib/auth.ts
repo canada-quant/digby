@@ -19,6 +19,12 @@ export interface LoginCredentials {
   password: string;
 }
 
+/** Directory (LDAP / Active Directory) sign-in: a directory username, not an email. */
+export interface DirectoryCredentials {
+  username: string;
+  password: string;
+}
+
 export interface RegisterData {
   email: string;
   password: string;
@@ -41,6 +47,33 @@ export interface RegisterData {
 export const authApi = {
   async login(credentials: LoginCredentials) {
     const response = await apiClient.post('/auth/login', credentials);
+    if (response.data.data.accessToken) {
+      localStorage.setItem('accessToken', response.data.data.accessToken);
+    }
+    return response.data.data;
+  },
+
+  /**
+   * GET /auth/ldap/status — is directory (LDAP / Active Directory) sign-in on?
+   * Public. Any failure reads as "off", so a backend without the route (or a
+   * network blip) simply shows the normal form.
+   */
+  async ldapStatus(): Promise<{ enabled: boolean }> {
+    try {
+      const response = await apiClient.get('/auth/ldap/status');
+      return { enabled: response.data?.data?.enabled === true };
+    } catch {
+      return { enabled: false };
+    }
+  },
+
+  /**
+   * POST /auth/ldap/login — sign in with a directory account (docs/LDAP.md).
+   * Same response and cookies as login(); the password is sent exactly as typed
+   * (a directory password may start or end with a space).
+   */
+  async ldapLogin(credentials: DirectoryCredentials) {
+    const response = await apiClient.post('/auth/ldap/login', credentials);
     if (response.data.data.accessToken) {
       localStorage.setItem('accessToken', response.data.data.accessToken);
     }

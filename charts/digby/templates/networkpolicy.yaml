@@ -11,8 +11,21 @@ WHY THIS SHIPS
 
   This also makes the claim TRUE on every customer cluster, not just in our CI
   gate: the gate proves our harness, this proves their install.
+
+OBSERVABILITY COLLECTORS (chart 1.1.0)
+  `observability.collectors` opens egress to an IN-CLUSTER OTLP collector or
+  Langfuse, selected by labels. Nothing renders while the list is empty, an
+  entry without a podSelector FAILS the render (an empty selector would mean
+  every pod in the namespace — or, with a namespaceSelector, in the cluster),
+  and there is still no ipBlock: an air-gapped policy never names a CIDR.
+
+The ServiceAccount used to live in this file, inside the `networkPolicy.enabled`
+guard, so disabling the policy silently removed the account every pod names.
+It is in serviceaccount.yaml now (chart 1.1.0).
 */}}
 {{- if .Values.networkPolicy.enabled }}
+{{- $collectors := list -}}
+{{- with .Values.observability }}{{ $collectors = .collectors | default list }}{{ end -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -46,10 +59,25 @@ spec:
     - to:
         - podSelector: {}
     {{- end }}
----
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: {{ include "digby.serviceAccountName" . }}
-  labels: {{- include "digby.labels" . | nindent 4 }}
+    {{- range $i, $c := $collectors }}
+    {{- if not $c.podSelector }}
+    {{- fail (printf "observability.collectors[%d].podSelector is required and must not be empty — an empty selector would open egress to every pod" $i) }}
+    {{- end }}
+    {{- if not $c.ports }}
+    {{- fail (printf "observability.collectors[%d].ports is required — name the collector's port(s), e.g. [{port: 4318, protocol: TCP}]" $i) }}
+    {{- end }}
+    # Observability collector {{ $i }} (observability.collectors).
+    - to:
+        - podSelector:
+            matchLabels: {{- toYaml $c.podSelector | nindent 14 }}
+          {{- with $c.namespaceSelector }}
+          namespaceSelector:
+            matchLabels: {{- toYaml . | nindent 14 }}
+          {{- end }}
+      ports:
+        {{- range $c.ports }}
+        - protocol: {{ .protocol | default "TCP" }}
+          port: {{ .port }}
+        {{- end }}
+    {{- end }}
 {{- end }}

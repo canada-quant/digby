@@ -20,8 +20,29 @@
  *     C9  a helm template with real digests renders, and every rendered image
  *         carries a digest (the positive control for C3/C4)
  *
- *   C3/C4/C9 shell out to `helm` and SKIP when it is absent — the same pattern
- *   the repo uses for optional tooling. A skip is loud, never silent.
+ *   Chart 1.1.0 — the defects found preparing the first LIVE-cluster run
+ *   (.github/workflows/helm-kind.yml, roadmap SEC-7). One leg per defect:
+ *     C10 the migrate Job is post-install,pre-upgrade — never pre-install (a
+ *         pre-install hook runs before postgres, its Secret and the
+ *         ServiceAccount exist, so every first install deadlocked)
+ *     C11 the ServiceAccount has its own template, gated by
+ *         serviceAccount.create, not by networkPolicy.enabled
+ *     C12 backend/relay/worker use `args` (keep the image ENTRYPOINT) and name
+ *         entry files that exist (dist/index.js never did)
+ *     C13 DATABASE_URL carries sslmode=disable and takes the password from the
+ *         postgres Secret, so existingSecret works
+ *     C14 the frontend binds 0.0.0.0, and every app pod is DIGBY_INSTANCE=selfhost
+ *     C15 a claim renders only with the workload that mounts it (helm --wait on a
+ *         WaitForFirstConsumer class); postgres mounts the backups claim
+ *     C16 FEEDBACK_IMAGES_ROOT is the path the feedback volume is mounted at
+ *     C17 observability values map to the SEC-6 env names, render only when
+ *         set, and the collector egress rule is opt-in and never an ipBlock
+ *     C18 charts/digby/ci/kind-values.yaml renders, and its secrets are fake
+ *     C19 ldap values map to the LDAP_* env names the backend reads
+ *
+ *   C3/C4/C9 and the helm halves of C10-C19 shell out to `helm` and SKIP when it
+ *   is absent — the same pattern the repo uses for optional tooling. A skip is
+ *   loud, never silent.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -201,5 +222,308 @@ describe('charts/digby — the air gap is a property of the chart', () => {
     }
     expect(failed).toBe(true);
     expect(msg).toContain('digest is required');
+  });
+});
+
+// ── Chart 1.1.0: the live-cluster defects (C10–C19) ─────────────────────────
+
+const TEMPLATES = path.join(CHART, 'templates');
+const tpl = (name: string) => read(path.join(TEMPLATES, name));
+const CI_VALUES = path.join(CHART, 'ci', 'kind-values.yaml');
+const BACKEND_DIR = path.join(REPO_ROOT, 'backend');
+
+/** Real-looking digests for every image the default install renders. */
+function baseImages() {
+  const img = (repository: string, tag: string, c: string) => ({
+    repository, tag, digest: `sha256:${c.repeat(64)}`,
+  });
+  return {
+    backend: img('ghcr.io/o/backend', '1.1.0', 'a'),
+    backendBuild: img('ghcr.io/o/backend', '1.1.0-build', 'a'),
+    frontend: img('ghcr.io/o/frontend', '1.1.0', 'b'),
+    postgres: img('pgvector/pgvector', 'pg16', 'c'),
+    redis: img('redis', '7-alpine', 'd'),
+    caddy: img('caddy', '2-alpine', 'e'),
+    browserService: img('ghcr.io/o/browser-service', '1.1.0', 'f'),
+  };
+}
+
+let renderSeq = 0;
+/** `helm template` with the given values merged over real digests. */
+function render(values: Record<string, unknown> = {}, extraArgs: string[] = []): string {
+  const vf = path.join(tmp, `v-${renderSeq++}.json`);
+  writeFileSync(vf, JSON.stringify({ images: baseImages(), ...values }));
+  return execFileSync('helm', ['template', 't', CHART, '-f', vf, ...extraArgs], {
+    cwd: REPO_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+/** The same, expecting the render to FAIL; returns helm's message. */
+function renderError(values: Record<string, unknown>): string {
+  try {
+    render(values);
+  } catch (err: any) {
+    return String(err.stderr ?? '') + String(err.stdout ?? '');
+  }
+  throw new Error('expected helm template to fail, but it rendered');
+}
+
+/** Split a render into documents and find one by kind + metadata.name suffix. */
+function docs(out: string): string[] {
+  return out.split(/^---\s*$/m).map((d) => d.trim()).filter(Boolean);
+}
+function findDoc(out: string, kind: string, nameSuffix: string): string | undefined {
+  return docs(out).find(
+    (d) => new RegExp(`^kind:\\s*${kind}\\s*$`, 'm').test(d)
+      && new RegExp(`^  name:\\s*\\S*${nameSuffix}\\s*$`, 'm').test(d),
+  );
+}
+
+describe('charts/digby 1.1.0 — what the first live-cluster run found', () => {
+  beforeAll(() => {
+    if (!HELM) {
+      // Loud, not silent: the static halves below still run.
+      console.warn('chart-parity: `helm` is not on PATH — the helm-render legs of C10-C19 are SKIPPED');
+    }
+  });
+
+  it('C10 the migrate Job is a post-install,pre-upgrade hook — never pre-install', () => {
+    const m = tpl('migrate-job.yaml');
+    const hook = m.match(/"helm\.sh\/hook":\s*(\S+)/)?.[1] ?? '';
+    expect(hook).toBe('post-install,pre-upgrade');
+    expect(hook).not.toContain('pre-install');
+    // The Prisma CLI must not dial checkpoint.prisma.io behind a deny-all policy.
+    expect(m).toMatch(/name:\s*CHECKPOINT_DISABLE\s*\n\s*value:\s*"1"/);
+    // The dump still lands before migrate on an upgrade (lower weight first).
+    const migrateWeight = Number(m.match(/hook-weight":\s*"(-?\d+)"/)?.[1]);
+    const dumpWeight = Number(tpl('backup-job.yaml').match(/hook-weight":\s*"(-?\d+)"/)?.[1]);
+    expect(dumpWeight).toBeLessThan(migrateWeight);
+  });
+
+  it('C11 the ServiceAccount is its own template, gated by serviceAccount.create', () => {
+    expect(tpl('networkpolicy.yaml')).not.toMatch(/^kind:\s*ServiceAccount/m);
+    const sa = tpl('serviceaccount.yaml');
+    expect(sa).toMatch(/^\{\{-\s*if \.Values\.serviceAccount\.create\s*\}\}/);
+    expect(sa).toMatch(/^kind:\s*ServiceAccount/m);
+  });
+
+  maybe('C11b the ServiceAccount renders with the policy off, and not with create=false', () => {
+    const noPolicy = render({ networkPolicy: { enabled: false } });
+    expect(findDoc(noPolicy, 'ServiceAccount', 't-digby')).toBeDefined();
+    expect(findDoc(noPolicy, 'NetworkPolicy', 'default-deny-egress')).toBeUndefined();
+    const noSa = render({ serviceAccount: { create: false, name: 'operator-sa' } });
+    expect(findDoc(noSa, 'ServiceAccount', 't-digby')).toBeUndefined();
+    expect(noSa).toContain('serviceAccountName: operator-sa');
+  });
+
+  it('C12 backend/relay/worker keep the ENTRYPOINT (args, not command) and run files that exist', () => {
+    const b = tpl('backend.yaml');
+    // No `command:` on the three app containers (comments excluded).
+    const codeLines = b.split('\n').filter((l) => !/^\s*#/.test(l));
+    expect(codeLines.filter((l) => /^\s+command:/.test(l))).toEqual([]);
+    const entries = [...b.matchAll(/args:\s*\["node",\s*"(dist\/[a-z]+\.js)"\]/g)].map((x) => x[1]);
+    expect(entries.sort()).toEqual(['dist/relay.js', 'dist/server.js', 'dist/worker.js']);
+    // Each entry is compiled from a real source file, and the image keeps an
+    // ENTRYPOINT for `args` to run under.
+    for (const e of entries) {
+      expect(existsSync(path.join(BACKEND_DIR, 'src', path.basename(e, '.js') + '.ts'))).toBe(true);
+    }
+    expect(JSON.parse(read(path.join(BACKEND_DIR, 'package.json'))).main).toBe('dist/server.js');
+    expect(read(path.join(BACKEND_DIR, 'Dockerfile'))).toMatch(/^ENTRYPOINT \["\/entrypoint\.sh"\]/m);
+    // Only the header comment may still name the old, non-existent entry file.
+    expect(codeLines.join('\n')).not.toMatch(/args:.*dist\/index\.js|command:.*dist\/index\.js/);
+  });
+
+  it('C13 DATABASE_URL disables TLS and takes the password from the Secret', () => {
+    const h = read(HELPER);
+    const start = h.indexOf('define "digby.databaseUrl"');
+    const block = h.slice(start, h.indexOf('{{- end }}', start));
+    expect(block).toContain('sslmode=disable');
+    expect(block).toContain('$(DIGBY_DB_PASSWORD)');
+    expect(block).not.toContain('.Values.postgres.password');
+    // The coupling that makes sslmode load-bearing: if database.ts stops keying
+    // TLS off the URL, this leg must be revisited rather than silently pass.
+    expect(read(path.join(BACKEND_DIR, 'src', 'config', 'database.ts'))).toContain('sslmode=disable');
+  });
+
+  maybe('C13b existingSecret feeds DIGBY_DB_PASSWORD, declared BEFORE DATABASE_URL; unsafe passwords fail', () => {
+    const out = render({ postgres: { existingSecret: 'my-pg' } });
+    const backend = findDoc(out, 'Deployment', '-backend')!;
+    expect(backend).toBeDefined();
+    const pw = backend.indexOf('name: DIGBY_DB_PASSWORD');
+    const url = backend.indexOf('name: DATABASE_URL');
+    expect(pw).toBeGreaterThan(-1);
+    expect(url).toBeGreaterThan(pw); // $(VAR) only expands vars declared earlier
+    expect(backend.slice(pw, url)).toMatch(/name:\s*my-pg/);
+    for (const [kind, name] of [['Deployment', '-worker'], ['Deployment', '-relay'], ['Job', '-migrate']]) {
+      const d = findDoc(out, kind, name)!;
+      expect(d).toContain('?sslmode=disable');
+      expect(d).toMatch(/name:\s*my-pg/);
+    }
+    expect(renderError({ postgres: { password: 'p@ss/word' } })).toContain('URL-safe');
+  });
+
+  maybe('C14 the frontend binds 0.0.0.0 and every app pod is DIGBY_INSTANCE=selfhost', () => {
+    const out = render();
+    const fe = findDoc(out, 'Deployment', '-frontend')!;
+    expect(fe).toMatch(/name:\s*HOSTNAME\s*\n\s*value:\s*"0\.0\.0\.0"/);
+    for (const name of ['-backend', '-relay', '-worker', '-frontend']) {
+      const d = findDoc(out, 'Deployment', name)!;
+      expect(d).toMatch(/name:\s*DIGBY_INSTANCE\s*\n\s*value:\s*selfhost/);
+      expect(d).toMatch(/name:\s*NODE_ENV\s*\n\s*value:\s*production/);
+    }
+    // No whitespace-only lines left behind by empty includes.
+    expect(out.split('\n').filter((l) => l.length > 0 && l.trim() === '')).toEqual([]);
+  });
+
+  maybe('C15 claims render only with the workload that mounts them; postgres mounts backups', () => {
+    const def = render();
+    expect(findDoc(def, 'PersistentVolumeClaim', '-browser-contexts')).toBeUndefined();
+    expect(findDoc(def, 'PersistentVolumeClaim', '-caddy-data')).toBeDefined();
+    expect(findDoc(render({ caddy: { enabled: false } }), 'PersistentVolumeClaim', '-caddy-data')).toBeUndefined();
+    const browser = render({ browserService: { enabled: true } });
+    expect(findDoc(browser, 'PersistentVolumeClaim', '-browser-contexts')).toBeDefined();
+    expect(findDoc(browser, 'Deployment', '-browser-service')).toBeDefined();
+    // Every rendered claim is mounted by some rendered workload, so none can sit
+    // Pending under `helm install --wait` on a WaitForFirstConsumer class.
+    const claims = docs(def)
+      .filter((d) => /^kind:\s*PersistentVolumeClaim/m.test(d))
+      .map((d) => d.match(/^  name:\s*(\S+)/m)![1]);
+    expect(claims.length).toBeGreaterThan(0);
+    const workloads = docs(def).filter((d) => /^kind:\s*(Deployment|StatefulSet)/m.test(d)).join('\n');
+    for (const c of claims) expect(workloads).toContain(`claimName: ${c}`);
+    const pg = findDoc(def, 'StatefulSet', '-postgres')!;
+    expect(pg).toMatch(/mountPath:\s*\/backups\s*\n\s*readOnly:\s*true/);
+    const dump = findDoc(def, 'Job', '-pre-upgrade-dump')!;
+    expect(dump).toContain('podAffinity:');
+    expect(dump).toMatch(/app\.kubernetes\.io\/component:\s*postgres/);
+  });
+
+  it('C16 FEEDBACK_IMAGES_ROOT is where the feedback volume is mounted (and matches compose)', () => {
+    const b = tpl('backend.yaml');
+    const roots = [...b.matchAll(/name:\s*FEEDBACK_IMAGES_ROOT\s*\n\s*value:\s*(\S+)/g)].map((x) => x[1]);
+    expect(roots).toEqual(['/app/feedback-images', '/app/feedback-images']); // backend + worker
+    expect(b).toContain('{ name: feedback-images, mountPath: /app/feedback-images }');
+    expect(b).not.toContain('mountPath: /app/uploads/feedback');
+    expect(read(path.join(REPO_ROOT, 'docker-compose.selfhost.yml'))).toContain('FEEDBACK_IMAGES_ROOT=/app/feedback-images');
+  });
+
+  it('C17 observability values map to exactly the SEC-6 env names', () => {
+    const names = [
+      'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_HEADERS', 'LANGFUSE_HOST',
+      'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY', 'LANGFUSE_CAPTURE_CONTENT',
+    ];
+    const h = read(HELPER);
+    const start = h.indexOf('define "digby.observabilityEnv"');
+    const block = h.slice(start, h.indexOf('define "digby.ldapEnv"'));
+    const rendered = [...block.matchAll(/- name:\s*([A-Z_]+)/g)].map((x) => x[1]);
+    expect(rendered.sort()).toEqual([...names].sort());
+    // Documented by the SEC-6 doc and read by the backend's telemetry config.
+    const doc = read(path.join(REPO_ROOT, 'docs', 'OBSERVABILITY.md'));
+    const cfg = read(path.join(BACKEND_DIR, 'src', 'utils', 'telemetry', 'config.ts'));
+    for (const n of names) {
+      expect(doc).toContain(n);
+      expect(cfg).toContain(n);
+    }
+    const v = read(VALUES);
+    expect(v).toMatch(/^observability:\s*$/m);
+    const block2 = v.slice(v.indexOf('\nobservability:'), v.indexOf('\nldap:'));
+    for (const key of ['endpoint:', 'headersSecretRef:', 'host:', 'secretRef:', 'captureContent: false', 'collectors: []']) {
+      expect(block2).toContain(key);
+    }
+  });
+
+  maybe('C17b exporters render only when set; the collector egress rule is opt-in, selector-bound, never an ipBlock', () => {
+    const def = render();
+    expect(def).not.toMatch(/OTEL_EXPORTER_OTLP|LANGFUSE_/);
+    const np0 = findDoc(def, 'NetworkPolicy', 'default-deny-egress')!;
+    expect((np0.match(/^\s+- to:/gm) ?? []).length).toBe(2); // DNS + same namespace
+
+    const on = render({
+      observability: {
+        otlp: { endpoint: 'http://otel.obs.svc:4318', headersSecretRef: { name: 'otel-auth', key: 'h' } },
+        langfuse: { host: 'http://lf.obs.svc:3000', secretRef: { name: 'lf' }, captureContent: true },
+        collectors: [{
+          podSelector: { 'app.kubernetes.io/name': 'otel' },
+          namespaceSelector: { 'kubernetes.io/metadata.name': 'obs' },
+          ports: [{ port: 4318 }],
+        }],
+      },
+    });
+    for (const name of ['-backend', '-worker']) {
+      const d = findDoc(on, 'Deployment', name)!;
+      expect(d).toMatch(/name:\s*OTEL_EXPORTER_OTLP_ENDPOINT\s*\n\s*value:\s*"http:\/\/otel\.obs\.svc:4318"/);
+      expect(d).toMatch(/name:\s*OTEL_EXPORTER_OTLP_HEADERS\s*\n\s*valueFrom:\s*\n\s*secretKeyRef:\s*\n\s*name:\s*otel-auth\s*\n\s*key:\s*h\s*\n/);
+      expect(d).toMatch(/name:\s*LANGFUSE_PUBLIC_KEY[\s\S]*?key:\s*public-key/);
+      expect(d).toMatch(/name:\s*LANGFUSE_SECRET_KEY[\s\S]*?key:\s*secret-key/);
+      expect(d).toMatch(/name:\s*LANGFUSE_CAPTURE_CONTENT\s*\n\s*value:\s*"true"/);
+    }
+    const np = findDoc(on, 'NetworkPolicy', 'default-deny-egress')!;
+    expect((np.match(/^\s+- to:/gm) ?? []).length).toBe(3);
+    expect(np).toMatch(/app\.kubernetes\.io\/name:\s*otel\s*$/m);
+    expect(np).toMatch(/kubernetes\.io\/metadata\.name:\s*obs/);
+    expect(np).toMatch(/port:\s*4318/);
+    expect(np).not.toMatch(/^\s*-?\s*ipBlock:/m);
+
+    expect(renderError({ observability: { collectors: [{ ports: [{ port: 4318 }] }] } })).toContain('podSelector is required');
+    expect(renderError({ observability: { collectors: [{ podSelector: { a: 'b' } }] } })).toContain('ports is required');
+  });
+
+  it('C18 the CI values are obviously fake, and ci/ stays out of the packaged chart', () => {
+    const ci = read(CI_VALUES);
+    // Every secret-shaped value says so.
+    const secretish = ci.split('\n').filter((l) => /^\s+[A-Z_]*(SECRET|KEY|HEADERS|PASSWORD)[A-Z_]*:\s*\S/.test(l));
+    expect(secretish.length).toBeGreaterThanOrEqual(5);
+    for (const l of secretish) expect(l).toContain('ci-not-a-secret');
+    expect(ci).toMatch(/^\s+password:\s*ci-not-a-secret\s*$/m);
+    // Placeholder digests only — the workflow supplies the real ones.
+    const digests = [...ci.matchAll(/digest:\s*"([^"]+)"/g)].map((x) => x[1]);
+    expect(digests.length).toBe(6);
+    for (const d of digests) expect(d).toBe(`sha256:${'0'.repeat(64)}`);
+    expect(ci).toMatch(/^imagePullPolicy:\s*Never\s*$/m);
+    expect(read(path.join(CHART, '.helmignore'))).toMatch(/^ci\/$/m);
+  });
+
+  maybe('C18b helm template renders with the CI values (the same file the kind run installs)', () => {
+    const out = execFileSync('helm', ['template', 'digby', CHART, '-n', 'digby', '-f', CI_VALUES], {
+      cwd: REPO_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    expect(findDoc(out, 'Secret', 'digby-env')).toBeDefined();
+    expect(findDoc(out, 'Job', 'digby-migrate')).toBeDefined();
+    const images = out.split('\n').filter((l) => /^\s+image:/.test(l)).map((l) => l.trim());
+    expect(images.length).toBeGreaterThanOrEqual(8);
+    for (const l of images) expect(l).toMatch(/^image: digby-ci\/[a-z]+:ci(-build)?$/);
+    // The names the workflow port-forwards to and execs into.
+    for (const n of ['digby-backend', 'digby-frontend', 'digby-caddy']) {
+      expect(findDoc(out, 'Service', n)).toBeDefined();
+    }
+  });
+
+  it('C19 ldap values map to the LDAP_* names the backend reads', () => {
+    const h = read(HELPER);
+    const block = h.slice(h.indexOf('define "digby.ldapEnv"'));
+    const names = [...block.matchAll(/- name:\s*([A-Z_]+)/g)].map((x) => x[1]);
+    expect(names.length).toBeGreaterThanOrEqual(10);
+    const cfg = read(path.join(BACKEND_DIR, 'src', 'modules', 'auth', 'ldap', 'ldap-config.ts'));
+    for (const n of names) expect(cfg).toContain(`'${n}'`);
+  });
+
+  maybe('C19b ldap env renders only when set, and the CA bundle is mounted from its Secret', () => {
+    expect(render()).not.toMatch(/LDAP_/);
+    const out = render({
+      ldap: {
+        url: 'ldaps://dc1.corp.example:636', bindDn: 'cn=svc,dc=corp,dc=example',
+        bindPasswordSecretRef: { name: 'ldap-bind' }, searchBase: 'dc=corp,dc=example',
+        userFilterAttr: 'sAMAccountName', caSecretRef: { name: 'ldap-ca', key: 'ca.pem' },
+      },
+    });
+    const be = findDoc(out, 'Deployment', '-backend')!;
+    expect(be).toMatch(/name:\s*LDAP_URL\s*\n\s*value:\s*"ldaps:\/\/dc1\.corp\.example:636"/);
+    expect(be).toMatch(/name:\s*LDAP_BIND_PASSWORD\s*\n\s*valueFrom:\s*\n\s*secretKeyRef:\s*\n\s*name:\s*ldap-bind/);
+    expect(be).toMatch(/name:\s*LDAP_CA_FILE\s*\n\s*value:\s*\/etc\/digby\/ldap\/ca\.crt/);
+    expect(be).toMatch(/secretName:\s*ldap-ca[\s\S]*?key:\s*ca\.pem\s*\n\s*path:\s*ca\.crt/);
+    expect(be).not.toMatch(/LDAP_ALLOW_INSECURE/);
+    // The web process signs people in; the worker never needs the bind password.
+    expect(findDoc(out, 'Deployment', '-worker')!).not.toMatch(/LDAP_/);
   });
 });

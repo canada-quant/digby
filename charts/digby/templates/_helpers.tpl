@@ -81,11 +81,166 @@ registry call that can never succeed.
 {{- end }}
 {{- end }}
 
-{{/* Postgres connection pieces, shared by backend/worker/migrate. */}}
+{{/* The Secret that holds the postgres password (key: postgres-password). */}}
+{{- define "digby.postgresSecretName" -}}
+{{- default (printf "%s-postgres" (include "digby.fullname" .)) .Values.postgres.existingSecret }}
+{{- end }}
+
+{{/*
+Postgres connection pieces, shared by backend/worker/relay/migrate.
+
+THE PASSWORD COMES FROM THE SECRET, NOT FROM VALUES (chart 1.1.0). The URL
+used to interpolate `.Values.postgres.password` (default "digby"), so an
+operator who set `postgres.existingSecret` got a postgres initialised with the
+Secret's password and an app connecting with "digby" — a guaranteed auth
+failure. `$(DIGBY_DB_PASSWORD)` is Kubernetes dependent-variable expansion: the
+kubelet substitutes the value of the env entry declared just before it (see
+digby.databaseEnv), so the Secret is the one source of truth. The password must
+be URL-safe (hex is); postgres.password is checked for that at render time.
+
+`sslmode=disable` IS LOAD-BEARING (chart 1.1.0): backend/src/config/database.ts
+turns TLS ON unless the URL says sslmode=disable, and the in-chart postgres has
+no TLS, so the backend could never connect ("The server does not support SSL
+connections") and /api/health stayed 503. The compose files carry the same flag.
+*/}}
 {{- define "digby.databaseUrl" -}}
-{{- printf "postgresql://digby:%s@%s-postgres:5432/digby?schema=public" (default "digby" .Values.postgres.password) (include "digby.fullname" .) }}
+{{- printf "postgresql://digby:$(DIGBY_DB_PASSWORD)@%s-postgres:5432/digby?sslmode=disable" (include "digby.fullname" .) }}
+{{- end }}
+
+{{/* The two env entries every DB client needs, in dependency order. */}}
+{{- define "digby.databaseEnv" -}}
+{{- if and .Values.postgres.password (not (regexMatch "^[A-Za-z0-9._~-]+$" .Values.postgres.password)) }}
+{{- fail "postgres.password must be URL-safe ([A-Za-z0-9._~-]); it is placed in DATABASE_URL unescaped. Generate one with: openssl rand -hex 24" }}
+{{- end }}
+- name: DIGBY_DB_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "digby.postgresSecretName" . }}
+      key: postgres-password
+- name: DATABASE_URL
+  value: {{ include "digby.databaseUrl" . | quote }}
 {{- end }}
 
 {{- define "digby.redisUrl" -}}
 {{- printf "redis://%s-redis:6379" (include "digby.fullname" .) }}
+{{- end }}
+
+{{/*
+digby.appEnv — the env compose hardcodes for every app process and the chart
+used to omit (chart 1.1.0). Without DIGBY_INSTANCE=selfhost the backend treats
+itself as the PRODUCTION Digby instance (instance-targets.ts isProdInstance):
+the self-host isolation guards are disarmed and /api/health drops `revision`.
+*/}}
+{{- define "digby.appEnv" -}}
+- name: NODE_ENV
+  value: production
+- name: DIGBY_INSTANCE
+  value: selfhost
+{{- end }}
+
+{{/*
+digby.observabilityEnv — SEC-6 exporter wiring (docs/OBSERVABILITY.md). Every
+entry renders only when its value is set: an explicit `env:` entry beats
+`envFrom:`, so rendering an EMPTY value would silently switch off an exporter
+the operator configured in the env Secret.
+*/}}
+{{- define "digby.observabilityEnv" -}}
+{{- $o := .Values.observability | default dict -}}
+{{- $otlp := $o.otlp | default dict -}}
+{{- $lf := $o.langfuse | default dict -}}
+{{- with $otlp.endpoint }}
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: {{ . | quote }}
+{{- end }}
+{{- with $otlp.headersSecretRef }}
+{{- if .name }}
+- name: OTEL_EXPORTER_OTLP_HEADERS
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name }}
+      key: {{ .key | default "otlp-headers" }}
+{{- end }}
+{{- end }}
+{{- with $lf.host }}
+- name: LANGFUSE_HOST
+  value: {{ . | quote }}
+{{- end }}
+{{- with $lf.secretRef }}
+{{- if .name }}
+- name: LANGFUSE_PUBLIC_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name }}
+      key: {{ .publicKeyKey | default "public-key" }}
+- name: LANGFUSE_SECRET_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name }}
+      key: {{ .secretKeyKey | default "secret-key" }}
+{{- end }}
+{{- end }}
+{{- if $lf.captureContent }}
+- name: LANGFUSE_CAPTURE_CONTENT
+  value: "true"
+{{- end }}
+{{- end }}
+
+{{/*
+digby.ldapEnv — LDAP sign-in wiring (docs/LDAP.md), web process only. Same
+render-only-when-set rule as observability. The CA bundle is mounted by the
+backend template at /etc/digby/ldap/ when caSecretRef.name is set.
+*/}}
+{{- define "digby.ldapEnv" -}}
+{{- $l := .Values.ldap | default dict -}}
+{{- with $l.url }}
+- name: LDAP_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- if $l.startTls }}
+- name: LDAP_STARTTLS
+  value: "true"
+{{- end }}
+{{- if $l.allowInsecure }}
+- name: LDAP_ALLOW_INSECURE
+  value: "true"
+{{- end }}
+{{- with $l.bindDn }}
+- name: LDAP_BIND_DN
+  value: {{ . | quote }}
+{{- end }}
+{{- with $l.bindPasswordSecretRef }}
+{{- if .name }}
+- name: LDAP_BIND_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name }}
+      key: {{ .key | default "ldap-bind-password" }}
+{{- end }}
+{{- end }}
+{{- with $l.searchBase }}
+- name: LDAP_SEARCH_BASE
+  value: {{ . | quote }}
+{{- end }}
+{{- with $l.userFilterAttr }}
+- name: LDAP_USER_FILTER_ATTR
+  value: {{ . | quote }}
+{{- end }}
+{{- with $l.emailAttr }}
+- name: LDAP_EMAIL_ATTR
+  value: {{ . | quote }}
+{{- end }}
+{{- with $l.adminGroupDn }}
+- name: LDAP_ADMIN_GROUP_DN
+  value: {{ . | quote }}
+{{- end }}
+{{- with $l.allowedGroupDn }}
+- name: LDAP_ALLOWED_GROUP_DN
+  value: {{ . | quote }}
+{{- end }}
+{{- with $l.caSecretRef }}
+{{- if .name }}
+- name: LDAP_CA_FILE
+  value: /etc/digby/ldap/ca.crt
+{{- end }}
+{{- end }}
 {{- end }}

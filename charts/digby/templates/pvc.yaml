@@ -1,15 +1,27 @@
 {{/*
-The five stateless data volumes (postgres/redis own theirs via
+The stateless-service data volumes (postgres/redis own theirs via
 volumeClaimTemplates). Keys mirror docker-compose.selfhost.yml's volumes block.
+
+ONLY CLAIMS SOMETHING MOUNTS (chart 1.1.0). On a storage class with
+`volumeBindingMode: WaitForFirstConsumer` — kind's default, and the default
+class on EKS, GKE and AKS — a claim no pod mounts stays Pending forever, and
+`helm install --wait` waits on every claim being Bound, so it timed out on
+browser-contexts (browser-service disabled by default) and caddy-data (with
+caddy disabled). Each claim now renders only with the workload that mounts it.
 */}}
 {{- $fullname := include "digby.fullname" . -}}
 {{- $p := .Values.persistence -}}
-{{- range $key, $paths := dict
+{{- $claims := dict
   "coding-workspaces" $p.codingWorkspaces
   "coding-session-env" $p.codingSessionEnv
-  "feedback-images" $p.feedbackImages
-  "browser-contexts" $p.browserContexts
-  "caddy-data" $p.caddyData }}
+  "feedback-images" $p.feedbackImages -}}
+{{- if .Values.browserService.enabled }}
+{{- $_ := set $claims "browser-contexts" $p.browserContexts -}}
+{{- end }}
+{{- if .Values.caddy.enabled }}
+{{- $_ := set $claims "caddy-data" $p.caddyData -}}
+{{- end }}
+{{- range $key, $paths := $claims }}
 {{- if $paths }}
 ---
 apiVersion: v1
@@ -34,7 +46,9 @@ spec:
 {{- if .Values.backup.preUpgradeDump }}
 ---
 {{/* The pre-upgrade pg_dump target. Created even when nothing has been dumped
-     yet, so the hook Job never fails on a missing claim. */}}
+     yet, so the hook Job never fails on a missing claim. Postgres mounts it
+     read-only (postgres.yaml): that is what binds it at install on a
+     WaitForFirstConsumer class, and it puts every dump next to pg_restore. */}}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

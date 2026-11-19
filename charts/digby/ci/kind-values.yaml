@@ -1,0 +1,132 @@
+# CI values for the live-cluster run (.github/workflows/helm-kind.yml).
+#
+# EVERY SECRET HERE IS FAKE ON PURPOSE. Each value says `ci-not-a-secret` so
+# nobody mistakes it for a credential, and the cluster it configures is a
+# throwaway kind cluster on a CI runner. Do not copy these into a real install.
+#
+# IMAGES: the workflow builds each image from the checkout, loads it into kind
+# with `kind load image-archive` and passes a SECOND values file
+# (kind-images.yaml, generated) carrying each image's real content id as its
+# digest. The all-zero digests below are placeholders that keep this file
+# renderable on its own (backend/scripts/airgap/chart-parity.test.ts renders it);
+# the workflow refuses to install while any of them survives.
+
+images:
+  backend:
+    repository: digby-ci/backend
+    tag: ci
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  backendBuild:
+    repository: digby-ci/backend
+    tag: ci-build
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  frontend:
+    repository: digby-ci/frontend
+    tag: ci
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  postgres:
+    repository: digby-ci/postgres
+    tag: ci
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  redis:
+    repository: digby-ci/redis
+    tag: ci
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  caddy:
+    repository: digby-ci/caddy
+    tag: ci
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+# The air-gap default, kept: kind already holds every image, and a missing one
+# must fail by name instead of reaching a registry.
+imagePullPolicy: Never
+
+backend:
+  envSecret:
+    create: true
+    data:
+      JWT_SECRET: ci-not-a-secret-jwt-access-token-signing-key
+      JWT_REFRESH_SECRET: ci-not-a-secret-jwt-refresh-token-signing-key
+      MODEL_PROFILE: sovereign
+      SELFHOST_PUBLIC_URL: http://127.0.0.1:18080
+      COOKIE_SECURE: "false"
+      # The account the workflow registers; the backend makes it the first admin.
+      SELFHOST_ADMIN_EMAIL: kind-admin@example.invalid
+      # Read by the observability secretRefs below (exercises that wiring).
+      CI_OTLP_HEADERS: x-ci-header=ci-not-a-secret
+      CI_LANGFUSE_PUBLIC_KEY: ci-not-a-secret-langfuse-public
+      CI_LANGFUSE_SECRET_KEY: ci-not-a-secret-langfuse-private
+  env:
+    NODE_OPTIONS: "--max-old-space-size=1024"
+  resources:
+    requests: { cpu: 100m, memory: 384Mi }
+    limits: { cpu: "2", memory: 1536Mi }
+
+relay:
+  resources:
+    requests: { cpu: 25m, memory: 96Mi }
+    limits: { cpu: 500m, memory: 512Mi }
+
+worker:
+  resources:
+    requests: { cpu: 50m, memory: 256Mi }
+    limits: { cpu: "1", memory: 1Gi }
+
+frontend:
+  resources:
+    requests: { cpu: 50m, memory: 192Mi }
+    limits: { cpu: "1", memory: 768Mi }
+
+postgres:
+  password: ci-not-a-secret
+  persistence:
+    size: 1Gi
+  resources:
+    requests: { cpu: 50m, memory: 192Mi }
+    limits: { cpu: "1", memory: 1Gi }
+
+redis:
+  persistence:
+    size: 256Mi
+
+persistence:
+  codingWorkspaces: { size: 1Gi, storageClass: "" }
+  codingSessionEnv: { size: 256Mi, storageClass: "" }
+  feedbackImages:   { size: 256Mi, storageClass: "" }
+  browserContexts:  { size: 256Mi, storageClass: "" }
+  caddyData:        { size: 256Mi, storageClass: "" }
+
+caddy:
+  resources:
+    requests: { cpu: 25m, memory: 32Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+
+migrate:
+  waitForPostgres:
+    timeoutSeconds: 240
+
+backup:
+  preUpgradeDump: true
+  persistence:
+    size: 1Gi
+
+# SEC-6 wiring, exercised end to end: the workflow asserts these env vars reach
+# the backend pod and the collector egress rule reaches the live policy. Nothing
+# listens at either address, so exports fail quietly (rate-limited warnings).
+observability:
+  otlp:
+    endpoint: http://otel-collector.observability.svc.cluster.local:4318
+    headersSecretRef:
+      name: digby-env
+      key: CI_OTLP_HEADERS
+  langfuse:
+    host: http://langfuse-web.observability.svc.cluster.local:3000
+    secretRef:
+      name: digby-env
+      publicKeyKey: CI_LANGFUSE_PUBLIC_KEY
+      secretKeyKey: CI_LANGFUSE_SECRET_KEY
+    captureContent: false
+  collectors:
+    - podSelector: { app.kubernetes.io/name: otel-collector-ci }
+      namespaceSelector: { kubernetes.io/metadata.name: observability }
+      ports: [{ port: 4318, protocol: TCP }]

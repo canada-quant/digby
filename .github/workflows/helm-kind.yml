@@ -1,0 +1,456 @@
+name: Helm chart on kind
+
+# THE CHART ON A REAL CLUSTER (roadmap SEC-7).
+#
+# WHAT THIS IS FOR
+#   charts/digby had only ever been rendered: chart-parity.test.ts and the
+#   air-gap gate's L9 leg both stop at `helm template`. Rendering proves the YAML
+#   is well formed, not that the pods start. Preparing this run found a
+#   first-install deadlock, a backend that could not reach its database and a
+#   frontend that refused port-forwards (charts/digby/CHANGELOG.md v1.1.0). This
+#   workflow installs the chart on a throwaway kind cluster and drives it.
+#
+# WHAT IT BUILDS, AND WHY IT BUILDS INSTEAD OF PULLING
+#   Every image the default install runs is built from THIS checkout: backend
+#   (production + the `build` target the migrate Job needs), frontend, and the
+#   Digby-built postgres, redis and caddy from docker/images/. The triggers are
+#   charts/** and docker/images/**, so a change to either must be what runs. A
+#   published digest would test last release's images against this PR's chart.
+#   The five builds run in parallel jobs; the images reach the cluster job as
+#   docker-save archives (zstd), are loaded with `kind load image-archive`, and
+#   each image's content id (its config digest, read from the archive's own
+#   manifest.json) becomes the chart's `digest`. The cluster job then checks the
+#   node holds exactly that id: the digest the chart is given is the image the
+#   cluster runs.
+#
+# PINS
+#   kind, kubectl and helm are downloaded binaries checked against sha256 values
+#   written here, and the kind node image is pinned by digest (it is the default
+#   node image built into kind v0.30.0). No third-party action is used. The three
+#   first-party actions are pinned by full commit SHA with the tag in a comment.
+#   (The repo's older workflows pin actions by major tag; new ones pin by SHA.)
+#
+# TIME BUDGET
+#   ~10 min of parallel builds (the frontend's `next build` is the long pole)
+#   plus ~8-10 min on the cluster. Each job has a hard ceiling (15 min). There is
+#   no layer cache: that would need docker/build-push-action, a third-party
+#   action this workflow avoids.
+#
+# NOT A REQUIRED CHECK
+#   It is not in .github/maintainer/policy.json `required_checks` and must not
+#   be added there: kind on a shared runner is the flakiest kind of signal, and a
+#   flaky required check trains people to re-run instead of read.
+#   backend/scripts/airgap/helm-kind-workflow.test.ts pins that, plus the
+#   triggers, the pins and the timeouts.
+
+on:
+  pull_request:
+    paths:
+      - 'charts/**'
+      - 'docker/images/**'
+      - '.github/workflows/helm-kind.yml'
+  schedule:
+    # 07:43 UTC: off the hour, and clear of the air-gap gate's 06:17 run.
+    - cron: '43 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-kind-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  KIND_VERSION: v0.30.0
+  KIND_SHA256: 517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889
+  # The node image kind v0.30.0 defaults to, pinned by digest.
+  KIND_NODE_IMAGE: kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a
+  KUBECTL_VERSION: v1.34.0
+  KUBECTL_SHA256: cfda68cba5848bc3b6c6135ae2f20ba2c78de20059f68789c090166d6abc3e2c
+  HELM_VERSION: v3.16.4
+  HELM_SHA256: fc307327959aa38ed8f9f7e66d45492bb022a66c3e5da6063958254b9767d179
+  CLUSTER: digby-ci
+  RELEASE: digby
+  NAMESPACE: digby
+  # The account kind-values.yaml names as SELFHOST_ADMIN_EMAIL. The password is
+  # as fake as everything else in this workflow.
+  CI_ADMIN_EMAIL: kind-admin@example.invalid
+  CI_ADMIN_PASSWORD: ci-not-a-secret-password
+
+jobs:
+  build:
+    name: helm-kind · build ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: true
+      matrix:
+        image: [backend, frontend, postgres, redis, caddy]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Build and archive
+        env:
+          IMAGE: ${{ matrix.image }}
+          DEPLOY_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          export DOCKER_BUILDKIT=1
+          case "$IMAGE" in
+            backend)
+              # The `build` target first: the production build then reuses its
+              # cached stages instead of compiling twice.
+              docker build --target build --build-arg DEPLOY_SHA="$DEPLOY_SHA" \
+                -t digby-ci/backend:ci-build -f backend/Dockerfile backend
+              docker build --target production --build-arg DEPLOY_SHA="$DEPLOY_SHA" \
+                -t digby-ci/backend:ci -f backend/Dockerfile backend
+              refs="digby-ci/backend:ci digby-ci/backend:ci-build"
+              ;;
+            frontend)
+              # The published image's build args (publish-images.yml).
+              docker build --target production \
+                --build-arg DEPLOY_SHA="$DEPLOY_SHA" \
+                --build-arg NEXT_PUBLIC_API_URL=/api \
+                --build-arg DIGBY_INSTANCE=selfhost \
+                --build-arg NEXT_PUBLIC_GOOGLE_ADS_TAG_DISABLED=1 \
+                --build-arg NEXT_PUBLIC_GOOGLE_ANALYTICS_DISABLED=1 \
+                --build-arg NEXT_PUBLIC_META_PIXEL_DISABLED=1 \
+                -t digby-ci/frontend:ci -f frontend/Dockerfile frontend
+              refs="digby-ci/frontend:ci"
+              ;;
+            postgres|redis|caddy)
+              docker build -t "digby-ci/$IMAGE:ci" "docker/images/$IMAGE"
+              refs="digby-ci/$IMAGE:ci"
+              ;;
+            *)
+              echo "::error::unknown image $IMAGE"
+              exit 1
+              ;;
+          esac
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          for ref in $refs; do
+            file="$out/$(printf '%s' "$ref" | tr '/:' '__').tar"
+            docker save "$ref" -o "$file"
+            # The content id is the CONFIG digest, read from the archive itself.
+            # `docker image inspect .Id` is not used: under the containerd image
+            # store it names the manifest, which is not what the node reports.
+            cfg=$(tar -xOf "$file" manifest.json | jq -r '.[0].Config')
+            hex=$(basename "$cfg" .json)
+            if ! printf '%s' "$hex" | grep -Eq '^[0-9a-f]{64}$'; then
+              echo "::error::$ref: cannot read a config digest from manifest.json ($cfg)"
+              exit 1
+            fi
+            echo "$ref sha256:$hex" | tee -a "$out/$IMAGE.ids"
+            zstd -T0 -3 -q --rm "$file" -o "$file.zst"
+          done
+          ls -la "$out"
+
+      - name: Upload the image archives
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: helm-kind-image-${{ matrix.image }}
+          path: ${{ runner.temp }}/out/
+          retention-days: 1
+          # Already zstd-compressed; a second pass only costs time.
+          compression-level: 0
+          if-no-files-found: error
+
+  kind:
+    name: helm-kind · install on kind
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install pinned kind, kubectl and helm
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          curl -fsSL --retry 3 -o "$bin/kind" "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  $bin/kind" | sha256sum -c -
+          curl -fsSL --retry 3 -o "$bin/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          echo "${KUBECTL_SHA256}  $bin/kubectl" | sha256sum -c -
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" linux-amd64/helm
+          mv "$RUNNER_TEMP/linux-amd64/helm" "$bin/helm"
+          chmod +x "$bin/kind" "$bin/kubectl" "$bin/helm"
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/kind" version
+          "$bin/kubectl" version --client
+          "$bin/helm" version --short
+
+      - name: Create the kind cluster
+        run: |
+          set -euo pipefail
+          kind create cluster --name "$CLUSTER" --image "$KIND_NODE_IMAGE" --wait 180s
+          kubectl get nodes -o wide
+          kubectl get storageclass
+
+      - name: Download the image archives
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: helm-kind-image-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/images
+
+      - name: Load the images and record their digests
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/images"
+          cat "$dir"/*.ids > "$RUNNER_TEMP/image-ids.txt"
+          cat "$RUNNER_TEMP/image-ids.txt"
+          # One archive at a time, so the runner never holds every image twice.
+          for f in "$dir"/*.tar.zst; do
+            tar="${f%.zst}"
+            zstd -d -q --rm "$f" -o "$tar"
+            kind load image-archive "$tar" --name "$CLUSTER"
+            rm -f "$tar"
+          done
+          # The node must hold exactly the id recorded at build time.
+          node="$CLUSTER-control-plane"
+          while read -r ref id; do
+            got=$(docker exec "$node" crictl inspecti -o json "$ref" | jq -r '.status.id')
+            if [ "$got" != "$id" ]; then
+              echo "::error::$ref: the node holds $got but the build recorded $id"
+              exit 1
+            fi
+            echo "verified $ref = $id"
+          done < "$RUNNER_TEMP/image-ids.txt"
+          # The second values file: real digests over kind-values.yaml's zeros.
+          {
+            echo "images:"
+            for pair in backend=digby-ci/backend:ci backendBuild=digby-ci/backend:ci-build \
+                        frontend=digby-ci/frontend:ci postgres=digby-ci/postgres:ci \
+                        redis=digby-ci/redis:ci caddy=digby-ci/caddy:ci; do
+              key="${pair%%=*}"
+              ref="${pair#*=}"
+              digest=$(awk -v r="$ref" '$1 == r { print $2 }' "$RUNNER_TEMP/image-ids.txt")
+              if ! printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+                echo "::error::no recorded digest for $ref" >&2
+                exit 1
+              fi
+              printf '  %s:\n    repository: %s\n    tag: %s\n    digest: "%s"\n' \
+                "$key" "${ref%:*}" "${ref##*:}" "$digest"
+            done
+          } > "$RUNNER_TEMP/kind-images.yaml"
+          cat "$RUNNER_TEMP/kind-images.yaml"
+          if grep -q 'sha256:0000000000000000' "$RUNNER_TEMP/kind-images.yaml"; then
+            echo "::error::a placeholder digest survived into the install values"
+            exit 1
+          fi
+
+      - name: Render and lint
+        run: |
+          set -euo pipefail
+          values=(-f charts/digby/ci/kind-values.yaml -f "$RUNNER_TEMP/kind-images.yaml")
+          helm lint --strict charts/digby "${values[@]}"
+          helm template "$RELEASE" charts/digby -n "$NAMESPACE" "${values[@]}" > "$RUNNER_TEMP/rendered.yaml"
+          if grep -Eq '^\s+image:\s*\S+@sha256:' "$RUNNER_TEMP/rendered.yaml"; then
+            echo "::error::a digest-addressed image ref rendered; a loaded image only resolves by tag"
+            exit 1
+          fi
+          if grep -E '^\s+image:' "$RUNNER_TEMP/rendered.yaml" | grep -vqE 'image:\s*digby-ci/'; then
+            echo "::error::an image outside the locally built set rendered"
+            exit 1
+          fi
+          if grep -E 'imagePullPolicy:' "$RUNNER_TEMP/rendered.yaml" | grep -vq 'Never'; then
+            echo "::error::an imagePullPolicy other than Never rendered"
+            exit 1
+          fi
+          echo "rendered $(grep -c '^kind:' "$RUNNER_TEMP/rendered.yaml") objects"
+
+      - name: Install
+        run: |
+          set -euo pipefail
+          # No --wait on the first install: Helm then runs the post-install
+          # migrate hook as soon as the resources exist (compose's order) and
+          # still blocks until that Job succeeds. The rollout is checked below,
+          # and the upgrade leg exercises --wait.
+          helm install "$RELEASE" charts/digby -n "$NAMESPACE" --create-namespace \
+            -f charts/digby/ci/kind-values.yaml -f "$RUNNER_TEMP/kind-images.yaml" \
+            --timeout 10m
+          helm -n "$NAMESPACE" status "$RELEASE"
+
+      - name: Migrations ran
+        run: |
+          set -euo pipefail
+          kubectl -n "$NAMESPACE" wait --for=condition=complete job/"$RELEASE"-migrate --timeout=60s
+          kubectl -n "$NAMESPACE" logs job/"$RELEASE"-migrate -c migrate --tail=20
+
+      - name: Wait for the rollout
+        run: |
+          set -euo pipefail
+          for sts in postgres redis; do
+            kubectl -n "$NAMESPACE" rollout status statefulset/"$RELEASE-$sts" --timeout=180s
+          done
+          for deploy in backend relay worker frontend caddy; do
+            kubectl -n "$NAMESPACE" rollout status deployment/"$RELEASE-$deploy" --timeout=300s
+          done
+          kubectl -n "$NAMESPACE" get pods -o wide
+          kubectl -n "$NAMESPACE" get pvc
+
+      - name: Health through port-forward
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/pf.pids"
+          forward() {
+            kubectl -n "$NAMESPACE" port-forward "svc/$1" "$2:$3" > "$RUNNER_TEMP/pf-$1.log" 2>&1 &
+            echo $! >> "$RUNNER_TEMP/pf.pids"
+          }
+          forward "$RELEASE-backend" 14000 4000
+          forward "$RELEASE-frontend" 13000 3000
+          forward "$RELEASE-caddy" 18080 8080
+          up() {
+            for _ in $(seq 1 30); do
+              if curl -fsS -o /dev/null --max-time 5 "$1"; then return 0; fi
+              sleep 2
+            done
+            echo "::error::$1 never answered"
+            return 1
+          }
+          up http://127.0.0.1:14000/health
+          up http://127.0.0.1:13000/
+          up http://127.0.0.1:18080/api/health
+
+          # Backend: healthy, both stores connected, and the revision it was built
+          # from. `revision` is only reported off production, so it also proves
+          # DIGBY_INSTANCE=selfhost reached the pod.
+          curl -fsS http://127.0.0.1:14000/health | tee "$RUNNER_TEMP/health.json"
+          echo
+          jq -e '.status == "healthy" and .db == "connected" and .redis == "connected"' "$RUNNER_TEMP/health.json" > /dev/null \
+            || { echo "::error::backend /health is not healthy"; exit 1; }
+          rev=$(jq -r '.revision // empty' "$RUNNER_TEMP/health.json")
+          [ "$rev" = "$GITHUB_SHA" ] || { echo "::error::backend revision is '$rev', expected $GITHUB_SHA"; exit 1; }
+
+          # Frontend root, directly and through Caddy.
+          code=$(curl -sS -L -o /dev/null -w '%{http_code}' --max-time 20 http://127.0.0.1:13000/)
+          [ "$code" = "200" ] || { echo "::error::frontend / answered $code"; exit 1; }
+          code=$(curl -sS -L -o /dev/null -w '%{http_code}' --max-time 20 http://127.0.0.1:18080/)
+          [ "$code" = "200" ] || { echo "::error::caddy / answered $code"; exit 1; }
+          curl -fsS http://127.0.0.1:18080/api/health | jq -e '.status == "healthy"' > /dev/null \
+            || { echo "::error::caddy /api/health is not healthy"; exit 1; }
+
+          # The first admin, through the front door: schema migrated, the env
+          # Secret's JWT keys loaded, cookies issued.
+          body=$(jq -n --arg e "$CI_ADMIN_EMAIL" --arg p "$CI_ADMIN_PASSWORD" '{email: $e, password: $p, acceptedTerms: true}')
+          code=$(curl -sS -o "$RUNNER_TEMP/register.json" -D "$RUNNER_TEMP/register.headers" -w '%{http_code}' \
+                 -H 'Content-Type: application/json' -d "$body" http://127.0.0.1:18080/api/auth/register)
+          [ "$code" = "201" ] || { cat "$RUNNER_TEMP/register.json"; echo "::error::register answered $code"; exit 1; }
+          jq -e '.data.user.role == "ADMIN"' "$RUNNER_TEMP/register.json" > /dev/null \
+            || { echo "::error::SELFHOST_ADMIN_EMAIL did not become the first admin"; exit 1; }
+          grep -qi '^set-cookie: refreshToken=' "$RUNNER_TEMP/register.headers" \
+            || { echo "::error::no refresh cookie"; exit 1; }
+          grep -qi '^set-cookie: cm_access=' "$RUNNER_TEMP/register.headers" \
+            || { echo "::error::no access cookie"; exit 1; }
+
+          # LDAP is off unless LDAP_URL is set.
+          curl -fsS http://127.0.0.1:18080/api/auth/ldap/status | jq -e '.data.enabled == false' > /dev/null \
+            || { echo "::error::LDAP reports enabled with no LDAP_URL"; exit 1; }
+          echo "backend, frontend, caddy and first-admin checks passed"
+
+      - name: Pods run as the chart intends
+        run: |
+          set -euo pipefail
+          # The single-quoted $… below are expanded INSIDE the pod, on purpose.
+          # The entrypoint dropped root: PID 1 of the backend is node as nodejs.
+          # shellcheck disable=SC2016
+          uid=$(kubectl -n "$NAMESPACE" exec deploy/"$RELEASE"-backend -c backend -- awk '/^Uid:/ { print $2 }' /proc/1/status)
+          [ "$uid" = "1001" ] || { echo "::error::backend PID 1 runs as uid $uid, not nodejs (1001)"; exit 1; }
+          # SEC-6 wiring reached the pod.
+          # shellcheck disable=SC2016
+          kubectl -n "$NAMESPACE" exec deploy/"$RELEASE"-backend -c backend -- sh -c '
+            test "$OTEL_EXPORTER_OTLP_ENDPOINT" = "http://otel-collector.observability.svc.cluster.local:4318" &&
+            test "$LANGFUSE_HOST" = "http://langfuse-web.observability.svc.cluster.local:3000" &&
+            test -n "$OTEL_EXPORTER_OTLP_HEADERS" && test -n "$LANGFUSE_PUBLIC_KEY" && test -n "$LANGFUSE_SECRET_KEY" &&
+            test "$DIGBY_INSTANCE" = "selfhost"' \
+            || { echo "::error::observability / instance env did not reach the backend pod"; exit 1; }
+          echo "backend runs as nodejs and carries the observability wiring"
+
+      - name: Default-deny egress policy
+        run: |
+          set -euo pipefail
+          kubectl -n "$NAMESPACE" get networkpolicy "$RELEASE"-default-deny-egress -o json > "$RUNNER_TEMP/np.json"
+          jq -e '.spec.policyTypes | index("Egress") != null' "$RUNNER_TEMP/np.json" > /dev/null \
+            || { echo "::error::the policy does not restrict egress"; exit 1; }
+          jq -e '.spec.podSelector.matchLabels["app.kubernetes.io/instance"] == env.RELEASE' "$RUNNER_TEMP/np.json" > /dev/null \
+            || { echo "::error::the policy does not select the release's pods"; exit 1; }
+          jq -e '[.spec.egress[].to[]? | has("ipBlock")] | any | not' "$RUNNER_TEMP/np.json" > /dev/null \
+            || { echo "::error::the policy allows an ipBlock"; exit 1; }
+          jq -e '[.spec.egress[].to[]?.podSelector.matchLabels["app.kubernetes.io/name"]?] | index("otel-collector-ci") != null' "$RUNNER_TEMP/np.json" > /dev/null \
+            || { echo "::error::the observability collector allowance is missing"; exit 1; }
+          # Informational: whether this cluster's CNI enforces the policy. kind's
+          # kindnet does since v0.24; a NO here is a CNI fact, not a chart defect.
+          if kubectl -n "$NAMESPACE" exec deploy/"$RELEASE"-backend -c backend -- \
+               node -e "const s=require('net').connect({host:'1.1.1.1',port:443});s.setTimeout(5000,()=>process.exit(3));s.on('connect',()=>process.exit(0));s.on('error',()=>process.exit(2))"; then
+            echo "::warning::egress to 1.1.1.1:443 CONNECTED — this CNI does not enforce NetworkPolicy"
+          else
+            echo "egress to 1.1.1.1:443 blocked, as the policy says"
+          fi
+
+      - name: Upgrade with --wait (backup dump, migrate, every claim bound)
+        run: |
+          set -euo pipefail
+          helm upgrade "$RELEASE" charts/digby -n "$NAMESPACE" --reuse-values --wait --wait-for-jobs --timeout 6m
+          kubectl -n "$NAMESPACE" logs job/"$RELEASE"-pre-upgrade-dump | tee "$RUNNER_TEMP/dump.log"
+          grep -q 'dumping to /backups/' "$RUNNER_TEMP/dump.log" || { echo "::error::the pre-upgrade dump did not run"; exit 1; }
+          kubectl -n "$NAMESPACE" wait --for=condition=complete job/"$RELEASE"-migrate --timeout=30s
+          kubectl -n "$NAMESPACE" exec statefulset/"$RELEASE"-postgres -c postgres -- sh -c 'ls -l /backups/*.dump'
+
+      - name: Uninstall keeps the data
+        run: |
+          set -euo pipefail
+          if [ -s "$RUNNER_TEMP/pf.pids" ]; then xargs -r kill < "$RUNNER_TEMP/pf.pids" || true; fi
+          helm uninstall "$RELEASE" -n "$NAMESPACE" --wait --timeout 5m
+          kubectl -n "$NAMESPACE" get pvc
+          for pvc in data-"$RELEASE"-postgres-0 "$RELEASE"-coding-workspaces "$RELEASE"-backups; do
+            phase=$(kubectl -n "$NAMESPACE" get pvc "$pvc" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+            [ "$phase" = "Bound" ] || { echo "::error::$pvc is '$phase' after uninstall; data volumes must be kept"; exit 1; }
+          done
+          left=$(kubectl -n "$NAMESPACE" get deploy,statefulset -o name | wc -l)
+          [ "$left" = "0" ] || { echo "::error::$left workloads survived the uninstall"; exit 1; }
+          echo "uninstall removed the workloads and kept the volumes"
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          set +e
+          out="$RUNNER_TEMP/diag"
+          mkdir -p "$out"
+          kubectl get nodes -o wide
+          kubectl get all,pvc,networkpolicy,secret -n "$NAMESPACE" -o wide
+          kubectl get events -A --sort-by=.lastTimestamp | tail -n 150
+          kubectl describe pods -n "$NAMESPACE" > "$out/describe-pods.txt"
+          tail -n 200 "$out/describe-pods.txt"
+          for pod in $(kubectl get pods -n "$NAMESPACE" -o name); do
+            name="${pod#pod/}"
+            echo "::group::logs $name"
+            kubectl logs -n "$NAMESPACE" "$pod" --all-containers --prefix --tail=200
+            kubectl logs -n "$NAMESPACE" "$pod" --all-containers --prefix --previous --tail=100 2>/dev/null
+            echo "::endgroup::"
+            kubectl logs -n "$NAMESPACE" "$pod" --all-containers --prefix > "$out/logs-$name.txt" 2>&1
+          done
+          helm -n "$NAMESPACE" status "$RELEASE"
+          helm -n "$NAMESPACE" get manifest "$RELEASE" > "$out/manifest.yaml"
+          cat "$RUNNER_TEMP"/pf-*.log 2>/dev/null
+          kind export logs "$out/kind" --name "$CLUSTER" > /dev/null
+          exit 0
+
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: helm-kind-diagnostics
+          path: ${{ runner.temp }}/diag/
+          retention-days: 7
+          if-no-files-found: ignore

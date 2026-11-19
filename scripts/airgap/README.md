@@ -41,13 +41,23 @@ starts the stack and waits for health through Caddy.
 ```bash
 # images must be present on each node first
 ./load-images.sh .
-helm install digby ./chart/digby-<version>.tgz \
+# the app's env (JWT secrets etc.) — the pods refuse to start without it
+kubectl create namespace digby
+kubectl -n digby create secret generic digby-env --from-env-file=.env
+helm install digby ./chart/digby-<version>.tgz -n digby \
   -f ./compose/values.airgap.yaml \
   --set backend.existingEnvSecret=digby-env
 ```
 
 The chart renders nothing unless every image has a digest: `helm template` fails
 by design on a tag-only ref, because a tag cannot be resolved on your network.
+
+Schema migrations run as a `post-install` / `pre-upgrade` hook Job, so
+`helm install` returns once they have applied. Since chart 1.1.0 the chart is
+installed on a real (kind) cluster in CI (`.github/workflows/helm-kind.yml`).
+`charts/digby/ci/kind-values.yaml` is a working, if throwaway, example of a full
+values file. The chart also takes `observability:` values (docs/OBSERVABILITY.md)
+and `ldap:` values (docs/LDAP.md).
 
 **Coding container mode is OFF by default on Kubernetes.** It needs a Docker API;
 the chart only offers it via the host socket (`coding.containerMode: hostSocket`),

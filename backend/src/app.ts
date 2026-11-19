@@ -370,6 +370,8 @@ const authRateLimit = rateLimit({
   store: new RedisRateLimitStore('rl:auth:'),
 });
 app.use('/api/auth/login', authRateLimit);
+// Directory sign-in (roadmap SEC-7) guesses a password exactly like /login does.
+app.use('/api/auth/ldap/login', authRateLimit);
 app.use('/api/auth/register', authRateLimit);
 // Change-password re-auths with the current password: a stolen access token
 // must not buy unlimited guesses at it (2026-10-12; same bucket per IP).

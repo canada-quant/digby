@@ -236,6 +236,34 @@
         }
       }
     },
+    "/api/auth/ldap/status": {
+      "get": {
+        "summary": "Whether directory (LDAP / Active Directory) sign-in is enabled",
+        "tags": [
+          "auth"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/auth/ldap/login": {
+      "post": {
+        "summary": "Sign in with a directory account",
+        "tags": [
+          "auth"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
     "/api/auth/refresh": {
       "post": {
         "summary": "Refresh access token",

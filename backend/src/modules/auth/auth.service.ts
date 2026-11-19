@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 import prisma from '../../config/database';
-import redisClient from '../../config/redis';
+import { lockoutKeys, assertNotLockedOut, recordLoginFailure, clearLoginFailures } from './login-lockout';
 import { hashPassword, comparePassword } from '../../utils/password';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../../utils/jwt';
 import { AppError } from '../../middleware/error-handler';
@@ -95,16 +95,22 @@ function logAdminBootstrap(input: {
     .catch(() => undefined);
 }
 
-// Per-account login lockout (2026-11-17): 10 failures in 15 minutes, counted
-// in Redis so every replica sees the same window. See login() for the
-// per-IP-vs-per-account rationale and the fail-open policy.
-const LOGIN_FAIL_MAX = 10;
-const LOGIN_FAIL_WINDOW_SEC = 15 * 60;
-// Exponential cooldown BEFORE the hard lockout: after 4 failures each further
-// attempt must wait 2^(n-4) seconds (capped), so a fast automated loop pays a
-// growing cost instead of a flat 401 until the 10th try. See login().
-const LOGIN_COOL_START = 4;
-const LOGIN_COOL_MAX_SEC = 60;
+// Per-account login lockout (2026-11-17): 10 failures in 15 minutes, with an
+// exponential cooldown after the 4th, counted in Redis so every replica sees the
+// same window. The constants and the rule live in ./login-lockout, shared with
+// directory (LDAP) sign-in. See login() for the per-IP-vs-per-account rationale.
+
+/** The user fields a session is minted from (a Prisma User row satisfies it). */
+export interface SessionUser {
+  id: string;
+  email: string;
+  firstName: string | null;
+  lastName: string | null;
+  role: 'ADMIN' | 'USER';
+  isChild: boolean;
+  parentId: string | null;
+  childAge: number | null;
+}
 
 export interface ChangePasswordInput {
   currentPassword: string;
@@ -407,28 +413,10 @@ export class AuthService {
     // in app.ts is per-IP (20/15 min), so a botnet gets 20 guesses per IP
     // against one account. Count failures per account in Redis (shared across
     // replicas), short window, fail OPEN on a Redis outage — a lockout that
-    // cannot read its counter must never lock a real user out.
-    const failKey = `login:fail:${createHash('sha256').update(normalizedEmail).digest('hex').slice(0, 32)}`;
-    const coolKey = `login:cool:${failKey.slice('login:fail:'.length)}`;
-    let failed = 0;
-    try {
-      failed = Number((await redisClient.get(failKey)) ?? 0) || 0;
-      // Exponential cooldown (after LOGIN_COOL_START failures): a retry inside
-      // the window is refused before any password work is done.
-      const cool = await redisClient.ttl(coolKey);
-      if (cool > 0) {
-        throw new AppError(429, `Too many failed login attempts. Try again in ${cool} seconds.`);
-      }
-    } catch (err) {
-      if (err instanceof AppError) throw err;
-      logger.warn(`login lockout: counter read failed (failing open): ${String(err).slice(0, 120)}`);
-    }
-    if (failed >= LOGIN_FAIL_MAX) {
-      throw new AppError(
-        429,
-        `Too many failed login attempts for this account. Try again in ${Math.round(LOGIN_FAIL_WINDOW_SEC / 60)} minutes.`
-      );
-    }
+    // cannot read its counter must never lock a real user out. The rule lives
+    // in ./login-lockout (shared with LDAP sign-in, roadmap SEC-7).
+    const lockout = lockoutKeys(normalizedEmail);
+    await assertNotLockedOut(lockout);
 
     // Find user (case-insensitive for legacy accounts with mixed-case emails)
     let user = await prisma.user.findUnique({
@@ -449,14 +437,12 @@ export class AuthService {
     const isValidPassword = await comparePassword(data.password, user.password);
 
     if (!isValidPassword) {
-      await this.recordLoginFailure(failKey);
+      await recordLoginFailure(lockout);
       throw new AppError(401, 'Invalid credentials');
     }
 
     // A successful sign-in clears the account's failure window and cooldown.
-    try {
-      await redisClient.del([failKey, coolKey]);
-    } catch { /* fail open: the TTL expires the counter anyway */ }
+    await clearLoginFailures(lockout);
 
     // Self-host first-admin bootstrap (2026-10-20; hardened 2026-11-10; FAIL-
     // CLOSED 2026-11-11). An already-registered SELFHOST_ADMIN_EMAIL account is
@@ -495,6 +481,16 @@ export class AuthService {
       }
     }
 
+    return this.issueSession(user);
+  }
+
+  /**
+   * Mint the access + refresh token pair for an authenticated user, store the
+   * refresh token, and return the public user shape the login response carries.
+   * Shared by the password login and directory (LDAP) sign-in so both issue the
+   * identical session.
+   */
+  async issueSession(user: SessionUser) {
     // Generate tokens (carry Digby Kids flags so the client + middleware can
     // lock a child session down without an extra DB round-trip)
     const accessToken = generateAccessToken({
@@ -518,7 +514,7 @@ export class AuthService {
       data: {
         userId: user.id,
         token: refreshToken,
-        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS),
       },
     });
 
@@ -596,27 +592,6 @@ export class AuthService {
     };
   }
 
-  /**
-   * Increment an account's failed-login counter without resetting its window:
-   * INCR then set the TTL only when the key has none (NX), so the tenth failure
-   * in a burst cannot extend the lockout indefinitely. Fail open — a Redis
-   * outage degrades to per-IP limiting, never to a blocked login.
-   */
-  private async recordLoginFailure(key: string): Promise<void> {
-    try {
-      const res = await redisClient.multi().incr(key).expire(key, LOGIN_FAIL_WINDOW_SEC, 'NX').exec();
-      // `exec()` returns the command results in order: [incr, expire].
-      const count = Number(Array.isArray(res) ? res[0] : 0) || 0;
-      if (count >= LOGIN_COOL_START) {
-        const coolKey = `login:cool:${key.slice('login:fail:'.length)}`;
-        const ttl = Math.min(2 ** (count - LOGIN_COOL_START), LOGIN_COOL_MAX_SEC);
-        // NX: a later failure must not extend an active cooldown.
-        await redisClient.set(coolKey, '1', { EX: ttl, NX: true });
-      }
-    } catch (err) {
-      logger.warn(`login lockout: counter write failed (failing open): ${String(err).slice(0, 120)}`);
-    }
-  }
 
   async logout(token: string) {
     // Delete refresh token from database

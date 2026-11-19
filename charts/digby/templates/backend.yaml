@@ -1,16 +1,27 @@
 {{/*
 backend / relay / worker — three Deployments from ONE image, differing only in
-`command`, exactly as the compose file does it. They are kept in one template so
-a change to the shared env/volumes cannot drift between them.
+the process they run, exactly as the compose file does it. They are kept in one
+template so a change to the shared env/volumes cannot drift between them.
 
 ENV: the ~400 compose env entries are NOT enumerated here. The operator's .env
 becomes a Secret (install-offline.sh writes it) and the pods consume it with
 envFrom — mirroring how compose forwards `${KEY:-}` lines. The chart owns only
 the wiring compose hardcodes.
+
+`args`, NEVER `command` (chart 1.1.0 — found while preparing the first
+live-cluster run, .github/workflows/helm-kind.yml). In Kubernetes `command`
+replaces the image's ENTRYPOINT, not its CMD. compose's `command:` replaces only
+CMD, so compose keeps backend/entrypoint.sh, which repairs the ownership of the
+coding volumes and then drops root with `su-exec nodejs`. The chart's
+`command:` skipped all of that, so every process ran as root, and the web pod's
+`dist/index.js` does not exist (package.json "main" is dist/server.js), so it
+could only crash-loop. `args` replaces CMD and keeps the entrypoint.
 */}}
 {{- $fullname := include "digby.fullname" . -}}
 {{- $svcAccount := include "digby.serviceAccountName" . -}}
 {{- $backendImage := include "digby.image" (dict "image" .Values.images.backend "name" "backend" "root" $) -}}
+{{- $ldapCaName := "" -}}
+{{- with .Values.ldap }}{{ with .caSecretRef }}{{ $ldapCaName = .name | default "" }}{{ end }}{{ end -}}
 
 {{/* ---- backend ---- */}}
 apiVersion: apps/v1
@@ -47,7 +58,7 @@ spec:
         - name: backend
           image: {{ $backendImage }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
-          command: ["node", "dist/index.js"]
+          args: ["node", "dist/server.js"]
           ports:
             - containerPort: {{ .Values.backend.service.port }}
               name: http
@@ -56,8 +67,10 @@ spec:
                 name: {{ .Values.backend.existingEnvSecret }}
                 optional: false
           env:
-            - name: DATABASE_URL
-              value: {{ include "digby.databaseUrl" . | quote }}
+            {{- with (include "digby.appEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
+            - name: PORT
+              value: {{ .Values.backend.service.port | quote }}
+            {{- with (include "digby.databaseEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
             - name: REDIS_URL
               value: {{ include "digby.redisUrl" . | quote }}
             {{- if eq .Values.coding.containerMode "hostSocket" }}
@@ -73,8 +86,20 @@ spec:
             - name: CODING_RUNNER_IMAGE
               value: {{ .Values.coding.runnerImage | quote }}
             {{- end }}
+            - name: CODING_WORKSPACE_ROOT
+              value: /app/coding-workspaces
+            - name: CODING_ENV_ROOT
+              value: /app/coding-session-env
+            # Same path and variable as compose. The volume used to be mounted at
+            # /app/uploads/feedback while the code writes to $FEEDBACK_IMAGES_ROOT
+            # (default <cwd>/uploads/feedback-images), so every feedback image
+            # landed on the container's ephemeral layer instead of the PVC.
+            - name: FEEDBACK_IMAGES_ROOT
+              value: /app/feedback-images
             - name: NODE_OPTIONS
               value: {{ .Values.backend.env.NODE_OPTIONS | quote }}
+            {{- with (include "digby.observabilityEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
+            {{- with (include "digby.ldapEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
             {{- with .Values.backend.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -91,9 +116,12 @@ spec:
           volumeMounts:
             - { name: coding-workspaces, mountPath: /app/coding-workspaces }
             - { name: coding-session-env, mountPath: /app/coding-session-env }
-            - { name: feedback-images, mountPath: /app/uploads/feedback }
+            - { name: feedback-images, mountPath: /app/feedback-images }
             {{- if eq .Values.coding.containerMode "hostSocket" }}
             - { name: docker-sock, mountPath: {{ .Values.coding.dockerSocketPath }} }
+            {{- end }}
+            {{- if $ldapCaName }}
+            - { name: ldap-ca, mountPath: /etc/digby/ldap, readOnly: true }
             {{- end }}
       volumes:
         - name: coding-workspaces
@@ -105,6 +133,14 @@ spec:
         {{- if eq .Values.coding.containerMode "hostSocket" }}
         - name: docker-sock
           hostPath: { path: {{ .Values.coding.dockerSocketPath }}, type: Socket }
+        {{- end }}
+        {{- if $ldapCaName }}
+        - name: ldap-ca
+          secret:
+            secretName: {{ $ldapCaName }}
+            items:
+              - key: {{ .Values.ldap.caSecretRef.key | default "ca.crt" }}
+                path: ca.crt
         {{- end }}
 ---
 apiVersion: v1
@@ -147,7 +183,7 @@ spec:
         - name: relay
           image: {{ $backendImage }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
-          command: ["node", "dist/relay.js"]
+          args: ["node", "dist/relay.js"]
           ports:
             - containerPort: 4100
               name: relay
@@ -155,8 +191,10 @@ spec:
             - secretRef:
                 name: {{ .Values.backend.existingEnvSecret }}
           env:
-            - name: DATABASE_URL
-              value: {{ include "digby.databaseUrl" . | quote }}
+            {{- with (include "digby.appEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
+            - name: RELAY_PORT
+              value: "4100"
+            {{- with (include "digby.databaseEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
             - name: REDIS_URL
               value: {{ include "digby.redisUrl" . | quote }}
           readinessProbe:
@@ -207,7 +245,7 @@ spec:
         - name: worker
           image: {{ $backendImage }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
-          command: ["node", "dist/worker.js"]
+          args: ["node", "dist/worker.js"]
           envFrom:
             # Both pods get the SAME secret on purpose. The worker borrowing a
             # backend-only var is harmless; a worker MISSING one it needs is the
@@ -215,8 +253,8 @@ spec:
             - secretRef:
                 name: {{ .Values.backend.existingEnvSecret }}
           env:
-            - name: DATABASE_URL
-              value: {{ include "digby.databaseUrl" . | quote }}
+            {{- with (include "digby.appEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
+            {{- with (include "digby.databaseEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
             - name: REDIS_URL
               value: {{ include "digby.redisUrl" . | quote }}
             {{- if eq .Values.coding.containerMode "hostSocket" }}
@@ -232,10 +270,18 @@ spec:
             - name: CODING_RUNNER_IMAGE
               value: {{ .Values.coding.runnerImage | quote }}
             {{- end }}
+            - name: CODING_WORKSPACE_ROOT
+              value: /app/coding-workspaces
+            - name: CODING_ENV_ROOT
+              value: /app/coding-session-env
+            - name: FEEDBACK_IMAGES_ROOT
+              value: /app/feedback-images
+            {{- with (include "digby.observabilityEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
           resources: {{- toYaml .Values.worker.resources | nindent 12 }}
           volumeMounts:
             - { name: coding-workspaces, mountPath: /app/coding-workspaces }
             - { name: coding-session-env, mountPath: /app/coding-session-env }
+            - { name: feedback-images, mountPath: /app/feedback-images }
             {{- if eq .Values.coding.containerMode "hostSocket" }}
             - { name: docker-sock, mountPath: {{ .Values.coding.dockerSocketPath }} }
             {{- end }}
@@ -244,6 +290,8 @@ spec:
           persistentVolumeClaim: { claimName: {{ $fullname }}-coding-workspaces }
         - name: coding-session-env
           persistentVolumeClaim: { claimName: {{ $fullname }}-coding-session-env }
+        - name: feedback-images
+          persistentVolumeClaim: { claimName: {{ $fullname }}-feedback-images }
         {{- if eq .Values.coding.containerMode "hostSocket" }}
         - name: docker-sock
           hostPath: { path: {{ .Values.coding.dockerSocketPath }}, type: Socket }

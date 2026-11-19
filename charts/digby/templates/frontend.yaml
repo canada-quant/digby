@@ -28,6 +28,16 @@ spec:
             - containerPort: {{ .Values.frontend.service.port }}
               name: http
           env:
+            {{- with (include "digby.appEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
+            # HOSTNAME=0.0.0.0 IS LOAD-BEARING (chart 1.1.0, compose sets it too).
+            # Next's standalone server.js binds to $HOSTNAME, and Kubernetes sets
+            # HOSTNAME to the POD NAME, so the server listened on the pod IP only:
+            # the kubelet probe (pod IP) passed while `kubectl port-forward` and
+            # anything else dialling 127.0.0.1 inside the pod were refused.
+            - name: HOSTNAME
+              value: "0.0.0.0"
+            - name: PORT
+              value: {{ .Values.frontend.service.port | quote }}
             # The frontend proxies /api to the backend service; the compose sets
             # the same value at build time (NEXT_PUBLIC_API_URL=/api), so this is
             # a runtime override for the server-side proxy only.
