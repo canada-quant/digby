@@ -59,6 +59,7 @@ import {
   ShieldCheck,
   ArrowUp,
   Share,
+  FileUp,
 } from 'lucide-react';
 import { authApi } from '@/lib/auth';
 import { chatHasUnreadReply } from '@/lib/chat-attention';
@@ -138,6 +139,8 @@ import {
 import { getGuestGhost, setGuestGhost, clearGuestGhost } from '@/lib/ghost-mode';
 import { ghostToggleTarget, ghostEligibleChatId, createChatWithGhost, flipChatGhost, withGhostFacts, holdPendingGhostFlips, ghostComposerToggleDisabled, type GhostToggleInput, type PendingGhostFlip } from '@/lib/ghost-composer';
 import GhostComposerToggle from './components/GhostComposerToggle';
+import { ChatExportMenuItems } from './components/ChatTransferMenu';
+import { describeImportResult } from '@/lib/api/chat-transfer';
 import type { ChatImage, CodingMessage } from '@/lib/api/coding';
 import type { ChatComposerHandle } from './components/ChatComposerTextarea';
 import { readPrefill, withoutPrefill } from '@/lib/chat-prefill';
@@ -332,6 +335,8 @@ const ConnectedInstancesSection = dynamic(() => import('./components/ConnectedIn
 const ArchivedSection = dynamic(() => import('./components/ArchivedSection').then((m) => m.ArchivedSection));
 const SessionSettingsSection = dynamic(() => import('./components/SessionSettingsSection'));
 const ImportProjectDialog = dynamic(() => import('./components/ImportProjectDialog'));
+// CHAT-5: import Digby / ChatGPT / Claude export files (opened from the account menu).
+const ImportChatsDialog = dynamic(() => import('./components/ImportChatsDialog'));
 const AutonomyDialog = dynamic(() => import('./components/AutonomyDialog'));
 const DeepSearchDialog = dynamic(() => import('./components/DeepSearchDialog'));
 
@@ -990,6 +995,8 @@ export default function CrossModelPage() {
   // Audit 2026-07-16: the coding-project ImportDialog was lost with the code
   // page — restored as a component, opened from the New Folder dialog.
   const [showImportProjectDialog, setShowImportProjectDialog] = useState(false);
+  // CHAT-5: the Import chats dialog (account menu).
+  const [showImportChatsDialog, setShowImportChatsDialog] = useState(false);
   // Deep search across all chats + messages (ticket 4fd1de3c) — command-palette
   // dialog opened from the sidebar search button or ⌘K / Ctrl+K.
   const [deepSearchOpen, setDeepSearchOpen] = useState(false);
@@ -3645,6 +3652,10 @@ export default function CrossModelPage() {
                               Share
                             </DropdownMenuItem>
                           )}
+                          {/* CHAT-5: Export (owner-only server-side, like the items around it). */}
+                          {(!user?.id || !chat.userId || chat.userId === user.id) && (
+                            <ChatExportMenuItems chatId={chat.id} />
+                          )}
                           {/* Archive above Delete — the primary de-clutter path (delete stays permanent) */}
                           {(!user?.id || !chat.userId || chat.userId === user.id) && (
                             <DropdownMenuItem onClick={() => void archiveChat(chat.id)}>
@@ -4388,6 +4399,8 @@ export default function CrossModelPage() {
                                         Move to Folder
                                       </DropdownMenuItem>
                                     )}
+                                    {/* CHAT-5: Export Markdown / JSON. */}
+                                    <ChatExportMenuItems chatId={chat.id} />
                                     {/* Archive above Delete — the primary de-clutter path (delete stays permanent) */}
                                     <DropdownMenuItem onClick={() => void archiveChat(chat.id)}>
                                       <Archive className="size-3.5 mr-2" />
@@ -4497,6 +4510,11 @@ export default function CrossModelPage() {
                       <DropdownMenuItem onClick={() => router.push('/files')}>
                         <Files className="size-4 mr-2" strokeWidth={1.75} />
                         Files
+                      </DropdownMenuItem>
+                      {/* CHAT-5: Digby / ChatGPT / Claude export files → new chats. */}
+                      <DropdownMenuItem onClick={() => setShowImportChatsDialog(true)}>
+                        <FileUp className="size-4 mr-2" strokeWidth={1.75} />
+                        Import chats
                       </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => router.push('/management')}>
                         <Gauge className="size-4 mr-2" strokeWidth={1.75} />
@@ -5805,6 +5823,21 @@ export default function CrossModelPage() {
             toast.success(`Imported ${p.name}`);
             setOwnedProjects(prev => [{ ...(p as any), chatCount: 0 }, ...prev]);
             router.push(`/projects/${p.id}`);
+          }}
+        />
+      )}
+
+      {/* ── Import chats (CHAT-5) — opened from the account menu ── */}
+      {showImportChatsDialog && (
+        <ImportChatsDialog
+          onClose={() => setShowImportChatsDialog(false)}
+          onImported={(r) => {
+            toast.success(describeImportResult(r));
+            void fetchChatList();
+          }}
+          onOpenChat={(chatId) => {
+            setShowImportChatsDialog(false);
+            void handleOpenSearchResult(chatId);
           }}
         />
       )}

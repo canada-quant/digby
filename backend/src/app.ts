@@ -22,6 +22,7 @@ import sharingRoutes from './modules/crossmodel/sharing.routes';
 import documentsRoutes from './modules/crossmodel/documents.routes';
 import generatedFilesRoutes from './modules/crossmodel/generated-files.routes';
 import chatFilesRoutes from './modules/crossmodel/chat-files.routes';
+import chatTransferRoutes from './modules/crossmodel/chat-transfer/chat-transfer.routes';
 import generatedFilesPublicRoutes from './modules/crossmodel/generated-files-public.routes';
 import canvasRoutes from './modules/crossmodel/canvas.routes';
 import codingRoutes from './modules/crossmodel/coding/coding.routes';
@@ -548,6 +549,7 @@ mountApi(app, '', sharingRoutes);
 mountApi(app, '', documentsRoutes);
 mountApi(app, '', generatedFilesRoutes); // agent-generated files (list/delete + Bearer download)
 mountApi(app, '', chatFilesRoutes); // persistent per-chat uploads (list/download/inline)
+mountApi(app, '', chatTransferRoutes); // CHAT-5 — export one chat (Markdown / Digby JSON, owner-only) + import Digby / ChatGPT / Claude files
 mountApi(app, '', canvasRoutes);
 mountApi(app, '', codingRoutes); // Digby Code — agentic coding tab
 mountApi(app, '', fleetRoutes); // Fleet Management — supervisor settings/overview/thread/queue/log

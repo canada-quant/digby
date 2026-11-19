@@ -13,7 +13,7 @@
  *            is mounted; guests with the rail closed: Log in / Sign up.
  *
  * Every per-chat action has exactly ONE home elsewhere: Rename / Share / Move
- * to folder / Archive / Delete on the sidebar row's menu; New chat, Attach a
+ * to folder / Export / Archive / Delete on the sidebar row's menu; New chat, Attach a
  * workspace, Autonomy…, instructions and the workspace block (branch · Push ·
  * Open PR · Agent mode) in the side panel's Settings tab
  * (SessionSettingsSection). Nothing here duplicates them.
