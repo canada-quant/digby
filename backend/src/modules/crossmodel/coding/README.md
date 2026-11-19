@@ -13,6 +13,7 @@ Docker container and streams its work over SSE.
 | Understand the run loop | `agent.ts` (`agentLoop`) |
 | Add/adjust an agent tool | `tools.ts` (`CODING_TOOL_SCHEMA` + `executeCodingTool`) |
 | Add/adjust a worker role | `roles/builtin-roles.json` (definitions) + `roles/role-schema.ts` (schema, tool catalog, ceiling); admins override per instance (`roles/coding-roles.service.ts`) |
+| Add a tool or behaviour WITHOUT editing core files | an instance plugin (`../plugins/`, docs/PLUGINS.md): hooks before/after tool and model calls + declarative tools, installed by the admin in `DIGBY_PLUGINS_DIR` |
 | Change how runs stream / reattach | `coding-stream.controller.ts` + `live-runs.ts` |
 | Change REST endpoints | `coding.controller.ts` + `coding.routes.ts` |
 | Goals / todos | `plan.service.ts` |
@@ -36,6 +37,10 @@ Docker container and streams its work over SSE.
   `ToolCache`), so an observation sub-agent can't kill a running transfer again.
 - **Safety** (`tools.ts` `checkPermission` + the system prompt): stay in the worktree
   (`resolveInside`), no `rm -rf`/force-push/history-rewrite, never exfiltrate secrets.
+- **Plugin hooks never loosen a guard** (ENG-9, `../plugins/plugin-hooks.ts`): a hook can deny or
+  rewrite a call (re-validated against the tool schema, then judged by every guard with the new
+  arguments) but has no "approve"; `afterToolCall` changes only the model-facing text (receipts and the
+  evidence haystack keep the real result). No plugin ⇒ the run is byte-identical (`agent-plugins.eng9.test.ts`).
 - **Reserve the run slot synchronously** (`startLiveRun` before any await) to avoid a
   double-start race.
 - **Best-effort side-channels**: memory/retrieval/scaffolding failures are swallowed —

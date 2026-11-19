@@ -1553,6 +1553,15 @@ service aliases the container as `discord-mcp`). The bot token lives ONLY
 in the `discord-mcp` container; the
 backend never sees it.
 
+## Plugins (optional)
+
+Instance plugins add hooks around the agent's tool and model calls, and extra tools, without
+editing Digby's source. They are off by default. To turn them on, put plugin folders in `./plugins`
+next to the compose file (it is mounted read-only into the backend and worker at `/app/plugins`), set
+`DIGBY_PLUGINS_DIR=/app/plugins` in `.env`, recreate the stack, and enable each plugin in
+Account → Admin → Settings → Plugins. A plugin starts disabled, and enabling it pins its files.
+See [PLUGINS.md](PLUGINS.md) for the format, the hook rules and the trust model.
+
 ## Updating
 
 ```bash

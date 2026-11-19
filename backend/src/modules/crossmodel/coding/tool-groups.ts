@@ -42,18 +42,23 @@
  * CORE_MAX (96) on the real coding and chat lists.
  *
  * Pure leaf: imports only the tool-name leaves (platform-tool-names,
- * tool-scope, skills/skill-tool-names). No env reads outside the two switch
+ * tool-scope, skills/skill-tool-names, plugins/plugin-tool-names). No env reads outside the two switch
  * helpers, no prisma.
  *
  * ENG-6 (SKILL.md skills): the `skills` group holds load_skill / read_skill_file.
  * Those tools exist only on a run that carries skills (skills/run-skills.ts —
  * appended by agent.ts like the user's MCP tools), so the group is listed only
  * there; such a run preloads it (initialToolGroups `skills`).
+ *
+ * ENG-9 (instance plugins): the `plugins` group holds plugin_<plugin>_<tool>
+ * (plugins/plugin-tool-names.ts) — present only on a run offered plugin tools,
+ * which preloads it (initialToolGroups `plugins`).
  */
 
 import { PLATFORM_READ_TOOLS, PLATFORM_MUTATING_TOOLS } from '../platform/platform-tool-names';
 import { SUPERVISOR_ONLY_TOOLS, TRIAGE_TOOLS, TRIAGE_TOOL_GROUP } from './tool-scope';
 import { SKILL_TOOL_NAMES } from '../skills/skill-tool-names';
+import { isPluginToolName } from '../plugins/plugin-tool-names';
 
 // ── Gateway tools ────────────────────────────────────────────────────────────
 
@@ -126,12 +131,13 @@ export type ToolGroupId =
   | 'connector_imessage'
   | 'connector_discord'
   | 'connector_mcp'
-  | 'skills';
+  | 'skills'
+  | 'plugins';
 
 export const TOOL_GROUP_IDS: readonly ToolGroupId[] = [
   'core', 'account', 'triage', 'supervisor', 'platform_reads', 'platform_actions',
   'connector_google', 'connector_github', 'connector_slack', 'connector_asana', 'connector_x', 'connector_xero', 'connector_plaid', 'connector_imessage', 'connector_discord', 'connector_mcp',
-  'skills',
+  'skills', 'plugins',
 ];
 
 export const TOOL_GROUP_DESCRIPTIONS: Readonly<Record<ToolGroupId, string>> = Object.freeze({
@@ -153,6 +159,8 @@ export const TOOL_GROUP_DESCRIPTIONS: Readonly<Record<ToolGroupId, string>> = Ob
   connector_mcp: 'The user\'s OWN MCP servers (Account → Integrations → MCP servers): every tool named mcp_<server>_<tool> — services Digby has no built-in connector for.',
   // ENG-6: SKILL.md skills ride this group (skills/run-skills.ts) — present only on a run that carries skills.
   skills: 'Skills: load_skill loads the full instructions of a skill listed under "Skills" in your instructions (repository or the owner\'s own); read_skill_file reads a file inside a repository skill\'s folder.',
+  // ENG-9: instance plugin tools (plugins/plugin-tools.ts) — present only on a run whose instance has an enabled plugin with tools.
+  plugins: 'Instance plugins installed by this instance\'s admin: every tool named plugin_<plugin>_<tool> (prompt tools that return instructions, and tools on the plugin\'s own endpoint).',
 });
 
 /** Bound on the always-on core (pinned by tool-groups.test.ts on the REAL lists). */
@@ -223,6 +231,7 @@ export function groupForTool(name: string | undefined | null): ToolGroupId {
   if (TRIAGE_TOOLS.has(n)) return 'triage';
   if (SUPERVISOR_ONLY_TOOLS.has(n)) return 'supervisor';
   if (SKILLS.has(n)) return 'skills';
+  if (isPluginToolName(n)) return 'plugins';
   for (const [re, g] of CONNECTOR_PREFIX_GROUPS) if (re.test(n)) return g;
   if (PLATFORM_READ.has(n)) return 'platform_reads';
   if (PLATFORM_MUTATING.has(n)) return 'platform_actions';
@@ -645,7 +654,7 @@ function evictedNote(evicted: ToolGroupId[]): string {
  * then triage when the prompt works the feedback queue, then the supervisor
  * doc tools on a supervisor seat. Loaded in order until the cap binds.
  */
-export function initialToolGroups(opts: { text: string; knownTools: Iterable<string>; chatLane: boolean; triage: boolean; supervisor: boolean; skills?: boolean }): ToolGroupId[] {
+export function initialToolGroups(opts: { text: string; knownTools: Iterable<string>; chatLane: boolean; triage: boolean; supervisor: boolean; skills?: boolean; plugins?: boolean }): ToolGroupId[] {
   const out = hintGroupsForText(opts.text, opts.knownTools);
   const add = (g: ToolGroupId) => { if (!out.includes(g)) out.push(g); };
   if (opts.chatLane) add('account');
@@ -654,6 +663,8 @@ export function initialToolGroups(opts: { text: string; knownTools: Iterable<str
   // ENG-6: a run that carries skills starts with the skills group (1–2 tools) in view — its index is in the prompt,
   // and the index is only useful with load_skill at hand. Still a preload, never a gate.
   if (opts.skills) add('skills');
+  // ENG-9: a run offered instance plugin tools starts with them in view (an admin installed them for this instance).
+  if (opts.plugins) add('plugins');
   return out;
 }
 

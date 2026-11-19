@@ -238,6 +238,7 @@ import generatedFilesRoutes from './generated-files.routes';
 import canvasRoutes from './canvas.routes';
 import codingRoutes from './coding/coding.routes';
 import codingRolesRoutes from './coding/roles/coding-roles.routes';
+import pluginRoutes from './plugins/plugins.routes';
 import { webhookAuthedRoutes } from './webhook.routes';
 import promptTemplateRoutes from './prompts/prompt-templates.routes';
 import userSkillRoutes from './skills/user-skills.routes';
@@ -271,6 +272,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel', canvasRoutes);
   app.use('/api/crossmodel', codingRoutes);
   app.use('/api/crossmodel', codingRolesRoutes); // ENG-8 admin worker roles — post-guard, rejectChild, admin-gated per handler (mirrors app.ts)
+  app.use('/api/crossmodel', pluginRoutes); // ENG-9 admin instance plugins — post-guard, rejectChild, admin-gated per handler (mirrors app.ts)
   app.use('/api/crossmodel', webhookAuthedRoutes); // webhook token lifecycle — owner-only, behind the guard (the OPEN fire router rides inside crossmodelOpenRoutes)
   app.use('/api/crossmodel/push', pushRoutes); // mobile push registration — behind the guard (mirrors app.ts)
   app.use('/api/crossmodel/reports', reportsRoutes); // content reports (M2-prep) — behind the guard (mirrors app.ts)
@@ -922,6 +924,38 @@ describe('app.ts ordering contract — static tripwire', () => {
       const src: string = fs.readFileSync(path.join(__dirname, file), 'utf8');
       // Prefix mounts (router.use('/google', sub)) are fine; bare middleware is not.
       expect(src).not.toMatch(/^\s*router\.use\((?!['"`])/m);
+    }
+  });
+});
+
+describe('admin instance plugins (ENG-9) — posture', () => {
+  const PLUGIN_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/admin/plugins'],
+    ['PUT', '/api/crossmodel/admin/plugins/audit-log', { enabled: true }],
+  ];
+  const send = (method: string, path: string, body: unknown, token?: string) => fetch(`${base}${path}`, {
+    method,
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  it('401s every route without a token (behind the single guard)', async () => {
+    for (const [method, path, body] of PLUGIN_ROUTES) expect((await send(method, path, body)).status).toBe(401);
+  });
+
+  it('403s a child token on every route (rejectChild)', async () => {
+    for (const [method, path, body] of PLUGIN_ROUTES) {
+      const res = await send(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('an authed NON-admin reaches the handler, which 403s — never a router hole', async () => {
+    for (const [method, path, body] of PLUGIN_ROUTES) {
+      const res = await send(method, path, body, 'good-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: 'Forbidden: admin access required' });
     }
   });
 });

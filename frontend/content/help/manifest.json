@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T20:21:40.280Z",
+  "generatedAt": "2026-11-19T21:12:43.506Z",
   "docs": [
     {
       "slug": "self-host",
@@ -198,6 +198,11 @@
           "depth": 2,
           "text": "Integrations (Google, GitHub, X, Slack, Asana, Xero, Discord — optional)",
           "id": "integrations-google-github-x-slack-asana-xero-discord--optional"
+        },
+        {
+          "depth": 2,
+          "text": "Plugins (optional)",
+          "id": "plugins-optional"
         },
         {
           "depth": 2,
@@ -881,6 +886,11 @@
         },
         {
           "depth": 3,
+          "text": "Instance plugins (Admin only)",
+          "id": "instance-plugins-admin-only"
+        },
+        {
+          "depth": 3,
           "text": "Other Modules",
           "id": "other-modules"
         },
@@ -893,6 +903,66 @@
           "depth": 2,
           "text": "Health Check",
           "id": "health-check"
+        }
+      ]
+    },
+    {
+      "slug": "plugins",
+      "title": "Plugins",
+      "description": "Instance plugins: hooks before and after tool and model calls, declarative tools, the package format and the trust model — installed and enabled by the admin.",
+      "category": "Platform & Integrations",
+      "source": "docs/PLUGINS.md",
+      "filename": "plugins.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Trust model",
+          "id": "trust-model"
+        },
+        {
+          "depth": 2,
+          "text": "Turning plugins on",
+          "id": "turning-plugins-on"
+        },
+        {
+          "depth": 2,
+          "text": "The package format",
+          "id": "the-package-format"
+        },
+        {
+          "depth": 2,
+          "text": "Hook points",
+          "id": "hook-points"
+        },
+        {
+          "depth": 2,
+          "text": "Order, timeouts and failures",
+          "id": "order-timeouts-and-failures"
+        },
+        {
+          "depth": 2,
+          "text": "What a hook cannot do",
+          "id": "what-a-hook-cannot-do"
+        },
+        {
+          "depth": 2,
+          "text": "Plugin tools",
+          "id": "plugin-tools"
+        },
+        {
+          "depth": 2,
+          "text": "The reference plugin: audit-log",
+          "id": "the-reference-plugin-audit-log"
+        },
+        {
+          "depth": 2,
+          "text": "Admin screen and API",
+          "id": "admin-screen-and-api"
+        },
+        {
+          "depth": 2,
+          "text": "Limits",
+          "id": "limits"
         }
       ]
     },
