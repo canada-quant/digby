@@ -128,7 +128,7 @@ Without the migrate log an upgrade ticket is not diagnosable.
 | Double Checker always "skipped" | single-model instance — checker resolves to the lead's own model | `Account → Admin → Endpoints → Model roles` | **not a bug.** Point the checker at a different model, or accept the skip. `CHECKER_SAME_MODEL_GUARD_DISABLED=1` forces a same-model two-sample run |
 | Login fails / session won't stick behind TLS | `COOKIE_SECURE` mismatch | `.env` | `COOKIE_SECURE=true` only with real HTTPS; `false` on LAN http |
 | Redirect to wrong host | `SELFHOST_PUBLIC_URL` stale — frontend bakes `NEXT_PUBLIC_API_URL` at build time | `.env` vs address bar | fix `.env`, then **rebuild** `--build`, a restart is not enough |
-| Everyone is a plain member, no admin surfaces | no account promoted | `docker exec digby-postgres psql -U admin -d admin_db -c "select email,role from users;"` | set `SELFHOST_ADMIN_EMAIL` and re-sign-in, or promote by hand (§4) |
+| Everyone is a plain member, no admin surfaces | no account promoted — promotion is **fail-closed by default** (2026-11-11) | `docker exec digby-postgres psql -U admin -d admin_db -c "select email,role from users;"` | set `SELFHOST_ADMIN_EMAIL` to the operator's address and re-sign-in **while no usable admin exists**, or promote by hand (§ below). The first registered user is **not** an admin unless `SELFHOST_ADMIN_FIRST_SIGNUP=1` was set before signup. A deactivated/deleted admin does not block recovery |
 | "not set up on this instance" on Integrations | feature keys unset | `Account → Admin → Setup` lists missing env names | install the keys; it is a config state, not an error |
 | An abusive IP / account / guest must be blocked | — | `GET /api/crossmodel/admin/security/denylist` (admin) | `POST` the same path with `{subjectType, subjectValue, reason, permanent}`. Subjects: `account`, `guest`, `email`, `ip`, `cidr`. A temporary ban needs `expiresAt`; `permanent:true` means forever. Lift with `DELETE …/:id` — a **soft** revoke that keeps the row (who lifted it, when, why) as history. Takes effect at once on the process that wrote it, within 5 s elsewhere |
 
@@ -136,8 +136,8 @@ Without the migrate log an upgrade ticket is not diagnosable.
 instance: it names every unconfigured feature **and the env var still missing**,
 so it usually ends the ticket without a log dive.
 
-Promote an admin by hand (this is the documented escape hatch when
-`SELFHOST_ADMIN_EMAIL` was unset at registration):
+Promote an admin by hand (the documented escape hatch when the instance already
+has an admin — `SELFHOST_ADMIN_EMAIL` only promotes while none exists):
 
 ```bash
 docker exec digby-postgres psql -U admin -d admin_db \
@@ -580,7 +580,9 @@ works normally.
 > not** — the operation reports ``accessTokensCutOff: false`` rather than
 > claiming success. That honesty is the correct behaviour, so do not treat it
 > as a failure: the admin UI shows the partial result, and a device holding a
-> live token keeps working until it expires (prod `JWT_EXPIRES_IN` is 7d).
+> live token keeps working until it expires (15 min: `JWT_EXPIRES_IN=15m` in
+> every shipped compose file — it was `7d` until 2026-11-17, which meant a
+> leaked access cookie outlived logout by a week).
 > **Tell the customer that plainly.** The remedy is to **re-run the
 > deactivation once Redis is healthy** — see the idempotent re-revoke above;
 > the frozen provenance is left alone and the revocation is re-applied.

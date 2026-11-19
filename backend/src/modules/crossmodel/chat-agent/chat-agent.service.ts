@@ -3600,7 +3600,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     && (decisionMode(TURN_PLAN_PURPOSE) === 'act' || await turnPlanCanaryIncludes(userId ?? null).catch(() => false));
   // ── Lane depth (roster 2026-10-06 A-2 / A-4, platform/lane-depth.ts): on a human plain-chat turn the turn plan's LANE
   // may set the checker (standard ⇒ none, checked ⇒ one) and, with no usable answer, the lane fail-open runs "standard
-  // on the seat". Per-feature store flags + the owner canary; every failure keeps the preset. Never a supervisor chat,
+  // on the seat". Per-feature store flags + the operator's configured canary (empty by default); every failure keeps
+  // the preset. Never a supervisor chat,
   // a machine wake, a Dig-deeper rung or a council run (the research LANE routes at the controller, A-3). A chat pinned
   // to a lead model keeps its pin (the pin is the lead MODEL, never the depth).
   // laneTurn = a human plain-chat turn the lane_depth row describes (a research-routed council included);

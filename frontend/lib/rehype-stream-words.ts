@@ -17,6 +17,14 @@ type HastNode = HastText | HastElement | HastRoot | { type: string; children?: H
 
 const SKIP_TAGS = new Set(['pre', 'code', 'kbd', 'svg', 'script', 'style']);
 
+/** Rendered math (rehype-katex output: `.katex` / `.katex-display`) is laid
+ *  out glyph by glyph — wrapping its text in word spans would break it. */
+function isKatex(el: HastElement): boolean {
+  const cls = el.properties?.className;
+  const list = Array.isArray(cls) ? cls : typeof cls === 'string' ? cls.split(/\s+/) : [];
+  return list.includes('katex') || list.includes('katex-display');
+}
+
 /** Split a text value into word spans, keeping whitespace as plain text. */
 export function splitWords(value: string): HastNode[] {
   const out: HastNode[] = [];
@@ -37,7 +45,7 @@ function walk(node: HastNode): void {
     if (child.type === 'text') {
       next.push(...splitWords((child as HastText).value));
     } else {
-      if (!(child.type === 'element' && SKIP_TAGS.has((child as HastElement).tagName))) walk(child);
+      if (!(child.type === 'element' && (SKIP_TAGS.has((child as HastElement).tagName) || isKatex(child as HastElement)))) walk(child);
       next.push(child);
     }
   }

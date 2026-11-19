@@ -162,8 +162,9 @@ describe('ticket e3113ec9 — the video-capability note rides the chat doctrine'
     await waitFor(() => !isRunActive(key!), 20000);
     const doctrine = doctrineOf();
     expect(doctrine).toContain('## This turn asks for a VIDEO');
-    expect(doctrine).toContain('NO video generation');
-    expect(doctrine).toContain('Say it in your FIRST line');
+    expect(doctrine).toContain('You CAN generate video');
+    expect(doctrine).toContain('generate_video');
+    expect(doctrine).toContain('1–5 MINUTES');
     expect(doctrine).toContain('generate_image');
     // The doctrine still carries everything else (the playbook row too).
     expect(doctrine).toContain('## Doing things for the user (you operate Digby)');

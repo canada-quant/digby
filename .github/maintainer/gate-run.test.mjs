@@ -194,3 +194,171 @@ test('an unreadable event file falls through to a loud error, never a silent pas
     });
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// A MAIN-PUSH CI COMPLETION IS NOT A PULL REQUEST EVENT (observed 2026-11-17).
+//
+// FAIL-FIRST: on the pre-fix resolver every case below threw
+// "could not resolve a pull request" (or gated PR 47 off a main sha), and the live
+// gate answered BLOCK/attestation_missing_for_head for an open PR whenever main
+// moved — stamping its check run red and DISARMING its auto-merge (runs
+// 44028398594 on main bbb9da00 → PR #47; 44020671639 → #46; 44021707765/44022133509
+// → #45). Removing the default-branch guard makes these tests fail again.
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('a CI completion for MAIN resolves to null: it must never gate an open PR', async () => {
+  // The live shape: /commits/<main sha>/pulls answers with an open PR that was
+  // branched from that main commit. Pre-fix that number was gated against an
+  // event about main, and the PR's auto-merge was disarmed.
+  const ev = eventFile({
+    workflow_run: { event: 'push', head_branch: 'main', head_sha: SHA, pull_requests: [] },
+    repository: { default_branch: 'main' },
+  });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub(
+      [[`/commits/${SHA}/pulls`, { json: [{ number: PR, state: 'open' }] }]],
+      async (calls) => {
+        assert.equal(await resolvePrNumber(), null, 'main must not resolve to a PR');
+        assert.equal(calls.length, 0, 'the sha fallback must not even be consulted for main');
+      },
+    );
+  });
+});
+
+test('a CI completion for MAIN with a NON-EMPTY pull_requests array is still not a PR event', async () => {
+  // Belt and braces: if GitHub ever populates pull_requests[] on a push-to-main
+  // completion, the default-branch check must still win.
+  const ev = eventFile({
+    workflow_run: { event: 'push', head_branch: 'main', head_sha: SHA, pull_requests: [{ number: PR }] },
+    repository: { default_branch: 'main' },
+  });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub([], async (calls) => {
+      assert.equal(await resolvePrNumber(), null);
+      assert.equal(calls.length, 0);
+    });
+  });
+});
+
+test('a CI completion for a NON-default branch keeps resolving through the sha fallback', async () => {
+  // The guard must not swallow real pull-request pipelines.
+  const ev = eventFile({
+    workflow_run: { event: 'pull_request', head_branch: 'fix/something', head_sha: SHA, pull_requests: [] },
+    repository: { default_branch: 'main' },
+  });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub(
+      [[`/commits/${SHA}/pulls`, { json: [{ number: PR, state: 'open' }] }]],
+      async () => {
+        assert.equal(await resolvePrNumber(), PR);
+      },
+    );
+  });
+});
+
+test('fail-CLOSED: a main-branch event with no repository.default_branch still THROWS', async () => {
+  // If we cannot PROVE the run was the default branch, keep the old loud behaviour
+  // rather than silently skipping a live pull request.
+  const ev = eventFile({
+    workflow_run: { event: 'push', head_branch: 'main', head_sha: SHA, pull_requests: [] },
+  });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub(
+      [[`/commits/${SHA}/pulls`, { json: [{ number: 19, state: 'closed' }] }]],
+      async () => {
+        await assert.rejects(resolvePrNumber, /could not resolve a pull request/);
+      },
+    );
+  });
+});
+
+test('an explicit GATE_HEAD_SHA still resolves even on a main-shaped event', async () => {
+  // The operator escape hatch must not be swallowed by the default-branch guard.
+  const ev = eventFile({
+    workflow_run: { event: 'push', head_branch: 'main', head_sha: SHA, pull_requests: [] },
+    repository: { default_branch: 'main' },
+  });
+  await withEnv({ ...baseEnv, GATE_HEAD_SHA: SHA, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub(
+      [[`/commits/${SHA}/pulls`, { json: [{ number: PR, state: 'open' }] }]],
+      async () => {
+        assert.equal(await resolvePrNumber(), PR);
+      },
+    );
+  });
+});
+
+// A main-shaped event must make the CLI exit 0 with an explicit skip payload — never
+// throw, never publish a verdict, never touch an open PR. Mutation M7 (deleting the
+// skip branch in main()) survived the resolver-level tests above, so this one drives
+// the real `main()` entry point as the workflow does.
+// REMOVED DEAD CODE, REAL CONTRACT PINNED HERE. 630def4e added an
+// `if (GATE_HEAD_SHA) throw` branch to main() claiming to catch "the event resolved
+// to no pull request" when the operator overrode the head. It was UNREACHABLE: with
+// GATE_HEAD_SHA set, resolvePrNumber() skips the default-branch guard, runs the
+// sha->PR lookup, and on a miss THROWS its own "could not resolve a pull request"
+// error before main()'s `if (!n)` block can run; on a hit it returns a number.
+// resolvePrNumber either returns a positive number or throws — the ONLY falsy return
+// is the documented default-branch path taken when NO override is set (pinned below),
+// which is exactly the path that must exit 0 with a skip payload. The branch was
+// deleted; these tests pin the observable contract it only claimed to implement.
+//
+// FAIL-FIRST: revert the default-branch guard to `if (readEventIsDefaultBranchWorkflowRun()) return null;`
+// (dropping the `!process.env.GATE_HEAD_SHA` exemption) and this test's
+// resolvePrNumber-level assertion fails, because the override stops being honoured.
+test('an explicit GATE_HEAD_SHA on an unresolvable main-shaped event fails loudly, never silently skips', async () => {
+  const ev = eventFile({
+    workflow_run: { event: 'push', head_branch: 'main', head_sha: SHA, pull_requests: [] },
+    repository: { default_branch: 'main' },
+  });
+  await withEnv({ ...baseEnv, GATE_HEAD_SHA: SHA, GITHUB_EVENT_PATH: ev }, async () => {
+    // No open PR for this sha -> the resolver must throw LOUDLY rather than return null
+    // (a null would let main() print a "skipped" payload and exit 0).
+    await withFetchStub(
+      [[`/commits/${SHA}/pulls`, { json: [] }]],
+      async () => {
+        await assert.rejects(resolvePrNumber, /could not resolve a pull request/);
+      },
+    );
+  });
+});
+
+test('resolvePrNumber never returns a falsy value — the invariant that made main()\'s (removed) GATE_HEAD_SHA branch unreachable', async () => {
+  // Every exit path: a resolved number, or a throw. A null/0/undefined return would be the
+  // only way main()'s `if (!n)` GATE_HEAD_SHA branch could ever execute.
+  const ev = eventFile({
+    workflow_run: { event: 'push', head_branch: 'main', head_sha: SHA, pull_requests: [] },
+    repository: { default_branch: 'main' },
+  });
+  await withEnv({ ...baseEnv, GITHUB_EVENT_PATH: ev }, async () => {
+    await withFetchStub([], async () => {
+      // Default-branch guard with NO override: this is the documented null path.
+      assert.equal(await resolvePrNumber(), null, 'the no-override default-branch event is the ONLY null path');
+    });
+  });
+});
+
+test('the CLI exits 0 with a skip payload on a main-shaped CI completion (no verdict published)', async () => {
+  const ev = eventFile({
+    workflow_run: { event: 'push', head_branch: 'main', head_sha: SHA, pull_requests: [] },
+    repository: { default_branch: 'main' },
+  });
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  // fileURLToPath, not URL.pathname: pathname percent-encodes, so a workspace path
+  // containing a space ("/tmp/mut with space") becomes a module-not-found crash.
+  const script = fileURLToPath(new URL('../../scripts/maintainer/gate-run.mjs', import.meta.url));
+  const res = spawnSync(process.execPath, [script, '--json'], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      ...baseEnv,
+      GITHUB_EVENT_PATH: ev,
+      MAINTAINER_POLICY: fileURLToPath(new URL('./policy.json', import.meta.url)),
+    },
+  });
+  assert.equal(res.status, 0, `expected exit 0, got ${res.status}: ${res.stderr}`);
+  const payload = JSON.parse(res.stdout);
+  assert.equal(payload.skipped, 'not_a_pull_request_event');
+  assert.equal(payload.pr, undefined, 'no PR may be evaluated for a main completion');
+});

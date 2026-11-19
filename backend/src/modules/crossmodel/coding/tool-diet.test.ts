@@ -6,7 +6,7 @@
  *   - progressive disclosure (tool-groups.ts) ran 0 times in prod since it shipped —
  *     no built-in seat carries a tool cap and TOOL_GROUPS_ALWAYS was never forwarded
  *     by compose → A2-2 turns it on BY PROFILE for signed-in human plain-chat turns:
- *     shadow (would-miss) for everyone, act on the owner canary / store mode 'act';
+ *     shadow (would-miss) for everyone, act on the configured canary / store mode 'act';
  *   - the per-segment prompt-token drop (guest / signed-in human chat / supervisor).
  *
  * Measured at build time (o200k tool-schema tokens per model call; the test below prints the live figures):
@@ -125,15 +125,18 @@ import type { AgentRunInput } from './agent';
 import { chatProfile, supervisorProfile } from './agent-profiles';
 import {
   GUEST_TOOL_NAMES, CHAT_PRELOAD_TOOLS, TOOL_DIET_CANARY_DEFAULT_USER_IDS, __resetToolDietConfigForTests,
-  toolDietConfigFrom, decideChatToolGroups, isHumanPlainChatRun, chatToolGroupsInitialView, wouldMissTools,
+  toolDietConfigFrom, toolDietConfig, decideChatToolGroups, isHumanPlainChatRun, chatToolGroupsInitialView, wouldMissTools,
   calledToolNames, guestToolSubset, schemaChars,
 } from './tool-diet';
 import { TOOL_GROUP_META_TOOLS, ToolGroupSession, groupForTool } from './tool-groups';
+import { __resetCanaryWarningsForTests, setCanaryWarnSink } from '../platform/canary-user-ids';
+import logger from '../../../utils/logger';
 import { __resetLearnedToolLimitsForTests } from './provider-limits';
 import { __resetSeatInvalidRequestLatchesForTests } from './seat-invalid-request';
 import { __resetProviderCooldownForTests } from './provider-cooldown';
 
-const OWNER = TOOL_DIET_CANARY_DEFAULT_USER_IDS[0];
+/** A test canary id — the personal UUID that used to ship here must not appear anywhere in the source. */
+const CANARY = '11111111-2222-4333-8444-555555555555';
 const MEMBER = '5b0c1d2e-0000-4000-8000-00000000abcd';
 const DIET_NS = 'instance/tool-diet::config';
 
@@ -171,28 +174,47 @@ beforeEach(() => {
   __resetProviderCooldownForTests();
   process.env.AGENT_TRANSIENT_BACKOFF_MS = '1,1,1';
   process.env.ZAI_API_KEY = 'test-zai-key';
-  for (const k of ['TOOL_GROUPS_DISABLED', 'TOOL_GROUPS_ALWAYS', 'GUEST_TOOL_SUBSET_DISABLED', 'CHAT_TOOL_GROUPS_DISABLED', 'CUSTOM_ENDPOINT_TOOLS_MAX']) delete process.env[k];
+  for (const k of ['TOOL_GROUPS_DISABLED', 'TOOL_GROUPS_ALWAYS', 'GUEST_TOOL_SUBSET_DISABLED', 'CHAT_TOOL_GROUPS_DISABLED', 'CUSTOM_ENDPOINT_TOOLS_MAX', 'TOOL_DIET_CANARY_USER_IDS']) delete process.env[k];
+  process.env.TOOL_DIET_CANARY_USER_IDS = CANARY; // the operator's configured canary (the shipped default is empty)
+  __resetCanaryWarningsForTests();
+  // the canary leaf has NO logger import (PR #20 review B1) — route its warns at the mocked logger
+  setCanaryWarnSink((line) => (logger as any).warn(line));
   mockExecuteCodingTool.mockResolvedValue('probe result: ok');
 });
 afterEach(() => {
   delete process.env.AGENT_TRANSIENT_BACKOFF_MS;
   delete process.env.ZAI_API_KEY;
-  for (const k of ['TOOL_GROUPS_DISABLED', 'TOOL_GROUPS_ALWAYS', 'GUEST_TOOL_SUBSET_DISABLED', 'CHAT_TOOL_GROUPS_DISABLED']) delete process.env[k];
+  for (const k of ['TOOL_GROUPS_DISABLED', 'TOOL_GROUPS_ALWAYS', 'GUEST_TOOL_SUBSET_DISABLED', 'CHAT_TOOL_GROUPS_DISABLED', 'TOOL_DIET_CANARY_USER_IDS']) delete process.env[k];
 });
 
 describe('pure pieces', () => {
-  it('the store row → config: absent = shadow + the owner canary; malformed values fall back', () => {
+  it('the store row → config: absent = shadow + the TOOL_DIET_CANARY_USER_IDS list (empty by default); malformed values fall back', () => {
     // (+ the build 2026-10-08 A2b lane fields, defaults: shadow / 0.1 — pinned in tool-diet-lanes.test.ts)
-    expect(toolDietConfigFrom(null)).toMatchObject({ chatToolGroups: 'shadow', canaryUserIds: [OWNER], canaryDefault: true });
+    expect(toolDietConfigFrom(null)).toMatchObject({ chatToolGroups: 'shadow', canaryUserIds: [CANARY], canaryDefault: true });
+    // the shipped default (audit 2026-11-10): no env, no row ⇒ NOBODY acts
+    expect(toolDietConfigFrom(null, {}).canaryUserIds).toEqual([]);
+    expect(TOOL_DIET_CANARY_DEFAULT_USER_IDS).toEqual([]);
     expect(toolDietConfigFrom({ chatToolGroups: 'act', canaryUserIds: [] })).toMatchObject({ chatToolGroups: 'act', canaryUserIds: [], canaryDefault: false });
     expect(toolDietConfigFrom({ chatToolGroups: 'bogus', canaryUserIds: ['a', ' a ', 3, ''] })).toMatchObject({ chatToolGroups: 'shadow', canaryUserIds: ['a'], canaryDefault: false });
   });
   it('the decision: shadow acts for the canary only; act for everyone; off for nobody', () => {
     const shadow = toolDietConfigFrom(null);
-    expect(decideChatToolGroups(shadow, OWNER)).toEqual({ mode: 'shadow', acts: true, canary: true });
+    expect(decideChatToolGroups(shadow, CANARY)).toEqual({ mode: 'shadow', acts: true, canary: true });
     expect(decideChatToolGroups(shadow, MEMBER)).toEqual({ mode: 'shadow', acts: false, canary: false });
     expect(decideChatToolGroups(toolDietConfigFrom({ chatToolGroups: 'act' }), MEMBER).acts).toBe(true);
-    expect(decideChatToolGroups(toolDietConfigFrom({ chatToolGroups: 'off' }), OWNER).acts).toBe(false);
+    expect(decideChatToolGroups(toolDietConfigFrom({ chatToolGroups: 'off' }), CANARY).acts).toBe(false);
+  });
+  it('an empty canary list warns ONCE per process, naming TOOL_DIET_CANARY_USER_IDS', async () => {
+    delete process.env.TOOL_DIET_CANARY_USER_IDS;
+    __resetToolDietConfigForTests();
+    const warn = (logger as any).warn as jest.Mock;
+    warn.mockClear();
+    await toolDietConfig();
+    __resetToolDietConfigForTests(); // a fresh resolution must NOT warn again
+    await toolDietConfig();
+    const lines = warn.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('TOOL_DIET_CANARY_USER_IDS'));
+    expect(lines).toHaveLength(2); // chatToolGroups + laneToolSets, one line each
+    expect(lines[0]).toBe('tool-diet: chatToolGroups is in shadow mode but TOOL_DIET_CANARY_USER_IDS is empty — no account is acting on it');
   });
   it('eligibility: a signed-in human plain-chat top-level run only', () => {
     const base = { profileKind: 'chat', sessionId: 'c1', machineTriggered: false, userId: MEMBER };
@@ -280,12 +302,12 @@ describe('A2-2 progressive disclosure on human chat turns', () => {
     expect(systemNotesAny('[HARNESS NOTE — TOOL GROUPS')).toBe(false);
   });
 
-  it('the OWNER canary ACTS: core-first view, a hidden tool called by name auto-loads and executes, the group stays (add-only), one row', async () => {
+  it('the configured canary ACTS: core-first view, a hidden tool called by name auto-loads and executes, the group stays (add-only), one row', async () => {
     mockRunModelTurn
       .mockResolvedValueOnce(call('c1', 'create_project', { name: 'Garden' }))
       .mockResolvedValueOnce(call('c2', 'create_canvas', { title: 'Plan', content: 'x' }))
       .mockResolvedValue(FINAL);
-    const result = await runCodingAgent(makeInput({ userId: OWNER }));
+    const result = await runCodingAgent(makeInput({ userId: CANARY }));
     const t1 = toolNames(mockRunModelTurn.mock.calls[0]);
     expect(t1).toEqual(expect.arrayContaining(['search_engine', 'start_coding_session', 'remember_fact', 'create_canvas', 'topology_check', ...TOOL_GROUP_META_TOOLS]));
     expect(t1).not.toContain('create_project');
@@ -310,7 +332,7 @@ describe('A2-2 progressive disclosure on human chat turns', () => {
 
   it('a text hint preloads its connector group on turn 1 (owner: "check my gmail")', async () => {
     mockRunModelTurn.mockResolvedValue(FINAL);
-    await runCodingAgent(makeInput({ userId: OWNER, userMessage: 'check my gmail for the Acme invoice' }));
+    await runCodingAgent(makeInput({ userId: CANARY, userMessage: 'check my gmail for the Acme invoice' }));
     expect(toolNames(mockRunModelTurn.mock.calls[0])).toContain('gmail_search');
   });
 
@@ -325,17 +347,17 @@ describe('A2-2 progressive disclosure on human chat turns', () => {
     __resetToolDietConfigForTests();
     _store.set(DIET_NS, { chatToolGroups: 'off' });
     mockRunModelTurn.mockResolvedValue(FINAL);
-    await runCodingAgent(makeInput({ userId: OWNER }));
+    await runCodingAgent(makeInput({ userId: CANARY }));
     expect(toolNames(mockRunModelTurn.mock.calls[0])).not.toContain('list_tool_groups');
     expect(rows('tool_diet')[0].meta).toMatchObject({ mode: 'off', acted: false, canary: true });
   });
 
   it('never a supervisor turn, a machine wake or a worker — full list, no row, no store read', async () => {
     mockRunModelTurn.mockResolvedValue(FINAL);
-    await runCodingAgent(makeInput({ userId: OWNER, profile: supervisorProfile() }));
+    await runCodingAgent(makeInput({ userId: CANARY, profile: supervisorProfile() }));
     expect(toolNames(mockRunModelTurn.mock.calls[0])).toContain('create_project');
     expect(toolNames(mockRunModelTurn.mock.calls[0])).not.toContain('list_tool_groups');
-    await runCodingAgent(makeInput({ userId: OWNER, machineTriggered: true, userTurnAt: undefined }));
+    await runCodingAgent(makeInput({ userId: CANARY, machineTriggered: true, userTurnAt: undefined }));
     expect(toolNames(mockRunModelTurn.mock.calls[1])).not.toContain('list_tool_groups');
     expect(rows('tool_diet')).toEqual([]);
     expect(mockStoreGet.mock.calls.some((c) => (c[0] as string[]).join('/') === 'instance/tool-diet')).toBe(false);
@@ -344,7 +366,7 @@ describe('A2-2 progressive disclosure on human chat turns', () => {
   it('CHAT_TOOL_GROUPS_DISABLED=1 = today: the owner gets the full list, no row, no store read', async () => {
     process.env.CHAT_TOOL_GROUPS_DISABLED = '1';
     mockRunModelTurn.mockResolvedValue(FINAL);
-    await runCodingAgent(makeInput({ userId: OWNER }));
+    await runCodingAgent(makeInput({ userId: CANARY }));
     expect(toolNames(mockRunModelTurn.mock.calls[0])).not.toContain('list_tool_groups');
     expect(toolNames(mockRunModelTurn.mock.calls[0])).toContain('create_project');
     expect(rows('tool_diet')).toEqual([]);
@@ -354,12 +376,12 @@ describe('A2-2 progressive disclosure on human chat turns', () => {
   it('the global TOOL_GROUPS_DISABLED=1 also keeps the canary on the full list (no row — nothing acted)', async () => {
     process.env.TOOL_GROUPS_DISABLED = '1';
     mockRunModelTurn.mockResolvedValue(FINAL);
-    await runCodingAgent(makeInput({ userId: OWNER }));
+    await runCodingAgent(makeInput({ userId: CANARY }));
     expect(toolNames(mockRunModelTurn.mock.calls[0])).not.toContain('list_tool_groups');
     expect(rows('tool_diet')).toEqual([]);
   });
 
-  it('a store read failure = the defaults (shadow + owner canary) — nothing widens', async () => {
+  it('a store read failure = the defaults (shadow + the configured canary) — nothing widens', async () => {
     mockStoreGet.mockRejectedValueOnce(new Error('db down'));
     mockRunModelTurn.mockResolvedValue(FINAL);
     await runCodingAgent(makeInput());

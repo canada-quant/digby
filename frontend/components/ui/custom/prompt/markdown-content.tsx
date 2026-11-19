@@ -13,6 +13,11 @@
 
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
+import { normalizeMathDelimiters } from '@/lib/math-delimiters';
+import type { PluggableList } from 'unified';
 import { cn } from '@/lib/utils';
 import { ListChecks } from 'lucide-react';
 import { normalizeMarkdownForRender } from '@/lib/markdown-normalize';
@@ -88,11 +93,17 @@ const PROSE_LINK_CLS =
 
 // remarkPlugins must be referentially stable too — a new array per render
 // makes react-markdown re-run the whole plugin pipeline.
-const REMARK_PLUGINS = [remarkGfm];
-// Digby Frontier: the streaming answer wraps each word for the fade-in.
-const REHYPE_STREAM_WORDS = [rehypeActionsTaken, rehypeStreamWords];
+// Math (roadmap CHAT-4): `$$…$$` only — single-dollar inline math stays OFF
+// because chat text uses `$` for money ("$5 and $10"). \(…\) / \[…\] are
+// rewritten to `$$` first (lib/math-delimiters.ts).
+const REMARK_PLUGINS: PluggableList = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]];
+// KaTeX renders before the other rehype passes; a malformed formula renders as
+// its source in the error colour instead of throwing mid-stream.
+const KATEX: PluggableList[number] = [rehypeKatex, { throwOnError: false, strict: 'ignore', output: 'htmlAndMathml' }];
+// Digby Frontier: the streaming answer wraps each word for the fade-in (math is skipped).
+const REHYPE_STREAM_WORDS: PluggableList = [KATEX, rehypeActionsTaken, rehypeStreamWords];
 // "ACTIONS TAKEN" + its list → one card (lib/rehype-actions-taken.ts; owner 2026-10-08).
-const REHYPE_BASE = [rehypeActionsTaken];
+const REHYPE_BASE: PluggableList = [KATEX, rehypeActionsTaken];
 
 export const MarkdownContent = memo(function MarkdownContent({ children, compact = false, textSizeCls = 'leading-7', h1Cls = 'text-2xl', h2Cls = 'text-xl', h3Cls = 'text-lg', h4Cls = 'text-base', thCls = 'text-sm', tdCls = 'text-sm' }: { children: string; compact?: boolean; textSizeCls?: string; h1Cls?: string; h2Cls?: string; h3Cls?: string; h4Cls?: string; thCls?: string; tdCls?: string }) {
   // A fresh components map every render remounts the ENTIRE rendered markdown
@@ -362,7 +373,7 @@ export const MarkdownContent = memo(function MarkdownContent({ children, compact
   const normalized = useMemo(() => {
     // linkifyEntityRefs (2026-10-08): "session fbb5c9ca" / "goal …" / "todo …" / "receipt …" → clickable chips.
     const linked = linkifyEntityRefs(linkifySessionRefs(rewriteFileSchemeLinks(children)));
-    return normalizeMarkdownForRender(canOpenWorktree ? linkifyWorktreePaths(linked) : linked);
+    return normalizeMathDelimiters(normalizeMarkdownForRender(canOpenWorktree ? linkifyWorktreePaths(linked) : linked));
   }, [children, canOpenWorktree]);
 
   return (

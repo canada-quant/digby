@@ -115,11 +115,13 @@ import {
   FALLBACKABLE_ROLES, LEGACY_ROLE_ALIASES, SEAT_PERSONAS, normalizeRoleKey, normalizeStoredRoleConfig,
   getModelRoleFallbacks, resolveRoleFallback,
   IMAGE_ROLES, IMAGE_BUILT_IN_OPTIONS, builtInOptionsFor, listFixedChains, listBuiltInModelInfo,
+  VIDEO_ROLES, VIDEO_BUILT_IN_OPTIONS,
   IMAGE_PROBE_HARD_CAP_GRACE_MS, FRONTIER_GOVERNED_ROLES,
   scrubError,
   roleTestTimeoutMs,
   roleTestCustomTimeoutMs,
   ROLE_TEST_TIMEOUT_MS,
+  firstServableModel,
 } from './model-roles.service';
 
 const REG = {
@@ -200,6 +202,7 @@ describe('role definitions (drift guard)', () => {
       tts: '',                            // speech.ts built-in DashScope qwen3-tts-flash (was OpenAI tts-1)
       decision: 'jev',                    // platform/decision-gate.ts DECISION_BUILT_IN_JEV — TypeSafe Jev (TYPESAFE_API_KEY), readout fallback on deepseek-flash (2026-09-24)
       image_generate: 'qwen-image-3.0',   // image-generate.ts IMAGE_DEFAULT_MODEL — DashScope, 4 s / $0.03 at 1024², edits (2026-09-24)
+      video_generate: 'wan2.7-t2v',       // video-generate.ts VIDEO_DEFAULT_MODEL — DashScope, 5 s 720p ≈ 90 s (2026-11-16)
     });
   });
 
@@ -293,6 +296,9 @@ describe('project_supervisor seat (inherits from supervisor)', () => {
   });
 
   it('listModelRoles: servability is judged on the INHERITED effective model (keyless parent provider badges the child too)', async () => {
+    // Explicit seats, so the provider-aware UNSET default (2026-11-10) cannot
+    // silently re-seat the parent onto a keyed provider and hide the badge.
+    mockStoreGet.mockResolvedValue({ roles: { supervisor: 'kimi-k3' } });
     mockSeatServability.mockImplementation(async (m: any) =>
       m === 'kimi-k3'
         ? { reason: 'its model "kimi-k3" needs the MOONSHOT_API_KEY environment variable that is not set on this instance', missingEnvKey: 'MOONSHOT_API_KEY' }
@@ -301,11 +307,11 @@ describe('project_supervisor seat (inherits from supervisor)', () => {
     expect(roles.find(r => r.key === 'project_supervisor')).toMatchObject({ servable: false, missingEnvKey: 'MOONSHOT_API_KEY' });
     expect(roles.find(r => r.key === 'supervisor')).toMatchObject({ servable: false, missingEnvKey: 'MOONSHOT_API_KEY' });
     // Re-seating the child onto a live provider clears ITS badge independently.
-    mockStoreGet.mockResolvedValue({ roles: { project_supervisor: 'deepseek-flash' } });
+    mockStoreGet.mockResolvedValue({ roles: { supervisor: 'kimi-k3', project_supervisor: 'deepseek-flash' } });
     clearModelRoleCache();
     const roles2 = await listModelRoles();
     expect(roles2.find(r => r.key === 'project_supervisor')).toMatchObject({ servable: true, effective: 'deepseek-flash' });
-    expect(roles2.find(r => r.key === 'supervisor')).toMatchObject({ servable: false });
+    expect(roles2.find(r => r.key === 'supervisor')).toMatchObject({ servable: false, effective: 'kimi-k3' });
   });
 
   it('updateModelRoles validates it like the other agent seats: built-ins save, unflagged registry specs 400, reasoning built-ins are FINE (streaming seat)', async () => {
@@ -340,6 +346,124 @@ describe('project_supervisor seat (inherits from supervisor)', () => {
   });
 });
 
+// ── Provider-aware lead default (self-host P0, 2026-11-10): the install
+//    promise is "at least ONE model provider key, or chat has no model to
+//    call". Before this, chat_orchestrator/supervisor defaulted to kimi-k3
+//    (Moonshot), so a DeepSeek-only / Z.AI-only / DashScope-only box had an
+//    unservable lead even though its key was valid.
+describe('provider-aware lead/supervisor default (self-host P0)', () => {
+  const ENV_KEYS = ['MOONSHOT_API_KEY', 'ZAI_API_KEY', 'DEEPSEEK_API_KEY', 'DASHSCOPE_API_KEY'] as const;
+  /** The REAL seatServability contract, reduced to built-in → provider key. */
+  const ENV_FOR: Record<string, string> = {
+    'kimi-k3': 'MOONSHOT_API_KEY',
+    'glm-5.3': 'ZAI_API_KEY',
+    'deepseek-flash': 'DEEPSEEK_API_KEY',
+    'qwen3.6-27b': 'DASHSCOPE_API_KEY',
+  };
+  let saved: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    saved = Object.fromEntries(ENV_KEYS.map(k => [k, process.env[k]]));
+    for (const k of ENV_KEYS) delete process.env[k];
+    mockSeatServability.mockImplementation(async (m: any) => {
+      const key = ENV_FOR[m];
+      return key && !process.env[key]
+        ? { reason: `its model "${m}" needs the ${key} environment variable`, missingEnvKey: key }
+        : { reason: null };
+    });
+  });
+
+  afterEach(() => {
+    for (const k of ENV_KEYS) {
+      if (saved[k] !== undefined) process.env[k] = saved[k]!;
+      else delete process.env[k];
+    }
+  });
+
+  it('only DEEPSEEK_API_KEY → deepseek-flash for the lead, supervisor and the inheriting project supervisor', async () => {
+    process.env.DEEPSEEK_API_KEY = 'sk-deepseek';
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('deepseek-flash');
+    expect(await resolveRoleModel('supervisor')).toBe('deepseek-flash');
+    expect(await resolveRoleModel('project_supervisor')).toBe('deepseek-flash');
+  });
+
+  it('only MOONSHOT_API_KEY → kimi-k3 (the pre-fix default, unchanged)', async () => {
+    process.env.MOONSHOT_API_KEY = 'sk-moonshot';
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('kimi-k3');
+    expect(await resolveRoleModel('supervisor')).toBe('kimi-k3');
+  });
+
+  it('only ZAI_API_KEY → glm-5.3', async () => {
+    process.env.ZAI_API_KEY = 'id.secret';
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('glm-5.3');
+    expect(await resolveRoleModel('supervisor')).toBe('glm-5.3');
+  });
+
+  it('only DASHSCOPE_API_KEY → qwen3.6-27b', async () => {
+    process.env.DASHSCOPE_API_KEY = 'sk-dashscope';
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('qwen3.6-27b');
+    expect(await resolveRoleModel('supervisor')).toBe('qwen3.6-27b');
+  });
+
+  it('no provider keys → kimi-k3, so the existing named-fix error is unchanged', async () => {
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('kimi-k3');
+    expect(await resolveRoleModel('supervisor')).toBe('kimi-k3');
+  });
+
+  it('an explicit admin override always wins — no servability probe is made', async () => {
+    mockStoreGet.mockResolvedValue({ roles: { chat_orchestrator: 'glm-5.3', supervisor: 'deepseek-flash' } });
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('glm-5.3');
+    expect(await resolveRoleModel('supervisor')).toBe('deepseek-flash');
+    expect(await resolveRoleModel('project_supervisor')).toBe('deepseek-flash'); // follows the override
+    expect(mockSeatServability).not.toHaveBeenCalled();
+  });
+
+  it('memoizes the walk: repeated model-call resolutions probe at most once per candidate', async () => {
+    process.env.DEEPSEEK_API_KEY = 'sk-deepseek';
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('deepseek-flash');
+    expect(await resolveRoleModel('supervisor')).toBe('deepseek-flash');
+    expect(await resolveRoleModel('project_supervisor')).toBe('deepseek-flash');
+    // kimi-k3, glm-5.3, deepseek-flash = ONE walk (3 probes), not 3 per seat.
+    expect(mockSeatServability).toHaveBeenCalledTimes(3);
+  });
+
+  it('firstServableModel walks the priority order, skips throwing probes, and falls back', async () => {
+    const probe = jest.fn(async (m: string) => ({ reason: m === 'glm-5.3' ? null : 'no key' }));
+    expect(await firstServableModel(probe, ['kimi-k3', 'glm-5.3', 'deepseek-flash'], 'kimi-k3')).toBe('glm-5.3');
+    expect(probe.mock.calls.map(c => c[0])).toEqual(['kimi-k3', 'glm-5.3']);
+
+    const none = jest.fn(async () => ({ reason: 'no key' }));
+    expect(await firstServableModel(none, ['kimi-k3', 'glm-5.3'], 'kimi-k3')).toBe('kimi-k3');
+
+    const boom = jest.fn(async () => { throw new Error('probe down'); });
+    expect(await firstServableModel(boom, ['kimi-k3'], 'kimi-k3')).toBe('kimi-k3');
+  });
+
+  // 2026-11-11 (PR #16, exact-head review msg f290606b): the fallback-equality
+  // guard in updateModelRoles compared the fallback against the DEFINITIONAL
+  // default (roleDefaultModel), while every run path resolves through the
+  // PROVIDER-AWARE default (roleDefaultModelForRun). On a box with only one
+  // provider key the two disagree, so the guard refused a legitimately
+  // different fallback and accepted one that can never take over. Pinned
+  // behaviourally through updateModelRoles — the admin-facing surface.
+  it('the fallback-equality guard compares against the PROVIDER-AWARE effective model (DeepSeek-only box)', async () => {
+    process.env.DEEPSEEK_API_KEY = 'sk-deepseek';
+    statefulStore(); // no admin overrides: both seats sit on their provider-aware default
+
+    // (a) "accepts a dead one" — the seat ALREADY runs deepseek-flash here, so a
+    // fallback of deepseek-flash can never take over. Must be refused.
+    await expect(updateModelRoles({}, undefined, { fallbacks: { chat_orchestrator: 'deepseek-flash' } }))
+      .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('same model the seat already runs') });
+
+    // (b) "rejects the correct fallback" — kimi-k3 is genuinely DIFFERENT from
+    // what this box runs, so it is a valid fallback and must be accepted.
+    statefulStore();
+    await expect(updateModelRoles({}, undefined, { fallbacks: { chat_orchestrator: 'kimi-k3' } }))
+      .resolves.toBeTruthy();
+    expect(await resolveRoleFallback('chat_orchestrator')).toBe('kimi-k3');
+  });
+});
+
 // ── Seat renames + custom fallbacks (owner 2026-09-15: "remove the names …
 //    cross-checker, logician and professor and just change them to Double
 //    Checker & Triple Checker … the secondary should be the same model on both
@@ -356,8 +480,10 @@ describe('seat vocabulary (owner 2026-09-15)', () => {
       'vision_describe', 'pdf_ocr', 'browser_agent', 'computer_vision', 'kids', 'asr', 'tts',
       // 2026-09-24 decision seat (platform/decision-gate.ts)
       'decision',
-      // 2026-09-24 image generator seat (image-generate.ts) — appended LAST
+      // 2026-09-24 image generator seat (image-generate.ts)
       'image_generate',
+      // 2026-11-16 video generator seat (video-generate.ts) — appended LAST
+      'video_generate',
     ]);
     expect(SEAT_PERSONAS.chat_orchestrator).toBe('Digby');
     expect(SEAT_PERSONAS.double_checker).toBe('Double Checker');
@@ -383,7 +509,9 @@ describe('seat vocabulary (owner 2026-09-15)', () => {
     // 2026-09-24: the Decision gate seat → custom fallback → built-in jev → built-in deepseek readout.
     // 2026-09-24: the Image generator seat → custom fallback → built-in z-image-turbo → glm-image → cogview-4-250304.
     // 2026-10-03: the Quick answers seat → custom fallback → the Digby seat (helper-seat.ts pickLeadFallback).
-    expect([...FALLBACKABLE_ROLES].sort()).toEqual(['chat_orchestrator', 'chat_quick', 'coding_default', 'coding_helper', 'double_checker', 'project_supervisor', 'supervisor', 'triple_checker', 'utility', 'vision_describe', 'pdf_ocr', 'decision', 'image_generate'].sort());
+    // 2026-11-16: the Video generator seat → custom fallback → built-in
+    // wan2.7-t2v-flash → cogvideox-3.
+    expect([...FALLBACKABLE_ROLES].sort()).toEqual(['chat_orchestrator', 'chat_quick', 'coding_default', 'coding_helper', 'double_checker', 'project_supervisor', 'supervisor', 'triple_checker', 'utility', 'vision_describe', 'pdf_ocr', 'decision', 'image_generate', 'video_generate'].sort());
     for (const r of MODEL_ROLES) expect(r.builtInFallback.length).toBeGreaterThan(20);
   });
 
@@ -1230,6 +1358,7 @@ describe('worker seats: coding_reviewer / coding_architect / coding_explorer', (
 //    admin endpoint and defaults to generate images") — runtime image-generate.ts ──
 describe('Image generator seat (2026-09-24)', () => {
   const REG_IMAGE = { ...REG, coding: false, model: 'sdxl', label: 'my-comfy', baseUrl: 'http://10.0.0.5:8188/v1', image: true as const };
+  const REG_VIDEO = { ...REG, coding: false, model: 'lab-pika-h3-flex', label: 'exampleorg-litellm', baseUrl: 'https://llm.example.test/v1', video: true as const };
   const ENV = ['DASHSCOPE_API_KEY', 'ZAI_API_KEY'] as const;
   let savedEnv: Record<string, string | undefined> = {};
   beforeEach(() => {
@@ -1327,6 +1456,38 @@ describe('Image generator seat (2026-09-24)', () => {
     await expect(updateModelRoles({}, undefined, { fallbacks: { image_generate: 'glm-5.3' } })).rejects.toMatchObject({ statusCode: 400 });
     await expect(updateModelRoles({}, undefined, { fallbacks: { image_generate: 'my-comfy:sdxl' } })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('same model the seat already runs') });
     expect(mockedAxios.post).not.toHaveBeenCalled(); // saving an image seat never probes
+  });
+
+  it('is its own seat class too: VIDEO_ROLES = {video_generate}, builtInOptions = the four video ids, chat ids never offered', () => {
+    expect([...VIDEO_ROLES]).toEqual(['video_generate']);
+    expect(VIDEO_BUILT_IN_OPTIONS).toEqual(['wan2.7-t2v', 'wan2.7-i2v', 'wan2.7-t2v-flash', 'cogvideox-3']);
+    expect(builtInOptionsFor('video_generate')).toEqual([...VIDEO_BUILT_IN_OPTIONS]);
+    for (const id of VIDEO_BUILT_IN_OPTIONS) expect(BUILT_IN_MODEL_IDS.has(id)).toBe(false); // video ids are NOT chat built-ins
+    // Drift guard against the runtime table (video-generate.ts VIDEO_BUILT_INS).
+    const { VIDEO_BUILT_INS, VIDEO_DEFAULT_MODEL } = jest.requireActual('../video-generate');
+    expect(Object.keys(VIDEO_BUILT_INS)).toEqual([...VIDEO_BUILT_IN_OPTIONS]);
+    expect(MODEL_ROLES.find(r => r.key === 'video_generate')).toMatchObject({ persona: 'Video generator', defaultModel: VIDEO_DEFAULT_MODEL, fallbackable: true });
+    expect(SEAT_PERSONAS.video_generate).toBe('Video generator');
+  });
+
+  it('assertAssignable (video): a built-in video id saves; a chat id is "not offered"; a registry spec needs the [video] flag; asFallback follows the same rule', async () => {
+    statefulStore();
+    const roles = await updateModelRoles({ video_generate: 'cogvideox-3' });
+    expect(roles.find(r => r.key === 'video_generate')).toMatchObject({ override: 'cogvideox-3', effective: 'cogvideox-3', builtInOptions: [...VIDEO_BUILT_IN_OPTIONS] });
+    await expect(updateModelRoles({ video_generate: 'kimi-k3' })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('not offered for the "Video generator" seat') });
+    await expect(updateModelRoles({ video_generate: 'cogvideo-4' })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('flagged [video]') });
+    mockResolveRegistryModel.mockResolvedValue(null);
+    await expect(updateModelRoles({ video_generate: 'ghost:t2v' })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('does not resolve') });
+    mockResolveRegistryModel.mockResolvedValue({ ...REG_VIDEO, video: undefined });
+    await expect(updateModelRoles({ video_generate: 'exampleorg-litellm:lab-pika-h3-flex' })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('video toggle') });
+    mockResolveRegistryModel.mockResolvedValue(REG_VIDEO);
+    const saved = await updateModelRoles({ video_generate: 'exampleorg-litellm:lab-pika-h3-flex' });
+    expect(saved.find(r => r.key === 'video_generate')).toMatchObject({ override: 'exampleorg-litellm:lab-pika-h3-flex', resolves: true });
+    // Custom fallback slot: a built-in video id is fine; a chat id is not.
+    await updateModelRoles({}, undefined, { fallbacks: { video_generate: 'wan2.7-t2v-flash' } });
+    expect(await resolveRoleFallback('video_generate')).toBe('wan2.7-t2v-flash');
+    await expect(updateModelRoles({}, undefined, { fallbacks: { video_generate: 'glm-5.3' } })).rejects.toMatchObject({ statusCode: 400 });
+    expect(mockedAxios.post).not.toHaveBeenCalled(); // saving a video seat never probes
   });
 
   it('servability badges the exact env var per built-in (DashScope default, Z.AI override); a registry spec is servable keyless', async () => {
@@ -1760,5 +1921,79 @@ describe('custom-endpoint probe budget (2026-10-07)', () => {
     const long = scrubError(err, null, 55_000);
     expect(long).toContain('Timed out after 55s');
     expect(long).toContain('cold start');
+  });
+});
+
+
+// ── MODEL_PROFILE=sovereign (roadmap SEC-2) ─────────────────────────────────
+import { roleDefaultModel as sovRoleDefault, MODEL_ROLES as SOV_ROLES, resolveRoleModel as sovResolve, clearModelRoleCache as sovClearCache } from './model-roles.service';
+import { SOVEREIGN_SEAT_CAPABILITY } from './sovereign-plan';
+
+describe('roleDefaultModel — sovereign profile', () => {
+  const SOV_ENV = ['MODEL_PROFILE', 'SOVEREIGN_BASE_URL', 'SOVEREIGN_CHAT_MODEL', 'SOVEREIGN_FAST_MODEL', 'SOVEREIGN_EMBEDDINGS_MODEL'];
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(() => { for (const k of SOV_ENV) saved[k] = process.env[k]; });
+  afterEach(() => {
+    for (const k of SOV_ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  });
+  const sovereign = () => {
+    process.env.MODEL_PROFILE = 'sovereign';
+    process.env.SOVEREIGN_BASE_URL = 'http://vllm:8000/v1';
+    process.env.SOVEREIGN_CHAT_MODEL = 'glm-awq';
+    process.env.SOVEREIGN_FAST_MODEL = 'qwen-small';
+    process.env.SOVEREIGN_EMBEDDINGS_MODEL = 'qwen-embed';
+  };
+
+  it('hosted (unset): every default is the built-in lineup, byte-identical', () => {
+    for (const k of SOV_ENV) delete process.env[k];
+    for (const r of SOV_ROLES) {
+      const expected = r.inheritsFrom ? SOV_ROLES.find(p => p.key === r.inheritsFrom)!.defaultModel : r.defaultModel;
+      expect(sovRoleDefault(r.key, {})).toBe(expected);
+    }
+  });
+
+  it('sovereign: unset seats run the self-hosted models', () => {
+    sovereign();
+    expect(sovRoleDefault('chat_orchestrator', {})).toBe('sovereign:glm-awq');
+    expect(sovRoleDefault('supervisor', {})).toBe('sovereign:glm-awq');
+    expect(sovRoleDefault('double_checker', {})).toBe('sovereign:glm-awq');
+    expect(sovRoleDefault('coding_default', {})).toBe('sovereign:glm-awq');
+    expect(sovRoleDefault('coding_helper', {})).toBe('sovereign:qwen-small');
+    expect(sovRoleDefault('utility', {})).toBe('sovereign:qwen-small');
+    expect(sovRoleDefault('embeddings', {})).toBe('sovereign:qwen-embed');
+  });
+
+  it('sovereign: inheriting seats follow their parent\'s sovereign default, and an admin override still wins', () => {
+    sovereign();
+    expect(sovRoleDefault('project_supervisor', {})).toBe('sovereign:glm-awq');
+    expect(sovRoleDefault('coding_reviewer', {})).toBe('sovereign:glm-awq');
+    expect(sovRoleDefault('chat_quick', {})).toBe('sovereign:qwen-small');
+    expect(sovRoleDefault('project_supervisor', { supervisor: 'lab:other' })).toBe('lab:other');
+  });
+
+  it('sovereign: a capability the operator did not configure keeps its normal default', () => {
+    sovereign();
+    const rerank = SOV_ROLES.find(r => r.key === 'rerank')!;
+    expect(sovRoleDefault('rerank', {})).toBe(rerank.defaultModel);
+  });
+
+  it('sovereign: the RUN path (resolveRoleModel) serves the self-hosted model ahead of the provider-aware built-in walk', async () => {
+    sovereign();
+    mockStoreGet.mockResolvedValue(null);
+    sovClearCache();
+    expect(await sovResolve('chat_orchestrator')).toBe('sovereign:glm-awq');
+    expect(await sovResolve('supervisor')).toBe('sovereign:glm-awq');
+    expect(await sovResolve('project_supervisor')).toBe('sovereign:glm-awq');
+    expect(await sovResolve('utility')).toBe('sovereign:qwen-small');
+    // An admin override still wins on the run path.
+    mockStoreGet.mockResolvedValue({ roles: { chat_orchestrator: 'lab:picked' } });
+    sovClearCache();
+    expect(await sovResolve('chat_orchestrator')).toBe('lab:picked');
+    sovClearCache();
+  });
+
+  it('every sovereign-mapped seat key is a real seat', () => {
+    const keys = new Set(SOV_ROLES.map(r => r.key as string));
+    for (const k of Object.keys(SOVEREIGN_SEAT_CAPABILITY)) expect(keys.has(k)).toBe(true);
   });
 });

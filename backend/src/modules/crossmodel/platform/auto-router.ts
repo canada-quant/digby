@@ -29,7 +29,7 @@ export interface AutoRouteInput {
  * §3.7): the frontend maps it to plain English; `reason` stays the free-text
  * admin detail. Never model-authored.
  */
-export type HeuristicReasonKey = 'simple_lookup' | 'default_ensemble' | 'research_requested' | 'long_brief';
+export type HeuristicReasonKey = 'simple_lookup' | 'short_ask' | 'default_ensemble' | 'research_requested' | 'long_brief';
 
 export interface AutoRouteDecision {
   level: RoutableLevel;
@@ -111,6 +111,12 @@ const CODE_INTENT: Array<{ re: RegExp; label: string }> = [
 ];
 
 const L1_MAX_LEN = 160;        // "short" lookup ceiling
+// A short, single-clause ask that is NOT a question-word lookup ("reply with
+// one short sentence", "say hi", "give me a name") used to fall through to the
+// ensemble lane: measured 2026-11-18, that cost ~22 s of lead inference on a
+// live trivial turn (upstream #67). Ceiling kept well below L1_MAX_LEN so a
+// real request with detail still gets the ensemble.
+const SHORT_ASK_MAX_LEN = 40;
 const L3_LONG_BRIEF_LEN = 1200; // a brief must be BOTH this long AND multi-part for L3
 
 /** Count question marks outside of code-ish content (good enough for a heuristic). */
@@ -167,6 +173,21 @@ export function routeMessageHeuristic(input: AutoRouteInput): AutoRouteDecision 
   // ── L1: short AND simple single-part question shape. ──────────────────────
   if (text && text.length <= L1_MAX_LEN && SIMPLE_OPENER.test(text) && !multiPart) {
     return { level: 'single_thinking', reasonKey: 'simple_lookup', suggestCode, needsWorkspace, reason: `short single-part lookup${codeReason}` };
+  }
+
+  // ── L1b: a SHORT, single-clause ask with no code/research intent. ────────
+  // Not a question-word lookup, but not worth an ensemble either: one model
+  // answers it faster than the fan-out can brief one. Code intent keeps the
+  // ensemble (a fix needs the workspace), and any multi-part shape does too.
+  if (
+    text &&
+    text.length <= SHORT_ASK_MAX_LEN &&
+    !codeLabel &&
+    !multiPart &&
+    !/[\n]/.test(raw.trim()) &&
+    !/[?]/.test(text.slice(0, -1)) // a single trailing "?" is still one ask
+  ) {
+    return { level: 'single_thinking', reasonKey: 'short_ask', suggestCode, needsWorkspace, reason: `short single-clause ask${codeReason}` };
   }
 
   // ── L2: the default (bias cheap; ensemble covers everything else). ────────
