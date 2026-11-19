@@ -3095,6 +3095,7 @@ model SearchProviderConfig {
   apiKeyEnc String   @db.Text // encrypted at rest; never returned by any API ('' for searxng, which takes no key)
   zone      String?  // Bright Data zone name (default web_unlocker1 at resolve time)
   serpZone  String?  // 2026-11-15: dedicated SERP-type zone for search_engine (falls back to `zone` when null)
+  browserZone String? // 2026-11-15: scraping-browser zone (browser_api type) — consumed by the --profile mcp gateway container
   baseUrl   String?  // CHAT-6: SearXNG instance base URL (not a secret); null for every other provider
   active    Boolean  @default(false) // CHAT-6: the selected search backend (searxng/brave/kagi); no active row = Bright Data
   enabled   Boolean  @default(true)

@@ -92,6 +92,7 @@ export function WebSearchSection() {
   const [apiKey, setApiKey] = useState('');
   const [zone, setZone] = useState('');
   const [serpZone, setSerpZone] = useState('');
+  const [browserZone, setBrowserZone] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   // CHAT-6: which provider's panel is shown (starts on the active one), the
@@ -108,6 +109,7 @@ export function WebSearchSection() {
       setStatus(s);
       setZone(s.zone ?? '');
       setSerpZone(s.serpZone ?? '');
+      setBrowserZone(s.browserZone ?? '');
       setViewProvider(activeProviderOf(s));
       setLoadError(false);
     } catch {
@@ -126,6 +128,7 @@ export function WebSearchSection() {
       setStatus(s);
       setZone(s.zone ?? '');
       setSerpZone(s.serpZone ?? '');
+      setBrowserZone(s.browserZone ?? '');
       setApiKey('');
       setAltDraft({ searxng: '', brave: '', kagi: '' });
       const altCleared = !!(input.searxng?.clear || input.brave?.clear || input.kagi?.clear);
@@ -384,6 +387,29 @@ export function WebSearchSection() {
           </p>
         </div>
         <div className="space-y-1.5">
+          <Label htmlFor="bd-browser-zone">Browser zone — Scraping Browser (optional)</Label>
+          <Input
+            id="bd-browser-zone"
+            type="text"
+            list="bd-browser-zone-options"
+            placeholder="scraping_browser1"
+            value={browserZone}
+            onChange={(e) => setBrowserZone(e.target.value)}
+            disabled={saving}
+          />
+          <datalist id="bd-browser-zone-options">
+            {(status?.activeBrowserZones ?? []).map((z) => <option key={z} value={z} />)}
+          </datalist>
+          <p className="text-[11px] text-muted-foreground">
+            A <code className="rounded bg-muted px-1">browser_api</code>-type zone for the <code className="rounded bg-muted px-1">browser_*</code> tools (agent
+            browsing). Used by the local MCP gateway (<code className="rounded bg-muted px-1">--profile mcp</code>); the stored zone is the validated source
+            of truth — set the same value as <code className="rounded bg-muted px-1">BRIGHTDATA_BROWSER_ZONE</code> when you arm the gateway.
+            {(status?.activeBrowserZones ?? []).length > 0
+              ? ` This account's browser zones: ${(status?.activeBrowserZones ?? []).join(', ')}.`
+              : ' This account has no browser_api-type zone — the browser tools stay off.'}
+          </p>
+        </div>
+        <div className="space-y-1.5">
           <Label htmlFor="bd-serp-zone">Search zone — SERP (optional)</Label>
           <Input
             id="bd-serp-zone"
@@ -410,8 +436,8 @@ export function WebSearchSection() {
       <div className="flex items-center gap-2">
         <Button
           size="sm"
-          disabled={saving || (!apiKey.trim() && !status?.storeConfigured && zone === (status?.zone ?? '') && serpZone === (status?.serpZone ?? ''))}
-          onClick={() => void save({ ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}), ...(zone !== (status?.zone ?? '') ? { zone: zone.trim() } : {}), ...(serpZone !== (status?.serpZone ?? '') ? { serpZone: serpZone.trim() } : {}) })}
+          disabled={saving || (!apiKey.trim() && !status?.storeConfigured && zone === (status?.zone ?? '') && serpZone === (status?.serpZone ?? '') && browserZone === (status?.browserZone ?? ''))}
+          onClick={() => void save({ ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}), ...(zone !== (status?.zone ?? '') ? { zone: zone.trim() } : {}), ...(serpZone !== (status?.serpZone ?? '') ? { serpZone: serpZone.trim() } : {}), ...(browserZone !== (status?.browserZone ?? '') ? { browserZone: browserZone.trim() } : {}) })}
         >
           {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
           Save

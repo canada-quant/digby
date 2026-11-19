@@ -51,6 +51,7 @@ function status(over: Partial<WebSearchConfigStatus> = {}): WebSearchConfigStatu
     zone: null, enabled: false, source: null, envPrecedence: false, updatedAt: null, updatedBy: null,
     resolvedZone: null, resolvedSerpZone: null, serpZoneType: null, serpZoneVerified: null, activeSerpZones: [],
     serpZone: null, zoneVerified: null, zoneProbeError: null, activeZones: [], zoneError: null,
+    browserZone: null, resolvedBrowserZone: null, browserZoneType: null, activeBrowserZones: [],
     activeProvider: 'brightdata', activeProviderProblem: null,
     providers: { searxng: alt(), brave: alt(), kagi: alt() } as any,
     providerError: null, activeProviderHosted: true, sovereignProfile: false,

@@ -93,6 +93,16 @@ export function serpZones(zones: ActiveZone[]): string[] {
     .filter(Boolean);
 }
 
+/** The scraping-browser zone names (browser_api type) on an account (2026-11-15:
+ *  the browser-zone field picker + save-time type check — the browser_* tools'
+ *  zones, consumed by the --profile mcp gateway container). */
+export function browserZones(zones: ActiveZone[]): string[] {
+  return zones
+    .filter(z => String(z.type || '').toLowerCase() === 'browser_api')
+    .map(z => z.name)
+    .filter(Boolean);
+}
+
 let _cache: { at: number; key: string; probe: ZoneProbe } | null = null;
 
 /** Test seam: forget the cached zone list. */

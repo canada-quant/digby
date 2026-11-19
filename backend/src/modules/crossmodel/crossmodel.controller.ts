@@ -4087,7 +4087,7 @@ export class CrossModelController {
     }
     try {
       const body = (req.body ?? {}) as {
-        apiKey?: string; zone?: string; serpZone?: string; enabled?: boolean; clear?: boolean;
+        apiKey?: string; zone?: string; serpZone?: string; browserZone?: string; enabled?: boolean; clear?: boolean;
         activeProvider?: string; searxng?: any; brave?: any; kagi?: any;
       };
       // CHAT-6: the per-provider blocks are copied field by field (strings
@@ -4101,6 +4101,7 @@ export class CrossModelController {
           ...(body.apiKey !== undefined ? { apiKey: String(body.apiKey) } : {}),
           ...(body.zone !== undefined ? { zone: String(body.zone) } : {}),
           ...(body.serpZone !== undefined ? { serpZone: String(body.serpZone) } : {}),
+          ...(body.browserZone !== undefined ? { browserZone: String(body.browserZone) } : {}),
           ...(body.enabled !== undefined ? { enabled: !!body.enabled } : {}),
           ...(body.clear !== undefined ? { clear: !!body.clear } : {}),
           ...(body.activeProvider !== undefined ? { activeProvider: String(body.activeProvider) } : {}),
