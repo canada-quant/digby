@@ -118,6 +118,35 @@ and brought back with a slash command.
 Saved prompts are private to your account. You can keep up to 200, each up to
 20,000 characters. Digby Kids accounts do not have saved prompts.
 
+## Skills
+
+A saved prompt is something you insert. A **skill** is something Digby reaches
+for on its own: a short set of instructions for one kind of task — how you want
+release notes written, your report format, your review checklist. Digby sees
+only each skill's name and one-line description, and loads the full
+instructions only when a task matches, so having many skills costs little.
+
+- **Add one** in **Account → Skills**: a name (lowercase letters, digits and
+  hyphens, such as `release-notes`), a one-line description of what it does and
+  when to use it, and the instructions in Markdown. Write the description
+  carefully — it is what Digby reads to decide when the skill applies.
+- **Import one** from a `SKILL.md` file (the format other agent tools use): the
+  file starts with a front-matter block holding `name` and `description`, and
+  the instructions follow. Other front-matter keys, such as `allowed-tools`, are
+  ignored.
+- **Repository skills.** In a coding session, Digby also reads the skills the
+  repository ships, in `.digby/skills/<name>/SKILL.md` (or
+  `.claude/skills/<name>/SKILL.md`). A skill folder can hold reference files the
+  instructions point to. When a repository skill has the same name as one of
+  yours, the repository's version is used in that session.
+- **Skills are guidance, not permissions.** A skill never changes what Digby is
+  allowed to do, never approves anything for you, and cannot override your
+  instructions. A repository skill is treated as content from the repository,
+  not as instructions from you.
+
+You can keep up to 50 skills, each up to 64 KB. Skills are private to your
+account. Digby Kids accounts do not have skills.
+
 ---
 
 *The framing on this page is adapted from "How to be more ambitious: A tutorial
