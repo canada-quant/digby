@@ -26,6 +26,7 @@ import { reportAuthzDenial } from '../../middleware/authz-denial-signal';
 // moonshotIntegration — still used by profileStream + consolidateMemory
 import moonshotIntegration from './integrations/moonshot.integration';
 import logger from '../../utils/logger';
+import { bindTracePrivacy } from '../../utils/run-telemetry-context';
 import redisClient from '../../config/redis';
 import {
   StreamQueryRegistration,
@@ -2326,6 +2327,9 @@ export class CrossModelController {
         if (userId) {
           // childRow was read above the router (patience plan 1a hoist).
           if (childRow?.isChild) {
+            // Roadmap SEC-6: the DB says kid (an older token may not) — no content of this
+            // request may reach a telemetry exporter. No-op while telemetry export is off.
+            bindTracePrivacy({ kid: true });
             // Self-host setup hardening (2026-10-20): with no search backend the
             // kid path neither narrates a search nor runs the doomed call.
             const kidWebConfigured = webSearchStatus().configured;

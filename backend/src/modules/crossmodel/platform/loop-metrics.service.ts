@@ -31,6 +31,7 @@ import { embedAttributionComplete, isKnownEmbedBucket } from '../memory/embed-fa
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { ambientTelemetryRunId } from '../../../utils/run-telemetry-context';
+import { tapLoopMetric } from '../../../utils/telemetry/telemetry';
 import { LOOP_METRIC_KINDS } from './loop-metric-kinds';
 
 // ── Kind registry ─────────────────────────────────────────────────────────────
@@ -263,6 +264,9 @@ function toRow(input: LoopMetricInput): BufferedRow {
 export function recordLoopMetric(input: LoopMetricInput): void {
   try {
     if (!input || typeof input.kind !== 'string' || !input.kind.trim()) return;
+    // Roadmap SEC-6: the row's kind / unit / value feed the digby.loop_metric.* OTLP counters (never its meta,
+    // session or run). A bare return while telemetry export is off; never throws.
+    tapLoopMetric(input);
     if (buffer.length >= LOOP_METRIC_MAX_PENDING) {
       warnThrottled(`pending buffer full (${LOOP_METRIC_MAX_PENDING}); dropping metrics until a flush succeeds`);
       return;

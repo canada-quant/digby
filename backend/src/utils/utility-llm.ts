@@ -29,6 +29,7 @@
 
 import axios from 'axios';
 import logger from '../utils/logger';
+import { telemetryActive, traceModelCall, type ModelCallMeta } from './telemetry/telemetry';
 
 // ── Primary: DeepSeek V4.1 Flash (direct API) ────────────────────────────────
 
@@ -670,8 +671,32 @@ export function __resetDeadFallbackWarnForTests(): void { lastDeadFallbackWarnAt
  *   5. total failure → dual-outage streak telemetry + ticket.
  * Every custom leg fails OPEN: any error/empty answer falls through to the
  * next leg, never breaks the chain.
+ *
+ * Roadmap SEC-6: when telemetry export is configured the call is exported as
+ * ONE model call on the 'utility' seat (the leg that answered names the model;
+ * tokens are the chars/4 estimate — this client reads no usage). A bare
+ * pass-through otherwise.
  */
-export async function utilityChat(
+export function utilityChat(
+  messages: Array<{ role: string; content: string }>,
+  options?: Parameters<typeof utilityChatUntraced>[1],
+): Promise<string> {
+  if (!telemetryActive()) return utilityChatUntraced(messages, options);
+  const meta: ModelCallMeta = { model: DEEPSEEK_UTILITY_MODEL, seat: 'utility', messages };
+  let finishReason: string | undefined;
+  const traced = {
+    ...options,
+    onMeta: (m: { leg: 'deepseek' | 'dashscope' | 'override'; model: string; finishReason?: string }) => {
+      meta.model = m.model;
+      if (m.model.includes(':')) meta.spec = m.model;
+      finishReason = m.finishReason;
+      options?.onMeta?.(m);
+    },
+  };
+  return traceModelCall(meta, () => utilityChatUntraced(messages, traced), (content) => ({ content, finishReason }));
+}
+
+async function utilityChatUntraced(
   messages: Array<{ role: string; content: string }>,
   options?: {
     maxTokens?: number;

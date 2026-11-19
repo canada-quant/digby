@@ -1562,6 +1562,19 @@ next to the compose file (it is mounted read-only into the backend and worker at
 Account → Admin → Settings → Plugins. A plugin starts disabled, and enabling it pins its files.
 See [PLUGINS.md](PLUGINS.md) for the format, the hook rules and the trust model.
 
+## Observability: OpenTelemetry and Langfuse (optional)
+
+Digby can send its traces, metrics and logs to an OpenTelemetry Collector
+(OTLP/HTTP), and its model calls to a self-hosted Langfuse. Both are off until
+you set `OTEL_EXPORTER_OTLP_ENDPOINT` or the three `LANGFUSE_*` values. Under
+the sovereign profile they only send to a host on your own network or one in
+`SOVEREIGN_EGRESS_ALLOW_HOSTS`. No message text, e-mail, API key or
+Authorization header is exported, and ghost chats export only anonymous
+aggregate counts. **Account → Admin → Jobs → Observability** shows whether
+export is working. The setup, examples for a Collector with Grafana and Tempo
+and for Langfuse, and the full privacy rules are in
+[OBSERVABILITY.md](./OBSERVABILITY.md).
+
 ## Updating
 
 ```bash

@@ -140,6 +140,12 @@ const ALLOWLIST = [
     category: 'Using Digby',
     description: 'Per-conversation ghost mode: route a chat through the admin’s private endpoint and keep it out of memory and learning.',
   },
+  {
+    source: 'docs/OBSERVABILITY.md',
+    slug: 'observability',
+    category: 'Self-hosting & Digby Edge',
+    description: 'Export traces, metrics and logs to an OpenTelemetry Collector (Grafana / Tempo) and model calls to a self-hosted Langfuse — privacy defaults and sovereign behaviour.',
+  },
 ];
 
 // GitHub-style heading slug (github-slugger parity: punctuation stripped,

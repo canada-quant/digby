@@ -35,7 +35,8 @@ import { finishRunAgreementMeta, FINISH_RUN_AGREEMENT_METRIC } from '../coding/f
 import { toolLaneHintFromPlan } from '../coding/tool-diet';
 import { githubFileReadToolDisabled } from '../coding/integration-tool-schema';
 import { dispatchOnlyTurnTools } from './dispatch-turn';
-import { bindTelemetryRunSession, chatRunTelemetryIdDisabled, currentTelemetryRunId, runWithTelemetryRun } from '../../../utils/run-telemetry-context';
+import { bindTelemetryRunSession, bindTracePrivacy, chatRunTelemetryIdDisabled, currentTelemetryRunId, runWithTelemetryRun } from '../../../utils/run-telemetry-context';
+import { traceRun } from '../../../utils/telemetry/telemetry';
 import { unbackedDispatchClaimIds, inventedReceiptIds, unbackedClaimNotice, unbackedFreshnessClaim, unbackedFreshnessNotice, unbackedFreshnessRetryDisabled, unbackedActionClaims, unbackedActionNotice, unbackedActionRetryDisabled, filterHonestReferences, residualUnbackedClaims, rewriteUnbackedClaims, unbackedClaimRewriteDisabled, noActionToolNote, noActionToolNoteDisabled, stripNoActionToolNote, actedSinceTurn, NO_ACTION_TOOL_NOTE, unbackedMachineWakeDisabled, toolNounCitedIds, inventedToolNounIds, unbackedCredentialClaims, citedOwnReceiptIds, citedChatLinkIds, groundFollowThroughCitations, followThroughIdGroundingDisabled, inventedReceiptSpans, receiptTripleGroundingDisabled, receiptTripleEnforceDisabled, receiptToolMismatches, tripleAggregateLogLevel, artifactAttributionMismatches } from './unbacked-claim';
 // BRIEFING-UNVERIFIED-FILTER (supervisor SOTA round 3, 2026-10-20): the action-class footnote + owner-briefing
 // filter for the claims the integrity check could not verify on a supervisor machine wake (pure leaf).
@@ -2488,8 +2489,14 @@ export function unverifiedActEvidenceProbe(chatId: string, userId: string): (ref
  * CHAT_RUN_TELEMETRY_ID_DISABLED=1 (the turn runs exactly as before).
  */
 export async function runChatAgentTurn(args: ChatAgentRunArgs): Promise<void> {
-  if (chatRunTelemetryIdDisabled()) return runChatAgentTurnInner(args);
-  return runWithTelemetryRun({ runId: `chat-${randomUUID()}`, sessionId: args.chatId || null }, () => runChatAgentTurnInner(args));
+  // Roadmap SEC-6: the turn is ONE exported run (span + Langfuse trace) when telemetry export is configured — a
+  // pass-through otherwise. A guest's per-send ghost flag is known here; the stored chat flag is bound below (ghostRun).
+  const traced = () => traceRun(
+    { kind: 'chat', name: 'chat.turn', runId: currentTelemetryRunId() ?? null, sessionId: args.chatId || null, userId: args.userId || null, ghost: args.ghost === true },
+    () => runChatAgentTurnInner(args),
+  );
+  if (chatRunTelemetryIdDisabled()) return traced();
+  return runWithTelemetryRun({ runId: `chat-${randomUUID()}`, sessionId: args.chatId || null }, traced);
 }
 
 async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
@@ -2713,6 +2720,9 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // the per-send opt-in (GUESTS and chatId-less sends have no row). Guests
   // never persist anything new either way.
   const ghostRun = (supervisorRow ? supervisorRow.ghostMode === true : args.ghost === true) && !ghostModeDisabled();
+  // Roadmap SEC-6: a ghost chat exports nothing beyond anonymous aggregate metrics. Bound on the stored flag even
+  // under the ghost kill switch (the user still chose a private chat); a no-op while telemetry export is off.
+  if (ghostRun || supervisorRow?.ghostMode === true) bindTracePrivacy({ ghost: true });
   // Resolve the designation ONCE per run, up front: a resolvable spec routes
   // every leg below; anything else keeps the normal lineup and says so
   // honestly (never a throw — ghost must not brick the chat).

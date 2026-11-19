@@ -32,6 +32,7 @@ import { toParts, hasImageParts, downgradeImagePartsForTextOnly } from './chat-i
 import { applyMoonshotCache, isCacheParamRejection, latchCacheParamsOff } from './moonshot-cache';
 import { providerToolLimit, trimToolsToLimit, type ProviderClass } from './provider-limits';
 import { noteRegistryPrice } from './cost';
+import { traceModelCall } from '../../../utils/telemetry/telemetry';
 import { hoistSystemMessages, isSystemOrderRejection, latchSystemFirst, systemFirstLatched, systemFirstNormalizeDisabled, ensureSystemFirstLatchHydrated } from './system-first';
 import { resolveToolCallSlot, appendArgumentsFragment, argumentFragmentLength, unreadArgumentFragmentLength, uniqueToolCallId, mergeOrphanContinuations, diagnoseToolCallFinalize, UNRESOLVABLE_SLOT, DUPLICATE_FRAGMENT, type ToolCallSlot } from './tool-arguments'; // ticket 5bdbb126: index/id-aware slotting; 3b75ba8e: finished-slot closure; efdb3d31: fold an orphaned continuation slot back into its call, + the GATEWAY-OR-OURS received-byte rule (incl. the unread-shape counter that voids a false gateway verdict)
 import { finalizeVerdictFields, finalizeVerdictSummary } from './tool-call-finalize-meta'; // efdb3d31: the verdict must survive a JSONB read (key order is canonicalised, so it rides a 2-char key), and the warn line is formatted by the SAME function so the two sinks cannot drift
@@ -1692,6 +1693,8 @@ export async function drainAxiosErrorBody(err: any): Promise<string> {
 export interface ModelTurnOptions {
   /** Token-idle stall bound (ms). Unset ⇒ no watchdog (the socket timeout alone, as before). */
   stallMs?: number;
+  /** Roadmap SEC-6: the seat / role making the call, for telemetry export only (gen_ai span + Langfuse generation). */
+  seat?: string;
 }
 
 /** The watchdog's poll cadence: ≤ 15 s, and fine enough (stall/4) for a short bound. Pure. */
@@ -1699,7 +1702,33 @@ export function streamStallPollMs(stallMs: number): number {
   return Math.max(250, Math.min(15_000, Math.floor(stallMs / 4)));
 }
 
-export async function runModelTurn(
+/**
+ * One model turn. Roadmap SEC-6: every turn is exported as one GenAI model
+ * call (utils/telemetry traceModelCall — usage, cost, latency, finish reason,
+ * seat) when telemetry export is configured; a bare pass-through otherwise.
+ */
+export function runModelTurn(
+  provider: ProviderConfig,
+  messages: any[],
+  tools: any[] | undefined,
+  callbacks: StreamCallbacks,
+  timeoutMs = 290_000,
+  isCancelled?: () => boolean,
+  opts?: ModelTurnOptions,
+): Promise<TurnResult> {
+  return traceModelCall(
+    { model: provider.model, spec: provider.spec, providerClass: provider.providerClass, seat: opts?.seat, messages },
+    () => runModelTurnUntraced(provider, messages, tools, callbacks, timeoutMs, isCancelled, opts),
+    (turn) => ({
+      usage: turn.usage ?? null,
+      finishReason: turn.finishReason,
+      content: turn.content,
+      errorType: turn.finishReason === 'error' ? (turn.errorStatus ? `http_${turn.errorStatus}` : 'error') : turn.finishReason === 'cancelled' ? 'cancelled' : null,
+    }),
+  );
+}
+
+async function runModelTurnUntraced(
   provider: ProviderConfig,
   messages: any[],
   tools: any[] | undefined,

@@ -61,6 +61,8 @@ import { primeDecisionModesOnce } from './modules/crossmodel/platform/decision-g
 import { refreshDecisionBackends } from './modules/crossmodel/platform/decision-gate-backends';
 import { finishWorkerShutdown } from './modules/crossmodel/coding/worker-shutdown';
 import { runWithTelemetryRun } from './utils/run-telemetry-context';
+import { traceRun } from './utils/telemetry/telemetry';
+import { startTelemetry, stopTelemetry } from './utils/telemetry/boot';
 import { installCanaryWarnSink } from './modules/crossmodel/platform/canary-user-ids';
 
 // PR #20 review B1: platform/canary-user-ids.ts is a LEAF by contract — it must not import
@@ -824,7 +826,11 @@ export function startWorker(opts?: { tickMs?: number; concurrency?: number; cron
       // one lane) — is attributable per run. An explicit runId always wins.
       // CODING_RUN_TELEMETRY_ID_DISABLED=1 restores the bare call.
       const claimed = claim;
-      const runIt = () => executeClaimedRun(claimed);
+      // Roadmap SEC-6: one exported RUN per coding run (span + Langfuse trace) when telemetry export is configured.
+      const runIt = () => traceRun(
+        { kind: 'coding', name: 'coding.run', runId: claimed.id, sessionId: claimed.sessionId, userId: claimed.input?.userId ?? null },
+        () => executeClaimedRun(claimed),
+      );
       void (codingRunTelemetryIdDisabled() ? runIt() : runWithTelemetryRun({ runId: claimed.id, sessionId: claimed.sessionId }, runIt))
         .catch(err => {
           logger.error(`coding worker ${workerId}: run ${claim!.id} crashed: ${err?.message ?? err}`);
@@ -975,6 +981,8 @@ if (require.main === module) {
     await connectRedis();
     await prisma.$connect();
     logger.info('✅ coding worker: Redis + database connected');
+    // Roadmap SEC-6: OTLP / Langfuse export (no-op unless configured; service.name digby-worker or <OTEL_SERVICE_NAME>-worker).
+    startTelemetry('worker');
 
     const worker = startWorker();
     // Live Files-tab reads for the web boxes (owner 2026-09-17): only a box
@@ -996,6 +1004,7 @@ if (require.main === module) {
       // loop-metrics buffer (their run_spend / run_tokens rows) BEFORE the
       // disconnect. Bounded; WORKER_SHUTDOWN_FLUSH_DISABLED=1 skips it.
       await finishWorkerShutdown({ workerId: `worker-${os.hostname()}-${process.pid}`, signal, mode: 'drain' });
+      await stopTelemetry(); // SEC-6: flush queued spans / logs / generations (bounded 5 s; no-op when off)
       await prisma.$disconnect();
       process.exit(0);
     };
