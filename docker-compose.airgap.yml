@@ -46,7 +46,9 @@
 #                    profile, `--profile mcp-platform` (docs/MCP_GATEWAY.md).
 #   --profile mcp-platform  digby-mcp: the hosted platform API re-exported as
 #                    MCP tools (per-user token pass-through, loopback only)
-#   --profile tools  Adminer DB UI on http://localhost:9521
+#   (The old `--profile tools` Adminer UI is gone — it was a third-party image
+#   with a web login in front of the database. Use psql instead:
+#   docker exec -it digby-postgres psql -U admin -d admin_db)
 #
 # The self-host stack is ad-free by construction: no first-party ad or
 # analytics tag is compiled into these images (see frontend/Dockerfile).
@@ -1057,21 +1059,6 @@ services:
       resources:
         limits:
           memory: 2g
-
-  # ── Optional: DB UI (--profile tools) ─────────────────────────────────────
-  adminer:
-    profiles: ["tools"]
-    # digest: adminer@sha256:3a07decd833c2375ea749aa8018250c1db4859a78bd55354f797bfb591733233
-    image: adminer:airgap-3a07decd833c
-    pull_policy: never
-    container_name: digby-adminer
-    ports:
-      - "127.0.0.1:9521:8080"
-    environment:
-      - ADMINER_DEFAULT_SERVER=postgres
-    networks:
-      - digby-network
-    restart: unless-stopped
 
 volumes:
   digby_postgres_data:
