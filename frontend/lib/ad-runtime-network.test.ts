@@ -78,7 +78,13 @@ async function capture(componentModule: 'GoogleAdsTag' | 'MetaPixel', adsDisable
   g.window = dom.window;
   g.document = dom.window.document;
   g.localStorage = dom.window.localStorage;
-  g.navigator = dom.window.navigator;
+  // Node 22 exposes globalThis.navigator as a getter-only accessor, so a plain
+  // assignment throws; define it instead.
+  Object.defineProperty(g, 'navigator', {
+    value: dom.window.navigator,
+    configurable: true,
+    writable: true,
+  });
 
   // Everything the component asked the page to load / execute.
   const requested: string[] = [];

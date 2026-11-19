@@ -25,9 +25,96 @@
  * without a rebuild.
  */
 
+import { isSelfHostedBuild } from '@/lib/site/instance';
+
+/**
+ * The address THIS instance offers its readers — the ONE resolver behind
+ * `Branding.contactEmail`.
+ *
+ * Cloud ⇒ the shipped address, byte-for-byte. Self-host ⇒ only an EXPLICITLY
+ * configured `DIGBY_OPERATOR_CONTACT_EMAIL`, and null when unset — never a
+ * fallback to OUR mailbox, which is the false claim this exists to prevent.
+ * A malformed value is refused for the same reason: a broken `mailto:` is worse
+ * than none.
+ *
+ * `lib/site/legal.ts` resolves the SAME address for /privacy and /terms from the
+ * same env var; the two must agree, because the footers and the legal pages are
+ * read by the same person in the same visit.
+ */
+export function resolveContactEmail(env: BrandingEnv = {}): string | null {
+  if (!isSelfHostedBuild(env)) return DEFAULT_CONTACT_EMAIL;
+  // Markup (<>) and control chars are stripped and the result capped at the
+  // RFC 5321 maximum — every other operator-supplied branding value is
+  // length-capped and markup-stripped (cleanText); the one value that reaches
+  // a mailto: href and a JSON-LD node must not be the exception (review
+  // round 4). A stripped-then-invalid address is refused, not repaired.
+  const raw = String(env.DIGBY_OPERATOR_CONTACT_EMAIL ?? '')
+    .replace(/[<>\u0000-\u001f\u007f]/g, '')
+    .trim();
+  return raw && raw.length <= 254 && CONTACT_EMAIL_RE.test(raw) ? raw : null;
+}
+
 /** The shipped identity — every default below is what Digby renders today. */
-export const DEFAULT_DESCRIPTION =
+export const DEFAULT_CONTACT_EMAIL = 'digby@digby.ai';
+
+/**
+ * A loose address shape — no whitespace, one @, a dotted domain.
+ *
+ * Kept HERE (not imported from lib/site/legal.ts) because the dependency runs
+ * the other way: legal.ts imports `brandingFromEnv`, so importing back would be
+ * a cycle. One predicate, used by the one resolver below.
+ */
+const CONTACT_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * The shipped Cloud identity — every default below is what Digby renders today.
+ *
+ * ⚠ NOT INSTANCE-SAFE ON ITS OWN (L2/R2b, todo 3c01f38c). This sentence makes
+ * three factual claims about OUR production topology: Canadian hardware,
+ * files stored in Canada, double-checked answers. All three are false or
+ * unverifiable on a stranger's server, and this value reaches
+ * `<meta name="description">` (app/layout.tsx) and the JSON-LD on EVERY page —
+ * the front door, not just a card. A self-host must resolve
+ * `defaultDescription(env)`, never this constant directly.
+ */
+export const CLOUD_DESCRIPTION =
   'Digby is a Canadian AI assistant: open-weight AI models running on Canadian hardware, your chats, memory and files stored in Canada, live web search, and double-checked answers.';
+
+/** Back-compat alias: the shipped Cloud description (what production renders). */
+export const DEFAULT_DESCRIPTION = CLOUD_DESCRIPTION;
+
+/**
+ * A self-host's default description. Deliberately makes NO residency claim and
+ * NO capability claim: "double-checked answers" is FALSE on the usual
+ * single-endpoint install, which renders no check pill at all
+ * (docs/SELF_HOST.md § "A single-model instance gets no second opinion"). That
+ * capability claim is the same defect class this gate exists to remove — see
+ * the F1 finding on SELFHOST_OG_FOOTER.
+ */
+export const SELFHOST_DESCRIPTION =
+  'Private AI you run yourself: open-weight models, live web search, and your data on hardware you control.';
+
+/**
+ * The description a build defaults to. PURE and env-parameterized so a test can
+ * execute both halves. Production is the floor: unset/prod ⇒ CLOUD_DESCRIPTION
+ * byte-for-byte.
+ */
+export function defaultDescription(env: BrandingEnv = {}): string {
+  return isSelfHostedBuild(env) ? SELFHOST_DESCRIPTION : CLOUD_DESCRIPTION;
+}
+
+/**
+ * The title suffix a build defaults to — INSTANCE-AWARE like the description
+ * (L2/R2b review round 4, the public port): the shipped "Private, Canadian AI
+ * Assistant" is a residency claim on a stranger's server, and it reached the
+ * <title> of every unbranded self-host. Cloud ⇒ byte-for-byte the shipped
+ * suffix; an operator who sets DIGBY_BRAND_TITLE_SUFFIX keeps theirs.
+ */
+export const SELFHOST_TITLE_SUFFIX = 'Private AI you run yourself';
+
+export function defaultTitleSuffix(env: BrandingEnv = {}): string {
+  return isSelfHostedBuild(env) ? SELFHOST_TITLE_SUFFIX : DEFAULT_BRANDING.titleSuffix;
+}
 
 export interface BrandingAssets {
   /** Full horizontal/mark logo — login panel, error page, share headers, site chrome. */
@@ -65,6 +152,19 @@ export interface Branding {
   tagline: string;
   /** Meta description / manifest description. */
   description: string;
+  /**
+   * The address THIS instance offers its readers, or null when it offers none.
+   *
+   * Added by the L2/R2–R7 review (round 3, blocking finding): the login footer
+   * and the chat-home footer each hardcoded `mailto:digby@digby.ai`, so on every
+   * self-hosted install the operator's own users were routed to OUR mailbox —
+   * the precise false claim /privacy and /terms had just stopped making, still
+   * asserted two inches below them. Carrying the address on the branding
+   * snapshot is what lets those CLIENT surfaces resolve it without reading
+   * `process.env` (a client bundle cannot see `DIGBY_OPERATOR_CONTACT_EMAIL`).
+   * Cloud ⇒ 'digby@digby.ai'; a self-host ⇒ the operator's own, or null.
+   */
+  contactEmail: string | null;
   /** Accessible text for logo imagery (alt / aria-label). */
   logoAlt: string;
   /** `<title>` default: `${name} — ${titleSuffix}`. */
@@ -126,6 +226,7 @@ export const DEFAULT_BRANDING: Branding = {
   shortName: 'Digby',
   tagline: 'Ask once. Get the best of every AI.',
   description: DEFAULT_DESCRIPTION,
+  contactEmail: DEFAULT_CONTACT_EMAIL,
   logoAlt: 'Digby',
   title: 'Digby — Private, Canadian AI Assistant',
   titleSuffix: 'Private, Canadian AI Assistant',
@@ -148,6 +249,40 @@ export const DEFAULT_BRANDING: Branding = {
 
 export type BrandingEnv = Record<string, string | undefined>;
 
+/** The shipped public origin — what every unset resolver returns. */
+export const DEFAULT_SITE_URL = 'https://digby.ai';
+
+/**
+ * The public origin browsers use for THIS instance (L2 decoupling, todo
+ * 3c01f38c). Canonical URLs, Open Graph, the sitemap and JSON-LD all claimed
+ * `https://digby.ai` on every self-host, so a stranger's instance emitted
+ * canonicals pointing at ours.
+ *
+ * Order: an explicit NEXT_PUBLIC_SITE_URL wins; then the canonical self-host key
+ * SELFHOST_PUBLIC_URL; then FRONTEND_URL's first entry. Unset ⇒ the shipped
+ * origin, byte-for-byte — production sets none of these for the frontend build,
+ * so its output is unchanged. Static routes bake this at BUILD time, which is
+ * why docs/SELF_HOST.md tells operators to rebuild the frontend after a change.
+ */
+export function resolveSiteUrl(env: BrandingEnv = process.env): string {
+  const candidates = [
+    pick(env, 'NEXT_PUBLIC_SITE_URL'),
+    pick(env, 'SELFHOST_PUBLIC_URL'),
+    (pick(env, 'FRONTEND_URL') ?? '').split(',')[0].trim(),
+  ];
+  for (const raw of candidates) {
+    if (!raw || raw.length > 300) continue;
+    const s = raw.replace(/\/+$/, '');
+    if (/^https?:\/\/[^\s]+$/i.test(s)) return s;
+  }
+  return DEFAULT_SITE_URL;
+}
+
+/** Server-side helper: the site origin from the live process env. */
+export function siteUrlFromEnv(env: BrandingEnv = process.env): string {
+  return resolveSiteUrl(env);
+}
+
 const pick = (env: BrandingEnv, key: string): string | undefined => {
   const v = env[key];
   return typeof v === 'string' && v.trim() !== '' ? v : undefined;
@@ -160,10 +295,14 @@ const pick = (env: BrandingEnv, key: string): string | undefined => {
  */
 export function resolveBranding(env: BrandingEnv = {}): Branding {
   const d = DEFAULT_BRANDING;
+  // The description default is INSTANCE-AWARE (L2/R2b): the shipped sentence
+  // claims Canadian residency AND "double-checked answers", neither of which is
+  // true on a stranger's server. Everything else still defaults to d.
+  const defaultDesc = defaultDescription(env);
 
   const name = cleanText(pick(env, 'DIGBY_BRAND_NAME'), d.name, NAME_MAX);
   const shortName = cleanText(pick(env, 'DIGBY_BRAND_NAME_SHORT'), name.slice(0, SHORT_NAME_MAX), SHORT_NAME_MAX);
-  const titleSuffix = cleanText(pick(env, 'DIGBY_BRAND_TITLE_SUFFIX'), d.titleSuffix, TITLE_SUFFIX_MAX);
+  const titleSuffix = cleanText(pick(env, 'DIGBY_BRAND_TITLE_SUFFIX'), defaultTitleSuffix(env), TITLE_SUFFIX_MAX);
   const title = cleanText(pick(env, 'DIGBY_BRAND_TITLE'), `${name} — ${titleSuffix}`, NAME_MAX + TITLE_SUFFIX_MAX + 8);
 
   // The full logo resolves FIRST: the per-scheme variants fall back to it, not
@@ -195,7 +334,8 @@ export function resolveBranding(env: BrandingEnv = {}): Branding {
     name,
     shortName,
     tagline: cleanText(pick(env, 'DIGBY_BRAND_TAGLINE'), d.tagline, TAGLINE_MAX),
-    description: cleanText(pick(env, 'DIGBY_BRAND_DESCRIPTION'), d.description, DESCRIPTION_MAX),
+    description: cleanText(pick(env, 'DIGBY_BRAND_DESCRIPTION'), defaultDesc, DESCRIPTION_MAX),
+    contactEmail: resolveContactEmail(env),
     logoAlt: cleanText(pick(env, 'DIGBY_BRAND_LOGO_ALT'), name, ALT_MAX),
     title,
     titleSuffix,
@@ -208,19 +348,35 @@ export function resolveBranding(env: BrandingEnv = {}): Branding {
     },
     isDefault: true,
   };
-  branding.isDefault = isDefaultBranding(branding);
+  branding.isDefault = isDefaultBranding(branding, defaultDesc, defaultTitleSuffix(env));
   return branding;
 }
 
-function isDefaultBranding(b: Branding): boolean {
+/**
+ * Is this the SHIPPED identity (nothing operator-supplied)? `expectedDesc` is the
+ * instance-appropriate default, NOT `DEFAULT_BRANDING.description`: on a
+ * self-host the default description is legitimately different, and comparing
+ * against the Cloud sentence would flip isDefault to false for an untouched
+ * install — which flips the OG card from the operator's own host to "Digby"
+ * (og.tsx `isDefault ? ogHost() : name`). The default DESCRIPTION is
+ * instance-aware; "is this the default" must be measured against it.
+ */
+function isDefaultBranding(b: Branding, expectedDesc: string = DEFAULT_BRANDING.description, expectedTitleSuffix: string = DEFAULT_BRANDING.titleSuffix): boolean {
   const d = DEFAULT_BRANDING;
   return (
     b.name === d.name &&
     b.shortName === d.shortName &&
     b.tagline === d.tagline &&
-    b.description === d.description &&
+    b.description === expectedDesc &&
     b.logoAlt === d.logoAlt &&
-    b.title === d.title &&
+    // The title suffix is instance-aware for the same reason as the
+    // description (review round 4): the shipped "Private, Canadian AI
+    // Assistant" is a residency claim on a self-host. "Is this the default"
+    // is measured against the INSTANCE's default, never the Cloud one —
+    // else an untouched self-host would flip isDefault and lose its own
+    // hostname on the OG card (og.tsx `isDefault ? ogHost() : name`).
+    b.titleSuffix === expectedTitleSuffix &&
+    b.title === `${d.name} — ${expectedTitleSuffix}` &&
     JSON.stringify(b.assets) === JSON.stringify(d.assets) &&
     JSON.stringify(b.theme) === JSON.stringify(d.theme)
   );

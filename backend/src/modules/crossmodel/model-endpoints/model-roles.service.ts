@@ -65,7 +65,9 @@ export type ModelRoleKey =
   // ── Decision seat (2026-09-24, owner: "build it all … with TypeSafe's API, then deploy the open-source alternative") ──
   | 'decision'            // "Decision gate" — typed noul/choice/score judgments for the harness's own gates (platform/decision-gate.ts)
   // ── Image generator seat (2026-09-24, owner: "add image generation model and admin endpoint and defaults to generate images") ──
-  | 'image_generate';     // "Image generator" — the generate_image tool + POST /images/generate (image-generate.ts); built-ins are IMAGE models, never chat ids
+  | 'image_generate'      // "Image generator" — the generate_image tool + POST /images/generate (image-generate.ts); built-ins are IMAGE models, never chat ids
+  // ── Video generator seat (2026-11-16, owner: "add a video generation model as an option for the endpoints …") ──
+  | 'video_generate';     // "Video generator" — the generate_video tool + POST /videos/generate (video-generate.ts); built-ins are VIDEO models, never chat ids
 
 /**
  * Seats renamed / collapsed on 2026-09-15 (owner: "remove the names …
@@ -265,6 +267,17 @@ export const MODEL_ROLES: ModelRoleDef[] = [
   { key: 'image_generate', persona: 'Image generator', defaultModel: 'qwen-image-3.0', fallbackable: true,
     description: 'Creates pictures from a prompt: the generate_image tool (every chat level and coding session, signed-in adults only) and POST /api/crossmodel/images/generate. Built-ins: qwen-image-3.0 (DashScope — default: ~4 s, $0.03, any size 512²–2048², also EDITS an attached reference image), qwen-image-2.0 (DashScope, edits, RPM 120), z-image-turbo (DashScope, $0.015, RPM 120, text only), wan2.7-image (DashScope, RPM 300, edits), glm-image (Z.AI, 30–50 s, $0.015, text only), cogview-4-250304 (Z.AI, ~8 s, $0.01, text only). Overrides: a registered endpoint model flagged [image] — an OpenAI-compatible POST /images/generations route returning data[0].b64_json or url. A reference image only reaches edit-capable DashScope legs; text-only legs get a written description from the Image reader seat instead (the result says which). Caps: IMAGE_CHAT_HOURLY_CAP (8) per chat/hour, IMAGE_USER_DAILY_CAP (40) per user/day.',
     builtInFallback: 'If this model fails or is rate-limited, the custom fallback (when set), then the built-in chain z-image-turbo (same DashScope key, RPM 120) → glm-image (Z.AI — a different vendor) → cogview-4-250304 serves; keyless legs are skipped; a content-safety refusal stops the chain and is reported honestly.' },
+  // ── Video generator seat (2026-11-16, owner: "add a video generation model
+  //    as an option for the endpoints and for the framework architecture and
+  //    agents understand how to use it and also display videos in chat ui"):
+  //    the generate_video tool (every human chat turn, signed-in adults) and
+  //    POST /api/crossmodel/videos/generate run on it. Runtime: video-generate.ts.
+  //    Its built-ins are VIDEO models with their own vocabulary (like the
+  //    Image generator and Decision gate) — VIDEO_BUILT_IN_OPTIONS, never the
+  //    chat ids. Default wan2.7-t2v (DashScope): 5 s 720p ≈ 90 s render. ──
+  { key: 'video_generate', persona: 'Video generator', defaultModel: 'wan2.7-t2v', fallbackable: true,
+    description: 'Creates short clips from a prompt: the generate_video tool (every human chat turn and coding session, signed-in adults only) and POST /api/crossmodel/videos/generate. Built-ins: wan2.7-t2v (DashScope — default: 5 s 720p ≈ 90 s render, 5/10 s, $0.05/s), wan2.7-i2v (DashScope, animates an attached still — image-to-video), wan2.7-t2v-flash (DashScope, $0.02/s, RPM 120, 5 s), cogvideox-3 (Z.AI — a different vendor, 1080p, 5–10 s). Overrides: a registered endpoint model flagged [video] — an OpenAI-compatible POST /videos/generations route answering either a finished clip (data[0].b64_json / url) or a job handle Digby polls. A reference image reaches a model flagged [animate] (its still becomes the first frame); with no animate-capable leg the call is refused honestly, never silently rendered text-only. Every provider is ASYNC — a clip takes minutes, so the call polls a job status route inside a 10-min budget. Caps: VIDEO_CHAT_HOURLY_CAP (3) per chat/hour, VIDEO_USER_DAILY_CAP (12) per user/day.',
+    builtInFallback: 'If this model fails or is rate-limited, the custom fallback (when set), then the built-in chain wan2.7-t2v-flash (same DashScope key, RPM 120) → cogvideox-3 (Z.AI — a different vendor) serves; keyless legs are skipped; a content-safety refusal stops the chain and is reported honestly.' },
 ];
 
 /** Seats that may carry an admin-assigned custom fallback model. */
@@ -287,6 +300,10 @@ export const VISION_ROLES = new Set<ModelRoleKey>(['vision_describe', 'pdf_ocr',
  *  from IMAGE_BUILT_IN_OPTIONS (image-generate.ts), or a registry model flagged
  *  [image] — never a chat id, never the [coding] flag. */
 export const IMAGE_ROLES = new Set<ModelRoleKey>(['image_generate']);
+/** Seats whose call shape is a VIDEO GENERATION request (2026-11-16): built-ins
+ *  from VIDEO_BUILT_IN_OPTIONS (video-generate.ts), or a registry model flagged
+ *  [video] — never a chat id, never the [coding] flag. */
+export const VIDEO_ROLES = new Set<ModelRoleKey>(['video_generate']);
 /** Seat governance (audit E3, 2026-09-27; review fixer the same day): the
  *  seats the 2026-09-22 no-frontier doctrine OBSERVES at SAVE time — the chat
  *  lead, both supervisors and both checkers. A '<label>:<modelId>' spec whose
@@ -373,6 +390,7 @@ export function builtInOptionsFor(key: ModelRoleKey): string[] {
   if (NON_CHAT_ROLES.has(key)) return [];
   if (key === 'decision') return [...DECISION_BUILT_IN_OPTIONS];
   if (IMAGE_ROLES.has(key)) return [...IMAGE_BUILT_IN_OPTIONS];
+  if (VIDEO_ROLES.has(key)) return [...VIDEO_BUILT_IN_OPTIONS];
   if (NON_STREAMING_ROLES.has(key)) return [...FAST_BUILT_IN_MODEL_IDS];
   // Computer use may also run kimi-k3 (the only model with published GUI
   // benchmarks — OSWorld-Verified 84.8; verified live 2026-09-22 at effort
@@ -453,6 +471,11 @@ const DECISION_BUILT_IN_OPTIONS: readonly string[] = ['jev', 'deepseek-flash'];
  *  RPM-2/5 premium tiers (qwen-image-3.0-pro, 2.0-pro, -max, edit-max,
  *  wan2.7-image-pro) are deliberately not offered. Exported for the UI/tests. */
 export const IMAGE_BUILT_IN_OPTIONS: readonly string[] = ['qwen-image-3.0', 'qwen-image-2.0', 'z-image-turbo', 'wan2.7-image', 'glm-image', 'cogview-4-250304'];
+/** The Video generator seat's own built-in vocabulary (2026-11-16) — VIDEO
+ *  models, NOT chat models. Pinned equal to video-generate.ts VIDEO_BUILT_INS
+ *  (the runtime table: provider, sizes, durations, timeouts) by the drift
+ *  test. Exported for the UI/tests. */
+export const VIDEO_BUILT_IN_OPTIONS: readonly string[] = ['wan2.7-t2v', 'wan2.7-i2v', 'wan2.7-t2v-flash', 'cogvideox-3'];
 const REASONING_BUILT_INS = new Set(['kimi-k3', 'kimi-k2.6', 'glm-5.3']);
 /** Built-ins assignable to the non-streaming seats (exported for the UI/test). */
 export const FAST_BUILT_IN_MODEL_IDS = ['deepseek-flash', 'qwen3.6-27b'];
@@ -798,6 +821,15 @@ async function roleServability(key: ModelRoleKey, effective: string): Promise<{ 
       if (!envKey || process.env[envKey]) return { reason: null };
       return { reason: `its model "${effective}" needs the ${envKey} environment variable, which is not set on this instance`, missingEnvKey: envKey };
     }
+    if (VIDEO_ROLES.has(key)) {
+      // Video built-ins name their provider key (DashScope / Z.AI); registry
+      // specs are vetted by `resolves`. Never fall through to seatServability —
+      // coding-model would normalize an unknown id to glm-5.3.
+      const { videoSpecEnvKey } = await import('../video-generate');
+      const envKey = videoSpecEnvKey(effective);
+      if (!envKey || process.env[envKey]) return { reason: null };
+      return { reason: `its model "${effective}" needs the ${envKey} environment variable, which is not set on this instance`, missingEnvKey: envKey };
+    }
     const { seatServability } = await import('../coding/coding-model');
     return seatServability(effective);
   } catch {
@@ -918,8 +950,9 @@ export interface BuiltInModelInfo {
   /** Seats that run this model when unset. */
   defaultFor: string[];
   /** 'chat' = a chat/completions model (the coding-model table); 'image' = an
-   *  image-generation model (image-generate.ts IMAGE_BUILT_INS, 2026-09-24). */
-  kind: 'chat' | 'image';
+   *  image-generation model (image-generate.ts IMAGE_BUILT_INS, 2026-09-24);
+   *  'video' = a video-generation model (video-generate.ts VIDEO_BUILT_INS, 2026-11-16). */
+  kind: 'chat' | 'image' | 'video';
 }
 
 /** Every built-in model with its fixed call contract — read from the run
@@ -928,6 +961,7 @@ export interface BuiltInModelInfo {
 export async function listBuiltInModelInfo(): Promise<BuiltInModelInfo[]> {
   const { BUILT_IN_CODING_MODEL_IDS, resolveProvider } = await import('../coding/coding-model');
   const { IMAGE_BUILT_INS } = await import('../image-generate');
+  const { VIDEO_BUILT_INS } = await import('../video-generate');
   const imageRows: BuiltInModelInfo[] = Object.entries(IMAGE_BUILT_INS).map(([id, m]) => ({
     id,
     provider: m.provider === 'zai' ? 'Z.AI (api.z.ai) — images' : 'Alibaba DashScope intl — images',
@@ -974,7 +1008,27 @@ export async function listBuiltInModelInfo(): Promise<BuiltInModelInfo[]> {
       kind: 'chat' as const,
     };
   });
-  return [...chatRows, ...imageRows];
+  const videoRows: BuiltInModelInfo[] = Object.entries(VIDEO_BUILT_INS).map(([id, m]) => ({
+    id,
+    provider: m.provider === 'zai' ? 'Z.AI (api.z.ai) — video' : 'Alibaba DashScope intl — video',
+    envKey: m.envKey,
+    present: !!process.env[m.envKey],
+    supportsVision: false,
+    mustStream: false,
+    params: [
+      m.provider === 'zai'
+        ? 'OpenAI-shaped POST /videos/generations → poll /async-result/{id} → download the URL'
+        : 'DashScope native ASYNC video-synthesis (X-DashScope-Async: enable) → poll /tasks/{id} → download the signed URL',
+      `sizes ${Object.entries(m.sizes).map(([a, s]) => `${a} ${s}`).join(', ')}`,
+      `durations ${m.durations.map(d => `${d}s`).join(' / ')}`,
+      m.animate ? 'animates a reference still (image-to-video)' : 'text-to-video',
+      m.price + (m.rpm ? `; RPM ${m.rpm}` : ''),
+      `timeout ${Math.round(m.timeoutMs / 1000)}s${m.retries ? `, ${m.retries} retry on 5xx` : ''}`,
+    ].join('; '),
+    defaultFor: MODEL_ROLES.filter(r => r.defaultModel === id).map(r => r.persona),
+    kind: 'video' as const,
+  }));
+  return [...chatRows, ...imageRows, ...videoRows];
 }
 
 export interface FixedChain {
@@ -1029,6 +1083,18 @@ export function listFixedChains(): FixedChain[] {
         'Every image is downloaded at once (provider URLs expire) and saved as a File; caps IMAGE_CHAT_HOURLY_CAP (8) per chat/hour + IMAGE_USER_DAILY_CAP (40) per user/day',
       ],
       envKeys: ['DASHSCOPE_API_KEY', 'ZAI_API_KEY', 'IMAGE_CHAT_HOURLY_CAP', 'IMAGE_USER_DAILY_CAP'] },
+    { key: 'video_chain', title: 'Video generator — generate_video tool / POST /videos/generate', seats: ['Video generator'],
+      steps: [
+        'Video generator seat model (built-in default wan2.7-t2v on DashScope — 5 s 720p ≈ 90 s render; a 429 with Retry-After ≤ 5 s waits once)',
+        'Its custom fallback (when set)',
+        'Built-in wan2.7-t2v-flash (DASHSCOPE_API_KEY — same key, RPM 120, absorbs the default\'s rate limits)',
+        'Built-in cogvideox-3 (ZAI_API_KEY — a different vendor, the provider-outage hedge)',
+        'Keyless legs are skipped; a content-safety refusal stops the chain and is reported honestly',
+        'A reference still runs on animate-capable legs (wan2.7-i2v / cogvideox-3) or a registered endpoint model flagged [animate]; with none servable the call is refused honestly (never a silent text-only clip)',
+        'Every provider is ASYNC: the submit returns a job id and Digby polls the status route (DashScope /tasks/{id}, Z.AI /async-result/{id}, a custom leg {base}/videos/generations/{id}) inside a 10-min whole-call budget',
+        'The finished clip is downloaded at once (provider URLs expire) and saved as a File; caps VIDEO_CHAT_HOURLY_CAP (3) per chat/hour + VIDEO_USER_DAILY_CAP (12) per user/day',
+      ],
+      envKeys: ['DASHSCOPE_API_KEY', 'ZAI_API_KEY', 'VIDEO_CHAT_HOURLY_CAP', 'VIDEO_USER_DAILY_CAP'] },
     { key: 'url_ingestion', title: 'Knowledge-base URL ingestion',
       steps: ['BrightData scrape_as_markdown (BRIGHTDATA_API_TOKEN direct, or the MCP gateway) — PDFs go through the PDF pipeline', 'Utility chain writes a 3-6 line overview (fail-open)', 'The scraped content is stored verbatim, then chunked and embedded on the Embeddings seat'],
       envKeys: ['BRIGHTDATA_API_TOKEN', 'MCP_DIGBY_TOKEN', 'MCP_DIGBY_URL'], seats: ['Utility (background)', 'Embeddings'] },
@@ -1210,6 +1276,26 @@ async function assertAssignable(key: ModelRoleKey, value: string, opts?: { probe
           if (verdict) opts.warnings.push(`"${value}" on the "${persona}" seat: ${verdict}`);
         }
       } catch { /* the warning is best-effort — the save path never breaks on it */ }
+    }
+    return;
+  }
+  if (VIDEO_ROLES.has(key)) {
+    // The Video generator seat (2026-11-16) mirrors the Image generator seat's
+    // rule: its own built-in vocabulary (video models) and a registered
+    // endpoint model ONLY when flagged [video] (an OpenAI-compatible
+    // POST /videos/generations route). Chat built-ins fall to the not-offered
+    // error below — this branch runs BEFORE the BUILT_IN_MODEL_IDS branch.
+    const persona = ROLE_BY_KEY[key].persona;
+    if (VIDEO_BUILT_IN_OPTIONS.includes(value)) return;
+    if (!value.includes(':')) {
+      throw new AppError(400, `"${value}" is not offered for the "${persona}" seat. Built-ins: ${VIDEO_BUILT_IN_OPTIONS.join(' / ')} — or assign a registered endpoint model flagged [video] (an OpenAI-compatible POST /videos/generations route).`);
+    }
+    const reg = await resolveRegistryModel(value).catch(() => null);
+    if (!reg) {
+      throw new AppError(400, `"${value}" for the "${persona}" seat does not resolve — check the endpoint label, model id, and that the endpoint is enabled.`);
+    }
+    if (reg.video !== true) {
+      throw new AppError(400, `"${value}" is registered but not flagged [video] — enable the video toggle on that model in the endpoint dialog (it must serve an OpenAI-compatible POST /videos/generations route returning a clip or a pollable job id).`);
     }
     return;
   }
@@ -1444,6 +1530,9 @@ export interface ModelRoleTestResult {
   /** Image generator seat only (2026-09-24): the probe's generated thumbnail,
    *  base64 — the admin page renders it under the result line. */
   image?: { mediaType: string; data: string };
+  /** Video generator seat only (2026-11-16): the probe's generated clip,
+   *  base64 — the admin page plays it under the result line. */
+  video?: { mediaType: string; data: string; durationSec?: number };
 }
 
 /** Key-scrubbed error text (safeTestError's contract, shared shape).
@@ -1992,6 +2081,52 @@ export async function testModelRole(roleKeyIn: string, candidate?: string, opts?
     // state) against exactly the chosen spec — never the seat chain.
     const { probeDecisionSpec } = await import('../platform/decision-gate');
     return probeDecisionSpec(value || roleDefaultModel(roleKey, overrides));
+  }
+  if (VIDEO_ROLES.has(roleKey)) {
+    // The runtime's own client renders the smallest/shallowest clip the pinned
+    // leg allows (never the chain — `spec` pins exactly one leg) and hands the
+    // bytes back for the page to play. A keyless built-in 400s like the other
+    // probes (mirrors roleServability).
+    const spec = value || roleDefaultModel(roleKey, overrides);
+    const target = value || `built-in default (${spec})`;
+    const { videoSpecEnvKey, probeVideoGenerate, videoProbeTimeoutMs } = await import('../video-generate');
+    const envKey = videoSpecEnvKey(spec);
+    if (envKey && !process.env[envKey]) {
+      throw new AppError(400, `"${spec}" needs ${envKey}, which is not set on this instance — set it or assign a custom endpoint model flagged [video].`);
+    }
+    // A per-model videoTimeoutMs raises the probe budget with it — a slow
+    // local backend the admin explicitly unblocked must not be "tested"
+    // against the stock budget and reported broken.
+    const { resolveRegistryModel } = await import('./model-endpoints.service');
+    let entryVideoTimeoutMs: number | undefined;
+    try {
+      const reg = await resolveRegistryModel(spec);
+      entryVideoTimeoutMs = reg?.videoTimeoutMs && reg.videoTimeoutMs > 0 ? reg.videoTimeoutMs : undefined;
+    } catch {
+      // A registry miss must not break the Test button — probeVideoGenerate
+      // reports the skip itself (the leg never resolves).
+    }
+    const budgetMs = Math.max(videoProbeTimeoutMs(), entryVideoTimeoutMs ?? 0);
+    const hardCapMs = budgetMs + IMAGE_PROBE_HARD_CAP_GRACE_MS;
+    const t0 = Date.now();
+    let capTimer: ReturnType<typeof setTimeout> | null = null;
+    const capped = new Promise<Awaited<ReturnType<typeof probeVideoGenerate>>>((resolve) => {
+      capTimer = setTimeout(() => resolve({
+        ok: false, latencyMs: Date.now() - t0,
+        detail: `the probe did not finish within ${Math.round(hardCapMs / 1000)} s — the provider is still rendering the clip; try a faster model or check the provider's status`,
+      }), hardCapMs);
+    });
+    let r: Awaited<ReturnType<typeof probeVideoGenerate>>;
+    try {
+      r = await Promise.race([probeVideoGenerate(spec, budgetMs), capped]);
+    } finally {
+      if (capTimer) clearTimeout(capTimer);
+    }
+    return {
+      ok: r.ok, target, latencyMs: r.latencyMs,
+      ...(r.ok ? { detail: r.detail } : { error: r.detail }),
+      ...(r.video ? { video: r.video } : {}),
+    };
   }
   // Agent-shaped roles run a chat-completion probe. An empty utility role
   // means "the built-in chain" — probe its primary leg (DeepSeek, else the

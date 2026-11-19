@@ -111,14 +111,6 @@ export async function configureWorkspace(
   if (p.repoProvider === 'blank') {
     throw Object.assign(new Error('Legacy blank coding projects keep their session-chained workspaces'), { status: 409 });
   }
-  // Framework surface (ticket 9471d338): the platform's own project IS its
-  // repo — re-pointing it would strip the identity every guard and the
-  // Management tab resolve from. Re-pinning other projects is unchanged.
-  const { isFrameworkProjectRow, instanceOwnRepoSlugSoft, frameworkGuardMessage } = await import('../platform/framework-project');
-  if (isFrameworkProjectRow(p, instanceOwnRepoSlugSoft())) {
-    throw Object.assign(new Error(frameworkGuardMessage('repoint')), { status: 403 });
-  }
-
   const provider = opts.provider ?? (opts.repoUrl ? 'github' : 'local');
   const repoUrl = opts.repoUrl ?? null;
   if (repoUrl) {
@@ -127,6 +119,36 @@ export async function configureWorkspace(
   }
   if ((provider === 'github' || provider === 'git') && !repoUrl) {
     throw Object.assign(new Error('repoUrl is required for github/git workspaces'), { status: 400 });
+  }
+
+  // Framework surface (ticket 9471d338): the platform's own project IS its
+  // repo — REPOINTING it would strip the identity every guard and the
+  // Management tab resolve from. An idempotent same-target configure (the
+  // Management tab's "Provision workspace" action re-sends the existing
+  // target to trigger ensureProvisioned) and a label-only re-pin are NOT
+  // re-points and must be allowed. Re-pinning other projects is unchanged.
+  const { isFrameworkProjectRow, instanceOwnRepoSlugSoft, frameworkGuardMessage } = await import('../platform/framework-project');
+  if (isFrameworkProjectRow(p, instanceOwnRepoSlugSoft())) {
+    // Review M2 on PR #24: `labelOnly` is a re-pin of an EXISTING workspace, so
+    // it only means anything on a row that HAS a provider. Without the
+    // `!!p.repoProvider` clause an empty `{}` call on a framework row whose
+    // repoProvider is null/absent set frameworkLabelOnly = true, passed this
+    // guard, then MISSED the downstream `if (p.repoProvider)` idempotent
+    // early-return (false for that row) and landed on the bottom write:
+    //   { repoProvider: 'local', repoUrl: null, defaultBranch, githubLabel: null }
+    // — nulling repoUrl. The schema has NO isFramework column
+    // (backend/prisma/schema.prisma), so identity resolves from repoUrl alone
+    // (framework-project.ts isFrameworkProjectRow): that write silently
+    // converted the platform surface into an ordinary user project and stood
+    // down every guard, the Management tab and the d3d2ac90 admin gates.
+    // With the clause, such a row falls to frameworkSameTarget = false and is
+    // refused like any other unconfigured-row configure.
+    const frameworkLabelOnly = !!p.repoProvider
+      && opts.repoUrl === undefined && opts.provider === undefined && opts.defaultBranch === undefined;
+    const frameworkSameTarget = p.repoProvider === provider && (p.repoUrl ?? null) === repoUrl;
+    if (!frameworkLabelOnly && !frameworkSameTarget) {
+      throw Object.assign(new Error(frameworkGuardMessage('repoint')), { status: 403 });
+    }
   }
 
   if (p.repoProvider) {

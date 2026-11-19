@@ -69,6 +69,10 @@ vi.mock('@/lib/api/crossmodel', () => ({
     getWorkspace: record('projectsApi.getWorkspace', {}),
     syncWorkspace: record('projectsApi.syncWorkspace', {}),
   },
+  deployApi: {
+    status: record('deployApi.status', { enabled: true, pending: false, status: null }),
+    deployNow: record('deployApi.deployNow', {}),
+  },
 }));
 vi.mock('@/lib/api/fleet', () => ({
   fleetApi: {

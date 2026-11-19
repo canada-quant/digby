@@ -22,6 +22,7 @@ import {
   Download,
   Eye,
   Image as ImageIcon,
+  Clapperboard,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -68,6 +69,8 @@ function SourceBadge({ source }: { source: 'knowledge' | 'chat_upload' | 'gmail_
 function GeneratedFileIcon({ format }: { format: string }) {
   // generate_image rows (2026-09-24): format is the sniffed extension.
   if (format === 'png' || format === 'jpg' || format === 'jpeg' || format === 'webp') return <ImageIcon className="size-4 text-brand-accent flex-shrink-0" />;
+  // generate_video rows (2026-11-16): mp4 / webm / mov.
+  if (format === 'mp4' || format === 'webm' || format === 'mov') return <Clapperboard className="size-4 text-brand-accent flex-shrink-0" />;
   if (format === 'xlsx' || format === 'csv') return <FileSpreadsheet className="size-4 text-success flex-shrink-0" />;
   if (format === 'pdf') return <FileDown className="size-4 text-destructive flex-shrink-0" />;
   if (format === 'json') return <FileJson className="size-4 text-warn-ink flex-shrink-0" />;
@@ -603,6 +606,19 @@ export default function FilesPage() {
                           alt={file.filename}
                           className="size-10 flex-shrink-0 rounded-md object-cover border"
                         />
+                      ) : previewKindForMime(file.mimeType) === 'video' ? (
+                        /* Generated VIDEOS (generate_video, 2026-11-16): a
+                           metadata-only <video> thumbnail — the inline route
+                           answers Range, so only a slice is fetched. Cookie-
+                           authed, exactly like the transcript player. */
+                        <video
+                          src={filesApi.inlineGeneratedUrl(file.id)}
+                          preload="metadata"
+                          muted
+                          playsInline
+                          className="size-10 flex-shrink-0 rounded-md object-cover border bg-black"
+                          aria-label={file.filename}
+                        />
                       ) : (
                         <GeneratedFileIcon format={file.format} />
                       )}
@@ -620,7 +636,7 @@ export default function FilesPage() {
                           </span>
                         </div>
                       </div>
-                      {previewKindForMime(file.mimeType) === 'image' && (
+                      {(previewKindForMime(file.mimeType) === 'image' || previewKindForMime(file.mimeType) === 'video') && (
                         <Button
                           variant="ghost"
                           size="icon"
@@ -834,13 +850,38 @@ export default function FilesPage() {
 
       {/* In-panel preview for chat uploads (images/pdf/text/docx/xlsx). */}
       {previewUpload && <FilePreviewModal file={previewUpload} onClose={() => setPreviewUpload(null)} />}
-      {/* Generated image preview (2026-09-24) — shared lightbox on the inline route. */}
+      {/* Generated image preview (2026-09-24) — shared lightbox on the inline route;
+          a generated VIDEO (2026-11-16) plays in the same overlay. */}
       {previewGenerated && (
-        <AuthedImageLightbox
-          target={{ kind: 'generated', id: previewGenerated.id, route: 'inline' }}
-          alt={previewGenerated.filename}
-          onClose={() => setPreviewGenerated(null)}
-        />
+        previewKindForMime(previewGenerated.mimeType) === 'video' ? (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+            role="dialog" aria-modal="true" aria-label={`Preview: ${previewGenerated.filename}`}
+            onClick={(e) => { if (e.target === e.currentTarget) setPreviewGenerated(null); }}
+          >
+            <video
+              src={filesApi.inlineGeneratedUrl(previewGenerated.id)}
+              controls
+              autoPlay
+              playsInline
+              className="max-h-full max-w-full rounded-lg bg-black"
+            />
+            <Button
+              variant="ghost" size="icon"
+              className="absolute right-4 top-4 text-white hover:bg-white/20"
+              onClick={() => setPreviewGenerated(null)}
+              title="Close preview" aria-label="Close preview"
+            >
+              <span className="text-lg leading-none">×</span>
+            </Button>
+          </div>
+        ) : (
+          <AuthedImageLightbox
+            target={{ kind: 'generated', id: previewGenerated.id, route: 'inline' }}
+            alt={previewGenerated.filename}
+            onClose={() => setPreviewGenerated(null)}
+          />
+        )
       )}
     </div>
   );

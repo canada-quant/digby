@@ -4,6 +4,21 @@ const nextConfig: NextConfig = {
   output: 'standalone',
   reactStrictMode: true,
   poweredByHeader: false,
+  // public/** — MUST stay excluded from the output-file TRACE (release-audit
+  // L2/R1, todo 3c01f38c). lib/site/og.tsx does `readFileSync(process.cwd(),
+  // 'public', <logo>)`, a dynamic read the tracer cannot resolve, so it
+  // conservatively pulls the WHOLE public/ tree into .next/standalone —
+  // including the signed production installers and the digby.ai update feeds.
+  // The Dockerfile's production stage copies public/ EXPLICITLY
+  // (`COPY --from=build /app/public ./public`), so the traced copy is dead
+  // weight regardless; keeping it is what let a build-stage prune of public/
+  // look effective while the artifacts still reached the image through
+  // `COPY --from=build /app/.next/standalone` (Docker COPY MERGES dirs, so a
+  // later copy cannot delete what the traced copy already placed).
+  // Pinned by lib/selfhost-artifact-posture.test.ts.
+  outputFileTracingExcludes: {
+    '*': ['./public/**'],
+  },
   images: {
     // The `http://localhost` pattern was removed 2026-10-12 (credential-incident
     // hardening): Next's private-IP check already blocked it, so it only widened

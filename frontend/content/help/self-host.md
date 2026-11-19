@@ -4,6 +4,18 @@ Run the entire Digby stack on your own machine or server — your own database,
 UI, coding worker, STT, MCP integrations, and model providers. Nothing talks to
 digby.ai unless you configure it to.
 
+> **🧭 Where this sits in the product family.** Digby ships as **two editions
+> sharing one core**: this **open-source Self-Hosted** product (the repository you
+> are reading) and our **private Cloud** at digby.ai. Cloud's production source
+> and deploy workflows live in a private repository and are not published here;
+> nothing in this repository deploys digby.ai, and no operator of this instance
+> inherits any of Digby's production targets. **Enterprise is not a third
+> codebase** — it is a supported, licensed delivery of *this same hardened core*,
+> with our technical staff doing the installation and support under the
+> commercial licence. Everything you see in this tree is what an Enterprise
+> customer runs, and you supply your own backends: MCP servers and their tokens,
+> your own Google OAuth app, your own model endpoints and your own database.
+
 > **🔒 Isolation boundary: your self-hosted Digby self-improves on ITS OWN copy only.** `docker-compose.selfhost.yml` sets `DIGBY_INSTANCE=selfhost`: the instance's autonomous loop (merge → deploy → verify → auto-fix) resolves its repo/DB/deploy targets from YOUR environment — never Digby's repository, DB, or infrastructure. Any attempt to resolve a production target from this instance hard-fails with an `ISOLATION BOUNDARY` error by design; to let it improve itself, point it at YOUR fork (see *Updating* / the `GITHUB_REPO_SLUG` notes in `selfhost.env.example`). This instance shares no secrets, database, or deploy path with digby.ai.
 
 > **Distribution:** two install paths, both supported.
@@ -19,6 +31,13 @@ digby.ai unless you configure it to.
 - ~8 GB RAM recommended (4 GB floor without the STT service; STT alone caps at 4g)
 - At least one LLM provider API key (DeepSeek, Moonshot, Z.AI, DashScope) — or your own OpenAI-compatible endpoint assigned to the seats (no frontier keys are read anywhere since 2026-09-22)
 
+> **What is actually required, and what merely degrades?** The full per-role
+> matrix — every model seat, Postgres + pgvector, Redis, object storage, Bright
+> Data, Google OAuth and `digby-mcp`, each with the code that proves it and the
+> hard-boot-vs-soft-failure distinction — is
+> **[SELFHOST_REQUIRED_VS_OPTIONAL.md](./SELFHOST_REQUIRED_VS_OPTIONAL.md)**.
+> Size your install from that page, not from this list.
+
 ## Quick start
 
 ```bash
@@ -30,16 +49,36 @@ cp selfhost.env.example .env
 docker compose -f docker-compose.selfhost.yml up -d --build
 ```
 
-Then open **http://localhost:8080** and register your account. Put your email
-in `SELFHOST_ADMIN_EMAIL` in `.env` **before** you register (or before your
-next sign-in) and that account becomes ADMIN on this instance — admin
-surfaces, cloud-link pairing and the setup checklist need it. Without the
-variable, promote by hand:
+Then open **http://localhost:8080** and **register your account — it does NOT
+become an administrator by itself.** Promotion is fail-closed by default, so a
+freshly published instance cannot be taken over by whoever registers first.
+
+Nominate your administrator one of two ways, both in `.env` **before** you
+register (or before that account's next sign-in):
+
+- **`SELFHOST_ADMIN_EMAIL=you@example.com`** — recommended. That exact address
+  becomes ADMIN; nobody else ever does automatically.
+- **`SELFHOST_ADMIN_FIRST_SIGNUP=1`** (with `SELFHOST_ADMIN_EMAIL` unset) — the
+  instance's first registered account becomes ADMIN. Convenient on a private
+  box; unsafe on a public one, because the first stranger to sign up wins.
+
+With neither set, every account stays a plain user and you promote by hand from
+Account → Admin → Users, or with psql:
 
 ```bash
 docker exec digby-postgres psql -U admin -d admin_db \
   -c "UPDATE users SET role='ADMIN' WHERE email='you@example.com';"
 ```
+
+Whichever path you use, promotion is **one-time**: it only happens while the
+instance has no *usable* admin — a deactivated or deleted admin does not count,
+so you can always recover. Once a usable admin exists, no other account is ever
+auto-promoted. Every automatic promotion is logged with its reason and actor
+(`selfhost admin bootstrap: … promoted to ADMIN (reason=…, actor=…)`) so the
+event is never silent.
+
+Admin surfaces, cloud-link pairing and the setup checklist need an admin, so
+promote before you go looking for them.
 
 Then go to **Account → Admin → Setup**: it lists every feature of this
 instance — ready, partly set up, not set up — with the env names still missing,
@@ -208,6 +247,11 @@ Optional profiles:
 # `--profile mcp-platform` (see docs/MCP_GATEWAY.md and docs/DIGBY_MCP.md).
 docker compose -f docker-compose.selfhost.yml --profile mcp up -d --build
 
+# Platform MCP server — THIS instance's own API as MCP tools, so an external
+# MCP client can drive Digby as a user with a SCOPED dgt_… token. Required
+# component, opt-in profile, loopback-only (127.0.0.1:8206) and rate-limited.
+docker compose -f docker-compose.selfhost.yml --profile mcp-platform up -d --build
+
 # Adminer DB UI on http://localhost:9521
 docker compose -f docker-compose.selfhost.yml --profile tools up -d
 
@@ -290,8 +334,10 @@ model to call. The lineup adapts to whatever you configure; no frontier key
 | `SELFHOST_PUBLIC_URL` | the URL browsers use. Cookie scope, OAuth redirects and share links derive from it |
 | `SELFHOST_PORT` / `SELFHOST_BIND_ADDR` | Caddy's bind (`8080`, all interfaces by default) |
 | `COOKIE_SECURE` | `true` once you are on HTTPS. Leaving it `false` under TLS is a downgrade |
-| `SELFHOST_ADMIN_EMAIL` | the account that registers with this address becomes ADMIN |
+| `SELFHOST_ADMIN_EMAIL` | the address that becomes the first ADMIN (only while the instance has no **usable** admin). With it unset nobody is auto-promoted unless `SELFHOST_ADMIN_FIRST_SIGNUP=1`, which promotes the first registered user |
+| `SELFHOST_ADMIN_FIRST_SIGNUP` | opt-in (`1`) for the "first registrant becomes admin" convenience, used only when `SELFHOST_ADMIN_EMAIL` is unset. Safe on a private box; **not** on a public host |
 | `DIGBY_IMAGE_REGISTRY` / `DIGBY_IMAGE_TAG` | published-image path only: which images to pull |
+
 
 ### 4. Leave empty until you want the feature
 
@@ -299,6 +345,64 @@ The MCP integration servers, Telegram, email-as-Digby, the hosted browser,
 Xero/Plaid, the coding sandbox and the self-improvement loop are all off until
 their keys exist. Nothing breaks by leaving them unset — the Setup checklist
 lists exactly which env names are still missing, per feature.
+
+### 5. The Deploy button (optional, published-image installs only)
+
+`Manager → Framework → Deployment` can queue a **pull-and-recreate** of the
+running stack from the published images, so an operator never needs SSH plus a
+remembered command to take a fix. It is **off by default** and needs four
+host-side steps, because the backend never runs docker itself — it only writes
+an atomic request file; a systemd path unit does the work. The host needs
+`python3` on PATH (the script parses the request and writes the status with
+it — same as the auto-updater):
+
+1. **Enable it in `.env`**: `DEPLOY_ENABLED=1` (the button stays read-only
+   otherwise) and mount the state dir (already wired in the compose:
+   `./deploy-state:/deploy-state`).
+2. **Copy the three host files** from the repo to the deployment directory:
+   `deploy/selfhost/deploy.sh`, `digby-deploy.service`, `digby-deploy.path`
+   (keep the script executable).
+3. **Install the units** — the shipped files default to `DIGBY_DIR=/opt/digby`;
+   if your deployment directory differs, override with a drop-in
+   (`systemctl edit digby-deploy.service`: reset `ExecStart=` to your path and
+   set `Environment=DIGBY_DIR=/your/dir`, `ReadWritePaths=-/your/dir/deploy-state`
+   (`ProtectSystem=strict` blocks writes outside it), and — only when the dir
+   is under `/home` — `ProtectHome=`; also `systemctl edit digby-deploy.path`
+   to point `PathModified=` at your dir), then:
+   `sudo systemctl daemon-reload && sudo systemctl enable --now digby-deploy.path`
+4. **Create the state dir with the right owner** — the backend container runs
+   the server as uid/gid 1001, so the directory must be writable by it:
+   `mkdir -p deploy-state && sudo chown 1001:1001 deploy-state`
+   (the backend image's entrypoint also chowns the mount on boot).
+
+What one click does: `docker compose -f docker-compose.selfhost.published.yml
+pull` + `up -d --wait` at the release your `.env` pins (the button **never
+changes `DIGBY_IMAGE_TAG`** — a pinned install stays pinned), then a health
+probe of the backend; the card shows the result, tag, revision and log tail.
+A deploy is reported `success` only when the stack comes back **healthy**.
+
+Boundaries, stated honestly:
+
+- It deploys **published releases only**. Fork-only changes that are not
+  merged and released upstream are not included — the flow is fork fix → PR →
+  merge → publish → Deploy.
+- A source-build deploy (checkout + toolchain) is deliberately not exposed.
+- On a **non-production instance** (`DIGBY_INSTANCE=selfhost|edge|…`, which
+  the shipped unit arms) the deploy script enforces an isolation boundary
+  (ticket c75b5f34) keyed on the **resolved registry**: pulling this repo's
+  own published channel proceeds (that is the button's purpose); a registry
+  that resolves to the cloud production repo refuses. Point
+  `DIGBY_IMAGE_REGISTRY` at your instance's own registry to deploy a fork.
+  The production repo's slug is redacted from this public tree (the shipped
+  default is a placeholder): set `DIGBY_PROD_REGISTRY=<real slug>` in the
+  unit's environment for the refusal to key on the real production repo —
+  without it the boundary still refuses interpolation, quoting and YAML-key
+  shapes it cannot resolve, but the slug compare matches only the placeholder.
+  `up -d --wait` needs **Docker Compose ≥ v2.17** — on older compose every
+  deploy fails with `unknown flag: --wait`.
+- It is not a rollback: a failed deploy is reported as failed with its log —
+  the previous release tag can be restored by re-running with that tag via
+  `.env`.
 
 ### The shared-secret rule for a public install
 
@@ -327,6 +431,36 @@ docker compose -f docker-compose.selfhost.yml up -d --build frontend
 The **files** in the asset directory are served live at `/branding/asset/*`,
 so you can swap a logo, spinner or icon with **no rebuild** (just hard-reload
 the page; the route sends `Cache-Control: max-age=60`).
+
+**What you cannot rebrand, by design — the instance-scoped lines.** A few
+sentences describe facts about OUR production topology (Canadian hardware, data
+stored in Canada, "double-checked answers"), so a self-hosted instance does not
+render them at all and there is no variable to switch them on:
+
+- the **social-card footer** (L2/R2b) — production says "Models on Canadian
+  hardware · data stored in Canada · answers double-checked"; a self-host card
+  reads "Private AI you run yourself", asserting neither.
+- the **marketing CTA subline** (todo 3d99ed08) — production reads "No account
+  needed. Models and data stay in Canada." (FR: "Sans compte. Modèles et
+  données restent au Canada."); a self-host reads "No account needed. Your
+  instance, your rules." (FR: "Sans compte. Votre instance, vos règles.") —
+  true of any install, residency-free.
+- the **default `<title>` suffix**, when you have not set
+  `DIGBY_BRAND_TITLE_SUFFIX` — production composes `NAME — Private, Canadian
+  AI Assistant`; a self-host composes `NAME — Private AI you run yourself`
+  (see the knob table below).
+- the **default `<meta name="description">` and JSON-LD**, when you have not set
+  `DIGBY_BRAND_DESCRIPTION`. Production's sentence carries the same residency
+  claim; a self-host gets a neutral one instead.
+- the **"every answer double-checked"** claim specifically is gone on a
+  self-host even though `DIGBY_BRAND_DESCRIPTION` is yours to set: a
+  single-model instance renders **no check pill at all** (see "A single-model
+  instance gets no second opinion" above), so the default does not promise one.
+  If your instance really does run an independent checker on a different model,
+  set `DIGBY_BRAND_DESCRIPTION` to say so — that is your claim to make, not ours.
+
+Set `DIGBY_BRAND_DESCRIPTION` (or `DIGBY_BRAND_TAGLINE` for the card's sibling
+text) to replace these with wording that is true of *your* deployment.
 
 ### The asset directory
 
@@ -418,8 +552,8 @@ empty for the stock Digby identity.
 | `DIGBY_BRAND_NAME_SHORT` | home-screen name, `apple-mobile-web-app-title` — max 16 chars | `DIGBY_BRAND_NAME` |
 | `DIGBY_BRAND_TAGLINE` | the login panel's one-liner and social-card alt text — max 140 chars | `Ask once. Get the best of every AI.` |
 | `DIGBY_BRAND_DESCRIPTION` | meta description + PWA manifest description — max 400 chars | Digby's shipped description |
-| `DIGBY_BRAND_TITLE` | the full `<title>` default (overrides the composed `NAME — SUFFIX`) | `NAME — Private, Canadian AI Assistant` |
-| `DIGBY_BRAND_TITLE_SUFFIX` | the half after the em dash in the composed title | `Private, Canadian AI Assistant` |
+| `DIGBY_BRAND_TITLE` | the full `<title>` default (overrides the composed `NAME — SUFFIX`) | `NAME — Private, Canadian AI Assistant` (self-host: `NAME — Private AI you run yourself`) |
+| `DIGBY_BRAND_TITLE_SUFFIX` | the half after the em dash in the composed title | `Private, Canadian AI Assistant` (self-host: `Private AI you run yourself` — instance-aware, L2/R2b round 4) |
 | `DIGBY_BRAND_LOGO_ALT` | accessible text for logo imagery | `DIGBY_BRAND_NAME` |
 | `DIGBY_BRAND_LOGO` | full logo | `/digbyhat.png` |
 | `DIGBY_BRAND_LOGO_COMPACT` | compact mark | `DIGBY_BRAND_LOGO` |
@@ -432,6 +566,115 @@ empty for the stock Digby identity.
 | `DIGBY_BRAND_THEME_COLOR` / `_DARK` | browser-chrome + PWA theme colour per scheme | `#ffffff` / `#171717` |
 | `DIGBY_BRAND_BACKGROUND_COLOR` / `_DARK` | PWA splash background per scheme | `#ffffff` / `#171717` |
 | `DIGBY_BRANDING_DIR` | where the asset route reads from (already set to `/branding` by the compose file) | unset (route 404s) |
+
+### Instance identity — the origin this instance claims for itself
+
+A self-hosted instance must not tell the world it is digby.ai. Before the L2
+decoupling wave (todo 3c01f38c) the tree hardcoded `https://digby.ai` in the
+OAuth fallbacks, the platform-identity system prompt, the coding workspace's
+git author, the admin-delete protected-account default, and every canonical /
+Open Graph / sitemap / JSON-LD URL. All of those now resolve from this
+instance's own configuration, and **with nothing set they return the shipped
+Digby values byte-for-byte** — production is unaffected. (One exception,
+below: with nothing set on a self-host build, the canonical, `og:url`,
+robots.txt and sitemap surfaces no longer fall back to the shipped values —
+they are relative, omitted, or request-derived, so nothing claims our origin.)
+
+| Variable | Surface it drives | Default |
+|---|---|---|
+| `SELFHOST_PUBLIC_URL` | **the one key most operators need.** The public origin for OAuth callbacks, share links, webhook URLs, the frontend's canonical/OG/sitemap/JSON-LD, and the host the model is told it is running at | `http://localhost:8080` in the compose file |
+| `NEXT_PUBLIC_SITE_URL` | overrides the frontend's public origin when it differs from the API origin (e.g. a CDN in front). **Baked at BUILD time** — rebuild the frontend after changing it | `SELFHOST_PUBLIC_URL` |
+| `DIGBY_GIT_AUTHOR_NAME` / `DIGBY_GIT_AUTHOR_EMAIL` | who agent-made commits in coding workspaces are attributed to. Unset = the shipped Digby identity | `Digby` / `digby@digby.ai` |
+| `ADMIN_DELETE_PROTECTED_EMAILS` | accounts an admin may never delete or deactivate. **On a self-host this defaults to EMPTY** — the shipped default protects a production smoke account that does not exist on your box | production: `claudebot@digby.ai`; self-host: empty |
+| `DIGBY_OPERATOR_CONTACT_EMAIL` | the address `/privacy`, `/terms` and the schema.org contact node tell readers to write to. `/privacy` and `/terms` are dynamic routes and read it at REQUEST time — no rebuild needed for them, footer and JSON-LD included; the `/learn` index renders per request too, so its JSON-LD follows the runtime value. The marketing-site footer on the statically-generated marketing pages, the Organization JSON-LD those pages and the prerendered `/learn/<slug>` guides emit, and the prerendered login page's footer are baked at BUILD time. The in-app footer links render from the branding snapshot the server resolves once (a client bundle cannot read the env var) — at build on a prerendered route, at server start on a dynamic one; rebuild (or restart, for the dynamic case) to change them. **On a self-host, unset means no contact address is shown at all** rather than pointing your users at ours | production: `digby@digby.ai`; self-host: unset (no mailto) |
+
+Canonical URLs and social cards are baked at build time, so after changing
+`SELFHOST_PUBLIC_URL` or `NEXT_PUBLIC_SITE_URL`:
+
+```bash
+docker compose -f docker-compose.selfhost.yml up -d --build frontend
+```
+
+**Published/airgap installs without a configured origin** (the default image
+pull — the image is shared, so it cannot bake any one operator's URL, and the
+compose files' `http://localhost:8080` placeholder counts as unconfigured too)
+emit no absolute canonical or `og:url` at all: every page that carried a
+canonical now hoists a RELATIVE one (`<link rel="canonical" href="/about">`),
+and `/robots.txt` + `/sitemap.xml` derive the origin from each REQUEST (the
+`Host` the crawler reached, or `X-Forwarded-Host` when a proxy sets it —
+`X-Forwarded-Proto: https` is respected when your proxy sets it, which the
+shipped Caddy does), so they always advertise the origin the crawler actually
+reached. No rebuild is needed. The social-card images and the JSON-LD ids
+follow the same rule (89c05fc8): `og:image`/`twitter:image` are omitted
+outright (a relative image URL would be re-absolutized against the build's
+placeholder origin by the framework, so omission is the only honest carrier —
+and the Twitter card drops to `summary`, since `summary_large_image` promises
+an image), while the JSON-LD `@id`/`url`/`logo`/`image` fields go RELATIVE
+(`/#organization`, `/about`) — JSON-LD resolves them against the document's
+own base, so they always name the origin actually serving the page, and the
+graph's internal cross-references stay intact. The custom 404 page carries
+the same gate (a 404 render resolves its metadata through a different
+framework path that would otherwise re-emit the card image). Canonicals,
+`og:url`, robots, the sitemap, the card images and the JSON-LD are all clean.
+Setting `SELFHOST_PUBLIC_URL` to a real origin restores absolute canonicals/`og:url`
+on the routes that read it per request once the change reaches the process
+(a `docker compose up -d` re-creates the container, which is that moment); the
+prerendered pages keep whatever the image was built with, which is relative —
+the operator's own origin resolves it.
+
+### What a self-host does not serve (Cloud-only public surfaces)
+
+The shipped marketing site and help centre describe **digby.ai's hosted cloud**.
+Some of that is legitimately about you — the self-hosting guide, the platform
+API, the MCP server — and some of it is not: pages that assert facts about our
+own infrastructure, or document desktop clients that sign into our account.
+
+A build with `DIGBY_INSTANCE` set to anything other than `prod` therefore
+withholds the following. Production sets no `DIGBY_INSTANCE`, so **nothing here
+changes on digby.ai**.
+
+| Surface | Withheld on a self-host | Why |
+|---|---|---|
+| The 30 generated city × sector landing pages (`/ai-legal-victoria`, …) | yes — not generated, not in the sitemap, not in the footer | they assert "data stored in Canada (AWS Canada Central, Montréal)", "models on Canadian hardware" and a Victoria tuning lab: true of our cloud, false about your server |
+| `/help/macos-app`, `/help/imessage-agent`, `/help/imessage-agent-install`, `/help/api-reference` | yes — absent from `/help` **and 404 at their own URLs** | they document desktop/iMessage clients that pair with digby.ai, a one-line installer that fetches a tarball from digby.ai, and our backend's endpoint inventory |
+| `/help/self-host`, `/help/platform-api`, `/help/digby-mcp`, and the rest | no — served as before | they describe software you actually run |
+| `/privacy` and `/terms` operator + contact | rewritten to name **you** as the operator and to use `DIGBY_OPERATOR_CONTACT_EMAIL` | telling your users that Digby operates your instance is false, and routing their privacy requests to our mailbox is worse |
+| Organization / Service JSON-LD jurisdiction (`areaServed`, `address`, `contactPoint.areaServed`) | yes — omitted from the structured data on every page of a self-host build | schema.org would otherwise place YOUR organization in a country you never named; no default is true of every operator, so a self-host claims none (see `lib/site/seo.ts`) |
+
+Digby is still named throughout as the **software** (the AGPL requires the
+attribution, and your users should be able to find the upstream project); what
+changes is only the claim about who runs this instance. Set
+`DIGBY_BRAND_NAME` and `DIGBY_OPERATOR_CONTACT_EMAIL` to put your own name and
+address on those pages. **If you set neither, the page says the instance is run
+by its own operator and explicitly not by Digby** — it never falls back to
+naming us, because that would be the false claim this section exists to remove.
+
+**Which of these need a rebuild, and which do not** (review D1/D2/D4, 2026-11-11):
+
+- `/privacy` and `/terms` are rendered **per request**, so `DIGBY_BRAND_NAME`
+  and `DIGBY_OPERATOR_CONTACT_EMAIL` reach their JSON-LD and footer surfaces
+  from the container's runtime environment; their page-body operator sentence
+  resolves at the next server-process start. `/help` renders per request too
+  but reads its branding snapshot at module scope and renders nothing from
+  `DIGBY_OPERATOR_CONTACT_EMAIL`; `/sitemap.xml` reads neither key; the
+  login, chat-home and marketing footers are prerendered **static**, so they
+  follow the build-time copy (a rebuild changes them). Compose interpolates
+  `${…}` at container **creation**: after editing `.env`, re-create with
+  `docker compose up -d frontend` — a bare `docker restart` keeps the old
+  environment. `docker-compose.selfhost.yml` forwards both keys in **both**
+  places (build args *and* `environment:`) precisely because the runtime copy
+  governs these routes and the build copy governs the prerendered ones — an
+  earlier revision forwarded them as build args only, which silently rendered
+  the operator as "Digby".
+- The **30 city × sector pages are not served at all** on a self-host (they
+  assert facts about Digby's own cloud). They are prerendered, so the
+  from-source compose passes `--build-arg DIGBY_INSTANCE=selfhost`; on an
+  **image-pull install** (published/airgap) there is no build step, so the
+  request path 404s them instead.
+
+```bash
+docker compose -f docker-compose.selfhost.yml up -d --build frontend
+```
 
 ### Reduced motion, and what happens when a file is missing
 
@@ -522,10 +765,27 @@ Caddy can terminate TLS automatically (Let's Encrypt):
 
 1. Point DNS at the machine, open ports 80+443.
 2. Edit `deploy/selfhost/Caddyfile`: replace the `:8080` block header with your
-   domain (`digby.example.com {`).
+   domain (`digby.example.com {`). The file already ships HSTS
+   (`Strict-Transport-Security: max-age=31536000`) from inside the block —
+   once you are on TLS, browsers pin HTTPS automatically; nothing to add.
+   The header uses Caddy's replace form (`>`). If a TLS terminator sits in
+   FRONT of this Caddy, set HSTS there with the replace form too
+   (`header >Strict-Transport-Security "max-age=31536000; includeSubDomains"`)
+   — an outer `>` plus this inner `>` yields exactly one header (the
+   terminator's value wins); a bare `header` there would append a second.
 3. Publish 443 on the caddy service in `docker-compose.selfhost.yml`.
 4. `.env`: `SELFHOST_PUBLIC_URL=https://digby.example.com`, `COOKIE_SECURE=true`.
 5. `docker compose -f docker-compose.selfhost.yml up -d --build`.
+
+> **Upgrading an existing install?** If `install.sh` found an existing
+> `deploy/selfhost/Caddyfile`, it kept yours untouched, so HSTS (and any
+> other hardening added to the shipped file) does NOT reach installs that
+> kept their own file — add the same one line to your site block:
+> `header >Strict-Transport-Security "max-age=31536000"`.
+> (Do NOT hand-edit the file in a git-checkout install: the auto-updater
+> fast-forwards the tracked Caddyfile on update, and refuses to run at all
+> while the working tree is dirty. The `install.sh`-kept file is outside the
+> updater's reach and is the right place for local hardening.)
 
 ## Model providers
 
@@ -983,20 +1243,43 @@ Until that call is made the Telegram card says *Webhook not registered* and
 messages to the bot go nowhere.
 
 **The Mac agent** (iMessage, browser, computer use) pairs against **this**
-instance: the one-liner on Account → Integrations → Your Mac fetches the
-installer script and the agent from your own server and passes your `/api` as
-the pairing URL —
+instance: the one-liner on Account → Integrations → Your Mac builds its command
+from your own origin and passes your `/api` as the pairing URL —
 `curl -fsSL <SELFHOST_PUBLIC_URL>/install-digby-agent.sh | DIGBY_INSTALL_HOST=<SELFHOST_PUBLIC_URL> bash -s -- <code> <SELFHOST_PUBLIC_URL>/api`.
 A hand-typed install must pass the same second argument, or the agent pairs
-with digby.ai. Agent self-updates come from your server too — when
-`SELFHOST_PUBLIC_URL` is https; on a plain-http instance the agent ignores
-update adverts, so re-run the update one-liner from the Your Mac card.
+with digby.ai.
 
-**The desktop app** (`Digby.dmg` / `Digby-Setup.exe`) is a different matter:
-the installers this instance serves are the production builds and sign into
-digby.ai, not here — the Integrations tab and the public site hide the download
-links on a self-host. Use the browser (Add to Home Screen on phones) or rebuild
-the app with your own home / update URLs (`macos-app/README.md`).
+Self-contained installs need the agent tarball at `/digby-imessage-agent.tar.gz`
+on your own origin. A stock Self-Hosted image does **not** include it (see the
+desktop paragraph below) — publish your own build there, or use the pairing
+flow your instance documents for a tarball hosted elsewhere. Agent
+self-updates come from your server too — only when `SELFHOST_PUBLIC_URL` is
+https; on a plain-http instance the agent ignores update adverts.
+
+**The desktop app and the published installers** (`Digby.dmg`,
+`Digby-Setup.exe`, `DigbyAgent.pkg`, `digby-imessage-agent.tar.gz`) and the two
+update feeds (`desktop-latest.json`, `windows-latest.json`) are production
+builds: the apps sign into digby.ai and each feed's `url` is an absolute
+`https://digby.ai/...` origin. A Self-Hosted build does not ship them — the
+image removes all six from `public/` at build time, and the Integrations tab and
+the public site hide the download links. Use the browser (Add to Home Screen on
+phones) or rebuild the app with your own home / update URLs
+(`macos-app/README.md`).
+
+Two details worth knowing:
+
+- **The pruning runs when `DIGBY_INSTANCE` is set to anything other than
+  `prod`** — which `docker-compose.selfhost.yml` does for you. A bare
+  `docker build frontend` with no build args is treated as production and keeps
+  every artifact, so if you build the frontend image by hand, pass
+  `--build-arg DIGBY_INSTANCE=selfhost`.
+- The removal covers both places the files can appear in the build: `public/`
+  itself and the copy Next's output-file tracer puts under
+  `.next/standalone/**/public` (the runtime image is assembled from that
+  standalone bundle, so pruning only `public/` would not be enough).
+
+The hosted digby.ai build sets no `DIGBY_INSTANCE`, so it is unchanged.
+Pinned by `frontend/lib/selfhost-artifact-posture.test.ts`.
 
 **GitHub without an OAuth app:** you can skip creating the OAuth app entirely
 and paste a personal access token in the UI (Account → Integrations → GitHub).
@@ -1151,7 +1434,7 @@ sudo DIGBY_REMOTE=ssh://git@github.com/<your-org>/<your-fork>.git \
 default either, for the same reason: provisioning a box onto the production repo is
 worse than updating from it, because it also registers a deploy key there.
 
-The same boundary is enforced by `backend/src/modules/crossmodel/platform/instance-targets.ts`,
+The same boundary is enforced by `backend/src/modules/digby/platform/instance-targets.ts`,
 `scripts/deploy/red-window-guard.sh` and `scripts/backup/digby-backup.sh`, so the
 whole autonomous loop — merge, deploy, probe, backup — resolves targets from the
 instance's own environment. `scripts/selfhost/auto-update.test.sh` pins it
@@ -1428,8 +1711,13 @@ and open Settings → Integrations to confirm the accounts decrypt.
 - **The Mac agent pairs with digby.ai instead of this instance** — the install
   command was typed without the API URL argument; copy it from the Your Mac
   card (it carries `DIGBY_INSTALL_HOST` and your `/api`).
-- **Not an admin on your own instance** — set `SELFHOST_ADMIN_EMAIL` in `.env`
-  to your address and sign in again (or run the psql line under *Quick start*).
+- **Not an admin on your own instance** — a fresh install promotes **nobody**
+  automatically (fail-closed): the first account to register stays a plain user
+  unless `SELFHOST_ADMIN_EMAIL` named that exact address, or
+  `SELFHOST_ADMIN_FIRST_SIGNUP=1` was already in `.env` before it registered.
+  Set `SELFHOST_ADMIN_EMAIL` to your address and sign in again **while the
+  instance has no usable admin** (or run the psql line under *Quick start*, or
+  promote yourself from Account → Admin → Users).
 
 ## Connecting this instance to a cloud Digby (Digby Edge, Phase 3)
 
