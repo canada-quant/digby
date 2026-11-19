@@ -3064,6 +3064,111 @@ export class CrossModelController {
     }
   }
 
+  /**
+   * POST /api/crossmodel/videos/generate
+   * Video generation on the Video generator seat (video-generate.ts) — the REST
+   * mirror of the generate_video tool (owner 2026-11-16): identical
+   * validation, reference resolution, rate slots (3/hour/chat, 12/day/user)
+   * and storage — the clip lands in generated_files and is served by
+   * GET /generated-files/:id/inline (+ /download). Authed + rejectChild.
+   * A render takes 1–5 minutes: the response is held open for it, inside the
+   * seat's own 10-minute budget.
+   * Body: { prompt, aspect?, duration?, referenceUploadId?, referenceFileId?, chatId? }
+   * 200 { success, fileId, filename, mimeType, width?, height?, durationSec?, size, model, provider, referenceMode, substitutedFor?, substitutionReason?, latencyMs, inlineUrl, downloadUrl }
+   * 400 bad input · 401 · 403 child · 404 reference not found · 413 { error:'quota' }
+   * 422 { error:'refused' } · 429 { error:'rate_limited', scope } · 502 provider · 503 { error:'unconfigured' }
+   * 503 { error:'owner_unresolved' } — the caller's account could not be resolved
+   * (stale/deleted user row), so nothing was persisted.
+   */
+  async generateVideo(req: Request, res: Response) {
+    const t0 = Date.now();
+    try {
+      const userId = req.user!.id;
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, any>;
+      if (body.n !== undefined && body.n !== null && Number(body.n) !== 1) {
+        return res.status(400).json({ error: 'n must be 1 — request a second clip with a second call.' });
+      }
+      const te = await import('./tool-executor');
+      const parsed = te.validateGenerateVideoArgs(body);
+      if (!parsed.ok) return res.status(400).json({ error: parsed.message });
+      const { prompt, aspect, duration } = parsed.input;
+
+      let chatId: string | null = null;
+      if (body.chatId !== undefined && body.chatId !== null && body.chatId !== '') {
+        if (typeof body.chatId !== 'string') return res.status(400).json({ error: 'chatId must be a string' });
+        chatId = await new te.ToolCache(userId, null).generatedFileChatId(body.chatId);
+        if (!chatId) return res.status(400).json({ error: 'chatId must be one of your own chats' });
+      }
+
+      const ref = await te.resolveImageReference(userId, { referenceFileId: body.referenceFileId, referenceUploadId: body.referenceUploadId });
+      if (!ref.ok) return res.status(ref.status).json({ error: ref.message });
+
+      const quotaPre = await te.preflightVideoQuota(userId);
+      if (quotaPre) return res.status(413).json({ error: 'quota', message: quotaPre });
+
+      const slots = await te.takeVideoGenerationSlots(userId, chatId ?? `rest-${userId}`);
+      if (!slots.ok) {
+        void te.recordVideoGenerationMetric(chatId, 0, { surface: 'rest', ok: false, rateLimited: true, scope: slots.scope, cap: slots.cap, chatId: chatId ?? undefined });
+        return res.status(429).json({ error: 'rate_limited', scope: slots.scope, cap: slots.cap, message: slots.message });
+      }
+
+      let video: import('./video-generate').GeneratedVideo;
+      try {
+        const { generateVideo } = await import('./video-generate');
+        video = await generateVideo({ prompt, aspect, duration, reference: ref.reference });
+      } catch (error: any) {
+        await slots.refund();
+        const code = typeof error?.code === 'string' ? error.code : 'provider';
+        const details = te.scrubImageSecrets(String(error?.message || 'unknown error')).slice(0, 300);
+        logger.error(`generateVideo (${code}) failed after ${Date.now() - t0}ms user=${userId}: ${details}`);
+        void te.recordVideoGenerationMetric(chatId, Date.now() - t0, { surface: 'rest', ok: false, code, chatId: chatId ?? undefined });
+        if (code === 'refused') return res.status(422).json({ error: 'refused', message: details });
+        if (code === 'unconfigured') return res.status(503).json({ error: 'unconfigured', message: details });
+        if (code === 'no-animate-leg') return res.status(400).json({ error: 'no_animate_leg', message: details });
+        return res.status(502).json({ error: 'Video generation failed', details, code });
+      }
+
+      let stored: { id: string; filename: string };
+      try {
+        stored = await te.storeGeneratedVideo(userId, chatId, video, { prompt, aspect });
+      } catch (error: any) {
+        await slots.refund();
+        if (error?.code === 'quota') return res.status(413).json({ error: 'quota', message: String(error.message) });
+        if (error?.code === 'owner_unresolved') return res.status(503).json({ error: 'owner_unresolved', message: String(error.message) });
+        throw error;
+      }
+
+      const mimeType = te.sniffGeneratedVideoMime(video.bytes) ?? video.mimeType;
+      void te.recordVideoGenerationMetric(chatId, video.latencyMs, {
+        surface: 'rest', ok: true, model: video.model, provider: video.provider, spec: video.spec, aspect: aspect ?? 'landscape',
+        durationSec: video.durationSec, referenceMode: video.referenceMode, bytes: video.bytes.length, chatId: chatId ?? undefined,
+        ...(video.substitutedFor ? { substitutedFor: video.substitutedFor, substitutionReason: video.substitutionReason } : {}),
+      });
+      logger.info(`generateVideo: ${stored.filename} (${mimeType}, ${video.bytes.length} bytes; ${video.model} via ${video.provider}, ${video.latencyMs}ms${video.substitutedFor ? `, SUBSTITUTED for ${video.substitutedFor} (${video.substitutionReason})` : ''}) user=${userId}`);
+      res.json({
+        success: true,
+        fileId: stored.id,
+        filename: stored.filename,
+        mimeType,
+        width: video.width,
+        height: video.height,
+        durationSec: video.durationSec,
+        size: video.bytes.length,
+        model: video.model,
+        provider: video.provider,
+        referenceMode: video.referenceMode,
+        substitutedFor: video.substitutedFor,
+        substitutionReason: video.substitutionReason,
+        latencyMs: video.latencyMs,
+        inlineUrl: te.inlineGeneratedPath(stored.id),
+        downloadUrl: `/api/crossmodel/generated-files/${stored.id}/download`,
+      });
+    } catch (error: any) {
+      logger.error(`generateVideo error: ${error?.message || error}`);
+      res.status(500).json({ error: 'Video generation failed' });
+    }
+  }
+
   // ── User Feedback ──────────────────────────────────────────────────────────
 
   /**
@@ -3850,7 +3955,7 @@ export class CrossModelController {
    */
   async getWebSearchConfig(req: Request, res: Response) {
     const user = (req as any).user;
-    if (user?.role !== 'ADMIN' && user?.email !== 'example-user@example.com') {
+    if (!isAdminViewer(user)) {
       return res.status(403).json({ error: 'Forbidden: admin access required' });
     }
     try {
@@ -3871,7 +3976,7 @@ export class CrossModelController {
    */
   async updateWebSearchConfig(req: Request, res: Response) {
     const user = (req as any).user;
-    if (user?.role !== 'ADMIN' && user?.email !== 'example-user@example.com') {
+    if (!isAdminViewer(user)) {
       return res.status(403).json({ error: 'Forbidden: admin access required' });
     }
     try {
