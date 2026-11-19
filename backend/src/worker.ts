@@ -114,6 +114,56 @@ export function drainYieldAfterMs(): number {
 export function drainYieldDisabled(): boolean {
   return process.env.DRAIN_YIELD_DISABLED === '1';
 }
+/** The UNCLAMPED soft-yield request. Prefer drainWindow()/clampYieldAfter(). */
+function requestedYieldMs(): number {
+  return drainYieldAfterMs();
+}
+/**
+ * Minimum runway the soft yield must leave before the hard bound.
+ *
+ * The yield branch and the `while` condition are evaluated at the SAME
+ * `Date.now() - t0` value (see drain() below): the loop exits when
+ * `elapsed >= maxMs` and only THEN checks `elapsed >= yieldAfterMs`. So a
+ * configuration with `yieldAfterMs >= maxMs` never calls requestDrainYield at
+ * all — the yield is dead code and the run is hard-interrupted instead of
+ * gracefully handed off (review 2026-11-11, PR #16 blocker B3: the shipped
+ * `WORKER_DRAIN_MAX_MS=1500000` equalled the 1500000 ms yield default, which
+ * both killed the yield and silently replaced the 6 h default bound with 25
+ * min). One minute is the floor for "a run can reach its next step boundary
+ * and hand off rather than being cut off".
+ */
+export const DRAIN_YIELD_MIN_LEAD_MS = 60 * 1000;
+
+/**
+ * Resolve the drain window as a PAIR and enforce soft < hard by construction.
+ *
+ * Callers must use this instead of reading drainMaxMs()/drainYieldAfterMs()
+ * independently — the invariant only holds if both values are decided together.
+ * A misconfigured `DRAIN_YIELD_AFTER_MS` is clamped to leave at least
+ * DRAIN_YIELD_MIN_LEAD_MS of runway (half the bound when the bound is shorter
+ * than that), so the yield can never be shadowed by the bound that ends the
+ * loop. Clamping (rather than ignoring the yield setting) keeps
+ * DRAIN_YIELD_DISABLED=1 as the only way to get finish-in-place.
+ */
+export function drainWindow(): { maxMs: number; yieldAfterMs: number } {
+  const maxMs = drainMaxMs();
+  return { maxMs, yieldAfterMs: clampYieldAfter(requestedYieldMs(), maxMs) };
+}
+
+/** The runway the yield must leave at THIS bound (scale-safe for tests with tiny bounds). */
+export function drainYieldLeadMs(maxMs: number): number {
+  return Math.max(Math.min(DRAIN_YIELD_MIN_LEAD_MS, Math.floor(maxMs / 2)), 0);
+}
+
+/**
+ * Clamp a requested soft-yield delay so it is STRICTLY inside the hard bound.
+ * Exported because the drain loop clamps caller overrides through it too — one
+ * definition of the invariant both entry points obey.
+ */
+export function clampYieldAfter(requestedYieldMs: number, maxMs: number): number {
+  const ceiling = maxMs - drainYieldLeadMs(maxMs);
+  return Math.max(Math.min(requestedYieldMs, ceiling), 0);
+}
 /** audit 2026-10-08 W3-4: kill switch for the per-run ambient telemetry run id (see the claim tick). */
 export function codingRunTelemetryIdDisabled(): boolean {
   const v = String(process.env.CODING_RUN_TELEMETRY_ID_DISABLED ?? '').trim().toLowerCase();
@@ -862,9 +912,15 @@ export function startWorker(opts?: { tickMs?: number; concurrency?: number; cron
     try { fs.writeFileSync(DRAIN_FILE, String(t0)); } catch { /* best-effort marker */ }
     const initial = active.size;
     logger.info(`coding worker ${workerId}: DRAINING — no new claims; ${initial} active run(s) finish in place: ${[...active.keys()].join(', ') || 'none'}`);
-    const maxMs = opts?.maxMs ?? drainMaxMs();
+    const drainCfg = drainWindow();
+    const maxMs = opts?.maxMs ?? drainCfg.maxMs;
     const pollMs = opts?.pollMs ?? 1_000;
-    const yieldAfterMs = opts?.yieldAfterMs ?? drainYieldAfterMs();
+    // The soft yield MUST be strictly inside the hard bound: both are read at
+    // the same elapsed value, so `yieldAfterMs >= maxMs` makes requestDrainYield
+    // unreachable and turns a graceful hand-off into a hard interrupt. When the
+    // caller overrides either half, clamp the yield to keep the runway.
+    const requestedYield = opts?.yieldAfterMs ?? drainCfg.yieldAfterMs;
+    const yieldAfterMs = clampYieldAfter(requestedYield, maxMs);
     const yieldAsked = new Set<string>();
     let lastLog = t0;
     while (active.size && Date.now() - t0 < maxMs) {

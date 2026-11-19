@@ -1,7 +1,7 @@
 {
   "name": "digby-mcp",
   "version": "1.0.0",
-  "description": "Digby platform MCP server — exposes the Digby platform REST API (chats, folders, schedules, coding sessions) as MCP tools with per-user JWT / agent-token pass-through",
+  "description": "Digby platform MCP server — exposes the Digby platform REST API (chats, folders, schedules, coding sessions) as MCP tools with per-user scoped-token (dgt_…) pass-through",
   "type": "module",
   "main": "dist/server.js",
   "scripts": {

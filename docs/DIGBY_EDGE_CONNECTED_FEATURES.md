@@ -128,6 +128,33 @@ pairing grants *reach*, never *consent*.
 5. **Cross a tenant boundary.** Instances are owner-scoped for humans and
    tenant-bound for entitlements; a foreign id is `404` at every hop.
 
+### The `pairedByUserId` ownership gate (cloud→edge relay)
+
+A paired cloud may push a message **into this edge**, but the authority the
+pairing grants is scoped to **the one local account that performed the pairing**
+— `cloud_link.pairedByUserId`, stamped when the link row is written (both
+directions: cloud-minted redeem and edge-minted device code). The relay refuses
+anything outside that scope:
+
+| Check | Refusal |
+|---|---|
+| The link row must exist and be `state='linked'` | `409` — not linked |
+| Relay `depth` must not exceed `MAX_CLOUD_MESSAGE_DEPTH` | `400` — hook depth exceeded |
+| The target chat must exist locally | `404` — chat not found |
+| **`chat.userId` must equal `cloud_link.pairedByUserId`** | **`403` — chat does not belong to this user** |
+
+That last line is the tenancy boundary, and it is why pairing is *not* a blanket
+grant over the instance: a compromised or repurposed cloud credential cannot
+reach another local user's chats, coding sessions or agents. The delivered
+message is posted **as the chat's owner** (`pairedByUserId`), wrapped once in the
+untrusted webhook frame, with a webhook origin and **no** `userTurnAt` — so a
+cloud push can never anchor a pending confirmation on the edge.
+
+Practical consequence for operators: pair the edge from the account that should
+own cloud-initiated traffic. Re-pairing from a different account rewrites
+`pairedByUserId` (the link row is a singleton, replaced on each pairing), and the
+old owner immediately loses that route.
+
 ---
 
 ## 5. Which features actually *require* pairing

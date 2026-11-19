@@ -15,6 +15,18 @@ jest.mock('../../utils/logger', () => ({
 const mockPost = jest.fn();
 jest.mock('axios', () => ({ __esModule: true, default: { post: (...a: any[]) => mockPost(...a) } }));
 
+// scrape-strategy's bindInstanceStore dynamically imports the context store;
+// mock it so the r2-B3 pin can observe the bind (storeGet reached) without a
+// real prisma client. (Typing the IMPLEMENTATION's params avoids both the
+// TS2556 zero-param-spread and this @types/jest version's generic-arg order.)
+const mockStoreGet = jest.fn(async (_ns: string[], _key: string): Promise<Record<string, unknown>> => ({}));
+const mockStorePut = jest.fn(async (_ns: string[], _key: string, _value: unknown): Promise<void> => { });
+jest.mock('./memory/context-store', () => ({
+  __esModule: true,
+  storeGet: (...a: any[]) => mockStoreGet(...(a as [string[], string])),
+  storePut: (...a: any[]) => mockStorePut(...(a as [string[], string, unknown])),
+}));
+
 describe('tryDirectBrightData', () => {
   beforeEach(() => {
     jest.resetModules();
@@ -37,6 +49,36 @@ describe('tryDirectBrightData', () => {
     expect(url).toBe('https://api.brightdata.com/request');
     expect(body.url).toContain('google.com/search?q=hello%20world');
     expect(body.url).toContain('brd_json=1');
+  });
+
+  it('search_engine rides the SERP zone (env BRIGHTDATA_SERP_ZONE); scrape keeps the unlocker zone (2026-11-15)', async () => {
+    process.env.BRIGHTDATA_SERP_ZONE = 'selfhost_serp';
+    process.env.BRIGHTDATA_WEB_UNLOCKER_ZONE = 'web_unlocker2';
+    try {
+      mockPost.mockResolvedValue({ data: '{"organic": [{"link":"https://x.com","title":"t"}]}' });
+      const { tryDirectBrightData } = load();
+      await tryDirectBrightData('search_engine', { query: 'q' });
+      expect(mockPost.mock.calls[0][1].zone).toBe('selfhost_serp');  // search -> the SERP zone
+      await tryDirectBrightData('scrape_as_markdown', { url: 'https://example.com' });
+      const scrapeBody = mockPost.mock.calls[1][1];
+      expect(scrapeBody.zone).toBe('web_unlocker2');                // scrape -> the unlocker zone
+      expect(scrapeBody.data_format).toBe('markdown');
+    } finally {
+      delete process.env.BRIGHTDATA_SERP_ZONE;
+      delete process.env.BRIGHTDATA_WEB_UNLOCKER_ZONE;
+    }
+  });
+
+  it('search falls back to the unlocker zone when no SERP zone is set (the legacy behavior)', async () => {
+    process.env.BRIGHTDATA_WEB_UNLOCKER_ZONE = 'web_unlocker2';
+    try {
+      mockPost.mockResolvedValue({ data: '{"organic": [{"link":"https://x.com","title":"t"}]}' });
+      const { tryDirectBrightData } = load();
+      await tryDirectBrightData('search_engine', { query: 'q' });
+      expect(mockPost.mock.calls[0][1].zone).toBe('web_unlocker2');
+    } finally {
+      delete process.env.BRIGHTDATA_WEB_UNLOCKER_ZONE;
+    }
   });
 
   it('rejects a SERP response with no organic results (block/captcha page)', async () => {
@@ -313,6 +355,12 @@ describe('direct-tier miss class (backlog audit PE-06): every null carries a Dir
     return require('./brightdata-direct');
   }
 
+  // LOG-SIGNAL FAMILY PIN — ticket da74ae16 (2026-11-13): the direct-tier miss
+  // classes persist at warn so triage stays actionable. A structured-but-resultless
+  // body is NAMED (json_no_organic at brightdata-direct.ts:186 / json_malformed at
+  // :188 / html at :194) rather than silently collapsed; UNPARSEABLE text still
+  // falls through to 'other' at :195 — this suite asserts both shapes below. A
+  // future change that silences or relaxes the class fails here first.
   it('classifySerpBody: consent / captcha / redirect / html / json shapes / other', () => {
     const { classifySerpBody } = load();
     expect(classifySerpBody('<html><body>Before you continue to Google … consent.google.com</body></html>')).toBe('consent');
@@ -727,7 +775,7 @@ describe('engine failover (ticket c58d3cdd) — a Google block/captcha SERP retr
   // engine-specific miss answers in ~150–2,400 ms in production, so the failover
   // rung must NOT inherit the whole remaining wall: pre-fix, the rung-1 bing
   // attempt inherited ~60 s and production burned ~29 s on it (directMs 30–45 s).
-  it('caps a failover rung at 6s while rung 0 keeps the caller timeout (ticket c58d3cdd)', async () => {
+  it('caps a failover rung at 15s while rung 0 keeps the caller timeout (c58d3cdd; raised 2026-11-15 — a measured 7.4 s SUCCESSFUL bing rung was severed by the 6 s cap)', async () => {
     const seen: Array<{ url: string; timeout: number }> = [];
     mockPost.mockImplementation(async (_u: string, body: any, cfg: any) => {
       seen.push({ url: body.url, timeout: cfg.timeout });
@@ -737,13 +785,13 @@ describe('engine failover (ticket c58d3cdd) — a Google block/captcha SERP retr
     const { tryDirectBrightData, BD_SERP_FAILOVER_RUNG_CAP_MS } = load();
     const onMiss = jest.fn();
     expect(await tryDirectBrightData('search_engine', { query: 'q' }, 60_000, { onMiss })).toBeNull();
-    // The time-boxed 4–6s experiment (ticket c58d3cdd, 2026-11-09) shipped at the
-    // CONSERVATIVE end: the rung trace only records MISSES, so a successful
-    // failover rung's latency is unmeasured and 4s would be a guess. Pin the band,
-    // not just the number, so a future tightening is a deliberate act.
-    expect(BD_SERP_FAILOVER_RUNG_CAP_MS).toBe(6_000);
-    expect(BD_SERP_FAILOVER_RUNG_CAP_MS).toBeGreaterThanOrEqual(4_000);
-    expect(BD_SERP_FAILOVER_RUNG_CAP_MS).toBeLessThanOrEqual(6_000);
+    // The cap was RAISED 6 s -> 15 s (self-host incident, 2026-11-15): the
+    // miss-only rung trace hid SLOW SUCCESSES — a bing rung answering a valid
+    // organic SERP at ~7.4 s was severed ~1.4 s before landing. Pin the band
+    // around the new ceiling so a future change is a deliberate act.
+    expect(BD_SERP_FAILOVER_RUNG_CAP_MS).toBe(15_000);
+    expect(BD_SERP_FAILOVER_RUNG_CAP_MS).toBeGreaterThanOrEqual(12_000);
+    expect(BD_SERP_FAILOVER_RUNG_CAP_MS).toBeLessThanOrEqual(15_000);
     expect(seen).toHaveLength(2);
     // rung 0 is the ONLY rung the caller sized — untouched.
     expect(seen[0].timeout).toBe(60_000);
@@ -797,6 +845,29 @@ describe('engine failover (ticket c58d3cdd) — a Google block/captcha SERP retr
 // Post-deploy production rows carry directMs:60008 / directClass:"timeout" —
 // the 60 s ceiling firing while the hedged gateway then took ~91 s end-to-end.
 describe('scrape direct attempt ceiling (ticket c58d3cdd)', () => {
+
+  it('reddit scrape_as_markdown REACHES the reddit reader (PR #44 review r1: the playbook refuse made the reader unreachable dead code)', async () => {
+    // FAIL-FIRST PIN: at head 3f009cce the playbook hard-refused reddit.com in
+    // classifyUnfetchableTarget, which tryDirectBrightData consults BEFORE
+    // directScrapeMarkdown — so the reddit reader (reddit-direct.ts), its
+    // fixtures and the 45 s wall were UNREACHABLE. This pin holds the seam:
+    // a reddit URL must reach the HTTP layer with format:'raw' (the reader's
+    // raw fetch) and return the locally-parsed markdown, never
+    // DirectUnfetchableTargetError.
+    const { readFileSync } = require('fs');
+    const { join } = require('path');
+    const feedHtml = readFileSync(join(__dirname, '__fixtures__/reddit-feed.html'), 'utf8');
+    mockPost.mockResolvedValue({ data: feedHtml });
+    const { tryDirectBrightData } = load();
+    const out = await tryDirectBrightData('scrape_as_markdown', { url: 'https://www.reddit.com/r/MachineLearning/' }, 45_000);
+    expect(out).toBeTruthy();
+    expect(out).toContain('r/MachineLearning');
+    // the reader's contract: ONE raw unlocker request, no data_format:'markdown'
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    const body = mockPost.mock.calls[0][1];
+    expect(body.format).toBe('raw');
+    expect(body.data_format).toBeUndefined();
+  });
   beforeEach(() => {
     jest.resetModules();
     mockPost.mockReset();
@@ -822,6 +893,43 @@ describe('scrape direct attempt ceiling (ticket c58d3cdd)', () => {
     const { tryDirectBrightData } = load();
     await tryDirectBrightData('scrape_as_markdown', { url: 'https://example.com' }, 45_000);
     expect(sentTimeout()).toBe(45_000);
+  });
+
+  it('REDDIT (review r2-B2): a reddit shape change yields ONE call and the HONEST empty contract — never a second markdown-conversion request returning the dead shell as success', async () => {
+    // FAIL-FIRST PIN. At repair head e08c21c a null reddit parse fell through
+    // to the generic path — a SECOND unlocker request with data_format:
+    // 'markdown' (measured dead for reddit: the 123-char shell) — and
+    // returned that shell as a successful string. The honest contract is the
+    // empty body (DirectEmptyBodyError semantics: the gateway tier may still
+    // serve the call), burned calls: exactly ONE.
+    mockPost.mockResolvedValue({ data: '<div>reddit html shape changed beyond recognition</div>' }); // parse yields null
+    const { tryDirectBrightData, DirectEmptyBodyError: DEB } = load();
+    await expect(tryDirectBrightData('scrape_as_markdown', { url: 'https://www.reddit.com/r/MachineLearning/' }, 45_000))
+      .rejects.toBeInstanceOf(DEB);
+    expect(mockPost).toHaveBeenCalledTimes(1); // the raw reader fetch ONLY
+    const body = mockPost.mock.calls[0][1];
+    expect(body.data_format).toBeUndefined();
+  });
+
+  it('REDDIT (review r2-B3): the persistent refusal memory binds on ENV-token deployments too — resolveDirectBrightDataCreds with an env token still hydrates the store-backed refusal map', async () => {
+    // FAIL-FIRST PIN. At repair head e08c21c bindInstanceStore() sat AFTER
+    // the env early-return in resolveDirectBrightDataCreds, so on an
+    // env-token deployment (the common shape) _store stayed null: observed
+    // refusals never persisted and never hydrated across processes. Contract:
+    // an env-token resolution STILL binds the instance store and hydrates it
+    // (storeGet reached) — the store bind must precede the env early-return.
+    process.env.DATABASE_URL = 'postgresql://test';
+    process.env.BRIGHTDATA_API_TOKEN = 'test-token'; // env creds → early-return path
+    mockStoreGet.mockClear();
+    try {
+      const { resolveDirectBrightDataCreds } = load();
+      const creds = await resolveDirectBrightDataCreds();
+      expect(creds?.source).toBe('env');
+      await new Promise((r) => setTimeout(r, 20)); // the bind is fire-and-forget
+      expect(mockStoreGet).toHaveBeenCalled();     // the store was bound AND read
+    } finally {
+      delete process.env.DATABASE_URL;
+    }
   });
 
   it('WEB_DIRECT_SCRAPE_TIMEOUT_MS tunes the default; search is NOT affected by the scrape cap', async () => {

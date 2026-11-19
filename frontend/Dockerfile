@@ -6,6 +6,11 @@ WORKDIR /app
 
 ARG NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+# The public origin this instance claims for itself — canonical URLs, OG/Twitter
+# cards, sitemap, JSON-LD (L2 decoupling, todo 3c01f38c). Baked at BUILD time by
+# the static routes; unset = the shipped digby.ai origin, byte-for-byte.
+ARG NEXT_PUBLIC_SITE_URL=
+ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL
 # Thinking stays hidden (2026-10-04, lib/reasoning-visibility.ts): '1' restores the reasoning rows at build time.
 ARG NEXT_PUBLIC_HIDE_REASONING_DISABLED=
 ENV NEXT_PUBLIC_HIDE_REASONING_DISABLED=$NEXT_PUBLIC_HIDE_REASONING_DISABLED
@@ -66,6 +71,30 @@ ENV DIGBY_INSTANCE=$DIGBY_INSTANCE
 # so a change needs `docker compose up -d --build frontend`. Asset FILES in the
 # operator directory are served live at /branding/asset/* and can be swapped
 # without a rebuild. Unset = the shipped Digby identity, byte-for-byte.
+# L2 decoupling (todo 3c01f38c): the operator's OWN contact address for the
+# login/chat-home footers and for /privacy and /terms.
+# CONTRACT (corrected by the L2/R2–R7 review round 3; precision fix from its
+# follow-up round): this key has a REQUEST-time half and a BUILD-time half, and
+# only the first changes without a rebuild.
+# REQUEST-time (no rebuild): the /privacy and /terms JSON-LD contact point and
+# the footer address those pages render, read from the container environment
+# per request. Their page-body operator sentence resolves at server start, so
+# a changed value reaches it on the next server-process start (compose
+# interpolates ${...} at container CREATION — edit .env, then `docker compose
+# up -d frontend` to re-create; a bare `docker restart` keeps the old env).
+# /help is force-dynamic but renders nothing from THIS key (it rebrands via
+# DIGBY_BRAND_NAME).
+# BUILD-time (needs `docker compose up -d --build frontend`): the login page,
+# the chat-home footer and the pre-rendered marketing-site footer are
+# statically prerendered — a fresh build of the exact tree confirms
+# `○ /crossmodel (Static)` with the address baked into crossmodel.html — so a
+# pulled image carries the value baked when the image was built. See
+# lib/site/compose-env-contract.test.ts
+# for the forwarding pin, and SELF_HOST.md's DIGBY_OPERATOR_CONTACT_EMAIL row.
+# The ARG below is kept ONLY so a build-time default is expressible; unset =
+# Cloud behaviour on Cloud, and on a self-host = no address is shown at all.
+ARG DIGBY_OPERATOR_CONTACT_EMAIL=
+ENV DIGBY_OPERATOR_CONTACT_EMAIL=$DIGBY_OPERATOR_CONTACT_EMAIL
 ARG DIGBY_BRAND_NAME=
 ENV DIGBY_BRAND_NAME=$DIGBY_BRAND_NAME
 ARG DIGBY_BRAND_NAME_SHORT=
@@ -142,6 +171,62 @@ COPY . .
 # persistent .next/cache made chunk output box-dependent — the OTHER half of
 # the split-brain. Determinism across boxes beats incremental build speed.
 RUN npm run build
+
+# ── L2 decoupling: a Self-Hosted image must not SHIP production installers ───
+# (todo 3c01f38c; docs/SELFHOST_RELEASE_AUDIT_2026-11-10.md §1)
+#
+# The signed desktop apps and the two update feeds are DIGBY'S OWN artefacts:
+# the apps sign into digby.ai, and each feed's `url` is an absolute
+# https://digby.ai/... origin. `lib/site/instance.ts` already HIDES their links
+# on a self-host, but the FILES still shipped — `COPY --from=build /app/public`
+# below copies public/ wholesale, and frontend/.dockerignore excludes none of
+# them, so /Digby.dmg, /Digby-Setup.exe, /DigbyAgent.pkg, /desktop-latest.json
+# and /windows-latest.json answered on every operator's instance (a hidden link
+# is not a removed file). A .dockerignore rule cannot express this — it is not
+# conditional and would break the Cloud image.
+#
+# PRUNED HERE, IN THE BUILD STAGE, ON PURPOSE — and in TWO places:
+#
+#   1. `public/` — the tree the runtime stage copies explicitly.
+#   2. `.next/standalone/**/public` — Next's output-file TRACER has already
+#      copied public/ into the standalone bundle by now. lib/site/og.tsx does
+#      `readFileSync(process.cwd(), 'public', …)`, a dynamic read the tracer
+#      cannot resolve, so it conservatively drags the WHOLE tree in (~150 MB,
+#      including every artifact below). The runtime stage's FIRST copy is
+#      `COPY --from=build /app/.next/standalone ./`, and Docker COPY MERGES
+#      directories — a later `COPY …/app/public ./public` cannot delete a file
+#      that the traced copy has already put there. Pruning only `public/` was
+#      therefore COSMETIC and left all six files in the pulled image.
+#      (Found by independent review after the first merge; the behavioural
+#      test now reproduces this layout and would catch a regression.)
+#      next.config.ts also gains a `./public/**` trace exclusion, which stops
+#      the wasted ~150 MB copy at the source — belt and braces, since the
+#      documented rebuild path is a bare `docker build`.
+#
+# CONDITIONAL, so Cloud is untouched: docker-compose.app.yml (the hosted
+# digby.ai deploy) passes no DIGBY_INSTANCE, so the test below is false there
+# and the image is byte-for-byte unchanged. docker-compose.selfhost.yml passes
+# DIGBY_INSTANCE=selfhost as a build arg (same ARG is already declared above for
+# lib/site/instance.ts, so no new knob). Empty / 'prod' = production.
+#
+# ALL SIX artifacts are pruned, including digby-imessage-agent.tar.gz. An
+# earlier revision kept that one, arguing it is a SOURCE tarball the self-host
+# serves from its own origin (the Mac-agent one-liner in
+# frontend/lib/instance-setup.ts). That is a real consequence: a self-hosted
+# operator who wants the Your-Mac card's install one-liner to work must publish
+# their own tarball at /digby-imessage-agent.tar.gz (NEXT_PUBLIC_IMESSAGE_* /
+# their own build — see docs/SELF_HOST.md). The release-audit requirement names
+# it explicitly, so the literal instruction wins; the trade-off is documented
+# rather than silently decided in-lane.
+RUN if [ -n "${DIGBY_INSTANCE:-}" ] && [ "${DIGBY_INSTANCE}" != "prod" ]; then \
+      rm -f public/Digby.dmg \
+            public/Digby-Setup.exe \
+            public/DigbyAgent.pkg \
+            public/digby-imessage-agent.tar.gz \
+            public/desktop-latest.json \
+            public/windows-latest.json; \
+      rm -rf .next/standalone/public .next/standalone/*/public; \
+    fi
 
 # Production stage — uses Next.js standalone output (minimal footprint)
 FROM node:20-alpine AS production

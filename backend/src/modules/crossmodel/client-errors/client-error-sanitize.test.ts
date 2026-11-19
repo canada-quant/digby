@@ -299,4 +299,85 @@ describe('client-error sanitize — source + counters', () => {
     expect(sanitizeClientError({ message: 'x', line: -5 }).line).toBeUndefined();
     expect(sanitizeClientError({ message: 'x', line: 'nope' as never }).line).toBeUndefined();
   });
+});/**
+ * REGRESSION PIN — the unquoted-prose scrub must be LINEAR in the input length.
+ *
+ * WHY THIS EXISTS. Before this fix the run was a backtracking regex:
+ * `[A-Za-z][A-Za-z'-]*(?: [A-Za-z][A-Za-z'-]*){4,}`. On a long SINGLE token
+ * (no spaces at all) the inner quantifier is re-driven from every start
+ * offset, so the cost is superlinear in the token length while a real prose
+ * message of the same length is free. Measured on this machine, warm, against
+ * this file's own fixture: 2 000 chars ~11 ms, 8 000 chars ~191 ms,
+ * 16 000 chars ~783 ms, 20 000 chars **~1 100-1 900 ms**.
+ *
+ * WHY IT MATTERS BEYOND SPEED. `sanitizeClientError` scrubs BEFORE the
+ * 500-char message cap applies, and the client-error ingest route is PUBLIC
+ * and unauthenticated, so one admitted 16 KB body bought roughly a second of
+ * blocked event loop on the very process that is supposed to be observing the
+ * crash. It is also what makes `client-error-transport.test.ts` › "caps the
+ * message at the column bound the transport enforces" (a 20 000-char single
+ * token) time out at jest's 5 s default on CI — the timeout that blocked the
+ * maintainer pilot.
+ *
+ * THE TEST IS FAIL-FIRST BY CONSTRUCTION: the cost assertion below is
+ * unsatisfiable under the old regex shape and trivially satisfied by a single
+ * left-to-right pass. The semantic assertions that follow pin that the rewrite
+ * did not change WHAT gets masked — a fast scrub that masks the wrong text is
+ * not a fix.
+ */
+describe('unquoted-prose scrub — linear cost + unchanged semantics', () => {
+  /** Generous: the linear scan is ~0.2 ms; the old shape was >1 000 ms. */
+  const LINEAR_BUDGET_MS = 250;
+
+  const timeScrub = (raw: string): number => {
+    const t0 = process.hrtime.bigint();
+    scrubUnquotedText(raw);
+    return Number(process.hrtime.bigint() - t0) / 1e6;
+  };
+
+  it('scrubs a 20 000-char single token in linear time (the CI timeout fixture)', () => {
+    const raw = 'TypeError: ' + 'a'.repeat(20_000);
+    const ms = timeScrub(raw);
+    // FAILS on the pre-fix regex (>1 000 ms warm, worse cold); passes on a scan.
+    expect(ms).toBeLessThan(LINEAR_BUDGET_MS);
+    // A single token is ONE word, so the word floor keeps it intact.
+    expect(scrubUnquotedText(raw)).toBe(raw);
+  });
+
+  it('stays linear on the pathological token shapes too', () => {
+    for (const raw of [
+      "aaaa'".repeat(4_000),   // apostrophe-heavy single token
+      'aaaa-'.repeat(4_000),   // hyphen-heavy single token
+      'a '.repeat(10_000),     // 10 000 one-letter words: the word-dense case
+    ]) {
+      expect(timeScrub(raw)).toBeLessThan(LINEAR_BUDGET_MS);
+    }
+  });
+
+  it('still masks an unquoted sentence (no quotes at all)', () => {
+    expect(scrubUnquotedText('Error: my daughter has a dentist appointment on Thursday')).toBe(
+      `Error: ${CLIENT_ERROR_TEXT_MASK}`,
+    );
+  });
+
+  it('still applies BOTH floors — a short fragment is left alone', () => {
+    // Under the char floor: 5 words, 9 chars.
+    expect(scrubUnquotedText('a b c d e')).toBe('a b c d e');
+    // Under the word floor: long, but only 4 words.
+    expect(scrubUnquotedText('Error: socket read timeout')).toBe('Error: socket read timeout');
+  });
+
+  it('still exempts a framework diagnostic and still ends a run at code punctuation', () => {
+    expect(scrubUnquotedText('Cannot read properties of undefined')).toBe('Cannot read properties of undefined');
+    expect(scrubUnquotedText('at Object.<anonymous> (/app/x.ts:1:2)')).toBe('at Object.<anonymous> (/app/x.ts:1:2)');
+  });
+
+  it('still treats hyphens and apostrophes as INTERNAL token chars, not separators', () => {
+    expect(scrubUnquotedText("aa-bb cc'dd ee-ff gg-hh ii-jj")).toBe(CLIENT_ERROR_TEXT_MASK);
+  });
+
+  it('is idempotent — scrubbing twice changes nothing', () => {
+    const once = scrubUnquotedText('Error: please reset my password tomorrow morning thanks');
+    expect(scrubUnquotedText(once)).toBe(once);
+  });
 });

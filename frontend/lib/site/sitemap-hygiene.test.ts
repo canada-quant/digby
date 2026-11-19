@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
 import sitemap from '@/app/sitemap';
 import robots from '@/app/robots';
 import { SITE_URL, SITE_PAGES, LEARN_ARTICLES, publicPaths } from '@/lib/site/content';
@@ -17,7 +17,14 @@ import { absoluteUrl, pageLanguages, sitePageMetadata, learnArticleMetadata } fr
  *   · no duplicate title or description can reach a crawler
  */
 
-const entries = sitemap();
+// sitemap()/robots() are async since D1 (todo b1e970ac): both routes are
+// request-time (they derive a self-host's origin from the request headers);
+// outside a request scope (this unit runner) headers() throws and both fall
+// back to SITE_URL — the Cloud half.
+let entries: Awaited<ReturnType<typeof sitemap>>;
+beforeAll(async () => {
+  entries = await sitemap();
+});
 
 describe('sitemap', () => {
   it('lists exactly the public paths — nothing missing, nothing invented', () => {
@@ -124,7 +131,13 @@ describe('hreflang', () => {
 });
 
 describe('robots', () => {
-  const r = robots() as { rules: { userAgent: string; allow?: string; disallow?: string[] }[]; sitemap: string; host: string };
+  // robots() is async since D1 (todo b1e970ac): the route is request-time, so
+  // it reads headers() — outside a request scope (this unit runner) that
+  // throws and the route falls back to SITE_URL, the Cloud half.
+  let r: { rules: { userAgent: string; allow?: string; disallow?: string[] }[]; sitemap: string; host: string };
+  beforeAll(async () => {
+    r = (await robots()) as typeof r;
+  });
 
   it('points at the sitemap on the canonical origin', () => {
     expect(r.sitemap).toBe(`${SITE_URL}/sitemap.xml`);
