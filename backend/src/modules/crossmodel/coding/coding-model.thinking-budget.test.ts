@@ -96,7 +96,9 @@ describe('resolveProviderForRun — custom endpoint extras', () => {
     mockResolveRegistryModel.mockResolvedValueOnce(reg());
     const p = await resolveProviderForRun('exampleorg-litellm:api-optimize-zai-glm-5.3');
     expect(p.label).toBe('exampleorg-litellm (custom endpoint)');
-    expect(p.extra).toEqual({ max_tokens: 131_072, reasoning_effort: 'max' });
+    // GLM family seats also carry Preserved Thinking (owner gap audit #1):
+    // clear_thinking false + the reasoning_content replay (replaysReasoning).
+    expect(p.extra).toEqual({ max_tokens: 131_072, reasoning_effort: 'max', thinking: { type: 'enabled', clear_thinking: false } });
   });
   it('a no-think model keeps the thinking-off directive and gets the output budget, never an effort', async () => {
     mockResolveRegistryModel.mockResolvedValueOnce(reg({ thinkingOff: true }));
