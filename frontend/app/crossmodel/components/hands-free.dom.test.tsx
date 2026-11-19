@@ -150,6 +150,7 @@ function Harness(p: HarnessProps) {
     replyRunning: !!p.replyRunning,
     latestReply: p.latestReply ?? null,
     onTranscript: p.onTranscript,
+    chatId: p.resetKey ?? 'chat-1',
   });
   return createElement('div', null,
     createElement(HandsFreeToggle, { handsFree: hf }),
@@ -339,8 +340,9 @@ describe('hands-free turn: utterance → transcription → the host’s send', (
 
     await frames(-70, 1000);
     expect(api.transcribe).toHaveBeenCalledTimes(1);
-    // The EXISTING transcription call: base64 clip, the recorder's type, a matching filename.
-    expect(api.transcribe).toHaveBeenCalledWith(btoa('voice-bytes'), 'audio/webm', 'recording.webm');
+    // The EXISTING transcription call: base64 clip, the recorder's type, a matching filename —
+    // and (ghost mode, 2026-11-19) the chat it is for, so the server applies that chat's posture.
+    expect(api.transcribe).toHaveBeenCalledWith(btoa('voice-bytes'), 'audio/webm', 'recording.webm', { chatId: 'chat-1' });
     expect(onTranscript).toHaveBeenCalledWith('turn on the porch light');
     expect(status()).toBe('Thinking');
     // The mic is still open for the next turn.

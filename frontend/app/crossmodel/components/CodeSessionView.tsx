@@ -104,6 +104,8 @@ import { bundleMachineGroups, groupMachineRows, type MachineTurnGroup as Machine
 import type { ChatComposerHandle } from './ChatComposerTextarea';
 import { useVoiceComposer } from './use-voice-composer';
 import { useHandsFree } from './use-hands-free';
+import { useGhostSpeech } from './use-ghost-speech';
+import { GHOST_MIC_TOOLTIP } from '@/lib/ghost-mode';
 import HandsFreeToggle from './HandsFreeToggle';
 import type { CodingChrome } from './FloatingChrome';
 import { reasoningVisible } from '@/lib/reasoning-visibility';
@@ -1135,9 +1137,14 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     draftOwnerRef.current = draftOwnerUserId();
     return onDraftOwnerChange((prev) => { draftOwnerRef.current = prev; });
   }, []);
+  // Ghost mode (2026-11-19, docs/GHOST_MODE.md): in a ghost conversation the
+  // mic and Read aloud run only when the server reports the speech seat is
+  // self-hosted (fail-closed while unknown; guests never ask) — otherwise they
+  // render aria-disabled with the reason. Every speech call names its chat.
+  const ghostSpeech = useGhostSpeech(!!plain?.ghost, !!plain && !plain.guest);
   // Voice input (0c256c3a): shared hook (same as plain chat) — send/steer paths
   // call voice.discardRecording() so a committed draft is never re-injected.
-  const voice = useVoiceComposer({ composerRef });
+  const voice = useVoiceComposer({ composerRef, speech: { chatId, ghost: !!plain?.ghost, ghostAllowed: ghostSpeech.asrSelfHosted } });
   const [hasText, setHasText] = useState(false);
   // "How Digby answered" disclosure per assistant row (Digby Frontier).
   const [howOpen, setHowOpen] = useState<Record<string, boolean>>({});
@@ -4296,6 +4303,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     resetKey: chatId,
     replyRunning: live.running,
     latestReply: handsFreeLatestReply,
+    chatId,
     onTranscript: (text) => submitComposer(text),
     onActivate: () => { if (voice.isRecording) voice.toggleRecording(); },
   });
@@ -4853,6 +4861,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                           alwaysVisible={isLatest}
                           // CHAT-7: hands-free reads the newest reply aloud through this row.
                           autoReadToken={handsFree.autoRead?.id === m.id ? handsFree.autoRead.token : undefined}
+                          // Ghost mode: Read aloud only on a self-hosted tts seat.
+                          ghost={!!plain.ghost}
+                          ghostReadAloudAllowed={ghostSpeech.ttsSelfHosted}
                           // Retry ("ask again" — a NEW turn at the bottom) stays on
                           // older replies; the latest one offers Regenerate instead.
                           onRetry={!acts.regenerate && retryText && !live.running && !memberViewOnly ? () => void send(retryText) : undefined}
@@ -5425,13 +5436,18 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                   recorder over the dictation bridge — 00504a77 keeps the web
                   recorder off there). Digby Frontier: a 34px ghost circle on
                   the right, before Send. */}
+              {/* Ghost mode (2026-11-19): blocked → aria-disabled + the hook's
+                  onClick guard (explains, records nothing), never `disabled` —
+                  a disabled button swallows the tooltip that says why. */}
               <button type="button"
                 onClick={voice.toggleRecording}
                 disabled={voice.isTranscribing || handsFree.active}
+                aria-disabled={voice.ghostBlocked || undefined}
+                data-ghost-blocked={voice.ghostBlocked ? 'true' : undefined}
                 className={voice.isRecording
                   ? cn(COMPOSER_TOOL_BTN, 'text-destructive bg-destructive/10 dark:bg-destructive/15 animate-pulse')
-                  : COMPOSER_TOOL_BTN}
-                title={voice.isTranscribing ? 'Transcribing…' : voice.isRecording ? 'Stop recording' : 'Voice input'}
+                  : voice.ghostBlocked ? cn(COMPOSER_TOOL_BTN, 'cursor-not-allowed opacity-40') : COMPOSER_TOOL_BTN}
+                title={voice.ghostBlocked ? GHOST_MIC_TOOLTIP : voice.isTranscribing ? 'Transcribing…' : voice.isRecording ? 'Stop recording' : 'Voice input'}
                 aria-label={voice.isTranscribing ? 'Transcribing' : voice.isRecording ? 'Stop recording' : 'Voice input'}>
                 {voice.isTranscribing ? <Loader2 className="size-4 animate-spin" /> : voice.isRecording ? <MicOff className="size-[17px]" strokeWidth={1.75} /> : <Mic className="size-[17px]" strokeWidth={1.75} />}
               </button>

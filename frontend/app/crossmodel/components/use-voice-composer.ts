@@ -18,11 +18,21 @@
  *    chunks without a Whisper roundtrip. Hosts must call discardRecording()
  *    wherever a send/queue commits the draft ("hitting send turns the mic
  *    off" — 0c256c3a).
+ *
+ * Ghost mode (2026-11-19, docs/GHOST_MODE.md): in a ghost conversation the
+ * browser's recognizer is NEVER used (Web Speech streams the audio to the
+ * browser vendor — not the private endpoint), nor the desktop shell's native
+ * one. The mic records and transcribes on the instance's Speech-to-text seat
+ * only, and only when the server reports that seat is self-hosted
+ * (use-ghost-speech.ts); otherwise it is blocked (`ghostBlocked` — hosts render
+ * it aria-disabled with GHOST_MIC_TOOLTIP, and a tap only explains). Every
+ * transcription names its chat so the server re-checks the posture itself.
  */
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { toast } from 'sonner';
-import { voiceApi } from '@/lib/api/crossmodel';
+import { voiceApi, type SpeechScope } from '@/lib/api/crossmodel';
+import { GHOST_MIC_TOOLTIP } from '@/lib/ghost-mode';
 import type { ChatComposerHandle } from './ChatComposerTextarea';
 
 /** True inside the Digby desktop shell (macOS WKWebView) — main.swift injects
@@ -354,18 +364,51 @@ export async function blobToBase64(blob: Blob): Promise<string> {
 /** The ONE web transcription call: a recorded clip → POST /crossmodel/transcribe
  *  (the Speech-to-text seat — override, bundled STT, or DashScope, exactly as
  *  configured). Used by the push-to-talk MediaRecorder fallback below and by
- *  hands-free voice (CHAT-7) for each speech segment. */
-export async function transcribeRecording(blob: Blob, mimeType: string, filename = 'recording.webm'): Promise<string> {
-  return voiceApi.transcribe(await blobToBase64(blob), mimeType, filename);
+ *  hands-free voice (CHAT-7) for each speech segment. `scope` names the chat
+ *  the speech is for (ghost mode: the server refuses a hosted seat — 409). */
+export async function transcribeRecording(blob: Blob, mimeType: string, filename = 'recording.webm', scope?: SpeechScope): Promise<string> {
+  return voiceApi.transcribe(await blobToBase64(blob), mimeType, filename, scope);
+}
+
+/** True when the server refused speech for a ghost chat (409 GHOST_SPEECH_REFUSED). */
+export function isGhostSpeechRefusal(err: unknown): boolean {
+  return (err as { response?: { data?: { code?: unknown } } } | null)?.response?.data?.code === 'GHOST_SPEECH_REFUSED';
+}
+
+/** What the composer's speech is for (ghost mode, 2026-11-19). */
+export interface VoiceComposerSpeech {
+  /** The chat the dictation is for — sent with every transcription. */
+  chatId?: string | null;
+  /** The conversation is in ghost mode (or the home composer is armed for one). */
+  ghost?: boolean;
+  /** The server says the Speech-to-text seat is self-hosted (use-ghost-speech.ts). */
+  ghostAllowed?: boolean;
+}
+
+/** Pure: is the mic blocked for this conversation? A ghost conversation may
+ *  dictate only through the server's self-hosted seat — never the browser's
+ *  recognizer, and never the desktop shell, whose native recognizer is not the
+ *  private endpoint and which cannot record for the server path (00504a77). */
+export function voiceGhostBlocked(speech: VoiceComposerSpeech | undefined, inDesktopShell: boolean): boolean {
+  return !!speech?.ghost && (!speech.ghostAllowed || inDesktopShell);
 }
 
 export function useVoiceComposer({
   composerRef,
   textareaRef,
+  speech,
 }: {
   composerRef: RefObject<ChatComposerHandle | null>;
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  /** Ghost mode (2026-11-19) — see VoiceComposerSpeech. Omitted = today's behaviour. */
+  speech?: VoiceComposerSpeech;
 }) {
+  const ghost = !!speech?.ghost;
+  const ghostBlocked = voiceGhostBlocked(speech, isDigbyDesktopShell());
+  /** The live speech scope, read at call time by the recorder's async paths. */
+  const speechChatId = speech?.chatId ?? null;
+  const speechRef = useRef({ chatId: speechChatId, ghost, ghostBlocked });
+  useEffect(() => { speechRef.current = { chatId: speechChatId, ghost, ghostBlocked }; }, [speechChatId, ghost, ghostBlocked]);
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const recognitionRef = useRef<any>(null); // Web Speech API recognition instance
@@ -398,6 +441,10 @@ export function useVoiceComposer({
   }, [textareaRef]);
 
   const startRecording = useCallback(async () => {
+    // Ghost mode: a blocked mic records nothing and calls nothing (the host
+    // renders it aria-disabled; toggleRecording explains).
+    if (speechRef.current.ghostBlocked) return;
+    const ghostAtStart = speechRef.current.ghost;
     // 00504a77: never request the mic inside the desktop shell — WKWebView has
     // no SpeechRecognition, so this would fall to getUserMedia and raise the
     // macOS Microphone prompt for a feature that cannot work there yet.
@@ -412,7 +459,10 @@ export function useVoiceComposer({
     startingRef.current = true;
     const mySession = ++sessionRef.current;
     // ── Real-time transcription via Web Speech API (Chrome / Edge) ─────────
-    const SpeechRecognitionClass = (typeof window !== 'undefined')
+    // Ghost mode: NEVER — the browser's recognizer sends the audio to the
+    // browser vendor, which is not the private endpoint. A ghost chat records
+    // below and transcribes on the instance's self-hosted seat.
+    const SpeechRecognitionClass = !ghostAtStart && (typeof window !== 'undefined')
       && ((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
 
     if (SpeechRecognitionClass) {
@@ -486,7 +536,10 @@ export function useVoiceComposer({
 
         setIsTranscribing(true);
         try {
-          const text = await transcribeRecording(blob, mimeType);
+          // The chat it is for, read NOW (ghost may have turned on while
+          // recording — the stricter posture wins; the server re-checks).
+          const scope = speechRef.current;
+          const text = await transcribeRecording(blob, mimeType, undefined, { chatId: scope.chatId, ghost: ghostAtStart || scope.ghost });
           if (mySession !== sessionRef.current) return; // discarded on send (M2)
           if (text.trim()) {
             const cur = composerRef.current?.getValue() ?? '';
@@ -495,8 +548,8 @@ export function useVoiceComposer({
           } else {
             toast.error('No speech detected. Please try again.');
           }
-        } catch {
-          toast.error('Transcription failed. Please try again.');
+        } catch (err) {
+          toast.error(isGhostSpeechRefusal(err) ? GHOST_MIC_TOOLTIP : 'Transcription failed. Please try again.');
         } finally {
           setIsTranscribing(false);
         }
@@ -576,7 +629,21 @@ export function useVoiceComposer({
     setIsRecording(false);
   }, []);
 
+  // Ghost mode turned on (or became blocked) mid-session: the browser's
+  // recognizer stops listening at once, and a mic that may not run in this
+  // ghost chat stops recording — discarded, so nothing it heard is sent.
+  useEffect(() => {
+    if (!ghost) return;
+    if (recognitionRef.current || (ghostBlocked && mediaRecorderRef.current)) discardRecording();
+  }, [ghost, ghostBlocked, discardRecording]);
+
   const toggleRecording = useCallback(() => {
+    // Ghost mode: the aria-disabled mic's onClick guard — explain, never record
+    // (the tooltip says the same; a tap on touch shows no tooltip).
+    if (speechRef.current.ghostBlocked) {
+      toast.info(GHOST_MIC_TOOLTIP);
+      return;
+    }
     // Desktop shell: the native recorder owns the toggle — both taps go over
     // the bridge (start, then stop-and-insert); nothing local to stop.
     if (isDigbyDesktopShell()) {
@@ -625,5 +692,5 @@ export function useVoiceComposer({
     };
   }, []);
 
-  return { isRecording, isTranscribing, toggleRecording, discardRecording };
+  return { isRecording, isTranscribing, toggleRecording, discardRecording, ghostBlocked };
 }

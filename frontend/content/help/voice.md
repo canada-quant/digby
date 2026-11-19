@@ -15,6 +15,14 @@ speech recognition). In other browsers the recording is transcribed by your
 Digby instance's speech-to-text when you press the mic again. In the Mac app
 the mic uses the app's own recorder (**⇧⌘Space**, Voice → Push to Talk).
 
+In a ghost-mode chat the mic is greyed out (hover it for the reason), because
+your voice would leave the admin's private endpoint. The exception is an
+instance whose speech-to-text is self-hosted: there the mic works in ghost
+chats, never uses the browser's own recognition (it records, and the
+recording is transcribed when you press the mic again), and never falls back
+to a hosted service. In the Mac app the mic is off in ghost chats. See
+[Ghost mode](GHOST_MODE.md).
+
 ## Read aloud
 
 Every answer has a **speaker** button under it. Press it to hear the answer;
@@ -22,6 +30,10 @@ press it again to stop. Audio starts after the first sentence is ready, and
 the rest is prepared while it plays. Read aloud uses your instance's
 text-to-speech. A self-hosted instance with no text-to-speech model has no
 read aloud.
+
+In a ghost-mode chat Read aloud is greyed out (hover it for the reason),
+unless the instance's text-to-speech is self-hosted. Then it works there,
+with no fallback to a hosted service. See [Ghost mode](GHOST_MODE.md).
 
 ## Hands-free voice
 

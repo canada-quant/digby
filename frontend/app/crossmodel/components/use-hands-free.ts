@@ -262,6 +262,8 @@ export function recordingFilename(mimeType: string): string {
 interface HandsFreeSink {
   snap(next: HandsFreeSnapshot, notice?: HandsFreeNotice): void;
   transcript(text: string): void;
+  /** The owning composer's chat id (null on the home screen before the chat exists). */
+  chatId(): string | null;
 }
 
 /**
@@ -283,7 +285,7 @@ function newHandsFreeSession(sink: HandsFreeSink): HandsFreeSession {
     {
       openMic: openHandsFreeMic,
       createRecorder: createSegmentRecorder,
-      transcribe: (seg) => transcribeRecording(seg.blob, seg.mimeType, recordingFilename(seg.mimeType)),
+      transcribe: (seg) => transcribeRecording(seg.blob, seg.mimeType, recordingFilename(seg.mimeType), { chatId: holder.session?.sink.chatId() ?? null }),
       onTranscript: (text) => holder.session?.sink.transcript(text),
       getPlaybackPhase: getReadAloudPhase,
       stopPlayback: () => { stopReadAloud(); },
@@ -364,6 +366,9 @@ export interface UseHandsFreeOptions {
   onTranscript: (text: string) => void;
   /** Called as hands-free turns on (e.g. end a push-to-talk recording). */
   onActivate?: () => void;
+  /** The chat the speech is for — sent with every transcription so the server
+   *  can apply that chat's ghost posture itself (2026-11-19). */
+  chatId?: string | null;
 }
 
 export interface HandsFreeApi {
@@ -472,6 +477,10 @@ export function useHandsFree(opts: UseHandsFreeOptions): HandsFreeApi {
       if (heldRef.current) heldRef.current.push(text);
       else optsRef.current.onTranscript(text);
     },
+    // The CURRENT owner's chat — sent with every transcription so the server
+    // applies that chat's ghost posture itself (an adopted session reports the
+    // chat it was handed to, never the home composer's null).
+    chatId: () => optsRef.current.chatId ?? null,
   }));
   // The session this hook owns: the adopted one, or its own. handOff swaps in
   // a fresh one (the old one belongs to the chat it was handed to).

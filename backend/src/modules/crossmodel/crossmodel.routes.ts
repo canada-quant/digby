@@ -48,17 +48,27 @@ router.use('/mcp-servers', userMcpRoutes);
 
 // ── Voice: Transcription & TTS ────────────────────────────────────────────
 
+// Ghost mode (2026-11-19, docs/GHOST_MODE.md): every speech route takes an
+// optional `chatId` — the chat the speech is for. Read access is checked like
+// the chat routes (a stranger's id is the same 404 as a missing one). When that
+// chat is in ghost mode (read from its row, never from the client), or the body
+// says `ghost: true` (tighten-only: a ghost chat not created yet), the seat must
+// be a self-hosted endpoint and runs with no fallback; otherwise
+// 409 { error, code: 'GHOST_SPEECH_REFUSED' }. Without either, nothing changes.
+
 /**
  * POST /api/crossmodel/transcribe
  * Transcribe audio on the Speech-to-text seat (speech.ts — DashScope qwen3-asr-flash by default).
- * Body: { audio: base64String, mimeType?: string, filename?: string }
+ * Body: { audio: base64String, mimeType?: string, filename?: string, chatId?: string, ghost?: boolean }
+ * 404 chatId not readable · 409 { code: 'GHOST_SPEECH_REFUSED' } ghost chat on a hosted seat.
  */
 router.post('/transcribe', controller.transcribeAudio);
 
 /**
  * POST /api/crossmodel/tts
  * Text-to-speech on the Text-to-speech seat (speech.ts — DashScope qwen3-tts-flash by default).
- * Body: { text: string, voice?: string }
+ * Body: { text: string, voice?: string, chatId?: string, ghost?: boolean }
+ * 404 chatId not readable · 409 { code: 'GHOST_SPEECH_REFUSED' } ghost chat on a hosted seat.
  */
 router.post('/tts', controller.textToSpeech);
 
@@ -69,9 +79,18 @@ router.post('/tts', controller.textToSpeech);
  * concurrency), so playback starts after the FIRST chunk instead of after the
  * whole answer. Lines: {"type":"chunk"|"done"|"error"|"ping", …} — the client
  * concatenates/plays by `index`. Keepalive pings every 20 s ride nginx's idle
- * timer. Body: { text: string, voice?: string }
+ * timer. Body: { text: string, voice?: string, chatId?: string, ghost?: boolean }
+ * 404 chatId not readable · 409 { code: 'GHOST_SPEECH_REFUSED' } (ghost chat on a
+ * hosted seat) — both answered as JSON before the stream starts.
  */
 router.post('/tts/stream', controller.textToSpeechStream);
+
+/**
+ * GET /api/crossmodel/speech/ghost-status
+ * Whether voice input and Read aloud can work in a ghost chat here: { asrSelfHosted, ttsSelfHosted }.
+ * True = that seat runs on a self-hosted endpoint, so POST /transcribe (asr) or /tts and /tts/stream (tts) accept a ghost chat's speech.
+ */
+router.get('/speech/ghost-status', controller.ghostSpeechStatus);
 
 // ── Images ────────────────────────────────────────────────────────────────
 

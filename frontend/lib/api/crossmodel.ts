@@ -1619,21 +1619,56 @@ export const videosApi = {
 
 // ── Voice API (transcription + TTS) ──────────────────────────────────────────
 
+/** Which conversation a speech request is for (ghost mode, 2026-11-19). The
+ *  server reads the chat's ghost posture from its row (never from the client)
+ *  and refuses ghost speech on a hosted seat with 409 GHOST_SPEECH_REFUSED.
+ *  `ghost: true` with no chat id (the home composer armed for a ghost chat that
+ *  does not exist yet) can only tighten that posture. */
+export interface SpeechScope {
+  chatId?: string | null;
+  ghost?: boolean;
+}
+
+/** The body fields a SpeechScope adds — nothing at all when it says nothing. */
+export function speechScopeBody(scope?: SpeechScope): { chatId?: string; ghost?: true } {
+  return {
+    ...(scope?.chatId ? { chatId: scope.chatId } : {}),
+    ...(scope?.ghost ? { ghost: true as const } : {}),
+  };
+}
+
+/** GET /speech/ghost-status: may the mic / Read aloud run in a ghost chat here
+ *  (true = that speech seat is a self-hosted endpoint)? */
+export interface GhostSpeechStatus {
+  asrSelfHosted: boolean;
+  ttsSelfHosted: boolean;
+}
+
 export const voiceApi = {
   /**
-   * Transcribe audio using OpenAI Whisper.
+   * Transcribe audio on the instance's Speech-to-text seat.
    * @param audio  base64-encoded audio data
    * @param mimeType  MIME type of the audio (e.g. 'audio/webm')
-   * @param filename  optional filename hint for Whisper
+   * @param filename  optional filename hint
+   * @param scope  the chat the speech is for (ghost mode — see SpeechScope)
    * @returns the transcribed text
    */
-  transcribe: async (audio: string, mimeType: string, filename?: string): Promise<string> => {
+  transcribe: async (audio: string, mimeType: string, filename?: string, scope?: SpeechScope): Promise<string> => {
     const response = await apiClient.post('/crossmodel/transcribe', {
       audio,
       mimeType,
       filename: filename || 'recording.webm',
+      ...speechScopeBody(scope),
     });
     return response.data.text || '';
+  },
+
+  /** Ghost mode (2026-11-19): whether the speech seats are self-hosted, i.e.
+   *  whether the mic and Read aloud can run in a ghost chat. Booleans only. */
+  ghostSpeechStatus: async (): Promise<GhostSpeechStatus> => {
+    const response = await apiClient.get('/crossmodel/speech/ghost-status');
+    const d = response.data?.data;
+    return { asrSelfHosted: d?.asrSelfHosted === true, ttsSelfHosted: d?.ttsSelfHosted === true };
   },
 
   /**
@@ -1668,6 +1703,9 @@ export const voiceApi = {
    *                 concatenated by `index`, text order)
    * @param signal   aborts the stream (the stop button) — rejects with the
    *                 AbortError once in flight
+   * @param scope    the chat the answer belongs to (ghost mode — a ghost
+   *                 chat on a hosted seat answers 409, surfaced as `error`
+   *                 with `code: 'GHOST_SPEECH_REFUSED'`)
    * @returns the terminal "done" line (delivered/model/voice) or, when the
    *          stream ended mid-answer, the "error" line
    */
@@ -1676,7 +1714,8 @@ export const voiceApi = {
     voice: string | undefined,
     onChunk: (chunk: { index: number; total: number; mimeType: string; audio: string }) => void,
     signal?: AbortSignal,
-  ): Promise<{ delivered: number; model: string; voice: string; mimeType: string } | { error: string; partial?: boolean }> => {
+    scope?: SpeechScope,
+  ): Promise<{ delivered: number; model: string; voice: string; mimeType: string } | { error: string; partial?: boolean; code?: string }> => {
     const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api';
     const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
     // ONE internal controller both the caller's abort and the idle timer fire —
@@ -1703,14 +1742,15 @@ export const voiceApi = {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ text, voice }),
+        body: JSON.stringify({ text, voice, ...speechScopeBody(scope) }),
         signal: controller.signal,
       });
       if (!res.ok || !res.body) {
-        // e.g. 400 empty text / 401 — a real terminal failure, not a stall.
+        // e.g. 400 empty text / 401 / 409 ghost refusal — a real terminal failure, not a stall.
         let message = `TTS stream failed (HTTP ${res.status})`;
-        try { const j = await res.json(); if (j?.error) message = j.error; } catch { /* not JSON */ }
-        return { error: message };
+        let code: string | undefined;
+        try { const j = await res.json(); if (j?.error) message = j.error; if (typeof j?.code === 'string') code = j.code; } catch { /* not JSON */ }
+        return code ? { error: message, code } : { error: message };
       }
       const reader = res.body.getReader();
       const decoder = new TextDecoder();

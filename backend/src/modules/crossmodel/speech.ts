@@ -27,10 +27,21 @@
  *      long answers are split at sentence boundaries into ≤600-character
  *      requests (the documented limit — 1200 chars produced garbled, repeated
  *      audio in the 2026-09-22 live test) and the WAV chunks are concatenated.
+ *
+ * GHOST MODE (2026-11-19, docs/GHOST_MODE.md): speech for a ghost chat must
+ * never leave the instance's own infrastructure. A ghost request (`ghost:
+ * true`) runs on the seat's FIRST leg only — the one that serves when nothing
+ * fails — and only when that leg is self-hosted (isSelfHostedModelHost: its
+ * host is not a hosted model API, or SOVEREIGN_EGRESS_ALLOW_HOSTS lists it).
+ * A hosted (or missing) first leg throws GhostSpeechRefusedError before any
+ * request is made, and a failing self-hosted leg surfaces its error: the
+ * fallback chain is skipped entirely, so no ghost speech ever reaches a hosted
+ * provider. A non-ghost request behaves exactly as before.
  */
 
 import axios from 'axios';
 import logger from '../../utils/logger';
+import { isSelfHostedModelHost } from '../../config/model-profile';
 
 const DASHSCOPE_MULTIMODAL_URL = 'https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';
 /** OpenAI-compatible chat route — qwen3-asr-flash takes `input_audio` parts here (verified live 2026-09-22). */
@@ -77,6 +88,71 @@ async function resolveNonChatRole(role: 'asr' | 'tts', pathSuffix: string): Prom
   } catch (err: any) {
     logger.warn(`speech: ${role} role config unreadable (${err?.message || err}) — using the built-in chain`);
     return null;
+  }
+}
+
+// ── Ghost posture (which leg a ghost request may run on) ─────────────────────
+
+export type SpeechKind = 'asr' | 'tts';
+/** The leg a speech seat runs FIRST: its model-role override, the self-hosted
+ *  STT service (asr only), the built-in DashScope model, or nothing at all. */
+export type SpeechLeg = 'override' | 'stt_service' | 'dashscope' | 'none';
+
+export interface SpeechSeatPosture {
+  kind: SpeechKind;
+  leg: SpeechLeg;
+  /** True when the first leg's host is a self-hosted endpoint — the only case a ghost request may run. */
+  selfHosted: boolean;
+}
+
+function urlHost(url: string): string {
+  try { return new URL(url).hostname; } catch { return ''; }
+}
+
+/** Pure: the first leg of the asr chain transcribeAudio would run, and whether it is self-hosted. */
+function asrSeatPosture(override: NonChatTarget | null, sttBaseUrl: string, dashscopeKey: string): SpeechSeatPosture {
+  if (override) return { kind: 'asr', leg: 'override', selfHosted: isSelfHostedModelHost(urlHost(override.url)) };
+  if (sttBaseUrl) return { kind: 'asr', leg: 'stt_service', selfHosted: isSelfHostedModelHost(urlHost(sttBaseUrl)) };
+  if (dashscopeKey) return { kind: 'asr', leg: 'dashscope', selfHosted: isSelfHostedModelHost(urlHost(DASHSCOPE_COMPAT_CHAT_URL)) };
+  return { kind: 'asr', leg: 'none', selfHosted: false };
+}
+
+/** Pure: the first leg of the tts chain synthesizeSpeechProgressively would run, and whether it is self-hosted. */
+function ttsSeatPosture(override: NonChatTarget | null, dashscopeKey: string): SpeechSeatPosture {
+  if (override) return { kind: 'tts', leg: 'override', selfHosted: isSelfHostedModelHost(urlHost(override.url)) };
+  if (dashscopeKey) return { kind: 'tts', leg: 'dashscope', selfHosted: isSelfHostedModelHost(urlHost(DASHSCOPE_MULTIMODAL_URL)) };
+  return { kind: 'tts', leg: 'none', selfHosted: false };
+}
+
+function sttBaseUrlFromEnv(): string {
+  return (process.env.STT_BASE_URL || '').trim().replace(/\/+$/, '');
+}
+
+/**
+ * Where a GHOST speech request would run on this instance right now (the
+ * status GET and the /tts/stream pre-check — the stream must answer 409 before
+ * it commits to NDJSON headers). Never throws (resolveNonChatRole is
+ * fail-open; an unreadable seat reads as the built-in chain).
+ */
+export async function ghostSpeechPosture(kind: SpeechKind): Promise<SpeechSeatPosture> {
+  const dashscopeKey = (process.env.DASHSCOPE_API_KEY || '').trim();
+  if (kind === 'asr') {
+    return asrSeatPosture(await resolveNonChatRole('asr', '/audio/transcriptions'), sttBaseUrlFromEnv(), dashscopeKey);
+  }
+  return ttsSeatPosture(await resolveNonChatRole('tts', '/audio/speech'), dashscopeKey);
+}
+
+export const GHOST_SPEECH_REFUSED_CODE = 'GHOST_SPEECH_REFUSED';
+
+/** A ghost request whose seat is not a self-hosted endpoint (or has no leg at all). Maps to 409. */
+export class GhostSpeechRefusedError extends Error {
+  readonly code = GHOST_SPEECH_REFUSED_CODE;
+  constructor(readonly kind: SpeechKind) {
+    super(
+      `Speech in a ghost chat would leave the private endpoint: the ${kind === 'asr' ? 'Speech-to-text (ASR)' : 'Text-to-speech'} seat ` +
+        'is not a self-hosted endpoint on this instance. An admin can assign a self-hosted model to it (Account → Admin → Endpoints → Model roles).',
+    );
+    this.name = 'GhostSpeechRefusedError';
   }
 }
 
@@ -153,14 +229,21 @@ export function builtInAsrChain(): string[] {
 export interface TranscribeOpts {
   /** Probe-only: run the DashScope leg alone (no override, no self-hosted STT). */
   onlyDashScope?: boolean;
+  /** Ghost chat: the first leg only, and only when it is self-hosted — no fallback (GhostSpeechRefusedError otherwise). */
+  ghost?: boolean;
 }
 
 export async function transcribeAudio(audioBuffer: Buffer, filename: string, mimeType: string, opts?: TranscribeOpts): Promise<string> {
-  const sttBaseUrl = opts?.onlyDashScope ? '' : (process.env.STT_BASE_URL || '').trim().replace(/\/+$/, '');
+  const sttBaseUrl = opts?.onlyDashScope ? '' : sttBaseUrlFromEnv();
   const dashscopeKey = (process.env.DASHSCOPE_API_KEY || '').trim();
   const hasBuiltInLeg = !!sttBaseUrl || !!dashscopeKey;
+  // Ghost: no fallback at all — the first leg answers or its error surfaces.
+  const noFallback = !!opts?.ghost;
 
   const override = opts?.onlyDashScope ? null : await resolveNonChatRole('asr', '/audio/transcriptions');
+  // Ghost gate: decided on the SAME resolution the legs below run on, before
+  // any audio leaves the process.
+  if (opts?.ghost && !asrSeatPosture(override, sttBaseUrl, dashscopeKey).selfHosted) throw new GhostSpeechRefusedError('asr');
   if (override) {
     try {
       return await postTranscription(override.url, {
@@ -171,7 +254,7 @@ export async function transcribeAudio(audioBuffer: Buffer, filename: string, mim
         timeoutMs: 600_000,
       }, audioBuffer, filename, mimeType);
     } catch (err: any) {
-      if (!hasBuiltInLeg) throw err;
+      if (noFallback || !hasBuiltInLeg) throw err;
       logger.warn(`transcribeAudio: asr role override "${override.spec}" failed (${err?.message || err}) — falling back to the built-in STT chain`);
     }
   }
@@ -184,7 +267,7 @@ export async function transcribeAudio(audioBuffer: Buffer, filename: string, mim
         timeoutMs: 600_000,
       }, audioBuffer, filename, mimeType);
     } catch (err: any) {
-      if (!dashscopeKey) throw err;
+      if (noFallback || !dashscopeKey) throw err;
       logger.warn(`transcribeAudio: STT service at ${sttBaseUrl} failed (${err?.message || err}) — falling back to DashScope ${DASHSCOPE_ASR_MODEL} (≤5 min of audio)`);
     }
   }
@@ -303,12 +386,14 @@ const TTS_CHUNK_CONCURRENCY = 4;
 export async function synthesizeSpeechProgressively(
   text: string,
   voice: string | undefined,
-  opts: { dashscopeKey: string },
+  opts: { dashscopeKey: string; /** Ghost chat: the first leg only, self-hosted only, no fallback. */ ghost?: boolean },
   onChunk: (part: { index: number; audio: Buffer; mimeType: string }, total: number) => Promise<void> | void,
 ): Promise<{ delivered: number; model: string; voice: string; mimeType: string }> {
   const input = text.slice(0, 4096);
   const override = await resolveNonChatRole('tts', '/audio/speech');
   const dashscopeKey = (opts.dashscopeKey || '').trim();
+  // Ghost gate on the SAME resolution the legs below run on (see the header).
+  if (opts.ghost && !ttsSeatPosture(override, dashscopeKey).selfHosted) throw new GhostSpeechRefusedError('tts');
   if (override) {
     try {
       const response = await axios.post(override.url, {
@@ -326,7 +411,7 @@ export async function synthesizeSpeechProgressively(
       await onChunk({ index: 0, audio, mimeType: ct.startsWith('audio/') ? ct : 'audio/mpeg' }, 1); // one piece — the client plays it alone
       return { delivered: 1, model: override.model, voice: (voice || '').trim() || 'alloy', mimeType: ct.startsWith('audio/') ? ct : 'audio/mpeg' };
     } catch (err: any) {
-      if (!dashscopeKey) throw err;
+      if (opts.ghost || !dashscopeKey) throw err;
       logger.warn(`textToSpeech: tts role override "${override.spec}" failed (${err?.message || err}) — falling back to DashScope ${DASHSCOPE_TTS_MODEL}`);
     }
   }
@@ -372,12 +457,12 @@ export async function synthesizeSpeechProgressively(
   return { delivered: chunks.length, model: DASHSCOPE_TTS_MODEL, voice: dsVoice, mimeType: 'audio/wav' };
 }
 
-export async function textToSpeech(text: string, voice?: string): Promise<SpeechAudio> {
+export async function textToSpeech(text: string, voice?: string, opts?: { ghost?: boolean }): Promise<SpeechAudio> {
   const parts: (Buffer | undefined)[] = [];
   const { model, voice: usedVoice, mimeType } = await synthesizeSpeechProgressively(
     text,
     voice,
-    { dashscopeKey: process.env.DASHSCOPE_API_KEY || '' },
+    { dashscopeKey: process.env.DASHSCOPE_API_KEY || '', ...(opts?.ghost ? { ghost: true } : {}) },
     (part) => { parts[part.index] = part.audio; },
   );
   const filled = parts.filter((p): p is Buffer => !!p);

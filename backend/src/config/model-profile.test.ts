@@ -13,6 +13,7 @@ import {
   HOSTED_VENDOR_KEY_ENVS,
   installSovereignEgressGuard,
   isHostedModelHost,
+  isSelfHostedModelHost,
   modelProfile,
   SovereignEgressRefusedError,
 } from './model-profile';
@@ -110,6 +111,24 @@ describe('assertEgressAllowed', () => {
       expect(err.host).toBe('api.deepseek.com');
       expect(err.message).toContain('SOVEREIGN_EGRESS_ALLOW_HOSTS');
     }
+  });
+});
+
+describe('isSelfHostedModelHost (ghost-mode speech)', () => {
+  it('a host that is not a hosted model API is self-hosted, on every profile', () => {
+    expect(isSelfHostedModelHost('stt.internal:8000', {})).toBe(true);
+    expect(isSelfHostedModelHost('10.0.0.5', { MODEL_PROFILE: 'sovereign' })).toBe(true);
+  });
+
+  it('a hosted model API is not, unless SOVEREIGN_EGRESS_ALLOW_HOSTS lists it (the guard\'s exception)', () => {
+    expect(isSelfHostedModelHost('dashscope-intl.aliyuncs.com', {})).toBe(false);
+    expect(isSelfHostedModelHost('api.openai.com', { SOVEREIGN_EGRESS_ALLOW_HOSTS: 'other.example' })).toBe(false);
+    expect(isSelfHostedModelHost('API.OpenAI.com:443', { SOVEREIGN_EGRESS_ALLOW_HOSTS: ' api.openai.com ' })).toBe(true);
+  });
+
+  it('an empty host is never self-hosted (fail closed)', () => {
+    expect(isSelfHostedModelHost('', {})).toBe(false);
+    expect(isSelfHostedModelHost('  ', {})).toBe(false);
   });
 });
 

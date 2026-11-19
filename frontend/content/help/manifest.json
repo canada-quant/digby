@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T20:07:44.811Z",
+  "generatedAt": "2026-11-19T20:21:40.280Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1088,6 +1088,11 @@
           "depth": 2,
           "text": "What it does and does not do",
           "id": "what-it-does-and-does-not-do"
+        },
+        {
+          "depth": 2,
+          "text": "Voice in a ghost conversation",
+          "id": "voice-in-a-ghost-conversation"
         }
       ]
     }

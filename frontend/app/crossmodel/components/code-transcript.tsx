@@ -7,7 +7,7 @@
  * plan checklists, diff coloring, and the ordered parts renderer.
  */
 
-import { createContext, memo, useContext, useEffect, useState } from 'react';
+import { createContext, memo, useContext, useEffect, useRef, useState } from 'react';
 import { displayModelName, SEAT_LABELS } from '../model-display';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
@@ -28,6 +28,7 @@ import { TaskCard } from './TaskCard';
 import { taskOfPart } from '@/lib/task-card';
 import { groupToolActivityItems, pairToolActions, toolActivityLabel, type ToolActivityItem } from '@/lib/tool-activity-grouping';
 import { formatMessageTime } from '@/lib/format-message-time';
+import { GHOST_READ_ALOUD_TOOLTIP } from '@/lib/ghost-mode';
 import { googleApi, voiceApi, feedbackApi, filesApi, type GoogleAccount, type FeedbackReason } from '@/lib/api/crossmodel';
 import type { TextSizeClasses } from '@/lib/preferences';
 import { Button } from '@/components/ui/button';
@@ -2178,9 +2179,16 @@ let stopPlainReadAloud: (() => void) | null = null;
  * live here. Used by the unified plain transcript; page.tsx can adopt it in a
  * later pass (its own copy is untouched for now).
  */
-export function PlainMessageActions({ content, chatId, modelSet, messageId, isKid, timeLabel, alwaysVisible, onRetry, onRegenerate, onBranch, trailing, autoReadToken }: {
+export function PlainMessageActions({ content, chatId, modelSet, messageId, isKid, timeLabel, alwaysVisible, onRetry, onRegenerate, onBranch, trailing, autoReadToken, ghost, ghostReadAloudAllowed }: {
   content: string;
   chatId: string;
+  /** Ghost mode (2026-11-19, docs/GHOST_MODE.md): the conversation is in ghost
+      mode. Read aloud is then aria-disabled with GHOST_READ_ALOUD_TOOLTIP and
+      makes no speech call — unless `ghostReadAloudAllowed` (the server says the
+      Text-to-speech seat is self-hosted, use-ghost-speech.ts). Either way the
+      request names its chat, so the server re-checks the posture itself. */
+  ghost?: boolean;
+  ghostReadAloudAllowed?: boolean;
   modelSet?: string;
   /** Digby Frontier (2026-10-06): the LATEST answer's row is always visible;
       older rows stay hover/focus-revealed on pointer devices. */
@@ -2220,6 +2228,10 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
   const [fbSubmitting, setFbSubmitting] = useState(false);
   const [fbSubmitted, setFbSubmitted] = useState(false);
   const [thumbsUp, setThumbsUp] = useState(false);
+  /** Ghost mode: Read aloud may not run here (the onClick guard + aria-disabled). */
+  const readAloudBlocked = !!ghost && !ghostReadAloudAllowed;
+  /** Was the conversation ghost when the current reading started? */
+  const readStartedGhostRef = useRef(false);
 
   const handleCopy = () => {
     navigator.clipboard.writeText(content).then(() => {
@@ -2263,6 +2275,10 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
    */
   const handleReadAloudProgressive = async () => {
     if (speaking) { stopPlainReadAloud?.(); return; }
+    // Ghost mode: the aria-disabled button's guard — explain, send nothing
+    // (a tap on touch shows no tooltip).
+    if (readAloudBlocked) { toast.info(GHOST_READ_ALOUD_TOOLTIP); return; }
+    readStartedGhostRef.current = !!ghost;
     stopPlainReadAloud?.();
     setTtsLoading(true);
     // Strip markdown for cleaner TTS audio (same regex chain as the legacy
@@ -2342,11 +2358,14 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
           // A gap chunk (not the awaited one): stays in the map.
         },
         abort.signal,
+        // The chat this answer belongs to: the server applies its ghost posture.
+        { chatId: chatId || null, ghost: !!ghost },
       );
       if ('error' in outcome) {
         streamDone = true;
         const played = playedFirst;
         stopAll();
+        if ('code' in outcome && outcome.code === 'GHOST_SPEECH_REFUSED') { toast.error(GHOST_READ_ALOUD_TOOLTIP); return; }
         toast.error(played
           ? 'Read aloud stopped early — the speech service dropped part of the answer.'
           : 'Text-to-speech failed. Please try again.');
@@ -2382,9 +2401,17 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
   // that is already playing off).
   useEffect(() => {
     if (autoReadToken === undefined || !claimAutoRead(autoReadToken)) return;
-    if (!speaking) void handleReadAloudProgressive();
+    if (!speaking && !readAloudBlocked) void handleReadAloudProgressive();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoReadToken]);
+
+  // Ghost mode turned on while this row was reading: stop at once — that
+  // request was made for a normal chat (the server may fall back to a hosted
+  // voice for it), and the rest of the answer must not keep synthesizing.
+  useEffect(() => {
+    if (!(speaking || ttsLoading)) return;
+    if (readAloudBlocked || (ghost && !readStartedGhostRef.current)) stopPlainReadAloud?.();
+  }, [ghost, readAloudBlocked, speaking, ttsLoading]);
 
   const handleFeedbackSubmit = async () => {
     if (fbSubmitting) return;
@@ -2489,9 +2516,13 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
         )}
         <button
           onClick={() => void handleReadAloudProgressive()}
-          className={cn(iconBtn, speaking && 'text-ink')}
+          className={cn(iconBtn, speaking && 'text-ink', readAloudBlocked && 'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-ink-3')}
           aria-label={speaking ? 'Stop reading' : 'Read aloud'}
-          title={speaking ? 'Stop reading' : 'Read aloud'}
+          // Ghost mode: aria-disabled + the handler's guard, NOT `disabled` — a
+          // disabled button swallows its tooltip, the only place the reason lives.
+          aria-disabled={readAloudBlocked || undefined}
+          data-ghost-blocked={readAloudBlocked ? 'true' : undefined}
+          title={readAloudBlocked ? GHOST_READ_ALOUD_TOOLTIP : speaking ? 'Stop reading' : 'Read aloud'}
         >
           {ttsLoading
             ? <><Loader2 className={cn(ICON, 'animate-spin')} /><span className="sr-only">Read aloud</span></>

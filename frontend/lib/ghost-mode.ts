@@ -25,6 +25,16 @@ export const GHOST_MODE_TOOLTIP =
 /** Shorter rail/header indicator text (shown only while ghost is ON). */
 export const GHOST_MODE_ACTIVE_LABEL = 'Ghost mode on';
 
+/** Speech in a ghost conversation (2026-11-19): the mic and Read aloud send
+ *  audio / text to the instance's speech seats (or, for the mic in Chrome and
+ *  Edge, to the browser vendor). Unless the server says those seats are
+ *  self-hosted (GET /speech/ghost-status), both are off in a ghost chat and
+ *  say why — the tooltip of an aria-disabled button. Keep in sync with
+ *  docs/GHOST_MODE.md. */
+export const GHOST_SPEECH_REASON = 'speech in a ghost chat would leave the private endpoint';
+export const GHOST_MIC_TOOLTIP = `Voice input is off in ghost mode: ${GHOST_SPEECH_REASON}.`;
+export const GHOST_READ_ALOUD_TOOLTIP = `Read aloud is off in ghost mode: ${GHOST_SPEECH_REASON}.`;
+
 const GUEST_GHOST_PREFIX = 'digbyGuestGhost.v1:';
 
 const keyOf = (sessionId: string): string => GUEST_GHOST_PREFIX + sessionId;

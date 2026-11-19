@@ -126,6 +126,7 @@ import { selectLiveChatConfirmations, selectLiveChatOwnerQuestions } from '@/lib
 import FloatingChrome, { type CodingChrome } from './components/FloatingChrome';
 import { codingApi } from '@/lib/api/coding';
 import { useVoiceComposer } from './components/use-voice-composer';
+import { useGhostSpeech } from './components/use-ghost-speech';
 import { buildPlainDepthConfig, fetchPlainRunActive } from './plain-session';
 import GuestSidebar from './components/GuestSidebar';
 import {
@@ -137,7 +138,7 @@ import {
   retitleGuestSession,
   type GuestSessionRecord,
 } from './guest-sessions';
-import { getGuestGhost, setGuestGhost, clearGuestGhost } from '@/lib/ghost-mode';
+import { getGuestGhost, setGuestGhost, clearGuestGhost, GHOST_MIC_TOOLTIP } from '@/lib/ghost-mode';
 import { ghostToggleTarget, ghostEligibleChatId, createChatWithGhost, flipChatGhost, withGhostFacts, holdPendingGhostFlips, ghostComposerToggleDisabled, type GhostToggleInput, type PendingGhostFlip } from '@/lib/ghost-composer';
 import GhostComposerToggle from './components/GhostComposerToggle';
 import { HomeHandsFreeToggle, type HomeHandsFreeHandle } from './components/HandsFreeToggle';
@@ -1191,7 +1192,12 @@ export default function CrossModelPage() {
   // Voice input (0c256c3a): the shared hook owns the mic lifecycle — every
   // send/queue/commit path below calls discardRecording() so the just-sent
   // text is never re-injected into the cleared composer.
-  const { isRecording, isTranscribing, toggleRecording: handleMicClick, discardRecording } = useVoiceComposer({ composerRef, textareaRef });
+  // Ghost mode (2026-11-19): with the home toggle ARMED, the first message
+  // belongs to a ghost chat — the mic dictates only on a self-hosted
+  // Speech-to-text seat (asked of the server; ghost:true rides the request
+  // because the chat does not exist yet), never the browser's recognizer.
+  const homeGhostSpeech = useGhostSpeech(newChatGhost, !!user);
+  const { isRecording, isTranscribing, toggleRecording: handleMicClick, discardRecording, ghostBlocked: micGhostBlocked } = useVoiceComposer({ composerRef, textareaRef, speech: { ghost: newChatGhost, ghostAllowed: homeGhostSpeech.asrSelfHosted } });
   // Live draft-length tracking for the near-limit counter (ticket 4b7a32b1)
   // WITHOUT re-rendering the page on every keystroke: a native input listener
   // only produces a state CHANGE inside the warning zone (or when leaving it —
@@ -5046,10 +5052,15 @@ export default function CrossModelPage() {
                     className={cn(
                       COMPOSER_TOOL_BTN,
                       isRecording && 'text-destructive bg-destructive/10 dark:bg-destructive/15 animate-pulse',
+                      micGhostBlocked && 'cursor-not-allowed opacity-40',
                     )}
                     onClick={handleMicClick}
                     disabled={isTranscribing || homeHandsFreeActive}
-                    title={isTranscribing ? 'Transcribing…' : isRecording ? 'Stop recording' : 'Voice input'}
+                    // Ghost armed (2026-11-19): aria-disabled + the hook's onClick
+                    // guard, never `disabled` (the tooltip is the reason).
+                    aria-disabled={micGhostBlocked || undefined}
+                    data-ghost-blocked={micGhostBlocked ? 'true' : undefined}
+                    title={micGhostBlocked ? GHOST_MIC_TOOLTIP : isTranscribing ? 'Transcribing…' : isRecording ? 'Stop recording' : 'Voice input'}
                     aria-label={isTranscribing ? 'Transcribing' : isRecording ? 'Stop recording' : 'Voice input'}
                   >
                     {isTranscribing

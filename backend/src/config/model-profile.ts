@@ -155,6 +155,20 @@ export function isHostedModelHost(host: string): boolean {
   return HOSTED_MODEL_HOST_PATTERNS.some(re => re.test(h));
 }
 
+/**
+ * True when a request to `host` stays on infrastructure the operator runs, by
+ * the egress guard's own rule: the host is not a hosted model API
+ * (isHostedModelHost), or the operator allowed it explicitly with
+ * SOVEREIGN_EGRESS_ALLOW_HOSTS (the guard's one exception). Unlike the guard
+ * this answer does not depend on MODEL_PROFILE — ghost-mode speech (speech.ts)
+ * asks it on every profile. An empty or unparsable host is never self-hosted.
+ */
+export function isSelfHostedModelHost(host: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const h = normalizeHost(host);
+  if (!h) return false;
+  return !isHostedModelHost(h) || sovereignAllowedHosts(env).has(h);
+}
+
 export class SovereignEgressRefusedError extends Error {
   readonly code = 'SOVEREIGN_EGRESS_REFUSED';
   constructor(readonly host: string) {

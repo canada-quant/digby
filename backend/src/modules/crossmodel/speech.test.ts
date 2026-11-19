@@ -35,7 +35,7 @@ jest.mock('./model-endpoints/model-endpoints.service', () => ({
 
 import axios from 'axios';
 import logger from '../../utils/logger';
-import { transcribeAudio, textToSpeech, synthesizeSpeechProgressively, splitForSpeech, concatWav, dashScopeVoice, sttConfigured, DASHSCOPE_ASR_MODEL, DASHSCOPE_TTS_MODEL } from './speech';
+import { transcribeAudio, textToSpeech, synthesizeSpeechProgressively, splitForSpeech, concatWav, dashScopeVoice, sttConfigured, ghostSpeechPosture, GhostSpeechRefusedError, DASHSCOPE_ASR_MODEL, DASHSCOPE_TTS_MODEL } from './speech';
 
 const mockedPost = axios.post as jest.Mock;
 const mockedGet = axios.get as jest.Mock;
@@ -67,7 +67,7 @@ function wav(samples: number, fill = 0): Buffer {
   return buf;
 }
 
-const ENV_KEYS = ['STT_BASE_URL', 'STT_MODEL', 'STT_API_KEY', 'DASHSCOPE_API_KEY'] as const;
+const ENV_KEYS = ['STT_BASE_URL', 'STT_MODEL', 'STT_API_KEY', 'DASHSCOPE_API_KEY', 'SOVEREIGN_EGRESS_ALLOW_HOSTS'] as const;
 let saved: Record<string, string | undefined> = {};
 function setEnv(env: Record<string, string | undefined>) {
   for (const k of ENV_KEYS) { if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; }
@@ -346,5 +346,111 @@ describe('pure helpers', () => {
     expect(dashScopeVoice('nova')).toBe('Cherry');
     expect(dashScopeVoice('onyx')).toBe('Ryan');
     expect(dashScopeVoice('Serena')).toBe('Serena');
+  });
+});
+
+/* ── Ghost mode (2026-11-19, docs/GHOST_MODE.md): speech for a ghost chat runs
+ *  on the seat's FIRST leg only, only when that leg is self-hosted, and never
+ *  falls back — so it can never reach a hosted provider. ───────────────────── */
+describe('ghost speech — self-hosted first leg only, no fallback', () => {
+  const HOSTED_REG = { ...REG, baseUrl: 'https://api.openai.com/v1', apiKey: 'test-key' };
+
+  it('ghostSpeechPosture names the first leg and whether it is self-hosted', async () => {
+    expect(await ghostSpeechPosture('asr')).toEqual({ kind: 'asr', leg: 'none', selfHosted: false });
+    expect(await ghostSpeechPosture('tts')).toEqual({ kind: 'tts', leg: 'none', selfHosted: false });
+    setEnv({ DASHSCOPE_API_KEY: 'test-key' });
+    expect(await ghostSpeechPosture('asr')).toEqual({ kind: 'asr', leg: 'dashscope', selfHosted: false });
+    expect(await ghostSpeechPosture('tts')).toEqual({ kind: 'tts', leg: 'dashscope', selfHosted: false });
+    setEnv({ DASHSCOPE_API_KEY: 'test-key', STT_BASE_URL: 'http://stt:5092/v1' });
+    expect(await ghostSpeechPosture('asr')).toEqual({ kind: 'asr', leg: 'stt_service', selfHosted: true });
+    mockGetModelRoleOverrides.mockResolvedValue({ asr: 'my-stt:parakeet-tdt-0.6b-v3', tts: 'my-stt:kokoro' });
+    mockResolveRegistryModel.mockResolvedValue(REG);
+    expect(await ghostSpeechPosture('asr')).toEqual({ kind: 'asr', leg: 'override', selfHosted: true });
+    expect(await ghostSpeechPosture('tts')).toEqual({ kind: 'tts', leg: 'override', selfHosted: true });
+    mockResolveRegistryModel.mockResolvedValue(HOSTED_REG);
+    expect(await ghostSpeechPosture('asr')).toEqual({ kind: 'asr', leg: 'override', selfHosted: false });
+    expect(mockedPost).not.toHaveBeenCalled(); // a posture read never sends anything
+  });
+
+  it('transcribe: a hosted first leg (DashScope) is refused before any request', async () => {
+    setEnv({ DASHSCOPE_API_KEY: 'test-key' });
+    await expect(transcribeAudio(AUDIO, 'note.webm', 'audio/webm', { ghost: true })).rejects.toBeInstanceOf(GhostSpeechRefusedError);
+    await expect(transcribeAudio(AUDIO, 'note.webm', 'audio/webm', { ghost: true })).rejects.toMatchObject({ code: 'GHOST_SPEECH_REFUSED', kind: 'asr' });
+    expect(mockedPost).not.toHaveBeenCalled();
+  });
+
+  it('transcribe: an override on a hosted model API is refused (the admin assigned it, but it is not self-hosted)', async () => {
+    setEnv({ STT_BASE_URL: 'http://stt:5092/v1' });
+    mockGetModelRoleOverrides.mockResolvedValue({ asr: 'cloud:whisper' });
+    mockResolveRegistryModel.mockResolvedValue(HOSTED_REG);
+    await expect(transcribeAudio(AUDIO, 'note.webm', 'audio/webm', { ghost: true })).rejects.toMatchObject({ code: 'GHOST_SPEECH_REFUSED' });
+    expect(mockedPost).not.toHaveBeenCalled();
+  });
+
+  it('transcribe: SOVEREIGN_EGRESS_ALLOW_HOSTS lets an explicitly allowed host through, as the egress guard does', async () => {
+    setEnv({ SOVEREIGN_EGRESS_ALLOW_HOSTS: 'api.openai.com' });
+    mockGetModelRoleOverrides.mockResolvedValue({ asr: 'cloud:whisper' });
+    mockResolveRegistryModel.mockResolvedValue(HOSTED_REG);
+    mockedPost.mockResolvedValueOnce({ data: 'allowed transcript' });
+    expect(await transcribeAudio(AUDIO, 'note.webm', 'audio/webm', { ghost: true })).toBe('allowed transcript');
+  });
+
+  it('transcribe: a self-hosted override serves; when it FAILS the error surfaces — no STT, no DashScope fallback', async () => {
+    setEnv({ STT_BASE_URL: 'http://stt:5092/v1', DASHSCOPE_API_KEY: 'test-key' });
+    mockGetModelRoleOverrides.mockResolvedValue({ asr: 'my-stt:parakeet-tdt-0.6b-v3' });
+    mockResolveRegistryModel.mockResolvedValue(REG);
+    mockedPost.mockResolvedValueOnce({ data: 'private transcript' });
+    expect(await transcribeAudio(AUDIO, 'note.webm', 'audio/webm', { ghost: true })).toBe('private transcript');
+    mockedPost.mockReset();
+    mockedPost.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    await expect(transcribeAudio(AUDIO, 'note.webm', 'audio/webm', { ghost: true })).rejects.toThrow('ECONNREFUSED');
+    expect(mockedPost).toHaveBeenCalledTimes(1);
+    expect(mockedPost.mock.calls[0][0]).toBe('http://10.0.0.5:11434/v1/audio/transcriptions');
+    expect(mockWarn).not.toHaveBeenCalledWith(expect.stringContaining('falling back'));
+  });
+
+  it('transcribe: the self-hosted STT service serves a ghost chat; its failure never falls to DashScope', async () => {
+    setEnv({ STT_BASE_URL: 'http://stt:5092/v1', DASHSCOPE_API_KEY: 'test-key' });
+    mockedPost.mockRejectedValueOnce(new Error('socket hang up'));
+    await expect(transcribeAudio(AUDIO, 'note.webm', 'audio/webm', { ghost: true })).rejects.toThrow('socket hang up');
+    expect(mockedPost).toHaveBeenCalledTimes(1);
+    expect(mockedPost.mock.calls.some(([url]) => url === COMPAT_CHAT)).toBe(false);
+  });
+
+  it('tts: the built-in DashScope voice is refused for a ghost chat before any request', async () => {
+    setEnv({ DASHSCOPE_API_KEY: 'test-key' });
+    await expect(textToSpeech('Hello there.', undefined, { ghost: true })).rejects.toMatchObject({ code: 'GHOST_SPEECH_REFUSED', kind: 'tts' });
+    const onChunk = jest.fn();
+    await expect(synthesizeSpeechProgressively('Hello there.', undefined, { dashscopeKey: 'test-key', ghost: true }, onChunk)).rejects.toBeInstanceOf(GhostSpeechRefusedError);
+    expect(onChunk).not.toHaveBeenCalled();
+    expect(mockedPost).not.toHaveBeenCalled();
+    expect(mockedGet).not.toHaveBeenCalled();
+  });
+
+  it('tts: a self-hosted override serves; when it FAILS the error surfaces — DashScope is never tried', async () => {
+    setEnv({ DASHSCOPE_API_KEY: 'test-key' });
+    mockGetModelRoleOverrides.mockResolvedValue({ tts: 'my-stt:kokoro' });
+    mockResolveRegistryModel.mockResolvedValue(REG);
+    mockedPost.mockResolvedValueOnce({ data: Buffer.from('mp3-bytes'), headers: { 'content-type': 'audio/mpeg' } });
+    const spoken = await textToSpeech('Hello there.', undefined, { ghost: true });
+    expect(spoken.mimeType).toBe('audio/mpeg');
+    mockedPost.mockReset();
+    mockedPost.mockRejectedValueOnce(new Error('HTTP 502'));
+    await expect(textToSpeech('Hello there.', undefined, { ghost: true })).rejects.toThrow('HTTP 502');
+    expect(mockedPost).toHaveBeenCalledTimes(1);
+    expect(mockedPost.mock.calls[0][0]).toBe('http://10.0.0.5:11434/v1/audio/speech');
+    expect(mockedPost.mock.calls.some(([url]) => url === MULTIMODAL)).toBe(false);
+  });
+
+  it('a NON-ghost request is unchanged: the same failing override still falls back to DashScope', async () => {
+    setEnv({ DASHSCOPE_API_KEY: 'test-key' });
+    mockGetModelRoleOverrides.mockResolvedValue({ tts: 'my-stt:kokoro' });
+    mockResolveRegistryModel.mockResolvedValue(REG);
+    mockedPost
+      .mockRejectedValueOnce(new Error('HTTP 502'))
+      .mockResolvedValueOnce({ data: { output: { audio: { data: wav(4).toString('base64') } } } });
+    const spoken = await textToSpeech('Hello there.');
+    expect(spoken.model).toBe(DASHSCOPE_TTS_MODEL);
+    expect(mockedPost.mock.calls[1][0]).toBe(MULTIMODAL);
   });
 });
