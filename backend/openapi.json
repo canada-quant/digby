@@ -32,6 +32,9 @@
       "name": "branding"
     },
     {
+      "name": "chat-transfer"
+    },
+    {
       "name": "cloud-link"
     },
     {
@@ -6575,6 +6578,41 @@
         ]
       }
     },
+    "/api/crossmodel/chats/{id}/lead-model": {
+      "get": {
+        "summary": "The composer's per-chat model picker (CHAT-3): { available, current, seat,",
+        "tags": [
+          "crossmodel"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "ghostMode, options } — the options are exactly what PUT /chats/:id\n{ leadModel } accepts for this user (sovereign / frontier policy applied).\nSame access as that write (owner or project editor); minimal-view viewers,\nsupervisor chats and coding sessions get { available: false }.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/crossmodel/chats/{id}/schedules/{scheduleId}": {
       "delete": {
         "summary": "Cancel (disable) one schedule on this chat — the Schedules tab's",
@@ -9433,6 +9471,66 @@
             }
           }
         ]
+      }
+    },
+    "/api/crossmodel/chats/{id}/export": {
+      "get": {
+        "summary": "Export chat",
+        "tags": [
+          "chat-transfer"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "One chat as Markdown (default) or the versioned Digby JSON document.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/chats/import": {
+      "post": {
+        "summary": "Import chats",
+        "tags": [
+          "chat-transfer"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "A Digby / ChatGPT / Claude export file → new chats for the caller. Child\naccounts are refused: imported text never passed through their safety layer.\nChild sub-accounts are rejected (Digby Kids)."
       }
     },
     "/api/crossmodel/canvases": {

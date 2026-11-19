@@ -459,6 +459,16 @@ router.get('/chats/:id', validate(getChatSchema), controller.getChat);
 router.get('/chats/:id/schedules', validate(getChatSchema), controller.listChatSchedules);
 
 /**
+ * GET /api/crossmodel/chats/:id/lead-model
+ * The composer's per-chat model picker (CHAT-3): { available, current, seat,
+ * ghostMode, options } — the options are exactly what PUT /chats/:id
+ * { leadModel } accepts for this user (sovereign / frontier policy applied).
+ * Same access as that write (owner or project editor); minimal-view viewers,
+ * supervisor chats and coding sessions get { available: false }.
+ */
+router.get('/chats/:id/lead-model', validate(getChatSchema), controller.getChatLeadModel);
+
+/**
  * DELETE /api/crossmodel/chats/:id/schedules/:scheduleId
  * Cancel (disable) one schedule on this chat — the Schedules tab's
  * no-confirmation cancel (the UI offers a short Undo instead). Owner-only;

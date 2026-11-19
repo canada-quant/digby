@@ -220,6 +220,8 @@ SSE event types: `init`, `progress`, `model-response`, `chunk`, `followups`, `co
 | PUT | `/crossmodel/chats/:id` | Required | Update title / mode / projectId |
 | DELETE | `/crossmodel/chats/:id` | Required | Delete chat |
 | POST | `/crossmodel/chats/:id/messages` | Required | Add message (non-streaming) |
+| GET | `/crossmodel/chats/:id/export?format=md\|json` | Owner | Download one chat as Markdown or Digby JSON |
+| POST | `/crossmodel/chats/import` | Required (not child accounts) | Import a Digby, ChatGPT or Claude export file as new chats |
 
 #### Create Chat Request
 ```json
@@ -235,6 +237,87 @@ SSE event types: `init`, `progress`, `model-response`, `chunk`, `followups`, `co
 |-------|------|---------|-------------|
 | `page` | number | 1 | Page number |
 | `limit` | number | 20 | Results per page |
+
+### Chat export and import
+
+In the app: a chat row's **⋮** menu in the sidebar has **Export Markdown** and **Export JSON**; the
+account menu (your name at the bottom of the sidebar) has **Import chats**.
+
+#### Export
+
+`GET /crossmodel/chats/:id/export?format=md` (the default) or `?format=json` returns the chat as a file
+download (`Content-Disposition: attachment`). Only the chat's **owner** can export it: a chat that does
+not exist or that you have no access to is `404`, and a chat you can read through a shared folder but do
+not own is `403`.
+
+- **Markdown**: the title, created / updated / exported times, then one `## User` or `## Assistant`
+  section per message with its time. Message text is copied as written, so code blocks survive.
+- **JSON**: the versioned Digby chat document below. Digby imports it back (see Import).
+
+```json
+{
+  "format": "digby-chat",
+  "version": 1,
+  "exportedAt": "2026-11-19T12:00:00.000Z",
+  "chat": {
+    "title": "Refactor plan",
+    "createdAt": "2026-11-01T09:00:00.000Z",
+    "updatedAt": "2026-11-02T09:00:00.000Z",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Can you refactor this?",
+        "createdAt": "2026-11-01T09:00:01.000Z",
+        "attachments": [{ "filename": "diagram.png", "type": "image" }]
+      },
+      { "role": "assistant", "content": "## Plan\n...", "createdAt": "2026-11-01T09:00:05.000Z" }
+    ]
+  }
+}
+```
+
+`role` is `user` or `assistant`; `attachments` (names only) appears only on messages that had files.
+The document carries no ids, and it does not include file contents, the chat's instructions or
+settings, the agent's work trail, or model details.
+
+#### Import
+
+`POST /crossmodel/chats/import` with a multipart form field `file` (at most 25 MB). The format is
+detected from the file's contents:
+
+| Source | File | What is imported |
+|--------|------|------------------|
+| Digby | a chat `.json` export (one document, or an array of them) | every message |
+| ChatGPT | `conversations.json` from a ChatGPT data export (unzip it first) | the conversation as you last saw it: the branch ending at the selected message, without edited-away or regenerated-away branches. Hidden system context, tool calls and their output, and reasoning are skipped. |
+| Claude | `conversations.json` from a Claude data export (unzip it first) | each message's text (the `text` field or the `content[]` text blocks). Tool use, tool results and thinking are skipped. |
+
+Each conversation becomes a **new chat owned by you**, filed the way a new chat is. Ids in the file are
+ignored and nothing in it can add to an existing chat. Message times are kept when the file has them.
+Attachments, images and tool output are not imported; a short note such as
+`[attachment not imported: photo.png]` marks where they were.
+
+Limits: 500 conversations per file (a larger file is refused, never half-imported), the first 2,000
+messages of each conversation (the response reports any it dropped), 50,000 messages per file, and
+100,000 characters per message.
+
+Response `201`:
+
+```json
+{
+  "success": true,
+  "data": {
+    "format": "chatgpt",
+    "imported": 2,
+    "skipped": 0,
+    "messageCount": 37,
+    "chats": [{ "id": "…", "title": "Trip planning", "messageCount": 21, "truncatedMessages": 0 }]
+  }
+}
+```
+
+`skipped` counts conversations that were malformed or had no messages to import. Errors: `400` (no
+file, not JSON, a format Digby does not recognize, nothing to import, or over a limit), `413` (file over
+25 MB), `403` (child accounts), `409` (another import of yours is still running).
 
 ---
 

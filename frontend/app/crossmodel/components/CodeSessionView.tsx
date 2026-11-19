@@ -88,6 +88,7 @@ import { useResizable } from '@/lib/use-resizable';
 import { usePolling } from '@/lib/use-polling';
 import ChatComposer, { COMPOSER_ATTACH_BTN, COMPOSER_TOOL_BTN, SEND_BTN } from './ChatComposer';
 import GhostComposerToggle from './GhostComposerToggle';
+import ChatModelPicker from './ChatModelPicker';
 import { AttachmentChips, uploadChatFiles, type AttachmentInfo } from './attachments';
 import MachineWakeBlock from './MachineWakeBlock';
 import MachineTurnGroup from './MachineTurnGroup';
@@ -925,6 +926,13 @@ export interface PlainSessionProps {
       disabled button swallows its tooltip) and the page ignores a second
       click. */
   ghostSaving?: boolean;
+  /** CHAT-3: the chat whose per-chat model the composer's picker edits — the
+      page passes the signed-in viewer's OWN plain chat (the same eligibility
+      rule as the ghost controls: never guests, kids, coding sessions,
+      supervisor chats or someone else's chat). The view renders the picker
+      only when this equals the mounted chatId and its own transcript read
+      says the chat is not a supervisor chat. Undefined hides it. */
+  leadModelChatId?: string | null;
   /** Guest sessions (ticket 63bb607f): a REOPENED conversation's browser-local
       transcript — the chatless load branch seeds messages from it instead of
       starting empty. Undefined for a fresh guest chat (starts empty, as
@@ -5360,6 +5368,14 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                   indicator; the header badge carries the tooltip. */}
               {plain?.onToggleGhost && (plain.guest || (plainLoaded && !supervisorChat)) && (
               <GhostComposerToggle on={!!plain.ghost} busy={!!plain.ghostSaving} onToggle={plain.onToggleGhost} />
+              )}
+              {/* CHAT-3 — the per-chat model picker (ChatModelPicker): the
+                  owner's own plain chat only (the page's leadModelChatId), after
+                  the view's own transcript read rules out a supervisor chat.
+                  The picker self-hides in the minimal view and whenever the
+                  server offers no choice. */}
+              {plain && !plain.guest && chatId && plain.leadModelChatId === chatId && plainLoaded && !supervisorChat && (
+              <ChatModelPicker chatId={chatId} ghost={plain.ghost} />
               )}
             </>)}
             hiddenFileInput={plain ? (

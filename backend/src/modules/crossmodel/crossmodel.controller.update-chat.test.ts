@@ -22,7 +22,19 @@ jest.mock('../../config/database', () => ({
 }));
 
 const mockUpdateChat = jest.fn(async (_id: string, _u: string, data: any) => ({ id: 'c1', ...data }));
-jest.mock('./crossmodel.service', () => ({ __esModule: true, default: { updateChat: (...a: any[]) => (mockUpdateChat as any)(...a) } }));
+// CHAT-3: the picker's read (GET /chats/:id/lead-model).
+const mockGetChatLeadModelView = jest.fn(async (_id: string, _u: string, _o: any): Promise<any> => ({ available: true, current: null, seat: 'kimi-k3', ghostMode: false, options: [] }));
+jest.mock('./crossmodel.service', () => ({ __esModule: true, default: {
+  updateChat: (...a: any[]) => (mockUpdateChat as any)(...a),
+  getChatLeadModelView: (...a: any[]) => (mockGetChatLeadModelView as any)(...a),
+} }));
+// The viewer's mode (view/view-mode.ts) — a minimal viewer never receives model ids.
+const mockResolveViewMode = jest.fn(async (_req: any): Promise<'full' | 'minimal'> => 'full');
+jest.mock('./view/view-mode', () => ({
+  __esModule: true,
+  resolveViewModeForRequest: (...a: any[]) => mockResolveViewMode(...(a as [any])),
+  isAdminViewer: jest.fn(() => false),
+}));
 const mockRename = jest.fn(async (o: any) => ({ id: o.chatId, title: o.title }));
 const mockMove = jest.fn(async (o: any) => ({ id: o.chatId, projectId: o.projectId }));
 jest.mock('./platform/platform.service', () => ({ __esModule: true, renameChat: (...a: any[]) => (mockRename as any)(...a), moveChat: (...a: any[]) => (mockMove as any)(...a), default: { renameChat: (...a: any[]) => (mockRename as any)(...a), moveChat: (...a: any[]) => (mockMove as any)(...a) } }));
@@ -92,5 +104,43 @@ describe('updateChat applies every field', () => {
     await (controller as any).updateChat(req({ projectId: 'p1', systemPrompt: 'be brief', leadModel: 'kimi-k3' }), res(), jest.fn());
     expect(mockMove).toHaveBeenCalledWith({ userId: 'u1', chatId: 'c1', projectId: 'p1' });
     expect(mockUpdateChat).toHaveBeenCalledWith('c1', 'u1', { leadModel: 'kimi-k3', systemPrompt: 'be brief' });
+  });
+
+  it('CHAT-3: a bare { leadModel } (the composer picker\'s save) rides the legacy update path — set and clear', async () => {
+    await (controller as any).updateChat(req({ leadModel: 'vllm:qwen3-32b' }), res(), jest.fn());
+    expect(mockUpdateChat).toHaveBeenLastCalledWith('c1', 'u1', { leadModel: 'vllm:qwen3-32b' });
+    await (controller as any).updateChat(req({ leadModel: null }), res(), jest.fn());
+    expect(mockUpdateChat).toHaveBeenLastCalledWith('c1', 'u1', { leadModel: null });
+    expect(mockRename).not.toHaveBeenCalled();
+    expect(mockMove).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /chats/:id/lead-model — the composer picker\'s read (CHAT-3)', () => {
+  beforeEach(() => { mockGetChatLeadModelView.mockClear(); mockResolveViewMode.mockClear(); });
+
+  it('a full-view viewer gets the service view for THEIR user id (the service owns the access check)', async () => {
+    const r = res();
+    const next = jest.fn();
+    await (controller as any).getChatLeadModel(req({}), r, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(mockGetChatLeadModelView).toHaveBeenCalledWith('c1', 'u1', { minimal: false });
+    expect(r.json).toHaveBeenCalledWith({ success: true, data: { available: true, current: null, seat: 'kimi-k3', ghostMode: false, options: [] } });
+  });
+
+  it('a minimal-view viewer is passed through as minimal (the service answers available:false, no model ids)', async () => {
+    mockResolveViewMode.mockResolvedValueOnce('minimal');
+    await (controller as any).getChatLeadModel(req({}), res(), jest.fn());
+    expect(mockGetChatLeadModelView).toHaveBeenCalledWith('c1', 'u1', { minimal: true });
+  });
+
+  it('an access refusal (404 / 403 AppError) goes to next() — the global handler maps it', async () => {
+    const denied = Object.assign(new Error('Chat not found'), { statusCode: 404 });
+    mockGetChatLeadModelView.mockRejectedValueOnce(denied);
+    const r = res();
+    const next = jest.fn();
+    await (controller as any).getChatLeadModel(req({}), r, next);
+    expect(next).toHaveBeenCalledWith(denied);
+    expect(r.json).not.toHaveBeenCalled();
   });
 });
