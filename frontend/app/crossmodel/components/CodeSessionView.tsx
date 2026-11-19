@@ -5370,7 +5370,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             ) : (
               <input ref={fileInputRef} type="file" multiple
                 aria-hidden="true" tabIndex={-1}
-                accept="image/*,audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,text/*,.json,.md,.markdown,.csv,.xml,.yaml,.yml,.log,.out,.diff,.patch,.ts,.tsx,.js,.jsx,.py,.java,.go,.rs,.c,.h,.cpp,.hpp,.cs,.rb,.php,.swift,.kt,.sh,.sql,.html,.css,.scss,.toml,.ini,.cfg,.vue,.svelte,.pdf,.docx,.xlsx,.xls,application/pdf"
+                accept="image/*,audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,text/*,.json,.md,.markdown,.csv,.xml,.yaml,.yml,.log,.out,.diff,.patch,.ts,.tsx,.js,.jsx,.py,.java,.go,.rs,.c,.h,.cpp,.hpp,.cs,.rb,.php,.swift,.kt,.sh,.sql,.html,.css,.scss,.toml,.ini,.cfg,.vue,.svelte,.pdf,.docx,.xlsx,.pptx,.xls,application/pdf"
                 className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
                 onChange={e => { if (e.target.files?.length) handleIncomingFiles(Array.from(e.target.files)); e.target.value = ''; }} />
             )}

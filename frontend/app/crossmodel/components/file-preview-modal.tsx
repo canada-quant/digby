@@ -36,6 +36,7 @@ import { isBackdropSelfClick, lightboxKeyCloses } from '@/components/ui/custom/p
 // ─── Pure mime routing (unit-tested directly — SSR can't fire fetches) ───────
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 const SHEET_MIMES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   'application/vnd.ms-excel',
@@ -64,7 +65,7 @@ export function previewKindForMime(mimeType: string): PreviewKind | null {
   if (m.startsWith('video/')) return 'video';
   if (m === 'application/pdf') return 'pdf';
   if (m.startsWith('text/') || m === 'application/json' || m === 'application/xml') return 'text';
-  if (m === DOCX_MIME || SHEET_MIMES.has(m)) return 'text';
+  if (m === DOCX_MIME || m === PPTX_MIME || SHEET_MIMES.has(m)) return 'text';
   return null;
 }
 
