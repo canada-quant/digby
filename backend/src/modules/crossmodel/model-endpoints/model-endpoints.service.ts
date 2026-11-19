@@ -1185,6 +1185,10 @@ export interface RegistryModelResolution {
   reasoningEffort: 'supported' | 'unsupported' | 'auto';
   /** Context window in tokens when the entry carries one. */
   contextWindow?: number;
+  /** ENG-4 (2026-11-19): how `contextWindow` is known — 'probed' when the last
+   *  Detect capabilities run measured exactly this value (and the admin has not
+   *  pinned the field by hand), else 'declared'. Present only with contextWindow. */
+  contextWindowSource?: 'probed' | 'declared';
   /** Admin flagged this as an MRL embedding model (client-side 1536 truncation OK). */
   matryoshka: boolean;
   /** Admin asked for thinking to be disabled on every call to this model. */
@@ -1268,6 +1272,20 @@ export function parseRegistrySpec(spec: string): { label: string; modelId: strin
 }
 
 /**
+ * ENG-4 (2026-11-19): is an entry's contextWindow a MEASURED value? 'probed'
+ * when the last Detect capabilities run reported exactly this window and the
+ * admin has not pinned the field by hand (`manualFlags`), else 'declared'
+ * (typed in, imported from a catalog, or overridden). Pure — telemetry only:
+ * a coding run sizes to the window either way and names which one it was.
+ */
+export function contextWindowSourceOf(entry: Pick<EndpointModelEntry, 'contextWindow' | 'capabilities' | 'manualFlags'>): 'probed' | 'declared' {
+  const cw = typeof entry.contextWindow === 'number' ? Math.floor(entry.contextWindow) : NaN;
+  if (Array.isArray(entry.manualFlags) && entry.manualFlags.includes('contextWindow')) return 'declared';
+  const results = Array.isArray(entry.capabilities?.results) ? entry.capabilities!.results : [];
+  return results.some((r) => r?.capability === 'context_window' && r.ok === true && typeof r.value === 'number' && Math.floor(r.value) === cw) ? 'probed' : 'declared';
+}
+
+/**
  * Resolve '<label>:<modelId>' against the enabled registry. NULL (not an
  * error) when nothing matches — the caller falls back to the built-in
  * providers. ownerUserId NULL rows (instance-wide) match everyone; per-user
@@ -1342,7 +1360,7 @@ export async function resolveRegistryModel(spec: string, userId?: string): Promi
         maxToolsSource: limits.source,
         providerClass: limits.providerClass,
         reasoningEffort: entry.reasoningEffort ?? 'auto',
-        ...(typeof entry.contextWindow === 'number' && entry.contextWindow > 0 ? { contextWindow: Math.floor(entry.contextWindow) } : {}),
+        ...(typeof entry.contextWindow === 'number' && entry.contextWindow > 0 ? { contextWindow: Math.floor(entry.contextWindow), contextWindowSource: contextWindowSourceOf(entry) } : {}),
         matryoshka: entry.matryoshka === true,
         thinkingOff: entry.thinking === 'off',
         providerShape: String(row.providerShape || PROVIDER_SHAPE_OPENAI_CHAT),

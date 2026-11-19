@@ -52,7 +52,7 @@ import {
   reasoningEffortLatch,
 } from './coding-model';
 import { mergeSupervisorMaxEffort } from './supervisor-max-effort';
-import { spendModelKey, replaysReasoning } from './coding-model';
+import { spendModelKey, replaysReasoning, type ProviderConfig } from './coding-model';
 import type { MachineFiringEffort } from './machine-firing-effort';
 import {
   resolveWorkerModel, buildWorkerSummary, workerEnvelopeInstruction, parseWorkerEnvelope,
@@ -167,7 +167,7 @@ import { isSkillToolName } from '../skills/skill-tool-names';
 import type { RunSkills } from '../skills/run-skills';
 // NOTE: imported up here (not further down) because CHAT_ORCH_TOOLS below reads
 // CHAT_PROFILE_PLATFORM_TOOLS at MODULE SCOPE — the import must precede that use.
-import { AgentProfile, CODING_PROFILE, CHAT_PROFILE_PLATFORM_TOOLS, chatContextCharBudget, chatContextModelSizedDisabled } from './agent-profiles';
+import { AgentProfile, CODING_PROFILE, CHAT_PROFILE_PLATFORM_TOOLS, chatContextCharBudget, chatContextModelSizedDisabled, codingContextCharBudget, codingContextModelSizedDisabled, type CodingContextBudget } from './agent-profiles';
 
 // Roles whose gathered content is offloaded to session retrieval memory (so the
 // orchestrator/coder can pull full detail back via search_memory) carry
@@ -1778,7 +1778,14 @@ async function agentLoop(
   let primarySeatSpec: string | undefined;
   // Compaction trigger sized to the MODEL (Kimi K3's 800k window gets ~200k
   // tokens of transcript, GLM ~120k — not one 22k-token default). Coding runs
-  // take the seat's whole char budget. CHAT runs used to be pinned to the
+  // take the seat's char budget — and, ENG-4 (2026-11-19), when the seat's
+  // window is KNOWN in tokens (a probed / declared registry window, or the
+  // gateway's /model/info window) a budget derived from it: half the window,
+  // minus room for the seat's output cap and this run's tool schema, inside a
+  // 32k floor / 4M ceiling (agent-profiles.codingContextCharBudget). Each
+  // worker resolves its OWN seat above, so a worker on a different model sizes
+  // to that model. CODING_CONTEXT_MODEL_SIZED_DISABLED=1 restores `seat ??
+  // profile` exactly. CHAT runs used to be pinned to the
   // profile constant (80k/100k chars ≈ 2.5% of a 1M-token seat) — audit
   // 2026-11-10 Phase 3: they now size to the seat too (half the window, 1M
   // chars ceiling, never below a profile that already fits, and still capped
@@ -1787,12 +1794,28 @@ async function agentLoop(
   // restores the old min(profile, seat) exactly.
   // `let` (ticket fe6f0b0b): the main-seat transient failover below re-sizes the
   // budget to the failover seat's window mid-run.
-  const budgetForSeat = (seatContextChars: number | null | undefined): number => {
-    if (profile.kind === 'coding') return seatContextChars ?? profile.contextCharBudget;
-    if (chatContextModelSizedDisabled()) return Math.min(profile.contextCharBudget, seatContextChars ?? Number.POSITIVE_INFINITY);
-    return chatContextCharBudget(profile.contextCharBudget, seatContextChars);
+  type SeatBudgetInput = Pick<ProviderConfig, 'contextChars' | 'contextWindowTokens' | 'contextWindowSource' | 'extra'>;
+  // ENG-4: the JSON size of the tool schema this run offers (set once the tool
+  // list is assembled below — the budget is re-derived then), and the last
+  // coding budget computed (what the log line / event / context_budget row name).
+  let runToolSchemaChars: number | undefined;
+  let codingBudget: CodingContextBudget | undefined;
+  const seatOutputTokens = (seat: SeatBudgetInput): number | undefined => {
+    const v = seat.extra?.max_tokens ?? seat.extra?.max_completion_tokens;
+    return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
   };
-  let contextBudget = budgetForSeat(provider.contextChars);
+  const codingBudgetFor = (seat: SeatBudgetInput): CodingContextBudget => (codingContextModelSizedDisabled()
+    ? { chars: seat.contextChars ?? profile.contextCharBudget, source: seat.contextChars != null ? 'seat' : 'profile' } // pre-ENG-4, exactly
+    : codingContextCharBudget(profile.contextCharBudget, {
+      contextChars: seat.contextChars, windowTokens: seat.contextWindowTokens, windowSource: seat.contextWindowSource,
+      outputTokens: seatOutputTokens(seat), toolSchemaChars: runToolSchemaChars,
+    }));
+  const budgetForSeat = (seat: SeatBudgetInput): number => {
+    if (profile.kind === 'coding') { codingBudget = codingBudgetFor(seat); return codingBudget.chars; }
+    if (chatContextModelSizedDisabled()) return Math.min(profile.contextCharBudget, seat.contextChars ?? Number.POSITIVE_INFINITY);
+    return chatContextCharBudget(profile.contextCharBudget, seat.contextChars);
+  };
+  let contextBudget = budgetForSeat(provider);
   // ── audit 2026-10-06 T1-1: the budget the compaction trigger and the
   //  `context` event use. A FAMILY-inferred custom-endpoint budget
   //  (coding-model.ts registryContextBudget) is capped by a ceiling learned
@@ -1814,10 +1837,12 @@ async function agentLoop(
     // audit 2026-11-10 Phase 3: a chat budget derived from the seat's window
     // (not the profile constant) names the seat, so the event does not claim
     // the profile binds when the model's window does.
+    // ENG-4: likewise a coding budget derived from the seat's WINDOW names the seat.
     const budgetSource = eff < contextBudget ? 'size_rejection'
       : provider.contextChars === contextBudget ? seatContextSource
         : profile.kind === 'chat' && contextBudget !== profile.contextCharBudget ? seatContextSource
-          : 'profile';
+          : profile.kind === 'coding' && codingBudget !== undefined && codingBudget.source !== 'profile' && codingBudget.source !== 'seat' ? seatContextSource
+            : 'profile';
     return { budgetSource, seatContextSource };
   };
   // Token/cost meter: one accumulator per top-level run; workers inherit it via
@@ -1880,18 +1905,6 @@ async function agentLoop(
     // GOAL-PRIORITY-SPEND (2026-10-20): the lane's charter goal — run_spend meta.goalId (per-goal spend).
     ...(input.goalId ? { goalId: input.goalId } : {}),
   };
-  // audit 2026-10-06 T1-1: ONE context_budget row per top-level run on a custom
-  // endpoint — which sizing the seat got (registry window / model family /
-  // the 160k default) and the budget the run compacts against. The 48 h
-  // gateway storm was invisible until an audit read `context` events by hand.
-  if (opts.allowSubagents && provider.contextCharsSource) {
-    recordLoopMetric({
-      kind: LOOP_METRIC_KINDS.CONTEXT_BUDGET,
-      sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
-      value: contextBudget, unit: 'chars',
-      meta: { model: provider.model, source: provider.contextCharsSource, seatContextChars: provider.contextChars ?? null, budget: contextBudget, profileBudget: profile.contextCharBudget, profile: profile.kind, outcome: 'run_start' },
-    });
-  }
   // ── LOG ATTRIBUTION (FO firing 48, 2026-09-29): the coding loop's warn
   // sites wrote to app_error_logs with context=null — the audit's errors_4h
   // readout showed the top classes (19 lead-seat rejections, 24 turn
@@ -2156,6 +2169,45 @@ async function agentLoop(
       for (const line of runSkills.statusLines) emit('progress', { message: line, stage: 'skills' });
       logger.info(`coding agent: ${runSkills.count} skill(s) in the index (${runSkills.repoCount} repository, ${runSkills.userCount} user${runSkills.shadowed.length ? `, ${runSkills.shadowed.length} user skill(s) hidden by a repository skill` : ''})`);
     }
+  }
+  // ── ENG-4 (2026-11-19): the coding budget reserves room for THIS run's tool
+  //    schema — now that the list is assembled (role tools for a worker, the
+  //    full set + MCP + skills for the orchestrator), re-derive the budget
+  //    against it (only a seat with a known window uses it) and say once per
+  //    run — orchestrator and every worker — which budget the run compacts
+  //    against and where it came from. ──
+  if (profile.kind === 'coding') {
+    runToolSchemaChars = schemaChars(tools);
+    contextBudget = budgetForSeat(provider);
+    const cb = codingBudget!;
+    const derivation = cb.windowTokens !== undefined
+      ? `${cb.windowTokens}-token window: min(half the window, window − ${cb.outputReserveTokens} output − ${cb.toolReserveTokens} tool-schema tokens), bound by ${cb.bound}`
+      : cb.source === 'seat' ? `the seat's own budget (${provider.contextCharsSource ?? 'builtin'})` : 'no seat budget — the profile constant';
+    logger.info({
+      level: 'info',
+      message: `coding agent [${agentLabel}]: context budget ${contextBudget} chars on ${spendModelKey(provider)} — ${cb.source}${codingContextModelSizedDisabled() ? ' (CODING_CONTEXT_MODEL_SIZED_DISABLED)' : ''}: ${derivation}; compacts at ${compactionTriggerChars(effectiveContextBudget())} chars`,
+      sessionId: input.sessionId,
+      ...(input.runId ? { runId: input.runId } : {}),
+      source: 'coding-agent',
+      contextBudget: { chars: contextBudget, budgetSource: cb.source, seatContextChars: provider.contextChars ?? null, seatContextSource: provider.contextCharsSource ?? 'builtin', windowTokens: cb.windowTokens ?? null, outputReserveTokens: cb.outputReserveTokens ?? null, toolReserveTokens: cb.toolReserveTokens ?? null, toolSchemaChars: runToolSchemaChars, worker: !!opts.role },
+    });
+  }
+  // audit 2026-10-06 T1-1: ONE context_budget row per top-level run on a custom
+  // endpoint — which sizing the seat got (registry window / model family /
+  // the 160k default) and the budget the run compacts against. The 48 h
+  // gateway storm was invisible until an audit read `context` events by hand.
+  // ENG-4: recorded after the coding re-derivation above, so `value` is the
+  // budget the run actually compacts against; a coding run adds how it was sized.
+  if (opts.allowSubagents && provider.contextCharsSource) {
+    recordLoopMetric({
+      kind: LOOP_METRIC_KINDS.CONTEXT_BUDGET,
+      sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+      value: contextBudget, unit: 'chars',
+      meta: {
+        model: provider.model, source: provider.contextCharsSource, seatContextChars: provider.contextChars ?? null, budget: contextBudget, profileBudget: profile.contextCharBudget, profile: profile.kind, outcome: 'run_start',
+        ...(profile.kind === 'coding' && codingBudget ? { codingBudgetSource: codingBudget.source, windowTokens: codingBudget.windowTokens ?? null, windowSource: provider.contextWindowSource ?? null } : {}),
+      },
+    });
   }
 
   // build 2026-10-08 A2-2 (tool diet, coding/tool-diet.ts): progressive tool disclosure BY PROFILE on a
@@ -3559,7 +3611,7 @@ async function agentLoop(
         primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec;
         provider = fb.provider;
         seatModelSpec = fb.model;
-        contextBudget = budgetForSeat(fb.provider.contextChars);
+        contextBudget = budgetForSeat(fb.provider);
         leadFallbackState = 'active';
       }
     }
@@ -3592,7 +3644,7 @@ async function agentLoop(
         provider = fb.provider;
         primaryProvider = fb.provider; // sticky for the run — a deterministic rejection does not lapse mid-run
         seatModelSpec = fb.model;
-        contextBudget = budgetForSeat(fb.provider.contextChars);
+        contextBudget = budgetForSeat(fb.provider);
         leadFallbackState = 'none';
       } else {
         emit('progress', { message: `Seat ${provider.label} was rejected deterministically (${INVALID_REQUEST_KIND_LABELS[latch.kind]}) and no fallback is servable here — trying it anyway`, stage: 'seat-fallback' });
@@ -3996,6 +4048,7 @@ async function agentLoop(
         } else {
           provider = primaryProvider;
           if (primaryContextBudget !== undefined) contextBudget = primaryContextBudget;
+          if (profile.kind === 'coding') codingBudget = codingBudgetFor(provider); // ENG-4: the label follows the seat back (same inputs → same chars)
           if (primarySeatSpec !== undefined) seatModelSpec = primarySeatSpec;
           leadFallbackState = 'none';
         }
@@ -4745,7 +4798,7 @@ async function agentLoop(
             if (primaryContextBudget === undefined) { primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec; }
             provider = fb.provider;
             seatModelSpec = fb.model;
-            contextBudget = budgetForSeat(fb.provider.contextChars);
+            contextBudget = budgetForSeat(fb.provider);
             if (sticky) { primaryProvider = fb.provider; primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec; leadFallbackState = 'none'; } else leadFallbackState = 'armed';
             grantRetryStep();
             continue; // retry this step on the fallback seat — same request
@@ -4817,7 +4870,7 @@ async function agentLoop(
             provider = fb.provider;
             primaryProvider = fb.provider; // the inspected content stays in the transcript — the swap is sticky for the run
             seatModelSpec = fb.model;
-            contextBudget = budgetForSeat(fb.provider.contextChars);
+            contextBudget = budgetForSeat(fb.provider);
             primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec;
             leadFallbackState = 'none';
             grantRetryStep();
@@ -4919,7 +4972,7 @@ async function agentLoop(
             provider = fb.provider;
             primaryProvider = fb.provider; // sticky: a deterministic rejection does not lapse mid-run
             seatModelSpec = fb.model;
-            contextBudget = budgetForSeat(fb.provider.contextChars);
+            contextBudget = budgetForSeat(fb.provider);
             primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec;
             leadFallbackState = 'none';
             grantRetryStep();
@@ -5344,7 +5397,7 @@ async function agentLoop(
             // Re-size the transcript budget to the failover seat's window — a
             // registry fallback's conservative 160k must not inherit glm-5.3's
             // 4M (and a bigger failover seat legitimately WIDENS it).
-            contextBudget = budgetForSeat(next.contextChars);
+            contextBudget = budgetForSeat(next);
             transientRecoveries = 0; // a fresh backoff table on the new seat
             codingSeatFallback = {
               role: 'coding_default', from: fromSpec, fromLabel, to: cand.to,

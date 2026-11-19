@@ -126,6 +126,18 @@ export interface ProviderConfig {
    *  2026-10-08 W2-3 adds 'model_info' (the gateway's LiteLLM /model/info
    *  window) and 'gateway_family' (a verified non-built-in family). */
   contextCharsSource?: ContextCharsSource;
+  /** ENG-4 (2026-11-19): the custom endpoint's REAL context window in TOKENS,
+   *  when one is known — the registry entry's window (probed by Detect
+   *  capabilities, or declared by the admin) or the gateway's own LiteLLM
+   *  /model/info window. A CODING run derives its compaction budget from it
+   *  (agent-profiles.codingContextCharBudget: half the window, minus room for
+   *  the output cap and the tool schema). Unset on built-ins (their
+   *  contextChars are hand-verified per-model budgets) and on every inferred
+   *  sizing (family / gateway_family / default). */
+  contextWindowTokens?: number;
+  /** How `contextWindowTokens` is known: 'probed' (Detect capabilities measured
+   *  it), 'declared' (the admin typed / imported it), 'gateway' (/model/info at run time). */
+  contextWindowSource?: 'probed' | 'declared' | 'gateway';
 }
 
 /**
@@ -580,6 +592,29 @@ export function registryContextBudget(
   return { chars: REGISTRY_CONTEXT_CHARS, source: 'default' };
 }
 
+/**
+ * ENG-4 (2026-11-19): the ProviderConfig window fields for a registry model —
+ * `contextWindowTokens` + `contextWindowSource` — or nothing. A window the
+ * entry PUBLISHES (Detect capabilities probed it → 'probed'; else the admin
+ * declared it → 'declared') always counts; the gateway's /model/info window
+ * counts only when it is what sized the seat (source 'model_info' → 'gateway').
+ * Every inferred sizing (family / gateway_family / default) carries no window,
+ * so a coding run there keeps the seat's char budget exactly. Pure.
+ */
+export function registryContextWindowFields(
+  reg: { contextWindow?: number | null; contextWindowSource?: 'probed' | 'declared' },
+  source: ContextCharsSource | undefined,
+  modelInfoTokens: number | null | undefined,
+): { contextWindowTokens?: number; contextWindowSource?: 'probed' | 'declared' | 'gateway' } {
+  if (typeof reg.contextWindow === 'number' && Number.isFinite(reg.contextWindow) && reg.contextWindow > 0) {
+    return { contextWindowTokens: Math.floor(reg.contextWindow), contextWindowSource: reg.contextWindowSource === 'probed' ? 'probed' : 'declared' };
+  }
+  if (source === 'model_info' && typeof modelInfoTokens === 'number' && Number.isFinite(modelInfoTokens) && modelInfoTokens > 0) {
+    return { contextWindowTokens: Math.floor(modelInfoTokens), contextWindowSource: 'gateway' };
+  }
+  return {};
+}
+
 /** audit 2026-10-08 W2-3: the gateway-published window for a registry model
  *  with NO published contextWindow — null when one is published, under either
  *  kill switch, under jest (unless opted in), or on any failure. */
@@ -726,6 +761,11 @@ async function resolveProviderForRunInner(model: string | undefined, userId?: st
           // id names a known built-in family (audit 2026-10-06 T1-1).
           contextChars: ctxBudget.chars,
           ...(ctxBudget.source ? { contextCharsSource: ctxBudget.source } : {}),
+          // ENG-4: the window itself (tokens) rides along so a CODING run can size
+          // to it (agent-profiles.codingContextCharBudget). Only a real window —
+          // published on the entry, or the gateway's /model/info answer that sized
+          // this seat; never an inferred family guess.
+          ...registryContextWindowFields(reg, ctxBudget.source, modelInfoTokens),
           supportsVision: reg.supportsVision,
           // 2026-09-27 seat/provider limits (resolved by the registry:
           // model > endpoint > provider-class default).

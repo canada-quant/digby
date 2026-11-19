@@ -22,7 +22,7 @@ import { storeFindings } from './coding-retrieval.service';
 import { sanitizeForMemoryEmbed, failedSearchCompactRecord } from './serp-memory-sanitize';
 import { imagePlaceholder } from './chat-images';
 
-export const CONTEXT_CHAR_BUDGET = 90_000; // ~22k tokens of running transcript
+export const CONTEXT_CHAR_BUDGET = 90_000; // ~22k tokens — the LEGACY fixed budget (= CODING_PROFILE.contextCharBudget); a run compacts against its seat's budget (agent-profiles.codingContextCharBudget, ENG-4) and this binds only for a seat that carries none
 export const KEEP_RECENT_MSGS = 8;         // most-recent turns kept verbatim on compaction
 export const PER_MSG_CHAR_CAP = 14_000;    // hard cap for any single message's content (recovery)
 /** System prompts are clip-EXEMPT below this pathological valve (see the

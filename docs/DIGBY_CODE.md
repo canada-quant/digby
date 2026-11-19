@@ -152,10 +152,18 @@ string (`token` / back-compat `message`) onto the canonical mount
   emits `complete{stopped}`); orphaned row → reset to `ready`.
 - **Tool timeout**: each tool call is raced against a 4-min backstop so one wedged
   tool can't freeze the run.
-- **Compaction** (`compaction.ts`): when the running message array exceeds ~90k
-  chars over the ≤200-step run, the middle is summarized into a recap and the
-  most-recent turns are kept verbatim — without orphaning a tool result from its
-  assistant tool_call.
+- **Compaction** (`compaction.ts`): when the running message array exceeds 70% of
+  the run's context budget over the ≤200-step run, the oldest part is summarized
+  into a recap and the most-recent turns are kept verbatim — without orphaning a
+  tool result from its assistant tool_call. The budget is sized to the seat the
+  run (or worker) resolved (`agent-profiles.codingContextCharBudget`, ENG-4): the
+  built-in model's own budget (e.g. glm-5.3 4M chars, kimi-k3 800k), or — when a
+  custom endpoint's context window is known (probed by Detect capabilities,
+  declared by the admin, or read from the gateway's /model/info) — half that
+  window, minus room for the output cap and the run's tool schema, inside a 32k
+  floor / 4M ceiling. A seat with no budget at all falls back to 90k chars.
+  `CODING_CONTEXT_MODEL_SIZED_DISABLED=1` restores the pre-ENG-4 sizing. Each run
+  logs one `context budget … chars` line naming the budget and its source.
 
 ### SSE events
 
