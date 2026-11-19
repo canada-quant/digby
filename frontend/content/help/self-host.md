@@ -208,7 +208,9 @@ Two consequences worth knowing:
   `docker compose ... pull && up -d` to update.
 - **Updating is `pull`, not `git pull`.** `DIGBY_IMAGE_TAG` selects what you
   run; the `migrate` service applies schema migrations on the way up, exactly as
-  in the source path.
+  in the source path. The worker drains in-flight coding runs before it restarts
+  (a 25-minute soft hand-off inside a 29-minute bound, inside a 30-minute Docker
+  grace — see *Updating*).
 
 ### The frontend image is hostname-portable
 
@@ -846,7 +848,9 @@ multipart `/audio/transcriptions` with a tiny silent WAV) — not just
   defaults to the Helper seat. The agent can still send a trivial pass to the
   Helper with `delegate({model:"helper"})`.
 - **Registering endpoints alone assigns NO seats.** A seat you don't assign
-  stays on its cloud built-in and needs that provider's API key. On a keyless
+  stays on its cloud built-in and needs that provider's API key — except the
+  **lead and supervisor**, which use the first of Kimi → GLM → DeepSeek → Qwen
+  whose key is set, so any ONE of the four gives a working chat. On a keyless
   box a dead seat shows a badge naming the exact variable to add (e.g.
   "add MOONSHOT_API_KEY") in Model roles, and the section's **Provider API
   keys on this instance** panel lists each built-in provider variable
@@ -854,9 +858,9 @@ multipart `/audio/transcriptions` with a tiny silent WAV) — not just
   `DASHSCOPE_API_KEY`) as set/missing with what it serves — key values never
   leave the server. In chat, a dead lead seat fails fast naming the same
   variable (instead of hanging on "Still writing the answer"), and a dead
-  Double Checker/council seat is skipped with an honest note. At minimum,
-  assign the Digby lead seat to one of your endpoint models — or add the
-  named key to the backend `.env` and restart.
+  Double Checker/council seat is skipped with an honest note. At minimum, add
+  ONE of those four keys — or assign the Digby lead seat to one of your
+  endpoint models.
 - An embeddings override must yield 1536-dimension vectors, and switching
   embedding models means re-ingesting previously embedded documents. A
   configured embeddings override that stops resolving FAILS the embed call
@@ -1306,6 +1310,31 @@ DEPLOY_SHA=$(git rev-parse HEAD) docker compose -f docker-compose.selfhost.yml u
 
 The `migrate` service applies any new schema migrations on the way up.
 
+**Stopping the worker is a drain, not a kill.** On `up -d`, `stop` or a reboot
+the worker stops claiming new runs and exits when idle. Three ordered budgets
+govern how long that may take, and **each must stay strictly inside the next**:
+
+| Budget | Shipped value | Env | What happens |
+|---|---|---|---|
+| Soft yield | 25 min | `DRAIN_YIELD_AFTER_MS=1500000` | Active runs are asked to hand off at their next step boundary; a run that does is moved to the new worker from its checkpoint. |
+| Hard bound | 29 min | `WORKER_DRAIN_MAX_MS=1740000` | Runs still active are interrupted (checkpoints retained) so the retiring worker can exit. |
+| Docker grace | 30 min | `stop_grace_period: 30m` | The outer backstop; past it Docker SIGKILLs the container. |
+
+The order matters, and it is not cosmetic. The drain loop checks the yield and
+the bound at the same elapsed instant, so setting `WORKER_DRAIN_MAX_MS` **equal
+to or below** `DRAIN_YIELD_AFTER_MS` makes the soft yield unreachable: the
+worker then interrupts the run instead of handing it off. Equal to 25 minutes
+also silently replaces the 6-hour default bound, so every coding run longer than
+25 minutes dies on every `up -d` — the exact opposite of the intent. That
+misconfiguration shipped in the first cut of this fix and is now both clamped in
+code (`drainWindow()`) and pinned by tests.
+
+`docker compose up -d` waits for the drain before it starts the new worker: on a
+busy box an upgrade can take up to ~29 minutes, and in-flight coding runs finish
+(or checkpoint and resume) instead of being cut off at 45 seconds. Raise the
+yield and the bound together if you want a longer window, and keep the bound
+below `stop_grace_period`.
+
 `DEPLOY_SHA` is the source revision stamp. Compose forwards it as a build arg,
 the Dockerfiles bake it into the images (`org.opencontainers.image.revision`)
 and the backend reports it as `revision` on `GET /api/health`. Setting it is
@@ -1508,18 +1537,136 @@ fork, and the loop runs end-to-end on your copy.
 
 ## Backups
 
-Everything that matters lives in the `digby_postgres_data` volume:
+Back up **the database, the `.env`, and the coding-workspaces volume together**.
+A database dump alone is not a restore — the `.env` holds the keys that decrypt
+what is inside the database.
+
+**Quiesce first, and know what you are getting.** `pg_dump` takes a consistent
+snapshot *of its own transaction*: that is enough for a normal restore, but it is
+**not** a point-in-time backup of a database being written to, so rows committed
+after the dump started are simply absent. For the "only path back" after a bad
+migration, either stop the writers first or take a real snapshot:
 
 ```bash
-docker exec digby-postgres pg_dump -U admin -d admin_db | gzip > digby-backup-$(date +%F).sql.gz
+# Preferred for a migration rollback: stop the writers, THEN dump. Nothing is
+# half-written and the dump matches one wall-clock instant.
+docker compose -f docker-compose.selfhost.published.yml stop backend worker relay
+docker exec digby-postgres pg_dump -U admin -d admin_db -Fc --no-owner \
+  > digby-db-$(date +%F).dump
+docker compose -f docker-compose.selfhost.published.yml start backend worker relay
+
+# Alternative for a LARGE instance where stopping is unacceptable: a filesystem
+# snapshot of the postgres volume. This is crash-consistent (like pulling the
+# power), so keep the WAL with it — `pg_dump` above stays the portable form.
+#
+# ⚠ VOLUME NAMES. This compose sets `name: digby-selfhost`, so every volume that
+# has no explicit `name:` is PROJECT-PREFIXED at runtime: the postgres volume is
+# `digby-selfhost_digby_postgres_data`, NOT `digby_postgres_data`. Passing the
+# un-prefixed name makes Docker CREATE a new empty volume and tar nothing — exit
+# 0, a "successful" backup with no data in it. Resolve the name, never assume it:
+PG_VOL=$(docker volume ls -q | grep -E '(^|_)digby_postgres_data$' | head -1)
+[ -n "$PG_VOL" ] || { echo "postgres volume not found — check docker volume ls"; }
+docker compose -f docker-compose.selfhost.published.yml stop postgres
+docker run --rm -v "$PG_VOL":/data -v "$PWD":/backup alpine \
+  tar czf /backup/digby-pgdata-$(date +%F).tgz -C /data .
+docker compose -f docker-compose.selfhost.published.yml start postgres
 ```
 
-The coding-workspaces volume (`digby_coding_workspaces`) holds session
-worktrees — back it up too if you have uncommitted session work that matters.
+Run the rest of the backup with the stack quiesced the same way:
+
+```bash
+# 1. Database (custom format: restorable with pg_restore, no ownership noise)
+docker exec digby-postgres pg_dump -U admin -d admin_db -Fc --no-owner \
+  > digby-db-$(date +%F).dump
+
+# 2. .env — JWT_SECRET, JWT_REFRESH_SECRET, POSTGRES_PASSWORD, and the
+#    *_TOKEN_ENCRYPTION_KEY values that decrypt every stored OAuth token.
+#    Write it 0600: it is a key copy, not a config file.
+install -m 600 .env digby-env-$(date +%F).bak
+
+# 3. Coding workspaces (uncommitted session work), plus the other stateful volumes.
+#    Resolve each by suffix: the compose gives `digby_coding_workspaces`,
+#    `digby_coding_session_env` and `digby_feedback_images` an EXPLICIT `name:`
+#    (unprefixed), while `digby_caddy_data` and `digby_browser_contexts` are
+#    project-prefixed like postgres. Matching on the suffix is correct for both.
+for want in digby_coding_workspaces digby_coding_session_env digby_feedback_images \
+            digby_caddy_data digby_browser_contexts; do
+  vol=$(docker volume ls -q | grep -E "(^|_)${want}$" | head -1)
+  if [ -z "$vol" ]; then echo "skip $want: no such volume (see docker volume ls)"; continue; fi
+  docker run --rm -v "$vol":/data -v "$PWD":/backup alpine \
+    tar czf "/backup/${want}-$(date +%F).tgz" -C /data .
+done
+```
+
+> **These artefacts are secrets and must never be committed.** `digby-db-*.dump`
+> contains every message and stored token; `digby-env-*.bak` is a plaintext copy
+> of `JWT_SECRET` and the `*_TOKEN_ENCRYPTION_KEY` values. `.gitignore` already
+> excludes `*.dump`, `*.tgz` and `*.bak` (plus named `digby-db-*` / `digby-env-*` /
+`digby-*-*.tgz` patterns) — but **choose a backup
+> directory outside the repository anyway** (`-v "$PWD":/backup` above writes to
+> the repo root only because that is where an operator is standing). A `git add
+> -A` in a source install would otherwise stage the dump, and ignoring `.env`
+> does not ignore `.env`'s `.bak`. Prefer an encrypted, off-host target; a
+> mounted path such as `-v /mnt/backups:/backup` is the safer habit.
+
+> **The `.env` is part of the backup, not optional.** The `*_TOKEN_ENCRYPTION_KEY`
+> values decrypt every OAuth token in the database and are **not rotatable in
+> place**. Restoring a dump into a stack with a different `.env` brings the rows
+> back but leaves every connected integration undecryptable — the only fix is
+> re-authorising each account. `POSTGRES_PASSWORD` must match too, or the
+> restore target cannot load the dump at all.
+
+### Restore
+
+Source installs: swap `docker-compose.selfhost.published.yml` for
+`docker-compose.selfhost.yml` below.
+
+```bash
+# 1. Stop the stack (volumes are kept).
+docker compose -f docker-compose.selfhost.published.yml down
+
+# 2. Put the MATCHING .env back (same JWT + encryption keys as the dump).
+cp digby-env-2026-11-10.bak .env
+
+# 3. Recreate an EMPTY database, then load the dump into it.
+docker compose -f docker-compose.selfhost.published.yml up -d --wait postgres
+docker exec digby-postgres dropdb -U admin --if-exists admin_db
+docker exec digby-postgres createdb -U admin admin_db
+docker exec -i digby-postgres pg_restore -U admin -d admin_db --no-owner \
+  < digby-db-2026-11-10.dump
+
+# 4. Restore the workspaces volume (only if you backed it up).
+#    The filename is EXACTLY the one the backup loop above writes — the volume
+#    name, not a shortened form: `digby_coding_workspaces-<date>.tgz`. Restoring
+#    from a renamed copy fails with "No such file"; keep the name as produced.
+docker run --rm -v digby_coding_workspaces:/data -v "$PWD":/backup alpine \
+  sh -c 'cd /data && tar xzf /backup/digby_coding_workspaces-2026-11-10.tgz'
+
+# 5. Start everything and verify.
+docker compose -f docker-compose.selfhost.published.yml up -d
+curl -s http://localhost:8080/api/health
+```
+
+`/api/health` returning **HTTP 200** with `{"status":"healthy",…}` means the
+backend is up and the database is reachable. Read those two fields, not a
+generic "ok" — `status` is `healthy` or `unhealthy` (there is no `ok` value),
+the endpoint answers **503** when `db` or `redis` is not `connected`, and a
+restored stack that cannot reach its database reports exactly that:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8080/api/health   # 200
+curl -s http://localhost:8080/api/health | grep -o '"status":"[a-z]*"'        # "status":"healthy"
+```
+
+Every instance returns `db` and `redis` (both `connected` when healthy); only
+`revision` and `apiPrefixes` are added on NON-production instances, so on a
+self-hosted box this is also the fastest check that the restore came up on the
+build you expect. Then sign in
+and open Settings → Integrations to confirm the accounts decrypt.
 
 > A server-side digest script exists for Digby's own hosted service; it is not
-> part of this repository. The one-liner above is the documented self-host
-> backup.
+> part of this repository. The commands above are the documented self-host
+> backup + restore.
 
 ## Troubleshooting
 

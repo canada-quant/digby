@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T07:31:38.787Z",
+  "generatedAt": "2026-11-19T07:42:58.451Z",
   "docs": [
     {
       "slug": "self-host",
@@ -188,6 +188,11 @@
           "depth": 2,
           "text": "Backups",
           "id": "backups"
+        },
+        {
+          "depth": 3,
+          "text": "Restore",
+          "id": "restore"
         },
         {
           "depth": 2,

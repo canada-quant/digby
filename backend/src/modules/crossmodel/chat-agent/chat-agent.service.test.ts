@@ -412,6 +412,9 @@ async function waitFor(pred: () => boolean, ms = 3000): Promise<void> {
   if (!pred()) throw new Error('timed out waiting for run events');
 }
 
+const PROVIDER_ENV_KEYS = ['MOONSHOT_API_KEY', 'ZAI_API_KEY', 'DEEPSEEK_API_KEY', 'DASHSCOPE_API_KEY'] as const;
+const savedProviderEnv = Object.fromEntries(PROVIDER_ENV_KEYS.map(k => [k, process.env[k]]));
+
 beforeEach(() => {
   // MERGE-1 drain bound (2026-11-05): the attempt ledger is MODULE-level and this
   // fixture mints a CONSTANT row id ('pend-1'), so declines from earlier tests
@@ -425,6 +428,22 @@ beforeEach(() => {
   // clock package) — they run with the harness append off; the seam has its own describe
   // ('harness receipts seam') that turns it back on.
   process.env.SUPERVISOR_HARNESS_RECEIPTS_DISABLED = '1';
+  // Provider-aware default hermeticity (review 2026-11-11, PR #16 re-review):
+  // the PR made an UNSET chat_orchestrator default resolve to the first
+  // SERVABLE agent built-in (kimi-k3 → glm-5.3 → deepseek-flash → qwen3.6-27b,
+  // keyed on MOONSHOT/ZAI/DEEPSEEK/DASHSCOPE). This suite pins the unset-seat
+  // default — on a developer box with e.g. ZAI_API_KEY but no MOONSHOT_API_KEY,
+  // 19 assertions flipped to glm-5.3 and the file went red, while keyless CI
+  // stayed green. Scrub the four provider keys for every test (the same
+  // save/scrub/restore model-roles.service.test.ts uses) so the walk always
+  // falls through to the kimi-k3 fallback the assertions expect, on any box.
+  for (const k of PROVIDER_ENV_KEYS) delete process.env[k];
+});
+afterEach(() => {
+  for (const k of PROVIDER_ENV_KEYS) {
+    if (savedProviderEnv[k] !== undefined) process.env[k] = savedProviderEnv[k]!;
+    else delete process.env[k];
+  }
 });
 afterAll(() => {
   delete process.env.SUPERVISOR_HARNESS_RECEIPTS_DISABLED;
