@@ -334,7 +334,13 @@ services:
       - USER_MCP_ALLOW_HTTP=${USER_MCP_ALLOW_HTTP:-}
       # First admin: the account registered (or next signed in) with this email
       # becomes ADMIN on THIS instance — no psql needed (Account → Admin → Setup).
+      # Promotion is FAIL-CLOSED by default: with the email unset, nobody is
+      # auto-promoted (2026-11-11 security fix). FIRST_SIGNUP=1 is the explicit
+      # opt-in for the "first registrant becomes admin" convenience — this file is
+      # an allowlist with no `env_file:`, so without the line below that opt-in
+      # would reach no container and the documented escape hatch would be dead.
       - SELFHOST_ADMIN_EMAIL=${SELFHOST_ADMIN_EMAIL:-}
+      - SELFHOST_ADMIN_FIRST_SIGNUP=${SELFHOST_ADMIN_FIRST_SIGNUP:-}
       # Self-host deployment button (2026-11-12): the backend writes an atomic
       # request under /deploy-state; a host systemd path unit runs deploy.sh,
       # which pulls the published release and recreates the stack. The backend
@@ -567,7 +573,13 @@ services:
       - USER_MCP_ALLOW_HTTP=${USER_MCP_ALLOW_HTTP:-}
       # First admin: the account registered (or next signed in) with this email
       # becomes ADMIN on THIS instance — no psql needed (Account → Admin → Setup).
+      # Promotion is FAIL-CLOSED by default: with the email unset, nobody is
+      # auto-promoted (2026-11-11 security fix). FIRST_SIGNUP=1 is the explicit
+      # opt-in for the "first registrant becomes admin" convenience — this file is
+      # an allowlist with no `env_file:`, so without the line below that opt-in
+      # would reach no container and the documented escape hatch would be dead.
       - SELFHOST_ADMIN_EMAIL=${SELFHOST_ADMIN_EMAIL:-}
+      - SELFHOST_ADMIN_FIRST_SIGNUP=${SELFHOST_ADMIN_FIRST_SIGNUP:-}
       # Self-host deployment button (2026-11-12): the backend writes an atomic
       # request under /deploy-state; a host systemd path unit runs deploy.sh,
       # which pulls the published release and recreates the stack. The backend

@@ -61,7 +61,7 @@ import { receiveCloudMessageSchema } from './cloud-link.validation';
 import { WEBHOOK_PAYLOAD_OPEN } from '../webhook.service';
 
 const CHAT = { id: 'chat-1', userId: 'owner-1' };
-const LINKED = { id: 'l1', state: 'linked', cloudUrl: 'https://digby.ai', instanceName: 'edge-1' };
+const LINKED = { id: 'l1', state: 'linked', cloudUrl: 'https://digby.ai', instanceName: 'edge-1', pairedByUserId: 'owner-1' };
 
 beforeEach(() => {
   linkRows.length = 0;
@@ -101,6 +101,21 @@ describe('receiveCloudMessage guards', () => {
     await expect(receiveCloudMessage({ chatId: 'nope', message: 'hi' }))
       .rejects.toMatchObject({ statusCode: 404, message: 'Chat not found' });
     expect(mockSendChatMessage).not.toHaveBeenCalled();
+  });
+
+  // Audit 2026-11-10 (P0): the paired cloud's authority is the pairing OWNER's
+  // chats only — before this guard it could post into any local user's chat.
+  it('403 when the chat belongs to another local user (not the pairing owner)', async () => {
+    chats.push({ id: 'chat-2', userId: 'someone-else' });
+    await expect(receiveCloudMessage({ chatId: 'chat-2', message: 'hi' }))
+      .rejects.toMatchObject({ statusCode: 403, message: 'Forbidden: chat does not belong to this user' });
+    expect(mockSendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("the pairing owner's own chat still delivers", async () => {
+    await expect(receiveCloudMessage({ chatId: CHAT.id, message: 'hi' }))
+      .resolves.toEqual({ delivery: 'started' });
+    expect(mockSendChatMessage).toHaveBeenCalledTimes(1);
   });
 });
 
