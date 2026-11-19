@@ -149,6 +149,13 @@ jest.mock('./webhook.controller', () => ({
   createChatWebhook: (_req: any, res: any) => res.status(200).json({ ok: true }),
   deleteChatWebhook: (_req: any, res: any) => res.status(200).json({ ok: true }),
 }));
+// Saved prompts (CHAT-9): named handler exports — the real router, zod schemas
+// and rejectChild run; the handlers answer 200 (the service is covered by
+// prompts/prompt-templates.routes.test.ts).
+jest.mock('./prompts/prompt-templates.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return { __esModule: true, listPrompts: ok, createPrompt: ok, getPrompt: ok, updatePrompt: ok, deletePrompt: ok };
+});
 
 // Push registration (M1): the REAL routes + middleware run (that's the
 // posture under test) but the DB-touching service layer is stubbed — same
@@ -212,6 +219,7 @@ import generatedFilesRoutes from './generated-files.routes';
 import canvasRoutes from './canvas.routes';
 import codingRoutes from './coding/coding.routes';
 import { webhookAuthedRoutes } from './webhook.routes';
+import promptTemplateRoutes from './prompts/prompt-templates.routes';
 import { pushRoutes } from './push/push.routes';
 import { reportsRoutes } from './reports/reports.routes';
 import { visitorAdminRoutes } from './visitors/visitor.routes';
@@ -237,6 +245,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel', sharingRoutes);
   app.use('/api/crossmodel', documentsRoutes);
   app.use('/api/crossmodel', generatedFilesRoutes); // list/delete + Bearer download — post-guard
+  app.use('/api/crossmodel', promptTemplateRoutes); // CHAT-9 saved prompts — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', canvasRoutes);
   app.use('/api/crossmodel', codingRoutes);
   app.use('/api/crossmodel', webhookAuthedRoutes); // webhook token lifecycle — owner-only, behind the guard (the OPEN fire router rides inside crossmodelOpenRoutes)
@@ -322,6 +331,42 @@ describe('app-level authenticate guard — authed posture preserved', () => {
     });
     expect(res.status).toBe(403);
     expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+  });
+
+  // Saved prompts (CHAT-9): behind the single guard, adult-only.
+  const PROMPT_ID = '123e4567-e89b-12d3-a456-426614174000';
+  const PROMPT_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/prompts'],
+    ['POST', '/api/crossmodel/prompts', { name: 'Standup', command: 'standup', body: 'Summarize {{day}}' }],
+    ['GET', `/api/crossmodel/prompts/${PROMPT_ID}`],
+    ['PATCH', `/api/crossmodel/prompts/${PROMPT_ID}`, { name: 'Renamed' }],
+    ['DELETE', `/api/crossmodel/prompts/${PROMPT_ID}`],
+  ];
+  const promptFetch = (method: string, path: string, body: unknown, auth?: string) =>
+    fetch(`${base}${path}`, {
+      method,
+      headers: { ...(auth ? { authorization: `Bearer ${auth}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+
+  it('saved prompts (CHAT-9): 401 without a token on every route', async () => {
+    for (const [method, path, body] of PROMPT_ROUTES) {
+      expect((await promptFetch(method, path, body)).status).toBe(401);
+    }
+  });
+
+  it('saved prompts (CHAT-9): a child token is 403d on every route', async () => {
+    for (const [method, path, body] of PROMPT_ROUTES) {
+      const res = await promptFetch(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('saved prompts (CHAT-9): an adult token reaches every handler', async () => {
+    for (const [method, path, body] of PROMPT_ROUTES) {
+      expect((await promptFetch(method, path, body, 'good-token')).status).toBe(200);
+    }
   });
 
   // Archive/restore (owner 2026-09-08): four authed POST routes — behind the
@@ -756,6 +801,7 @@ describe('app.ts ordering contract — static tripwire', () => {
       "mountApi(app, '', fleetRoutes)",
       "mountApi(app, '', webhookAuthedRoutes)",
       "mountApi(app, '', visitorAdminRoutes)",
+      "mountApi(app, '', promptTemplateRoutes)",
     ]) {
       expect(mountIndex(authed)).toBeGreaterThan(guard);
     }

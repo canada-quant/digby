@@ -354,6 +354,37 @@ Response `201`:
 file, not JSON, a format Digby does not recognize, nothing to import, or over a limit), `413` (file over
 25 MB), `403` (child accounts), `409` (another import of yours is still running).
 
+### Saved prompts
+
+Your personal prompt library: the prompts the chat composer offers when you type `/` at the start of a
+message (in the app: **Account → Prompts**). Every route works on the caller's own prompts only; another
+user's prompt id is `404`, exactly like one that does not exist. Child accounts get `403`.
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | `/crossmodel/prompts` | Required (not child accounts) | List your saved prompts, alphabetical by command |
+| POST | `/crossmodel/prompts` | Required (not child accounts) | Save a new prompt |
+| GET | `/crossmodel/prompts/:id` | Required (not child accounts) | Get one of your prompts |
+| PATCH | `/crossmodel/prompts/:id` | Required (not child accounts) | Edit or rename a prompt (any of `name`, `command`, `body`) |
+| DELETE | `/crossmodel/prompts/:id` | Required (not child accounts) | Delete a prompt |
+
+```json
+{ "name": "Daily standup", "command": "standup", "body": "Summarize yesterday for {{team}} in three bullets." }
+```
+
+- `name`: 1–80 characters, one line.
+- `command`: the slash command without the `/`, matching `^[a-z0-9][a-z0-9-]{0,31}$`. A leading `/` and
+  uppercase letters are accepted and normalized (`"/Standup"` is saved as `standup`). Unique per user.
+- `body`: up to 20,000 characters, not blank, kept exactly as written. `{{placeholder}}` spans are filled
+  in by the composer when the prompt is used; the server stores them as plain text.
+
+`GET /crossmodel/prompts` returns `{ "success": true, "data": { "prompts": [ … ], "limit": 200 } }`, each
+prompt as `{ id, name, command, body, createdAt, updatedAt }`. `POST` answers `201` with the saved prompt,
+`PATCH` `200` with the updated one, `DELETE` `200` with `{ "deleted": true }`.
+
+Errors: `400` (a field out of bounds, an empty `PATCH`, or the limit of 200 prompts per user reached),
+`404` (not found or not yours), `409` (you already have a prompt with that command).
+
 ---
 
 ### Projects

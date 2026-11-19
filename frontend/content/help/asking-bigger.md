@@ -97,6 +97,27 @@ research question — and it costs one turn. The rewritten ask is still yours to
 edit; the point is seeing the gap between what you typed and what you actually
 want.
 
+## Saved prompts
+
+A prompt you reach for again and again, like the meta-prompt above, can be saved
+and brought back with a slash command.
+
+- **Save one** in **Account → Prompts**: give it a name, a short command such as
+  `bigger` (lowercase letters, digits and hyphens, up to 32 characters), and the
+  prompt text. You can edit, rename or delete it there at any time.
+- **Use one** by typing `/` at the very start of the message box in a chat or a
+  coding session. A list of your saved prompts opens; keep typing to filter it,
+  use ↑ and ↓ to choose, then press Enter or Tab (or click). Esc closes the list.
+- **It is inserted, not sent.** The prompt goes into the message box so you can
+  change it first, and nothing reaches Digby until you press Send.
+- **Placeholders** fill in the parts that change. Write `{{name}}` in the prompt
+  text, for example `Summarize what changed in {{project}} since {{date}}`. When
+  you insert it, the first placeholder is selected so you can type over it; Tab
+  jumps to the next one, and Esc finishes.
+
+Saved prompts are private to your account. You can keep up to 200, each up to
+20,000 characters. Digby Kids accounts do not have saved prompts.
+
 ---
 
 *The framing on this page is adapted from "How to be more ambitious: A tutorial

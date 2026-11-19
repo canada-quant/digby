@@ -5321,6 +5321,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             // newline-always, coding forced send-always.)
             composerRef={composerRef}
             draftKey={draftKey}
+            // CHAT-9 saved prompts: "/" opens the picker — a signed-in adult who can send here
+            // (never a guest, a Digby Kids account, or a member watching someone else's session).
+            slashCommands={!!viewerId && !isKid && !plain?.guest && !memberViewOnly}
             onSubmit={() => {
               if (memberViewOnly) return; // 7acaa7ba: members watch; the owner runs
               // Ticket b54efe5d: the send circle has ONE meaning — queue behind
