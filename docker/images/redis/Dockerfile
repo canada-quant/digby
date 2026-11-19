@@ -22,6 +22,16 @@ RUN --mount=type=secret,id=extra_ca,required=false set -eux; \
     curl -fsSL -o /tmp/redis.tar.gz "https://download.redis.io/releases/redis-${REDIS_VERSION}.tar.gz"; \
     echo "${REDIS_SHA256}  /tmp/redis.tar.gz" | sha256sum -c -; \
     mkdir -p /usr/src/redis; tar -xzf /tmp/redis.tar.gz -C /usr/src/redis --strip-components=1; \
+    # Protected mode off by default, as in the image this replaces (redis:7-alpine
+    # patches the same line): with no password, upstream's default refuses every
+    # client that is not on loopback, so the backend and worker in other
+    # containers or pods were dropped right after connecting (found by the
+    # helm-kind run). Access is limited by the network (compose network, the
+    # chart's NetworkPolicy), not by Redis. The greps fail the build if the line
+    # moves.
+    grep -E '^ *createBoolConfig[(]"protected-mode",.*, *1 *,.*[)],$' /usr/src/redis/src/config.c; \
+    sed -ri 's!^( *createBoolConfig[(]"protected-mode",.*, *)1( *,.*[)],)$!\10\2!' /usr/src/redis/src/config.c; \
+    grep -E '^ *createBoolConfig[(]"protected-mode",.*, *0 *,.*[)],$' /usr/src/redis/src/config.c; \
     make -C /usr/src/redis/src -j"$(nproc)" BUILD_TLS=no USE_SYSTEMD=no MALLOC=jemalloc; \
     make -C /usr/src/redis/src install PREFIX=/opt/redis; \
     /opt/redis/bin/redis-server --version

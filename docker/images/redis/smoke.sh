@@ -21,3 +21,16 @@ c() { docker exec $n-new redis-cli "$@"; }
 [ "$(c ttl ttlkey)" -gt 3000 ] || { echo 'ttl lost'; exit 1; }
 [ "$(docker exec $n-new sh -c 'grep ^Uid /proc/1/status' | awk '{print $2}')" = 999 ] || { echo 'server not uid 999'; exit 1; }
 echo "upgrade from $LEGACY: ok ($(docker exec $n-new redis-server --version | awk '{print $3}'))"
+
+# NETWORK CLIENT: another container reaches the server over the network with no
+# password, as the backend and worker do (compose network / Kubernetes Service).
+# A server in protected mode answers loopback but drops this client.
+net=$n-net
+docker network create $net >/dev/null
+trap 'cleanup; docker rm -f $n-net-srv $n-net-cli >/dev/null 2>&1 || true; docker network rm $net >/dev/null 2>&1 || true' EXIT
+docker run -d --name $n-net-srv --network $net "$IMG" "${CMD[@]}" >/dev/null
+ready $n-net-srv
+out=$(docker run --rm --name $n-net-cli --network $net --entrypoint redis-cli "$IMG" -h $n-net-srv ping 2>&1 || true)
+[ "$out" = PONG ] || { echo "network client refused (protected mode?): $out"; docker logs $n-net-srv; exit 1; }
+[ "$(docker exec $n-net-srv redis-cli config get protected-mode | tail -1)" = no ] || { echo 'protected-mode is not off by default'; exit 1; }
+echo "network client: ok (protected-mode off by default)"
