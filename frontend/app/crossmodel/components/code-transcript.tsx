@@ -246,7 +246,7 @@ export function GmailAttachmentActions({ args }: { args?: Record<string, unknown
 
 export function toolIcon(name: string) {
   if (name === 'run_command') return Terminal;
-  if (name === 'write_file' || name === 'edit_file' || name === 'ast_rewrite') return FileEdit;
+  if (name === 'write_file' || name === 'edit_file' || name === 'apply_patch' || name === 'ast_rewrite') return FileEdit;
   if (name === 'grep' || name === 'glob' || name === 'ast_search' || name === 'search_engine' || name === 'search_memory' || name === 'web_pipe') return Search;
   if (name === 'spawn_subagent' || name === 'delegate' || name === 'delegate_parallel') return Users;
   if (name === 'update_plan') return ListChecks;
@@ -257,6 +257,17 @@ export function toolIcon(name: string) {
   if (name.startsWith('github_')) return Github;
   if (name === 'gmail_search' || name === 'drive_search' || name === 'slack_search' || name === 'asana_search') return Search;
   return Wrench;
+}
+
+/** "Edited src/a.ts · 3 changes" / "Edited 4 files · 9 changes" for an apply_patch call. */
+function applyPatchSummary(args: any): string {
+  let edits: any = args?.edits;
+  if (typeof edits === 'string') { try { edits = JSON.parse(edits); } catch { edits = undefined; } }
+  if (!Array.isArray(edits)) edits = args?.path ? [{ path: args.path, hunks: args.hunks }] : [];
+  const hunks = edits.reduce((n: number, e: any) => n + (Array.isArray(e?.hunks) ? e.hunks.length : 0), 0);
+  const changes = hunks ? ` · ${hunks} change${hunks === 1 ? '' : 's'}` : '';
+  if (edits.length === 1) return `Edited ${edits[0]?.path || 'a file'}${changes}`;
+  return edits.length ? `Edited ${edits.length} files${changes}` : 'Edited files';
 }
 
 /** Plain-English one-liner for a tool call (owner directive 2026-07-24) —
@@ -280,6 +291,9 @@ export function toolSummary(name: string, args: any): string {
   if (name === 'run_command') return `Ran a command${args?.command ? ` · ${String(args.command).slice(0, 60)}` : ''}`;
   if (name === 'write_file') return `Created ${args?.path || 'a file'}`;
   if (name === 'edit_file') return `Edited ${args?.path || 'a file'}`;
+  // ENG-14: apply_patch carries { edits: [{ path, hunks }] } (the backend also
+  // accepts the array as a JSON string, or a bare { path, hunks }).
+  if (name === 'apply_patch') return applyPatchSummary(args);
   if (name === 'read_file') return `Read ${args?.path || 'a file'}`;
   if (name === 'grep') return `Searched code${args?.pattern ? ` · ${args.pattern}` : ''}`;
   if (name === 'ast_search') return `Searched code structure${args?.pattern ? ` · ${String(args.pattern).slice(0, 60)}` : ''}`;

@@ -101,6 +101,8 @@ describe('295068fa — groupToolActivityItems', () => {
     expect(toolActivityLabel(parts.map(p => p.name!), parts)).toBe('2 actions · 1 web search · 1 memory search');
     expect(toolKindNoun('scrape_batch')).toEqual(['batch of pages read', 'batches of pages read']);
     expect(toolKindNoun('some_new_tool')).toEqual(['some new tool', 'some new tool']);
+    // ENG-14: apply_patch reads as plain English, never the raw tool name.
+    expect(toolKindNoun('apply_patch')).toEqual(['batch of edits', 'batches of edits']);
   });
 
   it('the pill key is uid-first (review N1), positional only as fallback', () => {
