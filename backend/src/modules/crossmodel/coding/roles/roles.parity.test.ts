@@ -17,7 +17,10 @@
  * A DELIBERATE built-in change updates builtin-roles.json and the fixture in
  * the same commit and lists every field that moved under the fixture's
  * `deliberateChanges` (ENG-14: coder / editor `tools` gained apply_patch after
- * edit_file, and their `prompt` names it — nothing else moved).
+ * edit_file, and their `prompt` names it — nothing else moved; ENG-13: every
+ * role on @read gained lsp_diagnostics / lsp_definition / lsp_references after
+ * git_show, and coder / editor gained lsp_rename after ast_rewrite — the group
+ * edit lives in role-schema.ts, so builtin-roles.json itself is unchanged).
  */
 
 jest.mock('../../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn() } }));

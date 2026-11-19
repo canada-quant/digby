@@ -389,3 +389,30 @@ describe('the plugins group (ENG-9)', () => {
     expect(none.available().map((g) => g.id)).not.toContain('plugins');
   });
 });
+
+// ENG-13 — the language-server tools (coding/lsp/lsp-tools.ts) are a lazily
+// loaded group: the always-on core sits near CORE_MAX, so they never join it.
+describe('the lsp group (ENG-13)', () => {
+  const LSP_TOOLS = ['lsp_diagnostics', 'lsp_definition', 'lsp_references', 'lsp_rename'];
+
+  it('the four lsp_* tools are grouped "lsp" (never core), with a description; look-alike names are not', () => {
+    for (const n of LSP_TOOLS) expect(groupForTool(n)).toBe('lsp');
+    expect(groupForTool('lsp_hover')).toBe('core'); // not one of ours: the unknown-name rule
+    expect(TOOL_GROUP_IDS).toContain('lsp');
+    expect(TOOL_GROUP_DESCRIPTIONS.lsp).toMatch(/Language server/);
+    for (const n of LSP_TOOLS) expect(CORE_TOOL_NAMES).not.toContain(n);
+  });
+
+  it('is not preloaded by default; the task text can hint it; a by-name call or load_tools loads all four', () => {
+    expect(initialToolGroups({ text: 'fix the failing unit test in agent.ts', knownTools: LSP_TOOLS, chatLane: false, triage: false, supervisor: false })).toEqual([]);
+    expect(hintGroupsForText('find all references to parseConfig and rename the function')).toContain('lsp');
+    expect(hintGroupsForText('use lsp_references here', LSP_TOOLS)).toEqual(['lsp']);
+    const s = new ToolGroupSession([...CORE_TOOL_NAMES, ...LSP_TOOLS]);
+    expect(s.listing().groups.find((g) => g.group === 'lsp')).toMatchObject({ tools: 4, loaded: 'no' });
+    expect(s.isVisible('lsp_rename')).toBe(false);
+    expect(s.ensureLoadedFor('lsp_definition')).toMatchObject({ ok: true, group: 'lsp', loaded: LSP_TOOLS });
+    expect(s.isVisible('lsp_rename')).toBe(true);
+    const t = new ToolGroupSession([...CORE_TOOL_NAMES, ...LSP_TOOLS]);
+    expect(t.loadQuery('lsp')).toMatchObject({ ok: true, loaded: LSP_TOOLS });
+  });
+});

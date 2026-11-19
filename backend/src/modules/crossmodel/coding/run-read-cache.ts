@@ -57,6 +57,8 @@ const NON_INVALIDATING: ReadonlySet<string> = new Set([
   'get_chat_messages', 'get_run_receipts', 'get_fleet_telemetry', 'list_feedback', 'get_feedback',
   // ENG-6: SKILL.md skills — pure reads of a skill's text (skills/run-skills.ts).
   'load_skill', 'read_skill_file',
+  // ENG-13: the language-server queries (coding/lsp/lsp-tools.ts) — read the worktree, change nothing (lsp_rename writes: not here).
+  'lsp_diagnostics', 'lsp_definition', 'lsp_references',
 ]);
 
 export function isCacheableRead(name: string): boolean {

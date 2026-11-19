@@ -104,9 +104,10 @@ describe('zero-mutation streak (ticket 9a76855d)', () => {
   it('the suppress note names the streak, the rounds and the resume path', () => {
     expect(zeroMutationSuppressNote(3, 4)).toMatch(/last 3 consecutive continuation round\(s\) produced ZERO file edits.*r3\/6.*Send a message/);
   });
-  it('MUTATING_FILE_TOOLS covers exactly the four edit tools, and the token round-trips the parser', () => {
+  it('MUTATING_FILE_TOOLS covers exactly the five edit tools, and the token round-trips the parser', () => {
     // ENG-14: apply_patch (the multi-hunk edit_file) genuinely edits files — a lane patching with it is not zero-edit.
-    expect([...MUTATING_FILE_TOOLS].sort()).toEqual(['apply_patch', 'ast_rewrite', 'edit_file', 'write_file']);
+    // ENG-13: so does lsp_rename (the language server's cross-file rename).
+    expect([...MUTATING_FILE_TOOLS].sort()).toEqual(['apply_patch', 'ast_rewrite', 'edit_file', 'lsp_rename', 'write_file']);
     expect(ZERO_EDIT_STREAK_TOKEN).toBe('[zero-edit streak:');
     expect(parseZeroEditStreak(`[HARNESS CONTINUATION r2/6] ${ZERO_EDIT_STREAK_TOKEN} 2] — not typed by the user.`)).toBe(2);
   });

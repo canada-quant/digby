@@ -11,7 +11,7 @@ before:
 | `caddy` | `caddy:2-alpine` | Caddy compiled from source (stock modules) |
 | `docker-socket-proxy` | `tecnativa/docker-socket-proxy` | `main.go` in this directory, on an empty (`scratch`) base |
 | `stt` | `ghcr.io/achetronic/parakeet` | the Apache-2.0 Parakeet server pinned to one commit; ASR models **exported during the build** from NVIDIA's official checkpoint |
-| `coding-runner` | `node:20` (the `CODING_RUNNER_IMAGE` default, see Rollout) | Node.js 20 from the nodejs.org release tarball (sha256-pinned) plus the Debian packages `node:20` installs, on Debian 12 |
+| `coding-runner` | `node:20` (the `CODING_RUNNER_IMAGE` default, see Rollout) | Node.js 20 from the nodejs.org release tarball (sha256-pinned) plus the Debian packages `node:20` installs, on Debian 12, and the coding agent's language servers (sha512-pinned npm tarballs) |
 
 The base layers are official OS and toolchain images (`debian:bookworm-slim`, and
 `golang` / `python` for build stages only). Nothing from a third party runs as an
@@ -44,7 +44,35 @@ Existing data volumes keep working when an install switches images. Each
   are created with `--user 1001:1001` anyway, and the shared dev container's boot
   script needs root. `node` is uid/gid 1000, and the uid-1001 session row the
   harness adds is already there. The smoke runs the harness's own command
-  shapes as uid 1001 with no network, and passes against `node:20` too.
+  shapes as uid 1001 with no network, and passes against `node:20` too, apart
+  from the language-server check (below), which `node:20` cannot pass.
+
+## Language servers (coding-runner)
+
+The coding agent's `lsp_*` tools (definition, references, diagnostics, rename —
+`docs/DIGBY_CODE.md`, "Language server") talk to a language server inside the
+session container. The coding-runner image ships them, pinned like the rest of
+the image: each is an npm registry tarball checked against the registry's own
+`dist.integrity` (sha512, base64 → hex in the Dockerfile `ARG`s).
+
+| Package | Version | Why this version |
+| --- | --- | --- |
+| `typescript-language-server` | 5.3.0 | the last line that runs on Node 20 (6.x needs Node 22) |
+| `typescript` | 6.0.3 | the bundled TypeScript, used when a repository has no `node_modules/typescript` of its own; 7.x (the native port) ships no `tsserver.js` |
+| `pyright` | 1.1.414 | `pyright-langserver` for Python |
+
+None of the three has a runtime dependency (pyright's only one, `fsevents`, is
+macOS-only). They unpack side by side under `/opt/digby-lsp/node_modules`, so the
+TypeScript server's own module resolution finds the bundled TypeScript; only
+`typescript-language-server` and `pyright-langserver` are linked into
+`/usr/local/bin`. To move a version, change its `ARG` pair: the version and the
+sha512 of `https://registry.npmjs.org/<name>/-/<name>-<version>.tgz`.
+
+`smoke.sh` checks that both servers start and answer an LSP `initialize` as uid
+1001 with no network, in a worktree with no `node_modules/typescript` (so the
+TypeScript server has to find the bundled one). On `node:20` (today's
+`CODING_RUNNER_IMAGE` default) there are no language servers; every `lsp_*` tool
+then answers "language server not available" and the run carries on.
 
 ## Build
 

@@ -29,6 +29,7 @@ session-scoped retrieval store, and a hard "green-before-PR" gate.
 10. [Frontend](#frontend)
 11. [REST + SSE API reference](#rest--sse-api-reference)
 12. [Agent tool reference](#agent-tool-reference)
+   - [Language server](#language-server)
 13. [Configuration](#configuration)
 14. [Extending Digby Code](#extending-digby-code)
 15. [Testing](#testing)
@@ -307,7 +308,9 @@ at load by `roles/role-schema.ts` (zod). An invalid built-in fails boot and ever
 test that imports `roles.ts`. `roles.parity.test.ts` pins the built-ins to the
 values that were hard-coded before ENG-8; a deliberate change to a built-in
 updates its fixture in the same commit and is listed under the fixture's
-`deliberateChanges` (so far: ENG-14 added `apply_patch` to coder / editor).
+`deliberateChanges` (so far: ENG-14 added `apply_patch` to coder / editor;
+ENG-13 added the three language-server queries to every role on `@read` and
+`lsp_rename` to coder / editor).
 
 | Field | Meaning |
 |---|---|
@@ -357,7 +360,7 @@ built-ins, plus a fixed ceiling:
   drive a paired device camera-only, and get connector **reads** only. These tools
   are refused by name, and so is any tool or model seat the schema does not know;
 - every tool must be covered by the posture: `write_file` / `edit_file` /
-  `apply_patch` need `writesWorktree`, `run_command` needs `runCommands`,
+  `apply_patch` / `lsp_rename` need `writesWorktree`, `run_command` needs `runCommands`,
   `search_engine` needs `web: "full"`, `update_plan` needs `editPlan`, and so on;
 - a chat-lane role may not write or run commands, and an override cannot move a
   built-in into or out of the chat lane;
@@ -486,7 +489,8 @@ Defined in `tools.ts` (`CODING_TOOL_SCHEMA` = `BASE_CODING_TOOL_SCHEMA` +
 | Tool | Mutating | Roles |
 |---|---|---|
 | `read_file`, `list_dir`, `glob`, `grep`, `git_status`, `git_diff`, `git_log`, `git_show` | no | all |
-| `write_file`, `edit_file`, `apply_patch` | yes | coder, editor |
+| `write_file`, `edit_file`, `apply_patch`, `lsp_rename` | yes | coder, editor |
+| `lsp_diagnostics`, `lsp_definition`, `lsp_references` | no | every role with `@read` (all but cross_checker) |
 | `run_command` | yes | coder, editor, verifier, reviewer |
 | `git_commit` | yes | coder, editor |
 | `git_push`, `open_pull_request` | yes | orchestrator only |
@@ -598,6 +602,119 @@ across files.
 - **Who gets it:** it is in the `@write` group, so only roles with
   `writesWorktree` (built-in coder and editor) can be granted it.
 
+### Language server
+
+The coding agent asks a real language server about code (ENG-13,
+`backend/src/modules/crossmodel/coding/lsp/`) instead of only searching text and
+running lint / typecheck after edits.
+
+| Tool | Mutating | What it returns |
+|---|---|---|
+| `lsp_diagnostics {path?}` | no | errors + warnings for one file, or (no path) for the files edited this run: `path:line:col severity message [source code]`, errors first, at most 50 lines |
+| `lsp_definition {path, line, column}` | no | where the symbol is defined, each location with a one-line excerpt |
+| `lsp_references {path, line, column, limit?}` | no | every reference (declaration included), sorted, one-line excerpt each; `limit` 50 by default, 200 at most |
+| `lsp_rename {path, line, column, newName}` | yes | `Renamed X → Y in N files (M edits)`, then one `- path: k edits` line per file |
+
+- **Positions** are 1-based lines and 1-based *character* columns (what a person
+  counts in the line `read_file` shows); the client converts them to the
+  protocol's 0-based UTF-16 offsets, so an emoji before a symbol is one column.
+- **Locations** are confined to the worktree. A location outside it (a bundled
+  `lib.d.ts`, a site-packages stub) is listed as `[external] <file name>:line:col`,
+  never with its host path. A symlink inside the worktree that resolves outside it
+  counts as external.
+- **Languages**, by file extension: TypeScript / JavaScript (`.ts .tsx .mts .cts
+  .js .jsx .mjs .cjs`) through `typescript-language-server --stdio`, and Python
+  (`.py .pyi`) through `pyright-langserver --stdio`. The server binary is always
+  the sandbox's own (on `PATH`), never one from the repository.
+- **TypeScript library.** typescript-language-server prefers the repository's
+  own `node_modules/typescript` and falls back to the TypeScript bundled next to
+  it in the runner image. Running the repository's TypeScript means running the
+  repository's code, so a **plan-mode** run pins the bundled TypeScript (and
+  restarts a server that was using the repository's). Automatic type acquisition
+  is always off (it would run npm installs).
+- **Degradation.** When no server is available (the default `node:20` runner has
+  none, the binary is missing, the server crashes at startup or times out, or
+  `LSP_DISABLED=1`), every tool answers
+  `language server not available for <lang> (<why>) — continue with grep / read_file / verify.`
+  The answer is cached for 5 minutes per session and language, so a missing
+  binary is not re-spawned on every call, and the run carries on.
+
+**`lsp_rename` and `apply_patch`'s guarantees.** The server answers a rename with
+a WorkspaceEdit. `lsp/workspace-edit.ts` turns it into a plan before anything is
+written: only `file://` targets inside the worktree, no file create / rename /
+delete operations, no file named twice, no overlapping ranges, every range inside
+its file. Each target then goes through `edit_file`'s `resolveRealInside`
+(worktree and symlink confinement) and `apply_patch`'s target loader (an existing
+regular UTF-8 text file of at most 2 MB, before and after). A file open on the
+server whose disk content changed since (a `run_command` edit, say), or whose
+version differs from the edit's, is refused as stale. Then the rename goes to
+the **same write phase as `apply_patch`** (`tools.ts commitStagedTextWrites`):
+every file is snapshotted at the call's step (one `rewind_to_step` undoes the
+whole rename), written all-or-nothing (a mid-write failure restores the files
+already written), and gets the `file_changed` event, the diagnostics sink and the
+repo's post-edit hooks. Any refusal reads `Tool lsp_rename failed: … — NOTHING
+was written`. `lsp_rename` is in `MUTATING_TOOLS`, so plan mode blocks it and ask
+mode asks first; the three queries are reads and run in plan mode.
+
+**In the loop.** After `edit_file`, `write_file`, `apply_patch` or `lsp_rename`
+on a supported file, when a server is **already running** for that language, the
+edit's result gains the server's **new errors** for the edited file (not
+warnings, and not errors the file already had before the edit):
+
+```
+[language server] 1 new error after this edit:
+  src/a.ts:12:7 error Type 'string' is not assignable to type 'number'. [typescript 2322]
+```
+
+At most 5 errors are shown (the rest are counted), and the edit waits at most
+about 1.5 s for fresh diagnostics. An edit never starts a server. With no server
+running, the result and the existing typecheck / lint pass
+(`edit-diagnostics.ts`) are exactly what they were. When a server runs,
+`read_file` also sends it the file it read.
+
+**Protocol and lifecycle** (`lsp/framing.ts`, `lsp/client.ts`, `lsp/session.ts`,
+`lsp/transport.ts`; no npm dependency):
+
+- JSON-RPC 2.0 with `Content-Length` framing over the server's stdio, decoded
+  incrementally (split chunks, several messages per chunk). Bytes before a header
+  (a shell banner) are skipped; a body over 16 MB is discarded without being
+  buffered. Requests time out (30 s; `$/cancelRequest` is sent). The client
+  answers the server's own requests (`workspace/configuration`,
+  `client/registerCapability`, …) and refuses `workspace/applyEdit`: edits only
+  reach the worktree through `lsp_rename`'s checked path.
+- **One server per (session, language)**, started by the first `lsp_*` call that
+  needs it, shared by the run and its workers. `initialize` carries the worktree
+  as the root and must answer within 20 s; `initialized` follows. Files are opened
+  (`didOpen`) when a tool needs them and updated with full text (`didChange`)
+  when they change; at most 100 open documents per server (the oldest is closed),
+  and only a hash of each is kept. `publishDiagnostics` is kept for at most 500
+  files and 200 diagnostics per file; stderr keeps an 8 KB tail.
+- **Shutdown**: after 10 minutes idle; when the last run holding the session ends
+  (the orchestrator's run end); when the process-wide cap (`LSP_MAX_SERVERS`,
+  default 6) needs the slot (least recently used first); and when the backend
+  exits. Each is `shutdown` → `exit`, then a kill after a 1.5 s grace. A crashed
+  server is forgotten and the next call starts a fresh one.
+- **Where it runs.** In container mode: `docker exec -i -w <worktree> <session
+  container> bash -c <start script>` — the same container and uid as
+  `run_command`, with no credential env. The start script puts the session's
+  user-bin dirs on `PATH`, exits 127 with a marker when the binary is missing
+  (read as "not installed"), and prints the server's in-container pid so a hung
+  server can be killed inside the container. `initialize.processId` is null
+  there (our pid means nothing across the container boundary). In local mode the
+  same script runs on the host in the worktree, with a scrubbed env and its own
+  process group; `processId` is the backend's pid, so a server exits if the
+  backend dies. Container mode with no container refuses, like the session shell.
+- **Tool groups.** The four tools are the lazily loaded `lsp` group
+  (`tool-groups.ts`), not the always-on core; a by-name call loads the group.
+
+**Who gets them.** The three queries close the `@read` role group, so every
+role with `@read` (all built-ins except cross_checker) can use them; `lsp_rename`
+is in `@write`, so only `writesWorktree` roles (built-in coder and editor) get it.
+
+**Runner image.** `docker/images/coding-runner` installs typescript-language-server
+5.3.0, TypeScript 6.0.3 (the bundled library) and pyright 1.1.414 from
+sha512-pinned npm registry tarballs; see `docker/images/README.md`.
+
 ---
 
 ## Configuration
@@ -612,6 +729,9 @@ Env (backend):
 | `CODING_WORKSPACE_VOLUME` | `crossmodel_coding_workspaces` | shared workspace volume |
 | `DASHSCOPE_API_KEY` | — | embeddings for `search_memory` (keyword fallback if unset) |
 | `CODING_PREVIEW_HOST` | — | dedicated cross-origin preview host (see below); unset → same-origin preview |
+| `LSP_DISABLED` | off | `1` → no language servers: every `lsp_*` tool answers "not available", edits never consult a server |
+| `LSP_MAX_SERVERS` | `6` | process-wide cap on running language servers (least recently used is stopped first) |
+| `LSP_TSSERVER_MAX_MEMORY_MB` | `3072` | tsserver heap cap handed to typescript-language-server |
 
 Frontend: `NEXT_PUBLIC_CODING_PREVIEW_HOST` must match `CODING_PREVIEW_HOST` (it's baked into the client build).
 
@@ -716,7 +836,12 @@ Jest (ts-jest). Coding suite: `npx jest src/modules/crossmodel/coding` (from
 `agent-roles.eng8.test.ts` (delegation resolves every role), `live-runs.test.ts`
 (reattach/cancel), `apply-patch.test.ts` / `tools.apply-patch.eng14.test.ts` /
 `agent-apply-patch.eng14.test.ts` (the patch tool: atomicity, safety, checkpoints,
-role gating, a worker using it), `compaction.test.ts` (safe cut), `coding-memory.test.ts`
+role gating, a worker using it), `lsp/*.test.ts` / `tools.lsp.eng13.test.ts` /
+`agent-lsp.eng13.test.ts` / `agent-lsp-wiring.eng13.test.ts` (the language-server
+client against a fake server in `lsp/__fixtures__/fake-lsp-server.js`: framing,
+lifecycle, degradation, rename atomicity and checkpoints, post-edit errors, role
+gating; `lsp/lsp.integration.eng13.test.ts` runs against real servers and skips
+when they are not installed), `compaction.test.ts` (safe cut), `coding-memory.test.ts`
 (3-tier format), `loop-goal-monitor.test.ts`, `tools.test.ts` (path-escape +
 mutating classification), `scaffolding.service.test.ts`. Tests that transitively
 import env-touching modules mock `../memory/context-store`, `./coding-retrieval.service`,
@@ -738,6 +863,8 @@ backend/src/modules/crossmodel/coding/
   tools.ts                    coding tool schemas + executor + permission gate
   apply-patch.ts              apply_patch parse / plan / render + target checks (I/O in tools.ts)
   binary-sniff.ts             text-vs-binary test (Files tab viewer + apply_patch)
+  lsp/                        language-server client (ENG-13): framing, client, session lifecycle,
+                              transport, WorkspaceEdit → patch, the lsp_* tools
   plan.service.ts             GOAL: plan/todos
   verify.service.ts           LOOP: verify chain
   verify-state.ts             per-session verify pass (PR gate)

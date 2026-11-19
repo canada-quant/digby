@@ -167,7 +167,36 @@ function releaseSlot(): void {
 }
 export function __resetEditDiagnosticsForTests(): void { inFlightGlobal = 0; waiters.length = 0; }
 
-export interface EditDiagnosticsSink { noteEdit(relPath: string): void }
+export interface EditDiagnosticsSink {
+  noteEdit(relPath: string): void;
+  /**
+   * ENG-13: new errors from the session's language server for just-edited
+   * files, as a short note to append to the edit's result — '' unless a server
+   * is ALREADY running for their language (it waits at most ~1.5 s for fresh
+   * diagnostics, and never starts a server).
+   */
+  afterEdit?(relPaths: readonly string[]): Promise<string>;
+}
+
+/**
+ * ENG-13: the run's sink with the session's language servers folded in.
+ * noteEdit reaches both (the tracker's debounced typecheck/lint pass is
+ * unchanged — with no server running, nothing else happens); afterEdit asks
+ * the servers. `tracker` is null where no pass is configured (no
+ * .digby/config.json, or a worker).
+ */
+export function withLanguageServerDiagnostics(
+  tracker: EditDiagnosticsSink | null,
+  lsp: { noteEdit(relPath: string): void; afterEdits(relPaths: readonly string[]): Promise<string> },
+): EditDiagnosticsSink {
+  return {
+    noteEdit(relPath: string): void {
+      tracker?.noteEdit(relPath);
+      lsp.noteEdit(relPath);
+    },
+    afterEdit: (relPaths: readonly string[]) => lsp.afterEdits(relPaths),
+  };
+}
 
 export interface EditDiagnosticsOptions {
   worktree: string;

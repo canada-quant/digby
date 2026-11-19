@@ -719,7 +719,7 @@ const DELEGATE_TOOLS = new Set(['delegate', 'delegate_parallel', 'delegate_statu
 const EXTERNAL_ACTION_TOOL_RE = /^(run_command|git_|open_pull_request|merge_pull_request|github_)/;
 
 /** Local file reads — evidence for probe/benchmark claims (local tallies). */
-const LOCAL_READ_TOOLS = new Set(['read_file', 'view_image', 'list_dir', 'glob', 'grep', 'ast_search']);
+const LOCAL_READ_TOOLS = new Set(['read_file', 'view_image', 'list_dir', 'glob', 'grep', 'ast_search', 'lsp_diagnostics', 'lsp_definition', 'lsp_references']);
 
 /** Web reads — also evidence for probe/benchmark claims. */
 const WEB_READ_TOOLS = new Set(['search_engine', 'scrape_as_markdown', 'scrape_batch', 'web_pipe', 'youtube_pipe', 'browser_task']);

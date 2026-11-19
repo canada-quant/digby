@@ -44,7 +44,7 @@ import {
   __resetPreExecDiskGuardForTest, SOFT_CLEAN_NOOP_COOLDOWN_MS,
   isDockerAvailable, __resetDockerAvailabilityForTest, DOCKER_NEGATIVE_MEMO_MS,
   DOCKER_POSITIVE_MEMO_MS, DOCKER_STARTUP_PROBE_ATTEMPTS, dockerProbeStartupDelayMs,
-  workspaceExecExposure, stopSessionContainer,
+  workspaceExecExposure, stopSessionContainer, interactiveExecArgv, containerName,
 } from './container.service';
 
 const mockedPrisma = prisma as unknown as {
@@ -882,5 +882,16 @@ describe('hostExecFallbackAllowed (2026-10-20 — install/preview fail closed in
     } finally {
       process.env.CODING_CONTAINER_MODE = prev;
     }
+  });
+});
+
+describe('interactiveExecArgv (ENG-13 language-server transport)', () => {
+  it('targets the session container with stdin attached, the worktree as cwd, and NO credential env', () => {
+    const argv = interactiveExecArgv('sess-lsp-argv-000001', '/app/coding-workspaces/worktrees/sess-lsp-argv-000001', ['bash', '-c', 'exec typescript-language-server --stdio']);
+    expect(argv).toEqual([
+      'exec', '-i', '-w', '/app/coding-workspaces/worktrees/sess-lsp-argv-000001',
+      containerName('sess-lsp-argv-000001'), 'bash', '-c', 'exec typescript-language-server --stdio',
+    ]);
+    expect(argv.filter((a) => a === '-e')).toEqual([]);
   });
 });

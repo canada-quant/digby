@@ -107,6 +107,8 @@ describe('trim tiers', () => {
     expect(toolTrimTier('slack_post_message')).toBe(4);
     expect(toolTrimTier('x_get_trends')).toBe(3);
     expect(toolTrimTier('totally_unknown_tool')).toBe(2);
+    // ENG-13: the language-server tools are not pinned (the pin list IS the 128-cap set) — they trim at tier 2.
+    for (const t of ['lsp_diagnostics', 'lsp_definition', 'lsp_references', 'lsp_rename']) expect(toolTrimTier(t)).toBe(2);
     expect(toolTrimTier('')).toBe(2);
   });
   it('every pinned name is a real tool (platform list, coding workspace tool, web/document tool or delegate) — no typos in the pin list', () => {

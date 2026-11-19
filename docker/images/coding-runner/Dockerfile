@@ -12,7 +12,10 @@
 #   - Node.js 20 from the nodejs.org release tarball, sha256-pinned, plus the
 #     yarn 1 and corepack node:20 ships;
 #   - netcat-openbsd, which the dev container's tssh helper needs (node:20 has
-#     none, so its boot script installs it at run time).
+#     none, so its boot script installs it at run time);
+#   - the coding agent's language servers (typescript-language-server with a
+#     bundled TypeScript, and pyright-langserver), sha512-pinned npm tarballs —
+#     node:20 has none, and on it the lsp_* tools answer "not available".
 #
 # Users: the harness creates session containers with --user 1001:1001 and adds
 # the uid-1001 passwd row as root (session-user-row.ts); the shared dev container
@@ -79,6 +82,44 @@ RUN --mount=type=secret,id=extra_ca,required=false set -eux; \
     rm -f /usr/local/share/ca-certificates/digby-build-extra.crt; update-ca-certificates --fresh >/dev/null; \
     rm -rf /var/lib/apt/lists/*; \
     node --version; npm --version; yarn --version
+
+# Language servers for the coding agent's lsp_* tools (ENG-13,
+# backend/src/modules/crossmodel/coding/lsp/): typescript-language-server, the
+# TypeScript it drives when a repository has no node_modules/typescript of its
+# own, and pyright. npm registry tarballs, sha512-pinned like yarn above (the
+# registry's dist.integrity, base64 → hex). None of the three has a runtime
+# dependency (pyright's only one, fsevents, is macOS-only), so they unpack side
+# by side under /opt/digby-lsp/node_modules, where the server's own module
+# resolution finds the bundled TypeScript; only the two server binaries go on
+# PATH. typescript-language-server stays on 5.x (6.x needs Node 22);
+# TypeScript stays on 6.0 (7.x, the native port, ships no tsserver.js).
+ARG TS_LS_VERSION=5.3.0
+ARG TS_LS_SHA512=e69ba87f164780574062d7cda66c0202f82d698820f30ad49c7df49bb65edd0ba0b8877944d45a74a012a4ea720f14f251d005e751638537639ed2f0fc4b9671
+ARG TYPESCRIPT_VERSION=6.0.3
+ARG TYPESCRIPT_SHA512=cb64efbb14993c3c906a490544f6472859be28a56a222b1d83dfc26709bd7edbca5cb3fc3515a3dfcfce0e335baf8dd2b285ea36e022b047f519d0b1a9671d07
+ARG PYRIGHT_VERSION=1.1.414
+ARG PYRIGHT_SHA512=14f6596f9d637a90d7e1e3fb4c460378d16d984dd683092411c269bc7dff426512b23d04032dcb5eefb10784ff1560de8edb179427c5affadb5858f0bb0b97c3
+
+RUN --mount=type=secret,id=extra_ca,required=false set -eux; \
+    if [ -s /run/secrets/extra_ca ]; then cp /run/secrets/extra_ca /usr/local/share/ca-certificates/digby-build-extra.crt; update-ca-certificates; fi; \
+    lsp=/opt/digby-lsp/node_modules; \
+    fetch() { \
+      curl -fsSL -o "/tmp/$1.tgz" "https://registry.npmjs.org/$1/-/$1-$2.tgz"; \
+      echo "$3  /tmp/$1.tgz" | sha512sum -c -; \
+      mkdir -p "$lsp/$1"; \
+      tar -xzf "/tmp/$1.tgz" -C "$lsp/$1" --strip-components=1 --no-same-owner; \
+      rm -f "/tmp/$1.tgz"; \
+    }; \
+    fetch typescript-language-server "${TS_LS_VERSION}" "${TS_LS_SHA512}"; \
+    fetch typescript "${TYPESCRIPT_VERSION}" "${TYPESCRIPT_SHA512}"; \
+    fetch pyright "${PYRIGHT_VERSION}" "${PYRIGHT_SHA512}"; \
+    chmod 0755 "$lsp/typescript-language-server/lib/cli.mjs" "$lsp/pyright/langserver.index.js"; \
+    ln -s "$lsp/typescript-language-server/lib/cli.mjs" /usr/local/bin/typescript-language-server; \
+    ln -s "$lsp/pyright/langserver.index.js" /usr/local/bin/pyright-langserver; \
+    rm -f /usr/local/share/ca-certificates/digby-build-extra.crt; update-ca-certificates --fresh >/dev/null; \
+    typescript-language-server --version; \
+    test -f "$lsp/typescript/lib/tsserver.js"; \
+    node -p "'pyright ' + require('$lsp/pyright/package.json').version"
 
 COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 

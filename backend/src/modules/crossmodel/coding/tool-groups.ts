@@ -53,6 +53,11 @@
  * ENG-9 (instance plugins): the `plugins` group holds plugin_<plugin>_<tool>
  * (plugins/plugin-tool-names.ts) — present only on a run offered plugin tools,
  * which preloads it (initialToolGroups `plugins`).
+ *
+ * ENG-13 (language server): the `lsp` group holds lsp_diagnostics /
+ * lsp_definition / lsp_references / lsp_rename (coding/lsp/lsp-tools.ts) — a
+ * coding-lane group, lazily loaded (the core sits near CORE_MAX); a by-name
+ * call auto-loads it like any group.
  */
 
 import { PLATFORM_READ_TOOLS, PLATFORM_MUTATING_TOOLS } from '../platform/platform-tool-names';
@@ -132,12 +137,13 @@ export type ToolGroupId =
   | 'connector_discord'
   | 'connector_mcp'
   | 'skills'
-  | 'plugins';
+  | 'plugins'
+  | 'lsp';
 
 export const TOOL_GROUP_IDS: readonly ToolGroupId[] = [
   'core', 'account', 'triage', 'supervisor', 'platform_reads', 'platform_actions',
   'connector_google', 'connector_github', 'connector_slack', 'connector_asana', 'connector_x', 'connector_xero', 'connector_plaid', 'connector_imessage', 'connector_discord', 'connector_mcp',
-  'skills', 'plugins',
+  'skills', 'plugins', 'lsp',
 ];
 
 export const TOOL_GROUP_DESCRIPTIONS: Readonly<Record<ToolGroupId, string>> = Object.freeze({
@@ -161,6 +167,8 @@ export const TOOL_GROUP_DESCRIPTIONS: Readonly<Record<ToolGroupId, string>> = Ob
   skills: 'Skills: load_skill loads the full instructions of a skill listed under "Skills" in your instructions (repository or the owner\'s own); read_skill_file reads a file inside a repository skill\'s folder.',
   // ENG-9: instance plugin tools (plugins/plugin-tools.ts) — present only on a run whose instance has an enabled plugin with tools.
   plugins: 'Instance plugins installed by this instance\'s admin: every tool named plugin_<plugin>_<tool> (prompt tools that return instructions, and tools on the plugin\'s own endpoint).',
+  // ENG-13: the language-server tools (coding/lsp/lsp-tools.ts) — coding lanes only.
+  lsp: 'Language server (TypeScript/JavaScript, Python): type diagnostics, go to definition, find references, and an atomic cross-file symbol rename.',
 });
 
 /** Bound on the always-on core (pinned by tool-groups.test.ts on the REAL lists). */
@@ -207,6 +215,9 @@ const SKILLS = new Set<string>(SKILL_TOOL_NAMES);
 const PLATFORM_READ = new Set<string>(PLATFORM_READ_TOOLS as readonly string[]);
 const PLATFORM_MUTATING = new Set<string>(PLATFORM_MUTATING_TOOLS as readonly string[]);
 
+/** ENG-13: the language-server tools (coding/lsp/lsp-tools.ts LSP_TOOL_NAMES). */
+const LSP_TOOL_RE = /^lsp_(?:diagnostics|definition|references|rename)$/;
+
 const CONNECTOR_PREFIX_GROUPS: ReadonlyArray<[RegExp, ToolGroupId]> = [
   [/^(gmail|drive|calendar|docs|sheets|slides)_/, 'connector_google'],
   [/^github_/, 'connector_github'],
@@ -232,6 +243,7 @@ export function groupForTool(name: string | undefined | null): ToolGroupId {
   if (SUPERVISOR_ONLY_TOOLS.has(n)) return 'supervisor';
   if (SKILLS.has(n)) return 'skills';
   if (isPluginToolName(n)) return 'plugins';
+  if (LSP_TOOL_RE.test(n)) return 'lsp';
   for (const [re, g] of CONNECTOR_PREFIX_GROUPS) if (re.test(n)) return g;
   if (PLATFORM_READ.has(n)) return 'platform_reads';
   if (PLATFORM_MUTATING.has(n)) return 'platform_actions';
@@ -262,6 +274,7 @@ const HINT_RULES: ReadonlyArray<[ToolGroupId, RegExp]> = [
   ['supervisor', /\bsupervisor\b|\binfra.?blocker/i],
   ['platform_actions', /\bautonomy\b|\bwebhooks?\b|\bpreferences\b|\barchive\b|\brename\b|\bimport (?:a |the |this )?repo\b|\bworkspace\b|\binfra_action\b/i],
   ['platform_reads', /\btelemetry\b|\bmodel roles?\b|\bseats?\b|\bpending confirmations?\b|\buploads?\b|\bsession files?\b/i],
+  ['lsp', /\blanguage server\b|\blsp\b|\bfind (?:all )?(?:references|usages|callers)\b|\bgo[- ]to[- ]definition\b|\brename (?:the |this |a )?(?:symbol|function|method|class|variable|identifier)\b/i],
 ];
 
 const TOOL_NAME_TOKEN = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g;

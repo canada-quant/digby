@@ -88,6 +88,7 @@ import { refNamesPrNumber, refNamesSha } from './claims-block';
 import { PLATFORM_OBSERVE_TOOLS } from './evidence-tools';
 import { PLATFORM_READ_TOOLS } from '../platform/platform-tool-names';
 import { applyPatchTargetPaths } from './apply-patch';
+import { lspRenameChangedPaths } from './lsp/workspace-edit';
 
 // ── Identity ────────────────────────────────────────────────────────────────
 
@@ -646,7 +647,7 @@ const STATE_KEY_ARG: Readonly<Record<string, string>> = { ack_digest_item: 'key'
 const TYPE_EXECUTED_TOOLS: Partial<Record<FinishClaimType, ReadonlySet<string>>> = {
   email_sent: new Set(['send_email_as_digby', 'gmail_send_email']),
   // FR-6: a raw-shell `git commit` / `git push` proves the shas git printed (run_command receipts carry no sha)
-  file_change: new Set(['write_file', 'edit_file', 'apply_patch', 'ast_rewrite', 'run_command']),
+  file_change: new Set(['write_file', 'edit_file', 'apply_patch', 'lsp_rename', 'ast_rewrite', 'run_command']),
   push: new Set(['run_command']),
   commit: new Set(['run_command']),
   // FR-4: notify_user mints a receipt since todo 1e356736 (run-receipts
@@ -663,6 +664,7 @@ const EXECUTED_SUCCESS_LINE: Record<string, RegExp> = {
   write_file: /^Wrote \S/,
   edit_file: /^Edited \S/,
   apply_patch: /^Patched \S/, // ENG-14 (apply-patch.ts renderApplyPatchSuccess); a refusal starts "Tool apply_patch failed:"
+  lsp_rename: /^Renamed \S/, // ENG-13 (lsp/workspace-edit.ts renderRenameSuccess); a refusal starts "Tool lsp_rename failed:"
 };
 
 /** Tool names the loop should hand to FinishRunSession.observeToolResult. */
@@ -1525,6 +1527,12 @@ export class FinishRunSession {
       const patchPaths = tool === 'apply_patch' ? applyPatchTargetPaths(args) : [];
       if (patchPaths.length) {
         for (const p of patchPaths) this.executed.push({ tool, ok: okv, path: p });
+        return;
+      }
+      // ENG-13: lsp_rename edits every file the server named — its receipt lists them ("- <path>: N edits").
+      const renamePaths = tool === 'lsp_rename' && okv ? lspRenameChangedPaths(text) : [];
+      if (renamePaths.length) {
+        for (const p of renamePaths) this.executed.push({ tool, ok: okv, path: p });
         return;
       }
       this.executed.push({ tool, ok: okv, ...(path ? { path } : {}), ...(ids.length ? { ids: Array.from(new Set(ids)).slice(0, 40) } : {}) });

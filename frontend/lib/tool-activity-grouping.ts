@@ -141,6 +141,11 @@ export function toolKindNoun(name: string): [string, string] {
     case 'run_command': return ['command', 'commands'];
     case 'grep': case 'glob': case 'search_code_semantic': case 'ast_search': return ['code search', 'code searches'];
     case 'ast_rewrite': return ['code rewrite', 'code rewrites'];
+    // ENG-13: the language-server tools.
+    case 'lsp_definition': return ['definition lookup', 'definition lookups'];
+    case 'lsp_references': return ['reference search', 'reference searches'];
+    case 'lsp_diagnostics': return ['type check', 'type checks'];
+    case 'lsp_rename': return ['rename', 'renames'];
     case 'verify': return ['check', 'checks'];
     case 'delegate': case 'spawn_subagent': case 'delegate_parallel': return ['helper', 'helpers'];
     case 'gmail_search': return ['Gmail search', 'Gmail searches'];
