@@ -141,6 +141,7 @@ import { runCodingAgent } from './agent';
 import { __resetContextCharCeilingsForTests } from './coding-model';
 import { __resetSeatInvalidRequestLatchesForTests } from './seat-invalid-request';
 import type { AgentRunInput } from './agent';
+import { chatProfile } from './agent-profiles';
 import type { AgentProfile } from './agent-profiles';
 
 const SUPERVISOR_LIKE: AgentProfile = {
@@ -163,6 +164,7 @@ beforeEach(() => {
   mockStoreFindings.mockResolvedValue(1);
   delete process.env.REGISTRY_CONTEXT_FAMILY_DISABLED;
   delete process.env.MEMORY_READ_REOFFLOAD_SKIP_DISABLED;
+  delete process.env.CHAT_CONTEXT_MODEL_SIZED_DISABLED;
   __resetContextCharCeilingsForTests();
   __resetSeatInvalidRequestLatchesForTests();
 });
@@ -214,6 +216,40 @@ describe('T1-1 — a supervisor on the gateway glm-5.3 seat is no longer clamped
     expect('budgetSource' in ev).toBe(false);
     expect('seatContextSource' in ev).toBe(false);
     expect(rows('context_budget')).toHaveLength(0);
+  });
+});
+
+describe('Phase 3 (audit 2026-11-10) — a CHAT run sizes its budget to the seat window', () => {
+  const chatInput = (model: string): AgentRunInput => ({ ...makeInput(model), profile: chatProfile('thinking', false) });
+
+  it('a 4M-char seat (glm-5.3) gets the 1M-char ceiling — not the 100k profile constant', async () => {
+    mockRunModelTurn.mockResolvedValueOnce(FINAL);
+    const input = chatInput('glm-5.3');
+    await runCodingAgent(input);
+    expect(contextEvents(input)[0]).toMatchObject({ budget: 1_000_000, budgetSource: 'builtin' });
+  });
+
+  it('a Kimi K3 seat (800k chars) gets half the window (400k)', async () => {
+    mockRunModelTurn.mockResolvedValueOnce(FINAL);
+    const input = chatInput('kimi-k3');
+    await runCodingAgent(input);
+    expect(contextEvents(input)[0]).toMatchObject({ budget: 400_000, budgetSource: 'builtin' });
+  });
+
+  it('a small-window seat (Qwen 120k chars) keeps the 100k profile budget', async () => {
+    mockRunModelTurn.mockResolvedValueOnce(FINAL);
+    const input = chatInput('qwen3.6-27b');
+    await runCodingAgent(input);
+    // the profile budget still binds on a small-window seat
+    expect(contextEvents(input)[0]).toMatchObject({ budget: 100_000, budgetSource: 'profile' });
+  });
+
+  it('kill switch CHAT_CONTEXT_MODEL_SIZED_DISABLED=1 restores min(profile, seat)', async () => {
+    process.env.CHAT_CONTEXT_MODEL_SIZED_DISABLED = '1';
+    mockRunModelTurn.mockResolvedValueOnce(FINAL);
+    const input = chatInput('glm-5.3');
+    await runCodingAgent(input);
+    expect(contextEvents(input)[0].budget).toBe(100_000);
   });
 });
 

@@ -172,7 +172,7 @@ describe('chat fast path', () => {
     expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: OWNER_CANARY_USER_ID })).toBe('act');
     expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: 'someone-else' })).toBe('shadow');
     expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: null })).toBe('shadow'); // guests
-    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 1_000_000, userId: OWNER_CANARY_USER_ID })).toBeNull(); // supervisors keep the summariser
+    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 1_000_000, supervisorTools: true, userId: OWNER_CANARY_USER_ID })).toBeNull(); // supervisors keep the summariser
     expect(chatClearingDecision({ profileKind: 'coding', budgetChars: 100_000, userId: OWNER_CANARY_USER_ID })).toBeNull();
     process.env.CHAT_CONTEXT_CLEARING = 'act';
     expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: 'someone-else' })).toBe('act');
@@ -180,6 +180,23 @@ describe('chat fast path', () => {
     expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: OWNER_CANARY_USER_ID })).toBe('shadow');
     process.env.CHAT_CONTEXT_CLEARING = 'off';
     expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 100_000, userId: OWNER_CANARY_USER_ID })).toBeNull();
+  });
+
+  // REGRESSION (2026-11-11, PR #17 review): Phase 3 sizes a CHAT run to the
+  // seat's window, so an ordinary chat on glm-5.3 now carries a 1M-char budget
+  // and kimi-k3 400k — both ABOVE the old 150k ceiling. The ceiling was only
+  // ever a PROXY for "supervisor seat"; once the proxy stopped tracking
+  // reality it silently disabled the fast path on exactly the large-window
+  // seats Phase 3 was introduced to serve, pushing every compaction back to
+  // the ~9 s LLM summariser. The gate must name the supervisor, not a budget.
+  it('a model-sized budget above 150k keeps the fast path — only a supervisor seat keeps the summariser', () => {
+    // the seats Phase 3 raises: glm-5.3 (1M chars) and kimi-k3 (400k chars)
+    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 1_000_000, userId: OWNER_CANARY_USER_ID })).toBe('act');
+    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 400_000, userId: OWNER_CANARY_USER_ID })).toBe('act');
+    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 1_000_000, userId: 'someone-else' })).toBe('shadow');
+    // the fleet / project supervisor lanes are the ones that keep it
+    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 1_000_000, supervisorTools: true, userId: OWNER_CANARY_USER_ID })).toBeNull();
+    expect(chatClearingDecision({ profileKind: 'chat', budgetChars: 400_000, supervisorTools: true, userId: 'someone-else' })).toBeNull();
   });
 
   it('act: clears old results under the trigger with NO network call; the newest rounds stay raw; one cleared row', () => {
