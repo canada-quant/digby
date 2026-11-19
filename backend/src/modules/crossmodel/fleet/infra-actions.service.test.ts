@@ -90,6 +90,8 @@ let oomKillCount = 219;                          // flatlined at 219 after the h
 let orphanPsLines = '';
 let builderStdout = 'Deleted build cache objects:\nabc\n\nTotal reclaimed space: 12.3GB\n';
 let builderErr = '';
+let imageStdout = 'Total reclaimed space: 0.5GB\n';
+let imageErr = '';
 jest.mock('child_process', () => ({
   __esModule: true,
   execFile: (_cmd: string, args: string[], _opts: any, cb: any) => {
@@ -107,6 +109,9 @@ jest.mock('child_process', () => ({
     else if (args[0] === 'builder') {
       if (builderErr) err = Object.assign(new Error(builderErr), { stderr: builderErr });
       else stdout = builderStdout;
+    } else if (args[0] === 'image') {
+      if (imageErr) err = Object.assign(new Error(imageErr), { stderr: imageErr });
+      else stdout = imageStdout;
     }
     const child: any = { stdin: { write: () => {}, end: () => {} } };
     process.nextTick(() => cb(err, stdout, err ? String(err.stderr) : ''));
@@ -132,6 +137,7 @@ beforeEach(() => {
   containerMemBytes = String(4 * GIB);
   containerRunning = true; oomKillCount = 219; orphanPsLines = '';
   builderStdout = 'Deleted build cache objects:\nabc\n\nTotal reclaimed space: 12.3GB\n'; builderErr = '';
+  imageStdout = 'Total reclaimed space: 0.5GB\n'; imageErr = '';
   statfsBlocks = (200 * GIB) / 4096; statfsBfree = (24 * GIB) / 4096; statfsFail = false;
   delete process.env.INFRA_ACTIONS_ENABLED;
   delete process.env.INFRA_PRUNE_KEEP_STORAGE_GB;
@@ -311,6 +317,32 @@ describe('prune_build_cache — the disk-alert lever (WI-Q, 2026-09-25)', () => 
     expect(mockRedisDel).not.toHaveBeenCalled();
   });
 
+  it('ARMED: the dangling-image sweep runs after the builder prune and reports its reclaim (ticket dd1d4076)', async () => {
+    process.env.INFRA_ACTIONS_ENABLED = '1';
+    const r = await runInfraAction({ kind: 'prune_build_cache', userId: UID, reason: 'disk 88%' });
+    expect(r).toMatchObject({ ok: true, executed: true });
+    // the sweep is a SEPARATE call, DANGLING only (no `-a`), and does not pollute the builder assertions
+    expect(dockerCallsOf('image')).toEqual([['image', 'prune', '-f']]);
+    expect(r.desired).toMatchObject({ reclaimed: '12.3GB', imagePruneReclaimed: '0.5GB', imagePruneCommand: 'docker image prune -f' });
+  });
+
+  it('ARMED: an image-prune failure is noted on the receipt, never fatal (the builder prune already reclaimed)', async () => {
+    process.env.INFRA_ACTIONS_ENABLED = '1';
+    imageErr = 'Error response from daemon: <h1>403 Forbidden</h1>';
+    const r = await runInfraAction({ kind: 'prune_build_cache', userId: UID, reason: 'disk 88%' });
+    expect(r).toMatchObject({ ok: true, executed: true });
+    expect(r.desired).toMatchObject({ reclaimed: '12.3GB', imagePruneError: expect.stringContaining('403') });
+    expect(r.desired).not.toHaveProperty('imagePruneReclaimed');
+  });
+
+  it('UNARMED: the dry-run receipt carries the dangling-image sweep as part of the plan (ticket dd1d4076)', async () => {
+    process.env.BOX_NAME = 'box-c';
+    const r = await runInfraAction({ kind: 'prune_build_cache', reason: 'disk 88%' });
+    expect(r.dryRun).toBe(true);
+    expect(r.desired).toMatchObject({ command: PRUNE_CMD, imagePruneCommand: 'docker image prune -f' });
+    expect(dockerCallsOf('image')).toHaveLength(0);
+  });
+
   it('cooldown release (review fix): an unarmed dry-run hands the 6 h window back, so arming inside it executes; a 403 receipt releases it too', async () => {
     process.env.BOX_NAME = 'box-c';
     const held = useNxRedis();
@@ -359,40 +391,61 @@ describe('prune_build_cache — the disk-alert lever (WI-Q, 2026-09-25)', () => 
 });
 
 describe('propose_volume_growth — READ + PROPOSE only (WI-Q, 2026-09-25)', () => {
-  it('never calls a mutating exec: statfs only, no docker at all; returns the exact modify-volume command + the cost line', async () => {
-    process.env.BOX_NAME = 'box-a';
-    const r = await runInfraAction({ kind: 'propose_volume_growth', reason: 'still 88% after prune' });
-    expect(r).toMatchObject({ ok: true, kind: 'propose_volume_growth', target: 'box-a', executed: true, dryRun: false });
-    expect(dockerCalls).toHaveLength(0); // not even `docker info` — the web boxes' DOCKER_HOST path is dead
-    // 200 GiB volume, 176 used (88%) ⇒ next 50 GiB step landing ≤70%: ceil(176/0.7=251.4 → /50 → 6)*50 = 300 GiB
-    expect(r.desired).toMatchObject({
-      proposalOnly: true, volumePath: '/', host: 'box-a', currentSizeGib: 200, usedGib: 176, usedPct: 88,
-      proposedSizeGib: 300, deltaGib: 100, usdPerGibMonth: 0.088, monthlyCostDeltaUsd: 8.8,
-      command: 'aws ec2 modify-volume --region ca-central-1 --volume-id <volume-id> --size 300',
-    });
-    expect(String(r.desired?.discoverCommand)).toContain('describe-volumes');
-    expect(String(r.desired?.discoverCommand)).toContain('<instance-id of box-a>');
-    expect(String(r.desired?.followUp)).toMatch(/growpart.*resize2fs/);
-    expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'infra_action', meta: expect.objectContaining({ action: 'propose_volume_growth', executed: true, dryRun: false }),
-    }));
+  it('never calls a mutating exec: statfs only; GENERIC by default — no command, no price (2026-11-17 clean slate)', async () => {
+    const got = proposeVolumeGrowth({ totalBytes: 200 * GIB, usedBytes: 50 * GIB, freeBytes: 150 * GIB }, { volumePath: '/', host: 'box-a' });
+    expect(got.provider).toBe('generic');
+    expect(got.command).toBeNull();
+    expect(got.discoverCommand).toBeNull();
+    expect(got.monthlyCostDeltaUsd).toBeNull();
+    expect(got.usdPerGibMonth).toBeNull();
+    expect(got.followUp).toContain('INFRA_VOLUME_PROVIDER=aws-ebs');
+    expect(got.proposedSizeGib).toBe(250); // the arithmetic still stands (current 200 + one 50 GiB step)
+    expect(got.deltaGib).toBe(50);
+    // pure function: no exec at all
   });
 
-  it('fills the volume id from the request or the per-box env; the instance id from the per-box env; the rate from env', async () => {
+  it('aws-ebs OPT-IN: the exact modify-volume command + the cost line (region from AWS_REGION, never a built-in)', async () => {
+    process.env.INFRA_VOLUME_PROVIDER = 'aws-ebs';
+    process.env.AWS_REGION = 'eu-central-1';
+    process.env.INFRA_GP3_USD_PER_GB_MONTH = '0.10';
+    try {
+      const got = proposeVolumeGrowth({ totalBytes: 200 * GIB, usedBytes: 50 * GIB, freeBytes: 150 * GIB }, { volumePath: '/', host: 'box-a' });
+      expect(got.provider).toBe('aws-ebs');
+      expect(got.command).toContain('aws ec2 modify-volume --region eu-central-1');
+      expect(got.monthlyCostDeltaUsd).toBe(5); // 50 GiB × $0.10
+      expect(got.usdPerGibMonth).toBe(0.10);
+    } finally {
+      delete process.env.INFRA_VOLUME_PROVIDER;
+      delete process.env.AWS_REGION;
+      delete process.env.INFRA_GP3_USD_PER_GB_MONTH;
+    }
+  });
+
+  it('fills the volume id from the request or the per-box env; the instance id from the per-box env; the rate from env (aws-ebs opt-in)', async () => {
+    process.env.INFRA_VOLUME_PROVIDER = 'aws-ebs';
+    process.env.AWS_REGION = 'eu-west-1';
     process.env.INFRA_INSTANCE_ID = 'i-0123456789abcdef0';
     process.env.INFRA_GP3_USD_PER_GB_MONTH = '0.1';
-    const r = await runInfraAction({ kind: 'propose_volume_growth', volumeId: 'vol-0123456789abcdef0', reason: 'x' });
-    expect(r.desired).toMatchObject({ volumeId: 'vol-0123456789abcdef0', instanceId: 'i-0123456789abcdef0', monthlyCostDeltaUsd: 10 });
-    expect(String(r.desired?.command)).toBe('aws ec2 modify-volume --region ca-central-1 --volume-id vol-0123456789abcdef0 --size 300');
-    expect(String(r.desired?.discoverCommand)).toContain('Values=i-0123456789abcdef0');
-    process.env.INFRA_VOLUME_ID = 'vol-envdefault00';
-    const r2 = await runInfraAction({ kind: 'propose_volume_growth', reason: 'x' });
-    expect(r2.desired?.volumeId).toBe('vol-envdefault00');
+    try {
+      const r = await runInfraAction({ kind: 'propose_volume_growth', volumeId: 'vol-0123456789abcdef0', reason: 'x' });
+      expect(r.desired).toMatchObject({ volumeId: 'vol-0123456789abcdef0', instanceId: 'i-0123456789abcdef0', monthlyCostDeltaUsd: 10, provider: 'aws-ebs' });
+      expect(String(r.desired?.command)).toBe('aws ec2 modify-volume --region eu-west-1 --volume-id vol-0123456789abcdef0 --size 300');
+      expect(String(r.desired?.discoverCommand)).toContain('Values=i-0123456789abcdef0');
+      process.env.INFRA_VOLUME_ID = 'vol-envdefault00';
+      const r2 = await runInfraAction({ kind: 'propose_volume_growth', reason: 'x' });
+      expect(r2.desired?.volumeId).toBe('vol-envdefault00');
+    } finally {
+      delete process.env.INFRA_VOLUME_PROVIDER;
+      delete process.env.AWS_REGION;
+      delete process.env.INFRA_INSTANCE_ID;
+      delete process.env.INFRA_GP3_USD_PER_GB_MONTH;
+      delete process.env.INFRA_VOLUME_ID;
+    }
   });
 
-  it('pure math: a nearly-empty volume still proposes current + one step; the ceiling is the volume size', () => {
+  it('pure math: a nearly-empty volume still proposes current + one step; generic mode costs nothing (no invented price)', () => {
     const p = proposeVolumeGrowth({ totalBytes: 100 * GIB, freeBytes: 90 * GIB, usedBytes: 10 * GIB }, { volumePath: '/', host: 'box-b', usdPerGibMonth: 0.088 });
-    expect(p).toMatchObject({ currentSizeGib: 100, proposedSizeGib: 150, deltaGib: 50, monthlyCostDeltaUsd: 4.4, usedPct: 10 });
+    expect(p).toMatchObject({ currentSizeGib: 100, proposedSizeGib: 150, deltaGib: 50, monthlyCostDeltaUsd: null, usedPct: 10, provider: 'generic' });
   });
 
   it('an unreadable mount / a relative or traversing path is an honest refusal, never a throw', async () => {

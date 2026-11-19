@@ -1506,7 +1506,7 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
         type: 'object',
         properties: {
           questionId: { type: 'string', description: 'The oq_ id from the triage event or list_owner_questions.' },
-          answer: { type: 'string', description: 'The decision, citing the standing directive that covers it (≤8000 chars); for typed options the id, label or number.' },
+          answer: { type: 'string', description: 'The decision, citing the standing directive that covers it (≤8000 chars). On a choice card the answer must BE a literal handle — the option id, its exact label (not the consequence), or its 1-based number; a rationale or sentence does not resolve the card. A yes_no card also takes an affirmative-negative ruling. A non-resolving reply is still delivered as conversation; the row stays open.' },
           acknowledgeNewerOwnerPosts: { type: 'boolean', description: 'Race-guard override — ONLY on a re-answer after an owner_engaged refusal and a re-read of the filing chat (the answer is stamped). Never on a first attempt.' }, // provenance: ticket 91ec252a
         },
         required: ['questionId', 'answer'],
@@ -1641,11 +1641,11 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
       parameters: {
         type: 'object',
         properties: {
-          kind: { type: 'string', enum: ['env_probe', 'dev_container_resize', 'reap_orphans', 'reap_orphans_session_daemons', 'worker_restart', 'dev_container_restart', 'prune_build_cache', 'propose_volume_growth'], description: 'env_probe (READ-ONLY: host capacity + YOUR dev container cgroup memory/oom_kill + session-spawned daemons it hosts) | dev_container_resize (grow-only, YOUR dev container; host-capped) | reap_orphans (>30-min orphaned tsc/jest) | reap_orphans_session_daemons (list + reap daemons a finished session left in the shared dev container; platform root daemons never touched) | worker_restart (propose-only unless armed) | dev_container_restart (recreate YOUR container; refused mid-run) | prune_build_cache (BuildKit cache >72 h; regenerable only) | propose_volume_growth (READ-ONLY: command + cost).' }, // provenance: ticket c12239c1 (2026-09-09) + e72b88f9 (2026-10-14, reap_orphans_session_daemons: the 33-day stray tailscaled; gates = session-worktree cwd + non-root uid + age floor + finished-session liveness; kill switch in the service env — the rendered text stays diet-lean)
+          kind: { type: 'string', enum: ['env_probe', 'dev_container_resize', 'reap_orphans', 'reap_orphans_session_daemons', 'worker_restart', 'dev_container_restart', 'prune_build_cache', 'propose_volume_growth'], description: 'env_probe (READ-ONLY: host capacity + YOUR dev container cgroup memory/oom_kill + session-spawned daemons it hosts) | dev_container_resize (grow-only, YOUR dev container; host-capped) | reap_orphans (>30-min orphaned tsc/jest) | reap_orphans_session_daemons (list + reap daemons a finished session left in the shared dev container; platform root daemons never touched) | worker_restart (propose-only unless armed) | dev_container_restart (recreate YOUR container; refused mid-run) | prune_build_cache (BuildKit cache >72 h; regenerable only) | propose_volume_growth (READ-ONLY: growth arithmetic; command + cost only when the operator configured a volume provider).' }, // provenance: ticket c12239c1 (2026-09-09) + e72b88f9 (2026-10-14, reap_orphans_session_daemons: the 33-day stray tailscaled; gates = session-worktree cwd + non-root uid + age floor + finished-session liveness; kill switch in the service env — the rendered text stays diet-lean)
           memoryBytes: { type: 'number', description: 'dev_container_resize only: target memory in bytes (omit = derived from the host: floor 12g, cap host−4GiB).' }, // provenance: 2026-09-10
           cpus: { type: 'number', description: 'dev_container_resize only: target cpus (clamped to host−2).' },
           volumePath: { type: 'string', description: "propose_volume_growth only: the mount to measure (default '/')." },
-          volumeId: { type: 'string', description: 'propose_volume_growth only: the EBS volume id (vol-…) if known — else the receipt carries a discovery command.' },
+          volumeId: { type: 'string', description: 'propose_volume_growth only: the cloud volume id if known (used only when the operator configured INFRA_VOLUME_PROVIDER; otherwise the receipt stays provider-generic).' },
           reason: { type: 'string', description: 'One line: why (written to the receipt).' },
         },
         required: ['kind'],
