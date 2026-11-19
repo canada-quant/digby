@@ -10,7 +10,12 @@ IMG=${1:?image}; LEGACY=${2:-pgvector/pgvector:pg16}
 n=digby-pg-smoke-$$; v1=$n-fresh; v2=$n-upgrade
 cleanup() { docker rm -f $n $n-old $n-new >/dev/null 2>&1 || true; docker volume rm $v1 $v2 >/dev/null 2>&1 || true; }
 trap cleanup EXIT
-wait_ready() { for _ in $(seq 1 60); do docker exec "$1" pg_isready -U admin -d admin_db >/dev/null 2>&1 && return 0; sleep 1; done; docker logs "$1"; return 1; }
+# Ready = the REAL server answers on TCP. Both this image and the one it
+# replaces run a temporary first-run init server with listen_addresses='' (the
+# upstream image's answers on the default unix socket before POSTGRES_DB exists),
+# so a socket-only pg_isready can pass against it and the next query races the
+# init server's shutdown. Only the final server listens on TCP.
+wait_ready() { for _ in $(seq 1 90); do docker exec "$1" pg_isready -h 127.0.0.1 -p 5432 -U admin -d admin_db >/dev/null 2>&1 && return 0; sleep 1; done; docker logs "$1"; return 1; }
 q() { docker exec "$1" psql -v ON_ERROR_STOP=1 -U admin -d admin_db -tAc "$2"; }
 ENV=(-e POSTGRES_USER=admin -e POSTGRES_PASSWORD=smoke -e POSTGRES_DB=admin_db)
 
