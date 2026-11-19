@@ -37,8 +37,14 @@ if [ "$1" = 'postgres' ] && [ ! -s "$PGDATA/PG_VERSION" ]; then
     echo "host all all all ${POSTGRES_HOST_AUTH_METHOD:-scram-sha-256}"
   } >> "$PGDATA/pg_hba.conf"
 
-  pg_ctl -D "$PGDATA" -o "-c listen_addresses='' -p 5432" -w start
-  psql=(psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --no-password --no-psqlrc)
+  # The temporary init server listens on a PRIVATE socket directory: on the
+  # default one, pg_isready (and so the compose healthcheck) would report
+  # "accepting connections" for a server that is about to shut down for the
+  # real start — dependants then connect into "the database system is
+  # shutting down" (own-images run 44493110184 caught exactly that).
+  initsock="$(mktemp -d /tmp/digby-pg-init.XXXXXX)"
+  pg_ctl -D "$PGDATA" -o "-c listen_addresses='' -c unix_socket_directories=$initsock -p 5432" -w start
+  psql=(psql -v ON_ERROR_STOP=1 --host "$initsock" --username "$POSTGRES_USER" --no-password --no-psqlrc)
   if [ "$POSTGRES_DB" != 'postgres' ]; then
     exists="$("${psql[@]}" --dbname postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '${POSTGRES_DB//\'/\'\'}'")"
     [ "$exists" = '1' ] || "${psql[@]}" --dbname postgres -c "CREATE DATABASE \"${POSTGRES_DB//\"/\"\"}\""
@@ -53,6 +59,7 @@ if [ "$1" = 'postgres' ] && [ ! -s "$PGDATA/PG_VERSION" ]; then
     esac
   done
   pg_ctl -D "$PGDATA" -m fast -w stop
+  rmdir "$initsock" 2>/dev/null || true
   echo 'digby-postgres: init complete; ready for start up.'
 fi
 
