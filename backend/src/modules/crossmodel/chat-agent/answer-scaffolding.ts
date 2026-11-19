@@ -142,7 +142,7 @@ function stripHarnessMarkerLines(text: string): { text: string; lines: number } 
 
 // ── 4. bare function-call JSON objects ──────────────────────────────────────
 /** The chat tool vocabulary a leaked call object names (the audit's five, plus the ids the agent loop hands the model). */
-export const CHAT_TOOL_NAME_RE_SRC = 'search_engine|scrape_as_markdown|web_pipe|create_document|generate_image|'
+export const CHAT_TOOL_NAME_RE_SRC = 'search_engine|scrape_as_markdown|web_pipe|create_document|generate_image|generate_video|'
   + 'list_chats|get_chat_messages|get_chat_status|get_run_receipts|get_fleet_telemetry|send_chat_message|'
   + 'schedule_message|list_schedules|todo_list|goal_list|file_feedback|triage_ticket|asana_search|'
   + 'asana_list_tasks|asana_create_task|slack_search|slack_post_message|gmail_search|drive_search|x_search|'

@@ -64,6 +64,11 @@ import type { ComputerAgentResult } from './computer-agent/types';
 // Type-only: the runtime call dynamic-imports './image-generate' (leaf module —
 // same no-static-cycle pattern as the browser agent).
 import type { GeneratedImage, ImageAspect, GenerateImageInput } from './image-generate';
+// 2026-11-16: the video seat's leaf. Only the PURE constants/sniffer are
+// imported at load (video-generate statically imports axios + logger only, so
+// there is no cycle); the paid call itself dynamic-imports ./video-generate.
+import { VIDEO_ASPECTS, VIDEO_MIN_DURATION_SEC, VIDEO_MAX_DURATION_SEC, sniffGeneratedVideoMime } from './video-generate';
+import type { GeneratedVideo, GenerateVideoInput, VideoAspect } from './video-generate';
 import { MAX_IMAGE_BYTES } from './coding/chat-images';
 // Ticket c42e8099: the ONE tool-argument parser/refusal seam (leaf module — no
 // imports, so no cycle) shared with the streaming path in coding/agent.ts.
@@ -106,7 +111,7 @@ const DOC_SIGN_IN_MSG = 'Document tools need a signed-in account. Ask the user t
 // — the catch-all must not tell the model to abandon the user's document.
 // generate_image (2026-09-24) rides the same set: it writes a GeneratedFile row
 // and consumes rate slots — a cached replay would silently skip both.
-const DOC_TOOL_NAMES = new Set(['create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image']);
+const DOC_TOOL_NAMES = new Set(['create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image', 'generate_video']);
 
 /**
  * Ticket f2bcfdd4 (2026-11-07) — tools whose result is an OBSERVATION OF A LIVE
@@ -361,6 +366,29 @@ export function screenshotCaption(source: 'browser' | 'computer', ctx: { pageUrl
   return host ? `Final page · ${host}` : 'Final page';
 }
 
+/**
+ * A generated VIDEO attached to the reply (generate_video, 2026-11-16). The
+ * bytes live in the GeneratedFile row `fileId` names, so the persisted
+ * transcript part is URL-only; `data` rides the live event for an instant
+ * render. Separate from AttachedImage because the UI renders a player, not a
+ * figure.
+ */
+export interface AttachedVideo {
+  mediaType: string;
+  /** base64 of the clip — the LIVE event only; the persisted part carries `url`. */
+  data: string;
+  /** Caption — renders under the player. */
+  name: string;
+  /** GeneratedFile id the clip is stored under. */
+  fileId: string;
+  /** The prompt the clip was rendered from. */
+  prompt: string;
+  durationSec?: number;
+  width?: number;
+  height?: number;
+  source: 'generated';
+}
+
 /** Pick the screenshot payload off a forwarded browser_observation frame, or null. */
 export function screenshotFromFrame(data: any): { data: string; mediaType: string } | null {
   if (!data || typeof data !== 'object' || typeof data.screenshotBase64 !== 'string' || !data.screenshotBase64) return null;
@@ -573,7 +601,7 @@ const base64Bytes = (rawBytes: number) => Math.ceil(rawBytes / 3) * 4;
 async function generatedFileQuotaError(
   userId: string,
   incomingRawBytes: number,
-  opts: { newRow: boolean; replacesRawBytes?: number; surface?: 'document' | 'image' }
+  opts: { newRow: boolean; replacesRawBytes?: number; surface?: 'document' | 'image' | 'video' }
 ): Promise<string | null> {
   const agg = await prisma.generatedFile.aggregate({
     where: { userId },
@@ -582,19 +610,22 @@ async function generatedFileQuotaError(
   });
   const count = agg._count._all ?? 0;
   const existingRaw = agg._sum.size ?? 0;
-  // A generated IMAGE cannot be shrunk by the model and the model cannot free
-  // space, so its message says "do not retry" — a retry is another paid call.
-  const image = opts.surface === 'image';
+  // A generated IMAGE / VIDEO cannot be shrunk by the model and the model
+  // cannot free space, so its message says "do not retry" — a retry is another
+  // paid call.
+  const image = opts.surface === 'image' || opts.surface === 'video';
+  const toolName = opts.surface === 'video' ? 'generate_video' : 'generate_image';
+  const noun = opts.surface === 'video' ? 'a video' : 'an image';
   if (opts.newRow && count >= MAX_GENERATED_FILES_PER_USER) {
     return image
-      ? `Storage quota reached: this account already has ${count} generated files (limit ${MAX_GENERATED_FILES_PER_USER}). There is no delete tool — tell the user to delete old files from their Files page (/files). Do not retry generate_image this run; only the user can free space.`
+      ? `Storage quota reached: this account already has ${count} generated files (limit ${MAX_GENERATED_FILES_PER_USER}). There is no delete tool — tell the user to delete old files from their Files page (/files). Do not retry ${toolName} this run; only the user can free space.`
       : `Storage quota reached: this account already has ${count} generated files (limit ${MAX_GENERATED_FILES_PER_USER}). There is no delete tool — tell the user to delete old files from their Files page (/files) and then retry.`;
   }
   const projectedRaw = existingRaw - (opts.replacesRawBytes ?? 0) + incomingRawBytes;
   if (base64Bytes(projectedRaw) > MAX_GENERATED_PAYLOAD_BYTES_PER_USER) {
     const usedMb = (base64Bytes(existingRaw) / 1024 / 1024).toFixed(1);
     return image
-      ? `Storage quota reached: this account's generated files already use ~${usedMb}MB of the 200MB storage cap and an image would exceed it. There is no delete tool — tell the user to delete old files from their Files page (/files). Do not retry generate_image this run; only the user can free space.`
+      ? `Storage quota reached: this account's generated files already use ~${usedMb}MB of the 200MB storage cap and ${noun} would exceed it. There is no delete tool — tell the user to delete old files from their Files page (/files). Do not retry ${toolName} this run; only the user can free space.`
       : `Storage quota reached: this account's generated files already use ~${usedMb}MB of the 200MB storage cap and this file would exceed it. Reduce the file's size, or tell the user to delete old files from their Files page (/files) — there is no delete tool.`;
   }
   return null;
@@ -1047,8 +1078,53 @@ export async function takeImageGenerationSlots(userId: string, chatKey: string):
   }
 }
 
-/** yyyymmdd-hhmmss (UTC) for generated image filenames. */
-function imageFileStamp(d = new Date()): string {
+export type VideoSlots =
+  | { ok: true; refund: () => Promise<void> }
+  | { ok: false; scope: 'chat_hourly' | 'user_daily'; cap: number; message: string };
+
+/**
+ * Take one VIDEO slot from the per-chat hourly and per-user daily counters
+ * (consumed BEFORE the provider call; the caller refunds on any failure so a
+ * failed render never eats budget). Redis unreachable → ALLOW (the image
+ * path's fail-open posture) with a no-op refund.
+ */
+export async function takeVideoGenerationSlots(userId: string, chatKey: string): Promise<VideoSlots> {
+  const hourlyCap = videoChatHourlyCap();
+  const dailyCap = videoUserDailyCap();
+  try {
+    const [{ rateKeys, consumeRateSlots, HOUR_KEY_TTL, DAY_KEY_TTL }, { default: redis }] = await Promise.all([
+      import('./platform/rate-slots'),
+      import('../../config/redis'),
+    ]);
+    const { hourKey, dayKey } = rateKeys('video', userId, chatKey);
+    const verdict = await consumeRateSlots(redis, [
+      { key: hourKey, cap: hourlyCap, ttlSec: HOUR_KEY_TTL, scope: 'chat_hourly' },
+      { key: dayKey, cap: dailyCap, ttlSec: DAY_KEY_TTL, scope: 'user_daily' },
+    ]);
+    if (!verdict.ok) {
+      const message = verdict.scope === 'chat_hourly'
+        ? `This chat has already generated ${verdict.cap} videos this hour (cap ${verdict.cap}/hour per chat). Tell the user and do not retry this run.`
+        : `The user has already generated ${verdict.cap} videos today (cap ${verdict.cap}/day). Tell the user; do not retry this run.`;
+      return { ok: false, scope: verdict.scope, cap: verdict.cap, message };
+    }
+    let refunded = false;
+    return {
+      ok: true,
+      refund: async () => {
+        if (refunded) return;
+        refunded = true;
+        for (const k of [hourKey, dayKey]) {
+          await redis.decr(k).catch(() => { /* best effort — an over-count only makes the cap stricter */ });
+        }
+      },
+    };
+  } catch (err: any) {
+    logger.warn(`generate_video: rate-slot check unavailable (${scrubImageSecrets(err?.message || String(err))}) — allowing`);
+    return { ok: true, refund: async () => { /* nothing was taken */ } };
+  }
+}
+
+/** yyyymmdd-hhmmss (UTC) for generated image filenames. */function imageFileStamp(d = new Date()): string {
   const iso = d.toISOString(); // 2026-09-24T14:03:22.123Z
   return `${iso.slice(0, 10).replace(/-/g, '')}-${iso.slice(11, 19).replace(/:/g, '')}`;
 }
@@ -1108,6 +1184,148 @@ export async function recordImageGenerationMetric(
   try {
     const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('./platform/loop-metrics.service');
     recordLoopMetric({ kind: LOOP_METRIC_KINDS.IMAGE_GENERATION, sessionId: sessionId ?? undefined, value: latencyMs, unit: 'ms', meta });
+  } catch { /* telemetry never breaks the surface */ }
+}
+
+// ── Video generation (generate_video tool + POST /videos/generate) ──────────
+// Owner ask 2026-11-16: "add a video generation model as an option for the
+// endpoints … and agents understand how to use it and also display videos in
+// chat ui". The model call lives in the leaf ./video-generate (the
+// admin-editable Video generator seat); everything below is the shared
+// plumbing both surfaces use — validation, reference resolution, rate slots,
+// persistence as a GeneratedFile, telemetry — so the tool and the REST mirror
+// can never drift apart. Deliberately parallel to the image block above.
+
+/** Env-tunable spend caps (read per call so an env change needs no restart).
+ *  Clips cost far more than stills, so the defaults are lower. */
+export const videoChatHourlyCap = () => Number(process.env.VIDEO_CHAT_HOURLY_CAP) || 3;
+export const videoUserDailyCap = () => Number(process.env.VIDEO_USER_DAILY_CAP) || 12;
+
+/**
+ * Bytes a generated video is ASSUMED to weigh before it exists — the quota
+ * pre-flight's estimate (a 5 s 720p mp4 measured ~2–5 MB; 10 s 1080p ~10–25 MB).
+ * The post-call check in storeGeneratedVideo is byte-accurate.
+ */
+export const VIDEO_QUOTA_ESTIMATE_BYTES = 8 * 1024 * 1024;
+
+/** Quota pre-flight, run BEFORE the rate slots and the paid provider call. */
+export async function preflightVideoQuota(userId: string): Promise<string | null> {
+  return generatedFileQuotaError(userId, VIDEO_QUOTA_ESTIMATE_BYTES, { newRow: true, surface: 'video' });
+}
+
+/** Format column + extension for the sniffed mime of a generated video. */
+const VIDEO_FORMAT_BY_MIME: Record<string, 'mp4' | 'webm' | 'mov'> = {
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+};
+
+/** Re-exported for the REST controller / callers that sniff a stored clip's
+ *  mime (mirrors sniffGeneratedImageMime's role; the magic-byte rule itself
+ *  lives in the video leaf, one source of truth). */
+export { sniffGeneratedVideoMime };
+
+export type GenerateVideoArgs = Pick<GenerateVideoInput, 'prompt' | 'aspect' | 'duration'>;
+
+const VIDEO_ASPECT_SET: ReadonlySet<string> = new Set(VIDEO_ASPECTS);
+const VIDEO_PROMPT_MIN = 3;
+const VIDEO_PROMPT_MAX = 2000;
+
+/**
+ * Validate the model/REST-supplied arguments into the leaf's input shape.
+ * Returns a model-facing (and 400-worthy) message on the first problem.
+ */
+export function validateGenerateVideoArgs(args: Record<string, any>): { ok: true; input: GenerateVideoArgs } | { ok: false; message: string } {
+  const prompt = typeof args?.prompt === 'string' ? args.prompt.trim() : '';
+  if (prompt.length < VIDEO_PROMPT_MIN) {
+    return { ok: false, message: `generate_video needs a \`prompt\` of at least ${VIDEO_PROMPT_MIN} characters — describe the shot in full sentences (subject, action, camera movement, setting, style, lighting).` };
+  }
+  if (prompt.length > VIDEO_PROMPT_MAX) {
+    return { ok: false, message: `generate_video: the prompt is ${prompt.length} characters — keep it under ${VIDEO_PROMPT_MAX}.` };
+  }
+  let aspect: VideoAspect | undefined;
+  if (args?.aspect !== undefined && args?.aspect !== null && String(args.aspect).trim() !== '') {
+    const a = String(args.aspect).trim().toLowerCase();
+    if (!VIDEO_ASPECT_SET.has(a)) {
+      return { ok: false, message: `generate_video: invalid aspect ${JSON.stringify(args.aspect)} — use one of landscape, portrait, square.` };
+    }
+    aspect = a as VideoAspect;
+  }
+  let duration: number | undefined;
+  if (args?.duration !== undefined && args?.duration !== null && String(args.duration).trim() !== '') {
+    const d = Number(args.duration);
+    if (!Number.isFinite(d) || d < VIDEO_MIN_DURATION_SEC || d > VIDEO_MAX_DURATION_SEC) {
+      return { ok: false, message: `generate_video: invalid duration ${JSON.stringify(args.duration)} — use ${VIDEO_MIN_DURATION_SEC}–${VIDEO_MAX_DURATION_SEC} seconds (5 is the default).` };
+    }
+    duration = Math.round(d);
+  }
+  return { ok: true, input: { prompt, aspect, duration } };
+}
+
+/** yyyymmdd-hhmmss (UTC) for generated video filenames. */
+function videoFileStamp(d = new Date()): string {
+  const iso = d.toISOString();
+  return `${iso.slice(0, 10).replace(/-/g, '')}-${iso.slice(11, 19).replace(/:/g, '')}`;
+}
+
+/** Filename-safe slug of the prompt (≤ max chars, never empty). */
+function videoFileSlug(prompt: string, max: number): string {
+  const slug = prompt.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, max).replace(/-+$/, '');
+  return slug || 'video';
+}
+
+/** Human caption for a generated video part ('Generated clip · 5s · "a red fox…"'). */
+export function generatedVideoCaption(video: Pick<GeneratedVideo, 'durationSec' | 'width' | 'height'>, prompt: string): string {
+  const bits: string[] = [];
+  if (video.durationSec) bits.push(`${video.durationSec}s`);
+  if (video.width && video.height) bits.push(`${video.width}×${video.height}`);
+  const short = prompt.length > 60 ? `${prompt.slice(0, 60)}…` : prompt;
+  return `Generated clip${bits.length ? ` · ${bits.join(' · ')}` : ''} · "${short}"`;
+}
+
+/**
+ * Persist one generated video as a GeneratedFile row (the same store the
+ * document and image tools use — Files page, list_files see it). format/mimeType
+ * come from the magic-byte sniff, never the provider's label; the per-user
+ * quota is enforced first (GeneratedFileQuotaError on refusal).
+ */
+export async function storeGeneratedVideo(
+  userId: string,
+  chatId: string | null,
+  video: GeneratedVideo,
+  meta: { prompt: string; aspect?: string },
+): Promise<{ id: string; filename: string }> {
+  const mimeType = sniffGeneratedVideoMime(video.bytes) ?? video.mimeType;
+  const format = VIDEO_FORMAT_BY_MIME[mimeType];
+  if (!format) throw new Error(`Unsupported generated video type ${mimeType} — expected MP4, WebM or QuickTime.`);
+  const quotaErr = await generatedFileQuotaError(userId, video.bytes.length, { newRow: true, surface: 'video' });
+  if (quotaErr) throw new GeneratedFileQuotaError(quotaErr);
+  const filename = `video-${videoFileStamp()}-${videoFileSlug(meta.prompt, 32)}.${format}`;
+  const dims = video.width && video.height ? `${video.width}×${video.height}` : 'size unknown';
+  const dur = video.durationSec ? `${video.durationSec}s` : 'duration unknown';
+  const record = await createGeneratedFileRow({
+    userId,
+    chatId,
+    filename,
+    format,
+    mimeType,
+    size: video.bytes.length,
+    data: video.bytes.toString('base64'),
+    textContent: `[Generated video] prompt: "${meta.prompt}" | model: ${video.model} (${video.provider}) | ${dims} | ${dur} | aspect ${meta.aspect ?? 'landscape'} | reference: ${video.referenceMode}`,
+  }, 'image');
+  logger.info(`Generated video stored: ${filename} (${mimeType}, ${video.bytes.length} bytes, ${video.model} via ${video.provider}) → file ${record.id} user=${userId}`);
+  return { id: record.id, filename };
+}
+
+/** loop_metrics kind `video_generation` — fire-and-forget, never throws. */
+export async function recordVideoGenerationMetric(
+  sessionId: string | null | undefined,
+  latencyMs: number,
+  meta: Record<string, unknown>,
+): Promise<void> {
+  try {
+    const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('./platform/loop-metrics.service');
+    recordLoopMetric({ kind: LOOP_METRIC_KINDS.VIDEO_GENERATION, sessionId: sessionId ?? undefined, value: latencyMs, unit: 'ms', meta });
   } catch { /* telemetry never breaks the surface */ }
 }
 
@@ -1388,6 +1606,26 @@ export const TOOL_DEFINITIONS = [
       },
     },
   },
+
+  {
+    type: 'function' as const,
+    function: {
+      name: 'generate_video',
+      description: 'Create a SHORT VIDEO CLIP (4–15 s, with motion and camera movement) from a text prompt — whenever the user asks you to make, render or animate a video, Reel, Short, clip, advert or animation. This is REAL video generation: you HAVE it, never say you cannot generate video. A render takes 1–5 MINUTES, so say it is rendering before you call it. ONE render at a time: a second call while one is still rendering fails — wait for the result first. Write the prompt as a shot: subject, action/motion, named camera movement, setting, style, lighting — and say what should be HEARD (ambient sound, dialogue); the model generates the audio, so an undescribed soundscape comes out silent or random. It is saved to Files and ALREADY shown in the chat as a player — never embed it again; say what you made and offer one revision. Pass referenceUploadId (an attached still) or referenceFileId (an earlier image) to ANIMATE it (image-to-video: the still is the first frame). A clip is ≤15 s: a longer sequence is SEVERAL calls — extract the previous clip\'s last frame (generate_image on it or the last-frame still) and pass it as referenceFileId to the next call so the shots continue, then stitch them. For a still only, use generate_image (faster, cheaper).',
+      parameters: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'Full shot description, 3–2000 characters: subject, action, camera movement, setting, style, lighting.' },
+          aspect: { type: 'string', enum: ['landscape', 'portrait', 'square'], description: 'Shape (default landscape 16:9; portrait 9:16 for Reels/Shorts/TikTok; square 1:1).' },
+          duration: { type: 'number', description: 'Clip length in seconds, 4–15 (default 5). Longer clips cost more and take longer; >15 s needs several chained calls.' },
+          referenceUploadId: { type: 'string', description: 'Id of an uploaded IMAGE to animate (image-to-video): the uploadId of an attachment, or a chat upload id from list_chat_uploads / list_files. Both work.' },
+          referenceFileId: { type: 'string', description: 'File id of an image generated earlier (from list_files / a previous generate_image result) to animate.' },
+          chatId: { type: 'string', description: 'Optional. Ignored when this run already belongs to a chat (same rule as create_document).' },
+        },
+        required: ['prompt'],
+      },
+    },
+  },
 ];
 
 // ── Request-Scoped Tool Cache ──────────────────────────────────────────────────
@@ -1412,6 +1650,22 @@ export class ToolCache {
   takeAttachedImages(): AttachedImage[] {
     const out = this.attachedImages;
     this.attachedImages = [];
+    return out;
+  }
+
+  /**
+   * Generated VIDEOS (generate_video, 2026-11-16): the clip's bytes live in a
+   * GeneratedFile row, exactly like a generated image, so the transcript part
+   * is URL-ONLY (fileId → inlineGeneratedPath) and the live `video` event
+   * carries the bytes for an instant render. Kept in their own queue (and their
+   * own part type) because a clip is not a picture: the UI renders a player.
+   */
+  private attachedVideos: AttachedVideo[] = [];
+
+  /** Drain the generated videos attached since the last call (FIFO). */
+  takeAttachedVideos(): AttachedVideo[] {
+    const out = this.attachedVideos;
+    this.attachedVideos = [];
     return out;
   }
 
@@ -2400,6 +2654,97 @@ export class ToolCache {
           const subNote = img.substitutedFor ? `; NOTE: ${describeImageSubstitution(img)}. If the user asked for the seated model (${img.substitutedFor}), tell them the switch happened and that raising the endpoint model's imageTimeoutMs (Account → Admin → Endpoints) or IMAGE_CUSTOM_TIMEOUT_MS lets slow backends finish` : '';
           logger.info(`ToolExecutor: generate_image done — ${stored.filename} (${dims}${mimeType}, ${img.bytes.length} bytes; ${img.model} via ${img.provider}, ${img.latencyMs}ms${img.substitutedFor ? `, SUBSTITUTED for ${img.substitutedFor} (${img.substitutionReason})` : ''}) user=${userId}`);
           return `Generated ${stored.filename} (${dims}${mimeType}, ${img.bytes.length} bytes; ${img.model} via ${img.provider}, ${(img.latencyMs / 1000).toFixed(1)}s${refNote}${subNote}). File id: ${stored.id}. The image is ALREADY displayed in the chat under this tool call with a Download button and is saved on the user's Files page (/files) — do not embed it again (no markdown image, no base64, no URL); describe it briefly and offer one revision.`;
+        }
+
+        case 'generate_video': {
+          // Same posture as generate_image: MUTATING non-consequential
+          // (owner-scoped, reversible from the Files page, bounded by the rate
+          // slots + the GeneratedFile quota) — no confirmation card. Runs via
+          // WEB_TOOL_NAMES BEFORE checkPermission; the caps are the gate.
+          if (!this.userId) return DOC_SIGN_IN_MSG;
+          const userId = this.userId;
+          const parsed = validateGenerateVideoArgs(args);
+          if (!parsed.ok) return parsed.message;
+          const { prompt, aspect, duration } = parsed.input;
+
+          // A reference still rides the SAME resolution as generate_image (a
+          // still is a still): staging upload, durable chat upload, or an
+          // earlier generated image. It becomes the clip's first frame.
+          const ref = await resolveImageReference(userId, { referenceFileId: args.referenceFileId, referenceUploadId: args.referenceUploadId });
+          if (!ref.ok) return ref.message;
+
+          // Storage quota pre-flight BEFORE any slot or paid provider call.
+          const quotaPre = await preflightVideoQuota(userId);
+          if (quotaPre) return quotaPre;
+
+          // Caps are consumed BEFORE the provider call and refunded on any
+          // failure below, so failed renders never eat the budget.
+          const slots = await takeVideoGenerationSlots(userId, this.chatId ?? `user-${userId}`);
+          if (!slots.ok) {
+            void recordVideoGenerationMetric(this.chatId, 0, { surface: 'tool', ok: false, rateLimited: true, scope: slots.scope, cap: slots.cap, chatId: this.chatId ?? undefined });
+            return slots.message;
+          }
+
+          logger.info(`ToolExecutor: generate_video("${prompt.substring(0, 80)}"${aspect ? `, ${aspect}` : ''}${duration ? `, ${duration}s` : ''}${ref.reference ? ', animating a still' : ''}) user=${userId}`);
+          const t0 = Date.now();
+          let video: GeneratedVideo;
+          const { generateVideo, describeVideoSubstitution } = await import('./video-generate');
+          try {
+            video = await generateVideo({ prompt, aspect, duration, reference: ref.reference });
+          } catch (err: any) {
+            await slots.refund();
+            const code = typeof err?.code === 'string' ? err.code : 'provider';
+            const msg = scrubImageSecrets(String(err?.message || 'unknown error')).slice(0, 300);
+            logger.warn(`ToolExecutor: generate_video failed (${code}) after ${Date.now() - t0}ms — ${msg}`);
+            void recordVideoGenerationMetric(this.chatId, Date.now() - t0, { surface: 'tool', ok: false, code, chatId: this.chatId ?? undefined });
+            if (code === 'refused') {
+              return `The video provider refused this prompt (content policy): ${msg}. Tell the user plainly; if appropriate offer a reworded prompt — do not retry the same prompt.`;
+            }
+            if (code === 'unconfigured') {
+              return `Video generation is not configured on this Digby: ${msg}. Tell the user; do not retry this run.`;
+            }
+            if (code === 'no-animate-leg') {
+              return `This instance has no animate-capable video model: ${msg}. Tell the user, and offer text-to-video (call generate_video again without the reference) as the alternative.`;
+            }
+            if (code === 'timeout') {
+              return `Video generation timed out (${msg}). A clip takes minutes — you may retry ONCE with a shorter duration or a simpler prompt; otherwise tell the user.`;
+            }
+            return `Video generation failed: ${msg}. You may retry ONCE; if it fails again tell the user.`;
+          }
+
+          let stored: { id: string; filename: string };
+          try {
+            stored = await storeGeneratedVideo(userId, await this.generatedFileChatId(args.chatId), video, { prompt, aspect });
+          } catch (err: any) {
+            await slots.refund();
+            if (err?.code === 'quota') return String(err.message);
+            throw err;
+          }
+
+          const mimeType = sniffGeneratedVideoMime(video.bytes) ?? video.mimeType;
+          this.attachedVideos.push({
+            mediaType: mimeType,
+            data: video.bytes.toString('base64'),
+            name: generatedVideoCaption(video, prompt),
+            source: 'generated',
+            fileId: stored.id,
+            prompt,
+            ...(video.durationSec ? { durationSec: video.durationSec } : {}),
+            ...(video.width && video.height ? { width: video.width, height: video.height } : {}),
+          });
+          void recordVideoGenerationMetric(this.chatId, video.latencyMs, {
+            surface: 'tool', ok: true, model: video.model, provider: video.provider, spec: video.spec, aspect: aspect ?? 'landscape',
+            durationSec: video.durationSec, referenceMode: video.referenceMode, bytes: video.bytes.length, chatId: this.chatId ?? undefined,
+            ...(video.substitutedFor ? { substitutedFor: video.substitutedFor, substitutionReason: video.substitutionReason } : {}),
+          });
+          const dims = video.width && video.height ? `${video.width}×${video.height} ` : '';
+          const dur = video.durationSec ? `${video.durationSec}s ` : '';
+          const refNote = video.referenceMode === 'native' ? '; the attached still is the clip\'s FIRST frame (image-to-video)' : '';
+          // Never a silent swap — if the serving model is not the seated model,
+          // the tool result says so in one line the agent relays.
+          const subNote = video.substitutedFor ? `; NOTE: ${describeVideoSubstitution(video)}. If the user asked for the seated model (${video.substitutedFor}), tell them the switch happened and that raising the endpoint model's videoTimeoutMs (Account → Admin → Endpoints) or VIDEO_CUSTOM_TIMEOUT_MS lets slow backends finish` : '';
+          logger.info(`ToolExecutor: generate_video done — ${stored.filename} (${dims}${dur}${mimeType}, ${video.bytes.length} bytes; ${video.model} via ${video.provider}, ${video.latencyMs}ms${video.substitutedFor ? `, SUBSTITUTED for ${video.substitutedFor} (${video.substitutionReason})` : ''}) user=${userId}`);
+          return `Generated ${stored.filename} (${dims}${dur}${mimeType}, ${video.bytes.length} bytes; ${video.model} via ${video.provider}, ${(video.latencyMs / 1000).toFixed(1)}s${refNote}${subNote}). File id: ${stored.id}. The video is ALREADY displayed in the chat under this tool call as a player with a Download button and is saved on the user's Files page (/files) — do not embed it again (no markdown, no URL, no base64); describe it briefly and offer one revision.`;
         }
 
         case 'scrape_batch': {

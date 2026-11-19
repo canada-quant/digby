@@ -14,6 +14,9 @@ import {
   instanceSiteLabel,
   integrationsMissingOnInstance,
   selfhostAdminEmailFor,
+  selfhostAdminCandidateFor,
+  selfhostAdminBootstrapMode,
+  selfhostFirstSignupOptIn,
   oauthRedirectUri,
   redactSetupForViewer,
   webSearchMissingOnInstance,
@@ -243,6 +246,47 @@ describe('first-admin bootstrap (SELFHOST_ADMIN_EMAIL)', () => {
     expect(feature(SELFHOST, 'admin_bootstrap')).toMatchObject({ state: 'off', missing: ['SELFHOST_ADMIN_EMAIL'] });
     expect(feature({ ...SELFHOST, SELFHOST_ADMIN_EMAIL: 'a@b.c' }, 'admin_bootstrap').state).toBe('ready');
     expect(computeInstanceSetup(PROD).features.find((f) => f.key === 'admin_bootstrap')).toBeUndefined();
+  });
+
+  // Audit 2026-11-10 (P0) hardened 2026-11-11 (independent review, PR #15 B1):
+  // promotion is one-time AND fail-closed — with the variable unset NOBODY is
+  // eligible unless the operator opted in with SELFHOST_ADMIN_FIRST_SIGNUP.
+  it('candidate: the configured address when set; NOBODY when unset (fail closed); opt-in re-enables first-signup; never on production', () => {
+    expect(selfhostAdminCandidateFor('paul@example.com', { ...SELFHOST, SELFHOST_ADMIN_EMAIL: 'paul@example.com' })).toBe(true);
+    expect(selfhostAdminCandidateFor('other@example.com', { ...SELFHOST, SELFHOST_ADMIN_EMAIL: 'paul@example.com' })).toBe(false);
+    // THE P0: unset must mean "nobody", never "anyone".
+    expect(selfhostAdminCandidateFor('anyone@example.com', SELFHOST)).toBe(false);
+    // …unless the operator explicitly opted into the convenience.
+    expect(selfhostAdminCandidateFor('anyone@example.com', { ...SELFHOST, SELFHOST_ADMIN_FIRST_SIGNUP: '1' })).toBe(true);
+    expect(selfhostAdminCandidateFor('anyone@example.com', { ...SELFHOST, SELFHOST_ADMIN_FIRST_SIGNUP: 'true' })).toBe(true);
+    expect(selfhostAdminCandidateFor('anyone@example.com', { ...SELFHOST, SELFHOST_ADMIN_FIRST_SIGNUP: '0' })).toBe(false);
+    expect(selfhostAdminCandidateFor('paul@example.com', { NODE_ENV: 'production', SELFHOST_ADMIN_EMAIL: 'paul@example.com' } as NodeJS.ProcessEnv)).toBe(false);
+    expect(selfhostAdminCandidateFor('anyone@example.com', PROD)).toBe(false);
+    // Production never honours the opt-in either.
+    expect(selfhostAdminCandidateFor('anyone@example.com', { NODE_ENV: 'production', SELFHOST_ADMIN_FIRST_SIGNUP: '1' } as NodeJS.ProcessEnv)).toBe(false);
+  });
+
+  it('bootstrap mode is the single source of truth: configured-email > first-signup > off, and off on production', () => {
+    expect(selfhostAdminBootstrapMode(SELFHOST)).toBe('off');
+    expect(selfhostAdminBootstrapMode({ ...SELFHOST, SELFHOST_ADMIN_FIRST_SIGNUP: '1' })).toBe('first-signup');
+    expect(selfhostAdminBootstrapMode({ ...SELFHOST, SELFHOST_ADMIN_EMAIL: 'a@b.c' })).toBe('configured-email');
+    // A configured address WINS over the opt-in.
+    expect(selfhostAdminBootstrapMode({ ...SELFHOST, SELFHOST_ADMIN_EMAIL: 'a@b.c', SELFHOST_ADMIN_FIRST_SIGNUP: '1' })).toBe('configured-email');
+    expect(selfhostAdminBootstrapMode({ ...PROD, SELFHOST_ADMIN_FIRST_SIGNUP: '1' })).toBe('off');
+  });
+
+  it('the unset-variable copy promises NO automatic promotion (the old text said the first registrant wins)', () => {
+    const f = feature(SELFHOST, 'admin_bootstrap')!;
+    expect(f.summary).not.toContain('first user to register becomes the administrator');
+    expect(f.summary).toContain('No automatic administrator promotion');
+    expect(f.hint).toContain('SELFHOST_ADMIN_EMAIL');
+  });
+
+  it('the opt-in row reads ready and names the flag it is running on', () => {
+    const f = feature({ ...SELFHOST, SELFHOST_ADMIN_FIRST_SIGNUP: '1' }, 'admin_bootstrap')!;
+    expect(f.state).toBe('ready');
+    expect(f.summary).toContain('first user to register becomes the administrator');
+    expect(f.present).toContain('SELFHOST_ADMIN_FIRST_SIGNUP');
   });
 });
 
