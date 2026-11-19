@@ -1,0 +1,8 @@
+# Offline fixture: a multi-container task (no prebuilt image, compose only) — reported as unsupported.
+schema_version = "1.4"
+
+[task]
+name = "example/multi-container"
+
+[verifier]
+timeout_sec = 60

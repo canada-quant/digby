@@ -77,6 +77,8 @@ export function hostExecFallbackAllowed(envSource: NodeJS.ProcessEnv = process.e
 }
 const RUNNER_IMAGE = process.env.CODING_RUNNER_IMAGE || 'node:20';
 const VOLUME_NAME = process.env.CODING_WORKSPACE_VOLUME || 'crossmodel_coding_workspaces';
+/** The coding-workspace volume session containers mount (ENG-5: the bench mounts task worktrees from it the same way). */
+export function codingWorkspaceVolumeName(): string { return VOLUME_NAME; }
 const IDLE_MS = 24 * 60 * 60 * 1000; // 1 day
 const LABEL = 'digby.code.session';
 
@@ -153,7 +155,9 @@ export function dockerProbeSkipReason(envSource: NodeJS.ProcessEnv = process.env
   return null;
 }
 
-function containerName(sessionId: string): string {
+/** The deterministic container a session's shell runs in. Exported for ENG-5's bench, which starts a task's own
+ *  image under this name so ensureSessionContainer binds the agent's shell to it (evals/bench/sandbox.ts). */
+export function containerName(sessionId: string): string {
   return `digby-code-${sessionId.slice(0, 12)}`;
 }
 

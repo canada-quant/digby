@@ -1,0 +1,5 @@
+services:
+  app:
+    image: example.invalid/bench-fixture:app
+  db:
+    image: example.invalid/bench-fixture:db
