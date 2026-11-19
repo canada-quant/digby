@@ -127,7 +127,7 @@ import { runCodingAgent, runToolSchemasForProbe } from './agent';
 import type { AgentRunInput } from './agent';
 import { chatProfile } from './agent-profiles';
 import {
-  TOOL_DIET_CANARY_DEFAULT_USER_IDS, __resetToolDietConfigForTests, toolDietConfigFrom, chatToolGroupsInitialView, schemaChars,
+  __resetToolDietConfigForTests, toolDietConfigFrom, chatToolGroupsInitialView, schemaChars,
   toolLaneHintFromPlan, readToolLaneHint, laneToolView, laneWouldMissTools, decideLaneToolSets, chatLaneDiet, laneDietMeta,
   QUICK_LANE_TOOL_NAMES, CHECKED_LANE_TOOLS, RESEARCH_LANE_TOOLS, WEB_LANE_TOOLS, LANE_WEB_DROP_BELOW_DEFAULT,
   type ToolLane, type ToolLaneHint,
@@ -137,7 +137,8 @@ import { __resetLearnedToolLimitsForTests } from './provider-limits';
 import { __resetSeatInvalidRequestLatchesForTests } from './seat-invalid-request';
 import { __resetProviderCooldownForTests } from './provider-cooldown';
 
-const OWNER = TOOL_DIET_CANARY_DEFAULT_USER_IDS[0];
+/** A test canary id — the personal UUID that used to ship here must not appear anywhere in the source. */
+const CANARY = '11111111-2222-4333-8444-555555555555';
 const MEMBER = '5b0c1d2e-0000-4000-8000-00000000abcd';
 const DIET_NS = 'instance/tool-diet::config';
 
@@ -152,7 +153,7 @@ const makeInput = (extra?: Partial<AgentRunInput>): AgentRunInput => ({
   worktree: '',
   sessionId: '7d1f0e2a-1111-4222-8333-444455556666',
   projectId: 'chat',
-  userId: OWNER,
+  userId: CANARY,
   permissionMode: 'auto',
   model: 'glm-5.3',
   projectName: 'chat',
@@ -182,7 +183,8 @@ beforeEach(() => {
   __resetProviderCooldownForTests();
   process.env.AGENT_TRANSIENT_BACKOFF_MS = '1,1,1';
   process.env.ZAI_API_KEY = 'test-zai-key';
-  for (const k of ['TOOL_GROUPS_DISABLED', 'TOOL_GROUPS_ALWAYS', 'GUEST_TOOL_SUBSET_DISABLED', 'CHAT_TOOL_GROUPS_DISABLED', 'CUSTOM_ENDPOINT_TOOLS_MAX']) delete process.env[k];
+  for (const k of ['TOOL_GROUPS_DISABLED', 'TOOL_GROUPS_ALWAYS', 'GUEST_TOOL_SUBSET_DISABLED', 'CHAT_TOOL_GROUPS_DISABLED', 'CUSTOM_ENDPOINT_TOOLS_MAX', 'TOOL_DIET_CANARY_USER_IDS']) delete process.env[k];
+  process.env.TOOL_DIET_CANARY_USER_IDS = CANARY; // the operator's configured canary (the shipped default is empty)
   mockExecuteCodingTool.mockResolvedValue('probe result: ok');
   mockRunModelTurn.mockReset();
   mockWebCall.mockResolvedValue('web result: ok');
@@ -190,13 +192,15 @@ beforeEach(() => {
 afterEach(() => {
   delete process.env.AGENT_TRANSIENT_BACKOFF_MS;
   delete process.env.ZAI_API_KEY;
-  for (const k of ['TOOL_GROUPS_DISABLED', 'TOOL_GROUPS_ALWAYS', 'GUEST_TOOL_SUBSET_DISABLED', 'CHAT_TOOL_GROUPS_DISABLED']) delete process.env[k];
+  for (const k of ['TOOL_GROUPS_DISABLED', 'TOOL_GROUPS_ALWAYS', 'GUEST_TOOL_SUBSET_DISABLED', 'CHAT_TOOL_GROUPS_DISABLED', 'TOOL_DIET_CANARY_USER_IDS']) delete process.env[k];
 });
 
 describe('pure pieces', () => {
   it('the store row: laneToolSets defaults to shadow, laneWebDropBelow to 0.05 (a number in 0..1 only)', () => {
     expect(LANE_WEB_DROP_BELOW_DEFAULT).toBe(0.05);
-    expect(toolDietConfigFrom(null)).toEqual({ chatToolGroups: 'shadow', canaryUserIds: [OWNER], canaryDefault: true, laneToolSets: 'shadow', laneWebDropBelow: 0.05 });
+    expect(toolDietConfigFrom(null)).toEqual({ chatToolGroups: 'shadow', canaryUserIds: [CANARY], canaryDefault: true, laneToolSets: 'shadow', laneWebDropBelow: 0.05 });
+    // the shipped default (audit 2026-11-10): no env, no row ⇒ the canary list is empty
+    expect(toolDietConfigFrom(null, {}).canaryUserIds).toEqual([]);
     expect(toolDietConfigFrom({ laneToolSets: 'act', laneWebDropBelow: 0 })).toMatchObject({ laneToolSets: 'act', laneWebDropBelow: 0 });
     expect(toolDietConfigFrom({ laneToolSets: 'bogus', laneWebDropBelow: 3 })).toMatchObject({ laneToolSets: 'shadow', laneWebDropBelow: 0.05 });
     expect(toolDietConfigFrom({ laneToolSets: 'off', laneWebDropBelow: '0.5' })).toMatchObject({ laneToolSets: 'off', laneWebDropBelow: 0.05 });
@@ -215,12 +219,12 @@ describe('pure pieces', () => {
 
   it('the decision: a lane set acts only where A2 acts — shadow ⇒ the canary; act ⇒ everyone A2 acts for; off ⇒ nobody', () => {
     const cfg = (laneToolSets: string) => toolDietConfigFrom({ laneToolSets });
-    expect(decideLaneToolSets(cfg('shadow'), OWNER, true)).toEqual({ mode: 'shadow', acts: true, canary: true });
-    expect(decideLaneToolSets(cfg('shadow'), OWNER, false)).toEqual({ mode: 'shadow', acts: false, canary: true });
+    expect(decideLaneToolSets(cfg('shadow'), CANARY, true)).toEqual({ mode: 'shadow', acts: true, canary: true });
+    expect(decideLaneToolSets(cfg('shadow'), CANARY, false)).toEqual({ mode: 'shadow', acts: false, canary: true });
     expect(decideLaneToolSets(cfg('shadow'), MEMBER, true)).toEqual({ mode: 'shadow', acts: false, canary: false });
     expect(decideLaneToolSets(cfg('act'), MEMBER, true).acts).toBe(true);
     expect(decideLaneToolSets(cfg('act'), MEMBER, false).acts).toBe(false);
-    expect(decideLaneToolSets(cfg('off'), OWNER, true).acts).toBe(false);
+    expect(decideLaneToolSets(cfg('off'), CANARY, true).acts).toBe(false);
   });
 
   it('QUICK: web reads + the minimal read set + the gateway pair — no platform / connector / coding / fleet tools', () => {
@@ -295,7 +299,7 @@ describe('pure pieces', () => {
 describe('the agent loop', () => {
   const quickHint = jest.fn((): ToolLaneHint | null => ({ lane: 'quick', needsLiveWeb: 0.95 }));
 
-  it('the OWNER canary ACTS on a quick turn: lane view only; a held-back core tool and an unloaded platform tool called by name auto-load and execute', async () => {
+  it('the configured canary ACTS on a quick turn: lane view only; a held-back core tool and an unloaded platform tool called by name auto-load and execute', async () => {
     mockRunModelTurn
       .mockResolvedValueOnce(call('c1', 'search_engine', { query: 'Lisbon weather tomorrow' }))
       .mockResolvedValueOnce(call('c2', 'goal_create', { title: 'Trip' }))

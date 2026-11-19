@@ -2089,7 +2089,7 @@ async function agentLoop(
   // signed-in human plain-chat turn — the tool-groups core + the groups the turn text needs + by-name
   // auto-load, add-only (no cap ⇒ no eviction). It never ran in prod: it needed a binding provider cap
   // (built-ins have none) or TOOL_GROUPS_ALWAYS (never forwarded by compose). Store mode shadow (default:
-  // only the owner canary acts, everyone else records the would-miss) / act / off; kill switch
+  // only the configured canary acts, everyone else records the would-miss) / act / off; kill switch
   // CHAT_TOOL_GROUPS_DISABLED=1 (no store read, no row; the global TOOL_GROUPS_DISABLED=1 too). Supervisors,
   // machine wakes, workers and coding lanes keep the full list.
   // build 2026-10-08 A2b: `lane` = the turn plan's lane-aware starting set (acts only where A2 acts; else the shadow
@@ -4027,7 +4027,7 @@ async function agentLoop(
       if (messagesChars(messages) > compactionTriggerChars(effectiveContextBudget())) { // audit 2026-10-06 T1-1: learned ceiling caps a family budget
         // build 2026-10-08 C-1: chat FAST PATH — on an ORDINARY chat seat (never the fleet / project
         // supervisor, which keeps the summariser), a deterministic clear of old tool results replaces
-        // the ~9 s LLM summary when it gets under the trigger (owner canary acts; the rest record a
+        // the ~9 s LLM summary when it gets under the trigger (the configured canary acts; the rest record a
         // shadow row). The gate is the SEAT, not a budget size: Phase 3 sizes a chat run to the model's
         // window, so a 1M-char glm-5.3 chat must still get the fast path (2026-11-11 PR #17 review).
         // Otherwise the summariser below runs exactly as before. CHAT_CONTEXT_CLEARING=off.

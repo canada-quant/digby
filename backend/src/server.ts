@@ -11,6 +11,14 @@ import { startFirstPromptRecoverySweeper } from './modules/crossmodel/platform/f
 import { sweepOrphanedRunningSessions } from './modules/crossmodel/coding/coding-data.service';
 import { reconcileOrphanedRuns } from './modules/crossmodel/coding/run-state';
 import { startCloudLinkTunnelIfLinked } from './cloud-link/tunnel-client';
+import { installCanaryWarnSink } from './modules/crossmodel/platform/canary-user-ids';
+
+// PR #20 review B1: platform/canary-user-ids.ts is a LEAF by contract — it must not import
+// utils/logger (→ config/env, which validates the environment and process.exit(1)s at load,
+// breaking suites that merely import a canary seam). The env is validated by the time this
+// entry point runs, so route its ONE-per-process "canary is silently off" lines to the real
+// logger here and they keep landing in app_error_logs.
+installCanaryWarnSink((line) => logger.warn(line));
 
 const PORT = parseInt(env.PORT, 10);
 

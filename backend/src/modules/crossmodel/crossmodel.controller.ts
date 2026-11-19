@@ -2174,7 +2174,8 @@ export class CrossModelController {
       }
 
       // ── Research routing by the TURN PLAN (roster 2026-10-06 A-3, platform/lane-depth.ts) ──
-      // For a sender the research-lane feature acts for (store flag laneResearch + the owner canary), the
+      // For a sender the research-lane feature acts for (store flag laneResearch + the operator's configured
+      // canary — empty by default), the
       // turn plan is asked HERE — before the routing card and the quota reserve — so a confident research lane
       // routes to the council through the reserve below (an Auto send that loses it is demoted to Ensemble,
       // never an error) and a keyword Level 3 the turn plan does not call research is retired to Ensemble. The
