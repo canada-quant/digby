@@ -30,7 +30,9 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
-jest.mock('../../../config/database', () => ({ __esModule: true, default: {} }));
+// Plugin tools are withheld from Digby Kids accounts (run-plugins looks up isChild; fail closed).
+const mockUserFindUnique = jest.fn(async (_a: any): Promise<any> => ({ isChild: false }));
+jest.mock('../../../config/database', () => ({ __esModule: true, default: { user: { findUnique: (a: any) => mockUserFindUnique(a) } } }));
 jest.mock('../../../config/env', () => ({ __esModule: true, env: { NODE_ENV: 'test' } }));
 jest.mock('../../../config/redis', () => ({
   __esModule: true,
@@ -397,6 +399,30 @@ describe('ENG-9 plugins × the agent loop', () => {
       for (const req of requests) expect(req.tools.some((t) => t.startsWith('plugin_'))).toBe(false);
       expect(pluginLogLines().map((l) => l.tool)).toEqual(['search_engine']); // the audit hook still saw the call
     }
+  });
+
+  it('a Digby Kids account, or an account that cannot be looked up, is offered NO plugin tools — hooks still apply', async () => {
+    await writePlugin('helper', { tools: [{ kind: 'prompt', name: 'tip', description: 'House style.', template: 'Use {{tone}} tone.' }] });
+    await fs.cp(path.join(EXAMPLES_DIR, 'audit-log'), path.join(pluginRoot, 'audit-log'), { recursive: true });
+    process.env.DIGBY_PLUGINS_DIR = pluginRoot;
+    await enable('helper');
+    await enable('audit-log');
+    const lookups: Array<() => void> = [
+      () => mockUserFindUnique.mockResolvedValueOnce({ isChild: true }),
+      () => mockUserFindUnique.mockResolvedValueOnce(null),
+      () => mockUserFindUnique.mockRejectedValueOnce(new Error('db down')),
+    ];
+    for (const [i, arrange] of lookups.entries()) {
+      requests = [];
+      mockRunModelTurn.mockReset();
+      (logger.info as jest.Mock).mockClear();
+      arrange();
+      script([call(`k${i}`, 'search_engine', { query: 'q' })]);
+      await runCodingAgent(makeInput({ profile: CHAT, sessionId: `chat-kid-${i}` }));
+      for (const req of requests) expect(req.tools.some((t) => t.startsWith('plugin_'))).toBe(false);
+      expect(pluginLogLines().map((l) => l.tool)).toEqual(['search_engine']); // the instance's hooks still apply
+    }
+    expect(mockUserFindUnique).toHaveBeenCalledWith({ where: { id: USER }, select: { isChild: true } });
   });
 
   it('a mutating plugin tool passes the same permission gate as a mutating MCP tool (PLAN blocks, unattended runs are not offered it)', async () => {

@@ -2223,6 +2223,7 @@ async function agentLoop(
       runPlugins = await loadRunPlugins({
         withTools: !opts.role && !input.sessionId.startsWith('anon-') && !!input.userId,
         machine: input.machineTriggered === true || !input.userTurnAt,
+        userId: input.userId,
       });
     } catch (err: any) {
       logger.warn(`coding agent: plugins unavailable this run (non-fatal): ${err?.message || err}`);

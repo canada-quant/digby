@@ -9,11 +9,15 @@
  *     rule), not a feature of one user;
  *   - TOOLS go to the orchestrator / chat lead of a signed-in, non-anonymous
  *     run only (workers keep their role's tool policy), and an unattended run
- *     is offered the read-only ones only.
+ *     is offered the read-only ones only. A Digby Kids (child) account is
+ *     offered none, matching ENG-6 skills; if the account can't be looked up
+ *     the tools are withheld (fail closed).
  * No active plugin ⇒ null, and the run is byte-identical to a run without
  * plugin support.
  */
 
+import prisma from '../../../config/database';
+import logger from '../../../utils/logger';
 import { activePlugins } from './plugin-registry';
 import { PluginHookRunner } from './plugin-hooks';
 import { executePluginTool, pluginToolEntries, type PluginToolEntry } from './plugin-tools';
@@ -38,9 +42,22 @@ export interface RunPlugins {
   statusLines: string[];
 }
 
-export async function loadRunPlugins(opts: { withTools: boolean; machine: boolean }): Promise<RunPlugins | null> {
+/** True only when the account is known NOT to be a child account. */
+async function adultAccount(userId: string): Promise<boolean> {
+  try {
+    const row = await prisma.user.findUnique({ where: { id: userId }, select: { isChild: true } });
+    return !!row && !row.isChild;
+  } catch (err: any) {
+    logger.warn(`plugins: account lookup failed, plugin tools withheld this run: ${err?.message || err}`);
+    return false;
+  }
+}
+
+export async function loadRunPlugins(opts: { withTools: boolean; machine: boolean; userId?: string | null }): Promise<RunPlugins | null> {
   const set = await activePlugins();
   if (!set || (!set.plugins.length && !set.blockingHooks.length)) return null;
+  // Digby Kids: hooks still apply (instance policy), but no plugin tools.
+  if (opts.withTools && set.plugins.length && (!opts.userId || !(await adultAccount(opts.userId)))) opts = { ...opts, withTools: false };
   const hookList = [...set.blockingHooks, ...set.plugins.flatMap((p) => p.hooks)];
   const hooks = hookList.length ? new PluginHookRunner(hookList) : null;
   const statusLines: string[] = [];

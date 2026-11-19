@@ -163,8 +163,9 @@ judge; it can never grant anything.
 ## Plugin tools
 
 A plugin can offer tools to the model, named `plugin_<plugin>_<tool>` (the plugin name without `-`,
-up to 12 characters). They go to the lead of a signed-in run (not to workers, not to guests), and sit in
-the `plugins` tool group, which a run that has them starts with in view.
+up to 12 characters). They go to the lead of a signed-in run (not to workers, not to guests, and not
+to Digby Kids accounts; the instance's hooks still apply to those runs), and sit in the `plugins` tool
+group, which a run that has them starts with in view.
 
 ```json
 "tools": [
