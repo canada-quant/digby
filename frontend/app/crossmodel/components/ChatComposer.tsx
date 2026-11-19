@@ -54,6 +54,9 @@ export interface ChatComposerProps {
   composerRef: RefObject<ChatComposerHandle | null>;
   /** Also attaches to the inner <textarea> so hosts can call focus(). */
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  /** Per-conversation draft slot (lib/draft-store) — survives a chat switch /
+      route change. See ChatComposerTextarea's draftKey. */
+  draftKey?: string;
   placeholder?: string;
   /** Send button / submit-key press. The host decides send vs queue (chat) or steer (code). */
   onSubmit: () => void;
@@ -123,6 +126,7 @@ export default function ChatComposer({
   submitOnEnter,
   composerRef,
   textareaRef,
+  draftKey,
   placeholder,
   onSubmit,
   onEmptyChange,
@@ -171,6 +175,7 @@ export default function ChatComposer({
         <ChatComposerTextarea
           ref={composerRef}
           textareaRef={textareaRef}
+          draftKey={draftKey}
           onEnterSubmit={onSubmit}
           onEmptyChange={onEmptyChange}
           onPaste={onPaste}

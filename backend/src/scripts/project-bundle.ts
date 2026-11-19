@@ -16,6 +16,7 @@
  * verified inside its transaction — "ok" only ever means "the rows are there".
  */
 
+import '../config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import { readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { dirname } from 'path';
 import {

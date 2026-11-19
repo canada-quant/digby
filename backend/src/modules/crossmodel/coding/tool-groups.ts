@@ -161,7 +161,7 @@ export const CORE_TOOL_NAMES: readonly string[] = [
   'start_background_process', 'read_process_output', 'wait_for_process_output', 'list_processes', 'stop_process', 'ask_user', 'schedule_self',
   // web + documents
   'search_engine', 'scrape_as_markdown', 'browser_task', 'computer_task',
-  'create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image',
+  'create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image', 'generate_video',
   // delegation + the gateway
   'delegate', 'delegate_parallel', 'delegate_status', 'load_tool_group', LIST_TOOL_GROUPS_TOOL, LOAD_TOOLS_TOOL,
   // fleet coordination (platform tools the doctrine names on ordinary turns)

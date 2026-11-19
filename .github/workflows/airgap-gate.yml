@@ -12,16 +12,13 @@ name: Air-gap no-egress gate
 #   and rolls back to the first — asserting at the end that ZERO images were
 #   pulled from any registry during the entire run.
 #
-# WHY THE DISPATCH-ONLY GATE, AGAIN
-#   This workflow has never executed. It is dispatched once by hand, observed,
-#   and only then may a schedule be added. The same rule the clean-room gate
-#   followed (and for the same reason: a gate nobody has seen run is a wish).
+# WHY IT IS SCHEDULED NOW
+#   It was dispatch-only until a run was observed green (a gate nobody has seen
+#   run is a wish). Run 44486726778 on 2026-11-19 was that run; see `on:`.
 #
-# WHY IT LIVES IN THE PRIVATE REPO
-#   Enterprise is a private distribution channel per the goal's delivery rule.
-#   It needs NO secrets — docker, node, helm and the public images only — so
-#   running it here costs nothing in credential exposure, and the private tree is
-#   where the Enterprise channel is defined.
+# WHY IT IS SAFE ON PUBLIC RUNNERS
+#   It needs NO secrets — docker, node, helm and the public images only — so a
+#   nightly run on GitHub-hosted runners costs nothing in credential exposure.
 #
 # WHAT IT DOES NOT PROVE — stated here so nobody over-reads a green run
 #   * No real customer air-gap hardware is involved; the network is docker's
@@ -36,38 +33,28 @@ name: Air-gap no-egress gate
 #     README records this as a known gap; do not read this gate as clearing it.
 
 on:
-  # DISPATCH-ONLY UNTIL PROVEN GREEN — deliberately no `schedule:` yet.
+  # NIGHTLY SINCE THE FIRST GREEN RUN (roadmap SEC-3).
   #
-  # ORDER OF OPERATIONS: ship -> dispatch once -> observe green -> THEN add the
-  # schedule. Do not add it before the first green run.
-  #
-  # WHY THERE IS ALSO A BRANCH-SCOPED `push:` TRIGGER (added 2026-11-07)
-  #   GitHub only exposes `workflow_dispatch` for a workflow that exists on the
-  #   DEFAULT branch. This gate was authored on a session branch, and landing it
-  #   on main is not available to this lane: `deploy.yml` fires on every push to
-  #   main and classifies a workflow file as RUNTIME, so merging this file would
-  #   trigger a production Cloud deploy — which this lane's constraints forbid.
-  #
-  #   A `push:` trigger carries no such requirement: a workflow runs on any
-  #   branch that contains it. So the gate is dispatched by pushing the branch,
-  #   and the filter below keeps it off main (where main is not listed) and off
-  #   every unrelated branch. Once the gate is green and an owner agrees to land
-  #   it, the push trigger can be narrowed to `airgap/**` or dropped entirely.
-  #
-  # PATHS FILTER, ADDED 2026-11-07 AFTER WASTING TWO RUNS (defect, run
-  # 42409209809 + 42410039110). With a branch-only filter this gate re-fired on
-  # EVERY push to the session branch — including a two-file docs/state fold — and
-  # each firing costs a ~16-minute build of two 2.7 GiB bundles before it can
-  # reach any assertion. Both of those runs were cancelled for exactly this
-  # reason: they could not have differed from the run already failing.
-  #
-  # Only a change that can actually alter the bundle or the proof may spend a
-  # run. Everything the gate builds or asserts is listed here; a docs-only or
-  # state-only push now dispatches NOTHING (use workflow_dispatch to force one).
+  # The order of operations was: ship -> dispatch once -> observe green ->
+  # THEN add the schedule. The first dispatch on this repository, run
+  # 44486726778 (main @ a2649138, 2026-11-19), concluded SUCCESS with every
+  # leg executed — bundle A/B build + verify, load with no registry, start on a
+  # gateway-less network, L1 egress dead, first admin, first chat, upgrade,
+  # rollback, chart structure, and L10 zero image pulls. So the gate now runs
+  # every night against the two published releases named by FROM_VERSION /
+  # TO_VERSION below (bump them when a release ships), and on demand.
+  schedule:
+    # 06:17 UTC (≈01:17 Toronto): off the hour so it does not queue behind the
+    # top-of-hour scheduler rush, and outside North American working hours.
+    - cron: '17 6 * * *'
+  # PATHS-FILTERED PUSH TRIGGER for `airgap/**` branches only: a change that can
+  # alter the bundle or the proof gets a run before it reaches main. A docs- or
+  # state-only push dispatches nothing (use workflow_dispatch to force one) —
+  # each run builds two ~2.7 GiB bundles, so only these paths may spend one.
+  # (The 2026-11-07 session-branch entry is retired: the gate lives on main.)
   push:
     branches:
       - 'airgap/**'
-      - 'digby/session-d8912c6c'
     paths:
       - 'scripts/airgap/**'
       - '.github/workflows/airgap-gate.yml'

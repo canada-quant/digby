@@ -104,6 +104,7 @@ const CAPABILITY_FLAG: Record<string, string[]> = {
   rerank: ['kind'],
   typed_decisions: ['decision', 'kind'],
   image_generation: ['image', 'kind'],
+  video_generation: ['video', 'kind'],
   context_window: ['contextWindow'],
   tool_calling: ['kind'],
   chat_stream: ['kind'],
@@ -118,7 +119,7 @@ export function isDecisionModelReport(report: Pick<DetectedModelReport, 'results
 }
 
 /** The flags the admin may set by hand — each manual change is remembered in `manualFlags`. */
-type ManualFlag = 'vision' | 'image' | 'matryoshka' | 'calibrated' | 'thinking' | 'decision' | 'maxStateChars' | 'maxTools' | 'reasoningEffort' | 'providerClass' | 'kind' | 'contextWindow' | 'usdPerMTokIn' | 'usdPerMTokOut' | 'unservable' | 'imageTimeoutMs' | 'edits';
+type ManualFlag = 'vision' | 'image' | 'video' | 'matryoshka' | 'calibrated' | 'thinking' | 'decision' | 'maxStateChars' | 'maxTools' | 'reasoningEffort' | 'providerClass' | 'kind' | 'contextWindow' | 'usdPerMTokIn' | 'usdPerMTokOut' | 'unservable' | 'imageTimeoutMs' | 'edits' | 'videoTimeoutMs' | 'animate';
 
 /** A non-negative USD/M price from an input (blank / garbage / negative → unset). */
 function priceOrUndefined(raw: string): number | undefined {
@@ -361,12 +362,13 @@ export function DetectReportTable({ report, open, onToggle }: { report: Detected
 export function EndpointDialogLegend() {
   return (
     <div className={LEGEND_CLASS} data-testid="endpoint-legend">
-      <p>kind = what the model is (chat / embeddings / rerank / asr / tts / image / decision). Any chat-capable model (kind: chat) can serve the chat, agent and coding seats — coding is a seat choice, not a model capability.</p>
+      <p>kind = what the model is (chat / embeddings / rerank / asr / tts / image / video / decision). Any chat-capable model (kind: chat) can serve the chat, agent and coding seats — coding is a seat choice, not a model capability.</p>
       <p>max tools = the largest tools array the server accepts; OpenAI-like models accept at most 128 tools — Digby trims the long tail automatically (core + doctrine tools first); set max tools when the server says otherwise (per model, or the endpoint default above). Kill switch TOOL_LIMIT_TRIM_DISABLED=1 keeps the cap but trims first-N instead.</p>
       <p>effort = whether the model accepts reasoning_effort with tools on /chat/completions; custom endpoints do NOT receive reasoning_effort unless flagged supported. OpenAI reasoning models behind LiteLLM reject reasoning_effort with tools on /chat/completions: add `reasoning_effort: none` under litellm_params for that model group, or route it via /v1/responses. A deterministic 400 (tools over the cap, effort refused, unsupported parameter, model not found, context too long) moves the seat to its fallback and latches it for 30 min (SEAT_INVALID_REQUEST_FALLBACK_DISABLED=1 turns that off).</p>
       <p>class = provider family behind the proxy (sets the default tool cap) · ctx = context window in tokens (sizes the transcript budget).</p>
       <p>vision = accepts image input · image = generates pictures via an OpenAI-shaped /images/generations route (assignable to the Image generator seat) · MRL = Matryoshka embedding model, truncated to 1536 client-side · no-think = disable thinking on every call (default-thinking models on the Helper / Utility seats).</p>
       <p>image timeout (ms) = the per-model image-generation wait (04c8ffd1, 2026-10-23): slow local backends (Qwen-Image behind LiteLLM, 5-10 min/generation) die at the shipped 120 s cap — set 300000-600000 (clamped 30000-720000); the whole-call budget scales up with it, and the seat's Test button probes at this raised budget too. Instance-wide default: the IMAGE_CUSTOM_TIMEOUT_MS env; a per-model value wins.</p>
+      <p>video = generates short clips via an OpenAI-compatible POST /videos/generations route (assignable to the Video generator seat) · animate = that model also turns a reference still into video (image-to-video). video timeout (ms) = the per-model video-generation wait (clamped 60000-720000; default 300 s, or the VIDEO_CUSTOM_TIMEOUT_MS env); every provider is async, so the seat polls the job inside a whole-call budget that scales up with this value.</p>
       <p>calibrated = a DECISION backend whose probabilities you assert are calibrated (an act purpose may act on them without a fitted temperature; never for Laya) · typed decisions = a DECISION model behind an OpenAI-compatible proxy (LiteLLM → Laya, e.g. exampleaccel-laya): the gate calls it through /chat/completions with a questions map instead of the logprob readout · max state chars = the decision gate truncates the state to this many characters for the model (Laya ≈ 1200; Laya behind LiteLLM ≈ 3800; blank = no cap).</p>
       <p>Detect capabilities probes each model (≤4 at a time, ~20 s per probe) and sets these flags with evidence; a flag you set by hand (marked *) is kept.</p>
     </div>
@@ -495,7 +497,7 @@ export function ModelEndpointsSection() {
     setDraft(d => d ? { ...d, models: d.models.map((m, j) => j === idx ? fn(m) : m) } : d);
 
   // Every hand toggle is remembered in `manualFlags` so Detect capabilities never overwrites it.
-  const toggleFlag = (idx: number, flag: 'vision' | 'image' | 'matryoshka' | 'calibrated') =>
+  const toggleFlag = (idx: number, flag: 'vision' | 'image' | 'video' | 'matryoshka' | 'calibrated') =>
     patchModel(idx, m => withManualFlag({ ...m, [flag]: !m[flag] }, flag));
 
   // 'edits' chip (ticket 521417cc, 2026-11-12): the [image] model also serves a native
@@ -522,6 +524,13 @@ export function ModelEndpointsSection() {
   const toggleRetired = (idx: number) =>
     patchModel(idx, m => withManualFlag({ ...m, unservable: m.unservable === true ? undefined : true }, 'unservable'));
 
+  // 'animate' chip (2026-11-16, video seat): animate ⇄ unset — this [video] model
+  // also animates a reference STILL (image-to-video: the still is the first frame).
+  // The chip is gated on [video] (disabled without it) and the save drops the flag
+  // when [video] is unset; a wrong flag fails every reference call on this leg.
+  const toggleAnimate = (idx: number) =>
+    patchModel(idx, m => withManualFlag({ ...m, animate: m.animate === true ? undefined : true }, 'animate'));
+
   // 'max state chars' (decision backends, 2026-09-26): a positive integer or unset.
   const setMaxStateChars = (idx: number, raw: string) =>
     patchModel(idx, m => withManualFlag({ ...m, maxStateChars: positiveIntOrUndefined(raw) }, 'maxStateChars'));
@@ -531,6 +540,12 @@ export function ModelEndpointsSection() {
   // 5-10 min/generation) need 300000-600000; the backend clamps [30000, 720000] on save.
   const setImageTimeoutMs = (idx: number, raw: string) =>
     patchModel(idx, m => withManualFlag({ ...m, imageTimeoutMs: positiveIntOrUndefined(raw) }, 'imageTimeoutMs'));
+
+  // 'video timeout ms' (2026-11-16): per-model video-generation wait for
+  // [video]-flagged registry models — a clip takes minutes; the backend clamps
+  // [60000, 720000] on save.
+  const setVideoTimeoutMs = (idx: number, raw: string) =>
+    patchModel(idx, m => withManualFlag({ ...m, videoTimeoutMs: positiveIntOrUndefined(raw) }, 'videoTimeoutMs'));
 
   // The 2026-09-27 limit controls (max tools / effort / class / kind / ctx).
   const setLimit = (idx: number, patch: Partial<EndpointModel>, flag: ManualFlag) =>
@@ -547,6 +562,8 @@ export function ModelEndpointsSection() {
       { key: 'typed-decisions', label: 'typed decisions', on: m.decision === 'systemone_chat', flip: () => toggleTypedDecisions(i), title: 'DECISION backends behind an OpenAI-compatible PROXY (LiteLLM fronting Laya — llm.example.test exampleaccel-laya): this model answers typed decisions through POST /chat/completions with a questions map and a JSON answers envelope in the message content. The Decision gate then calls it with the systemone_chat transport instead of the logprob readout (which such a proxy refuses: "a typed-decision model, not a chat model"). Set max state chars ≈ 3800 next to it (the proxy silently cuts the state at 1,024 input tokens). Never flag a chat model.', manual: manual.has('decision') },
       { key: 'calibrated', label: 'calibrated', on: !!m.calibrated, flip: () => toggleFlag(i, 'calibrated'), title: 'DECISION backends only: you assert this server returns CALIBRATED probabilities (TypeSafe Jev; JevK5 applies its fitted temperature server-side). Unset = uncalibrated — an act purpose it answers is downgraded to shadow until the readiness job fits a temperature for it on Digby\'s own labels. Laya ships over-confident (ECE ≈ 0.3–0.5 raw): leave it unset.', manual: manual.has('calibrated') },
       { key: 'edits', label: 'edits', on: m.edits === true, flip: () => toggleEdits(i), disabled: !m.image, title: 'This image GENERATION model also serves a native POST /images/edits route (OpenAI-shaped multipart: image file + model/prompt/size/n/response_format). With it ON, a reference upload takes the pixel-conditioned EDIT path (referenceMode native) instead of the Image reader describing the reference into the prompt. Leave it OFF for a text-only backend: a wrong flag 404s every reference request on this leg. Only meaningful next to [image] — the save drops it otherwise, so the chip is disabled until [image] is on.', manual: manual.has('edits') },
+      { key: 'video', label: 'video', on: !!m.video, flip: () => toggleFlag(i, 'video'), title: 'Video GENERATION model served on an OpenAI-compatible POST /videos/generations route (a finished clip in data[0].b64_json / url, or a job id Digby polls) — the only registry models the Video generator seat accepts. Distinct from vision (image INPUT) and image (still GENERATION).', manual: manual.has('video') },
+      { key: 'animate', label: 'animate', on: m.animate === true, flip: () => toggleAnimate(i), disabled: !m.video, title: 'This video GENERATION model also turns a reference STILL into video (image-to-video: the still is the first frame). Only meaningful next to [video] — the save drops it otherwise. A wrong flag fails every reference call on this leg.', manual: manual.has('animate') },
       { key: 'retired', label: 'retired', on: m.unservable === true, flip: () => toggleRetired(i), title: 'RETIRED (2026-10-06): listed for provenance but never served — the gateway route behind this model was torn down, so every call 400s "Invalid model name" (a deterministic rejection retries cannot fix). The spec stops resolving (seats fall back to their built-in and badge resolves:false), the catalog card goes servable:false, and no automatic pick ever routes here. Un-retiring is a human decision.', manual: manual.has('unservable') },
     ];
   };
@@ -799,6 +816,9 @@ export function ModelEndpointsSection() {
                         {m.image && ' · image'}
                         {m.image && m.edits === true ? ' · edits' : ''}
                         {m.image && m.imageTimeoutMs ? ` · timeout ${Math.round(m.imageTimeoutMs / 1000)}s` : ''}
+                        {m.video && ' · video'}
+                        {m.video && m.animate === true ? ' · animate' : ''}
+                        {m.video && m.videoTimeoutMs ? ` · timeout ${Math.round(m.videoTimeoutMs / 1000)}s` : ''}
                         {m.matryoshka && ' · MRL'}
                         {m.thinking === 'off' && ' · no-think'}
                         {m.calibrated && ' · calibrated'}
@@ -1025,7 +1045,7 @@ export function ModelEndpointsSection() {
                       data-testid="detect-capabilities"
                       className="flex items-center gap-1 text-xs text-brand-text hover:underline disabled:opacity-50 disabled:no-underline"
                       title={draft.id
-                        ? 'Probe every model (≤4 at a time, ~20 s per probe): chat streaming shape, tool calling, max tools, reasoning_effort, thinking-by-default, vision, embeddings dims, rerank, typed decisions, image generation (image ids only), context window — and set the flags with evidence. Flags you set by hand are kept.'
+                        ? 'Probe every model (≤4 at a time, ~20 s per probe): chat streaming shape, tool calling, max tools, reasoning_effort, thinking-by-default, vision, embeddings dims, rerank, typed decisions, image generation (image ids only), video generation (video ids only — a clip costs more than a still), context window — and set the flags with evidence. Flags you set by hand are kept.'
                         : 'Save the endpoint first — detection probes the saved endpoint with its stored key'}
                     >
                       {detecting === '*' ? <Loader2 className="size-3 animate-spin" /> : <Radar className="size-3" />}
@@ -1096,6 +1116,21 @@ export function ModelEndpointsSection() {
                               onChange={e => setImageTimeoutMs(i, e.target.value)}
                               placeholder="120000"
                               aria-label={`${m.id} image timeout ms`}
+                              className="h-6 w-28 rounded-md border bg-background px-1.5 text-[10px] font-mono"
+                            />
+                          </label>
+                        )}
+                        {m.video === true && (
+                          <label className="flex items-center gap-1" title="Per-request wait for this model's video generation (60 s – 720 s; default 300 s; a slow local backend needs 300 000 – 600 000). A value here wins over the instance VIDEO_CUSTOM_TIMEOUT_MS env, raises the Video generator seat's whole-call budget with it, and makes the seat's Test button probe at this raised budget.">
+                            <span className="text-muted-foreground">video timeout (ms)</span>
+                            <input
+                              type="number"
+                              min={60000}
+                              step={30000}
+                              value={m.videoTimeoutMs ?? ''}
+                              onChange={e => setVideoTimeoutMs(i, e.target.value)}
+                              placeholder="300000"
+                              aria-label={`${m.id} video timeout ms`}
                               className="h-6 w-28 rounded-md border bg-background px-1.5 text-[10px] font-mono"
                             />
                           </label>

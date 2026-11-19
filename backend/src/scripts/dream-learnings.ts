@@ -24,6 +24,7 @@
  *   LEARNINGS_PATH=/tmp/learnings.md npm run dream:learnings
  */
 
+import '../config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import fs from 'fs';
 import path from 'path';
 

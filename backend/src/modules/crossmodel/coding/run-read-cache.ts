@@ -61,6 +61,20 @@ export function isCacheableRead(name: string): boolean {
   return Object.prototype.hasOwnProperty.call(READ_CACHE_TTL_MS, String(name ?? ''));
 }
 
+/**
+ * Is this tool READ-ONLY — safe to run CONCURRENTLY with its siblings?
+ * (owner gap audit #3, 2026-11-18: the dispatch loop ran a turn's tool calls
+ * strictly one after another, so a fan-out of independent reads cost a model
+ * turn each.) A call is read-only when it is a cacheable platform read OR one
+ * of the NON_INVALIDATING pure local/web reads — the same classification the
+ * read cache already trusts to never move the state it describes. Everything
+ * else (writes, sends, spawns, delegations) stays sequential.
+ */
+export function isReadOnlyToolName(name: string): boolean {
+  const n = String(name ?? '');
+  return isCacheableRead(n) || NON_INVALIDATING.has(n);
+}
+
 /** Canonical JSON (sorted keys, recursively; strings trimmed) of a tool's raw argument string, or null when unparseable. Pure. */
 export function canonicalArgs(argsJson: string | undefined | null): string | null {
   let v: unknown;
@@ -77,10 +91,25 @@ export function canonicalArgs(argsJson: string | undefined | null): string | nul
   return JSON.stringify(norm(v));
 }
 
+/**
+ * The structured tool-error header (`[tool_error code=… retryable=…] `) that
+ * tool-executor now prefixes to EVERY failure sentence.
+ *
+ * This is the single most important arm here, and it is deliberately NOT
+ * "match the old sentence again": the old test opened on `Tool [a-z_]+ failed`,
+ * so when the header was added in front of the identical sentence the whole
+ * class stopped matching and a FAILED read became cacheable — the exact
+ * silent-wrong-data failure this cache is supposed to prevent (a cache HIT is
+ * served to the model as a fresh observation). Keying on the header instead
+ * makes every future tool-error sentence uncacheable with no further edit.
+ */
+const STRUCTURED_TOOL_ERROR_RE = /^\[tool_error code=[a-z_]+ retryable=(?:true|false)\]/i;
+
 /** A result that must never be served again (an error, a refusal, a staged / not-ok envelope). Pure. */
 export function isUncacheableResult(result: string): boolean {
   const r = String(result ?? '');
   if (!r.trim()) return true;
+  if (STRUCTURED_TOOL_ERROR_RE.test(r.trimStart())) return true;
   if (/^(?:Error\b|Tool "|Tool [a-z_]+ failed|\[tool call rejected|\[command REFUSED|\[HARNESS|Unknown|No such|Not found|Chat not found)/i.test(r.trimStart())) return true;
   const head = r.trimStart();
   if (head.startsWith('{')) {

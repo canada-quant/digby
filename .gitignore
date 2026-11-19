@@ -94,6 +94,17 @@ cert.pem
 # Framework Operator scratch (ticket 53f7a5dc): probe output, run logs — never commit.
 .tmp-analysis/
 
+# Self-host backup artefacts (docs/SELF_HOST.md "Backups"): the dump holds every
+# message + stored token, the .env copy is JWT_SECRET and the *_TOKEN_ENCRYPTION_KEY
+# values in plaintext, and ignoring `.env` does NOT ignore `.env`'s `.bak`.
+# None of them is source — a `git add -A` in a source install must never stage one.
+*.dump
+*.bak
+*.tgz
+digby-db-*.dump
+digby-env-*.bak
+digby_coding_workspaces-*.tgz
+digby-pgdata-*.tgz
 # Maintainer review scratch (throwaway copies of .github/maintainer) — never commit.
 .fftmp/
 

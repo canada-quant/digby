@@ -119,6 +119,23 @@ describe('createEndpoint validation', () => {
     expect(ep.baseUrl).toBe('http://192.168.1.50:11434/v1');
   });
 
+  it('MODEL_PROFILE=sovereign: refuses to save a hosted model API as an endpoint (and allows it when hosted)', async () => {
+    const saved = process.env.MODEL_PROFILE;
+    try {
+      process.env.MODEL_PROFILE = 'sovereign';
+      await expect(createEndpoint({ ...VALID, label: 'vendor', baseUrl: 'https://api.deepseek.com/v1' }))
+        .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('MODEL_PROFILE=sovereign') });
+      // A self-hosted server is fine.
+      const ok = await createEndpoint({ ...VALID, label: 'own-vllm', baseUrl: 'http://vllm:8000/v1' });
+      expect(ok.baseUrl).toBe('http://vllm:8000/v1');
+      delete process.env.MODEL_PROFILE;
+      const hosted = await createEndpoint({ ...VALID, label: 'vendor-hosted', baseUrl: 'https://api.deepseek.com/v1' });
+      expect(hosted.baseUrl).toBe('https://api.deepseek.com/v1');
+    } finally {
+      if (saved === undefined) delete process.env.MODEL_PROFILE; else process.env.MODEL_PROFILE = saved;
+    }
+  });
+
   it('rejects unsupported providerShape with a clear 400', async () => {
     await expect(createEndpoint({ ...VALID, providerShape: 'anthropic' }))
       .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('openai_chat') });

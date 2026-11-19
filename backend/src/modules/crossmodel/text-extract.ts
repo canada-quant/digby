@@ -11,7 +11,7 @@
  *
  * Every extractor NEVER throws: a failure logs a warning and returns the same
  * fallback string the old inline blocks produced ('' for PDF, a bracketed
- * note for docx/xlsx). Char capping is deliberately the CALLER's job — the
+ * note for docx/xlsx/pptx). Char capping is deliberately the CALLER's job — the
  * upload path caps docx/text at 50K and xlsx at 20K, the preview route at
  * 50K with a truncated flag.
  */
@@ -42,6 +42,18 @@ export async function extractDocxText(buffer: Buffer): Promise<string> {
   } catch (e) {
     logger.warn('mammoth DOCX extraction failed:', e);
     return '[DOCX text extraction failed]';
+  }
+}
+
+/** PPTX → slide-by-slide text with speaker notes (pptx-extract.ts; roadmap
+ * CHAT-8). Bracketed failure note on error, like DOCX. */
+export async function extractPptxText(buffer: Buffer): Promise<string> {
+  try {
+    const { extractPptxTextFromBuffer } = await import('./pptx-extract');
+    return extractPptxTextFromBuffer(buffer);
+  } catch (e) {
+    logger.warn('PPTX text extraction failed:', e);
+    return '[PPTX text extraction failed]';
   }
 }
 

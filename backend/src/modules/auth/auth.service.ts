@@ -6,7 +6,16 @@ import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '.
 import { AppError } from '../../middleware/error-handler';
 // Self-host setup hardening (2026-10-20): SELFHOST_ADMIN_EMAIL bootstraps the first
 // administrator on a NON-production instance (pure leaf; never acts on production).
-import { selfhostAdminEmailFor } from '../crossmodel/platform/instance-setup';
+// Audit 2026-11-10 (P0): promotion is ONE-TIME — it happens only while the
+// instance has no USABLE ADMIN, checked + applied in one locked transaction.
+// Audit 2026-11-11 (P0 follow-up, independent review PR #15 B1): FAIL CLOSED —
+// an unset SELFHOST_ADMIN_EMAIL no longer promotes anyone unless the operator
+// opted in with SELFHOST_ADMIN_FIRST_SIGNUP=1.
+import {
+  selfhostAdminEmailFor,
+  selfhostAdminCandidateFor,
+  selfhostAdminBootstrapMode,
+} from '../crossmodel/platform/instance-setup';
 import logger from '../../utils/logger';
 import { recordPasswordChangeCutoff } from './password-change-cutoff';
 // Prisma-only leaf (the store table): chat-keyed rows of the account's chats (2026-10-23).
@@ -19,6 +28,72 @@ import { issueEmailVerification, resendEmailVerification } from '../crossmodel/o
 import { evaluateTermsAcceptance, recordTermsAcceptance } from '../crossmodel/org/terms.service';
 
 const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Postgres advisory-lock key for the ONE-TIME first-admin bootstrap (audit
+ * 2026-11-10, P0). `pg_advisory_xact_lock` is held until the surrounding
+ * transaction ends, so two concurrent registrations cannot both read "no admin
+ * yet" and both promote themselves (READ COMMITTED alone allows exactly that).
+ * The value is arbitrary and used nowhere else.
+ */
+const SELFHOST_ADMIN_BOOTSTRAP_LOCK_KEY = 742019331;
+
+/**
+ * What counts as an administrator for the ONE-TIME bootstrap gate (review
+ * 2026-11-11, M1). A `role='ADMIN'` row that is deactivated (`isActive:false`)
+ * or soft-deleted (`deletedAt` set) cannot administer anything, so counting it
+ * would strand the instance with no way in: every bootstrap path would decline
+ * ("an admin exists") while no usable admin actually does.
+ *
+ * Same USABILITY predicate (isActive + deletedAt) as
+ * account-security.service.countRemainingAdmins. It is the usability half only,
+ * NOT the whole of that function: countRemainingAdmins also excludes the acting
+ * user and adds a prod-only `email: OWNER_EMAIL` arm. Neither applies here —
+ * bootstrap never runs on prod (selfhostAdminBootstrapMode returns 'off' there),
+ * and there is no acting user to exclude on a fresh instance.
+ */
+const USABLE_ADMIN_WHERE = { role: 'ADMIN' as const, isActive: true, deletedAt: null };
+
+/** Why an account was auto-promoted — recorded on the row and in the log line. */
+type BootstrapReason = 'configured-email' | 'first-signup' | 'sole-user';
+
+/**
+ * Record a self-host admin promotion (review 2026-11-11: "log/audit every
+ * promotion with actor/reason"). Deliberately non-fatal and fire-and-
+ * forgetable: a promotion that already committed must not be rolled back by
+ * logging, but an unaudited promotion must not be silent either.
+ *
+ * `actor` says who caused it: 'system' for the register path (nobody was
+ * signed in — the operator's env opted in), or the promoted user id for the
+ * sign-in path (they proved the password).
+ */
+function logAdminBootstrap(input: {
+  userId: string;
+  email: string;
+  reason: BootstrapReason;
+  actor: string;
+}): void {
+  const email = input.email;
+  logger.info(
+    `selfhost admin bootstrap: ${email} promoted to ADMIN (reason=${input.reason}, actor=${input.actor}, mode=${selfhostAdminBootstrapMode()})`,
+  );
+  // A counter next to the log line: the log is a human surface, this is the one
+  // that answers "how often does a stranger bootstrap an instance?" without a
+  // log dive.
+  void import('../crossmodel/platform/loop-metrics.service')
+    .then(async ({ recordLoopMetric }) => {
+      const { LOOP_METRIC_KINDS } = await import('../crossmodel/platform/loop-metric-kinds');
+      recordLoopMetric({
+        kind: LOOP_METRIC_KINDS.SELFHOST_ADMIN_BOOTSTRAP,
+        meta: {
+          reason: input.reason,
+          actorKind: input.actor === 'system' ? 'system' : 'user',
+          userIdHash: createHash('sha256').update(input.userId).digest('hex').slice(0, 16),
+        },
+      } as any);
+    })
+    .catch(() => undefined);
+}
 
 // Per-account login lockout (2026-11-17): 10 failures in 15 minutes, counted
 // in Redis so every replica sees the same window. See login() for the
@@ -167,44 +242,92 @@ export class AuthService {
     // Hash password
     const hashedPassword = await hashPassword(data.password);
 
+    // Self-host first-admin bootstrap (2026-10-20; hardened 2026-11-10; FAIL-
+    // CLOSED 2026-11-11). The rule, in one place:
+    //   • SELFHOST_ADMIN_EMAIL names the one address that may bootstrap; or
+    //   • that variable is unset AND the operator opted in with
+    //     SELFHOST_ADMIN_FIRST_SIGNUP=1 ⇒ the instance's very first account; or
+    //   • neither ⇒ NOBODY is auto-promoted (the default; promote by hand).
+    // An unset variable used to mean "any address", so on a published install —
+    // Caddy on 0.0.0.0:8080, anonymous install — the first stranger to POST
+    // /api/auth/register became ADMIN. That is the P0 this closes (independent
+    // review 2026-11-11, PR #15 B1).
+    // Promotion is ONE-TIME: only while the instance has no USABLE admin. The
+    // count + create share one transaction under an advisory lock so two
+    // concurrent registrations cannot both win.
+    const bootstrapMode = selfhostAdminBootstrapMode();
+    const bootstrapCandidate = selfhostAdminCandidateFor(normalizedEmail);
+    const configuredAdminEmail = selfhostAdminEmailFor(normalizedEmail);
+
     // Create user and account — always store email as lowercase
-    const user = await prisma.user.create({
-      data: {
-        email: normalizedEmail,
-        password: hashedPassword,
-        firstName: data.firstName,
-        lastName: data.lastName,
-        // AUTO-VERIFIED AT CREATION (owner directive 2026-11-07T06:40Z: "we dont
-        // want to limit usage by email verfication at all … people need to freely
-        // use digby.ai logged in or not"). Every NEW account is stamped verified
-        // the same way the 94 grandfathered pre-existing accounts were backfilled,
-        // so all 94 + every new signup share ONE posture. The verification gate
-        // itself is a permanent no-op (org/email-verification.service.ts), so this
-        // is belt AND braces: even a stale build that still consulted the setting
-        // cannot block a new signup, and the "verify your email" prompt never
-        // appears because the account is already verified.
-        emailVerifiedAt: new Date(),
-        // Self-host first-admin bootstrap (2026-10-20): the SELFHOST_ADMIN_EMAIL
-        // address registers as ADMIN on a non-production instance; undefined
-        // keeps the schema default (USER) everywhere else.
-        ...(selfhostAdminEmailFor(normalizedEmail) ? { role: 'ADMIN' as const } : {}),
-        accounts: {
-          create: {
-            type: 'local',
-            provider: 'email',
+    const created = await prisma.$transaction(async (tx) => {
+      let promote = false;
+      let reason: BootstrapReason | null = null;
+      if (bootstrapCandidate) {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(${SELFHOST_ADMIN_BOOTSTRAP_LOCK_KEY}::bigint)`;
+        // USABLE admins only: a deactivated or soft-deleted ADMIN row cannot
+        // administer anything, so counting it would leave this instance with no
+        // way in (review 2026-11-11, M1 — same predicate as
+        // account-security.service.countRemainingAdmins).
+        if ((await tx.user.count({ where: USABLE_ADMIN_WHERE })) === 0) {
+          // configured-email → only that address; first-signup → only the
+          // instance's very first account.
+          if (bootstrapMode === 'configured-email') {
+            promote = configuredAdminEmail;
+            if (promote) reason = 'configured-email';
+          } else if (bootstrapMode === 'first-signup' && (await tx.user.count()) === 0) {
+            promote = true;
+            reason = 'first-signup';
+          }
+        }
+      }
+
+      const row = await tx.user.create({
+        data: {
+          email: normalizedEmail,
+          password: hashedPassword,
+          firstName: data.firstName,
+          lastName: data.lastName,
+          // AUTO-VERIFIED AT CREATION (owner directive 2026-11-07T06:40Z: "we dont
+          // want to limit usage by email verfication at all … people need to freely
+          // use digby.ai logged in or not"). Every NEW account is stamped verified
+          // the same way the 94 grandfathered pre-existing accounts were backfilled,
+          // so all 94 + every new signup share ONE posture. The verification gate
+          // itself is a permanent no-op (org/email-verification.service.ts), so this
+          // is belt AND braces: even a stale build that still consulted the setting
+          // cannot block a new signup, and the "verify your email" prompt never
+          // appears because the account is already verified.
+          emailVerifiedAt: new Date(),
+          ...(promote ? { role: 'ADMIN' as const } : {}),
+          accounts: {
+            create: {
+              type: 'local',
+              provider: 'email',
+            },
           },
         },
-      },
-      select: {
-        id: true,
-        email: true,
-        firstName: true,
-        lastName: true,
-        role: true,
-        emailVerifiedAt: true,
-        createdAt: true,
-      },
+        select: {
+          id: true,
+          email: true,
+          firstName: true,
+          lastName: true,
+          role: true,
+          emailVerifiedAt: true,
+          createdAt: true,
+        },
+      });
+      return { row, reason };
     });
+
+    const user = created.row;
+
+    // Every self-host promotion is logged with its actor and reason (review
+    // 2026-11-11). Outside the transaction on purpose: the row is committed, so
+    // a logging failure must not undo a signup — but silence would leave an
+    // admin-granting event with no trail at all.
+    if (created.reason) {
+      logAdminBootstrap({ userId: user.id, email: user.email, reason: created.reason, actor: 'system' });
+    }
 
     // Personal org (Phase 2 Cloud, todo ea95fa0b leg 1 item 2): every account
     // gets exactly one auto-created org + OWNER membership, so "signup with or
@@ -335,13 +458,41 @@ export class AuthService {
       await redisClient.del([failKey, coolKey]);
     } catch { /* fail open: the TTL expires the counter anyway */ }
 
-    // Self-host first-admin bootstrap (2026-10-20): an already-registered
-    // SELFHOST_ADMIN_EMAIL account is promoted at sign-in on a non-production
-    // instance (idempotent; a failed update never blocks the login).
-    if (user.role !== 'ADMIN' && selfhostAdminEmailFor(user.email)) {
+    // Self-host first-admin bootstrap (2026-10-20; hardened 2026-11-10; FAIL-
+    // CLOSED 2026-11-11). An already-registered SELFHOST_ADMIN_EMAIL account is
+    // promoted at sign-in on a non-production instance — and, with the variable
+    // unset, only the instance's sole user and only when the operator opted in
+    // with SELFHOST_ADMIN_FIRST_SIGNUP=1. Never while a USABLE admin exists.
+    // The count + update share one locked transaction (a failed promotion never
+    // blocks the login; the setup page names the variable).
+    if (user.role !== 'ADMIN' && selfhostAdminCandidateFor(user.email)) {
+      const current = user;
+      const mode = selfhostAdminBootstrapMode();
+      let promotedReason: BootstrapReason | null = null;
       try {
-        user = await prisma.user.update({ where: { id: user.id }, data: { role: 'ADMIN' } });
+        const outcome = await prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT pg_advisory_xact_lock(${SELFHOST_ADMIN_BOOTSTRAP_LOCK_KEY}::bigint)`;
+          if ((await tx.user.count({ where: USABLE_ADMIN_WHERE })) > 0) return { user: current, reason: null };
+          // Same rule as register: a configured address matches directly; on the
+          // first-signup opt-in only the instance's sole user may be promoted.
+          const eligible = mode === 'configured-email'
+            ? selfhostAdminEmailFor(current.email)
+            : (await tx.user.count()) === 1;
+          if (!eligible) return { user: current, reason: null };
+          const row = await tx.user.update({ where: { id: current.id }, data: { role: 'ADMIN' } });
+          const reason: BootstrapReason = mode === 'configured-email' ? 'configured-email' : 'sole-user';
+          return { user: row, reason };
+        });
+        user = outcome.user;
+        promotedReason = outcome.reason;
       } catch { /* promotion is best-effort; the setup page names the variable */ }
+
+      // Audited with actor + reason (review 2026-11-11). The actor IS the
+      // promoted account: they proved the password, so this is a
+      // self-service promotion under the operator's env rule, not a silent grant.
+      if (promotedReason) {
+        logAdminBootstrap({ userId: user.id, email: user.email, reason: promotedReason, actor: user.id });
+      }
     }
 
     // Generate tokens (carry Digby Kids flags so the client + middleware can

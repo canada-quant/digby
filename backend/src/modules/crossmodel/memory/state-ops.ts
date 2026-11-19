@@ -148,6 +148,38 @@ export function opsInstruction(spec: OpsSpec): string {
 const OP_KEYS = ['set', 'add', 'update', 'remove', 'put'] as const;
 
 /**
+ * The JSON SCHEMA for a state-ops answer (owner gap audit #11, 2026-11-18):
+ * derived from the OpsSpec so the model's output can be ENFORCED server-side
+ * (vLLM / OpenAI-shaped structured output — utilityChat's `jsonSchema` option)
+ * instead of parsed tolerantly from free text. Shape mirrors StateOps exactly:
+ * every op group required (empty object/array when unused — deterministic),
+ * `additionalProperties: false` everywhere, and the per-field properties are
+ * exactly the spec's fields. The tolerant parser stays as the fallback for
+ * legs that latched the schema off.
+ */
+export function opsJsonSchema(spec: OpsSpec, name = 'state_ops'): { name: string; schema: Record<string, unknown> } {
+  const textFields = Object.fromEntries(Object.keys(spec.text ?? {}).map((f) => [f, { type: 'string' }]));
+  const listFields = Object.fromEntries(Object.keys(spec.lists ?? {}).map((f) => [f, { type: 'array', items: { type: 'string' } }]));
+  const mapFields = Object.fromEntries(Object.keys(spec.maps ?? {}).map((f) => [f, { type: 'object', additionalProperties: { type: 'string' } }]));
+  const strMap = (fields: Record<string, unknown>) => ({ type: 'object', properties: fields, additionalProperties: false, required: Object.keys(fields) });
+  return {
+    name,
+    schema: {
+      type: 'object',
+      properties: {
+        set: strMap(textFields),
+        add: strMap(listFields),
+        update: strMap(textFields),
+        remove: { type: 'array', items: { type: 'string' } },
+        put: strMap(mapFields),
+      },
+      additionalProperties: false,
+      required: ['set', 'add', 'update', 'remove', 'put'],
+    },
+  };
+}
+
+/**
  * The model's answer as ops, or null when nothing parses. A truncated answer keeps its complete
  * op groups (salvageTruncatedJson). A whole-object answer (no op keys, spec fields present) is
  * converted: text → set, lists / maps → replaced; `legacyShape` says so.

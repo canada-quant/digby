@@ -407,7 +407,7 @@ describe('10. ticket 04c8ffd1 — per-model image timeout input', () => {
     expect(SECTION).toContain("patchModel(idx, m => withManualFlag({ ...m, imageTimeoutMs: positiveIntOrUndefined(raw) }, 'imageTimeoutMs'));");
     expect(withManualFlag({ id: 'x', image: true }, 'imageTimeoutMs').manualFlags).toEqual(['imageTimeoutMs']);
     // The type is part of the ManualFlag union (source pin — the type is not exported).
-    expect(SECTION).toMatch(/\| 'imageTimeoutMs' \| 'edits';/);
+    expect(SECTION).toMatch(/\| 'unservable' \| 'imageTimeoutMs' \| 'edits' \| 'videoTimeoutMs' \| 'animate';/);
     // The api type carries the field with the 04c8ffd1 doc.
     expect(API).toContain('imageTimeoutMs?: number;');
     const t = API.match(/export interface EndpointModel \{[\s\S]*?\n\}/);
@@ -450,7 +450,7 @@ describe('11. ticket 521417cc — the [edits] chip (native /images/edits capabil
     expect(SECTION).toContain('patchModel(idx, m => withManualFlag({ ...m, edits: m.edits === true ? undefined : true }, \'edits\'));');
     expect(withManualFlag({ id: 'x', image: true }, 'edits').manualFlags).toEqual(['edits']);
     // The union member exists (source pin — the type is not exported).
-    expect(SECTION).toMatch(/\| 'imageTimeoutMs' \| 'edits';/);
+    expect(SECTION).toMatch(/\| 'imageTimeoutMs' \| 'edits'[ ;]/);
     // The api type carries the field so the dialog can round-trip it.
     expect(API).toContain('edits?: boolean;');
   });
