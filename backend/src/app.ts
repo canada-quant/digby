@@ -3,6 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
+import { apiNoStore } from './middleware/api-no-store';
 import { errorHandler, notFound } from './middleware/error-handler';
 import { authenticate } from './middleware/auth';
 import { denylistIpGuard, denylistIdentityGuard } from './middleware/security-denylist';
@@ -133,6 +134,24 @@ app.use(cookieParser());
 // cannot drain the box behind the ALB, and the underlying lookup FAILS OPEN —
 // a database blip degrades to "bans unenforced", never to "everyone refused".
 app.use('/api', denylistIpGuard);
+
+/**
+ * Cache safety for the API (hardening, 2026-11-18).
+ *
+ * Measured on the live instance: `GET /api/crossmodel/chats` and
+ * `GET /api/auth/me` returned a 200 with NO `Cache-Control` at all. Without an
+ * explicit directive both browsers and shared proxies may apply HEURISTIC
+ * freshness, so a per-user JSON body (chat list, account record) can be served
+ * from cache — stale after logout, and cross-user behind a caching proxy that
+ * keys on the URL alone (`Vary: Origin` does not separate two users on one
+ * origin).
+ *
+ * Default every /api response to `no-store`. A route that deliberately wants
+ * caching sets its own header in the handler, which runs AFTER this middleware
+ * and therefore wins (e.g. GET /api/crossmodel/branding/me sends
+ * `private, max-age=60, must-revalidate` — verified live to survive this).
+ */
+app.use('/api', apiNoStore);
 
 // Health check helper — checks DB and Redis connectivity
 const checkDbConnectivity = async (): Promise<'connected' | 'error'> => {
