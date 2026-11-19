@@ -339,6 +339,26 @@ export function startSpeechSession(opts: {
   armWatchdog();
 }
 
+/** Base64 of a recorded clip (chunked — a spread of the whole buffer would
+ *  overflow the call stack on long recordings). */
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  const chunkSize = 8192;
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength)));
+  }
+  return btoa(binary);
+}
+
+/** The ONE web transcription call: a recorded clip → POST /crossmodel/transcribe
+ *  (the Speech-to-text seat — override, bundled STT, or DashScope, exactly as
+ *  configured). Used by the push-to-talk MediaRecorder fallback below and by
+ *  hands-free voice (CHAT-7) for each speech segment. */
+export async function transcribeRecording(blob: Blob, mimeType: string, filename = 'recording.webm'): Promise<string> {
+  return voiceApi.transcribe(await blobToBase64(blob), mimeType, filename);
+}
+
 export function useVoiceComposer({
   composerRef,
   textareaRef,
@@ -463,18 +483,10 @@ export function useVoiceComposer({
         }
         const mimeType = mediaRecorder.mimeType || 'audio/webm';
         const blob = new Blob(audioChunksRef.current, { type: mimeType });
-        const arrayBuffer = await blob.arrayBuffer();
-        const bytes = new Uint8Array(arrayBuffer);
-        let binary = '';
-        const chunkSize = 8192;
-        for (let i = 0; i < bytes.byteLength; i += chunkSize) {
-          binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength)));
-        }
-        const base64 = btoa(binary);
 
         setIsTranscribing(true);
         try {
-          const text = await voiceApi.transcribe(base64, mimeType, 'recording.webm');
+          const text = await transcribeRecording(blob, mimeType);
           if (mySession !== sessionRef.current) return; // discarded on send (M2)
           if (text.trim()) {
             const cur = composerRef.current?.getValue() ?? '';

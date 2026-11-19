@@ -117,6 +117,12 @@ const ALLOWLIST = [
     description: 'Ask for the outcome, not the task: altitude, depth, and range — three ways to get more from every prompt, a meta-prompt that upgrades any ask, saved prompts you insert with / in any chat, and skills Digby loads when a task matches.',
   },
   {
+    source: 'docs/VOICE.md',
+    slug: 'voice',
+    category: 'Using Digby',
+    description: 'Talk to Digby: the mic button, Read aloud, and hands-free voice — a spoken back-and-forth you can interrupt, and exactly what audio leaves your browser.',
+  },
+  {
     source: 'docs/GHOST_MODE.md',
     slug: 'ghost-mode',
     category: 'Using Digby',

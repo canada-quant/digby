@@ -21,6 +21,7 @@ import { stripToolMarkupForRender } from '@/lib/tool-markup';
 import { classifyAssistantCard, isMachineStampOrigin } from '@/lib/machine-wake';
 import { localizeUtcTimes } from '@/lib/localize-utc-times';
 import VerificationFooter from './VerificationFooter';
+import { claimAutoRead, readAloudBegan, readAloudEnded, readAloudPlaying, readAloudText } from './read-aloud-bus';
 import OwnerInboxCard from './OwnerInboxCard';
 import ProjectStatusCard from './ProjectStatusCard';
 import { TaskCard } from './TaskCard';
@@ -2165,7 +2166,9 @@ export function PlainMoreInfo({ meta }: { meta: PlainMessageMeta }) {
 
 // One playing TTS clip across ALL action rows (port of page.tsx's shared
 // audioPlayerRef): starting a new read-aloud stops the previous one AND clears
-// its row's speaking state via this module-level stop hook.
+// its row's speaking state via this module-level stop hook. CHAT-7: the same
+// session is also reported to read-aloud-bus.ts, so hands-free voice can see
+// that Digby is speaking and stop it when the user talks over it (barge-in).
 let stopPlainReadAloud: (() => void) | null = null;
 
 /**
@@ -2175,7 +2178,7 @@ let stopPlainReadAloud: (() => void) | null = null;
  * live here. Used by the unified plain transcript; page.tsx can adopt it in a
  * later pass (its own copy is untouched for now).
  */
-export function PlainMessageActions({ content, chatId, modelSet, messageId, isKid, timeLabel, alwaysVisible, onRetry, onRegenerate, onBranch, trailing }: {
+export function PlainMessageActions({ content, chatId, modelSet, messageId, isKid, timeLabel, alwaysVisible, onRetry, onRegenerate, onBranch, trailing, autoReadToken }: {
   content: string;
   chatId: string;
   modelSet?: string;
@@ -2202,6 +2205,11 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
       them to kids too); the Report-issue control is ADULT-ONLY — same
       `!isKid` gate the legacy transcript's action row applies. */
   isKid?: boolean;
+  /** CHAT-7 hands-free voice: a one-shot token (read-aloud-bus) asking THIS
+      reply to read itself aloud — exactly what pressing Read aloud does. A
+      token is claimed once across every row instance, so a remount never
+      reads the same reply twice. */
+  autoReadToken?: number;
 }) {
   const [copied, setCopied] = useState(false);
   const [ttsLoading, setTtsLoading] = useState(false);
@@ -2257,18 +2265,9 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
     if (speaking) { stopPlainReadAloud?.(); return; }
     stopPlainReadAloud?.();
     setTtsLoading(true);
-    // Strip markdown for cleaner TTS audio (same regex chain as the legacy path).
-    const cleanText = content
-      .replace(/```[\s\S]*?```/g, '')
-      .replace(/`[^`]+`/g, '')
-      .replace(/\*\*([^*]+)\*\*/g, '$1')
-      .replace(/\*([^*]+)\*/g, '$1')
-      .replace(/#+\s/g, '')
-      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
-      .replace(/[#*`>]/g, '')
-      .replace(/\n+/g, ' ')
-      .trim()
-      .slice(0, 4096);
+    // Strip markdown for cleaner TTS audio (same regex chain as the legacy
+    // path — shared with hands-free, which skips replies with nothing to say).
+    const cleanText = readAloudText(content);
     const abort = new AbortController();
     const clipsByIndex = new Map<number, HTMLAudioElement>();
     let stopped = false;
@@ -2285,8 +2284,10 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
       for (const el of clipsByIndex.values()) { el.onended = null; el.onerror = null; el.pause(); }
       setSpeaking(false);
       if (stopPlainReadAloud === stopAll) stopPlainReadAloud = null;
+      readAloudEnded(stopAll);
     };
     stopPlainReadAloud = stopAll;
+    readAloudBegan(stopAll, stopAll);
     const checkNaturalCompletion = () => {
       // Review finding #7 + #10: once the terminal line arrived and every
       // delivered clip has played, either advance past an index that never
@@ -2306,7 +2307,10 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
         return; // still synthesizing — the arriving chunk resumes the queue
       }
       current = nextToPlay;
-      void el.play().catch(() => { stopAll(); toast.error('Failed to play audio'); });
+      // Audible from here (CHAT-7: hands-free raises its speech threshold and
+      // offers barge-in). Reported once play() resolves — a blocked autoplay
+      // ends the session as a failure with no audio, not as "spoke".
+      void el.play().then(() => { if (!stopped) readAloudPlaying(stopAll); }).catch(() => { stopAll(); toast.error('Failed to play audio'); });
     };
     try {
       const outcome = await voiceApi.ttsStream(
@@ -2371,6 +2375,16 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
       setTtsLoading(false);
     }
   };
+
+  // CHAT-7 hands-free: the view hands the newest reply a one-shot token — read
+  // it aloud through the very same handler the speaker button uses (claimed
+  // once, so a remounted row never reads it twice; never toggles a reading
+  // that is already playing off).
+  useEffect(() => {
+    if (autoReadToken === undefined || !claimAutoRead(autoReadToken)) return;
+    if (!speaking) void handleReadAloudProgressive();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoReadToken]);
 
   const handleFeedbackSubmit = async () => {
     if (fbSubmitting) return;
