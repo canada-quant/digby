@@ -30,6 +30,7 @@ import promptTemplateRoutes from './modules/crossmodel/prompts/prompt-templates.
 import userSkillRoutes from './modules/crossmodel/skills/user-skills.routes';
 import actionRuleRoutes from './modules/crossmodel/action-rules/action-rules.routes';
 import browserAgentRoutes from './modules/crossmodel/browser-agent/browser-agent.routes';
+import assistantRoutes from './modules/crossmodel/assistants/assistants.routes';
 import generatedFilesPublicRoutes from './modules/crossmodel/generated-files-public.routes';
 import canvasRoutes from './modules/crossmodel/canvas.routes';
 import codingRoutes from './modules/crossmodel/coding/coding.routes';
@@ -577,6 +578,12 @@ mountApi(app, '', authenticate); // ── THE single guard ──
 mountApi(app, '', denylistIdentityGuard);
 mountApi(app, '', crossmodelRoutes);
 mountApi(app, '', childrenRoutes); // Digby Kids — parent manages child sub-accounts
+// CHAT-11 — assistants (build / share / org gallery / start a chat); every query
+// scoped by ownership or share. Mounted BEFORE projectsRoutes on purpose: that
+// router (and several after it) carries a blanket router.use(rejectChild), and a
+// Digby Kids account must still reach list / read / start-a-chat for assistants
+// its parent or an admin shared. Every write route carries its own rejectChild.
+mountApi(app, '', assistantRoutes);
 mountApi(app, '', projectsRoutes);
 mountApi(app, '', sharingRoutes);
 mountApi(app, '', documentsRoutes);

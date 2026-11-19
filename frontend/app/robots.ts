@@ -41,6 +41,7 @@ export default async function robots(): Promise<MetadataRoute.Robots> {
           '/api/',
           '/account',
           '/admin',
+          '/assistants',
           '/files',
           '/instances',
           '/management',

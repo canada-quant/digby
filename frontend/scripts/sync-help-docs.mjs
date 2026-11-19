@@ -153,6 +153,12 @@ const ALLOWLIST = [
     description: 'When a site gets in the way: sign in with the private form (Digby never sees it), save and reuse logins with your OK, take over the live browser yourself, and what happens when a site blocks cloud browsers.',
   },
   {
+    source: 'docs/ASSISTANTS.md',
+    slug: 'assistants',
+    category: 'Using Digby',
+    description: 'Build assistants that bundle instructions, starters, knowledge and tools; share them with people and groups or publish them to your workspace gallery — and exactly what an assistant can and cannot change in a chat.',
+  },
+  {
     source: 'docs/GHOST_MODE.md',
     slug: 'ghost-mode',
     category: 'Using Digby',

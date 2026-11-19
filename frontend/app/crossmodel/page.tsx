@@ -60,6 +60,7 @@ import {
   ArrowUp,
   Share,
   FileUp,
+  Bot,
 } from 'lucide-react';
 import { authApi } from '@/lib/auth';
 import { chatHasUnreadReply } from '@/lib/chat-attention';
@@ -1045,6 +1046,12 @@ export default function CrossModelPage() {
   // coding, chatless); CodeSessionView receives it as controlled props. One
   // state, one ⋯-menu "Side panel" toggle, persists across chat switches.
   const [panelOpen, setPanelOpen] = useState(false);
+  // CHAT-11: the assistant each opened chat carries ({ name, emoji } — the
+  // header chip). Filled by CodeSessionView from its access-checked chat read.
+  const [chatAssistants, setChatAssistants] = useState<Record<string, { name: string; emoji: string | null } | null>>({});
+  const handleChatAssistant = useCallback((chatId: string, assistant: { name: string; emoji: string | null } | null) => {
+    setChatAssistants((prev) => (prev[chatId]?.name === assistant?.name && prev[chatId]?.emoji === assistant?.emoji && chatId in prev ? prev : { ...prev, [chatId]: assistant }));
+  }, []);
   // Digby Frontier (2026-10-06): opening the side panel (canvas / files /
   // settings) on a desktop narrower than 1280px collapses the sidebar so the
   // chat keeps its 380px minimum — the panel and rail never squeeze it.
@@ -3946,6 +3953,8 @@ export default function CrossModelPage() {
               : !!chats.find(c => c.id === codeChatId)?.ghostMode
         }
         onShare={headerCanManage && codeChatId && !isKid ? () => void handleOpenShareChat(codeChatId) : undefined}
+        // CHAT-11: the open chat's assistant (access-checked by the server's chat read).
+        assistant={codeChatId ? chatAssistants[codeChatId] ?? null : null}
       />
   );
 
@@ -4015,6 +4024,14 @@ export default function CrossModelPage() {
                     title="Search all chats and messages (⌘K)"
                   />
                 )}
+                {/* CHAT-11 — Assistants: build, share and browse assistants (/assistants).
+                    Kids see only what a parent or an admin shared with them. */}
+                <RailActionRow
+                  icon={<Bot className="size-[17px]" strokeWidth={1.75} />}
+                  label="Assistants"
+                  onClick={() => router.push('/assistants')}
+                  title="Assistants — build, share and browse"
+                />
 
                 {/* ── Decisions needed (ticket 43212128) — the FIRST-CLASS queue,
                     above every other pending item. Flagged owner questions NEVER
@@ -4650,6 +4667,7 @@ export default function CrossModelPage() {
             onInitialMessageConsumed={handleCodeInitialConsumed}
             onTitleChange={handleCodeTitle}
             onChromeChange={setCodeChrome}
+            onAssistantChange={handleChatAssistant}
             settingsSection={settingsSection}
             // ONE page-owned right-panel state for every session kind (plain,
             // coding, chatless) — the ⋯-menu "Side panel" toggle and the canvas

@@ -113,6 +113,8 @@ import { reasoningVisible } from '@/lib/reasoning-visibility';
 import { replayedRunStart } from '@/lib/run-clock';
 import { ChatOpenContext } from '@/lib/chat-open-context';
 import { supervisorPanelFor, type SupervisorPanelTarget } from '@/lib/supervisor-panel';
+// CHAT-11: the empty chat for a chat started with an assistant (name, avatar, starters).
+import { AssistantEmptyState, chatAssistantFrom, type ChatAssistantInfo } from './assistant-empty-state';
 import { ProjectSupervisorPanel } from './supervisor-panel/ProjectSupervisorPanel';
 import { FleetSupervisorPanel } from './supervisor-panel/FleetSupervisorPanel';
 import { completePartsOmitted } from '@/lib/complete-event';
@@ -988,7 +990,7 @@ function withLeadSection(lead: WorkspaceSection | null, rest: WorkspaceSection[]
   return lead ? [lead, ...rest.filter(s => s.id !== lead.id)] : rest;
 }
 
-export default function CodeSessionView({ header, chatId, onRunningChange, onTitleChange, initialMessage, initialImages, initialDisplayContent, onInitialMessageConsumed, onChromeChange, panelOpen: panelOpenProp, onPanelOpenChange, plain, isKid, settingsSection, pendingChatConfirmations, onResolvePendingConfirmation, pendingOwnerQuestions, onAnswerOwnerQuestion, onDismissOwnerQuestion, onOpenInbox, onOpenChat, viewerId, draftKey }: {
+export default function CodeSessionView({ header, chatId, onRunningChange, onTitleChange, onAssistantChange, initialMessage, initialImages, initialDisplayContent, onInitialMessageConsumed, onChromeChange, panelOpen: panelOpenProp, onPanelOpenChange, plain, isKid, settingsSection, pendingChatConfirmations, onResolvePendingConfirmation, pendingOwnerQuestions, onAnswerOwnerQuestion, onDismissOwnerQuestion, onOpenInbox, onOpenChat, viewerId, draftKey }: {
   /** Owning chat. NULL only in C3 chatId-less plain mode (guest sessions + the
       signed-in createChat-failure fallback): the view then skips the transcript
       GET/attach/liveness probes and sends ride the open /crossmodel/stream
@@ -1007,6 +1009,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   onRunningChange?: (chatId: string, running: boolean) => void;
   /** Up-front LLM title (streamed at run start) — lets the host rename the sidebar row live. */
   onTitleChange?: (chatId: string, title: string) => void;
+  /** CHAT-11: the assistant this chat was started with (null = none, or no longer usable) — the host's header chip. */
+  onAssistantChange?: (chatId: string, assistant: { name: string; emoji: string | null } | null) => void;
   /** Coding patience level: composer message that created this session — auto-sent once the worktree is ready.
       C3 blocker 1 (plain hand-off): may be '' for an attachment-only home-screen send — the staged
       files ride plain.takeAttachments and send() builds the server placeholder, so '' still fires. */
@@ -1301,13 +1305,25 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // leads with its project / fleet view. One light read (the row + its newest message) works for plain AND coding
   // chats; the panel switches to the new section once it exists.
   const [supervisorPanel, setSupervisorPanel] = useState<SupervisorPanelTarget | null>(null);
+  // CHAT-11: the chat's assistant (name, avatar, starters) — read from the SAME
+  // light row read, access-checked server-side (null once it is unshared or deleted).
+  const [chatAssistant, setChatAssistant] = useState<ChatAssistantInfo | null>(null);
+  const onAssistantChangeRef = useRef(onAssistantChange);
+  useEffect(() => { onAssistantChangeRef.current = onAssistantChange; });
   useEffect(() => {
     setSupervisorPanel(null);
-    if (!chatId || isKid) return;
+    setChatAssistant(null);
+    if (!chatId) return;
     let alive = true;
     crossModelApi.getChat(chatId, { messageLimit: 1 })
-      .then(full => { if (alive) setSupervisorPanel(supervisorPanelFor(full)); })
-      .catch(() => { /* not readable / guest — no supervisor panel */ });
+      .then(full => {
+        if (!alive) return;
+        if (!isKid) setSupervisorPanel(supervisorPanelFor(full));
+        const a = chatAssistantFrom(full);
+        setChatAssistant(a);
+        onAssistantChangeRef.current?.(chatId, a ? { name: a.name, emoji: a.emoji } : null);
+      })
+      .catch(() => { /* not readable / guest — no supervisor panel, no assistant */ });
     return () => { alive = false; };
   }, [chatId, isKid]);
   useEffect(() => { if (supervisorPanel) openWorkspaceSection(supervisorPanel.kind); }, [supervisorPanel]);
@@ -4441,7 +4457,15 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             {sessionResult && <TaskResultSection task={sessionResult} />}
             {messages.length === 0 && !live.running && (
               <div className="h-full min-h-[40vh] flex flex-col items-center justify-center text-center text-muted-foreground gap-2 px-6">
-                {plain ? (
+                {plain && chatAssistant ? (
+                  // CHAT-11: a chat started with an assistant greets with its
+                  // name, avatar, description and starters (one click sends one).
+                  <AssistantEmptyState
+                    assistant={chatAssistant}
+                    disabled={memberViewOnly}
+                    onStarter={(text) => { void send(text); }}
+                  />
+                ) : plain ? (
                   <>
                     {/* Owner 2026-09-15: the empty chat state shows the Digby hat.
                         Digby Frontier (2026-10-06): the home hero's language —

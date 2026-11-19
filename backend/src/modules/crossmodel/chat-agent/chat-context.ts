@@ -23,7 +23,9 @@ import {
   INTEGRATION_STATUS_CACHE_TTL,
 } from '../langgraph/integration-status-cache';
 import contextService from '../context.service';
-import { retrieveChunks, retrieveGlobalChunks, buildContextBlock, buildCrossProjectBlock, RetrievedChunk, type EmbeddingProvider } from '../rag.service';
+import { retrieveChunks, retrieveGlobalChunks, retrieveDocumentChunks, buildContextBlock, buildCrossProjectBlock, RetrievedChunk, type EmbeddingProvider } from '../rag.service';
+// CHAT-11: an assistant's standing instructions (pure leaf — no database chain).
+import { renderAssistantInstructionsBlock, composeProjectStandingInstructions, composeChatStandingInstructions, type AssistantPromptFacts } from '../assistants/assistant-prompt';
 import { foldersInheritanceOn, getEffectiveSystemPrompt, getRagScopeFolderIds } from '../platform/folder-inheritance';
 import { getEnrichedContext, getProjectSettings } from '../langgraph/memory.graph';
 import { memSearchProjectsBlended, type MemHit, type MemBlendedHit, type MemScope } from '../memory/unified-memory.service';
@@ -852,6 +854,15 @@ export interface LoadChatContextArgs {
    * OWNED projects + this chat's own scope (ticket a6ba3fda, 2026-10-17).
    */
   isSupervisorChat?: boolean;
+  /**
+   * CHAT-11: the assistant this chat was started with, already access-checked
+   * and loaded ONCE by chat-agent.service (assistants/assistant-runtime.ts
+   * loadAssistantForRun). Its instructions ride the standing instructions
+   * (after the project chain, before the user's own chat instructions) and,
+   * when it has knowledge, document retrieval is scoped to that knowledge.
+   * null/absent = a normal chat, byte-identical to before.
+   */
+  assistant?: (AssistantPromptFacts & { ownerId: string }) | null;
   sendEvent?: SendEventFn;
 }
 
@@ -915,9 +926,13 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       // AFTER the project chain — root→leaf→CHAT, chat last = highest
       // precedence. This is what lets a project Supervisor chat's doctrine
       // outrank the folder's instructions.
-      if (chatSystemPrompt) {
-        projectSystemPrompt = projectSystemPrompt ? `${projectSystemPrompt}\n\n${chatSystemPrompt}` : chatSystemPrompt;
-      }
+      // CHAT-11: an assistant's block sits between the two (chain → ASSISTANT
+      // → chat); without an assistant the merge is byte-identical to before.
+      projectSystemPrompt = composeProjectStandingInstructions({
+        projectChain: projectSystemPrompt,
+        assistantBlock: args.assistant ? renderAssistantInstructionsBlock(args.assistant) : null,
+        chatInstructions: chatSystemPrompt,
+      });
     } catch { /* non-critical */ }
   }
 
@@ -1087,13 +1102,20 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
         ...(projectMemoryIsolated ? { isolated: true } : {}),
         ...(args.machineWake ? { timeoutMs: MACHINE_WAKE_CONTEXT_TIMEOUT_MS } : {}),
       });
-      const docCount = await prisma.projectDocument.count({
+      // CHAT-11: an assistant WITH knowledge scopes document retrieval to that
+      // knowledge (owner-owned, ready) instead of the folder / blended arms.
+      const assistantKnowledge = args.assistant?.knowledgeDocumentIds ?? [];
+      const docCount = assistantKnowledge.length > 0 ? 0 : await prisma.projectDocument.count({
         where: {
           status: 'ready',
           OR: [{ projectId: { in: ragScopeIds } }, ...(blendUserId ? [{ userId: blendUserId, projectId: { not: null } }] : [])],
         },
       });
-      if (docCount > 0) {
+      if (assistantKnowledge.length > 0 && args.assistant) {
+        sendEvent('progress', { message: `Searching ${args.assistant.name}'s knowledge...`, stage: 'rag' });
+        retrievedSources = await retrieveDocumentChunks(retrievalMessage, assistantKnowledge, args.assistant.ownerId, 5, 'dashscope');
+        logger.info(`Pipeline RAG: ${retrievedSources.length} chunk(s) from assistant knowledge (${assistantKnowledge.length} document(s), scoped)`);
+      } else if (docCount > 0) {
         sendEvent('progress', { message: 'Searching project knowledge...', stage: 'rag' });
         // RAG is open-source-only — always DashScope text-embedding-v4 (both model sets).
         const ragEmbeddingProvider: EmbeddingProvider = 'dashscope';
@@ -1149,10 +1171,18 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       : null;
     let globalRagBlock = '';
     try {
-      const docCount = await prisma.projectDocument.count({
+      // CHAT-11: an assistant WITH knowledge scopes retrieval to that knowledge.
+      const assistantKnowledge = args.assistant?.knowledgeDocumentIds ?? [];
+      const docCount = assistantKnowledge.length > 0 ? 0 : await prisma.projectDocument.count({
         where: { userId, status: 'ready', projectId: { not: null } },
       });
-      if (docCount > 0) {
+      if (assistantKnowledge.length > 0 && args.assistant) {
+        sendEvent('progress', { message: `Searching ${args.assistant.name}'s knowledge...`, stage: 'rag' });
+        retrievedSources = await retrieveDocumentChunks(retrievalMessage, assistantKnowledge, args.assistant.ownerId, 5, 'dashscope');
+        if (retrievedSources.length > 0) {
+          globalRagBlock = buildContextBlock(args.assistant.name, null, retrievedSources).replace(/^═══ PROJECT: /, '═══ ASSISTANT KNOWLEDGE: ');
+        }
+      } else if (docCount > 0) {
         sendEvent('progress', { message: 'Searching your knowledge base...', stage: 'rag' });
         // retrievalMessage, NOT the raw message (ticket a6ba3fda): every other
         // retrieval leg embeds the pre-preamble text; this leg was the lone
@@ -1247,9 +1277,13 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   // Per-chat custom instructions for a chat with NO project (project chats get
   // theirs merged after the folder chain inside buildContextBlock's
   // [Custom Instructions] — a project-less chat would otherwise drop it).
-  if (!projectId && chatSystemPrompt) {
-    const chatPromptBlock = `═══ CUSTOM INSTRUCTIONS ═══\n${chatSystemPrompt}\n═══════════════════`;
-    systemContext = systemContext ? `${systemContext}\n\n${chatPromptBlock}` : chatPromptBlock;
+  // CHAT-11: an assistant's block leads, the user's own instructions follow
+  // (and win); without an assistant this is the pre-CHAT-11 block exactly.
+  const standingBlock = !projectId
+    ? composeChatStandingInstructions({ assistantBlock: args.assistant ? renderAssistantInstructionsBlock(args.assistant) : null, chatInstructions: chatSystemPrompt })
+    : null;
+  if (standingBlock) {
+    systemContext = systemContext ? `${systemContext}\n\n${standingBlock}` : standingBlock;
   }
 
   // 1d. Inject datetime — extract user's timezone from memory context for accurate
@@ -1432,6 +1466,8 @@ export async function buildChatQueryContext(args: {
   retrievalMessage?: string;
   /** Supervisor-class chat — a projectless supervisor chat also reads durable L3 memory (see LoadChatContextArgs). */
   isSupervisorChat?: boolean;
+  /** CHAT-11: the chat's access-checked assistant (see LoadChatContextArgs). */
+  assistant?: LoadChatContextArgs['assistant'];
 }): Promise<ChatQueryContext> {
   const out = await loadChatContextNode({
     userId: args.userId,
@@ -1445,6 +1481,7 @@ export async function buildChatQueryContext(args: {
     excludeMessageId: args.excludeMessageId,
     retrievalMessage: args.retrievalMessage,
     isSupervisorChat: args.isSupervisorChat,
+    ...(args.assistant ? { assistant: args.assistant } : {}),
   });
   return {
     systemContext: out.systemContext || '',

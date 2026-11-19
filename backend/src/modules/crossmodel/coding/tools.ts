@@ -479,6 +479,12 @@ export interface ToolContext {
    * outside its policy). Undefined = orchestrator = every tool allowed.
    */
   allowedTools?: Set<string>;
+  /**
+   * CHAT-11: the assistant tool groups this run is NARROWED to (assistants/
+   * assistant-tools.ts). Enforced at EXECUTION (executeTool) for the lead and
+   * every worker, on top of the schema filter. Undefined/null = no narrowing.
+   */
+  assistantToolGroups?: readonly string[] | null;
   /** Diagnostics-after-edit sink (edit-diagnostics.ts): edit_file / write_file
    *  note the path; the run's tracker schedules the background pass. */
   diagnostics?: EditDiagnosticsSink;

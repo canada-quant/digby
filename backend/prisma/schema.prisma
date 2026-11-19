@@ -114,6 +114,8 @@ model User {
   chatFiles            ChatFile[]
   promptTemplates      PromptTemplate[] // CHAT-9 saved prompts (/commands) — Cascade: they go with the account
   userSkills           UserSkill[] // ENG-6 user-scope SKILL.md skills (Account → Skills) — Cascade: they go with the account
+  assistants           Assistant[] // CHAT-11 assistants the user built — Cascade: they go with the account (chats that used one keep running as plain chats)
+  assistantShares      AssistantShare[] @relation("AssistantShareUser") // CHAT-11 assistants shared with this user — Cascade
   actionRules          ActionRule[] // SUP-1 the user's own approval rules (Account → Approvals) — Cascade: they go with the account
   savedLogins          SavedLogin[] // AGT-4 browser-agent saved logins (encrypted) — Cascade: they go with the account
   // ── Fleet supervisor ──
@@ -1052,6 +1054,12 @@ model CrossModelChat {
   //    instead (streamQuery → ChatAgentRunArgs.ghost). Kill switch:
   //    CHAT_GHOST_MODE_DISABLED=1 (never honoured, honest notice). ──
   ghostMode    Boolean  @default(false)
+  // ── CHAT-11 (2026-11-20): the Assistant this chat was started with. Each
+  //    run re-reads the assistant (its instructions, knowledge, tool groups
+  //    and admin-set model) and re-checks the caller's access, so an edit
+  //    reaches the NEXT turn and a revoked share stops applying at once.
+  //    SetNull: deleting the assistant leaves the chat as a normal chat. ──
+  assistantId  String?
   // ── Archive (owner 2026-09-08, "reduce clutter without permanent deletes"):
   //    NULL = live. Archived chats leave default lists/search but still load by
   //    direct id (archive is not tombstoning) and restore losslessly by clearing
@@ -1095,11 +1103,13 @@ model CrossModelChat {
   hooksSource  EventHook[]    @relation("HookSource")
   hooksTarget  EventHook[]    @relation("HookTarget")
   supervisorState SupervisorState? // durable state doc — present iff this is the supervisor chat (2026-08-22 rebuild)
+  assistant    Assistant?          @relation(fields: [assistantId], references: [id], onDelete: SetNull) // CHAT-11
 
   @@index([userId])
   @@index([mode])
   @@index([projectId])
   @@index([parentChatId])
+  @@index([assistantId])
   @@map("crossmodel_chats")
 }
 
@@ -1626,6 +1636,82 @@ model SavedLogin {
 
   @@unique([userId, origin])
   @@map("saved_logins")
+}
+
+/// CHAT-11 — an ASSISTANT a user built: standing instructions, starter
+/// prompts, knowledge (REFERENCES to the owner's own knowledge-base documents,
+/// never copies), an optional narrowing of the tool groups and, set by an
+/// ADMIN only, a model. "Start chat with <assistant>" creates a chat carrying
+/// `assistantId`; every run of that chat applies the assistant's current
+/// settings (crossmodel/assistants/assistant-runtime.ts).
+///
+/// VISIBILITY: 'private' (the owner only), 'shared' (the owner + the
+/// AssistantShare rows) or 'org' (shared + every active member of
+/// `organizationId`, the owner's workspace — the org gallery). Shares take
+/// effect only while visibility is not 'private'. Every query is scoped by
+/// ownership or share (crossmodel/assistants/assistant-access.ts).
+///
+/// BOUNDS live in the API (assistant-limits.ts): name <= 80, description
+/// <= 300, instructions <= 8,000, 4 starters, 20 knowledge items, 50 per user.
+model Assistant {
+  id                   String   @id @default(uuid())
+  ownerId              String
+  name                 String
+  description          String   @default("")
+  /// One emoji (or a short glyph) shown on the card and in the chat header.
+  emoji                String?
+  instructions         String   @default("") @db.Text
+  /// Up to 4 starter prompts shown in a new chat.
+  starters             String[]
+  /// ProjectDocument ids owned by `ownerId` (references, not copies). Ids the
+  /// owner no longer owns (a deleted document) are ignored at read time.
+  knowledgeDocumentIds String[]
+  /// NULL = the default tool set. A JSON array of assistant tool-group ids
+  /// (assistant-tools.ts) NARROWS the run to those groups plus the always-on
+  /// base — it can never add a tool the run would not otherwise have.
+  toolGroups           Json?
+  /// Admin-set lead model (a built-in id or '<label>:<modelId>'). NULL = the
+  /// instance's Digby seat. Never shown to, or settable by, a non-admin.
+  model                String?
+  /// Who set `model` (soft ref, no FK): the run applies the model only while
+  /// this user is an admin.
+  modelSetById         String?
+  visibility           String   @default("private")
+  /// The workspace an 'org' assistant is published to (soft ref: the gallery
+  /// filters by the viewer's ACTIVE memberships). NULL unless visibility='org'.
+  organizationId       String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  owner  User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  shares AssistantShare[]
+  chats  CrossModelChat[]
+
+  @@index([ownerId])
+  @@index([visibility, organizationId])
+  @@map("assistants")
+}
+
+/// CHAT-11 — one share of an Assistant: EITHER a user (`userId`) OR a SCIM
+/// group (`groupId`, a scim_groups row — soft ref so a group the IdP deletes
+/// simply stops matching). `createdById` is who shared it: a Digby Kids account
+/// sees an assistant only when its parent or an admin shared it.
+model AssistantShare {
+  id          String   @id @default(uuid())
+  assistantId String
+  userId      String?
+  groupId     String?
+  createdById String
+  createdAt   DateTime @default(now())
+
+  assistant Assistant @relation(fields: [assistantId], references: [id], onDelete: Cascade)
+  user      User?     @relation("AssistantShareUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([assistantId, userId])
+  @@unique([assistantId, groupId])
+  @@index([userId])
+  @@index([groupId])
+  @@map("assistant_shares")
 }
 
 /// Per-user preferences — model set selection (Frontier vs Open Source), etc.

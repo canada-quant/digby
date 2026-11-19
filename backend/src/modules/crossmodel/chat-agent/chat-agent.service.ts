@@ -2724,7 +2724,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // (the Fleet Supervisor's own chat, projectId null) also reads durable L3
   // memory. Same single read, same catch, no extra round-trip.
   const supervisorRow = chatId
-    ? await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { isSupervisor: true, isProjectSupervisor: true, title: true, projectId: true, leadModel: true, ghostMode: true } }).catch(() => null)
+    ? await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { isSupervisor: true, isProjectSupervisor: true, title: true, projectId: true, leadModel: true, ghostMode: true, assistantId: true } }).catch(() => null)
     : null;
   // Ghost mode (owner 2026-10-22): a ghost chat's legs ALL run on the
   // admin-designated self-hosted endpoint, and its content never reaches the
@@ -2741,6 +2741,25 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // every leg below; anything else keeps the normal lineup and says so
   // honestly (never a throw — ghost must not brick the chat).
   const ghostEndpoint: ResolvedGhostEndpoint = ghostRun ? await resolveGhostEndpointForRun() : { spec: null, reason: 'unset', config: null };
+  // CHAT-11 (assistants): the assistant this chat was started with — loaded
+  // ONCE per run with the caller's access re-checked (a revoked share or a
+  // deleted assistant runs the chat as a normal chat). Its instructions and
+  // knowledge ride the context build, its tool groups narrow the run's tools
+  // (runCodingAgent assistantToolGroups) and its admin-set model is resolved
+  // below. Never on a supervisor chat; fail-open (any error ⇒ a normal chat).
+  const runAssistant = supervisorRow?.assistantId && userId && !supervisorRow.isSupervisor && !supervisorRow.isProjectSupervisor
+    ? await import('../assistants/assistant-runtime')
+      .then((m) => m.loadAssistantForRun(supervisorRow.assistantId, userId))
+      .then((r) => (r.ok ? r.assistant : null))
+      .catch(() => null)
+    : null;
+  if (runAssistant) {
+    send('progress', { message: `${runAssistant.emoji ? `${runAssistant.emoji} ` : ''}${runAssistant.name}`, stage: 'context' });
+  }
+  // What the assistant narrows the run's tools to (null = no narrowing). Workers inherit noWebTools.
+  const assistantToolInput: { assistantToolGroups?: string[]; noWebTools?: true } = runAssistant?.toolGroups
+    ? { assistantToolGroups: [...runAssistant.toolGroups], ...(runAssistant.toolGroups.includes('web') ? {} : { noWebTools: true as const }) }
+    : {};
   // Supervisor-class lanes: the FLEET supervisor (isSupervisor) AND a project's
   // dedicated supervisor (isProjectSupervisor, 2026-09-13) share the raised
   // budget, title pin, state doc, and evidence discipline gates below.
@@ -2795,6 +2814,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // blended digby_memory search over the caller's OWNED projects + this chat's
     // own scope — the projectId gate in chat-context otherwise drops them.
     isSupervisorChat,
+    // CHAT-11: the assistant's instructions + knowledge scope (null = a normal chat).
+    ...(runAssistant ? { assistant: runAssistant } : {}),
   });
   // Session titles (2026-09-27): a supervisor's title carries the CURRENT
   // wake's verb as its step half ("CanLaw Supervisor · sweep") — written at
@@ -3033,6 +3054,25 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     logger.warn(`chat-agent: ghost run without a designation (${ghostEndpoint.reason}) — normal lineup (chat ${chatId ?? 'guest'})`, { source: 'chat-agent' });
     send('progress', { message: `${why} — continuing on the normal lineup.`, stage: 'context' });
   }
+  // CHAT-11: an assistant's ADMIN-set model leads a plain chat that has no
+  // lead pick of its own — only when the instance's model policy accepts it
+  // and it is servable, and never on a ghost run (resolveAssistantModelForRun).
+  // Anything else is ignored: the chat's own pick or the instance seat runs.
+  let assistantLeadModel: string | null = null;
+  if (runAssistant?.model) {
+    try {
+      const [{ resolveAssistantModelForRun }, { validateChatLeadPick }] = await Promise.all([import('../assistants/assistant-runtime'), import('./chat-lead-model')]);
+      const picked = await resolveAssistantModelForRun(runAssistant, { ghostRun, chatLeadModel: supervisorRow?.leadModel ?? null, userId: runUserId }, {
+        validate: (spec, uid) => validateChatLeadPick(spec, uid),
+        unservable: (spec, uid) => seatUnservableReason(spec, uid),
+      });
+      assistantLeadModel = picked.model;
+      if (picked.skipped && picked.skipped !== 'none') {
+        logger.info(`chat-agent: assistant ${runAssistant.id} model not applied (${picked.skipped}${picked.detail ? `: ${picked.detail}` : ''}) — chat ${chatId}`, { source: 'chat-agent' });
+      }
+    } catch { assistantLeadModel = null; }
+  }
+  const leadOverrideRow = assistantLeadModel && supervisorRow ? { ...supervisorRow, leadModel: assistantLeadModel } : supervisorRow;
   const [seatOrchestrator, seatDoubleChecker, seatTripleChecker, orchestratorCustomFallback, doubleCheckerFallback, tripleCheckerFallback] = await Promise.all([
     // Supervisor chats resolve their OWN seat (owner 2026-09-10) — swapping the
     // supervisor to a different decoder than the lanes it audits is coverage,
@@ -3053,7 +3093,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     ghostEndpoint.spec
       ? Promise.resolve(ghostEndpoint.spec)
       : resolveRoleModelForRun(orchestratorSeatKey, ORCHESTRATOR_MODEL).then((seat) => {
-      const override = chatLeadOverrideForRun(supervisorRow);
+      const override = chatLeadOverrideForRun(leadOverrideRow);
       if (override && override !== seat) logger.info(`chat-agent: chat ${chatId} lead override ${override} (instance seat ${seat})`, { source: 'chat-agent' });
       return override ?? seat;
     }),
@@ -3535,7 +3575,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // the named fix, never a silent fallback to the seat. Only when the override
   // is what the lead resolved to (a live ghost designation outranks it); an
   // unpinned chat skips this entirely (default behaviour unchanged).
-  const leadOverrideInEffect = !ghostEndpoint.spec ? chatLeadOverrideForRun(supervisorRow) : null;
+  const leadOverrideInEffect = !ghostEndpoint.spec ? chatLeadOverrideForRun(leadOverrideRow) : null;
   if (leadOverrideInEffect && seatOrchestrator === leadOverrideInEffect) {
     const leadPolicyRefusal = await chatLeadRunRefusal(leadOverrideInEffect, runUserId);
     if (leadPolicyRefusal) {
@@ -3663,7 +3703,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // The act CANARY (2026-10-03 hardening): a listed user's eligible turn takes the Quick lane while the purpose is still shadow.
   // A chat PINNED to a lead model (crossmodel_chats.leadModel — the user's / owner's explicit pick) never takes an
   // automatic swap: neither the Quick lane nor the per-turn model pick (2026-10-04; explicit choices win).
-  const chatLeadPinned = !!chatLeadOverrideForRun(supervisorRow);
+  const chatLeadPinned = !!chatLeadOverrideForRun(leadOverrideRow);
   // Ghost mode (owner 2026-10-22): a ghost run with a LIVE designation is
   // pinned to it — the Quick lane, per-turn model pick, role picks and lane
   // checker never swap a leg off the designated model (they would re-route
@@ -4092,7 +4132,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
         // first attempt comes back blank and the hard deadline leaves room.
         const attempt = (m: string) => Promise.race([
           runChatWorker({
-            worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId,
+            worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId, ...assistantToolInput,
             permissionMode: 'auto', model: m, projectName: 'chat', branch: 'chat',
             userTurnAt,
             history: ctx.conversationHistory.slice(-6).map(h => ({ role: h.role, content: h.content })),
@@ -4398,7 +4438,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     }
     try {
       const result = await runChatWorker({
-        worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId,
+        worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId, ...assistantToolInput,
         permissionMode: 'auto', model, projectName: 'chat', branch: 'chat',
         userTurnAt,
         history: [],
@@ -4892,7 +4932,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     familyOf: modelFamily,
     unservable: (spec) => seatUnservableReason(spec, runUserId),
     runWorker: (req) => runChatWorker({
-      worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId,
+      worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId, ...assistantToolInput,
       permissionMode: 'auto', model: req.model, projectName: 'chat', branch: 'chat',
       userTurnAt,
       // A checker answers the same question with the recent turns; a colleague works its brief on its own.
@@ -4920,7 +4960,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     recordLoopMetric({ kind: LOOP_METRIC_KINDS.CALL_IN, sessionId: runSessionId, stamp: chatMetricStamp, meta: { phase: 'offer', roles: callInOffered.roles, mode: callInOffered.mode, canary: callInOffered.canary } });
   }
   const runOrchestratorAttempt = (harnessNotice?: string) => runCodingAgent({
-    worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId,
+    worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId, ...assistantToolInput,
     permissionMode: 'auto', model: orchestratorModel, projectName: 'chat', branch: 'chat',
     // 2026-09-27: the SEAT this turn runs on — the in-loop lead-seat fallback
     // lanes (429 cooldown, deterministic 400 latch) consult THIS seat's admin

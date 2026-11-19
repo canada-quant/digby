@@ -303,7 +303,8 @@ describe('wiring pins (source-level)', () => {
     expect(src).toContain("await buildLaneBoardBlock(chatId)");
     // leadModel joined the same row read (WI-O #4c, 2026-09-25 — the per-chat lead pick rides the one supervisorRow query).
     // ghostMode joined it too (owner 2026-10-22 — the ghost posture rides the same single row read).
-    expect(src).toContain("select: { isSupervisor: true, isProjectSupervisor: true, title: true, projectId: true, leadModel: true, ghostMode: true }");
+    // assistantId joined it too (CHAT-11 — the chat's assistant rides the same single row read).
+    expect(src).toContain("select: { isSupervisor: true, isProjectSupervisor: true, title: true, projectId: true, leadModel: true, ghostMode: true, assistantId: true }");
   });
 
   it('both supervisor prompts carry the BOARD FACTS doctrine bullet', () => {

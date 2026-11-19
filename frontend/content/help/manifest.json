@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T22:50:50.671Z",
+  "generatedAt": "2026-11-19T22:52:16.360Z",
   "docs": [
     {
       "slug": "self-host",
@@ -851,6 +851,11 @@
         },
         {
           "depth": 3,
+          "text": "Assistants",
+          "id": "assistants"
+        },
+        {
+          "depth": 3,
           "text": "Projects",
           "id": "projects"
         },
@@ -1338,6 +1343,56 @@
           "depth": 2,
           "text": "For admins",
           "id": "for-admins"
+        }
+      ]
+    },
+    {
+      "slug": "assistants",
+      "title": "Assistants",
+      "description": "Build assistants that bundle instructions, starters, knowledge and tools; share them with people and groups or publish them to your workspace gallery — and exactly what an assistant can and cannot change in a chat.",
+      "category": "Using Digby",
+      "source": "docs/ASSISTANTS.md",
+      "filename": "assistants.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Building an assistant",
+          "id": "building-an-assistant"
+        },
+        {
+          "depth": 2,
+          "text": "Using an assistant",
+          "id": "using-an-assistant"
+        },
+        {
+          "depth": 3,
+          "text": "What an assistant changes in a chat",
+          "id": "what-an-assistant-changes-in-a-chat"
+        },
+        {
+          "depth": 2,
+          "text": "Sharing and the gallery",
+          "id": "sharing-and-the-gallery"
+        },
+        {
+          "depth": 2,
+          "text": "Who can do what",
+          "id": "who-can-do-what"
+        },
+        {
+          "depth": 3,
+          "text": "Digby Kids",
+          "id": "digby-kids"
+        },
+        {
+          "depth": 2,
+          "text": "Limits",
+          "id": "limits"
+        },
+        {
+          "depth": 2,
+          "text": "API",
+          "id": "api"
         }
       ]
     },
