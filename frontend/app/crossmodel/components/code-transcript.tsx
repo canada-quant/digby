@@ -37,13 +37,14 @@ import { Separator } from '@/components/ui/separator';
 import { reasoningVisible } from '@/lib/reasoning-visibility';
 import { useMinimalView } from '@/lib/view-mode';
 import { buildMinimalItems, groupMinimalLines, type ActivityKind, type ActivityLine, type ActivityRow } from '@/lib/minimal-activity';
+import { PythonRunCard } from './python-run-card';
 
 import {
   Github, Wrench, Terminal, FileEdit, Search, Users, ChevronDown, ChevronRight,
   ListChecks, CheckCheck, Play, Square, Activity,
   CheckCircle2, XCircle, AlertCircle, Globe, Mail, MailCheck, Send, Pencil, Check, X, Loader2, Brain, Zap,
   Copy, CopyCheck, Volume2, VolumeX, ThumbsDown, ThumbsUp, RotateCcw, CornerDownRight, Download, ExternalLink,
-  KeyRound, ShieldCheck, Clapperboard, RefreshCw, GitBranch, Crosshair, Stethoscope,
+  KeyRound, ShieldCheck, Clapperboard, RefreshCw, GitBranch, Crosshair, Stethoscope, SquareTerminal,
 } from 'lucide-react';
 
 /**
@@ -51,7 +52,11 @@ import {
  * transcript part carries no filename — `name` is the caption ("Generated ·
  * 1024×1024 · "…"") — so derive one from the file id + sniffed mime.
  */
-export function generatedImageFilename(part: { fileId?: string; mediaType?: string }): string {
+export function generatedImageFilename(part: { fileId?: string; mediaType?: string; name?: string }): string {
+  // CHAT-10: a chart run_python saved carries its real filename as the caption
+  // ("sales-by-month.png") — download it under that name.
+  const named = typeof part.name === 'string' ? part.name.trim() : '';
+  if (/^[\w.\- ()]{1,120}\.(png|jpe?g|webp)$/i.test(named)) return named;
   const ext = part.mediaType === 'image/jpeg' ? 'jpg' : part.mediaType === 'image/webp' ? 'webp' : 'png';
   return `image-${(part.fileId || 'generated').slice(0, 8)}.${ext}`;
 }
@@ -246,6 +251,7 @@ export function GmailAttachmentActions({ args }: { args?: Record<string, unknown
 
 export function toolIcon(name: string) {
   if (name === 'run_command') return Terminal;
+  if (name === 'run_python') return SquareTerminal;
   if (name === 'write_file' || name === 'edit_file' || name === 'apply_patch' || name === 'ast_rewrite' || name === 'lsp_rename') return FileEdit;
   if (name === 'grep' || name === 'glob' || name === 'ast_search' || name === 'search_engine' || name === 'search_memory' || name === 'web_pipe' || name === 'lsp_references') return Search;
   // ENG-13: the language-server lookups — jump to a definition, check types.
@@ -311,6 +317,8 @@ export function toolSummary(name: string, args: any): string {
   if (name === 'browser_task') return 'Browsed a site';
   if (name === 'ask_user') return 'Asked you a question';
   if (name === 'run_command') return `Ran a command${args?.command ? ` · ${String(args.command).slice(0, 60)}` : ''}`;
+  // CHAT-10: the chat code interpreter (its own card — python-run-card.tsx — wherever the full view renders it).
+  if (name === 'run_python') return `Ran Python${Array.isArray(args?.files) && args.files.length ? ` · ${args.files.length} file${args.files.length === 1 ? '' : 's'}` : ''}`;
   if (name === 'write_file') return `Created ${args?.path || 'a file'}`;
   if (name === 'edit_file') return `Edited ${args?.path || 'a file'}`;
   // ENG-14: apply_patch carries { edits: [{ path, hunks }] } (the backend also
@@ -868,7 +876,7 @@ export function StruckDraftBlock({ text, ts, sizes }: { text: string; ts?: strin
 const ACTIVITY_ICONS: Record<ActivityKind, typeof Terminal> = {
   terminal: Terminal, edit: FileEdit, read: Search, web: Globe, browser: Globe, computer: Activity, github: Github,
   message: Send, routine: RotateCcw, session: Users, memory: Brain, image: Zap, video: Clapperboard, email: Send, calendar: RotateCcw,
-  drive: FileEdit, app: Zap, other: Wrench,
+  drive: FileEdit, app: Zap, python: SquareTerminal, other: Wrench,
 };
 
 /**
@@ -990,6 +998,13 @@ export const AssistantParts = memo(function AssistantParts({ parts, sizes, hideT
       const ri = pairing.resultFor.get(i);
       const merged = ri !== undefined ? { ...p, result: parts[ri].result } : p;
       if (p.name === 'update_plan') return { node: <PlanCard key={key} args={p.args} />, consumed: 0 };
+      // CHAT-10: the code interpreter's own card (code, output, errors, files). With no
+      // result yet it is RUNNING only at the live edge — a persisted call whose turn
+      // was cut off says so instead of spinning forever.
+      if (p.name === 'run_python') {
+        const atLiveEdge = ri === undefined && !parts.slice(i + 1).some((q) => q.type === 'tool_call' || (q.type === 'text' && (q.text || '').trim()));
+        return { node: <PythonRunCard key={key} part={merged} live={atLiveEdge} />, consumed: 0 };
+      }
       return { node: <ToolCard key={key} part={merged} />, consumed: 0 };
     }
     if (p.type === 'tool_result') {
@@ -1125,7 +1140,8 @@ export const AssistantParts = memo(function AssistantParts({ parts, sizes, hideT
   if (quietLiveTail) {
     while (tailFrom > 0) {
       const p = parts[tailFrom - 1];
-      if ((p.type === 'tool_call' || p.type === 'tool_result') && p.name !== 'update_plan') tailFrom--;
+      // run_python (CHAT-10) keeps its card on the live tail: "Running Python…" IS the follow-along.
+      if ((p.type === 'tool_call' || p.type === 'tool_result') && p.name !== 'update_plan' && p.name !== 'run_python') tailFrom--;
       else break;
     }
   }

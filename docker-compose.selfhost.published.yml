@@ -320,6 +320,12 @@ services:
       - CHAT_CONTEXT_MODEL_SIZED_DISABLED=${CHAT_CONTEXT_MODEL_SIZED_DISABLED:-}
       - CODING_CONTEXT_MODEL_SIZED_DISABLED=${CODING_CONTEXT_MODEL_SIZED_DISABLED:-}
       - MACHINE_HISTORY_TURNS=${MACHINE_HISTORY_TURNS:-}
+      # Chat code interpreter (CHAT-10, docs/CODE_INTERPRETER.md): run_python runs
+      # in a no-network sandbox started from CHAT_PYTHON_IMAGE (unset = the Digby
+      # coding runner, which carries numpy / pandas / matplotlib / openpyxl /
+      # pyarrow); CHAT_CODE_INTERPRETER_DISABLED=1 turns the tool off.
+      - CHAT_PYTHON_IMAGE=${CHAT_PYTHON_IMAGE:-}
+      - CHAT_CODE_INTERPRETER_DISABLED=${CHAT_CODE_INTERPRETER_DISABLED:-}
       # Video generation (2026-11-16): the same knobs for the Video generator
       # seat. Every video provider is ASYNC — a render takes minutes — so the
       # custom-leg timeout and the probe budget are the two an operator
@@ -672,6 +678,9 @@ services:
       - CHAT_CONTEXT_MODEL_SIZED_DISABLED=${CHAT_CONTEXT_MODEL_SIZED_DISABLED:-}
       - CODING_CONTEXT_MODEL_SIZED_DISABLED=${CODING_CONTEXT_MODEL_SIZED_DISABLED:-}
       - MACHINE_HISTORY_TURNS=${MACHINE_HISTORY_TURNS:-}
+      # Chat code interpreter (CHAT-10): same two as the backend service above.
+      - CHAT_PYTHON_IMAGE=${CHAT_PYTHON_IMAGE:-}
+      - CHAT_CODE_INTERPRETER_DISABLED=${CHAT_CODE_INTERPRETER_DISABLED:-}
       # Video generation (2026-11-16): same four as the backend service above.
       - VIDEO_CUSTOM_TIMEOUT_MS=${VIDEO_CUSTOM_TIMEOUT_MS:-}
       - VIDEO_PROBE_TIMEOUT_MS=${VIDEO_PROBE_TIMEOUT_MS:-}

@@ -322,6 +322,10 @@ export const TOOL_TRIM_PINNED: readonly string[] = [
   'get_account_overview', 'list_memory', 'remember_fact', 'forget_fact', 'list_canvases', 'get_canvas', 'list_knowledge_documents',
   'telegram_connect_link', 'get_chat_instructions', 'set_chat_instructions', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas',
   'notify_user', 'create_share_link', 'revoke_share_link', 'generate_image', 'generate_video',
+  // NOT run_python (CHAT-10): this list is exactly 128 names — the documented OpenAI cap the
+  // "195 tools on a 128-cap model keeps every pinned tool" pin holds it to — so the chat code
+  // interpreter rides tier 2 (kept before every connector read/write; tool groups, the path a
+  // capped seat actually takes, see it as core by groupForTool's default rule).
 ];
 
 const PINNED = new Set(TOOL_TRIM_PINNED);

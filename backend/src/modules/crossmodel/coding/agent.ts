@@ -327,6 +327,11 @@ export const CHAT_ORCH_TOOLS = new Set(['search_engine', 'scrape_as_markdown', '
   // same posture as generate_image (sign-in gated, rate-slotted, saved as a
   // GeneratedFile), and the same machine-run exclusion below.
   'generate_video',
+  // Code interpreter (CHAT-10): Python in the chat's own sandbox. Filtered per
+  // run below (codeInterpreterOffer: signed-in adults, container runtime up,
+  // CHAT_CODE_INTERPRETER_DISABLED unset); workers never get it (ROLE_TOOLS
+  // untouched) and coding lanes have run_command instead (CODING_EXCLUDED_TOOLS).
+  'run_python',
   ...INTEGRATION_TOOL_NAMES, ...CHAT_PROFILE_PLATFORM_TOOLS]);
 // fetch_image (e8ef6b04) is CHAT-ONLY — the inverse of VIEW_IMAGE_TOOL's
 // coding-only filter (tool-groups.ts): chat peers get no image parts, so the
@@ -336,7 +341,10 @@ export const CHAT_ORCH_TOOLS = new Set(['search_engine', 'scrape_as_markdown', '
 // connector_google evicted one load sooner → asana load evicts nothing). The
 // coding arms of BOTH assemblers (probe + live) drop it; the chat arms keep it
 // via CHAT_ORCH_TOOLS above. Workers never see it (ROLE_TOOLS untouched).
-const CODING_EXCLUDED_TOOLS = new Set(['fetch_image']);
+// run_python (CHAT-10) is chat-only the same way: a coding lane already runs
+// code in its session container (run_command), and the chat sandbox is keyed by
+// the CHAT — the coding roster (and its 128-tool arithmetic) stays unchanged.
+const CODING_EXCLUDED_TOOLS = new Set(['fetch_image', 'run_python']);
 function offloadRef(tool: string, args: any): string {
   return String(args?.path || args?.url || (Array.isArray(args?.urls) ? args.urls.join(', ') : '') || args?.query || args?.pattern || tool).slice(0, 300);
 }
@@ -2211,6 +2219,20 @@ async function agentLoopBody(
   // human turn in the same chat still gets the tool (machineTriggered is set
   // from machineWake/messageOrigin at the chat-agent seam).
   if (input.machineTriggered === true) tools = tools.filter(t => t.function.name !== 'generate_image' && t.function.name !== 'generate_video');
+  // Code interpreter (CHAT-10): run_python is offered only where its sandbox
+  // can actually run it — never a guest (also when GUEST_TOOL_SUBSET_DISABLED=1
+  // hands a guest the full list), never a Digby Kids account, never a worker,
+  // never without the container runtime, never under the admin switch. The
+  // executor refuses a by-name call on every one of those too; code never runs
+  // on the host. Fail closed: any error in the check drops the tool.
+  if (tools.some(t => t.function.name === 'run_python')) {
+    let offered = false;
+    try {
+      const { codeInterpreterOffer } = await import('../code-interpreter');
+      offered = (await codeInterpreterOffer({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null })).offered;
+    } catch { offered = false; }
+    if (!offered) tools = tools.filter(t => t.function.name !== 'run_python');
+  }
   // view_image kill switch (2026-10-01): the schema leaves every list; the
   // executor refuses a by-name call too (view-image.ts).
   if (viewImageToolDisabled()) tools = tools.filter(t => t.function.name !== VIEW_IMAGE_TOOL);

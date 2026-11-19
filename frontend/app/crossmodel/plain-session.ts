@@ -296,7 +296,11 @@ export function makeLegacyNormalizer(opts: {
           // the SEAT (label: Digby / Double Checker / …) so the Double
           // Checker's parallel research is attributed, never mistaken for
           // Digby's (ToolCard + the tool-activity accordion read it).
-          const args = toolArgsFromDetail(e.name, e.detail);
+          // CHAT-10: run_python's event carries its real args (the program, the
+          // files) so the live "Ran Python" card shows the code while it runs —
+          // the backend sends `args` for that tool only (chat-agent/sse-adapter
+          // liveToolArgs); every other tool keeps the detail-shaped args.
+          const args = e.args && typeof e.args === 'object' && !Array.isArray(e.args) ? e.args : toolArgsFromDetail(e.name, e.detail);
           const part: any = { type: 'tool_call', name: e.name, args, ...(e.label ? { label: e.label } : {}) };
           parts.push(part);
           return { type: 'tool_call', data: { name: e.name, args, ...(e.label ? { label: e.label } : {}) } };
@@ -307,7 +311,9 @@ export function makeLegacyNormalizer(opts: {
           // above (53c0b979): the live view's pushPart reads data.label, and
           // an unlabelled live tool_result would break the text walk-back at
           // a concurrent seat's result card.
-          const result = e.detail ?? (typeof e.size === 'number' ? `${e.size} B` : '');
+          // CHAT-10: run_python's done event carries its result text (stdout,
+          // stderr, saved files) for the live card (sse-adapter liveToolResult).
+          const result = typeof e.result === 'string' ? e.result : e.detail ?? (typeof e.size === 'number' ? `${e.size} B` : '');
           parts.push({ type: 'tool_result', name: e.name, result, ...(e.label ? { label: e.label } : {}) });
           return { type: 'tool_result', data: { name: e.name, result, ...(e.label ? { label: e.label } : {}) } };
         }

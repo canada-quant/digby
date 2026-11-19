@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T21:34:13.324Z",
+  "generatedAt": "2026-11-19T22:36:31.814Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1073,6 +1073,46 @@
           "depth": 2,
           "text": "Related",
           "id": "related"
+        }
+      ]
+    },
+    {
+      "slug": "code-interpreter",
+      "title": "Code interpreter (Python in chat)",
+      "description": "Python in chat: Digby runs code in a private, offline sandbox to analyse your whole files, draw charts, convert files and calculate exactly — what the Ran Python card shows, the limits, and the admin switch.",
+      "category": "Using Digby",
+      "source": "docs/CODE_INTERPRETER.md",
+      "filename": "code-interpreter.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "What you see",
+          "id": "what-you-see"
+        },
+        {
+          "depth": 2,
+          "text": "Your files",
+          "id": "your-files"
+        },
+        {
+          "depth": 2,
+          "text": "The sandbox",
+          "id": "the-sandbox"
+        },
+        {
+          "depth": 2,
+          "text": "Ghost conversations",
+          "id": "ghost-conversations"
+        },
+        {
+          "depth": 2,
+          "text": "Who can use it",
+          "id": "who-can-use-it"
+        },
+        {
+          "depth": 2,
+          "text": "For administrators",
+          "id": "for-administrators"
         }
       ]
     },

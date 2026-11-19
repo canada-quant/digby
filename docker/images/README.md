@@ -11,7 +11,7 @@ before:
 | `caddy` | `caddy:2-alpine` | Caddy compiled from source (stock modules) |
 | `docker-socket-proxy` | `tecnativa/docker-socket-proxy` | `main.go` in this directory, on an empty (`scratch`) base |
 | `stt` | `ghcr.io/achetronic/parakeet` | the Apache-2.0 Parakeet server pinned to one commit; ASR models **exported during the build** from NVIDIA's official checkpoint |
-| `coding-runner` | `node:20` (the `CODING_RUNNER_IMAGE` default, see Rollout) | Node.js 20 from the nodejs.org release tarball (sha256-pinned) plus the Debian packages `node:20` installs, on Debian 12, and the coding agent's language servers (sha512-pinned npm tarballs) |
+| `coding-runner` | `node:20` (the `CODING_RUNNER_IMAGE` default, see Rollout) | Node.js 20 from the nodejs.org release tarball (sha256-pinned) plus the Debian packages `node:20` installs, on Debian 12, and the coding agent's language servers (sha512-pinned npm tarballs), plus the chat code interpreter's hash-pinned Python data libraries |
 
 The base layers are official OS and toolchain images (`debian:bookworm-slim`, and
 `golang` / `python` for build stages only). Nothing from a third party runs as an
@@ -74,6 +74,38 @@ TypeScript server has to find the bundled one). On `node:20` (today's
 `CODING_RUNNER_IMAGE` default) there are no language servers; every `lsp_*` tool
 then answers "language server not available" and the run carries on.
 
+## The chat code interpreter (coding-runner)
+
+The coding runner is also the image of the chat code interpreter: the
+`run_python` chat tool runs Python in a per-chat sandbox started from it
+(`backend/src/modules/crossmodel/coding/chat-python-sandbox.ts`; user guide:
+`docs/CODE_INTERPRETER.md`). For it, the image carries a data-analysis set on
+Debian's Python 3.11: **numpy, pandas, matplotlib, openpyxl and pyarrow**, and
+the packages they depend on.
+
+- **Pinned by hash.** `coding-runner/data-requirements.txt` lists every wheel
+  with its version and the sha256 PyPI publishes, for x86_64 and aarch64. A build
+  stage installs them with `pip install --require-hashes --only-binary=:all:
+  --no-deps`, so a file whose hash is not listed, a source build, or an unlisted
+  dependency fails the build. pip itself never reaches the final image; the
+  installed tree is copied in and put on Python's path with a `.pth` file. To
+  bump a library, change its version, replace its hashes from
+  `https://pypi.org/pypi/<name>/<version>/json`, rebuild and run the smoke.
+- **Why wheels, not Debian packages.** Debian 12's `python3-fonttools` (a
+  matplotlib dependency) pulls scipy, sympy and pythran, whose build
+  dependencies added about 550 MB to the image; the wheels add about 200 MB.
+- **How the sandbox runs it.** No network, uid 1001, a read-only root with
+  in-memory `/work` (1 GB) and `/tmp`, 2 GB of memory with no swap, one CPU,
+  256 processes, no capabilities. The program arrives on stdin and runs under
+  `timeout` inside the container. `smoke.sh` section 3 creates a container with
+  exactly those flags and checks the libraries (a chart, an xlsx and a parquet
+  round trip), that the network and the root are unreachable, and that the
+  wall-clock kill answers 124.
+- **Which image the sandbox uses.** `CHAT_PYTHON_IMAGE`, else a
+  `CODING_RUNNER_IMAGE` that is this image, else
+  `ghcr.io/canada-quant/digby-coding-runner:latest`. It never falls back to
+  `node:20`, which has none of the libraries.
+
 ## Build
 
 ```bash
@@ -113,3 +145,6 @@ after a release has published it.
   not carry a runner image. To use the Digby-built one now, set
   `CODING_RUNNER_IMAGE=ghcr.io/canada-quant/digby-coding-runner:<release>` once
   a release has published it, or build it yourself.
+- **The chat code interpreter's image on an air-gapped host.** The sandbox
+  pulls its image on first use like the coding runner does; an air-gapped
+  install must load it and set `CHAT_PYTHON_IMAGE` to the loaded ref.

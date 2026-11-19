@@ -75,6 +75,10 @@ conversation ever routes through a model the admin did not designate.
   out of cross-chat surfacing.
 - Turns off the **mic** and **Read aloud** unless the instance's speech
   models are self-hosted (see **Voice in a ghost conversation** below).
+- Keeps the [code interpreter](CODE_INTERPRETER.md) working, but deletes its
+  workspace (the copies of your files and anything the program left there) at
+  the end of every answer. The files the program saved are delivered as usual
+  and are deleted together with the conversation.
 
 **Does not:**
 
