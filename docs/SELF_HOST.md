@@ -286,6 +286,19 @@ Compose hard-fails at startup if either JWT secret is empty (`${VAR:?...}`), but
 a first run is a convenience, not a security boundary (the port is not
 published). Set it anyway.
 
+### 1b. Token lifetimes (you normally leave these alone)
+
+The compose files set both explicitly, and the defaults are the intended
+posture:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `JWT_EXPIRES_IN` | `15m` | access-token TTL. These are stateless — **logout only deletes the refresh row**, so a leaked `cm_access` cookie stays valid until this expires. Keep it short. |
+| `JWT_REFRESH_EXPIRES_IN` | `7d` | refresh-token TTL; the refresh token rotates on every use and is an httpOnly cookie. |
+
+Raising `JWT_EXPIRES_IN` is a real trade-off: fewer `/auth/refresh` calls
+against a window in which a stolen cookie outlives logout.
+
 The same "generate, don't reuse" rule applies to every shared secret in the
 integration block — one per service, each generated fresh:
 
