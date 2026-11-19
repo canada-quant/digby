@@ -110,6 +110,7 @@ model User {
   agentTokens          AgentToken[]
   pendingChatMessages  PendingChatMessage[]
   chatFiles            ChatFile[]
+  promptTemplates      PromptTemplate[] // CHAT-9 saved prompts (/commands) — Cascade: they go with the account
   // ── Fleet supervisor ──
   chatAutonomies       ChatAutonomy[]
   eventHooks           EventHook[]
@@ -1478,6 +1479,30 @@ model Activity {
   // insert for its duration).
   @@index([userId, action, createdAt])
   @@map("activities")
+}
+
+/// CHAT-9 — one saved prompt in a user's personal prompt library. Invoked from
+/// the chat composer by typing `/<command>`; choosing it INSERTS `body` into the
+/// composer as plain text (never rendered as HTML, never executed, never sent
+/// without the user pressing Send). `{{placeholder}}` spans in the body are
+/// filled in client-side. Strictly personal: every route is scoped to the
+/// caller's userId (another user's prompt is a 404). The bounds live in the API
+/// (crossmodel/prompts/prompt-templates.service.ts): 200 per user, name <= 80
+/// chars, command ^[a-z0-9][a-z0-9-]{0,31}$, body <= 20,000 chars.
+model PromptTemplate {
+  id        String   @id @default(uuid())
+  userId    String
+  name      String
+  /// The slash-command slug, stored WITHOUT the leading "/". Unique per user.
+  command   String
+  body      String   @db.Text
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, command])
+  @@map("prompt_templates")
 }
 
 /// Per-user preferences — model set selection (Frontier vs Open Source), etc.

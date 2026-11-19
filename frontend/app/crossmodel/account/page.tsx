@@ -19,9 +19,10 @@ import { AdminTab } from './AdminTab';
 import { KidsTab } from './KidsTab';
 import { CodingTab } from './CodingTab';
 import { AgentTokensTab } from './AgentTokensTab';
-import { MessageSquarePlus, Plug, Shield, Baby, Code2, KeyRound } from 'lucide-react';
+import { PromptsTab } from './PromptsTab';
+import { MessageSquarePlus, Plug, Shield, Baby, Code2, KeyRound, SquareSlash } from 'lucide-react';
 
-type Tab = 'profile' | 'memory' | 'appearance' | 'coding' | 'developer' | 'feedback' | 'integrations' | 'admin' | 'kids';
+type Tab = 'profile' | 'memory' | 'prompts' | 'appearance' | 'coding' | 'developer' | 'feedback' | 'integrations' | 'admin' | 'kids';
 
 interface TabDef {
   id: Tab;
@@ -32,6 +33,8 @@ interface TabDef {
 const TABS: TabDef[] = [
   { id: 'profile',      label: 'Profile',       icon: User2             },
   { id: 'memory',       label: 'Memory',        icon: Brain             },
+  // CHAT-9 — saved prompts, inserted in any chat by typing "/" (deep link: ?tab=prompts).
+  { id: 'prompts',      label: 'Prompts',       icon: SquareSlash       },
   { id: 'appearance',   label: 'Appearance',    icon: Palette           },
   // The Advanced tab (the retired depth-picker's last home, one read-only line
   // since roster 2026-10-06 B-3) was REMOVED 2026-10-27 — ticket c99b404a:
@@ -138,6 +141,7 @@ export default function AccountPage() {
         <div className="max-w-5xl mx-auto w-full px-4 py-8">
         {activeTab === 'profile'      && <ProfileTab isChild={!!user?.isChild} email={user?.email} />}
         {activeTab === 'memory'       && <MemoryTab />}
+        {activeTab === 'prompts'      && <PromptsTab />}
         {activeTab === 'coding'       && <CodingTab isAdmin={isAdmin} />}
         {activeTab === 'developer'    && <AgentTokensTab />}
         {activeTab === 'feedback'     && <FeedbackTab />}

@@ -114,7 +114,7 @@ const ALLOWLIST = [
     source: 'docs/ASKING_BIGGER.md',
     slug: 'asking-bigger',
     category: 'Using Digby',
-    description: 'Ask for the outcome, not the task: altitude, depth, and range — three ways to get more from every prompt, with a meta-prompt that upgrades any ask.',
+    description: 'Ask for the outcome, not the task: altitude, depth, and range — three ways to get more from every prompt, a meta-prompt that upgrades any ask, and saved prompts you insert with / in any chat.',
   },
   {
     source: 'docs/GHOST_MODE.md',

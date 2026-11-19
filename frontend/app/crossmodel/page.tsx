@@ -4892,6 +4892,8 @@ export default function CrossModelPage() {
                 // Home draft (audit 2026-11-10 #1): survives a route change
                 // (/account and back) — the page unmounts on those.
                 draftKey={HOME_DRAFT_KEY}
+                // CHAT-9 saved prompts: "/" opens the picker — signed-in adults only.
+                slashCommands={!!user && !isKid}
                 onSubmit={submitFromComposer}
                 onEmptyChange={handleComposerEmptyChange}
                 onPaste={handlePaste}
