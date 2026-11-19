@@ -99,3 +99,6 @@ cert.pem
 
 # Self-host deploy button state (deploy.sh output, registry error text) — never commit.
 deploy-state/
+
+# Instance config for the self-host maintenance loop — never commit (r1-major-3)
+scripts/selfhost/digby-maintenance.env

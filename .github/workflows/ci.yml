@@ -70,6 +70,7 @@ jobs:
         run: |
           bash scripts/selfhost/deploy.test.sh
           bash scripts/selfhost/auto-update.test.sh
+          bash scripts/selfhost/digby-probe.test.sh
 
   digby-mcp:
     # Platform MCP server (deploy run 43138082760, 2026-11-12): the private tree
