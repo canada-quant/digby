@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-18T17:02:23.115Z",
+  "generatedAt": "2026-11-19T09:17:44.571Z",
   "docs": [
     {
       "slug": "self-host",
@@ -58,6 +58,11 @@
           "depth": 3,
           "text": "1. Generate these (never paste one from a guide, including this one)",
           "id": "1-generate-these-never-paste-one-from-a-guide-including-this-one"
+        },
+        {
+          "depth": 3,
+          "text": "1b. Token lifetimes (you normally leave these alone)",
+          "id": "1b-token-lifetimes-you-normally-leave-these-alone"
         },
         {
           "depth": 3,
@@ -136,6 +141,11 @@
         },
         {
           "depth": 2,
+          "text": "Login throttling (why a user sees 429)",
+          "id": "login-throttling-why-a-user-sees-429"
+        },
+        {
+          "depth": 2,
           "text": "TLS with a real domain",
           "id": "tls-with-a-real-domain"
         },
@@ -143,6 +153,16 @@
           "depth": 2,
           "text": "Model providers",
           "id": "model-providers"
+        },
+        {
+          "depth": 3,
+          "text": "Sovereign profile (the default for new installs)",
+          "id": "sovereign-profile-the-default-for-new-installs"
+        },
+        {
+          "depth": 3,
+          "text": "Hosted profile",
+          "id": "hosted-profile"
         },
         {
           "depth": 3,
@@ -193,6 +213,11 @@
           "depth": 2,
           "text": "Backups",
           "id": "backups"
+        },
+        {
+          "depth": 3,
+          "text": "Restore",
+          "id": "restore"
         },
         {
           "depth": 2,

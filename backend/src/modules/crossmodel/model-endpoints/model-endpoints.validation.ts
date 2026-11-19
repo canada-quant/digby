@@ -40,6 +40,19 @@ export const endpointModelSchema = z.object({
   // service's validateModels normalizes (trim, trailing-slash strip, http(s)
   // URL-parse) and DROPS garbage instead of rejecting the save.
   imagesUrl: z.string().max(2048).optional(),
+  // 2026-11-16 (owner: "add a video generation model as an option for the
+  // endpoints"): the model serves the OpenAI Videos API — assignable to the
+  // Video generator seat. SHAPE only here (the imageTimeoutMs lesson: without
+  // these members zod STRIPS them on every POST/PATCH and the admin UI's
+  // toggles silently never persist). `animate` = it also turns a reference
+  // still into video; the service drops it unless [video] is on.
+  video: z.boolean().optional(),
+  animate: z.boolean().optional(),
+  videoTimeoutMs: z.number().int().min(1).max(86_400_000).optional(),
+  // Per-model videos-route base-URL override (the image imagesUrl twin — a
+  // tailnet-direct base for the LONG-RUNNING video class). Normalized and
+  // dropped-if-garbage by validateModels, never a save failure.
+  videosUrl: z.string().max(2048).optional(),
   // 2026-09-26 (owner: self-hosted Laya / open-weight Jev): decision-backend flags.
   // `calibrated` — the admin asserts the server's probabilities are calibrated
   // (else a registry decision backend is uncalibrated until a temperature is
@@ -64,7 +77,7 @@ export const endpointModelSchema = z.object({
   maxTools: z.number().int().min(1).max(4096).optional(),
   reasoningEffort: z.enum(['supported', 'unsupported', 'auto']).optional(),
   providerClass: z.enum(['openai', 'anthropic', 'google', 'moonshot', 'deepseek', 'zai', 'dashscope', 'other']).optional(),
-  kind: z.enum(['chat', 'embeddings', 'rerank', 'asr', 'tts', 'image', 'decision']).optional(),
+  kind: z.enum(['chat', 'embeddings', 'rerank', 'asr', 'tts', 'image', 'video', 'decision']).optional(),
   contextWindow: z.number().int().min(256).max(100_000_000).optional(),
   capabilities: z.object({
     detectedAt: z.string().max(64),

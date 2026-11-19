@@ -6,7 +6,7 @@
  * only real if the staged ids actually REACH the backend on a chatless send:
  * guests mount CodeSessionView with chatId null, so their send rides
  * buildPlainStreamUrl's open /crossmodel/stream shapes (GET query, the
- * >1500-char register body, and the register-FAILURE fallback). These pins
+ * >1500-char register body; a register FAILURE now throws — audit 2026-11-10 #2). These pins
  * hold that leg — no `uploadId` param means the guest's file silently
  * evaporates and the visible paperclip would be a lie.
  *
@@ -75,15 +75,18 @@ describe('625773b5 buildPlainStreamUrl — a CHATLESS GUEST send carries uploadI
     expect(body.chatId).toBeUndefined();
   });
 
-  it('register FAILURE: the direct-GET fallback keeps the ids (never a silent text-only send)', async () => {
-    (globalThis as any).fetch = vi.fn(async () => ({ ok: false, status: 500, json: async () => ({}) }));
-    const url = await buildPlainStreamUrl({
+  it('register FAILURE: the send fails (never a truncated text-only fallback); the register body carried the ids', async () => {
+    // Audit 2026-11-10 #2: the >1500-char register failure now throws so the
+    // view can restore the draft, instead of silently sending 1,500 chars.
+    const failing = vi.fn(async (_url: string, _init: RequestInit) => ({ ok: false, status: 500, json: async () => ({}) }));
+    (globalThis as any).fetch = failing;
+    await expect(buildPlainStreamUrl({
       message: 'x'.repeat(1600),
       mode: 'auto',
       webSearch: false,
       uploadIds: ['up-fallback'],
-    });
-    expect(ids(url)).toEqual(['up-fallback']);
+    })).rejects.toThrow(/Could not send this message/);
+    expect(JSON.parse(String(failing.mock.calls[0][1].body)).uploadId).toEqual(['up-fallback']);
   });
 });
 

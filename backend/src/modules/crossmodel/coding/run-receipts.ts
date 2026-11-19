@@ -310,8 +310,8 @@ export const WEB_PROBE_RECEIPT_TOOLS_SET: ReadonlySet<string> = new Set(WEB_PROB
 // aborted). "No search results found. Try a different query."
 // (tool-executor.ts:1114) → ok:true (executed, empty).
 const WEB_PROBE_NOT_EXECUTED_RES: RegExp[] = [
-  /^Tool \S+ failed:/,                                   // thrown catch-all (tool-executor.ts:1748/1751)
-  /^Tool "\S+" exceeded \d+s and was aborted\./,
+  /^(?:\[tool_error code=\w+ retryable=(?:true|false)\] )?Tool \S+ failed:/, // thrown catch-all (tool-executor.ts:1748/1751)
+  /^Tool "\S+" exceeded \d+s and (?:was aborted|its result was discarded)/,
   /^Web tools unavailable\./,                            // agent.ts runTool guard when ctx.toolCache is absent
   /^Web search failed — the search provider answered with an error/,  // tool-executor.ts:1102 SERP provider error
   /^Web search is temporarily unavailable/,              // WEB_DEGRADED_MSG head (tool-executor.ts:46)
@@ -497,7 +497,7 @@ const VERIFY_UNVERIFIED_RE = /^Verify UNVERIFIED/;
 // runTool) resolves with `Tool "<name>" exceeded <N>s and was aborted. …`. A
 // command that merely exits non-zero still EXECUTED — only the abort is not
 // an execution.
-const RUN_COMMAND_ABORT_RE = /^Tool "run_command" exceeded \d+s and was aborted\./;
+const RUN_COMMAND_ABORT_RE = /^Tool "run_command" exceeded \d+s and (?:was aborted|its result was discarded)/;
 // Every NON-success shape tools.ts emits for run_command (2026-09-08 audit —
 // only the uppercase `[command FAILED` banner used to count): the lowercase
 // `[command failed] <detail>` (process vanished mid-wait), the catch-all
@@ -605,8 +605,8 @@ export function extractReceipt(
   // "… takes X OR Y, not both.", the admin-gate "… is restricted to admin
   // users …", the "Ambiguous … id prefix …" resolver refusal).
   const NOT_EXECUTED_RES = [
-    /^Tool \S+ failed:/,
-    /^Tool "\S+" exceeded \d+s and was aborted\./,
+    /^(?:\[tool_error code=\w+ retryable=(?:true|false)\] )?Tool \S+ failed:/,
+    /^Tool "\S+" exceeded \d+s and (?:was aborted|its result was discarded)/,
     /^[a-z_]+ requires /,
     / is restricted to admin users\b/,
     /^Ambiguous \S+ id prefix /,
