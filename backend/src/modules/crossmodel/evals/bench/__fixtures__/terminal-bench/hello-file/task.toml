@@ -1,0 +1,41 @@
+# Offline fixture in the Terminal-Bench 2.x / Harbor task.toml shape (placeholder values).
+schema_version = "1.1"
+artifacts = []
+
+[task]
+name = "example/hello-file"
+description = "Write a greeting file."
+keywords = ["fixture", "files"]
+[[task.authors]]
+name = "Example Author"
+email = "author@example.invalid"
+
+[metadata]
+author_name = "Example Author"
+difficulty = "easy"
+category = "fixture"
+tags = ["fixture"]
+expert_time_estimate_min = 1.0
+
+[verifier]
+timeout_sec = 120.0
+
+[agent]
+timeout_sec = 300.0
+
+[environment]
+build_timeout_sec = 600.0
+docker_image = "example.invalid/bench-fixture:hello-file"
+cpus = 1
+memory_mb = 2048
+storage_mb = 10240
+gpus = 0
+allow_internet = true
+mcp_servers = []
+
+[verifier.env]
+
+[environment.env]
+FIXTURE_MODE = "on"
+
+[solution.env]
