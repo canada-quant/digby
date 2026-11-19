@@ -22,9 +22,16 @@
 import { cn } from '@/lib/utils';
 import { Check, Copy } from 'lucide-react';
 import { memo, useEffect, useState } from 'react';
-import { codeToHtml } from 'shiki';
 import { isMermaidFenceLanguage } from '@/lib/mermaid-fence';
 import { MermaidDiagram } from './mermaid-diagram';
+
+// shiki loads DYNAMICALLY (issue #73, same treatment mermaid got in ticket
+// 3d674f10): a static top-of-file shiki import (codeToHtml) dragged the whole
+// grammar bundle — every TextMate grammar plus the vscode-languageserver /
+// oniguruma engine machinery — into the shared shell chunks, so EVERY page
+// load paid ~2 MB decoded for a highlighter most pages never render. The
+// dynamic import lands shiki in an async chunk fetched only when a code fence
+// actually hydrates. Pinned by markdown-code-block.issue73.test.ts.
 
 const SHIKI_CACHE_MAX = 100;
 const shikiHtmlCache = new Map<string, { code: string; html: string }>();
@@ -104,6 +111,10 @@ export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
     let cancelled = false;
     (async () => {
       try {
+        // Dynamic: shiki (grammars + engine) is fetched only when a fence
+        // actually needs highlighting — issue #73. Until it resolves we render
+        // the plain <pre> below, so streaming code never blanks.
+        const { codeToHtml } = await import('shiki');
         const out = await codeToHtml(code, {
           lang: shikiLang,
           themes: { light: 'github-light', dark: 'github-dark' },
