@@ -235,12 +235,14 @@ jobs:
           - { name: mcp-gateway,     context: mcp-gateway }
           - { name: browser-service, context: browser-service }
           # Digby-built infrastructure (docker/images/*) — replaces the
-          # third-party postgres/redis/caddy/socket-proxy/STT images.
+          # third-party postgres/redis/caddy/socket-proxy/STT images and the
+          # node:20 coding-session sandbox (CODING_RUNNER_IMAGE).
           - { name: postgres,            context: docker/images/postgres }
           - { name: redis,               context: docker/images/redis }
           - { name: caddy,               context: docker/images/caddy }
           - { name: docker-socket-proxy, context: docker/images/docker-socket-proxy }
           - { name: stt,                 context: docker/images/stt }
+          - { name: coding-runner,       context: docker/images/coding-runner }
     steps:
       - uses: actions/checkout@v4
 

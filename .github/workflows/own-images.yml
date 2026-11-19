@@ -1,8 +1,8 @@
 name: Digby-built images
 
 # Builds and smoke-tests the infrastructure images Digby builds itself
-# (docker/images/*: postgres+pgvector, redis, caddy, the Docker socket proxy and
-# the local STT service) on every change to them. The release workflow
+# (docker/images/*: postgres+pgvector, redis, caddy, the Docker socket proxy,
+# the local STT service and the coding-session sandbox) on every change to them. The release workflow
 # (publish-images.yml) publishes the same Dockerfiles; this job is the proof
 # that each one builds and behaves before a release does.
 #
@@ -17,9 +17,15 @@ name: Digby-built images
 #   proxy     including `docker exec` (an HTTP upgrade with a body), stdin, exit
 #             codes and `docker cp` — and networks/volumes/system/swarm are refused
 #   stt       the baked-in models answer POST /v1/audio/transcriptions (200)
+#   coding    a superset of node:20 (every package and PATH command, same Node
+#   runner    major, root default, node uid 1000); a session container created
+#             the harness's way (uid 1001, no network) runs its command shapes:
+#             git glob/grep/commit, setsid + curl readiness, offline npm ci, npx,
+#             yarn, and a native addon built by node-gyp
 #
-# The upstream images named above are pulled ONLY as the "before" side of the
-# upgrade tests; nothing here runs them in the stack.
+# The upstream images named above are pulled ONLY as the "before" (or, for
+# node:20, the comparison) side of these tests; nothing here runs them in the
+# stack.
 
 on:
   pull_request:
@@ -53,6 +59,7 @@ jobs:
           - { name: redis }
           - { name: caddy, args: deploy/selfhost/Caddyfile }
           - { name: docker-socket-proxy }
+          - { name: coding-runner }
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
