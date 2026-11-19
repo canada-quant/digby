@@ -8,6 +8,7 @@ import Image from 'next/image';
 import { Sparkles, ArrowRight, User2, Database, KeyRound, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { authApi } from '@/lib/auth';
+import { BrowserNotificationsSection } from './BrowserNotificationsSection';
 
 /** Matches the backend's register / change-password floor (auth.validation PASSWORD_MIN_LENGTH). */
 export const NEW_PASSWORD_MIN_LENGTH = 8;
@@ -83,6 +84,10 @@ export function ProfileTab({ isChild = false, email }: { isChild?: boolean; emai
 
       {/* Digby Kids: a child's password is set by the parent (Account → Kids). */}
       {!isChild && <ChangePasswordSection email={email} />}
+
+      {/* AGT-1: per-browser opt-in to Web Push. Never for child accounts (the
+          server refuses them too — same rule as mobile push and Telegram). */}
+      {!isChild && <BrowserNotificationsSection />}
     </div>
   );
 }

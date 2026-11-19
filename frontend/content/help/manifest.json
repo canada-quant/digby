@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T11:52:51.788Z",
+  "generatedAt": "2026-11-19T12:04:08.536Z",
   "docs": [
     {
       "slug": "self-host",
@@ -148,6 +148,11 @@
           "depth": 2,
           "text": "TLS with a real domain",
           "id": "tls-with-a-real-domain"
+        },
+        {
+          "depth": 2,
+          "text": "Browser notifications (Web Push)",
+          "id": "browser-notifications-web-push"
         },
         {
           "depth": 2,

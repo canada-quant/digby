@@ -41,6 +41,7 @@ import { parseExpectedAnswerType, credentialLifted, answerLooksLikeCredential, r
 import { detectOwnerCardPayloadGaps } from './owner-card-gaps';
 import { detectSpeclessConsoleAsk, OWNER_CONSOLE_ASK_DETECT_DISABLED_ENV } from './console-ask';
 import { ownerDirectiveFanoutDisabled, ownerProvenanceStrictDisabled, ownerDismissRailsDisabled, ownerQuestionPayloadClassDisabled, ownerQuestionTriageEarlyReleaseDisabled } from './owner-authority-switches';
+import { notifyWebPushLazy } from '../push/web-push-notify';
 export { detectOwnerCardPayloadGaps };
 
 type Prisma = typeof import('../../../config/database').default;
@@ -2798,7 +2799,7 @@ async function flagOwnerQuestionCore(input: FlagOwnerQuestionInput, trace: Owner
     // inbox/badge are pull-only and the owner asked for a notification. Fire-
     // and-forget: a push failure must never block or fail the flag itself.
     void notifyOwnerOfNewFlag({
-      userId: input.userId, question, options: options ?? undefined, questionId: row.id,
+      userId: input.userId, chatId: input.chatId, question, options: options ?? undefined, questionId: row.id,
       idleUsdPerDay: idleUsdPerDay ?? undefined,
       defaultAfterDays: defaultAfterDays ?? undefined,
       defaultOption: defaultOption ?? undefined,
@@ -2817,6 +2818,8 @@ async function flagOwnerQuestionCore(input: FlagOwnerQuestionInput, trace: Owner
  */
 async function notifyOwnerOfNewFlag(input: {
   userId: string;
+  /** AGT-1: the filing chat — the browser notification opens it. */
+  chatId?: string;
   question: string;
   options?: OwnerQuestionOption[];
   questionId?: string;
@@ -2832,6 +2835,11 @@ async function notifyOwnerOfNewFlag(input: {
    *  content — the exact round-trip this ticket ends). */
   consoleAction?: boolean;
 }): Promise<void> {
+  // AGT-1 browser push — the same delivery moment as the DM below (so
+  // supervisor triage and the 12 h digest batching apply to it too), but
+  // independent of Telegram being set up. Kind + chat id only: the question
+  // text never leaves for a third-party push relay.
+  notifyWebPushLazy(input.userId, { kind: 'question', chatId: input.chatId ?? null });
   try {
     const { isConfigured, sendMessage } = await import('../telegram/telegram.service');
     if (!isConfigured()) return;
@@ -3304,7 +3312,7 @@ export async function surfaceTriagedOwnerQuestions(opts?: { now?: Date }): Promi
       // 12 h digest queue (a batched card is the same delay under another name).
       const engagedOptions = parseStoredOptions((row as any).options);
       await notifyOwnerOfNewFlag({
-        userId: row.userId, question: row.question, options: engagedOptions.length ? engagedOptions : undefined, questionId: row.id,
+        userId: row.userId, chatId: row.chatId, question: row.question, options: engagedOptions.length ? engagedOptions : undefined, questionId: row.id,
         idleUsdPerDay: (row as any).idleUsdPerDay ?? undefined,
         defaultAfterDays: (row as any).defaultAfterDays ?? undefined,
         defaultOption: (row as any).defaultOption ?? undefined,
@@ -3352,7 +3360,7 @@ export async function surfaceTriagedOwnerQuestions(opts?: { now?: Date }): Promi
       } catch { /* fall through to the immediate DM */ }
       const options = parseStoredOptions((row as any).options);
       await notifyOwnerOfNewFlag({
-        userId: row.userId, question: row.question, options: options.length ? options : undefined, questionId: row.id,
+        userId: row.userId, chatId: row.chatId, question: row.question, options: options.length ? options : undefined, questionId: row.id,
         idleUsdPerDay: (row as any).idleUsdPerDay ?? undefined,
         defaultAfterDays: (row as any).defaultAfterDays ?? undefined,
         defaultOption: (row as any).defaultOption ?? undefined,

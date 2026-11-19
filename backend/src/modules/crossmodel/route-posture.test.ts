@@ -166,6 +166,18 @@ jest.mock('./push/push.service', () => ({
   unregisterPushToken: jest.fn().mockResolvedValue(undefined),
   pushTransportsConfigured: jest.fn(() => ({ expo: true, apns: false, fcm: false })),
 }));
+// Browser Web Push (AGT-1): the /push/web/* routes share the push router —
+// real routes + middleware, stubbed service layer.
+jest.mock('./push/web-push.service', () => ({
+  __esModule: true,
+  getWebPushConfig: jest.fn().mockResolvedValue({ available: true, publicKey: 'stub', sovereign: false }),
+  listWebPushSubscriptions: jest.fn().mockResolvedValue([]),
+  saveWebPushSubscription: jest.fn().mockResolvedValue({ id: 'wp-stub' }),
+  removeWebPushSubscriptionByEndpoint: jest.fn().mockResolvedValue(true),
+  removeWebPushSubscriptionById: jest.fn().mockResolvedValue(true),
+  notifyWebPush: jest.fn().mockResolvedValue({ sent: 0, pruned: 0, failed: 0 }),
+  validateSubscriptionInput: jest.fn(() => ({ ok: true })),
+}));
 
 // Content reports (M2-prep): same pattern — real routes/middleware, stubbed
 // service (the DB layer is not under posture test).
@@ -696,6 +708,38 @@ describe('mobile push registration — posture (M1, roadmap §3.2 item 2)', () =
       body: JSON.stringify({ token: 'a'.repeat(40), provider: 'expo', platform: 'ios' }),
     });
     // Reached the handler (mocked DB layer) — NOT a guard 401.
+    expect(res.status).toBe(200);
+  });
+});
+
+describe('browser Web Push — posture (AGT-1)', () => {
+  // /push/web/* live on the same authed push router: behind the single guard,
+  // rejectChild (Digby Kids never push). Ownership is pinned in
+  // push/web-push.routes.test.ts.
+  it.each([
+    ['GET', '/push/web/config'],
+    ['GET', '/push/web/subscriptions'],
+    ['POST', '/push/web/subscriptions'],
+    ['POST', '/push/web/subscriptions/remove'],
+    ['DELETE', '/push/web/subscriptions/some-id'],
+    ['POST', '/push/web/test'],
+  ])('401s a no-token %s %s', async (method, p) => {
+    const res = await fetch(`${base}/api/crossmodel${p}`, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      ...(method === 'GET' ? {} : { body: '{}' }),
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it('403s a child token on GET /push/web/config (rejectChild)', async () => {
+    const res = await fetch(`${base}/api/crossmodel/push/web/config`, { headers: { authorization: 'Bearer child-token' } });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+  });
+
+  it('routes an authenticated GET /push/web/config through to the handler', async () => {
+    const res = await fetch(`${base}/api/crossmodel/push/web/config`, { headers: { ...bearer } });
     expect(res.status).toBe(200);
   });
 });

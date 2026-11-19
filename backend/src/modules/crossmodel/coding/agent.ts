@@ -99,6 +99,7 @@ import { newApprovalId, awaitApproval } from './approval-registry';
 import { newQuestionId, awaitAnswer, QUESTION_TIMEOUT_MS } from './question-registry';
 import { stableStringify } from './pending-durable';
 import { publishConfirmPending, clearConfirmPending } from '../confirm-pending';
+import { notifyWebPushLazy } from '../push/web-push-notify';
 import {
   getUserCodingMemory, getProjectMemory, getSessionMemory, formatCodingMemoryBlock,
 } from './coding-memory.service';
@@ -2862,6 +2863,9 @@ async function agentLoop(
           question: approvalPrompt,
           options: ['allow', 'always', 'deny'], tool, ts: Date.now(),
         });
+        // AGT-1 browser push: the approval is waiting on this person. Kind +
+        // chat id only (never the tool or its args); fire-and-forget, never throws.
+        notifyWebPushLazy(input.userId, { kind: 'approval', chatId: confirmChatId });
       }
       // attentionSummary → the fleet supervisor's attention_needed hook event.
       // Phase 4 seed: tool + stable args — an identical re-ask after a restart
@@ -2903,6 +2907,9 @@ async function agentLoop(
         void publishConfirmPending(confirmChatId, {
           kind: 'question', id: questionId, question, options: options || [], ts: Date.now(), expiresAt,
         });
+        // AGT-1 browser push: Digby is asking this person something. Kind +
+        // chat id only (never the question text); fire-and-forget, never throws.
+        notifyWebPushLazy(input.userId, { kind: 'question', chatId: confirmChatId });
       }
       // The question doubles as the fleet supervisor's attention_needed summary.
       // Phase 4 seed: question text + options (see awaitAnswer).

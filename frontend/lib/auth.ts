@@ -1,4 +1,5 @@
 import apiClient from './api-client';
+import { forgetBrowserPushLocally } from './web-push';
 
 export interface User {
   id: string;
@@ -55,6 +56,8 @@ export const authApi = {
   },
 
   async logout() {
+    // AGT-1: drop this browser's push subscription with the session (local only).
+    void forgetBrowserPushLocally();
     await apiClient.post('/auth/logout');
     localStorage.removeItem('accessToken');
   },
