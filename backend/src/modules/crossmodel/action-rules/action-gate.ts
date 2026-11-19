@@ -42,6 +42,9 @@ import {
   CONNECTOR_WRITE_TOOL_NAMES,
   connectorWriteToolsDisabled,
   HUMAN_TURN_CONNECTOR_WRITES,
+  MICROSOFT_WRITE_TOOL_NAMES,
+  HUMAN_TURN_MICROSOFT_WRITES,
+  microsoftGraphToolsEnabled,
 } from '../coding/integration-tool-schema';
 
 /** The slice of ToolContext the rules read. */
@@ -251,6 +254,26 @@ export function summarizeRuleGovernedCall(tool: string, args: any): string {
       const who = Array.isArray(a.attendees) && a.attendees.length ? ` with ${a.attendees.map(S).join(', ')}` : '';
       return `Create calendar event "${clip(S(a.summary), 160)}" ${S(a.start)} → ${S(a.end)}${who}`;
     }
+    // AGT-3 Microsoft 365 writes
+    case 'outlook_send_mail':
+    case 'outlook_create_draft': {
+      const extra = [a.cc ? `cc ${S(a.cc)}` : '', a.bcc ? `bcc ${S(a.bcc)}` : ''].filter(Boolean).join(', ');
+      return `${tool === 'outlook_create_draft' ? 'Save an Outlook draft' : 'Send email from Outlook'}${a.to ? ` to ${S(a.to)}` : ''}${extra ? ` (${extra})` : ''} — "${clip(S(a.subject), 160)}": ${clip(S(a.body), 600)}`;
+    }
+    case 'outlook_reply':
+      return `Reply${a.replyAll === true ? ' to all' : ''} in Outlook to message ${S(a.messageId)}: ${clip(S(a.body), 600)}`;
+    case 'outlook_create_event':
+    case 'outlook_update_event': {
+      const who = Array.isArray(a.attendees) && a.attendees.length ? ` with ${a.attendees.map(S).join(', ')}` : '';
+      const time = a.start || a.end ? ` ${S(a.start)} → ${S(a.end)}` : '';
+      return `${tool === 'outlook_update_event' ? `Change Outlook event ${S(a.eventId)}` : 'Create Outlook event'}${a.subject ? ` "${clip(S(a.subject), 160)}"` : ''}${time}${who}`;
+    }
+    case 'teams_post_channel_message':
+      return `Post to Teams channel ${S(a.channelId)}${a.replyToMessageId ? ' (in a thread)' : ''}: ${clip(S(a.text), 600)}`;
+    case 'teams_send_chat_message':
+      return `Send in Teams chat ${S(a.chatId)}: ${clip(S(a.text), 600)}`;
+    case 'onedrive_upload_file':
+      return `Upload "${clip(S(a.name), 160)}" to OneDrive${a.folderPath ? ` /${S(a.folderPath)}` : ''} (${S(a.content).length} chars)`;
     default: {
       const { confirmationId: _c, ...rest } = a;
       return `Run ${tool}: ${clip(JSON.stringify(rest), 600)}`;
@@ -388,6 +411,38 @@ export function buildHandoffEnvelope(tool: string, args: any, evaluation: Pick<R
     draft = { to: S(a.to), text: S(a.text) };
     links.sms = `sms:${encodeURIComponent(S(a.to))}?body=${encodeURIComponent(S(a.text))}`;
     where = 'Send it yourself: the link opens Messages with the text filled in.';
+  } else if (tool === 'outlook_send_mail' || tool === 'outlook_create_draft') {
+    // AGT-3: an Outlook compose deep link (Microsoft 365 web) plus the mailto fallback.
+    const body = S(a.body);
+    const short = body.slice(0, MAILTO_BODY_MAX);
+    draft = { to: S(a.to), ...(a.cc ? { cc: S(a.cc) } : {}), ...(a.bcc ? { bcc: S(a.bcc) } : {}), subject: S(a.subject), body };
+    const to = S(a.to).split(/[,;\s]+/).filter(Boolean);
+    links.outlook = `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(to.join(','))}`
+      + (a.cc ? `&cc=${encodeURIComponent(S(a.cc))}` : '')
+      + (a.bcc ? `&bcc=${encodeURIComponent(S(a.bcc))}` : '')
+      + `&subject=${encodeURIComponent(S(a.subject))}&body=${encodeURIComponent(short)}`;
+    links.mailto = `mailto:${to.map(encodeURIComponent).join(',')}?subject=${encodeURIComponent(S(a.subject))}&body=${encodeURIComponent(short)}`;
+    where = body.length > MAILTO_BODY_MAX
+      ? `Send it yourself: the Outlook link opens a pre-filled message (work or school account; the mailto link opens your mail app) with the first ${MAILTO_BODY_MAX} characters — paste the full body from the draft.`
+      : 'Send it yourself: the Outlook link opens a pre-filled message in Outlook on the web (work or school account); the mailto link opens your mail app.';
+  } else if (tool === 'outlook_reply') {
+    draft = { messageId: S(a.messageId), ...(a.replyAll === true ? { replyAll: true } : {}), body: S(a.body) };
+    where = 'Reply yourself: open the message in Outlook and paste the reply below.';
+  } else if (tool === 'outlook_create_event' || tool === 'outlook_update_event') {
+    const attendees = Array.isArray(a.attendees) ? a.attendees.map(S).filter(Boolean) : [];
+    if (a.start && a.end && tool === 'outlook_create_event') {
+      links.calendar = `https://outlook.office.com/calendar/0/deeplink/compose?subject=${encodeURIComponent(S(a.subject))}`
+        + `&startdt=${encodeURIComponent(S(a.start))}&enddt=${encodeURIComponent(S(a.end))}`
+        + (a.body ? `&body=${encodeURIComponent(S(a.body).slice(0, MAILTO_BODY_MAX))}` : '')
+        + (a.location ? `&location=${encodeURIComponent(S(a.location))}` : '')
+        + (attendees.length ? `&to=${encodeURIComponent(attendees.join(','))}` : '');
+    }
+    where = tool === 'outlook_create_event'
+      ? 'Add the event yourself (the link opens a pre-filled Outlook calendar event, work or school account).'
+      : 'Change the event yourself in Outlook with these details.';
+  } else if (tool === 'teams_post_channel_message' || tool === 'teams_send_chat_message') {
+    draft = { ...(tool === 'teams_post_channel_message' ? { teamId: S(a.teamId), channelId: S(a.channelId), ...(a.replyToMessageId ? { replyToMessageId: S(a.replyToMessageId) } : {}) } : { chatId: S(a.chatId) }), text: S(a.text) };
+    where = `Send it yourself in Microsoft Teams${tool === 'teams_post_channel_message' ? ' (that channel)' : ' (that chat)'} — copy the text below.`;
   } else if (tool === 'calendar_create_event') {
     const dates = gcalDates(S(a.start), S(a.end));
     if (dates) {
@@ -418,6 +473,7 @@ export function buildHandoffEnvelope(tool: string, args: any, evaluation: Pick<R
 
 const GOOGLE_WRITES = new Set(GOOGLE_WRITE_TOOL_NAMES);
 const CONNECTOR_WRITES = new Set(CONNECTOR_WRITE_TOOL_NAMES);
+const MICROSOFT_WRITES = new Set(MICROSOFT_WRITE_TOOL_NAMES);
 
 /**
  * TODAY's decision for an integration write in this run: 'deny' when the
@@ -429,6 +485,9 @@ export function integrationBuiltin(ctx: Pick<RuleGateContext, 'userTurnAt'>, too
   if (GOOGLE_WRITES.has(tool) && googleWriteToolsDisabled()) return 'deny';
   if (CONNECTOR_WRITES.has(tool) && connectorWriteToolsDisabled()) return 'deny';
   if ((tool === 'gmail_send_email' || HUMAN_TURN_CONNECTOR_WRITES.has(tool)) && !ctx.userTurnAt) return 'deny';
+  // AGT-3: Microsoft 365 — off unless configured; sends/posts need a human turn (the executor refuses both).
+  if (MICROSOFT_WRITES.has(tool) && !microsoftGraphToolsEnabled()) return 'deny';
+  if (HUMAN_TURN_MICROSOFT_WRITES.has(tool) && !ctx.userTurnAt) return 'deny';
   return 'allow';
 }
 

@@ -135,6 +135,7 @@ export type ToolGroupId =
   | 'connector_plaid'
   | 'connector_imessage'
   | 'connector_discord'
+  | 'connector_microsoft'
   | 'connector_mcp'
   | 'skills'
   | 'plugins'
@@ -142,7 +143,7 @@ export type ToolGroupId =
 
 export const TOOL_GROUP_IDS: readonly ToolGroupId[] = [
   'core', 'account', 'triage', 'supervisor', 'platform_reads', 'platform_actions',
-  'connector_google', 'connector_github', 'connector_slack', 'connector_asana', 'connector_x', 'connector_xero', 'connector_plaid', 'connector_imessage', 'connector_discord', 'connector_mcp',
+  'connector_google', 'connector_github', 'connector_slack', 'connector_asana', 'connector_x', 'connector_xero', 'connector_plaid', 'connector_imessage', 'connector_discord', 'connector_microsoft', 'connector_mcp',
   'skills', 'plugins', 'lsp',
 ];
 
@@ -162,6 +163,8 @@ export const TOOL_GROUP_DESCRIPTIONS: Readonly<Record<ToolGroupId, string>> = Ob
   connector_plaid: 'Plaid banking: linked accounts, balances, transactions.',
   connector_imessage: 'iMessage / SMS + Apple Calendar via the paired Mac: list chats, read messages, send, list Calendar.app events.',
   connector_discord: 'Discord: list guilds and channels, read channel messages, send messages, read DMs.',
+  // AGT-3: offered only when the instance sets MS_GRAPH_CLIENT_ID (integration-tool-schema.ts).
+  connector_microsoft: 'Microsoft 365: Outlook mail search/read/send/reply/draft, Outlook calendar list/create/update, Teams teams/channels/chats read + post, OneDrive and SharePoint search/read/upload.',
   connector_mcp: 'The user\'s OWN MCP servers (Account → Integrations → MCP servers): every tool named mcp_<server>_<tool> — services Digby has no built-in connector for.',
   // ENG-6: SKILL.md skills ride this group (skills/run-skills.ts) — present only on a run that carries skills.
   skills: 'Skills: load_skill loads the full instructions of a skill listed under "Skills" in your instructions (repository or the owner\'s own); read_skill_file reads a file inside a repository skill\'s folder.',
@@ -230,6 +233,7 @@ const CONNECTOR_PREFIX_GROUPS: ReadonlyArray<[RegExp, ToolGroupId]> = [
   [/^plaid_/, 'connector_plaid'],
   [/^(?:imessage|mac_calendar)_/, 'connector_imessage'],
   [/^discord_/, 'connector_discord'],
+  [/^(?:outlook|teams|onedrive|sharepoint)_/, 'connector_microsoft'],
   // User-added MCP servers (ticket e294f9a4): mcp_<slug>_<tool> — never core, so a
   // user with many servers never crowds the always-on core.
   [/^mcp_[a-z0-9]{1,12}_/, 'connector_mcp'],
@@ -270,6 +274,7 @@ const HINT_RULES: ReadonlyArray<[ToolGroupId, RegExp]> = [
   ['connector_plaid', /\bplaid\b|\bbank (?:accounts?|balances?|transactions?)\b/i],
   ['connector_imessage', /\bimessage\b|\bsms\b|\btext (?:me|message)\b|\bapple calendar\b|\bmac calendar\b|\bcalendar\.app\b/i],
   ['connector_discord', /\bdiscord\b|\bguilds?\b|\bDMs?\b/i],
+  ['connector_microsoft', /\boutlook\b|\bmicrosoft 365\b|\boffice 365\b|\bm365\b|\b(?:ms|microsoft) teams\b|\bteams (?:chats?|channels?|messages?)\b|\bonedrive\b|\bsharepoint\b/i],
   ['connector_mcp', /\bmcp\b|\bmcp servers?\b/i],
   ['account', /\bremember\b|\bmemor(?:y|ies)\b|\bfeeds?\b|\bcanvas\b|\bknowledge base\b|\btelegram\b|\bnotify me\b|\bshare link\b|\bemail me\b/i],
   ['triage', /\[TICKET (?:BATCH )?DISPATCH|\bfeedback tickets?\b|\btriage_ticket\b|\blist_feedback\b|\bupdate_feedback\b/i],

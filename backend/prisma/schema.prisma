@@ -93,6 +93,8 @@ model User {
   feedbacks            MessageFeedback[]
   featureRequests      UserFeatureRequest[]
   googleOAuth          GoogleOAuthToken[]
+  /// AGT-3: the user's Microsoft 365 connection (one per user in this version).
+  microsoftOAuth       MicrosoftOAuthToken?
   driveWatches         DriveWatch[]
   /// Phase 3 Enterprise SSO (todo 3ad2b010): one link per (user, IdP).
   federatedIdentities  FederatedIdentity[]
@@ -2013,6 +2015,33 @@ model GoogleOAuthToken {
   @@unique([userId, label])
   @@index([userId])
   @@map("google_oauth_tokens")
+}
+
+/// AGT-3 — the user's Microsoft 365 connection (Microsoft identity platform
+/// v2.0, authorization code + PKCE; Graph v1.0). Mirrors GoogleOAuthToken:
+/// tokens AES-256-GCM encrypted with google/crypto.ts (GOOGLE_TOKEN_ENCRYPTION_KEY,
+/// the key Xero and Plaid share). ONE connection per user in this version
+/// (unique userId). Microsoft rotates refresh tokens — every refresh rewrites
+/// refreshToken. `scopes` holds the GRANTED delegated scopes, normalized
+/// lower-case without the resource prefix. `disabledFeatures` is the user's own
+/// per-feature off switch (mail | calendar | teams | files) — tools for a
+/// feature listed here refuse without calling Graph.
+model MicrosoftOAuthToken {
+  id               String   @id @default(cuid())
+  userId           String   @unique
+  accessToken      String   @db.Text // AES-256-GCM encrypted
+  refreshToken     String   @db.Text // AES-256-GCM encrypted
+  expiresAt        DateTime
+  scopes           String[]
+  email            String? // mail or userPrincipalName (display only)
+  displayName      String?
+  disabledFeatures String[] @default([])
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("microsoft_oauth_tokens")
 }
 
 /// Server-side Google Drive watch (owner-confirmed cf_822011a4): a lane registers

@@ -74,6 +74,9 @@
       "name": "message-actions"
     },
     {
+      "name": "microsoft"
+    },
+    {
       "name": "model-endpoints"
     },
     {
@@ -1755,6 +1758,120 @@
           }
         },
         "description": "delegates the verify + pull + wake decision to the service. Responds 200\neven on internal errors so Google does not retry a poisoned ping forever."
+      }
+    },
+    "/api/crossmodel/microsoft/auth": {
+      "get": {
+        "summary": "[authenticated via ?token=] Start the Microsoft identity platform consent",
+        "tags": [
+          "microsoft"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "(authorization code + PKCE). optionalAuthenticate because the browser follows\nthis as a redirect; the handler 401s when no user resolved.\nChild sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/microsoft/callback": {
+      "get": {
+        "summary": "[public — called by the Microsoft identity platform] Exchange the code, store encrypted tokens.",
+        "tags": [
+          "microsoft"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/crossmodel/microsoft/status": {
+      "get": {
+        "summary": "[authenticated] Connection state, granted scopes and per-feature toggles.",
+        "tags": [
+          "microsoft"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/microsoft/features": {
+      "patch": {
+        "summary": "[authenticated] Turn one feature group (mail | calendar | teams | files) on or off.",
+        "tags": [
+          "microsoft"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/microsoft/disconnect": {
+      "delete": {
+        "summary": "[authenticated] Delete the stored Microsoft 365 connection.",
+        "tags": [
+          "microsoft"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
     "/api/crossmodel/github/auth": {

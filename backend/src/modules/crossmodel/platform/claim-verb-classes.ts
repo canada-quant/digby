@@ -22,9 +22,9 @@ export const CLAIM_VERB_TOOL_CLASSES: Readonly<Record<string, readonly string[]>
   // filed → file_feedback / triage_ticket
   filed: ['file_feedback', 'triage_ticket'],
   // sent → send_chat_message / notify_user (+ the wider send-class tools)
-  sent: ['send_chat_message', 'notify_user', 'send_to_instance', 'imessage_send', 'slack_post_message', 'discord_send_message', 'discord_send_dm', 'x_post', 'gmail_send_email', 'send_email_as_digby', 'stage_upload'],
+  sent: ['send_chat_message', 'notify_user', 'send_to_instance', 'imessage_send', 'slack_post_message', 'discord_send_message', 'discord_send_dm', 'x_post', 'gmail_send_email', 'send_email_as_digby', 'stage_upload', 'outlook_send_mail', 'outlook_reply', 'teams_post_channel_message', 'teams_send_chat_message'],
   // messaged / pinged / notified / steered / relayed / dispatched → the send class
-  messaged: ['send_chat_message', 'notify_user', 'send_to_instance', 'imessage_send', 'slack_post_message', 'discord_send_message', 'discord_send_dm', 'x_post', 'gmail_send_email', 'send_email_as_digby'],
+  messaged: ['send_chat_message', 'notify_user', 'send_to_instance', 'imessage_send', 'slack_post_message', 'discord_send_message', 'discord_send_dm', 'x_post', 'gmail_send_email', 'send_email_as_digby', 'outlook_send_mail', 'outlook_reply', 'teams_post_channel_message', 'teams_send_chat_message'],
   pinged: ['send_chat_message', 'notify_user', 'send_to_instance'],
   notified: ['notify_user', 'send_chat_message'],
   steered: ['send_chat_message', 'send_to_instance'],

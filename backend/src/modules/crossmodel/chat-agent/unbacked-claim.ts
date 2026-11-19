@@ -1248,6 +1248,8 @@ export const SEND_CLAIM_TOOLS: ReadonlySet<string> = new Set([
   'send_chat_message', 'send_to_instance', 'dispatch_platform_task', 'notify_user', 'send_email_as_digby', 'gmail_send_email',
   'start_coding_session', 'imessage_send', 'slack_post_message', 'discord_send_message', 'discord_send_dm', 'x_post',
   'stage_upload', 'delegate', 'delegate_parallel', 'flag_owner_question', 'file_feedback',
+  // AGT-3 Microsoft 365 sends (same {ok, tool, ids} envelope as gmail_send_email)
+  'outlook_send_mail', 'outlook_reply', 'teams_post_channel_message', 'teams_send_chat_message',
 ]);
 /** A tool name that only READS (backs a read claim, never a change claim). */
 const READ_TOOL_RE = /^(?:get|list|search|read|resolve|fetch|find|lookup|describe|view|show|query|inspect|check|probe|count|preview|topology|memory_rebuild|test_model)_|_(?:get|list|status|search|read)$|^(?:search_memory|search_engine|scrape_as_markdown|scrape_as_html|scrape_batch|web_pipe|youtube_pipe|wait_for_chat|load_tools|list_tool_groups)$/;

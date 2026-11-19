@@ -115,6 +115,7 @@ export const STATUS = {
   // ── Connected-app look-ups before the run (integration-context.ts; keyed by the progress `stage`) ──
   integration: {
     google: 'Checking your Google Workspace…',
+    microsoft: 'Checking your Microsoft 365…',
     xero: 'Checking your Xero books…',
     slack: 'Checking your Slack…',
     asana: 'Checking your Asana tasks…',

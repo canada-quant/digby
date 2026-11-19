@@ -74,6 +74,7 @@ import { LoadErrorState } from '@/components/ui/load-error-state';
 import PlaidLinkButton from './PlaidLinkButton';
 import IMessageCard from './IMessageCard';
 import McpServersSection from './McpServersSection';
+import MicrosoftCard from './MicrosoftCard';
 
 // ── Google icon (inline SVG — no external image dep) ─────────────────────────
 function GoogleIcon({ className }: { className?: string }) {
@@ -1373,6 +1374,13 @@ export function IntegrationsTab() {
           </div>
         )}
       </div>
+
+      {/* ── Microsoft 365 section (AGT-3): Outlook mail + calendar, Teams, OneDrive, SharePoint.
+          Owns its own status fetch, toggles and ?microsoft= redirect toasts (MicrosoftCard.tsx). ── */}
+      <MicrosoftCard
+        selfHosted={!!setup?.instance.selfHosted}
+        notice={gate('microsoft') && <NotSetUpNotice feature={gate('microsoft')!} label="Microsoft 365" admin={!!setup?.viewer.admin} />}
+      />
 
       {/* ── GitHub section (multi-account: any number of OAuth + PAT connections) ── */}
       <Separator />

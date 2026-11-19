@@ -20,6 +20,14 @@ const envSchema = z.object({
   GOOGLE_TOKEN_ENCRYPTION_KEY:  z.string().optional(), // 32-byte hex (64 chars)
   GOOGLE_MCP_API_KEY:           z.string().optional(),
   GOOGLE_MCP_URL:               z.string().optional(), // default: http://google-mcp-prod:8000/mcp
+  // Microsoft 365 / Graph (AGT-3) — optional; the integration is OFF unless MS_GRAPH_CLIENT_ID is set.
+  // Tokens are encrypted with GOOGLE_TOKEN_ENCRYPTION_KEY (google/crypto.ts, like Xero and Plaid).
+  MS_GRAPH_CLIENT_ID:           z.string().optional(),
+  MS_GRAPH_CLIENT_SECRET:       z.string().optional(), // unset = public client (PKCE only)
+  MS_GRAPH_TENANT:              z.string().optional(), // default: common
+  MS_GRAPH_REDIRECT_URI:        z.string().optional(),
+  MS_GRAPH_FEATURES:            z.string().optional(), // comma list: mail,calendar,teams,files (default all)
+  MS_GRAPH_EXTRA_SCOPES:        z.string().optional(), // admin-consented extras, e.g. ChannelMessage.Read.All
   // GitHub OAuth & MCP (optional — features are disabled if not set)
   GITHUB_OAUTH_CLIENT_ID:       z.string().optional(),
   GITHUB_OAUTH_CLIENT_SECRET:   z.string().optional(),
@@ -54,6 +62,7 @@ const parseEnv = () => {
       parsed.GOOGLE_OAUTH_CLIENT_ID && 'GOOGLE_OAUTH_CLIENT_ID',
       process.env.XERO_CLIENT_ID && 'XERO_CLIENT_ID',
       process.env.PLAID_CLIENT_ID && 'PLAID_CLIENT_ID',
+      parsed.MS_GRAPH_CLIENT_ID && 'MS_GRAPH_CLIENT_ID',
     ].filter((x): x is string => !!x);
     if (tokenKeyUsers.length > 0) {
       if (!parsed.GOOGLE_TOKEN_ENCRYPTION_KEY) {

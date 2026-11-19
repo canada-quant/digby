@@ -27,11 +27,11 @@ Pick Default again to remove your rule.
 
 | Category | Default |
 | --- | --- |
-| Sending email | Sends when you ask in chat. Scheduled runs never send from your Gmail; they draft instead. |
-| Direct messages (iMessage, Slack DMs, Discord DMs) | Sends when you ask in chat. Scheduled runs never send. |
-| Posting to channels and public feeds (Slack channels, Discord channels, X) | Posts when you ask in chat, after a content check. Scheduled runs never post. |
-| Calendar changes | Creates the event when you ask, and in scheduled runs. |
-| Documents and files | Writes when you ask, and in scheduled runs. |
+| Sending email (Gmail, Outlook, Digby's own address) | Sends when you ask in chat. Scheduled runs never send from your Gmail or Outlook; they draft instead. |
+| Direct messages (iMessage, Slack DMs, Discord DMs, Teams chats) | Sends when you ask in chat. Scheduled runs never send. |
+| Posting to channels and public feeds (Slack channels, Discord channels, Teams channels, X) | Posts when you ask in chat, after a content check. Scheduled runs never post. |
+| Calendar changes (Google Calendar, Outlook) | Creates or changes the event when you ask, and in scheduled runs. |
+| Documents and files (Google files, Gmail and Outlook drafts, OneDrive uploads) | Writes when you ask, and in scheduled runs. |
 | Tasks (Asana) | Creates or updates the task when you ask, and in scheduled runs. |
 | Messages to your other chats | Asks with a confirm card, except a chat's own sessions and chats you granted autonomy. |
 | Schedules | Runs at once for this chat when you ask; anything else asks. |

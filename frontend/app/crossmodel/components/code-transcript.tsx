@@ -265,6 +265,7 @@ export function toolIcon(name: string) {
   if (name === 'read_process_output' || name === 'list_processes') return Activity;
   if (name.startsWith('github_')) return Github;
   if (name === 'gmail_search' || name === 'drive_search' || name === 'slack_search' || name === 'asana_search') return Search;
+  if (name === 'outlook_search_mail' || name === 'onedrive_search_files' || name === 'sharepoint_search_files') return Search;
   return Wrench;
 }
 
@@ -296,6 +297,37 @@ function lspSummary(name: string, args: any): string {
   if (name === 'lsp_diagnostics') return `Checked for type errors · ${where || 'files edited this run'}`;
   const to = typeof args?.newName === 'string' && args.newName.trim() ? ` to ${args.newName.trim().slice(0, 60)}` : '';
   return `Renamed a symbol${to}${at}`;
+}
+
+/** Microsoft 365 tools (AGT-3) in plain English; null for any other tool. */
+const MICROSOFT_TOOL_LABELS: Record<string, string> = {
+  outlook_search_mail: 'Searched Outlook',
+  outlook_read_mail: 'Read an Outlook email',
+  outlook_list_events: 'Checked the Outlook calendar',
+  outlook_get_event: 'Read an Outlook event',
+  outlook_send_mail: 'Sent an email from Outlook',
+  outlook_reply: 'Replied in Outlook',
+  outlook_create_draft: 'Saved an Outlook draft',
+  outlook_create_event: 'Created an Outlook event',
+  outlook_update_event: 'Updated an Outlook event',
+  teams_list_teams: 'Listed Teams teams',
+  teams_list_channels: 'Listed Teams channels',
+  teams_channel_messages: 'Read a Teams channel',
+  teams_list_chats: 'Listed Teams chats',
+  teams_chat_messages: 'Read a Teams chat',
+  teams_post_channel_message: 'Posted to a Teams channel',
+  teams_send_chat_message: 'Sent a Teams message',
+  onedrive_search_files: 'Searched OneDrive',
+  onedrive_read_file: 'Read a OneDrive file',
+  onedrive_upload_file: 'Uploaded to OneDrive',
+  sharepoint_search_files: 'Searched SharePoint',
+  sharepoint_read_file: 'Read a SharePoint file',
+};
+export function microsoftToolSummary(name: string, args: any): string | null {
+  const label = MICROSOFT_TOOL_LABELS[name];
+  if (!label) return null;
+  const detail = args?.query ?? args?.subject ?? args?.to ?? args?.name ?? args?.path;
+  return detail ? `${label} · ${String(detail).slice(0, 50)}` : label;
 }
 
 /** Plain-English one-liner for a tool call (owner directive 2026-07-24) —
@@ -340,6 +372,8 @@ export function toolSummary(name: string, args: any): string {
   if (name === 'slack_search') return `Searched Slack${args?.query ? ` · ${String(args.query).slice(0, 50)}` : ''}`;
   if (name === 'asana_search') return `Searched Asana${args?.query ? ` · ${String(args.query).slice(0, 50)}` : ''}`;
   if (name.startsWith('github_')) return `GitHub · ${name.slice(7).replace(/_/g, ' ')}`;
+  const ms = microsoftToolSummary(name, args);
+  if (ms) return ms;
   // Fallback for anything unmapped: humanize (underscores → spaces), keep detail.
   const human = name.replace(/_/g, ' ');
   if (!args) return human;

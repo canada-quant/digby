@@ -34,6 +34,7 @@ import { shouldPushRunFinished } from './run-finished-push';
 import { finishRunAgreementMeta, FINISH_RUN_AGREEMENT_METRIC } from '../coding/finish-run';
 import { toolLaneHintFromPlan } from '../coding/tool-diet';
 import { githubFileReadToolDisabled } from '../coding/integration-tool-schema';
+import { microsoftGraphToolsEnabled } from '../coding/integration-tool-schema'; // AGT-3: the Microsoft 365 line in userAppsBlock
 import { dispatchOnlyTurnTools } from './dispatch-turn';
 import { bindTelemetryRunSession, bindTracePrivacy, chatRunTelemetryIdDisabled, currentTelemetryRunId, runWithTelemetryRun } from '../../../utils/run-telemetry-context';
 import { traceRun } from '../../../utils/telemetry/telemetry';
@@ -2235,7 +2236,7 @@ You have CALLABLE TOOLS for the user's connected apps — use them whenever the 
 - X (Twitter): x_search / x_get_user_profile / x_get_trends — these read PUBLIC X data and work whether or not the user connected their own X account. If a result says "X READ DEGRADED", X's anti-bot blocked the read — that is a platform-side failure, NEVER a sign the user's X is disconnected; fall back to search_engine with a site:x.com query and say so honestly (ticket f609ec35)
 - Xero: xero_get_organisation / xero_get_contacts / xero_get_invoices
 - Banking (Plaid): plaid_get_accounts / plaid_get_balances / plaid_get_transactions
-- iMessage: imessage_list_chats / imessage_get_messages
+- iMessage: imessage_list_chats / imessage_get_messages${microsoftGraphToolsEnabled() ? '\n- Microsoft 365: outlook_search_mail / outlook_read_mail (Outlook mail) · outlook_list_events / outlook_get_event (Outlook calendar) · teams_list_teams / teams_list_channels / teams_channel_messages / teams_list_chats / teams_chat_messages · onedrive_search_files / onedrive_read_file · sharepoint_search_files / sharepoint_read_file. Writes: outlook_send_mail / outlook_reply / teams_post_channel_message / teams_send_chat_message ONLY on a turn where the user asked for THAT send (never from a scheduled run); outlook_create_draft / outlook_create_event / outlook_update_event / onedrive_upload_file are ordinary edits. A missing_scopes / feature_off answer means the user turns that feature on in Account → Integrations → Microsoft 365.' : ''}
 - WRITES on those apps (2026-09-24, Discord 2026-10-05): imessage_send {to handle, text} · slack_post_message {channel, text} · x_post {text} · discord_send_message {channelId, text} · discord_send_dm {userId, text} — each ONLY on a turn where the user asked for THAT send/post with THAT text (never from a scheduled run; confirm the exact text in your reply); asana_create_task / asana_update_task are ordinary edits. A reason 'missing_scopes' / 'not_connected' means the user reconnects the app in Account → Integrations — say so, never retry.
 CALL these tools whenever the request touches the user's email, files, calendar, messages, tasks, repos, posts, accounting, or banking. Any pre-fetched app data in the context is a head start, NOT the complete picture — fetch more whenever you need it. If a tool reports the app isn't connected, say so and point the user to Account → Integrations. Never claim you lack access to a connected app.
 

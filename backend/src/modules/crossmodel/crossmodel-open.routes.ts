@@ -25,6 +25,7 @@ import { validate } from '../../middleware/validate';
 import { uploadMiddleware, processUpload } from './upload.controller';
 import googleOAuthRouter from './google/google-oauth.routes';
 import driveWatchRouter from './google/drive-watch.routes';
+import microsoftOAuthRouter from './microsoft/microsoft-oauth.routes';
 import githubOAuthRouter from './github/github-oauth.routes';
 import xOAuthRouter from './x/x-oauth.routes';
 import slackOAuthRouter from './slack/slack-oauth.routes';
@@ -191,6 +192,11 @@ router.use('/google', googleOAuthRouter);
 // by Google, no token available) and self-authenticates by verifying the
 // channelId+resourceId headers against the stored DriveWatch row.
 router.use('/google/drive-watch', driveWatchRouter);
+
+// ── Microsoft 365 OAuth + Graph integration (AGT-3) ──────────────────────────
+// Same pattern as Google: the identity platform's callback is public (no Digby
+// token); every other route authenticates per-route and refuses child accounts.
+router.use('/microsoft', microsoftOAuthRouter);
 
 // ── GitHub OAuth + Repository integration ─────────────────────────────────────
 // Same pattern as Google: mounted before the guard because the

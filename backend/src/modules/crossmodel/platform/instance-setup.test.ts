@@ -110,13 +110,20 @@ describe('computeInstanceSetup — integrations', () => {
     expect(feature({ ...SELFHOST, XERO_CLIENT_ID: 'a', XERO_CLIENT_SECRET: 'b' }, 'xero')).toMatchObject({ configured: false, missing: ['GOOGLE_TOKEN_ENCRYPTION_KEY'] });
     expect(feature({ ...SELFHOST, PLAID_CLIENT_ID: 'a', PLAID_SECRET: 'b', GOOGLE_TOKEN_ENCRYPTION_KEY: 'k' }, 'plaid').state).toBe('ready');
   });
+  it('Microsoft 365 (AGT-3): client id + the Google token key connect it (the secret is optional); the callback derives like Google', () => {
+    expect(feature({ ...SELFHOST, MS_GRAPH_CLIENT_ID: 'test-client-id' }, 'microsoft')).toMatchObject({ configured: false, missing: ['GOOGLE_TOKEN_ENCRYPTION_KEY'] });
+    const f = feature({ ...SELFHOST, MS_GRAPH_CLIENT_ID: 'test-client-id', GOOGLE_TOKEN_ENCRYPTION_KEY: 'k' }, 'microsoft');
+    expect(f).toMatchObject({ configured: true, state: 'ready', oauth: true });
+    expect(String(f.redirectUri)).toMatch(/\/api\/crossmodel\/microsoft\/callback$/);
+    expect(feature({ ...SELFHOST, MS_GRAPH_CLIENT_ID: 'x', GOOGLE_TOKEN_ENCRYPTION_KEY: 'k', MS_GRAPH_REDIRECT_URI: 'https://custom.example/ms' }, 'microsoft').redirectUri).toBe('https://custom.example/ms');
+  });
   it('a redirect-URI override is used verbatim', () => {
     const f = feature({ ...SELFHOST, SLACK_OAUTH_REDIRECT_URI: 'https://custom.example/cb' }, 'slack');
     expect(f.redirectUri).toBe('https://custom.example/cb');
   });
   it('integrationsMissingOnInstance names every unconfigured key on a self-host and nothing on production', () => {
     const missing = integrationsMissingOnInstance(SELFHOST);
-    expect([...missing].sort()).toEqual(['asana', 'discord', 'github', 'google', 'plaid', 'slack', 'telegram', 'x', 'xero']);
+    expect([...missing].sort()).toEqual(['asana', 'discord', 'github', 'google', 'microsoft', 'plaid', 'slack', 'telegram', 'x', 'xero']);
     expect(integrationsMissingOnInstance({ NODE_ENV: 'production' } as NodeJS.ProcessEnv).size).toBe(0);
     expect(integrationsMissingOnInstance({ ...SELFHOST, TELEGRAM_BOT_TOKEN: 't' }).has('telegram')).toBe(true); // no username ⇒ no connect link
     expect(integrationsMissingOnInstance({ ...SELFHOST, TELEGRAM_BOT_TOKEN: 't', TELEGRAM_BOT_USERNAME: 'u' }).has('telegram')).toBe(false);

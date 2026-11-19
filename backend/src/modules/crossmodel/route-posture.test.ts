@@ -221,6 +221,7 @@ jest.mock('./visitors/visitor.controller', () => ({
 // unchanged by this refactor (they live in the open router, before the guard),
 // and importing the real ones would pull env-dependent services into the test.
 jest.mock('./google/google-oauth.routes', () => ({ __esModule: true, default: require('express').Router() }));
+jest.mock('./microsoft/microsoft-oauth.routes', () => ({ __esModule: true, default: require('express').Router() })); // AGT-3: posture pinned in microsoft/microsoft-route-posture.test.ts
 jest.mock('./github/github-oauth.routes', () => ({ __esModule: true, default: require('express').Router() }));
 jest.mock('./x/x-oauth.routes', () => ({ __esModule: true, default: require('express').Router() }));
 jest.mock('./xero/xero-oauth.routes', () => ({ __esModule: true, default: require('express').Router() }));
