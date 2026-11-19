@@ -337,7 +337,7 @@ import {
   failureSignature, renderVerifyFeedback, type DigbyConfig,
 } from './verify.service';
 import { runGatedVerifyChain } from './verify-container-slots'; // build 2026-10-09 VS: per-process FIFO + per-container slot
-import { raceToolHardTimeout } from './tool-hard-timeout';
+import { raceToolHardTimeout, toolHardTimeoutText } from './tool-hard-timeout';
 import { messagesChars, compactMessages, clipOversizedMessages, shrinkLargestToolResults, CONTEXT_CHAR_BUDGET, compactionTriggerChars, modelErrorTerminalNote, MEMORY_READ_TOOLS, memoryReadReoffloadSkipDisabled, compactStepDecision } from './compaction';
 import { UsageAccumulator, estimateTurnUsage } from './cost';
 import { trimToPreModel, RunCheckpoint } from './run-state';
@@ -6493,7 +6493,7 @@ async function agentLoop(
             // unchanged). Sequential calls start here exactly as before.
             const hardTimedWork = raceToolHardTimeout(
               parallelReads.get(tc.id) ?? runTool(ctx, tc), TOOL_HARD_TIMEOUT_MS,
-              () => `Tool "${tc.name}" exceeded ${Math.round(TOOL_HARD_TIMEOUT_MS / 1000)}s and was aborted. Do not retry it; proceed with what you have.`,
+              () => toolHardTimeoutText(tc.name, TOOL_HARD_TIMEOUT_MS),
               () => toolQueuedMs,
             );
             // SAA-1.6 PHASE 3b — race the call against the ELAPSED threshold. The
