@@ -1,0 +1,149 @@
+name: Maintainer · exact-head gate
+
+# THE MERGE GATE. This workflow decides whether a pull request may merge, and it
+# is the only thing allowed to turn on auto-merge.
+#
+# WHY pull_request_target AND NOT pull_request
+#   The gate needs a token that can publish a check run and toggle labels. A
+#   `pull_request` run from a fork gets a read-only token; `pull_request_target`
+#   gets a write token. The cost of `pull_request_target` is that the workflow
+#   file used is the one on the TRUSTED DEFAULT BRANCH — which is exactly what we
+#   want — and the danger is that it can be tricked into checking out and running
+#   the PR's code. So:
+#
+#     THIS WORKFLOW NEVER CHECKS OUT THE PULL REQUEST. There is no
+#     actions/checkout of `${{ github.event.pull_request.head.sha }}` anywhere in
+#     this file, and gate-run.mjs reads only GitHub *metadata* (the PR object,
+#     check runs, comments, changed-file names). Nothing from the contributing
+#     branch is ever executed or even downloaded.
+#
+#   The checkout below is the trusted base branch, and it exists only so the gate
+#   logic itself (`.github/maintainer/*.mjs`, `scripts/maintainer/*.mjs`) is the
+#   reviewed copy from main — never a copy supplied by the pull request.
+#
+# WHAT IT DOES
+#   1. runs the gate's own unit tests (the gate must be green to be trusted),
+#   2. evaluates the exact head SHA against policy.json,
+#   3. publishes ONE check run, `maintainer · exact-head attestation`, whose
+#      conclusion is the verdict — this is the check branch protection requires,
+#   4. reconciles the `maintainer:merge-ready` / `maintainer:blocked` labels,
+#   5. on PASS only, enables native auto-merge (squash) so GitHub merges the exact
+#      head once every required check is green.
+#
+#   A new commit on the branch re-runs all of this from scratch. A previous PASS
+#   does not carry over: the attestation is bound to a head SHA (see
+#   docs/AUTONOMOUS_MAINTAINER.md § Attestation), and auto-merge is re-evaluated
+#   against the new head.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, edited, labeled, unlabeled]
+  # A comment can add or replace the attestation, so it must re-trigger the gate.
+  issue_comment:
+    types: [created, edited]
+  # WHEN THE REQUIRED CHECKS FINISH, RE-EVALUATE.
+  #   Without this the gate only ever ran while ci.yml was still `in_progress`, so it
+  #   reported `check_not_green:*=in_progress` and blocked on every organic PR event —
+  #   it could pass only by manual workflow_dispatch. A gate that can never pass by
+  #   itself does not gate anything; it just paints every PR red. `workflow_run` fires
+  #   AFTER the named workflow completes, in the trusted default-branch context, and
+  #   still checks out only `github.event.repository.default_branch` — so the
+  #   never-run-PR-code rule below is untouched.
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: string
+
+# Least privilege for a gate — with ONE deliberate widening.
+#
+#   contents: write is REQUIRED for the auto-merge arming step, and read is not
+#   enough. The GraphQL mutations enablePullRequestAutoMerge /
+#   disablePullRequestAutoMerge are merge-class operations; a GITHUB_TOKEN with
+#   only `contents: read` answers them 403 "Resource not accessible by
+#   integration".
+#
+#   Observed live, both directions:
+#     - gate run 43167467546 (workflow_dispatch): decision "pass",
+#       eligible_for_auto_merge true — and the ENABLE mutation answered that
+#       same 403. A passing head that cannot be armed is the direct evidence
+#       that the workflow permission, not the repo setting, was the blocker
+#       (allow_auto_merge was already true).
+#     - gate run 43168554157 (pull_request_target, PR #30's head): verdict
+#       BLOCK with five reasons (four check_not_green:*=in_progress plus
+#       attestation_missing_for_head — CI was still running) and the DISARM
+#       mutation answered 403. The follow-up state read confirmed the PR was
+#       not armed, so no harm resulted — but the disarm CAPABILITY was absent.
+#
+#   Risk accepted: this workflow never checks out the pull request and only
+#   executes the reviewed gate scripts from the default branch (see the
+#   pull_request_target note above), so the widened token is reachable only by
+#   trusted, gate-reviewed code. The same permission also empowers
+#   mergeAtHead (PUT /pulls/{n}/merge) in that trusted script; the workflow
+#   passes only --enable-auto-merge today, and any change to that flag line is
+#   itself a workflow diff this same gate reviews. The fail-first test
+#   `.github/maintainer/gate-workflow.test.mjs` pins this block — and that no
+#   job-scoped block narrows it — so a future "least privilege" cleanup cannot
+#   silently re-break arming.
+permissions:
+  contents: write
+  checks: write
+  pull-requests: write
+  issues: write
+
+# One evaluation per PR head. Superseded runs are cancelled — a stale verdict is
+# worse than no verdict.
+concurrency:
+  # `workflow_run` has no pull_request/issue/inputs object, so the head sha is the only
+  # stable per-PR key there; without it every CI-completed run would share one empty
+  # group and cancel a DIFFERENT PR's gate.
+  group: maintainer-gate-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
+  cancel-in-progress: true
+
+jobs:
+  # NOT named `gate`. A GitHub Actions job id becomes a check-run name on the head sha, so
+  # a job called `gate` publishes a non-success `gate` check run on every PR the gate
+  # evaluates. That check is not in policy.required_checks - but mergeStateStatus is
+  # computed from ALL check runs, so a failed `gate` pins the PR at UNSTABLE and the
+  # GraphQL enablePullRequestAutoMerge mutation then refuses with "Pull request is in
+  # unstable status" even when the verdict is PASS (observed on PR #48: three passing
+  # verdicts, auto-merge refused three times). The authoritative verdict check is
+  # `maintainer - exact-head attestation`, published by the script; this job's own status
+  # must simply not collide with a name anyone would read as the verdict.
+  evaluate:
+    # For issue_comment events, only comments on PULL REQUESTS matter.
+    # For workflow_run (CI completed), only a run that came from a pull request matters —
+    # otherwise every push to main would paint a red gate check on main for no reason.
+    if: >
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request != null) &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the TRUSTED default branch (never the pull request)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Gate self-test (the gate must be green to be trusted)
+        run: node --test .github/maintainer/
+
+      - name: Evaluate and publish the verdict
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
+          GATE_DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node scripts/maintainer/gate-run.mjs --enable-auto-merge
+
+      - name: Verdict summary
+        if: always()
+        run: echo "verdict is the conclusion of the 'maintainer · exact-head attestation' check run" >> "$GITHUB_STEP_SUMMARY"

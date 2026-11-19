@@ -6,9 +6,12 @@
  * platform REST endpoints (docs/DIGBY_PLATFORM_API.md). Input schemas mirror
  * the REST bodies (platform.validation.ts).
  *
- * The caller's token (`authorization`, "Bearer <jwt-or-dgt_…>") is captured at
+ * The caller's token (`authorization`, "Bearer <dgt_…>") is captured at
  * connection time and forwarded verbatim on every call — the server is a dumb
  * pipe: identity, scopes, and owner/member scoping are enforced by the backend.
+ * A session JWT is also accepted upstream, but a SCOPED agent token is the
+ * supported credential (docs/DIGBY_MCP.md — a JWT carries the account's full
+ * access, an agent token carries only its minted scopes).
  */
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';

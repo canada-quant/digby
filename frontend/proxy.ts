@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
+import { isGatedCityPath } from '@/lib/site/gated-city-slugs';
+import { isSelfHostedBuild } from '@/lib/site/instance';
+
 /**
  * Clean public URLs for the Digby app (owner 2026-10-14: "remove the exposed
  * routes of digby.ai/crossmodel … crossmodel was the old name").
@@ -72,6 +75,25 @@ export function proxy(request: NextRequest) {
 
   if (SKIP_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {
     return NextResponse.next();
+  }
+
+  // Request-time gate for the generated city × sector pages (L2/R2–R7).
+  //
+  // Those pages are statically prerendered (`(site)/[slug]` is SSG with
+  // `dynamicParams = false`), so anything the page set decided at BUILD time is
+  // baked into the HTML. A from-source build passes
+  // `--build-arg DIGBY_INSTANCE=selfhost`, so its prerender is already clean —
+  // but a published/airgap install pulls a PREBUILT image (built once, with no
+  // instance arg) and sets DIGBY_INSTANCE only as a runtime env. Measured on a
+  // prod-built image started with DIGBY_INSTANCE=selfhost: `/ai-legal-victoria`
+  // returned 200 and still served "AWS Canada Central". The build-time gate is
+  // inert on the path `install.sh` actually produces, so it is enforced here —
+  // the one seam that reads runtime env for a prerendered route.
+  //
+  // A 404, not a redirect: the page does not exist on this instance, and
+  // pointing it at a marketing page would keep the claim reachable.
+  if (isSelfHostedBuild() && isGatedCityPath(pathname)) {
+    return new NextResponse('Not Found', { status: 404 });
   }
 
   // Root → the chat home.

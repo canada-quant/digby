@@ -779,6 +779,26 @@ export async function configureProjectWorkspace(req: Request, res: Response) {
     const userId = req.user!.id;
     const { id } = req.params;
     const { repoUrl, provider, defaultBranch, githubLabel } = req.body || {};
+    // TICKET d3d2ac90 + review M1 on PR #24: the framework workspace (repo URL,
+    // branch, mirror path) is an admin-only INTERNAL, and its SIBLINGS gate the
+    // row — getProjectWorkspace above and syncProjectWorkspace below both do
+    // `if (refuseFrameworkRow(req, project)) return sendFrameworkRefusal(res)`.
+    // This handler did not. That omission was inert only while
+    // configureWorkspace refused EVERY framework call: the moment that guard
+    // learned to allow an idempotent same-target re-configure (the Management
+    // tab's "Provision workspace"), a non-admin OWNER of the framework row
+    // could reach configureWorkspace + ensureProvisioned — a network
+    // clone/fetch with the caller's GitHub token plus a disk write under
+    // repos/<id>.git — with no admin answer anywhere on the path.
+    // Same pair, same ORDER as the siblings, and BEFORE any service or token
+    // work. A non-owner keeps the exact 404 the service's owner-scoped
+    // findFirst produced (the row query below is the same shape).
+    const project = await prisma.crossModelProject.findFirst({
+      where: { id, userId },
+      select: { id: true, repoUrl: true },
+    });
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    if (refuseFrameworkRow(req, project)) return sendFrameworkRefusal(res);
     const svc = await import('./coding/project-workspace.service');
     const ws = await svc.configureWorkspace(id, userId, {
       repoUrl: typeof repoUrl === 'string' && repoUrl ? repoUrl : undefined,

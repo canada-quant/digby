@@ -312,6 +312,12 @@ const VISION_ROLES = new Set(['vision_describe', 'pdf_ocr', 'computer_vision']);
  *  models. Mirrors IMAGE_ROLES in the backend. */
 const IMAGE_ROLES = new Set(['image_generate']);
 
+/** Video GENERATION seats (owner ask 2026-11-16): the picker offers the
+ *  backend's built-in video ids (builtInOptions) plus registry models flagged
+ *  [video] (an OpenAI-compatible /videos/generations route) — never [coding]
+ *  chat models. Mirrors VIDEO_ROLES in the backend. */
+const VIDEO_ROLES = new Set(['video_generate']);
+
 /** The decision-gate seat (WI-S, 2026-09-25) carries a second control under
  *  its row: the per-purpose MODE (off / shadow / act), stored ONCE for the
  *  whole fleet (web A/B + worker C read the same row within 30 s) — a flip is
@@ -341,6 +347,23 @@ function ProbeImage({ image, label }: { image: { mediaType: string; data: string
         src={`data:${image.mediaType};base64,${image.data}`}
         alt={label}
         className="max-h-32 max-w-full rounded-md border border-border object-contain"
+      />
+    </div>
+  );
+}
+
+/** The Video generator seat's Test result carries the probe's actual CLIP
+ *  (2026-11-16) — played inline so the admin SEES what the seat renders. */
+function ProbeVideo({ video, label }: { video: { mediaType: string; data: string; durationSec?: number }; label: string }) {
+  return (
+    <div className="mt-1.5" data-testid="probe-video">
+      <video
+        src={`data:${video.mediaType};base64,${video.data}`}
+        controls
+        playsInline
+        preload="metadata"
+        className="max-h-40 max-w-full rounded-md border border-border bg-black"
+        aria-label={label}
       />
     </div>
   );
@@ -871,10 +894,10 @@ export function ModelRolesSection() {
   // embeddings / rerank / asr / tts / image / decision model — the run path
   // applies the same rule); embeddings/rerank/decision take ANY registered model.
   const registryOptions = useMemo(() => {
-    const all: Array<{ spec: string; name: string; chatCapable: boolean; image: boolean }> = [];
+    const all: Array<{ spec: string; name: string; chatCapable: boolean; image: boolean; video: boolean }> = [];
     for (const ep of endpoints.filter(e => e.enabled)) {
       for (const m of ep.models) {
-        all.push({ spec: `${ep.label}:${m.id}`, name: `${ep.label} · ${m.displayName || m.id}`, chatCapable: isChatCapableModel(m), image: m.image === true });
+        all.push({ spec: `${ep.label}:${m.id}`, name: `${ep.label} · ${m.displayName || m.id}`, chatCapable: isChatCapableModel(m), image: m.image === true, video: m.video === true });
       }
     }
     return all;
@@ -944,7 +967,9 @@ export function ModelRolesSection() {
       const call = slot === 'fallback'
         ? { role: role.key, model: fallbackDraft[role.key] ?? '', opts: { fallback: true } as const }
         : { role: role.key, model: draft[role.key] ?? '', opts: undefined as undefined | { fallback: true } };
-      const result = IMAGE_ROLES.has(role.key)
+      // A video probe renders a clip for minutes — same streaming path as the
+      // image seat (the sync JSON would die at the ALB's 60 s idle timeout).
+      const result = IMAGE_ROLES.has(role.key) || VIDEO_ROLES.has(role.key)
         ? await modelRolesApi.testStream(call.role, call.model, call.opts)
         : await modelRolesApi.test(call.role, call.model, call.opts);
       setTestResults(prev => ({ ...prev, [resultKey]: result }));
@@ -977,7 +1002,7 @@ export function ModelRolesSection() {
             <UsersRound className="size-4 text-brand-accent" /> Model roles
           </h3>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Which model serves each seat of the Digby experience — Digby (the lead), the Double Checker (Level 2 second opinion and Level 3 council, one model), the Triple Checker (Level 3 council), the helper tier, background utility, the capability seats (image reader, PDF OCR, browser agent, computer use, Digby Kids), RAG embeddings/rerank, and speech-to-text plus text-to-speech. The Image generator seat draws the pictures generate_image makes (DashScope Qwen-Image / Wan / Z-Image, Z.AI GLM-Image / CogView, or your own [image] endpoint model). Every model Digby calls anywhere is one of these seats — there are no fixed vendor models left in the code. Assign registered endpoint models to run everything on your own servers. These are the exact names the chat shows while it works and in an answer&apos;s More info panel.
+            Which model serves each seat of the Digby experience — Digby (the lead), the Double Checker (Level 2 second opinion and Level 3 council, one model), the Triple Checker (Level 3 council), the helper tier, background utility, the capability seats (image reader, PDF OCR, browser agent, computer use, Digby Kids), RAG embeddings/rerank, and speech-to-text plus text-to-speech. The Image generator seat draws the pictures generate_image makes (DashScope Qwen-Image / Wan / Z-Image, Z.AI GLM-Image / CogView, or your own [image] endpoint model); the Video generator seat renders the short clips generate_video makes (DashScope Wan t2v/i2v, Z.AI CogVideoX, or your own [video] endpoint model). Every model Digby calls anywhere is one of these seats — there are no fixed vendor models left in the code. Assign registered endpoint models to run everything on your own servers. These are the exact names the chat shows while it works and in an answer&apos;s More info panel.
           </p>
           <p className="text-xs text-muted-foreground mt-1">
             <span className="font-medium text-foreground">Instance-wide:</span> these seats are the production defaults for <em>every</em> user and chat on this instance (stored once, not per account). A change applies to new runs within ~30 seconds — no redeploy. Seats govern EXISTING coding sessions too: a session&apos;s stored model is a record, and the Workspace default is resolved live at every run — it yields only to an explicit session pick, a human-set project pick, or a personal pick the user made themselves in Account → Coding (flagged on the row when it affects you).
@@ -1051,7 +1076,13 @@ export function ModelRolesSection() {
           // flagged [image] (an /images/generations route), never the [coding]
           // chat models; the built-in image ids come from builtInOptions.
           const imageSeat = IMAGE_ROLES.has(role.key);
-          const seatOptions = imageSeat ? registryOptions.filter(o => o.image) : options;
+          // Video generator seat (2026-11-16): same rule with the [video] flag.
+          const videoSeat = VIDEO_ROLES.has(role.key);
+          const seatOptions = imageSeat
+            ? registryOptions.filter(o => o.image)
+            : videoSeat
+              ? registryOptions.filter(o => o.video)
+              : options;
           const test = testResults[role.key];
           const fallbackTest = testResults[`${role.key}:fallback`];
           const dirty = value !== (role.override ?? '');
@@ -1211,6 +1242,7 @@ export function ModelRolesSection() {
                     </p>
                   )}
                   {fallbackTest?.ok && fallbackTest.image && <ProbeImage image={fallbackTest.image} label={`${role.persona} fallback test image`} />}
+                  {fallbackTest?.ok && fallbackTest.video && <ProbeVideo video={fallbackTest.video} label={`${role.persona} fallback test clip`} />}
                 </div>
               )}
               {role.key === 'coding_default' && role.viewerPick && (
@@ -1227,6 +1259,9 @@ export function ModelRolesSection() {
               )}
               {imageSeat && (
                 <p className="text-[11px] text-muted-foreground mt-1">This seat generates pictures — a custom endpoint model must be flagged [image] on its endpoint entry (an OpenAI-shaped /images/generations route); Test draws a small picture and shows it here.</p>
+              )}
+              {videoSeat && (
+                <p className="text-[11px] text-muted-foreground mt-1">This seat generates video clips — a custom endpoint model must be flagged [video] on its endpoint entry (an OpenAI-compatible /videos/generations route that answers a clip or a pollable job id); flag [animate] too if it turns a still into video. Test renders a short clip and plays it here — a render takes 1–5 minutes.</p>
               )}
               {role.key === DECISION_ROLE_KEY && decisionModes && (
                 <div className="mt-2 rounded-lg border border-dashed p-2.5 space-y-1.5" data-testid="decision-gate-modes">
@@ -1381,6 +1416,7 @@ export function ModelRolesSection() {
                 </p>
               )}
               {test?.ok && test.image && <ProbeImage image={test.image} label={`${role.persona} test image`} />}
+              {test?.ok && test.video && <ProbeVideo video={test.video} label={`${role.persona} test clip`} />}
             </div>
           );
         })}
@@ -1433,7 +1469,7 @@ export function ModelRolesSection() {
       )}
 
       <p className="text-[11px] text-muted-foreground">
-        Agent seats take built-ins or any chat-capable endpoint model (kind: chat — coding is a seat choice, not a model capability; embeddings / rerank / speech / image / decision models never appear here); the image seats (Image reader, PDF reader, Computer-use vision) also need the [vision] flag. A seat whose model rejected a request deterministically (tools over its cap, reasoning_effort refused with tools, an unsupported parameter, model not found, context too long) is latched off for 30 minutes and shows an amber &quot;seat unusable&quot; badge naming what runs instead — fix the model entry under Model endpoints (max tools / effort / kind, or run Detect capabilities) or re-seat it. The Helper and Utility seats (and their custom fallbacks) are called non-streaming — a default-thinking custom model (Qwen3…) should be flagged &quot;no-think&quot; on its endpoint entry or it spends the whole budget reasoning; the Test button now probes that exact shape. The Browser agent, Computer-use vision and image seats are also non-streaming (one bounded call per step) — Kimi is offered only where its per-step latency fits. A custom fallback only takes over when the seat&apos;s own model fails; leave it empty to keep Digby&apos;s built-in behaviour. Embeddings overrides must yield 1536-dimension vectors: an MRL model that natively returns more (Qwen3-Embedding…) works when flagged &quot;MRL&quot; on its endpoint entry (Digby truncates client-side), Save refuses a mismatch, and switching embedding models means re-ingesting existing documents. The reranker expects a Cohere-style /rerank route and falls back to fused keyword+vector order on failure. The speech-to-text (ASR) seat expects an OpenAI-compatible /audio/transcriptions route (voice notes + YouTube audio); when it errors or is unset, the built-in chain (self-hosted STT_BASE_URL, else DashScope qwen3-asr-flash) serves instead. The text-to-speech seat expects an OpenAI-compatible /audio/speech route; unset = DashScope qwen3-tts-flash. The Image generator seat takes the built-in image models (DashScope Qwen-Image / Wan / Z-Image, Z.AI GLM-Image / CogView) or an endpoint model flagged [image] (an OpenAI-compatible /images/generations route returning b64_json); when its model fails, the built-in image chain serves next, and its Test draws a small picture and shows it under the row. The Decision gate seat takes any registered endpoint model (a Decision model (/systemone) server such as TypeSafe Jev, Laya, JevK5, NeoHorse-Jev or openjev, or a logprobs-capable chat server) and carries its own per-purpose primary / challenger panel — flag a self-hosted decision server&apos;s model [calibrated] only when its probabilities really are, and set &quot;max state chars&quot; for a short-context model (Laya: ~1,200).
+        Agent seats take built-ins or any chat-capable endpoint model (kind: chat — coding is a seat choice, not a model capability; embeddings / rerank / speech / image / decision models never appear here); the image seats (Image reader, PDF reader, Computer-use vision) also need the [vision] flag. A seat whose model rejected a request deterministically (tools over its cap, reasoning_effort refused with tools, an unsupported parameter, model not found, context too long) is latched off for 30 minutes and shows an amber &quot;seat unusable&quot; badge naming what runs instead — fix the model entry under Model endpoints (max tools / effort / kind, or run Detect capabilities) or re-seat it. The Helper and Utility seats (and their custom fallbacks) are called non-streaming — a default-thinking custom model (Qwen3…) should be flagged &quot;no-think&quot; on its endpoint entry or it spends the whole budget reasoning; the Test button now probes that exact shape. The Browser agent, Computer-use vision and image seats are also non-streaming (one bounded call per step) — Kimi is offered only where its per-step latency fits. A custom fallback only takes over when the seat&apos;s own model fails; leave it empty to keep Digby&apos;s built-in behaviour. Embeddings overrides must yield 1536-dimension vectors: an MRL model that natively returns more (Qwen3-Embedding…) works when flagged &quot;MRL&quot; on its endpoint entry (Digby truncates client-side), Save refuses a mismatch, and switching embedding models means re-ingesting existing documents. The reranker expects a Cohere-style /rerank route and falls back to fused keyword+vector order on failure. The speech-to-text (ASR) seat expects an OpenAI-compatible /audio/transcriptions route (voice notes + YouTube audio); when it errors or is unset, the built-in chain (self-hosted STT_BASE_URL, else DashScope qwen3-asr-flash) serves instead. The text-to-speech seat expects an OpenAI-compatible /audio/speech route; unset = DashScope qwen3-tts-flash. The Image generator seat takes the built-in image models (DashScope Qwen-Image / Wan / Z-Image, Z.AI GLM-Image / CogView) or an endpoint model flagged [image] (an OpenAI-compatible /images/generations route returning b64_json); when its model fails, the built-in image chain serves next, and its Test draws a small picture and shows it under the row. The Video generator seat takes the built-in video models (DashScope Wan t2v / i2v / t2v-flash, Z.AI CogVideoX-3) or an endpoint model flagged [video] (an OpenAI-compatible /videos/generations route answering a clip or a pollable job id; flag [animate] when it turns a still into video). Every provider is async, so the seat polls the job inside a 10-minute budget; when its model fails the built-in video chain serves next, and its Test renders a short clip and plays it under the row (a render takes 1–5 minutes). The Decision gate seat takes any registered endpoint model (a Decision model (/systemone) server such as TypeSafe Jev, Laya, JevK5, NeoHorse-Jev or openjev, or a logprobs-capable chat server) and carries its own per-purpose primary / challenger panel — flag a self-hosted decision server&apos;s model [calibrated] only when its probabilities really are, and set &quot;max state chars&quot; for a short-context model (Laya: ~1,200).
       </p>
     </div>
   );
