@@ -2,7 +2,7 @@ import winston from 'winston';
 import Transport from 'winston-transport';
 import { env } from '../config/env';
 import { redactUrlCredentialsDeep } from './redact-credentials';
-import { ambientTelemetryRunId } from './run-telemetry-context';
+import { ambientTelemetryRunId, TRACE_LOG_STAMP, traceStampForLog } from './run-telemetry-context';
 
 // ── URL-credential scrub (backlog audit T7, 2026-09-28) ──────────────────────
 // LAST line of defence before any transport: a git failure once carried
@@ -42,6 +42,20 @@ export const stampTelemetryRun = winston.format((info) => {
       if (id) rec.runId = id;
     }
   } catch { /* attribution never blocks a log line */ }
+  return info;
+});
+
+// ── OTLP log correlation (roadmap SEC-6) ──────────────────────────────────────
+// The active sampled trace/span ids ride a SYMBOL key for the OTLP log
+// transport (utils/telemetry/log-transport). Symbol keys are invisible to the
+// console printf and the app_error_logs context (both walk string keys), so no
+// existing sink changes. Outside a trace scope (always, while telemetry export
+// is off) this is a no-op.
+export const stampTraceContext = winston.format((info) => {
+  try {
+    const stamp = traceStampForLog();
+    if (stamp) (info as unknown as Record<symbol, unknown>)[TRACE_LOG_STAMP] = stamp;
+  } catch { /* correlation never blocks a log line */ }
   return info;
 });
 
@@ -131,6 +145,7 @@ const logger = winston.createLogger({
     winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
     winston.format.errors({ stack: true }),
     stampTelemetryRun(),
+    stampTraceContext(),
     scrubCredentials(),
     winston.format.splat(),
     winston.format.json()

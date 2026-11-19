@@ -13,6 +13,7 @@ import { sweepOrphanedRunningSessions } from './modules/crossmodel/coding/coding
 import { reconcileOrphanedRuns } from './modules/crossmodel/coding/run-state';
 import { startCloudLinkTunnelIfLinked } from './cloud-link/tunnel-client';
 import { installCanaryWarnSink } from './modules/crossmodel/platform/canary-user-ids';
+import { startTelemetry, stopTelemetry } from './utils/telemetry/boot';
 
 // PR #20 review B1: platform/canary-user-ids.ts is a LEAF by contract — it must not import
 // utils/logger (→ config/env, which validates the environment and process.exit(1)s at load,
@@ -20,6 +21,10 @@ import { installCanaryWarnSink } from './modules/crossmodel/platform/canary-user
 // entry point runs, so route its ONE-per-process "canary is silently off" lines to the real
 // logger here and they keep landing in app_error_logs.
 installCanaryWarnSink((line) => logger.warn(line));
+
+// Roadmap SEC-6: OTLP / Langfuse export — a no-op unless OTEL_EXPORTER_OTLP_ENDPOINT or LANGFUSE_* is
+// configured (and, under MODEL_PROFILE=sovereign, the destination is on this operator's network).
+startTelemetry('web');
 
 const PORT = parseInt(env.PORT, 10);
 
@@ -215,6 +220,7 @@ const startServer = async () => {
           } catch (err: any) {
             logger.warn(`shutdown: background-task flush failed (continuing): ${err?.message ?? err}`);
           }
+          await stopTelemetry(3_000); // SEC-6: flush queued spans / logs / generations (bounded 3 s inside the 25 s forced exit; no-op when off)
           logger.info('HTTP server closed, disconnecting Prisma');
           await prisma.$disconnect();
           process.exit(0);

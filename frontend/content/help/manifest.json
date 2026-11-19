@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T21:28:05.542Z",
+  "generatedAt": "2026-11-19T21:33:28.896Z",
   "docs": [
     {
       "slug": "self-host",
@@ -203,6 +203,11 @@
           "depth": 2,
           "text": "Plugins (optional)",
           "id": "plugins-optional"
+        },
+        {
+          "depth": 2,
+          "text": "Observability: OpenTelemetry and Langfuse (optional)",
+          "id": "observability-opentelemetry-and-langfuse-optional"
         },
         {
           "depth": 2,
@@ -1213,6 +1218,76 @@
           "depth": 2,
           "text": "Voice in a ghost conversation",
           "id": "voice-in-a-ghost-conversation"
+        }
+      ]
+    },
+    {
+      "slug": "observability",
+      "title": "Observability: OpenTelemetry and Langfuse export",
+      "description": "Export traces, metrics and logs to an OpenTelemetry Collector (Grafana / Tempo) and model calls to a self-hosted Langfuse — privacy defaults and sovereign behaviour.",
+      "category": "Self-hosting & Digby Edge",
+      "source": "docs/OBSERVABILITY.md",
+      "filename": "observability.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Turning it on",
+          "id": "turning-it-on"
+        },
+        {
+          "depth": 3,
+          "text": "Checking that it works",
+          "id": "checking-that-it-works"
+        },
+        {
+          "depth": 2,
+          "text": "What is exported",
+          "id": "what-is-exported"
+        },
+        {
+          "depth": 3,
+          "text": "Traces (spans)",
+          "id": "traces-spans"
+        },
+        {
+          "depth": 3,
+          "text": "Metrics (cumulative)",
+          "id": "metrics-cumulative"
+        },
+        {
+          "depth": 3,
+          "text": "Logs",
+          "id": "logs"
+        },
+        {
+          "depth": 3,
+          "text": "Langfuse",
+          "id": "langfuse"
+        },
+        {
+          "depth": 2,
+          "text": "Privacy defaults",
+          "id": "privacy-defaults"
+        },
+        {
+          "depth": 2,
+          "text": "Sovereign profile",
+          "id": "sovereign-profile"
+        },
+        {
+          "depth": 2,
+          "text": "Example: OpenTelemetry Collector + Grafana Tempo, Prometheus and Loki",
+          "id": "example-opentelemetry-collector--grafana-tempo-prometheus-and-loki"
+        },
+        {
+          "depth": 2,
+          "text": "Example: self-hosted Langfuse",
+          "id": "example-self-hosted-langfuse"
+        },
+        {
+          "depth": 2,
+          "text": "Behaviour and limits",
+          "id": "behaviour-and-limits"
         }
       ]
     }

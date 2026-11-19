@@ -44,6 +44,7 @@ import { TrafficSection } from './TrafficSection';
 import { HeldTicketsSection } from './HeldTicketsSection';
 // Delegation ledger (build 2026-10-08 D): the SHADOW delegation task ledger + tool-intent journal readout.
 import { DelegationTasksSection } from './DelegationTasksSection';
+import { ObservabilitySection } from './ObservabilitySection';
 import {
   Server,
   Settings,
@@ -452,6 +453,8 @@ export function AdminTab() {
       {section === 'jobs' && (<JobsSection jh={jobHealth} loading={jobHealthLoading} onRefresh={loadJobHealth} />)}
       {/* Delegation ledger (build 2026-10-08 D): the SHADOW task ledger + tool-intent journal, read-only. */}
       {section === 'jobs' && <div className="mt-4"><DelegationTasksSection /></div>}
+      {/* Observability (roadmap SEC-6): the READ-ONLY OTLP / Langfuse telemetry export status. */}
+      {section === 'jobs' && <div className="mt-4"><ObservabilitySection /></div>}
 
 
       {/* USERS */}

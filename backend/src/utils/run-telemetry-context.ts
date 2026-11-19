@@ -82,3 +82,109 @@ export function resolveReceiptRunId(durableRunId: string | null | undefined, ses
   if (durableRunId) return durableRunId;
   return ambientTelemetryRunId(sessionId) ?? null;
 }
+
+// ── Trace scope (roadmap SEC-6, 2026-11-20) ──────────────────────────────────
+// OpenTelemetry / Langfuse correlation rides this leaf too: the ACTIVE trace +
+// span ids for an HTTP request, a chat turn or a coding run, and the privacy
+// facts every exporter must honour (utils/telemetry). A separate store from the
+// run store above — an HTTP request is a trace scope but not a run, and nothing
+// here changes what runId the existing sinks read. Nothing creates a scope
+// while the exporters are off (no OTEL_EXPORTER_OTLP_ENDPOINT / LANGFUSE_HOST),
+// so every reader below answers "no scope" and behaviour is unchanged.
+
+/** What an exporter may export for the work running in a scope. */
+export interface TracePrivacy {
+  /** A ghost chat: nothing leaves beyond anonymous aggregate metrics. */
+  ghost: boolean;
+  /** A Digby Kids account: prompt / completion content never leaves. */
+  kid: boolean;
+  /** The acting user (hashed before export unless OTEL_EXPORT_USER_IDS=true). */
+  userId: string | null;
+}
+
+export interface TraceScope {
+  /** 32 lowercase hex chars (W3C / OTLP trace id). */
+  traceId: string;
+  /** 16 lowercase hex chars — the span this scope's work is a child of. */
+  spanId: string;
+  /** Head sampling decision, inherited by every child scope. */
+  sampled: boolean;
+  parent?: TraceScope;
+  /** Sticky: set by bindTracePrivacy, which also marks every ancestor. */
+  ghost?: boolean;
+  kid?: boolean;
+  userId?: string | null;
+  /** Lazily resolved facts — the HTTP scope reads req.user once auth has run. A throw is ignored. */
+  resolve?: () => Partial<TracePrivacy> | undefined;
+  /** True for a RUN scope (chat turn / coding run): its trace has its own Langfuse trace row. */
+  run?: boolean;
+}
+
+const traceStore = new AsyncLocalStorage<TraceScope>();
+
+/** Run `fn` inside `scope` (nested scopes shadow the outer one). */
+export function runWithTraceScope<T>(scope: TraceScope, fn: () => T): T {
+  return traceStore.run(scope, fn);
+}
+
+/** The active trace scope, or undefined outside one (always undefined while the exporters are off). */
+export function currentTraceScope(): TraceScope | undefined {
+  return traceStore.getStore();
+}
+
+/**
+ * Record a privacy fact on the active scope. `ghost` and `kid` are sticky and
+ * propagate to every ANCESTOR scope too (a ghost turn started inside an HTTP
+ * request makes that request's span ghost as well — over-suppression is the
+ * safe direction). `userId` fills the innermost scope only when it has none.
+ * No-op outside a scope. Never throws.
+ */
+export function bindTracePrivacy(p: { ghost?: boolean; kid?: boolean; userId?: string | null }): void {
+  try {
+    const s = traceStore.getStore();
+    if (!s) return;
+    if (typeof p.userId === 'string' && p.userId && !s.userId) s.userId = p.userId;
+    for (let cur: TraceScope | undefined = s; cur; cur = cur.parent) {
+      if (p.ghost === true) cur.ghost = true;
+      if (p.kid === true) cur.kid = true;
+    }
+  } catch { /* privacy binding never breaks the work it describes */ }
+}
+
+/**
+ * Log correlation: the logger stamps the active SAMPLED scope's ids on each
+ * record under this Symbol key (utils/logger stampTraceContext). Symbol keys
+ * are invisible to the console printf and the app_error_logs context builder
+ * (both walk string keys), so only the OTLP log transport ever reads them.
+ */
+export const TRACE_LOG_STAMP = Symbol.for('digby.telemetry.trace');
+
+/**
+ * What a log record logged NOW should carry for export: the active scope's ids
+ * (only when sampled) and `withhold` when the work is a ghost chat or a kid
+ * account's (that record must not be exported). Undefined outside a scope —
+ * always, while telemetry export is off. Decided at log time, so a transport
+ * that runs later still honours the scope the line was logged in.
+ */
+export function traceStampForLog(): { traceId?: string; spanId?: string; withhold: boolean } | undefined {
+  const s = traceStore.getStore();
+  if (!s) return undefined;
+  const p = resolveTracePrivacy(s);
+  return { ...(s.sampled ? { traceId: s.traceId, spanId: s.spanId } : {}), withhold: p.ghost || p.kid };
+}
+
+/** The merged privacy facts of `scope` and its ancestors (a fact set anywhere up the chain applies). Never throws. */
+export function resolveTracePrivacy(scope: TraceScope | undefined = traceStore.getStore()): TracePrivacy {
+  const out: TracePrivacy = { ghost: false, kid: false, userId: null };
+  for (let cur: TraceScope | undefined = scope; cur; cur = cur.parent) {
+    let lazy: Partial<TracePrivacy> | undefined;
+    try { lazy = cur.resolve?.(); } catch { lazy = undefined; }
+    if (cur.ghost === true || lazy?.ghost === true) out.ghost = true;
+    if (cur.kid === true || lazy?.kid === true) out.kid = true;
+    if (!out.userId) {
+      const id = cur.userId || lazy?.userId;
+      if (typeof id === 'string' && id) out.userId = id;
+    }
+  }
+  return out;
+}

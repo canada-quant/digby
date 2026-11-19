@@ -74,6 +74,9 @@
       "name": "model-endpoints"
     },
     {
+      "name": "observability"
+    },
+    {
       "name": "openapi"
     },
     {
@@ -13748,6 +13751,31 @@
           }
         },
         "description": "GET /api/crossmodel/admin/traffic/flow?userId= | ?visitorId= — one subject's timeline (admin).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/admin/observability/status": {
+      "get": {
+        "summary": "Telemetry export status — OTLP and Langfuse (admin only, read-only)",
+        "tags": [
+          "observability"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Admin-only (role enforced in the controller)."
       }
     },
     "/api/crossmodel/admin/orgs": {

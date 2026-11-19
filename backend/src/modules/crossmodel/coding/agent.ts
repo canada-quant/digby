@@ -14,6 +14,7 @@ import { isStatuslessTransportAbort, isExternalTransportFailure } from './turn-f
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import logger from '../../../utils/logger';
+import { traceToolCall } from '../../../utils/telemetry/telemetry';
 import { ToolCache, TOOL_DEFINITIONS, inlineGeneratedPath } from '../tool-executor';
 import { stripToolCallMarkup, looksLikeAttemptedToolCall, countAsciiXmlToolCalls, asciiXmlToolCallSignatures, hasAsciiXmlToolCall } from '../sanitize-model-output';
 import {
@@ -1356,8 +1357,16 @@ async function externalChangeGate(ctx: ToolContext, name: string, args: any, whe
   return null;
 }
 
-/** Execute one assembled tool call; returns the string result for the model. */
-async function runTool(
+/**
+ * Execute one assembled tool call; returns the string result for the model.
+ * Roadmap SEC-6: exported as one tool-call span (name, outcome, duration —
+ * never its arguments or result) when telemetry export is configured.
+ */
+function runTool(ctx: ToolContext, tc: StreamedToolCall): Promise<string> {
+  return traceToolCall(tc.name, () => runToolUntraced(ctx, tc));
+}
+
+async function runToolUntraced(
   ctx: ToolContext,
   tc: StreamedToolCall,
 ): Promise<string> {
@@ -4708,7 +4717,8 @@ async function agentLoop(
         // Deep-research council profiles (no wall clock, 2026-10-20): a token-idle stall watchdog instead of the
         // byte-idle socket kill — a silent stream is cut with ESTALL and retried by the transient lane below (never the
         // lead-seat-unreachable lane: ESTALL is not a connection failure).
-        profile.streamStallMs ? { stallMs: profile.streamStallMs } : undefined,
+        // SEC-6: `seat` names the call's seat on its exported telemetry only (the usage meter's own role key).
+        { ...(profile.streamStallMs ? { stallMs: profile.streamStallMs } : {}), seat: opts.usageRole ?? opts.role ?? 'lead' },
       ).catch(async (err: any) => {
         const status = err?.response?.status;
         // Streaming requests carry the error body as a STREAM — consume it

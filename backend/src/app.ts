@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
 import { apiNoStore } from './middleware/api-no-store';
+import { httpTelemetryMiddleware } from './utils/telemetry/http-middleware';
 import { errorHandler, notFound } from './middleware/error-handler';
 import { authenticate } from './middleware/auth';
 import { denylistIpGuard, denylistIdentityGuard } from './middleware/security-denylist';
@@ -52,6 +53,7 @@ import { WEBHOOK_FIRE_PATH_RE, webhookFireLimiterKey } from './modules/crossmode
 import { CLOUD_LINK_RECEIVE_PATH_RE, cloudLinkReceiveLimiterKey } from './modules/crossmodel/cloud-link/cloud-link.service';
 import { INSTANCE_PAIR_PATH_RE } from './modules/crossmodel/instances/instances.service';
 import { visitorAdminRoutes } from './modules/crossmodel/visitors/visitor.routes';
+import { observabilityAdminRoutes } from './modules/crossmodel/observability/observability.routes';
 import { orgAdminRoutes } from './modules/crossmodel/org/org-admin.routes';
 import { orgMembersRoutes } from './modules/crossmodel/org/org-members.routes';
 import { orgSsoRoutes } from './modules/crossmodel/org/org-sso.routes';
@@ -87,6 +89,11 @@ app.set('trust proxy', 1);
 // (node:querystring — no nested/array params). Pin 'extended' to preserve the
 // Express 4 parsing behavior exactly across every route.
 app.set('query parser', 'extended');
+
+// Roadmap SEC-6: one OTLP server span + http.server.request.duration point per request, named by the ROUTE
+// TEMPLATE (never the raw path). First, so every later middleware and handler runs inside the request's trace
+// scope. A bare next() while telemetry export is off (utils/telemetry/http-middleware.ts).
+app.use(httpTelemetryMiddleware);
 
 // Middleware
 app.use(helmet());
@@ -591,6 +598,7 @@ mountApi(app, '/push', pushRoutes); // mobile push-token registration (M1) — b
 mountApi(app, '/reports', reportsRoutes); // content reports (M2-prep 1.2/1.4) — behind the guard; rejectChild; GET+review are admin-gated
 mountApi(app, '', webhookAuthedRoutes); // per-chat webhook token lifecycle (owner-only); the OPEN fire router lives in crossmodel-open.routes.ts
 mountApi(app, '', visitorAdminRoutes); // first-party visitor analytics — Account → Admin → Users & traffic (admin-gated per handler); the OPEN POST /visit-events lives in crossmodel-open.routes.ts
+mountApi(app, '', observabilityAdminRoutes); // SEC-6 — telemetry export status (OTLP / Langfuse), read-only; Account → Admin → Jobs (admin-gated per handler)
 mountApi(app, '', orgAdminRoutes); // Phase 2 Cloud — tenant abuse kill switch + free-tier daily limit (admin-gated per handler)
 // Phase 3 Enterprise RBAC (todo c45f065e) — ORG-SCOPED, not instance-admin: every
 // handler is gated on the caller's `memberships.role` for the `:orgId` in its own
