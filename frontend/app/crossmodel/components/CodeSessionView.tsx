@@ -4284,7 +4284,12 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     return row && id ? { id, content: String(row.content ?? '') } : null;
   }, [history]);
   const handsFree = useHandsFree({
-    available: !!plain && !plain.guest && !!chatId && !memberViewOnly,
+    // Not in ghost chats: GHOST_MODE.md promises no part of a ghost
+    // conversation routes through a model the admin did not designate, and
+    // hands-free would send every utterance to the asr seat and every reply to
+    // the tts seat automatically. Turning ghost on mid-session stops it (the
+    // hook stops whenever `available` drops).
+    available: !!plain && !plain.guest && !!chatId && !memberViewOnly && !plain.ghost,
     resetKey: chatId,
     replyRunning: live.running,
     latestReply: handsFreeLatestReply,

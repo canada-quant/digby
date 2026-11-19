@@ -291,6 +291,16 @@ describe('HandsFreeToggle — the switch', () => {
     expect(contexts[0].close).toHaveBeenCalled();
   });
 
+  it('losing availability mid-session (e.g. ghost mode turned on) stops it and releases the mic', async () => {
+    await mount({ onTranscript: vi.fn() });
+    await click(toggleBtn());
+    expect(toggleBtn().getAttribute('aria-pressed')).toBe('true');
+    await rerender({ available: false });
+    await settle();
+    expect(tracks[0].stop).toHaveBeenCalled();
+    expect(toggleBtn()).toBeNull();
+  });
+
   it('is not rendered where the host does not offer it, nor inside the desktop shell', async () => {
     await mount({ onTranscript: vi.fn(), available: false });
     expect(toggleBtn()).toBeNull();
@@ -455,7 +465,7 @@ describe('CodeSessionView wiring (source pins)', () => {
   });
 
   it('offered on signed-in plain chats only; off on a chat switch; the reply row reads itself', () => {
-    expect(VIEW).toContain('available: !!plain && !plain.guest && !!chatId && !memberViewOnly,');
+    expect(VIEW).toContain('available: !!plain && !plain.guest && !!chatId && !memberViewOnly && !plain.ghost,');
     expect(VIEW).toContain('resetKey: chatId,');
     expect(VIEW).toContain('replyRunning: live.running,');
     expect(VIEW).toContain('autoReadToken={handsFree.autoRead?.id === m.id ? handsFree.autoRead.token : undefined}');

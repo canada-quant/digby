@@ -30,7 +30,9 @@ turn. The microphone stays open, Digby notices when you start and stop
 talking, sends what you said, reads the answer aloud, and listens again.
 
 **Turning it on.** In an open chat, press the **hands-free** button (the
-sound-wave icon, next to the mic). The first time, your browser asks for
+sound-wave icon, next to the mic). It is not offered in a ghost-mode chat:
+hands-free sends every utterance to speech-to-text and every answer to
+read-aloud automatically, and those services are not the ghost endpoint. The first time, your browser asks for
 microphone permission. A small label next to the button shows what is
 happening:
 
@@ -51,7 +53,7 @@ in the queue behind the answer. Text you had typed stays in the composer.
 reading at once and listens to you. The answer on screen is not changed.
 
 **Turning it off.** Press the hands-free button again, or press **Esc**. It
-also turns off when you switch to another chat, when the tab stays in the
+also turns off when you turn on ghost mode, when you switch to another chat, when the tab stays in the
 background for 3 minutes, or when the microphone is disconnected. When it
 turns off, the microphone is released and your browser's recording indicator
 goes away.
