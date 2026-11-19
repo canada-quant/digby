@@ -82,6 +82,15 @@ router.post('/tts/stream', controller.textToSpeechStream);
  */
 router.post('/images/generate', rejectChild, controller.generateImage);
 
+// ── Videos (2026-11-16) ───────────────────────────────────────────────────
+
+/**
+ * POST /api/crossmodel/videos/generate
+ * Generate a short video clip on the Video generator seat (video-generate.ts) — the REST mirror of the generate_video tool; the result is saved as a generated file.
+ * Body: { prompt, aspect?, duration?, referenceUploadId?, referenceFileId?, chatId? }
+ */
+router.post('/videos/generate', rejectChild, controller.generateVideo);
+
 // ── Fleet notice (2026-10-12 credential incident) ─────────────────────────
 // ONE owner-written block every agent of this user reads until it expires —
 // coding lanes, supervisors and chats (platform/fleet-notice.ts). Own row

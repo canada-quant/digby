@@ -34,6 +34,29 @@ import logger from '../utils/logger';
 
 const DEEPSEEK_API_KEY  = process.env.DEEPSEEK_API_KEY;
 const DEEPSEEK_BASE_URL = 'https://api.deepseek.com/chat/completions';
+
+// ── Schema-constrained output latch (owner gap audit #11, 2026-11-18) ────────
+// A provider leg that 400s on `response_format` (an OpenAI-compatible server
+// without structured output) is retried WITHOUT it once and the schema latches
+// OFF for that leg for the process — the caller's tolerant parser still handles
+// the answer. Keyed per leg ('deepseek' | 'override'), never per call.
+const jsonSchemaLatchedOff = new Set<string>();
+export function jsonSchemaLatchedFor(leg: string): boolean { return jsonSchemaLatchedOff.has(leg); }
+export function latchJsonSchemaOff(leg: string): void { jsonSchemaLatchedOff.add(leg); }
+export function __resetJsonSchemaLatchForTests(): void { jsonSchemaLatchedOff.clear(); }
+/** A 400 body that REJECTS the response_format / json_schema field (unknown /
+ *  unrecognized / not supported) — the shape the retry-without latch answers. */
+export function isResponseFormatRejection(detail: string): boolean {
+  const d = String(detail ?? '');
+  return /response[_ -]?format|json[_ -]?schema/i.test(d) && /(?:unrecognized|unknown|unexpected|not (?:supported|permitted|allowed)|extra (?:inputs?|fields?)|invalid)/i.test(d);
+}
+/** The response_format member for a leg that supports it (vLLM / OpenAI-shaped
+ *  structured output). strict: true — the schema is a guarantee, not a hint. */
+function responseFormatExtra(leg: string, options: { jsonSchema?: { name: string; schema: Record<string, unknown> } } | undefined): Record<string, any> | null {
+  const s = options?.jsonSchema;
+  if (!s || jsonSchemaLatchedFor(leg)) return null;
+  return { response_format: { type: 'json_schema', json_schema: { name: s.name, schema: s.schema, strict: true } } };
+}
 const DEEPSEEK_UTILITY_MODEL = 'deepseek-flash';
 
 // ── Fallback: Qwen via Alibaba DashScope (OpenAI-compatible) ─────────────────
@@ -503,6 +526,8 @@ export async function utilityLLM(
     timeout?: number;
     /** When true, NEVER fall back to reasoning_content if content is empty (cosmetic one-liners). */
     contentOnly?: boolean;
+    /** SCHEMA-CONSTRAINED OUTPUT (owner gap audit #11): carried as response_format on THIS leg; a 400 rejecting it latches the leg off (see responseFormatExtra). */
+    jsonSchema?: { name: string; schema: Record<string, unknown> };
     /**
      * Opt-in REASONING for latency-tolerant background callers (2026-09-08, owner
      * report "are you sure it is reasoning for these?" — the home-screen starter
@@ -531,6 +556,7 @@ export async function utilityLLM(
   }
 
   let response: any;
+  const rf = responseFormatExtra('deepseek', options);
   try {
     response = await axios.post(DEEPSEEK_BASE_URL, {
       model,
@@ -554,6 +580,9 @@ export async function utilityLLM(
       // reasoning). Utility judgments need bounded reasoning, not a research
       // budget. UTILITY_THINKING_EFFORT low|high|max (default low; 'off' omits).
       ...(options?.thinking && utilityThinkingEffort() ? { reasoning_effort: utilityThinkingEffort() } : {}),
+      // Schema-constrained output (owner gap audit #11): present only when the
+      // caller opted in and this leg has not latched it off.
+      ...(rf ?? {}),
     }, {
       headers: {
         Authorization: `Bearer ${DEEPSEEK_API_KEY}`,
@@ -564,7 +593,23 @@ export async function utilityLLM(
   } catch (err: any) {
     const status = err.response?.status;
     const detail = err.response?.data?.error?.message || err.response?.data?.message || '';
-    throw new Error(`DeepSeek ${model} HTTP ${status || 'N/A'}: ${detail || err.message}`);
+    // A 400 that REJECTS the response_format field: retry ONCE without it and
+    // latch the schema off for this leg — the caller's tolerant parser handles
+    // the answer either way (owner gap audit #11).
+    if (rf && status === 400 && isResponseFormatRejection(detail)) {
+      latchJsonSchemaOff('deepseek');
+      try {
+        response = await axios.post(DEEPSEEK_BASE_URL, {
+          model, messages, max_tokens: maxTokens, temperature, stream: false,
+          thinking: { type: options?.thinking ? 'enabled' : 'disabled' },
+          ...(options?.thinking && utilityThinkingEffort() ? { reasoning_effort: utilityThinkingEffort() } : {}),
+        }, { headers: { Authorization: `Bearer ${DEEPSEEK_API_KEY}`, 'Content-Type': 'application/json' }, timeout });
+      } catch (err2: any) {
+        throw new Error(`DeepSeek ${model} HTTP ${err2.response?.status || 'N/A'}: ${err2.response?.data?.error?.message || err2.response?.data?.message || err2.message}`);
+      }
+    } else {
+      throw new Error(`DeepSeek ${model} HTTP ${status || 'N/A'}: ${detail || err.message}`);
+    }
   }
 
   // OpenAI-compatible shape; DeepSeek also exposes reasoning_content alongside
@@ -664,6 +709,17 @@ export async function utilityChat(
      * not) instead of a bare "could not parse". Never throws into the call.
      */
     onMeta?: (m: { leg: 'deepseek' | 'dashscope' | 'override'; model: string; finishReason?: string }) => void;
+    /**
+     * SCHEMA-CONSTRAINED OUTPUT (owner gap audit #11, 2026-11-18): when given,
+     * the DeepSeek and override legs carry `response_format: { type:
+     * 'json_schema', … }` (the OpenAI structured-output shape vLLM and modern
+     * OpenAI-compatible servers enforce server-side) so the model cannot emit
+     * prose around the JSON. The DashScope fallback omits it (the outage path
+     * must stay param-minimal). A leg that 400s on the field is retried WITHOUT
+     * it once and the schema latches OFF for that leg for the process — the
+     * caller's tolerant parser (parseModelJson) still handles the answer.
+     */
+    jsonSchema?: { name: string; schema: Record<string, unknown> };
   },
 ): Promise<string> {
   // Digby Edge model-roles override: when the 'utility' role is set (a built-in
@@ -698,6 +754,10 @@ export async function utilityChat(
           messages,
           max_tokens: Math.max(options?.maxTokens || 512, DEEPSEEK_MIN_MAX_TOKENS),
           temperature: options?.temperature ?? 0.3,
+          // Schema-constrained output (owner gap audit #11): the override leg
+          // carries it when the caller opted in and this leg has not latched
+          // it off — a 400 on the field latches it off for the process.
+          ...(responseFormatExtra('override', options) ?? {}),
         };
         for (const k of p.omitParams ?? []) delete payload[k];
         // Shared non-streaming path (2026-09-08): sends the thinking-off

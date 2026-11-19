@@ -267,8 +267,9 @@ export interface CloudMessageDelivery {
  *   - the content is wrapped ONCE in the UNTRUSTED webhook frame
  *     (frameWebhookPayload) with the cloud-supplied source label + the relay
  *     depth in the header text (the origin type carries no extra fields).
- * Guards: the link must be state='linked' (409 otherwise) and depth must not
- * exceed MAX_CLOUD_MESSAGE_DEPTH (400 'hook depth exceeded').
+ * Guards: the link must be state='linked' (409 otherwise), depth must not
+ * exceed MAX_CLOUD_MESSAGE_DEPTH (400 'hook depth exceeded'), and the chat
+ * must belong to the pairing owner `pairedByUserId` (403 otherwise).
  */
 export async function receiveCloudMessage(input: {
   chatId: string;
@@ -289,6 +290,13 @@ export async function receiveCloudMessage(input: {
     select: { id: true, userId: true },
   });
   if (!chat) throw new AppError(404, 'Chat not found');
+  // The pairing's authority is scoped to the local user who paired (the row's
+  // pairedByUserId) — a paired cloud must not be able to post into another
+  // local user's chat (audit 2026-11-10, P0). Same refusal as the proxy
+  // ownership check (crossmodel.controller feedback ownership).
+  if (chat.userId !== row.pairedByUserId) {
+    throw new AppError(403, 'Forbidden: chat does not belong to this user');
+  }
 
   const source = (input.sourceLabel || '').trim() || 'the paired cloud instance';
   // Dynamic import (mirrors webhook.controller's fire path): keeps the

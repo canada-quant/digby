@@ -177,7 +177,7 @@ describe('live image frame → figure with actions (2026-09-24 review — both l
 
   it('CodeSessionView maps every image frame through imagePartFromFrame (source pin — the field whitelist that dropped fileId is gone)', () => {
     const src = readFileSync(fileURLToPath(new URL('./CodeSessionView.tsx', import.meta.url)), 'utf8');
-    expect(src).toContain("import { imagePartFromFrame } from '@/lib/image-frame-part';");
+    expect(src).toContain("import { imagePartFromFrame, videoPartFromFrame } from '@/lib/image-frame-part';");
     expect(src).toContain("else if (type === 'image') { const imagePart = imagePartFromFrame(data); if (imagePart) pushPart(imagePart); }");
     expect(src).not.toMatch(/type === 'image'\) \{ if \(typeof data\?\.data === 'string'/);
   });

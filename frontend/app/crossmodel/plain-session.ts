@@ -13,7 +13,7 @@
 import type { CodingMessage, PlainMessageMeta } from '@/lib/api/coding';
 import { ensureFreshAuthCookie } from '@/lib/api-client';
 import { mergeDeltaIntoParts, splitSummaryLabel } from '@/lib/reasoning-merge';
-import { imagePartFromFrame } from '@/lib/image-frame-part';
+import { imagePartFromFrame, videoPartFromFrame } from '@/lib/image-frame-part';
 import type { ActivePatienceMode } from '@/lib/preferences';
 import { depthPrefToWire, parseCheckState, parseChips, progressTextFor, reduceCheckState, type CheckState, type DepthChip, type DepthQuotaView, type PlainModeSource } from '@/lib/depth-ux';
 import { TASK_EVENT_TYPE, parseTaskEvent } from '@/lib/task-card';
@@ -369,6 +369,14 @@ export function makeLegacyNormalizer(opts: {
         parts.push(part);
         return { type: 'image', data: part };
       }
+      // Generated VIDEOS (generate_video, 2026-11-16): the video twin — same
+      // frame shape, a `video` part so the transcript renders a player.
+      case 'video': {
+        const part = videoPartFromFrame(data);
+        if (!part) return null;
+        parts.push(part);
+        return { type: 'video', data: part };
+      }
       case 'computer-observation': {
         return data && typeof data === 'object' && typeof data.action === 'string' && data.action
           ? { type: 'browser_observation', data: { ...data, driver: 'computer', mime: data.mime || 'image/jpeg' } }
@@ -680,6 +688,10 @@ export interface PlainSendParams {
  * ~1500 chars pre-register via POST /stream/register (GET URL length limits);
  * the JWT rides the httpOnly cookie (EventSource can't set headers); a cache
  * buster defeats cached SSE responses for structurally identical URLs.
+ *
+ * THROWS when the >1500-char registration fails (audit 2026-11-10 #2): the
+ * caller must surface the failure and keep the draft, never send a truncated
+ * body. Short messages never register, so they cannot throw here.
  */
 export async function buildPlainStreamUrl(p: PlainSendParams): Promise<string> {
   // The EventSource GET authenticates ONLY via the httpOnly cm_access cookie
@@ -729,16 +741,17 @@ export async function buildPlainStreamUrl(p: PlainSendParams): Promise<string> {
       // guest message used to run on the cm_session cookie = the LAST session
       // streamed in this browser).
       url = `${apiBase}/crossmodel/stream?${new URLSearchParams({ streamToken, ...(p.sessionId ? { sessionId: p.sessionId } : {}), ...(p.ghost ? { ghost: 'true' } : {}) })}`;
-    } catch {
-      // Fallback: truncate and go direct (same as page.tsx — better than silent failure).
-      const q = new URLSearchParams({ message: p.message.substring(0, 1500), mode: p.mode, webSearch: p.webSearch.toString() });
-      if (p.chatId) q.set('chatId', p.chatId);
-      if (p.modeSource) q.set('modeSource', p.modeSource);
-      if (p.escalationOf) q.set('escalationOf', p.escalationOf);
-      if (p.sessionId) q.set('sessionId', p.sessionId);
-      if (p.ghost) q.set('ghost', 'true');
-      p.uploadIds?.forEach(id => q.append('uploadId', id));
-      url = `${apiBase}/crossmodel/stream?${q}`;
+    } catch (err) {
+      // NO silent truncation (audit 2026-11-10, frontend-chat-ux #2). The
+      // register hop exists precisely because the GET URL cannot carry a
+      // message this long; the old fallback sent `message.substring(0, 1500)`
+      // and the turn ran on the first 1.5k characters with the tail already
+      // gone from the composer — unrecoverable. Fail the send instead: the
+      // view's catch retracts the optimistic echo and restores the draft, so
+      // a retry is one click. Short messages (<1500 chars) never take this
+      // path, so they keep working with no register call at all.
+      const detail = err instanceof Error ? err.message : 'registration failed';
+      throw new Error(`Could not send this message (${detail}). Nothing was sent — your draft is still here, try again.`);
     }
   } else {
     const q = new URLSearchParams({ message: p.message, mode: p.mode, webSearch: p.webSearch.toString() });

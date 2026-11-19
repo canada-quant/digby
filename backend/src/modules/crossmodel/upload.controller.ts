@@ -6,7 +6,7 @@ import { AuthRequest } from '../../middleware/auth';
 import prisma from '../../config/database';
 import { processDocument } from './ingestion.service';
 import redisClient from '../../config/redis';
-import { extractDocxText, extractPdfUploadText, extractPlainText, extractXlsxText } from './text-extract';
+import { extractDocxText, extractPdfUploadText, extractPlainText, extractPptxText, extractXlsxText } from './text-extract';
 import { convertHeicToJpeg, isHeicMime } from './heic';
 import logger from '../../utils/logger';
 
@@ -49,6 +49,7 @@ const ALLOWED_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // DOCX
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',       // XLSX
   'application/vnd.ms-excel',                                                  // XLS (legacy)
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation', // PPTX
   // Text-based
   'text/plain',
   'text/csv',
@@ -247,6 +248,7 @@ function detectMimeByExtension(filename: string, declaredMime: string): string {
     'docx':     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     'xlsx':     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     'xls':      'application/vnd.ms-excel',
+    'pptx':     'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     'txt':      'text/plain',
     'csv':      'text/csv',
     'json':     'application/json',
@@ -459,6 +461,13 @@ export async function processUpload(req: AuthRequest, res: Response): Promise<vo
       // base64 is RETAINED (feedback 7f546b03): coding-session runs stage the
       // raw bytes onto the session filesystem — the 50K-char extracted text is
       // only the plain-chat/RAG copy, never the agent's file.
+      attachment = { type: 'document', filename: originalname, mimeType: mimetype, extractedText, base64 };
+      preview = extractedText.slice(0, 200) + (extractedText.length > 200 ? '…' : '');
+
+    } else if (mimetype === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') {
+      // ── PPTX: slide text + speaker notes (shared: text-extract.ts, roadmap CHAT-8) ─
+      const extractedText = (await extractPptxText(buffer)).slice(0, 50000);
+      // base64 is RETAINED, as for DOCX: coding sessions stage the raw bytes.
       attachment = { type: 'document', filename: originalname, mimeType: mimetype, extractedText, base64 };
       preview = extractedText.slice(0, 200) + (extractedText.length > 200 ? '…' : '');
 

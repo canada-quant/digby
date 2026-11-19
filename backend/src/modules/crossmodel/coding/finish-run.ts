@@ -1138,7 +1138,7 @@ const GIT_PUSH_CMD_RE = /\bgit\b[^\n]*?\bpush\b/;
 const GIT_COMMIT_LINE_G = /^\[[^\]\n]{1,160}? ([0-9a-f]{7,40})\] /gm;
 const GIT_PUSH_RANGE_G = /^\s*\+?\s*([0-9a-f]{7,40})\.\.\.?([0-9a-f]{7,40})\s+\S+\s+->\s+\S+/gm;
 /** run_command answers that executed nothing (run-receipts' not-executed shapes). */
-const RUN_NOT_EXECUTED_RE = /^(?:Tool "run_command" exceeded \d+s and was aborted\.|\[command REFUSED\b|\[command failed\]|Tool run_command failed:|\[SELF-STARTED MONITOR\])/i;
+const RUN_NOT_EXECUTED_RE = /^(?:Tool "run_command" exceeded \d+s and (?:was aborted|its result was discarded)|\[command REFUSED\b|\[command failed\]|Tool run_command failed:|\[SELF-STARTED MONITOR\])/i;
 
 /**
  * FR-6: a raw-shell git command's own output — `[<branch> <sha>] <subject>` commit lines and, when the command

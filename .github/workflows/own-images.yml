@@ -1,0 +1,95 @@
+name: Digby-built images
+
+# Builds and smoke-tests the infrastructure images Digby builds itself
+# (docker/images/*: postgres+pgvector, redis, caddy, the Docker socket proxy and
+# the local STT service) on every change to them. The release workflow
+# (publish-images.yml) publishes the same Dockerfiles; this job is the proof
+# that each one builds and behaves before a release does.
+#
+# What each smoke test asserts (docker/images/<name>/smoke.sh):
+#   postgres  fresh init with the stack's credentials, pgvector + HNSW, uid 999,
+#             and an UPGRADE: a volume initialised by pgvector/pgvector:pg16
+#             starts unchanged (rows, text-index order, vector search, amcheck)
+#   redis     an UPGRADE: a redis:7-alpine (7.4, RDB v12 + AOF) volume loads
+#             unchanged under the stack's exact command; uid 999
+#   caddy     the repo's own Caddyfile validates and is served
+#   socket    every call the coding sandboxes make works through the proxy —
+#   proxy     including `docker exec` (an HTTP upgrade with a body), stdin, exit
+#             codes and `docker cp` — and networks/volumes/system/swarm are refused
+#   stt       the baked-in models answer POST /v1/audio/transcriptions (200)
+#
+# The upstream images named above are pulled ONLY as the "before" side of the
+# upgrade tests; nothing here runs them in the stack.
+
+on:
+  pull_request:
+    paths:
+      - 'docker/images/**'
+      - '.github/workflows/own-images.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docker/images/**'
+      - '.github/workflows/own-images.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: own-images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: ${{ matrix.name }} · build + smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: postgres }
+          - { name: redis }
+          - { name: caddy, args: deploy/selfhost/Caddyfile }
+          - { name: docker-socket-proxy }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: ./docker/images/${{ matrix.name }}
+          load: true
+          tags: digby-${{ matrix.name }}:ci
+          cache-from: type=gha,scope=own-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=own-${{ matrix.name }}
+      - name: Smoke test
+        run: ./docker/images/${{ matrix.name }}/smoke.sh digby-${{ matrix.name }}:ci ${{ matrix.args }}
+
+  # The STT image exports its models from NVIDIA's checkpoint during the build
+  # (PyTorch/NeMo, ~2.5 GB download), so it gets its own job, room and time.
+  stt:
+    name: stt · build + smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free runner disk and add swap (the model export needs ~15 GB disk, and its int8 quantisation peaks above the runner's RAM)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          docker system prune -af >/dev/null || true
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /swapfile-digby && sudo chmod 600 /swapfile-digby && sudo mkswap /swapfile-digby >/dev/null && sudo swapon /swapfile-digby
+          free -h; df -h /
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: ./docker/images/stt
+          load: true
+          tags: digby-stt:ci
+          cache-from: type=gha,scope=own-stt
+          cache-to: type=gha,mode=max,scope=own-stt
+      - name: Smoke test
+        run: ./docker/images/stt/smoke.sh digby-stt:ci

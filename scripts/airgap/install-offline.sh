@@ -83,12 +83,15 @@ fs.writeFileSync(p,s);
   chmod 600 "$DIR/.env"
   say "generated JWT_SECRET and JWT_REFRESH_SECRET locally; chmod 600"
 
-  # First admin — the ONLY supported promotion path (docs/SELF_HOST.md), and it
-  # MUST be written BEFORE `up -d`: the backend reads SELFHOST_ADMIN_EMAIL from
-  # its container env at start, so setting it afterwards needs a restart. An
-  # install that leaves it empty produces an instance NOBODY can administer,
-  # whose only recourse is a psql UPDATE — not something to hand an operator on
-  # a host with no internet and no second copy of the database.
+  # First admin. Leaving it empty is SAFE: NOBODY is auto-promoted (fail-closed
+  # default, 2026-11-11) — the first registered user does NOT become admin, so a
+  # freshly published instance cannot be taken over by whoever signs up first.
+  # Naming an address here chooses that account instead; it becomes ADMIN when it
+  # registers (or next signs in) while the instance has no usable admin. An
+  # operator who WANTS the first-registrant convenience on a private box sets
+  # SELFHOST_ADMIN_FIRST_SIGNUP=1 instead. It must be written BEFORE `up -d`: the
+  # backend reads these from its container env at start, so setting them
+  # afterwards needs a restart.
   ADMIN_EMAIL=$(grep -E '^SELFHOST_ADMIN_EMAIL=' "$DIR/.env" 2>/dev/null | cut -d= -f2- || true)
   if [ -z "$ADMIN_EMAIL" ] && [ "$ASSUME_YES" != "1" ]; then
     printf 'Admin email (the account that becomes ADMIN, blank to skip): '
@@ -106,11 +109,9 @@ fs.writeFileSync(p,s);
 ' "$DIR/.env" "$ADMIN_EMAIL"
     say "SELFHOST_ADMIN_EMAIL=$ADMIN_EMAIL — this account becomes ADMIN"
   else
-    say "WARNING: SELFHOST_ADMIN_EMAIL is empty — NO account will become ADMIN,"
-    say "         so Account → Admin is unreachable. Set it in $DIR/.env and re-run,"
-    say "         or promote by hand once the stack is up:"
-    say "         docker exec digby-postgres psql -U admin -d admin_db -c \\"
-    say "           \"UPDATE users SET role='ADMIN' WHERE email='you@example.com';\""
+    say "SELFHOST_ADMIN_EMAIL is empty — NOBODY is auto-promoted (fail-closed"
+    say "default). Create your account, then promote it by psql, or set"
+    say "SELFHOST_ADMIN_EMAIL in .env and re-run."
   fi
   say "REVIEW $DIR/.env now — the deployment starts with whatever is in it."
   [ "$ASSUME_YES" = "1" ] || { printf 'Continue? [y/N] '; read -r a; case "$a" in y|Y) ;; *) die "aborted — edit .env and re-run";; esac; }
@@ -148,19 +149,26 @@ Digby is UP at $BASE
   Open that address in a browser and register your account.
 
   FIRST ADMIN — read this before you register:
-    The first account created does NOT automatically become ADMIN. The ONLY
-    supported promotion is SELFHOST_ADMIN_EMAIL in $DIR/.env: the account that
-    registers (or next signs in) with that address becomes ADMIN. It must be set
-    BEFORE the stack starts, because the backend reads it from its container env.
+    Registering does NOT make you an administrator. Promotion is fail-closed by
+    default, so an air-gapped box cannot be taken over by whoever signs up first.
+    To nominate your admin, set ONE of these in $DIR/.env BEFORE the stack starts:
+      SELFHOST_ADMIN_EMAIL=you@example.com   ← recommended; that exact address
+                                              becomes ADMIN when it registers
+                                              (or next signs in)
+      SELFHOST_ADMIN_FIRST_SIGNUP=1          ← only with the email unset: the
+                                              instance's FIRST registered account
+                                              becomes ADMIN (private box only)
+    Promotion is one-time: it happens only while the instance has no USABLE admin
+    (a deactivated or deleted admin does not count, so you can always recover).
 $( if [ -n "$ADMIN_EMAIL" ]; then
      echo "    This install set SELFHOST_ADMIN_EMAIL=$ADMIN_EMAIL —"
      echo "    register with that exact address and you are the admin."
    else
-     echo "    It is EMPTY on this install, so NO account can become ADMIN and"
-     echo "    Account -> Admin is unreachable. Fix it now:"
-     echo "      edit $DIR/.env  (SELFHOST_ADMIN_EMAIL=you@example.com)"
-     echo "      then: docker compose --env-file .env \\"
-     echo "              -f compose/docker-compose.airgap.yml up -d backend worker"
+     echo "    It is EMPTY on this install, so NOBODY is auto-promoted. Either set"
+     echo "    SELFHOST_ADMIN_EMAIL (or SELFHOST_ADMIN_FIRST_SIGNUP=1) in .env and"
+     echo "    restart backend + worker, or promote your account by hand:"
+     echo "      docker exec digby-postgres psql -U admin -d admin_db \\"
+     echo "        -c \"UPDATE users SET role='ADMIN' WHERE email='you@example.com';\""
    fi )
   Operator notes:
     * This install NEVER contacts a registry. If something tries to, the image

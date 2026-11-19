@@ -84,7 +84,7 @@ import {
 import { readToolLaneHint, decideLaneToolSets, chatLaneDiet, laneDietMeta, type ToolLaneHint, type ChatLaneDiet } from './tool-diet';
 import { reportClipV2Disabled, workerReportCapChars } from './report-clip';
 import { persistWorkerReport, readWorkerReport } from './worker-report-store';
-import { RunReadCache, runReadCacheDisabled } from './run-read-cache';
+import { RunReadCache, runReadCacheDisabled, isReadOnlyToolName } from './run-read-cache';
 import { classifyInvalidRequest, latchSeatInvalidRequest, seatInvalidRequestLatch, INVALID_REQUEST_KIND_LABELS, classifyContentFilter, contentFilterLaneDisabled, contentFilterModelNote } from './seat-invalid-request';
 import { isSystemOrderRejection, systemFirstNormalizeDisabled } from './system-first';
 import { EditCheckpoints } from './edit-checkpoints';
@@ -162,7 +162,7 @@ import { isUserMcpToolName, userMcpDisabled, textMentionsUserMcpServer } from '.
 import type { UserMcpRunTools } from '../user-mcp/user-mcp.service';
 // NOTE: imported up here (not further down) because CHAT_ORCH_TOOLS below reads
 // CHAT_PROFILE_PLATFORM_TOOLS at MODULE SCOPE — the import must precede that use.
-import { AgentProfile, CODING_PROFILE, CHAT_PROFILE_PLATFORM_TOOLS } from './agent-profiles';
+import { AgentProfile, CODING_PROFILE, CHAT_PROFILE_PLATFORM_TOOLS, chatContextCharBudget, chatContextModelSizedDisabled } from './agent-profiles';
 
 // Roles whose gathered content is offloaded to session retrieval memory (so the
 // orchestrator/coder can pull full detail back via search_memory).
@@ -189,6 +189,14 @@ const ASSISTANT_CONTENT_CAP = 16000;
 // now a pathological-only valve (~3x the largest observed trace; reasoning
 // counts toward the context budget, so compaction still self-regulates bloat).
 const ASSISTANT_REASONING_CAP = 200_000;
+// ── PARALLEL READ TOOLS (owner gap audit #3, 2026-11-18) ─────────────────────
+// A turn whose EVERY dispatched call is read-only runs them concurrently (the
+// read cache's own classification — isReadOnlyToolName). Kill switch restores
+// the strict sequential dispatch byte-for-byte.
+export function parallelReadToolsDisabled(): boolean {
+  const v = String(process.env.PARALLEL_READ_TOOLS_DISABLED ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'on';
+}
 // ── Identical-call loop-breaker exemptions (ticket e882204f) ──
 // Tools whose DOCUMENTED use is identical-argument repetition across turns:
 // background-process monitors (start_background_process → read_process_output /
@@ -297,6 +305,10 @@ export const CHAT_ORCH_TOOLS = new Set(['search_engine', 'scrape_as_markdown', '
   // saved as a GeneratedFile). Hidden from machine-triggered runs below;
   // workers never get it (ROLE_TOOLS untouched) so a council never double-spends.
   'generate_image',
+  // Video generation (owner 2026-11-16): the Video generator seat as a tool —
+  // same posture as generate_image (sign-in gated, rate-slotted, saved as a
+  // GeneratedFile), and the same machine-run exclusion below.
+  'generate_video',
   ...INTEGRATION_TOOL_NAMES, ...CHAT_PROFILE_PLATFORM_TOOLS]);
 // fetch_image (e8ef6b04) is CHAT-ONLY — the inverse of VIEW_IMAGE_TOOL's
 // coding-only filter (tool-groups.ts): chat peers get no image parts, so the
@@ -325,7 +337,7 @@ import {
   failureSignature, renderVerifyFeedback, type DigbyConfig,
 } from './verify.service';
 import { runGatedVerifyChain } from './verify-container-slots'; // build 2026-10-09 VS: per-process FIFO + per-container slot
-import { raceToolHardTimeout } from './tool-hard-timeout';
+import { raceToolHardTimeout, toolHardTimeoutText } from './tool-hard-timeout';
 import { messagesChars, compactMessages, clipOversizedMessages, shrinkLargestToolResults, CONTEXT_CHAR_BUDGET, compactionTriggerChars, modelErrorTerminalNote, MEMORY_READ_TOOLS, memoryReadReoffloadSkipDisabled, compactStepDecision } from './compaction';
 import { UsageAccumulator, estimateTurnUsage } from './cost';
 import { trimToPreModel, RunCheckpoint } from './run-state';
@@ -896,7 +908,7 @@ export interface AgentRunInput {
 const TOOL_HARD_TIMEOUT_MS = 15 * 60 * 1000;
 
 export interface MessagePart {
-  type: 'text' | 'reasoning' | 'tool_call' | 'tool_result' | 'subagent' | 'image';
+  type: 'text' | 'reasoning' | 'tool_call' | 'tool_result' | 'subagent' | 'image' | 'video';
   /** ISO wall-clock time the part was pushed (transcript per-block hover timestamps). */
   ts?: string;
   /**
@@ -1718,17 +1730,23 @@ async function agentLoop(
   let leadHttpFallbackThisStep = false;
   let primaryContextBudget: number | undefined; // the primary seat's window, restored on revert
   let primarySeatSpec: string | undefined;
-  // Compaction trigger sized to the MODEL for coding runs (Kimi K3's 1M window
-  // gets ~200k tokens of transcript, GLM ~120k — not one 22k-token default).
-  // Chat profiles keep their own budgets (interactive latency/cost is the
-  // binding constraint there), capped by the model's real window so a large
-  // profile budget (the supervisor's 1M chars, owner 2026-09-11) can never
-  // exceed a small-window custom seat.
+  // Compaction trigger sized to the MODEL (Kimi K3's 800k window gets ~200k
+  // tokens of transcript, GLM ~120k — not one 22k-token default). Coding runs
+  // take the seat's whole char budget. CHAT runs used to be pinned to the
+  // profile constant (80k/100k chars ≈ 2.5% of a 1M-token seat) — audit
+  // 2026-11-10 Phase 3: they now size to the seat too (half the window, 1M
+  // chars ceiling, never below a profile that already fits, and still capped
+  // by the seat when the profile is larger — see
+  // agent-profiles.chatContextCharBudget). CHAT_CONTEXT_MODEL_SIZED_DISABLED=1
+  // restores the old min(profile, seat) exactly.
   // `let` (ticket fe6f0b0b): the main-seat transient failover below re-sizes the
   // budget to the failover seat's window mid-run.
-  let contextBudget = profile.kind === 'coding'
-    ? (provider.contextChars ?? profile.contextCharBudget)
-    : Math.min(profile.contextCharBudget, provider.contextChars ?? Number.POSITIVE_INFINITY);
+  const budgetForSeat = (seatContextChars: number | null | undefined): number => {
+    if (profile.kind === 'coding') return seatContextChars ?? profile.contextCharBudget;
+    if (chatContextModelSizedDisabled()) return Math.min(profile.contextCharBudget, seatContextChars ?? Number.POSITIVE_INFINITY);
+    return chatContextCharBudget(profile.contextCharBudget, seatContextChars);
+  };
+  let contextBudget = budgetForSeat(provider.contextChars);
   // ── audit 2026-10-06 T1-1: the budget the compaction trigger and the
   //  `context` event use. A FAMILY-inferred custom-endpoint budget
   //  (coding-model.ts registryContextBudget) is capped by a ceiling learned
@@ -1747,7 +1765,13 @@ async function agentLoop(
     if (registryContextFamilyDisabled()) return {};
     const seatContextSource = provider.contextCharsSource ?? 'builtin';
     const eff = effectiveContextBudget();
-    const budgetSource = eff < contextBudget ? 'size_rejection' : provider.contextChars === contextBudget ? seatContextSource : 'profile';
+    // audit 2026-11-10 Phase 3: a chat budget derived from the seat's window
+    // (not the profile constant) names the seat, so the event does not claim
+    // the profile binds when the model's window does.
+    const budgetSource = eff < contextBudget ? 'size_rejection'
+      : provider.contextChars === contextBudget ? seatContextSource
+        : profile.kind === 'chat' && contextBudget !== profile.contextCharBudget ? seatContextSource
+          : 'profile';
     return { budgetSource, seatContextSource };
   };
   // Token/cost meter: one accumulator per top-level run; workers inherit it via
@@ -2027,7 +2051,7 @@ async function agentLoop(
   // schedules, feeds) never draw unprompted — spend is a human decision. A
   // human turn in the same chat still gets the tool (machineTriggered is set
   // from machineWake/messageOrigin at the chat-agent seam).
-  if (input.machineTriggered === true) tools = tools.filter(t => t.function.name !== 'generate_image');
+  if (input.machineTriggered === true) tools = tools.filter(t => t.function.name !== 'generate_image' && t.function.name !== 'generate_video');
   // view_image kill switch (2026-10-01): the schema leaves every list; the
   // executor refuses a by-name call too (view-image.ts).
   if (viewImageToolDisabled()) tools = tools.filter(t => t.function.name !== VIEW_IMAGE_TOOL);
@@ -2065,7 +2089,7 @@ async function agentLoop(
   // signed-in human plain-chat turn — the tool-groups core + the groups the turn text needs + by-name
   // auto-load, add-only (no cap ⇒ no eviction). It never ran in prod: it needed a binding provider cap
   // (built-ins have none) or TOOL_GROUPS_ALWAYS (never forwarded by compose). Store mode shadow (default:
-  // only the owner canary acts, everyone else records the would-miss) / act / off; kill switch
+  // only the configured canary acts, everyone else records the would-miss) / act / off; kill switch
   // CHAT_TOOL_GROUPS_DISABLED=1 (no store read, no row; the global TOOL_GROUPS_DISABLED=1 too). Supervisors,
   // machine wakes, workers and coding lanes keep the full list.
   // build 2026-10-08 A2b: `lane` = the turn plan's lane-aware starting set (acts only where A2 acts; else the shadow
@@ -3440,7 +3464,7 @@ async function agentLoop(
         primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec;
         provider = fb.provider;
         seatModelSpec = fb.model;
-        contextBudget = fb.provider.contextChars ?? profile.contextCharBudget;
+        contextBudget = budgetForSeat(fb.provider.contextChars);
         leadFallbackState = 'active';
       }
     }
@@ -3473,9 +3497,7 @@ async function agentLoop(
         provider = fb.provider;
         primaryProvider = fb.provider; // sticky for the run — a deterministic rejection does not lapse mid-run
         seatModelSpec = fb.model;
-        contextBudget = profile.kind === 'coding'
-          ? (fb.provider.contextChars ?? profile.contextCharBudget)
-          : Math.min(profile.contextCharBudget, fb.provider.contextChars ?? Number.POSITIVE_INFINITY);
+        contextBudget = budgetForSeat(fb.provider.contextChars);
         leadFallbackState = 'none';
       } else {
         emit('progress', { message: `Seat ${provider.label} was rejected deterministically (${INVALID_REQUEST_KIND_LABELS[latch.kind]}) and no fallback is servable here — trying it anyway`, stage: 'seat-fallback' });
@@ -4003,10 +4025,13 @@ async function agentLoop(
       // several cheap early compactions instead of one 100% cliff that
       // summarizes everything at once. ──
       if (messagesChars(messages) > compactionTriggerChars(effectiveContextBudget())) { // audit 2026-10-06 T1-1: learned ceiling caps a family budget
-        // build 2026-10-08 C-1: chat FAST PATH — on a chat seat with a ≤150k-char budget, a deterministic clear of
-        // old tool results replaces the ~9 s LLM summary when it gets under the trigger (owner canary acts; the rest
-        // record a shadow row). Otherwise the summariser below runs exactly as before. CHAT_CONTEXT_CLEARING=off.
-        const clearDecision = chatClearingDecision({ profileKind: profile.kind, budgetChars: effectiveContextBudget(), userId: input.userId });
+        // build 2026-10-08 C-1: chat FAST PATH — on an ORDINARY chat seat (never the fleet / project
+        // supervisor, which keeps the summariser), a deterministic clear of old tool results replaces
+        // the ~9 s LLM summary when it gets under the trigger (the configured canary acts; the rest record a
+        // shadow row). The gate is the SEAT, not a budget size: Phase 3 sizes a chat run to the model's
+        // window, so a 1M-char glm-5.3 chat must still get the fast path (2026-11-11 PR #17 review).
+        // Otherwise the summariser below runs exactly as before. CHAT_CONTEXT_CLEARING=off.
+        const clearDecision = chatClearingDecision({ profileKind: profile.kind, budgetChars: effectiveContextBudget(), userId: input.userId, supervisorTools: profile.supervisorTools });
         const fastCleared = clearDecision
           ? chatFastPathClear(messages, { decision: clearDecision, beforeChars: messagesChars(messages), budgetChars: effectiveContextBudget(), triggerChars: compactionTriggerChars(effectiveContextBudget()), step, sessionId: input.sessionId, runId: input.runId, stamp: metricStamp })
           : null;
@@ -4624,7 +4649,7 @@ async function agentLoop(
             if (primaryContextBudget === undefined) { primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec; }
             provider = fb.provider;
             seatModelSpec = fb.model;
-            contextBudget = fb.provider.contextChars ?? profile.contextCharBudget;
+            contextBudget = budgetForSeat(fb.provider.contextChars);
             if (sticky) { primaryProvider = fb.provider; primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec; leadFallbackState = 'none'; } else leadFallbackState = 'armed';
             grantRetryStep();
             continue; // retry this step on the fallback seat — same request
@@ -4696,9 +4721,7 @@ async function agentLoop(
             provider = fb.provider;
             primaryProvider = fb.provider; // the inspected content stays in the transcript — the swap is sticky for the run
             seatModelSpec = fb.model;
-            contextBudget = profile.kind === 'coding'
-              ? (fb.provider.contextChars ?? profile.contextCharBudget)
-              : Math.min(profile.contextCharBudget, fb.provider.contextChars ?? Number.POSITIVE_INFINITY);
+            contextBudget = budgetForSeat(fb.provider.contextChars);
             primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec;
             leadFallbackState = 'none';
             grantRetryStep();
@@ -4800,9 +4823,7 @@ async function agentLoop(
             provider = fb.provider;
             primaryProvider = fb.provider; // sticky: a deterministic rejection does not lapse mid-run
             seatModelSpec = fb.model;
-            contextBudget = profile.kind === 'coding'
-              ? (fb.provider.contextChars ?? profile.contextCharBudget)
-              : Math.min(profile.contextCharBudget, fb.provider.contextChars ?? Number.POSITIVE_INFINITY);
+            contextBudget = budgetForSeat(fb.provider.contextChars);
             primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec;
             leadFallbackState = 'none';
             grantRetryStep();
@@ -5227,7 +5248,7 @@ async function agentLoop(
             // Re-size the transcript budget to the failover seat's window — a
             // registry fallback's conservative 160k must not inherit glm-5.3's
             // 4M (and a bigger failover seat legitimately WIDENS it).
-            contextBudget = next.contextChars ?? profile.contextCharBudget;
+            contextBudget = budgetForSeat(next.contextChars);
             transientRecoveries = 0; // a fresh backoff table on the new seat
             codingSeatFallback = {
               role: 'coding_default', from: fromSpec, fromLabel, to: cand.to,
@@ -6027,6 +6048,37 @@ async function agentLoop(
       // the pair (assistant record + refusals) is pruned from the replayed
       // transcript after the batch so the model is not shown its own slip.
       const slipRefusals: Array<{ id: string; tool: string; emitted: string; reason: string; intended: string | null; ids: string[]; laneOnly?: boolean }> = [];
+      // ── PARALLEL READ PRE-PHASE (owner gap audit #3, 2026-11-18) ──────────
+      // When EVERY dispatched call this turn is READ-ONLY (the same
+      // classification the read cache trusts — isReadOnlyToolName), run them
+      // CONCURRENTLY: they cannot move state, so execution order is free. The
+      // per-call processing below stays SEQUENTIAL and byte-identical — it
+      // consumes pre-started promises instead of starting its own. A turn with
+      // ANY state-changing call keeps the strict sequential path (order is
+      // load-bearing there). Kill switch PARALLEL_READ_TOOLS_DISABLED=1.
+      const parallelReads = new Map<string, Promise<string>>();
+      if (
+        dispatchCalls.length > 1 &&
+        !parallelReadToolsDisabled() &&
+        dispatchCalls.every((tc) => isReadOnlyToolName(tc.name))
+      ) {
+        for (const tc of dispatchCalls) {
+          let preArgs: any = {}; try { preArgs = JSON.parse(tc.arguments || '{}'); } catch { /* tolerate */ }
+          try { emit('tool_call', { name: tc.name, args: preArgs }); } catch { /* preview best-effort */ }
+        }
+        checkpoint('dispatch', dispatchCalls.map((t) => ({ id: t.id, name: t.name, arguments: t.arguments })));
+        for (const tc of dispatchCalls) {
+          // Start NOW (concurrent), consume LATER in the loop — the loop's own
+          // hard-timeout race and result processing wrap this same promise.
+          parallelReads.set(tc.id, Promise.resolve().then(() => runTool(ctx, tc)));
+        }
+        recordLoopMetric({
+          kind: 'tool_parallel_batch', sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+          value: dispatchCalls.length,
+          meta: { calls: dispatchCalls.map((c) => c.name), parallel: true },
+        });
+        agentWarn(`coding agent [${agentLabel}]: ${dispatchCalls.length} read-only calls dispatched in parallel`);
+      }
       for (const tc of dispatchCalls) {
         // Phase 1: write-ahead checkpoint BEFORE each tool call executes —
         // at-least-once per in-flight turn on kill; completed turns never re-run.
@@ -6088,7 +6140,7 @@ async function agentLoop(
           });
         }
         parts.push(stampPart({ type: 'tool_call', name: tc.name, args: argsPreview }));
-        emit('tool_call', { name: tc.name, args: argsPreview });
+        if (!parallelReads.has(tc.id)) emit('tool_call', { name: tc.name, args: argsPreview }); // pre-emitted by the parallel phase otherwise
 
 // SAA-1.6 PHASE 3b (todo e49dfd07, platform/async-tool-calls.ts +
         // platform/async-tool-registry.ts) — THE ARMED PATH.
@@ -6435,9 +6487,13 @@ async function agentLoop(
             if (intent) ctx.intentKey = intent.idemKey;
             // build 2026-10-09 VS: the hard timer re-arms by the QUEUED ms this call reported (a verify waiting for a slot
             // is never "exceeded 900s"); nothing reported ⇒ the old race exactly (tool-hard-timeout.ts).
+            // PARALLEL READ PRE-PHASE (owner gap audit #3): a read-only call in
+            // a parallel batch was ALREADY started before the loop — consume
+            // that promise (the hard-timeout race and every guard below wrap it
+            // unchanged). Sequential calls start here exactly as before.
             const hardTimedWork = raceToolHardTimeout(
-              runTool(ctx, tc), TOOL_HARD_TIMEOUT_MS,
-              () => `Tool "${tc.name}" exceeded ${Math.round(TOOL_HARD_TIMEOUT_MS / 1000)}s and was aborted. Do not retry it; proceed with what you have.`,
+              parallelReads.get(tc.id) ?? runTool(ctx, tc), TOOL_HARD_TIMEOUT_MS,
+              () => toolHardTimeoutText(tc.name, TOOL_HARD_TIMEOUT_MS),
               () => toolQueuedMs,
             );
             // SAA-1.6 PHASE 3b — race the call against the ELAPSED threshold. The
@@ -6609,6 +6665,31 @@ async function agentLoop(
           emit('image', generatedFileId
             ? { mediaType: img.mediaType, data: img.data, name: img.name, source: img.source, url: inlineGeneratedPath(generatedFileId), fileId: generatedFileId, prompt: img.prompt }
             : { mediaType: img.mediaType, data: img.data, name: img.name, source: img.source, pageUrl: img.pageUrl, app: img.app, ...(img.runNonce ? { runNonce: img.runNonce } : {}), ...(img.frameSeq !== undefined ? { frameSeq: img.frameSeq } : {}), ...(img.isFinalFrame !== undefined ? { isFinalFrame: img.isFinalFrame } : {}) });
+        }
+
+        // Generated VIDEOS (generate_video, 2026-11-16): the same URL-only
+        // persistence as generated images — the clip's bytes live in
+        // generated_files, so the part keeps `url` + `fileId` (+ duration and
+        // size for the player's poster line), and the LIVE `video` event
+        // carries the bytes for an instant render. A distinct part type (not
+        // `image`) so the transcript renders a player, never an <img>.
+        const attachedVideos = typeof (toolCache as any).takeAttachedVideos === 'function' ? toolCache.takeAttachedVideos() : [];
+        for (const vid of attachedVideos) {
+          const fileId = typeof vid.fileId === 'string' && vid.fileId ? vid.fileId : null;
+          if (!fileId) continue;
+          const videoPart: MessagePart = {
+            type: 'video', mediaType: vid.mediaType, url: inlineGeneratedPath(fileId), name: vid.name,
+            source: vid.source, fileId, prompt: vid.prompt,
+            ...(vid.durationSec ? { durationSec: vid.durationSec } : {}),
+            ...(vid.width && vid.height ? { width: vid.width, height: vid.height } : {}),
+          };
+          parts.push(stampPart(videoPart));
+          emit('video', {
+            mediaType: vid.mediaType, data: vid.data, name: vid.name, source: vid.source,
+            url: inlineGeneratedPath(fileId), fileId, prompt: vid.prompt,
+            ...(vid.durationSec ? { durationSec: vid.durationSec } : {}),
+            ...(vid.width && vid.height ? { width: vid.width, height: vid.height } : {}),
+          });
         }
 
         // Run tool receipts (anti-confabulation evidence channel): one harness-

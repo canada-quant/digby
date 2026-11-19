@@ -12,6 +12,7 @@
  *   node dist/scripts/reconcile-coding-unify.js
  */
 
+import '../config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import { reconcileCodingUnify } from '../modules/crossmodel/coding/coding-data.service';
 import prisma from '../config/database';
 

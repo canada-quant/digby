@@ -125,6 +125,50 @@ export function chatProfile(mode: 'single_thinking' | 'thinking', hasWorkspace: 
 }
 
 /**
+ * Chat compaction budget vs the seat's REAL window (audit 2026-11-10, Phase 3).
+ *
+ * The chat profiles' constants above were sized when a chat seat was a ~128k
+ * model: 80k / 100k chars (~20-25k tokens) of transcript. On a 1M-token Kimi
+ * K3 or GLM-5.3 seat that is ~2.5% of the window — the loop compacted a
+ * transcript that had barely started. A chat run now sizes to the model, at
+ * half the seat's char budget (the other half is headroom for the next turn's
+ * tool results + the summary itself), capped at 1M chars (~250k tokens) so a
+ * 4M-char seat does not hold a quarter-million-token transcript on the
+ * interactive path.
+ *
+ * A small-window seat keeps today's behaviour: when the profile budget already
+ * fits (Qwen's 120k chars vs the 80k/100k chat constants) the profile binds,
+ * and a profile LARGER than the seat (the supervisor's 1M on a 160k gateway
+ * seat) keeps today's min() cap so the transcript can never exceed the window.
+ */
+export const CHAT_CONTEXT_WINDOW_FRACTION = 0.5;
+export const CHAT_CONTEXT_CHAR_CEILING = 1_000_000;
+
+/**
+ * Kill switch: CHAT_CONTEXT_MODEL_SIZED_DISABLED=1 restores the pre-2026-11-10
+ * chat budget exactly — min(profile, seat) — without a deploy.
+ */
+export function chatContextModelSizedDisabled(): boolean {
+  const v = String(process.env.CHAT_CONTEXT_MODEL_SIZED_DISABLED ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'on';
+}
+
+/**
+ * Pure: the starting compaction budget for a CHAT run on a seat whose real
+ * window is `seatContextChars` (agent.ts's provider.contextChars).
+ *   - unknown window (null / undefined / <= 0) → the profile budget, unchanged.
+ *   - a seat NARROWER than the profile budget → the seat (today's min(): never
+ *     ask for more transcript than the window holds, e.g. a supervisor's 1M on
+ *     a 160k gateway seat).
+ *   - otherwise max(profile, min(half the window, 1M chars)) — the raise.
+ */
+export function chatContextCharBudget(profileBudget: number, seatContextChars: number | null | undefined): number {
+  if (seatContextChars === null || seatContextChars === undefined || !(seatContextChars > 0)) return profileBudget;
+  if (profileBudget >= seatContextChars) return seatContextChars;
+  return Math.max(profileBudget, Math.min(seatContextChars * CHAT_CONTEXT_WINDOW_FRACTION, CHAT_CONTEXT_CHAR_CEILING));
+}
+
+/**
  * The Auto QUICK lane (dynamic roster phase 2, 2026-10-03; owner chose option
  * B — docs/DYNAMIC_ROSTER_PLAN_2026-10-03.md): a lookup / live fact answered by
  * the Quick answers seat with web tools, thinking off and no checker. Four
@@ -163,7 +207,8 @@ export function supervisorProfile(): AgentProfile {
     // Owner 2026-09-11: the supervisor runs on a 1M-token seat (glm-5.3 max
     // thinking / kimi-k3) and must hold the whole fleet picture — 1M chars
     // (~250k tokens) of transcript before compaction, not the 100k chat
-    // default. agent.ts caps this by the seat's real window (contextChars).
+    // default. Chat runs now size to the seat's real window too
+    // (chatContextCharBudget); 1M is the ceiling, so this profile is unchanged.
     contextCharBudget: 1_000_000,
     // 45 min (was 15). Measured 2026-09-11 on our ZAI key: a supervisor-shaped
     // glm-5.3 turn at reasoning_effort 'max' streams ~12 min of thinking before
