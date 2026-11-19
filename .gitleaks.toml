@@ -86,4 +86,14 @@ regexes = [
   #    https://digby.ai/d3fae3e0e8874b6aa25929e5cd74628e.txt serves HTTP 200.
   #    Publishing the key IS the mechanism — it grants nothing.
   '''d3fae3e0e8874b6aa25929e5cd74628e''',
+  # 3. backend/src/modules/crossmodel/platform/search-provider-config.chat6.test.ts
+  #      expect(r.config).toEqual({ id: 'brave', apiKey: 'brave-secret-key-1234' });
+  #    Adjudicated 2026-11-19 (CHAT-6, PR #86): a SYNTHETIC fixture — the literal
+  #    words "brave-secret-key" plus 1234; Brave Search keys have no such shape. The
+  #    test feeds it through a MOCKED encrypt/decrypt round-trip to prove an active
+  #    Brave row decrypts in-process. generic-api-key flags it, and because ci.yml
+  #    scans --all refs the introducing commit would keep the REQUIRED scan red on
+  #    every open PR even after a fix-forward. Allowed by this EXACT literal only
+  #    (not by path), so any other value in that file is still scanned.
+  '''brave-secret-key-1234''',
 ]

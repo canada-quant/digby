@@ -9,6 +9,15 @@
 > (why web search is optional at all), **[DIGBY_MCP.md](./DIGBY_MCP.md)** (the
 > platform MCP boundary — a different server).
 
+> **Bright Data is not the only search option.** Since CHAT-6 the instance can
+> search through Bright Data (the default), your own **SearXNG**, the **Brave
+> Search API** or the **Kagi Search API** — chosen explicitly in Account →
+> Admin → Settings → Web search. This guide covers the Bright Data case; for
+> the others (and for keeping search entirely on your own servers with
+> SearXNG) see [SELF_HOST.md → Choosing a search provider](./SELF_HOST.md#choosing-a-search-provider).
+> The alternatives replace the *search* leg only: page reading
+> (`scrape_as_markdown`) still uses Bright Data when it is configured.
+
 ## The one rule
 
 **The Bright Data credential on a self-hosted instance is yours.** You create

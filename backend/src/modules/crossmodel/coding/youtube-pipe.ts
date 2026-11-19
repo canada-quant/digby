@@ -39,7 +39,7 @@ import { callMcpTool } from '../mcp-search';
 import { webSearchStatus } from '../platform/instance-setup';
 // serp-provider-guard is a PURE leaf (zero imports) — safe under the
 // partial-factory jest.mock contract on ../mcp-search ({ callMcpTool } only).
-import { serpProviderErrorDetail, type SerpProviderError } from '../serp-provider-guard';
+import { serpProviderErrorDetail, isAltProviderError, altProviderFailureText, type SerpProviderError } from '../serp-provider-guard';
 import { unwrapSerpJsonText, unwrapSerpLinks } from '../serp-redirects';
 import { storeFindings } from './coding-retrieval.service';
 import { runHelperSeatCompletion } from './helper-seat';
@@ -437,6 +437,9 @@ export async function runYoutubePipe(
         // that arrived wrapped anyway (no-op — pure string checks — when clean).
         targets = youtubeLinksFromSerp(await unwrapSerpJsonText(String(serp)), MAX_VIDEOS);
       }
+    } else if (tierErr.d && isAltProviderError(tierErr.d)) {
+      // CHAT-6: a SearXNG / Brave / Kagi failure names that provider and its fix.
+      zeroTargetNote = `youtube_pipe found no videos: ${altProviderFailureText(tierErr.d, 'the search')} You can also pass known video urls directly.`;
     } else if (tierErr.d) {
       zeroTargetNote = `youtube_pipe found no videos: the search backend failed (SERP error${tierErr.d.code ? `, x-brd-error-code=${tierErr.d.code}` : ''}${tierErr.d.status ? `, HTTP ${tierErr.d.status}` : ''}) — the search provider answered with an error instead of results; retry shortly, use search_engine to confirm, or pass known video urls directly.`;
     } else if (!webSearchStatus().configured) {

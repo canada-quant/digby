@@ -35,9 +35,22 @@
  */
 
 import logger from '../../../utils/logger';
-import { lastZoneFailure, clearZoneFailure, recordSearchConfigState } from './search-config-state';
-import { noteWebSearchStoreArmed } from './instance-setup';
+import { lastZoneFailure, clearZoneFailure, recordSearchConfigState, lastSearchProviderFailure, clearSearchProviderFailure } from './search-config-state';
+import { noteWebSearchStoreArmed, noteWebSearchActiveProvider } from './instance-setup';
 import { probeAccountZones, unblockerZones, serpZones, zoneSaveErrorMessage, type ZoneProbe } from './brightdata-zone';
+import { isSovereignProfile } from '../../../config/model-profile';
+// The provider seam's PURE types leaf (zero imports) — the adapters themselves
+// (axios) load lazily, only on a SearXNG save probe or an admin test search.
+import {
+  ALT_SEARCH_PROVIDER_IDS,
+  SEARCH_PROVIDER_HOSTED,
+  SEARCH_PROVIDER_LABEL,
+  isAltSearchProviderId,
+  isSearchProviderId,
+  type AltSearchProviderId,
+  type SearchProviderId,
+} from '../search-providers/types';
+import type { AltProviderConfig, ResolvedSearchProvider } from '../search-providers';
 
 // BOTH heavy imports are LAZY (dynamic, cached): this service is reached from
 // the search tier via dynamic import (brightdata-direct's credential
@@ -150,6 +163,38 @@ export interface WebSearchConfigStatus {
    * independent of what the zone list says.
    */
   zoneError: { zone: string; code: string; at: string } | null;
+  /**
+   * CHAT-6: the provider every search goes to RIGHT NOW. 'brightdata' unless
+   * an admin explicitly selected another one — nothing switches on its own.
+   */
+  activeProvider: SearchProviderId;
+  /** CHAT-6: set when the selected provider cannot run (key unreadable…) — search fails honestly, it never falls back. */
+  activeProviderProblem: string | null;
+  /** CHAT-6: the SearXNG / Brave / Kagi store rows. NEVER carries a key — only a masked preview. */
+  providers: Record<AltSearchProviderId, AltProviderStatus>;
+  /** CHAT-6: the last failure the ACTIVE non-Bright-Data provider returned in this process (cleared by a success or a save). */
+  providerError: { provider: string; code: string; status: number | null; message: string; at: string } | null;
+  /** CHAT-6: the active provider sends queries to a third-party service (false only for SearXNG). */
+  activeProviderHosted: boolean;
+  /** CHAT-6: MODEL_PROFILE=sovereign — its egress guard covers hosted MODEL APIs only; search providers stay reachable. */
+  sovereignProfile: boolean;
+  /** CHAT-6: an advisory from the save that produced this status (e.g. "saved unverified — SearXNG unreachable"). */
+  saveNotice?: string | null;
+}
+
+/** CHAT-6: one SearXNG / Brave / Kagi store row as the admin panel sees it. */
+export interface AltProviderStatus {
+  /** A usable configuration is stored (SearXNG: a base URL; Brave/Kagi: a readable key). */
+  configured: boolean;
+  /** SearXNG only: the stored base URL (not a secret). */
+  baseUrl: string | null;
+  /** Brave/Kagi only: masked preview of the stored key ('••••1234'); null when none or unreadable. */
+  keyPreview: string | null;
+  /** Brave/Kagi only: false when a stored key no longer decrypts (JWT_SECRET rotated) — re-enter it. */
+  readable: boolean;
+  active: boolean;
+  updatedAt: string | null;
+  updatedBy: string | null;
 }
 
 // ── Store resolution (cached) ────────────────────────────────────────────────
@@ -160,6 +205,7 @@ let _storeCache: StoreCache | null = null;
 /** Clear the store-resolution cache (save path + tests). */
 export function __clearSearchCredsCache(): void {
   _storeCache = null;
+  _activeCache = null;
 }
 
 /**
@@ -202,6 +248,81 @@ export async function resolveStoreBrightDataCredentials(): Promise<StoreSearchCr
   return value;
 }
 
+// ── CHAT-6: the active search provider (cached) ─────────────────────────────
+//
+// SELECTION MODEL: one row per provider in search_provider_configs (the same
+// table, `provider` slug unique). A SearXNG / Brave / Kagi row with
+// `active = true` is the instance's search backend; with no active row the
+// backend is Bright Data — so every pre-CHAT-6 instance (no such rows, the
+// column defaults false) keeps exactly its old behaviour, and nothing switches
+// provider unless an admin saves a selection.
+
+interface ActiveCache { at: number; value: ResolvedSearchProvider }
+let _activeCache: ActiveCache | null = null;
+
+const BRIGHTDATA_ACTIVE: ResolvedSearchProvider = { id: 'brightdata', config: null, problem: null };
+
+/** Tell the instance-setup leaf which provider is armed (so the news tick, feeds and the checklist agree with the tier). */
+function noteActive(value: ResolvedSearchProvider): void {
+  noteWebSearchActiveProvider(value.config ? SEARCH_PROVIDER_LABEL[value.id] : null);
+}
+
+/** A stored row → a usable adapter config, or the reason it cannot run. */
+async function altConfigFromRow(row: any): Promise<ResolvedSearchProvider> {
+  const id = row?.provider as AltSearchProviderId;
+  const label = SEARCH_PROVIDER_LABEL[id];
+  if (id === 'searxng') {
+    const baseUrl = typeof row.baseUrl === 'string' ? row.baseUrl.trim() : '';
+    if (!baseUrl) return { id, config: null, problem: `${label} has no base URL saved — an admin must enter it in Account → Admin → Settings → Web search (or select another provider).` };
+    return { id, config: { id, baseUrl }, problem: null };
+  }
+  try {
+    const apiKey = String((await credentials()).decryptValue(row.apiKeyEnc) || '').trim();
+    if (!apiKey) return { id, config: null, problem: `${label} has no API key saved — an admin must re-enter it in Account → Admin → Settings → Web search (or select another provider).` };
+    return { id, config: { id, apiKey } as AltProviderConfig, problem: null };
+  } catch {
+    logger.warn(`web-search config: stored ${label} key no longer decrypts (JWT_SECRET rotated?) — re-enter it in Admin → Settings → Web search`, { source: 'search-provider-config' });
+    return { id, config: null, problem: `${label}'s stored API key no longer decrypts (JWT_SECRET was rotated) — an admin must re-enter it in Account → Admin → Settings → Web search (or select another provider).` };
+  }
+}
+
+/**
+ * CHAT-6: which provider the search tier must use RIGHT NOW. Bright Data when
+ * nothing else is selected (and in any process with no DB). Cached 30 s; a
+ * save in THIS process clears it.
+ *
+ * On a store READ failure the LAST known answer is kept (even past its TTL):
+ * an instance whose admin chose SearXNG to keep queries in-house must not have
+ * them sent to a hosted provider because the database blipped. With no
+ * previous answer the default (Bright Data) applies — the same degradation
+ * the Bright Data store leg has. Never throws.
+ */
+export async function resolveActiveSearchProvider(): Promise<ResolvedSearchProvider> {
+  const now = Date.now();
+  if (_activeCache && now - _activeCache.at < CACHE_TTL_MS) { noteActive(_activeCache.value); return _activeCache.value; }
+  let value: ResolvedSearchProvider = BRIGHTDATA_ACTIVE;
+  try {
+    if (!process.env.DATABASE_URL) { _activeCache = { at: now, value }; noteActive(value); return value; }
+    const prisma = await db();
+    const table: any = (prisma as any).searchProviderConfig;
+    // A partial prisma (older client, a suite that mocks only findUnique) has
+    // no selection to read — that IS "nothing selected".
+    if (typeof table?.findFirst === 'function') {
+      const row = await table.findFirst({
+        where: { active: true, provider: { in: [...ALT_SEARCH_PROVIDER_IDS] } },
+        orderBy: { updatedAt: 'desc' },
+      });
+      if (row && isAltSearchProviderId(row.provider)) value = await altConfigFromRow(row);
+    }
+  } catch (err: any) {
+    logger.warn(`web-search config: active-provider read failed — ${err?.message || err}${_activeCache ? ` (keeping the last known provider: ${_activeCache.value.id})` : ''}`, { source: 'search-provider-config' });
+    if (_activeCache) value = _activeCache.value;
+  }
+  _activeCache = { at: now, value };
+  noteActive(value);
+  return value;
+}
+
 let _primer: NodeJS.Timeout | null = null;
 /**
  * Keep the leaf's store note fresh in THIS process (self-host setup hardening,
@@ -209,12 +330,18 @@ let _primer: NodeJS.Timeout | null = null;
  * feed sweep, the news scheduler and the setup checklist agree with the
  * search tier before any search has run. A process with the env token never
  * polls (env wins — production is untouched); never throws; the timer never
- * keeps the process alive.
+ * keeps the process alive. CHAT-6: the same tick resolves the active provider,
+ * so an instance searching through SearXNG / Brave / Kagi with no Bright Data
+ * key reads as configured everywhere (an env-token process learns a non-Bright-Data
+ * selection on its first search — it is "configured" either way).
  */
 export function startWebSearchStorePrimer(): void {
   if ((process.env.BRIGHTDATA_API_TOKEN || '').trim()) { noteWebSearchStoreArmed(null); return; }
   if (_primer) return;
-  const tick = () => { void resolveStoreBrightDataCredentials().catch(() => {}); };
+  const tick = () => {
+    void resolveStoreBrightDataCredentials().catch(() => {});
+    void resolveActiveSearchProvider().catch(() => {});
+  };
   tick();
   _primer = setInterval(tick, CACHE_TTL_MS);
   _primer.unref?.();
@@ -388,6 +515,61 @@ export async function getWebSearchConfigStatus(opts: { skipZoneProbeCache?: bool
     zoneProbeError,
     activeZones,
     zoneError,
+    ...(await altProvidersStatus()),
+  };
+}
+
+// ── CHAT-6: SearXNG / Brave / Kagi status ────────────────────────────────────
+
+// No row = nothing stored: `readable` is false ONLY for a stored key that no longer decrypts.
+const emptyAltStatus = (): AltProviderStatus => ({
+  configured: false, baseUrl: null, keyPreview: null, readable: true, active: false, updatedAt: null, updatedBy: null,
+});
+
+/** The CHAT-6 half of the status read. Best-effort: a store failure reads as "nothing stored", never a 500. */
+async function altProvidersStatus(): Promise<Pick<WebSearchConfigStatus, 'activeProvider' | 'activeProviderProblem' | 'providers' | 'providerError' | 'activeProviderHosted' | 'sovereignProfile'>> {
+  const active = await resolveActiveSearchProvider();
+  const providers: Record<AltSearchProviderId, AltProviderStatus> = { searxng: emptyAltStatus(), brave: emptyAltStatus(), kagi: emptyAltStatus() };
+  const rows: any[] = await (async () => {
+    try {
+      if (!process.env.DATABASE_URL) return [];
+      const table: any = ((await db()) as any).searchProviderConfig;
+      if (typeof table?.findMany !== 'function') return [];
+      const r = await table.findMany({ where: { provider: { in: [...ALT_SEARCH_PROVIDER_IDS] } } });
+      return Array.isArray(r) ? r : [];
+    } catch { return []; }
+  })();
+  for (const row of rows) {
+    const id: unknown = row?.provider;
+    if (!isAltSearchProviderId(id)) continue;
+    const s = providers[id];
+    s.active = !!row.active;
+    s.updatedAt = row.updatedAt ? new Date(row.updatedAt).toISOString() : null;
+    s.updatedBy = row.updatedBy ?? null;
+    if (row.provider === 'searxng') {
+      s.baseUrl = typeof row.baseUrl === 'string' && row.baseUrl ? row.baseUrl : null;
+      s.configured = !!s.baseUrl;
+      s.readable = true;
+    } else {
+      // The key is decrypted ONLY to mask it — the plaintext never leaves this function.
+      s.keyPreview = await (async () => {
+        try { const k = String((await credentials()).decryptValue(row.apiKeyEnc) || ''); return k ? mask(k) : null; } catch { return null; }
+      })();
+      s.readable = s.keyPreview !== null;
+      s.configured = s.readable;
+    }
+  }
+  const seen = lastSearchProviderFailure();
+  const providerError = seen && seen.provider === active.id
+    ? { provider: seen.provider, code: seen.code, status: typeof seen.status === 'number' ? seen.status : null, message: seen.message, at: new Date(seen.at).toISOString() }
+    : null;
+  return {
+    activeProvider: active.id,
+    activeProviderProblem: active.problem,
+    providers,
+    providerError,
+    activeProviderHosted: SEARCH_PROVIDER_HOSTED[active.id],
+    sovereignProfile: isSovereignProfile(),
   };
 }
 
@@ -409,6 +591,18 @@ export interface SaveWebSearchConfigInput {
   enabled?: boolean;
   /** Delete the stored configuration entirely. */
   clear?: boolean;
+  /**
+   * CHAT-6: select the provider every search goes to. 'brightdata' restores
+   * the default. A non-Bright-Data provider must be configured (after this
+   * save's own changes) or the save is refused.
+   */
+  activeProvider?: string;
+  /** CHAT-6: SearXNG — the instance's base URL (not a secret), or clear. */
+  searxng?: { baseUrl?: string; clear?: boolean };
+  /** CHAT-6: Brave Search API — the subscription token (encrypted, never echoed), or clear. */
+  brave?: { apiKey?: string; clear?: boolean };
+  /** CHAT-6: Kagi Search API — the bot token (encrypted, never echoed), or clear. */
+  kagi?: { apiKey?: string; clear?: boolean };
 }
 
 /**
@@ -520,16 +714,265 @@ async function validateSerpZoneOnSave(args: {
 }
 
 /**
- * Save (or clear) the stored Bright Data configuration. Throws Error with an
- * operator-actionable message on validation failures (the route maps it to a
- * 400). After a save the resolver cache is cleared, so the next search uses
- * the new key immediately in THIS process (workers converge within the TTL).
+ * Save the web-search configuration (Admin → Settings → Web search). Throws
+ * Error with an operator-actionable message on validation failures (the route
+ * maps it to a 400). After a save the resolver caches are cleared, so the next
+ * search uses the new configuration immediately in THIS process (workers
+ * converge within the TTL).
+ *
+ * A body with only the pre-CHAT-6 fields (apiKey / zone / serpZone / enabled /
+ * clear) takes the Bright Data path below UNCHANGED. CHAT-6 fields
+ * (activeProvider / searxng / brave / kagi) are validated in full before
+ * anything is written.
  */
 export async function saveWebSearchConfig(
   input: SaveWebSearchConfigInput,
   updatedBy: string,
 ): Promise<WebSearchConfigStatus> {
   const by = String(updatedBy || 'admin').slice(0, 120);
+  const hasAlt = input.activeProvider !== undefined || input.searxng !== undefined || input.brave !== undefined || input.kagi !== undefined;
+  if (!hasAlt) return saveBrightDataConfig(input, by);
+  return saveWithProviders(input, by);
+}
+
+// ── CHAT-6: provider selection + SearXNG / Brave / Kagi save ─────────────────
+
+const MAX_BASE_URL_LEN = 512;
+
+/**
+ * Validate + normalize a SearXNG base URL. Throws the operator-facing Error.
+ * Internal hostnames and private addresses are ALLOWED on purpose: the
+ * instance is the operator's own (http://searxng:8080 on the compose network
+ * is the expected shape), and only an admin can set it.
+ */
+export function normalizeSearxngBaseUrl(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) throw new Error('SearXNG base URL must not be empty (use clear to remove the SearXNG configuration).');
+  if (s.length > MAX_BASE_URL_LEN) throw new Error(`SearXNG base URL too long (max ${MAX_BASE_URL_LEN} chars).`);
+  if (/[\s\0]/.test(s)) throw new Error('SearXNG base URL must not contain whitespace.');
+  if (!/^https?:\/\//i.test(s)) throw new Error('SearXNG base URL must start with http:// or https:// (e.g. http://searxng:8080).');
+  let u: URL;
+  try { u = new URL(s); } catch { throw new Error(`SearXNG base URL is not a valid URL (got "${s.slice(0, 60)}").`); }
+  if (u.username || u.password) {
+    throw new Error('SearXNG base URL must not carry credentials (user:pass@…) — Digby sends none to SearXNG, and the URL is shown back in the admin panel.');
+  }
+  if (u.search || u.hash) throw new Error('SearXNG base URL must not carry a query string or fragment — enter the instance root (e.g. http://searxng:8080).');
+  // A pasted search page URL (…/search) is the instance root plus /search.
+  const path = u.pathname.replace(/\/+$/, '').replace(/\/search$/i, '');
+  return `${u.protocol}//${u.host}${path}`;
+}
+
+function validateProviderKey(label: string, raw: unknown): string {
+  const key = String(raw ?? '').trim();
+  if (!key) throw new Error(`${label} API key must not be empty (use clear to remove it).`);
+  if (key.length > MAX_API_KEY_LEN) throw new Error(`${label} API key too long (max ${MAX_API_KEY_LEN} chars).`);
+  if (/[\n\r\0]/.test(key)) throw new Error(`${label} API key must be a single line.`);
+  return key;
+}
+
+/** One planned write for a CHAT-6 provider row. */
+type AltPlan =
+  | { id: AltSearchProviderId; op: 'clear' }
+  | { id: 'searxng'; op: 'set'; baseUrl: string }
+  | { id: 'brave' | 'kagi'; op: 'set'; apiKey: string };
+
+/** The provider rows, keyed by slug (best-effort: [] on a missing method). */
+async function readAltRows(prisma: any): Promise<Map<string, any>> {
+  const table: any = prisma?.searchProviderConfig;
+  if (typeof table?.findMany !== 'function') return new Map();
+  const rows = await table.findMany({ where: { provider: { in: [...ALT_SEARCH_PROVIDER_IDS] } } });
+  return new Map((Array.isArray(rows) ? rows : []).map((r: any) => [String(r.provider), r]));
+}
+
+/**
+ * Save-time SearXNG probe — the zone check's contract applied to SearXNG:
+ * a VERIFIABLY wrong instance (JSON format off, a redirect, an auth wall, a
+ * non-SearXNG answer) is refused with the fix named; an UNREACHABLE one
+ * (timeout, DNS, 5xx, its limiter) is saved unverified with a notice — an
+ * instance that is still starting must never block the operator.
+ */
+async function probeSearxngOnSave(baseUrl: string): Promise<string | null> {
+  const { createSearxngProvider, WebSearchProviderError } = await import('../search-providers');
+  try {
+    await createSearxngProvider({ baseUrl }).search('open source', { timeoutMs: 8_000, maxResults: 1 });
+    return null;
+  } catch (err: any) {
+    if (err instanceof WebSearchProviderError && !err.retryable) throw new Error(err.message);
+    const why = err instanceof WebSearchProviderError ? err.message : String(err?.message || err);
+    return `Saved, but SearXNG could not be verified right now: ${why} Use "Test search" once the instance is reachable.`;
+  }
+}
+
+async function saveWithProviders(input: SaveWebSearchConfigInput, by: string): Promise<WebSearchConfigStatus> {
+  // ── 1. Validate everything (pure) ─────────────────────────────────────────
+  let nextActive: SearchProviderId | undefined;
+  if (input.activeProvider !== undefined) {
+    const v = String(input.activeProvider).trim().toLowerCase();
+    if (!isSearchProviderId(v)) throw new Error(`activeProvider must be one of brightdata, searxng, brave, kagi (got "${String(input.activeProvider).slice(0, 40)}").`);
+    nextActive = v;
+  }
+  const plans: AltPlan[] = [];
+  for (const id of ALT_SEARCH_PROVIDER_IDS) {
+    const part = (input as any)[id] as { baseUrl?: unknown; apiKey?: unknown; clear?: unknown } | undefined;
+    if (part === undefined || part === null) continue;
+    if (typeof part !== 'object') throw new Error(`${id} must be an object.`);
+    if (part.clear) { plans.push({ id, op: 'clear' }); continue; }
+    if (id === 'searxng') {
+      if (part.baseUrl === undefined) continue;
+      plans.push({ id, op: 'set', baseUrl: normalizeSearxngBaseUrl(part.baseUrl) });
+    } else {
+      if (part.apiKey === undefined) continue;
+      plans.push({ id, op: 'set', apiKey: validateProviderKey(SEARCH_PROVIDER_LABEL[id], part.apiKey) });
+    }
+  }
+
+  const prisma: any = await db();
+  const rows = await readAltRows(prisma);
+  const currentActive: SearchProviderId = (() => {
+    for (const id of ALT_SEARCH_PROVIDER_IDS) if (rows.get(id)?.active) return id;
+    return 'brightdata';
+  })();
+  const finalActive: SearchProviderId = nextActive ?? currentActive;
+
+  // ── 2. Consistency: never leave the selection pointing at nothing ─────────
+  for (const p of plans) {
+    if (p.op === 'clear' && p.id === finalActive) {
+      throw new Error(`${SEARCH_PROVIDER_LABEL[p.id]} is the active web-search provider — select another provider first (or in the same save), then clear it.`);
+    }
+  }
+  if (nextActive && nextActive !== 'brightdata') {
+    const plan = plans.find(p => p.id === nextActive);
+    const row = rows.get(nextActive);
+    const willBeConfigured = plan
+      ? plan.op === 'set'
+      : nextActive === 'searxng'
+        ? !!(row && typeof row.baseUrl === 'string' && row.baseUrl.trim())
+        : !!(row && await (async () => { try { return !!String((await credentials()).decryptValue(row.apiKeyEnc) || '').trim(); } catch { return false; } })());
+    if (!willBeConfigured) {
+      const what = nextActive === 'searxng' ? 'a base URL' : (row ? 'a readable API key (the stored one no longer decrypts — re-enter it)' : 'an API key');
+      throw new Error(`${SEARCH_PROVIDER_LABEL[nextActive]} cannot be selected yet — save ${what} for it first.`);
+    }
+  }
+
+  // ── 3. Probe a NEW SearXNG URL (refuses a verifiably broken instance) ─────
+  const notices: string[] = [];
+  for (const p of plans) {
+    if (p.id === 'searxng' && p.op === 'set' && p.baseUrl !== rows.get('searxng')?.baseUrl) {
+      const notice = await probeSearxngOnSave(p.baseUrl);
+      if (notice) notices.push(notice);
+    }
+  }
+
+  // ── 4. Write ──────────────────────────────────────────────────────────────
+  for (const p of plans) {
+    const label = SEARCH_PROVIDER_LABEL[p.id];
+    if (p.op === 'clear') {
+      await prisma.searchProviderConfig.deleteMany({ where: { provider: p.id } });
+      logger.info(`web-search config: ${label} configuration cleared (by ${by})`, { source: 'search-provider-config' });
+      continue;
+    }
+    const data = p.id === 'searxng'
+      // SearXNG takes no key — apiKeyEnc holds '' (the column is NOT NULL).
+      ? { baseUrl: (p as any).baseUrl, apiKeyEnc: '' }
+      : { apiKeyEnc: (await credentials()).encryptValue((p as any).apiKey), baseUrl: null };
+    await prisma.searchProviderConfig.upsert({
+      where: { provider: p.id },
+      create: { provider: p.id, ...data, enabled: true, active: false, updatedBy: by },
+      update: { ...data, updatedBy: by },
+    });
+    // Never log the value — the base URL is not a secret, but the key is.
+    logger.info(`web-search config: ${label} ${p.id === 'searxng' ? `base URL saved (${(p as any).baseUrl})` : 'key saved'} (by ${by})`, { source: 'search-provider-config' });
+  }
+
+  // Pre-CHAT-6 Bright Data fields in the same body ride the unchanged path.
+  if (input.apiKey !== undefined || input.zone !== undefined || input.serpZone !== undefined || input.enabled !== undefined || input.clear !== undefined) {
+    await saveBrightDataConfig({ apiKey: input.apiKey, zone: input.zone, serpZone: input.serpZone, enabled: input.enabled, clear: input.clear }, by);
+  }
+
+  if (nextActive && nextActive !== currentActive) {
+    if (nextActive === 'brightdata') {
+      await prisma.searchProviderConfig.updateMany({ where: { active: true }, data: { active: false } });
+    } else {
+      await prisma.$transaction([
+        prisma.searchProviderConfig.updateMany({ where: { active: true, NOT: { provider: nextActive } }, data: { active: false } }),
+        prisma.searchProviderConfig.update({ where: { provider: nextActive }, data: { active: true, updatedBy: by } }),
+      ]);
+    }
+    logger.info(`web-search config: active search provider ${SEARCH_PROVIDER_LABEL[currentActive]} → ${SEARCH_PROVIDER_LABEL[nextActive]} (by ${by})`, { source: 'search-provider-config' });
+  }
+
+  __clearSearchCredsCache();
+  clearSearchProviderFailure();
+  const status = await getWebSearchConfigStatus();
+  return { ...status, saveNotice: notices.length ? notices.join(' ') : null };
+}
+
+// ── CHAT-6: admin "Test search" ──────────────────────────────────────────────
+
+export interface WebSearchTestResult {
+  provider: SearchProviderId;
+  ok: boolean;
+  /** Results the provider returned for the fixed probe query. */
+  count: number;
+  /** Up to three results (title + URL) so the admin sees real answers. */
+  sample: Array<{ title: string; url: string }>;
+  /** The provider's honest failure text when !ok. */
+  error: string | null;
+  /** The failure class when !ok (auth, json_format_disabled, timeout, …). */
+  code: string | null;
+  ms: number;
+}
+
+/** The fixed, neutral probe query (never user data). */
+export const WEB_SEARCH_TEST_QUERY = 'open source software';
+
+/**
+ * Run ONE search on a provider — the active one by default, or a configured
+ * one BEFORE selecting it — through the same adapter the search tier uses.
+ * Spends one query of the provider's quota, only when an admin asks.
+ */
+export async function testWebSearchProvider(provider?: string): Promise<WebSearchTestResult> {
+  const seam = await import('../search-providers');
+  const target: SearchProviderId = provider === undefined || provider === null || provider === ''
+    ? (await resolveActiveSearchProvider()).id
+    : (() => {
+        const v = String(provider).trim().toLowerCase();
+        if (!isSearchProviderId(v)) throw new Error(`provider must be one of brightdata, searxng, brave, kagi (got "${String(provider).slice(0, 40)}").`);
+        return v;
+      })();
+  const t0 = Date.now();
+  const done = (r: Omit<WebSearchTestResult, 'provider' | 'ms'>): WebSearchTestResult => ({ provider: target, ms: Date.now() - t0, ...r });
+
+  let adapter: import('../search-providers').WebSearchProvider;
+  if (target === 'brightdata') {
+    const { brightDataSerpText } = await import('../mcp-search');
+    adapter = seam.createBrightDataProvider((q, t) => brightDataSerpText(q, t));
+  } else {
+    const prisma: any = await db();
+    const row = (await readAltRows(prisma)).get(target);
+    const resolved = row ? await altConfigFromRow(row) : null;
+    if (!resolved?.config) {
+      return done({ ok: false, count: 0, sample: [], code: 'not_configured', error: resolved?.problem || `${SEARCH_PROVIDER_LABEL[target]} is not configured — save its ${target === 'searxng' ? 'base URL' : 'API key'} first.` });
+    }
+    adapter = seam.createAltProvider(resolved.config);
+  }
+  try {
+    const resp = await adapter.search(WEB_SEARCH_TEST_QUERY, { timeoutMs: 15_000, maxResults: 5 });
+    return done({ ok: true, count: resp.results.length, sample: resp.results.slice(0, 3).map(r => ({ title: r.title, url: r.url })), error: null, code: null });
+  } catch (err: any) {
+    if (err instanceof seam.WebSearchProviderError) return done({ ok: false, count: 0, sample: [], code: err.kind, error: err.message });
+    return done({ ok: false, count: 0, sample: [], code: 'error', error: String(err?.message || err).slice(0, 200) });
+  }
+}
+
+/**
+ * The pre-CHAT-6 save path: save (or clear) the stored Bright Data
+ * configuration, byte-for-byte the behaviour it always had.
+ */
+async function saveBrightDataConfig(
+  input: SaveWebSearchConfigInput,
+  by: string,
+): Promise<WebSearchConfigStatus> {
   if (input.clear) {
     const prisma = await db();
     await prisma.searchProviderConfig.deleteMany({ where: { provider: SEARCH_PROVIDER_BRIGHTDATA } });

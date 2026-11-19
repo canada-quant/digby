@@ -16,7 +16,8 @@ import {
   codingApi, CodingProject, CodingSession, CodingMessage, MessagePart, PermissionMode,
   CodingPlan, PlanStep, TodoStatus, PREVIEW_CROSS_ORIGIN, ChatImage, modelSupportsVision,
 } from '@/lib/api/coding';
-import { crossModelApi, canvasApi, projectsApi, getWorktreeFile, downloadWorktreeFile, type PendingConfirmation } from '@/lib/api/crossmodel';
+import { crossModelApi, canvasApi, projectsApi, getWorktreeFile, downloadWorktreeFile, type PendingConfirmation, type MessageRerunToken } from '@/lib/api/crossmodel';
+import { messageActionsFor, truncateAfterMessage, messageActionError, type MessageActionScope } from '@/lib/message-actions';
 import OwnerQuestionCard from './OwnerQuestionCard';
 import { pendingQuestionFromEvent, composeMultiSelectAnswer, type PendingQuestion } from '@/lib/ask-user-question';
 import { isPlaceholderChatTitle } from '@/lib/chat-title';
@@ -41,7 +42,7 @@ import { draftOwnerUserId, onDraftOwnerChange, writeDraft } from '@/lib/draft-st
 import { errorToastSignature, shouldToastError } from '@/lib/error-toast-dedup';
 import { displayModelId } from '@/lib/model-alias';
 import { usePreferences, TEXT_SIZE_MAP } from '@/lib/preferences';
-import { buildPlainStreamUrl, buildPlainAttachUrl, buildPlainMeta, canvasEventToText, fetchPlainRunActive, isPlainTeammateMessage, makeLegacyNormalizer, mapPlainMessages, mapPlainPendingMessages, markCheckInterrupted, plainRevisionPending, pollPlainRevision, settleRestoredRows, stripLiveTags, PlainAttachmentRef } from '../plain-session';
+import { buildPlainStreamUrl, buildPlainTokenStreamUrl, buildPlainAttachUrl, buildPlainMeta, canvasEventToText, fetchPlainRunActive, isPlainTeammateMessage, makeLegacyNormalizer, mapPlainMessages, mapPlainPendingMessages, markCheckInterrupted, plainRevisionPending, pollPlainRevision, settleRestoredRows, stripLiveTags, PlainAttachmentRef } from '../plain-session';
 import { fetchGuestSessionState, guestResumeLiveState, guestResumeNeeded, guestResumeRowPick, resumeGuestSession } from '../guest-resume';
 import { applyEscalationRefusal, chipAnchorId, composerRunAffordance, escalationRefusalPlan, guestHydratedRow, pendingRowsToPoll, settleRowsInterrupted, type InFlightEscalation, type LiveRunSource } from '../depth-ux-seams';
 import type { PlainModeSource } from '@/lib/depth-ux';
@@ -65,6 +66,7 @@ const URGENT_PROGRESS_STAGES: ReadonlySet<string> = new Set(['zero-tool-gate', '
 import {
   AssistantParts, CodeTranscriptMarkdown,
   parseEmailDraft, extractEmailFromParts, PlainEmailCard, PlainSourcesRow, PlainFollowUps, PlainModelCard, PlainMessageActions, UserMessageCopyButton, UserMessageVaultButton,
+  UserMessageActions, UserMessageEditor,
 } from './code-transcript';
 import { ElapsedTimer, LiveRunStatus, StreamingDot, ThinkingBlock, appendThinkingStep, liveHasText } from './LiveRunStatus';
 import { StreamingWordsContext } from '@/lib/stream-words-context';
@@ -933,6 +935,13 @@ export interface PlainSessionProps {
       only when this equals the mounted chatId and its own transcript read
       says the chat is not a supervisor chat. Undefined hides it. */
   leadModelChatId?: string | null;
+  /** CHAT-2 message actions: the signed-in viewer's OWN plain chat (the page
+      passes the same ghostEligibleChatId it passes as leadModelChatId — never
+      guests, kids, coding sessions, supervisor chats or someone else's chat).
+      Regenerate and Edit and resend render only when this equals the mounted
+      chatId (the server is owner-only too). Branch from here needs only a
+      signed-in, non-kid viewer of a non-ghost plain chat. */
+  ownChatId?: string | null;
   /** Guest sessions (ticket 63bb607f): a REOPENED conversation's browser-local
       transcript — the chatless load branch seeds messages from it instead of
       starting empty. Undefined for a fresh guest chat (starts empty, as
@@ -1781,6 +1790,14 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // A refusal frame (escalationRefusalPlan) retracts the echo so the chip is
   // not counted as a spent rung; cleared on complete.
   const escalationInFlightRef = useRef<InFlightEscalation | null>(null);
+  // CHAT-2 message actions: the user message being edited in place, an action
+  // request in flight (the double-click latch — the server's stale-token check
+  // is the backstop), and the chat whose stream is a rerun (an error frame on it
+  // re-reads the transcript: a refused rerun changed nothing server-side, but
+  // the view already dropped the rows the run would replace).
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [messageActionBusy, setMessageActionBusy] = useState(false);
+  const rerunInFlightRef = useRef<string | null>(null);
 
   // Plain mode: the transcript loads via the plain-chat GET and maps into
   // CodingMessage rows (plain-session.ts) — no session/plan/usage fetches.
@@ -2311,6 +2328,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       else if (type === 'schedule_update') { /* quiet (9d07fd1f): no toast — the answer names the next run; Schedules section shows it */ }
       else if (type === 'complete') {
         terminal = true;
+        if (!opts?.attach && rerunInFlightRef.current === sid) rerunInFlightRef.current = null; // CHAT-2: the rerun answered
         if (statusTrailRef.current) { clearTimeout(statusTrailRef.current); statusTrailRef.current = null; } // no stale status after the run ends
         finish();
         closeReplayGate();
@@ -2515,6 +2533,11 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
         setLive(l => ({ ...l, running: false }));
         setRunning(sid, false);
         if (opts?.attach && sid) reloadSession(sid);
+        // CHAT-2: a rerun's stream ended in an error — refused (RERUN_BUSY /
+        // RERUN_STALE: nothing changed server-side) or the run failed after the
+        // truncation. Re-read the transcript so the rows the view dropped come
+        // back exactly as stored (the newest page wins over local rows).
+        if (!opts?.attach && sid && rerunInFlightRef.current === sid) { rerunInFlightRef.current = null; void reloadPlain(sid); }
       }
     };
     es.onerror = () => {
@@ -3517,6 +3540,72 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     qes.onerror = done;
   };
 
+  // ── CHAT-2: Regenerate · Edit and resend · Branch from here ────────────────
+  // A rerun asks the message-actions route for a stream token (owner + chat
+  // checks; NOTHING changes yet), then opens the composer's own stream with it —
+  // GET /crossmodel/stream?streamToken=… — so every send policy applies and the
+  // live answer renders exactly like a typed send's. The server replaces the old
+  // rows only once that run has claimed the chat; the view drops them now
+  // (truncateAfterMessage) and re-reads the transcript if the stream refuses.
+  const startRerun = async (kind: 'regenerate' | 'edit', messageId: string, content?: string) => {
+    const plainCfg = plainRef.current;
+    const sid = chatId;
+    if (!plainCfg || plainCfg.guest || !sid || live.running || messageActionBusy) return;
+    setMessageActionBusy(true);
+    let token: MessageRerunToken;
+    try {
+      const modeOpts = { mode: plainCfg.mode, modeSource: plainCfg.modeSource };
+      token = kind === 'edit'
+        ? await crossModelApi.editMessage(sid, messageId, content ?? '', modeOpts)
+        : await crossModelApi.regenerateMessage(sid, messageId, modeOpts);
+    } catch (err) {
+      toast.error(messageActionError(err, kind === 'edit' ? 'Could not resend that message.' : 'Could not regenerate that reply.'));
+      setMessageActionBusy(false);
+      return;
+    }
+    if (activeIdRef.current !== sid) { setMessageActionBusy(false); return; }
+    const truncated = truncateAfterMessage(messagesRef.current, token.userMessageId, kind === 'edit' ? content : undefined);
+    if (truncated) {
+      setMessages(truncated);
+      refreshPlainSnapshotMessages(sid, truncated);
+    }
+    setEditingMessageId(null);
+    pinnedRef.current = true; capTopRef.current = null; sentAtRef.current = Date.now(); setShowJumpToEnd(false);
+    sendStartedRef.current = { at: Date.now(), mode: plainCfg.mode };
+    dropTrackerRef.current.reset();
+    escalationInFlightRef.current = null;
+    rerunInFlightRef.current = sid;
+    setLive({ parts: [], pendingApproval: null, running: true });
+    setRunStart(Date.now());
+    setRunning(sid, true);
+    try {
+      const url = await buildPlainTokenStreamUrl(token.streamToken);
+      if (activeIdRef.current !== sid) { rerunInFlightRef.current = null; setRunning(sid, false); return; }
+      connectStream(sid, '', { url });
+    } catch {
+      rerunInFlightRef.current = null;
+      toast.error('Could not start the new reply.');
+      setLive({ parts: [], pendingApproval: null, running: false });
+      setRunning(sid, false);
+      void reloadPlain(sid);
+    } finally {
+      setMessageActionBusy(false);
+    }
+  };
+  const branchFromMessage = async (messageId: string) => {
+    if (!chatId || messageActionBusy) return;
+    setMessageActionBusy(true);
+    try {
+      const created = await crossModelApi.branchFromMessage(chatId, messageId);
+      toast.success(`Branched into “${created.title}”`);
+      onOpenChat?.(created.id);
+    } catch (err) {
+      toast.error(messageActionError(err, 'Could not branch from that message.'));
+    } finally {
+      setMessageActionBusy(false);
+    }
+  };
+
   const send = async (overrideMessage?: string, overrideImages?: ChatImage[], opts?: { bypassRunningGuard?: boolean; displayContent?: string; escalationOf?: string; overrideUploads?: AttachmentInfo[]; interrupt?: boolean }) => {
     const message = (overrideMessage ?? composerRef.current?.getValue() ?? '').trim();
     const plainCfg = plainRef.current;
@@ -4383,6 +4472,18 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               // it carries no chips), so the latest real answer keeps its
               // follow-ups + Dig-deeper control (depth-ux-seams.ts chipAnchorId).
               const lastAssistantId: string | undefined = chipAnchorId(history);
+              // CHAT-2 message actions (lib/message-actions.ts): what this chat
+              // allows, decided once per render. Plain chats only — coding
+              // sessions render no `plain` and supervisor chats are refused
+              // server-side, so neither offers them; nothing while a turn
+              // streams, a message is queued, or an action is in flight.
+              const lastRowId = history.length ? history[history.length - 1].id : undefined;
+              const actionScope: MessageActionScope = {
+                owner: !!plain && !plain.guest && !isKid && !!chatId && plain.ownChatId === chatId,
+                canBranch: !!plain && !plain.guest && !isKid && !!chatId && plain.ownChatId === chatId && !plain.ghost && !!onOpenChat,
+                supportedChat: !!plain && plainLoaded && !supervisorChat,
+                busy: live.running || queuedEchoes.length > 0 || messageActionBusy,
+              };
               // Inline canvas cards: which answer produced which canvas.
               const canvasesByAnswer = plain?.canvases?.length && plain.onOpenCanvas
                 ? attachCanvasesToMessages(history, plain.canvases)
@@ -4537,7 +4638,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                   // beats max-w-[80%], so a long unbroken token (API key, URL,
                   // file path) would otherwise overflow the row and make the
                   // whole transcript scroller pan horizontally (whitespace bug).
-                  <div className="max-w-[78%] min-w-0 flex flex-col items-end gap-1.5">
+                  <div className={cn('relative max-w-[78%] min-w-0 flex flex-col items-end gap-1.5', editingMessageId === m.id && 'w-full')}>
                     {m.parts?.filter(p => p.type === 'image' && (p.data || p.url) && p.mediaType).map((p, i) => (
                       <ExpandableDataImage key={i} src={p.url || `data:${p.mediaType};base64,${p.data}`} alt={p.name || 'attached image'} className="max-h-48 max-w-full rounded-xl object-contain" />
                     ))}
@@ -4553,7 +4654,28 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                         className="flex flex-wrap gap-1.5 justify-end"
                       />
                     )}
-                    {(m.content || (!m.parts?.some(p => p.type === 'image') && !m.plainMeta?.attachments?.length)) && (
+                    {/* CHAT-2 Edit and resend: the bubble becomes an inline
+                        editor; Send re-runs the turn from this message. */}
+                    {editingMessageId === m.id ? (
+                      <UserMessageEditor
+                        initialContent={m.content ?? ''}
+                        busy={messageActionBusy || live.running}
+                        onCancel={() => setEditingMessageId(null)}
+                        onSubmit={(text) => void startRerun('edit', m.id, text)}
+                      />
+                    ) : (() => {
+                      const acts = messageActionsFor(
+                        { id: m.id, role: 'user', isLastRow: m.id === lastRowId, human: !isPlainTeammateMessage(m.plainMeta, plain?.viewerId) },
+                        actionScope,
+                      );
+                      return (
+                        <UserMessageActions
+                          onEdit={acts.edit ? () => setEditingMessageId(m.id) : undefined}
+                          onBranch={acts.branch ? () => void branchFromMessage(m.id) : undefined}
+                        />
+                      );
+                    })()}
+                    {editingMessageId !== m.id && (m.content || (!m.parts?.some(p => p.type === 'image') && !m.plainMeta?.attachments?.length)) && (
                       <div className={cn(
                         'rounded-[20px] px-4 py-2.5 text-ink whitespace-pre-wrap [overflow-wrap:anywhere]',
                         // Digby Frontier (2026-10-06): a NEUTRAL bubble (never
@@ -4654,6 +4776,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                         return null;
                       })();
                       const showFollowUps = isLatest && !live.running && ((m.plainMeta?.followUps?.length ?? 0) > 0 || !!chip);
+                      // CHAT-2: Regenerate on the LAST row only (a reply to a
+                      // human message — the one retryText found); Branch on any.
+                      const acts = messageActionsFor({ id: m.id, role: 'assistant', isLastRow: m.id === lastRowId, human: !!retryText }, actionScope);
                       return (
                       <>
                         {m.plainMeta?.corrected && (
@@ -4676,7 +4801,11 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                           isKid={isKid}
                           timeLabel={timeLabel ?? undefined}
                           alwaysVisible={isLatest}
-                          onRetry={retryText && !live.running && !memberViewOnly ? () => void send(retryText) : undefined}
+                          // Retry ("ask again" — a NEW turn at the bottom) stays on
+                          // older replies; the latest one offers Regenerate instead.
+                          onRetry={!acts.regenerate && retryText && !live.running && !memberViewOnly ? () => void send(retryText) : undefined}
+                          onRegenerate={acts.regenerate ? () => void startRerun('regenerate', m.id) : undefined}
+                          onBranch={acts.branch ? () => void branchFromMessage(m.id) : undefined}
                           trailing={!isKid && !minimal ? (
                             <TransparencyPill
                               state={pill}

@@ -60,6 +60,7 @@ import { searchWithBrightData } from './mcp-search';
 import { boundSerpForContext } from './chat-agent/serp-bound';
 import { runBrowserAgentSession } from './browser-agent';
 import { decideChatGate, mapAttachmentForAgent, chatWriteAccessGranted, chatReadAccessGranted, streamAccessDeniedError } from './chat-agent/chat-gate';
+import { parseChatRerun, loadRerunImageAttachments, RERUN_REFUSED_MESSAGES, type ChatRerun } from './chat-agent/chat-rerun';
 
 /**
  * Bound staged-upload id lists at the SSE boundary (review M1, ac65d51e) —
@@ -108,7 +109,7 @@ import { resolveSendMode, demoteForQuota, type SendRouting } from './platform/se
 import { getSupervisorSwitchState, isSupervisorSwitchKey, parseSwitchValue, setSupervisorSwitch } from './platform/supervisor-switch';
 // Web-search provider config (ticket 6f4d42f2): admin-settable Bright Data
 // credentials for self-hosted/Edge instances — Admin → Settings → Web search.
-import { getWebSearchConfigStatus, saveWebSearchConfig } from './platform/search-provider-config';
+import { getWebSearchConfigStatus, saveWebSearchConfig, testWebSearchProvider } from './platform/search-provider-config';
 // Compute policy (2026-09-26, branch cp/harness): DIG DEEPER (escalationOf →
 // the next rung on a persisted assistant message), the DepthBudget refusal of
 // the next rung, the early SSE header flush switch and the UX beacon endpoint.
@@ -1632,6 +1633,11 @@ export class CrossModelController {
       // an ephemeral/legacy (chatId-less) send, ignored when a chat row exists
       // and is not ghost (the stored posture governs).
       let ghostSend = false;
+      // CHAT-2 regenerate / edit-and-resend (chat-agent/chat-rerun.ts): ONLY a
+      // token minted by the message-actions routes carries one. The re-run rides
+      // THIS pipeline end to end; the transcript change itself happens inside
+      // startDetachedChatRun, under the run claim.
+      let rerun: ChatRerun | null = null;
 
       const streamToken = req.query.streamToken as string | undefined;
       if (streamToken) {
@@ -1697,7 +1703,21 @@ export class CrossModelController {
         escalationOf = typeof cached.escalationOf === 'string' && GUEST_SESSION_ID_RE.test(cached.escalationOf) ? cached.escalationOf : undefined;
         registeredSessionId = !cached.userId && typeof cached.sessionId === 'string' && GUEST_SESSION_ID_RE.test(cached.sessionId) ? cached.sessionId : undefined;
         ghostSend = cached.ghost === true;
-        logger.info(`streamQuery via token: msgLen=${message.length}, userId=${userId || 'anon'}`);
+        if (cached.rerun !== undefined) {
+          // A rerun token is owner-bound (cached.userId === userId, checked above)
+          // and chat-bound. A descriptor that does not parse is REFUSED — running
+          // it as an ordinary send would append a duplicate user turn.
+          rerun = parseChatRerun(cached.rerun);
+          if (!rerun || !cached.userId || !cached.chatId) {
+            res.status(400).json({ error: RERUN_REFUSED_MESSAGES.invalid, code: 'RERUN_INVALID' });
+            return;
+          }
+          // A rerun never escalates and never carries staged uploads (the kept
+          // row's own images are re-read from the chat's files below).
+          escalationOf = undefined;
+          uploadIds = [];
+        }
+        logger.info(`streamQuery via token: msgLen=${message.length}, userId=${userId || 'anon'}${rerun ? `, rerun=${rerun.kind}` : ''}`);
       } else {
         const params = req.query as unknown as StreamQueryParams;
         message = params.message;
@@ -1727,6 +1747,13 @@ export class CrossModelController {
         ? await prisma.user.findUnique({ where: { id: userId }, select: { isChild: true, childAge: true, childGuardrails: true } })
         : null;
       const isChild = !!childRow?.isChild;
+      // CHAT-2: Digby Kids never rerun (the message-actions routes are
+      // rejectChild; this is the DB-truth backstop for a token minted before
+      // the account became a child account). The kid path persists its own rows.
+      if (rerun && (isChild || (req.user as any)?.isChild)) {
+        res.status(403).json({ error: RERUN_REFUSED_MESSAGES.child, code: 'RERUN_FORBIDDEN' });
+        return;
+      }
 
       // ── Session ID for anonymous users (hoisted 2026-09-26 — the cookie must
       // be set BEFORE the early header flush below) ────────────────────────
@@ -1966,7 +1993,10 @@ export class CrossModelController {
           // ghostMode (integ/ghost-composer review fix): the research route below never asks a ghost chat's turn plan.
           .findUnique({ where: { id: chatId }, select: { id: true, userId: true, projectId: true, title: true, isSupervisor: true, isProjectSupervisor: true, ghostMode: true } })
           .catch(() => null);
-        if (targetChat && targetChat.userId === userId) {
+        // CHAT-2: a rerun never routes to the coding harness — the routes refuse
+        // coding sessions, and the code-intent attach below would start a run
+        // that persists its OWN user row (a duplicate of the kept one).
+        if (targetChat && targetChat.userId === userId && !rerun) {
           // MERGE-1 slice 2 (2026-11-03): this seam held the THIRD copy of the
           // per-message routing guards (capability read, owner/supervisor/
           // escalation checks, the code-intent trigger and the attach gate).
@@ -2182,6 +2212,11 @@ export class CrossModelController {
       }
       const loadedOk = stagedResolution.loaded;
       const rawAttachments = loadedOk.map(l => l.attachment);
+      // CHAT-2: a rerun re-sends the kept row's IMAGES from the chat's durable
+      // files (ChatFile rows the original send persisted) so a regenerated
+      // answer about a photo still sees the photo. Documents stay listed in the
+      // chat-uploads block the run injects (readable with the file tools).
+      if (rerun && chatId) rawAttachments.push(...(await loadRerunImageAttachments(chatId, rerun.userMessageId)) as Attachment[]);
       // Shared merge (upload.controller.combineAttachments) — identical to the
       // fleet supervisor send path.
       const attachment = combineAttachments(rawAttachments);
@@ -2361,6 +2396,15 @@ export class CrossModelController {
         // chatEngine/modelSet engine prefs) are gone. decideChatGate is the pure
         // decision; quota + integration pre-fetch stay here (I/O).
         const gate = decideChatGate({ mode, userId, ...(laneResearchRouted ? { lane: 'research' as const } : {}) });
+        // CHAT-2: a rerun answers on the chat-agent engine only (the routes never
+        // mint a browser_agent token; this is the backstop — that path persists
+        // its own rows and would duplicate the kept user turn).
+        if (rerun && gate.action !== 'agent') {
+          sendEvent('error', { message: RERUN_REFUSED_MESSAGES.invalid, code: 'RERUN_INVALID' });
+          clearInterval(keepaliveTimer);
+          if (!res.writableEnded) res.end();
+          return;
+        }
         if (gate.action === 'auth_required') {
           // (No mode requires an account today — guests got deep research
           // 2026-09-23; kept for a future gated mode.)
@@ -2393,6 +2437,14 @@ export class CrossModelController {
               // member gets the actionable view-access message (7acaa7ba); an
               // authenticated stranger keeps the non-leaking 'Chat not found'.
               sendEvent('error', streamAccessDeniedError({ userId, access }));
+              clearInterval(keepaliveTimer);
+              if (!res.writableEnded) res.end();
+              return;
+            }
+            // CHAT-2: regenerate / edit stay OWNER-only at consume time too (a
+            // project editor may send into a shared chat, but never rewrite it).
+            if (rerun && access !== 'owner') {
+              sendEvent('error', { message: RERUN_REFUSED_MESSAGES.forbidden, code: 'RERUN_FORBIDDEN' });
               clearInterval(keepaliveTimer);
               if (!res.writableEnded) res.end();
               return;
@@ -2524,6 +2576,15 @@ export class CrossModelController {
               ? await isChatBusy(chatId)
               : (chatRunActive(chatAgentRunKey({ chatId, sessionId })) || (sessionId ? await isGuestSessionRunActive(sessionId) : false));
             if (busy) {
+              // CHAT-2: a rerun NEVER queues, preempts or answers a parked
+              // question — the transcript it would rewrite is in use. Nothing
+              // was changed (the truncation only happens under the run claim).
+              if (rerun) {
+                sendEvent('error', { message: RERUN_REFUSED_MESSAGES.busy, code: 'RERUN_BUSY' });
+                clearInterval(keepaliveTimer);
+                if (!res.writableEnded) res.end();
+                return;
+              }
               // Message-as-answer (ticket 356d21bb): a LIVE ask_user card on
               // this chat treats this inbound message AS the answer — resolve
               // the wait with the text BEFORE any preempt/queue decision.
@@ -2693,7 +2754,21 @@ export class CrossModelController {
             // A REAL user turn triggered this run (request arrival) — the
             // confirmation anchor for consequential platform tools.
             userTurnAt: new Date(),
+            // CHAT-2: the rerun (an edit carries the FINAL message text — the
+            // one this run answers — onto the kept row).
+            ...(rerun ? { rerun: rerun.kind === 'edit' ? { ...rerun, content: message } : rerun } : {}),
           });
+          if (!runKey && rerun) {
+            // CHAT-2: lost the claim, or the transcript moved since the token
+            // was minted (a double click, another device, a schedule) — the
+            // truncation refused and NOTHING changed. Never queue a rerun — and a
+            // council slot reserved above for this send goes back (nothing ran).
+            if (councilSlotReserved && userId) { councilSlotReserved = false; try { await refundDeepResearchQuota(userId); } catch { /* best-effort */ } }
+            sendEvent('error', { message: RERUN_REFUSED_MESSAGES.stale, code: 'RERUN_STALE' });
+            clearInterval(keepaliveTimer);
+            if (!res.writableEnded) res.end();
+            return;
+          }
           if (!runKey) {
             // Lost the start race (e.g. double-submit) — a run is active NOW,
             // so queue exactly like the guard branch (its finally drains us).
@@ -4011,7 +4086,16 @@ export class CrossModelController {
       return res.status(403).json({ error: 'Forbidden: admin access required' });
     }
     try {
-      const body = req.body as { apiKey?: string; zone?: string; serpZone?: string; enabled?: boolean; clear?: boolean };
+      const body = (req.body ?? {}) as {
+        apiKey?: string; zone?: string; serpZone?: string; enabled?: boolean; clear?: boolean;
+        activeProvider?: string; searxng?: any; brave?: any; kagi?: any;
+      };
+      // CHAT-6: the per-provider blocks are copied field by field (strings
+      // coerced, unknown keys dropped) — the service validates the values.
+      const providerPart = (p: any, field: 'baseUrl' | 'apiKey') => (p && typeof p === 'object' ? {
+        ...(p[field] !== undefined ? { [field]: String(p[field]) } : {}),
+        ...(p.clear !== undefined ? { clear: !!p.clear } : {}),
+      } : p); // a non-object is passed through so the service refuses it with a 400
       const status = await saveWebSearchConfig(
         {
           ...(body.apiKey !== undefined ? { apiKey: String(body.apiKey) } : {}),
@@ -4019,6 +4103,10 @@ export class CrossModelController {
           ...(body.serpZone !== undefined ? { serpZone: String(body.serpZone) } : {}),
           ...(body.enabled !== undefined ? { enabled: !!body.enabled } : {}),
           ...(body.clear !== undefined ? { clear: !!body.clear } : {}),
+          ...(body.activeProvider !== undefined ? { activeProvider: String(body.activeProvider) } : {}),
+          ...(body.searxng !== undefined ? { searxng: providerPart(body.searxng, 'baseUrl') } : {}),
+          ...(body.brave !== undefined ? { brave: providerPart(body.brave, 'apiKey') } : {}),
+          ...(body.kagi !== undefined ? { kagi: providerPart(body.kagi, 'apiKey') } : {}),
         },
         String(user?.email || user?.id || 'admin'),
       );
@@ -4030,6 +4118,32 @@ export class CrossModelController {
       }
       logger.error('updateWebSearchConfig error:', error?.message || error);
       return res.status(500).json({ error: 'Failed to save web-search config' });
+    }
+  }
+
+  /**
+   * POST /api/crossmodel/admin/web-search-config/test
+   * CHAT-6: run ONE fixed, neutral probe search ("open source software") on a
+   * provider — the active one, or { provider } to check a configured one
+   * before selecting it — through the same adapter the search tier uses.
+   * Admin only. Spends one query of that provider's quota. The answer is
+   * { provider, ok, count, sample[≤3]{title,url}, error, code, ms } — never a key.
+   */
+  async testWebSearchConfig(req: Request, res: Response) {
+    const user = (req as any).user;
+    if (!isAdminViewer(user)) {
+      return res.status(403).json({ error: 'Forbidden: admin access required' });
+    }
+    try {
+      const provider = (req.body ?? {}).provider;
+      const result = await testWebSearchProvider(provider === undefined || provider === null ? undefined : String(provider));
+      return res.json({ success: true, data: result });
+    } catch (error: any) {
+      if (error instanceof Error && error.message) {
+        return res.status(400).json({ error: error.message });
+      }
+      logger.error('testWebSearchConfig error:', error?.message || error);
+      return res.status(500).json({ error: 'Failed to run the web-search test' });
     }
   }
 

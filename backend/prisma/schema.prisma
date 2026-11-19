@@ -2998,10 +2998,12 @@ model BrandingPackAsset {
 /// secret — it is config, like BRIGHTDATA_WEB_UNLOCKER_ZONE in env).
 model SearchProviderConfig {
   id        String   @id @default(uuid())
-  provider  String   @unique // 'brightdata' (v1) — slug for future providers
-  apiKeyEnc String   @db.Text // encrypted at rest; never returned by any API
+  provider  String   @unique // 'brightdata' | 'searxng' | 'brave' | 'kagi' (CHAT-6) — one row per provider
+  apiKeyEnc String   @db.Text // encrypted at rest; never returned by any API ('' for searxng, which takes no key)
   zone      String?  // Bright Data zone name (default web_unlocker1 at resolve time)
   serpZone  String?  // 2026-11-15: dedicated SERP-type zone for search_engine (falls back to `zone` when null)
+  baseUrl   String?  // CHAT-6: SearXNG instance base URL (not a secret); null for every other provider
+  active    Boolean  @default(false) // CHAT-6: the selected search backend (searxng/brave/kagi); no active row = Bright Data
   enabled   Boolean  @default(true)
   updatedBy String?  // admin email/id who last saved
   createdAt DateTime @default(now())

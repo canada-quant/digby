@@ -1189,8 +1189,98 @@ Without a search provider the chat answers from the models' own knowledge and
 says so: the model's search tool returns *"Web search is NOT configured on this
 Digby instance"* (never a fake "no results"), the answer's "How Digby answered"
 pill notes it, feeds cannot be created, the home headlines card explains why it
-is empty, and Account → Admin → Setup names this section. Three ways to turn it
-on, in resolution order:
+is empty, and Account → Admin → Setup names this section.
+
+### Choosing a search provider
+
+Digby can search through any one of four providers. Pick it in **Account →
+Admin → Settings → Web search**: the selector at the top shows each provider as
+`active`, `configured` or `not configured`, and `hosted` or `self-hosted`.
+
+| Provider | What you enter | Where queries go | Notes |
+|---|---|---|---|
+| **Bright Data** (default) | API key (+ zone) — see below | Bright Data (hosted) | Also powers page reading (`scrape_as_markdown`, the hosted browser's cloud reads). |
+| **SearXNG** | Base URL of **your own** instance, e.g. `http://searxng:8080` | Only your SearXNG, and from there the engines you enabled in its `settings.yml` | No third-party search vendor; air-gap safe when the instance is on your private network. |
+| **Brave Search API** | Subscription token (api-dashboard.search.brave.com) | Brave (hosted) | Has a separate news endpoint, used for the news briefing. |
+| **Kagi Search API** | API token (kagi.com → Settings → API) | Kagi (hosted, paid per query) | No news endpoint: the news briefing uses ordinary search. |
+
+How the choice behaves:
+
+- **Nothing switches on its own.** An instance that never chooses keeps using
+  Bright Data exactly as before. Saving a SearXNG URL or a Brave/Kagi key does
+  not select it — **Use <provider> for web search** does. A provider can only be
+  selected once it is configured, and the active provider cannot be cleared
+  until you select another one.
+- **The choice covers every search**: the chat and coding `search_engine` tool,
+  `web_pipe({query})`, `youtube_pipe`, the deterministic search injection and
+  the home **news briefing**. It does **not** cover page reading:
+  `scrape_as_markdown` still needs Bright Data (or the gateway); `web_pipe`
+  falls back to its own direct page fetch when Bright Data is not configured.
+- **No silent failover.** If the selected provider fails (bad key, JSON format
+  off, timeout, rate limit), the search tool says that provider failed and
+  why — never "no results", and never by quietly sending the query to a
+  different provider. The panel shows the last failure of the active provider,
+  and **Test search** runs one fixed probe query ("open source software") on any
+  configured provider, before or after you select it (it spends one query of
+  that provider's quota).
+- **Keys are stored like the Bright Data key**: AES-256-GCM at rest (derived
+  from `JWT_SECRET`), never returned to the browser — the panel shows only
+  `set ••••1234` / `not set`. Rotating `JWT_SECRET` makes stored keys
+  unreadable; the panel then says so and asks you to re-enter them, and search
+  fails honestly until you do (it does not fall back to Bright Data).
+- **Under `MODEL_PROFILE=sovereign`** hosted search providers (Bright Data,
+  Brave, Kagi) stay reachable: the sovereign egress guard blocks hosted *model*
+  APIs only. The Web search panel says so whenever a hosted provider is shown on
+  a sovereign instance. Choose SearXNG to keep search on servers you run, and
+  use network egress control if search must be blocked outright.
+- Responses are treated as untrusted: redirects from a search API are never
+  followed (the panel reports the redirect target instead), bodies are capped,
+  at most 20 results are kept, and titles/snippets are stripped of markup and
+  length-capped.
+
+There are no environment variables for SearXNG, Brave or Kagi — they are
+configured only in the admin panel.
+
+#### Pointing Digby at your own SearXNG
+
+Digby does not ship a SearXNG container; run your own (any recent
+`searxng/searxng` image works) and give Digby its URL.
+
+1. **Enable the JSON API.** SearXNG answers only HTML by default. In its
+   `settings.yml`:
+
+   ```yaml
+   search:
+     formats:
+       - html
+       - json
+   ```
+
+   Restart SearXNG. Without this every request from Digby answers HTTP 403 — the
+   save is refused with exactly that fix named.
+2. **Make it reachable from the backend container.** On the same Docker host,
+   attach SearXNG to Digby's compose network (or publish a port) and use the
+   service name, e.g. `http://searxng:8080`. For a private instance, turn its bot
+   limiter off (`server.limiter: false`) or allow the backend's address
+   (`botdetection` → `pass_ip`), otherwise searches answer HTTP 429.
+3. **Do not put it behind an authenticating proxy.** Digby sends no credentials
+   to SearXNG, and the base URL may not contain `user:pass@` (it is shown back
+   in the panel).
+4. In **Admin → Settings → Web search** pick **SearXNG**, paste the base URL
+   (the root, or a path prefix such as `https://search.example.org/searx`; a
+   pasted `…/search` is trimmed) and **Save**. The backend probes
+   `GET <base>/search?q=…&format=json`: a JSON-disabled, redirecting or
+   non-SearXNG answer is refused; an instance that is merely unreachable right
+   now is saved with an "unverified" notice. Then **Test search**, then **Use
+   SearXNG for web search**.
+
+For the air-gap compose, SearXNG on the internal network is the way to have web
+search with no outbound vendor at all (its engines still need whatever upstream
+access you allow it).
+
+### Bright Data
+
+Three ways to configure Bright Data, in resolution order:
 
 - **Admin UI (recommended)** — Admin → Settings → Web search: paste your Bright
   Data API key (+ zone). It is stored server-side ENCRYPTED (never echoed back
@@ -1236,9 +1326,10 @@ on, in resolution order:
   Digby's hosted gateway: a token without `MCP_DIGBY_URL` is reported as a
   misconfiguration on the checklist and ignored.
 
-With none of these configured, the web-search tools answer "web search is not
-configured — set a Bright Data key in Admin → Settings → Web search" instead of
-a generic outage error, so the operator knows exactly what to do.
+With none of these configured (and no SearXNG / Brave / Kagi provider
+selected), the web-search tools answer "web search is not configured — set a
+Bright Data key in Admin → Settings → Web search" instead of a generic outage
+error, so the operator knows exactly what to do.
 
 ### How search, reading, RAG, embeddings and reranking fit together
 

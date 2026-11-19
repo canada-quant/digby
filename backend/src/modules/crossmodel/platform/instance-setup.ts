@@ -156,12 +156,14 @@ export function oauthRedirectUri(provider: string, env: NodeJS.ProcessEnv = proc
   return base ? `${base}/api/crossmodel/${provider}/callback` : null;
 }
 
-export type WebSearchMode = 'direct' | 'store' | 'gateway' | 'none';
+export type WebSearchMode = 'direct' | 'store' | 'gateway' | 'provider' | 'none';
 export interface WebSearchStatus {
   configured: boolean;
   mode: WebSearchMode;
   /** Set when a token exists but cannot work as configured (self-host token aimed at the production gateway). */
   problem?: string;
+  /** CHAT-6, mode 'provider' only: the admin-selected search provider's label (SearXNG / Brave Search / Kagi). */
+  provider?: string;
 }
 
 /**
@@ -182,7 +184,20 @@ let _storeArmed: boolean | null = null;
 export function noteWebSearchStoreArmed(armed: boolean | null): void { _storeArmed = armed; }
 export function webSearchStoreArmed(): boolean | null { return _storeArmed; }
 
+/**
+ * CHAT-6: the admin-selected non-Bright-Data search provider (SearXNG / Brave
+ * / Kagi) when it is armed — its label, or null. Noted by the same resolver
+ * (platform/search-provider-config.ts resolveActiveSearchProvider) on every
+ * resolution and by the boot primer, exactly like the store note above.
+ */
+let _activeProvider: string | null = null;
+export function noteWebSearchActiveProvider(label: string | null): void { _activeProvider = label ? String(label) : null; }
+export function webSearchActiveProvider(): string | null { return _activeProvider; }
+
 export function webSearchStatus(env: NodeJS.ProcessEnv = process.env): WebSearchStatus {
+  // CHAT-6: an admin-selected provider IS the search backend (the LIVE env
+  // only, like the store note — a test fixture never sees process-wide notes).
+  if (env === process.env && _activeProvider) return { configured: true, mode: 'provider', provider: _activeProvider };
   if (has(env, 'BRIGHTDATA_API_TOKEN')) return { configured: true, mode: 'direct' };
   // The LIVE env only (a test fixture never sees the process-wide store note).
   if (env === process.env && _storeArmed === true) return { configured: true, mode: 'store' };
@@ -662,7 +677,9 @@ export function computeInstanceSetup(env: NodeJS.ProcessEnv = process.env, enric
     configured: ws.configured,
     required: false,
     summary: ws.configured
-      ? (ws.mode === 'direct' ? 'Live search and page reading via the BrightData API.' : ws.mode === 'store' ? 'Live search and page reading via the Bright Data key saved in Admin → Settings → Web search.' : 'Live search and page reading via the MCP gateway.')
+      ? (ws.mode === 'provider'
+        ? `Live search via ${ws.provider} (selected in Admin → Settings → Web search). Page reading uses Bright Data when a key is set, otherwise web_pipe's direct fetch.`
+        : ws.mode === 'direct' ? 'Live search and page reading via the BrightData API.' : ws.mode === 'store' ? 'Live search and page reading via the Bright Data key saved in Admin → Settings → Web search.' : 'Live search and page reading via the MCP gateway.')
       : ws.problem
         ? 'A gateway token is set but aimed at the wrong gateway, so searches fail.'
         : 'Not set up on this instance: Digby answers from its own knowledge and says so; web digests cannot run.',
@@ -673,7 +690,7 @@ export function computeInstanceSetup(env: NodeJS.ProcessEnv = process.env, enric
       ? undefined
       : ws.problem
         ? `${ws.problem}. Set MCP_DIGBY_URL=http://brightdata-mcp:8000/mcp and run the stack with --profile mcp, or set BRIGHTDATA_API_TOKEN for the direct API.`
-        : 'Easiest: paste a Bright Data API key (brightdata.com, Web Unlocker zone) under Account → Admin → Settings → Web search — stored encrypted, live within 30 s, no restart. Or set BRIGHTDATA_API_TOKEN in .env (takes precedence). The MCP gateway (--profile mcp, MCP_DIGBY_URL=http://brightdata-mcp:8000/mcp + an MCP_DIGBY_TOKEN you invent) is optional and needs the env key.',
+        : 'Easiest: paste a Bright Data API key (brightdata.com, Web Unlocker zone) under Account → Admin → Settings → Web search — stored encrypted, live within 30 s, no restart. Or set BRIGHTDATA_API_TOKEN in .env (takes precedence). The MCP gateway (--profile mcp, MCP_DIGBY_URL=http://brightdata-mcp:8000/mcp + an MCP_DIGBY_TOKEN you invent) is optional and needs the env key. For search alone, the same panel can instead point Digby at your own SearXNG instance (no third party, air-gap safe) or take a Brave Search / Kagi API key.',
     profile: ws.configured && ws.mode === 'gateway' ? 'mcp' : undefined,
   });
   // (The 'feeds' feature card was retired with the topic-feeds subsystem,

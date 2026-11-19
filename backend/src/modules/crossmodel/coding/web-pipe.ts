@@ -30,7 +30,7 @@ import { callMcpTool, extractPdfTextFromUrl } from '../mcp-search';
 // so a jest.mock of ../mcp-search or ../platform/... never breaks it).
 import { SEARCH_NOT_CONFIGURED_MSG, lastSearchConfigState } from '../platform/search-config-state';
 import { unwrapSerpLinks } from '../serp-redirects';
-import { isProviderSourceUrl, serpProviderErrorDetail, serpBackendFailedSummary, serpCarriesOrganic, type SerpProviderError } from '../serp-provider-guard';
+import { isProviderSourceUrl, serpProviderErrorDetail, serpBackendFailedSummary, serpCarriesOrganic, serpErrorCodeLabel, type SerpProviderError } from '../serp-provider-guard';
 import { storeFindings } from './coding-retrieval.service';
 import { runHelperSeatCompletion } from './helper-seat';
 import { answerKeyGuardEnabled, answerKeyDenyMatch, answerKeyCanaryMatch, answerKeyBlockedMessage, type AnswerKeyBlock } from './answer-key-guard';
@@ -830,7 +830,7 @@ async function runWebPipeInner(
       // The tier already classified + failed the provider error (and either
       // burned its bounded retry budget honoring the stated wait, or correctly
       // fail-fasted the deterministic class) — no second in-band retry here.
-      logger.warn(`web_pipe: search backend failed (SERP error, classified by the search tier) — no sources ingested${tierProviderError.code ? ` (x-brd-error-code=${tierProviderError.code})` : ''}${tierProviderError.status ? ` HTTP ${tierProviderError.status}` : ''}${tierProviderError.reqId ? ` req_id=${tierProviderError.reqId}` : ''}: ${tierProviderError.snippet}`);
+      logger.warn(`web_pipe: search backend failed (SERP error, classified by the search tier) — no sources ingested${tierProviderError.code ? ` (${serpErrorCodeLabel(tierProviderError)})` : ''}${tierProviderError.status ? ` HTTP ${tierProviderError.status}` : ''}${tierProviderError.reqId ? ` req_id=${tierProviderError.reqId}` : ''}: ${tierProviderError.snippet}`);
       return { ok: false, summary: serpBackendFailedSummary(tierProviderError), sources: [], storedChunks: 0 };
     }
     if (!serp && !tierProviderError) {
