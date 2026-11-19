@@ -1,7 +1,7 @@
 # Digby-built infrastructure images
 
 Every container in the Digby stack runs an image built from a Dockerfile in this
-repository. These five replace the third-party application images the stack used
+repository. These replace the third-party application images the stack used
 before:
 
 | Image (`ghcr.io/canada-quant/digby-<name>`) | Replaces | Built from |
@@ -11,6 +11,7 @@ before:
 | `caddy` | `caddy:2-alpine` | Caddy compiled from source (stock modules) |
 | `docker-socket-proxy` | `tecnativa/docker-socket-proxy` | `main.go` in this directory, on an empty (`scratch`) base |
 | `stt` | `ghcr.io/achetronic/parakeet` | the Apache-2.0 Parakeet server pinned to one commit; ASR models **exported during the build** from NVIDIA's official checkpoint |
+| `coding-runner` | `node:20` (the `CODING_RUNNER_IMAGE` default, see Rollout) | Node.js 20 from the nodejs.org release tarball (sha256-pinned) plus the Debian packages `node:20` installs, on Debian 12 |
 
 The base layers are official OS and toolchain images (`debian:bookworm-slim`, and
 `golang` / `python` for build stages only). Nothing from a third party runs as an
@@ -36,6 +37,14 @@ Existing data volumes keep working when an install switches images. Each
 - **caddy**: the same paths (`/etc/caddy/Caddyfile`, `/data`, `/config`).
 - **stt**: the same server, route and port (`POST /v1/audio/transcriptions` on
   `:5092`).
+- **coding-runner**: a superset of `node:20`: every Debian package it installs
+  and every command on its `PATH` (plus `netcat-openbsd` for the dev container's
+  `tssh`), the same Node.js build (20.20.2, byte-identical binary), yarn 1.22.22
+  and corepack. The default user is root, as in `node:20`: session containers
+  are created with `--user 1001:1001` anyway, and the shared dev container's boot
+  script needs root. `node` is uid/gid 1000, and the uid-1001 session row the
+  harness adds is already there. The smoke runs the harness's own command
+  shapes as uid 1001 with no network, and passes against `node:20` too.
 
 ## Build
 
@@ -64,10 +73,15 @@ the same reason, the air-gap bundle builder (`scripts/airgap/build-bundle.sh`)
 uses a release's Digby-built image when it exists, and otherwise the upstream
 image that release shipped with.
 
+The `CODING_RUNNER_IMAGE` default (`node:20`, in `container.service.ts` and
+`dev-container.service.ts`) switches to `digby-coding-runner` the same way: only
+after a release has published it.
+
 ## Not covered yet
 
-- **The coding runner image.** Coding sessions start their sandbox from
-  `CODING_RUNNER_IMAGE`, default `node:20`, which the first coding session pulls
-  at run time. A Digby-built runner image (and putting it in the air-gap bundle)
-  is the next step. Until then, set `CODING_RUNNER_IMAGE` to an image you build
-  and host yourself.
+- **The coding runner default and the air-gap bundle.** Until the default
+  switches (see Rollout), coding sessions start their sandbox from `node:20`,
+  which the first coding session pulls at run time, and the air-gap bundle does
+  not carry a runner image. To use the Digby-built one now, set
+  `CODING_RUNNER_IMAGE=ghcr.io/canada-quant/digby-coding-runner:<release>` once
+  a release has published it, or build it yourself.
