@@ -138,7 +138,7 @@ export interface ChatLeadModelOption {
  * frontier refusal) is already applied.
  */
 export type ChatLeadModelView =
-  | { available: false; reason: 'minimal_view' | 'supervisor' | 'coding_session' }
+  | { available: false; reason: 'admin_only' | 'minimal_view' | 'supervisor' | 'coding_session' }
   | {
       available: true;
       /** The chat's stored pick; null = Default (the instance's Digby seat). */

@@ -1143,15 +1143,17 @@ export class CrossModelController {
    * GET /chats/:id/lead-model — the composer's model picker (CHAT-3): the
    * chat's stored lead pick + the models the write gate accepts for this user.
    * The write itself stays PUT /chats/:id { leadModel } (updateChat below).
-   * A minimal-view viewer gets `available: false` — model ids never leave the
-   * server for them (view/minimal-view.ts).
+   * A non-admin (owner decision 2026-11-19: the picker is admin-only, in every
+   * view mode) or a minimal-view viewer gets `available: false` — model ids
+   * never leave the server for them (view/minimal-view.ts).
    */
   async getChatLeadModel(req: Request, res: Response, next: NextFunction) {
     try {
       const userId = req.user!.id;
       const { id } = req.params as GetChatParams;
+      const admin = isAdminViewer(req.user as any);
       const minimal = (await resolveViewModeForRequest(req as any)) === 'minimal';
-      const data = await crossModelService.getChatLeadModelView(id, userId, { minimal });
+      const data = await crossModelService.getChatLeadModelView(id, userId, { minimal, admin });
       res.json({ success: true, data });
     } catch (error) {
       next(error);
