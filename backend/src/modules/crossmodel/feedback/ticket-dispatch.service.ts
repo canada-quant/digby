@@ -196,17 +196,31 @@ function dailyCap(): number {
  * alternates between boxes, so a worker missing TICKET_DISPATCH_ENABLED /
  * PLATFORM_ENGINEER_CHAT_ID silently no-ops every drain slot it wins and
  * open tickets only drain when a correctly-configured box claims the lease.
- * One warn per process (not per tick): dev/test instances disable dispatch
- * on purpose.
+ * One line per process (not per tick).
+ *
+ * Ticket 539582f9 (2026-11-12) — the two reasons are NOT the same class:
+ *   - 'disabled' (TICKET_DISPATCH_ENABLED !== 'true') is the DESIGNED shape of
+ *     a non-dispatch instance: self-host / Edge / dev boxes are not ticket
+ *     lanes and never will be. It logged a warn, so every boot of such a box
+ *     minted an app_error_logs row and the hourly log-signal sweep kept
+ *     fingerprinting a configuration nobody was going to change
+ *     (ticket dbf74760). Downgraded to INFO — the transport persists warn+,
+ *     so an info line can never reach the sweep or a fingerprint.
+ *   - 'no_lane' (TICKET_DISPATCH_ENABLED true but PLATFORM_ENGINEER_CHAT_ID
+ *     unset) IS a misconfiguration: dispatch was switched ON and has nowhere
+ *     to send. That stays a warn (and is deduped to one row per process).
  */
 let misconfigWarned = false;
+/** Test-only: the once-per-process notice is module state (pinned by ticket 539582f9). */
+export function __resetDrainSkipNoticeForTests(): void { misconfigWarned = false; }
 function warnDrainSkipOnce(reason: 'disabled' | 'no_lane'): void {
   if (misconfigWarned) return;
   misconfigWarned = true;
-  const detail = reason === 'disabled'
-    ? 'TICKET_DISPATCH_ENABLED is not "true"'
-    : 'PLATFORM_ENGINEER_CHAT_ID is not set';
-  logger.warn(`ticket-dispatch: drain is a NO-OP in this process — ${detail}. Open tickets will only drain from instances with both set.`, { source: SOURCE });
+  if (reason === 'disabled') {
+    logger.info(`ticket-dispatch: drain is a NO-OP in this process — TICKET_DISPATCH_ENABLED is not "true" (designed for a non-dispatch instance; open tickets drain from the instances that have it set).`, { source: SOURCE });
+    return;
+  }
+  logger.warn(`ticket-dispatch: drain is a NO-OP in this process — PLATFORM_ENGINEER_CHAT_ID is not set while TICKET_DISPATCH_ENABLED=true. Open tickets will not drain from this instance until both are set.`, { source: SOURCE });
 }
 
 /**
@@ -1398,7 +1412,7 @@ function isRoutedTicketCtx(ctx: Record<string, unknown>): boolean {
 
 // Every adminNote shape the DISPATCHER writes. Anything else was written by a
 // lane or an admin (a progress / blocked note) and is never overwritten.
-const DISPATCHER_NOTE_RE = /^(?:(?:Re-)?[Dd]ispatched to the engineering lane at |Queued — ticket lane |Ticket lane [0-9a-f]{8} (?:working|stopped|surrendered|hit the)|Waiting for a free ticket lane|Waiting for the family lane|Waiting on ticket dependencies|Auto re-dispatch stopped|Fix shipped — closing once|Held for owner review|Approved for a ticket lane by an admin|Held — the agent lane that filed this ticket is live|Held — duplicate infra alert: ticket |Held — same defect family: ticket |Queued — ticket-family lane [0-9a-f]{8} starts the [a-z-]+ family|Queued for the next [a-z-]+ family lane|Waiting for the next [a-z-]+ family lane)/;
+const DISPATCHER_NOTE_RE = /^(?:(?:Re-)?[Dd]ispatched to the engineering lane at |Queued — ticket lane |Ticket lane [0-9a-f]{8} (?:working|stopped|surrendered|hit the)|Waiting for a free ticket lane|Waiting for the family lane|Waiting on ticket dependencies|Auto re-dispatch stopped|Fix shipped — closing once|Held for owner review|Approved for a ticket lane by an admin|Held — the agent lane that filed this ticket is live|Held — duplicate infra alert: ticket |Held — same defect family: ticket |Held — waiting on owner card oq_|Queued — ticket-family lane [0-9a-f]{8} starts the [a-z-]+ family|Queued for the next [a-z-]+ family lane|Waiting for the next [a-z-]+ family lane)/;
 /** The note on a ticket the closure manifest is about to close (its fix shipped). */
 const MANIFEST_PENDING_NOTE = 'Fix shipped — closing once the deploy evidence holds (closure manifest); no ticket lane needed.';
 
@@ -1413,6 +1427,34 @@ export function isDispatcherNote(note: string | null | undefined): boolean {
  *  goes idle — then it dispatches and the note turns into the normal Queued
  *  note. Plain-string prefix constant, exported for tests. */
 export const FILER_HOLD_NOTE = 'Held — the agent lane that filed this ticket is live';
+
+/** Ticket 05840607 (2026-11-14): a ticket whose only remaining work is ONE
+ *  ask-only owner action — a card the owner must click, which every unattended
+ *  machine run can only get AUTO-DENIED — used to be re-dispatched forever:
+ *  each fresh lane spent a whole coding run re-deriving "the code half landed,
+ *  the rest is one click" and re-flagging the card. Ticket 6706dd61 burned
+ *  THREE lanes that way (99d299bc, 50371df3, 5e26d5a8).
+ *
+ *  The hold: when an OPEN owner card's question names the ticket (its 8-char
+ *  prefix, as the flagging lane writes it: "[Held ticket <id8>]" /
+ *  "Ticket <id8> (…) needs ONE click …"), the drain spawns NO lane and writes
+ *  this note with the card id. The card resolving (answered OR dismissed) is
+ *  the release: the next drain finds no open card and dispatches normally —
+ *  nothing wakes anything, exactly like the dependency auto-unblock.
+ *
+ *  Kill switch TICKET_LANE_OWNER_CARD_HOLD_DISABLED=1 restores the pre-fix
+ *  behaviour byte-for-byte (no read, every row dispatches as before).
+ *  Exported for tests. */
+export const OWNER_CARD_HOLD_NOTE_PREFIX = 'Held — waiting on owner card ';
+
+/** The hold note for a ticket waiting on one open owner card. Matches
+ *  DISPATCHER_NOTE_RE (registered above) so later drains keep owning the row's
+ *  note and can rewrite it as the card set changes. Exported for tests. */
+export function ownerCardHoldNote(cardIds: readonly string[]): string {
+  const ids = cardIds.slice(0, 3).map((id) => String(id));
+  const more = cardIds.length > ids.length ? ` (+${cardIds.length - ids.length} more)` : '';
+  return `${OWNER_CARD_HOLD_NOTE_PREFIX}${ids.join(', ')}${more} — the remaining work is the owner's answer, and every unattended lane can only re-derive that (no lane is spawned until the card resolves).`;
+}
 
 /** fffacaee (2026-10-20): a duplicate infra-alert ticket the drain is holding
  *  because another OPEN ticket naming the SAME failed run / failing sha is
@@ -1454,6 +1496,104 @@ export const INFRA_ALERT_COLLISION_NOTE_PREFIX = 'Held — duplicate infra alert
  *  Exported for tests. */
 export const FILER_ACTIVE_WINDOW_MS = 30 * 60_000;
 export const FILER_RACE_WINDOW_MS = 2 * 3600_000;
+
+/** Kill switch for the owner-card hold (ticket 05840607): '1' restores the
+ *  pre-fix dispatch behaviour byte-for-byte — no owner-card read, no hold, so
+ *  a ticket whose only remaining work is an ask-only owner action is
+ *  re-dispatched forever exactly as before. Read at CALL time. */
+export function ownerCardHoldDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.TICKET_LANE_OWNER_CARD_HOLD_DISABLED === '1';
+}
+
+/** How many open owner cards one drain reads to build its hold index. Cards are
+ *  rare (a handful open at a time) and the read is ONE indexed query scoped to
+ *  the owner; the bound only stops a pathological backlog from making every
+ *  drain read thousands of rows. */
+export const OWNER_CARD_SCAN = 200;
+
+/** The 8-char ticket prefix a card must name to hold that ticket. The
+ *  flagging lane writes the card question from the ticket row, so the prefix
+ *  is what a card actually carries: "[Held ticket <id8>] …" (the escalator)
+ *  or "Ticket <id8> (…) needs ONE click …" (a lane's own card).
+ *
+ *  The rule requires the literal word "ticket" immediately before the id (the
+ *  one shape every flagging path writes) and a NON-hex boundary after it, so
+ *  a longer id that merely STARTS with the same 8 chars, or an incidental
+ *  8-hex run in prose, never holds a ticket. Deliberately NOT matching the
+ *  card's free-form `context` blob: that carries the whole flagging run's
+ *  state and would mention unrelated ticket ids in passing. */
+export function ownerCardMentionsTicket(question: string, ticketId: string): boolean {
+  const id8 = String(ticketId ?? '').trim().slice(0, 8).toLowerCase();
+  if (id8.length < 8 || !/^[0-9a-f]{8}$/.test(id8)) return false;
+  const re = new RegExp(`ticket[\\s:#-]*${id8}(?:[^0-9a-f]|$)`);
+  return re.test(String(question ?? '').toLowerCase());
+}
+
+/** How long an open card may hold a ticket before the hold lapses
+ *  (TICKET_LANE_OWNER_CARD_HOLD_MAX_HOURS, default 168 h = 7 d). The hold's
+ *  whole point is to stop a lane re-deriving a wall it cannot cross, but an
+ *  ABANDONED card must never strand a ticket forever: past the valve the row
+ *  dispatches again, and that lane can re-flag or supersede the stale card —
+ *  one lane per week, never one per 8 h. Read at CALL time. */
+export function ownerCardHoldMaxMs(env: NodeJS.ProcessEnv = process.env): number {
+  return envIntFrom(env, 'TICKET_LANE_OWNER_CARD_HOLD_MAX_HOURS', 168, 1, 720) * 3600_000;
+}
+
+/**
+ * The OPEN owner cards that name a ticket, keyed by ticket id (ticket 05840607).
+ *
+ * ONE bounded read per drain (scoped to the lane-home owner), then a pure
+ * in-memory match per row — the drain must never issue a query per ticket.
+ * FAIL OPEN, deliberately: an unreadable ledger, a missing owner or a
+ * disabled switch yields an EMPTY index, so every row dispatches exactly as
+ * before (a hold is a spend-saving optimization; never a reason to strand a
+ * ticket because a read hiccupped).
+ *
+ * Only 'open' cards hold. An ANSWERED card means the owner acted — the next
+ * lane's job is to verify the answer landed — and a DISMISSED one means the
+ * ask is withdrawn; both release the hold on the next drain with no write
+ * from anyone.
+ */
+async function readOpenOwnerCards(ownerUserId: string | null): Promise<Array<{ id: string; question: string; createdAt: Date }>> {
+  if (!ownerUserId) return [];
+  try {
+    const rows = await prisma.ownerQuestion.findMany({
+      where: { userId: ownerUserId, status: 'open' },
+      orderBy: { createdAt: 'desc' },
+      take: OWNER_CARD_SCAN,
+      select: { id: true, question: true, createdAt: true },
+    });
+    return (Array.isArray(rows) ? rows : [])
+      .filter((r) => r && typeof r.id === 'string' && typeof r.question === 'string')
+      .map((r) => ({ id: r.id, question: r.question, createdAt: r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt) }));
+  } catch (err: any) {
+    logger.warn(`ticket-dispatch: owner-card read failed — no owner-card holds this drain (every row dispatches as before): ${err?.message ?? err}`, { source: SOURCE });
+    return [];
+  }
+}
+
+/** The open cards naming this ticket, newest first (pure — no age window). */
+export function ownerCardsForTicket(cards: ReadonlyArray<{ id: string; question: string }>, ticketId: string): string[] {
+  return cards.filter((c) => ownerCardMentionsTicket(c.question, ticketId)).map((c) => c.id);
+}
+
+/** The cards HOLDING this ticket: naming it AND still inside the hold window
+ *  (ownerCardHoldMaxMs — the abandoned-card safety valve). Pure. */
+export function ownerCardsHoldingTicket(
+  cards: ReadonlyArray<{ id: string; question: string; createdAt: Date }>,
+  ticketId: string,
+  now: number,
+  maxMs: number,
+): string[] {
+  return cards
+    .filter((c) => ownerCardMentionsTicket(c.question, ticketId))
+    .filter((c) => {
+      const born = c.createdAt instanceof Date ? c.createdAt.getTime() : Date.parse(String(c.createdAt));
+      return Number.isFinite(born) && now - born < maxMs;
+    })
+    .map((c) => c.id);
+}
+
 function filerGateDisabled(): boolean {
   return process.env.TICKET_LANE_FILER_GATE_DISABLED === '1';
 }
@@ -2930,6 +3070,28 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
   const laneRows = rows.filter(isLaneRow);
   const states = await readLaneStates([...new Set([...laneRows, ...closedLanes].map((t) => strField(ctxOf(t), 'dispatchedTo')))]);
 
+  // ── OWNER-CARD HOLD (ticket 05840607, 2026-11-14) ──
+  // A ticket whose ONLY remaining work is one ask-only owner action is not
+  // dispatched: every unattended lane can do with it is re-derive "the code
+  // half landed, the rest is one click" and re-flag the same card (ticket
+  // 6706dd61 burned THREE lanes — 99d299bc, 50371df3, 5e26d5a8 — exactly so).
+  // ONE bounded read per drain, then a pure per-row match (ownerCardsForTicket)
+  // against the rows this drain actually scanned. The card resolving is the
+  // release: an answered/dismissed card drops out of the open index, so the
+  // next drain dispatches normally — no wake, no write, like the dependency
+  // auto-unblock. Kill switch TICKET_LANE_OWNER_CARD_HOLD_DISABLED=1.
+  // The age valve (ownerCardHoldMaxMs, default 7 d) keeps an ABANDONED card
+  // from stranding a ticket forever: past it the row dispatches again and that
+  // lane re-flags or supersedes the stale card — one lane per week, never one
+  // per 8 h.
+  const ownerCardHoldOff = ownerCardHoldDisabled();
+  const ownerCardMaxMs = ownerCardHoldMaxMs();
+  const openOwnerCards = ownerCardHoldOff ? [] : await readOpenOwnerCards(home.userId ?? null);
+  /** Cards HOLDING this row (naming it, inside the age valve), or [] when
+   *  nothing holds it. Pure per row — the drain's one read is above. */
+  const ownerCardsHolding = (t: { id: string }): string[] =>
+    (openOwnerCards.length ? ownerCardsHoldingTicket(openOwnerCards, t.id, now, ownerCardMaxMs) : []);
+
   // ── d34f1d6a: slot releases computed BEFORE holdsSlot is used, so a lane
   // the drain releases stops counting as occupied on THIS drain (within one
   // drain — the ticket's acceptance). Both paths fail closed on lookup
@@ -3070,9 +3232,12 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
     }
     // The standing "working since / stopped at" note — never over a release
     // note written THIS drain (both are dispatcher notes; the release note is
-    // the fresher truth about the row's slot).
+    // the fresher truth about the row's slot). 05840607: also never over the
+    // OWNER-CARD HOLD note — that row's next step is the owner's answer, so
+    // the lane-clock note would churn against the hold on every drain.
     if (released.has(lane)) continue;
     if (t.status !== 'in_progress' || !isDispatcherNote(t.adminNote) || !st?.runs) continue;
+    if (String(t.adminNote ?? '').startsWith(OWNER_CARD_HOLD_NOTE_PREFIX)) continue;
     const n = laneDispatchCount(ctx);
     const note = st.live
       ? `Ticket lane ${lane.slice(0, 8)} working since ${new Date(st.firstRunAt ?? clock).toISOString()} (dispatch ${n} of ${maxDispatches}).`
@@ -3359,6 +3524,9 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
   const heldByFiler: ScanRow[] = [];
   // 9dacab1a: rows held by open blockers this drain (telemetry + note truth).
   let dependencyWaits = 0;
+  // 05840607: rows held this drain because an OPEN owner card names them (the
+  // remaining work is the owner's answer, not a lane's).
+  let ownerCardWaits = 0;
   // fffacaee: holder-side collision writes, deferred past the spawn loop (a
   // same-drain claimant's spawn stamp rewrites its context from the scan
   // snapshot — writing collisions before the stamp would be wiped by it).
@@ -3639,6 +3807,33 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
         await writeTicket(t.id, { adminNote: MANIFEST_PENDING_NOTE }, { status: { in: ['open', 'in_progress', 'reopened'] } });
       }
       continue;
+    }
+    // ── OWNER-CARD HOLD (ticket 05840607, 2026-11-14) ──
+    // The row's remaining work is ONE ask-only owner action, already carded:
+    // no lane, no slot, no claim, no daily-cap token. A live dedicated lane
+    // keeps its row (holdsSlot continues below anyway) — the hold exists to
+    // stop a FRESH lane re-deriving the same wall. The card resolving
+    // (answered / dismissed) empties the index and the next drain dispatches
+    // normally, so this needs no wake and no write of its own.
+    // Fail open: a disabled switch or an unreadable ledger leaves the index
+    // empty, and every row dispatches exactly as before.
+    if (!ownerCardHoldOff) {
+      const holdingCards = ownerCardsHolding(t);
+      if (holdingCards.length && !(isLaneRow(t) && holdsSlot(t))) {
+        ownerCardWaits++;
+        if (isDispatcherNote(t.adminNote)) {
+          const note = ownerCardHoldNote(holdingCards);
+          if (t.adminNote !== note) {
+            // 'queued' is in the filter for parity with the defect-family gate:
+            // a family-queued row is a scan row too, and a hold on it must
+            // carry its card id, not just skip it silently.
+            await writeTicket(t.id, { adminNote: note }, { status: { in: ['open', 'in_progress', 'reopened', 'queued'] } });
+            t.adminNote = note;
+          }
+        }
+        logger.info(`ticket-dispatch: ${t.id.slice(0, 8)} held on open owner card ${holdingCards[0]} — no lane until the owner answers (05840607)`, { source: SOURCE });
+        continue;
+      }
     }
     const dispatchedTo = strField(ctx, 'dispatchedTo');
     const clock = dispatchClockOf(t);
@@ -4288,7 +4483,7 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
     } catch { /* telemetry never blocks the drain */ }
   }
 
-  logger.info(`ticket-dispatch: fresh ticket lanes — spawned ${spawned.length}${spawned.length ? ` (${spawned.join(', ')})` : ''}, occupied ${Math.min(occupied, concurrency)}/${concurrency}, waiting ${waiting.length}, held by live filer ${heldByFiler.length}, archived ${archived}${slotsReleasedIdle || slotsReleasedCap ? `, slots released ${slotsReleasedIdle} idle + ${slotsReleasedCap} cap (d34f1d6a)` : ''}${dependencyWaits ? `, waiting on dependencies ${dependencyWaits} (9dacab1a)` : ''}${capped ? ', daily cap reached' : ''}${!scoringDisabled ? ', drain-time scoring on (9dacab1a)' : ''}${!gapsDisabled && (archivedPrevious || archiveStats.healedRunning) ? `, previous lanes archived ${archivedPrevious} + running satellites healed ${archiveStats.healedRunning} (lane archive gaps)` : ''}`, { source: SOURCE });
+  logger.info(`ticket-dispatch: fresh ticket lanes — spawned ${spawned.length}${spawned.length ? ` (${spawned.join(', ')})` : ''}, occupied ${Math.min(occupied, concurrency)}/${concurrency}, waiting ${waiting.length}, held by live filer ${heldByFiler.length}, archived ${archived}${slotsReleasedIdle || slotsReleasedCap ? `, slots released ${slotsReleasedIdle} idle + ${slotsReleasedCap} cap (d34f1d6a)` : ''}${dependencyWaits ? `, waiting on dependencies ${dependencyWaits} (9dacab1a)` : ''}${ownerCardWaits ? `, held on open owner cards ${ownerCardWaits} (05840607)` : ''}${capped ? ', daily cap reached' : ''}${!scoringDisabled ? ', drain-time scoring on (9dacab1a)' : ''}${!gapsDisabled && (archivedPrevious || archiveStats.healedRunning) ? `, previous lanes archived ${archivedPrevious} + running satellites healed ${archiveStats.healedRunning} (lane archive gaps)` : ''}`, { source: SOURCE });
   // 47397831: family batching telemetry — how many of the drain's spawns
   // were family lanes and how many member rows rode them (the queue-depth
   // attributable to families is the number the ticket's acceptance names).

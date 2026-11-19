@@ -119,6 +119,16 @@ const { redactUrlForLog, isLoginAttempt } = require('./error-handler');
 
 const flush = () => new Promise((r) => setImmediate(r));
 
+/**
+ * LOG-SIGNAL FAMILY PIN — ticket 66a1490e (2026-11-13).
+ * The ZodError→warn branch is BY DESIGN (supervisor ruling 2026-11-13): the
+ * emitter is `logger.warn('Client error:', …)` at error-handler.ts:166, gated by
+ * `|| isZod` at :164, and the design sentence "Everything that can be an ATTACK
+ * stays warn" is quoted verbatim at :158-159. This suite pins THAT branch — a
+ * ZodError must stay warn, never demote. Scope note: the only Zod case below
+ * (:133) is a chat-content shape (path ['content']); a login-body-specific
+ * demotion is NOT pinned by this suite.
+ */
 describe('errorHandler — ZodError is a 400 client error (PE-04)', () => {
   it('logs a ZodError thrown inside a handler at warn with statusCode 400 (was error / 500) and answers 400', () => {
     const { req, res } = mockReqRes();

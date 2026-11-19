@@ -1017,7 +1017,31 @@ class CodingStreamController {
       // writes 'cancelled'. A row whose LEASE has lapsed has no executor left to
       // hear the stop — answering stopping:true there is a promise nothing can
       // keep (the row read `running`/`finishedAt:null` forever). Finalize it.
-      const { isStopOrphan, finalizeStoppedOrphan } = await import('./orphan-stop');
+      const { isStopOrphan, finalizeStoppedOrphan, isUnclaimedQueued, finalizeUnclaimedStop } = await import('./orphan-stop');
+      // STOP-UNCLAIMED (ticket 147b0052, 2026-11-12): the REST Stop button is
+      // the SAME surface as stop_run and had the same hole — a `queued` row no
+      // worker ever claimed has no executor to hear the cancel key, so answering
+      // stopping:true promised a poll nobody runs. Cancel it directly under the
+      // status:'queued' guard; a worker that claimed it mid-flight wins the race
+      // and this falls through to the cooperative path below.
+      if (isUnclaimedQueued(active)) {
+        const unclaimed = await finalizeUnclaimedStop(id, active.id, { seam: 'stop' });
+        if (unclaimed.finalized) {
+          return res.json({
+            success: true,
+            data: {
+              stopping: true, finalized: true,
+              ...(cancelledContinuations ? { cancelledContinuations } : {}),
+              ...(unclaimed.strandedSteers ? { strandedSteers: unclaimed.strandedSteers } : {}),
+            },
+          });
+        }
+        if (unclaimed.error) {
+          return res.status(500).json({ error: `Could not finalize run ${String(active.id).slice(0, 8)}: no worker had ever claimed it (it sat queued with no executor) and the direct cancel write failed (${unclaimed.error}). Retry; if it keeps failing the row needs manual attention.` });
+        }
+        // A worker claimed the row in the same instant — it owns the
+        // cooperative path now, so fall through and leave it the cancel key.
+      }
       if (isStopOrphan(active)) {
         const orphan = await finalizeStoppedOrphan(id, active.id, { seam: 'stop' });
         if (orphan.finalized) {

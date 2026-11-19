@@ -139,8 +139,16 @@ jest.mock('../coding/continuation-guard', () => ({ __esModule: true, ...contGuar
 // has lapsed directly, instead of promising a cancel poll no executor will run.
 const orphanStop = {
   isStopOrphan: jest.fn((): boolean => false),
+  // FINALISATION HALF (ticket 147b0052): a session flag stuck at 'running' with
+  // no run row at all — the 21051d87 shape. Null = nothing to heal.
+  healStuckSessionState: jest.fn(async (): Promise<any> => null),
+  // ticket 147b0052: a `queued` row no worker ever claimed has no executor
+  // either, so stop_run cancels it directly under a status:'queued' guard.
+  isUnclaimedQueued: jest.fn((): boolean => false),
+  queuedUnclaimedMs: jest.fn((): number | null => null),
   // Return type is widened so tests can supply the richer outcomes (leaseExpiredMs / error).
   finalizeStoppedOrphan: jest.fn(async (): Promise<any> => ({ finalized: true })),
+  finalizeUnclaimedStop: jest.fn(async (): Promise<any> => ({ finalized: true, queuedMs: 60_000, cancelKeyNeeded: false })),
 };
 jest.mock('../coding/orphan-stop', () => ({ __esModule: true, ...orphanStop }));
 const durable = {
@@ -286,6 +294,50 @@ describe('stop_run', () => {
     orphanStop.finalizeStoppedOrphan.mockResolvedValueOnce({ finalized: false, error: 'connection reset' });
     const out = await run('stop_run', { chatId: 'c-own' });
     expect(out).toMatchObject({ ok: false, stopping: false, reason: 'stop_orphan_write_failed' });
+    expect(out.message).toContain('connection reset');
+    expect(lock.requestRunCancel).not.toHaveBeenCalled();
+  });
+
+  /* ── ticket 147b0052: a QUEUED row no worker ever claimed ──────────────── */
+  it('a queued row that was NEVER claimed is FINALIZED directly and writes no cancel key', async () => {
+    // The sighting: 2 h 11 min queued, two stop_run calls answered
+    // {stopping:true}, the row still queued and every surface still
+    // running:true. Nothing polls a cancel key for a row with no executor.
+    runState.getActiveRunForSession.mockResolvedValue({ id: 'run-q', status: 'queued', leaseExpiresAt: null, startedAt: null, createdAt: new Date(Date.now() - 131 * 60_000), attempts: 0 });
+    orphanStop.isUnclaimedQueued.mockReturnValueOnce(true);
+    orphanStop.finalizeUnclaimedStop.mockResolvedValueOnce({ finalized: true, queuedMs: 131 * 60_000, cancelKeyNeeded: false });
+
+    const out = await run('stop_run', { chatId: 'c-own', reason: 'lane stuck' });
+
+    expect(orphanStop.finalizeUnclaimedStop).toHaveBeenCalledWith('c-own', 'run-q', expect.objectContaining({ seam: 'stop_run', requestedBy: 'sup-1', reason: 'lane stuck' }));
+    expect(out).toMatchObject({ ok: true, tool: 'stop_run', stopping: true, finalized: true, ids: { chatId: 'c-own', runId: 'run-q' } });
+    // A surviving key would cancel the session's NEXT legitimate run at claim time.
+    expect(lock.requestRunCancel).not.toHaveBeenCalled();
+    expect(out.message).toMatch(/never been claimed/);
+    expect(out.message).toMatch(/131 min/);
+  });
+
+  it('a queued row a worker CLAIMED mid-write falls through to the cooperative cancel (no false stop)', async () => {
+    runState.getActiveRunForSession.mockResolvedValue({ id: 'run-q', status: 'queued', leaseExpiresAt: null, startedAt: null, createdAt: new Date(), attempts: 0 });
+    orphanStop.isUnclaimedQueued.mockReturnValueOnce(true);
+    orphanStop.finalizeUnclaimedStop.mockResolvedValueOnce({ finalized: false, cancelKeyNeeded: true });
+
+    const out = await run('stop_run', { chatId: 'c-own' });
+
+    // The row is live now — the stop is still delivered, on the channel a live
+    // executor actually polls.
+    expect(lock.requestRunCancel).toHaveBeenCalledWith('c-own', { runId: 'run-q', actorChatId: 'sup-1' });
+    expect(out).toMatchObject({ ok: true, stopping: true });
+  });
+
+  it('the queued-stop write FAILS → ok:false naming the unclaimed write, never a false stopping:true', async () => {
+    runState.getActiveRunForSession.mockResolvedValue({ id: 'run-q', status: 'queued', leaseExpiresAt: null, startedAt: null, createdAt: new Date(), attempts: 0 });
+    orphanStop.isUnclaimedQueued.mockReturnValueOnce(true);
+    orphanStop.finalizeUnclaimedStop.mockResolvedValueOnce({ finalized: false, cancelKeyNeeded: true, error: 'connection reset' });
+
+    const out = await run('stop_run', { chatId: 'c-own' });
+
+    expect(out).toMatchObject({ ok: false, stopping: false, reason: 'stop_unclaimed_write_failed' });
     expect(out.message).toContain('connection reset');
     expect(lock.requestRunCancel).not.toHaveBeenCalled();
   });

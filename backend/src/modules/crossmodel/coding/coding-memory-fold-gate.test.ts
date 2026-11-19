@@ -40,6 +40,9 @@ jest.mock('../platform/loop-metrics.service', () => ({
   LOOP_METRIC_KINDS: { MEMORY_SHRUNK: 'memory_shrunk', DECISION_GATE: 'decision_gate' },
 }));
 jest.mock('../memory/memory-audit', () => ({
+  // b7e30c3a + d596f206: the real predicate is a pure leg check — a stand-in
+  // keeps these suites off the real module's import graph.
+  noExtractionLegServed: (m: any) => !m?.leg,
   recordExtractionOutcome: jest.fn(),
   extractionDetailOf: (raw: unknown) => String(raw ?? '').slice(0, 240),
   parseModelJson: (text: unknown) => { const raw = String(text ?? '').trim(); if (!raw) return null; try { return JSON.parse(raw); } catch { return null; } },

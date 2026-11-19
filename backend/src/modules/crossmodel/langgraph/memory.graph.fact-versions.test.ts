@@ -55,6 +55,9 @@ jest.mock('../memory-relevance', () => ({ filterFactsByRelevance: jest.fn(), isT
 jest.mock('../memory/context-store', () => ({ storeGet: jest.fn(async () => null), storePut: jest.fn(async () => undefined) }));
 jest.mock('../platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
 jest.mock('../memory/memory-audit', () => ({
+  // b7e30c3a + d596f206: the real predicate is a pure leg check — a stand-in
+  // keeps these suites off the real module's import graph.
+  noExtractionLegServed: (m: any) => !m?.leg,
   recordMemoryMutation: jest.fn(),
   recordExtractionOutcome: jest.fn(),
   parseModelJson: (text: unknown) => { const raw = String(text ?? '').replace(/```json\n?|\n?```/g, '').trim(); if (!raw) return null; try { return JSON.parse(raw); } catch {} const a = raw.indexOf('{'), b = raw.lastIndexOf('}'); if (a >= 0 && b > a) { try { return JSON.parse(raw.slice(a, b + 1)); } catch {} } return null; },

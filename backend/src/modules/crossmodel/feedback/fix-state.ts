@@ -40,6 +40,18 @@
  *       close cited) that THIS resolver re-fetches server-side and asserts
  *       (the proof path for a repo that deploys WITHOUT Actions and is not a
  *       Digby box; kill switch FIX_STATE_LIVENESS_PROBE_DISABLED=1).
+ *   (b-iv) NON-DEPLOYING (ticket a36d6cb2) — the fix's OWN changed-file list,
+ *       read from the merge commit, is entirely image-free (backend test files
+ *       and markdown the deploy script's input hash excludes; repo-root
+ *       markdown; .digby/). No deploy wave can ever build such a sha, so a bar
+ *       demanding box telemetry for it was unsatisfiable and stranded every
+ *       test-only fix at in_progress. NOT docs/ — frontend/scripts/
+ *       sync-help-docs.mjs mirrors ten docs/*.md into the frontend content dir
+ *       the image bakes and serves at request time, so docs/ stays strict.
+ *       Tried LAST, so every proof
+ *       above keeps its verdict and its reason string; only this instance's OWN
+ *       repo qualifies, and kill switch
+ *       FIX_STATE_NON_DEPLOYING_EXEMPT_DISABLED=1 restores the old rule.
  *
  * FAIL-SAFE BY CONSTRUCTION: any missing/unparseable evidence, no connected
  * token, any check error/timeout, or any negative answer ⇒ fixLive=false —
@@ -98,6 +110,10 @@ import {
 // URL/dns only): the deployed leg's THIRD path re-fetches the recorded probe
 // server-side.
 import { parseLivenessProbeFromNote, probeLiveness, type LivenessProbeEvidence, type DnsLookupAll } from './liveness-probe';
+// Ticket a36d6cb2 — the deploy-input / ships-no-image predicates as an
+// import-free leaf, so the non-deploying exemption below cannot drift from the
+// deploy view's own reading of the same commit.
+import { pathShipsNoImage, isNonDeployingChange } from '../fleet/deploy-inputs';
 
 export interface TicketFixStateEvidence {
   commitSha?: string;
@@ -294,6 +310,104 @@ async function canCredentialSeeRepo(doFetch: typeof fetch, token: string, slug: 
 
 /** A merge verdict is POSITIVE, genuinely NEGATIVE, or UNVERIFIABLE — never a guess. */
 type MergeVerdict = 'merged' | 'not_merged' | 'unverifiable';
+
+/**
+ * (b-iv) THE NON-DEPLOYING EXEMPTION (ticket a36d6cb2 — the done-bar could
+ * never close a test-only or docs-only fix).
+ *
+ * THE STRANDING IT REPAIRS (reproduced 2026-11-13T11:21Z on ticket 7397c36b):
+ * that ticket's fix squash cfbe8fba was CI-green and WAS main head, and its
+ * diff was `src/modules/crossmodel/platform/owner-questions.*.test.ts` only.
+ * The machine `done` close was refused with "no box runs the fix sha cfbe8fba,
+ * main head (cfbe8fba) or a descendant of the fix; boxes report 05e6e034,
+ * …" — a refusal that is UNSATISFIABLE BY CONSTRUCTION: a test file is
+ * hash-EXCLUDED from the worker deploy inputs (scripts/deploy/
+ * deploy-coding-worker.sh), so no deploy wave fires for it and no box is ever
+ * BUILT FROM that sha. The deploy view says so per box — every lagging box read
+ * kind 'expected' ("the un-rolled delta is a backend test-only or docs-only
+ * wave … the skip is by design"). The bar was demanding evidence the platform
+ * had already decided would never exist, so every replay-test / pin-suite /
+ * contract-test fix (a large share of defect-closure work) showed as open work
+ * forever — or was closed by burning an owner-anchored run, exactly the labour
+ * the done-bar exists to avoid.
+ *
+ * THE PROOF (positive, not an assumption): fetch the FIX COMMIT's own changed
+ * files and require EVERY one to ship in no image (fleet/deploy-inputs.ts
+ * `pathShipsNoImage` — backend test files / markdown, repo-root markdown,
+ * .digby/**; NOT docs/, which the frontend help mirror bakes). Then the fix
+ * is live on merge: there is nothing to build, nothing to roll, and boxes
+ * carrying ANY descendant of it behave identically for that change. Ancestry
+ * was already proven in (a), so "descendant carrying it" is a fact, not a
+ * guess.
+ *
+ * DELIBERATELY FAIL-CLOSED — every ambiguity keeps the pre-a36d6cb2 refusal:
+ *   • an absent/empty/truncated file list is NOT proof (returns not-exempt);
+ *   • a single path that is a deploy input (backend source, the compose file,
+ *     frontend/** — anything the narrow predicate does not recognise) keeps the
+ *     strict bar, so a change that DOES need a wave is still refused until a
+ *     box reports it;
+ *   • any fetch/parse error degrades to not-exempt;
+ *   • kill switch FIX_STATE_NON_DEPLOYING_EXEMPT_DISABLED=1 restores the
+ *     exact-sha / main-head / descendant rule byte-for-byte.
+ *
+ * Placed AFTER the deploy-run and telemetry legs on purpose: everything the
+ * gate can already prove keeps its existing verdict AND its existing reason
+ * string byte-for-byte, and this arm only ever answers where the gate used to
+ * refuse.
+ */
+const FIX_COMMIT_FILES_CAP = 300; // GitHub's per-commit `files` cap — at/over it the list may be truncated, so it is NOT proof
+
+/** One entry of the commit API's `files` array, as far as this gate reads it. */
+type CommitFileEntry = { filename?: string; previous_filename?: string; status?: string };
+
+/**
+ * The non-deploying exemption's proof: the FIX COMMIT's own changed-file list,
+ * read from the primary source (GitHub), and accepted ONLY when every path in
+ * it ships in no image.
+ *
+ * FAIL-CLOSED ON EVERY AMBIGUITY (each branch below returns exempt:false):
+ *   • the commit read fails;
+ *   • there is no file list, or it is empty;
+ *   • the list is at GitHub's 300-file cap (silently truncated, so it proves
+ *     nothing) or GitHub flags `truncated`;
+ *   • an entry carries no filename;
+ *   • a RENAME whose OLD path was a deploy input — `backend/src/x.ts` renamed
+ *     to `backend/src/x.test.ts` REMOVES production code from the image, and
+ *     GitHub reports only the NEW path in `filename`, so reading `filename`
+ *     alone would launder exactly the change the strict bar exists to catch.
+ *     Both sides of a rename must be non-deploying.
+ *   • any path that is not provably image-free.
+ */
+async function commitFilesShipNoImage(
+  doFetch: typeof fetch,
+  token: string,
+  sha: string,
+  slug: string,
+): Promise<{ exempt: boolean; detail: string; paths: string[] }> {
+  const r = await ghGet(doFetch, `https://api.github.com/repos/${slug}/commits/${sha}`, token);
+  if (!r.ok) return { exempt: false, detail: `the fix commit's file list is unavailable (GitHub commit read HTTP ${r.status})`, paths: [] };
+  const files = Array.isArray(r.body?.files) ? (r.body.files as CommitFileEntry[]) : null;
+  if (!files || !files.length) {
+    return { exempt: false, detail: 'the fix commit reports no changed files (an empty or unreadable file list is not proof that nothing deployed)', paths: [] };
+  }
+  if (r.body?.truncated === true || files.length >= FIX_COMMIT_FILES_CAP) {
+    return { exempt: false, detail: `the fix commit reports ${files.length} changed files${r.body?.truncated === true ? ' and GitHub flags the list truncated' : ` — at GitHub's ${FIX_COMMIT_FILES_CAP}-file cap, so the list may be truncated`}, so it cannot prove every path ships in no image`, paths: [] };
+  }
+  // BOTH sides of a rename: the old path is what leaves the image.
+  const candidates: string[] = [];
+  for (const f of files) {
+    const name = String(f?.filename ?? '');
+    if (!name) return { exempt: false, detail: 'the fix commit file list carries an entry with no filename', paths: candidates.filter(Boolean) };
+    candidates.push(name);
+    const prev = String(f?.previous_filename ?? '');
+    if (prev) candidates.push(prev); // a rename's SOURCE must be exempt too
+  }
+  if (!isNonDeployingChange(candidates)) {
+    const inputs = candidates.filter((p) => !pathShipsNoImage(p));
+    return { exempt: false, detail: `the fix touches ${inputs.length} path(s) that a deploy builds or ships (${inputs.slice(0, 4).join(', ')}${inputs.length > 4 ? ` +${inputs.length - 4} more` : ''}), so it must be proven live the strict way`, paths: candidates };
+  }
+  return { exempt: true, detail: `every path in the fix ships in no image (${candidates.slice(0, 4).join(', ')}${candidates.length > 4 ? ` +${candidates.length - 4} more` : ''}) — none of them is a deploy or image-build input, so no wave can ever be built from this sha; main head carries it on merge (test files and repo-root markdown are hash-excluded from the worker deploy inputs, and the frontend image does not build them from a repo-root path)`, paths: candidates };
+}
 
 /**
  * (a) MERGED: is `sha` an ancestor of origin/main? compare API base=sha
@@ -526,7 +640,14 @@ export async function resolveFixStateFromEvidence(
     // the instance's own slug — byte-identical to the pre-cf5f9718 proof.
     const scope = resolveEvidenceRepoScope(note);
     if (scope.refusal) return { fixLive: false, reason: scope.refusal, evidence };
-    const ghSlug = scope.slug ?? FIX_STATE_GITHUB_SLUG();
+    const ownSlug = FIX_STATE_GITHUB_SLUG();
+    const ghSlug = scope.slug ?? ownSlug;
+    // The (b-iv) non-deploying exemption encodes THE CODING WORKER'S input hash,
+    // so it is only meaningful for this instance's own platform repo. A repo
+    // named through evidence.repo (ticket cf5f9718) deploys its own way — for a
+    // GitHub-Pages project `docs/**` is the published root — so the exemption is
+    // deliberately NOT applied there; those closes keep the strict bar.
+    const ownRepo = !!ownSlug && String(ghSlug).toLowerCase() === String(ownSlug).toLowerCase();
 
     // (a) MERGED — hard requirement, checked first (a not-merged fix makes
     // the deploy question moot).
@@ -604,6 +725,24 @@ export async function resolveFixStateFromEvidence(
         } catch (err: any) {
           return { fixLive: false, reason: `${merged.detail}; ${deployDetail}${telemetry.detail}; liveness probe errored (fail-safe): ${String(err?.message ?? err).slice(0, 120)}`, evidence };
         }
+      }
+      // (b-iv) NON-DEPLOYING EXEMPTION (ticket a36d6cb2) — LAST, so every
+      // proof above keeps its verdict AND its reason string byte-for-byte and
+      // this arm only ever answers where the gate used to refuse. A recorded
+      // liveness probe that FAILED has already returned above: that is a live
+      // surface that dropped the shipped strings, so it outranks this
+      // exemption and never gets waived by it.
+      if (process.env.FIX_STATE_NON_DEPLOYING_EXEMPT_DISABLED !== '1' && ownRepo) {
+        let nonDeploying: { exempt: boolean; detail: string };
+        try {
+          nonDeploying = await commitFilesShipNoImage(doFetch, token, note.commitSha, ghSlug);
+        } catch (err: any) {
+          nonDeploying = { exempt: false, detail: `the fix commit's file list could not be read (fail-safe): ${String(err?.message ?? err).slice(0, 120)}` };
+        }
+        if (nonDeploying.exempt) {
+          return { fixLive: true, reason: `${merged.detail}; ${deployDetail}${telemetry.detail}; ${nonDeploying.detail}`, evidence };
+        }
+        return { fixLive: false, reason: `${merged.detail}; ${deployDetail}${telemetry.detail}; ${nonDeploying.detail}`, evidence };
       }
       return { fixLive: false, reason: `${merged.detail}; ${deployDetail}${telemetry.detail}`, evidence };
     }

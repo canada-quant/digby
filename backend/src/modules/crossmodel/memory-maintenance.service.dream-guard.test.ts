@@ -49,6 +49,9 @@ jest.mock('./memory-relevance', () => ({
 const mockRecordMemoryMutation: jest.Mock = jest.fn();
 const mockRecordExtractionOutcome: jest.Mock = jest.fn();
 jest.mock('./memory/memory-audit', () => ({
+  // b7e30c3a + d596f206: the real predicate is a pure leg check — a stand-in
+  // keeps these suites off the real module's import graph.
+  noExtractionLegServed: (m: any) => !m?.leg,
   recordMemoryMutation: (...a: any[]) => mockRecordMemoryMutation(...a),
   recordExtractionOutcome: (...a: any[]) => mockRecordExtractionOutcome(...a),
   extractionDetailOf: (raw: unknown) => String(raw ?? '').slice(0, 200),

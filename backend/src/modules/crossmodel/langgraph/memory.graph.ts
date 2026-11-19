@@ -43,7 +43,7 @@ import {
 import { utilityChat } from '../../../utils/utility-llm';
 import { redactInboundHead, redactInboundSecrets } from '../platform/secret-scan';
 import { MACHINE_TEXT_RE } from '../chat-agent/machine-wake';
-import { recordMemoryMutation, recordExtractionOutcome, parseModelJson, salvageTruncatedJson, countVisibleFacts as countVisibleFactsInBlob, MemoryMutationSource, type MemoryExtractionOutcome } from '../memory/memory-audit';
+import { recordMemoryMutation, recordExtractionOutcome, parseModelJson, salvageTruncatedJson, countVisibleFacts as countVisibleFactsInBlob, noExtractionLegServed, MemoryMutationSource, type MemoryExtractionOutcome } from '../memory/memory-audit';
 import { profileFieldCapsEnabled, clampUserContextState, boundedProfileFieldsInstruction, claimProfileExtraction, settleProfileExtraction, PROFILE_FIELD_CAPS } from '../memory/profile-guard';
 import { memoryStateOpsEnabled, renderStateForOps, opsInstruction, parseStateOps, applyStateOps, describeOps, opsJsonSchema, type OpsSpec } from '../memory/state-ops';
 import { memStore, memReplaceRef, enforceScopeCap } from '../memory/unified-memory.service';
@@ -1927,7 +1927,8 @@ Keep arrays to max 10 items each (most recent/important first). Keep the summary
     } else {
       parsedProject = parseModelJson<ProjectContextState>(result);
     }
-    recordExtractionOutcome({ userId: state.userId ?? '', source: 'project', chatId: state.chatId, outcome: parsedProject ? 'changed' : (String(result ?? '').trim() ? 'parse_error' : 'empty'), ms: Date.now() - t0, ...(opsOn ? { ...projectMeta, budgetTokens: budget } : {}), ...(parsedProject ? { budgetTokens: budget, ...(opsDetail ? { detail: opsDetail } : {}) } : { detail: extractionDetail(result) }) });
+    const projectOutcome = parsedProject ? 'changed' : (String(result ?? '').trim() ? 'parse_error' : 'empty');
+    recordExtractionOutcome({ userId: state.userId ?? '', source: 'project', chatId: state.chatId, outcome: projectOutcome, ms: Date.now() - t0, ...(opsOn ? { ...projectMeta, budgetTokens: budget } : {}), ...(projectOutcome === 'empty' && noExtractionLegServed(projectMeta) ? { noLegServed: true } : {}), ...(parsedProject ? { budgetTokens: budget, ...(opsDetail ? { detail: opsDetail } : {}) } : { detail: extractionDetail(result) }) });
     const updated = clampProjectStateItems(parsedProject ?? (existing || {
       summary: '',
       recentDecisions: [],

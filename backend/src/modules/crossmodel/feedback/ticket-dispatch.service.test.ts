@@ -48,7 +48,7 @@ jest.mock('../platform/platform.service', () => ({
   startCodingSession: (...a: any[]) => mockStartCodingSession(...a),
 }));
 
-import { dispatchTicketToLane, dispatchTaskToLane, drainOpenTicketsToLane, CONTEXT_IS_REPORTER_LOCATION } from './ticket-dispatch.service';
+import { dispatchTicketToLane, dispatchTaskToLane, drainOpenTicketsToLane, CONTEXT_IS_REPORTER_LOCATION, __resetDrainSkipNoticeForTests } from './ticket-dispatch.service';
 
 const TICKET = {
   id: 't-1',
@@ -315,6 +315,32 @@ describe('drainOpenTicketsToLane', () => {
     process.env.PLATFORM_ENGINEER_CHAT_ID = '';
     expect(await drainOpenTicketsToLane()).toEqual({ result: 'no_lane', batched: 0 });
     expect(mockSendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it('ticket 539582f9 / dbf74760: the designed non-dispatch shape logs at INFO (never warn — the hourly log-signal sweep must stop fingerprinting it), while the REAL misconfiguration (dispatch on, no lane) stays a warn', async () => {
+    const loggerMock = require('../../../utils/logger').default as { info: jest.Mock; warn: jest.Mock };
+    const noopLines = (fn: jest.Mock) => fn.mock.calls.map((c: any[]) => String(c[0] ?? '')).filter((m) => m.includes('drain is a NO-OP'));
+    __resetDrainSkipNoticeForTests();
+    loggerMock.info.mockClear();
+    loggerMock.warn.mockClear();
+
+    // Designed shape: TICKET_DISPATCH_ENABLED unset on a non-dispatch instance.
+    process.env.TICKET_DISPATCH_ENABLED = 'false';
+    expect(await drainOpenTicketsToLane()).toEqual({ result: 'disabled', batched: 0 });
+    expect(noopLines(loggerMock.info)).toHaveLength(1);
+    expect(noopLines(loggerMock.info)[0]).toContain('TICKET_DISPATCH_ENABLED is not "true"');
+    expect(noopLines(loggerMock.warn)).toHaveLength(0);
+
+    // Real misconfiguration: dispatch ON but nowhere to send → still a warn.
+    __resetDrainSkipNoticeForTests();
+    process.env.TICKET_DISPATCH_ENABLED = 'true';
+    process.env.PLATFORM_ENGINEER_CHAT_ID = '';
+    expect(await drainOpenTicketsToLane()).toEqual({ result: 'no_lane', batched: 0 });
+    expect(noopLines(loggerMock.warn)).toHaveLength(1);
+    expect(noopLines(loggerMock.warn)[0]).toContain('PLATFORM_ENGINEER_CHAT_ID is not set');
+    // Once per process, not per tick.
+    await drainOpenTicketsToLane();
+    expect(noopLines(loggerMock.warn)).toHaveLength(1);
   });
 
   it('batches up to 8 eligible tickets (both sources) into ONE untrusted-framed brief on ONE daily token', async () => {

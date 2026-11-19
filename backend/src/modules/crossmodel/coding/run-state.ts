@@ -706,17 +706,19 @@ export async function queueAgentRun(sessionId: string, input: RunInput): Promise
  * `running` row is always the one a stop is about (and the one whose executor
  * can be gone), so it is read first; the queued row is the fallback.
  */
-export async function getActiveRunForSession(sessionId: string): Promise<{ id: string; status: string; leaseExpiresAt: Date | null } | null> {
+export async function getActiveRunForSession(sessionId: string): Promise<{ id: string; status: string; leaseExpiresAt: Date | null; startedAt?: Date | null; createdAt?: Date | null; attempts?: number } | null> {
   const running = await prisma.agentRun.findFirst({
     where: { sessionId, status: 'running' },
     orderBy: { createdAt: 'desc' },
-    select: { id: true, status: true, leaseExpiresAt: true },
+    select: { id: true, status: true, leaseExpiresAt: true, startedAt: true, createdAt: true, attempts: true },
   });
   if (running) return running;
+  // ticket 147b0052: startedAt/createdAt ride the read so the stop path can tell
+  // a NEVER-CLAIMED row (startedAt null) from a requeued one, and report its age.
   const queued = await prisma.agentRun.findFirst({
     where: { sessionId, status: 'queued' },
     orderBy: { createdAt: 'desc' },
-    select: { id: true, status: true, leaseExpiresAt: true },
+    select: { id: true, status: true, leaseExpiresAt: true, startedAt: true, createdAt: true, attempts: true },
   });
   return queued ?? null;
 }

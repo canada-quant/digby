@@ -76,6 +76,7 @@ jest.mock('./self-merge.service', () => ({
   // failures under test are never timing-class, so the tool bounces exactly as before.
   classifyMergeWait: (input: any) => input?.failure?.transient ?? null,
   mergeWaitOnceMs: () => 1,
+  planMergeWait: () => ({ p50Ms: 0, waitMs: 1, worthWaiting: true, why: 'test' }),
   repoCiP50Ms: async () => null,
   tryAcquireMergeWaitSlot: () => true,
   releaseMergeWaitSlot: () => {},

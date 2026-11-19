@@ -65,12 +65,35 @@ import {
   designedAlarmOfMetric,
 } from './ticket-metric';
 import { parseClosureEvidenceNote, resolveFixStateFromEvidence } from './fix-state';
+// TICKET 3f0faeac (2026-11-13): the fleet's build picture, so a count taken
+// while boxes still run PRE-FIX code cannot reopen a correct fix.
+import {
+  readFleetBuildAttribution,
+  shouldHoldForWave,
+  blindAttribution,
+} from './fleet-build-attribution';
 
 const SOURCE = 'ticket-postdeploy-verifier';
 /** Verifier lookback for the board counts (loop_metrics GC window). */
 export const VERIFIER_LOOKBACK_MS = 30 * 24 * 3600_000;
 
-export type VerifierVerdict = 'waiting' | 'deployed_verified' | 'reopened' | 'unmeasurable' | 'skipped' | 'done_vacuous' | 'review_required';
+export type VerifierVerdict =
+  | 'waiting'
+  | 'deployed_verified'
+  | 'reopened'
+  | 'unmeasurable'
+  | 'skipped'
+  | 'done_vacuous'
+  | 'review_required'
+  /**
+   * TICKET 3f0faeac: the metric missed its bar, but the fleet has not carried
+   * the fix to a majority of its fresh reporting surfaces (and at least one
+   * provably still runs pre-fix code) — so the count is consistent with a
+   * deploy wave still rolling out. The row STAYS in awaiting_verification (no
+   * dispatch release, no fresh lane) and is re-measured next tick; it reopens
+   * normally once the fleet's majority carries the fix.
+   */
+  | 'wave_held';
 
 /** The pre-fix baseline stamp (filing / close / verifier — ticket-metric.ts measureAcceptanceBaseline). */
 interface BaselineStamp {
@@ -334,6 +357,52 @@ export async function verifyTicketRow(row: VerifierRow, now: Date = new Date()):
       }
       return 'review_required';
     }
+    // ── TICKET 3f0faeac (2026-11-13): A BUILD-BLIND COUNT MUST NOT REOPEN ─────
+    // The probes count rows by `createdAt` (ticket-metric.ts), and
+    // app_error_logs carries NO emitting-build column — so a row written by a
+    // container still on PRE-FIX code is indistinguishable from a row written
+    // by the fix. Measured: aa78609f and b568e1df were reopened at 00:47:45Z on
+    // measured 5 / 3 against a bar of <= 2 while only 2 of 12 reporting
+    // surfaces could even contain the fix (10 were still on 139c1b10 /
+    // a2cd0d1c), so the count was consistent with a fleet MID-WAVE. Every merge
+    // then self-reopened its own ticket and DEPLOYED_VERIFIED became
+    // unreachable on a slow wave.
+    //
+    // ROUTE, don't rule — exactly the 1425001e discipline: when the fleet has
+    // not carried the fix to a majority of its fresh reporting surfaces (and at
+    // least one provably still runs pre-fix code), the failing count cannot be
+    // attributed to the fix, so the row KEEPS WAITING (awaiting_verification —
+    // no dispatch release, no fresh lane) and the attribution is written to the
+    // audit trail. Detection is NOT weakened: once a majority carries the fix
+    // the metric rules as before, so a genuine post-fix regression still
+    // reopens; and the hold is BOUNDED (FLEET_ATTRIBUTION_HOLD_MAX_MS), so a
+    // stalled rollout cannot silence a real regression — past the bound the
+    // ruling stands and the note says the fleet never converged.
+    // Blind attribution (no telemetry, no credential, an unverifiable compare)
+    // is FAIL-OPEN: no hold, the pre-3f0faeac ruling stands byte-for-byte.
+    let attribution = blindAttribution('', 'not attempted');
+    try {
+      const fixNote = parseClosureEvidenceNote(row.adminNote);
+      attribution = await readFleetBuildAttribution(String(fixNote?.commitSha ?? ''), {
+        userId: row.userId,
+        ...(fixNote?.repo ? { repoSlug: fixNote.repo } : {}),
+        now,
+      });
+    } catch (err: any) {
+      attribution = blindAttribution('', `attribution read failed: ${String(err?.message ?? err).slice(0, 100)}`);
+    }
+    if (shouldHoldForWave(attribution, firstLiveAt, now)) {
+      // Write ONCE per verdict (idempotent on lastVerdict) — a wave can take
+      // hours, and a row that churned a write per 15 s tick would bury its own
+      // audit trail.
+      if (ver.lastVerdict !== 'wave_held') {
+        await writeTicket(row, {
+          verification: { ...ver, lastVerdict: 'wave_held', lastVerdictAt: now.toISOString(), lastMeasured: measured, lastDetail: `${attribution.detail} — ${measurement.detail}`.slice(0, 200) },
+        }, `[post-deploy verifier (6665fff6 + ticket 3f0faeac)]: HOLDING (not reopened) — the acceptance metric measured ${measured} against "${metric.operator} ${metric.target}", but the count is BUILD-BLIND: ${attribution.detail}. A row written by a container still on pre-fix code cannot be told apart from a row written by the fix, so this measurement is consistent with a deploy wave that has not finished, not with a failed fix. The ticket stays in awaiting_verification and is re-measured on the next tick; it reopens automatically if the count still misses the bar once the fleet's majority carries the fix.`);
+        await recordVerifierMetric({ ticketId: row.id.slice(0, 8), verdict: 'wave_held', probe: metric.probe, measured, target: metric.target, onFix: attribution.onFix, offFix: attribution.offFix, reporting: attribution.reporting });
+      }
+      return 'wave_held';
+    }
     // Release the (stale) dispatch claim so the drain re-dispatches the row
     // to a fresh lane — the reopen's whole point (fail-open: a release
     // failure must not block the reopen itself).
@@ -345,8 +414,8 @@ export async function verifyTicketRow(row: VerifierRow, now: Date = new Date()):
       status: 'reopened',
       priority: Math.min(5, (row.priority ?? 0) + 1), // the reopen-on-recurrence bump
       verification: { ...ver, lastVerdict: 'reopened', lastVerdictAt: now.toISOString(), lastMeasured: measured, lastDetail: measurement.detail.slice(0, 200), reopenedAt: now.toISOString() },
-    }, `[post-deploy verifier (6665fff6)]: REOPENED — the fix is deployed but the acceptance metric FAILED: ${measurement.detail}. The measured value is attached (context.verification.lastMeasured); the ticket re-enters the dispatch queue for a fresh lane.`);
-    await recordVerifierMetric({ ticketId: row.id.slice(0, 8), verdict: 'reopened', probe: metric.probe, measured, target: metric.target });
+    }, `[post-deploy verifier (6665fff6 + ticket 3f0faeac)]: REOPENED — the fix is deployed but the acceptance metric FAILED: ${measurement.detail}. Emitting-build evidence at ruling time: ${attribution.detail} — the count is attributable to the fix, not to a wave still rolling out. The measured value is attached (context.verification.lastMeasured); the ticket re-enters the dispatch queue for a fresh lane.`);
+    await recordVerifierMetric({ ticketId: row.id.slice(0, 8), verdict: 'reopened', probe: metric.probe, measured, target: metric.target, onFix: attribution.onFix, offFix: attribution.offFix, reporting: attribution.reporting });
     return 'reopened';
   }
   // Not yet rulable: keep measuring (no per-tick write — the anchor stamp
@@ -586,7 +655,16 @@ export async function ticketDoneBarBoardLine(now: Date = new Date()): Promise<st
       const v = (r.context as Record<string, unknown> | null)?.verification as Record<string, unknown> | undefined;
       return v?.lastVerdict === 'review_required';
     }).length;
-    const waitingWave = awaiting.length - notDeployed - reviewRequired;
+    // TICKET 3f0faeac (2026-11-13): a row whose failing count was HELD because
+    // the fleet had not yet carried the fix is healthy-waiting (it will rule on
+    // its own once the wave lands), but it is a distinct state a supervisor
+    // should be able to see — "the metric missed but the build was blind" is
+    // exactly the fact that was invisible when aa78609f/b568e1df reopened.
+    const waveHeld = awaiting.filter((r) => {
+      const v = (r.context as Record<string, unknown> | null)?.verification as Record<string, unknown> | undefined;
+      return v?.lastVerdict === 'wave_held';
+    }).length;
+    const waitingWave = awaiting.length - notDeployed - reviewRequired - waveHeld;
     const reopenedByVerifier = rows.filter((r) => {
       if (r.status !== 'reopened' || r.updatedAt < lookback) return false;
       const v = (r.context as Record<string, unknown> | null)?.verification as Record<string, unknown> | undefined;
@@ -606,6 +684,7 @@ export async function ticketDoneBarBoardLine(now: Date = new Date()): Promise<st
       notDeployed ? `${notDeployed} fix-not-yet-live (merge/deploy pending)` : null,
       waitingWave ? `${waitingWave} in metric window` : null,
       reviewRequired ? `${reviewRequired} awaiting metric review (probe measures a designed alarm, not the fix — ticket 1425001e)` : null,
+      waveHeld ? `${waveHeld} metric missed on a blind build (held: fleet still rolling out the fix — ticket 3f0faeac)` : null,
       reopenedByVerifier ? `${reopenedByVerifier} reopened by verifier (metric failed)` : null,
       missingMetric ? `${missingMetric} fix ticket(s) missing an acceptance metric (flagged at filing)` : null,
     ].filter(Boolean);

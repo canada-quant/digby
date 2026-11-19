@@ -576,6 +576,12 @@ describe('LOOP_METRIC_KINDS', () => {
       // was left to consume the cooperative Redis cancel key. meta =
       // { seam, leaseExpiredMs, requestedBy? }.
       STOP_ORPHAN_FINALIZED: 'stop_orphan_finalized',
+      // ticket 147b0052 (2026-11-12 — coding/orphan-stop.ts): a stop landed on a
+      // `queued` row NO worker had ever claimed (startedAt still NULL), so the
+      // cooperative Redis cancel key had no consumer and the lane kept reading
+      // running:true. The stop path cancels the row directly under a
+      // status:'queued' guard and writes no cancel key. meta = { seam, queuedMs, requestedBy? }.
+      STOP_QUEUED_FINALIZED: 'stop_queued_finalized',
       // ticket a6fb3bbc (2026-11-10): the STALE-FINAL GUARD — a coding run's
       // answer turn produced no fresh prose, so its earlier finalText would have
       // been retained verbatim, while the run's OWN later receipts completed the

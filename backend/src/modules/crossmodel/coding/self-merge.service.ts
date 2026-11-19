@@ -82,6 +82,7 @@ export function selfMergeMaxCycles(): number {
 import { resolveInstanceOwnRepoSlug } from '../platform/instance-targets';
 import { classifyRedWindow, DEPLOY_FIX_LABEL, DEPLOY_WORKFLOW_PATH, redWindowMergeGateDisabled } from './red-window-merge-gate';
 import { selfMergeAutoUpdateBranchDisabled } from './merge-intent';
+import { classifyHeadCi } from './head-ci-verdict';
 
 /** The deployment's own repo — ALWAYS self-merge (owner directive 2026-09-09). */
 export function ownRepoSlug(): string {
@@ -255,6 +256,56 @@ export function mergeWaitOnceMs(repoCiP50Ms: number | null | undefined, kind: Me
   if (kind !== 'ci_pending') return Math.min(SELF_MERGE_WAIT_ONCE_API_MS, max);
   const p50 = typeof repoCiP50Ms === 'number' && Number.isFinite(repoCiP50Ms) && repoCiP50Ms > 0 ? repoCiP50Ms : SELF_MERGE_WAIT_ONCE_DEFAULT_CI_P50_MS;
   return Math.min(max, Math.max(Math.min(SELF_MERGE_WAIT_ONCE_MIN_MS, max), Math.round(2 * p50)));
+}
+
+/**
+ * TICKET 9fd8e492 (2026-11-13) — is a single bounded wait WORTH taking?
+ *
+ * The WAIT-ONCE is bounded by the tool's own hard timeout
+ * (SELF_MERGE_WAIT_ONCE_MAX_MS, 10 min). When the repo's CI typically takes
+ * LONGER than that ceiling, the wait cannot reach a verdict: it sleeps the full
+ * ceiling, re-reads the gates, and finds the same "still running" it started
+ * with. Measured on this repo 2026-11-13: `waitedMs: 600000` against the repo's
+ * own `ciP50Ms: 2379130` (~39.7 min) — four rows, ~40 min of lane wall-clock
+ * burned for a verdict that was never reachable, on a repo whose CI never fits
+ * in one wait.
+ *
+ * So the wait is sized from the OBSERVED p50 (already carried on the row) and
+ * declared futile when the ceiling is short of a typical CI run. A futile wait
+ * is NOT taken: the caller queues the merge intent instead, which re-arms on CI
+ * completion (the worker cron re-reads the exact head every interval and merges
+ * at green) rather than blocking a lane turn on a guess. Pure.
+ */
+export interface MergeWaitPlan {
+  /** Snapshot of what sized the decision (stamped on merge_wait_once rows). */
+  p50Ms: number;
+  /** The single wait's duration — 0 when the plan says do not wait. */
+  waitMs: number;
+  /** False ⇒ do not sleep; hand the wait to the merge intent instead. */
+  worthWaiting: boolean;
+  why: string;
+}
+
+export function planMergeWait(
+  repoCiP50Ms: number | null | undefined,
+  kind: MergeWaitKind,
+  maxMs: number = selfMergeWaitOnceMaxMs(),
+): MergeWaitPlan {
+  const max = Math.max(1, maxMs);
+  if (kind !== 'ci_pending') {
+    return { p50Ms: 0, waitMs: mergeWaitOnceMs(repoCiP50Ms, kind, max), worthWaiting: true, why: 'api class — the fixed slice' };
+  }
+  const p50 = typeof repoCiP50Ms === 'number' && Number.isFinite(repoCiP50Ms) && repoCiP50Ms > 0 ? repoCiP50Ms : SELF_MERGE_WAIT_ONCE_DEFAULT_CI_P50_MS;
+  // A typical CI run does not fit inside the maximum single wait ⇒ that wait can
+  // never see a verdict. (p50 ≤ max still leaves a useful partial wait: it covers
+  // most of a run, and the re-gate after it is a real second look.)
+  if (p50 > max) {
+    return {
+      p50Ms: p50, waitMs: 0, worthWaiting: false,
+      why: `repo CI p50 ${Math.round(p50 / 60_000)} min exceeds the ${Math.round(max / 60_000)} min single-wait ceiling — one wait cannot reach a verdict, so the merge intent re-arms on CI completion instead`,
+    };
+  }
+  return { p50Ms: p50, waitMs: mergeWaitOnceMs(p50, kind, max), worthWaiting: true, why: `repo CI p50 ${Math.round(p50 / 60_000)} min fits one wait` };
 }
 
 /** Pure: the median of the (first ci-gate failure → merge_success) delta per PR over rows of both kinds, or null under REPO_CI_P50_MIN_SAMPLES. */
@@ -582,18 +633,47 @@ export async function evaluateMergeGates(opts: {
       }
       notes.push('ci: no_ci (no check-runs or statuses on this ref — repo has no CI)');
     } else {
-      const badRuns = checkRuns.filter(r => r.status !== 'completed' || !['success', 'neutral', 'skipped'].includes(String(r.conclusion)));
-      const combined = String(statusResp.data?.state ?? 'success');
-      const badStatuses = statuses.length > 0 && combined !== 'success';
-      if (badRuns.length || badStatuses) {
-        const detail = [
-          ...badRuns.map(r => `${r.name}: ${r.status}/${r.conclusion ?? '-'}${r.html_url ? ` ${r.html_url}` : ''}`),
-          ...(badStatuses ? [`combined status: ${combined}`] : []),
-        ].join('\n');
-        const pending = badRuns.some(r => r.status !== 'completed') || combined === 'pending';
-        return fail('ci', pending ? 'CI still running on the head sha' : 'CI is RED on the head sha', detail,
-          pending ? 'wait for the checks to finish, then retry' : 'read the failing checks, fix, push to the PR branch, and retry once CI is green',
-          { headSha, ...(pending ? { transient: 'ci_pending' as const } : {}) });
+      // TICKET 9fd8e492 (2026-11-13): ONE pure classifier decides this verdict
+      // (head-ci-verdict.ts), shared with the merge-intent cron. Two measured
+      // defects came out of the old inline arithmetic:
+      //   (a) `combined === 'pending'` was read as "CI still running" EVEN WITH
+      //       ZERO legacy statuses. `/commits/<sha>/status` answers
+      //       {state:'pending', statuses:[]} for every commit in this repo (none
+      //       are written here), so EVERY head read as running: the tool burned
+      //       its whole WAIT-ONCE budget (waitedMs 600000 vs the repo's own
+      //       ciP50Ms 2379130) on heads where nothing had started.
+      //   (b) the maintainer gate's OWN check runs (`maintainer · exact-head
+      //       attestation`, the `gate` job) were counted as CI evidence, so a
+      //       head whose four required checks were all green was reported as
+      //       "CI is RED" — the gate's attestation/pending reason was laundered
+      //       into a claim about the code.
+      // The classifier can only move a verdict between waiting and a BLOCK;
+      // merging still requires the whole gate engine to pass on the exact head.
+      const ci = classifyHeadCi({
+        checkRuns, statusCount: statuses.length, combinedStatus: String(statusResp.data?.state ?? ''),
+      });
+      if (ci.verdict !== 'green') {
+        const detail = ci.detail.join('\n') || ci.cause;
+        if (ci.verdict === 'waiting') {
+          return fail('ci', ci.cause, detail, 'wait for the checks to finish, then retry',
+            { headSha, transient: 'ci_pending' as const });
+        }
+        // A gate BLOCK is reported by its REAL reason, never as a CI failure: a
+        // lane told "CI is RED, read the failing checks" on an unattested green
+        // head goes hunting for a defect in code that was never broken.
+        //
+        // DELIBERATELY no `transient` (a gate block heals when the attestation or
+        // the required check lands, but that is the gate's own budget, not a
+        // WAIT-ONCE sleep) and no new flag: the CAUSE carries the distinction, and
+        // the merge-intent cron already keys its red wake on the literal
+        // 'CI is RED' prefix — so a gate block correctly does NOT book a red wake
+        // (reviewer P4, 2026-11-13: an attestation block is not a red commit and
+        // must not consume the lane's red-fix loop budget).
+        return fail('ci', ci.cause, detail,
+          ci.kind === 'gate'
+            ? 'this is the maintainer gate\'s verdict, not a failing CI check — read the reasons (attestation / required checks), resolve them, and retry; do not go looking for a code defect'
+            : 'read the failing checks, fix, push to the PR branch, and retry once CI is green',
+          { headSha });
       }
       notes.push(`ci: green (${checkRuns.length} check-runs, ${statuses.length} statuses)`);
     }

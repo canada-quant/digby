@@ -313,13 +313,57 @@ export async function executeControlTool(ctx: Ctx, name: ControlToolName, args: 
         const { cancelQueuedContinuations } = await import('../coding/continuation-guard');
         const cancelledContinuations = (await cancelQueuedContinuations(chat.id, `continuation cancelled: stop_run from chat ${short(ctx.sessionId)}`)).length;
         const active: any = await getActiveRunForSession(chat.id).catch(() => null);
-        if (!active) return out({ ok: true, tool: name, ids: { chatId: chat.id }, stopping: false, ...(cancelledContinuations ? { cancelledContinuations } : {}), message: cancelledContinuations ? `No run was executing in that coding session; ${cancelledContinuations} queued continuation run(s) were cancelled.` : 'No active or queued run in that coding session — it is idle. Nothing was cancelled.' });
+        if (!active) {
+          // FINALISATION HALF (ticket 147b0052, fleet re-repro 21051d87): there is
+          // no agent_runs row to cancel, yet every surface can still report
+          // running:true off chat_coding_state alone — answering "it is idle"
+          // there is the contradiction that cost three lanes. Heal the flag.
+          const { healStuckSessionState } = await import('../coding/orphan-stop');
+          const healed = await healStuckSessionState(chat.id).catch(() => null);
+          if (healed?.healed) {
+            return out({ ok: true, tool: name, ids: { chatId: chat.id }, stopping: true, finalized: true, healedSessionState: true, ...(cancelledContinuations ? { cancelledContinuations } : {}), message: `Stop applied: no run row existed to cancel, but this session's coding state was still stuck at 'running' with nothing claimable, so it was healed to 'ready'. It is idle now${reason ? ` (${reason})` : ''}.` });
+          }
+          return out({ ok: true, tool: name, ids: { chatId: chat.id }, stopping: false, ...(cancelledContinuations ? { cancelledContinuations } : {}), message: cancelledContinuations ? `No run was executing in that coding session; ${cancelledContinuations} queued continuation run(s) were cancelled.` : 'No active or queued run in that coding session — it is idle. Nothing was cancelled.' });
+        }
         // STOP-ORPHAN FALLBACK (ticket 5c45b384, 2026-11-09): the cancel key is
         // consumed ONLY by a live executor's 2 s poll, and only that executor
         // writes 'cancelled'. A row whose LEASE has lapsed has no executor left
         // to hear the stop — promising a poll would leave it `running` forever.
         // Finalize it directly (guarded update) and say so honestly.
-        const { isStopOrphan, finalizeStoppedOrphan } = await import('../coding/orphan-stop');
+        const { isStopOrphan, finalizeStoppedOrphan, isUnclaimedQueued, finalizeUnclaimedStop, queuedUnclaimedMs } = await import('../coding/orphan-stop');
+        // STOP-UNCLAIMED (ticket 147b0052, 2026-11-12): a `queued` row that NO
+        // worker ever claimed has no executor by construction, so the cooperative
+        // cancel key has no consumer either — the row sat `queued` for 2 h 11 min
+        // behind two `{stopping:true}` answers while every surface reported
+        // running:true. Cancel it directly under a `status:'queued'` guard and
+        // write no key (a surviving one would kill the session's NEXT run).
+        if (isUnclaimedQueued(active)) {
+          const unclaimed = await finalizeUnclaimedStop(chat.id, active.id, { requestedBy: ctx.sessionId ?? null, reason, seam: 'stop_run' });
+          if (unclaimed.finalized) {
+            await note(chat.id, userId, `Stop applied by chat ${short(ctx.sessionId)}${reason ? ` — ${reason}` : ''} (stop_run; the run had never been claimed).`);
+            const ageMin = Math.round((unclaimed.queuedMs ?? queuedUnclaimedMs(active) ?? 0) / 60_000);
+            // ASK C (ticket 147b0052): steers that arrived while the row sat
+            // unclaimed had no consumer. They were drained (never re-queued —
+            // that would restart the lane the caller just stopped) and are
+            // surfaced HERE in full, so nothing a supervisor sent is swallowed.
+            const stranded = unclaimed.strandedSteers;
+            if (stranded) {
+              await note(chat.id, userId, `Stranded steer(s) recovered on stop: ${stranded.text.slice(0, 500)}`).catch(() => {});
+            }
+            return out({
+              ok: true, tool: name, ids: { chatId: chat.id, runId: active.id },
+              stopping: true, finalized: true,
+              ...(cancelledContinuations ? { cancelledContinuations } : {}),
+              ...(stranded ? { strandedSteers: stranded } : {}),
+              message: `Stop applied: run ${short(active.id)} in ${short(chat.id)} had never been claimed by any worker (queued ${ageMin} min with no executor), so it was finalized 'cancelled' directly. Nothing is running there now${reason ? ` (${reason})` : ''}.${stranded ? ` ${stranded.count} steer(s) that queued behind it had no consumer and were recovered — re-send them if you still want that work done: "${stranded.text.slice(0, 300)}"` : ''}`,
+            });
+          }
+          // NOT finalized: a worker claimed the row in the same instant (it is
+          // live now) or the write failed — fall through to the cooperative path.
+          if (unclaimed.error) {
+            return out({ ok: false, tool: name, ids: { chatId: chat.id, runId: active.id }, stopping: false, reason: 'stop_unclaimed_write_failed', ...(cancelledContinuations ? { cancelledContinuations } : {}), message: `Could not finalize run ${short(active.id)} in ${short(chat.id)}: no worker had claimed it, and the direct cancel write failed (${unclaimed.error}). Retry stop_run; if it keeps failing the row needs manual attention.` });
+          }
+        }
         if (isStopOrphan(active)) {
           const orphan = await finalizeStoppedOrphan(chat.id, active.id, { requestedBy: ctx.sessionId ?? null, reason, seam: 'stop_run' });
           if (orphan.finalized) {
