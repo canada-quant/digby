@@ -19,6 +19,13 @@
  * staying hidden for HANDS_FREE_HIDDEN_OFF_MS, or unmount turn it off and
  * stop every microphone track.
  *
+ * Home screen (owner 2026-11-19: "hands free should work from home screen"):
+ * the home composer runs the same hook. Its first message creates a chat and
+ * the chat view mounts fresh, so the page hands the RUNNING session to that
+ * chat (handOff) — it is parked here, addressed to the new chat id, and the
+ * chat view's hook (resetKey = that id) adopts it on mount: same open mic,
+ * no second permission prompt. Any other unmount still stops it.
+ *
  * Not offered inside the Digby desktop shell (the WKWebView has no usable
  * getUserMedia — ticket 00504a77; the Mac app has its own native voice mode).
  */
@@ -249,6 +256,96 @@ export function recordingFilename(mimeType: string): string {
   return 'recording.webm';
 }
 
+/* ── Sessions, and the home → new chat handoff ────────────────────────────── */
+
+/** Where a running session reports: the hook instance that owns it now. */
+interface HandsFreeSink {
+  snap(next: HandsFreeSnapshot, notice?: HandsFreeNotice): void;
+  transcript(text: string): void;
+}
+
+/**
+ * One hands-free session: the controller (open mic, VAD, recorder) and the
+ * sink it reports to. The controller only ever calls `session.sink`, so the
+ * session can change owners — the home composer's hook → the chat view its
+ * first message opened — without the microphone closing.
+ */
+interface HandsFreeSession {
+  readonly controller: HandsFreeController;
+  sink: HandsFreeSink;
+  /** Its owning hook is mounted (read by the deferred unmount stop). */
+  mounted: boolean;
+}
+
+function newHandsFreeSession(sink: HandsFreeSink): HandsFreeSession {
+  const holder: { session?: HandsFreeSession } = {};
+  const controller = new HandsFreeController(
+    {
+      openMic: openHandsFreeMic,
+      createRecorder: createSegmentRecorder,
+      transcribe: (seg) => transcribeRecording(seg.blob, seg.mimeType, recordingFilename(seg.mimeType)),
+      onTranscript: (text) => holder.session?.sink.transcript(text),
+      getPlaybackPhase: getReadAloudPhase,
+      stopPlayback: () => { stopReadAloud(); },
+    },
+    (next, notice) => holder.session?.sink.snap(next, notice),
+  );
+  holder.session = { controller, sink, mounted: false };
+  return holder.session;
+}
+
+/** A session between owners, addressed to the chat that will adopt it. */
+interface ParkedHandsFree {
+  key: string;
+  session: HandsFreeSession;
+  /** Utterances finished while it had no owner — the adopter sends them, in order. */
+  transcripts: string[];
+  notices: HandsFreeNotice[];
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/** A parked session nobody adopts within this long is stopped (mic released).
+ *  The chat view is lazy-loaded, so this also covers a slow chunk download. */
+export const HANDS_FREE_HANDOFF_TTL_MS = 15_000;
+
+let parked: ParkedHandsFree | null = null;
+
+function parkHandsFree(key: string, session: HandsFreeSession, transcripts: readonly string[]): void {
+  releaseParkedHandsFree(); // one at a time
+  const p: ParkedHandsFree = {
+    key,
+    session,
+    transcripts: [...transcripts],
+    notices: [],
+    timer: setTimeout(() => { if (parked === p) releaseParkedHandsFree(); }, HANDS_FREE_HANDOFF_TTL_MS),
+  };
+  session.sink = {
+    snap: (_next, notice) => { if (notice) p.notices.push(notice); },
+    transcript: (text) => { p.transcripts.push(text); },
+  };
+  parked = p;
+}
+
+/** The session parked for this chat, if any. Read during render — the claim
+ *  itself happens in an effect. */
+function peekParkedHandsFree(key: string | null | undefined): ParkedHandsFree | null {
+  return key && parked?.key === key ? parked : null;
+}
+
+/** Stop and forget the parked session, if any (also the tests' reset). */
+export function releaseParkedHandsFree(): void {
+  const p = parked;
+  if (!p) return;
+  parked = null;
+  clearTimeout(p.timer);
+  p.session.controller.stop();
+}
+
+/** Test-only: the key a session is parked under, or null. */
+export function __parkedHandsFreeKeyForTests(): string | null {
+  return parked?.key ?? null;
+}
+
 /* ── Hook ─────────────────────────────────────────────────────────────────── */
 
 export interface HandsFreeReply { id: string; content: string }
@@ -256,7 +353,8 @@ export interface HandsFreeReply { id: string; content: string }
 export interface UseHandsFreeOptions {
   /** The host offers hands-free here (signed-in plain chat, can send). */
   available: boolean;
-  /** Turns hands-free off when it changes (the open chat). */
+  /** Turns hands-free off when it changes (the open chat). A session handed
+   *  to this key (handOff, from the home composer) is adopted on mount. */
   resetKey?: string | null;
   /** A reply is streaming / running. */
   replyRunning: boolean;
@@ -281,6 +379,14 @@ export interface HandsFreeApi {
   stop: () => void;
   /** The reply whose row should read itself now, with a one-shot token. */
   autoRead: { id: string; token: number } | null;
+  /**
+   * Hand the RUNNING session to the chat `key` — the home composer's first
+   * message just created it. The mic stays open; the chat view's hook
+   * (resetKey === key) adopts it on mount and sends `transcripts` (said while
+   * the chat was being created) after the chat's first message. This hook
+   * starts over, off. False (nothing changes) when hands-free is off.
+   */
+  handOff: (key: string, transcripts?: readonly string[]) => boolean;
 }
 
 type StopReason = 'toggle' | 'esc' | 'hidden';
@@ -299,12 +405,18 @@ export function useHandsFree(opts: UseHandsFreeOptions): HandsFreeApi {
   const optsRef = useRef(opts);
   useEffect(() => { optsRef.current = opts; });
 
-  // Browser capability is client-only (SSR renders no toggle).
-  const [capable, setCapable] = useState(false);
-  useEffect(() => { setCapable(handsFreeSupported()); }, []);
-  const supported = available && capable;
+  // A session the home composer handed to this chat (handOff) — adopted in an
+  // effect below. Only peeked here: render must stay side-effect free.
+  const [adopt] = useState(() => peekParkedHandsFree(resetKey));
 
-  const [snap, setSnap] = useState<HandsFreeSnapshot>(HANDS_FREE_OFF);
+  // Browser capability is client-only (SSR renders no toggle); null = not
+  // checked yet. An adopting mount is always client-side (and the session it
+  // takes over is proof), so it knows at once — no flicker, no stop.
+  const [capable, setCapable] = useState<boolean | null>(() => (adopt ? handsFreeSupported() : null));
+  useEffect(() => { setCapable(handsFreeSupported()); }, []);
+  const supported = available && capable === true;
+
+  const [snap, setSnap] = useState<HandsFreeSnapshot>(() => adopt?.session.controller.snapshot ?? HANDS_FREE_OFF);
   const [holdThinking, setHoldThinking] = useState(false);
   const [autoRead, setAutoRead] = useState<{ id: string; token: number } | null>(null);
   const [announcement, setAnnouncement] = useState('');
@@ -324,7 +436,15 @@ export function useHandsFree(opts: UseHandsFreeOptions): HandsFreeApi {
     setHoldThinking(true);
     holdTimerRef.current = setTimeout(() => { holdTimerRef.current = null; setHoldThinking(false); }, ms);
   }, []);
-  useEffect(() => () => { if (holdTimerRef.current) clearTimeout(holdTimerRef.current); }, []);
+  /** Adopted from home: utterances wait here until the chat's first answer is
+   *  running, so they queue behind the message that opened the chat instead
+   *  of racing it. null = not holding. */
+  const heldRef = useRef<string[] | null>(null);
+  const heldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    if (heldTimerRef.current) clearTimeout(heldTimerRef.current);
+  }, []);
 
   const pushNotice = useCallback((text: string | null) => {
     if (!text) return;
@@ -340,25 +460,23 @@ export function useHandsFree(opts: UseHandsFreeOptions): HandsFreeApi {
     pushNotice(NOTICE_TEXT[n.kind]);
   }, [pushNotice]);
 
-  // One controller per mounted composer. Everything it calls back into is
-  // stable (state setters, the stable callbacks above, refs).
-  const [controller] = useState(() => new HandsFreeController(
-    {
-      openMic: openHandsFreeMic,
-      createRecorder: createSegmentRecorder,
-      transcribe: (seg) => transcribeRecording(seg.blob, seg.mimeType, recordingFilename(seg.mimeType)),
-      onTranscript: (text) => {
-        hold(HANDS_FREE_AWAIT_REPLY_MS);
-        optsRef.current.onTranscript(text);
-      },
-      getPlaybackPhase: getReadAloudPhase,
-      stopPlayback: () => { stopReadAloud(); },
-    },
-    (next, notice) => {
+  // This hook instance's sink: everything it calls back into is stable (state
+  // setters, the stable callbacks above, refs).
+  const [sink] = useState<HandsFreeSink>(() => ({
+    snap: (next, notice) => {
       setSnap(next);
       if (notice) handleNotice(notice);
     },
-  ));
+    transcript: (text) => {
+      hold(HANDS_FREE_AWAIT_REPLY_MS);
+      if (heldRef.current) heldRef.current.push(text);
+      else optsRef.current.onTranscript(text);
+    },
+  }));
+  // The session this hook owns: the adopted one, or its own. handOff swaps in
+  // a fresh one (the old one belongs to the chat it was handed to).
+  const [session, setSession] = useState<HandsFreeSession>(() => adopt?.session ?? newHandsFreeSession(sink));
+  const controller = session.controller;
 
   /** Replies already spoken (or present when hands-free turned on). Both the
    *  id and the text are kept: a reload can swap an answer's id. */
@@ -367,6 +485,18 @@ export function useHandsFree(opts: UseHandsFreeOptions): HandsFreeApi {
    *  asking every turn; the toggle re-arms it. */
   const ttsOffRef = useRef(false);
   const autoReadPendingRef = useRef(false);
+
+  /** Send what was held since adoption (in order) — dropped if hands-free
+   *  went off meanwhile, like any in-flight transcript. */
+  const flushHeld = useCallback(() => {
+    if (heldTimerRef.current) { clearTimeout(heldTimerRef.current); heldTimerRef.current = null; }
+    const held = heldRef.current;
+    heldRef.current = null;
+    if (!held || !controller.snapshot.on) return;
+    for (const text of held) {
+      try { optsRef.current.onTranscript(text); } catch { /* the host's send reports its own failures */ }
+    }
+  }, [controller]);
 
   const stopWith = useCallback((reason: StopReason) => {
     if (!controller.snapshot.on && !controller.snapshot.starting) return;
@@ -394,6 +524,45 @@ export function useHandsFree(opts: UseHandsFreeOptions): HandsFreeApi {
 
   const stop = useCallback(() => stopWith('toggle'), [stopWith]);
 
+  const handOff = useCallback((key: string, transcripts: readonly string[] = []) => {
+    const s = controller.snapshot;
+    if (!key || !(s.on || s.starting)) return false;
+    parkHandsFree(key, session, [...(heldRef.current ?? []), ...transcripts]);
+    heldRef.current = null;
+    // Start over, off: should this hook stay mounted, its effects (host no
+    // longer offering it, unmount) must never reach the session it gave away.
+    setSession(newHandsFreeSession(sink));
+    setSnap(HANDS_FREE_OFF);
+    clearHold();
+    setAutoRead(null);
+    autoReadPendingRef.current = false;
+    return true;
+  }, [controller, session, sink, clearHold]);
+
+  // Adopt the session parked for this chat: take it over (it reports here
+  // from now on), replay what happened while it had no owner, and hold what is
+  // said until this chat's first answer is running. A second effect pass
+  // (StrictMode) finds it already ours.
+  useEffect(() => {
+    if (!adopt || session !== adopt.session || session.sink === sink) return;
+    const claimed = parked === adopt;
+    if (claimed) { clearTimeout(adopt.timer); parked = null; }
+    session.sink = sink;
+    setSnap(controller.snapshot);
+    for (const n of adopt.notices) handleNotice(n);
+    if (!claimed || !(controller.snapshot.on || controller.snapshot.starting)) return;
+    const lr = optsRef.current.latestReply;
+    spokenRef.current = lr ? { id: lr.id, content: lr.content } : null;
+    ttsOffRef.current = false;
+    hold(HANDS_FREE_AWAIT_REPLY_MS); // the first message is on its way
+    heldRef.current = [...adopt.transcripts];
+    // Should the first answer never start (its send failed), send them anyway.
+    heldTimerRef.current = setTimeout(flushHeld, HANDS_FREE_HANDOFF_TTL_MS);
+  }, [adopt, session, sink, controller, handleNotice, hold, flushHeld]);
+
+  // The chat's first answer is running: what was held queues behind it.
+  useEffect(() => { if (replyRunning && heldRef.current) flushHeld(); }, [replyRunning, flushHeld]);
+
   // Off when the chat changes, when the host stops offering it, and on unmount.
   const keyRef = useRef(resetKey);
   useEffect(() => {
@@ -401,8 +570,17 @@ export function useHandsFree(opts: UseHandsFreeOptions): HandsFreeApi {
     keyRef.current = resetKey;
     controller.stop();
   }, [resetKey, controller]);
-  useEffect(() => { if (!supported) controller.stop(); }, [supported, controller]);
-  useEffect(() => () => controller.stop(), [controller]);
+  useEffect(() => { if (!available || capable === false) controller.stop(); }, [available, capable, controller]);
+  // Unmount stops the session it still owns — not one it handed off. The stop
+  // waits a microtask: StrictMode's simulated unmount re-mounts inside the
+  // same commit, and an adopted session must survive that.
+  useEffect(() => {
+    session.mounted = true;
+    return () => {
+      session.mounted = false;
+      queueMicrotask(() => { if (!session.mounted && session.sink === sink) session.controller.stop(); });
+    };
+  }, [session, sink]);
 
   const active = snap.on || snap.starting;
 
@@ -513,5 +691,6 @@ export function useHandsFree(opts: UseHandsFreeOptions): HandsFreeApi {
     toggle,
     stop,
     autoRead: snap.on ? autoRead : null,
+    handOff,
   };
 }

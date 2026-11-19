@@ -140,6 +140,7 @@ import {
 import { getGuestGhost, setGuestGhost, clearGuestGhost } from '@/lib/ghost-mode';
 import { ghostToggleTarget, ghostEligibleChatId, createChatWithGhost, flipChatGhost, withGhostFacts, holdPendingGhostFlips, ghostComposerToggleDisabled, type GhostToggleInput, type PendingGhostFlip } from '@/lib/ghost-composer';
 import GhostComposerToggle from './components/GhostComposerToggle';
+import { HomeHandsFreeToggle, type HomeHandsFreeHandle } from './components/HandsFreeToggle';
 import { ChatExportMenuItems } from './components/ChatTransferMenu';
 import { describeImportResult } from '@/lib/api/chat-transfer';
 import type { ChatImage, CodingMessage } from '@/lib/api/coding';
@@ -532,6 +533,14 @@ export default function CrossModelPage() {
   // composer clears the moment the chat exists, so the button can't be pressed
   // again either.
   const sendInFlightRef = useRef(false);
+  // CHAT-7 hands-free on HOME (owner 2026-11-19: "hands free should work from
+  // home screen"; components/HandsFreeToggle.tsx HomeHandsFreeToggle). The
+  // toggle owns the session; the create path below hands it to the new chat
+  // (handOff) so it stays on there with the same mic. Utterances finished
+  // while that create is in flight (the latch above) ride along with it.
+  const homeHandsFreeRef = useRef<HomeHandsFreeHandle>(null);
+  const homeSpokenBacklogRef = useRef<string[]>([]);
+  const [homeHandsFreeActive, setHomeHandsFreeActive] = useState(false);
   const [hasText, setHasText] = useState(false);
   // Near-limit character counter (ticket 4b7a32b1): 0 while well under the cap
   // (no re-render per keystroke — the draft deliberately lives inside the
@@ -2736,7 +2745,9 @@ export default function CrossModelPage() {
   }, [codeChatId, codeChatPlain]);
 
   const handleSendMessageInner = useCallback(
-    async (e: React.FormEvent | null, overrideMessage?: string, overrideDisplayContent?: string) => {
+    // opts.spoken: a hands-free utterance (CHAT-7) — it goes out on its own,
+    // so a half-typed home draft stays put (the chat composer's rule too).
+    async (e: React.FormEvent | null, overrideMessage?: string, overrideDisplayContent?: string, opts?: { spoken?: boolean }) => {
       if (e) e.preventDefault();
       const messageText = (overrideMessage ?? composerRef.current?.getValue() ?? '').trim();
       // Attachment state snapshot (the staged chips ride the view's
@@ -2820,8 +2831,15 @@ export default function CrossModelPage() {
         }
       }
       if (newChatId) {
-        setInput('');
-        setCharCount(0);
+        // CHAT-7 hands-free from home: a running session carries into the new
+        // chat (same batch as setCodeChatId above, so it is parked before the
+        // home toggle unmounts) — the chat view adopts it on mount: same mic,
+        // no second permission prompt. No-op while hands-free is off.
+        homeHandsFreeRef.current?.handOff(newChatId, homeSpokenBacklogRef.current.splice(0));
+        if (!opts?.spoken) {
+          setInput('');
+          setCharCount(0);
+        }
         discardRecording();
         // '' is a real hand-off (attachment-only send): the view's plain
         // auto-start treats null/undefined as "nothing pending" but fires on
@@ -2851,8 +2869,12 @@ export default function CrossModelPage() {
     // Chatless hand-off (fallback + guest): staged attachments ride
     // plain.takeAttachments on the view's auto-start send (ticket 625773b5:
     // guests stage uploads too — the hand-off is identical for both mounts).
-    setInput('');
-    setCharCount(0);
+    // (Hands-free is not offered chatless: the home session is not handed
+    // off, and stops — mic released — as the home toggle unmounts.)
+    if (!opts?.spoken) {
+      setInput('');
+      setCharCount(0);
+    }
     discardRecording();
     setCodeInitialMessage(messageText);
     setCodeInitialDisplay(overrideDisplayContent ?? null);
@@ -2872,11 +2894,11 @@ export default function CrossModelPage() {
   // new session"). The latch is released only when the hand-off is done; a
   // genuine failure re-opens it so the user can retry.
   const handleSendMessage = useCallback(
-    async (e: React.FormEvent | null, overrideMessage?: string, overrideDisplayContent?: string) => {
+    async (e: React.FormEvent | null, overrideMessage?: string, overrideDisplayContent?: string, opts?: { spoken?: boolean }) => {
       if (sendInFlightRef.current) return;
       sendInFlightRef.current = true;
       try {
-        await handleSendMessageInner(e, overrideMessage, overrideDisplayContent);
+        await handleSendMessageInner(e, overrideMessage, overrideDisplayContent, opts);
       } catch (sendErr: any) {
         // C3: no legacy stream state to reset — the converged view owns its
         // own stream lifecycle; a rejection here just surfaces.
@@ -2884,10 +2906,27 @@ export default function CrossModelPage() {
         toast.error('Failed to send your message — please try again.');
       } finally {
         sendInFlightRef.current = false;
+        // Handed off with the session, or (no chat was created) dropped with it.
+        homeSpokenBacklogRef.current.length = 0;
       }
     },
     [handleSendMessageInner],
   );
+
+  // CHAT-7 hands-free on HOME: a finished utterance takes the NORMAL first-send
+  // path (create the chat, hand off to its view) exactly like Enter. One said
+  // while that create is still in flight would hit the latch above and be
+  // lost — it waits in the backlog and rides the handoff instead.
+  const handleHomeSpoken = useCallback((text: string) => {
+    if (sendInFlightRef.current) { homeSpokenBacklogRef.current.push(text); return; }
+    void handleSendMessage(null, text, undefined, { spoken: true });
+  }, [handleSendMessage]);
+  // Turning it on ends a push-to-talk recording (as in a chat) and warms the
+  // chat view's chunk, so the handoff never waits on a download.
+  const handleHomeHandsFreeActivate = useCallback(() => {
+    if (isRecording) handleMicClick();
+    void loadCodeSessionView();
+  }, [isRecording, handleMicClick]);
 
   // Fire pending news prompt after startNewChat() clears messages.
   // newsTrigger ensures this also fires when messages were already empty
@@ -4980,11 +5019,28 @@ export default function CrossModelPage() {
                   )}
                 </>}
                 rightActions={<>
+                  {/* CHAT-7 hands-free voice on HOME (owner 2026-11-19) — the
+                      chat's rules: signed in (never guests), a browser with
+                      mic + Web Audio, never the desktop shell, and NOT while
+                      the ghost toggle is armed (the chat it would start is a
+                      ghost chat; arming it mid-session stops hands-free). The
+                      first utterance takes the normal first-send path; the
+                      create hands the session to the new chat (handOff). */}
+                  {user && (
+                    <HomeHandsFreeToggle
+                      handoffRef={homeHandsFreeRef}
+                      available={!newChatGhost}
+                      onTranscript={handleHomeSpoken}
+                      onActivate={handleHomeHandsFreeActivate}
+                      onActiveChange={setHomeHandsFreeActive}
+                    />
+                  )}
                   {/* Mic — voice input, a 34px ghost circle. Rendered in EVERY
                       host, the desktop shell included (2026-10-20: one UI for
                       chats and coding sessions) — in the shell the tap goes to
                       the native recorder over the dictation bridge (00504a77
-                      keeps the web recorder itself off there). */}
+                      keeps the web recorder itself off there). While hands-free
+                      is on, push-to-talk waits. */}
                   <button
                     type="button"
                     className={cn(
@@ -4992,7 +5048,7 @@ export default function CrossModelPage() {
                       isRecording && 'text-destructive bg-destructive/10 dark:bg-destructive/15 animate-pulse',
                     )}
                     onClick={handleMicClick}
-                    disabled={isTranscribing}
+                    disabled={isTranscribing || homeHandsFreeActive}
                     title={isTranscribing ? 'Transcribing…' : isRecording ? 'Stop recording' : 'Voice input'}
                     aria-label={isTranscribing ? 'Transcribing' : isRecording ? 'Stop recording' : 'Voice input'}
                   >

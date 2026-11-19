@@ -4277,7 +4277,10 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // viewer can send in. A finished utterance is submitted through
   // submitComposer like Enter; the newest reply is read aloud by its own
   // row's Read aloud. The view remounts per chat (page key), and resetKey
-  // turns it off on a chat switch either way.
+  // turns it off on a chat switch either way. Hands-free started on HOME is
+  // handed to the chat its first message created: this mount adopts that
+  // running session (same mic) instead of starting off — use-hands-free.ts
+  // handOff / the page's create path.
   const handsFreeLatestReply = useMemo(() => {
     const id = chipAnchorId(history);
     const row = id ? history.find(h => h.id === id) : undefined;

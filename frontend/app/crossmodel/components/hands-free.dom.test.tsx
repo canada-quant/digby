@@ -15,11 +15,16 @@
  *    talking over it stops the audio (barge-in);
  *  - source pins: CodeSessionView sends the transcript through the SAME
  *    submit the composer's Enter uses.
+ *  - HOME (owner 2026-11-19): the home composer's toggle, the first utterance
+ *    reaching the page's normal first-send path, and the running session
+ *    handed to the chat that send created (one getUserMedia, the track never
+ *    stopped across the new chat's mount — StrictMode included); a later
+ *    chat switch still turns it off.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
-import { createElement, act } from 'react';
+import { createElement, act, StrictMode, type ReactElement } from 'react';
 import { readFileSync } from 'fs';
 import path from 'path';
 
@@ -34,13 +39,17 @@ vi.mock('@/lib/api/crossmodel', async (importOriginal) => {
 const toasts = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn(), success: vi.fn(), message: vi.fn() }));
 vi.mock('sonner', () => ({ toast: toasts }));
 
-import { useHandsFree, HANDS_FREE_AUDIO_CONSTRAINTS, HANDS_FREE_HIDDEN_OFF_MS, type HandsFreeReply } from './use-hands-free';
-import HandsFreeToggle, { HANDS_FREE_LABEL } from './HandsFreeToggle';
+import {
+  useHandsFree, HANDS_FREE_AUDIO_CONSTRAINTS, HANDS_FREE_HIDDEN_OFF_MS, HANDS_FREE_HANDOFF_TTL_MS,
+  releaseParkedHandsFree, __parkedHandsFreeKeyForTests, type HandsFreeReply,
+} from './use-hands-free';
+import HandsFreeToggle, { HANDS_FREE_LABEL, HomeHandsFreeToggle, type HomeHandsFreeHandle } from './HandsFreeToggle';
 import { PlainMessageActions } from './code-transcript';
 import { __resetReadAloudBusForTests, getReadAloudPhase } from './read-aloud-bus';
 import { dbToRms } from './hands-free-vad';
 
 const VIEW = readFileSync(path.resolve(__dirname, 'CodeSessionView.tsx'), 'utf8');
+const PAGE = readFileSync(path.resolve(__dirname, '..', 'page.tsx'), 'utf8');
 
 /* ── Browser audio mocks ─────────────────────────────────────────────────── */
 
@@ -210,6 +219,7 @@ afterEach(async () => {
   await act(async () => { root?.unmount(); });
   host?.remove();
   vi.useRealTimers();
+  releaseParkedHandsFree();
 });
 
 describe('HandsFreeToggle — the switch', () => {
@@ -472,5 +482,283 @@ describe('CodeSessionView wiring (source pins)', () => {
     expect(VIEW).toContain('<HandsFreeToggle handsFree={handsFree} />');
     // Push-to-talk waits while hands-free owns the mic.
     expect(VIEW).toContain('disabled={voice.isTranscribing || handsFree.active}');
+  });
+});
+
+/* ── Home → the new chat (owner 2026-11-19: "hands free should work from home screen") ── */
+
+/** The chat view's hook + toggle + newest reply row — CodeSessionView's wiring. */
+function ChatView(p: { chatId: string; replyRunning?: boolean; latestReply?: HandsFreeReply | null; onTranscript: (text: string) => void }) {
+  const hf = useHandsFree({
+    available: true,
+    resetKey: p.chatId,
+    replyRunning: !!p.replyRunning,
+    latestReply: p.latestReply ?? null,
+    onTranscript: p.onTranscript,
+  });
+  return createElement('div', { 'data-view': p.chatId },
+    createElement(HandsFreeToggle, { handsFree: hf }),
+    p.latestReply
+      ? createElement(PlainMessageActions, {
+          key: p.latestReply.id,
+          content: p.latestReply.content,
+          chatId: p.chatId,
+          autoReadToken: hf.autoRead?.id === p.latestReply.id ? hf.autoRead.token : undefined,
+        })
+      : null,
+  );
+}
+
+type FlowProps = {
+  /** null = HOME; otherwise that chat's view is mounted, keyed per chat (the page's CodeSessionView key). */
+  openChat: string | null;
+  /** false = the home ghost toggle is armed. */
+  homeAvailable?: boolean;
+  replyRunning?: boolean;
+  latestReply?: HandsFreeReply | null;
+  /** The page's normal first-send path (handleSendMessage). */
+  onHomeSpoken: (text: string) => void;
+  /** The chat view's submitComposer. */
+  onChatTranscript: (text: string) => void;
+};
+const homeHandle: { current: HomeHandsFreeHandle | null } = { current: null };
+function Flow(p: FlowProps) {
+  if (p.openChat) {
+    return createElement(ChatView, {
+      key: p.openChat, chatId: p.openChat, replyRunning: p.replyRunning, latestReply: p.latestReply, onTranscript: p.onChatTranscript,
+    });
+  }
+  return createElement('div', { 'data-home': '' },
+    createElement(HomeHandsFreeToggle, { handoffRef: homeHandle, available: p.homeAvailable ?? true, onTranscript: p.onHomeSpoken }));
+}
+
+let flowProps: FlowProps;
+let strict = false;
+const flowTree = (): ReactElement => (strict
+  ? createElement(StrictMode, null, createElement(Flow, flowProps))
+  : createElement(Flow, flowProps));
+async function mountFlow(p: Partial<FlowProps> = {}, opts: { strict?: boolean } = {}) {
+  strict = !!opts.strict;
+  flowProps = { openChat: null, onHomeSpoken: vi.fn(), onChatTranscript: vi.fn(), ...p };
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(flowTree()); });
+}
+async function rerenderFlow(patch: Partial<FlowProps>) {
+  flowProps = { ...flowProps, ...patch };
+  await act(async () => { root.render(flowTree()); });
+  await settle();
+}
+/** What page.tsx does once POST /chats resolves: hand the session off and open
+ *  the new chat — one batch (handOff sits beside setCodeChatId). */
+async function createChatFromHome(chatId: string, backlog: string[] = []) {
+  let handedOff = false;
+  await act(async () => {
+    handedOff = homeHandle.current?.handOff(chatId, backlog) ?? false;
+    flowProps = { ...flowProps, openChat: chatId };
+    root.render(flowTree());
+  });
+  await settle();
+  return handedOff;
+}
+async function speak() {
+  await frames(-70, 1000);
+  await frames(-22, 700);
+  await frames(-70, 1000);
+}
+
+describe('hands-free on the HOME screen', () => {
+  it('renders on home for an eligible user, and not while the home ghost toggle is armed', async () => {
+    await mountFlow();
+    expect(q('[data-home] [data-hands-free-toggle]')).not.toBeNull();
+    expect(toggleBtn().getAttribute('aria-label')).toBe(HANDS_FREE_LABEL);
+    expect(getUserMedia).not.toHaveBeenCalled();
+    await act(async () => { root.unmount(); });
+    host.remove();
+    await mountFlow({ homeAvailable: false });
+    expect(toggleBtn()).toBeNull();
+  });
+
+  it('arming the ghost toggle mid-session stops it and releases the mic', async () => {
+    await mountFlow();
+    await click(toggleBtn());
+    expect(toggleBtn().getAttribute('aria-pressed')).toBe('true');
+    await rerenderFlow({ homeAvailable: false });
+    expect(tracks[0].stop).toHaveBeenCalled();
+    expect(toggleBtn()).toBeNull();
+  });
+
+  it('turning it off on home releases the mic; Esc does too; nothing is handed off then', async () => {
+    await mountFlow();
+    await click(toggleBtn());
+    await click(toggleBtn());
+    expect(tracks[0].stop).toHaveBeenCalled();
+    expect(contexts[0].close).toHaveBeenCalled();
+    expect(live()).toBe('Hands-free off — microphone released');
+
+    await click(toggleBtn());
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    await settle();
+    expect(tracks[1].stop).toHaveBeenCalled();
+
+    // Off: the create path's handOff is a no-op, and the new chat starts off.
+    expect(await createChatFromHome('chat-new')).toBe(false);
+    expect(__parkedHandsFreeKeyForTests()).toBeNull();
+    expect(toggleBtn().getAttribute('aria-pressed')).toBe('false');
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+  });
+
+  it('a tab hidden on home for longer than the limit turns it off', async () => {
+    await mountFlow();
+    await click(toggleBtn());
+    vi.useFakeTimers();
+    const vis = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    await act(async () => { vi.advanceTimersByTime(HANDS_FREE_HIDDEN_OFF_MS + 1000); });
+    expect(tracks[0].stop).toHaveBeenCalled();
+    vis.mockRestore();
+  });
+
+  it('leaving home for an existing chat (no first send) turns it off and releases the mic', async () => {
+    await mountFlow();
+    await click(toggleBtn());
+    await rerenderFlow({ openChat: 'chat-old' });
+    expect(tracks[0].stop).toHaveBeenCalled();
+    expect(toggleBtn().getAttribute('aria-pressed')).toBe('false');
+  });
+
+  describe.each([
+    ['', false],
+    [' (StrictMode)', true],
+  ])('the first utterance creates the chat and hands-free carries into it%s', (_label, strictMode) => {
+    const NEW: HandsFreeReply = { id: 'm-1', content: 'Sunny tomorrow, with a light breeze.' };
+
+    function ttsDeliversOneChunk() {
+      api.ttsStream.mockImplementation(async (_text: string, _voice: unknown, onChunk: (c: any) => void, signal?: AbortSignal) => {
+        onChunk({ index: 0, total: 1, mimeType: 'audio/wav', audio: 'UklGRg==' });
+        await new Promise<void>((resolve) => signal?.addEventListener('abort', () => resolve()));
+        throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      });
+    }
+
+    it('the transcript takes the normal first-send path; the SAME mic stays open into the new chat; replies are read and barge-in works', async () => {
+      ttsDeliversOneChunk();
+      await mountFlow({}, { strict: strictMode });
+      await click(toggleBtn());
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+      await speak();
+      expect(api.transcribe).toHaveBeenCalledTimes(1);
+      expect(flowProps.onHomeSpoken).toHaveBeenCalledTimes(1);
+      expect(flowProps.onHomeSpoken).toHaveBeenCalledWith('turn on the porch light');
+      expect(status()).toBe('Thinking');
+
+      // POST /chats resolved: the page hands off and opens the chat.
+      expect(await createChatFromHome('chat-new')).toBe(true);
+      expect(q('[data-home]')).toBeNull();
+      expect(q('[data-view="chat-new"] [data-hands-free-toggle]')).not.toBeNull();
+      expect(__parkedHandsFreeKeyForTests()).toBeNull(); // adopted
+      // One permission prompt, one mic — never stopped across the new chat's mount.
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+      expect(tracks).toHaveLength(1);
+      expect(tracks[0].stop).not.toHaveBeenCalled();
+      expect(contexts).toHaveLength(1);
+      expect(contexts[0].close).not.toHaveBeenCalled();
+      expect(toggleBtn().getAttribute('aria-pressed')).toBe('true');
+      expect(status()).toBe('Thinking'); // the first message is on its way
+
+      // The first answer runs, settles, and is read aloud in the new chat.
+      await rerenderFlow({ replyRunning: true });
+      await rerenderFlow({ replyRunning: false, latestReply: NEW });
+      expect(api.ttsStream).toHaveBeenCalledTimes(1);
+      expect(api.ttsStream.mock.calls[0][0]).toBe(NEW.content);
+      expect(getReadAloudPhase()).toBe('speaking');
+      expect(status()).toBe('Speaking');
+
+      // Barge-in: talking over it stops the audio; the next utterance goes to THIS chat.
+      await frames(-22, 500);
+      expect(audios[0].pause).toHaveBeenCalled();
+      expect(getReadAloudPhase()).toBe('idle');
+      await frames(-70, 1000);
+      expect(flowProps.onChatTranscript).toHaveBeenCalledWith('turn on the porch light');
+      expect(flowProps.onHomeSpoken).toHaveBeenCalledTimes(1);
+      expect(tracks[0].stop).not.toHaveBeenCalled();
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+    });
+
+    it('a later switch to another existing chat turns it off and stops the track', async () => {
+      await mountFlow({}, { strict: strictMode });
+      await click(toggleBtn());
+      await speak();
+      await createChatFromHome('chat-new');
+      expect(tracks[0].stop).not.toHaveBeenCalled();
+      expect(toggleBtn().getAttribute('aria-pressed')).toBe('true');
+
+      await rerenderFlow({ openChat: 'chat-old' });
+      expect(tracks[0].stop).toHaveBeenCalled();
+      expect(contexts[0].close).toHaveBeenCalled();
+      expect(q('[data-view="chat-old"]')).not.toBeNull();
+      expect(toggleBtn().getAttribute('aria-pressed')).toBe('false');
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('what is said before the new chat’s first answer runs waits, then queues behind it in order', async () => {
+    await mountFlow();
+    await click(toggleBtn());
+    await speak();
+    // Said while POST /chats was in flight: the page's backlog rides the handoff.
+    await createChatFromHome('chat-new', ['and the kitchen light']);
+    // Said after the chat opened, before its first answer started.
+    await speak();
+    expect(api.transcribe).toHaveBeenCalledTimes(2);
+    expect(flowProps.onChatTranscript).not.toHaveBeenCalled();
+
+    await rerenderFlow({ replyRunning: true });
+    expect(flowProps.onChatTranscript).toHaveBeenCalledTimes(2);
+    expect(flowProps.onChatTranscript).toHaveBeenNthCalledWith(1, 'and the kitchen light');
+    expect(flowProps.onChatTranscript).toHaveBeenNthCalledWith(2, 'turn on the porch light');
+    expect(flowProps.onHomeSpoken).toHaveBeenCalledTimes(1);
+  });
+
+  it('a handed-off session that no chat adopts is released', async () => {
+    await mountFlow();
+    await click(toggleBtn());
+    vi.useFakeTimers();
+    await act(async () => {
+      homeHandle.current?.handOff('chat-new');
+      flowProps = { ...flowProps, openChat: 'chat-elsewhere' };
+      root.render(flowTree());
+    });
+    expect(__parkedHandsFreeKeyForTests()).toBe('chat-new');
+    expect(tracks[0].stop).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(HANDS_FREE_HANDOFF_TTL_MS + 1); });
+    expect(tracks[0].stop).toHaveBeenCalled();
+    expect(__parkedHandsFreeKeyForTests()).toBeNull();
+  });
+});
+
+describe('page.tsx home wiring (source pins)', () => {
+  it('the toggle sits on the home composer for signed-in users, not while ghost is armed; push-to-talk waits while it is on', () => {
+    expect(PAGE).toContain('{user && (\n                    <HomeHandsFreeToggle');
+    expect(PAGE).toContain('handoffRef={homeHandsFreeRef}');
+    expect(PAGE).toContain('available={!newChatGhost}');
+    expect(PAGE).toContain('onTranscript={handleHomeSpoken}');
+    expect(PAGE).toContain('disabled={isTranscribing || homeHandsFreeActive}');
+  });
+
+  it('an utterance takes the normal first-send path; the create hands the session to the new chat in the same batch', () => {
+    expect(PAGE).toContain('void handleSendMessage(null, text, undefined, { spoken: true });');
+    const inner = PAGE.slice(PAGE.indexOf('const handleSendMessageInner = useCallback('), PAGE.indexOf('const handleSendMessage = useCallback('));
+    const opened = inner.indexOf('setCodeChatId(newChatId);');
+    const handOff = inner.indexOf('homeHandsFreeRef.current?.handOff(newChatId, homeSpokenBacklogRef.current.splice(0));');
+    const initial = inner.indexOf('setCodeInitialMessage(messageText);');
+    expect(opened).toBeGreaterThan(-1);
+    expect(handOff).toBeGreaterThan(opened);
+    expect(initial).toBeGreaterThan(handOff);
+    // No await between opening the chat and the handoff: one batch.
+    expect(inner.slice(opened, handOff)).not.toContain('await ');
   });
 });
