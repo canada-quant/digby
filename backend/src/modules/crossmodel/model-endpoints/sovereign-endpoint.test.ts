@@ -98,7 +98,7 @@ describe('ensureSovereignEndpoints', () => {
     expect(patch.apiKey).toBe('local-key');
   });
 
-  it('follows a changed base URL and re-enables a disabled endpoint', async () => {
+  it('follows a changed base URL but leaves an endpoint the admin disabled disabled', async () => {
     mockFindFirst.mockResolvedValue({
       id: 'ep1',
       baseUrl: 'http://old-vllm:8000/v1',
@@ -107,7 +107,8 @@ describe('ensureSovereignEndpoints', () => {
     });
     await ensureSovereignEndpoints(buildSovereignPlan(ENV));
     const [, patch] = mockUpdate.mock.calls[0];
-    expect(patch).toMatchObject({ baseUrl: 'http://vllm:8000/v1', enabled: true });
+    expect(patch).toMatchObject({ baseUrl: 'http://vllm:8000/v1' });
+    expect(patch.enabled).toBeUndefined();
     expect(patch.models).toBeUndefined();
   });
 

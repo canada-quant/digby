@@ -20,6 +20,7 @@
  * artefact to attach to a migration record.
  */
 
+import '../config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import { writeFileSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import { exportProjectBundle } from '../modules/crossmodel/migration/project-bundle.service';

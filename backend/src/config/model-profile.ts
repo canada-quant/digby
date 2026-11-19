@@ -20,6 +20,14 @@
  *   3. Seat defaults follow the env-defined self-hosted endpoint (see
  *      sovereign-endpoint.ts) instead of vendor built-ins.
  *
+ *   SCOPE: the guard is defence in depth INSIDE the Node processes (backend,
+ *   worker, relay, CLI scripts). It is a hostname denylist, so a relay or an IP
+ *   literal that forwards to a vendor is not recognised, and the separate
+ *   containers (coding sandboxes, MCP sidecars, browser service) are not
+ *   covered. The hard boundary is network egress control — the air-gap
+ *   compose's internal network, the Helm chart's default-deny NetworkPolicy, or
+ *   a host firewall. docs/SELF_HOST.md says so.
+ *
  *   Everything that is NOT a hosted model API is untouched: GitHub, Google
  *   Workspace connectors, user MCP servers, search providers, the operator's own
  *   endpoints. A specific host can be let through with
@@ -85,6 +93,31 @@ export const HOSTED_MODEL_HOST_PATTERNS: readonly RegExp[] = [
   /(^|\.)minimax(i)?\.(io|com|chat)$/,
   /(^|\.)siliconflow\.(cn|com)$/,
   /(^|\.)volces\.com$/,
+  // Alternate vendor domains and more hosted inference / speech APIs (review 2026-11-19).
+  /(^|\.)kimi\.(ai|com)$/,
+  /(^|\.)deepseek\.ai$/,
+  /(^|\.)zhipuai\.cn$/,
+  /(^|\.)cognitiveservices\.azure\.com$/,
+  /(^|\.)inference\.ai\.azure\.com$/,
+  /(^|\.)services\.ai\.azure\.com$/,
+  /^bedrock-runtime(-fips)?\.[a-z0-9-]+\.amazonaws\.com$/,
+  /^(api-inference|router)\.huggingface\.co$/,
+  /(^|\.)replicate\.(com|delivery)$/,
+  /(^|\.)deepinfra\.com$/,
+  /(^|\.)cerebras\.ai$/,
+  /(^|\.)sambanova\.ai$/,
+  /^integrate\.api\.nvidia\.com$/,
+  /(^|\.)ai21\.com$/,
+  /(^|\.)voyageai\.com$/,
+  /(^|\.)jina\.ai$/,
+  /(^|\.)elevenlabs\.io$/,
+  /(^|\.)deepgram\.com$/,
+  /(^|\.)assemblyai\.com$/,
+  /(^|\.)baidubce\.com$/,
+  /(^|\.)hunyuan\.tencentcloudapi\.com$/,
+  /(^|\.)stepfun\.com$/,
+  /(^|\.)lingyiwanwu\.com$/,
+  /(^|\.)baichuan-ai\.com$/,
 ];
 
 export function modelProfile(env: NodeJS.ProcessEnv = process.env): ModelProfile {
@@ -99,6 +132,7 @@ export function isSovereignProfile(env: NodeJS.ProcessEnv = process.env): boolea
 function normalizeHost(raw: string): string {
   let h = String(raw || '').trim().toLowerCase();
   if (h.startsWith('[')) return h; // IPv6 literal — never a vendor hostname
+  if ((h.match(/:/g) || []).length > 1) return h; // bare IPv6 literal (no port to strip)
   const colon = h.lastIndexOf(':');
   if (colon > -1) h = h.slice(0, colon);
   return h.replace(/\.$/, '');
@@ -162,6 +196,8 @@ function hostFromFetchInput(input: unknown): string {
     if (input instanceof URL) return input.hostname;
     const url = (input as any)?.url;
     if (typeof url === 'string') return new URL(url).hostname;
+    // fetch() stringifies any other input — parse it the same way.
+    if (input !== null && input !== undefined) return new URL(String(input)).hostname;
   } catch { /* unparsable → let the real fetch report it */ }
   return '';
 }

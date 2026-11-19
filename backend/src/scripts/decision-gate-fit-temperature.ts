@@ -44,6 +44,7 @@
  *   from the repo root:     npx tsx scripts/decision-gate-fit-temperature.ts …
  */
 
+import '../config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';

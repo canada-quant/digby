@@ -45,6 +45,18 @@ describe('isHostedModelHost', () => {
     'api.x.ai',
     'openrouter.ai',
     'api.moonshot.ai.', // trailing dot
+    'api.kimi.com',
+    'open.bigmodel.cn',
+    'api.deepseek.ai',
+    'myres.cognitiveservices.azure.com',
+    'models.inference.ai.azure.com',
+    'bedrock-runtime.ca-central-1.amazonaws.com',
+    'router.huggingface.co',
+    'api.replicate.com',
+    'api.deepinfra.com',
+    'integrate.api.nvidia.com',
+    'api.elevenlabs.io',
+    'api.deepgram.com',
   ])('%s is a hosted model API', host => {
     expect(isHostedModelHost(host)).toBe(true);
   });
@@ -62,6 +74,10 @@ describe('isHostedModelHost', () => {
     'deepseek.com.example.org',
     'box.ai',
     '[::1]',
+    '::1',
+    'fe80::1',
+    's3.ca-central-1.amazonaws.com',
+    'huggingface.co',
     '',
   ])('%s is NOT a hosted model API', host => {
     expect(isHostedModelHost(host)).toBe(false);

@@ -825,6 +825,24 @@ What it does, at process boot (backend, worker and relay):
    always wins, and model flags you toggle in the UI survive restarts (boot only
    adds missing model ids and follows a changed URL or key).
 
+**What the guard is, and is not.** The key strip and the egress guard run
+inside Digby's own Node processes (backend, worker, relay and the CLI scripts).
+They are defence in depth, not a network boundary:
+
+- The guard matches **hostnames** of known hosted model APIs. A relay or proxy
+  you run, or an IP literal, that forwards to a vendor is not recognised.
+  Saving such a vendor host as a model endpoint is refused while the profile is
+  sovereign.
+- The separate containers — coding sandboxes, MCP sidecars, the browser
+  service — are not covered by it.
+- Docker still shows any vendor key you leave in `.env` (`docker inspect`,
+  `docker exec … env`). The process removes them, but **delete them from `.env`**
+  for a sovereign install.
+
+The hard boundary is network egress control: the air-gap compose's internal
+network, the Helm chart's default-deny `NetworkPolicy`, or a host firewall that
+allows only your model servers and the integrations you use.
+
 Minimal sovereign `.env` (besides the JWT secrets):
 
 ```bash

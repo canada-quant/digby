@@ -5,7 +5,8 @@
  * Idempotent and conservative, so an admin's edits in the UI survive restarts:
  *   - a missing `sovereign*` endpoint is CREATED from the env;
  *   - an existing one gets the env's base URL and key, and any model id the
- *     env names that it does not list yet is APPENDED;
+ *     env names that it does not list yet is APPENDED (an endpoint the admin
+ *     disabled stays disabled);
  *   - existing model entries (and every flag an admin toggled on them) are
  *     never rewritten or removed.
  * Runs only when MODEL_PROFILE=sovereign. A failure is logged, never fatal: the
@@ -69,7 +70,11 @@ export async function ensureSovereignEndpoints(
       // The env is authoritative for the key only when it names one; an
       // admin-entered key on an env-keyless endpoint is left alone.
       if (ep.apiKey) patch.apiKey = ep.apiKey;
-      if (!existing.enabled) patch.enabled = true;
+      // An endpoint an admin DISABLED stays disabled (review 2026-11-19): the
+      // seats then show "does not resolve" until the admin re-enables it.
+      if (!existing.enabled) {
+        logger.warn(`model-profile: the self-hosted endpoint "${ep.label}" is disabled in the admin panel — leaving it disabled`);
+      }
       const meaningful = Object.keys(patch).filter(k => k !== 'apiKey');
       if (meaningful.length === 0 && !ep.apiKey) { result.unchanged.push(ep.label); continue; }
       await updateEndpoint(existing.id, patch as any);
