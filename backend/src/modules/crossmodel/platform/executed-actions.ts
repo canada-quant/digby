@@ -63,6 +63,9 @@ export const TRACKED_CONSEQUENTIAL_TOOLS = [
   // ok:false — a refusal correctly stays a non-execution.
   'send_to_instance',
   'imessage_send', 'slack_post_message', 'discord_send_message', 'discord_send_dm', 'x_post',
+  // AGT-3: the Microsoft 365 sends answer the same {ok, tool, ids} envelope and
+  // mint no run-receipt — the parts log is their execution evidence too.
+  'outlook_send_mail', 'outlook_reply', 'teams_post_channel_message', 'teams_send_chat_message',
 ] as const;
 
 /**

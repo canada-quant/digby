@@ -297,6 +297,8 @@ const KIND_TOOLS: Record<ClaimKind, string[]> = {
     // body becomes auditable prose, which is the safe direction.
     'send_to_instance', 'imessage_send', 'slack_post_message',
     'discord_send_message', 'discord_send_dm', 'x_post',
+    // AGT-3 Microsoft 365 sends — in LOCKSTEP with executed-actions.ts (the d25172ca rule).
+    'outlook_send_mail', 'outlook_reply', 'teams_post_channel_message', 'teams_send_chat_message',
   ],
   schedule: ['schedule_message', 'update_schedule', 'cancel_schedule'],
   // ticket ae085617's exact incident: "I've filed a ticket" + an invented

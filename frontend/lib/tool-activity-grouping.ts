@@ -156,6 +156,19 @@ export function toolKindNoun(name: string): [string, string] {
     case 'drive_search': return ['Drive search', 'Drive searches'];
     case 'slack_search': return ['Slack search', 'Slack searches'];
     case 'asana_search': return ['Asana search', 'Asana searches'];
+    // Microsoft 365 (AGT-3)
+    case 'outlook_search_mail': return ['Outlook search', 'Outlook searches'];
+    case 'outlook_read_mail': return ['Outlook email read', 'Outlook emails read'];
+    case 'outlook_list_events': case 'outlook_get_event': return ['Outlook calendar check', 'Outlook calendar checks'];
+    case 'outlook_send_mail': case 'outlook_reply': return ['Outlook email sent', 'Outlook emails sent'];
+    case 'outlook_create_draft': return ['Outlook draft', 'Outlook drafts'];
+    case 'outlook_create_event': case 'outlook_update_event': return ['Outlook event change', 'Outlook event changes'];
+    case 'teams_list_teams': case 'teams_list_channels': case 'teams_list_chats': return ['Teams lookup', 'Teams lookups'];
+    case 'teams_channel_messages': case 'teams_chat_messages': return ['Teams read', 'Teams reads'];
+    case 'teams_post_channel_message': case 'teams_send_chat_message': return ['Teams message sent', 'Teams messages sent'];
+    case 'onedrive_search_files': case 'sharepoint_search_files': return ['file search', 'file searches'];
+    case 'onedrive_read_file': case 'sharepoint_read_file': return ['file read', 'files read'];
+    case 'onedrive_upload_file': return ['OneDrive upload', 'OneDrive uploads'];
     case 'list_chats': case 'get_chat_status': case 'get_chat_messages': return ['chat lookup', 'chat lookups'];
     case 'list_schedules': case 'schedule_get': return ['schedule lookup', 'schedule lookups'];
     case 'get_fleet_telemetry': case 'get_platform_network_info': case 'list_infra_blockers': return ['platform check', 'platform checks'];

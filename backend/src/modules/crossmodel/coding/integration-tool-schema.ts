@@ -353,8 +353,64 @@ export const CONNECTOR_WRITE_TOOL_NAMES = CONNECTOR_WRITE_TOOL_SCHEMA.map(t => t
 /** The connector writes that need a human-attended turn (the gmail_send_email rule). */
 export const HUMAN_TURN_CONNECTOR_WRITES: ReadonlySet<string> = new Set(['imessage_send', 'slack_post_message', 'x_post', 'discord_send_message', 'discord_send_dm']);
 if (!connectorWriteToolsDisabled()) INTEGRATION_TOOL_SCHEMA.push(...(CONNECTOR_WRITE_TOOL_SCHEMA as any));
-/** Every connector WRITE (Google + the #26 set) — worker roles never receive these (roles.ts). */
-export const INTEGRATION_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([...GOOGLE_WRITE_TOOL_NAMES, ...CONNECTOR_WRITE_TOOL_NAMES]);
+// ── Microsoft 365 tools (AGT-3, 2026-11-20) ──────────────────────────────────
+// Outlook mail + calendar, Teams, OneDrive and SharePoint over Microsoft Graph
+// (microsoft/microsoft-graph.ts). OFF unless MS_GRAPH_CLIENT_ID is set: the
+// schemas are pushed only then, and only for the feature groups the admin
+// allows (MS_GRAPH_FEATURES). One connection per user, so no `label` arg.
+// Sends and posts (HUMAN_TURN_MICROSOFT_WRITES) keep the gmail_send_email rule:
+// a human-attended turn only, never a scheduled/automatic run. Drafts,
+// calendar changes and OneDrive uploads are reversible edits in the user's own
+// account and run unattended (the Google draft/calendar/Drive posture).
+// The names are ALWAYS in INTEGRATION_WRITE_TOOL_NAMES (worker denial, claim
+// detection, SUP-1 categories) whether or not the instance offers them.
+import {
+  MICROSOFT_TOOL_SPECS, MICROSOFT_WRITE_TOOL_NAMES as MS_WRITE_NAMES, HUMAN_TURN_MICROSOFT_WRITES as MS_HUMAN_WRITES, adminMicrosoftFeatures,
+} from '../microsoft/microsoft-scopes';
+/** True when this instance offers the Microsoft 365 tools at all (the client id is set). */
+export function microsoftGraphToolsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !!String(env.MS_GRAPH_CLIENT_ID ?? '').trim();
+}
+const MS_LIMIT = (def: number, max: number) => ({ type: 'number', description: `Max results (default ${def}, max ${max}).` });
+export const MICROSOFT_TOOL_SCHEMA = [
+  // Outlook mail
+  { type: 'function' as const, function: { name: 'outlook_search_mail', description: "Search the user's Outlook / Microsoft 365 mail (KQL keywords such as from:ann subject:invoice, or plain words). No query = the newest messages. A capped page says so — never claim 'no email' from a page marked MORE exist.", parameters: { type: 'object', properties: { query: { type: 'string' }, folder: { type: 'string', enum: ['inbox', 'sentitems', 'drafts', 'archive', 'deleteditems', 'junkemail'] }, unreadOnly: { type: 'boolean' }, limit: MS_LIMIT(15, 50) } } } },
+  { type: 'function' as const, function: { name: 'outlook_read_mail', description: 'Read one Outlook message (messageId from outlook_search_mail): headers, plain-text body and its attachments listed by name, type and size.', parameters: { type: 'object', properties: { messageId: { type: 'string' } }, required: ['messageId'] } } },
+  // Outlook calendar
+  { type: 'function' as const, function: { name: 'outlook_list_events', description: "List the user's Outlook calendar events in a window (default: the next 7 days), times in UTC.", parameters: { type: 'object', properties: { daysAhead: { type: 'number' }, startDateTime: { type: 'string', description: 'ISO 8601 (default now).' }, endDateTime: { type: 'string', description: 'ISO 8601 (default start + daysAhead).' }, limit: MS_LIMIT(25, 100) } } } },
+  { type: 'function' as const, function: { name: 'outlook_get_event', description: 'Read one Outlook calendar event (eventId from outlook_list_events): time, location, attendees and their responses, body, join link.', parameters: { type: 'object', properties: { eventId: { type: 'string' } }, required: ['eventId'] } } },
+  // Teams
+  { type: 'function' as const, function: { name: 'teams_list_teams', description: 'List the Microsoft Teams teams the user has joined (teamIds for teams_list_channels).', parameters: { type: 'object', properties: {} } } },
+  { type: 'function' as const, function: { name: 'teams_list_channels', description: 'List the channels of one Teams team (teamId from teams_list_teams).', parameters: { type: 'object', properties: { teamId: { type: 'string' } }, required: ['teamId'] } } },
+  { type: 'function' as const, function: { name: 'teams_channel_messages', description: 'Read recent messages in a Teams channel, newest first. Needs the admin-consented ChannelMessage.Read.All permission — when it is missing the answer says so; chat messages work without it.', parameters: { type: 'object', properties: { teamId: { type: 'string' }, channelId: { type: 'string' }, limit: MS_LIMIT(20, 50) }, required: ['teamId', 'channelId'] } } },
+  { type: 'function' as const, function: { name: 'teams_list_chats', description: "List the user's Teams chats (1:1, group and meeting chats) with members — chatIds for teams_chat_messages.", parameters: { type: 'object', properties: { limit: MS_LIMIT(20, 50) } } } },
+  { type: 'function' as const, function: { name: 'teams_chat_messages', description: 'Read recent messages in one Teams chat (chatId from teams_list_chats), newest first.', parameters: { type: 'object', properties: { chatId: { type: 'string' }, limit: MS_LIMIT(20, 50) }, required: ['chatId'] } } },
+  // OneDrive / SharePoint
+  { type: 'function' as const, function: { name: 'onedrive_search_files', description: "Search the user's OneDrive by file name and content (itemIds for onedrive_read_file).", parameters: { type: 'object', properties: { query: { type: 'string' }, limit: MS_LIMIT(15, 50) }, required: ['query'] } } },
+  { type: 'function' as const, function: { name: 'onedrive_read_file', description: 'Read a OneDrive file as text (docx, xlsx, pptx, pdf, plain text) or list a folder: itemId (+ driveId when the search gave one), or a path inside the user\'s OneDrive.', parameters: { type: 'object', properties: { itemId: { type: 'string' }, driveId: { type: 'string' }, path: { type: 'string', description: 'e.g. "Documents/Plan.docx"' } } } } },
+  { type: 'function' as const, function: { name: 'sharepoint_search_files', description: 'Search files across the SharePoint sites (and OneDrive) the user can access — Microsoft Search. Results carry driveId + itemId for sharepoint_read_file.', parameters: { type: 'object', properties: { query: { type: 'string' }, limit: MS_LIMIT(15, 50) }, required: ['query'] } } },
+  { type: 'function' as const, function: { name: 'sharepoint_read_file', description: 'Read a SharePoint document library file as text (docx, xlsx, pptx, pdf, plain text) or list a folder — driveId and itemId from sharepoint_search_files.', parameters: { type: 'object', properties: { driveId: { type: 'string' }, itemId: { type: 'string' } }, required: ['driveId', 'itemId'] } } },
+  // writes
+  { type: 'function' as const, function: { name: 'outlook_send_mail', description: "Send an email from the user's connected Outlook / Microsoft 365 account. Only on a human-attended turn where the user asked for THIS send in THIS conversation; scheduled/automatic runs draft with outlook_create_draft instead. Confirm recipients and intent in your reply.", parameters: { type: 'object', properties: { to: { type: 'string', description: 'Comma-separated addresses.' }, subject: { type: 'string' }, body: { type: 'string', description: 'Plain-text body.' }, cc: { type: 'string' }, bcc: { type: 'string' } }, required: ['to', 'subject', 'body'] } } },
+  { type: 'function' as const, function: { name: 'outlook_reply', description: 'Reply (or reply all) to an Outlook message (messageId from outlook_search_mail) with a plain-text body. Same human-attended-turn rule as outlook_send_mail.', parameters: { type: 'object', properties: { messageId: { type: 'string' }, body: { type: 'string' }, replyAll: { type: 'boolean' } }, required: ['messageId', 'body'] } } },
+  { type: 'function' as const, function: { name: 'outlook_create_draft', description: "Save an email as a DRAFT (not sent) in the user's Outlook Drafts for them to review and send.", parameters: { type: 'object', properties: { to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' }, cc: { type: 'string' }, bcc: { type: 'string' } }, required: ['subject', 'body'] } } },
+  { type: 'function' as const, function: { name: 'outlook_create_event', description: "Create an Outlook calendar event (ISO 8601 datetimes, or YYYY-MM-DD for all-day; a datetime without an offset is read in timeZone, default UTC). Attendees receive an invitation. onlineMeeting adds a Teams link.", parameters: { type: 'object', properties: { subject: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, timeZone: { type: 'string', description: 'IANA or Windows time zone name for offset-less datetimes.' }, body: { type: 'string' }, location: { type: 'string' }, attendees: { type: 'array', items: { type: 'string' } }, onlineMeeting: { type: 'boolean' } }, required: ['subject', 'start', 'end'] } } },
+  { type: 'function' as const, function: { name: 'outlook_update_event', description: 'Change an Outlook calendar event (eventId from outlook_list_events): pass only the fields to change; send start AND end together to move it. Attendees are notified of changes.', parameters: { type: 'object', properties: { eventId: { type: 'string' }, subject: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, timeZone: { type: 'string' }, body: { type: 'string' }, location: { type: 'string' }, attendees: { type: 'array', items: { type: 'string' } } }, required: ['eventId'] } } },
+  { type: 'function' as const, function: { name: 'teams_post_channel_message', description: 'Post a plain-text message to a Teams channel AS THE USER (optionally as a reply in a thread with replyToMessageId). Only on a human-attended turn where the user asked for this post; never from a scheduled/automatic run.', parameters: { type: 'object', properties: { teamId: { type: 'string' }, channelId: { type: 'string' }, text: { type: 'string' }, replyToMessageId: { type: 'string' } }, required: ['teamId', 'channelId', 'text'] } } },
+  { type: 'function' as const, function: { name: 'teams_send_chat_message', description: 'Send a plain-text message in a Teams chat AS THE USER (chatId from teams_list_chats). Only on a human-attended turn where the user asked for this send; never from a scheduled/automatic run.', parameters: { type: 'object', properties: { chatId: { type: 'string' }, text: { type: 'string' } }, required: ['chatId', 'text'] } } },
+  { type: 'function' as const, function: { name: 'onedrive_upload_file', description: "Upload text content as a file to the user's OneDrive (optionally into folderPath; an existing name is renamed unless conflictBehavior says otherwise). Up to 4 MB.", parameters: { type: 'object', properties: { name: { type: 'string' }, content: { type: 'string' }, folderPath: { type: 'string' }, mimeType: { type: 'string', description: 'text/plain (default), text/markdown, text/csv, text/html…' }, conflictBehavior: { type: 'string', enum: ['rename', 'replace', 'fail'] } }, required: ['name', 'content'] } } },
+];
+export const MICROSOFT_TOOL_NAMES = MICROSOFT_TOOL_SCHEMA.map(t => t.function.name);
+export const MICROSOFT_WRITE_TOOL_NAMES: readonly string[] = MS_WRITE_NAMES;
+/** The Microsoft writes that need a human-attended turn (the gmail_send_email rule). */
+export const HUMAN_TURN_MICROSOFT_WRITES: ReadonlySet<string> = MS_HUMAN_WRITES;
+if (microsoftGraphToolsEnabled()) {
+  const allowed = new Set(adminMicrosoftFeatures());
+  INTEGRATION_TOOL_SCHEMA.push(...(MICROSOFT_TOOL_SCHEMA.filter(t => allowed.has(MICROSOFT_TOOL_SPECS[t.function.name].feature)) as any));
+}
+
+/** Every connector WRITE (Google + the #26 set + Microsoft 365) — worker roles never receive these (roles.ts). */
+export const INTEGRATION_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([...GOOGLE_WRITE_TOOL_NAMES, ...CONNECTOR_WRITE_TOOL_NAMES, ...MICROSOFT_WRITE_TOOL_NAMES]);
 
 export const INTEGRATION_TOOL_NAMES = INTEGRATION_TOOL_SCHEMA.map(t => t.function.name);
 const NAME_SET = new Set(INTEGRATION_TOOL_NAMES);

@@ -99,6 +99,12 @@ const ALLOWLIST = [
     description: 'Backend REST API reference: authentication, chats, messages, and core endpoints.',
   },
   {
+    source: 'docs/MICROSOFT_365.md',
+    slug: 'microsoft-365',
+    category: 'Platform & Integrations',
+    description: 'Connect Outlook mail and calendar, Teams, OneDrive and SharePoint: the Entra ID app registration, redirect URI, least-privilege scopes per feature, admin consent, per-feature toggles, approval rules and the sovereign-profile note.',
+  },
+  {
     source: 'docs/PLUGINS.md',
     slug: 'plugins',
     category: 'Platform & Integrations',

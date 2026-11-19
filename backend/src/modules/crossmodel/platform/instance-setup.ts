@@ -438,6 +438,8 @@ const INTEGRATION_RULES: IntegrationRule[] = [
   { key: 'slack', label: 'Slack', connect: ['SLACK_CLIENT_ID', 'SLACK_CLIENT_SECRET', 'SLACK_TOKEN_ENCRYPTION_KEY'], reads: ['SLACK_MCP_API_KEY'], oauthPath: 'slack', redirectEnv: 'SLACK_OAUTH_REDIRECT_URI', profile: 'mcp', console: 'api.slack.com/apps → your app → OAuth & Permissions (user token scopes)' },
   { key: 'asana', label: 'Asana', connect: ['ASANA_CLIENT_ID', 'ASANA_CLIENT_SECRET', 'ASANA_TOKEN_ENCRYPTION_KEY'], reads: ['ASANA_MCP_API_KEY'], oauthPath: 'asana', redirectEnv: 'ASANA_OAUTH_REDIRECT_URI', profile: 'mcp', console: 'app.asana.com/0/my-apps → Developer console' },
   { key: 'plaid', label: 'Plaid Banking', connect: ['PLAID_CLIENT_ID', 'PLAID_SECRET', 'GOOGLE_TOKEN_ENCRYPTION_KEY'], console: 'dashboard.plaid.com → Team settings → Keys (PLAID_ENV picks sandbox / development / production)' },
+  // AGT-3: Graph is called directly (no MCP container, so no reads key). The secret is optional (public client + PKCE).
+  { key: 'microsoft', label: 'Microsoft 365', connect: ['MS_GRAPH_CLIENT_ID', 'GOOGLE_TOKEN_ENCRYPTION_KEY'], oauthPath: 'microsoft', redirectEnv: 'MS_GRAPH_REDIRECT_URI', console: 'Microsoft Entra admin center → App registrations → New registration (docs/MICROSOFT_365.md)' },
   { key: 'discord', label: 'Discord', connect: ['DISCORD_MCP_API_KEY'], profile: 'mcp', console: 'discord.com/developers/applications → Bot → Reset Token (the bot token goes ONLY into the discord-mcp container as DISCORD_BOT_TOKEN)' },
 ];
 

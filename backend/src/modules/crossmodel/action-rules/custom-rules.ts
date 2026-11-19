@@ -163,6 +163,35 @@ export function describeAction(tool: string, args: any): ActionDescriptor | null
     case 'x_post':
       text = S(a.text) || undefined;
       break;
+    // AGT-3 Microsoft 365 writes
+    case 'outlook_send_mail':
+    case 'outlook_create_draft':
+      targets.push(...splitAddresses(a.to), ...splitAddresses(a.cc), ...splitAddresses(a.bcc));
+      subject = S(a.subject) || undefined;
+      text = S(a.body) || undefined;
+      break;
+    case 'outlook_reply':
+      if (S(a.messageId)) targets.push(S(a.messageId).trim().toLowerCase());
+      text = S(a.body) || undefined;
+      break;
+    case 'outlook_create_event':
+    case 'outlook_update_event':
+      targets.push(...splitAddresses(a.attendees));
+      subject = S(a.subject) || undefined;
+      text = S(a.body) || undefined;
+      break;
+    case 'teams_post_channel_message':
+      if (S(a.channelId)) targets.push(S(a.channelId).trim().toLowerCase());
+      text = S(a.text) || undefined;
+      break;
+    case 'teams_send_chat_message':
+      if (S(a.chatId)) targets.push(S(a.chatId).trim().toLowerCase());
+      text = S(a.text) || undefined;
+      break;
+    case 'onedrive_upload_file':
+      subject = S(a.name) || undefined;
+      text = S(a.content) || undefined;
+      break;
     default: {
       // Platform / MCP tools: the common id + text fields.
       for (const k of ['chatId', 'projectId', 'instanceId', 'id', 'to', 'channel', 'recipient', 'email']) {

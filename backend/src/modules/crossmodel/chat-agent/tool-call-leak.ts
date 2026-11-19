@@ -76,6 +76,9 @@ const CONNECTOR_WRITE_TOOLS = [
   'imessage_send', 'slack_post_message', 'asana_create_task', 'asana_update_task', 'x_post',
   // discord sends (2026-10-05) — same replay-twice class as the #26 connector writes.
   'discord_send_message', 'discord_send_dm',
+  // Microsoft 365 writes (AGT-3) — sends, posts, drafts, events, uploads all repeat on a replay.
+  'outlook_send_mail', 'outlook_reply', 'outlook_create_draft', 'outlook_create_event', 'outlook_update_event',
+  'teams_post_channel_message', 'teams_send_chat_message', 'onedrive_upload_file',
 ] as const;
 
 /**

@@ -171,6 +171,46 @@ CRITICAL RULES:
     }
   }
 
+  // ── Microsoft 365 context injection (AGT-3) ──────────────────────────
+  // Same pattern as Google: off unless the instance set MS_GRAPH_CLIENT_ID,
+  // intent-gated, connection-checked, every leg short (quick Graph options: 8 s,
+  // one retry) and failure-tolerant. Mail = the newest inbox page, calendar =
+  // the next 7 days, Teams = recent chats; files need a query, so the agent
+  // reads them with its tools.
+  let microsoftAdditionalContext: string | undefined;
+  if (userId && process.env.MS_GRAPH_CLIENT_ID) {
+    try {
+      const { detectMicrosoftIntent, hasAnyMicrosoftIntent } = await import('./microsoft/microsoft-intent');
+      const intents = detectMicrosoftIntent(message);
+      if (hasAnyMicrosoftIntent(intents)) {
+        const msRow = await (prisma as any).microsoftOAuthToken.findUnique({ where: { userId }, select: { userId: true, disabledFeatures: true } });
+        if (msRow) {
+          sendEvent('progress', { message: STATUS.integration.microsoft, stage: 'microsoft' });
+          const ms = await import('./microsoft/microsoft-graph');
+          const off = new Set<string>(Array.isArray(msRow.disabledFeatures) ? msRow.disabledFeatures : []);
+          const fetches: Promise<string>[] = [];
+          if (intents.mail && !off.has('mail')) fetches.push(ms.searchMail(userId, { limit: 10 }, { quick: true }));
+          if (intents.calendar && !off.has('calendar')) fetches.push(ms.listEvents(userId, { daysAhead: 7, limit: 15 }, { quick: true }));
+          if (intents.teams && !off.has('teams')) fetches.push(ms.listChats(userId, { limit: 10 }, { quick: true }));
+          const results = await Promise.allSettled(fetches);
+          const parts = results
+            .filter((r): r is PromiseFulfilledResult<string> => r.status === 'fulfilled' && !!r.value)
+            .map((r) => r.value);
+          if (parts.length > 0) {
+            microsoftAdditionalContext =
+              `═══ MICROSOFT 365 DATA (fetched for this query) ═══\n` +
+              parts.join('\n\n') +
+              `\n(Read more with the outlook_* / teams_* / onedrive_* / sharepoint_* tools. Sends and posts need the user's explicit ask on this turn.)` +
+              `\n═══ END MICROSOFT 365 DATA ═══`;
+          }
+          logger.info(`Microsoft 365 context injected for userId=${userId}: ${parts.length} data source(s)`);
+        }
+      }
+    } catch (msErr: any) {
+      logger.warn(`Microsoft 365 context injection failed (non-blocking): ${msErr?.message || msErr}`);
+    }
+  }
+
   // ── Xero Accounting context injection ─────────────────────────────────
   // Same pattern as Google: detect intent, check connection, pre-fetch data.
   // Graceful degradation: any failure returns empty context, never blocks.
@@ -627,7 +667,7 @@ CRITICAL RULES:
   }
 
   // Combine additional contexts (Google + GitHub + X + Slack + Asana + Xero + Plaid + iMessage + Apple Calendar)
-  const contextParts = [googleAdditionalContext, githubAdditionalContext, xAdditionalContext, slackAdditionalContext, asanaAdditionalContext, xeroAdditionalContext, plaidAdditionalContext, imessageAdditionalContext, appleCalendarContext]
+  const contextParts = [googleAdditionalContext, microsoftAdditionalContext, githubAdditionalContext, xAdditionalContext, slackAdditionalContext, asanaAdditionalContext, xeroAdditionalContext, plaidAdditionalContext, imessageAdditionalContext, appleCalendarContext]
     .filter((c): c is string => !!c);
   const combinedAdditionalContext = contextParts.length > 0
     ? contextParts.join('\n\n')

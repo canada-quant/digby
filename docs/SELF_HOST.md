@@ -1458,6 +1458,14 @@ OAuth app created at the provider's console:
    that cannot be stored bounces back as "cannot store the token" naming the key.
 4. Run with `--profile mcp`.
 
+**Microsoft 365** (Outlook mail and calendar, Teams, OneDrive, SharePoint) is
+configured the same way but needs no MCP container or profile: register an app
+in Microsoft Entra ID with the callback `<SELFHOST_PUBLIC_URL>/api/crossmodel/microsoft/callback`,
+then set `MS_GRAPH_CLIENT_ID` (plus `MS_GRAPH_CLIENT_SECRET` and, for a
+single-tenant app, `MS_GRAPH_TENANT`). Its tokens are encrypted with
+`GOOGLE_TOKEN_ENCRYPTION_KEY`. Scopes, admin consent and per-feature switches:
+[MICROSOFT_365.md](MICROSOFT_365.md).
+
 **Slack user-token scopes** (set on your Slack app under *OAuth & Permissions →
 User Token Scopes* — Digby requests them via `user_scope` at connect time; the
 app config must not conflict with them):

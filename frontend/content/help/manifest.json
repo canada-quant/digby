@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T22:36:31.814Z",
+  "generatedAt": "2026-11-19T22:50:50.671Z",
   "docs": [
     {
       "slug": "self-host",
@@ -913,6 +913,71 @@
           "depth": 2,
           "text": "Health Check",
           "id": "health-check"
+        }
+      ]
+    },
+    {
+      "slug": "microsoft-365",
+      "title": "Microsoft 365 (Outlook, Teams, OneDrive, SharePoint)",
+      "description": "Connect Outlook mail and calendar, Teams, OneDrive and SharePoint: the Entra ID app registration, redirect URI, least-privilege scopes per feature, admin consent, per-feature toggles, approval rules and the sovereign-profile note.",
+      "category": "Platform & Integrations",
+      "source": "docs/MICROSOFT_365.md",
+      "filename": "microsoft-365.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Set it up (administrator)",
+          "id": "set-it-up-administrator"
+        },
+        {
+          "depth": 3,
+          "text": "1. Register an app in Microsoft Entra ID",
+          "id": "1-register-an-app-in-microsoft-entra-id"
+        },
+        {
+          "depth": 3,
+          "text": "2. Add the Microsoft Graph permissions",
+          "id": "2-add-the-microsoft-graph-permissions"
+        },
+        {
+          "depth": 3,
+          "text": "3. Admin consent",
+          "id": "3-admin-consent"
+        },
+        {
+          "depth": 3,
+          "text": "4. Configure Digby",
+          "id": "4-configure-digby"
+        },
+        {
+          "depth": 2,
+          "text": "Connect (users)",
+          "id": "connect-users"
+        },
+        {
+          "depth": 2,
+          "text": "What Digby will and will not do",
+          "id": "what-digby-will-and-will-not-do"
+        },
+        {
+          "depth": 2,
+          "text": "Security notes",
+          "id": "security-notes"
+        },
+        {
+          "depth": 2,
+          "text": "Sovereign and air-gapped instances",
+          "id": "sovereign-and-air-gapped-instances"
+        },
+        {
+          "depth": 2,
+          "text": "Troubleshooting",
+          "id": "troubleshooting"
+        },
+        {
+          "depth": 2,
+          "text": "Limits in this version",
+          "id": "limits-in-this-version"
         }
       ]
     },

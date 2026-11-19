@@ -63,6 +63,7 @@ async function googleReadPrecheck(userId: string, args: any): Promise<string | n
 // tests can import them without the env-dependent wrapper chain. Re-exported here
 // for existing consumers (agent.ts, tests).
 import { INTEGRATION_TOOL_SCHEMA, INTEGRATION_TOOL_NAMES, isIntegrationTool, GOOGLE_WRITE_TOOL_NAMES, googleWriteToolsDisabled, CONNECTOR_WRITE_TOOL_NAMES, HUMAN_TURN_CONNECTOR_WRITES, connectorWriteToolsDisabled, githubFileReadToolDisabled, githubFileNotFoundNote } from './integration-tool-schema';
+import { MICROSOFT_TOOL_NAMES, MICROSOFT_WRITE_TOOL_NAMES, HUMAN_TURN_MICROSOFT_WRITES, microsoftGraphToolsEnabled } from './integration-tool-schema';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 export { INTEGRATION_TOOL_SCHEMA, INTEGRATION_TOOL_NAMES, isIntegrationTool, GOOGLE_WRITE_TOOL_NAMES };
 
@@ -180,6 +181,29 @@ export async function executeIntegrationTool(userId: string, name: string, args:
       }
     } catch (e: any) {
       return note(false, `${name} failed: ${String(e?.message ?? e).slice(0, 200)}`, { reason: 'error' });
+    }
+  }
+  // ── Microsoft 365 tools (AGT-3) ──
+  // Loaded lazily: the Graph client + token store are only paid for by a run
+  // that calls one. Sends/posts refuse on a machine run BEFORE any lookup (the
+  // gmail_send_email rule); the SUP-1 approval rules ran upstream in agent.ts.
+  if (MICROSOFT_TOOL_NAMES.includes(name)) {
+    if (!microsoftGraphToolsEnabled()) return JSON.stringify({ ok: false, tool: name, reason: 'not_configured', message: 'Microsoft 365 is not set up on this Digby instance (an admin sets MS_GRAPH_CLIENT_ID).' });
+    const isWrite = MICROSOFT_WRITE_TOOL_NAMES.includes(name);
+    if (isWrite && HUMAN_TURN_MICROSOFT_WRITES.has(name) && !ctx.userTurnAt) {
+      const what = name.startsWith('teams_') ? 'post or send a Teams message' : 'send email';
+      const instead = name.startsWith('teams_') ? 'put the draft text in your answer' : 'save it with outlook_create_draft instead';
+      return JSON.stringify({ ok: false, tool: name, reason: 'machine_run', message: `NOT SENT: a machine-triggered run may not ${what} on the user's behalf. It needs a human-attended turn where the user asked for it — ${instead} and say so.` }, null, 1);
+    }
+    try {
+      const ms = await import('../microsoft/microsoft-graph');
+      if (!isWrite) return await ms.runMicrosoftRead(userId, name, args);
+      const r = await ms.runMicrosoftWrite(userId, name, args);
+      return JSON.stringify({ ok: r.ok, tool: name, ...(r.account ? { account: r.account } : {}), ...(r.reason ? { reason: r.reason } : {}), ids: r.ids ?? {}, message: r.text }, null, 1);
+    } catch (e: any) {
+      return isWrite
+        ? JSON.stringify({ ok: false, tool: name, reason: 'error', ids: {}, message: `${name} failed: ${String(e?.message ?? e).slice(0, 200)}` }, null, 1)
+        : `${name} failed: ${String(e?.message ?? e).slice(0, 200)}`;
     }
   }
   // ── Google WRITE tools (2026-09-23) ──

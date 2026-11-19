@@ -466,6 +466,22 @@ export async function buildIntegrationStatusBlock(userId: string | null): Promis
     } else {
       lines.push(notConnected('google', 'Google Workspace'));
     }
+    // AGT-3 Microsoft 365: listed only where the instance offers it (MS_GRAPH_CLIENT_ID)
+    // or the user already holds a connection — an unconfigured instance must not
+    // send anyone to a Connect button that cannot work.
+    try {
+      const msConfigured = !!String(process.env.MS_GRAPH_CLIENT_ID ?? '').trim();
+      const msRow = msConfigured
+        ? await (prisma as any).microsoftOAuthToken.findUnique({ where: { userId }, select: { email: true, disabledFeatures: true, scopes: true } }).catch(() => null)
+        : null;
+      if (msRow) {
+        const { microsoftFeatureView } = await import('../microsoft/microsoft-scopes');
+        const on = microsoftFeatureView(msRow.scopes ?? [], msRow.disabledFeatures ?? []).filter((f) => f.enabled).map((f) => f.label);
+        lines.push(`• Microsoft 365: ✅ CONNECTED${msRow.email ? ` — ${msRow.email}` : ''} — ${on.length ? on.join(', ') : 'no feature switched on (the user turns them on in Account → Integrations → Microsoft 365)'}`);
+      } else if (msConfigured) {
+        lines.push('• Microsoft 365: ❌ Not connected — connect in Account → Integrations (Outlook mail and calendar, Teams, OneDrive, SharePoint)');
+      }
+    } catch { /* the Microsoft line is optional — never fail the block */ }
     if (githubRow) {
       const ghUser = githubRow.username ? ` — @${githubRow.username}` : '';
       // The classic-OAuth flow requests scope=repo; a token WITHOUT 'repo' (e.g. when the

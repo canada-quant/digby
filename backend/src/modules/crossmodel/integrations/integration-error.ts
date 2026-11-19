@@ -57,6 +57,9 @@ export const INTEGRATION_SERVICES = {
   github: { name: 'GitHub', reconnectPath: 'Account → Integrations → GitHub → reconnect (or replace the Personal Access Token)', connector: 'github-mcp', noTokenReason: 'the stored token could not be read' },
   google: { name: 'Google', reconnectPath: 'Account → Integrations → Google → reconnect that account (or "Update permissions")', connector: 'google-mcp', noTokenReason: 'refresh failed' },
   plaid:  { name: 'Plaid',  reconnectPath: 'Account → Integrations → Plaid Banking → link the bank again', noTokenReason: 'the stored token could not be read' },
+  // AGT-3: Microsoft Graph is called DIRECTLY (no connector container), so an
+  // HTTP status here is Graph's own — kindFromHttpStatus applies as for Xero.
+  microsoft: { name: 'Microsoft 365', reconnectPath: 'Account → Integrations → Microsoft 365 → reconnect (or turn the feature back on there)', noTokenReason: 'refresh failed' },
   // Discord has NO per-user OAuth — one shared bot token lives in the
   // discord-mcp container's env, so a rejected credential is always admin-side
   // and the reconnect line must not point the user at Account → Integrations.

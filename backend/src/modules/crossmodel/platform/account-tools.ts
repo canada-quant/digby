@@ -670,6 +670,13 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
           } catch { /* this device's verdict degraded alone */ }
         }));
       } catch { /* no device verdicts — the map falls back below */ }
+      // AGT-3 Microsoft 365 — read only where the instance offers it (degraded alone, like every field).
+      const msRow = String(process.env.MS_GRAPH_CLIENT_ID ?? '').trim()
+        ? await Promise.resolve().then(() => p.microsoftOAuthToken.findUnique({ where: { userId }, select: { email: true, scopes: true, disabledFeatures: true } })).catch(nul)
+        : null;
+      const msFeatures = msRow
+        ? (await import('../microsoft/microsoft-scopes')).microsoftFeatureView(msRow.scopes ?? [], msRow.disabledFeatures ?? []).filter((f) => f.enabled).map((f) => f.id)
+        : [];
       const overview = {
         integrations: {
           google: { connected: !!googleRow, accounts: googleRow ? Math.max(1, googleCount) : 0, label: googleRow?.label ?? googleRow?.email ?? null },
@@ -679,6 +686,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
           plaid: { connected: !!plaidRow, institutionName: plaidRow?.institutionName ?? null },
           slack: { connected: !!slackRow, teamName: slackRow?.teamName ?? null },
           asana: { connected: !!asanaRow, asanaName: asanaRow?.asanaName ?? null },
+          ...(String(process.env.MS_GRAPH_CLIENT_ID ?? '').trim() ? { microsoft: { connected: !!msRow, email: msRow?.email ?? null, features: msFeatures } } : {}),
         },
         telegram: {
           configuredOnInstance: !!(tgSvc && tgSvc.isConfigured() && tgSvc.getBotUsername()),
