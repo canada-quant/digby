@@ -109,7 +109,11 @@ import {
   ToolCache,
   GeneratedFileOwnerError,
   GENERATED_FILE_OWNER_MSG,
+  toolErrorText,
 } from './tool-executor';
+
+/** The owner refusal as the model sees it: unchanged sentence, structured header. */
+const OWNER_TEXT = toolErrorText({ code: 'not_found', retryable: false, message: GENERATED_FILE_OWNER_MSG });
 
 const SIGN_IN_MSG = 'Document tools need a signed-in account. Ask the user to sign in, then try again.';
 const OWNER = '83e4fbf9-e18c-42f1-9bf7-7a99caf9d9c4';
@@ -185,14 +189,14 @@ describe('e4d345a9 (1) — an unresolvable owner is refused BEFORE the insert', 
   it('create_document: owner has no users row → typed error, no insert attempted', async () => {
     mockPrisma.user.findUnique.mockResolvedValue(null);
     const out = await new ToolCache(STALE_OWNER).getOrExecute('create_document', { filename: 'notes.txt', content: 'hello' });
-    expect(out).toBe(GENERATED_FILE_OWNER_MSG);
+    expect(out).toBe(OWNER_TEXT);
     expect(mockPrisma.generatedFile.create).not.toHaveBeenCalled();
   });
 
   it('generate_image: owner has no users row → typed error, slots refunded, no insert', async () => {
     mockPrisma.user.findUnique.mockResolvedValue(null);
     const out = await new ToolCache(STALE_OWNER, GUEST_CHAT).getOrExecute('generate_image', { prompt: 'a quiet harbour at dawn' });
-    expect(out).toBe(GENERATED_FILE_OWNER_MSG);
+    expect(out).toBe(OWNER_TEXT);
     expect(mockPrisma.generatedFile.create).not.toHaveBeenCalled();
     // Consumed-before / refunded-on-failure invariant still holds.
     expect(mockRedis.decr).toHaveBeenCalled();
@@ -204,7 +208,7 @@ describe('e4d345a9 (2) — the residual FK race is translated, never surfaced ra
     mockPrisma.user.findUnique.mockResolvedValue({ id: OWNER }); // passes the probe
     mockPrisma.generatedFile.create.mockRejectedValue(prismaFkError());
     const out = await new ToolCache(OWNER).getOrExecute('create_document', { filename: 'a.txt', content: 'x' });
-    expect(out).toBe(GENERATED_FILE_OWNER_MSG);
+    expect(out).toBe(OWNER_TEXT);
   });
 
   it('the model-facing text tells the agent to STOP, not to correct its arguments', async () => {

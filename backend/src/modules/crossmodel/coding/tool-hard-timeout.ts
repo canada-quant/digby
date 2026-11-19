@@ -8,9 +8,21 @@
  * merely been waiting in line. Now, when the timer fires it re-arms for the queued milliseconds the tool reported
  * since the call began (`getQueuedMs` — agent.ts sums ToolContext.onShieldedWait(ms, { queued: true }); the
  * verify gate reports its waits AS THEY ACCRUE), so the tool gets its full 15 min of its own time. With nothing
- * reported the race is the old one exactly: same timeout, same abort text, and — as before — the tool is never
+ * reported the race is the old one exactly: same timeout, same timeout text, and — as before — the tool is never
  * cancelled (it keeps running in the background).
  */
+
+/**
+ * The text the model receives when the per-tool hard timeout wins the race.
+ *
+ * It must NOT say "aborted": the tool is never cancelled (see the header), so a
+ * mutating call can still land after the model was told it failed. The honest
+ * shape is "result discarded, may still be running — verify before re-running".
+ */
+export function toolHardTimeoutText(toolName: string, timeoutMs: number): string {
+  return `Tool "${toolName}" exceeded ${Math.round(timeoutMs / 1000)}s and its result was discarded; it may still be running, so a side effect could land later. Do not retry it blindly; verify before re-running.`;
+}
+
 export function raceToolHardTimeout<T>(
   work: Promise<T>,
   timeoutMs: number,
