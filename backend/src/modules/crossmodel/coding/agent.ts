@@ -984,6 +984,14 @@ export interface AgentRunResult {
    * provider-killed runs without changing agent_runs.status semantics.
    */
   modelErrored?: boolean;
+  /**
+   * Every tool name this run offered the model (internal names, union over all
+   * steps — ticket b7f4c2a9). The chat finalize judges a capability negation
+   * ("no image tool", "can't schedule") against THIS list: a claim that a tool
+   * was absent when the run offered it and never called it is false by
+   * construction, whatever the tool is. Absent on runs that offered nothing.
+   */
+  toolsOffered?: string[];
   /** The provider's HTTP status on the killing turn (429, 5xx, …), when known. */
   modelErrorStatus?: number;
   /** Which failure class exhausted its budget. */
@@ -3096,6 +3104,15 @@ async function agentLoop(
   // with no success in between — always a lock, never real work.
   const derailTripCounts = new Map<string, number>();
   const permaWithheld = new Set<string>();
+  // Every tool name this run ACTUALLY OFFERED the model (internal names, the
+  // union over all steps). Ticket b7f4c2a9: the chat finalize needs the run's
+  // real tool surface to judge a capability negation ("no X tool") — a claim
+  // about a tool that was offered and never called is false by construction,
+  // whatever the tool is. Deriving it here (rather than re-deriving the roster
+  // at the seam) keeps the answer honest across every filter that shapes the
+  // list: machine-triggered removal, the guest subset, the tool diet, the
+  // provider cap trim and progressive disclosure.
+  const runOfferedToolNames = new Set<string>();
   // Identical-call loop breaker escalation (autonomy loop #9, 2026-09-20): the
   // one-round withhold fired 23× on one kimi-k3 lane in 26 min (update_document)
   // and 20× on another in 47 min (update_feedback) — a decoder-locked model
@@ -4385,6 +4402,7 @@ async function agentLoop(
       }
       if (finishRun && !lastStep) finishRunLastTools = toolsForModel;
       const offeredNames = new Set<string>(toolsForModel.map((t) => t?.function?.name as string).filter(Boolean));
+      for (const n of offeredNames) runOfferedToolNames.add(n);
       // TRANSCRIPT REPAIR BELT (watch pass #4, 2026-09-08): a tool_calls turn
       // whose ids aren't contiguously answered 400s on EVERY model call until
       // healed — poisoned checkpoints from the inline-notice incident (and any
@@ -8450,6 +8468,10 @@ async function agentLoop(
     // both are telemetered + transcripted at fire time regardless.
     ...(helperSeatFallback || codingSeatFallback || leadSeatFallback ? { seatFallback: (helperSeatFallback ?? codingSeatFallback ?? leadSeatFallback)! } : {}),
     ...(toolsTrimmed ? { toolsTrimmed } : {}),
+    // Ticket b7f4c2a9: the real offered surface, for the chat finalize's
+    // capability-negation check (a negation about an offered-but-uncalled tool
+    // is false by construction). Only when something was offered.
+    ...(runOfferedToolNames.size ? { toolsOffered: [...runOfferedToolNames].sort() } : {}),
     ...(toolGroups ? { toolGroupsLoaded: toolGroups.loadedGroups() } : {}),
     ...(webCapState && input.webToolCaps ? { webToolCap: { ...webCapState, refusedTools: [...webCapState.refusedTools], mode: input.webToolCaps.mode } } : {}),
     // build 2026-10-08 F-1: the shadow finish_run record (the finalize seams write the agreement row from it).
