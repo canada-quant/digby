@@ -112,6 +112,7 @@ model User {
   chatFiles            ChatFile[]
   promptTemplates      PromptTemplate[] // CHAT-9 saved prompts (/commands) — Cascade: they go with the account
   userSkills           UserSkill[] // ENG-6 user-scope SKILL.md skills (Account → Skills) — Cascade: they go with the account
+  actionRules          ActionRule[] // SUP-1 the user's own approval rules (Account → Approvals) — Cascade: they go with the account
   // ── Fleet supervisor ──
   chatAutonomies       ChatAutonomy[]
   eventHooks           EventHook[]
@@ -1573,6 +1574,33 @@ model UserSkill {
   @@map("user_skills")
 }
 
+/// SUP-1 — the user's own APPROVAL RULES (Account → Approvals).
+///
+/// One row = one rule owned by one user:
+///   scope 'category' — match is an action category id (email_send, schedules, …)
+///   scope 'tool'     — match is one tool name (beats the category rule for that tool)
+///   scope 'custom'   — match is a plain-language condition ("show me drafts before sending")
+/// decision is 'allow' | 'ask' | 'handoff' ('custom' rules: 'ask' | 'handoff' only —
+/// a custom rule can only make Digby MORE careful). The resolver
+/// (action-rules/action-policy.ts) clamps every rule under the instance policy,
+/// the never-auto-approvable list, kid accounts, machine-triggered runs and the
+/// coding session's permission mode. Bounds live in the API, not CHECKs.
+model ActionRule {
+  id        String   @id @default(uuid())
+  userId    String
+  scope     String // 'tool' | 'category' | 'custom'
+  match     String // tool name | category id | plain-language condition
+  decision  String // 'allow' | 'ask' | 'handoff'
+  note      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, scope, match])
+  @@map("action_rules")
+}
+
 /// Per-user preferences — model set selection (Frontier vs Open Source), etc.
 model UserPreferences {
   userId    String   @id
@@ -2437,18 +2465,19 @@ model ChatAutonomy {
 /// rows self-clean by expiry; orphans after a chat/user delete are inert, and the
 /// two biggest models stay free of another back-relation.
 model PendingConfirmation {
-  id         String    @id // cf_<uuid>
-  chatId     String // the staging run's sessionId (== crossmodel_chats.id)
-  userId     String // owner the action executes as; REST confirm/cancel scope to this
-  tool       String
-  args       Json // STAGED registration-time args — a successful confirm executes THESE (WYSIWYG confirm; never re-call- or client-supplied args)
-  summary    String // one-line human description for the UI card
-  origin     String? // 'user' (a real user turn staged it) | 'machine' (schedule / hook / agent wake) | NULL legacy — cohesive chat, 2026-09-28
-  status     String    @default("pending") // pending | consumed | cancelled | expired | failed
-  result     Json? // execution outcome (REST confirm path) or the failure message
-  createdAt  DateTime  @default(now())
-  expiresAt  DateTime
-  resolvedAt DateTime?
+  id          String    @id // cf_<uuid>
+  chatId      String // the staging run's sessionId (== crossmodel_chats.id)
+  userId      String // owner the action executes as; REST confirm/cancel scope to this
+  tool        String
+  args        Json // STAGED registration-time args — a successful confirm executes THESE (WYSIWYG confirm; never re-call- or client-supplied args)
+  summary     String // one-line human description for the UI card
+  origin      String? // 'user' (a real user turn staged it) | 'machine' (schedule / hook / agent wake) | NULL legacy — cohesive chat, 2026-09-28
+  triggeredBy String? // SUP-1: the rule that made this card ask (a user rule, a custom rule, the admin policy or the content check) — NULL = the built-in confirmation
+  status      String    @default("pending") // pending | consumed | cancelled | expired | failed
+  result      Json? // execution outcome (REST confirm path) or the failure message
+  createdAt   DateTime  @default(now())
+  expiresAt   DateTime
+  resolvedAt  DateTime?
 
   @@index([userId, status])
   @@index([chatId, status])

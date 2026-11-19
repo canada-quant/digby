@@ -17,6 +17,9 @@
   ],
   "tags": [
     {
+      "name": "action-rules"
+    },
+    {
       "name": "ai-chat"
     },
     {
@@ -10055,6 +10058,155 @@
         "summary": "Delete a skill",
         "tags": [
           "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/action-rules": {
+      "get": {
+        "summary": "List the caller's approval rules and every action category (built-in behaviour, options, admin floor)",
+        "tags": [
+          "action-rules"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "post": {
+        "summary": "Add an approval rule (category / tool decision, or a plain-language custom rule); 409 on a duplicate, 400 at the 100-rule cap",
+        "tags": [
+          "action-rules"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/action-rules/{id}": {
+      "get": {
+        "summary": "Get one of the caller's approval rules",
+        "tags": [
+          "action-rules"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Change a rule's decision or note (and a custom rule's text)",
+        "tags": [
+          "action-rules"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Delete an approval rule (that action goes back to the built-in behaviour)",
+        "tags": [
+          "action-rules"
         ],
         "security": [
           {

@@ -536,6 +536,22 @@ only). The user-wide `list_schedules` /
 per-session `schedule_self` is the coding-side counterpart; `schedule_message`'s
 `chatId` is optional since 2026-09-08 and defaults to the current chat).
 
+**User approval rules** (SUP-1, `action-rules/`; user guide:
+[APPROVALS.md](APPROVALS.md)). Every consequential call above, every connector
+write below, every user-MCP write and the ask-only destructive tools pass the
+person's rules (Account → Approvals) at their dispatch seam:
+`action-rules/action-gate.ts` resolves today's decision (`builtin`) against the
+person's per-category / per-tool rule, their plain-language custom rules
+(deterministic matcher, then the Utility seat as judge; fail-closed, never on
+a ghost chat), the admin's `action_rules_policy` floors and — before a public
+post — the content check (`content-check.ts`: the shared secret scanner + a
+PII set + a fail-open review call). Allow lowers a card only on a fresh human
+turn in chat / Auto mode and never for payments, deletes, public sharing or
+access/security (`NEVER_AUTO_APPROVABLE_CATEGORIES`); Ask stages a
+`pending_confirmations` row carrying `triggeredBy`; Hand off answers with the
+draft and a link and executes nothing. No rules → the built-in decision,
+byte-identical (`action-policy.test.ts`).
+
 **Connector tools** (`coding-integrations.ts`) give the agent the same
 integrations as chat Digby (GitHub / Google / Slack / Asana) — but as *callable
 tools* rather than chat's intent-injection. They wrap the existing per-user MCP

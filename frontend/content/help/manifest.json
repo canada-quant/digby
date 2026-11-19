@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T21:21:13.323Z",
+  "generatedAt": "2026-11-19T21:28:05.542Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1138,6 +1138,51 @@
           "depth": 2,
           "text": "Hands-free voice",
           "id": "hands-free-voice"
+        }
+      ]
+    },
+    {
+      "slug": "approvals",
+      "title": "Approvals: when Digby acts, asks, or hands it to you",
+      "description": "Choose when Digby acts for you, asks first, or hands the last step to you: per-action Allow / Ask / Hand off, rules in plain words, the content check before public posts, and what a rule can never loosen.",
+      "category": "Using Digby",
+      "source": "docs/APPROVALS.md",
+      "filename": "approvals.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "The three choices",
+          "id": "the-three-choices"
+        },
+        {
+          "depth": 2,
+          "text": "The categories",
+          "id": "the-categories"
+        },
+        {
+          "depth": 2,
+          "text": "What a rule can never do",
+          "id": "what-a-rule-can-never-do"
+        },
+        {
+          "depth": 2,
+          "text": "Your own rules",
+          "id": "your-own-rules"
+        },
+        {
+          "depth": 2,
+          "text": "The content check before public posts",
+          "id": "the-content-check-before-public-posts"
+        },
+        {
+          "depth": 2,
+          "text": "Confirm cards say why",
+          "id": "confirm-cards-say-why"
+        },
+        {
+          "depth": 2,
+          "text": "For developers",
+          "id": "for-developers"
         }
       ]
     },

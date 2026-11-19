@@ -34,6 +34,7 @@ import { relativeTime } from '@/lib/relative-time';
 import { copyTextToClipboard } from '@/lib/utils';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
 import { MarkdownContent } from '@/components/ui/custom/prompt/markdown-content';
+import { ConfirmRuleNote } from '../components/ConfirmRuleNote';
 
 const POLL_MS = 20_000;
 
@@ -544,6 +545,7 @@ export function InboxTab() {
                   <span className="text-[11px] text-muted-foreground/70 flex-shrink-0">{relativeTime(new Date(p.ts).toISOString())}</span>
                 </div>
                 <p className="text-sm">{p.question}</p>
+                <ConfirmRuleNote triggeredBy={p.triggeredBy} />
                 {p.stale ? (
                   <>
                     <p className="text-[11px] text-warn-ink/80">

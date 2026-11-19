@@ -163,6 +163,13 @@ jest.mock('./skills/user-skills.controller', () => {
   const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
   return { __esModule: true, listSkills: ok, createSkill: ok, importSkill: ok, getSkill: ok, updateSkill: ok, deleteSkill: ok };
 });
+// Approval rules (SUP-1): same shape — the real router, zod schemas and
+// rejectChild run; the handlers answer 200 (the service is covered by
+// action-rules/action-rules.routes.test.ts).
+jest.mock('./action-rules/action-rules.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return { __esModule: true, listRules: ok, createRule: ok, getRule: ok, updateRule: ok, deleteRule: ok };
+});
 
 // Push registration (M1): the REAL routes + middleware run (that's the
 // posture under test) but the DB-touching service layer is stubbed — same
@@ -242,6 +249,7 @@ import pluginRoutes from './plugins/plugins.routes';
 import { webhookAuthedRoutes } from './webhook.routes';
 import promptTemplateRoutes from './prompts/prompt-templates.routes';
 import userSkillRoutes from './skills/user-skills.routes';
+import actionRuleRoutes from './action-rules/action-rules.routes';
 import { pushRoutes } from './push/push.routes';
 import { reportsRoutes } from './reports/reports.routes';
 import { visitorAdminRoutes } from './visitors/visitor.routes';
@@ -269,6 +277,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel', generatedFilesRoutes); // list/delete + Bearer download — post-guard
   app.use('/api/crossmodel', promptTemplateRoutes); // CHAT-9 saved prompts — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', userSkillRoutes); // ENG-6 user skills — post-guard, per-route rejectChild (mirrors app.ts)
+  app.use('/api/crossmodel', actionRuleRoutes); // SUP-1 approval rules — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', canvasRoutes);
   app.use('/api/crossmodel', codingRoutes);
   app.use('/api/crossmodel', codingRolesRoutes); // ENG-8 admin worker roles — post-guard, rejectChild, admin-gated per handler (mirrors app.ts)
@@ -421,6 +430,36 @@ describe('app-level authenticate guard — authed posture preserved', () => {
 
   it('user skills (ENG-6): an adult token reaches every handler', async () => {
     for (const [method, path, body] of SKILL_ROUTES) {
+      expect((await promptFetch(method, path, body, 'good-token')).status).toBe(200);
+    }
+  });
+
+  // Approval rules (SUP-1): behind the single guard, adult-only.
+  const RULE_ID = '123e4567-e89b-12d3-a456-426614174002';
+  const ACTION_RULE_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/action-rules'],
+    ['POST', '/api/crossmodel/action-rules', { scope: 'category', match: 'email_send', decision: 'ask' }],
+    ['GET', `/api/crossmodel/action-rules/${RULE_ID}`],
+    ['PATCH', `/api/crossmodel/action-rules/${RULE_ID}`, { decision: 'handoff' }],
+    ['DELETE', `/api/crossmodel/action-rules/${RULE_ID}`],
+  ];
+
+  it('approval rules (SUP-1): 401 without a token on every route', async () => {
+    for (const [method, path, body] of ACTION_RULE_ROUTES) {
+      expect((await promptFetch(method, path, body)).status).toBe(401);
+    }
+  });
+
+  it('approval rules (SUP-1): a child token is 403d on every route (kids cannot change confirmations)', async () => {
+    for (const [method, path, body] of ACTION_RULE_ROUTES) {
+      const res = await promptFetch(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('approval rules (SUP-1): an adult token reaches every handler', async () => {
+    for (const [method, path, body] of ACTION_RULE_ROUTES) {
       expect((await promptFetch(method, path, body, 'good-token')).status).toBe(200);
     }
   });

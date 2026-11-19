@@ -21,9 +21,10 @@ import { CodingTab } from './CodingTab';
 import { AgentTokensTab } from './AgentTokensTab';
 import { PromptsTab } from './PromptsTab';
 import { SkillsTab } from './SkillsTab';
-import { MessageSquarePlus, Plug, Shield, Baby, Code2, KeyRound, SquareSlash, Puzzle } from 'lucide-react';
+import { ApprovalsTab } from './ApprovalsTab';
+import { MessageSquarePlus, Plug, Shield, Baby, Code2, KeyRound, SquareSlash, Puzzle, ShieldCheck } from 'lucide-react';
 
-type Tab = 'profile' | 'memory' | 'prompts' | 'skills' | 'appearance' | 'coding' | 'developer' | 'feedback' | 'integrations' | 'admin' | 'kids';
+type Tab = 'profile' | 'memory' | 'prompts' | 'skills' | 'approvals' | 'appearance' | 'coding' | 'developer' | 'feedback' | 'integrations' | 'admin' | 'kids';
 
 interface TabDef {
   id: Tab;
@@ -38,6 +39,8 @@ const TABS: TabDef[] = [
   { id: 'prompts',      label: 'Prompts',       icon: SquareSlash       },
   // ENG-6 — SKILL.md skills Digby loads on demand in chats and coding sessions (deep link: ?tab=skills).
   { id: 'skills',       label: 'Skills',        icon: Puzzle            },
+  // SUP-1 — when Digby acts, asks first, or hands an action to you (deep link: ?tab=approvals).
+  { id: 'approvals',    label: 'Approvals',     icon: ShieldCheck       },
   { id: 'appearance',   label: 'Appearance',    icon: Palette           },
   // The Advanced tab (the retired depth-picker's last home, one read-only line
   // since roster 2026-10-06 B-3) was REMOVED 2026-10-27 — ticket c99b404a:
@@ -146,6 +149,7 @@ export default function AccountPage() {
         {activeTab === 'memory'       && <MemoryTab />}
         {activeTab === 'prompts'      && <PromptsTab />}
         {activeTab === 'skills'       && <SkillsTab />}
+        {activeTab === 'approvals'    && <ApprovalsTab />}
         {activeTab === 'coding'       && <CodingTab isAdmin={isAdmin} />}
         {activeTab === 'developer'    && <AgentTokensTab />}
         {activeTab === 'feedback'     && <FeedbackTab />}

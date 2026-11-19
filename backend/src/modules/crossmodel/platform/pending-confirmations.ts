@@ -93,6 +93,9 @@ export async function registerPendingConfirmation(input: {
    *  staged card always renders and needs its click; requested work on a
    *  human turn is never staged in the first place. Omitted ⇒ NULL (legacy). */
   origin?: 'user' | 'machine';
+  /** SUP-1: the rule that made this card ask (shown on the card). Omitted ⇒
+   *  NULL = the built-in confirmation (every pre-SUP-1 staging path). */
+  triggeredBy?: string;
 }): Promise<{ confirmationId: string; summary: string; expiresInMinutes: number; expiresAt: number }> {
   const confirmationId = `cf_${randomUUID()}`;
   const expiresAt = new Date(Date.now() + CONFIRMATION_TTL_MS);
@@ -116,6 +119,7 @@ export async function registerPendingConfirmation(input: {
       summary: input.summary,
       expiresAt,
       ...(input.origin ? { origin: input.origin } : {}),
+      ...(input.triggeredBy ? { triggeredBy: input.triggeredBy.slice(0, 500) } : {}),
     },
   });
   // AGT-1 browser push: a staged action now waits on the owner's Confirm.

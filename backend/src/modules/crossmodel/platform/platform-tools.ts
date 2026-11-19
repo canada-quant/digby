@@ -133,6 +133,8 @@ import { FLEET_OPS_TOOL_SCHEMA, executeFleetOpsTool, isFleetOpsTool } from './fl
 import { SELF_SERVICE_TOOL_SCHEMA, executeSelfServiceTool, isSelfServiceTool } from './self-service-tools';
 import { platformModeWithAutoEnum } from './platform.validation';
 import { registerPendingConfirmation, consumePendingConfirmation, CONFIRMATION_TTL_MS } from './pending-confirmations';
+// SUP-1: the user's approval rules around the confirmation gate (leaf-light; the prisma service is dynamic inside).
+import { evaluateActionRules, stageRuleConfirmation, consumeRuleConfirmation, buildHandoffEnvelope, summarizeRuleGovernedCall, RULE_GOVERNED_DIRECT_PLATFORM_TOOLS, type RuleEvaluation } from '../action-rules/action-gate';
 // Account tools (2026-09-08): as import-light as this module — type-only +
 // platform.service (already static here) + the names leaf; every heavy dep is a
 // dynamic import inside its handlers. Safe to import statically.
@@ -3053,6 +3055,11 @@ async function gateConsequentialPlatformTool(
   ctx: ToolContext,
   name: string,
   args: any,
+  /** SUP-1: userAllow = the person's Allow rule applies to this call (the
+   *  resolver already checked it: a real human turn, Auto / chat mode, not a
+   *  never-auto-approvable category, no admin floor); triggeredBy = the rule
+   *  that makes this call ask, stamped on a card this gate stages. */
+  rules: { userAllow?: boolean; triggeredBy?: string } = {},
 ): Promise<{ denied: string | null; execArgs?: any; direct?: 'work_tool' }> {
   const confirmationId = typeof args?.confirmationId === 'string' ? args.confirmationId : '';
   // set_chat_instructions on THIS chat (T3b, 2026-09-24) is NOT consequential:
@@ -3541,8 +3548,25 @@ async function gateConsequentialPlatformTool(
         return { denied: null, execArgs: args, direct: 'work_tool' };
       }
     }
+    // SUP-1 — the person's ALLOW rule (Account → Approvals): placed after
+    // every staging-time rule above, exactly like the requested-work path, so
+    // the doomed-action refusals, the projectId stamp and the account-tool
+    // defaults all still apply and the args executed are the args a card
+    // would have shown. The same human-turn bounds as requested work bind it:
+    // a fresh human ask only (never a machine run or a Dig-deeper rung), a
+    // credential-spending tool only for a repo URL the person typed, and
+    // never a never-autonomous / explicit-grant-only tool (their categories
+    // are never-auto-approvable, so the resolver cannot even say allow). It
+    // executes through the direct path (MODEL-authored provenance, idempotent
+    // per ask).
+    if (rules.userAllow && !NEVER_AUTONOMOUS_TOOLS.has(name) && !EXPLICIT_GRANT_ONLY_TOOLS.has(name) && isFreshHumanAsk(ctx)
+      && (!CREDENTIAL_WORK_TOOLS.has(name) || repoUrlBoundToTurn(args, ctx.userTurnText))) {
+      void logPlatformTools('info', `platform-tools: ${name} executed under the person's Allow rule — no card (chat ${ctx.sessionId}) args=${redactedArgsForLog(name, args)}`);
+      return { denied: null, execArgs: args, direct: 'work_tool' };
+    }
     const reg = await registerPendingConfirmation({
       sessionId: ctx.sessionId, userId: ctx.userId, tool: name, args, summary,
+      ...(rules.triggeredBy ? { triggeredBy: rules.triggeredBy } : {}),
       // Cohesive chat (2026-09-28): who staged this card, for the pending
       // listing's informational `machine` flag. 'user' ONLY for a real human
       // turn — a user anchor AND not an executor-classified machine trigger
@@ -3577,6 +3601,7 @@ async function gateConsequentialPlatformTool(
         needsConfirmation: true,
         confirmationId: reg.confirmationId,
         summary: reg.summary,
+        ...(rules.triggeredBy ? { rule: rules.triggeredBy } : {}),
         expiresInMinutes: reg.expiresInMinutes,
         expiresAt: reg.expiresAt,
         ...(targetState ? { currentState: targetState.currentState } : {}),
@@ -3693,15 +3718,46 @@ export async function executePlatformTool(ctx: ToolContext, name: string, args: 
       return moot;
     }
   }
+  // SUP-1 — the person's approval rules (Account → Approvals). A confirmed
+  // re-call (confirmationId) is the person's own decision and skips them. No
+  // rules → `ruled.source === 'builtin'` and every branch below is today's.
+  const reCallId = typeof args?.confirmationId === 'string' ? args.confirmationId.trim() : '';
+  const ruleGoverned = CONSEQUENTIAL_PLATFORM_TOOLS.has(name) || RULE_GOVERNED_DIRECT_PLATFORM_TOOLS.has(name);
+  let ruled: RuleEvaluation | null = null;
+  if (ruleGoverned && !reCallId) {
+    ruled = await evaluateActionRules(ctx, name, args, CONSEQUENTIAL_PLATFORM_TOOLS.has(name) ? 'ask' : 'allow');
+    // Hand-off: Digby prepares it, the person does the final step — nothing executes, nothing is staged.
+    if (ruled.decision === 'handoff') return buildHandoffEnvelope(name, args, ruled);
+  }
+  const ruleAsks = !!ruled && ruled.decision === 'ask' && ruled.source !== 'builtin';
   let workToolDirect = false;
   if (CONSEQUENTIAL_PLATFORM_TOOLS.has(name)) {
-    const gate = await gateConsequentialPlatformTool(ctx, name, args);
+    const gate = await gateConsequentialPlatformTool(ctx, name, args, {
+      userAllow: !!ruled && ruled.decision === 'allow' && ruled.source === 'user_rule',
+      ...(ruleAsks && ruled?.triggeredBy ? { triggeredBy: ruled.triggeredBy } : {}),
+    });
     if (gate.denied !== null) return gate.denied;
+    // A rule says ask, but the built-in gate waived the card (an autonomy
+    // grant, Auto-mode coding, requested work on a human turn …): the rule
+    // wins — stage the card with the args the gate would have executed.
+    if (ruleAsks && !reCallId) {
+      return stageRuleConfirmation(ctx, name, gate.execArgs, summarizeConsequentialCall(name, gate.execArgs), ruled!.triggeredBy);
+    }
     // WYSIWYG confirm: a confirmed call executes the STAGED registration-time
     // args the user saw summarized — never the re-call's own args (the
     // confirm-then-swap channel does not exist).
     args = gate.execArgs;
     workToolDirect = gate.direct === 'work_tool';
+  } else if (RULE_GOVERNED_DIRECT_PLATFORM_TOOLS.has(name)) {
+    // Built-in: executes directly (send_email_as_digby). A rule-staged card's
+    // confirmed re-call executes the STAGED args; a rule that asks stages one.
+    if (reCallId) {
+      const c = await consumeRuleConfirmation(ctx, name, reCallId);
+      if (!c.ok) return JSON.stringify({ ok: false, tool: name, reason: 'confirmation_refused', message: c.message });
+      args = c.args;
+    } else if (ruled && ruled.decision === 'ask') {
+      return stageRuleConfirmation(ctx, name, args, summarizeRuleGovernedCall(name, args), ruled.triggeredBy);
+    }
   }
   if (!workToolDirect) return executeConfirmedPlatformTool(ctx, name, args);
   return executeWorkToolDirect(ctx, name, args);
