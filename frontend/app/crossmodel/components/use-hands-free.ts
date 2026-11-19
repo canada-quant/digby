@@ -324,6 +324,9 @@ function parkHandsFree(key: string, session: HandsFreeSession, transcripts: read
   session.sink = {
     snap: (_next, notice) => { if (notice) p.notices.push(notice); },
     transcript: (text) => { p.transcripts.push(text); },
+    // Parked for the chat it was handed to: a transcription that finishes in
+    // between is scoped to THAT chat (its ghost posture applies server-side).
+    chatId: () => key,
   };
   parked = p;
 }
