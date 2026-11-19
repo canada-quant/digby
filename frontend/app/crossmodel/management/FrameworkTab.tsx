@@ -31,7 +31,7 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { toast } from 'sonner';
 import { Bot, CircleDot, ExternalLink, FileCode2, GitBranch, RefreshCw, Target } from 'lucide-react';
-import { projectsApi, type Project, type ProjectSessionRow } from '@/lib/api/crossmodel';
+import { projectsApi, deployApi, type DeployStatus, type Project, type ProjectSessionRow } from '@/lib/api/crossmodel';
 import { fleetApi, type FleetDigest, type FleetGoalEta } from '@/lib/api/fleet';
 import { fleetApi as platformFleetApi, type FleetGoal } from '@/lib/api/platform';
 
@@ -261,9 +261,10 @@ interface SurfaceProps {
   onOpenChat: (chatId: string) => void;
   onRetry: () => void;
   onSyncWorkspace: () => void;
+  onProvisionWorkspace: () => void;
 }
 
-export function FrameworkSurface({ snapshot, loading, error, onOpenChat, onRetry, onSyncWorkspace }: SurfaceProps) {
+export function FrameworkSurface({ snapshot, loading, error, onOpenChat, onRetry, onSyncWorkspace, onProvisionWorkspace }: SurfaceProps) {
   if (loading) {
     return (
       <div className="flex items-center justify-center py-16 text-muted-foreground" aria-busy="true">
@@ -331,7 +332,14 @@ export function FrameworkSurface({ snapshot, loading, error, onOpenChat, onRetry
                 {workspace.defaultBranch ? <code className="rounded bg-muted px-1">{workspace.defaultBranch}</code> : null}
               </span>
             )}
-            {workspace && !workspace.provisioned && <span className="text-amber-600 dark:text-amber-400">workspace not provisioned</span>}
+            {workspace && !workspace.provisioned && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="text-amber-600 dark:text-amber-400">workspace not provisioned</span>
+                <Button variant="outline" size="sm" className="h-7" onClick={onProvisionWorkspace}>
+                  <RefreshCw className="mr-1.5 size-3.5" /> Provision workspace
+                </Button>
+              </span>
+            )}
             <span className="inline-flex items-center gap-1">
               <FileCode2 className="size-3.5" />
               <a href={BACKLOG.url} target="_blank" rel="noreferrer" className="underline decoration-dotted underline-offset-2 hover:text-foreground">
@@ -473,6 +481,94 @@ export function FrameworkSurface({ snapshot, loading, error, onOpenChat, onRetry
   );
 }
 
+function DeployCard() {
+  const [state, setState] = useState<{ enabled: boolean; pending: boolean; status: DeployStatus | null } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setState(await deployApi.status());
+    } catch {
+      /* read-only card when the endpoint is unavailable */
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (!state?.pending && !busy) return;
+    const timer = setInterval(() => void load(), 5000);
+    return () => clearInterval(timer);
+  }, [state?.pending, busy, load]);
+
+  const deploy = useCallback(async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      // No tag in the request: the host keeps the operator's .env
+      // DIGBY_IMAGE_TAG pin (a one-click deploy never un-pins to latest).
+      await deployApi.deployNow({ mode: 'pull' });
+      setMessage('Deploy queued — pulling the pinned release and recreating the stack. This page may disconnect briefly.');
+      await load();
+    } catch (e: any) {
+      setMessage(e?.response?.data?.error || 'Deploy request failed');
+    } finally {
+      setBusy(false);
+      setConfirming(false);
+    }
+  }, [load]);
+
+  const st = state?.status;
+  const deploying = busy || !!state?.pending;
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <RefreshCw className="size-4 text-brand" /> Deployment
+          <Badge variant="outline" className="text-[11px] font-normal">{state?.enabled ? 'enabled' : 'read-only'}</Badge>
+          {deploying ? <Badge variant="outline" className="text-[11px]">deploying…</Badge> : null}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-xs text-muted-foreground">
+          Pulls the published release of Digby from the registry your <code className="rounded bg-muted px-1">.env</code> pins (default <code className="rounded bg-muted px-1">canada-quant/digby</code>; a fork install pulls its own) at the release your <code className="rounded bg-muted px-1">.env</code> pins (or <code className="rounded bg-muted px-1">latest</code> if unpinned) and recreates this stack.
+          Your data, <code className="rounded bg-muted px-1">.env</code>, release pin and branding are untouched. Expect ~30–90 s of downtime.
+          A deploy is only reported successful after the stack comes back <strong>healthy</strong>; a failed deploy is reported with its log.
+          Fork-only changes that are not merged and released upstream are <strong>not</strong> included.
+        </p>
+        <p className="text-xs text-muted-foreground">
+          {st
+            ? `Last deploy: ${new Date(st.at).toLocaleString()} — ${st.result}${st.reason ? `: ${st.reason}` : ''} (tag ${st.tag}${st.revision ? `, revision ${st.revision.slice(0, 8)}` : ''})`
+            : 'No deploy recorded yet.'}
+          {state?.pending ? ' A deploy request is queued and will start shortly.' : ''}
+        </p>
+        {message ? <p className="text-xs text-foreground">{message}</p> : null}
+        {!state?.enabled ? (
+          <Button size="sm" variant="outline" disabled>Deploy disabled (set DEPLOY_ENABLED=1)</Button>
+        ) : confirming ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs">Pull the pinned release and restart the stack now?</span>
+            <Button size="sm" onClick={() => void deploy()} disabled={busy}>Yes, deploy</Button>
+            <Button size="sm" variant="outline" onClick={() => setConfirming(false)} disabled={busy}>Cancel</Button>
+          </div>
+        ) : (
+          <Button size="sm" onClick={() => setConfirming(true)} disabled={deploying}>
+            <RefreshCw className="mr-1.5 size-3.5" /> Deploy now
+          </Button>
+        )}
+        {st?.logTail ? (
+          <details>
+            <summary className="cursor-pointer text-xs text-muted-foreground">Last deploy log</summary>
+            <pre className="mt-2 max-h-48 overflow-auto rounded bg-muted p-2 text-[11px]">{st.logTail}</pre>
+          </details>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function FrameworkTab() {
   const router = useRouter();
   const [snap, setSnap] = useState<FrameworkSnapshot | null>(null);
@@ -539,6 +635,21 @@ export function FrameworkTab() {
     router.push(`/crossmodel?chatId=${encodeURIComponent(chatId)}`);
   }, [router]);
 
+  const provisionWorkspace = useCallback(async () => {
+    if (!snap?.project || !snap.workspace) return;
+    try {
+      await projectsApi.configureWorkspace(snap.project.id, {
+        repoUrl: snap.workspace.repoUrl ?? undefined,
+        provider: (snap.workspace.provider as 'github' | 'git' | 'local' | null) ?? undefined,
+        defaultBranch: snap.workspace.defaultBranch || undefined,
+      });
+      toast.success('Workspace provisioned');
+      void load();
+    } catch (e: any) {
+      toast.error(e?.response?.data?.error || 'Workspace provisioning failed');
+    }
+  }, [snap?.project, snap?.workspace, load]);
+
   const syncWorkspace = useCallback(async () => {
     if (!snap?.project) return;
     try {
@@ -551,13 +662,17 @@ export function FrameworkTab() {
   }, [snap?.project, load]);
 
   return (
-    <FrameworkSurface
-      snapshot={snap}
-      loading={loading}
-      error={error}
-      onOpenChat={openChat}
-      onRetry={() => void load()}
-      onSyncWorkspace={() => void syncWorkspace()}
-    />
+    <div className="space-y-4">
+      <DeployCard />
+      <FrameworkSurface
+        snapshot={snap}
+        loading={loading}
+        error={error}
+        onOpenChat={openChat}
+        onRetry={() => void load()}
+        onSyncWorkspace={() => void syncWorkspace()}
+        onProvisionWorkspace={() => void provisionWorkspace()}
+      />
+    </div>
   );
 }

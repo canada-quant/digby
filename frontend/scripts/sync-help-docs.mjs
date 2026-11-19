@@ -32,6 +32,30 @@ const ALLOWLIST = [
     category: 'Self-hosting & Digby Edge',
     description: 'Run the full Digby stack on your own machine or server with Docker Compose.',
   },
+  // Self-Hosted release audit L5 (todo 3c01f38c): the per-role required vs
+  // optional matrix. Allowlisted because docs/SELF_HOST.md and
+  // docs/DIGBY_MCP.md both cross-link to it — an un-allowlisted target renders
+  // as plain text in /help, so the operator sees a dead "see X" with no link.
+  // Every cell cites the code that proves it; unproven cells say UNPROVEN.
+  //
+  // NOTE: comments live OUTSIDE these object literals. frontend/lib/help-sync.test.ts
+  // parses this allowlist with /\{\s*source:\s*'…'/ — a comment between `{` and
+  // `source:` makes the entry invisible to it (the mirror then looks orphaned).
+  {
+    source: 'docs/SELFHOST_REQUIRED_VS_OPTIONAL.md',
+    slug: 'selfhost-required-vs-optional',
+    category: 'Self-hosting & Digby Edge',
+    description: 'What a Self-Hosted Digby needs: required vs optional, per role — every model seat, pgvector, Redis, object storage, Bright Data, Google OAuth and digby-mcp, verified from code.',
+  },
+  // L5: operator-owned Bright Data configuration, custody, redaction and the
+  // explicit non-fatal degradation path. Cross-linked from DIGBY_MCP.md and
+  // from the SELF_HOST.md web-search section.
+  {
+    source: 'docs/SELFHOST_BRIGHTDATA_OPERATOR_GUIDE.md',
+    slug: 'selfhost-brightdata',
+    category: 'Self-hosting & Digby Edge',
+    description: 'Configure Bright Data on your own Self-Hosted instance: your own account and key, encrypted custody, what redaction does and does not cover, and exactly how search degrades when unset.',
+  },
   {
     source: 'docs/DIGBY_EDGE_TESTING.md',
     slug: 'edge-testing',

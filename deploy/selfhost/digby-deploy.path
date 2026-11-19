@@ -1,0 +1,12 @@
+[Unit]
+Description=Watch for a Digby self-host deploy request
+
+# The watched path must match DIGBY_DIR in digby-deploy.service — override per
+# host with `systemctl edit digby-deploy.path` when the deployment directory
+# differs (see docs/SELF_HOST.md § deploy button).
+[Path]
+PathModified=/opt/digby/deploy-state/request.json
+Unit=digby-deploy.service
+
+[Install]
+WantedBy=multi-user.target

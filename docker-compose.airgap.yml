@@ -207,7 +207,7 @@ services:
       - REDIS_URL=redis://redis:6379
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env — openssl rand -hex 32}
       - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env — openssl rand -hex 32}
-      - JWT_EXPIRES_IN=7d
+      - JWT_EXPIRES_IN=15m
       - JWT_REFRESH_EXPIRES_IN=7d
       # Public URL of THIS instance (what browsers use). CORS allowlist.
       - SELFHOST_PUBLIC_URL=${SELFHOST_PUBLIC_URL:-http://localhost:8080}
@@ -237,6 +237,10 @@ services:
       - ZAI_API_KEY=${ZAI_API_KEY:-}
       - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
       - DASHSCOPE_UTILITY_MODEL=${DASHSCOPE_UTILITY_MODEL:-}
+      # The documented single-model-box escape hatch (selfhost.env.example):
+      # let the Double Checker run when it resolves to the lead's own model.
+      # Documented since 2026-10 but never forwarded, so it did nothing here.
+      - CHECKER_SAME_MODEL_GUARD_DISABLED=${CHECKER_SAME_MODEL_GUARD_DISABLED:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - HF_API_KEY=${HF_API_KEY:-}
       # Decision gate (Jev / TypeSafe) — 2026-09-29: not forwarded before, so a self-hosted
@@ -260,6 +264,15 @@ services:
       # MACHINE_HISTORY_TURNS wake/report pairs (default 6, clamped 2..24).
       - CHAT_CONTEXT_MODEL_SIZED_DISABLED=${CHAT_CONTEXT_MODEL_SIZED_DISABLED:-}
       - MACHINE_HISTORY_TURNS=${MACHINE_HISTORY_TURNS:-}
+      # Video generation (2026-11-16): the same knobs for the Video generator
+      # seat. Every video provider is ASYNC — a render takes minutes — so the
+      # custom-leg timeout and the probe budget are the two an operator
+      # actually tunes (a self-hosted Pika-H3-Flex-class backend needs a
+      # raised videoTimeoutMs on its endpoint entry, or this env).
+      - VIDEO_CUSTOM_TIMEOUT_MS=${VIDEO_CUSTOM_TIMEOUT_MS:-}
+      - VIDEO_PROBE_TIMEOUT_MS=${VIDEO_PROBE_TIMEOUT_MS:-}
+      - VIDEO_CHAT_HOURLY_CAP=${VIDEO_CHAT_HOURLY_CAP:-}
+      - VIDEO_USER_DAILY_CAP=${VIDEO_USER_DAILY_CAP:-}
       # Web search. Two options, both optional (search degrades gracefully):
       #  a) --profile mcp runs the local brightdata-mcp gateway → set
       #     MCP_DIGBY_URL=http://brightdata-mcp:8000/mcp + MCP_DIGBY_TOKEN
@@ -268,6 +281,9 @@ services:
       - MCP_DIGBY_URL=${MCP_DIGBY_URL:-}
       - BRIGHTDATA_API_TOKEN=${BRIGHTDATA_API_TOKEN:-}
       - BRIGHTDATA_WEB_UNLOCKER_ZONE=${BRIGHTDATA_WEB_UNLOCKER_ZONE:-web_unlocker1}
+      # 2026-11-15: dedicated SERP zone for search_engine (a `serp`-type zone;
+      # empty = search rides the unlocker zone, the legacy behavior)
+      - BRIGHTDATA_SERP_ZONE=${BRIGHTDATA_SERP_ZONE:-}
       # web_pipe's ordinary-HTML direct-fetch fallback (2026-11-05, ticket
       # 07258fa8). Forwarded so a self-hosted operator can actually turn it OFF
       # from .env with no deploy — the documented switch (see .env.example) was
@@ -340,7 +356,19 @@ services:
       - USER_MCP_ALLOW_HTTP=${USER_MCP_ALLOW_HTTP:-}
       # First admin: the account registered (or next signed in) with this email
       # becomes ADMIN on THIS instance — no psql needed (Account → Admin → Setup).
+      # Promotion is FAIL-CLOSED by default: with the email unset, nobody is
+      # auto-promoted (2026-11-11 security fix). FIRST_SIGNUP=1 is the explicit
+      # opt-in for the "first registrant becomes admin" convenience — this file is
+      # an allowlist with no `env_file:`, so without the line below that opt-in
+      # would reach no container and the documented escape hatch would be dead.
       - SELFHOST_ADMIN_EMAIL=${SELFHOST_ADMIN_EMAIL:-}
+      - SELFHOST_ADMIN_FIRST_SIGNUP=${SELFHOST_ADMIN_FIRST_SIGNUP:-}
+      # Self-host deployment button (2026-11-12): the backend writes an atomic
+      # request under /deploy-state; a host systemd path unit runs deploy.sh,
+      # which pulls the published release and recreates the stack. The backend
+      # never runs docker itself (the socket proxy is filtered).
+      - DEPLOY_ENABLED=${DEPLOY_ENABLED:-}
+      - DEPLOY_STATE_DIR=/deploy-state
       # Telegram needs a real TLS public URL, then ONE setWebhook call
       # (Account → Admin → Setup → Telegram prints it).
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
@@ -366,6 +394,7 @@ services:
       - digby_coding_workspaces:/app/coding-workspaces
       - digby_coding_session_env:/app/coding-session-env
       - digby_feedback_images:/app/feedback-images
+      - ./deploy-state:/deploy-state
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -404,7 +433,7 @@ services:
       - REDIS_URL=redis://redis:6379
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env — openssl rand -hex 32}
       - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env — openssl rand -hex 32}
-      - JWT_EXPIRES_IN=7d
+      - JWT_EXPIRES_IN=15m
       - JWT_REFRESH_EXPIRES_IN=7d
       - NODE_OPTIONS=--max-old-space-size=512
     depends_on:
@@ -468,7 +497,7 @@ services:
       - REDIS_URL=redis://redis:6379
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env — openssl rand -hex 32}
       - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env — openssl rand -hex 32}
-      - JWT_EXPIRES_IN=7d
+      - JWT_EXPIRES_IN=15m
       - JWT_REFRESH_EXPIRES_IN=7d
       - SELFHOST_PUBLIC_URL=${SELFHOST_PUBLIC_URL:-http://localhost:8080}
       - FRONTEND_URL=${SELFHOST_PUBLIC_URL:-http://localhost:8080}
@@ -489,6 +518,10 @@ services:
       - ZAI_API_KEY=${ZAI_API_KEY:-}
       - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
       - DASHSCOPE_UTILITY_MODEL=${DASHSCOPE_UTILITY_MODEL:-}
+      # The documented single-model-box escape hatch (selfhost.env.example):
+      # let the Double Checker run when it resolves to the lead's own model.
+      # Documented since 2026-10 but never forwarded, so it did nothing here.
+      - CHECKER_SAME_MODEL_GUARD_DISABLED=${CHECKER_SAME_MODEL_GUARD_DISABLED:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - HF_API_KEY=${HF_API_KEY:-}
       # Decision gate (Jev / TypeSafe) — 2026-09-29: not forwarded before, so a self-hosted
@@ -506,10 +539,18 @@ services:
       # budget and the machine history window are actually read.
       - CHAT_CONTEXT_MODEL_SIZED_DISABLED=${CHAT_CONTEXT_MODEL_SIZED_DISABLED:-}
       - MACHINE_HISTORY_TURNS=${MACHINE_HISTORY_TURNS:-}
+      # Video generation (2026-11-16): same four as the backend service above.
+      - VIDEO_CUSTOM_TIMEOUT_MS=${VIDEO_CUSTOM_TIMEOUT_MS:-}
+      - VIDEO_PROBE_TIMEOUT_MS=${VIDEO_PROBE_TIMEOUT_MS:-}
+      - VIDEO_CHAT_HOURLY_CAP=${VIDEO_CHAT_HOURLY_CAP:-}
+      - VIDEO_USER_DAILY_CAP=${VIDEO_USER_DAILY_CAP:-}
       - MCP_DIGBY_TOKEN=${MCP_DIGBY_TOKEN:-}
       - MCP_DIGBY_URL=${MCP_DIGBY_URL:-}
       - BRIGHTDATA_API_TOKEN=${BRIGHTDATA_API_TOKEN:-}
       - BRIGHTDATA_WEB_UNLOCKER_ZONE=${BRIGHTDATA_WEB_UNLOCKER_ZONE:-web_unlocker1}
+      # 2026-11-15: dedicated SERP zone for search_engine (a `serp`-type zone;
+      # empty = search rides the unlocker zone, the legacy behavior)
+      - BRIGHTDATA_SERP_ZONE=${BRIGHTDATA_SERP_ZONE:-}
       # web_pipe's ordinary-HTML direct-fetch fallback — same switch as the
       # backend service above. The WORKER runs the agent/coding turns where
       # web_pipe actually executes, so without it here the operator's .env
@@ -567,7 +608,19 @@ services:
       - USER_MCP_ALLOW_HTTP=${USER_MCP_ALLOW_HTTP:-}
       # First admin: the account registered (or next signed in) with this email
       # becomes ADMIN on THIS instance — no psql needed (Account → Admin → Setup).
+      # Promotion is FAIL-CLOSED by default: with the email unset, nobody is
+      # auto-promoted (2026-11-11 security fix). FIRST_SIGNUP=1 is the explicit
+      # opt-in for the "first registrant becomes admin" convenience — this file is
+      # an allowlist with no `env_file:`, so without the line below that opt-in
+      # would reach no container and the documented escape hatch would be dead.
       - SELFHOST_ADMIN_EMAIL=${SELFHOST_ADMIN_EMAIL:-}
+      - SELFHOST_ADMIN_FIRST_SIGNUP=${SELFHOST_ADMIN_FIRST_SIGNUP:-}
+      # Self-host deployment button (2026-11-12): the backend writes an atomic
+      # request under /deploy-state; a host systemd path unit runs deploy.sh,
+      # which pulls the published release and recreates the stack. The backend
+      # never runs docker itself (the socket proxy is filtered).
+      - DEPLOY_ENABLED=${DEPLOY_ENABLED:-}
+      - DEPLOY_STATE_DIR=/deploy-state
       # Telegram needs a real TLS public URL, then ONE setWebhook call
       # (Account → Admin → Setup → Telegram prints it).
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
@@ -583,6 +636,16 @@ services:
       - NODE_OPTIONS=--max-old-space-size=2560
       # 4 concurrent coding runs is a sane default for a home box; tune up/down.
       - CODING_WORKER_CONCURRENCY=${CODING_WORKER_CONCURRENCY:-4}
+      # Deploy/stop drain window (self-host fix 2026-11-10, corrected 2026-11-11):
+      # THREE ordered budgets, each strictly inside the next, so the soft yield
+      # can actually fire before the loop's hard exit:
+      #   soft yield 25m (1500000 ms) < hard bound 29m (1740000 ms) < docker grace 30m.
+      # Setting the hard bound EQUAL to the yield (the first cut of this fix shipped
+      # 1500000 for both) makes requestDrainYield unreachable — the draining worker
+      # then hard-interrupts instead of handing the run off. Keep the yield strictly
+      # below the bound, and the bound strictly below stop_grace_period.
+      - DRAIN_YIELD_AFTER_MS=${DRAIN_YIELD_AFTER_MS:-1500000}
+      - WORKER_DRAIN_MAX_MS=${WORKER_DRAIN_MAX_MS:-1740000}
       - CODING_WORKSPACE_ROOT=/app/coding-workspaces
       - CODING_CONTAINER_MODE=1
       - CODING_WORKSPACE_VOLUME=digby_coding_workspaces
@@ -596,6 +659,7 @@ services:
       - digby_coding_workspaces:/app/coding-workspaces
       - digby_coding_session_env:/app/coding-session-env
       - digby_feedback_images:/app/feedback-images
+      - ./deploy-state:/deploy-state
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -610,7 +674,7 @@ services:
       timeout: 5s
       retries: 10
       start_period: 45s
-    stop_grace_period: 45s
+    stop_grace_period: 30m
 
   frontend:
     # digest: ghcr.io/canada-quant/digby-frontend@sha256:cef6484886169198e380b61c4225c297b6e3eb5dd4070493b901d51a3c0c1f3a
@@ -622,9 +686,22 @@ services:
       - HOSTNAME=0.0.0.0
       - DIGBY_INSTANCE=selfhost
       - NEXT_PUBLIC_API_URL=${SELFHOST_PUBLIC_URL:-http://localhost:8080}/api
+      - SELFHOST_PUBLIC_URL=${SELFHOST_PUBLIC_URL:-http://localhost:8080}
+      - NEXT_PUBLIC_SITE_URL=${NEXT_PUBLIC_SITE_URL:-${SELFHOST_PUBLIC_URL:-}}
       # Server-side /api/[...path] catch-all proxy target (internal).
       - BACKEND_URL=http://backend:4000
       - NODE_OPTIONS=--max-old-space-size=640
+      # ── Operator identity at REQUEST time (L2/R2 review, defects D1/D2) ──
+      # /privacy and /terms are force-dynamic so a
+      # published/airgap install can correct them without a rebuild — but a
+      # dynamic route reads the RUNTIME env, and a build arg does NOT reach it.
+      # (/help is dynamic too but renders no contact address; /sitemap.xml
+      # reads neither key.) Without these two lines the operator name
+      # silently falls back to "Digby" and the configured contact address is
+      # dropped from those pages: the exact false
+      # claim this wave removes. Forwarded in BOTH places on purpose.
+      - DIGBY_BRAND_NAME=${DIGBY_BRAND_NAME:-}
+      - DIGBY_OPERATOR_CONTACT_EMAIL=${DIGBY_OPERATOR_CONTACT_EMAIL:-}
       # ── Branding, runtime half (docs/SELF_HOST.md § Branding) ──
       # ONLY the asset directory is read at request time: files dropped in it
       # are served live at /branding/asset/* and can be swapped WITHOUT a
@@ -812,6 +889,9 @@ services:
     environment:
       - DIGBY_API_URL=${DIGBY_API_URL:-http://backend:4000}
       - NODE_OPTIONS=--max-old-space-size=512
+      - MCP_RATE_LIMIT_MAX=${MCP_RATE_LIMIT_MAX:-}
+      - MCP_RATE_LIMIT_PEER_MAX=${MCP_RATE_LIMIT_PEER_MAX:-}
+      - MCP_RATE_LIMIT_WINDOW_MS=${MCP_RATE_LIMIT_WINDOW_MS:-}
     networks:
       - digby-network
     restart: unless-stopped
@@ -833,6 +913,9 @@ services:
     environment:
       - BRIGHTDATA_API_TOKEN=${BRIGHTDATA_API_TOKEN:-}
       - BRIGHTDATA_WEB_UNLOCKER_ZONE=${BRIGHTDATA_WEB_UNLOCKER_ZONE:-web_unlocker1}
+      # 2026-11-15: dedicated SERP zone for search_engine (a `serp`-type zone;
+      # empty = search rides the unlocker zone, the legacy behavior)
+      - BRIGHTDATA_SERP_ZONE=${BRIGHTDATA_SERP_ZONE:-}
       - BRIGHTDATA_BROWSER_ZONE=${BRIGHTDATA_BROWSER_ZONE:-scraping_browser1}
       - MCP_API_KEY=${MCP_DIGBY_TOKEN:-}
       - NODE_OPTIONS=--max-old-space-size=768

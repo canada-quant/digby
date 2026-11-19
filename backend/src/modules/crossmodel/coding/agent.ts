@@ -297,6 +297,10 @@ export const CHAT_ORCH_TOOLS = new Set(['search_engine', 'scrape_as_markdown', '
   // saved as a GeneratedFile). Hidden from machine-triggered runs below;
   // workers never get it (ROLE_TOOLS untouched) so a council never double-spends.
   'generate_image',
+  // Video generation (owner 2026-11-16): the Video generator seat as a tool —
+  // same posture as generate_image (sign-in gated, rate-slotted, saved as a
+  // GeneratedFile), and the same machine-run exclusion below.
+  'generate_video',
   ...INTEGRATION_TOOL_NAMES, ...CHAT_PROFILE_PLATFORM_TOOLS]);
 // fetch_image (e8ef6b04) is CHAT-ONLY — the inverse of VIEW_IMAGE_TOOL's
 // coding-only filter (tool-groups.ts): chat peers get no image parts, so the
@@ -896,7 +900,7 @@ export interface AgentRunInput {
 const TOOL_HARD_TIMEOUT_MS = 15 * 60 * 1000;
 
 export interface MessagePart {
-  type: 'text' | 'reasoning' | 'tool_call' | 'tool_result' | 'subagent' | 'image';
+  type: 'text' | 'reasoning' | 'tool_call' | 'tool_result' | 'subagent' | 'image' | 'video';
   /** ISO wall-clock time the part was pushed (transcript per-block hover timestamps). */
   ts?: string;
   /**
@@ -2039,7 +2043,7 @@ async function agentLoop(
   // schedules, feeds) never draw unprompted — spend is a human decision. A
   // human turn in the same chat still gets the tool (machineTriggered is set
   // from machineWake/messageOrigin at the chat-agent seam).
-  if (input.machineTriggered === true) tools = tools.filter(t => t.function.name !== 'generate_image');
+  if (input.machineTriggered === true) tools = tools.filter(t => t.function.name !== 'generate_image' && t.function.name !== 'generate_video');
   // view_image kill switch (2026-10-01): the schema leaves every list; the
   // executor refuses a by-name call too (view-image.ts).
   if (viewImageToolDisabled()) tools = tools.filter(t => t.function.name !== VIEW_IMAGE_TOOL);
@@ -6618,6 +6622,31 @@ async function agentLoop(
           emit('image', generatedFileId
             ? { mediaType: img.mediaType, data: img.data, name: img.name, source: img.source, url: inlineGeneratedPath(generatedFileId), fileId: generatedFileId, prompt: img.prompt }
             : { mediaType: img.mediaType, data: img.data, name: img.name, source: img.source, pageUrl: img.pageUrl, app: img.app, ...(img.runNonce ? { runNonce: img.runNonce } : {}), ...(img.frameSeq !== undefined ? { frameSeq: img.frameSeq } : {}), ...(img.isFinalFrame !== undefined ? { isFinalFrame: img.isFinalFrame } : {}) });
+        }
+
+        // Generated VIDEOS (generate_video, 2026-11-16): the same URL-only
+        // persistence as generated images — the clip's bytes live in
+        // generated_files, so the part keeps `url` + `fileId` (+ duration and
+        // size for the player's poster line), and the LIVE `video` event
+        // carries the bytes for an instant render. A distinct part type (not
+        // `image`) so the transcript renders a player, never an <img>.
+        const attachedVideos = typeof (toolCache as any).takeAttachedVideos === 'function' ? toolCache.takeAttachedVideos() : [];
+        for (const vid of attachedVideos) {
+          const fileId = typeof vid.fileId === 'string' && vid.fileId ? vid.fileId : null;
+          if (!fileId) continue;
+          const videoPart: MessagePart = {
+            type: 'video', mediaType: vid.mediaType, url: inlineGeneratedPath(fileId), name: vid.name,
+            source: vid.source, fileId, prompt: vid.prompt,
+            ...(vid.durationSec ? { durationSec: vid.durationSec } : {}),
+            ...(vid.width && vid.height ? { width: vid.width, height: vid.height } : {}),
+          };
+          parts.push(stampPart(videoPart));
+          emit('video', {
+            mediaType: vid.mediaType, data: vid.data, name: vid.name, source: vid.source,
+            url: inlineGeneratedPath(fileId), fileId, prompt: vid.prompt,
+            ...(vid.durationSec ? { durationSec: vid.durationSec } : {}),
+            ...(vid.width && vid.height ? { width: vid.width, height: vid.height } : {}),
+          });
         }
 
         // Run tool receipts (anti-confabulation evidence channel): one harness-

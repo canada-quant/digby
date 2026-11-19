@@ -78,8 +78,8 @@ export const GUEST_TOOL_NAMES: ReadonlySet<string> = new Set([
   'search_engine', 'scrape_as_markdown', 'fetch_image', 'web_pipe', 'youtube_pipe', 'browser_task',
   // session memory (delegated workers offload their findings there)
   'search_memory',
-  // documents + image
-  'create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image',
+  // documents + image + video
+  'create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image', 'generate_video',
   // delegation
   'delegate', 'delegate_parallel', 'delegate_status',
 ]);
@@ -357,6 +357,8 @@ export const RESEARCH_LANE_TOOLS: readonly string[] = [...CHECKED_LANE_TOOLS, 'g
 export const QUICK_TEXT_CUES: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
   [/\b(?:pdf|docx?|word doc(?:ument)?|document|form)\b/i, ['create_document', 'update_document', 'fill_pdf_form']],
   [/\b(?:draw|drawing|image|picture|illustration|logo|photo|render)\b/i, ['generate_image']],
+  // 2026-11-16: a video ask needs the video tool, not the still one.
+  [/\b(?:video|clip|reel|short|animation|animate|motion|mp4|b-?roll)\b/i, ['generate_video']],
   [/\b(?:browse|browser|log ?in|sign ?in|click|website)\b/i, ['browser_task']],
   [/\b(?:remind(?:er)?|schedule|every (?:day|morning|evening|night|week|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|tomorrow at|in \d+ (?:min(?:ute)?s?|hours?))\b/i, ['schedule_message', 'list_schedules', 'update_schedule', 'cancel_schedule']],
   [/\b(?:repo|repository|coding session|pull request|deploy|build (?:me )?(?:an? )?(?:app|site|website|tool))\b/i, ['start_coding_session']],

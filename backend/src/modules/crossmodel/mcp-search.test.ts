@@ -691,4 +691,24 @@ describe('webHedgeWallMs — hard wall for a hedged call (ticket c58d3cdd)', () 
     const { callMcpTool } = load();
     expect(await callMcpTool('scrape_as_markdown', { url: 'https://example.com/ok' })).toBe('DIRECT');
   });
+
+  it('REDDIT (review r2-B1): the gateway leg never races the slow reddit reader — no second BrightData call, the reader\'s answer ships even past the hedge trigger', async () => {
+    // FAIL-FIRST PIN. At repair head e08c21c the 45 s WALL override did not
+    // touch the hedge TRIGGER (webHedgeMs → 6 s for scrapes): at t=6s the
+    // gateway leg joined the race and — being the OLD path (data_format:
+    // markdown, measured 123-char shell for reddit, ~7.4 s) — won reddit
+    // scrapes while the raw reader was still fetching, and burned a second
+    // BrightData call on every slow reddit scrape. The reader owns reddit:
+    // suppress the gateway leg entirely for reddit URLs.
+    process.env.MCP_DIGBY_TOKEN = 'tok'; // the gateway tier is armed...
+    process.env.WEB_HEDGE_MS = '10';     // ...and the trigger fires early
+    mockGet.mockResolvedValue({ status: 200, data: 'ok' }); // gateway health probe
+    const sse = require('stream').Readable.from([`data: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'GATEWAY-SHELL' }] } })}\n\n`]);
+    mockPost.mockResolvedValue({ headers: { 'content-type': 'text/event-stream' }, data: sse });
+    mockTryDirect.mockImplementation(() => new Promise((res) => setTimeout(() => res('DIRECT-READER'), 80))); // slower than the trigger
+    const { callMcpTool } = load();
+    const out = await callMcpTool('scrape_as_markdown', { url: 'https://www.reddit.com/r/MachineLearning/' });
+    expect(out).toBe('DIRECT-READER');            // the reader's answer ships
+    expect(mockPost).not.toHaveBeenCalled();      // NO gateway call was made
+  });
 });

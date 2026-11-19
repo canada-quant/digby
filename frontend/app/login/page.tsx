@@ -221,11 +221,13 @@ function LoginContent() {
           </div>
 
           {/* Trust strip — every claim repo-verifiable (live deployment,
-              MIT license + docker-compose.selfhost.yml, backend model lineup) */}
+              LICENSE (AGPL-3.0), docker-compose.selfhost.yml, backend model
+              lineup). L2 decoupling (todo 3c01f38c): this strip said "MIT
+              licensed" (false — the repo is AGPL-3.0) and named digby.ai on
+              every self-host, where it is both wrong and not the operator's
+              claim to make. It now states only what is true of ANY instance. */}
           <div className="mt-8 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-white/50">
-            <span>Live at digby.ai</span>
-            <span aria-hidden>·</span>
-            <span>Self-hostable — MIT licensed</span>
+            <span>Self-hostable — AGPL-3.0</span>
             <span aria-hidden>·</span>
             <span>Frontier &amp; open-source models</span>
           </div>
@@ -546,8 +548,17 @@ function LoginContent() {
         <Link href="/terms" className="hover:text-foreground transition-colors min-h-11 inline-flex items-center">Terms</Link>
         <span className="text-muted-foreground/30">·</span>
         <Link href="/privacy" className="hover:text-foreground transition-colors min-h-11 inline-flex items-center">Privacy</Link>
-        <span className="hidden sm:inline text-muted-foreground/30">·</span>
-        <a href="mailto:digby@digby.ai" className="hidden sm:inline-flex hover:text-foreground transition-colors min-h-8 items-center">digby@digby.ai</a>
+        {/* L2/R2 review round 3 (blocking): this footer hardcoded OUR mailbox, so
+            a self-hoster's users were routed to Digby — the same false claim
+            /privacy had just stopped making. Resolve from the branding snapshot
+            (a client bundle cannot read DIGBY_OPERATOR_CONTACT_EMAIL) and render
+            nothing at all when the operator configured no address. */}
+        {branding.contactEmail && (
+          <>
+            <span className="hidden sm:inline text-muted-foreground/30">·</span>
+            <a href={`mailto:${branding.contactEmail}`} className="hidden sm:inline-flex hover:text-foreground transition-colors min-h-8 items-center">{branding.contactEmail}</a>
+          </>
+        )}
       </footer>
     </div>
   );

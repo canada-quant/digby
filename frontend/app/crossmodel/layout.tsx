@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import InAppBrowser from './components/InAppBrowser';
 import AppViewportVars from './AppViewportVars';
 import UtcClockLocalizer from './UtcClockLocalizer';
-import { DEFAULT_DESCRIPTION, DEFAULT_TITLE, OG_IMAGE, organizationLd, softwareApplicationLd, websiteLd } from '@/lib/site/seo';
+import { DEFAULT_DESCRIPTION, DEFAULT_TITLE, OG_IMAGE, isOriginlessSelfHost, organizationLd, softwareApplicationLd, websiteLd } from '@/lib/site/seo';
 import { SITE_URL } from '@/lib/site/content';
 import { brandingFromEnv } from '@/lib/branding';
 
@@ -18,20 +18,37 @@ import { brandingFromEnv } from '@/lib/branding';
 // (independent review, 2026-11-05).
 const branding = brandingFromEnv();
 
+// D1 publish-images canonicals (todo b1e970ac): on an originless self-host
+// build SITE_URL is the shipped digby.ai fallback, so the absolute canonical
+// and og:url here would claim OUR origin on a stranger's install (and this
+// route is prerendered, so they bake). Same rule as pageMetadata: omit the
+// absolute claims; the relative canonical is hoisted by the layout below.
+const ORIGINLESS = isOriginlessSelfHost();
+
 export const metadata: Metadata = {
   title: { absolute: DEFAULT_TITLE },
   description: DEFAULT_DESCRIPTION,
-  alternates: { canonical: SITE_URL },
+  alternates: ORIGINLESS ? {} : { canonical: SITE_URL },
   openGraph: {
     type: 'website',
-    url: SITE_URL,
+    ...(ORIGINLESS ? {} : { url: SITE_URL }),
     title: DEFAULT_TITLE,
     description: DEFAULT_DESCRIPTION,
     siteName: branding.name,
     locale: 'en_CA',
-    images: [{ url: OG_IMAGE, width: 1200, height: 630, alt: `${branding.name} — ${branding.tagline}` }],
+    // D1 residual (89c05fc8): same rule as og:url — on an originless build an
+    // explicit EMPTY images array is the only carrier that emits NO tag (a
+    // relative url would absolutize against metadataBase = the shipped
+    // digby.ai, and omitting the key would let the colocated file-convention
+    // images back in). This route has no colocated files, but the array also
+    // keeps the layout self-consistent with pageMetadata's rule.
+    images: ORIGINLESS
+      ? []
+      : [{ url: OG_IMAGE, width: 1200, height: 630, alt: `${branding.name} — ${branding.tagline}` }],
   },
-  twitter: { card: 'summary_large_image', title: DEFAULT_TITLE, description: DEFAULT_DESCRIPTION, images: [OG_IMAGE] },
+  // D1 residual (89c05fc8): summary_large_image PROMISES an image — an
+  // originless build emits none, so the card drops to plain 'summary'.
+  twitter: { card: ORIGINLESS ? 'summary' : 'summary_large_image', title: DEFAULT_TITLE, description: DEFAULT_DESCRIPTION, images: ORIGINLESS ? [] : [OG_IMAGE] },
 };
 
 const HOME_JSON_LD = JSON.stringify([organizationLd(), websiteLd(), softwareApplicationLd()]).replace(/</g, '\\u003c');
@@ -40,6 +57,14 @@ export default function CrossModelLayout({ children }: { children: React.ReactNo
   return (
     <>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: HOME_JSON_LD }} />
+      {/* D1 publish-images canonicals (todo b1e970ac): on an originless
+          self-host build the metadata API cannot carry the canonical (Next
+          absolutizes a relative one against metadataBase = the shipped
+          digby.ai), so this hoisted relative link IS the canonical — it
+          resolves against whatever origin serves the page. Cloud and
+          origin-configured self-hosts render nothing (their absolute
+          canonical comes from the metadata above). */}
+      {ORIGINLESS ? <link rel="canonical" href="/" /> : null}
       {/* Pins --app-height/--app-top (visual viewport) for EVERY /crossmodel
           route — the chat shell, instances, profile, and all drawer surfaces
           read these vars (UI overhaul Phase 1: hoisted from page.tsx). */}

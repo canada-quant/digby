@@ -1228,11 +1228,13 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
   const history = ordered.map(m => {
     // Older turns' images are DOWNGRADED to text placeholders: the whole
     // transcript is re-sent on every step, so base64 is never re-shipped.
-    const imgs = Array.isArray(m.parts) ? (m.parts as any[]).filter(p => p?.type === 'image') : [];
-    // A generated image (assistant row, generate_image) is labelled as such —
-    // the user-attachment placeholder would misattribute it.
+    const imgs = Array.isArray(m.parts) ? (m.parts as any[]).filter(p => p?.type === 'image' || p?.type === 'video') : [];
+    // A generated image / video (assistant row, generate_image / generate_video)
+    // is labelled as such — the user-attachment placeholder would misattribute it.
     let content = imgs.length
-      ? `${m.content}\n${imgs.map((p: any) => p?.source === 'generated' ? `[Generated image: ${p.name || 'image'} (${p.mediaType || 'image'})]` : imagePlaceholder(p)).join('\n')}`
+      ? `${m.content}\n${imgs.map((p: any) => p?.type === 'video'
+        ? `[Generated video: ${p.name || 'clip'} (${p.mediaType || 'video/mp4'}${p.durationSec ? `, ${p.durationSec}s` : ''}) — file id ${p.fileId ?? 'unknown'}]`
+        : p?.source === 'generated' ? `[Generated image: ${p.name || 'image'} (${p.mediaType || 'image'})]` : imagePlaceholder(p)).join('\n')}`
       : m.content;
     // T7-11: a chat-engine-era assistant row gets its tool-call digest.
     if (codingEraStart !== null && m.role === 'assistant' && m.createdAt && new Date(m.createdAt).getTime() < codingEraStart) {
