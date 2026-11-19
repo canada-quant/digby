@@ -54,6 +54,50 @@ export interface BrowserActivityState {
   currentDriver: string | null;
   /** Frontmost app reported by the latest computer-use frame, if any. */
   currentApp: string | null;
+  /** AGT-4 — the live run behind a takeover-capable view (hosted browser).
+   *  Absent until a frame carries a run id. */
+  run?: BrowserRunInfo;
+  /** AGT-4 — the private sign-in form the run is waiting on, if any. */
+  credentialRequest?: BrowserCredentialRequest;
+  /** AGT-4 — the "use your saved login?" card the run is waiting on, if any. */
+  savedLoginConfirm?: BrowserSavedLoginConfirm;
+}
+
+/** AGT-4 — what the run's own frames say about takeover. */
+export interface BrowserRunInfo {
+  runId: string;
+  /** The live view can be taken over from the chat (the hosted browser). */
+  takeoverCapable: boolean;
+  /** 'offered' = the run is blocked and waiting for the user; 'active' = the
+   *  user is in control and the agent is paused. */
+  takeover: 'none' | 'offered' | 'active';
+  /** Why a takeover was offered (e.g. 'captcha'). */
+  takeoverReason?: string;
+}
+
+export type BrowserCredentialField = 'username' | 'email' | 'password' | 'otp';
+
+/** AGT-4 — the private sign-in form's request (never any values). */
+export interface BrowserCredentialRequest {
+  runId: string;
+  requestId: string;
+  /** One-time token, bound server-side to this run and user. */
+  token: string;
+  origin: string;
+  host: string;
+  fields: BrowserCredentialField[];
+  /** False in a ghost chat — the form offers no "Save this login". */
+  allowSave: boolean;
+  expiresAt: number;
+}
+
+/** AGT-4 — a pending "Sign in to … as j•••@…?" card. */
+export interface BrowserSavedLoginConfirm {
+  runId: string;
+  confirmationId: string;
+  origin: string;
+  host: string;
+  summary: string;
 }
 
 export const EMPTY_BROWSER_ACTIVITY: BrowserActivityState = {
@@ -65,6 +109,82 @@ export const EMPTY_BROWSER_ACTIVITY: BrowserActivityState = {
 export const MAX_BROWSER_LOG_ENTRIES = 80;
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
+
+const CREDENTIAL_FIELDS: readonly BrowserCredentialField[] = ['username', 'email', 'password', 'otp'];
+
+/** The AGT-4 fields carried from one state to the next (only those present —
+ *  a pre-AGT-4 state stays shape-identical). */
+function carryRun(state: BrowserActivityState): Partial<BrowserActivityState> {
+  return {
+    ...(state.run ? { run: state.run } : {}),
+    ...(state.credentialRequest ? { credentialRequest: state.credentialRequest } : {}),
+    ...(state.savedLoginConfirm ? { savedLoginConfirm: state.savedLoginConfirm } : {}),
+  };
+}
+
+/** Run info after a frame that names its run (a new run id starts clean). */
+function runAfter(state: BrowserActivityState, data: any): BrowserRunInfo | undefined {
+  const runId = str(data?.runId);
+  if (!runId) return state.run;
+  const capable = data?.takeover?.capable === true;
+  if (state.run && state.run.runId === runId) {
+    return capable && !state.run.takeoverCapable ? { ...state.run, takeoverCapable: true } : state.run;
+  }
+  return { runId, takeoverCapable: capable, takeover: 'none' };
+}
+
+/**
+ * AGT-4 control frames (no log row): the sign-in form, the saved-login card,
+ * and the takeover lifecycle. Returns null for any other frame.
+ */
+function reduceRunControlFrame(state: BrowserActivityState, action: string, data: any): BrowserActivityState | null {
+  const runId = str(data?.runId);
+  switch (action) {
+    case 'credential_request': {
+      const c = data?.credentialRequest;
+      const fields = Array.isArray(c?.fields) ? c.fields.filter((f: unknown) => CREDENTIAL_FIELDS.includes(f as BrowserCredentialField)) : [];
+      if (!runId || !str(c?.requestId) || !str(c?.token) || !str(c?.origin) || !fields.length) return state;
+      return {
+        ...state,
+        run: runAfter(state, data),
+        credentialRequest: {
+          runId, requestId: c.requestId, token: c.token, origin: c.origin, host: str(c.host) || c.origin,
+          fields, allowSave: c.allowSave === true, expiresAt: Number(c.expiresAt) || 0,
+        },
+      };
+    }
+    case 'credential_request_resolved': {
+      if (!state.credentialRequest || state.credentialRequest.requestId !== data?.requestId) return state;
+      const { credentialRequest: _gone, ...rest } = state;
+      return rest;
+    }
+    case 'saved_login_confirm': {
+      const c = data?.savedLoginConfirm;
+      if (!runId || !str(c?.confirmationId) || !str(c?.summary)) return state;
+      return {
+        ...state,
+        run: runAfter(state, data),
+        savedLoginConfirm: { runId, confirmationId: c.confirmationId, origin: str(c.origin) || '', host: str(c.host) || '', summary: c.summary },
+      };
+    }
+    case 'saved_login_confirm_resolved': {
+      if (!state.savedLoginConfirm || state.savedLoginConfirm.confirmationId !== data?.confirmationId) return state;
+      const { savedLoginConfirm: _gone, ...rest } = state;
+      return rest;
+    }
+    case 'takeover': {
+      if (!runId) return state;
+      const base = runAfter(state, data) ?? { runId, takeoverCapable: true, takeover: 'none' as const };
+      const st = data?.takeover?.state;
+      const takeover: BrowserRunInfo['takeover'] = st === 'active' ? 'active' : st === 'offered' ? 'offered' : 'none';
+      // capable:false = the run moved to a browser that cannot be taken over (e.g. the computer's).
+      const takeoverCapable = data?.takeover?.capable !== false;
+      return { ...state, run: { ...base, takeoverCapable, takeover, ...(str(data?.takeover?.reason) && takeover === 'offered' ? { takeoverReason: data.takeover.reason } : {}) } };
+    }
+    default:
+      return null;
+  }
+}
 
 /** Image MIME for a frame's screenshot: the wire's `mime` when it is an
  *  image type, else PNG (the pre-2026-09-09 frames carried no mime and were
@@ -95,6 +215,10 @@ export function reduceBrowserActivity(
 ): BrowserActivityState {
   const action = data && typeof data === 'object' ? str(data.action) : undefined;
   if (!action) return state;
+  const control = reduceRunControlFrame(state, action, data);
+  if (control) return control;
+  const run = runAfter(state, data);
+  const carried = { ...carryRun(state), ...(run ? { run } : {}) };
   const shot = str(data.screenshotBase64);
   const driver = str(data.driver) || state.currentDriver;
   const app = str(data.app) || (str(data.driver) === 'computer' ? state.currentApp : null);
@@ -110,6 +234,7 @@ export function reduceBrowserActivity(
       currentUrl: url,
       currentDriver: driver,
       currentApp: app,
+      ...carried,
     };
   }
   const entry: BrowserActivityEntry = {
@@ -131,6 +256,7 @@ export function reduceBrowserActivity(
     currentUrl: entry.url || state.currentUrl,
     currentDriver: driver,
     currentApp: app,
+    ...carried,
   };
 }
 
@@ -165,6 +291,8 @@ export function browserActionLabel(e: Pick<BrowserActivityEntry, 'action' | 'url
     case 'type': return mac ? 'Typed' : 'Typed into a field';
     case 'scroll': return mac ? 'Scrolled' : 'Scrolled the page';
     case 'screenshot': return mac ? 'Looked at the screen' : 'Captured the page';
+    // AGT-4 — the private sign-in form typed the user's details (never shown).
+    case 'credentials_entered': return 'Entered your sign-in details';
     // computer-use vocabulary (computer-agent/computer-loop.ts)
     case 'key': return 'Pressed a key';
     case 'open': return 'Opened an app';
