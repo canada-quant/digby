@@ -71,6 +71,10 @@ type PendingEntry = {
    *  question at `triageUntil` (ms epoch) if still open. */
   triaged?: boolean;
   triageUntil?: number;
+  /** Confirmations only (SUP-1): the rule that made this card ask — a user
+   *  rule, a custom rule, the admin's policy or the content check. Absent =
+   *  the built-in confirmation. */
+  triggeredBy?: string;
 };
 
 /**
@@ -226,6 +230,7 @@ class ConfirmationsController {
           // .origin) — informational for the client; every staged card renders
           // and needs its click. Legacy rows (NULL origin) carry no flag.
           ...(row.origin === 'machine' ? { machine: true } : row.origin === 'user' ? { machine: false } : {}),
+          ...(typeof (row as any).triggeredBy === 'string' && (row as any).triggeredBy ? { triggeredBy: (row as any).triggeredBy } : {}),
         });
       }
       // Expired-recently trace (ticket f789d84e): staged actions that lapsed
@@ -381,16 +386,28 @@ class ConfirmationsController {
         return res.json({ success: false, error: 'already_resolved' }); // lost a race with another surface
       }
       try {
-        // Lazy import — the platform-tools graph is heavy + cycle-prone (the
-        // same dynamic-import pattern this controller uses for question-registry).
-        const { executeConfirmedPlatformTool } = await import('./platform/platform-tools');
-        const out = await executeConfirmedPlatformTool(
-          // ownerBrowser: this execution answers the OWNER's click — the one
-          // surface a minted secret (create_chat_webhook) may be shown on.
-          { userId, sessionId: row.chatId, userTurnAt: new Date(), ownerBrowser: true } as any,
-          row.tool,
-          row.args,
-        );
+        // SUP-1: a card a user's approval RULE staged for a connector write
+        // (gmail_send_email, slack_post_message, calendar_create_event …)
+        // executes through the integration executor — the owner's click is the
+        // human turn its send anchor keys on. Everything else is a platform
+        // tool, exactly as before.
+        const { isIntegrationTool } = await import('./coding/integration-tool-schema');
+        let out: string;
+        if (isIntegrationTool(row.tool)) {
+          const { executeIntegrationTool } = await import('./coding/coding-integrations');
+          out = await executeIntegrationTool(userId, row.tool, row.args, { userTurnAt: new Date(), sessionId: row.chatId });
+        } else {
+          // Lazy import — the platform-tools graph is heavy + cycle-prone (the
+          // same dynamic-import pattern this controller uses for question-registry).
+          const { executeConfirmedPlatformTool } = await import('./platform/platform-tools');
+          out = await executeConfirmedPlatformTool(
+            // ownerBrowser: this execution answers the OWNER's click — the one
+            // surface a minted secret (create_chat_webhook) may be shown on.
+            { userId, sessionId: row.chatId, userTurnAt: new Date(), ownerBrowser: true } as any,
+            row.tool,
+            row.args,
+          );
+        }
         await recordConfirmationResult(id, { output: out.slice(0, 4000) });
         // The execution's receipt (review 2026-09-25): the card path is the
         // dominant confirm path and used to leave no row — see

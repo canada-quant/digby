@@ -27,6 +27,7 @@ import { LOG_KIND_BADGE } from './utils';
 // Supervisor OFF switch (owner 2026-09-26): the Status card states the
 // harness-composed "Fleet supervisor: OFF since … by … — wakes skipped: N".
 import { anySwitchOff } from '@/lib/supervisor-switch';
+import { ConfirmRuleNote } from '../components/ConfirmRuleNote';
 
 /** Same cadence as the Dashboard + Logs tabs. */
 const POLL_MS = 20_000;
@@ -131,6 +132,7 @@ export function SupervisorOverviewPanel({ running, queuedCount, queuedUserCount 
               <div key={`${p.chatId}:${p.id}`} className="rounded-md border border-border px-2.5 py-2 space-y-1">
                 <p className="text-xs font-medium truncate" title={p.title}>{p.title || 'Untitled chat'}</p>
                 <p className="text-[11px] text-muted-foreground break-words" title={p.question}>{p.question}</p>
+                {p.kind === 'confirmation' && <ConfirmRuleNote triggeredBy={p.triggeredBy} className="text-[10.5px]" />}
                 {p.kind === 'confirmation' && p.stale ? (
                   <>
                     <p className="text-[10px] text-warn-ink">

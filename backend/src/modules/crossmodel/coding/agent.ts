@@ -160,7 +160,9 @@ import { storeFindings, buildSessionMemoryInventory } from './coding-retrieval.s
 import { recordVerify, captureVerifyFingerprint, getVerifyState, captureWorktreeTree, readHeadSha, recordVerifyAbsent } from './verify-state';
 import { autoVerifyUnchangedSkipDisabled, verifyChainSignature, greenCoversChain, unchangedSinceGreenText } from './verify-unchanged-skip';
 import { INTEGRATION_TOOL_SCHEMA, INTEGRATION_TOOL_NAMES, isIntegrationTool, executeIntegrationTool } from './coding-integrations';
-import { githubFileReadToolDisabled } from './integration-tool-schema';
+import { githubFileReadToolDisabled, INTEGRATION_WRITE_TOOL_NAMES } from './integration-tool-schema';
+// SUP-1: the user's approval rules (allow / ask / hand-off + custom rules + the public-post content check) at the write seams.
+import { gateIntegrationWrite, evaluateActionRules, buildHandoffEnvelope, isMachineRun } from '../action-rules/action-gate';
 import { isUserMcpToolName, userMcpDisabled, textMentionsUserMcpServer } from '../user-mcp/user-mcp-tools';
 import type { UserMcpRunTools } from '../user-mcp/user-mcp.service';
 import { isSkillToolName } from '../skills/skill-tool-names';
@@ -1326,15 +1328,29 @@ function turnEvidenceOf(ctx: ToolContext): ToolCallTurnEvidence {
  * The permission-mode gate for a tool that CHANGES DATA outside the worktree
  * (a mutating user-MCP tool, a mutating plugin tool) — the way tools.ts
  * checkPermission governs a mutating coding tool: PLAN blocks it, ASK asks the
- * human (auto-denied on an unattended run), AUTO runs it. Returns the refusal
- * text, or null when the call may run.
+ * human (auto-denied on an unattended run), AUTO runs it; the user's SUP-1
+ * approval rules can only make that stricter (ask / hand-off). Returns the
+ * refusal or hand-off text, or null when the call may run.
  */
 async function externalChangeGate(ctx: ToolContext, name: string, args: any, where: string): Promise<string | null> {
   if (ctx.permissionMode === 'plan') return `Blocked in PLAN mode: ${name} changes data ${where}. Present your plan; the user will switch to auto/ask to apply it.`;
-  if (ctx.permissionMode === 'ask' && !ctx.alwaysAllow.has(name)) {
-    if (!ctx.userTurnAt || ctx.machineTriggered === true) return `AUTO-DENIED: ${name} changes data and needs a human approval click, but this is an unattended run in ASK mode. Read-only tools still work; tell the owner in your final summary. Do not retry it this run.`;
-    const decision = await ctx.requestApproval(name, args);
-    if (decision === 'always') ctx.alwaysAllow.add(name);
+  // SUP-1: the permission mode gives TODAY's decision (ask mode → an approval
+  // click, auto → run); the user's approval rules may only make it stricter
+  // here (the resolver never lets a rule loosen Ask mode). A tool no rule
+  // category covers (a plugin tool today) keeps exactly the mode's decision.
+  const modeAsks = ctx.permissionMode === 'ask' && !ctx.alwaysAllow.has(name);
+  const ruled = await evaluateActionRules(ctx, name, args, modeAsks ? 'ask' : 'allow');
+  if (ruled.decision === 'handoff') return buildHandoffEnvelope(name, args, ruled);
+  if (ruled.decision === 'ask') {
+    const byRule = ruled.source !== 'builtin';
+    if (isMachineRun(ctx)) {
+      return byRule
+        ? `AUTO-DENIED: ${name} needs the owner's approval click (${ruled.triggeredBy ?? 'their approval rules'}), but this is an unattended run. Read-only tools still work; tell the owner in your final summary. Do not retry it this run.`
+        : `AUTO-DENIED: ${name} changes data and needs a human approval click, but this is an unattended run in ASK mode. Read-only tools still work; tell the owner in your final summary. Do not retry it this run.`;
+    }
+    const decision = await ctx.requestApproval(name, args, byRule ? ruled.triggeredBy : undefined);
+    // 'always' remembers the MODE's approval for this run — it never mutes a rule.
+    if (decision === 'always') { if (!byRule) ctx.alwaysAllow.add(name); }
     else if (decision !== 'allow') return `The user DENIED this ${name} action. Do not retry it; adjust your approach or ask what they'd prefer.`;
   }
   return null;
@@ -1748,11 +1764,21 @@ async function runTool(
     return ctx.plugins.execute(tc.name, args);
   }
   if (isIntegrationTool(tc.name)) {
+    // SUP-1: a WRITE (send / post / create / edit) passes the user's approval
+    // rules first — ask stages a confirm card, hand-off answers with the
+    // draft and a link (nothing executes), a confirmed re-call executes the
+    // STAGED args. No rules → today's direct execution, unchanged.
+    let callArgs = args;
+    if (INTEGRATION_WRITE_TOOL_NAMES.has(tc.name)) {
+      const gated = await gateIntegrationWrite(ctx, tc.name, args);
+      if ('result' in gated) return gated.result;
+      callArgs = gated.args;
+    }
     // Google WRITE tools key their human-turn anchor off userTurnAt (2026-09-23).
     // projectId/sessionId (99145890): the gmail_get_attachment auto-ingest hook
     // needs the run's project to know WHICH project's KB has the rule enabled —
     // chat runs pass the 'chat' sentinel for ungrouped chats, which the hook guards.
-    return guardWebToolCall(tc.name, args, () => executeIntegrationTool(ctx.userId, tc.name, args, { userTurnAt: ctx.userTurnAt, projectId: ctx.projectId, sessionId: ctx.sessionId }), b => recordAnswerKeyBlock(ctx, b));
+    return guardWebToolCall(tc.name, callArgs, () => executeIntegrationTool(ctx.userId, tc.name, callArgs, { userTurnAt: ctx.userTurnAt, projectId: ctx.projectId, sessionId: ctx.sessionId }), b => recordAnswerKeyBlock(ctx, b));
   }
   return executeCodingTool(ctx, tc.name, args);
 }
@@ -3049,13 +3075,14 @@ async function agentLoop(
     // harness; the worker role for subagents).
     agentSurface: profile.kind === 'coding' ? 'coding' : 'chat',
     agentRole: opts.role,
-    requestApproval: async (tool, args) => {
+    requestApproval: async (tool, args, note) => {
       const approvalId = newApprovalId(input.sessionId);
       // Use the un-prefixed emit so a WORKER's approval prompt still reaches the
       // UI (which listens for 'permission_request', not 'subagent:permission_request').
-      input.emit('permission_request', { approvalId, tool, args });
+      // SUP-1: `note` names the approval rule that asked (absent = the mode's own ask).
+      input.emit('permission_request', { approvalId, tool, args, ...(note ? { note } : {}) });
       const detail = String(args?.command ?? args?.path ?? args?.pattern ?? args?.query ?? args?.message ?? '').replace(/\s+/g, ' ').trim().slice(0, 140);
-      const approvalPrompt = detail ? `Allow ${tool}: ${detail}?` : `Allow ${tool}?`;
+      const approvalPrompt = (detail ? `Allow ${tool}: ${detail}?` : `Allow ${tool}?`) + (note ? ` (${note})` : '');
       if (confirmChatId) {
         void publishConfirmPending(confirmChatId, {
           kind: 'approval', id: approvalId,

@@ -201,7 +201,8 @@ export interface ToolContext {
   /** Emit a structured event to the SSE stream. */
   emit: (event: string, data: any) => void;
   /** Ask the user to approve a gated tool; resolves to the decision. */
-  requestApproval: (tool: string, args: any) => Promise<'allow' | 'always' | 'deny'>;
+  /** `note` (SUP-1): the approval rule that asked — appended to the prompt; absent = the permission mode's own ask. */
+  requestApproval: (tool: string, args: any, note?: string) => Promise<'allow' | 'always' | 'deny'>;
   /** Pause and ask the human a free-form question (ask_user tool); resolves to the
    *  typed answer, or null if no one answered within the window. */
   askUser?: (question: string, options?: string[], opts?: AskUserOpts) => Promise<string | null>;
@@ -2762,6 +2763,14 @@ async function checkPermission(ctx: ToolContext, tool: string, args: any): Promi
   if (ASK_ONLY_TOOLS.has(tool)) {
     if (ctx.permissionMode === 'plan') {
       return { ok: false, message: `Blocked in PLAN mode: ${tool} is destructive. Present your plan; the user will switch to auto/ask to apply it.` };
+    }
+    // SUP-1: a hand-off rule for deleting data — Digby names what to delete
+    // and the person does it. (Ask is already the built-in here; no rule can
+    // make these auto-approve — 'delete' is never-auto-approvable.)
+    {
+      const { evaluateActionRules, buildHandoffEnvelope } = await import('../action-rules/action-gate');
+      const ruled = await evaluateActionRules(ctx, tool, args, 'ask');
+      if (ruled.decision === 'handoff') return { ok: false, message: buildHandoffEnvelope(tool, args, ruled) };
     }
     if (ctx.alwaysAllow.has(tool)) return { ok: true };
     // Unattended (machine-triggered) run: nobody is watching to click, and these

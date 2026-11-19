@@ -620,6 +620,10 @@ export interface PendingConfirmation {
    *  INFORMATIONAL: nothing hides a card on it — a staged card always needs
    *  the click (the server never stages a human-turn spawn it executed). */
   machine?: boolean;
+  /** Confirmations only (SUP-1): the rule that made this card ask — one of
+   *  the person's approval rules, a custom rule, the admin's policy or the
+   *  public-post content check. Absent = Digby's built-in confirmation. */
+  triggeredBy?: string;
 }
 
 export const credentialVaultApi = {

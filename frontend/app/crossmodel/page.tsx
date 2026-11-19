@@ -117,6 +117,7 @@ import { newsFreshnessChip } from '@/lib/news-freshness';
 import { groupChatsByParent, flattenChatGroups, previewChatGroups } from '@/lib/chat-lineage';
 import { groupRowsByRecency } from '@/lib/chat-recency';
 import { RailBrandRow, RailActionRow, RailSectionLabel, RailLabelButton, RailFooter, WarnDot, railRowClass } from './components/rail-parts';
+import { ConfirmRuleNote } from './components/ConfirmRuleNote';
 import type { CanvasItem } from './components/CanvasPanel';
 import type { WorkspaceSection } from './components/WorkspacePanel';
 import { workspaceSectionIds, WORKSPACE_SECTION_LABELS } from '@/lib/workspace-sections';
@@ -4128,6 +4129,7 @@ export default function CrossModelPage() {
                             <span className="block text-[12px] leading-snug line-clamp-2 break-words text-ink-2" title={p.question}>
                               {p.question}
                             </span>
+                            <ConfirmRuleNote triggeredBy={p.triggeredBy} />
                             <div className="mt-2 flex gap-1.5">
                               <button
                                 onClick={() => void handleResolvePendingAction(p, 'confirm')}

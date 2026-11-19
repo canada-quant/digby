@@ -129,6 +129,12 @@ const ALLOWLIST = [
     description: 'Talk to Digby: the mic button, Read aloud, and hands-free voice — a spoken back-and-forth you can interrupt, and exactly what audio leaves your browser.',
   },
   {
+    source: 'docs/APPROVALS.md',
+    slug: 'approvals',
+    category: 'Using Digby',
+    description: 'Choose when Digby acts for you, asks first, or hands the last step to you: per-action Allow / Ask / Hand off, rules in plain words, the content check before public posts, and what a rule can never loosen.',
+  },
+  {
     source: 'docs/GHOST_MODE.md',
     slug: 'ghost-mode',
     category: 'Using Digby',
