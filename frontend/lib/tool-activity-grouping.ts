@@ -136,6 +136,7 @@ export function toolKindNoun(name: string): [string, string] {
     case 'browser_task': return ['site browsed', 'sites browsed'];
     case 'read_file': return ['file read', 'files read'];
     case 'edit_file': return ['edit', 'edits'];
+    case 'apply_patch': return ['batch of edits', 'batches of edits'];
     case 'write_file': return ['file created', 'files created'];
     case 'run_command': return ['command', 'commands'];
     case 'grep': case 'glob': case 'search_code_semantic': case 'ast_search': return ['code search', 'code searches'];

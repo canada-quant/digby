@@ -293,7 +293,7 @@ export function parseToolCapFromError(message: string | undefined | null): numbe
  *  only relative to other tiers (the list is a set). */
 export const TOOL_TRIM_PINNED: readonly string[] = [
   // workspace core
-  'read_file', 'view_image', 'list_dir', 'glob', 'grep', 'write_file', 'edit_file', 'run_command', 'ast_search', 'ast_rewrite', 'rewind_to_step',
+  'read_file', 'view_image', 'list_dir', 'glob', 'grep', 'write_file', 'edit_file', 'apply_patch', 'run_command', 'ast_search', 'ast_rewrite', 'rewind_to_step',
   'git_status', 'git_diff', 'git_log', 'git_show', 'git_commit', 'git_push', 'open_pull_request', 'check_ci', 'merge_pull_request', 'await_condition',
   'update_plan', 'verify', 'start_background_process', 'read_process_output', 'wait_for_process_output', 'list_processes', 'stop_process', 'schedule_self',
   // web + memory + user

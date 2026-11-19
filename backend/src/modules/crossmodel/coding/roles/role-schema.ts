@@ -10,10 +10,11 @@
  *
  * The posture axes are exactly what the harness enforces for a worker today:
  *   - writesWorktree  may mutate the worktree (write_file / edit_file /
- *                     ast_rewrite / git_commit). A writer never runs in
- *                     delegate_parallel or in the background (agent.ts) and is
- *                     exempt from the read-only file-artifact refusal
- *                     (delegation.ts readOnlyFileWriteRefusal).
+ *                     apply_patch / ast_rewrite / git_commit). A writer
+ *                     never runs in delegate_parallel or in the background
+ *                     (agent.ts) and is exempt from the read-only
+ *                     file-artifact refusal (delegation.ts
+ *                     readOnlyFileWriteRefusal).
  *   - runCommands     run_command / verify / the background-process tools.
  *   - web             'none' | 'read' (scrape_as_markdown, web_pipe) | 'full'
  *                     (+ search_engine, browser_task, youtube_pipe).
@@ -48,8 +49,11 @@ import type { ModelRoleKey } from '../../model-endpoints/model-roles.service'; /
 // search is a read; the codemod writes like edit_file.
 // view_image (2026-10-01): looking at an image is a read — explorers,
 // reviewers and verifiers need it as much as the orchestrator (view-image.ts).
+// apply_patch (ENG-14): the multi-hunk sibling of edit_file writes like it, so
+// it sits in @write right after it — every writesWorktree role (the built-in
+// coder / editor, and any custom role on @write) gets it; no other role can.
 const READ = ['read_file', 'view_image', 'list_dir', 'glob', 'grep', 'ast_search', 'git_status', 'git_diff', 'git_log', 'git_show'];
-const WRITE = ['write_file', 'edit_file', 'ast_rewrite', 'git_commit'];
+const WRITE = ['write_file', 'edit_file', 'apply_patch', 'ast_rewrite', 'git_commit'];
 const WEB = ['search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe']; // scrape_batch removed 2026-07-15 — fully subsumed by web_pipe
 // Minimal web READ subset (ticket debbef04): explorer/architect tasks are often
 // pointed at EXTERNAL repos/docs the worktree jail can't reach (e.g. a /tmp

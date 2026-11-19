@@ -10,7 +10,7 @@ jest.mock('../../../utils/logger', () => ({ warn: jest.fn(), info: jest.fn(), er
 const schema = (name: string) => ({ type: 'function' as const, function: { name } });
 const ALL = [
   'read_file', 'view_image', 'list_dir', 'glob', 'grep', 'ast_search', 'git_status', 'git_diff', 'git_show',
-  'write_file', 'edit_file', 'ast_rewrite', 'git_commit', 'git_push', 'open_pull_request',
+  'write_file', 'edit_file', 'apply_patch', 'ast_rewrite', 'git_commit', 'git_push', 'open_pull_request',
   'run_command', 'update_plan', 'verify',
   'start_background_process', 'read_process_output', 'list_processes', 'stop_process',
   'search_engine', 'scrape_as_markdown', 'scrape_batch', 'browser_task', 'web_pipe', 'youtube_pipe',
@@ -31,6 +31,7 @@ describe('role tool policies', () => {
       const t = names(r);
       expect(t).not.toContain('write_file');
       expect(t).not.toContain('edit_file');
+      expect(t).not.toContain('apply_patch'); // ENG-14: the multi-hunk patch tool writes like edit_file
       expect(t).not.toContain('ast_rewrite'); // the structural codemod writes like edit_file (roadmap item 3)
       expect(t).not.toContain('git_commit');
       expect(t).toContain('ast_search'); // structural search is a read every worker gets
@@ -57,6 +58,7 @@ describe('role tool policies', () => {
     for (const r of writers) {
       const t = names(r);
       expect(t).toContain('edit_file');
+      expect(t).toContain('apply_patch'); // ENG-14
       expect(t).not.toContain('git_push');
       expect(t).not.toContain('open_pull_request');
     }

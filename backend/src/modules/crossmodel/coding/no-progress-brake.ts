@@ -48,7 +48,7 @@ const NOT_PROGRESS_PLATFORM: ReadonlySet<string> = new Set([
 
 /** Tool calls that CHANGE something — any one resets the streak. */
 export const NO_PROGRESS_RESET_TOOLS: ReadonlySet<string> = new Set([
-  'write_file', 'edit_file', 'ast_rewrite',
+  'write_file', 'edit_file', 'apply_patch', 'ast_rewrite',
   'git_commit', 'git_push', 'open_pull_request', 'merge_pull_request',
   // A delegation may carry the edits (a coder worker writes in this worktree).
   'delegate', 'delegate_parallel',

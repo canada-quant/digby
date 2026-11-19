@@ -166,7 +166,7 @@ export const CORE_MAX = 96;
  */
 export const CORE_TOOL_NAMES: readonly string[] = [
   // workspace
-  'read_file', 'view_image', 'list_dir', 'glob', 'grep', 'ast_search', 'ast_rewrite', 'write_file', 'edit_file', 'rewind_to_step', 'run_command',
+  'read_file', 'view_image', 'list_dir', 'glob', 'grep', 'ast_search', 'ast_rewrite', 'write_file', 'edit_file', 'apply_patch', 'rewind_to_step', 'run_command',
   'git_status', 'git_diff', 'git_log', 'git_show', 'git_commit', 'git_push', 'open_pull_request', 'check_ci', 'merge_pull_request',
   'update_plan', 'verify', 'search_memory', 'search_code_semantic', 'web_pipe', 'youtube_pipe',
   'start_background_process', 'read_process_output', 'wait_for_process_output', 'list_processes', 'stop_process', 'ask_user', 'schedule_self',

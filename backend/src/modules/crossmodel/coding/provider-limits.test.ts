@@ -115,6 +115,8 @@ describe('trim tiers', () => {
     const codingAndWeb = new Set<string>([
       // view_image (2026-10-01): the coding vision read (coding/view-image.ts) — pinned so a capped seat keeps it.
       'read_file', 'view_image', 'list_dir', 'glob', 'grep', 'ast_search', 'ast_rewrite', 'write_file', 'edit_file', 'rewind_to_step', 'run_command',
+      // ENG-14: the multi-hunk patch tool (coding/apply-patch.ts) — pinned with edit_file so a capped seat keeps it.
+      'apply_patch',
       'git_status', 'git_diff', 'git_log', 'git_show', 'git_commit', 'git_push', 'open_pull_request', 'check_ci', 'merge_pull_request',
       // MERGE-INTENT-AWAIT (2026-10-20): the harness-side wait (coding/await-condition.ts) — pinned so a capped seat keeps it.
       'await_condition',

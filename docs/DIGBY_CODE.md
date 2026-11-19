@@ -185,7 +185,8 @@ turn → execute tool calls → repeat → final answer. `MAX_STEPS = 200` top-l
 (`CODING_PROFILE.maxSteps`).
 
 - **System prompt** = Digby defaults (explore → plan → change → verify → commit;
-  read-before-edit; prefer `edit_file`; permission modes; all-mode safety) +
+  read-before-edit; prefer `edit_file`, or one `apply_patch` for several edits;
+  permission modes; all-mode safety) +
   `AGENTS.md`/`.digby` guide + the 3 memory tiers + the role roster (orchestrator)
   or the worker's role prompt.
 - **Permission modes**: `auto` (no prompts), `plan` (read-only — mutating +
@@ -304,7 +305,9 @@ Each worker role is a **definition**: the nine built-ins are checked in as
 `backend/src/modules/crossmodel/coding/roles/builtin-roles.json` and validated
 at load by `roles/role-schema.ts` (zod). An invalid built-in fails boot and every
 test that imports `roles.ts`. `roles.parity.test.ts` pins the built-ins to the
-values that were hard-coded before ENG-8.
+values that were hard-coded before ENG-8; a deliberate change to a built-in
+updates its fixture in the same commit and is listed under the fixture's
+`deliberateChanges` (so far: ENG-14 added `apply_patch` to coder / editor).
 
 | Field | Meaning |
 |---|---|
@@ -353,9 +356,9 @@ built-ins, plus a fixed ceiling:
 - workers never publish (`git_push` / `open_pull_request`), never delegate,
   drive a paired device camera-only, and get connector **reads** only. These tools
   are refused by name, and so is any tool or model seat the schema does not know;
-- every tool must be covered by the posture: `write_file` needs
-  `writesWorktree`, `run_command` needs `runCommands`, `search_engine` needs
-  `web: "full"`, `update_plan` needs `editPlan`, and so on;
+- every tool must be covered by the posture: `write_file` / `edit_file` /
+  `apply_patch` need `writesWorktree`, `run_command` needs `runCommands`,
+  `search_engine` needs `web: "full"`, `update_plan` needs `editPlan`, and so on;
 - a chat-lane role may not write or run commands, and an override cannot move a
   built-in into or out of the chat lane;
 - `writesWorktree` roles never run in `delegate_parallel` or in the background;
@@ -483,7 +486,7 @@ Defined in `tools.ts` (`CODING_TOOL_SCHEMA` = `BASE_CODING_TOOL_SCHEMA` +
 | Tool | Mutating | Roles |
 |---|---|---|
 | `read_file`, `list_dir`, `glob`, `grep`, `git_status`, `git_diff`, `git_log`, `git_show` | no | all |
-| `write_file`, `edit_file` | yes | coder, editor |
+| `write_file`, `edit_file`, `apply_patch` | yes | coder, editor |
 | `run_command` | yes | coder, editor, verifier, reviewer |
 | `git_commit` | yes | coder, editor |
 | `git_push`, `open_pull_request` | yes | orchestrator only |
@@ -540,6 +543,44 @@ clients (`github/`, `google/`, `slack/`, `asana/`), are read-only, and degrade
 gracefully to a "not connected" message.
 
 `edit_file` / `write_file` return a compact `+/-` hunk so the UI shows diff colors.
+
+**`apply_patch`** (ENG-14, `apply-patch.ts`) is the multi-hunk sibling of
+`edit_file`: several exact-match replacements in one call, in one file or
+across files.
+
+```json
+{ "edits": [
+  { "path": "src/a.ts", "hunks": [ { "old_string": "const a = 1;", "new_string": "const a = 2;" },
+                                   { "old_string": "return a;",    "new_string": "return a * 2;" } ] },
+  { "path": "src/b.ts", "hunks": [ { "old_string": "import { a }", "new_string": "import { a, b }" } ] }
+] }
+```
+
+- **Format:** exact-match hunks (`old_string` / `new_string`, the same contract
+  and miss diagnostics as `edit_file`), not a unified diff — a diff makes the
+  model reproduce line numbers and hunk headers exactly, and a fuzzy applier
+  then guesses where to land.
+- **Order:** hunks apply in order; each `old_string` must occur exactly once in
+  the file *as it stands after the earlier hunks*, and may not touch text an
+  earlier hunk wrote (`overlaps hunk N` — hunks never edit each other's output).
+- **Atomic:** every hunk of every file is checked before anything is written.
+  Any failure means nothing is written, and the error lists each failing file +
+  hunk (`hunk 2/3 (hunks[1])`) + reason: not found (with `edit_file`'s miss
+  hint), not unique (with the occurrence lines) or overlap. A write that still
+  fails midway restores the files already written.
+- **Safety:** the same helpers as `edit_file`: worktree confinement, symlink
+  escape refusal, the root-path guard, permission-mode gating, the root-owned
+  file heal. On top of that, the target must be an existing regular text file
+  (binary and non-UTF-8 files are refused), at most 2 MB before and after (the
+  checkpoint bound, so the patch stays undoable). At most 20 files and 100 hunks
+  per call; one file per `edits` entry.
+- **Checkpoint:** every touched file is snapshotted before the first write, all
+  at the call's step, so one `rewind_to_step` undoes the whole patch.
+- **Result:** `Patched N files (M hunks, +A −R)`, one line per file, and a
+  `+/-` preview capped at 4,000 chars (`git_diff` shows the whole change).
+  Post-edit hooks and diagnostics run per file, as for `edit_file`.
+- **Who gets it:** it is in the `@write` group, so only roles with
+  `writesWorktree` (built-in coder and editor) can be granted it.
 
 ---
 
@@ -657,7 +698,9 @@ Jest (ts-jest). Coding suite: `npx jest src/modules/crossmodel/coding` (from
 (built-ins identical to the pre-ENG-8 values), `roles/role-schema.test.ts` +
 `roles/coding-roles.routes.test.ts` (definition schema, ceiling, overrides),
 `agent-roles.eng8.test.ts` (delegation resolves every role), `live-runs.test.ts`
-(reattach/cancel), `compaction.test.ts` (safe cut), `coding-memory.test.ts`
+(reattach/cancel), `apply-patch.test.ts` / `tools.apply-patch.eng14.test.ts` /
+`agent-apply-patch.eng14.test.ts` (the patch tool: atomicity, safety, checkpoints,
+role gating, a worker using it), `compaction.test.ts` (safe cut), `coding-memory.test.ts`
 (3-tier format), `loop-goal-monitor.test.ts`, `tools.test.ts` (path-escape +
 mutating classification), `scaffolding.service.test.ts`. Tests that transitively
 import env-touching modules mock `../memory/context-store`, `./coding-retrieval.service`,
@@ -677,6 +720,8 @@ backend/src/modules/crossmodel/coding/
   roles/coding-roles.*        admin store, routes and controller (/admin/coding-roles)
   coding-model.ts             model resolution + streaming turn
   tools.ts                    coding tool schemas + executor + permission gate
+  apply-patch.ts              apply_patch parse / plan / render + target checks (I/O in tools.ts)
+  binary-sniff.ts             text-vs-binary test (Files tab viewer + apply_patch)
   plan.service.ts             GOAL: plan/todos
   verify.service.ts           LOOP: verify chain
   verify-state.ts             per-session verify pass (PR gate)

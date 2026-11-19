@@ -27,7 +27,7 @@ export const TOOL_FAMILY_MESSAGES: ReadonlySet<string> = new Set(['send_chat_mes
  * no mutation count") and the label a firing-size predictor learns from. run_command stays its own counter — it
  * runs reads and writes alike. A worker's edits ride its delegate part (count `delegate`), never these.
  */
-export const TOOL_WRITE_CODE: ReadonlySet<string> = new Set(['write_file', 'edit_file', 'ast_rewrite']);
+export const TOOL_WRITE_CODE: ReadonlySet<string> = new Set(['write_file', 'edit_file', 'apply_patch', 'ast_rewrite']);
 export const TOOL_WRITE_GIT: ReadonlySet<string> = new Set(['git_commit', 'git_push', 'open_pull_request', 'merge_pull_request']);
 
 /** Connector tools are prefix-named (gmail_search, drive_get_doc, slack_search, github_…). */
@@ -42,7 +42,7 @@ export interface ToolFamilyProfile {
   messages: number;
   connectors: number;
   runCommand: number;
-  /** write_file / edit_file / ast_rewrite calls. */
+  /** write_file / edit_file / apply_patch / ast_rewrite calls. */
   codeWrites: number;
   /** git_commit / git_push / open_pull_request / merge_pull_request calls. */
   gitWrites: number;

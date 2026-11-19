@@ -40,6 +40,8 @@ import { isExecTransportFailure } from './exec-transport';
 import type { EditDiagnosticsSink } from './edit-diagnostics';
 import { loadRepoHooks, preCommandBlock, runPostEditHooks } from './repo-hooks';
 import { editFileMissDiagnostic, editFileMultiDiagnostic, clipEditFileHint } from './edit-file-hint';
+// ENG-14: the multi-hunk patch tool's pure parse / plan / render + target checks (I/O stays here, on edit_file's helpers).
+import { APPLY_PATCH_MAX_FILE_BYTES, parseApplyPatchArgs, planFilePatch, loadPatchTarget, formatHunkFailure, renderApplyPatchFailure, renderApplyPatchSuccess, type FilePatchPlan } from './apply-patch';
 import { runGatedVerifyChain } from './verify-container-slots'; // build 2026-10-09 VS: per-process FIFO + per-container slot
 import { startBackgroundProcess, readProcessOutput, stopProcess, listProcesses, waitForProcessOutput, releaseHandle, processSnapshot } from './process.service';
 import { storePut } from '../memory/context-store';
@@ -76,7 +78,7 @@ const execFileAsync = promisify(execFile);
 export type PermissionMode = 'auto' | 'plan' | 'ask';
 
 /** Tools that mutate the worktree, run commands, publish, or mutate the platform — gated by permission mode. */
-export const MUTATING_TOOLS = new Set(['write_file', 'edit_file', 'ast_rewrite', 'rewind_to_step', 'run_command', 'git_commit', 'git_push', 'open_pull_request', 'merge_pull_request', 'start_background_process', 'stop_process', ...PLATFORM_MUTATING_TOOLS]);
+export const MUTATING_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'ast_rewrite', 'rewind_to_step', 'run_command', 'git_commit', 'git_push', 'open_pull_request', 'merge_pull_request', 'start_background_process', 'stop_process', ...PLATFORM_MUTATING_TOOLS]);
 /**
  * Tools that ALWAYS need an explicit human approval — even in auto mode (the
  * deterministic choke-point pattern, like the commit-time secret scan below:
@@ -780,11 +782,50 @@ const BASE_CODING_TOOL_SCHEMA = [
       },
     },
   },
+  // ENG-14 — the multi-hunk sibling of edit_file (apply-patch.ts): exact-match
+  // hunks (not a unified diff — models botch line numbers/headers), atomic
+  // across files, one checkpoint step per call.
+  {
+    type: 'function' as const,
+    function: {
+      name: 'apply_patch',
+      description: 'Make several exact-match replacements in ONE call — in one file or across files — atomically: every hunk is checked first, and if ANY fails (not found / not unique / overlaps an earlier hunk) NOTHING is written and the error names the file + hunk. Hunks apply in order; each old_string must occur exactly once in the file as it stands after the earlier hunks and may not touch text an earlier hunk wrote. One checkpoint step: rewind_to_step undoes the whole patch. Prefer it over several edit_file calls; edit_file for a single change, write_file to create a file.',
+      parameters: {
+        type: 'object',
+        properties: {
+          edits: {
+            type: 'array',
+            description: 'One entry per file (each file at most once).',
+            items: {
+              type: 'object',
+              properties: {
+                path: { type: 'string', description: 'Worktree-relative path of an existing text file.' },
+                hunks: {
+                  type: 'array',
+                  description: 'Ordered replacements for this file.',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      old_string: { type: 'string', description: 'Exact text to replace (must appear exactly once).' },
+                      new_string: { type: 'string', description: 'Replacement text ("" deletes).' },
+                    },
+                    required: ['old_string', 'new_string'],
+                  },
+                },
+              },
+              required: ['path', 'hunks'],
+            },
+          },
+        },
+        required: ['edits'],
+      },
+    },
+  },
   {
     type: 'function' as const,
     function: {
       name: 'rewind_to_step',
-      description: 'Undo your own edits: restore every file you changed at step N or later (in THIS run) to its content from before that step — files you created are removed. Only write_file / edit_file changes are undone; commands, verify runs, git operations and post-edit hooks are not. Call WITHOUT step to list the checkpoints (step → files). Use it after a wrong turn instead of hand-reverting or reaching for git.',
+      description: 'Undo your own edits: restore every file you changed at step N or later (in THIS run) to its content from before that step — files you created are removed. Only write_file / edit_file / apply_patch changes are undone; commands, verify runs, git operations and post-edit hooks are not. Call WITHOUT step to list the checkpoints (step → files). Use it after a wrong turn instead of hand-reverting or reaching for git.',
       parameters: {
         type: 'object',
         properties: {
@@ -2401,6 +2442,99 @@ async function healNodeAccess(ctx: ToolContext, abs: string): Promise<boolean> {
   } catch { return false; }
 }
 
+/**
+ * apply_patch (ENG-14): validate EVERY hunk of EVERY file in memory, then
+ * snapshot every target (one checkpoint step — all records carry the current
+ * step, so rewind_to_step undoes the patch as a unit), then write. Nothing is
+ * written unless the whole patch validates; a write that still fails midway
+ * (disk / permissions after the heal) restores the files already written.
+ * Reuses edit_file's helpers verbatim: rootPathRefusal, resolveRealInside
+ * (worktree + symlink confinement), isPermissionError + healNodeAccess, the
+ * post-edit hooks and the diagnostics sink. The pure parse / plan / render
+ * and the target checks (size cap, binary, UTF-8) live in apply-patch.ts.
+ */
+async function executeApplyPatch(ctx: ToolContext, args: any): Promise<string> {
+  const parsed = parseApplyPatchArgs(args);
+  if (!parsed.ok) return renderApplyPatchFailure(parsed.errors);
+  // Root-path guard (ticket d559ea0f) — a path that resolves to the worktree
+  // root names the missing argument, exactly as edit_file does.
+  for (const f of parsed.files) {
+    const refusal = rootPathRefusal('apply_patch', ctx.worktree, f.path);
+    if (refusal) return refusal;
+  }
+  const problems: string[] = [];
+  const staged: Array<{ path: string; abs: string; prior: string; plan: FilePatchPlan }> = [];
+  const seen = new Map<string, string>();
+  for (const f of parsed.files) {
+    let abs: string;
+    try {
+      abs = await resolveRealInside(ctx.worktree, f.path);
+    } catch (err: any) {
+      problems.push(`${f.path}: ${err?.message ?? err}`);
+      continue;
+    }
+    const dup = seen.get(abs);
+    if (dup !== undefined) {
+      problems.push(`${f.path}: the same file as ${dup} — put all of one file's hunks in ONE edits entry`);
+      continue;
+    }
+    seen.set(abs, f.path);
+    const target = await loadPatchTarget(abs);
+    if (!target.ok) {
+      problems.push(`${f.path}: ${target.reason}`);
+      continue;
+    }
+    const plan = planFilePatch(target.text, f.hunks);
+    if (plan.failures.length) {
+      for (const failure of plan.failures) problems.push(formatHunkFailure(f.path, f.hunks.length, failure));
+      continue;
+    }
+    const nextBytes = Buffer.byteLength(plan.next, 'utf8');
+    if (nextBytes > APPLY_PATCH_MAX_FILE_BYTES) {
+      problems.push(`${f.path}: the patched file would be ${nextBytes} bytes — over the ${APPLY_PATCH_MAX_FILE_BYTES}-byte patch cap; edit it with run_command`);
+      continue;
+    }
+    staged.push({ path: f.path, abs, prior: target.text, plan });
+  }
+  if (problems.length) return renderApplyPatchFailure(problems);
+
+  // ONE checkpoint step: every target is snapshotted (pre-patch content) before the first write.
+  for (const s of staged) await ctx.checkpoints?.beforeWrite(s.path, s.abs, s.prior); // never throws
+  const written: typeof staged = [];
+  for (const s of staged) {
+    try {
+      try {
+        await fs.writeFile(s.abs, s.plan.next, 'utf8');
+      } catch (err: any) {
+        if (!isPermissionError(err) || !(await healNodeAccess(ctx, s.abs))) throw err;
+        await fs.writeFile(s.abs, s.plan.next, 'utf8');
+      }
+      written.push(s);
+    } catch (err: any) {
+      const unrestored: string[] = [];
+      for (const w of written) await fs.writeFile(w.abs, w.prior, 'utf8').catch(() => { unrestored.push(w.path); });
+      const why = String(err?.code || err?.message || err).slice(0, 200);
+      const undo = !written.length
+        ? 'no file had been written yet, so nothing changed'
+        : unrestored.length
+          ? `the files already written could NOT all be restored (${unrestored.join(', ')}) — check them with git_diff before going on`
+          : `the ${written.length} file(s) already written were restored, so nothing changed`;
+      return `Tool apply_patch failed: writing ${s.path} failed (${why}) — ${undo}.`;
+    }
+  }
+
+  const hooks = await loadRepoHooks(ctx.worktree);
+  const hookNotes: string[] = [];
+  for (const s of staged) {
+    ctx.emit('file_changed', { path: s.path, action: 'edit' });
+    ctx.diagnostics?.noteEdit(s.path);
+    const note = await runPostEditHooks(ctx.execShell, ctx.worktree, hooks, s.path, ctx.sessionId).catch(() => '');
+    if (note) hookNotes.push(note);
+  }
+  const receipt = renderApplyPatchSuccess(staged.map((s) => ({ path: s.path, plan: s.plan })), { checkpointed: !!ctx.checkpoints });
+  return cap(`${receipt}${hookNotes.length ? `\n${hookNotes.join('\n')}` : ''}`);
+}
+
 // Minimal env for run_command: no provider secrets. PATH/HOME + language-neutral basics.
 function commandEnv(worktree: string): NodeJS.ProcessEnv {
   return {
@@ -3110,6 +3244,10 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         ].join('\n');
         return `Edited ${args.path}\n${hunk}${editHookNote ? `\n${editHookNote}` : ''}`;
       }
+
+      case 'apply_patch':
+        // ENG-14 — the multi-hunk sibling of edit_file; see executeApplyPatch.
+        return await executeApplyPatch(ctx, args);
 
       case 'run_command': {
         const command = String(args.command || '');

@@ -1,6 +1,16 @@
 {
-  "_doc": "ENG-8 parity fixture: the 9 worker roles exactly as the hard-coded roles.ts / delegation.ts / agent.ts constants defined them at b9dda22 (captured by importing ROLES, ROLE_TOOLS and WORKER_ROLE_SEATS before the refactor; offload = agent.ts OFFLOAD_ROLES, chatLane = the chat-mode delegable set in agent.ts prepareDelegation). connectorReadTools is the INTEGRATION_TOOL_NAMES minus INTEGRATION_WRITE_TOOL_NAMES list at capture time, so roles.parity.test.ts can tell a new connector (the group grows by design) from a role drift. Do not edit by hand: a deliberate built-in role change updates builtin-roles.json AND this file in the same PR.",
+  "_doc": "ENG-8 parity fixture: the 9 worker roles exactly as the hard-coded roles.ts / delegation.ts / agent.ts constants defined them at b9dda22 (captured by importing ROLES, ROLE_TOOLS and WORKER_ROLE_SEATS before the refactor; offload = agent.ts OFFLOAD_ROLES, chatLane = the chat-mode delegable set in agent.ts prepareDelegation). connectorReadTools is the INTEGRATION_TOOL_NAMES minus INTEGRATION_WRITE_TOOL_NAMES list at capture time, so roles.parity.test.ts can tell a new connector (the group grows by design) from a role drift. Do not edit by hand: a deliberate built-in role change updates builtin-roles.json AND this file in the same PR, and is listed under deliberateChanges (every field that moved since capture, and why).",
   "capturedAt": "b9dda224c044e08fa68bfbc13ceab5cb093f6691",
+  "deliberateChanges": [
+    {
+      "item": "ENG-14",
+      "roles": ["coder", "editor"],
+      "fields": ["tools", "prompt"],
+      "tools": "\"apply_patch\" inserted right after \"edit_file\" — the @write group (role-schema.ts WRITE) gained the multi-hunk patch tool, which needs writesWorktree like edit_file; no other role's tools changed (no other built-in writes the worktree).",
+      "prompt": "coder: \"prefer edit_file over rewrites\" → \"prefer edit_file over rewrites (apply_patch when one change needs several edits — in one file or across files)\"; editor: \"Prefer edit_file.\" → \"Prefer edit_file (apply_patch for several edits in one call).\" — so a writer knows when the patch tool beats N edit_file calls.",
+      "unchanged": "label, purpose, maxSteps, writes, helperTier, seat, offload, chatLane for every role; every field of the other seven roles."
+    }
+  ],
   "connectorReadTools": [
     "github_search_code",
     "github_get_file_contents",
@@ -358,7 +368,7 @@
       "role": "coder",
       "label": "Coder",
       "purpose": "implement a scoped coding task end-to-end, verifying as it goes",
-      "prompt": "You are the CODER. Implement the assigned task: read before editing, prefer edit_file over rewrites, make focused changes, and verify (typecheck/lint/test) as you go. In an unfamiliar area, first search_code_semantic for similar existing code (match its conventions) and search_memory (scope \"project\") for learnings about the area; when a command or edit fails unexpectedly, search_memory(source:\"learning\") with the error text — a past session may have recorded the fix. Stay within the scope you were given. Report what you changed with file paths.",
+      "prompt": "You are the CODER. Implement the assigned task: read before editing, prefer edit_file over rewrites (apply_patch when one change needs several edits — in one file or across files), make focused changes, and verify (typecheck/lint/test) as you go. In an unfamiliar area, first search_code_semantic for similar existing code (match its conventions) and search_memory (scope \"project\") for learnings about the area; when a command or edit fails unexpectedly, search_memory(source:\"learning\") with the error text — a past session may have recorded the fix. Stay within the scope you were given. Report what you changed with file paths.",
       "maxSteps": 80,
       "writes": true,
       "helperTier": false,
@@ -375,6 +385,7 @@
         "git_show",
         "write_file",
         "edit_file",
+        "apply_patch",
         "ast_rewrite",
         "git_commit",
         "run_command",
@@ -431,7 +442,7 @@
       "role": "editor",
       "label": "Editor",
       "purpose": "make a surgical refactor / cleanup / docs pass on specific files",
-      "prompt": "You are the EDITOR. Make a focused, surgical change to the named files only (refactor, rename, cleanup, docs). Do not expand scope. Prefer edit_file. If a file's conventions are unclear, search_memory (scope \"project\") may hold recorded conventions for it. Report exactly what changed.",
+      "prompt": "You are the EDITOR. Make a focused, surgical change to the named files only (refactor, rename, cleanup, docs). Do not expand scope. Prefer edit_file (apply_patch for several edits in one call). If a file's conventions are unclear, search_memory (scope \"project\") may hold recorded conventions for it. Report exactly what changed.",
       "maxSteps": 40,
       "writes": true,
       "helperTier": false,
@@ -448,6 +459,7 @@
         "git_show",
         "write_file",
         "edit_file",
+        "apply_patch",
         "ast_rewrite",
         "git_commit",
         "run_command",
