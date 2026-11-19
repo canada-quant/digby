@@ -103,6 +103,8 @@ import { classifyAssistantCard, classifySystemRow } from '@/lib/machine-wake';
 import { bundleMachineGroups, groupMachineRows, type MachineTurnGroup as MachineTurnGroupItem } from '@/lib/machine-turn-grouping';
 import type { ChatComposerHandle } from './ChatComposerTextarea';
 import { useVoiceComposer } from './use-voice-composer';
+import { useHandsFree } from './use-hands-free';
+import HandsFreeToggle from './HandsFreeToggle';
 import type { CodingChrome } from './FloatingChrome';
 import { reasoningVisible } from '@/lib/reasoning-visibility';
 import { replayedRunStart } from '@/lib/run-clock';
@@ -4244,6 +4246,52 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     try { setPlan(await codingApi.setGoal(sid, goal)); } catch { toast.error('Could not save goal'); }
   };
 
+  // Ticket 7acaa7ba: a signed-in viewer who is NOT the session owner (a project
+  // member) can read + watch but never start/steer runs — the server enforces
+  // this (CODING_OWNER_ONLY 403); the composer mirrors it honestly instead of
+  // letting the member type a message the server will reject.
+  const memberViewOnly = !!viewerId && !!activeSession?.userId && viewerId !== activeSession.userId;
+
+  // The composer's submit — Enter and the send circle send the draft; hands-
+  // free voice (CHAT-7) passes the spoken text, which takes the SAME route
+  // (plain: send() — it queues behind a live answer itself; every send-side
+  // gate and server policy applies). A spoken message goes out on its own: a
+  // half-typed draft stays in the composer, untouched.
+  const submitComposer = (spoken?: string) => {
+    if (memberViewOnly) return; // 7acaa7ba: members watch; the owner runs
+    // Ticket b54efe5d: the send circle has ONE meaning — queue behind
+    // the live answer (plain; a guest holds it client-side) / steer
+    // the live run (coding). Interrupting is its own small button
+    // (onInterrupt below), so the circle never changes meaning
+    // between sends.
+    if (live.running) {
+      if (plain) void send(spoken);
+      else void steer();
+      return;
+    }
+    void send(spoken);
+  };
+
+  // CHAT-7 hands-free voice (use-hands-free.ts) — above the loadFailed /
+  // activeSession early returns below (rules of hooks): signed-in plain chats the
+  // viewer can send in. A finished utterance is submitted through
+  // submitComposer like Enter; the newest reply is read aloud by its own
+  // row's Read aloud. The view remounts per chat (page key), and resetKey
+  // turns it off on a chat switch either way.
+  const handsFreeLatestReply = useMemo(() => {
+    const id = chipAnchorId(history);
+    const row = id ? history.find(h => h.id === id) : undefined;
+    return row && id ? { id, content: String(row.content ?? '') } : null;
+  }, [history]);
+  const handsFree = useHandsFree({
+    available: !!plain && !plain.guest && !!chatId && !memberViewOnly,
+    resetKey: chatId,
+    replyRunning: live.running,
+    latestReply: handsFreeLatestReply,
+    onTranscript: (text) => submitComposer(text),
+    onActivate: () => { if (voice.isRecording) voice.toggleRecording(); },
+  });
+
   // ── Render ──
   if (loadFailed === 'deleted') {
     // Owner 2026-10-27 ("deleted chat still sits in the chat if you have it
@@ -4343,12 +4391,6 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // CONNECTION (`live.source` unset) — never on the bare running flag; a
   // polled resume gets a neutral hint. depth-ux-seams.ts composerRunAffordance.
   const composerRun = composerRunAffordance({ running: live.running, source: live.source, plain: !!plain, chatId, sessionStatus: activeSession?.status });
-
-  // Ticket 7acaa7ba: a signed-in viewer who is NOT the session owner (a project
-  // member) can read + watch but never start/steer runs — the server enforces
-  // this (CODING_OWNER_ONLY 403); the composer mirrors it honestly instead of
-  // letting the member type a message the server will reject.
-  const memberViewOnly = !!viewerId && !!activeSession?.userId && viewerId !== activeSession.userId;
 
   return (
     <WorktreeOpenContext.Provider value={plain ? null : openWorktreeFile}>
@@ -4801,6 +4843,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                           isKid={isKid}
                           timeLabel={timeLabel ?? undefined}
                           alwaysVisible={isLatest}
+                          // CHAT-7: hands-free reads the newest reply aloud through this row.
+                          autoReadToken={handsFree.autoRead?.id === m.id ? handsFree.autoRead.token : undefined}
                           // Retry ("ask again" — a NEW turn at the bottom) stays on
                           // older replies; the latest one offers Regenerate instead.
                           onRetry={!acts.regenerate && retryText && !live.running && !memberViewOnly ? () => void send(retryText) : undefined}
@@ -5324,20 +5368,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             // CHAT-9 saved prompts: "/" opens the picker — a signed-in adult who can send here
             // (never a guest, a Digby Kids account, or a member watching someone else's session).
             slashCommands={!!viewerId && !isKid && !plain?.guest && !memberViewOnly}
-            onSubmit={() => {
-              if (memberViewOnly) return; // 7acaa7ba: members watch; the owner runs
-              // Ticket b54efe5d: the send circle has ONE meaning — queue behind
-              // the live answer (plain; a guest holds it client-side) / steer
-              // the live run (coding). Interrupting is its own small button
-              // (onInterrupt below), so the circle never changes meaning
-              // between sends.
-              if (live.running) {
-                if (plain) void send();
-                else void steer();
-                return;
-              }
-              void send();
-            }}
+            onSubmit={() => submitComposer()}
             /* Ticket b54efe5d: interrupting is a SMALL gesture beside the send
                circle, offered only where it can work (a signed-in chat queue on
                the plain surface, a live session on the coding one). Plain chats
@@ -5376,6 +5407,10 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             // No depth control in the composer (roster 2026-10-06 B-3: the plain picker slot is gone — Digby picks
             // depth and models per message); coding sessions keep permission mode in the ⋯ menu. The mic stays.
             rightActions={(<>
+              {/* CHAT-7 hands-free voice — renders only where it can work
+                  (signed-in plain chat, a browser with mic + Web Audio, never
+                  the desktop shell). While it is on, push-to-talk waits. */}
+              <HandsFreeToggle handsFree={handsFree} />
               {/* Mic — voice input (0c256c3a): same shared hook as plain chat.
                   Rendered in the desktop shell too (2026-10-20: one UI for
                   chats and coding sessions; the tap goes to the native
@@ -5384,7 +5419,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                   the right, before Send. */}
               <button type="button"
                 onClick={voice.toggleRecording}
-                disabled={voice.isTranscribing}
+                disabled={voice.isTranscribing || handsFree.active}
                 className={voice.isRecording
                   ? cn(COMPOSER_TOOL_BTN, 'text-destructive bg-destructive/10 dark:bg-destructive/15 animate-pulse')
                   : COMPOSER_TOOL_BTN}

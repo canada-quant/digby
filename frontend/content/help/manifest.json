@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T12:43:15.691Z",
+  "generatedAt": "2026-11-19T13:24:57.894Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1033,6 +1033,31 @@
           "depth": 2,
           "text": "Skills",
           "id": "skills"
+        }
+      ]
+    },
+    {
+      "slug": "voice",
+      "title": "Voice in chat",
+      "description": "Talk to Digby: the mic button, Read aloud, and hands-free voice — a spoken back-and-forth you can interrupt, and exactly what audio leaves your browser.",
+      "category": "Using Digby",
+      "source": "docs/VOICE.md",
+      "filename": "voice.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "The mic button (push-to-talk)",
+          "id": "the-mic-button-push-to-talk"
+        },
+        {
+          "depth": 2,
+          "text": "Read aloud",
+          "id": "read-aloud"
+        },
+        {
+          "depth": 2,
+          "text": "Hands-free voice",
+          "id": "hands-free-voice"
         }
       ]
     },
