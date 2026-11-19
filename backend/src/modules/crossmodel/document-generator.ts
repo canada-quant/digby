@@ -2,10 +2,12 @@
  * Document Generator — binary file generation for the agent document tools
  * (create_document / update_document / fill_pdf_form in tool-executor.ts).
  *
- * Pure-JS only (xlsx / docx / pdf-lib — no native deps), so it runs identically
- * in the prod Alpine container and in tests. Every generator returns BOTH the
- * binary buffer AND a plain-text rendering (textContent) so read_document and
- * the Files page never have to decode the binary again.
+ * Pure-JS only (xlsx / docx / pdf-lib — no native deps; pptx decks are written
+ * as Office Open XML by ./deck-generator on Node's own zlib — roadmap CHAT-12),
+ * so it runs identically in the prod Alpine container, air-gapped and in tests.
+ * Every generator returns BOTH the binary buffer AND a plain-text rendering
+ * (textContent) so read_document and the Files page never have to decode the
+ * binary again.
  *
  * Safety caps mirror the upload path: content is capped at 500k chars and the
  * decoded buffer at 15 MB — the agent's JSON tool args ride the model's context,
@@ -21,15 +23,20 @@ import {
 } from 'pdf-lib';
 import logger from '../../utils/logger';
 import { excelCellToText } from './text-extract';
+import { generateDeck, normalizeDeck, PPTX_MIME, type DeckImage } from './deck-generator';
+export { isDeckRequest } from './deck-generator';
+import { extractPptxTextFromBuffer } from './pptx-extract';
 
 export interface GeneratedDoc {
   buffer: Buffer;
   textContent: string;
   mimeType: string;
   format: string;
+  /** pptx only: what the deck holds (the tool result names the slide count). */
+  deck?: { slides: number; notes: number; images: number };
 }
 
-const ALLOWED_FORMATS = ['txt', 'md', 'csv', 'json', 'xlsx', 'docx', 'pdf'] as const;
+const ALLOWED_FORMATS = ['txt', 'md', 'csv', 'json', 'xlsx', 'docx', 'pdf', 'pptx'] as const;
 type AllowedFormat = (typeof ALLOWED_FORMATS)[number];
 
 const MAX_CONTENT_CHARS = 500_000;
@@ -87,6 +94,7 @@ const MIME_BY_FORMAT: Record<AllowedFormat, string> = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   pdf: 'application/pdf',
+  pptx: PPTX_MIME,
 };
 
 function inferFormat(filename: string, explicit?: string): AllowedFormat {
@@ -453,6 +461,26 @@ async function generatePdf(opts: GenerateOpts): Promise<GeneratedDoc> {
   return { buffer, textContent, mimeType: MIME_BY_FORMAT.pdf, format: 'pdf' };
 }
 
+// ── PPTX (slide decks — roadmap CHAT-12) ─────────────────────────────────────
+
+/**
+ * Validate the outline, render the deck, then READ IT BACK with the CHAT-8
+ * extractor: the round-trip is both the proof the archive is a well-formed
+ * deck (slides in order, notes attached) and the textContent read_document /
+ * the Files preview show — slide by slide, with speaker notes.
+ */
+function generatePptx(opts: GenerateOpts): GeneratedDoc {
+  const outline = normalizeDeck({ filename: opts.filename, title: opts.title, subtitle: opts.subtitle, theme: opts.theme, slides: opts.slides });
+  const deck = generateDeck(outline, opts.images);
+  let textContent: string;
+  try {
+    textContent = extractPptxTextFromBuffer(deck.buffer);
+  } catch (e: any) {
+    throw new Error(`The generated deck failed its read-back check (${e?.message ?? e}) — this is a Digby bug, not your input.`);
+  }
+  return { buffer: deck.buffer, textContent, mimeType: MIME_BY_FORMAT.pptx, format: 'pptx', deck: { slides: deck.slideCount, notes: deck.notesCount, images: deck.imageCount } };
+}
+
 // ── Public API ────────────────────────────────────────────────────────────────
 
 export interface GenerateOpts {
@@ -461,6 +489,14 @@ export interface GenerateOpts {
   content?: string;
   sheets?: { name: string; rows: (string | number | boolean | null)[][] }[];
   title?: string;
+  /** pptx: the deck outline (validated by deck-generator normalizeDeck). */
+  slides?: unknown;
+  /** pptx: subtitle on the opening title slide. */
+  subtitle?: string;
+  /** pptx: colour theme (light | dark | ocean | forest). */
+  theme?: string;
+  /** pptx: bytes for every slides[].image id, resolved by the caller from Digby's own storage. */
+  images?: Map<string, DeckImage>;
 }
 
 export async function generateDocument(opts: GenerateOpts): Promise<GeneratedDoc> {
@@ -499,6 +535,9 @@ export async function generateDocument(opts: GenerateOpts): Promise<GeneratedDoc
       break;
     case 'pdf':
       doc = await generatePdf(opts);
+      break;
+    case 'pptx':
+      doc = generatePptx(opts);
       break;
   }
   assertBufferSize(doc.buffer);

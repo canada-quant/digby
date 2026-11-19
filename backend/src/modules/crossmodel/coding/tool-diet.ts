@@ -383,6 +383,8 @@ export const RESEARCH_LANE_TOOLS: readonly string[] = [...CHECKED_LANE_TOOLS, 'g
  */
 export const QUICK_TEXT_CUES: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
   [/\b(?:pdf|docx?|word doc(?:ument)?|document|form)\b/i, ['create_document', 'update_document', 'fill_pdf_form']],
+  // CHAT-12: a deck is create_document's pptx mode.
+  [/\b(?:pptx|power ?point|slides?|slide ?deck|(?:pitch )?deck|presentation)\b/i, ['create_document', 'update_document']],
   [/\b(?:draw|drawing|image|picture|illustration|logo|photo|render)\b/i, ['generate_image']],
   // 2026-11-16: a video ask needs the video tool, not the still one.
   [/\b(?:video|clip|reel|short|animation|animate|motion|mp4|b-?roll)\b/i, ['generate_video']],

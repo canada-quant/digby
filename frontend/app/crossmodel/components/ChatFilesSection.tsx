@@ -42,6 +42,7 @@ import {
   Loader2,
   Paperclip,
   Plus,
+  Presentation,
   Trash2,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -65,7 +66,7 @@ import {
   type GeneratedFileMeta,
 } from '@/lib/api/crossmodel';
 import { AuthedFileImage, AuthedImageLightbox } from '@/components/ui/custom/prompt/file-link-card';
-import { FilePreviewModal, previewKindForMime } from './file-preview-modal';
+import { FilePreviewModal, generatedPreviewKindForMime, previewKindForMime } from './file-preview-modal';
 import type { CanvasItem } from './CanvasPanel';
 import { TYPE_ICONS, getFileExtension, sanitizeFilename } from './canvas-meta';
 
@@ -107,6 +108,7 @@ function UploadFileIcon({ mimeType }: { mimeType: string }) {
   if (m.startsWith('image/')) return <ImageIcon className={cn(ICON_CLS, 'text-ink-3')} />;
   if (m === 'application/pdf') return <FileDown className={cn(ICON_CLS, 'text-destructive')} />;
   if (m.includes('spreadsheet') || m === 'text/csv') return <FileSpreadsheet className={cn(ICON_CLS, 'text-success')} />;
+  if (m.includes('presentationml')) return <Presentation className={cn(ICON_CLS, 'text-warn')} aria-hidden="true" />;
   if (m === 'application/json' || m.endsWith('+json')) return <FileJson className={cn(ICON_CLS, 'text-warn-ink')} />;
   return <FileText className={cn(ICON_CLS, 'text-ink-3')} />;
 }
@@ -117,6 +119,8 @@ function GeneratedFileIcon({ format }: { format: string }) {
   if (format === 'png' || format === 'jpg' || format === 'jpeg' || format === 'webp') return <ImageIcon className={cn(ICON_CLS, 'text-ink-3')} />;
   if (format === 'xlsx' || format === 'csv') return <FileSpreadsheet className={cn(ICON_CLS, 'text-success')} />;
   if (format === 'pdf') return <FileDown className={cn(ICON_CLS, 'text-destructive')} />;
+  // Slide decks (CHAT-12): the presentation glyph, in the amber of the office-deck convention.
+  if (format === 'pptx') return <Presentation className={cn(ICON_CLS, 'text-warn')} aria-hidden="true" />;
   if (format === 'json') return <FileJson className={cn(ICON_CLS, 'text-warn-ink')} />;
   return <FileText className={cn(ICON_CLS, 'text-ink-3')} />;
 }
@@ -202,6 +206,9 @@ function GeneratedRow({ file, onPreview }: { file: GeneratedFileMeta; onPreview:
   // thumbnail UploadRow renders (B1-gated on the fetched mime, self-zooming),
   // fetched from the generated file's INLINE route; documents keep the icon.
   const isImage = previewKindForMime(file.mimeType) === 'image';
+  // Generated DOCUMENTS (CHAT-12): decks, docx/xlsx and text formats preview
+  // as text in the shared modal (generated /preview-text); a PDF stays download-only.
+  const canPreview = isImage || generatedPreviewKindForMime(file.mimeType) !== null;
   return (
     <li className="group flex items-center gap-3 py-2.5">
       {isImage ? (
@@ -227,7 +234,7 @@ function GeneratedRow({ file, onPreview }: { file: GeneratedFileMeta; onPreview:
         </span>
       </span>
       <span className="flex items-center gap-0.5 flex-shrink-0 opacity-60 md:opacity-0 md:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-        {isImage && (
+        {canPreview && (
           <Button
             variant="ghost" size="icon" className="size-7" title="Preview"
             onClick={() => onPreview(file)}
@@ -319,6 +326,11 @@ export function ChatFilesSectionView({
   // Generated IMAGE preview (2026-09-24): the row's Preview action opens the
   // shared lightbox on the file's inline route (authed fetch, B1-gated).
   const [previewGenerated, setPreviewGenerated] = useState<GeneratedFileMeta | null>(null);
+  // Generated DOCUMENT preview (CHAT-12): the same modal uploads use, on the
+  // generated-file text route — a deck shows slide by slide.
+  const [previewGeneratedDoc, setPreviewGeneratedDoc] = useState<GeneratedFileMeta | null>(null);
+  const openGeneratedPreview = (f: GeneratedFileMeta) =>
+    previewKindForMime(f.mimeType) === 'image' ? setPreviewGenerated(f) : setPreviewGeneratedDoc(f);
   // Delete confirm (AlertDialog): set by a row's trash action.
   const [deletingFile, setDeletingFile] = useState<ChatFileMeta | null>(null);
   if (status === 'loading') {
@@ -391,7 +403,7 @@ export function ChatFilesSectionView({
                 onDelete={onDeleteFile ? setDeletingFile : undefined}
               />
             ) : e.kind === 'generated' ? (
-              <GeneratedRow key={`g:${e.file.id}`} file={e.file} onPreview={setPreviewGenerated} />
+              <GeneratedRow key={`g:${e.file.id}`} file={e.file} onPreview={openGeneratedPreview} />
             ) : (
               <DocRow key={`d:${e.doc.id}`} doc={e.doc} onOpen={onOpenDoc} />
             ))}
@@ -399,8 +411,11 @@ export function ChatFilesSectionView({
         )}
       </section>
 
-      {/* In-panel preview — images/pdf/text/docx/xlsx, Esc/backdrop/X close. */}
+      {/* In-panel preview — images/pdf/text/docx/xlsx/pptx, Esc/backdrop/X close. */}
       {previewFile && <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />}
+      {previewGeneratedDoc && (
+        <FilePreviewModal file={previewGeneratedDoc} source="generated" onClose={() => setPreviewGeneratedDoc(null)} />
+      )}
 
       {/* Generated image preview (2026-09-24) — the shared lightbox on the
           file's inline route; mounted only after the Preview click. */}

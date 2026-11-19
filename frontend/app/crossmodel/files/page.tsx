@@ -23,6 +23,7 @@ import {
   Eye,
   Image as ImageIcon,
   Clapperboard,
+  Presentation,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -38,7 +39,7 @@ import { authApi } from '@/lib/auth';
 import { isDefinitiveAuthFailure } from '@/lib/api-client';
 import { filesApi, canvasApi, chatFilesApi, type ProjectDocument, type CanvasDocumentWithChat, type GeneratedFileMeta, type ChatFileMeta } from '@/lib/api/crossmodel';
 import { AuthedFileImage, AuthedImageLightbox } from '@/components/ui/custom/prompt/file-link-card';
-import { FilePreviewModal, previewKindForMime } from '../components/file-preview-modal';
+import { FilePreviewModal, generatedPreviewKindForMime, previewKindForMime } from '../components/file-preview-modal';
 import { DocStatusBadge, CanvasTypeBadge } from '../components/badges';
 import { TYPE_ICONS, TYPE_COLORS } from '../components/canvas-meta';
 import { LoadErrorState } from '@/components/ui/load-error-state';
@@ -73,6 +74,8 @@ function GeneratedFileIcon({ format }: { format: string }) {
   if (format === 'mp4' || format === 'webm' || format === 'mov') return <Clapperboard className="size-4 text-brand-accent flex-shrink-0" />;
   if (format === 'xlsx' || format === 'csv') return <FileSpreadsheet className="size-4 text-success flex-shrink-0" />;
   if (format === 'pdf') return <FileDown className="size-4 text-destructive flex-shrink-0" />;
+  // Slide decks (CHAT-12) — mirrors ChatFilesSection's GeneratedFileIcon.
+  if (format === 'pptx') return <Presentation className="size-4 text-warn flex-shrink-0" aria-hidden="true" />;
   if (format === 'json') return <FileJson className="size-4 text-warn-ink flex-shrink-0" />;
   return <FileText className="size-4 text-brand-accent flex-shrink-0" />;
 }
@@ -82,6 +85,7 @@ function UploadFileTypeIcon({ mimeType }: { mimeType: string }) {
   const m = (mimeType || '').split(';', 1)[0].trim().toLowerCase();
   if (m === 'application/pdf') return <FileDown className="size-4 text-destructive flex-shrink-0" />;
   if (m.includes('spreadsheet') || m === 'text/csv') return <FileSpreadsheet className="size-4 text-success flex-shrink-0" />;
+  if (m.includes('presentationml')) return <Presentation className="size-4 text-warn flex-shrink-0" aria-hidden="true" />;
   if (m === 'application/json' || m.endsWith('+json')) return <FileJson className="size-4 text-warn-ink flex-shrink-0" />;
   return <FileText className="size-4 text-brand-accent flex-shrink-0" />;
 }
@@ -107,6 +111,9 @@ export default function FilesPage() {
   // Generated IMAGE preview (2026-09-24): Preview on a generated image row
   // opens the shared lightbox on the file's inline route (authed, B1-gated).
   const [previewGenerated, setPreviewGenerated] = useState<GeneratedFileMeta | null>(null);
+  // Generated DOCUMENT preview (CHAT-12): decks slide by slide, docx/xlsx/text
+  // as text — the shared modal on the generated-file text route.
+  const [previewGeneratedDoc, setPreviewGeneratedDoc] = useState<GeneratedFileMeta | null>(null);
   const [loading, setLoading] = useState(true);
   // Per-section error + retry flags: one failed fetch degrades only its own
   // section (inline LoadErrorState + Retry) instead of blocking the page.
@@ -636,7 +643,7 @@ export default function FilesPage() {
                           </span>
                         </div>
                       </div>
-                      {(previewKindForMime(file.mimeType) === 'image' || previewKindForMime(file.mimeType) === 'video') && (
+                      {(previewKindForMime(file.mimeType) === 'image' || previewKindForMime(file.mimeType) === 'video') ? (
                         <Button
                           variant="ghost"
                           size="icon"
@@ -646,7 +653,17 @@ export default function FilesPage() {
                         >
                           <Eye className="size-3.5" />
                         </Button>
-                      )}
+                      ) : generatedPreviewKindForMime(file.mimeType) ? (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="size-7 opacity-60 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 flex-shrink-0"
+                          onClick={() => setPreviewGeneratedDoc(file)}
+                          title="Preview"
+                        >
+                          <Eye className="size-3.5" />
+                        </Button>
+                      ) : null}
                       <Button
                         variant="ghost"
                         size="icon"
@@ -848,8 +865,12 @@ export default function FilesPage() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* In-panel preview for chat uploads (images/pdf/text/docx/xlsx). */}
+      {/* In-panel preview for chat uploads (images/pdf/text/docx/xlsx/pptx). */}
       {previewUpload && <FilePreviewModal file={previewUpload} onClose={() => setPreviewUpload(null)} />}
+      {/* Generated documents (CHAT-12) — decks slide by slide, docx/xlsx/text as text. */}
+      {previewGeneratedDoc && (
+        <FilePreviewModal file={previewGeneratedDoc} source="generated" onClose={() => setPreviewGeneratedDoc(null)} />
+      )}
       {/* Generated image preview (2026-09-24) — shared lightbox on the inline route;
           a generated VIDEO (2026-11-16) plays in the same overlay. */}
       {previewGenerated && (

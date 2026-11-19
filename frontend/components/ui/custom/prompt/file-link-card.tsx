@@ -41,6 +41,7 @@ import {
   Image as ImageIcon,
   Loader2,
   Maximize2,
+  Presentation,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -371,6 +372,7 @@ export async function fetchChatFileBlob(
 
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico', 'tif', 'tiff', 'svg']);
 const SHEET_EXTS = new Set(['xlsx', 'xls', 'csv', 'ods']);
+const DECK_EXTS = new Set(['pptx', 'ppt', 'odp', 'key']);
 
 const ICON_CLS = 'h-4 w-4 flex-shrink-0';
 
@@ -380,6 +382,8 @@ function FileLinkIcon({ filename }: { filename: string }) {
   if (IMAGE_EXTS.has(ext)) return <ImageIcon className={cn(ICON_CLS, 'text-brand-accent')} />;
   if (ext === 'pdf') return <FileDown className={cn(ICON_CLS, 'text-destructive')} />;
   if (SHEET_EXTS.has(ext)) return <FileSpreadsheet className={cn(ICON_CLS, 'text-success')} />;
+  // Slide decks (CHAT-12: create_document pptx) — same glyph + amber as the Files panel.
+  if (DECK_EXTS.has(ext)) return <Presentation className={cn(ICON_CLS, 'text-warn')} aria-hidden="true" />;
   if (ext === 'json') return <FileJson className={cn(ICON_CLS, 'text-warn-ink')} />;
   return <FileText className={cn(ICON_CLS, 'text-brand-accent')} />;
 }

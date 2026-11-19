@@ -20,6 +20,11 @@ router.get('/generated-files/:id/download', controller.downloadGeneratedFile);
 // router — see generated-files-public.routes.ts.
 router.get('/generated-files/:id/inline', controller.inlineGeneratedFile);
 
+// Extracted TEXT for the Files preview modal (CHAT-12) — decks slide by slide
+// via the CHAT-8 extractor; docx/xlsx read back from the bytes; the rest is the
+// stored text rendering. Bearer-only (the modal fetches with the header).
+router.get('/generated-files/:id/preview-text', controller.previewTextGeneratedFile);
+
 // Delete a generated file
 router.delete('/generated-files/:id', controller.deleteGeneratedFile);
 
