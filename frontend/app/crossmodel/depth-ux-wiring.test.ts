@@ -7,7 +7,7 @@
  *      carries check / depth / chips; the revision poll keeps polling on a
  *      'checking' state.
  *   2. buildPlainStreamUrl — `escalationOf` rides the GET query, the >1500-char
- *      register body, and the register-failure fallback (and is absent otherwise).
+ *      register body (and is absent otherwise); a failed register now THROWS (audit 2026-11-10 #2).
  *   3. SOURCE pins (the p1-shell-pins idiom: stable identifiers, never line
  *      numbers) — no depth control anywhere in the web app (roster 2026-10-06
  *      B-3: the picker, its legacy switch and the Advanced presets are gone),
@@ -142,14 +142,17 @@ describe('buildPlainStreamUrl — escalationOf', () => {
     expect(query(none).has('escalationOf')).toBe(false);
   });
 
-  it('long message: the register body carries escalationOf; the register-failure fallback GET still carries it', async () => {
+  it('long message: the register body carries escalationOf; a failed register throws (no truncated fallback)', async () => {
     const long = 'x'.repeat(1600);
     await buildPlainStreamUrl({ chatId: 'c1', message: long, mode: 'auto', webSearch: true, escalationOf: MSG });
     const body = JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body));
     expect(body).toMatchObject({ chatId: 'c1', mode: 'auto', escalationOf: MSG });
+    // Audit 2026-11-10 #2: the old truncated GET fallback is gone.
     fetchMock.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) } as any);
-    const url = await buildPlainStreamUrl({ chatId: 'c1', message: long, mode: 'auto', webSearch: true, escalationOf: MSG });
-    expect(query(url).get('escalationOf')).toBe(MSG);
+    await expect(buildPlainStreamUrl({ chatId: 'c1', message: long, mode: 'auto', webSearch: true, escalationOf: MSG }))
+      .rejects.toThrow(/Could not send this message/);
+    const failedBody = JSON.parse(String((fetchMock.mock.calls[1] as [string, RequestInit])[1].body));
+    expect(failedBody.escalationOf).toBe(MSG);
   });
 });
 
