@@ -31,7 +31,9 @@
  *         ['instance','tool-diet'] / 'config' { chatToolGroups: 'off'|'shadow'|'act',
  *         canaryUserIds?: string[] } (scripts/framework-audit/set-tool-diet.js; 30 s
  *         cache; a read failure = the defaults, so nothing widens on an error):
- *           shadow (default) — only the CANARY acts (absent list ⇒ the owner);
+ *           shadow (default) — only the CANARY acts (absent list ⇒ the
+ *                              TOOL_DIET_CANARY_USER_IDS env list, empty by
+ *                              default, so nobody until it is configured);
  *                              everyone else records what the core view WOULD have
  *                              missed (`wouldMiss`) on the full-list turn;
  *           act              — every eligible human chat turn acts;
@@ -54,6 +56,7 @@
  */
 
 import { ToolGroupSession, initialToolGroups, groupForTool, hintGroupsForText, TOOL_GROUP_META_TOOLS, type ToolGroupId } from './tool-groups';
+import { parseCanaryUserIds, warnCanaryEmptyOnce } from '../platform/canary-user-ids';
 
 const onFlag = (v: unknown): boolean => {
   const s = String(v ?? '').trim().toLowerCase();
@@ -78,8 +81,8 @@ export const GUEST_TOOL_NAMES: ReadonlySet<string> = new Set([
   'search_engine', 'scrape_as_markdown', 'fetch_image', 'web_pipe', 'youtube_pipe', 'browser_task',
   // session memory (delegated workers offload their findings there)
   'search_memory',
-  // documents + image
-  'create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image',
+  // documents + image + video
+  'create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image', 'generate_video',
   // delegation
   'delegate', 'delegate_parallel', 'delegate_status',
 ]);
@@ -102,8 +105,16 @@ export function guestToolSubset<T extends { function?: { name?: string } }>(tool
 
 export type ChatToolGroupsMode = 'off' | 'shadow' | 'act';
 
-/** The owner — the default canary ("a new act path starts on the owner canary"). */
-export const TOOL_DIET_CANARY_DEFAULT_USER_IDS: readonly string[] = Object.freeze(['83e4fbf9-e18c-42f1-9bf7-7a99caf9d9c4']);
+/**
+ * The default canary list — EMPTY (audit 2026-11-10): shadow acts for nobody until
+ * TOOL_DIET_CANARY_USER_IDS (comma-separated) names an account. Exported for tests.
+ */
+export const TOOL_DIET_CANARY_DEFAULT_USER_IDS: readonly string[] = Object.freeze([]);
+/** TOOL_DIET_CANARY_USER_IDS — comma-separated ids, trimmed, empties dropped, de-duplicated. */
+export function toolDietCanaryUserIds(env: NodeJS.ProcessEnv = process.env): string[] {
+  const parsed = parseCanaryUserIds(env.TOOL_DIET_CANARY_USER_IDS);
+  return parsed.length ? parsed : [...TOOL_DIET_CANARY_DEFAULT_USER_IDS];
+}
 
 export function chatToolGroupsDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return onFlag(env.CHAT_TOOL_GROUPS_DISABLED);
@@ -112,7 +123,7 @@ export function chatToolGroupsDisabled(env: NodeJS.ProcessEnv = process.env): bo
 export interface ToolDietConfig {
   chatToolGroups: ChatToolGroupsMode;
   canaryUserIds: string[];
-  /** true when the row carries no canaryUserIds (the owner default applies). */
+  /** true when the row carries no canaryUserIds (the env default applies). */
   canaryDefault: boolean;
   /** build 2026-10-08 A2b: the lane-aware starting sets — same off / shadow / act semantics and canary as
    *  chatToolGroups (absent ⇒ shadow); a lane set acts only where chatToolGroups already acts. */
@@ -123,14 +134,14 @@ export interface ToolDietConfig {
 
 const isMode = (m: unknown): m is ChatToolGroupsMode => m === 'off' || m === 'act' || m === 'shadow';
 
-/** The store row → the config (pure; absent / malformed fields take the defaults). */
-export function toolDietConfigFrom(row: unknown): ToolDietConfig {
+/** The store row → the config (pure; absent / malformed fields take the defaults; the canary defaults to the TOOL_DIET_CANARY_USER_IDS env list — empty unless configured). */
+export function toolDietConfigFrom(row: unknown, env: NodeJS.ProcessEnv = process.env): ToolDietConfig {
   const r = row && typeof row === 'object' && !Array.isArray(row) ? row as Record<string, unknown> : {};
   const m = r.chatToolGroups;
   const listed = Array.isArray(r.canaryUserIds);
   const ids = listed
     ? (r.canaryUserIds as unknown[]).filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim())
-    : [...TOOL_DIET_CANARY_DEFAULT_USER_IDS];
+    : toolDietCanaryUserIds(env);
   const below = r.laneWebDropBelow;
   return {
     chatToolGroups: isMode(m) ? m : 'shadow',
@@ -147,7 +158,22 @@ const CONFIG_TTL_MS = 30_000;
 let configCache: { cfg: ToolDietConfig; expiresAt: number } | null = null;
 export function __resetToolDietConfigForTests(): void { configCache = null; }
 
-/** The live config (30 s cache; a read failure = the defaults: shadow + the owner canary). */
+/**
+ * Audit 2026-11-10: a shadow feature with an EMPTY canary list acts for nobody. Say so once per process, naming the
+ * env var to set, instead of leaving the silent no-op to be discovered by reading the source.
+ */
+function warnEmptyCanaryModes(cfg: ToolDietConfig): void {
+  if (cfg.canaryUserIds.length) return;
+  if (cfg.chatToolGroups === 'shadow') {
+    warnCanaryEmptyOnce('tool-diet:chatToolGroups', 'tool-diet: chatToolGroups is in shadow mode but TOOL_DIET_CANARY_USER_IDS is empty — no account is acting on it');
+  }
+  // A lane set acts only where A2 acts, so an A2 'off' row makes the lane list moot.
+  if (cfg.laneToolSets === 'shadow' && cfg.chatToolGroups !== 'off') {
+    warnCanaryEmptyOnce('tool-diet:laneToolSets', 'tool-diet: laneToolSets is in shadow mode but TOOL_DIET_CANARY_USER_IDS is empty — no account is acting on it');
+  }
+}
+
+/** The live config (30 s cache; a read failure = the defaults: shadow + the configured canary). */
 export async function toolDietConfig(): Promise<ToolDietConfig> {
   if (configCache && configCache.expiresAt > Date.now()) return configCache.cfg;
   let cfg: ToolDietConfig;
@@ -157,6 +183,7 @@ export async function toolDietConfig(): Promise<ToolDietConfig> {
   } catch {
     cfg = toolDietConfigFrom(null);
   }
+  warnEmptyCanaryModes(cfg);
   configCache = { cfg, expiresAt: Date.now() + CONFIG_TTL_MS };
   return cfg;
 }
@@ -357,6 +384,8 @@ export const RESEARCH_LANE_TOOLS: readonly string[] = [...CHECKED_LANE_TOOLS, 'g
 export const QUICK_TEXT_CUES: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
   [/\b(?:pdf|docx?|word doc(?:ument)?|document|form)\b/i, ['create_document', 'update_document', 'fill_pdf_form']],
   [/\b(?:draw|drawing|image|picture|illustration|logo|photo|render)\b/i, ['generate_image']],
+  // 2026-11-16: a video ask needs the video tool, not the still one.
+  [/\b(?:video|clip|reel|short|animation|animate|motion|mp4|b-?roll)\b/i, ['generate_video']],
   [/\b(?:browse|browser|log ?in|sign ?in|click|website)\b/i, ['browser_task']],
   [/\b(?:remind(?:er)?|schedule|every (?:day|morning|evening|night|week|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|tomorrow at|in \d+ (?:min(?:ute)?s?|hours?))\b/i, ['schedule_message', 'list_schedules', 'update_schedule', 'cancel_schedule']],
   [/\b(?:repo|repository|coding session|pull request|deploy|build (?:me )?(?:an? )?(?:app|site|website|tool))\b/i, ['start_coding_session']],

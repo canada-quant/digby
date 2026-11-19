@@ -212,10 +212,12 @@ describe('C3 chatless transport [plain-session.ts] — /crossmodel/stream omits 
     expect(PLAIN).toContain('chatId?: string | null;');
   });
 
-  it('every stream-URL path sets chatId only when present (register body + both GET fallbacks)', () => {
+  it('every stream-URL path sets chatId only when present (register body + the short-message GET)', () => {
     expect(PLAIN).toContain('if (p.chatId) regBody.chatId = p.chatId;');
+    // ONE GET shape since audit 2026-11-10 #2: the >1500-char register
+    // FAILURE now throws instead of building a second (truncated) GET URL.
     const getGuards = PLAIN.match(/if \(p\.chatId\) q\.set\('chatId', p\.chatId\);/g) || [];
-    expect(getGuards.length).toBe(2);
+    expect(getGuards.length).toBe(1);
   });
 
   it('canvasEventToText: titled canvas content becomes an inline markdown delta', () => {
@@ -280,10 +282,11 @@ describe('Guest sessions (63bb607f) — the anonymous rail + browser-local histo
     expect(VIEW).toContain('onTranscriptChange?: (messages: CodingMessage[]) => void;');
   });
 
-  it('the guest session id is threaded into the stream URL builder (params + both GET paths + register body)', () => {
+  it('the guest session id is threaded into the stream URL builder (params + the GET path + register body)', () => {
     expect(PLAIN).toContain('sessionId?: string;');
+    // ONE GET shape since audit 2026-11-10 #2 (the failed-register fallback throws).
     const getGuards = PLAIN.match(/if \(p\.sessionId\) q\.set\('sessionId', p\.sessionId\);/g) || [];
-    expect(getGuards.length).toBe(2);
+    expect(getGuards.length).toBe(1);
     expect(PLAIN).toContain('if (p.sessionId) regBody.sessionId = p.sessionId;');
     expect(VIEW).toContain('sessionId: plainCfg.guestSessionId');
     expect(VIEW).toContain('guestSessionId?: string;');

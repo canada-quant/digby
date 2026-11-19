@@ -49,16 +49,36 @@ cp selfhost.env.example .env
 docker compose -f docker-compose.selfhost.yml up -d --build
 ```
 
-Then open **http://localhost:8080** and register your account. Put your email
-in `SELFHOST_ADMIN_EMAIL` in `.env` **before** you register (or before your
-next sign-in) and that account becomes ADMIN on this instance — admin
-surfaces, cloud-link pairing and the setup checklist need it. Without the
-variable, promote by hand:
+Then open **http://localhost:8080** and **register your account — it does NOT
+become an administrator by itself.** Promotion is fail-closed by default, so a
+freshly published instance cannot be taken over by whoever registers first.
+
+Nominate your administrator one of two ways, both in `.env` **before** you
+register (or before that account's next sign-in):
+
+- **`SELFHOST_ADMIN_EMAIL=you@example.com`** — recommended. That exact address
+  becomes ADMIN; nobody else ever does automatically.
+- **`SELFHOST_ADMIN_FIRST_SIGNUP=1`** (with `SELFHOST_ADMIN_EMAIL` unset) — the
+  instance's first registered account becomes ADMIN. Convenient on a private
+  box; unsafe on a public one, because the first stranger to sign up wins.
+
+With neither set, every account stays a plain user and you promote by hand from
+Account → Admin → Users, or with psql:
 
 ```bash
 docker exec digby-postgres psql -U admin -d admin_db \
   -c "UPDATE users SET role='ADMIN' WHERE email='you@example.com';"
 ```
+
+Whichever path you use, promotion is **one-time**: it only happens while the
+instance has no *usable* admin — a deactivated or deleted admin does not count,
+so you can always recover. Once a usable admin exists, no other account is ever
+auto-promoted. Every automatic promotion is logged with its reason and actor
+(`selfhost admin bootstrap: … promoted to ADMIN (reason=…, actor=…)`) so the
+event is never silent.
+
+Admin surfaces, cloud-link pairing and the setup checklist need an admin, so
+promote before you go looking for them.
 
 Then go to **Account → Admin → Setup**: it lists every feature of this
 instance — ready, partly set up, not set up — with the env names still missing,
@@ -188,7 +208,9 @@ Two consequences worth knowing:
   `docker compose ... pull && up -d` to update.
 - **Updating is `pull`, not `git pull`.** `DIGBY_IMAGE_TAG` selects what you
   run; the `migrate` service applies schema migrations on the way up, exactly as
-  in the source path.
+  in the source path. The worker drains in-flight coding runs before it restarts
+  (a 25-minute soft hand-off inside a 29-minute bound, inside a 30-minute Docker
+  grace — see *Updating*).
 
 ### The frontend image is hostname-portable
 
@@ -230,8 +252,8 @@ docker compose -f docker-compose.selfhost.yml --profile mcp up -d --build
 # component, opt-in profile, loopback-only (127.0.0.1:8206) and rate-limited.
 docker compose -f docker-compose.selfhost.yml --profile mcp-platform up -d --build
 
-# Adminer DB UI on http://localhost:9521
-docker compose -f docker-compose.selfhost.yml --profile tools up -d
+# Database shell (the old --profile tools Adminer UI was removed)
+docker exec -it digby-postgres psql -U admin -d admin_db
 
 # Hosted hardened browser for browser_task when no Mac is paired
 # (.env: BROWSER_SERVICE_ENABLED=1 + BROWSER_SERVICE_SECRET)
@@ -263,6 +285,19 @@ Compose hard-fails at startup if either JWT secret is empty (`${VAR:?...}`), but
 **deliberately does not fail** on `POSTGRES_PASSWORD` — a missing DB password on
 a first run is a convenience, not a security boundary (the port is not
 published). Set it anyway.
+
+### 1b. Token lifetimes (you normally leave these alone)
+
+The compose files set both explicitly, and the defaults are the intended
+posture:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `JWT_EXPIRES_IN` | `15m` | access-token TTL. These are stateless — **logout only deletes the refresh row**, so a leaked `cm_access` cookie stays valid until this expires. Keep it short. |
+| `JWT_REFRESH_EXPIRES_IN` | `7d` | refresh-token TTL; the refresh token rotates on every use and is an httpOnly cookie. |
+
+Raising `JWT_EXPIRES_IN` is a real trade-off: fewer `/auth/refresh` calls
+against a window in which a stolen cookie outlives logout.
 
 The same "generate, don't reuse" rule applies to every shared secret in the
 integration block — one per service, each generated fresh:
@@ -312,7 +347,8 @@ model to call. The lineup adapts to whatever you configure; no frontier key
 | `SELFHOST_PUBLIC_URL` | the URL browsers use. Cookie scope, OAuth redirects and share links derive from it |
 | `SELFHOST_PORT` / `SELFHOST_BIND_ADDR` | Caddy's bind (`8080`, all interfaces by default) |
 | `COOKIE_SECURE` | `true` once you are on HTTPS. Leaving it `false` under TLS is a downgrade |
-| `SELFHOST_ADMIN_EMAIL` | the account that registers with this address becomes ADMIN |
+| `SELFHOST_ADMIN_EMAIL` | the address that becomes the first ADMIN (only while the instance has no **usable** admin). With it unset nobody is auto-promoted unless `SELFHOST_ADMIN_FIRST_SIGNUP=1`, which promotes the first registered user |
+| `SELFHOST_ADMIN_FIRST_SIGNUP` | opt-in (`1`) for the "first registrant becomes admin" convenience, used only when `SELFHOST_ADMIN_EMAIL` is unset. Safe on a private box; **not** on a public host |
 | `DIGBY_IMAGE_REGISTRY` / `DIGBY_IMAGE_TAG` | published-image path only: which images to pull |
 
 
@@ -736,6 +772,33 @@ docker compose -f docker-compose.selfhost.yml up -d --build
 Cookies are already non-Secure by default here (`COOKIE_SECURE=false`), so
 plain-http LAN login works.
 
+## Login throttling (why a user sees 429)
+
+Three layers, all keyed per account or per IP, so an operator needs to know
+which one fired:
+
+| Layer | Limit | Storage | Clears |
+|---|---|---|---|
+| Per-IP request limit | 20 attempts / 15 min per address | Redis (`rl:auth:`) | with the window |
+| Per-account lockout | 10 failures / 15 min, checked **before** the password is compared | Redis (`login:fail:<sha256(email)>`) | on a successful sign-in, or when the window expires |
+| Exponential cooldown | after 4 failures each retry waits 2^(n-4) s (max 60) | Redis (`login:cool:<…>`) | when the cooldown expires |
+
+The responses differ, and that is deliberate:
+
+- **cooldown** → `429 Too many failed login attempts. Try again in N seconds.`
+- **lockout** → `429 Too many failed login attempts for this account. Try again in 15 minutes.`
+- **per-IP** → `429 Too many authentication attempts. Please try again in 15 minutes.`
+
+A user locked out by their own typos waits it out, or an admin resets their
+password. To clear it immediately:
+
+```bash
+docker exec digby-redis redis-cli --scan --pattern 'login:*' | xargs -r docker exec -i digby-redis redis-cli DEL
+```
+
+All three fail **open** on a Redis outage: a login is never blocked because the
+counter could not be read.
+
 ## TLS with a real domain
 
 Caddy can terminate TLS automatically (Let's Encrypt):
@@ -766,8 +829,80 @@ Caddy can terminate TLS automatically (Let's Encrypt):
 
 ## Model providers
 
-The backend adapts its lineup to whichever provider keys are set — with zero
-keys, chat simply has nothing to call. Set any subset in `.env`.
+### Sovereign profile (the default for new installs)
+
+`MODEL_PROFILE=sovereign` keeps every model call on servers you run. It is
+what `selfhost.env.example` (and therefore both installers) ships. An `.env`
+without the line behaves as `hosted`, so an existing install never changes on
+upgrade until you opt in.
+
+What it does, at process boot (backend, worker and relay):
+
+1. **Removes every hosted-vendor key from the process** — `DEEPSEEK_API_KEY`,
+   `MOONSHOT_API_KEY`, `ZAI_API_KEY`, `DASHSCOPE_API_KEY`, `TYPESAFE_API_KEY`,
+   `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, the Gemini / xAI / Cohere keys. The
+   built-in vendor models and every fallback that checks its key become
+   simply "not configured".
+2. **Refuses any outbound request to a hosted model API** at the transport
+   layer (Node `http`/`https` and `fetch`): Moonshot, DeepSeek, Z.AI / BigModel,
+   Alibaba DashScope, TypeSafe, OpenAI, Anthropic, Google Generative Language /
+   Vertex AI, xAI, Mistral, Cohere, Groq, Together, Fireworks, OpenRouter,
+   Perplexity, MiniMax, SiliconFlow, Volcengine. This catches the paths that do
+   not check a key first, whatever the call site. The refused host is logged
+   once. GitHub, Google Workspace connectors, search providers, user MCP servers
+   and your own endpoints are unaffected. Allow a specific host anyway with
+   `SOVEREIGN_EGRESS_ALLOW_HOSTS=host1,host2`.
+3. **Points every unset model seat at your server.** With
+   `SOVEREIGN_BASE_URL` + `SOVEREIGN_CHAT_MODEL` set, the backend registers an
+   endpoint labelled `sovereign` at boot, and the lead, supervisor, checkers,
+   coding, browser agent and Kids seats run that model. Optional
+   `SOVEREIGN_FAST_MODEL`, `SOVEREIGN_VISION_MODEL`, `SOVEREIGN_EMBEDDINGS_MODEL`,
+   `SOVEREIGN_RERANK_MODEL`, `SOVEREIGN_ASR_MODEL`, `SOVEREIGN_TTS_MODEL`,
+   `SOVEREIGN_IMAGE_MODEL` and `SOVEREIGN_VIDEO_MODEL` fill the remaining seats;
+   any of them can live on its own server with `SOVEREIGN_<KIND>_BASE_URL` (and
+   `SOVEREIGN_<KIND>_API_KEY`), which registers a `sovereign-<kind>` endpoint.
+   An explicit seat assignment in **Account → Admin → Endpoints → Model roles**
+   always wins, and model flags you toggle in the UI survive restarts (boot only
+   adds missing model ids and follows a changed URL or key).
+
+**What the guard is, and is not.** The key strip and the egress guard run
+inside Digby's own Node processes (backend, worker, relay and the CLI scripts).
+They are defence in depth, not a network boundary:
+
+- The guard matches **hostnames** of known hosted model APIs. A relay or proxy
+  you run, or an IP literal, that forwards to a vendor is not recognised.
+  Saving such a vendor host as a model endpoint is refused while the profile is
+  sovereign.
+- The separate containers — coding sandboxes, MCP sidecars, the browser
+  service — are not covered by it.
+- Docker still shows any vendor key you leave in `.env` (`docker inspect`,
+  `docker exec … env`). The process removes them, but **delete them from `.env`**
+  for a sovereign install.
+
+The hard boundary is network egress control: the air-gap compose's internal
+network, the Helm chart's default-deny `NetworkPolicy`, or a host firewall that
+allows only your model servers and the integrations you use.
+
+Minimal sovereign `.env` (besides the JWT secrets):
+
+```bash
+MODEL_PROFILE=sovereign
+SOVEREIGN_BASE_URL=http://vllm:8000/v1
+SOVEREIGN_CHAT_MODEL=<the model id your server serves>
+```
+
+Without a `SOVEREIGN_*` model for a capability, that capability is off rather
+than sent to a vendor: no embeddings means RAG and memory search are off, no
+TTS means Read aloud is off, and speech-to-text uses the bundled local `stt`
+service. The decision seat stays unset; the harness gates then use their
+deterministic rules. Embedding models must return 1536 dimensions, or be an MRL
+model with more (set `SOVEREIGN_EMBEDDINGS_MATRYOSHKA=1`, e.g. Qwen3-Embedding-4B).
+
+### Hosted profile
+
+With `MODEL_PROFILE=hosted` the backend adapts its lineup to whichever provider
+keys are set — with zero keys, chat simply has nothing to call. Set any subset
+in `.env`.
 
 Beyond env keys, admins can register any OpenAI-compatible server (Ollama,
 vLLM, LM Studio, OpenRouter, …) as a custom model endpoint — no env vars or
@@ -825,7 +960,9 @@ multipart `/audio/transcriptions` with a tiny silent WAV) — not just
   defaults to the Helper seat. The agent can still send a trivial pass to the
   Helper with `delegate({model:"helper"})`.
 - **Registering endpoints alone assigns NO seats.** A seat you don't assign
-  stays on its cloud built-in and needs that provider's API key. On a keyless
+  stays on its cloud built-in and needs that provider's API key — except the
+  **lead and supervisor**, which use the first of Kimi → GLM → DeepSeek → Qwen
+  whose key is set, so any ONE of the four gives a working chat. On a keyless
   box a dead seat shows a badge naming the exact variable to add (e.g.
   "add MOONSHOT_API_KEY") in Model roles, and the section's **Provider API
   keys on this instance** panel lists each built-in provider variable
@@ -833,9 +970,9 @@ multipart `/audio/transcriptions` with a tiny silent WAV) — not just
   `DASHSCOPE_API_KEY`) as set/missing with what it serves — key values never
   leave the server. In chat, a dead lead seat fails fast naming the same
   variable (instead of hanging on "Still writing the answer"), and a dead
-  Double Checker/council seat is skipped with an honest note. At minimum,
-  assign the Digby lead seat to one of your endpoint models — or add the
-  named key to the backend `.env` and restart.
+  Double Checker/council seat is skipped with an honest note. At minimum, add
+  ONE of those four keys — or assign the Digby lead seat to one of your
+  endpoint models.
 - An embeddings override must yield 1536-dimension vectors, and switching
   embedding models means re-ingesting previously embedded documents. A
   configured embeddings override that stops resolving FAILS the embed call
@@ -1285,6 +1422,31 @@ DEPLOY_SHA=$(git rev-parse HEAD) docker compose -f docker-compose.selfhost.yml u
 
 The `migrate` service applies any new schema migrations on the way up.
 
+**Stopping the worker is a drain, not a kill.** On `up -d`, `stop` or a reboot
+the worker stops claiming new runs and exits when idle. Three ordered budgets
+govern how long that may take, and **each must stay strictly inside the next**:
+
+| Budget | Shipped value | Env | What happens |
+|---|---|---|---|
+| Soft yield | 25 min | `DRAIN_YIELD_AFTER_MS=1500000` | Active runs are asked to hand off at their next step boundary; a run that does is moved to the new worker from its checkpoint. |
+| Hard bound | 29 min | `WORKER_DRAIN_MAX_MS=1740000` | Runs still active are interrupted (checkpoints retained) so the retiring worker can exit. |
+| Docker grace | 30 min | `stop_grace_period: 30m` | The outer backstop; past it Docker SIGKILLs the container. |
+
+The order matters, and it is not cosmetic. The drain loop checks the yield and
+the bound at the same elapsed instant, so setting `WORKER_DRAIN_MAX_MS` **equal
+to or below** `DRAIN_YIELD_AFTER_MS` makes the soft yield unreachable: the
+worker then interrupts the run instead of handing it off. Equal to 25 minutes
+also silently replaces the 6-hour default bound, so every coding run longer than
+25 minutes dies on every `up -d` — the exact opposite of the intent. That
+misconfiguration shipped in the first cut of this fix and is now both clamped in
+code (`drainWindow()`) and pinned by tests.
+
+`docker compose up -d` waits for the drain before it starts the new worker: on a
+busy box an upgrade can take up to ~29 minutes, and in-flight coding runs finish
+(or checkpoint and resume) instead of being cut off at 45 seconds. Raise the
+yield and the bound together if you want a longer window, and keep the bound
+below `stop_grace_period`.
+
 `DEPLOY_SHA` is the source revision stamp. Compose forwards it as a build arg,
 the Dockerfiles bake it into the images (`org.opencontainers.image.revision`)
 and the backend reports it as `revision` on `GET /api/health`. Setting it is
@@ -1311,6 +1473,36 @@ If the first two agree with the third, the instance is up to date. A `null` or
 empty revision means the running image predates this stamp (rebuild) or was
 built without `DEPLOY_SHA` (re-run the command above). The auto-updater below
 sets it for you on every update.
+
+### Rolling back an update
+
+```bash
+# 1. find the revision you were on (the health endpoint above, or the image label)
+git log --oneline -5
+# 2. pin the checkout to it and rebuild from that tree
+git checkout <previous-sha>
+DEPLOY_SHA=$(git rev-parse HEAD) docker compose -f docker-compose.selfhost.yml up -d --build
+```
+
+Published-image installs roll back by changing the tag in `.env` and re-running
+the deploy (see *Pinning a release* above).
+
+**The schema does not roll back.** Prisma migrations are forward-only: the
+`migrate` service applies them on the way up and there are no down migrations,
+so an older image runs against a NEWER schema. That is safe for additive
+migrations (the normal case) and breaks when the newer release renamed or
+dropped a column the old code still reads — in that case restore the database
+dump taken before the update (see *Backup*), then start the older image.
+
+Check what the running stack reports after a rollback:
+
+```bash
+curl -s http://localhost:8080/api/health | grep -o '"revision":"[^"]*"'
+docker compose -f docker-compose.selfhost.yml ps
+```
+
+Both should show the older revision and healthy services; if a service is
+unhealthy, `docker logs <container>` names the failing step.
 
 ### Auto-updates (recommended for always-on servers)
 
@@ -1487,18 +1679,136 @@ fork, and the loop runs end-to-end on your copy.
 
 ## Backups
 
-Everything that matters lives in the `digby_postgres_data` volume:
+Back up **the database, the `.env`, and the coding-workspaces volume together**.
+A database dump alone is not a restore — the `.env` holds the keys that decrypt
+what is inside the database.
+
+**Quiesce first, and know what you are getting.** `pg_dump` takes a consistent
+snapshot *of its own transaction*: that is enough for a normal restore, but it is
+**not** a point-in-time backup of a database being written to, so rows committed
+after the dump started are simply absent. For the "only path back" after a bad
+migration, either stop the writers first or take a real snapshot:
 
 ```bash
-docker exec digby-postgres pg_dump -U admin -d admin_db | gzip > digby-backup-$(date +%F).sql.gz
+# Preferred for a migration rollback: stop the writers, THEN dump. Nothing is
+# half-written and the dump matches one wall-clock instant.
+docker compose -f docker-compose.selfhost.published.yml stop backend worker relay
+docker exec digby-postgres pg_dump -U admin -d admin_db -Fc --no-owner \
+  > digby-db-$(date +%F).dump
+docker compose -f docker-compose.selfhost.published.yml start backend worker relay
+
+# Alternative for a LARGE instance where stopping is unacceptable: a filesystem
+# snapshot of the postgres volume. This is crash-consistent (like pulling the
+# power), so keep the WAL with it — `pg_dump` above stays the portable form.
+#
+# ⚠ VOLUME NAMES. This compose sets `name: digby-selfhost`, so every volume that
+# has no explicit `name:` is PROJECT-PREFIXED at runtime: the postgres volume is
+# `digby-selfhost_digby_postgres_data`, NOT `digby_postgres_data`. Passing the
+# un-prefixed name makes Docker CREATE a new empty volume and tar nothing — exit
+# 0, a "successful" backup with no data in it. Resolve the name, never assume it:
+PG_VOL=$(docker volume ls -q | grep -E '(^|_)digby_postgres_data$' | head -1)
+[ -n "$PG_VOL" ] || { echo "postgres volume not found — check docker volume ls"; }
+docker compose -f docker-compose.selfhost.published.yml stop postgres
+docker run --rm -v "$PG_VOL":/data -v "$PWD":/backup alpine \
+  tar czf /backup/digby-pgdata-$(date +%F).tgz -C /data .
+docker compose -f docker-compose.selfhost.published.yml start postgres
 ```
 
-The coding-workspaces volume (`digby_coding_workspaces`) holds session
-worktrees — back it up too if you have uncommitted session work that matters.
+Run the rest of the backup with the stack quiesced the same way:
+
+```bash
+# 1. Database (custom format: restorable with pg_restore, no ownership noise)
+docker exec digby-postgres pg_dump -U admin -d admin_db -Fc --no-owner \
+  > digby-db-$(date +%F).dump
+
+# 2. .env — JWT_SECRET, JWT_REFRESH_SECRET, POSTGRES_PASSWORD, and the
+#    *_TOKEN_ENCRYPTION_KEY values that decrypt every stored OAuth token.
+#    Write it 0600: it is a key copy, not a config file.
+install -m 600 .env digby-env-$(date +%F).bak
+
+# 3. Coding workspaces (uncommitted session work), plus the other stateful volumes.
+#    Resolve each by suffix: the compose gives `digby_coding_workspaces`,
+#    `digby_coding_session_env` and `digby_feedback_images` an EXPLICIT `name:`
+#    (unprefixed), while `digby_caddy_data` and `digby_browser_contexts` are
+#    project-prefixed like postgres. Matching on the suffix is correct for both.
+for want in digby_coding_workspaces digby_coding_session_env digby_feedback_images \
+            digby_caddy_data digby_browser_contexts; do
+  vol=$(docker volume ls -q | grep -E "(^|_)${want}$" | head -1)
+  if [ -z "$vol" ]; then echo "skip $want: no such volume (see docker volume ls)"; continue; fi
+  docker run --rm -v "$vol":/data -v "$PWD":/backup alpine \
+    tar czf "/backup/${want}-$(date +%F).tgz" -C /data .
+done
+```
+
+> **These artefacts are secrets and must never be committed.** `digby-db-*.dump`
+> contains every message and stored token; `digby-env-*.bak` is a plaintext copy
+> of `JWT_SECRET` and the `*_TOKEN_ENCRYPTION_KEY` values. `.gitignore` already
+> excludes `*.dump`, `*.tgz` and `*.bak` (plus named `digby-db-*` / `digby-env-*` /
+`digby-*-*.tgz` patterns) — but **choose a backup
+> directory outside the repository anyway** (`-v "$PWD":/backup` above writes to
+> the repo root only because that is where an operator is standing). A `git add
+> -A` in a source install would otherwise stage the dump, and ignoring `.env`
+> does not ignore `.env`'s `.bak`. Prefer an encrypted, off-host target; a
+> mounted path such as `-v /mnt/backups:/backup` is the safer habit.
+
+> **The `.env` is part of the backup, not optional.** The `*_TOKEN_ENCRYPTION_KEY`
+> values decrypt every OAuth token in the database and are **not rotatable in
+> place**. Restoring a dump into a stack with a different `.env` brings the rows
+> back but leaves every connected integration undecryptable — the only fix is
+> re-authorising each account. `POSTGRES_PASSWORD` must match too, or the
+> restore target cannot load the dump at all.
+
+### Restore
+
+Source installs: swap `docker-compose.selfhost.published.yml` for
+`docker-compose.selfhost.yml` below.
+
+```bash
+# 1. Stop the stack (volumes are kept).
+docker compose -f docker-compose.selfhost.published.yml down
+
+# 2. Put the MATCHING .env back (same JWT + encryption keys as the dump).
+cp digby-env-2026-11-10.bak .env
+
+# 3. Recreate an EMPTY database, then load the dump into it.
+docker compose -f docker-compose.selfhost.published.yml up -d --wait postgres
+docker exec digby-postgres dropdb -U admin --if-exists admin_db
+docker exec digby-postgres createdb -U admin admin_db
+docker exec -i digby-postgres pg_restore -U admin -d admin_db --no-owner \
+  < digby-db-2026-11-10.dump
+
+# 4. Restore the workspaces volume (only if you backed it up).
+#    The filename is EXACTLY the one the backup loop above writes — the volume
+#    name, not a shortened form: `digby_coding_workspaces-<date>.tgz`. Restoring
+#    from a renamed copy fails with "No such file"; keep the name as produced.
+docker run --rm -v digby_coding_workspaces:/data -v "$PWD":/backup alpine \
+  sh -c 'cd /data && tar xzf /backup/digby_coding_workspaces-2026-11-10.tgz'
+
+# 5. Start everything and verify.
+docker compose -f docker-compose.selfhost.published.yml up -d
+curl -s http://localhost:8080/api/health
+```
+
+`/api/health` returning **HTTP 200** with `{"status":"healthy",…}` means the
+backend is up and the database is reachable. Read those two fields, not a
+generic "ok" — `status` is `healthy` or `unhealthy` (there is no `ok` value),
+the endpoint answers **503** when `db` or `redis` is not `connected`, and a
+restored stack that cannot reach its database reports exactly that:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8080/api/health   # 200
+curl -s http://localhost:8080/api/health | grep -o '"status":"[a-z]*"'        # "status":"healthy"
+```
+
+Every instance returns `db` and `redis` (both `connected` when healthy); only
+`revision` and `apiPrefixes` are added on NON-production instances, so on a
+self-hosted box this is also the fastest check that the restore came up on the
+build you expect. Then sign in
+and open Settings → Integrations to confirm the accounts decrypt.
 
 > A server-side digest script exists for Digby's own hosted service; it is not
-> part of this repository. The one-liner above is the documented self-host
-> backup.
+> part of this repository. The commands above are the documented self-host
+> backup + restore.
 
 ## Troubleshooting
 
@@ -1543,8 +1853,13 @@ worktrees — back it up too if you have uncommitted session work that matters.
 - **The Mac agent pairs with digby.ai instead of this instance** — the install
   command was typed without the API URL argument; copy it from the Your Mac
   card (it carries `DIGBY_INSTALL_HOST` and your `/api`).
-- **Not an admin on your own instance** — set `SELFHOST_ADMIN_EMAIL` in `.env`
-  to your address and sign in again (or run the psql line under *Quick start*).
+- **Not an admin on your own instance** — a fresh install promotes **nobody**
+  automatically (fail-closed): the first account to register stays a plain user
+  unless `SELFHOST_ADMIN_EMAIL` named that exact address, or
+  `SELFHOST_ADMIN_FIRST_SIGNUP=1` was already in `.env` before it registered.
+  Set `SELFHOST_ADMIN_EMAIL` to your address and sign in again **while the
+  instance has no usable admin** (or run the psql line under *Quick start*, or
+  promote yourself from Account → Admin → Users).
 
 ## Connecting this instance to a cloud Digby (Digby Edge, Phase 3)
 

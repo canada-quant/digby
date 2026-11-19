@@ -24,6 +24,7 @@
  * drill cannot pass while the shipped path is broken.
  */
 
+import '../config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import { Client } from 'pg';
 import { readFileSync } from 'fs';
 import {

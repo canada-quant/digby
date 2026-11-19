@@ -29,6 +29,8 @@ describe('previewKindForMime', () => {
     expect(previewKindForMime('application/pdf')).toBe('pdf');
     expect(previewKindForMime('text/plain')).toBe('text');
     expect(previewKindForMime('text/markdown; charset=utf-8')).toBe('text');
+    // CHAT-8: decks preview as extracted slide text (backend /preview-text → pptx-extract).
+    expect(previewKindForMime('application/vnd.openxmlformats-officedocument.presentationml.presentation')).toBe('text');
     expect(previewKindForMime('application/json')).toBe('text');
     expect(previewKindForMime('application/xml')).toBe('text');
     expect(previewKindForMime('application/vnd.openxmlformats-officedocument.wordprocessingml.document')).toBe('text');

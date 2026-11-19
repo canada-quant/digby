@@ -49,6 +49,7 @@ import prisma from '../../config/database';
 import { recordPasswordChangeCutoff } from './password-change-cutoff';
 import logger from '../../utils/logger';
 import { isProdInstance } from '../crossmodel/platform/instance-targets';
+import { isAdminViewer } from '../crossmodel/view/view-mode';
 
 /** The owner account is an admin on production regardless of its `Role` (view-mode.ts isAdminViewer). */
 const OWNER_EMAIL = 'example-user@example.com';
@@ -118,9 +119,9 @@ export async function countRemainingAdmins(excludingUserId: string): Promise<num
 
 /** Is this target an admin of either class (used to decide whether the last-admin guard applies)? */
 export function targetIsAdmin(target: { role?: string | null; email?: string | null }): boolean {
-  if (String(target.role || '').toUpperCase() === 'ADMIN') return true;
-  if (!isProdInstance()) return false;
-  return String(target.email || '').toLowerCase() === OWNER_EMAIL;
+  // ONE admin predicate (audit 2026-11-10): the same rule every controller
+  // uses — ADMIN role, or the owner e-mail on PRODUCTION only.
+  return isAdminViewer(target);
 }
 
 /**

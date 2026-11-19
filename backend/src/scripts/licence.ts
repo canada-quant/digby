@@ -29,6 +29,7 @@
  * exactly the moment somebody needs to mint a licence. Twenty lines of parser
  * below has no such failure mode.
  */
+import '../config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve, relative, isAbsolute } from 'node:path';
 import { generateKeyPairSync } from 'node:crypto';

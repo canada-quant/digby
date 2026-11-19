@@ -4,8 +4,9 @@
  * The composer picker, the page's mode-origin memory (mode-source.ts) and the chat-open level restore are
  * DELETED (Digby picks depth and models per message); the web client can no longer emit 'picked' or
  * 'restored'. What stays pinned here:
- *   1. buildPlainStreamUrl — the GET query, the >1500-char register body and the register-failure fallback
- *      all carry `modeSource` (a guest's forced Ensemble still says 'default'), and omit it when undefined.
+ *   1. buildPlainStreamUrl — the GET query and the >1500-char register body carry `modeSource` (a guest's
+ *      forced Ensemble still says 'default'), and omit it when undefined. A failed register THROWS since
+ *      audit 2026-11-10 #2 (the old truncated GET fallback is gone), so the body is the only long shape.
  *   2. buildPlainDepthConfig — signed-in sends Auto with NO modeSource (no label-window ask can be armed from
  *      the web), guests the forced Ensemble as 'default', kids nothing.
  *   3. SOURCE pins: the page tracks no mode origin; the view forwards modeSource on both plain send paths as
@@ -74,11 +75,16 @@ describe('buildPlainStreamUrl — modeSource rides every send shape', () => {
     expect('modeSource' in body2).toBe(false);
   });
 
-  it('long message with a failed register: the truncated fallback GET still carries modeSource', async () => {
+  it('long message with a failed register: the send FAILS (no truncated fallback) and the register body carried modeSource', async () => {
+    // Audit 2026-11-10 #2: the old fallback sent message.substring(0, 1500).
+    // Now the failure surfaces so the view can restore the draft instead.
     fetchMock.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) } as any);
-    const url = await buildPlainStreamUrl({ chatId: 'c1', message: 'y'.repeat(1600), mode: 'thinking', modeSource: 'restored', webSearch: true });
-    expect(query(url).get('modeSource')).toBe('restored');
-    expect(query(url).get('message')?.length).toBe(1500);
+    await expect(buildPlainStreamUrl({ chatId: 'c1', message: 'y'.repeat(1600), mode: 'thinking', modeSource: 'restored', webSearch: true }))
+      .rejects.toThrow(/Could not send this message/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body));
+    expect(body).toMatchObject({ mode: 'thinking', modeSource: 'restored', chatId: 'c1' });
+    expect(body.message).toHaveLength(1600);
   });
 });
 

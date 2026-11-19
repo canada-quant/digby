@@ -427,7 +427,7 @@ jest.mock('./unpushed-commits', () => ({
 }));
 
 import {
-  executeClaimedRun, TITLE_GEN_WAIT_MS,
+  executeClaimedRun, TITLE_GEN_WAIT_MS, MACHINE_HISTORY_TURNS,
   formatProjectMemoryBlock, buildProjectMemoryInjection,
   PROJECT_MEMORY_HEADER, PROJECT_MEMORY_BLOCK_CAP_CHARS, PROJECT_MEMORY_ITEM_EXCERPT_CHARS, PROJECT_MEMORY_MIN_SCORE,
   titleSeedFromMessage,
@@ -932,7 +932,7 @@ describe('executeClaimedRun', () => {
       expect(mockRunCodingAgent.mock.calls[1][0].machineTriggered).toBe(true);
       await executeClaimedRun(makeClaim({ input: { message: 'webhook', userId: 'u1', userTurnAt: AT, origin: 'webhook', ownerDispatch: true } as any }));
       expect(mockRunCodingAgent.mock.calls[2][0].machineTriggered).toBe(true);
-      expect(mockListRecentCodingTranscript).toHaveBeenLastCalledWith('s1', 2 * 2 + 1 + 3 /* card over-fetch */);
+      expect(mockListRecentCodingTranscript).toHaveBeenLastCalledWith('s1', MACHINE_HISTORY_TURNS * 2 + 1 + 3 /* card over-fetch */);
     });
 
     // ── The robustness rails stay (2026-10-01): an owner-dispatched run is
@@ -3603,16 +3603,18 @@ describe('machine-run history diet (P6 — v1#35/B8)', () => {
   // still receives the full window of its own turns.
   const CARD_OVERFETCH = 3;
 
-  it('a schedule-fired claim loads only the last 2 wake/report pairs (take 5 + the card over-fetch)', async () => {
+  it('a schedule-fired claim loads only the last MACHINE_HISTORY_TURNS wake/report pairs (take 16 + the card over-fetch)', async () => {
     // makeClaim's default input has no userTurnAt and no origin → triggerKind
-    // 'schedule' (a machine run).
+    // 'schedule' (a machine run). audit 2026-11-10 Phase 3: the default window
+    // is 6 pairs (was 2); the run journal still carries the full history.
+    expect(MACHINE_HISTORY_TURNS).toBe(6);
     await executeClaimedRun(makeClaim());
-    expect(mockListRecentCodingTranscript).toHaveBeenCalledWith('s1', 2 * 2 + 1 + CARD_OVERFETCH);
+    expect(mockListRecentCodingTranscript).toHaveBeenCalledWith('s1', MACHINE_HISTORY_TURNS * 2 + 1 + CARD_OVERFETCH);
   });
 
   it('a hook/agent-origin claim gets the same diet', async () => {
     await executeClaimedRun(makeClaim({ input: { message: 'wake', userId: 'u1', origin: 'agent' } as any }));
-    expect(mockListRecentCodingTranscript).toHaveBeenCalledWith('s1', 2 * 2 + 1 + CARD_OVERFETCH);
+    expect(mockListRecentCodingTranscript).toHaveBeenCalledWith('s1', MACHINE_HISTORY_TURNS * 2 + 1 + CARD_OVERFETCH);
   });
 
   it('a user-anchored claim keeps the full 24-pair window (take 49 + the card over-fetch) — user runs unchanged', async () => {
@@ -3620,27 +3622,33 @@ describe('machine-run history diet (P6 — v1#35/B8)', () => {
     expect(mockListRecentCodingTranscript).toHaveBeenCalledWith('s1', 24 * 2 + 1 + CARD_OVERFETCH);
   });
 
-  it('harness status cards never reach the model as its own prior turns; the window stays 5 real rows (owner ask 2026-09-15)', async () => {
+  it('harness status cards never reach the model as its own prior turns; the window stays MACHINE_HISTORY_TURNS pairs (owner ask 2026-09-15)', async () => {
     // Newest-first, as listRecentCodingTranscript returns: input row, a
-    // session card, then real turns. The card is dropped; the newest 5
-    // real rows survive (the input row is popped by the executor as usual).
+    // session card, then real turns. Cards are dropped BEFORE the window is
+    // taken; the newest 6 wake/report pairs survive (the input row is popped
+    // by the executor as usual). audit 2026-11-10 Phase 3: window 6 pairs.
+    const pairs = ['F', 'E', 'D', 'C', 'B', 'A'].flatMap((k) => ([
+      { role: 'assistant', content: `final ${k}`, parts: null, metadata: { origin: 'schedule', triggerKind: 'schedule' } },
+      { role: 'user', content: `wake ${k}`, parts: null, metadata: { origin: 'schedule' } },
+    ]));
     mockListRecentCodingTranscript.mockResolvedValueOnce([
       { role: 'user', content: 'wake (input)', parts: null, metadata: { origin: 'schedule' } },
       { role: 'assistant', content: '**Re-Send Path C: on step 6 of 9; 3 runs finished**\n\n**Blocked**\n- A run hit an error', parts: null, metadata: { origin: 'session_status', kind: 'session_status' } },
-      { role: 'assistant', content: 'final B', parts: null, metadata: { origin: 'schedule', triggerKind: 'schedule' } },
-      { role: 'user', content: 'wake B', parts: null, metadata: { origin: 'schedule' } },
-      { role: 'assistant', content: 'final A', parts: null, metadata: { origin: 'schedule', triggerKind: 'schedule' } },
-      { role: 'user', content: 'wake A', parts: null, metadata: { origin: 'schedule' } },
-      { role: 'assistant', content: '**older project card**', parts: null, metadata: { origin: 'project_status' } },
+      ...pairs,
       { role: 'assistant', content: 'final Z (beyond the window once cards are dropped)', parts: null, metadata: {} },
+      { role: 'assistant', content: '**older project card**', parts: null, metadata: { origin: 'project_status' } },
     ]);
     await executeClaimedRun(makeClaim());
     const history = mockRunCodingAgent.mock.calls[0][0].history.map((h: any) => h.content);
     expect(history.some((c: string) => c.includes('Re-Send Path C: on step 6 of 9'))).toBe(false);
     expect(history.some((c: string) => c.includes('older project card'))).toBe(false);
-    // The window is 5 rows INCLUDING the popped input row → 4 real history rows,
-    // the same 2 wake/report pairs the diet promises; 'final Z' stays outside it.
-    expect(history).toEqual(['wake A', 'final A', 'wake B', 'final B']);
+    expect(history.some((c: string) => c.includes('final Z'))).toBe(false);
+    // The window is 13 rows INCLUDING the popped input row → 12 real history
+    // rows, the 6 wake/report pairs the diet promises.
+    expect(history).toEqual([
+      'wake A', 'final A', 'wake B', 'final B', 'wake C', 'final C',
+      'wake D', 'final D', 'wake E', 'final E', 'wake F', 'final F',
+    ]);
   });
 });
 

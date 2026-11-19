@@ -38,6 +38,7 @@
  * chain everywhere (the wrapper prints the reason and runs the full command).
  */
 
+import '../config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import { execFileSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
