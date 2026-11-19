@@ -119,7 +119,7 @@ export function isDecisionModelReport(report: Pick<DetectedModelReport, 'results
 }
 
 /** The flags the admin may set by hand — each manual change is remembered in `manualFlags`. */
-type ManualFlag = 'vision' | 'image' | 'matryoshka' | 'calibrated' | 'thinking' | 'decision' | 'maxStateChars' | 'maxTools' | 'reasoningEffort' | 'providerClass' | 'kind' | 'contextWindow' | 'usdPerMTokIn' | 'usdPerMTokOut' | 'unservable' | 'imageTimeoutMs';
+type ManualFlag = 'vision' | 'image' | 'video' | 'matryoshka' | 'calibrated' | 'thinking' | 'decision' | 'maxStateChars' | 'maxTools' | 'reasoningEffort' | 'providerClass' | 'kind' | 'contextWindow' | 'usdPerMTokIn' | 'usdPerMTokOut' | 'unservable' | 'imageTimeoutMs' | 'videoTimeoutMs' | 'animate';
 
 /** A non-negative USD/M price from an input (blank / garbage / negative → unset). */
 function priceOrUndefined(raw: string): number | undefined {
@@ -184,7 +184,7 @@ function completionAuthNote(r: EndpointTestResult): string {
 
 // ── Pure presentational pieces (rendered by the layout test with react-dom/server) ──
 
-export interface ModelChip { key: string; label: string; on: boolean; flip: () => void; title: string; manual?: boolean }
+export interface ModelChip { key: string; label: string; on: boolean; flip: () => void; title: string; manual?: boolean; disabled?: boolean }
 
 /** The flag chips of one model row — a wrapping line, never nowrap. */
 export function ModelFlagChips({ chips }: { chips: ModelChip[] }) {
@@ -195,6 +195,7 @@ export function ModelFlagChips({ chips }: { chips: ModelChip[] }) {
           key={chip.key}
           type="button"
           onClick={chip.flip}
+          disabled={chip.disabled}
           className={cn(
             'rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors',
             chip.on
@@ -510,6 +511,13 @@ export function ModelEndpointsSection() {
   // no automatic pick ever routes here. Un-retiring is a human decision.
   const toggleRetired = (idx: number) =>
     patchModel(idx, m => withManualFlag({ ...m, unservable: m.unservable === true ? undefined : true }, 'unservable'));
+
+  // 'animate' chip (2026-11-16, video seat): animate ⇄ unset — this [video] model
+  // also animates a reference STILL (image-to-video: the still is the first frame).
+  // The chip is gated on [video] (disabled without it) and the save drops the flag
+  // when [video] is unset; a wrong flag fails every reference call on this leg.
+  const toggleAnimate = (idx: number) =>
+    patchModel(idx, m => withManualFlag({ ...m, animate: m.animate === true ? undefined : true }, 'animate'));
 
   // 'max state chars' (decision backends, 2026-09-26): a positive integer or unset.
   const setMaxStateChars = (idx: number, raw: string) =>
