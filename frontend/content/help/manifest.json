@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T11:18:44.346Z",
+  "generatedAt": "2026-11-19T11:19:55.169Z",
   "docs": [
     {
       "slug": "self-host",
@@ -173,6 +173,16 @@
           "depth": 2,
           "text": "Web search (optional)",
           "id": "web-search-optional"
+        },
+        {
+          "depth": 3,
+          "text": "Choosing a search provider",
+          "id": "choosing-a-search-provider"
+        },
+        {
+          "depth": 3,
+          "text": "Bright Data",
+          "id": "bright-data"
         },
         {
           "depth": 3,

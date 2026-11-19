@@ -33,7 +33,7 @@ import { callMcpTool, webToolsDegraded } from './mcp-search';
 import { webSearchStatus, webSearchProblemSuffix, WEB_SEARCH_UNCONFIGURED_MSG } from './platform/instance-setup';
 // serp-provider-guard is a PURE leaf (zero imports) — safe to import here
 // without touching the partial-factory mock contract on ./mcp-search.
-import { type SerpProviderError } from './serp-provider-guard';
+import { type SerpProviderError, isAltProviderError, altProviderFailureText } from './serp-provider-guard';
 // f2bcfdd4: the refusal/observation classifier as a PURE leaf so it is tested
 // EXECUTABLY against real formatter output (not by grepping source text). It
 // decides whether ToolCache may re-serve a computer_task result, so it is a
@@ -1968,6 +1968,10 @@ export class ToolCache {
             }
             if (serpErr.d) {
               const d = serpErr.d;
+              // CHAT-6: a SearXNG / Brave / Kagi failure names THAT provider, its
+              // error class and the adapter's fix — never Bright Data's header
+              // names or query-ban floors, never "no results".
+              if (isAltProviderError(d)) return altProviderFailureText(d);
               const deterministic = (d.code || '').toLowerCase() === 'unexpected_q';
               // The ca805a61 contract: a provider error must ALWAYS surface as an
               // explicit "Web search failed … x-brd-error-code=…" — never the vendor

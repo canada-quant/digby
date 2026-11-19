@@ -109,7 +109,7 @@ import { resolveSendMode, demoteForQuota, type SendRouting } from './platform/se
 import { getSupervisorSwitchState, isSupervisorSwitchKey, parseSwitchValue, setSupervisorSwitch } from './platform/supervisor-switch';
 // Web-search provider config (ticket 6f4d42f2): admin-settable Bright Data
 // credentials for self-hosted/Edge instances — Admin → Settings → Web search.
-import { getWebSearchConfigStatus, saveWebSearchConfig } from './platform/search-provider-config';
+import { getWebSearchConfigStatus, saveWebSearchConfig, testWebSearchProvider } from './platform/search-provider-config';
 // Compute policy (2026-09-26, branch cp/harness): DIG DEEPER (escalationOf →
 // the next rung on a persisted assistant message), the DepthBudget refusal of
 // the next rung, the early SSE header flush switch and the UX beacon endpoint.
@@ -4086,7 +4086,16 @@ export class CrossModelController {
       return res.status(403).json({ error: 'Forbidden: admin access required' });
     }
     try {
-      const body = req.body as { apiKey?: string; zone?: string; serpZone?: string; enabled?: boolean; clear?: boolean };
+      const body = (req.body ?? {}) as {
+        apiKey?: string; zone?: string; serpZone?: string; enabled?: boolean; clear?: boolean;
+        activeProvider?: string; searxng?: any; brave?: any; kagi?: any;
+      };
+      // CHAT-6: the per-provider blocks are copied field by field (strings
+      // coerced, unknown keys dropped) — the service validates the values.
+      const providerPart = (p: any, field: 'baseUrl' | 'apiKey') => (p && typeof p === 'object' ? {
+        ...(p[field] !== undefined ? { [field]: String(p[field]) } : {}),
+        ...(p.clear !== undefined ? { clear: !!p.clear } : {}),
+      } : p); // a non-object is passed through so the service refuses it with a 400
       const status = await saveWebSearchConfig(
         {
           ...(body.apiKey !== undefined ? { apiKey: String(body.apiKey) } : {}),
@@ -4094,6 +4103,10 @@ export class CrossModelController {
           ...(body.serpZone !== undefined ? { serpZone: String(body.serpZone) } : {}),
           ...(body.enabled !== undefined ? { enabled: !!body.enabled } : {}),
           ...(body.clear !== undefined ? { clear: !!body.clear } : {}),
+          ...(body.activeProvider !== undefined ? { activeProvider: String(body.activeProvider) } : {}),
+          ...(body.searxng !== undefined ? { searxng: providerPart(body.searxng, 'baseUrl') } : {}),
+          ...(body.brave !== undefined ? { brave: providerPart(body.brave, 'apiKey') } : {}),
+          ...(body.kagi !== undefined ? { kagi: providerPart(body.kagi, 'apiKey') } : {}),
         },
         String(user?.email || user?.id || 'admin'),
       );
@@ -4105,6 +4118,32 @@ export class CrossModelController {
       }
       logger.error('updateWebSearchConfig error:', error?.message || error);
       return res.status(500).json({ error: 'Failed to save web-search config' });
+    }
+  }
+
+  /**
+   * POST /api/crossmodel/admin/web-search-config/test
+   * CHAT-6: run ONE fixed, neutral probe search ("open source software") on a
+   * provider — the active one, or { provider } to check a configured one
+   * before selecting it — through the same adapter the search tier uses.
+   * Admin only. Spends one query of that provider's quota. The answer is
+   * { provider, ok, count, sample[≤3]{title,url}, error, code, ms } — never a key.
+   */
+  async testWebSearchConfig(req: Request, res: Response) {
+    const user = (req as any).user;
+    if (!isAdminViewer(user)) {
+      return res.status(403).json({ error: 'Forbidden: admin access required' });
+    }
+    try {
+      const provider = (req.body ?? {}).provider;
+      const result = await testWebSearchProvider(provider === undefined || provider === null ? undefined : String(provider));
+      return res.json({ success: true, data: result });
+    } catch (error: any) {
+      if (error instanceof Error && error.message) {
+        return res.status(400).json({ error: error.message });
+      }
+      logger.error('testWebSearchConfig error:', error?.message || error);
+      return res.status(500).json({ error: 'Failed to run the web-search test' });
     }
   }
 

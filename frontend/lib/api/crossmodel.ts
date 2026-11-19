@@ -2659,6 +2659,62 @@ export interface WebSearchConfigStatus {
   activeZones: string[];
   /** A zone rejection the search tier observed: 200 + empty body + client_10002. */
   zoneError: { zone: string; code: string; at: string } | null;
+  /** CHAT-6: the provider every search goes to right now ('brightdata' unless an admin selected another). */
+  activeProvider?: WebSearchProviderId;
+  /** CHAT-6: why the selected provider cannot run (key unreadable…) — search fails honestly, it never falls back. */
+  activeProviderProblem?: string | null;
+  /** CHAT-6: the SearXNG / Brave / Kagi store rows — never a key, only a masked preview. */
+  providers?: Record<AltWebSearchProviderId, AltWebSearchProviderStatus>;
+  /** CHAT-6: the last failure the ACTIVE non-Bright-Data provider returned. */
+  providerError?: { provider: string; code: string; status: number | null; message: string; at: string } | null;
+  /** CHAT-6: the active provider sends queries to a third-party service (false only for SearXNG). */
+  activeProviderHosted?: boolean;
+  /** CHAT-6: MODEL_PROFILE=sovereign — its egress guard covers model APIs only; search providers stay reachable. */
+  sovereignProfile?: boolean;
+  /** CHAT-6: an advisory from the save that produced this status. */
+  saveNotice?: string | null;
+}
+
+/** CHAT-6: every web-search backend an admin can select. */
+export type WebSearchProviderId = 'brightdata' | 'searxng' | 'brave' | 'kagi';
+export type AltWebSearchProviderId = Exclude<WebSearchProviderId, 'brightdata'>;
+
+/** CHAT-6: one SearXNG / Brave / Kagi row as Admin → Settings → Web search shows it. */
+export interface AltWebSearchProviderStatus {
+  configured: boolean;
+  /** SearXNG only (not a secret). */
+  baseUrl: string | null;
+  /** Brave/Kagi only: '••••1234' — the key itself is never returned. */
+  keyPreview: string | null;
+  /** false ONLY when a stored key no longer decrypts (JWT_SECRET rotated) — re-enter it. */
+  readable: boolean;
+  active: boolean;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+/** CHAT-6: the save body for Admin → Settings → Web search. */
+export interface WebSearchConfigSaveInput {
+  apiKey?: string;
+  zone?: string;
+  serpZone?: string;
+  enabled?: boolean;
+  clear?: boolean;
+  activeProvider?: WebSearchProviderId;
+  searxng?: { baseUrl?: string; clear?: boolean };
+  brave?: { apiKey?: string; clear?: boolean };
+  kagi?: { apiKey?: string; clear?: boolean };
+}
+
+/** CHAT-6: the admin "Test search" answer. */
+export interface WebSearchTestResult {
+  provider: WebSearchProviderId;
+  ok: boolean;
+  count: number;
+  sample: Array<{ title: string; url: string }>;
+  error: string | null;
+  code: string | null;
+  ms: number;
 }
 
 // ── Instance setup (2026-10-20, self-host setup hardening) ────────────────────
@@ -2726,8 +2782,14 @@ export const adminApi = {
   /** Save (or clear) the Bright Data key/zone for self-hosted/Edge search.
    *  Body: { apiKey?, zone?, enabled?, clear? } — apiKey required the first
    *  time. The response is the status; the key is never echoed back. */
-  saveWebSearchConfig: async (input: { apiKey?: string; zone?: string; serpZone?: string; enabled?: boolean; clear?: boolean }): Promise<WebSearchConfigStatus> => {
+  saveWebSearchConfig: async (input: WebSearchConfigSaveInput): Promise<WebSearchConfigStatus> => {
     const response = await apiClient.put('/crossmodel/admin/web-search-config', input);
+    return response.data.data;
+  },
+
+  /** CHAT-6: run one fixed probe search on a provider (the active one when omitted). Spends one query of its quota. */
+  testWebSearchConfig: async (provider?: WebSearchProviderId): Promise<WebSearchTestResult> => {
+    const response = await apiClient.post('/crossmodel/admin/web-search-config/test', provider ? { provider } : {});
     return response.data.data;
   },
 

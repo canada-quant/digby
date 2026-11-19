@@ -89,6 +89,51 @@ export interface SerpProviderError {
   retryable: boolean;
   /** Whitespace-collapsed body head — for the log line, not the user summary. */
   snippet: string;
+  /**
+   * CHAT-6: which search backend failed, for a NON-Bright-Data provider
+   * (searxng / brave / kagi). ABSENT on every Bright Data detail — every
+   * pre-CHAT-6 producer — so the `x-brd-error-code=…` wording stays
+   * byte-identical for Bright Data.
+   */
+  provider?: string;
+  /** CHAT-6: the adapter's operator-facing explanation (e.g. the SearXNG JSON-format hint). */
+  message?: string;
+}
+
+/** Display name for a CHAT-6 provider slug (kept local: this module is a zero-import leaf). */
+const ALT_PROVIDER_LABEL: Record<string, string> = { searxng: 'SearXNG', brave: 'Brave Search', kagi: 'Kagi' };
+
+/** True when the detail came from a NON-Bright-Data provider (CHAT-6). */
+export function isAltProviderError(e: Pick<SerpProviderError, 'provider'> | null | undefined): boolean {
+  return !!e?.provider && e.provider !== 'brightdata';
+}
+
+/**
+ * The id fragment naming a provider error code. Bright Data details keep the
+ * byte-identical `x-brd-error-code=<code>`; a CHAT-6 provider reads
+ * `SearXNG error=<code>` so a Brave 401 is never mislabelled as a Bright Data
+ * header.
+ */
+export function serpErrorCodeLabel(e: Pick<SerpProviderError, 'code' | 'provider'>): string {
+  if (isAltProviderError(e)) return `${ALT_PROVIDER_LABEL[e.provider!] ?? e.provider} error=${e.code ?? 'unknown'}`;
+  return `x-brd-error-code=${e.code ?? 'unknown'}`;
+}
+
+/**
+ * The explicit failure text for a CHAT-6 provider error (searxng / brave /
+ * kagi), for the agent-facing surfaces (search_engine, web_pipe,
+ * youtube_pipe). Same contract as the Bright Data wording: it says the
+ * PROVIDER failed — never "no results" — names the class and status, carries
+ * the adapter's explanation, and tells the model whether a retry can help.
+ */
+export function altProviderFailureText(e: SerpProviderError, surface = 'Web search'): string {
+  const label = ALT_PROVIDER_LABEL[e.provider ?? ''] ?? e.provider ?? 'the search provider';
+  const ids = [serpErrorCodeLabel(e), ...(e.status ? [`HTTP ${e.status}`] : [])].join(', ');
+  const why = e.message ? ` ${e.message.trim().replace(/\.?$/, '.')}` : '';
+  const next = e.retryable
+    ? ' This looks transient — retry shortly or rephrase the query.'
+    : ' Retrying will fail the same way until an admin fixes the search configuration (Account → Admin → Settings → Web search).';
+  return `${surface} failed — the configured search provider (${label}) returned an error instead of results (${ids}).${why} This is a provider-side failure, NOT an indication that no results exist.${next} Do not treat this as an empty topic: use other tools or your own knowledge, and say that live web results were unavailable.`;
 }
 
 /** A "successful" tools/call answer whose text IS the provider's error body —
@@ -155,6 +200,13 @@ export interface SerpCallOpts {
    * x-mcp is a live session-less client of `/mcp`). Absent = `MCP_DIGBY_URL`.
    */
   gatewayUrl?: string;
+  /**
+   * CHAT-6: which vertical a search_engine call wants. 'news' (the news
+   * briefing) routes a SearXNG / Brave provider to its news endpoint; Kagi
+   * and Bright Data have no separate news call and ignore it (Bright Data's
+   * briefing has always been its Google SERP). Absent = 'web'.
+   */
+  vertical?: 'web' | 'news';
 }
 
 /** Known catalog codes. unexpected_q is the only DETERMINISTIC one (query
@@ -254,6 +306,9 @@ export function serpProviderErrorDetail(text: string): SerpProviderError | null 
  *  provider error code / HTTP status / req_id (throttle vs query-block) and
  *  states plainly that nothing was ingested. */
 export function serpBackendFailedSummary(e: SerpProviderError): string {
+  // CHAT-6: a SearXNG / Brave / Kagi failure has no Bright Data ids, codes or
+  // query-ban floors — say which provider failed and why, nothing ingested.
+  if (isAltProviderError(e)) return `${altProviderFailureText(e, 'web_pipe search')} No sources were ingested.`;
   const ids: string[] = [];
   if (e.code) ids.push(`x-brd-error-code=${e.code}`);
   if (e.status) ids.push(`HTTP ${e.status}`);

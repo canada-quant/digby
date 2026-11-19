@@ -630,16 +630,29 @@ router.get('/admin/settings', controller.getAdminSettings);
  * Web-search provider status (admin only — ticket 6f4d42f2): the source the
  * search backend resolves RIGHT NOW ('env' | 'store' | null), the stored
  * key's masked preview (never the key), zone, enabled, env-precedence.
+ * CHAT-6: also the active provider (brightdata | searxng | brave | kagi),
+ * the SearXNG base URL, masked Brave/Kagi key previews, and the last
+ * provider failure observed.
  */
 router.get('/admin/web-search-config', controller.getWebSearchConfig);
 
 /**
  * PUT /api/crossmodel/admin/web-search-config
- * Save the Bright Data key/zone for self-hosted/Edge search (admin only,
- * ticket 6f4d42f2). Body: { apiKey?, zone?, enabled?, clear? }. The response
- * is the status — the key is NEVER echoed back.
+ * Save the web-search configuration (admin only, ticket 6f4d42f2 + CHAT-6).
+ * Body: { apiKey?, zone?, serpZone?, enabled?, clear? } for Bright Data;
+ * { activeProvider?, searxng?: { baseUrl?, clear? }, brave?: { apiKey?, clear? },
+ * kagi?: { apiKey?, clear? } } to select / configure SearXNG, Brave or Kagi.
+ * The response is the status — a key is NEVER echoed back.
  */
 router.put('/admin/web-search-config', controller.updateWebSearchConfig);
+
+/**
+ * POST /api/crossmodel/admin/web-search-config/test
+ * Run one fixed probe search on a provider (admin only, CHAT-6). Body:
+ * { provider? } — omitted = the active provider. Returns ok, result count,
+ * up to three sample results and the provider's honest error when it fails.
+ */
+router.post('/admin/web-search-config/test', controller.testWebSearchConfig);
 
 /**
  * GET /api/crossmodel/admin/settings/supervisors

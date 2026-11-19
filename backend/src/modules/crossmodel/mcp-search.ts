@@ -663,6 +663,17 @@ export async function extractPdfTextFromUrl(url: string): Promise<string | null>
 // the resolution degrades to "armed" (the existing retry paths own the rest).
 let _searchConfigInFlight: Promise<void> | null = null;
 
+/**
+ * CHAT-6 provider seam: the admin-selected NON-Bright-Data search provider
+ * (SearXNG / Brave / Kagi), as the per-call pre-flight last resolved it — or
+ * null when the instance searches through Bright Data (the default: no
+ * selection saved, no DB in this process, or a resolver that is unavailable).
+ * Read by callMcpTool's search_engine branch right AFTER it awaits the
+ * pre-flight, so a call always routes on a resolution at most 30 s old (the
+ * resolver cache) — and within one call after an admin saves a selection.
+ */
+let _activeAltSearch: import('./search-providers').ResolvedSearchProvider | null = null;
+
 async function noteSearchConfiguredState(): Promise<void> {
   // Coalesce concurrent pre-flights (search fan-outs call callMcpTool in
   // parallel): one resolver round trip serves them all. The gateway-token
@@ -674,7 +685,19 @@ async function noteSearchConfiguredState(): Promise<void> {
       // tiers own their failures) and never claims "not configured".
       let anyBackendArmed = true;
       try {
-        const { resolveSearchCredentials } = await import('./platform/search-provider-config');
+        const providerConfig = await import('./platform/search-provider-config');
+        const { resolveSearchCredentials } = providerConfig;
+        // CHAT-6: which provider search_engine routes to. Its own try: a
+        // resolver that is missing/failing (a partial mock, an old build)
+        // means "nothing selected" — Bright Data, exactly the pre-CHAT-6 path.
+        try {
+          const active = typeof providerConfig.resolveActiveSearchProvider === 'function'
+            ? await providerConfig.resolveActiveSearchProvider()
+            : null;
+          _activeAltSearch = active && active.id !== 'brightdata' ? active : null;
+        } catch {
+          _activeAltSearch = null;
+        }
         const creds = await resolveSearchCredentials();
         // The gateway tier carries its own credentials (MCP_DIGBY_TOKEN) —
         // when it is set the instance IS configured regardless of the
@@ -738,6 +761,55 @@ export async function callMcpTool(toolName: string, args: Record<string, any>, t
     return result;
   }
   if (toolName === 'search_engine') {
+    // ── CHAT-6 provider seam ──────────────────────────────────────────────
+    // EVERY web search in the product passes here. An admin-selected
+    // SearXNG / Brave / Kagi provider answers through its adapter, rendered
+    // into the SERP JSON shape every consumer parses; otherwise the existing
+    // Bright Data tiers run, byte-identical. No failover between providers:
+    // a failing provider resolves null + its classified error, the same
+    // honest contract the Bright Data path has.
+    if (_activeAltSearch) {
+      // The alt provider IS this instance's search backend: the not-configured
+      // leaf must not claim "no Bright Data key" for a search it answers (a
+      // provider failure reaches the surfaces through onSerpProviderError).
+      // Scrape calls keep the Bright Data-only verdict the pre-flight wrote.
+      const { recordSearchConfigState } = await import('./platform/search-config-state');
+      recordSearchConfigState({ at: Date.now(), anyBackendArmed: true });
+      const { runAltProviderSerp } = await import('./search-providers');
+      return runAltProviderSerp(
+        _activeAltSearch,
+        { query: String(args?.query ?? ''), vertical: opts?.vertical, timeoutMs: timeoutMsOverride },
+        { onSerpProviderError: opts?.onSerpProviderError },
+      );
+    }
+    return brightDataSearchEngine(args, timeoutMsOverride, opts);
+  }
+  // FORWARD `opts` (ticket 5f69fdc4, measured 2026-11-03). This is the fallthrough
+  // every `scraping_browser_*` call takes, and dropping `opts` here silently
+  // stripped BOTH halves of the wire-session contract the cloud browser depends
+  // on: `sessionKey` (so no `initialize` was ever issued and no Mcp-Session-Id
+  // ridden) and `gatewayUrl` (so the call fell back to the STATELESS
+  // MCP_DIGBY_URL /mcp instead of the stateful /browser/mcp mount). Symptom on
+  // prod: `navigate` ok=true len=0 after ~86s, then a snapshot of "Page:
+  // about:blank" — each tools/call got its own fresh browser. Restoring the two
+  // arguments is the whole fix; verified by patching this one line in memory on
+  // the deployed dist (navigate len=1565, snapshot https://example.com/).
+  return routeMcpTool(toolName, args, timeoutMsOverride, opts);
+}
+
+/**
+ * The Bright Data search_engine path (CHAT-6: the seam's Bright Data leg).
+ * Moved VERBATIM out of callMcpTool — the direct REST tier → MCP gateway
+ * tier route, the provider-error chokepoint guard and the SERP redirect
+ * unwrap — so the default provider's behaviour is unchanged by the seam.
+ * Callers must have awaited the pre-flight (callMcpTool does).
+ */
+async function brightDataSearchEngine(args: Record<string, any>, timeoutMsOverride?: number, opts?: SerpCallOpts): Promise<any> {
+  const toolName = 'search_engine';
+  {
+    // CHAT-6: `vertical` is a seam hint for the other providers. Bright Data's
+    // news has always been its Google SERP, so the hint never reaches its
+    // tiers (it is not a gateway/session option either).
     const result = await routeMcpTool(toolName, args, timeoutMsOverride, opts);
     // SERP provider-error chokepoint guard (ticket ca805a61, 2026-10-07): the
     // LANDED classifier (9b944f30) ran only inside web_pipe — every OTHER
@@ -773,17 +845,18 @@ export async function callMcpTool(toolName: string, args: Record<string, any>, t
     // pass through byte-identical.
     return typeof result === 'string' ? unwrapSerpJsonText(result) : result;
   }
-  // FORWARD `opts` (ticket 5f69fdc4, measured 2026-11-03). This is the fallthrough
-  // every `scraping_browser_*` call takes, and dropping `opts` here silently
-  // stripped BOTH halves of the wire-session contract the cloud browser depends
-  // on: `sessionKey` (so no `initialize` was ever issued and no Mcp-Session-Id
-  // ridden) and `gatewayUrl` (so the call fell back to the STATELESS
-  // MCP_DIGBY_URL /mcp instead of the stateful /browser/mcp mount). Symptom on
-  // prod: `navigate` ok=true len=0 after ~86s, then a snapshot of "Page:
-  // about:blank" — each tools/call got its own fresh browser. Restoring the two
-  // arguments is the whole fix; verified by patching this one line in memory on
-  // the deployed dist (navigate len=1565, snapshot https://example.com/).
-  return routeMcpTool(toolName, args, timeoutMsOverride, opts);
+}
+
+/**
+ * CHAT-6: one search through the Bright Data leg ONLY, whatever provider is
+ * active — the Bright Data adapter's route, used by the admin "Test search"
+ * so an operator can check the Bright Data configuration before (or after)
+ * switching providers. Runs the same pre-flight callMcpTool runs.
+ */
+export async function brightDataSerpText(query: string, timeoutMs?: number): Promise<string | null> {
+  await noteSearchConfiguredState();
+  const r = await brightDataSearchEngine({ query: String(query || '').slice(0, 200), engine: 'google' }, timeoutMs);
+  return typeof r === 'string' && r ? r : null;
 }
 
 async function routeMcpTool(toolName: string, args: Record<string, any>, timeoutMsOverride?: number, opts?: SerpCallOpts): Promise<any> {
@@ -1483,7 +1556,9 @@ export async function searchWithBrightData(
   query: string,
   engine: 'google' | 'bing' = 'google',
   conversationHistory?: Array<{ role: string; content: string | any[] }>,
-  timeoutMs?: number
+  timeoutMs?: number,
+  /** CHAT-6: `vertical: 'news'` (the news briefing) asks the active provider for news results. */
+  searchOpts?: { vertical?: 'web' | 'news' },
 ): Promise<string> {
   // Extract any URLs from query before stripping
   const urlMatches = query.match(/https?:\/\/[^\s]+/g) || [];
@@ -1541,7 +1616,11 @@ export async function searchWithBrightData(
     // tight per-attempt budget so a degraded gateway can't hold a scheduled
     // fetch for the full 90s×3-retry worst case (~276s). Interactive callers
     // omit it and keep the default.
-    const text = await callMcpTool('search_engine', { query: effectiveQuery, engine }, timeoutMs);
+    // CHAT-6: the vertical travels as a call OPTION (never in the tool args —
+    // the gateway tier forwards args to Bright Data's MCP schema verbatim).
+    const text = searchOpts?.vertical === 'news'
+      ? await callMcpTool('search_engine', { query: effectiveQuery, engine }, timeoutMs, { vertical: 'news' })
+      : await callMcpTool('search_engine', { query: effectiveQuery, engine }, timeoutMs);
     if (!text) return '';
     logger.info(`Digby Web Search: SERP complete for "${effectiveQuery.substring(0, 60)}" (${text.length} chars)`);
     return `[Web Search Results]\nQuery: ${effectiveQuery}\n\n${text}`;
