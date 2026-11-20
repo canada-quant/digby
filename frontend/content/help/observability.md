@@ -132,6 +132,9 @@ exported; they stay in `app_error_logs` as before.
   calls still count towards the token, cost and latency histograms, which never
   carry a user or session id. This applies to a guest's per-send ghost flag and
   to a stored ghost chat, even when ghost mode is switched off instance-wide.
+  A chat switched back from ghost mode is treated the same while any of its
+  most recent 80 messages (the window its prompts are built from) was written
+  in ghost mode.
 - **Kid accounts.** Content is never exported for a Digby Kids account, even
   with content capture on, and log records from a kid account's requests stay
   in the app. Spans and generations still record usage and timing.
