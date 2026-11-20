@@ -14,7 +14,8 @@ caddy disabled). Each claim now renders only with the workload that mounts it.
 {{- $claims := dict
   "coding-workspaces" $p.codingWorkspaces
   "coding-session-env" $p.codingSessionEnv
-  "feedback-images" $p.feedbackImages -}}
+  "feedback-images" $p.feedbackImages
+  "training-data" $p.trainingData -}}
 {{- if .Values.browserService.enabled }}
 {{- $_ := set $claims "browser-contexts" $p.browserContexts -}}
 {{- end }}

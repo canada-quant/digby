@@ -96,6 +96,8 @@ spec:
             # landed on the container's ephemeral layer instead of the PVC.
             - name: FEEDBACK_IMAGES_ROOT
               value: /app/feedback-images
+            - name: TRAINING_DATA_DIR
+              value: /app/training-data
             - name: NODE_OPTIONS
               value: {{ .Values.backend.env.NODE_OPTIONS | quote }}
             {{- with (include "digby.observabilityEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
@@ -117,6 +119,7 @@ spec:
             - { name: coding-workspaces, mountPath: /app/coding-workspaces }
             - { name: coding-session-env, mountPath: /app/coding-session-env }
             - { name: feedback-images, mountPath: /app/feedback-images }
+            - { name: training-data, mountPath: /app/training-data }
             {{- if eq .Values.coding.containerMode "hostSocket" }}
             - { name: docker-sock, mountPath: {{ .Values.coding.dockerSocketPath }} }
             {{- end }}
@@ -130,6 +133,8 @@ spec:
           persistentVolumeClaim: { claimName: {{ $fullname }}-coding-session-env }
         - name: feedback-images
           persistentVolumeClaim: { claimName: {{ $fullname }}-feedback-images }
+        - name: training-data
+          persistentVolumeClaim: { claimName: {{ $fullname }}-training-data }
         {{- if eq .Values.coding.containerMode "hostSocket" }}
         - name: docker-sock
           hostPath: { path: {{ .Values.coding.dockerSocketPath }}, type: Socket }
@@ -276,12 +281,15 @@ spec:
               value: /app/coding-session-env
             - name: FEEDBACK_IMAGES_ROOT
               value: /app/feedback-images
+            - name: TRAINING_DATA_DIR
+              value: /app/training-data
             {{- with (include "digby.observabilityEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
           resources: {{- toYaml .Values.worker.resources | nindent 12 }}
           volumeMounts:
             - { name: coding-workspaces, mountPath: /app/coding-workspaces }
             - { name: coding-session-env, mountPath: /app/coding-session-env }
             - { name: feedback-images, mountPath: /app/feedback-images }
+            - { name: training-data, mountPath: /app/training-data }
             {{- if eq .Values.coding.containerMode "hostSocket" }}
             - { name: docker-sock, mountPath: {{ .Values.coding.dockerSocketPath }} }
             {{- end }}
@@ -292,6 +300,8 @@ spec:
           persistentVolumeClaim: { claimName: {{ $fullname }}-coding-session-env }
         - name: feedback-images
           persistentVolumeClaim: { claimName: {{ $fullname }}-feedback-images }
+        - name: training-data
+          persistentVolumeClaim: { claimName: {{ $fullname }}-training-data }
         {{- if eq .Values.coding.containerMode "hostSocket" }}
         - name: docker-sock
           hostPath: { path: {{ .Values.coding.dockerSocketPath }}, type: Socket }

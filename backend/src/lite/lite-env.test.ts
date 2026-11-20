@@ -116,6 +116,7 @@ describe('buildLiteEnv', () => {
       JWT_SECRET: SECRETS.JWT_SECRET, JWT_REFRESH_SECRET: SECRETS.JWT_REFRESH_SECRET, GOOGLE_TOKEN_ENCRYPTION_KEY: SECRETS.GOOGLE_TOKEN_ENCRYPTION_KEY,
       DATABASE_URL: `postgresql://admin:${SECRETS.POSTGRES_PASSWORD}@127.0.0.1:5432/admin_db?sslmode=disable`,
       FEEDBACK_IMAGES_ROOT: '/data/app/feedback-images', HOME: '/data/app/home',
+      TRAINING_DATA_DIR: '/data/app/training-data',
     });
     expect(b.SELFHOST_ADMIN_EMAIL).toBeUndefined();
     expect(plan.notes.join('\n')).toContain('FIRST account registered becomes the administrator');
