@@ -11,7 +11,7 @@ undocumented. See the script header for exactly what counts as a read, a documen
 
 | | Count |
 |---|---:|
-| Env vars the backend reads (`backend/src`, 1264 non-test files, 37 env helpers found) | 1159 |
+| Env vars the backend reads (`backend/src`, 1273 non-test files, 37 env helpers found) | 1159 |
 | Dynamic name families (`<*>` = a computed part) | 7 |
 | Switches among them (`*_DISABLED` / `*_ENABLED` / `*_ENFORCE`, or a registry row) | 588 |
 | Plain settings (not switches) | 571 |
@@ -538,7 +538,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `GOOGLE_WRITE_TOOLS_DISABLED` | S | **no** | `modules/crossmodel/coding/integration-tool-schema.ts` |
 | `GUARD_CHROME_REDACT` |  | **no** | `modules/crossmodel/guard-chrome-redact.ts` |
 | `GUARD_CHROME_SIGNAL_KEEP_DISABLED` | S | **no** | `modules/crossmodel/guard-chrome-redact.ts` |
-| `GUARD_DEFER_PR_PUSH_DISABLED` | S | **no** | `modules/crossmodel/coding/run-evidence-guard.ts` |
+| `GUARD_DEFER_PR_PUSH_DISABLED` | S | **no** | `modules/crossmodel/coding/run-evidence-notes.ts` |
 | `GUEST_CHECKER_GATE_BOUND_DISABLED` | S | **no** | `modules/crossmodel/chat-agent/compute-policy-wiring.ts` |
 | `GUEST_STREAM_ATTACH_DISABLED` | S | **no** | `modules/crossmodel/chat-agent/stream-drops.ts` |
 | `GUEST_TOOL_SUBSET_DISABLED` | S | **no** | `modules/crossmodel/coding/tool-diet.ts` |
@@ -848,7 +848,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `QUICK_LANE_WEB_CAP_DISABLED` | S | **no** | `modules/crossmodel/platform/roster-policy.ts` |
 | `QUICK_PRESET_FREE_DISABLED` | S | **no** | `modules/crossmodel/platform/lane-depth.ts` |
 | `QUOTA_TRUSTED_PROXY_HOPS` |  | **no** | `middleware/client-ip.ts`, `modules/crossmodel/crossmodel-controller.shared.ts`, `modules/crossmodel/visitors/visitor.service.ts` |
-| `QUOTE_GUARD_ENFORCE` | S | **no** | `modules/crossmodel/coding/run-evidence-guard.ts`, `modules/crossmodel/coding/run-executor.ts` |
+| `QUOTE_GUARD_ENFORCE` | S | **no** | `modules/crossmodel/coding/run-evidence-claims-block.ts`, `modules/crossmodel/coding/run-evidence-verdict.ts`, `modules/crossmodel/coding/run-executor.ts` |
 | `RAG_EMBED_ATTEMPT_RETRY_MAX` |  | **no** | `modules/crossmodel/rag.service.ts` |
 | `RAG_EMBED_AUTHORITATIVE_SPEC` |  | **no** | `modules/crossmodel/rag.service.ts` |
 | `RATE_LIMIT_PATH_NORMALIZE_DISABLED` | S | **no** | `middleware/rate-limit-paths.ts` |
