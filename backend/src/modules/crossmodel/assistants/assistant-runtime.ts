@@ -31,6 +31,7 @@ import prisma from '../../../config/database';
 import { isAdminViewer } from '../view/view-mode';
 import { ASSISTANT_LIMITS, normalizeStarters } from './assistant-limits';
 export { renderAssistantInstructionsBlock, composeProjectStandingInstructions, composeChatStandingInstructions } from './assistant-prompt';
+import type { NamedAgentPromptFacts } from './assistant-prompt';
 import { normalizeAssistantToolGroups, type AssistantToolGroupId } from './assistant-tools';
 import { resolveAssistantScope, visibleAssistantWhere } from './assistant-access';
 
@@ -49,6 +50,12 @@ export interface AssistantRunContext {
   model: string | null;
   /** The caller owns the assistant. */
   viewerIsOwner: boolean;
+  /**
+   * SUP-2: set ONLY by named-agents/named-agent-runtime.ts when the run is a
+   * named agent's — its own memory lines and whether the owner shares their
+   * general memory with it. Absent for every CHAT-11 assistant.
+   */
+  agent?: NamedAgentPromptFacts | null;
 }
 
 /** What the run read: the context, or why the chat runs as a normal chat. */

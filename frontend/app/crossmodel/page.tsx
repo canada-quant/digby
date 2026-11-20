@@ -61,6 +61,7 @@ import {
   Share,
   FileUp,
   Bot,
+  Workflow,
 } from 'lucide-react';
 import { authApi } from '@/lib/auth';
 import { chatHasUnreadReply } from '@/lib/chat-attention';
@@ -4034,6 +4035,15 @@ export default function CrossModelPage() {
                   onClick={() => router.push('/assistants')}
                   title="Assistants — build, share and browse"
                 />
+                {/* SUP-2 — Agents: named agents you hand ongoing work to (/agents). Adults only. */}
+                {!isKid && (
+                  <RailActionRow
+                    icon={<Workflow className="size-[17px]" strokeWidth={1.75} />}
+                    label="Agents"
+                    onClick={() => router.push('/agents')}
+                    title="Agents — named teammates for ongoing work"
+                  />
+                )}
 
                 {/* ── Decisions needed (ticket 43212128) — the FIRST-CLASS queue,
                     above every other pending item. Flagged owner questions NEVER

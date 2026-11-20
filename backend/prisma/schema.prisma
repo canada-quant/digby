@@ -120,6 +120,7 @@ model User {
   assistants           Assistant[] // CHAT-11 assistants the user built — Cascade: they go with the account (chats that used one keep running as plain chats)
   assistantShares      AssistantShare[] @relation("AssistantShareUser") // CHAT-11 assistants shared with this user — Cascade
   actionRules          ActionRule[] // SUP-1 the user's own approval rules (Account → Approvals) — Cascade: they go with the account
+  namedAgents          NamedAgent[] // SUP-2 the user's named agents ("Agents") — Cascade: they go with the account
   savedLogins          SavedLogin[] // AGT-4 browser-agent saved logins (encrypted) — Cascade: they go with the account
   // ── Fleet supervisor ──
   chatAutonomies       ChatAutonomy[]
@@ -1063,6 +1064,14 @@ model CrossModelChat {
   //    reaches the NEXT turn and a revoked share stops applying at once.
   //    SetNull: deleting the assistant leaves the chat as a normal chat. ──
   assistantId  String?
+  // ── SUP-2 (2026-11-21): the named agent this chat BELONGS to — its home
+  //    conversation today (named_agents.homeChatId), a channel thread later
+  //    (SUP-3). Each run re-reads the agent (responsibilities, tool groups,
+  //    admin-set model, memory scope, tighten-only rules) and re-checks the
+  //    owner; a paused / stopped agent starts no run here. SetNull: the row
+  //    survives the agent (agents are archived, never hard-deleted, so this
+  //    only fires with the account). NULL = a normal chat. ──
+  namedAgentId String?
   // ── Archive (owner 2026-09-08, "reduce clutter without permanent deletes"):
   //    NULL = live. Archived chats leave default lists/search but still load by
   //    direct id (archive is not tombstoning) and restore losslessly by clearing
@@ -1107,12 +1116,15 @@ model CrossModelChat {
   hooksTarget  EventHook[]    @relation("HookTarget")
   supervisorState SupervisorState? // durable state doc — present iff this is the supervisor chat (2026-08-22 rebuild)
   assistant    Assistant?          @relation(fields: [assistantId], references: [id], onDelete: SetNull) // CHAT-11
+  namedAgent   NamedAgent?         @relation("NamedAgentChats", fields: [namedAgentId], references: [id], onDelete: SetNull) // SUP-2
+  namedAgentHome NamedAgent?       @relation("NamedAgentHomeChat") // SUP-2: the agent whose home conversation this is
 
   @@index([userId])
   @@index([mode])
   @@index([projectId])
   @@index([parentChatId])
   @@index([assistantId])
+  @@index([namedAgentId])
   @@map("crossmodel_chats")
 }
 
@@ -1721,6 +1733,111 @@ model AssistantShare {
   @@index([userId])
   @@index([groupId])
   @@map("assistant_shares")
+}
+
+/// SUP-2 — a NAMED AGENT ("Agents" in the UI): a teammate the user names and
+/// hands ongoing work to. It packages the existing engine rather than adding
+/// one:
+///
+///   - RESPONSIBILITIES (`instructions`) + TOOL GROUPS (`toolGroups`, the
+///     CHAT-11 assistant groups — narrow-only) + an ADMIN-ONLY `model` ride the
+///     same run seams an assistant's do (named-agents/named-agent-runtime.ts);
+///   - its HOME conversation (`homeChatId`, a real chat carrying
+///     namedAgentId) is where hand-offs, scheduled runs, outputs and history
+///     land; its SCHEDULES are ordinary coding_schedules rows on that chat;
+///   - its MEMORY is its own (named_agent_memories), kept apart from the
+///     user's general memory unless the user shares it (`readsUserMemory`, and
+///     per-memory "share to my memory");
+///   - its APPROVAL RULES (`approvalRules`) layer over the user's SUP-1 rules
+///     and may only TIGHTEN them (ask / hand-off — never allow);
+///   - STATUS active | paused | stopped: paused = no schedule firing and no
+///     new run on its chats (in-flight runs finish); stopped = paused + the
+///     in-flight run cancelled. Delete = ARCHIVE (`archivedAt`): history,
+///     conversation and memories are kept.
+///
+/// FUTURE (SUP-3..SUP-6), deliberately inert today — no reader, no writer:
+/// `channelBindings` (Slack / Teams / meeting bindings: each binding's
+/// threads become further chats with namedAgentId) and `organizationId` (the
+/// team that owns a shared agent). Per-person ROLES on a team agent belong in
+/// a named_agent_members table when SUP-6 lands — not a column here.
+///
+/// BOUNDS live in the API (named-agent-limits.ts): 10 agents per user, name
+/// <= 80, description <= 200, responsibilities <= 8,000, 30 rules, 200
+/// memories, 5 schedules (the per-chat schedule cap).
+model NamedAgent {
+  id              String    @id @default(uuid())
+  ownerId         String
+  name            String
+  /// One line: what it does.
+  description     String    @default("")
+  /// One emoji (or short glyph) for the avatar.
+  emoji           String?
+  /// A palette key (named-agent-limits.ts NAMED_AGENT_COLORS). NULL = neutral.
+  color           String?
+  /// Responsibilities — standing instructions for every run of this agent.
+  instructions    String    @default("") @db.Text
+  /// NULL = the default tool set; a JSON array of assistant tool-group ids
+  /// NARROWS the run (assistants/assistant-tools.ts) — never widens it.
+  toolGroups      Json?
+  /// Admin-set lead model (built-in id or '<label>:<modelId>'). NULL = the
+  /// instance seat. Applied only while `modelSetById` is still an admin and the
+  /// instance model policy (sovereign included) accepts it.
+  model           String?
+  modelSetById    String?
+  /// Tighten-only approval rules: [{id, scope: tool|category|custom, match,
+  /// decision: ask|handoff, note}] layered over the owner's SUP-1 rules.
+  approvalRules   Json?
+  /// The owner shares their general memory with this agent's runs.
+  readsUserMemory Boolean   @default(false)
+  /// active | paused | stopped
+  status          String    @default("active")
+  statusChangedAt DateTime?
+  /// The agent's home conversation (a crossmodel_chats row carrying
+  /// namedAgentId). SetNull: a deleted chat is re-created on the next hand-off.
+  homeChatId      String?   @unique
+  lastHandoffAt   DateTime?
+  /// SUP-3/SUP-4 (future): channel bindings. Inert today.
+  channelBindings Json?
+  /// SUP-6 (future): the team (organization) that owns the agent. Soft ref. Inert today.
+  organizationId  String?
+  /// Delete = archive: the row, its conversation and memories are kept.
+  archivedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  owner    User               @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  homeChat CrossModelChat?    @relation("NamedAgentHomeChat", fields: [homeChatId], references: [id], onDelete: SetNull)
+  chats    CrossModelChat[]   @relation("NamedAgentChats")
+  memories NamedAgentMemory[]
+
+  @@index([ownerId, archivedAt])
+  @@map("named_agents")
+}
+
+/// SUP-2 — one fact a named agent remembers (its OWN memory scope). Written by
+/// the agent's runs (remember_fact inside an agent run lands here, never in
+/// the user's general memory) or by the owner; listed and deleted in the
+/// agent's Memory tab. `sharedAt` = the owner copied it into their general
+/// memory. Ghost runs never write here; Digby Kids accounts have no agents.
+model NamedAgentMemory {
+  id        String    @id @default(uuid())
+  agentId   String
+  ownerId   String
+  key       String
+  value     String
+  /// agent (a run wrote it) | user (the owner added it)
+  source    String    @default("agent")
+  /// The chat whose run wrote it (soft ref).
+  chatId    String?
+  sharedAt  DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  agent NamedAgent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@unique([agentId, key])
+  @@index([ownerId])
+  @@map("named_agent_memories")
 }
 
 /// Per-user preferences — model set selection (Frontier vs Open Source), etc.

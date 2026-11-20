@@ -163,6 +163,24 @@ export {
   nearCapRunThreshold, scheduleNearCapCause,
 } from './schedule-near-cap';
 export const MAX_ACTIVE_PER_SESSION = 5;
+
+/** SUP-2: the fire result reason / lastStatus for a firing on a paused or stopped named agent's chat. */
+export const NAMED_AGENT_PAUSED_SKIP_REASON = 'agent_paused';
+export const NAMED_AGENT_PAUSED_SKIPPED_STATUS = `skipped:${NAMED_AGENT_PAUSED_SKIP_REASON}`;
+
+/**
+ * SUP-2: 'paused' | 'stopped' when the chat belongs to a live named agent that
+ * is not active, else null. Dynamic import (the named-agents module reads
+ * prisma only); fail-open — any error answers null and the firing proceeds.
+ */
+async function namedAgentScheduleHold(sessionId: string): Promise<'paused' | 'stopped' | null> {
+  try {
+    const { namedAgentRunBlocked } = await import('../named-agents/named-agent-runtime');
+    return await namedAgentRunBlocked(sessionId);
+  } catch {
+    return null;
+  }
+}
 // Owner 2026-09-14 ("make hooks instant"): 30 s. Hook delivery is push-first
 // now (emission kick + run-end drain); this sweeper is the cross-instance
 // safety net and the schedule-firing clock — halving it halves the worst-case
@@ -3952,7 +3970,7 @@ export async function fireScheduleTarget(s: {
   const origin = s.origin ?? 'schedule';
   const chat = await prisma.crossModelChat.findUnique({
     where: { id: s.sessionId },
-    select: { userId: true, mode: true, archivedAt: true, isSupervisor: true, isProjectSupervisor: true, codingState: { select: { id: true } } },
+    select: { userId: true, mode: true, archivedAt: true, isSupervisor: true, isProjectSupervisor: true, namedAgentId: true, codingState: { select: { id: true } } },
   });
   if (!chat) return { started: false, reason: 'not_found' };
   // SUPERVISOR OFF SWITCH backstop (owner 2026-09-26): every machine wake —
@@ -3965,6 +3983,18 @@ export async function fireScheduleTarget(s: {
   if (supervisorOff) {
     logger.info(`coding schedule: ${s.id} targets ${supervisorOff} supervisor chat ${s.sessionId.slice(0, 8)} while its switch is OFF — ${origin} wake skipped`);
     return { started: false, reason: SUPERVISOR_SWITCH_SKIP_REASON };
+  }
+  // SUP-2 (named agents) backstop: a firing or hook wake on a PAUSED / STOPPED
+  // agent's chat starts no run (the sweeper already skipped its own rows
+  // upstream; this covers hook deliveries and every other dispatch). Distinct
+  // reason, no busy re-arm: the sweeper stamps skipped:agent_paused and the
+  // cadence slides. Costs a read only for a chat that belongs to an agent.
+  if ((chat as any).namedAgentId) {
+    const agentHold = await namedAgentScheduleHold(s.sessionId);
+    if (agentHold) {
+      logger.info(`coding schedule: ${s.id} targets a ${agentHold} named agent's chat ${s.sessionId.slice(0, 8)} — ${origin} wake skipped`);
+      return { started: false, reason: NAMED_AGENT_PAUSED_SKIP_REASON };
+    }
   }
   // ARCHIVED target (autonomy loop #13, 2026-09-20): an archive is a stop —
   // the owner's stand-down or the lane-scoped ending — so a schedule firing
@@ -5173,6 +5203,25 @@ async function processDueScheduleRow(s: DueScheduleRow, now: Date): Promise<DueR
     }).catch(() => {});
     logger.info(`coding schedule: ${s.id} skipped (${SUPERVISOR_SWITCH_SKIP_REASON}) — the ${supervisorOff} supervisor switch is OFF; cadence slides, no run`);
     return { outcome: 'skipped', reason: SUPERVISOR_SWITCH_SKIP_REASON };
+  }
+
+  // SUP-2 (named agents): a schedule on a PAUSED / STOPPED agent's home chat
+  // is SKIPPED here — after the claim (only the claiming instance stamps) and
+  // before the dormancy gate, caps and triage (no cap token, no decision, no
+  // run). The claim already slid a recurring row's nextRunAt by one interval;
+  // a `once` row re-arms one minimum interval out so it fires after a resume.
+  // Fail-open: a chat with no agent, or any read error, fires as before.
+  const agentHold = await namedAgentScheduleHold(s.sessionId);
+  if (agentHold) {
+    await prisma.chatSchedule.update({
+      where: { id: s.id },
+      data: {
+        lastStatus: NAMED_AGENT_PAUSED_SKIPPED_STATUS,
+        ...(s.kind === 'once' ? { nextRunAt: new Date(now.getTime() + MIN_INTERVAL_SEC * 1000) } : {}),
+      },
+    }).catch(() => {});
+    logger.info(`coding schedule: ${s.id} skipped (${NAMED_AGENT_PAUSED_SKIP_REASON}) — its named agent is ${agentHold}; cadence slides, no run`);
+    return { outcome: 'skipped', reason: NAMED_AGENT_PAUSED_SKIP_REASON };
   }
 
   // Goal-gate (ticket b1d435fd, owner directive 2026-09-18): a RECURRING

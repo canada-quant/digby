@@ -72,6 +72,12 @@ export interface CustomRuleHit {
   rule: PolicyRule;
   /** Why it applies (keyword match / the judge / could not check — asking to be safe). */
   why: string;
+  /**
+   * SUP-2: the card's "why this asked" line when the hit is NOT one of the
+   * user's own custom rules (a named agent's tighten-only rule). Absent = the
+   * user's rule, phrased exactly as before.
+   */
+  label?: string;
 }
 
 export interface ResolveInput {
@@ -179,7 +185,10 @@ export function resolveActionDecision(input: ResolveInput): Resolution {
       decision = d;
       source = 'custom_rule';
       rule = hit.rule;
-      triggeredBy = `Your rule: "${hit.rule.match}"${hit.why ? ` — ${hit.why}` : ''}`;
+      // A user's rule reads exactly as before; a labelled (named-agent) rule drops the bare "matched".
+      const named = hit.label ?? `Your rule: "${hit.rule.match}"`;
+      const why = hit.why && !(hit.label && hit.why === 'matched') ? ` — ${hit.why}` : '';
+      triggeredBy = `${named}${why}`;
     }
   }
 

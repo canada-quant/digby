@@ -1060,6 +1060,14 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     memoryContext = anonCtx.userMemoryBlock || undefined;
   }
 
+  // SUP-2 (named agents): an agent's run does not see the user's general
+  // memory ([USER MEMORY] facts + the episodic recall riding the same block)
+  // unless the owner shared it with the agent (readsUserMemory). The agent's
+  // OWN memory rides its instructions block instead. The clock below still
+  // reads the user's timezone from it (a setting, not shared content).
+  const memoryForClock = memoryContext;
+  if (args.assistant?.agent && !args.assistant.agent.readsUserMemory) memoryContext = undefined;
+
   // 1c. RAG context injection for project chats
   let retrievedSources: RetrievedChunk[] = [];
   let systemContext = memoryContext;
@@ -1289,8 +1297,8 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   // 1d. Inject datetime — extract user's timezone from memory context for accurate
   // "today"/"tomorrow" calculations (fixes wrong-day bug for calendar events).
   let userTimezone: string | undefined;
-  if (memoryContext) {
-    const tzMatch = memoryContext.match(/[-\s]timezone:\s*([^\n]+)/i);
+  if (memoryForClock) {
+    const tzMatch = memoryForClock.match(/[-\s]timezone:\s*([^\n]+)/i);
     if (tzMatch) userTimezone = tzMatch[1].trim();
   }
   // Dual-clock rendering rule rides along whenever the tz is known (63698528).

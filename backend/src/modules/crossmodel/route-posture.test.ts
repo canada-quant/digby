@@ -195,6 +195,18 @@ jest.mock('./assistants/assistants.controller', () => {
   };
 });
 
+// Named agents (SUP-2): same shape — the real router, zod schemas and
+// rejectChild run; the handlers answer 200 (the service, owner-only tenancy and
+// the run semantics are covered by named-agents/named-agents.routes.test.ts).
+jest.mock('./named-agents/named-agents.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return {
+    __esModule: true,
+    list: ok, meta: ok, activity: ok, create: ok, get: ok, update: ok, remove: ok, handoff: ok, pause: ok, resume: ok, stop: ok,
+    addSchedule: ok, updateSchedule: ok, removeSchedule: ok, memories: ok, addMemory: ok, removeMemory: ok, shareMemory: ok,
+  };
+});
+
 // Push registration (M1): the REAL routes + middleware run (that's the
 // posture under test) but the DB-touching service layer is stubbed — same
 // pattern as every controller mock above.
@@ -277,6 +289,7 @@ import promptTemplateRoutes from './prompts/prompt-templates.routes';
 import userSkillRoutes from './skills/user-skills.routes';
 import actionRuleRoutes from './action-rules/action-rules.routes';
 import assistantRoutes from './assistants/assistants.routes';
+import namedAgentRoutes from './named-agents/named-agents.routes';
 import { pushRoutes } from './push/push.routes';
 import { reportsRoutes } from './reports/reports.routes';
 import { visitorAdminRoutes } from './visitors/visitor.routes';
@@ -308,6 +321,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel', promptTemplateRoutes); // CHAT-9 saved prompts — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', userSkillRoutes); // ENG-6 user skills — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', actionRuleRoutes); // SUP-1 approval rules — post-guard, per-route rejectChild (mirrors app.ts)
+  app.use('/api/crossmodel', namedAgentRoutes); // SUP-2 named agents — post-guard, owner-only, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', canvasRoutes);
   app.use('/api/crossmodel', codingRoutes);
   app.use('/api/crossmodel', codingRolesRoutes); // ENG-8 admin worker roles — post-guard, rejectChild, admin-gated per handler (mirrors app.ts)
@@ -540,6 +554,51 @@ describe('app-level authenticate guard — authed posture preserved', () => {
 
   it('assistants (CHAT-11): an adult token reaches every handler', async () => {
     for (const [method, path, body] of [...ASSISTANT_KID_ROUTES, ...ASSISTANT_ADULT_ROUTES]) {
+      expect((await promptFetch(method, path, body, 'good-token')).status).toBe(200);
+    }
+  });
+
+  // Named agents (SUP-2): behind the single guard, adult-only on EVERY route.
+  const AGENT_ID = '123e4567-e89b-12d3-a456-426614174005';
+  const AGENT_SCHEDULE_ID = '123e4567-e89b-12d3-a456-426614174006';
+  const AGENT_MEMORY_ID = '123e4567-e89b-12d3-a456-426614174007';
+  const NAMED_AGENT_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/named-agents'],
+    ['GET', '/api/crossmodel/named-agents/meta'],
+    ['GET', `/api/crossmodel/named-agents/activity?agentId=${AGENT_ID}&limit=20`],
+    ['POST', '/api/crossmodel/named-agents', { name: 'Inbox triage', instructions: 'Sort my inbox.' }],
+    ['GET', `/api/crossmodel/named-agents/${AGENT_ID}`],
+    ['PATCH', `/api/crossmodel/named-agents/${AGENT_ID}`, { description: 'Sorts my inbox' }],
+    ['DELETE', `/api/crossmodel/named-agents/${AGENT_ID}`],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/handoff`, { task: 'Summarise yesterday' }],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/pause`],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/resume`],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/stop`],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/schedules`, { prompt: 'Triage', kind: 'recurring', intervalMinutes: 60 }],
+    ['PATCH', `/api/crossmodel/named-agents/${AGENT_ID}/schedules/${AGENT_SCHEDULE_ID}`, { enabled: false }],
+    ['DELETE', `/api/crossmodel/named-agents/${AGENT_ID}/schedules/${AGENT_SCHEDULE_ID}`],
+    ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/memories`],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/memories`, { key: 'tone', value: 'brief' }],
+    ['DELETE', `/api/crossmodel/named-agents/${AGENT_ID}/memories/${AGENT_MEMORY_ID}`],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/memories/${AGENT_MEMORY_ID}/share`],
+  ];
+
+  it('named agents (SUP-2): 401 without a token on every route (guests have none)', async () => {
+    for (const [method, path, body] of NAMED_AGENT_ROUTES) {
+      expect((await promptFetch(method, path, body)).status).toBe(401);
+    }
+  });
+
+  it('named agents (SUP-2): a child token is 403d on every route', async () => {
+    for (const [method, path, body] of NAMED_AGENT_ROUTES) {
+      const res = await promptFetch(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('named agents (SUP-2): an adult token reaches every handler', async () => {
+    for (const [method, path, body] of NAMED_AGENT_ROUTES) {
       expect((await promptFetch(method, path, body, 'good-token')).status).toBe(200);
     }
   });
@@ -1063,6 +1122,7 @@ describe('app.ts ordering contract — static tripwire', () => {
       "mountApi(app, '', visitorAdminRoutes)",
       "mountApi(app, '', promptTemplateRoutes)",
       "mountApi(app, '', userSkillRoutes)",
+      "mountApi(app, '', namedAgentRoutes)",
     ]) {
       expect(mountIndex(authed)).toBeGreaterThan(guard);
     }

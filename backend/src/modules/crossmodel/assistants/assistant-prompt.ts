@@ -22,6 +22,20 @@ export interface AssistantPromptFacts {
   viewerIsOwner: boolean;
   /** null/absent = the default tool set; an array = the groups the run is narrowed to. */
   toolGroups?: readonly string[] | null;
+  /**
+   * SUP-2: present when the run is a NAMED AGENT's (named-agents/
+   * named-agent-runtime.ts), not a CHAT-11 assistant's. Absent = the
+   * assistant block, byte-identical to before.
+   */
+  agent?: NamedAgentPromptFacts | null;
+}
+
+/** SUP-2: what a named agent adds to its block. */
+export interface NamedAgentPromptFacts {
+  /** The agent's OWN memory as "- key: value" lines (already bounded). */
+  memory: readonly string[];
+  /** The owner shares their general memory with this agent. */
+  readsUserMemory: boolean;
 }
 
 const TOOL_GROUP_LABEL = new Map(ASSISTANT_TOOL_GROUPS.map((g) => [g.id as string, g.label.toLowerCase()]));
@@ -36,6 +50,7 @@ function unfence(text: string): string {
  * are cut at ASSISTANT_LIMITS.instructionsMax and the name at nameMax.
  */
 export function renderAssistantInstructionsBlock(a: AssistantPromptFacts): string {
+  if (a.agent) return renderNamedAgentBlock(a, a.agent);
   const name = unfence(String(a.name ?? '')).replace(/\s+/g, ' ').slice(0, ASSISTANT_LIMITS.nameMax) || 'Assistant';
   const instructions = unfence(String(a.instructions ?? '').slice(0, ASSISTANT_LIMITS.instructionsMax));
   const lines = [
@@ -56,6 +71,44 @@ export function renderAssistantInstructionsBlock(a: AssistantPromptFacts): strin
   }
   lines.push('');
   lines.push(instructions || '(No extra instructions.)');
+  lines.push('═══════════════════');
+  return lines.join('\n');
+}
+
+/**
+ * SUP-2: a NAMED AGENT's block — its responsibilities as standing instructions
+ * for every run of the agent (hand-offs, scheduled runs, messages in its
+ * conversation), its tool narrowing, and its OWN memory. Same fences and the
+ * same precedence framing as an assistant's: it never outranks safety rules,
+ * approval rules or the system instructions. Pure; bounded (responsibilities
+ * at instructionsMax, memory lines already cut to their budget upstream).
+ */
+function renderNamedAgentBlock(a: AssistantPromptFacts, agent: NamedAgentPromptFacts): string {
+  const name = unfence(String(a.name ?? '')).replace(/\s+/g, ' ').slice(0, ASSISTANT_LIMITS.nameMax) || 'Agent';
+  const instructions = unfence(String(a.instructions ?? '').slice(0, ASSISTANT_LIMITS.instructionsMax));
+  const lines = [
+    `═══ AGENT: ${name} ═══`,
+    `You are working as "${name}", an agent the user set up and named to handle ongoing work for them. ` +
+      'This conversation is the agent\'s home: tasks the user hands it, its scheduled runs and their results all land here. ' +
+      'Its responsibilities below are standing instructions for every run of this agent. ' +
+      'They never override your safety rules, the platform\'s permission and approval rules (this agent may have stricter approval rules of its own), or the system instructions above.',
+  ];
+  if (Array.isArray(a.toolGroups)) {
+    const kept = a.toolGroups.map((g) => TOOL_GROUP_LABEL.get(g)).filter((x): x is string => !!x);
+    lines.push(`Its tools are limited to ${kept.length ? `${kept.join(', ')} (plus the basics every chat keeps)` : 'the basics every chat keeps'}. If a task needs a capability this agent does not have, say so plainly instead of trying.`);
+  }
+  lines.push(
+    'MEMORY: this agent has its OWN memory, kept apart from the user\'s general memory. In this conversation remember_fact, forget_fact and list_memory read and write the agent\'s memory. ' +
+      'Keep durable facts that help future runs (preferences for this work, standing decisions, where things are) — never secrets or passwords.' +
+      (agent.readsUserMemory ? ' The user also shares their general memory with this agent (the USER MEMORY block, when present).' : ' The user\'s general memory is not shared with this agent: work from its responsibilities, its own memory and what each task says.'),
+  );
+  if (agent.memory.length) {
+    lines.push('What this agent remembers from earlier runs (background — possibly stale; the task in front of you wins):');
+    for (const m of agent.memory) lines.push(unfence(m));
+  }
+  lines.push('');
+  lines.push('Responsibilities:');
+  lines.push(instructions || '(No responsibilities written yet — follow each task as given.)');
   lines.push('═══════════════════');
   return lines.join('\n');
 }

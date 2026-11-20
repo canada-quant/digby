@@ -35,6 +35,8 @@ import { categorizeTool, categoryDef, type ActionCategory } from './action-categ
 import { resolveActionDecision, type BuiltinDecision, type CustomRuleHit, type InstancePolicy, type PolicyRule, type Resolution } from './action-policy';
 import { describeAction, matchCustomRule, parseCustomRule, type ActionDescriptor } from './custom-rules';
 import { checkPublicContent, judgeCustomRules, type UtilityChatFn } from './content-check';
+// SUP-2: a named agent's tighten-only rules (pure leaf — no database chain).
+import { namedAgentRuleHits, asPolicyRule, describeNamedAgentRule, type NamedAgentRule } from '../named-agents/named-agent-rules';
 import { registerPendingConfirmation, consumePendingConfirmation, CONFIRMATION_TTL_MS } from '../platform/pending-confirmations';
 import {
   GOOGLE_WRITE_TOOL_NAMES,
@@ -58,6 +60,11 @@ export interface RuleGateContext {
 
 export interface ActionGateDeps {
   loadRules?: (userId: string) => Promise<{ isChild: boolean; rules: PolicyRule[] }>;
+  /**
+   * SUP-2: the named agent whose chat this run is in, and its tighten-only
+   * rules — null when the chat belongs to no (live) agent.
+   */
+  loadAgentRules?: (sessionId: string, userId: string) => Promise<{ name: string; rules: NamedAgentRule[] } | null>;
   loadPolicy?: () => Promise<InstancePolicy>;
   utilityChat?: UtilityChatFn;
   isGhost?: (sessionId: string) => Promise<boolean>;
@@ -77,6 +84,10 @@ function storeConfigured(): boolean {
 async function defaultLoadRules(userId: string) {
   const svc = await import('./action-rules.service');
   return svc.loadRulesForRun(userId);
+}
+async function defaultLoadAgentRules(sessionId: string, userId: string) {
+  const runtime = await import('../named-agents/named-agent-runtime');
+  return runtime.loadNamedAgentRulesForSession(sessionId, userId);
 }
 async function defaultLoadPolicy() {
   const svc = await import('./action-rules.service');
@@ -148,6 +159,15 @@ export async function evaluateActionRules(ctx: RuleGateContext, tool: string, ar
   let isChild = false;
   let instance: InstancePolicy = {};
   const notes: string[] = [];
+  // SUP-2: the named agent's own rules load beside the user's. Same failure
+  // posture as the user's rules (they only ever ADD care): an unreadable agent
+  // row degrades to the owner's rules alone, never below them.
+  // Injected test deps without a loader see no agent (the default would pull
+  // the prisma chain this module keeps out of bare jest graphs).
+  const loadAgent = deps.loadAgentRules ?? (injected ? null : defaultLoadAgentRules);
+  const agentRead = loadAgent
+    ? loadAgent(ctx.sessionId, ctx.userId).catch((err: any) => { notes.push(`agent rules unavailable (${String(err?.message ?? err).slice(0, 80)}) — your rules only`); return null; })
+    : Promise.resolve(null);
   try {
     const [r, p] = await Promise.all([
       (deps.loadRules ?? defaultLoadRules)(ctx.userId),
@@ -160,6 +180,7 @@ export async function evaluateActionRules(ctx: RuleGateContext, tool: string, ar
     notes.push(`rules unavailable (${String(err?.message ?? err).slice(0, 80)}) — built-in decision`);
     return builtinOnly(builtin, category, action, notes);
   }
+  const agent = await agentRead;
 
   let ghostKnown: boolean | null = null;
   const ghost = async () => {
@@ -180,6 +201,14 @@ export async function evaluateActionRules(ctx: RuleGateContext, tool: string, ar
       if (m === 'yes') customHits.push({ rule, why: 'matched' });
       else if (m === 'unknown') customHits.push({ rule, why: 'Digby could not confirm the channel, so it is asking to be safe' });
     }
+    // SUP-2: the agent's rules enter as tightening hits (never as a per-action
+    // rule, which is the only place an `allow` lowers a decision). Its custom
+    // rules the parser cannot read join the SAME judge call as the user's.
+    if (agent && agent.rules.length) {
+      const agentHits = namedAgentRuleHits(agent.name, agent.rules, { tool, category, action });
+      customHits.push(...agentHits.hits);
+      for (const r of agentHits.unparsed) unparsed.push({ ...asPolicyRule(r), note: describeNamedAgentRule(agent.name, r) });
+    }
     if (unparsed.length) {
       const judgeInput = unparsed.map((r) => ({ id: r.id, text: r.match }));
       const key = judgeCacheKey(judgeInput, action);
@@ -194,8 +223,10 @@ export async function evaluateActionRules(ctx: RuleGateContext, tool: string, ar
       }
       for (const rule of unparsed) {
         const v = verdicts?.get(rule.id);
-        if (v === true) customHits.push({ rule, why: 'checked by Digby’s judge model' });
-        else if (v === undefined) customHits.push({ rule, why: 'Digby could not check this rule, so it is asking to be safe' });
+        // An agent's rule carries its "why this asked" line (set above, in `note`).
+        const label = rule.id.startsWith('agent:') && rule.note ? { label: rule.note } : {};
+        if (v === true) customHits.push({ rule, why: 'checked by Digby’s judge model', ...label });
+        else if (v === undefined) customHits.push({ rule, why: 'Digby could not check this rule, so it is asking to be safe', ...label });
       }
     }
   }

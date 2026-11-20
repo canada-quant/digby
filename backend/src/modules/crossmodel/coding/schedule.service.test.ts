@@ -2554,6 +2554,92 @@ describe('supervisor OFF switch × sweeper + fireScheduleTarget', () => {
   });
 });
 
+// ── SUP-2 named agents: a PAUSED / STOPPED agent's schedules never fire ─────
+// The sweeper skips a firing on a paused or stopped agent's home chat AFTER the
+// claim and BEFORE dormancy / caps / triage (lastStatus skipped:agent_paused,
+// no cap token, no run); fireScheduleTarget refuses every other wake into it
+// with reason 'agent_paused' (only for a chat that carries namedAgentId). An
+// active agent's — and every plain chat's — schedules fire exactly as before.
+const mockNamedAgentRunBlocked = jest.fn(async (..._a: any[]): Promise<'paused' | 'stopped' | null> => null);
+jest.mock('../named-agents/named-agent-runtime', () => ({
+  __esModule: true,
+  namedAgentRunBlocked: (...a: any[]) => mockNamedAgentRunBlocked(...a),
+}));
+
+describe('SUP-2 named agents × sweeper + fireScheduleTarget', () => {
+  const NOW_MS = Date.now();
+  const dueRow = (overrides: any = {}) => ({
+    id: 'sch_agent', sessionId: 's-agent', userId: 'u1', prompt: 'Triage the inbox', kind: 'recurring', promptSetBy: 'user',
+    intervalSec: 3600, nextRunAt: new Date(NOW_MS - 1000), enabled: true,
+    runsCount: 3, maxRuns: 500, expiresAt: new Date(NOW_MS + 20 * 86_400_000),
+    lastFiredAt: null, lastStatus: null, busySkips: 0,
+    ...overrides,
+  });
+  const updatesWith = (pred: (data: any) => boolean) =>
+    [...mockUpdate.mock.calls, ...mockUpdateMany.mock.calls].map((c) => c[0]).filter((u) => pred(u?.data));
+  const agentChat = { userId: 'u1', mode: 'thinking', archivedAt: null, isSupervisor: false, isProjectSupervisor: false, namedAgentId: 'ag-1', codingState: null };
+
+  beforeEach(() => {
+    mockFindMany.mockReset().mockResolvedValue([dueRow()]);
+    mockUpdate.mockReset().mockResolvedValue({});
+    mockUpdateMany.mockReset().mockResolvedValue({ count: 1 });
+    mockChatFindUnique.mockReset().mockResolvedValue(agentChat);
+    mockIncr.mockReset().mockResolvedValue(1);
+    mockGetChatAutonomy.mockReset().mockResolvedValue(null);
+    mockStartScheduledRun.mockReset().mockResolvedValue({ started: true });
+    mockStartDetachedChatRun.mockReset().mockReturnValue('chat:s-agent');
+    mockSet.mockReset().mockResolvedValue('OK');
+    mockSettingFind.mockReset().mockResolvedValue(null);
+    invalidateSupervisorSwitchCache();
+    mockNamedAgentRunBlocked.mockReset().mockResolvedValue(null);
+  });
+  afterAll(() => { mockNamedAgentRunBlocked.mockReset().mockResolvedValue(null); });
+
+  it('an ACTIVE agent\'s schedule fires as before', async () => {
+    await fireDue();
+    expect(mockNamedAgentRunBlocked).toHaveBeenCalledWith('s-agent');
+    expect(mockStartDetachedChatRun).toHaveBeenCalledTimes(1);
+    expect(updatesWith((d) => d?.lastStatus === 'skipped:agent_paused')).toHaveLength(0);
+  });
+
+  it('a PAUSED agent: the firing is skipped after the claim — skipped:agent_paused, no cap token, no run, no budget', async () => {
+    mockNamedAgentRunBlocked.mockResolvedValue('paused');
+    await fireDue();
+    expect(mockStartDetachedChatRun).not.toHaveBeenCalled();
+    expect(mockStartScheduledRun).not.toHaveBeenCalled();
+    const skips = updatesWith((d) => d?.lastStatus === 'skipped:agent_paused');
+    expect(skips).toHaveLength(1);
+    expect(skips[0].data.nextRunAt).toBeUndefined(); // recurring: the claim already slid the cadence
+    expect(skips[0].data.enabled).toBeUndefined(); // never disabled — resume fires it again
+    expect(mockIncr).not.toHaveBeenCalledWith('coding:sched:fires:s-agent');
+    expect(updatesWith((d) => d?.runsCount != null)).toHaveLength(0);
+  });
+
+  it('a STOPPED agent\'s one-time schedule re-arms one minimum interval out instead of firing', async () => {
+    mockNamedAgentRunBlocked.mockResolvedValue('stopped');
+    mockFindMany.mockResolvedValue([dueRow({ kind: 'once', intervalSec: null, maxRuns: 1, runsCount: 0 })]);
+    await fireDue();
+    expect(mockStartDetachedChatRun).not.toHaveBeenCalled();
+    const skip = updatesWith((d) => d?.lastStatus === 'skipped:agent_paused')[0];
+    expect((skip.data.nextRunAt as Date).getTime() - Date.now()).toBeGreaterThan(14 * 60_000);
+  });
+
+  it("fireScheduleTarget backstop: a hook wake into a paused agent's chat answers started:false reason 'agent_paused'", async () => {
+    mockNamedAgentRunBlocked.mockResolvedValue('paused');
+    expect(await fireScheduleTarget({ id: 'hook-a1', sessionId: 's-agent', prompt: '[EVENT] something', origin: 'hook' })).toEqual({ started: false, reason: 'agent_paused' });
+    expect(mockStartDetachedChatRun).not.toHaveBeenCalled();
+    mockNamedAgentRunBlocked.mockResolvedValue(null); // resumed
+    expect((await fireScheduleTarget({ id: 'hook-a1', sessionId: 's-agent', prompt: '[EVENT] something', origin: 'hook' })).started).toBe(true);
+  });
+
+  it('a chat with no agent never consults the agent gate at dispatch, and fires', async () => {
+    mockChatFindUnique.mockResolvedValue({ ...agentChat, namedAgentId: null });
+    mockNamedAgentRunBlocked.mockClear();
+    expect((await fireScheduleTarget({ id: 'hook-p1', sessionId: 's-plain', prompt: '[EVENT] x', origin: 'hook' })).started).toBe(true);
+    expect(mockNamedAgentRunBlocked).not.toHaveBeenCalled();
+  });
+});
+
 /* tt-rd audit 2026-09-27 (finding self-audit-churn-5): a RECURRING firing on a
  * 100 %-complete plan board ran the full loop (the zero-unfinished skip guards
  * only [HARNESS CONTINUATION prompts) and lane prompts turned it into an audit
