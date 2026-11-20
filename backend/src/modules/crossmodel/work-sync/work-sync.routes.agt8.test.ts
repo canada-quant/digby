@@ -184,6 +184,15 @@ describe('admin work sources', () => {
     expect([await count('work_sync_sources'), await count('work_sync_chunks')]).toEqual([0, 0]);
   });
 
+  it('raising a cap re-queues the files the old cap skipped', async () => {
+    const s = await mockDb.prisma.workSyncSource.create({ data: { kind: 'org', provider: 'microsoft', ownerUserId: ADMIN, name: 'Lib', maxItems: 1 } });
+    const skipped = await mockDb.prisma.workSyncItem.create({ data: { sourceId: s.id, externalId: 'x', name: 'f.pdf', mimeType: 'application/pdf', status: 'skipped', skipReason: 'count_cap', needsContent: false } });
+    const typeSkipped = await mockDb.prisma.workSyncItem.create({ data: { sourceId: s.id, externalId: 'y', name: 'p.png', mimeType: 'image/png', status: 'skipped', skipReason: 'type', needsContent: false } });
+    expect((await call('PATCH', `/work-sync/admin/sources/${s.id}`, ADMIN, { maxItems: 500 })).body.data.maxItems).toBe(500);
+    expect(await mockDb.prisma.workSyncItem.findUnique({ where: { id: skipped.id } })).toMatchObject({ status: 'pending', needsContent: true });
+    expect(await mockDb.prisma.workSyncItem.findUnique({ where: { id: typeSkipped.id } })).toMatchObject({ status: 'skipped', skipReason: 'type' });
+  });
+
   it('a connection without the org scopes is created waiting for consent, with the scopes and why', async () => {
     await mockDb.sql(`UPDATE microsoft_oauth_tokens SET scopes = ARRAY['offline_access','user.read'] WHERE "userId" = $1`, [ADMIN]);
     const r = await call('POST', '/work-sync/admin/sources', ADMIN, { provider: 'microsoft', target: { driveId: 'b!lib' } });

@@ -78,7 +78,7 @@ export interface OrgSourceInput {
   permissionMode?: PermissionMode;
 }
 
-export type OrgSourcePatch = Partial<Pick<OrgSourceInput, 'name' | 'includePaths' | 'excludePaths' | 'permissionMode' | 'organizationId'>> & { paused?: boolean };
+export type OrgSourcePatch = Partial<Pick<OrgSourceInput, 'name' | 'includePaths' | 'excludePaths' | 'permissionMode' | 'organizationId'>> & { paused?: boolean; maxFileBytes?: number; maxItems?: number };
 
 export const workSyncApi = {
   status: async (): Promise<PersonalStatus> => (await apiClient.get('/crossmodel/work-sync/status')).data.data,

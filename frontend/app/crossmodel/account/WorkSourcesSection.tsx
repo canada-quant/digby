@@ -36,7 +36,7 @@ import { cn } from '@/lib/utils';
 import { useT } from '@/lib/i18n/client';
 import type { MessageKey } from '@/lib/i18n/translate';
 import {
-  rulesFromText, workSyncApi, workSyncConsentUrl,
+  megabytes, rulesFromText, workSyncApi, workSyncConsentUrl,
   type AdminOverview, type PermissionMode, type ScopeNeed, type WorkSource, type WorkSyncProvider, type WorkTarget,
 } from '@/lib/api/work-sync';
 import { ConsentDialog, SourceCounts, errorKey, sourceStateKey } from './WorkSyncPanel';
@@ -44,6 +44,13 @@ import { ConsentDialog, SourceCounts, errorKey, sourceStateKey } from './WorkSyn
 type Key = MessageKey<'workSync'>;
 const MODES: PermissionMode[] = ['standard', 'exclude_links', 'direct_only'];
 const FIELD = 'w-full rounded-md border border-line bg-background px-2 py-1.5 text-xs text-foreground';
+/** The admin's ceilings (backend work-sync-config WORK_SYNC_LIMITS.maxFileBytesMax / maxItemsMax). */
+const MAX_FILE_MB = 50;
+const MAX_ITEMS = 50_000;
+const clampInt = (v: string, min: number, max: number, dflt: number) => {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n > 0 ? Math.max(min, Math.min(max, n)) : dflt;
+};
 
 function accessToken(): string | null {
   try { return typeof window !== 'undefined' ? window.localStorage.getItem('accessToken') : null; } catch { return null; }
@@ -75,7 +82,7 @@ export interface SourceCardProps {
   onPause?: (paused: boolean) => void;
   onRecrawl?: () => void;
   onRemove?: () => void;
-  onSave?: (patch: { includePaths: string[]; excludePaths: string[]; permissionMode: PermissionMode }) => void;
+  onSave?: (patch: { includePaths: string[]; excludePaths: string[]; permissionMode: PermissionMode; maxFileBytes: number; maxItems: number }) => void;
 }
 
 export function SourceCard(p: SourceCardProps) {
@@ -85,6 +92,8 @@ export function SourceCard(p: SourceCardProps) {
   const [inc, setInc] = useState(s.includePaths.join('\n'));
   const [exc, setExc] = useState(s.excludePaths.join('\n'));
   const [mode, setMode] = useState<PermissionMode>(s.permissionMode);
+  const [sizeMb, setSizeMb] = useState(String(megabytes(s.maxFileBytes)));
+  const [maxItems, setMaxItems] = useState(String(s.maxItems));
   const err = errorKey(s);
   const paused = s.status === 'paused';
   return (
@@ -102,6 +111,7 @@ export function SourceCard(p: SourceCardProps) {
         {p.busy && <Loader2 className="size-4 animate-spin text-muted-foreground" aria-label={t('loading')} />}
       </div>
       <SourceCounts source={s} />
+      <p className="text-[10.5px] text-muted-foreground" data-work-source-caps>{t('capsLine', { size: megabytes(s.maxFileBytes), count: s.maxItems })}</p>
       {s.unresolvedGrants > 0 && (
         <p className="text-[10.5px] text-warn-ink flex items-start gap-1" data-work-source-unresolved>
           <AlertCircle className="size-3 mt-0.5 flex-shrink-0" aria-hidden="true" /> {t('unresolved', { count: s.unresolvedGrants })}
@@ -123,8 +133,23 @@ export function SourceCard(p: SourceCardProps) {
             <textarea className={cn(FIELD, 'mt-1 font-mono')} rows={2} value={exc} onChange={(e) => setExc(e.target.value)} />
           </label>
           <ModePicker value={mode} onChange={setMode} name={`mode-${s.id}`} />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <label className="block text-[11px] font-medium">{t('capFileSize')}
+              <Input type="number" min={1} max={MAX_FILE_MB} className="mt-1 h-8 text-xs" value={sizeMb} onChange={(e) => setSizeMb(e.target.value)} data-cap-size />
+            </label>
+            <label className="block text-[11px] font-medium">{t('capItems')}
+              <Input type="number" min={1} max={MAX_ITEMS} className="mt-1 h-8 text-xs" value={maxItems} onChange={(e) => setMaxItems(e.target.value)} data-cap-items />
+            </label>
+          </div>
           <div className="flex gap-1.5">
-            <Button size="sm" className="h-7 text-xs" onClick={() => { p.onSave?.({ includePaths: rulesFromText(inc), excludePaths: rulesFromText(exc), permissionMode: mode }); setEditing(false); }} data-work-source-save>{t('save')}</Button>
+            <Button size="sm" className="h-7 text-xs" onClick={() => {
+              p.onSave?.({
+                includePaths: rulesFromText(inc), excludePaths: rulesFromText(exc), permissionMode: mode,
+                maxFileBytes: clampInt(sizeMb, 1, MAX_FILE_MB, megabytes(s.maxFileBytes)) * 1024 * 1024,
+                maxItems: clampInt(maxItems, 1, MAX_ITEMS, s.maxItems),
+              });
+              setEditing(false);
+            }} data-work-source-save>{t('save')}</Button>
             <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setEditing(false)}>{t('cancel')}</Button>
           </div>
         </div>

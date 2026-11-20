@@ -95,6 +95,7 @@ describe('WorkSourcesSection', () => {
     expect(card.textContent).toContain('Members of Contoso');
     expect(card.querySelector('[data-work-source-unresolved]')?.textContent).toContain('3 sharing grants could not be checked');
     expect(card.textContent).toContain('/finance/hr');
+    expect(card.querySelector('[data-work-source-caps]')?.textContent).toBe('Files up to 25 MB · at most 10000 files');
   });
 
   it('missing read scopes: the dialog lists them, Continue asks Microsoft with sync=org and the features already on', async () => {
@@ -160,7 +161,7 @@ describe('WorkSourcesSection', () => {
     type(editor.querySelectorAll('textarea')[1] as HTMLTextAreaElement, '/Finance/HR\n/Finance/Payroll');
     await click(editor.querySelector('[data-mode="direct_only"]'));
     await click(q('[data-work-source-save]'));
-    expect(api.adminUpdate).toHaveBeenLastCalledWith('ws-1', { includePaths: ['/finance'], excludePaths: ['/Finance/HR', '/Finance/Payroll'], permissionMode: 'direct_only' });
+    expect(api.adminUpdate).toHaveBeenLastCalledWith('ws-1', { includePaths: ['/finance'], excludePaths: ['/Finance/HR', '/Finance/Payroll'], permissionMode: 'direct_only', maxFileBytes: 26214400, maxItems: 10000 });
     await click(q('[data-work-source-remove]'));
     expect(api.adminRemove).not.toHaveBeenCalled();
     expect(q('[data-work-source-confirm-remove]')?.textContent).toContain('deletes everything it synced from Finance — Documents');

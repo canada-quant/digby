@@ -351,6 +351,11 @@ export async function updateOrgSource(id: string, patch: OrgSourcePatch): Promis
   if (patch.paused === false) Object.assign(data, { status: 'active', backoffUntil: null, consecutiveFailures: 0 });
   await prisma.workSyncSource.update({ where: { id: s.id }, data });
   if (rulesChanged) await reapplyPathRules(s.id);
+  // A raised cap re-queues the files the old cap skipped (the engine re-applies the new one).
+  const capsRaised = (typeof data.maxItems === 'number' && data.maxItems > s.maxItems) || (typeof data.maxFileBytes === 'number' && data.maxFileBytes > s.maxFileBytes);
+  if (capsRaised) {
+    await prisma.workSyncItem.updateMany({ where: { sourceId: s.id, isFolder: false, status: 'skipped', skipReason: { in: ['count_cap', 'too_large'] } }, data: { status: 'pending', skipReason: null, needsContent: true } });
+  }
   if (modeChanged) {
     // A new permission mode changes what every snapshot means: hide every item until its ACL is re-read under the new mode.
     await prisma.workSyncItem.updateMany({ where: { sourceId: s.id, isFolder: false }, data: { aclStale: true, needsAcl: true } });
