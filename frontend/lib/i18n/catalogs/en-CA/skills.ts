@@ -1,7 +1,8 @@
 /**
  * en-CA (source) — ENG-20 skills: the Account → Skills sections (My skills,
  * Suggested, Registry), scan badges and findings, the suggestion review, the
- * registry browser, and the admin skill registry (publish, import, keys).
+ * registry browser, and the admin skill registry (publish, import, keys);
+ * plus the ENG-6 My-skills list and its add / edit / import forms.
  */
 const skills = {
   // Sections
@@ -148,6 +149,56 @@ const skills = {
   revoke: 'Revoke',
   revokeReasonLabel: 'Why revoke {name} {version}?',
   revokedToast: 'Revoked {name} {version}',
+
+  // My skills (SkillsTab: the tab header, the list, the add / edit / import forms)
+  tabTitle: 'Skills',
+  tabIntro: "A skill teaches Digby how you want a kind of task done — your release notes, your report format, your review checklist. Digby sees each skill's name and description, and loads the instructions only when a task matches, in chats and coding sessions. A coding session also uses the repository's own skills ({digbyDir} or {claudeDir}); when one has the same name as yours, the repository's wins there. Skills never change what Digby is allowed to do.",
+  mineLoading: 'Loading your skills',
+  mineLoadError: "Couldn't load your skills.",
+  mineEmpty: 'No skills yet. Create one, or import a SKILL.md.',
+  mineListAria: 'Your skills',
+  newSkill: 'New skill',
+  importSkillMd: 'Import SKILL.md',
+  skillCount: '{count} of {limit} skills',
+  atCap: 'You have {limit} skills, the most you can keep. Delete one to add another.',
+  edit: 'Edit',
+  editAria: 'Edit {name}',
+  delete: 'Delete',
+  deleteAria: 'Delete {name}',
+  confirmDeleteAria: 'Confirm deleting {name}',
+  confirmDelete: "Delete {name}? This can't be undone.",
+  addedToast: 'Added {name}',
+  savedToast: 'Saved {name}',
+  importedToast: 'Imported {name}',
+  importedIgnoredToast: 'Imported {name} (ignored: {keys})',
+  deletedToast: 'Deleted {name}',
+  openFailed: 'Could not open the skill.',
+  deleteFailed: 'Could not delete the skill.',
+  namePlaceholder: 'release-notes',
+  descriptionPlaceholder: 'e.g. Write release notes from the merged pull requests, grouped by area.',
+  descriptionHelp: 'One line saying what the skill does and when to use it. Digby reads only this until a task matches.',
+  bodyPlaceholder: '# Release notes\n\n1. List the pull requests merged since the last tag.\n2. Group them by area.\n3. …',
+  bodyHelp: 'Markdown. Digby loads these when a task matches the description.',
+  bodySize: '{used} / {max} KB',
+  saveSkill: 'Save skill',
+  saveChanges: 'Save changes',
+  saveFailed: 'Could not save the skill. Try again.',
+  nameTaken: 'You already have a skill named {name}.',
+  descriptionMissing: 'Add a one-line description — it is what Digby reads to decide when to use the skill.',
+  descriptionOneLine: 'Keep the description on one line.',
+  descriptionTooLong: 'Keep the description under {max} characters.',
+  bodyMissing: 'Add the instructions Digby should follow.',
+  bodyTooLarge: 'Instructions must be at most {kb} KB.',
+  importAria: 'Import a SKILL.md',
+  importPlaceholderDescription: 'Write release notes from merged pull requests.',
+  importPlaceholderHeading: 'Release notes',
+  importHelp: 'The file must start with front-matter holding a {name} and a {description}. Other keys, such as {allowedTools}, are ignored.',
+  importSubmit: 'Import',
+  importFileAria: 'SKILL.md file',
+  importFileTooLarge: 'That file is over {kb} KB — a SKILL.md can be at most {kb} KB.',
+  importEmpty: 'Paste the contents of a SKILL.md, or choose the file.',
+  importTooLarge: 'A SKILL.md can be at most {kb} KB.',
+  importFailed: 'Could not import that SKILL.md. Try again.',
 } as const;
 
 export default skills;

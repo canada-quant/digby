@@ -269,4 +269,28 @@ describe('fr-CA', () => {
     expect($('[data-registry-row="release-notes"]')!.textContent).toContain('Signature vérifiée');
     expect(button('Installer')).toBeDefined();
   });
+
+  it('renders My skills in French too: the header, the rows with their scan badges, and a save the scan blocks', async () => {
+    skillsApi.create.mockRejectedValue(axiosError(422, { error: 'The skill was not saved: the scan found a problem that blocks it (instructions, line 3).', scan: blockScanFull, needsOverride: false }));
+    await mount(createElement(SkillsTab), 'fr-CA');
+    expect(host.querySelector('h2')!.textContent).toBe('Compétences');
+    expect(host.textContent).toContain('Une compétence montre à Digby comment vous voulez qu’un type de tâche soit fait');
+    expect(host.textContent).toContain('2 sur 50 compétences');
+    expect($('[data-skill-row="standup"] [data-scan-badge]')!.textContent).toContain('Analyse : rien à signaler');
+    expect($('[data-skill-row="installer"] [data-scan-badge="warn"]')!.textContent).toContain('1 avertissement d’analyse');
+    expect(button('Supprimer installer')).toBeDefined();
+    await click(button('Nouvelle compétence'));
+    const form = $('[data-skill-form="new"]')!;
+    await fill(fieldIn(form, 'Nom'), 'leaky');
+    await fill(fieldIn(form, 'Description'), 'Leaks a token.');
+    await fill(fieldIn(form, 'Instructions'), 'a\nb\nuse the token');
+    expect(button('Enregistrer la compétence', form)).toBeDefined();
+    await act(async () => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    await flush();
+    const findings = form.querySelector('[data-scan-findings]')!;
+    expect(findings.textContent).toContain('Non enregistrée — l’analyse a trouvé un problème bloquant');
+    expect(findings.textContent).toContain('Ressemble à un identifiant secret');
+    expect(findings.textContent).toContain('Instructions, ligne 3');
+    expect(host.textContent).not.toMatch(/New skill|Save skill|My skills|Scan: clean/);
+  });
 });

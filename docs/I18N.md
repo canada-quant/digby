@@ -229,9 +229,13 @@ word.
   one of Digby's note edits.
 - Integrations: the connector catalogue (search, categories, statuses,
   "Request a connector", the computer-control setting, the admin's "Most
-  requested" list), the automation-bridge dialog and the local-server fields
-  of the MCP-server dialog (namespace `connectors`). The rest of the
-  Integrations tab is still English.
+  requested" list), the automation-bridge dialog, and the MCP servers section
+  (server cards with their health and test lines, the add and edit dialog with
+  its local-server fields, the quick-start templates) (namespace
+  `connectors`). The rest of the Integrations tab is still English.
+- Skills: the whole Account → Skills tab (My skills with its add, edit and
+  import forms, Suggested, Registry, scan results) and the admin skill
+  registry (namespace `skills`).
 - Shared building blocks: dialog close, password show and hide, the load-error
   state, the back button, and the shared-chat page title.
 - Relative and absolute dates, message times and numbers on those screens.
@@ -250,9 +254,9 @@ catalogs when it is converted. Add a converted file to
   help centre (`/help`) and its documents, the 404 and error pages, the root
   layout's "Skip to content" link, the PWA install prompt and the update
   notification.
-- **Account tabs** other than Profile and Appearance: Memory, Prompts, Skills,
-  Approvals, Saved logins, Coding, Developer, Feedback, Integrations, Kids and
-  Admin.
+- **Account tabs** other than Profile, Appearance and Skills: Memory, Prompts,
+  Approvals, Saved logins, Coding, Developer, Feedback, Integrations (apart
+  from the parts listed above), Kids and Admin (apart from the skill registry).
 - **Other app areas:** Management, Assistants, Agents (all but the Proactive and Phone tabs), Files, project and folder
   settings, Instances, the AI Profile interview (`/profile`), and the body of
   shared chat and project pages.
