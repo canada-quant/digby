@@ -35,7 +35,9 @@ import { enCA } from '@/lib/i18n/catalogs/en-CA';
 const readSrc = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
-const PAGE = readSrc('./page.tsx');
+// SEC-10 (2026-11-20): page.tsx's module-level helpers moved (pure moves) to sibling modules — the page source
+// is those modules plus page.tsx, in their original order.
+const PAGE = ['./sidebar-tree.tsx', './chat-list-retention.ts', './page-helpers.ts', './page.tsx'].map((f) => readSrc(f)).join('\n');
 const VIEW = readSrc('./components/CodeSessionView.tsx');
 
 describe('Deleted-chat view clearing — page.tsx (owner 2026-10-27)', () => {

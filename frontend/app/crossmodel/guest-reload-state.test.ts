@@ -24,7 +24,9 @@ import { fileURLToPath } from 'url';
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 const VIEW = read('./components/CodeSessionView.tsx');
-const PAGE = read('./page.tsx');
+// SEC-10 (2026-11-20): page.tsx's module-level helpers moved (pure moves) to sibling modules — the page source
+// is those modules plus page.tsx, in their original order.
+const PAGE = ['./sidebar-tree.tsx', './chat-list-retention.ts', './page-helpers.ts', './page.tsx'].map((f) => read(f)).join('\n');
 const PLAIN = read('./plain-session.ts');
 
 function region(src: string, from: string, to: string): string {

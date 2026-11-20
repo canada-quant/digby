@@ -13,7 +13,9 @@ import { fileURLToPath } from 'url';
 import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const src = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
-const PAGE = src('./page.tsx');
+// SEC-10 (2026-11-20): page.tsx's module-level helpers moved (pure moves) to sibling modules — the page source
+// is those modules plus page.tsx, in their original order.
+const PAGE = ['./sidebar-tree.tsx', './chat-list-retention.ts', './page-helpers.ts', './page.tsx'].map((f) => src(f)).join('\n');
 
 describe('home Today card never vanishes while the calendar is connected', () => {
   it('renders an empty-day line when connected with no events', () => {

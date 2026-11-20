@@ -20,7 +20,9 @@ import { fileURLToPath } from 'url';
 import { withCatalogCopy } from '@/lib/i18n/test-helpers';
 
 const src = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
-const PAGE = src('./page.tsx');
+// SEC-10 (2026-11-20): page.tsx's module-level helpers moved (pure moves) to sibling modules — the page source
+// is those modules plus page.tsx, in their original order.
+const PAGE = ['./sidebar-tree.tsx', './chat-list-retention.ts', './page-helpers.ts', './page.tsx'].map((f) => src(f)).join('\n');
 // SEC-8: the page's English copy lives in the home catalog.
 const PAGE_COPY = withCatalogCopy(PAGE, 'home');
 const API = src('../../lib/api/crossmodel.ts');

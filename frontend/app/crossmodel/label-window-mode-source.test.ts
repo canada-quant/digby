@@ -112,7 +112,9 @@ describe('buildPlainDepthConfig — signed-in Auto sends no modeSource; a guest 
 
 // ── 3. Source pins ───────────────────────────────────────────────────────────
 
-const PAGE = read('./page.tsx');
+// SEC-10 (2026-11-20): page.tsx's module-level helpers moved (pure moves) to sibling modules — the page source
+// is those modules plus page.tsx, in their original order.
+const PAGE = ['./sidebar-tree.tsx', './chat-list-retention.ts', './page-helpers.ts', './page.tsx'].map((f) => read(f)).join('\n');
 const VIEW = read('./components/CodeSessionView.tsx');
 
 describe('page.tsx — no mode origin is tracked any more (roster 2026-10-06 B-3; source pins)', () => {
