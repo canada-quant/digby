@@ -27,8 +27,15 @@
 //      implementer `glm-5.3`, independent reviewer `glm-5.3-flash`). A
 //      required check must be able to succeed; this is what makes requiring
 //      it enforcement instead of a deadlock.
-//   3. Independence stays real: a same-model reviewer does not pass.
-//   4. The configuration: `policy.json -> required_contexts` (the in-tree
+//   3. The class is WRITER-agnostic, not actor-shaped: all 72 merges share ONE
+//      actor login (`pasta-paul`, a shared credential — actor attribution is
+//      NOT individual proof), and that same login is the one allowed to POST
+//      attestations (policy.attestation.allowed_attestation_authors). So the
+//      verdict must not vary with the PR author either: no trusted-author
+//      shortcut may ever substitute for the attestation, and no writer is
+//      exempt from producing one.
+//   4. Independence stays real: a same-model reviewer does not pass.
+//   5. The configuration: `policy.json -> required_contexts` (the in-tree
 //      mirror of branch protection on `main`) must include `self_check_name`,
 //      must keep every one of the four `required_checks` CI contexts
 //      required, and must add exactly one context beyond them — the gate's
@@ -36,7 +43,7 @@
 //      gate evaluates-then-publishes, so demanding its own verdict check
 //      green inside the evaluation would deadlock the very run that turns it
 //      green.
-//   5. The legacy carve-out is untouched by the enforcement: legacy PRs
+//   6. The legacy carve-out is untouched by the enforcement: legacy PRs
 //      (policy.attestation.legacy_prs) still evaluate exempt and are still
 //      never mutated by the pipeline.
 //
@@ -190,6 +197,33 @@ test('a same-model reviewer does not satisfy independence on this head', () => {
   ]);
   assert.equal(r.decision, 'block');
   assert.ok(r.reasons.includes('reviewer_model_equals_author_model'), r.reasons.join(','));
+});
+
+// The corrected audit scope, writer dimension: the bypass class is defined by
+// the MISSING ATTESTATION, never by who wrote the PR. All 72 merges share the
+// actor login `pasta-paul` — which is also the login allowed to POST
+// attestations (policy.attestation.allowed_attestation_authors) — so if the
+// gate ever grew a trusted-author shortcut, that is exactly the login it would
+// trust. These legs pin that it cannot: every writer needs the attestation,
+// and every writer can pass with one.
+const WRITER_LOGINS = [
+  'pasta-paul',                                     // the shared credential behind all 72 merges
+  'some-individual-contributor',                    // any other human writer
+  'digby-maintainer[bot]',                          // a bot writer
+  'some-org-ci',                                    // a machine writer
+  ...POLICY.attestation.allowed_attestation_authors, // the attestation-AUTHORING logins, as PR writers: not exempt
+];
+
+test('REGRESSION (corrected audit scope): the verdict is WRITER-agnostic — no attestation blocks every writer; a valid attestation passes for every writer', () => {
+  for (const login of WRITER_LOGINS) {
+    const blocked = evaluateWith([], { user: { login } });
+    assert.equal(blocked.decision, 'block', `${login}: expected block with no attestation`);
+    assert.ok(blocked.reasons.includes('attestation_missing_for_head'), `${login}: ${blocked.reasons.join(',')}`);
+
+    const passed = evaluateWith([attestationComment(attestationPayload())], { user: { login } });
+    assert.equal(passed.decision, 'pass', `${login}: ${passed.reasons.join(',')}`);
+    assert.equal(passed.eligible_for_auto_merge, true, `${login}: expected auto-merge eligibility with a valid attestation`);
+  }
 });
 
 // ---------------------------------------------------------- configuration

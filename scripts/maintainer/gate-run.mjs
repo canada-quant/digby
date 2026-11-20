@@ -304,10 +304,13 @@ async function disableAutoMerge(pr) {
 
   // A GraphQL error here is usually "auto-merge is not enabled" — the desired end state.
   // But NOT every error means that: bad credentials, rate limiting or a 5xx would leave a
-  // previously-armed auto-merge ARMED, and since this check is not a required context the
-  // armed auto-merge would still merge the blocked head on the four ci.yml checks alone —
-  // exactly the defect this function exists to prevent. So an error is never assumed
-  // benign: re-read the live state and report what it ACTUALLY is.
+  // previously-armed auto-merge ARMED. Since 2026-11-20 the attestation check is a
+  // REQUIRED branch-protection context on `main`, so an armed auto-merge can no longer
+  // merge a blocked head on the four ci.yml checks alone (docs/AUTONOMOUS_MAINTAINER.md
+  // §6) — but this ACTIVE disarm remains the defence-in-depth for the day that
+  // required-context list is narrowed again, and the armed state must be reported
+  // accurately either way. So an error is never assumed benign: re-read the live state
+  // and report what it ACTUALLY is.
   if (errs) {
     const now = await readAutoMergeArmed(pr.number);
     if (now.ok) {

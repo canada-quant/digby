@@ -577,7 +577,9 @@ test('nextAction: a red required check sends the item to repair, not merge', () 
 // instruction — GitHub merges when the required checks go green without re-consulting
 // the gate. The gate used to merely decline to re-arm on a BLOCK, so an auto-merge armed
 // by an earlier PASS survived a later blocked commit and would have merged it on the four
-// ci.yml checks alone (the attestation is not a required context). Every non-pass verdict
+// ci.yml checks alone (at the time — 2026-11-11 — the attestation was not a required
+// context; it has been required on `main` since 2026-11-20, which is now the primary
+// barrier and makes this ACTIVE disarm defence-in-depth). Every non-pass verdict
 // must map to an ACTIVE 'disable'. This test fails if anyone reintroduces "do nothing".
 test('REGRESSION: every non-pass verdict ACTIVELY disarms native auto-merge', () => {
   assert.equal(autoMergeAction({ eligible_for_auto_merge: true }), 'enable');
