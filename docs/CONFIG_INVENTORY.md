@@ -19,7 +19,7 @@ undocumented. See the script header for exactly what counts as a read, a documen
 | — in an env example (`selfhost.env.example`, `backend/.env.example`) | 163 |
 | — in `docs/*.md` | 179 |
 | — in a root `docker-compose*.yml` | 195 |
-| — in the Helm chart | 41 |
+| — in the Helm chart | 45 |
 | Undocumented (the ratchet allowlist) | 914 |
 | — of which switches | 559 |
 | Switch registry rows (`platform/switch-registry.ts`) / families | 595 / 1 |
@@ -390,7 +390,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `DEV_JOIN_VERIFY_POLL_MS` |  | **no** | `modules/crossmodel/coding/dev-container.service.ts` |
 | `DEV_JOIN_VERIFY_TIMEOUT_MS` |  | **no** | `modules/crossmodel/coding/dev-container.service.ts` |
 | `DIGBY_AGENT_SEND_FANOUT_MAX_TARGETS_10MIN` |  | **no** | `modules/crossmodel/platform/agent-send-fanout.ts` |
-| `DIGBY_AIRGAP` |  | env example, docs, compose | `modules/crossmodel/connectors/airgap.ts` |
+| `DIGBY_AIRGAP` |  | env example, docs, compose, chart | `modules/crossmodel/connectors/airgap.ts` |
 | `DIGBY_CREDENTIAL_PROXY_APIS` |  | **no** | `modules/crossmodel/coding/session-credentials.ts` |
 | `DIGBY_CREDENTIAL_PROXY_TOKEN` |  | **no** | `modules/crossmodel/coding/credential-proxy.ts`, `modules/crossmodel/coding/session-credentials.ts` |
 | `DIGBY_GH_KIT_DIR` |  | **no** | `modules/crossmodel/coding/credential-proxy.ts`, `modules/crossmodel/coding/session-credentials.ts` |
@@ -406,9 +406,9 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `DIGBY_PROJECT_SUPERVISOR_STORM_COOLDOWN_SEC` |  | **no** | `modules/crossmodel/platform/platform-tools.ts` |
 | `DIGBY_PROJECT_SUPERVISOR_STORM_ENFORCE` | S | **no** | `modules/crossmodel/platform/platform-tools.ts` |
 | `DIGBY_PROJECT_SUPERVISOR_STORM_MAX_SPAWNS_10MIN` |  | **no** | `modules/crossmodel/platform/platform-tools.ts` |
-| `DIGBY_SKILL_REGISTRY_SIGNING_KEY` |  | env example, docs, compose | `modules/crossmodel/skills/registry-keys.ts` |
-| `DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE` |  | env example, docs, compose | `modules/crossmodel/skills/registry-keys.ts` |
-| `DIGBY_SKILL_REGISTRY_TRUSTED_KEYS` |  | env example, docs, compose | `modules/crossmodel/skills/registry-keys.ts` |
+| `DIGBY_SKILL_REGISTRY_SIGNING_KEY` |  | env example, docs, compose, chart | `modules/crossmodel/skills/registry-keys.ts` |
+| `DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE` |  | env example, docs, compose, chart | `modules/crossmodel/skills/registry-keys.ts` |
+| `DIGBY_SKILL_REGISTRY_TRUSTED_KEYS` |  | env example, docs, compose, chart | `modules/crossmodel/skills/registry-keys.ts` |
 | `DIGBY_SKILL_REGISTRY_TRUSTED_KEYS_FILE` |  | env example, docs, compose | `modules/crossmodel/skills/registry-keys.ts` |
 | `DIGBY_SMTP_FROM` |  | env example, compose | `modules/crossmodel/email/digby-email.service.ts`, `modules/crossmodel/inbound/inbound.controller.ts`, `modules/crossmodel/platform/instance-setup.ts` |
 | `DIGBY_SMTP_HOST` |  | env example, compose | `modules/crossmodel/email/digby-email.service.ts` |
