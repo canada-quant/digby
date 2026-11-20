@@ -237,6 +237,7 @@ required CI on head (ci.yml: 4 checks)
         │
         ▼
   GitHub merges the EXACT head once every required check is green
+  (arm refused/failed → sha-pinned merge PUT at the same PASS verdict)
 ```
 
 Three properties worth stating plainly:
@@ -253,10 +254,24 @@ Three properties worth stating plainly:
    survive a later commit the gate BLOCKS. Every non-pass verdict therefore calls
    `disablePullRequestAutoMerge` (`gate-run.mjs → disableAutoMerge`) and disarms it,
    not merely declines to re-arm it.
-3. **Auto-merge is enabled, not performed.** The gate turns on GitHub's native
-   auto-merge after a PASS; GitHub waits for the required checks. The lane never holds
-   a token that merges on a timer, and a red required check cancels the merge
-   automatically.
+3. **Auto-merge is enabled, not performed — with one deliberate exception.** The
+   gate turns on GitHub's native auto-merge after a PASS; GitHub waits for the
+   required checks. The lane never holds a token that merges on a timer, and a red
+   required check cancels the merge automatically. The exception: when the ARM
+   itself is refused or fails (observed live on PR #146, gate run 870: a PASS
+   evaluated after every required check was already green, and GitHub refuses
+   `enablePullRequestAutoMerge` with "Pull request is in clean status" — an arm
+   that can never fire, so the PR would sit mergeable forever), the gate falls
+   back to the same sha-pinned merge PUT the runbook's manual path uses
+   (`gate-run.mjs → mergeAtHead`): the verdict is already PASS on that exact
+   head, the PUT carries `sha` so GitHub refuses a moved head, and a PR that is
+   not actually mergeable is refused by GitHub and reported as `merged:false`.
+   Whether the arm took effect is CONFIRMED, never assumed: the mutation's own
+   payload wins over GraphQL errors (run 874, PR #147: the arm and the bot's
+   merge both succeeded while the response also carried "Resource not accessible
+   by integration"), and without payload proof the live `autoMergeRequest`
+   state is read — the same confirmation `disableAutoMerge` performs on the
+   disarm side. Behavioural pins: `.github/maintainer/gate-arm.test.mjs`.
 
 `maintainer:blocked` is applied on every non-pass verdict, so a lane (and a human
 scanning the list) sees *why* nothing is happening without opening the check.

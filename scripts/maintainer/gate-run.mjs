@@ -331,7 +331,48 @@ async function disableAutoMerge(pr) {
   return { enabled: false, disarmed: true, status };
 }
 
-async function enableAutoMerge(pr, result, policy) {
+/**
+ * Confirm what an enablePullRequestAutoMerge attempt ACTUALLY did.
+ *
+ * WHY THIS EXISTS (observed live, 2026-11-20): the GraphQL response can carry errors
+ * AND a successful mutation payload at the same time. Gate run 874 (PR #147) armed
+ * auto-merge — github-actions[bot] squash-merged at 19:31:26Z — while the response
+ * also carried "Resource not accessible by integration". The previous code returned
+ * {enabled:false} on ANY body.errors and never looked at body.data, misreporting its
+ * own successful arm as failed. The mirror-image shape (run 870, PR #146) is a
+ * REFUSED arm ("Pull request is in clean status") that also comes back with errors
+ * and no payload. Only the mutation's own payload, then the LIVE state — the same
+ * confirmation disableAutoMerge performs — separates the two.
+ */
+async function confirmArm(pr, status, body) {
+  const errs = (body && body.errors) || null;
+  // Positive proof from the mutation's own payload wins over any errors.
+  const payload = body && body.data && body.data.enablePullRequestAutoMerge;
+  if (payload && payload.pullRequest && payload.pullRequest.autoMergeRequest) {
+    return errs
+      ? { enabled: true, status, reason: `armed despite GraphQL errors: ${errs.map((e) => e.message).join('; ')}` }
+      : { enabled: true, status };
+  }
+  // No payload proof — a refused arm, a payload-less 200, or a synthesized transport
+  // failure: never ASSUME either way, read the live state (mirrors disableAutoMerge).
+  const now = await readAutoMergeArmed(pr.number);
+  if (now.ok) {
+    return now.armed
+      ? {
+          enabled: true,
+          status,
+          reason: `arm confirmed from live state${errs ? ` despite errors: ${errs.map((e) => e.message).join('; ')}` : ''}`,
+        }
+      : {
+          enabled: false,
+          status,
+          reason: errs ? errs.map((e) => e.message).join('; ') : 'no autoMergeRequest in payload or live state',
+        };
+  }
+  return { enabled: null, failed: true, reason: `arm outcome unconfirmed: ${now.reason}` };
+}
+
+export async function enableAutoMerge(pr, result, policy) {
   // Every write path consults mayMutate() first: a LEGACY pull request predates the gate
   // and its own wave rule governs it, so the pipeline must not write to it at all — not
   // even to disarm an auto-merge a human armed (which would touch PRs 13/15-20).
@@ -342,13 +383,32 @@ async function enableAutoMerge(pr, result, policy) {
   if (action === 'skip') return { skipped: 'legacy_pr' };
   if (action === 'disable') return disableAutoMerge(pr);
   const query = `mutation($id:ID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:SQUASH}){pullRequest{number autoMergeRequest{enabledAt}}}}`;
-  const { status, body } = await api('/graphql', {
-    method: 'POST',
-    body: { query, variables: { id: pr.node_id } },
-    allowStatus: [200, 400, 422],
-  });
-  if (body && body.errors) return { enabled: false, reason: body.errors.map((e) => e.message).join('; ') };
-  return { enabled: status === 200, status };
+  let status;
+  let body;
+  try {
+    ({ status, body } = await api('/graphql', {
+      method: 'POST',
+      body: { query, variables: { id: pr.node_id } },
+      allowStatus: [200, 400, 422],
+    }));
+  } catch (err) {
+    // Transport failure: a thrown arm call says nothing about whether the arm reached
+    // GitHub — confirm the live state rather than assuming either way.
+    status = null;
+    body = { errors: [{ message: `arm call failed: ${err && err.message}` }] };
+  }
+  const arm = await confirmArm(pr, status, body);
+  if (arm.enabled) return arm;
+  // A PASS whose arm did not take effect — for ANY reason, not only the observed
+  // "clean status" refusal (run 870, PR #146: a PASS evaluated after every required
+  // check was already green, so native auto-merge can never fire and the PR would sit
+  // mergeable forever waiting for an arm that will not come). The gate has already
+  // published PASS for this exact head; mergeAtHead is sha-pinned (GitHub refuses a
+  // moved head), re-checks mayMutate and eligible_for_auto_merge, and reports
+  // merged:false with GitHub's own message when the PR is not actually mergeable —
+  // so the fallback is safe to attempt on every not-enabled arm outcome.
+  const fallback = await mergeAtHead(pr, result, policy);
+  return { ...arm, fallback_merge: fallback };
 }
 
 async function mergeAtHead(pr, result, policy) {
