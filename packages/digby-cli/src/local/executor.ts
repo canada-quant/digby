@@ -415,7 +415,7 @@ export class LocalExecutor {
       };
       const timer = setTimeout(() => finish({ ok: false, code: 'timeout', error: `grep timed out after ${Math.round(timeoutMs / 1000)}s (simplify the pattern or narrow the path)` }), timeoutMs);
       worker.once('message', (m: any) => finish({ ok: true, result: { matches: m.matches, truncated: m.truncated } }));
-      worker.once('error', (err) => finish({ ok: false, code: 'internal', error: String(err?.message ?? err) }));
+      worker.once('error', (err: unknown) => finish({ ok: false, code: 'internal', error: err instanceof Error ? err.message : String(err) }));
       worker.once('exit', () => finish({ ok: false, code: 'cancelled', error: 'grep was stopped' }));
     });
   }
