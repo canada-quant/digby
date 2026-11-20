@@ -10,7 +10,7 @@
  * also filtered out in page.tsx, matching models/integrations).
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { agentTokensApi, AgentTokenScope, AgentTokenSummary, MintedAgentToken } from '@/lib/api/platform';
@@ -22,6 +22,7 @@ import { Badge } from '@/components/ui/badge';
 import { LoadErrorState } from '@/components/ui/load-error-state';
 import { relativeTime, absoluteDate } from '@/lib/relative-time';
 import { KeyRound, Loader2, Plus, Trash2, Copy, Check, AlertTriangle } from 'lucide-react';
+import { DigbyCliCard } from './DigbyCliCard';
 
 const SCOPES: { id: AgentTokenScope; blurb: string }[] = [
   { id: 'chats:read',      blurb: 'List chats and read live chat status.' },
@@ -29,7 +30,7 @@ const SCOPES: { id: AgentTokenScope; blurb: string }[] = [
   { id: 'folders:read',    blurb: 'Read the folder tree (owned + shared folders).' },
   { id: 'folders:write',   blurb: 'Create, edit, move, and delete folders.' },
   { id: 'schedules:write', blurb: 'Create, list, and cancel scheduled chat runs.' },
-  { id: 'code:run',        blurb: 'Start coding sessions in workspace folders. Powerful — grant sparingly.' },
+  { id: 'code:run',        blurb: 'Start and run coding sessions, including the Digby CLI on your own checkout. Powerful — grant sparingly.' },
 ];
 
 export function AgentTokensTab() {
@@ -44,6 +45,15 @@ export function AgentTokensTab() {
   const [copied, setCopied] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<AgentTokenSummary | null>(null);
   const [revoking, setRevoking] = useState(false);
+  const nameRef = useRef<HTMLInputElement>(null);
+
+  // ENG-12: "Create a CLI token" — prefill the form with the one scope the Digby CLI needs.
+  const prefillCliToken = () => {
+    setName('Digby CLI');
+    setScopes(new Set<AgentTokenScope>(['code:run']));
+    nameRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    nameRef.current?.focus();
+  };
 
   const loadTokens = () => {
     setLoading(true);
@@ -121,6 +131,8 @@ export function AgentTokensTab() {
 
   return (
     <div className="space-y-8 max-w-2xl">
+      <DigbyCliCard onCreateToken={prefillCliToken} />
+
       {/* ── Mint form ── */}
       <div>
         <div className="flex items-center gap-2 mb-1">
@@ -157,6 +169,7 @@ export function AgentTokensTab() {
 
         <div className="rounded-xl border border-border p-3 space-y-3">
           <input
+            ref={nameRef}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Token name (e.g. CI bot, Claude on my laptop)"

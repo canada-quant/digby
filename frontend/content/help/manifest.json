@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T00:30:41.270Z",
+  "generatedAt": "2026-11-20T00:35:48.625Z",
   "docs": [
     {
       "slug": "self-host",
@@ -785,6 +785,11 @@
           "id": "agent-tokens-jwt-only--an-agent-token-can-never-manage-tokens"
         },
         {
+          "depth": 3,
+          "text": "Digby Code CLI",
+          "id": "digby-code-cli"
+        },
+        {
           "depth": 2,
           "text": "In-loop platform tools vs this REST API",
           "id": "in-loop-platform-tools-vs-this-rest-api"
@@ -798,6 +803,71 @@
           "depth": 2,
           "text": "Error shapes",
           "id": "error-shapes"
+        }
+      ]
+    },
+    {
+      "slug": "digby-code-cli",
+      "title": "Digby Code CLI",
+      "description": "Use Digby Code from your terminal with the digby CLI: install, log in with an agent token, approve inline, and work on a local checkout safely.",
+      "category": "Platform & Integrations",
+      "source": "docs/DIGBY_CODE_CLI.md",
+      "filename": "digby-code-cli.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Install",
+          "id": "install"
+        },
+        {
+          "depth": 2,
+          "text": "Log in",
+          "id": "log-in"
+        },
+        {
+          "depth": 2,
+          "text": "Sessions",
+          "id": "sessions"
+        },
+        {
+          "depth": 3,
+          "text": "Output",
+          "id": "output"
+        },
+        {
+          "depth": 3,
+          "text": "Exit codes",
+          "id": "exit-codes"
+        },
+        {
+          "depth": 2,
+          "text": "Local checkout mode",
+          "id": "local-checkout-mode"
+        },
+        {
+          "depth": 3,
+          "text": "What is not available locally",
+          "id": "what-is-not-available-locally"
+        },
+        {
+          "depth": 2,
+          "text": "Security model",
+          "id": "security-model"
+        },
+        {
+          "depth": 2,
+          "text": "Protocol",
+          "id": "protocol"
+        },
+        {
+          "depth": 3,
+          "text": "Why the CLI, not the paired device agent",
+          "id": "why-the-cli-not-the-paired-device-agent"
+        },
+        {
+          "depth": 2,
+          "text": "Publishing",
+          "id": "publishing"
         }
       ]
     },
@@ -908,6 +978,11 @@
           "depth": 3,
           "text": "Instance plugins (Admin only)",
           "id": "instance-plugins-admin-only"
+        },
+        {
+          "depth": 3,
+          "text": "Digby Code CLI (/crossmodel/platform/code)",
+          "id": "digby-code-cli-crossmodelplatformcode"
         },
         {
           "depth": 3,

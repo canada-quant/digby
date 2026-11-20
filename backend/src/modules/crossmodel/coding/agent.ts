@@ -55,6 +55,7 @@ import {
 import { mergeSupervisorMaxEffort } from './supervisor-max-effort';
 import { spendModelKey, replaysReasoning, type ProviderConfig } from './coding-model';
 import type { MachineFiringEffort } from './machine-firing-effort';
+import type { ClientWorkspace } from './client-workspace'; // ENG-12 — local-checkout sessions (type only)
 import {
   resolveWorkerModel, buildWorkerSummary, workerEnvelopeInstruction, parseWorkerEnvelope,
   spliceCompletedDelegationsNote, CompletedDelegation, readOnlyFileWriteRefusal,
@@ -641,6 +642,15 @@ export interface AgentRunInput {
   worktree: string;
   sessionId: string;
   projectId: string;
+  /**
+   * ENG-12 — the session works on the user's LOCAL CHECKOUT through the Digby CLI
+   * (client-workspace.ts, set by run-executor for a client-workspace run). Then
+   * `worktree` is a server SCRATCH dir, no container / language server starts,
+   * the HARNESS never runs shell commands on the user's machine, and tools reach
+   * the checkout only through ctx.clientWorkspace (after the permission gate).
+   * Workers inherit it with the input. Absent = the server workspace, unchanged.
+   */
+  clientWorkspace?: ClientWorkspace;
   /** A plain chat in the hidden user space (userSpaceChatIsolated, 2026-10-20): search_memory reads none of the
    *  space's project memory (ToolContext.projectMemoryIsolated). Workers inherit it with the input. */
   projectMemoryIsolated?: boolean;
@@ -2261,6 +2271,8 @@ async function agentLoopBody(
   // every list unless BROWSER_SERVICE_ENABLED is on; executeCodingTool's
   // session_browser case refuses a by-name call too.
   if (!sessionBrowserToolEnabled()) tools = tools.filter(t => t.function.name !== 'session_browser');
+  // ENG-12: a local checkout is not offered the server-workspace tools (their executors refuse a by-name call too).
+  if (input.clientWorkspace) tools = tools.filter(t => input.clientWorkspace!.offersTool(t.function.name));
   if (input.extraTools?.length) tools = [...tools, ...input.extraTools.map(t => t.schema)];
   // ── USER-ADDED MCP SERVERS (ticket e294f9a4): the user's own servers' tools
   //    (mcp_<server>_<tool>), read from the stored tool cache — no network at
@@ -2481,7 +2493,7 @@ async function agentLoopBody(
   // `let`, not `const`: the shell executor re-resolves this once mid-run when it
   // is false (ticket 093e9a61) so a single miss at run start cannot disable
   // every shell tool for the whole firing. See execShell below.
-  let useContainer = profile.workspaceTools ? await ensureSessionContainer(input.sessionId) : false;
+  let useContainer = profile.workspaceTools && !input.clientWorkspace ? await ensureSessionContainer(input.sessionId) : false; // ENG-12: a local checkout never gets a server container
   // One bounded lazy re-resolve per run (ticket 093e9a61) — never per tool call.
   let shellRecoveryTried = false;
   if (useContainer) emit('progress', { message: 'Using isolated session container', stage: 'container' });
@@ -2519,7 +2531,8 @@ async function agentLoopBody(
   // build 2026-10-08 ISO: sessionId + shell let the credential proxy (CODING_CREDENTIAL_PROXY) replace the raw platform tokens.
   // aa6b6da2: a GATHER FAILURE must never read as "the user has no stored credentials" — log the named reason (the shell then runs with none, which IS the observable contract, but the cause is on record and alertable).
   // agentWarn (FO-48 convention, defined further down): every coding-loop warn carries { sessionId, runId, source } — reviewer F7.
-  const credEnv = await gatherSessionCredentialEnv(input.userId, input.githubLabel, { sessionId: input.sessionId, shell: !!profile.workspaceTools }).catch((err: any) => {
+  // ENG-12: a local-checkout run's shell is the user's own — server-stored credentials never ride it.
+  const credEnv = input.clientWorkspace ? {} as Record<string, string> : await gatherSessionCredentialEnv(input.userId, input.githubLabel, { sessionId: input.sessionId, shell: !!profile.workspaceTools }).catch((err: any) => {
     logger.warn(`coding: session credential gather FAILED for user ${String(input.userId).slice(0, 8)} session ${input.sessionId} — reason: ${err?.message || err} — the session shell runs WITHOUT stored credentials this run (not "user has none")`, {
       sessionId: input.sessionId,
       ...(input.runId ? { runId: input.runId } : {}),
@@ -2529,7 +2542,9 @@ async function agentLoopBody(
   });
   // Tell the agent WHICH credential env vars its shell already carries (names
   // only) — so it reaches for wrangler/aws/brev/etc. instead of asking for keys.
-  if (profile.workspaceTools && messages[0]?.role === 'system') {
+  // ENG-12: a local checkout gets its own doctrine instead of the server shell notes below.
+  if (profile.workspaceTools && input.clientWorkspace && messages[0]?.role === 'system') messages[0].content += input.clientWorkspace.systemNote();
+  else if (profile.workspaceTools && messages[0]?.role === 'system') {
     const note = credentialEnvNote(credEnv);
     if (note) messages[0].content += note;
     // Fresh-shell discipline (applies to every coding mode).
@@ -2572,6 +2587,9 @@ async function agentLoopBody(
   const shellPrefix = `export DIGBY_ENV=${JSON.stringify(DIGBY_ENV)}; export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH"; [ -f "$DIGBY_ENV" ] && . "$DIGBY_ENV" 2>/dev/null; ` + ghProxyShellPrefix(credEnv); // build 2026-10-11 ISO-GH: '' unless the proxy env carries the gh kit
   const execShell = async (command: string, cwd?: string, timeoutMs = 300_000) => {
     if (!profile.workspaceTools) return { stdout: '', stderr: 'Shell is not available in chat mode.' };
+    // ENG-12: the HARNESS never runs its own shell commands on a user's local checkout — only
+    // permission-gated tool calls reach it (ctx.execShell below → ctx.clientWorkspace).
+    if (input.clientWorkspace) return { stdout: '', stderr: '[local checkout] harness shell commands do not run on the user\'s machine\n[exit: 126]' };
     // FAIL CLOSED (2026-07-21 audit): when container isolation is configured
     // (CODING_CONTAINER_MODE=1) but the session container isn't available, do NOT
     // silently fall back to execInProcess — that runs arbitrary agent/repo code
@@ -3115,7 +3133,9 @@ async function agentLoopBody(
     },
     toolCache,
     alwaysAllow,
-    execShell,
+    // ENG-12: on a local checkout the tools' shell is the CLI round trip (gated per tool call).
+    execShell: input.clientWorkspace ? input.clientWorkspace.execShell : execShell,
+    ...(input.clientWorkspace ? { clientWorkspace: input.clientWorkspace } : {}),
     // audit 2026-10-06 T7-7: arms the run_command workspace-scope guard where the shell sees the whole volume.
     workspaceExposure: () => (useContainer ? workspaceExecExposure(input.sessionId) : null),
     // aa6b6da2: arms run_command's credential-name near-miss guard — the injected
@@ -3327,7 +3347,7 @@ async function agentLoopBody(
   //  pass, which only ever asks a server that is ALREADY running — with none
   //  running, the typecheck/lint pass above behaves exactly as before. The
   //  hold is released when this loop ends (agentLoop's finally).
-  if (profile.workspaceTools && !lspDisabled()) {
+  if (profile.workspaceTools && !lspDisabled() && !input.clientWorkspace) { // ENG-12: no language servers for a local checkout
     const lspLease = acquireLspSession({
       sessionId: input.sessionId,
       worktree: input.worktree,
@@ -4105,7 +4125,10 @@ async function agentLoopBody(
 
   const worktreeDiffHash = async (): Promise<string> => {
     try {
-      const { stdout } = await execShell('git add -A -N >/dev/null 2>&1; git diff HEAD', input.worktree, 20_000);
+      // ENG-12: read-only on a local checkout (never `git add -N` into the user's index).
+      const { stdout } = input.clientWorkspace
+        ? { stdout: await input.clientWorkspace.diffFingerprintInput() }
+        : await execShell('git add -A -N >/dev/null 2>&1; git diff HEAD', input.worktree, 20_000);
       return crypto.createHash('sha256').update(stdout || '').digest('hex').slice(0, 16);
     } catch { return ''; }
   };

@@ -218,6 +218,24 @@ curl -X DELETE "$BASE/tokens/$TOKEN_ID" -H "Authorization: Bearer $JWT"
 
 You can also mint/revoke in the UI: **Account → Developer → Agent tokens**.
 
+### Digby Code CLI
+
+The `digby` CLI ([Digby Code CLI](DIGBY_CODE_CLI.md)) uses `/code/*`. Every route needs `code:run`, refuses child accounts, and is owner-only per session (another user's session is a 404). It has its own limit of 1200 requests/minute, because a local-checkout run posts one reply per workspace operation. A CLI run is a **user** turn (origin `user`), unlike `POST /chats/:id/messages` from an agent token.
+
+```bash
+curl "$BASE/code/status" -H "Authorization: Bearer $TOKEN"        # user, scopes, protocol
+curl "$BASE/code/sessions?local=1&limit=20" -H "Authorization: Bearer $TOKEN"
+curl -X POST "$BASE/code/sessions" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"folderId": "<repo-backed folder>", "permissionMode": "auto"}'   # a server session
+curl -X POST "$BASE/code/sessions/$SESSION/run" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"message": "Fix the failing test"}'                               # 202 { started, runId }
+curl -N "$BASE/code/sessions/$SESSION/stream" -H "Authorization: Bearer $TOKEN"   # SSE; resume with Last-Event-ID
+curl -X POST "$BASE/code/approvals/$APPROVAL" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"decision": "allow"}'
+curl -X POST "$BASE/code/sessions/$SESSION/stop" -H "Authorization: Bearer $TOKEN"
+```
+
+A local-checkout session (`"local": {…}` instead of `folderId`) runs only from a client that sends its binding with `/run` and holds `/stream?local=1&clientId=…` open, and that client answers `workspace_op` events on `POST /code/sessions/:id/ops/:opId`. Its run refuses with `409` and a `code`: `LOCAL_SESSION` (no client binding), `NOT_LOCAL` (a binding sent to a server session), `MODE_CHANGED` (the approved permission mode is stale), or `CLIENT_CONFLICT` (another client is attached). The full protocol is in [Digby Code CLI → Protocol](DIGBY_CODE_CLI.md#protocol).
+
 ## In-loop platform tools vs this REST API
 
 The model-facing platform tools (`platform/platform-tools.ts`, plus — since
@@ -271,7 +289,8 @@ scopes and the existing ownership checks are the whole gate.
 ## Rate limit
 
 **300 requests/minute per user** across the whole platform surface
-(`429 { "error": "Too many requests…" }`, standard `RateLimit-*` headers).
+(`429 { "error": "Too many requests…" }`, standard `RateLimit-*` headers),
+except `/code/*` (the Digby Code CLI), which has its own 1200/minute limit.
 
 ## Error shapes
 

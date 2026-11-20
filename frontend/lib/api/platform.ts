@@ -45,6 +45,29 @@ export const agentTokensApi = {
   },
 };
 
+// ── Digby Code CLI (ENG-12) ───────────────────────────────────────────────────
+// The CLI's own API (/crossmodel/platform/code) also accepts the account
+// session; Account → Developer reads the recent terminal sessions from it.
+
+export interface CliSessionSummary {
+  id: string;
+  title: string;
+  status: string;
+  permissionMode: 'auto' | 'plan' | 'ask';
+  folder: { id: string; name: string } | null;
+  updatedAt: string;
+  clientWorkspace: { root: string; name: string; platform: string; hostname?: string } | null;
+}
+
+export const codeCliApi = {
+  listSessions: async (q: { local?: boolean; limit?: number } = {}): Promise<CliSessionSummary[]> => {
+    const r = await apiClient.get('/crossmodel/platform/code/sessions', {
+      params: { ...(q.local ? { local: '1' } : {}), ...(q.limit ? { limit: q.limit } : {}) },
+    });
+    return r.data.sessions;
+  },
+};
+
 // ── Fleet supervisor (mission control) ────────────────────────────────────────
 // Mirrors backend/src/modules/crossmodel/platform/platform.routes.ts (slice D):
 // goals/todos are folder-scoped, hooks + autonomy chat-scoped. Goal/todo writes

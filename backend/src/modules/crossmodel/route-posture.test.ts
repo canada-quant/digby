@@ -1105,6 +1105,41 @@ describe('app.ts ordering contract — static tripwire', () => {
   });
 });
 
+/**
+ * ENG-12 — the Digby CLI API rides the platform router (OPEN section, self-
+ * authenticating: user JWT or a scoped dgt_ agent token). The single guard must
+ * never sit in front of it (an agent token would 401 there), and the platform's
+ * own authentication must run BEFORE it. The real agent-token behavior (401 /
+ * 403 insufficient_scope / child / ownership) is pinned over HTTP by
+ * coding/code-cli.routes.eng12.test.ts.
+ */
+describe('Digby CLI routes (ENG-12) — posture', () => {
+  const fs = require('fs');
+  const path = require('path');
+
+  it('are reached through the platform mount, not the single guard', async () => {
+    // agent-auth is mocked to pass through without a user here, so a request that
+    // REACHED the CLI controller gets its own 401 — the guard's would read "No token provided".
+    for (const p of ['/api/crossmodel/platform/code/status', '/api/crossmodel/platform/code/sessions']) {
+      const res = await fetch(`${base}${p}`);
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ error: 'Authentication required' });
+      expect(cmAccessCookies(res)).toHaveLength(0);
+    }
+  });
+
+  it('mount after the platform authentication, behind code:run + rejectChild', () => {
+    const platformSrc: string = fs.readFileSync(path.join(__dirname, 'platform/platform.routes.ts'), 'utf8');
+    const auth = platformSrc.indexOf('router.use(authenticatePlatform);');
+    const mount = platformSrc.indexOf("router.use('/code', codeCliRoutes);");
+    expect(auth).toBeGreaterThan(-1);
+    expect(mount).toBeGreaterThan(auth);
+    const cliSrc: string = fs.readFileSync(path.join(__dirname, 'coding/code-cli.routes.ts'), 'utf8');
+    expect(cliSrc).toMatch(/^router\.use\(requireScope\('code:run'\)\);$/m);
+    expect(cliSrc).toMatch(/^router\.use\(rejectChild\);$/m);
+  });
+});
+
 describe('admin instance plugins (ENG-9) — posture', () => {
   const PLUGIN_ROUTES: Array<[string, string, unknown?]> = [
     ['GET', '/api/crossmodel/admin/plugins'],

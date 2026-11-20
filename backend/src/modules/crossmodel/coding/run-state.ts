@@ -498,6 +498,15 @@ export class SessionBusyError extends Error {
 /** The queued payload carried on agent_runs.input until the executor consumes it. */
 export interface RunInput {
   message: string;
+  /**
+   * ENG-12 — the Digby CLI that started this run on a CLIENT-WORKSPACE session
+   * (the user's local checkout): its per-process clientId, the checkout label and
+   * the permission mode the user approved (client-workspace.ts
+   * ClientWorkspaceBinding). Persisted so a deploy-resumed attempt rebuilds the
+   * same adapter; the executor's clientWorkspaceGate refuses a client-workspace
+   * session's run without it. Absent on every server-workspace run.
+   */
+  clientWorkspace?: import('./client-workspace').ClientWorkspaceBinding;
   images?: unknown[];
   /**
    * Uploaded chat files (feedback 7f546b03) staged into the worktree when the

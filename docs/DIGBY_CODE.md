@@ -12,6 +12,15 @@ in real time. It is an **orchestrator-worker multi-agent** system with goal/todo
 tracking, a verify loop, background-process monitoring, three tiers of memory, a
 session-scoped retrieval store, and a hard "green-before-PR" gate.
 
+> **From a terminal, and on a local checkout (ENG-12):** the `digby` CLI
+> (`packages/digby-cli`) streams the same sessions to a terminal, and
+> `digby code --local` runs one against the user's own checkout. The agent loop
+> stays on the server, and workspace operations ride the run stream to the CLI.
+> A client-workspace session never provisions a server worktree or container
+> (`coding/client-workspace.ts` gate in run-executor). Its tools route through
+> `coding/client-workspace-tools.ts` after the permission gate, and server-only
+> tools are refused. See [DIGBY_CODE_CLI.md](DIGBY_CODE_CLI.md).
+
 ---
 
 ## Table of contents

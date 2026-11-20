@@ -74,6 +74,7 @@ import { scheduleArmOwnerAuthored } from './schedule-provenance';
 import { checkCommandWorkspaceScope, runCommandWorkspaceGuardDisabled, workspaceGuardRefusalMessage } from './workspace-path-guard';
 import { credentialNearMisses, credentialNearMissNotice, credentialNameGuardDisabled } from './credential-name-guard'; // ticket aa6b6da2: a misspelled credential name reads as EMPTY — disambiguate at the point of failure
 import type { ToolReceipt } from './run-receipts';
+import type { ClientWorkspace } from './client-workspace'; // ENG-12 — type only: the adapter's tool routing is loaded lazily below
 import { artifactAttributionDisabled, attributeArtifact, servesStamp, workItemIdsInText } from './artifact-attribution';
 
 const execFileAsync = promisify(execFile);
@@ -527,6 +528,14 @@ export interface ToolContext {
    * agent.ts on TOP-LEVEL runs only; absent ⇒ the tool's text still says stop.
    */
   requestEndTurn?: (notice: string) => void;
+  /**
+   * ENG-12 — the session works on the user's LOCAL CHECKOUT through the Digby
+   * CLI (client-workspace.ts). Set by agent.ts from AgentRunInput.clientWorkspace;
+   * when present, executeCodingTool routes every workspace tool through it (after
+   * the permission gate) and refuses the server-only ones — nothing touches the
+   * server-side scratch `worktree` on the user's behalf. Absent = server workspace.
+   */
+  clientWorkspace?: ClientWorkspace;
 }
 
 // ── Artifact attribution (todo 13dfa16d, monitor lesson 7) ─────────────────────
@@ -2909,6 +2918,15 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
   try {
     const perm = await checkPermission(ctx, name, args);
     if (!perm.ok) return perm.message || 'Not permitted.';
+
+    // ENG-12 local checkout: workspace tools run on the user's machine through the
+    // Digby CLI (client-workspace-tools.ts) — AFTER the gate above, so Plan / Ask
+    // apply unchanged; null = the tool does not touch the workspace.
+    if (ctx.clientWorkspace) {
+      const { executeClientWorkspaceTool } = await import('./client-workspace-tools');
+      const routed = await executeClientWorkspaceTool(ctx, name, args);
+      if (routed !== null) return routed;
+    }
 
     // Platform tools (P1): thin wrappers over platform.service.ts — authz and
     // audit live there; gating above already applied.

@@ -51,6 +51,16 @@ export interface CodingSession {
   errorMessage: string | null;
   createdAt: string;
   updatedAt: string;
+  /** ENG-12: present when the session works on the user's LOCAL CHECKOUT through the Digby CLI ("client" badge). */
+  clientWorkspace?: ClientWorkspaceInfo | null;
+}
+
+/** Where a client-workspace session's checkout lives (display only — the server never sees the files). */
+export interface ClientWorkspaceInfo {
+  root: string;
+  name: string;
+  platform: string;
+  hostname?: string;
 }
 
 /** A Settings-started dev-container action (2026-10-13): progress lives on the server. */

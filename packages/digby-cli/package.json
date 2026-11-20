@@ -1,0 +1,32 @@
+{
+  "name": "@digby/cli",
+  "version": "0.1.0",
+  "description": "Digby Code from your terminal — stream coding sessions, approve inline, and work on your local checkout.",
+  "license": "AGPL-3.0-or-later",
+  "type": "commonjs",
+  "bin": {
+    "digby": "dist/cli.js"
+  },
+  "files": [
+    "dist/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "digby",
+    "cli",
+    "coding-agent"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/postbuild.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "../../frontend/node_modules/.bin/vitest run",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": ">=20",
+    "typescript": "~6.0.3"
+  }
+}
