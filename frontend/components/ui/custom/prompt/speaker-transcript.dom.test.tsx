@@ -189,6 +189,16 @@ describe('RecordingTranscript — the Transcribe action under an attached record
   const mount = (scope = { chatId: 'chat-1' }) => render(createElement(RecordingTranscript, { fileId: 'file-9', filename: 'standup.mp3', scope, getBlob: () => blob }));
   const transcribeButton = () => qa('button').find((b) => /Transcribe/.test(b.textContent || ''))!;
   const flush = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
+  // The Transcribe chain (recording read → API → state) can take more than one
+  // macrotask on a slow CI runner, so wait for the expected UI rather than a
+  // fixed number of ticks.
+  const until = async (pred: () => unknown, timeoutMs = 3000) => {
+    const t0 = Date.now();
+    while (!pred()) {
+      if (Date.now() - t0 > timeoutMs) throw new Error('timed out waiting for the transcript UI');
+      await flush();
+    }
+  };
 
   it('nothing is sent until Transcribe is pressed; then diarize with the chosen speaker count and the chat scope', async () => {
     api.transcribeDetailed.mockResolvedValue({ text: 'Hello there. Yes, go ahead.', speakers: ['S1', 'S2'], segments: SEGMENTS.slice(0, 3), turns: [], speakersReason: null });
@@ -197,7 +207,7 @@ describe('RecordingTranscript — the Transcribe action under an attached record
     const select = byLabel('How many people speak in this recording') as HTMLSelectElement;
     act(() => { select.value = '2'; select.dispatchEvent(new Event('change', { bubbles: true })); });
     click(transcribeButton());
-    await flush();
+    await until(() => runLabels().length > 0);
     expect(api.transcribeDetailed).toHaveBeenCalledTimes(1);
     const [audio, mime, filename, scope, hints] = api.transcribeDetailed.mock.calls[0];
     expect(typeof audio).toBe('string');
@@ -209,7 +219,7 @@ describe('RecordingTranscript — the Transcribe action under an attached record
     api.transcribeDetailed.mockResolvedValue({ text: 'x', speakers: ['S1'], segments: [SEGMENTS[0]], turns: [], speakersReason: null });
     mount();
     click(transcribeButton());
-    await flush();
+    await until(() => api.transcribeDetailed.mock.calls.length > 0);
     expect(api.transcribeDetailed.mock.calls[0][4]).toEqual({});
   });
 
@@ -217,7 +227,7 @@ describe('RecordingTranscript — the Transcribe action under an attached record
     api.transcribeDetailed.mockResolvedValue({ text: 'Everyone talking at once.', speakers: null, segments: null, turns: null, speakersReason: 'hosted_provider' });
     mount();
     click(transcribeButton());
-    await flush();
+    await until(() => q('[data-recording-transcript="plain"]'));
     const plain = q('[data-recording-transcript="plain"]')!;
     expect(plain.textContent).toContain('Everyone talking at once.');
     expect(plain.textContent).toMatch(/hosted speech-to-text/);
@@ -228,7 +238,7 @@ describe('RecordingTranscript — the Transcribe action under an attached record
     api.transcribeDetailed.mockRejectedValue({ response: { status: 409, data: { code: 'GHOST_SPEECH_REFUSED' } } });
     mount({ chatId: 'ghost-chat', ghost: true } as never);
     click(transcribeButton());
-    await flush();
+    await until(() => q('[role="alert"]'));
     expect(q('[role="alert"]')!.textContent).toMatch(/off in ghost mode/);
   });
 });
