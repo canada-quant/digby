@@ -36,8 +36,9 @@ import {
 } from './trajectory-privacy';
 // CHAT-15: note bodies the model saw (note tool results / arguments) never leave in the export.
 import { redactNoteToolSteps } from '../notes/note-training';
-// ENG-20: a skill draft propose_skill wrote (description / instructions / reason) never leaves in the export.
-import { redactSkillProposalSteps } from '../skills/skill-training';
+// ENG-20: a skill draft propose_skill wrote (description / instructions / reason) never leaves in the export,
+// nor do the instructions load_skill returned (the skill's name stays).
+import { redactLoadedSkillSteps, redactSkillProposalSteps } from '../skills/skill-training';
 // AGT-8: a run that searched synced work files is left out entirely (their content is other people's documents).
 import { messagesTouchWorkFiles, runTouchesWorkFiles } from '../work-sync/work-sync-training';
 
@@ -563,6 +564,8 @@ export function buildTrajectory(src: RunSource, opts: BuildOptions): BuildResult
   redactNoteToolSteps(own as unknown as Parameters<typeof redactNoteToolSteps>[0]);
   // ENG-20: the same for a skill draft — propose_skill keeps its name and trigger, the draft and its result do not.
   redactSkillProposalSteps(own as unknown as Parameters<typeof redactSkillProposalSteps>[0]);
+  // And for a loaded skill — load_skill keeps the skill's name, its instructions (the owner's skill text) do not.
+  redactLoadedSkillSteps(own as unknown as Parameters<typeof redactLoadedSkillSteps>[0]);
   steps.push(...own);
   if (!own.some((s) => s.type === 'assistant' || s.type === 'tool_result')) return { line: null, skipped: 'no_steps' };
   // AGT-8: synced work files (this run's steps or the history it carried) — never exported, not even redacted.
