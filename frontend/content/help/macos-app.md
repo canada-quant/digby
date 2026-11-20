@@ -249,3 +249,7 @@ The smallest shippable voice slice, all native side — **no web-app changes**:
 - Bundle id / version: env vars on `build-app.sh` (`BUNDLE_ID`, `VERSION`).
 - The app injects `window.__digbyDesktop = { version }` so the web app can detect the
   desktop shell (e.g. hide the "Download for Mac" button when already running in it).
+
+## License
+
+MIT — see [`LICENSE`](LICENSE). The Digby server this talks to is AGPL-3.0-or-later or commercial; see the repository's [`LICENSE-COMMERCIAL.md`](../LICENSE-COMMERCIAL.md).

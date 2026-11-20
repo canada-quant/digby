@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T07:21:32.333Z",
+  "generatedAt": "2026-11-20T17:56:26.728Z",
   "docs": [
     {
       "slug": "self-host",
@@ -683,6 +683,11 @@
           "depth": 2,
           "text": "Notes / known limitations",
           "id": "notes--known-limitations"
+        },
+        {
+          "depth": 2,
+          "text": "License",
+          "id": "license"
         }
       ]
     },
@@ -738,6 +743,11 @@
           "depth": 2,
           "text": "Customizing",
           "id": "customizing"
+        },
+        {
+          "depth": 2,
+          "text": "License",
+          "id": "license"
         }
       ]
     },

@@ -247,3 +247,7 @@ npx expo prebuild --clean && npx expo run:android   # or run:ios on a Mac
 ```sh
 cd apps/mobile && npx tsc --noEmit && npm test
 ```
+
+## License
+
+MIT — see [`LICENSE`](LICENSE). The Digby server this talks to is AGPL-3.0-or-later or commercial; see the repository's [`LICENSE-COMMERCIAL.md`](../../LICENSE-COMMERCIAL.md).

@@ -288,3 +288,7 @@ processes, removes both Run keys and the agent dir; user data
   owner-gated; today the artifact lives in GitHub Actions (30-day
   retention).
 - Voice mode — if product wants it on Windows.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE). The Digby server this talks to is AGPL-3.0-or-later or commercial; see the repository's [`LICENSE-COMMERCIAL.md`](../LICENSE-COMMERCIAL.md).
