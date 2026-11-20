@@ -31,6 +31,7 @@ jest.mock('../../../config/database', () => {
     auditEvent: { create: jest.fn() },
     auditDelivery: { create: jest.fn() },
     $queryRaw: jest.fn(),
+    $executeRaw: jest.fn(),
   };
   db.$transaction = jest.fn(async (arg: any) => (typeof arg === 'function' ? arg(db) : Promise.all(arg)));
   return { __esModule: true, default: db };
@@ -150,6 +151,7 @@ beforeEach(() => {
   db.auditSink.findUnique.mockResolvedValue(null);
   db.auditEvent.create.mockResolvedValue({});
   db.$queryRaw.mockResolvedValue([]);
+  db.$executeRaw.mockResolvedValue(1);
   mockedAuth.mockResolvedValue(DIR_ALICE);
 });
 
@@ -197,7 +199,7 @@ describe('ldapLogin — the Digby account behind a directory sign-in', () => {
     expect(auditActions()).toEqual(['ldap.jit.provisioned', 'ldap.login.succeeded']);
     expect(db.auditEvent.create.mock.calls[0][0].data).toMatchObject({ organizationId: 'org-1', severity: 'critical', ipAddress: '10.0.0.9' });
     // The account was created under the per-subject advisory lock.
-    expect(db.$queryRaw).toHaveBeenCalled();
+    expect(db.$executeRaw).toHaveBeenCalled();
   });
 
   it('JIT gives ADMIN to a member of LDAP_ADMIN_GROUP_DN', async () => {

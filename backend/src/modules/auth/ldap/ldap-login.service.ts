@@ -202,7 +202,7 @@ async function resolveAccount(
       );
     }
     await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey(provider)})::bigint)`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey(provider)})::bigint)`;
       const taken = await tx.account.findFirst({ where: { type: LDAP_ACCOUNT_TYPE, provider }, select: { userId: true } });
       if (taken && taken.userId !== existing.id) {
         throw new AppError(409, 'This directory account is already linked to a different Digby account.');
@@ -229,7 +229,7 @@ async function resolveAccount(
   let created: LoginUser;
   try {
     created = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey(provider)})::bigint)`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey(provider)})::bigint)`;
       const raced = await tx.account.findFirst({ where: { type: LDAP_ACCOUNT_TYPE, provider }, select: { userId: true } });
       if (raced) {
         const row = await tx.user.findUnique({ where: { id: raced.userId }, select: USER_SELECT });

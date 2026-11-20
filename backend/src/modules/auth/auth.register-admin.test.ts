@@ -39,6 +39,10 @@ jest.mock('../../config/database', () => {
   };
   const tx = {
     $queryRaw: jest.fn(async () => []),
+    // The advisory lock goes through $executeRaw: pg_advisory_xact_lock returns
+    // void, which Prisma 7's driver adapter cannot deserialize from $queryRaw
+    // (the first-admin register 500 the helm-kind run found).
+    $executeRaw: jest.fn(async () => 1),
     user: {
       count: jest.fn(async (args?: any) => state.users.filter((u) => matches(u, args?.where)).length),
       create: jest.fn(async ({ data }: any) => {
@@ -206,7 +210,7 @@ describe('register — the unset-variable first signup is NOT an admin (fail clo
     expect(state.users[0].role).toBe('USER');
     // The privileged gate never even took the advisory lock: no admin-count
     // query was authorized, so there was nothing to race over.
-    expect(mockPrisma.__tx.$queryRaw).not.toHaveBeenCalled();
+    expect(mockPrisma.__tx.$executeRaw).not.toHaveBeenCalled();
   });
 
   it('a hundred strangers in a row still leaves the instance with no admin', async () => {
@@ -329,7 +333,8 @@ describe('register — concurrent bootstrap race', () => {
     await register('owner@example.com');
     expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
     // The lock is acquired INSIDE that transaction, before the count.
-    expect(mockPrisma.__tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.__tx.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.__tx.$queryRaw).not.toHaveBeenCalled();
     expect(mockPrisma.__tx.user.create).toHaveBeenCalledTimes(1);
     expect(mockPrisma.__tx.user.count).toHaveBeenCalled();
   });

@@ -270,7 +270,7 @@ export class AuthService {
       let promote = false;
       let reason: BootstrapReason | null = null;
       if (bootstrapCandidate) {
-        await tx.$queryRaw`SELECT pg_advisory_xact_lock(${SELFHOST_ADMIN_BOOTSTRAP_LOCK_KEY}::bigint)`;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SELFHOST_ADMIN_BOOTSTRAP_LOCK_KEY}::bigint)`;
         // USABLE admins only: a deactivated or soft-deleted ADMIN row cannot
         // administer anything, so counting it would leave this instance with no
         // way in (review 2026-11-11, M1 — same predicate as
@@ -457,7 +457,7 @@ export class AuthService {
       let promotedReason: BootstrapReason | null = null;
       try {
         const outcome = await prisma.$transaction(async (tx) => {
-          await tx.$queryRaw`SELECT pg_advisory_xact_lock(${SELFHOST_ADMIN_BOOTSTRAP_LOCK_KEY}::bigint)`;
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SELFHOST_ADMIN_BOOTSTRAP_LOCK_KEY}::bigint)`;
           if ((await tx.user.count({ where: USABLE_ADMIN_WHERE })) > 0) return { user: current, reason: null };
           // Same rule as register: a configured address matches directly; on the
           // first-signup opt-in only the instance's sole user may be promoted.
