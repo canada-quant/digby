@@ -490,6 +490,8 @@ orgMembersRoutes.delete('/orgs/:orgId/members/:userId', validate(memberParamsSch
     await import('../named-agents/team/team-access')
       .then((m) => m.onOrgMembershipChanged(orgId, targetUserId))
       .catch(() => 0);
+    // AGT-8: their cached source principals go; org work sources they connected for this org pause.
+    await import('../work-sync/work-sync.service').then((m) => m.purgeForOrgRemoval(targetUserId, orgId)).catch(() => {});
     await recordAuditEvent({
       organizationId: orgId,
       action: 'member.removed',

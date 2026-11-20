@@ -189,6 +189,10 @@ export async function purgeUserAccount(userId: string): Promise<void> {
     });
   }
 
+  // AGT-8: work-sync sources, items, ACLs and chunks cascade with the user;
+  // the cached source principals (Redis, short TTL) go now. Best-effort.
+  await import('../crossmodel/work-sync/work-sync.service').then((m) => m.purgeForAccountDeletion(userId)).catch(() => {});
+
   // The supervisor ledger's memory mirror lives in the chat scope of
   // digby_memory (FK-less, outside Prisma's schema): cleared after the
   // commit, best-effort — a failure never un-deletes the account.

@@ -126,6 +126,7 @@ model User {
   savedLogins          SavedLogin[] // AGT-4 browser-agent saved logins (encrypted) — Cascade: they go with the account
   chatMemberships      ChatMember[] @relation("ChatMemberUser") // CHAT-14 shared conversations this user was invited to — Cascade
   notes                Note[] // CHAT-15 the user's notes (the Notes workspace) — Cascade: they go with the account
+  workSyncSources      WorkSyncSource[] // AGT-8 work-file sync sources this user owns (personal) or connected (org, admin) — Cascade: synced items, ACLs and chunks go with the account
   // ── Fleet supervisor ──
   chatAutonomies       ChatAutonomy[]
   eventHooks           EventHook[]
@@ -4730,4 +4731,156 @@ model TelephonySettings {
   updatedAt            DateTime @updatedAt
 
   @@map("telephony_settings")
+// ─────────────────────────────────────────────────────────────────────────────
+// AGT-8 — PERMISSION-AWARE WORK SYNC (docs/WORK_SYNC.md). Microsoft 365
+// (OneDrive / SharePoint libraries via driveItem delta) and Google Workspace
+// (Drive via changes.list) files, synced incrementally and indexed WITH their
+// source permissions. Two kinds of source:
+//   - personal: a user syncs their own drive with their delegated token; only
+//     that user ever retrieves it (retrieval checks kind + ownerUserId).
+//   - org: an instance admin connects a shared drive / SharePoint library;
+//     a member retrieves ONLY the items whose ACL snapshot names one of the
+//     member's OWN resolved source principals (their Microsoft / Google
+//     identity, their groups, their tenant / domain).
+// Synced chunks live in their OWN table, never in project_chunks: no existing
+// knowledge-base retrieval path (which knows nothing about source ACLs) can
+// ever surface a synced file. The ACL filter runs inside the retrieval SQL,
+// before ranking and LIMIT (work-sync/retrieval.ts).
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// One synced source and its resumable cursor.
+model WorkSyncSource {
+  id                  String    @id @default(uuid())
+  /// 'personal' | 'org'
+  kind                String
+  /// 'microsoft' | 'google'
+  provider            String
+  /// personal: the syncing user. org: the admin whose delegated token syncs the source.
+  ownerUserId         String
+  /// org sources: the audience org (soft ref — a missing org fails closed: nobody retrieves). NULL = every member of this instance.
+  organizationId      String?
+  /// google: which connected Google account (GoogleOAuthToken.label) syncs.
+  googleLabel         String?
+  name                String
+  /// What is synced: { driveId?, siteId?, sharedDriveId?, webUrl? } (provider-specific ids only — never content).
+  target              Json      @default("{}")
+  includePaths        String[]  @default([])
+  excludePaths        String[]  @default([])
+  maxFileBytes        Int       @default(26214400)
+  maxItems            Int       @default(2000)
+  /// org sources: 'standard' | 'exclude_links' | 'direct_only' (work-sync/acl.ts).
+  permissionMode      String    @default("standard")
+  /// 'active' | 'paused' | 'needs_consent' | 'error'
+  status              String    @default("active")
+  /// 'crawl' (initial / re-crawl enumeration) | 'delta' (incremental)
+  phase               String    @default("crawl")
+  /// Opaque provider cursor: the Graph nextLink / deltaLink, or the Drive page token(s). Never logged.
+  cursor              String?   @db.Text
+  /// Bumped by every full crawl; items not seen in the finished crawl are swept.
+  generation          Int       @default(0)
+  /// Honour 429 / 503 Retry-After (and failure backoff): no run before this.
+  backoffUntil        DateTime?
+  consecutiveFailures Int       @default(0)
+  /// The source identity's Microsoft tenant id / Google Workspace domain (anyone-with-link scoping).
+  tenantKey           String?
+  lastSyncAt          DateTime?
+  lastSuccessAt       DateTime?
+  lastAclSweepAt      DateTime?
+  /// A fixed-vocabulary code (work-sync/errors.ts) — never a provider message, a file name or content.
+  lastError           String?
+  lastErrorAt         DateTime?
+  itemCount           Int       @default(0)
+  skippedCount        Int       @default(0)
+  chunkCount          Int       @default(0)
+  /// Grants the snapshot could not resolve (e.g. SharePoint site groups) — they grant nothing (fail closed).
+  unresolvedGrants    Int       @default(0)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  owner User           @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+  items WorkSyncItem[]
+
+  @@index([ownerUserId, kind])
+  @@index([kind, status])
+  @@map("work_sync_sources")
+}
+
+/// One synced file (or folder — kept only to resolve include / exclude paths) and its state.
+model WorkSyncItem {
+  id                 String    @id @default(uuid())
+  sourceId           String
+  /// driveItem id / Drive file id.
+  externalId         String
+  parentExternalId   String?
+  isFolder           Boolean   @default(false)
+  name               String
+  mimeType           String
+  webUrl             String?
+  path               String?
+  sizeBytes          Int       @default(0)
+  modifiedAt         DateTime?
+  /// Content fingerprint (quickXorHash / sha1 / md5 / version) — unchanged content is never re-downloaded.
+  contentHash        String?
+  /// 'pending' | 'indexed' | 'skipped' | 'error'
+  status             String    @default("pending")
+  skipReason         String?
+  needsContent       Boolean   @default(true)
+  /// TRUE from the moment a delta reports the item until its ACL is re-read: org retrieval HIDES it meanwhile (fail closed).
+  aclStale           Boolean   @default(true)
+  /// The ACL is queued for a re-read (full re-crawl, periodic sweep) — the item keeps serving its last snapshot meanwhile.
+  needsAcl           Boolean   @default(true)
+  aclCheckedAt       DateTime?
+  /// Grants of this item's snapshot that could not be resolved (they grant nothing).
+  aclUnresolved      Int       @default(0)
+  /// Failed content attempts since the content last changed (a poison file stops retrying at 3).
+  attempts           Int       @default(0)
+  chunkCount         Int       @default(0)
+  lastSeenGeneration Int       @default(0)
+  indexedAt          DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  source     WorkSyncSource          @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  principals WorkSyncItemPrincipal[]
+  chunks     WorkSyncChunk[]
+
+  @@unique([sourceId, externalId])
+  @@index([sourceId, status])
+  @@index([sourceId, aclCheckedAt])
+  @@index([sourceId, parentExternalId])
+  @@map("work_sync_items")
+}
+
+/// The item's ACL snapshot: one row per principal that may read it
+/// (work-sync/acl.ts: ms:user:<oid> · ms:email:<e> · ms:group:<id> · ms:tenant:<tid>
+///  · gw:email:<e> · gw:group:<e> · gw:domain:<d>).
+model WorkSyncItemPrincipal {
+  itemId    String
+  principal String
+  role      String?
+
+  item WorkSyncItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@id([itemId, principal])
+  @@index([principal, itemId])
+  @@map("work_sync_item_principals")
+}
+
+/// Chunked + embedded text of a synced file. No HNSW index on purpose: retrieval
+/// ranks ONLY the requester's visible rows (exact KNN after the ACL filter).
+model WorkSyncChunk {
+  id         String                       @id @default(uuid())
+  itemId     String
+  sourceId   String
+  content    String                       @db.Text
+  embedding  Unsupported("vector(1536)")?
+  chunkIndex Int
+  tokenCount Int                          @default(0)
+  metadata   Json?
+
+  item WorkSyncItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([itemId])
+  @@index([sourceId])
+  @@map("work_sync_chunks")
 }

@@ -121,7 +121,9 @@ export type ExclusionReason =
   // responsibilities and team learnings other members proposed and managers
   // approved — so every run of a team agent's chats (from its first publish on)
   // is out, whoever's thread it is.
-  | 'team_agent';
+  | 'team_agent'
+  // AGT-8: the run searched synced work files (other people's documents under their org's sharing rules).
+  | 'work_files';
 
 export interface UserConsentFacts {
   isChild: boolean;

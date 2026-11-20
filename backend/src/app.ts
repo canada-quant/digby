@@ -39,6 +39,7 @@ import noteRoutes from './modules/crossmodel/notes/notes.routes';
 import telephonyRoutes from './modules/crossmodel/telephony/telephony.routes';
 import telephonyWebhookRoutes from './modules/crossmodel/telephony/telephony-webhooks.routes';
 import { TELEPHONY_WEBHOOK_PATH_RE, telephonyRawBody } from './modules/crossmodel/telephony/telephony-webhooks';
+import workSyncRoutes from './modules/crossmodel/work-sync/work-sync.routes';
 import generatedFilesPublicRoutes from './modules/crossmodel/generated-files-public.routes';
 import canvasRoutes from './modules/crossmodel/canvas.routes';
 import codingRoutes from './modules/crossmodel/coding/coding.routes';
@@ -654,6 +655,7 @@ mountApi(app, '', namedAgentRoutes); // SUP-2 — the caller's named agents ("Ag
 mountApi(app, '', meetingRoutes); // SUP-4 — meetings: send a named agent to a Google Meet / Zoom / Teams meeting (now or by its calendar opt-in), transcripts, summaries, per-agent meeting settings; owner-only, per-route rejectChild
 mountApi(app, '', noteRoutes); // CHAT-15 — notes: the caller's markdown notes (list / search / CRUD, revision history with restore and undo, attach to chats); owner-only, per-route rejectChild
 mountApi(app, '', telephonyRoutes); // SUP-7 — telephony: Account → Phone (verify your number, your own Digby line), an agent's phone settings, call transcripts, Admin → Phone (provider status, numbers, caps, metadata-only log); per-route rejectChild
+mountApi(app, '', workSyncRoutes); // AGT-8 — permission-aware work sync: the caller's "Sync my files" sources (Microsoft 365 / Google Drive) and the admin's org work sources; per-route rejectChild, admin routes checked in the handler
 mountApi(app, '', browserAgentRoutes); // AGT-4 — browser agent: saved logins, private sign-in form, saved-login confirm, in-app takeover (owner-only); per-route rejectChild
 mountApi(app, '', sharedChatsRoutes); // CHAT-14 — live shared conversations: people (owner-managed), invites, leave, presence; per-route rejectChild
 mountApi(app, '', canvasRoutes);

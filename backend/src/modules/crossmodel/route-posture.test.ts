@@ -265,6 +265,14 @@ jest.mock('./telephony/telephony-webhooks', () => ({
 // Notes (CHAT-15): same shape — the real router, zod schemas and rejectChild
 // run; the handlers answer 200 (owner-only tenancy, member reads, revisions,
 // conflicts and attach are covered by notes/notes.routes.chat15.test.ts).
+// Work sync (AGT-8): same shape — the real router, zod schemas and rejectChild
+// run; the handlers answer 200 (own-source tenancy, admin-only, air-gap and the
+// purge paths are covered by work-sync/work-sync.routes.agt8.test.ts).
+jest.mock('./work-sync/work-sync.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return { __esModule: true, status: ok, enable: ok, update: ok, remove: ok, resync: ok, adminList: ok, adminTargets: ok, adminCreate: ok, adminUpdate: ok, adminRecrawl: ok, adminRemove: ok };
+});
+
 jest.mock('./notes/notes.controller', () => {
   const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
   return { __esModule: true, list: ok, create: ok, get: ok, update: ok, remove: ok, revisions: ok, revision: ok, restore: ok, undo: ok, chatNotes: ok, chatNote: ok, attach: ok, detach: ok };
@@ -376,6 +384,7 @@ import meetingRoutes from './meetings/meetings.routes';
 import noteRoutes from './notes/notes.routes';
 import telephonyRoutes from './telephony/telephony.routes';
 import telephonyWebhookRoutes from './telephony/telephony-webhooks.routes';
+import workSyncRoutes from './work-sync/work-sync.routes';
 import { sharedChatsRoutes, sharedChatsOpenRoutes } from './shared-chats/shared-chats.routes';
 import { pushRoutes } from './push/push.routes';
 import { reportsRoutes } from './reports/reports.routes';
@@ -416,6 +425,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel', meetingRoutes); // SUP-4 meetings — post-guard, owner-only, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', noteRoutes); // CHAT-15 notes — post-guard, owner-only (members read a shared chat's attached notes), per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', telephonyRoutes); // SUP-7 telephony — post-guard, owner / admin-gated, per-route rejectChild (mirrors app.ts)
+  app.use('/api/crossmodel', workSyncRoutes); // AGT-8 work sync — post-guard, own sources / admin-only org sources, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', sharedChatsRoutes); // CHAT-14 shared conversations — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', canvasRoutes);
   app.use('/api/crossmodel', codingRoutes);
@@ -821,6 +831,42 @@ describe('app-level authenticate guard — authed posture preserved', () => {
     ['POST', `/api/crossmodel/chats/${NOTE_CHAT_ID}/notes`, { noteId: NOTE_ID }],
     ['DELETE', `/api/crossmodel/chats/${NOTE_CHAT_ID}/notes/${NOTE_ID}`],
   ];
+
+  // Work sync (AGT-8): behind the single guard, adult-only on EVERY route.
+  const WS_ID = '123e4567-e89b-12d3-a456-42661417400d';
+  const WORK_SYNC_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/work-sync/status'],
+    ['POST', '/api/crossmodel/work-sync/personal', { provider: 'microsoft' }],
+    ['PATCH', `/api/crossmodel/work-sync/personal/${WS_ID}`, { paused: true }],
+    ['POST', `/api/crossmodel/work-sync/personal/${WS_ID}/resync`],
+    ['DELETE', `/api/crossmodel/work-sync/personal/${WS_ID}`],
+    ['GET', '/api/crossmodel/work-sync/admin/sources'],
+    ['GET', '/api/crossmodel/work-sync/admin/targets?provider=microsoft&q=finance'],
+    ['POST', '/api/crossmodel/work-sync/admin/sources', { provider: 'google', target: { sharedDriveId: '0AbCdEf' } }],
+    ['PATCH', `/api/crossmodel/work-sync/admin/sources/${WS_ID}`, { permissionMode: 'direct_only' }],
+    ['POST', `/api/crossmodel/work-sync/admin/sources/${WS_ID}/recrawl`],
+    ['DELETE', `/api/crossmodel/work-sync/admin/sources/${WS_ID}`],
+  ];
+
+  it('work sync (AGT-8): 401 without a token on every route', async () => {
+    for (const [method, path, body] of WORK_SYNC_ROUTES) {
+      expect((await promptFetch(method, path, body)).status).toBe(401);
+    }
+  });
+
+  it('work sync (AGT-8): a child token is 403d on every route', async () => {
+    for (const [method, path, body] of WORK_SYNC_ROUTES) {
+      const res = await promptFetch(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('work sync (AGT-8): an adult token reaches every handler', async () => {
+    for (const [method, path, body] of WORK_SYNC_ROUTES) {
+      expect([method, path, (await promptFetch(method, path, body, 'good-token')).status]).toEqual([method, path, 200]);
+    }
+  });
 
   it('notes (CHAT-15): 401 without a token on every route (guests have none)', async () => {
     for (const [method, path, body] of NOTE_ROUTES) {

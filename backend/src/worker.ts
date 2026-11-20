@@ -414,6 +414,10 @@ const CRON_JOBS: ReadonlyArray<{ id: string; intervalSec: number }> = [
   // the provider once transcribed) and the hourly transcript / text-body retention. DB + outbound HTTPS only —
   // NOT volume-bound. Off ('off') while TELEPHONY_PROVIDER is unset; retention still clears old words.
   { id: 'telephony', intervalSec: 300 },
+  // work-sync (AGT-8): permission-aware Microsoft 365 / Google Drive sync — each due source's bounded delta run
+  // (resumable cursor, Retry-After backoff), queued ACL re-reads and the periodic ACL sweep. DB + outbound HTTPS
+  // only — NOT volume-bound. Off in air-gap mode (DIGBY_AIRGAP=1, read inside).
+  { id: 'work-sync', intervalSec: 300 },
 ];
 
 /**
@@ -688,6 +692,11 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       const { runHarnessWaitsOnce } = await import('./modules/crossmodel/coding/merge-intent.service');
       // Never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus.
       return runHarnessWaitsOnce();
+    },
+    'work-sync': async () => {
+      // AGT-8: never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus ('off (air-gap)' in air-gap mode).
+      const { runWorkSyncCronOnce } = await import('./modules/crossmodel/work-sync/work-sync.service');
+      return runWorkSyncCronOnce();
     },
     'training-capture': async () => {
       const { runTrainingCaptureOnce } = await import('./modules/crossmodel/training/trajectory-export');

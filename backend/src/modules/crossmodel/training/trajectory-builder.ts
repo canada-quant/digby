@@ -38,6 +38,8 @@ import {
 import { redactNoteToolSteps } from '../notes/note-training';
 // ENG-20: a skill draft propose_skill wrote (description / instructions / reason) never leaves in the export.
 import { redactSkillProposalSteps } from '../skills/skill-training';
+// AGT-8: a run that searched synced work files is left out entirely (their content is other people's documents).
+import { runTouchesWorkFiles } from '../work-sync/work-sync-training';
 
 // ── Input: what the loader hands over ────────────────────────────────────────
 
@@ -110,7 +112,7 @@ export interface BuildOptions {
   env?: Record<string, string | undefined>;
 }
 
-export type BuildSkipReason = 'no_steps' | 'benchmark_canary';
+export type BuildSkipReason = 'no_steps' | 'benchmark_canary' | 'work_files';
 export interface BuildResult { line: TrajectoryLine | null; skipped?: BuildSkipReason }
 
 // ── small helpers ────────────────────────────────────────────────────────────
@@ -563,6 +565,8 @@ export function buildTrajectory(src: RunSource, opts: BuildOptions): BuildResult
   redactSkillProposalSteps(own as unknown as Parameters<typeof redactSkillProposalSteps>[0]);
   steps.push(...own);
   if (!own.some((s) => s.type === 'assistant' || s.type === 'tool_result')) return { line: null, skipped: 'no_steps' };
+  // AGT-8: synced work files (this run's steps or the history it carried) — never exported, not even redacted.
+  if (runTouchesWorkFiles(steps as unknown as Parameters<typeof runTouchesWorkFiles>[0])) return { line: null, skipped: 'work_files' };
 
   // Benchmark contamination: a canary anywhere in the run refuses the line.
   for (const s of steps) {
