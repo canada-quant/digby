@@ -25,6 +25,15 @@
  * instance setting — can make Digby do these without asking. The hard list is
  * NEVER_AUTO_APPROVABLE_CATEGORIES below; the resolver refuses `allow` for
  * them before it reads anything else.
+ *
+ * NOT on that list, on purpose: `saved_logins` (AGT-4's saved-login reuse).
+ * Allow is permitted but never the default (builtin `ask`). A saved login is
+ * the owner's own credential, typed only into the exact origin it was saved
+ * for and never shown to the model, and signing in moves no money, deletes and
+ * shares nothing and changes nobody's access: what the run does once signed in
+ * is governed by its own categories. The product already lets the owner waive
+ * the card per site ("Always for this site"); the hard list would take that
+ * away. An admin who wants it always asked sets an instance floor.
  */
 
 export const ACTION_DECISIONS = ['allow', 'ask', 'handoff'] as const;
@@ -43,7 +52,9 @@ export const ACTION_CATEGORY_IDS = [
   'agent_messages',
   'schedules',
   'coding_work',
+  'saved_logins',
   'mcp_write',
+  'plugin_tools',
   'public_share',
   'account_security',
   'delete',
@@ -66,6 +77,14 @@ export interface ActionCategoryDef {
   neverAutoApprovable: boolean;
   /** A content check runs before the action posts publicly. */
   contentCheck?: boolean;
+  /**
+   * An `allow` rule here also covers machine-triggered runs (schedules, hooks,
+   * agent wakes). Every other category keeps the built-in rule on those runs.
+   * Only `saved_logins`: an unattended run never signs in with a saved login
+   * unless the owner's explicit Allow rule says so (a per-site "Always for this
+   * site" does not reach it).
+   */
+  allowOnMachineRuns?: boolean;
 }
 
 /** The hard list. Never shrink it without an owner ruling. */
@@ -144,10 +163,24 @@ export const ACTION_CATEGORIES: readonly ActionCategoryDef[] = [
     decisions: ALL, neverAutoApprovable: false,
   },
   {
+    id: 'saved_logins', label: 'Signing in with saved logins',
+    description: 'Digby’s browser signing in to a site with a login you saved for it (Digby never sees the password). Hand off means you sign in yourself in the live browser.',
+    builtin: 'ask',
+    builtinNote: 'Asks with a card before each sign-in, unless you chose “Always for this site”. Scheduled and automatic runs always ask.',
+    decisions: ALL, neverAutoApprovable: false, allowOnMachineRuns: true,
+  },
+  {
     id: 'mcp_write', label: 'Your MCP servers',
     description: 'Tools on MCP servers you added that change data.',
     builtin: 'allow',
     builtinNote: 'Follows the session’s permission mode: Auto runs them, Ask asks you, Plan blocks them.',
+    decisions: ALL, neverAutoApprovable: false,
+  },
+  {
+    id: 'plugin_tools', label: 'Plugin tools',
+    description: 'Tools from plugins your admin installed that change data. Plugin tools that only read are not affected.',
+    builtin: 'allow',
+    builtinNote: 'Follows the session’s permission mode: Auto runs them, Ask asks you, Plan blocks them. Scheduled and automatic runs are not offered them.',
     decisions: ALL, neverAutoApprovable: false,
   },
   {
@@ -274,12 +307,25 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
   delete_canvas: 'delete',
   delete_document: 'delete',
   delete_chat_upload: 'delete',
+  // AGT-4 saved-login reuse: the pending-confirmations `tool` id of its card
+  // (browser-agent/saved-login-consent.ts SAVED_LOGIN_REUSE_CATEGORY).
+  'browser.saved_login_reuse': 'saved_logins',
 });
+
+/** AGT-4: the action id a saved-login sign-in is evaluated (and its card staged) under. */
+export const SAVED_LOGIN_REUSE_TOOL = 'browser.saved_login_reuse';
 
 /** User-added MCP tool names (`mcp_<server>_<tool>`). */
 export function isUserMcpName(name: string): boolean {
   return /^mcp_[a-z0-9-]+_/i.test(name);
 }
+
+/**
+ * ENG-9 instance plugin tool names (`plugin_<slug>_<tool>`). The same pattern
+ * as plugins/plugin-tool-names.ts (kept inline: this file imports nothing);
+ * action-categories.test.ts pins the two together.
+ */
+const PLUGIN_TOOL_RE = /^plugin_[a-z0-9]{1,12}_[a-z][a-z0-9_]*$/;
 
 // Name heuristics for MCP tools — CONSERVATIVE: a match only ever moves a tool
 // INTO a never-auto-approvable class (more careful), never out of one.
@@ -287,9 +333,24 @@ const PAYMENT_RE = /(?:^|_)(pay|pays|payment|payments|payout|purchase|purchases|
 const DELETE_RE = /(?:^|_)(delete|deletes|remove|removes|destroy|drop|purge|erase|wipe|truncate|archive_permanently)(?:_|$)/i;
 const SECURITY_RE = /(?:^|_)(password|passwords|2fa|mfa|otp|security|permission|permissions|role|roles|credential|credentials|api_key|apikey|token|tokens|secret|secrets|grant|grants|revoke|invite_member|add_member|remove_member|share|sharing|acl)(?:_|$)/i;
 
+/** The never-auto-approvable class a tool NAME reads as, else null. Conservative. */
+function sensitiveClassOf(tail: string): ActionCategory | null {
+  if (PAYMENT_RE.test(tail)) return 'payments';
+  if (DELETE_RE.test(tail)) return 'delete';
+  if (SECURITY_RE.test(tail)) return 'account_security';
+  return null;
+}
+
 /**
  * The category of one tool call. Unknown tools → null (not rule-governed).
  * `args` refines per call: a Slack post to a D… id is a direct message.
+ *
+ * MCP and plugin tools are named by the tool's WRITE class: whether a call is
+ * rule-governed at all is the tool's declared effect, read at the call site
+ * (agent.ts gates only a tool whose MCP server / plugin manifest says it
+ * changes data; a read-only one never reaches the rules). For a plugin tool
+ * that is the manifest's `readOnly` flag (a `prompt` tool is read-only by
+ * construction). See categorizePluginTool.
  */
 export function categorizeTool(name: string, args?: any): ActionCategory | null {
   const n = String(name ?? '');
@@ -300,13 +361,23 @@ export function categorizeTool(name: string, args?: any): ActionCategory | null 
   const fixed = TOOL_CATEGORY[n];
   if (fixed) return fixed;
   if (isUserMcpName(n)) {
-    const tail = n.replace(/^mcp_[a-z0-9-]+_/i, '');
-    if (PAYMENT_RE.test(tail)) return 'payments';
-    if (DELETE_RE.test(tail)) return 'delete';
-    if (SECURITY_RE.test(tail)) return 'account_security';
-    return 'mcp_write';
+    return sensitiveClassOf(n.replace(/^mcp_[a-z0-9-]+_/i, '')) ?? 'mcp_write';
+  }
+  if (PLUGIN_TOOL_RE.test(n)) {
+    return sensitiveClassOf(n.replace(/^plugin_[a-z0-9]{1,12}_/, '')) ?? 'plugin_tools';
   }
   return null;
+}
+
+/**
+ * A plugin tool by its DECLARED EFFECT (the ENG-9 manifest): read-only → null
+ * (not rule-governed — it changes nothing); changes data → its write class
+ * (`plugin_tools`, or a never-auto-approvable class when the name reads as a
+ * payment, a deletion or an access change, the user-MCP heuristics).
+ */
+export function categorizePluginTool(name: string, readOnly: boolean): ActionCategory | null {
+  if (readOnly || !PLUGIN_TOOL_RE.test(String(name ?? ''))) return null;
+  return categorizeTool(name);
 }
 
 /** Ordering by restrictiveness — a rule may only move a decision UP this scale unless it is an allowed `allow`. */

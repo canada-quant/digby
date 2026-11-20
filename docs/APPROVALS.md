@@ -36,7 +36,9 @@ Pick Default again to remove your rule.
 | Messages to your other chats | Asks with a confirm card, except a chat's own sessions and chats you granted autonomy. |
 | Schedules | Runs at once for this chat when you ask; anything else asks. |
 | Coding sessions | Starts at once when you ask in chat; a scheduled run asks. |
+| Signing in with saved logins (the browser reusing a login you saved for a site) | Asks with a card before each sign-in, unless you chose "Always for this site". Scheduled and automatic runs always ask. |
 | Your MCP servers | Follows the session's permission mode: Auto runs them, Ask asks you, Plan blocks them. |
+| Plugin tools (tools from plugins your admin installed that change data) | Follows the session's permission mode. Scheduled and automatic runs are not offered them. Plugin tools that only read are not affected. |
 | Sharing publicly | Always asks. |
 | Access and account security | Always asks. |
 | Deleting data | Always asks, even in Auto mode. |
@@ -52,13 +54,34 @@ never go further than that:
   setting can add it.
 - **Allow covers only your own turns.** A scheduled run, a hook, or a message
   from another chat keeps the default. Ask and Hand off apply to every run,
-  scheduled ones included.
+  scheduled ones included. The one exception is **Signing in with saved
+  logins**: an unattended run never signs in with a saved login unless you set
+  that category to Allow, so Allow there also covers scheduled and automatic
+  runs. "Always for this site" never reaches them.
 - **Your admin's policy wins.** An admin can require at least Ask (or Hand
   off) for a category, or turn Allow off for the whole instance. The
   Approvals tab shows it when they have.
 - **A coding session's Ask and Plan modes still apply.** Allow does not skip
   an approval the session's permission mode asks for.
 - **Kid accounts** have no Approvals tab, and rules never apply to them.
+
+## Signing in with saved logins
+
+When Digby's browser meets a sign-in page for a site you saved a login for
+(see [the browser agent](BROWSER_AGENT.md)), this category decides first:
+
+- **Default**: the "Sign in to example.com as j•••@…?" card, unless you chose
+  "Always for this site" for that login on one of your own turns.
+- **Ask**: the card every time, even for a site you chose "Always for this
+  site" for. The card says which rule asked and does not offer "Always".
+- **Hand off**: Digby never types a saved login. It offers you the browser
+  (**Take over** on the live view) so you sign in yourself, and waits.
+- **Allow**: Digby signs in with the saved login without a card, on your turns
+  and in scheduled runs.
+
+The password is never shown to Digby's model in any of these. Allow is offered
+but is not the default. An admin who wants a card every time sets a floor for
+`saved_logins`.
 
 ## Your own rules
 

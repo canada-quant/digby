@@ -239,6 +239,35 @@ describe('custom rules', () => {
   });
 });
 
+describe('SUP-1 follow-up categories: saved logins and plugin tools', () => {
+  const SAVED = CAT({
+    id: 'saved_logins', label: 'Signing in with saved logins', builtin: 'ask', allowOnMachineRuns: true,
+    builtinNote: 'Asks with a card before each sign-in, unless you chose “Always for this site”. Scheduled and automatic runs always ask.',
+  });
+  const PLUGINS = CAT({ id: 'plugin_tools', label: 'Plugin tools', builtinNote: 'Follows the session’s permission mode.' });
+
+  it('lists both with every option they offer (Allow included for saved logins: allowed, not the default)', async () => {
+    api.list.mockResolvedValue({ ...LIST(), categories: [EMAIL, SAVED, PLUGINS, PAY] });
+    await mount();
+    expect(row('saved_logins').textContent).toContain('Signing in with saved logins');
+    expect(options('saved_logins')).toEqual(['Default (Ask)', 'Allow', 'Hand off']);
+    expect(row('saved_logins').textContent).toContain('Default: Asks with a card before each sign-in, unless you chose “Always for this site”.');
+    expect(row('saved_logins').textContent).not.toContain('Digby always asks for this');
+    expect(options('plugin_tools')).toEqual(['Default (Allow)', 'Ask', 'Hand off']);
+  });
+
+  it('an Allow rule on saved logins says it also covers scheduled runs; elsewhere it still covers only your turns', async () => {
+    const allow = RULE({ match: 'saved_logins', decision: 'allow' });
+    expect(categoryExplanation(SAVED, allow)).toContain('Allow here also covers scheduled and automatic runs.');
+    expect(categoryExplanation(SAVED, allow)).not.toContain('only your own turns');
+    expect(categoryExplanation(SCHED, RULE({ match: 'schedules', decision: 'allow' }))).toContain('Allow covers only your own turns');
+    api.list.mockResolvedValue({ ...LIST([allow]), categories: [SAVED] });
+    await mount();
+    expect(radio('saved_logins', 'allow').checked).toBe(true);
+    expect(row('saved_logins').textContent).toContain('also covers scheduled and automatic runs');
+  });
+});
+
 describe('pure helpers', () => {
   it('categoryChoices / categoryExplanation / validateCustomRule', () => {
     expect(categoryChoices(PAY)).toEqual(['default', 'ask', 'handoff']);

@@ -23,6 +23,10 @@
  *    afterModelCall observes;
  *  - plugin TOOLS go to the lead only (not workers, not anonymous runs) while
  *    HOOKS apply to every run;
+ *  - SUP-1: a write-effect plugin tool is in the `plugin_tools` approval
+ *    category (Hand off returns the draft, Ask asks naming the rule); a
+ *    read-only one (manifest readOnly:true, or a prompt tool) is never
+ *    rule-governed; unattended runs are still not offered write-effect ones;
  *  - the rewrite validator compiles every built-in tool schema.
  */
 
@@ -126,6 +130,8 @@ import type { AgentRunInput } from './agent';
 import type { AgentProfile } from './agent-profiles';
 import { clearPluginCache, setPluginEnabled } from '../plugins/plugin-registry';
 import { validateToolArgs } from '../plugins/tool-args-validate';
+import { __setActionGateDepsForTests } from '../action-rules/action-gate';
+import type { PolicyRule } from '../action-rules/action-policy';
 
 const USER = 'aaaaaaaa-0000-4000-8000-000000000001';
 const EXAMPLES_DIR = path.resolve(__dirname, '../../../../../plugins/examples');
@@ -438,6 +444,66 @@ describe('ENG-9 plugins × the agent loop', () => {
     script([]);
     await runCodingAgent(makeInput({ userTurnAt: undefined, machineTriggered: true } as any));
     expect(requests[0].tools).not.toContain('plugin_ticketing_close_ticket');
+  });
+
+  describe('SUP-1 — the `plugin_tools` approval category (declared effect: the manifest readOnly flag)', () => {
+    const r = (scope: PolicyRule['scope'], match: string, decision: PolicyRule['decision']): PolicyRule => ({ id: `${scope}-${match}`, scope, match, decision });
+    let rules: PolicyRule[] = [];
+    beforeEach(async () => {
+      rules = [];
+      __setActionGateDepsForTests({
+        loadRules: async () => ({ isChild: false, rules }),
+        loadPolicy: async () => ({}),
+        utilityChat: async () => '{"applies": false}',
+        isGhost: async () => false,
+      });
+      await writePlugin('ticketing', {
+        tools: [
+          { kind: 'mcp', name: 'close_ticket', description: 'Close a ticket.', endpoint: { url: 'https://tickets.example.test/mcp' } },
+          { kind: 'mcp', name: 'find_ticket', description: 'Find a ticket.', readOnly: true, endpoint: { url: 'https://tickets.example.test/mcp' } },
+          { kind: 'prompt', name: 'house_style', description: 'The house style.', template: 'Write {{tone}}.' },
+        ],
+      });
+      process.env.DIGBY_PLUGINS_DIR = pluginRoot;
+      await enable('ticketing');
+    });
+    afterEach(() => __setActionGateDepsForTests(null));
+
+    it('a Hand-off rule returns the draft; the write never runs', async () => {
+      rules = [r('category', 'plugin_tools', 'handoff')];
+      script([call('h1', 'plugin_ticketing_close_ticket', { id: 't-1' })]);
+      await runCodingAgent(makeInput());
+      const out = JSON.parse(toolResult('h1'));
+      expect(out).toMatchObject({ handoff: true, executed: false, tool: 'plugin_ticketing_close_ticket', rule: 'Your rule: Plugin tools → Hand off' });
+      expect(out.message).toContain('Run this yourself in that service.');
+    });
+
+    it('an Ask rule on a person’s turn in Auto mode asks — naming the rule — and a denial blocks it', async () => {
+      rules = [r('category', 'plugin_tools', 'ask')];
+      const emit = jest.fn();
+      script([call('a1', 'plugin_ticketing_close_ticket', { id: 't-1' })]);
+      await runCodingAgent(makeInput({ emit }));
+      const asked = emit.mock.calls.find((c) => c[0] === 'permission_request');
+      expect(asked?.[1]).toMatchObject({ tool: 'plugin_ticketing_close_ticket', note: 'Your rule: Plugin tools → Ask' });
+      expect(toolResult('a1')).toBe('The user DENIED this plugin_ticketing_close_ticket action. Do not retry it; adjust your approach or ask what they\'d prefer.');
+    });
+
+    it('read-only plugin tools (mcp readOnly:true, prompt) are never rule-governed: no card, they run', async () => {
+      rules = [r('category', 'plugin_tools', 'handoff')];
+      const emit = jest.fn();
+      script([call('p1', 'plugin_ticketing_house_style', { tone: 'briefly' })]);
+      await runCodingAgent(makeInput({ emit }));
+      expect(toolResult('p1')).toContain('Write briefly.');
+      expect(emit.mock.calls.some((c) => c[0] === 'permission_request')).toBe(false);
+    });
+
+    it('unattended runs: write-effect plugin tools are still not offered (unchanged; stricter than a card), read-only ones are', async () => {
+      rules = [r('category', 'plugin_tools', 'allow')];
+      script([]);
+      await runCodingAgent(makeInput({ userTurnAt: undefined, machineTriggered: true } as any));
+      expect(requests[0].tools).not.toContain('plugin_ticketing_close_ticket');
+      expect(requests[0].tools).toEqual(expect.arrayContaining(['plugin_ticketing_find_ticket', 'plugin_ticketing_house_style']));
+    });
   });
 
   it('the rewrite validator compiles every built-in tool schema', () => {

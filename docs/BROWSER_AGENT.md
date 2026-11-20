@@ -56,6 +56,13 @@ example.com as j•••@…?"** with three choices:
 The same question also appears in the sidebar's "needs your input" list; there,
 **Confirm** means "Allow once" and **Cancel** means "Don't use".
 
+Your approval rules come first (**Account → Approvals → Signing in with saved
+logins**, see [Approvals](APPROVALS.md)). Ask shows the card every time, even
+where you chose "Always for this site". Hand off never uses the saved login and
+offers you the takeover instead. Allow signs in without asking. A scheduled or
+automatic run always asks unless that category is set to Allow; "Always for this
+site" applies only to runs you started.
+
 ### Managing saved logins
 
 **Account → Saved logins** lists every saved login: the site, the username and

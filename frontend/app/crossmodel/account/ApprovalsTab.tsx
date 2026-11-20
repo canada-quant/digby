@@ -57,7 +57,11 @@ export function categoryExplanation(c: ActionCategory, rule: ActionRule | undefi
   if (c.neverAutoApprovable) parts.push('Digby always asks for this — a rule can only make it stricter.');
   else if (c.allowBlocked && c.decisions.includes('allow')) parts.push(`Allow is unavailable: ${c.allowBlocked}.`);
   if (c.instanceFloor) parts.push(`Your admin requires at least ${DECISION_LABEL[c.instanceFloor]} here.`);
-  if (rule?.decision === 'allow') parts.push('Allow covers only your own turns — scheduled runs keep the default.');
+  if (rule?.decision === 'allow') {
+    parts.push(c.allowOnMachineRuns
+      ? 'Allow here also covers scheduled and automatic runs.'
+      : 'Allow covers only your own turns — scheduled runs keep the default.');
+  }
   if (c.contentCheck) parts.push('A content check still runs first; anything it finds asks you.');
   return parts.join(' ');
 }
@@ -382,7 +386,8 @@ export function ApprovalsTab() {
         </div>
         <p className="text-xs text-muted-foreground">
           Choose when Digby acts for you, when it asks first, and when it hands the last step to you. Allow skips the
-          confirm card on your own turns only; scheduled and automatic runs always keep the default. Rules never loosen
+          confirm card on your own turns only; scheduled and automatic runs keep the default (signing in with a saved
+          login is the one exception). Rules never loosen
           what your admin, a kid account or a coding session&apos;s Ask and Plan modes require, and Digby always asks
           before payments, deleting data, sharing publicly or changing access.
         </p>

@@ -378,6 +378,7 @@ const HANDOFF_WHERE: Partial<Record<ActionCategory, string>> = {
   account_security: 'Make this change yourself in the app.',
   delete: 'Delete it yourself if you still want it gone.',
   mcp_write: 'Run this yourself in that service.',
+  plugin_tools: 'Run this yourself in that service.',
   payments: 'Make the payment yourself in that service.',
   documents: 'Create or edit the file yourself with this content.',
   tasks: 'Create or update the task yourself with these details.',

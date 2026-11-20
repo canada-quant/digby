@@ -288,6 +288,8 @@ export interface ActionCategoryView {
   allowBlocked: string | null;
   /** The admin's floor for this category, if any. */
   instanceFloor: 'ask' | 'handoff' | null;
+  /** An Allow rule here also covers scheduled and automatic runs (signing in with saved logins only). */
+  allowOnMachineRuns: boolean;
 }
 
 export function categoryViews(policy: InstancePolicy): ActionCategoryView[] {
@@ -302,5 +304,6 @@ export function categoryViews(policy: InstancePolicy): ActionCategoryView[] {
     contentCheck: !!c.contentCheck,
     allowBlocked: allowBlockedReason({ category: c.id, instance: policy }),
     instanceFloor: policy.floors?.[c.id] ?? null,
+    allowOnMachineRuns: c.allowOnMachineRuns === true,
   }));
 }
