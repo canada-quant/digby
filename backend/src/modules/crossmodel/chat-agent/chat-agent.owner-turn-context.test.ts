@@ -553,15 +553,17 @@ describe('supervisor OWNER turn — origin-chosen history, [OWNER THREAD], [SINC
   });
 
   it('item 2: slow transcript / ledger reads never hold the run — each is bounded (1.5 s) and fails open to omitting its block', async () => {
-    const never = () => new Promise<any>((resolve) => { const t = setTimeout(() => resolve(null), 8000); (t as any).unref?.(); });
+    let readsSettled = 0;
+    const never = () => new Promise<any>((resolve) => { const t = setTimeout(() => { readsSettled += 1; resolve(null); }, 8000); (t as any).unref?.(); });
     mockLoadOwnerTurnRows.mockImplementation(never);
     mockBuildWakeLedgerBlock.mockImplementation((_c: string, _n?: Date, opts?: { ownerTurn?: boolean }) => (opts?.ownerTurn ? never() : Promise.resolve(null)));
-    const t0 = Date.now();
     const key = await startDetachedChatRun({ ...BASE, userId: 'u1', chatId: 'chat-own-slow', sessionId: null } as any);
     expect(key).toBe('chat:chat-own-slow');
     await waitFor(() => (runCodingAgent as jest.Mock).mock.calls.length > 0, 9000);
-    const waited = Date.now() - t0;
-    expect(waited).toBeLessThan(2500);
+    // Ordering, not a wall-clock window (the run-44699833608 class): the run started while
+    // BOTH reads were still pending — it was not held by them. The reads settle only at 8 s,
+    // a >=4x margin over the worst-case run start; the old <2500 ms ceiling was the flake.
+    expect(readsSettled).toBe(0);
     expect(lastInput().history).toEqual(LEGACY.slice(-8));
     const doctrine = String(lastInput().doctrineOverride);
     expect(doctrine).not.toContain(OWNER_THREAD_HEADING);
@@ -573,14 +575,18 @@ describe('supervisor OWNER turn — origin-chosen history, [OWNER THREAD], [SINC
 
   it('item 2: the reads run CONCURRENTLY with the context build — a 1 s context build + 1 s reads start the run in ~1 s, not ~2 s', async () => {
     const after = <T,>(ms: number, v: T) => new Promise<T>((resolve) => setTimeout(() => resolve(v), ms));
-    (buildChatQueryContext as jest.Mock).mockImplementation(() => after(1000, { queryMessage: 'the question', systemContext: '', conversationHistory: LEGACY, projectId: null }));
-    mockLoadOwnerTurnRows.mockImplementation(() => after(1000, { history: ROWS, thread: THREAD }));
-    mockBuildWakeLedgerBlock.mockImplementation((_c: string, _n?: Date, opts?: { ownerTurn?: boolean }) => after(1000, opts?.ownerTurn ? OWNER_LEDGER : null));
-    const t0 = Date.now();
+    const order: string[] = [];
+    (buildChatQueryContext as jest.Mock).mockImplementation(() => after(1000, { queryMessage: 'the question', systemContext: '', conversationHistory: LEGACY, projectId: null }).then((v) => { order.push('build-end'); return v; }));
+    mockLoadOwnerTurnRows.mockImplementation(() => { order.push('rows-start'); return after(1000, { history: ROWS, thread: THREAD }); });
+    mockBuildWakeLedgerBlock.mockImplementation((_c: string, _n?: Date, opts?: { ownerTurn?: boolean }) => { if (opts?.ownerTurn) order.push('ledger-start'); return after(1000, opts?.ownerTurn ? OWNER_LEDGER : null); });
     await startDetachedChatRun({ ...BASE, userId: 'u1', chatId: 'chat-own-conc', sessionId: null } as any);
     await waitFor(() => (runCodingAgent as jest.Mock).mock.calls.length > 0, 9000);
-    const waited = Date.now() - t0;
-    expect(waited).toBeLessThan(1700);
+    // Ordering, not a wall-clock window: both reads STARTED before the context build settled —
+    // they overlapped it. The serial shape (reads starting only after the build — the 2026-10-23
+    // finding) puts rows-start AFTER build-end and the run at ~2 s; the old <1700 ms ceiling was
+    // the starved-runner flake.
+    expect(order.indexOf('rows-start')).toBeLessThan(order.indexOf('build-end'));
+    expect(order.indexOf('ledger-start')).toBeLessThan(order.indexOf('build-end'));
     // Both blocks made it (each read finished inside its bound).
     const doctrine = String(lastInput().doctrineOverride);
     expect(doctrine).toContain(OWNER_THREAD_HEADING);
@@ -598,16 +604,21 @@ describe('supervisor OWNER turn — origin-chosen history, [OWNER THREAD], [SINC
     // The finding's shape: a 2.5 s context build (project learnings + memory search) and 2 s reads (the
     // IOPS-bound RDS). The fixed 1.5 s timer started with the read dropped both blocks for no latency gain.
     const after = <T,>(ms: number, v: T) => new Promise<T>((resolve) => setTimeout(() => resolve(v), ms));
-    (buildChatQueryContext as jest.Mock).mockImplementation(() => after(2500, { queryMessage: 'the question', systemContext: '', conversationHistory: LEGACY, projectId: null }));
-    mockLoadOwnerTurnRows.mockImplementation(() => after(2000, { history: ROWS, thread: THREAD }));
-    mockBuildWakeLedgerBlock.mockImplementation((_c: string, _n?: Date, opts?: { ownerTurn?: boolean }) => after(2000, opts?.ownerTurn ? OWNER_LEDGER : null));
+    const order: string[] = [];
+    (buildChatQueryContext as jest.Mock).mockImplementation(() => after(2500, { queryMessage: 'the question', systemContext: '', conversationHistory: LEGACY, projectId: null }).then((v) => { order.push('build-end'); return v; }));
+    mockLoadOwnerTurnRows.mockImplementation(() => { order.push('rows-start'); return after(2000, { history: ROWS, thread: THREAD }); });
+    mockBuildWakeLedgerBlock.mockImplementation((_c: string, _n?: Date, opts?: { ownerTurn?: boolean }) => { if (opts?.ownerTurn) order.push('ledger-start'); return after(2000, opts?.ownerTurn ? OWNER_LEDGER : null); });
     mockRecordLoopMetric.mockClear();
     const t0 = Date.now();
     await startDetachedChatRun({ ...BASE, userId: 'u1', chatId: 'chat-own-slowctx', sessionId: null } as any);
     await waitFor(() => (runCodingAgent as jest.Mock).mock.calls.length > 0, 9000);
     const waited = Date.now() - t0;
-    expect(waited).toBeGreaterThanOrEqual(2400);
-    expect(waited).toBeLessThan(3200);
+    expect(waited).toBeGreaterThanOrEqual(2400); // the run really waited out the ~2.5 s build (floor: timers never fire early)
+    // Ordering, not the old <3200 ms ceiling (the 1.28x-slack flake the #140 review flagged):
+    // the reads STARTED before the build settled, so waiting for them cost the run nothing
+    // past the build. Serial reads would put rows-start after build-end and the run at ~4.5 s.
+    expect(order.indexOf('rows-start')).toBeLessThan(order.indexOf('build-end'));
+    expect(order.indexOf('ledger-start')).toBeLessThan(order.indexOf('build-end'));
     const doctrine = String(lastInput().doctrineOverride);
     expect(doctrine).toContain(OWNER_THREAD_HEADING);
     expect(doctrine).toContain('[SINCE YOUR LAST NOTE');
@@ -620,18 +631,46 @@ describe('supervisor OWNER turn — origin-chosen history, [OWNER THREAD], [SINC
     await waitFor(() => mockOnSupervisorRunFinalized.mock.calls.length > 0);
   }, 15000);
 
+  it('regression (starved-runner shape, cf. run 44699833608): the build settles past the old 3.2 s ceiling yet after the reads — both still KEPT', async () => {
+    // The old shape asserted waited < 3200 against a 2.5 s build; a CPU-starved shared runner
+    // inflates the build past any ceiling while the property — reads settled BEFORE the build
+    // ended, so KEPT, and the run not held past the build — still holds. Reproduce that run
+    // deterministically: a 3.4 s build (timers never fire early, so the old shape fails at
+    // >= 3400 ms every time) with 2 s reads that land inside it.
+    const after = <T,>(ms: number, v: T) => new Promise<T>((resolve) => setTimeout(() => resolve(v), ms));
+    (buildChatQueryContext as jest.Mock).mockImplementation(() => after(3400, { queryMessage: 'the question', systemContext: '', conversationHistory: LEGACY, projectId: null }));
+    mockLoadOwnerTurnRows.mockImplementation(() => after(2000, { history: ROWS, thread: THREAD }));
+    mockBuildWakeLedgerBlock.mockImplementation((_c: string, _n?: Date, opts?: { ownerTurn?: boolean }) => after(2000, opts?.ownerTurn ? OWNER_LEDGER : null));
+    mockRecordLoopMetric.mockClear();
+    const t0 = Date.now();
+    await startDetachedChatRun({ ...BASE, userId: 'u1', chatId: 'chat-own-pin', sessionId: null } as any);
+    await waitFor(() => (runCodingAgent as jest.Mock).mock.calls.length > 0, 9000);
+    const waited = Date.now() - t0;
+    expect(waited).toBeGreaterThanOrEqual(3300); // past the old 3200 ms ceiling — the point
+    const doctrine = String(lastInput().doctrineOverride);
+    expect(doctrine).toContain(OWNER_THREAD_HEADING);
+    expect(doctrine).toContain('[SINCE YOUR LAST NOTE');
+    expect(lastInput().history[0].content).toContain('MARK_3H');
+    expect(failOpenRows()).toEqual([]);
+    expect(mockLoadOwnerTurnRows.mock.calls.at(-1)?.[1]?.timeoutMs).toBeGreaterThan(5000);
+    await waitFor(() => !isRunActive('chat-own-pin'));
+    await waitFor(() => mockOnSupervisorRunFinalized.mock.calls.length > 0);
+  }, 15000);
+
   it('re-review: a read still pending when the context build ends is dropped THEN (no wait past it) and the fail-open is recorded per read', async () => {
     const after = <T,>(ms: number, v: T) => new Promise<T>((resolve) => setTimeout(() => resolve(v), ms));
-    const never = () => new Promise<any>((resolve) => { const t = setTimeout(() => resolve(null), 8000); (t as any).unref?.(); });
+    let readsSettled = 0;
+    const never = () => new Promise<any>((resolve) => { const t = setTimeout(() => { readsSettled += 1; resolve(null); }, 8000); (t as any).unref?.(); });
     (buildChatQueryContext as jest.Mock).mockImplementation(() => after(2000, { queryMessage: 'the question', systemContext: '', conversationHistory: LEGACY, projectId: null }));
     mockLoadOwnerTurnRows.mockImplementation(never);
     mockBuildWakeLedgerBlock.mockImplementation((_c: string, _n?: Date, opts?: { ownerTurn?: boolean }) => (opts?.ownerTurn ? never() : Promise.resolve(null)));
     mockRecordLoopMetric.mockClear();
-    const t0 = Date.now();
     await startDetachedChatRun({ ...BASE, userId: 'u1', chatId: 'chat-own-failopen', sessionId: null } as any);
     await waitFor(() => (runCodingAgent as jest.Mock).mock.calls.length > 0, 9000);
-    const waited = Date.now() - t0;
-    expect(waited).toBeLessThan(2700);
+    // Ordering, not the old <2700 ms ceiling: the run started while BOTH reads were still
+    // pending — they were dropped at the ask (build end), never waited past it. The reads
+    // settle only at 8 s, a 4x margin over the ~2 s build.
+    expect(readsSettled).toBe(0);
     expect(lastInput().history).toEqual(LEGACY.slice(-8));
     const doctrine = String(lastInput().doctrineOverride);
     expect(doctrine).not.toContain(OWNER_THREAD_HEADING);
