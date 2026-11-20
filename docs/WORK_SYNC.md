@@ -148,9 +148,12 @@ person the answer is for:
 - a message from a participant in a [shared conversation](SHARED_CHATS.md):
   the participant — never the chat's owner — and only work sources (other
   people read that conversation);
-- a team agent answering a team member: that member, and only work sources.
+- your own conversation with a team agent someone shared with you: you —
+  even when the agent's owner lent their Microsoft or Google account for that
+  agent, their file permissions are never lent.
 
-Your own files are only ever searched on your own turns.
+Your own files are only ever searched on your own turns and in your own
+conversations.
 
 ## Revocation timing
 
