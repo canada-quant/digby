@@ -5,6 +5,12 @@ Semver. **Every change to a template or `values.yaml` must bump `version` in
 pins this: the top entry must name the version in `Chart.yaml`, so a template
 edit that forgets the bump fails the suite rather than shipping silently.
 
+## v1.5.1
+
+- Changed: `appVersion` → `1.1.0`, the Digby self-host release this chart is
+  cut with. Metadata only: the chart's image references stay digest-only and
+  come from your values (or the air-gap lock), so no rendered workload changes.
+
 ## v1.5.0
 
 - Added: `airgap.enabled` → `DIGBY_AIRGAP=1` (AGT-7, docs/CONNECTORS.md):

@@ -140,8 +140,8 @@ reported by `/api/health` equals the running image's
 instance runs*).
 
 Start it yourself from **Actions → Install smoke → Run workflow**, choosing
-`from_tag` (the upgrade baseline — an older release, default `1.0.2`) and
-`to_tag` (the release under test, default `1.0.3`). The two must be **different
+`from_tag` (the upgrade baseline — an older release, default `1.0.3`) and
+`to_tag` (the release under test, default `1.1.0`). The two must be **different
 releases**: the run asserts the revision actually changed, so a pair that
 resolves to the same build is rejected as not-an-upgrade. It also fires weekly
 against that pair. A green run is the evidence that a release is installable —
@@ -182,13 +182,15 @@ DIGBY_IMAGE_TAG=1.0.2 \
 
 **Releases.** `canada-quant/digby` publishes a git tag and a GitHub release per
 version, and `publish-images.yml` builds every image from that exact tagged
-commit. **`v1.0.3`** is the current release; its images are published as
-`1.0.3`, `latest` and `sha-<commit>`, so you can pin by version or by source
+commit. **`v1.1.0`** is the current release; its images are published as
+`1.1.0`, `latest` and `sha-<commit>`, so you can pin by version or by source
 commit and get byte-identical images.
 
-`v1.0.2` was cut at public commit `ee9b91a21a67`. Its images (`1.0.2` and
-`sha-ee9b91a2…`) remain published and pullable, but that release predates the
-install-smoke fix — prefer `1.0.3` for new installs.
+`v1.0.3` was cut at public commit `9f6f48d9dc53` and `v1.0.2` at `ee9b91a21a67`.
+Their images remain published and pullable, but they predate everything in
+1.1.0 (the sovereign profile, named and team agents, the Digby-built images and
+the rest of the 1.1.0 release notes) — prefer `1.1.0` for new installs, and
+upgrade existing ones with the documented `pull` + `up -d`.
 
 `v1.0.0` was **withdrawn**. Its source archive predates a public-tree fix and
 carried material that should not have shipped — no credentials, but not part of
