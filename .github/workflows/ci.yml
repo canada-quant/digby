@@ -154,6 +154,45 @@ jobs:
       - name: Docker image build (deploy shape)
         run: docker build -t digby-mcp:ci .
 
+  digby-cli:
+    # The `digby` terminal client (packages/digby-cli, ENG-12) had no job here,
+    # so its first compile against the PINNED toolchain would have been a user's
+    # `npm run build`. The first run of this job's shape found exactly that: the
+    # package type-checked under the frontend's TypeScript but not under its own
+    # lockfile's (a worker 'error' listener typed as unknown).
+    name: digby-cli · typecheck + build + tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+      # Only this workspace's own deps (typescript + @types/node) from the ROOT
+      # lockfile, which is the toolchain a published build uses.
+      - name: Install the CLI workspace
+        run: npm ci --workspace=@digby/cli --ignore-scripts --no-audit --no-fund
+      # The package's tests run on the frontend's vitest (its `test` script).
+      - name: Install the frontend (vitest)
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck
+        working-directory: packages/digby-cli
+        run: npm run typecheck
+      - name: Build and smoke the binary
+        working-directory: packages/digby-cli
+        run: |
+          set -euo pipefail
+          npm run build
+          node dist/cli.js --version
+      - name: Test
+        working-directory: packages/digby-cli
+        run: npm test
+
   maintainer:
     # The maintainer's own pin suite. Runs on PR heads here (and on every push
     # to main) so that a workflow/permissions regression is visible on the PR
