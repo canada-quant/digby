@@ -11,6 +11,7 @@
  */
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { codeCliApi, type CliSessionSummary } from '@/lib/api/platform';
@@ -80,9 +81,9 @@ export function DigbyCliCard({ onCreateToken }: { onCreateToken: () => void }) {
         >
           <KeyRound className="size-3.5" /> Create a CLI token
         </button>
-        <a href="/help/digby-code-cli" className="text-xs text-brand-accent hover:underline">
+        <Link href="/help/digby-code-cli" className="text-xs text-brand-accent hover:underline">
           How local mode stays safe
-        </a>
+        </Link>
       </div>
       {sessions.length > 0 && (
         <div className="space-y-1.5">
