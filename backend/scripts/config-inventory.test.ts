@@ -16,7 +16,9 @@ const SCRIPT = join(__dirname, 'config-inventory.mjs');
 const run = (args: string[]) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 180_000 });
 
 describe('config inventory ratchet (SEC-10)', () => {
-  it('the repo passes --check: no new undocumented env read, no stale allowlist line, docs/CONFIG_INVENTORY.md current', () => {
+  // The generated docs/CONFIG_INVENTORY.md is deliberately NOT gated here (#142): it lists every reader file and
+  // scan counts, so a PR green on its own branch would turn main red once another PR touching env reads merged.
+  it('the repo passes --check: no new undocumented env read, no stale allowlist line', () => {
     const r = run(['--check']);
     // On failure the script names each problem and its fix (document the setting, drop the line, or --write).
     if (r.status !== 0) throw new Error(`config-inventory --check failed:\n${r.stdout}\n${r.stderr}`);
@@ -89,12 +91,15 @@ describe('config inventory ratchet (SEC-10)', () => {
       expect(run(['--root', root, '--check']).status).toBe(0);
     });
 
-    it('a stale docs/CONFIG_INVENTORY.md fails --check', () => {
+    it('a stale docs/CONFIG_INVENTORY.md fails --check-doc but not the CI --check', () => {
       write(ALLOWLIST, '# fixture\nNEW_THING\n');
       run(['--root', root, '--write']);
-      expect(run(['--root', root, '--check']).status).toBe(0);
+      expect(run(['--root', root, '--check-doc']).status).toBe(0);
+      // A new file reading an already-documented setting changes the report (reader list, file count) but not
+      // the documented surface: the CI gate must stay green, or every such PR would turn main red after merge.
       write('backend/src/more.ts', 'export const x = process.env.DOCUMENTED_ONE;\n');
-      const r = run(['--root', root, '--check']);
+      expect(run(['--root', root, '--check']).status).toBe(0);
+      const r = run(['--root', root, '--check-doc']);
       expect(r.status).toBe(1);
       expect(r.stdout).toContain('docs/CONFIG_INVENTORY.md is stale');
     });
