@@ -542,41 +542,63 @@ describe('re-review — the owner-turn read bound is max(1.5 s, the moment the t
 
   it('the finding: a read slower than the bound but done before the turn asks is KEPT (the fixed timer dropped it)', async () => {
     // The context build (here: the 250 ms sleep) outlasts the bound; the read lands at 150 ms.
+    // CI runners are CPU-starved: the read's real settle time inflates past any wall-clock
+    // ceiling (run 44699833608 on #138's branch: waitedMs 249 against < 240) while the property
+    // under test — settled BEFORE the ask, so KEPT — still holds. Assert order, not windows.
     const read = startOwnerTurnRead(after(150, 'rows'), MS);
     await sleep(250);
-    const t0 = Date.now();
     await expect(read.value()).resolves.toBe('rows');
-    expect(Date.now() - t0).toBeLessThan(40); // no wait — it was already there
+    expect(read.outcome).toBe('ok'); // kept — the settled microtask beats the 0-remainder timer
+    expect(read.askedAtMs!).toBeGreaterThanOrEqual(240); // the ask really came after the build
+    expect(read.waitedMs!).toBeGreaterThanOrEqual(140); // the read really took its ~150 ms
+    expect(read.waitedMs!).toBeLessThanOrEqual(read.askedAtMs!); // settled before the ask ⇒ KEPT
+    expect(ownerTurnReadFailOpen('rows', read, { nullIsFailure: true })).toBeNull();
+  });
+
+  it('regression (CI run 44699833608, #138): a starved runner settles the read past the old ceiling yet before the ask — still KEPT', async () => {
+    // The old shape asserted waitedMs < 240; on a CPU-starved shared runner the read settled at
+    // 249 ms (Received: 249) and the suite went red although the behavior is correct. Reproduce
+    // that run deterministically: land the read by hand at ~300 ms — past the old 240 ms
+    // ceiling — while the turn is still busy elsewhere, then ask.
+    let land: (v: string) => void;
+    const rows = new Promise<string>((r) => { land = r; });
+    const read = startOwnerTurnRead(rows, MS);
+    await sleep(300);
+    land!('rows');
+    await sleep(20); // the settle is observed before the ask, deterministically
+    await expect(read.value()).resolves.toBe('rows');
     expect(read.outcome).toBe('ok');
-    expect(read.askedAtMs!).toBeGreaterThanOrEqual(240);
-    expect(read.waitedMs!).toBeGreaterThanOrEqual(140);
-    expect(read.waitedMs!).toBeLessThan(240);
+    expect(read.waitedMs!).toBeGreaterThanOrEqual(290); // past the old 240 ms ceiling — the point
+    expect(read.waitedMs!).toBeLessThanOrEqual(read.askedAtMs!); // settled before the ask ⇒ KEPT
     expect(ownerTurnReadFailOpen('rows', read, { nullIsFailure: true })).toBeNull();
   });
 
   it('asked BEFORE the bound: waits only until start + bound, then gives up (timeout)', async () => {
-    const read = startOwnerTurnRead(after(600, 'late'), MS);
+    let landed = false;
+    const late = after(600, 'late');
+    void late.then(() => { landed = true; });
+    const read = startOwnerTurnRead(late, MS);
     await sleep(40);
-    const t0 = Date.now();
     await expect(read.value()).resolves.toBeNull();
-    const waited = Date.now() - t0;
-    expect(waited).toBeGreaterThanOrEqual(40);
-    expect(waited).toBeLessThan(MS + 40);
     expect(read.outcome).toBe('timeout');
+    expect(read.waitedMs!).toBeGreaterThanOrEqual(MS - 5); // gave up at the bound, never earlier
+    expect(landed).toBe(false); // gave up BEFORE the read landed — it did not wait the 600 ms
     expect(ownerTurnReadFailOpen('ledger', read, { nullIsFailure: false })).toMatchObject({
       which: 'ledger', failedOpen: true, timedOut: true, reason: 'timeout', boundMs: OWNER_TURN_READ_BOUND_MS,
     });
   });
 
   it('asked AFTER the bound with the read still pending: dropped at once — waiting would delay the run', async () => {
-    const read = startOwnerTurnRead(after(600, 'late'), MS);
+    let landed = false;
+    const late = after(600, 'late');
+    void late.then(() => { landed = true; });
+    const read = startOwnerTurnRead(late, MS);
     await sleep(200);
-    const t0 = Date.now();
     await expect(read.value()).resolves.toBeNull();
-    expect(Date.now() - t0).toBeLessThan(40);
     expect(read.outcome).toBe('timeout');
     expect(read.askedAtMs!).toBeGreaterThanOrEqual(190);
-    expect(read.waitedMs!).toBeGreaterThanOrEqual(read.askedAtMs!);
+    expect(read.waitedMs!).toBeGreaterThanOrEqual(read.askedAtMs!); // dropped at/after the ask
+    expect(landed).toBe(false); // dropped before the read landed — no waiting for it
   });
 
   it('a read that settled just before the late ask is never misreported as a timeout', async () => {
