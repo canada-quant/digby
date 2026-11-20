@@ -59,7 +59,7 @@ describe('d0777a67 [CodeSessionView] — a guest mid-run send stages, echoes, dr
     expect(VIEW).not.toContain('!(plain && !chatId && live.running)}');
     expect(VIEW).toContain('!(plain && !chatId && !plain.guest && live.running))}');
     // Guests get the queue affordance, not the wait hold.
-    expect(VIEW).toContain("(plain.guest ? 'Queue message' : 'Wait for this answer…')");
+    expect(VIEW).toContain("(plain.guest ? tComposer('queueMessage') : tComposer('waitForAnswer'))"); // SEC-8: catalog keys
   });
 
   it('the drain is guest-scoped: never for authed chats or the fallback mount', () => {

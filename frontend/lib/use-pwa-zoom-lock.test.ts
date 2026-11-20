@@ -17,6 +17,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { lockedViewportContent, isViewportLocked, isStandaloneDisplay, PWA_ZOOM_LOCK_DIRECTIVES } from './use-pwa-zoom-lock';
+import { enCA } from './i18n/catalogs/en-CA';
 
 const FRONTEND_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const read = (rel: string): string => readFileSync(join(FRONTEND_ROOT, rel), 'utf8');
@@ -106,7 +107,8 @@ describe('ticket 013746f4 wiring pins', () => {
     const chrome = read('app/crossmodel/components/FloatingChrome.tsx');
     const left = chrome.slice(chrome.indexOf('LEFT — sidebar closed'), chrome.indexOf('Chat title — the per-chat menu'));
     expect(left).toContain('<PanelLeft className="size-[18px]"');
-    expect(left).toContain('aria-label="Open sidebar"');
+    expect(left).toContain("aria-label={t('openSidebar')}"); // SEC-8: en-CA "Open sidebar"
+    expect(enCA.nav.openSidebar).toBe('Open sidebar');
     expect(left).not.toContain('digbyhat');
     expect(chrome).not.toContain("from 'next/image'");
   });

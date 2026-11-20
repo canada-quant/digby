@@ -30,6 +30,7 @@ import { SquarePen, PanelRight, PanelLeft, Share, Ghost } from 'lucide-react';
 import type { PermissionMode } from '@/lib/api/coding';
 import { cn } from '@/lib/utils';
 import { GHOST_MODE_TOOLTIP } from '@/lib/ghost-mode';
+import { useT } from '@/lib/i18n/client';
 
 /** Chrome state a workspace-backed session pushes up to the host page (see
  *  CodeSessionView); rendered by the side panel's Settings tab. */
@@ -96,6 +97,7 @@ export default function FloatingChrome(props: {
     onLogin, onSignup, chatTitle, ghostActive, onShare, assistant,
   } = props;
   const inChat = chatTitle != null;
+  const t = useT('nav');
 
   return (
     <header
@@ -111,8 +113,8 @@ export default function FloatingChrome(props: {
           <button
             type="button"
             onClick={onToggleSidebar}
-            title="Open sidebar"
-            aria-label="Open sidebar"
+            title={t('openSidebar')}
+            aria-label={t('openSidebar')}
             className={HEADER_ICON_BTN}
           >
             <PanelLeft className="size-[18px]" strokeWidth={1.75} aria-hidden />
@@ -120,8 +122,8 @@ export default function FloatingChrome(props: {
           <button
             type="button"
             onClick={onNewChat}
-            title="New chat"
-            aria-label="New chat"
+            title={t('newChat')}
+            aria-label={t('newChat')}
             className={HEADER_ICON_BTN}
           >
             <SquarePen className="size-[17px]" strokeWidth={1.75} aria-hidden />
@@ -132,8 +134,8 @@ export default function FloatingChrome(props: {
       {/* The chat title — plain text, no menu (rename / share / move / archive
           live on the sidebar row; per-chat settings in the side panel). */}
       {inChat && (
-        <h1 className="min-w-0 max-w-[60%] truncate px-2.5 text-[14px] font-medium text-ink" title={chatTitle || 'New chat'}>
-          {chatTitle || 'New chat'}
+        <h1 className="min-w-0 max-w-[60%] truncate px-2.5 text-[14px] font-medium text-ink" title={chatTitle || t('newChat')}>
+          {chatTitle || t('newChat')}
         </h1>
       )}
 
@@ -147,11 +149,11 @@ export default function FloatingChrome(props: {
       {inChat && assistant && (
         <span
           data-testid="chat-assistant-badge"
-          title={`Assistant: ${assistant.name}`}
+          title={t('assistantBadge', { name: assistant.name })}
           className="flex h-[26px] min-w-0 max-w-[40%] flex-shrink items-center gap-1.5 rounded-full border border-line bg-raised px-2.5 text-[11.5px] font-medium text-ink-2"
         >
           <span aria-hidden="true" className="text-[13px] leading-none">{assistant.emoji || '✨'}</span>
-          <span className="sr-only">Assistant: </span>
+          <span className="sr-only">{t('assistantPrefix')}</span>
           <span className="truncate">{assistant.name}</span>
         </span>
       )}
@@ -164,7 +166,7 @@ export default function FloatingChrome(props: {
           className="flex h-[26px] flex-shrink-0 items-center gap-1.5 rounded-full border border-line bg-raised px-2.5 text-[11.5px] font-medium text-ink-3"
         >
           <Ghost className="size-3.5" strokeWidth={1.75} aria-hidden />
-          Ghost
+          {t('ghost')}
         </span>
       )}
 
@@ -178,8 +180,8 @@ export default function FloatingChrome(props: {
           className="flex h-[34px] flex-shrink-0 items-center gap-[7px] rounded-full border border-line bg-raised px-3 text-[13px] font-medium text-ink transition-colors duration-150 hover:border-line-2"
         >
           <Share className="size-3.5" strokeWidth={1.75} aria-hidden />
-          <span className="hidden sm:inline">Share</span>
-          <span className="sr-only sm:hidden">Share</span>
+          <span className="hidden sm:inline">{t('share')}</span>
+          <span className="sr-only sm:hidden">{t('share')}</span>
         </button>
       )}
 
@@ -189,8 +191,8 @@ export default function FloatingChrome(props: {
         <button
           type="button"
           onClick={() => onToggleWorkspace?.()}
-          title={workspaceOpen ? 'Hide side panel' : 'Show side panel'}
-          aria-label={workspaceOpen ? 'Hide side panel' : 'Show side panel'}
+          title={workspaceOpen ? t('hideSidePanel') : t('showSidePanel')}
+          aria-label={workspaceOpen ? t('hideSidePanel') : t('showSidePanel')}
           aria-pressed={!!workspaceOpen}
           className={cn(HEADER_ICON_BTN, workspaceOpen && 'bg-hover text-ink')}
         >
@@ -208,15 +210,15 @@ export default function FloatingChrome(props: {
         <div className="flex flex-shrink-0 items-center gap-1.5">
           {onLogin && (
             <button type="button" onClick={onLogin}
-              title="Log in"
+              title={t('logIn')}
               className="hidden sm:flex h-[34px] min-h-[34px] [@media(pointer:coarse)]:min-h-11 items-center whitespace-nowrap rounded-full px-3 text-[13px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink">
-              Log in
+              {t('logIn')}
             </button>
           )}
           {onSignup && (
             <button type="button" onClick={onSignup}
               className="flex h-[34px] min-h-[34px] [@media(pointer:coarse)]:min-h-11 flex-shrink-0 items-center whitespace-nowrap rounded-full bg-send px-3.5 text-[13px] font-medium text-send-ink transition-opacity hover:opacity-90">
-              Sign up
+              {t('signUp')}
             </button>
           )}
         </div>

@@ -23,49 +23,54 @@ import { PromptsTab } from './PromptsTab';
 import { SkillsTab } from './SkillsTab';
 import { ApprovalsTab } from './ApprovalsTab';
 import { SavedLoginsTab } from './SavedLoginsTab';
+import { LanguageSection } from './LanguageSection';
+import { useT } from '@/lib/i18n/client';
+import type { MessageKey } from '@/lib/i18n/translate';
 import { MessageSquarePlus, Plug, Shield, Baby, Code2, KeyRound, SquareSlash, Puzzle, ShieldCheck, KeySquare } from 'lucide-react';
 
 type Tab = 'profile' | 'memory' | 'prompts' | 'skills' | 'approvals' | 'logins' | 'appearance' | 'coding' | 'developer' | 'feedback' | 'integrations' | 'admin' | 'kids';
 
 interface TabDef {
   id: Tab;
-  label: string;
+  /** SEC-8: the tab name's key in the account catalog (rendered with t()). */
+  label: MessageKey<'account'>;
   icon: React.ElementType;
 }
 
 const TABS: TabDef[] = [
-  { id: 'profile',      label: 'Profile',       icon: User2             },
-  { id: 'memory',       label: 'Memory',        icon: Brain             },
+  { id: 'profile',      label: 'tabProfile',      icon: User2             },
+  { id: 'memory',       label: 'tabMemory',       icon: Brain             },
   // CHAT-9 — saved prompts, inserted in any chat by typing "/" (deep link: ?tab=prompts).
-  { id: 'prompts',      label: 'Prompts',       icon: SquareSlash       },
+  { id: 'prompts',      label: 'tabPrompts',      icon: SquareSlash       },
   // ENG-6 — SKILL.md skills Digby loads on demand in chats and coding sessions (deep link: ?tab=skills).
-  { id: 'skills',       label: 'Skills',        icon: Puzzle            },
+  { id: 'skills',       label: 'tabSkills',       icon: Puzzle            },
   // SUP-1 — when Digby acts, asks first, or hands an action to you (deep link: ?tab=approvals).
-  { id: 'approvals',    label: 'Approvals',     icon: ShieldCheck       },
+  { id: 'approvals',    label: 'tabApprovals',    icon: ShieldCheck       },
   // AGT-4 — sign-ins the browser agent may reuse (saved from the private sign-in form; deep link: ?tab=logins).
-  { id: 'logins',       label: 'Saved logins',  icon: KeySquare         },
-  { id: 'appearance',   label: 'Appearance',    icon: Palette           },
+  { id: 'logins',       label: 'tabLogins',       icon: KeySquare         },
+  { id: 'appearance',   label: 'tabAppearance',   icon: Palette           },
   // The Advanced tab (the retired depth-picker's last home, one read-only line
   // since roster 2026-10-06 B-3) was REMOVED 2026-10-27 — ticket c99b404a:
   // there was nothing to set in it ("Digby picks depth and models per
   // message" — Dig deeper under an answer is the only depth control).
-  { id: 'coding',       label: 'Coding',        icon: Code2             },
-  { id: 'developer',    label: 'Developer',     icon: KeyRound          },
-  { id: 'feedback',     label: 'Feedback',      icon: MessageSquarePlus },
-  { id: 'integrations', label: 'Integrations',  icon: Plug              },
+  { id: 'coding',       label: 'tabCoding',       icon: Code2             },
+  { id: 'developer',    label: 'tabDeveloper',    icon: KeyRound          },
+  { id: 'feedback',     label: 'tabFeedback',     icon: MessageSquarePlus },
+  { id: 'integrations', label: 'tabIntegrations', icon: Plug              },
   // (The Feeds tab was retired with the topic-feeds subsystem, ticket
   //  43c24152, 2026-10-20 — a topic digest is a schedule on a real chat.)
-  { id: 'kids',         label: 'Kids',          icon: Baby              },
+  { id: 'kids',         label: 'tabKids',         icon: Baby              },
 ];
 
-const TEXT_SIZE_OPTIONS: { value: ChatTextSize; label: string; desc: string }[] = [
-  { value: 'small',  label: 'Small',  desc: 'Compact, more text on screen' },
-  { value: 'medium', label: 'Medium', desc: 'Default size'                  },
-  { value: 'large',  label: 'Large',  desc: 'Easier to read'                },
+const TEXT_SIZE_OPTIONS: { value: ChatTextSize; label: MessageKey<'account'>; desc: MessageKey<'account'> }[] = [
+  { value: 'small',  label: 'textSizeSmall',  desc: 'textSizeSmallDesc'  },
+  { value: 'medium', label: 'textSizeMedium', desc: 'textSizeMediumDesc' },
+  { value: 'large',  label: 'textSizeLarge',  desc: 'textSizeLargeDesc'  },
 ];
 
 export default function AccountPage() {
   const router = useRouter();
+  const t = useT('account');
   const [user, setUser] = useState<{ email: string; role: string; isChild?: boolean } | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>(() => {
     // Support ?tab=<id> deep links (OAuth callbacks land on integrations; the
@@ -75,6 +80,8 @@ export default function AccountPage() {
     if (typeof window !== 'undefined') {
       const tab = new URLSearchParams(window.location.search).get('tab');
       if (tab && (TABS.some((t) => t.id === tab) || tab === 'admin')) return tab as Tab;
+      // SEC-8: the Language picker lives in Appearance (?tab=language links there).
+      if (tab === 'language') return 'appearance';
     }
     return 'profile';
   });
@@ -93,8 +100,9 @@ export default function AccountPage() {
     ? TABS.filter((t) => !['kids', 'integrations', 'developer'].includes(t.id))
     : TABS;
   const visibleTabs: TabDef[] = isAdmin
-    ? [baseTabs[0], { id: 'admin' as Tab, label: 'Admin', icon: Shield }, ...baseTabs.slice(1)]
+    ? [baseTabs[0], { id: 'admin' as Tab, label: 'tabAdmin' as const, icon: Shield }, ...baseTabs.slice(1)]
     : baseTabs;
+  const tabBarTabs = visibleTabs.map((tab) => ({ ...tab, label: t(tab.label) }));
 
   useEffect(() => {
     authApi.getCurrentUser()
@@ -129,16 +137,16 @@ export default function AccountPage() {
       {/* Header — fixed at top, never scrolls */}
       <div className="shrink-0 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 z-10" style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}>
         <div className="max-w-5xl mx-auto px-4 py-3 flex items-center gap-3">
-          <PageBackButton onClick={() => router.push('/')} label="Back to chats" />
-          <h1 className="text-base font-semibold">Account</h1>
+          <PageBackButton onClick={() => router.push('/')} label={t('backToChats')} />
+          <h1 className="text-base font-semibold">{t('title')}</h1>
         </div>
 
         <div className="max-w-5xl mx-auto px-4">
           <ScrollableTabBar
-            ariaLabel="Account sections"
+            ariaLabel={t('sectionsAria')}
             value={activeTab}
             onChange={setActiveTab}
-            tabs={visibleTabs}
+            tabs={tabBarTabs}
           />
         </div>
       </div>
@@ -164,10 +172,13 @@ export default function AccountPage() {
           const sizes = TEXT_SIZE_MAP[prefs.chatTextSize];
           return (
           <div className="space-y-8">
+            {/* Language (SEC-8) — saved per user; also the chat agent's reply language. */}
+            <LanguageSection />
+
             {/* Chat Text Size */}
             <div>
-              <h2 className="text-sm font-semibold mb-1">Chat Text Size</h2>
-              <p className="text-xs text-muted-foreground mb-4">Controls the font size of AI responses, your messages, headings, and chat titles.</p>
+              <h2 className="text-sm font-semibold mb-1">{t('textSizeTitle')}</h2>
+              <p className="text-xs text-muted-foreground mb-4">{t('textSizeHint')}</p>
               <div className="flex flex-col gap-2">
                 {TEXT_SIZE_OPTIONS.map(({ value, label, desc }) => (
                   <label
@@ -188,8 +199,8 @@ export default function AccountPage() {
                       className="accent-brand-accent"
                     />
                     <span className="flex flex-col">
-                      <span className="text-sm font-medium">{label}</span>
-                      <span className="text-xs text-muted-foreground">{desc}</span>
+                      <span className="text-sm font-medium">{t(label)}</span>
+                      <span className="text-xs text-muted-foreground">{t(desc)}</span>
                     </span>
                   </label>
                 ))}
@@ -197,22 +208,22 @@ export default function AccountPage() {
 
               {/* Live preview */}
               <div className="mt-6 rounded-lg border bg-muted/30 p-4 space-y-3">
-                <p className="text-[12px] font-medium text-ink-3">Preview</p>
+                <p className="text-[12px] font-medium text-ink-3">{t('preview')}</p>
                 {/* Simulated heading */}
-                <p className={cn(sizes.h2, 'font-semibold text-foreground')}>Heading example</p>
+                <p className={cn(sizes.h2, 'font-semibold text-foreground')}>{t('previewHeading')}</p>
                 {/* Simulated AI response paragraph */}
                 <p className={cn(sizes.p, 'text-foreground/90')}>
-                  This is how AI responses will look with <strong className="font-semibold">bold text</strong> and regular paragraphs.
+                  {t.rich('previewParagraph', { bold: <strong className="font-semibold">{t('previewBold')}</strong> })}
                 </p>
                 {/* Simulated list */}
                 <ul className="pl-6 list-disc space-y-1 marker:text-muted-foreground">
-                  <li className={cn(sizes.li, 'text-foreground/90')}>Bullet point item</li>
-                  <li className={cn(sizes.li, 'text-foreground/90')}>Another list item</li>
+                  <li className={cn(sizes.li, 'text-foreground/90')}>{t('previewBullet')}</li>
+                  <li className={cn(sizes.li, 'text-foreground/90')}>{t('previewBullet2')}</li>
                 </ul>
                 {/* Simulated user message */}
                 <div className="flex justify-end">
                   <div className="rounded-2xl rounded-br-sm bg-primary text-primary-foreground px-4 py-2.5">
-                    <p className={cn(sizes.userMsg, 'whitespace-pre-wrap')}>Your message looks like this</p>
+                    <p className={cn(sizes.userMsg, 'whitespace-pre-wrap')}>{t('previewUserMessage')}</p>
                   </div>
                 </div>
               </div>
@@ -220,8 +231,8 @@ export default function AccountPage() {
 
             {/* Sidebar Default */}
             <div>
-              <h2 className="text-sm font-semibold mb-1">Sidebar Default</h2>
-              <p className="text-xs text-muted-foreground mb-4">Whether the chat sidebar starts open or closed.</p>
+              <h2 className="text-sm font-semibold mb-1">{t('sidebarDefaultTitle')}</h2>
+              <p className="text-xs text-muted-foreground mb-4">{t('sidebarDefaultHint')}</p>
               <div className="flex gap-2">
                 {(['open', 'closed'] as SidebarDefault[]).map((val) => (
                   <Button
@@ -231,7 +242,7 @@ export default function AccountPage() {
                     onClick={() => update({ sidebarDefault: val })}
                     className={prefs.sidebarDefault === val ? 'bg-brand hover:bg-brand-hover' : ''}
                   >
-                    {val.charAt(0).toUpperCase() + val.slice(1)}
+                    {val === 'open' ? t('sidebarOpen') : t('sidebarClosed')}
                   </Button>
                 ))}
               </div>

@@ -1,0 +1,25 @@
+/**
+ * fr-CA — Canadian French (docs/I18N.md: OQLF-friendly vocabulary, « » quotes,
+ * a non-breaking space before : ; ? ! and inside « », typographic apostrophes).
+ * Typed against the en-CA source: a missing or extra key is a type error.
+ */
+import type { CatalogTranslation } from '../../translate';
+import common from './common';
+import auth from './auth';
+import dates from './dates';
+import account from './account';
+import composer from './composer';
+import chat from './chat';
+import nav from './nav';
+import home from './home';
+
+export const frCA: CatalogTranslation = {
+  common,
+  auth,
+  dates,
+  account,
+  composer,
+  chat,
+  nav,
+  home,
+};

@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
+import { useT } from '@/lib/i18n/client';
 import {
   codingApi, CodingProject, CodingSession, CodingMessage, MessagePart, PermissionMode,
   CodingPlan, PlanStep, TodoStatus, PREVIEW_CROSS_ORIGIN, ChatImage, modelSupportsVision,
@@ -1167,6 +1168,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // Voice input (0c256c3a): shared hook (same as plain chat) — send/steer paths
   // call voice.discardRecording() so a committed draft is never re-injected.
   const voice = useVoiceComposer({ composerRef, speech: { chatId, ghost: !!plain?.ghost, ghostAllowed: ghostSpeech.asrSelfHosted } });
+  // SEC-8 i18n: the composer's words (placeholder, attach, mic, send titles).
+  const tComposer = useT('composer');
   // CHAT-13: audio attachments offer "Transcribe" (speaker-labelled where the
   // seat supports it) to signed-in viewers; the request names this chat so the
   // server enforces its ghost posture. Guests never get the action.
@@ -5501,8 +5504,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 className={voice.isRecording
                   ? cn(COMPOSER_TOOL_BTN, 'text-destructive bg-destructive/10 dark:bg-destructive/15 animate-pulse')
                   : voice.ghostBlocked ? cn(COMPOSER_TOOL_BTN, 'cursor-not-allowed opacity-40') : COMPOSER_TOOL_BTN}
-                title={voice.ghostBlocked ? GHOST_MIC_TOOLTIP : voice.isTranscribing ? 'Transcribing…' : voice.isRecording ? 'Stop recording' : 'Voice input'}
-                aria-label={voice.isTranscribing ? 'Transcribing' : voice.isRecording ? 'Stop recording' : 'Voice input'}>
+                title={voice.ghostBlocked ? GHOST_MIC_TOOLTIP : voice.isTranscribing ? tComposer('transcribingEllipsis') : voice.isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}
+                aria-label={voice.isTranscribing ? tComposer('transcribing') : voice.isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}>
                 {voice.isTranscribing ? <Loader2 className="size-4 animate-spin" /> : voice.isRecording ? <MicOff className="size-[17px]" strokeWidth={1.75} /> : <Mic className="size-[17px]" strokeWidth={1.75} />}
               </button>
             </>)}
@@ -5511,8 +5514,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             // Ticket b54efe5d: "send now" is no longer a mode on this circle —
             // interrupting has its own small button (onInterrupt above).
             submitTitle={plain ? (live.running
-              ? (chatId ? 'Queue message' : (plain.guest ? 'Queue message' : 'Wait for this answer…'))
-              : 'Send message') : undefined}
+              ? (chatId ? tComposer('queueMessage') : (plain.guest ? tComposer('queueMessage') : tComposer('waitForAnswer')))
+              : tComposer('sendMessage')) : undefined}
             submitPending={steering}
             isStreaming={composerRun.streaming}
             onStop={composerRun.streaming ? () => void stopRun() : undefined}
@@ -5524,10 +5527,10 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             // "a ton of waiting for the worktree": running / attaching / error /
             // provisioning) renders in footerNote below the pill, one place, one
             // voice. Voice and drag keep their momentary cues.
-            placeholder={voice.isRecording ? '🎤 Listening… speak now'
-              : dragOver ? (plain ? '📎 Drop files here…' : '📎 Drop files to attach — images, text/code, or PDF/DOCX/XLSX…')
-              : plain ? (messages.length === 0 && !live.running ? 'How can I help today?' : 'Reply to Digby…')
-              : 'Describe what to build or fix…'}
+            placeholder={voice.isRecording ? tComposer('placeholderListening')
+              : dragOver ? (plain ? tComposer('placeholderDropFiles') : tComposer('placeholderDropFilesCoding'))
+              : plain ? (messages.length === 0 && !live.running ? tComposer('placeholderHome') : tComposer('placeholderReply'))
+              : tComposer('placeholderCoding')}
             dragOver={dragOver}
             dragHandlers={{
               onDragOver: e => { e.preventDefault(); setDragOver(true); },
@@ -5584,8 +5587,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               <button type="button"
                 onClick={() => fileInputRef.current?.click()}
                 className={COMPOSER_ATTACH_BTN}
-                title={plain ? 'Add files' : 'Add files — images, text/code files, or PDF/DOCX/XLSX documents'}
-                aria-label="Attach files">
+                title={plain ? tComposer('addFiles') : tComposer('addFilesCoding')}
+                aria-label={tComposer('attachFiles')}>
                 <Plus className="size-[17px]" strokeWidth={1.75} />
               </button>
               {/* Ghost mode (2026-10-22) — the ONE ghost toggle beside the

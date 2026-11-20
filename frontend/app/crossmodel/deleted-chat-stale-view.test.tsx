@@ -30,6 +30,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const readSrc = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
@@ -103,7 +104,9 @@ describe('Deleted-chat view clearing — page.tsx (owner 2026-10-27)', () => {
     const i = PAGE.indexOf('crossModelApi.getChat(urlChatId, { messageLimit: 1 })');
     const body = PAGE.slice(i, i + 1600);
     expect(body).toContain("e?.response?.status === 404");
-    expect(body).toContain('That chat no longer exists');
+    // SEC-8: the toast copy lives in the nav catalog (same English text).
+    expect(body).toContain("tNav('chatNoLongerExists')");
+    expect(enCA.nav.chatNoLongerExists).toContain('That chat no longer exists');
   });
 });
 

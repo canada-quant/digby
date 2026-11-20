@@ -23,6 +23,7 @@ import {
   createVoiceSessionState,
   startSpeechSession,
 } from './use-voice-composer';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 describe('isDigbyDesktopShell (ticket 00504a77)', () => {
   afterEach(() => {
@@ -425,8 +426,10 @@ describe('desktop-shell dictation bridge (one composer UI for chats and coding)'
       expect(src).not.toContain('isDesktopShell');
       expect(src).not.toContain('isDigbyDesktopShell');
     }
-    expect(page).toContain("aria-label={isTranscribing ? 'Transcribing' : isRecording ? 'Stop recording' : 'Voice input'}");
-    expect(csv).toContain("aria-label={voice.isTranscribing ? 'Transcribing' : voice.isRecording ? 'Stop recording' : 'Voice input'}");
+    // SEC-8: the home composer's labels are composer-catalog keys (same English text).
+    expect(page).toContain("aria-label={isTranscribing ? tComposer('transcribing') : isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}");
+    expect([enCA.composer.transcribing, enCA.composer.stopRecording, enCA.composer.voiceInput]).toEqual(['Transcribing', 'Stop recording', 'Voice input']);
+    expect(csv).toContain("aria-label={voice.isTranscribing ? tComposer('transcribing') : voice.isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}");
   });
 
   it('the hook mirrors the native recorder state from the digby:voice window event', () => {

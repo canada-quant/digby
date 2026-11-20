@@ -40,6 +40,7 @@ import { routeSend, classifySteerFailure } from '@/lib/composer-guard';
 import { workspaceSectionIds } from '@/lib/workspace-sections';
 import type { CodingMessage, MessagePart, PlainMessageMeta } from '@/lib/api/coding';
 import type { ChatFileMeta } from '@/lib/api/crossmodel';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 // ── Source-level pin inputs (read once at collection) ──────────────────────
 const readSrc = (rel: string): string =>
@@ -696,9 +697,12 @@ describe('C1 smoke [2cb3018d] composer status truth lives BELOW the pill (design
     const ph = region(VIEW, 'placeholder={voice.isRecording', 'dragOver={dragOver}');
     // Frontier redesign (2026-10-06): the plain invitation is the design's
     // "How can I help today?" on an empty chat, "Reply to Digby…" after.
-    expect(ph).toContain('How can I help today?');
-    expect(ph).toContain('Reply to Digby…');
-    expect(ph).toContain('Describe what to build or fix…');
+    // SEC-8: the invitations are composer-catalog keys (same English text in en-CA).
+    expect(ph).toContain("tComposer('placeholderHome')");
+    expect(ph).toContain("tComposer('placeholderReply')");
+    expect(ph).toContain("tComposer('placeholderCoding')");
+    expect([enCA.composer.placeholderHome, enCA.composer.placeholderReply, enCA.composer.placeholderCoding])
+      .toEqual(['How can I help today?', 'Reply to Digby…', 'Describe what to build or fix…']);
     expect(ph).not.toContain('Digby is replying');
     expect(ph).not.toContain('Steer the run');
     expect(ph).not.toContain('Setting up the workspace');

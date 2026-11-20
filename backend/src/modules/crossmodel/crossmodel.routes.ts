@@ -164,13 +164,13 @@ router.delete('/fleet-notice', rejectChild, async (req: Request, res: Response, 
  * @swagger
  * /api/crossmodel/preferences:
  *   get:
- *     summary: Get user's model set preference (frontier vs open_source)
+ *     summary: Get user's preferences (model set, coding settings, UI locale)
  *     tags: [CrossModel]
  *     security:
  *       - bearerAuth: []
  *     responses:
  *       200:
- *         description: Current model set preference
+ *         description: Current preferences. `locale` is the saved UI language ('' when never chosen).
  */
 router.get('/preferences', controller.getPreferences);
 
@@ -178,7 +178,7 @@ router.get('/preferences', controller.getPreferences);
  * @swagger
  * /api/crossmodel/preferences:
  *   put:
- *     summary: Update user's model set preference
+ *     summary: Update user's preferences (any subset of the fields)
  *     tags: [CrossModel]
  *     security:
  *       - bearerAuth: []
@@ -188,14 +188,19 @@ router.get('/preferences', controller.getPreferences);
  *         application/json:
  *           schema:
  *             type: object
- *             required: [modelSet]
  *             properties:
  *               modelSet:
  *                 type: string
  *                 enum: [frontier, open_source]
+ *               locale:
+ *                 type: string
+ *                 enum: [en-CA, fr-CA]
+ *                 description: The UI language (SEC-8). Also sets the chat agent's reply language.
  *     responses:
  *       200:
  *         description: Preference updated
+ *       400:
+ *         description: A field has an unsupported value (e.g. a locale other than en-CA / fr-CA)
  */
 router.put('/preferences', controller.updatePreferences);
 

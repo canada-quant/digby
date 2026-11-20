@@ -11,6 +11,7 @@ import {
   CommandItem,
 } from '@/components/ui/command';
 import { crossModelApi, type ChatSearchResult } from '@/lib/api/crossmodel';
+import { useT } from '@/lib/i18n/client';
 
 interface DeepSearchDialogProps {
   open: boolean;
@@ -45,6 +46,7 @@ function highlight(text: string, q: string): React.ReactNode {
  * message hits). Selecting a result hands its chatId back to the page to open.
  */
 export default function DeepSearchDialog({ open, onOpenChange, onSelect }: DeepSearchDialogProps) {
+  const t = useT('nav');
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<ChatSearchResult[]>([]);
   const [loading, setLoading] = useState(false);
@@ -93,9 +95,9 @@ export default function DeepSearchDialog({ open, onOpenChange, onSelect }: DeepS
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent showCloseIcon={false} className="overflow-hidden p-0 sm:max-w-xl">
         {/* Radix a11y: the dialog needs an accessible name + description. */}
-        <DialogTitle className="sr-only">Search chats</DialogTitle>
+        <DialogTitle className="sr-only">{t('searchChats')}</DialogTitle>
         <DialogDescription className="sr-only">
-          Search across all your chats and messages.
+          {t('searchChatsHint')}
         </DialogDescription>
         {/* shouldFilter=false: results are ranked/filtered on the server; cmdk
             must render exactly what we give it (and keep arrow-key nav). */}
@@ -103,25 +105,25 @@ export default function DeepSearchDialog({ open, onOpenChange, onSelect }: DeepS
           <CommandInput
             value={query}
             onValueChange={setQuery}
-            placeholder="Search all chats and messages…"
+            placeholder={t('searchPlaceholder')}
             autoFocus
           />
           <CommandList className="max-h-[60vh]">
             {trimmed.length < 2 ? (
               <div className="py-8 text-center text-sm text-muted-foreground">
-                Type at least 2 characters to search your chats.
+                {t('searchMinChars')}
               </div>
             ) : loading ? (
               <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
                 <Loader2 className="size-4 animate-spin" />
-                Searching…
+                {t('searching')}
               </div>
             ) : results.length === 0 ? (
               <div className="py-8 text-center text-sm text-muted-foreground">
-                No chats or messages match &ldquo;{trimmed}&rdquo;.
+                {t('searchNoMatch', { query: trimmed })}
               </div>
             ) : (
-              <CommandGroup heading={`${results.length} result${results.length === 1 ? '' : 's'}`}>
+              <CommandGroup heading={t('searchResults', { count: results.length })}>
                 {results.map((r, i) => (
                   <CommandItem
                     key={`${r.chatId}:${r.messageRole ?? 'title'}:${r.matchedAt}:${i}`}
@@ -140,11 +142,11 @@ export default function DeepSearchDialog({ open, onOpenChange, onSelect }: DeepS
                       </span>
                       <span className="line-clamp-2 text-xs text-muted-foreground">
                         {r.messageRole === null ? (
-                          'Chat title match'
+                          t('titleMatch')
                         ) : (
                           <>
                             <span className="font-medium">
-                              {r.messageRole === 'user' ? 'You: ' : 'Digby: '}
+                              {r.messageRole === 'user' ? t('youPrefix') : t('digbyPrefix')}
                             </span>
                             {highlight(r.snippet, trimmed)}
                           </>

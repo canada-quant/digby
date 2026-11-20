@@ -28,6 +28,7 @@ import { toast } from 'sonner';
 import { crossModelApi, projectsApi, CrossModelChat, Project } from '@/lib/api/crossmodel';
 import { Empty, EmptyHeader, EmptyDescription } from '@/components/ui/empty';
 import { LoadErrorState } from '@/components/ui/load-error-state';
+import { useT } from '@/lib/i18n/client';
 
 interface ArchivedSectionProps {
   /** Bumps after every archive action in the parent — an OPEN section refetches. */
@@ -39,6 +40,7 @@ interface ArchivedSectionProps {
 }
 
 export function ArchivedSection({ refreshToken, onRestoredChat, onRestoredProject }: ArchivedSectionProps) {
+  const t = useT('nav');
   const [collapsed, setCollapsed] = useState(true);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
@@ -81,9 +83,9 @@ export function ArchivedSection({ refreshToken, onRestoredChat, onRestoredProjec
       await crossModelApi.restoreChat(chatId);
       setChats(prev => prev.filter(c => c.id !== chatId));
       onRestoredChat();
-      toast.success('Chat restored');
+      toast.success(t('chatRestored'));
     } catch {
-      toast.error('Failed to restore chat');
+      toast.error(t('restoreChatFailed'));
     } finally {
       setRestoringId(null);
     }
@@ -95,9 +97,9 @@ export function ArchivedSection({ refreshToken, onRestoredChat, onRestoredProjec
       await projectsApi.restore(projectId);
       setFolders(prev => prev.filter(p => p.id !== projectId));
       onRestoredProject();
-      toast.success('Folder restored');
+      toast.success(t('folderRestored'));
     } catch {
-      toast.error('Failed to restore folder');
+      toast.error(t('restoreFolderFailed'));
     } finally {
       setRestoringId(null);
     }
@@ -116,7 +118,7 @@ export function ArchivedSection({ refreshToken, onRestoredChat, onRestoredProjec
           className="flex items-center gap-1 text-[12px] text-ink-3 hover:text-ink-2 transition-colors"
         >
           {collapsed ? <ChevronRight className="size-3 opacity-70" /> : <ChevronDown className="size-3 opacity-70" />}
-          Archived
+          {t('archived')}
         </button>
       </div>
 
@@ -126,13 +128,13 @@ export function ArchivedSection({ refreshToken, onRestoredChat, onRestoredProjec
             <div className="flex justify-center py-3"><Loader2 className="size-3.5 animate-spin text-muted-foreground" /></div>
           )}
           {!loading && loadError && (
-            <LoadErrorState className="py-2" message="Couldn't load archived items." onRetry={() => void load()} />
+            <LoadErrorState className="py-2" message={t('archivedLoadError')} onRetry={() => void load()} />
           )}
           {empty && (
             <Empty className="py-3 px-3 gap-2 border-none">
               <EmptyHeader>
                 <EmptyDescription className="text-xs">
-                  Nothing archived. Archive chats or folders to tidy the sidebar without deleting anything.
+                  {t('nothingArchived')}
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
@@ -149,12 +151,12 @@ export function ArchivedSection({ refreshToken, onRestoredChat, onRestoredProjec
                 onClick={() => void restoreFolder(folder.id)}
                 disabled={restoringId === folder.id}
                 className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 flex-shrink-0"
-                title="Restore this folder (its chats and subfolders come back with it)"
+                title={t('restoreFolderTitle')}
               >
                 {restoringId === folder.id
                   ? <Loader2 className="size-3 animate-spin" />
                   : <ArchiveRestore className="size-3" />}
-                Restore
+                {t('restore')}
               </button>
             </div>
           ))}
@@ -167,12 +169,12 @@ export function ArchivedSection({ refreshToken, onRestoredChat, onRestoredProjec
                 onClick={() => void restoreChat(chat.id)}
                 disabled={restoringId === chat.id}
                 className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 flex-shrink-0"
-                title="Restore this chat — it reappears where it was"
+                title={t('restoreChatTitle')}
               >
                 {restoringId === chat.id
                   ? <Loader2 className="size-3 animate-spin" />
                   : <ArchiveRestore className="size-3" />}
-                Restore
+                {t('restore')}
               </button>
             </div>
           ))}

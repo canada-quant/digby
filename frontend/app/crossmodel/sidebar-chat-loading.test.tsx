@@ -28,6 +28,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const readSrc = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
@@ -62,19 +63,20 @@ describe('Sidebar loading state (ticket 26edb492) — chats list', () => {
     // this row has always protected.
     const armStart = chatsSection.indexOf('!railReady ?');
     const errorArm = chatsSection.indexOf('chatListError ?');
-    const emptyArm = chatsSection.indexOf('No chats yet. Start chatting!');
+    const emptyArm = chatsSection.indexOf("tNav('noChatsYet')"); // SEC-8: en-CA "No chats yet. Start chatting!"
     expect(armStart, 'loading arm (!railReady) missing from chats section').toBeGreaterThanOrEqual(0);
     expect(errorArm, 'error arm (chatListError) missing from chats section').toBeGreaterThan(armStart);
     expect(emptyArm, 'empty arm missing from chats section').toBeGreaterThan(errorArm);
 
     // Copy + spinner idiom (matches ConnectedInstancesSection "Loading chats…").
-    expect(chatsSection).toContain('Loading chats…');
+    expect(chatsSection).toContain("{tNav('loadingChatsEllipsis')}");
+    expect(enCA.nav.loadingChatsEllipsis).toBe('Loading chats…');
     expect(chatsSection).toContain('<Loader2 className="size-3 animate-spin" />');
     // Skeleton rows fill the shape of the incoming chat rows.
     expect(chatsSection.match(/<Skeleton className="h-7/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
     // Accessible: a screen reader gets the same "still loading, not empty" signal.
     expect(chatsSection).toContain('role="status"');
-    expect(chatsSection).toContain('aria-label="Loading chats"');
+    expect(chatsSection).toContain("aria-label={tNav('loadingChats')}");
   });
 
   it('the error and empty arms never render over already-painted rows', () => {
@@ -108,14 +110,14 @@ describe('Sidebar loading state (ticket 26edb492) — folders section', () => {
     // hydrated; the skeleton owns the in-flight window.
     const loading = foldersSection.indexOf('sidebarHydrated ?');
     expect(loading, 'folders section lacks a sidebarHydrated guard').toBeGreaterThanOrEqual(0);
-    expect(foldersSection).toContain('aria-label="Loading folders"');
+    expect(foldersSection).toContain("aria-label={tNav('loadingFolders')}");
     expect(foldersSection.match(/<Skeleton className="h-6/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
     // The guard precedes the "New Folder" button (the button is gated on it).
     const newFolder = foldersSection.indexOf('New Folder');
     expect(newFolder).toBeGreaterThan(loading);
     // And the section renders skeletons ONLY while un-hydrated — the skeleton
     // branch is the else arm of the hydration ternary.
-    const skeletonIdx = foldersSection.indexOf('aria-label="Loading folders"');
+    const skeletonIdx = foldersSection.indexOf("aria-label={tNav('loadingFolders')}");
     expect(skeletonIdx).toBeGreaterThan(loading);
   });
 });

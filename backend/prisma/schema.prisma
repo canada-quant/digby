@@ -1860,6 +1860,10 @@ model UserPreferences {
   // allowlist for the dev-container SOCKS5 shim — JSON array of rule strings
   // (host/.suffix/CIDR[:port]); NULL = allow-all (v1 reachability), '[]' = deny-all.
   devContainerEgressAllow String?
+  // SEC-8 i18n: the user's UI language — "" (never chosen: the browser's cookie /
+  // Accept-Language decides) | "en-CA" | "fr-CA". Also tells the chat agent which
+  // language to answer in (chat-agent/reply-language.ts). Migration 20261121100000.
+  locale    String   @default("")
   updatedAt DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)

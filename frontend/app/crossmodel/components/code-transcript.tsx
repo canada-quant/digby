@@ -38,6 +38,7 @@ import { reasoningVisible } from '@/lib/reasoning-visibility';
 import { useMinimalView } from '@/lib/view-mode';
 import { buildMinimalItems, groupMinimalLines, type ActivityKind, type ActivityLine, type ActivityRow } from '@/lib/minimal-activity';
 import { PythonRunCard } from './python-run-card';
+import { useT } from '@/lib/i18n/client';
 
 import {
   Github, Wrench, Terminal, FileEdit, Search, Users, ChevronDown, ChevronRight,
@@ -2307,6 +2308,8 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
       reads the same reply twice. */
   autoReadToken?: number;
 }) {
+  const t = useT('chat');
+  const tCommon = useT('common');
   const [copied, setCopied] = useState(false);
   const [ttsLoading, setTtsLoading] = useState(false);
   const [speaking, setSpeaking] = useState(false);
@@ -2325,7 +2328,7 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
     navigator.clipboard.writeText(content).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1400);
-    }).catch(() => toast.error('Failed to copy'));
+    }).catch(() => toast.error(t('copyFailed')));
   };
 
   const handleThumbsUp = async () => {
@@ -2455,8 +2458,8 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
         stopAll();
         if ('code' in outcome && outcome.code === 'GHOST_SPEECH_REFUSED') { toast.error(GHOST_READ_ALOUD_TOOLTIP); return; }
         toast.error(played
-          ? 'Read aloud stopped early — the speech service dropped part of the answer.'
-          : 'Text-to-speech failed. Please try again.');
+          ? t('ttsStoppedEarly')
+          : t('ttsFailed'));
         return;
       }
       streamDone = true;
@@ -2477,7 +2480,7 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
       // error — the stop was intentional, not a failure.
       if (stopped) return;
       stopAll();
-      toast.error('Text-to-speech failed. Please try again.');
+      toast.error(t('ttsFailed'));
     } finally {
       setTtsLoading(false);
     }
@@ -2505,7 +2508,7 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
     if (fbSubmitting) return;
     // "Other" carries no meaning on its own — require a description.
     if (fbReason === 'other' && !fbComment.trim()) {
-      toast.error('Please describe the issue so we can look into it');
+      toast.error(t('describeIssueToast'));
       return;
     }
     setFbSubmitting(true);
@@ -2524,11 +2527,11 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
       setFbComment('');
       toast.success(
         result.featureRequestId
-          ? 'Feedback submitted! Track it in Account → Feedback 🙏'
-          : 'Thanks for the feedback! 🙏'
+          ? t('feedbackTracked')
+          : t('feedbackThanks')
       );
     } catch {
-      toast.error('Failed to submit feedback');
+      toast.error(t('feedbackFailed'));
     } finally {
       setFbSubmitting(false);
     }
@@ -2556,25 +2559,25 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
         <button
           onClick={handleCopy}
           className={iconBtn}
-          aria-label={copied ? 'Copied' : 'Copy'}
-          title={copied ? 'Copied!' : 'Copy response'}
+          aria-label={copied ? t('copied') : t('copy')}
+          title={copied ? t('copiedBang') : t('copyResponse')}
         >
           {copied
-            ? <><Check className={ICON} strokeWidth={1.75} /><span className="sr-only">Copied</span></>
-            : <><Copy className={ICON} strokeWidth={1.75} /><span className="sr-only">Copy</span></>
+            ? <><Check className={ICON} strokeWidth={1.75} /><span className="sr-only">{t('copied')}</span></>
+            : <><Copy className={ICON} strokeWidth={1.75} /><span className="sr-only">{t('copy')}</span></>
           }
         </button>
         {!isKid && !!chatId && (
         <button
           onClick={() => void handleThumbsUp()}
           className={cn(iconBtn, thumbsUp && 'text-ink')}
-          aria-label={thumbsUp ? 'Thanks for the feedback' : 'Good response'}
+          aria-label={thumbsUp ? t('thanksForFeedback') : t('goodResponse')}
           aria-pressed={thumbsUp}
-          title={thumbsUp ? 'Thanks!' : 'Good response'}
+          title={thumbsUp ? t('thanks') : t('goodResponse')}
           disabled={fbSubmitted}
         >
           <ThumbsUp className={ICON} strokeWidth={1.75} fill={thumbsUp ? 'currentColor' : 'none'} />
-          <span className="sr-only">Good response</span>
+          <span className="sr-only">{t('goodResponse')}</span>
         </button>
         )}
         {!isKid && !!chatId && (
@@ -2593,65 +2596,65 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
               ? 'bg-hover text-ink'
               : ''
           )}
-          aria-label={fbSubmitted ? 'Feedback sent' : 'Report issue'}
-          title={fbSubmitted ? 'Feedback submitted ✓' : 'Bad response — report an issue'}
+          aria-label={fbSubmitted ? t('feedbackSent') : t('reportIssue')}
+          title={fbSubmitted ? t('feedbackSubmittedCheck') : t('badResponseTitle')}
         >
           {fbSubmitted
-            ? <><ThumbsDown className={ICON} strokeWidth={1.75} fill="currentColor" /><span className="sr-only">Feedback sent</span></>
-            : <><ThumbsDown className={ICON} strokeWidth={1.75} /><span className="sr-only">Report issue</span></>
+            ? <><ThumbsDown className={ICON} strokeWidth={1.75} fill="currentColor" /><span className="sr-only">{t('feedbackSent')}</span></>
+            : <><ThumbsDown className={ICON} strokeWidth={1.75} /><span className="sr-only">{t('reportIssue')}</span></>
           }
         </button>
         )}
         <button
           onClick={() => void handleReadAloudProgressive()}
           className={cn(iconBtn, speaking && 'text-ink', readAloudBlocked && 'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-ink-3')}
-          aria-label={speaking ? 'Stop reading' : 'Read aloud'}
+          aria-label={speaking ? t('stopReading') : t('readAloud')}
           // Ghost mode: aria-disabled + the handler's guard, NOT `disabled` — a
           // disabled button swallows its tooltip, the only place the reason lives.
           aria-disabled={readAloudBlocked || undefined}
           data-ghost-blocked={readAloudBlocked ? 'true' : undefined}
-          title={readAloudBlocked ? GHOST_READ_ALOUD_TOOLTIP : speaking ? 'Stop reading' : 'Read aloud'}
+          title={readAloudBlocked ? GHOST_READ_ALOUD_TOOLTIP : speaking ? t('stopReading') : t('readAloud')}
         >
           {ttsLoading
-            ? <><Loader2 className={cn(ICON, 'animate-spin')} /><span className="sr-only">Read aloud</span></>
+            ? <><Loader2 className={cn(ICON, 'animate-spin')} /><span className="sr-only">{t('readAloud')}</span></>
             : speaking
-            ? <><VolumeX className={ICON} strokeWidth={1.75} /><span className="sr-only">Stop</span></>
-            : <><Volume2 className={ICON} strokeWidth={1.75} /><span className="sr-only">Read aloud</span></>
+            ? <><VolumeX className={ICON} strokeWidth={1.75} /><span className="sr-only">{t('stop')}</span></>
+            : <><Volume2 className={ICON} strokeWidth={1.75} /><span className="sr-only">{t('readAloud')}</span></>
           }
         </button>
         {onRegenerate && (
           <button
             onClick={onRegenerate}
             className={iconBtn}
-            aria-label="Regenerate"
-            title="Regenerate — replace this reply with a new one"
+            aria-label={t('regenerate')}
+            title={t('regenerateTitle')}
             data-msg-action="regenerate"
           >
             <RefreshCw className={ICON} strokeWidth={1.75} />
-            <span className="sr-only">Regenerate</span>
+            <span className="sr-only">{t('regenerate')}</span>
           </button>
         )}
         {onRetry && (
           <button
             onClick={onRetry}
             className={iconBtn}
-            aria-label="Retry"
-            title="Ask again"
+            aria-label={t('retry')}
+            title={t('askAgain')}
           >
             <RotateCcw className={ICON} strokeWidth={1.75} />
-            <span className="sr-only">Retry</span>
+            <span className="sr-only">{t('retry')}</span>
           </button>
         )}
         {onBranch && (
           <button
             onClick={onBranch}
             className={iconBtn}
-            aria-label="Branch from here"
-            title="Branch from here — continue in a new chat"
+            aria-label={t('branchFromHere')}
+            title={t('branchTitle')}
             data-msg-action="branch"
           >
             <GitBranch className={ICON} strokeWidth={1.75} />
-            <span className="sr-only">Branch from here</span>
+            <span className="sr-only">{t('branchFromHere')}</span>
           </button>
         )}
         {trailing && (
@@ -2664,7 +2667,7 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
       </div>
       {!isKid && !!chatId && fbOpen && !fbSubmitted && (
         <div className="dg-pop mt-2 mb-3 rounded-[14px] border border-line bg-bg-2 px-3.5 pt-3 pb-3.5 font-sans">
-          <p className="text-[11px] font-medium text-foreground/80 mb-2">What was the issue? (optional)</p>
+          <p className="text-[11px] font-medium text-foreground/80 mb-2">{t('feedbackQuestion')}</p>
           <div className="flex flex-wrap gap-1.5 mb-2">
             {(['wrong', 'incomplete', 'slow', 'formatting', 'harmful', 'other'] as const).map(r => (
               <button
@@ -2677,13 +2680,13 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
                     : 'border-border/70 text-foreground/80 hover:bg-muted hover:border-foreground/20'
                 )}
               >
-                {r === 'wrong' ? 'Wrong answer' : r === 'incomplete' ? 'Incomplete' : r === 'slow' ? 'Too slow' : r === 'formatting' ? 'Formatting' : r === 'harmful' ? 'Harmful' : 'Other'}
+                {r === 'wrong' ? t('reasonWrong') : r === 'incomplete' ? t('reasonIncomplete') : r === 'slow' ? t('reasonSlow') : r === 'formatting' ? t('reasonFormatting') : r === 'harmful' ? t('reasonHarmful') : t('reasonOther')}
               </button>
             ))}
           </div>
           <input
             type="text"
-            placeholder={fbReason === 'other' ? 'Please describe the issue…' : 'Add a comment (optional)…'}
+            placeholder={fbReason === 'other' ? t('describeIssuePlaceholder') : t('commentPlaceholder')}
             value={fbComment}
             onChange={e => setFbComment(e.target.value)}
             className="w-full text-xs rounded-md border border-border bg-background px-3 py-1.5 mb-2 outline-none focus:ring-1 focus:ring-ring"
@@ -2693,16 +2696,16 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
             <button
               onClick={() => void handleFeedbackSubmit()}
               disabled={fbSubmitting || (fbReason === 'other' && !fbComment.trim())}
-              title={fbReason === 'other' && !fbComment.trim() ? 'Please describe the issue first' : undefined}
+              title={fbReason === 'other' && !fbComment.trim() ? t('describeIssueFirst') : undefined}
               className="text-[11px] px-3 py-1.5 rounded-md bg-foreground text-background hover:bg-foreground/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {fbSubmitting ? 'Sending…' : 'Send feedback'}
+              {fbSubmitting ? t('sending') : t('sendFeedback')}
             </button>
             <button
               onClick={() => { setFbOpen(false); setFbReason(''); setFbComment(''); }}
               className="text-[11px] px-3 py-1.5 rounded-md border text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
             >
-              Cancel
+              {tCommon('cancel')}
             </button>
           </div>
         </div>
@@ -2722,12 +2725,13 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
  * 2026-09-15 icon-row idiom).
  */
 export function UserMessageCopyButton({ content }: { content: string }) {
+  const t = useT('chat');
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
     navigator.clipboard.writeText(content).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    }).catch(() => toast.error('Failed to copy'));
+    }).catch(() => toast.error(t('copyFailed')));
   };
   return (
     <button
@@ -2738,12 +2742,12 @@ export function UserMessageCopyButton({ content }: { content: string }) {
           ? 'opacity-100'
           : 'md:opacity-0 md:group-hover/msg:opacity-100 md:focus-within:opacity-100',
       )}
-      aria-label={copied ? 'Copied' : 'Copy'}
-      title={copied ? 'Copied!' : 'Copy message'}
+      aria-label={copied ? t('copied') : t('copy')}
+      title={copied ? t('copiedBang') : t('copyMessage')}
     >
       {copied
-        ? <><CopyCheck className="size-3.5 text-success-accent" /><span className="sr-only">Copied</span></>
-        : <><Copy className="size-3.5" /><span className="sr-only">Copy</span></>
+        ? <><CopyCheck className="size-3.5 text-success-accent" /><span className="sr-only">{t('copied')}</span></>
+        : <><Copy className="size-3.5" /><span className="sr-only">{t('copy')}</span></>
       }
     </button>
   );
@@ -2759,6 +2763,7 @@ export function UserMessageCopyButton({ content }: { content: string }) {
  * audit 2026-09-15 idiom). Renders nothing when neither action is offered.
  */
 export function UserMessageActions({ onEdit, onBranch }: { onEdit?: () => void; onBranch?: () => void }) {
+  const t = useT('chat');
   if (!onEdit && !onBranch) return null;
   const btn = 'inline-flex size-6 items-center justify-center rounded-md transition text-muted-foreground/70 hover:text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
   return (
@@ -2767,13 +2772,13 @@ export function UserMessageActions({ onEdit, onBranch }: { onEdit?: () => void; 
       className="absolute right-full bottom-0 mr-1 flex items-center gap-0.5 transition-opacity md:opacity-0 md:group-hover/msg:opacity-100 md:focus-within:opacity-100"
     >
       {onBranch && (
-        <button onClick={onBranch} className={btn} aria-label="Branch from here" title="Branch from here — continue in a new chat" data-msg-action="branch">
-          <GitBranch className="size-3.5" /><span className="sr-only">Branch from here</span>
+        <button onClick={onBranch} className={btn} aria-label={t('branchFromHere')} title={t('branchTitle')} data-msg-action="branch">
+          <GitBranch className="size-3.5" /><span className="sr-only">{t('branchFromHere')}</span>
         </button>
       )}
       {onEdit && (
-        <button onClick={onEdit} className={btn} aria-label="Edit message" title="Edit and resend" data-msg-action="edit">
-          <Pencil className="size-3.5" /><span className="sr-only">Edit message</span>
+        <button onClick={onEdit} className={btn} aria-label={t('editMessage')} title={t('editAndResend')} data-msg-action="edit">
+          <Pencil className="size-3.5" /><span className="sr-only">{t('editMessage')}</span>
         </button>
       )}
     </div>
@@ -2793,6 +2798,8 @@ export function UserMessageEditor({ initialContent, onSubmit, onCancel, busy }: 
   onCancel: () => void;
   busy?: boolean;
 }) {
+  const t = useT('chat');
+  const tCommon = useT('common');
   const [text, setText] = useState(initialContent);
   const canSubmit = !busy && !!text.trim();
   const submit = () => { if (canSubmit) onSubmit(text.trim()); };
@@ -2807,18 +2814,18 @@ export function UserMessageEditor({ initialContent, onSubmit, onCancel, busy }: 
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); }
         }}
         rows={Math.min(10, Math.max(2, text.split('\n').length))}
-        aria-label="Edit your message"
+        aria-label={t('editYourMessage')}
         className="w-full resize-y bg-transparent text-sm text-ink outline-none [overflow-wrap:anywhere]"
       />
       <div className="mt-1.5 flex items-center justify-end gap-2">
-        <span className="mr-auto text-[11px] text-ink-3">Replies after this message will be replaced.</span>
+        <span className="mr-auto text-[11px] text-ink-3">{t('editReplacesReplies')}</span>
         <button
           type="button"
           onClick={onCancel}
           className="text-[12px] px-3 py-1 rounded-full border border-border/70 text-foreground/80 hover:bg-muted"
           data-editor-action="cancel"
         >
-          Cancel
+          {tCommon('cancel')}
         </button>
         <button
           type="button"
@@ -2827,7 +2834,7 @@ export function UserMessageEditor({ initialContent, onSubmit, onCancel, busy }: 
           className="text-[12px] px-3 py-1 rounded-full bg-foreground text-background disabled:opacity-50"
           data-editor-action="submit"
         >
-          {busy ? 'Sending…' : 'Send'}
+          {busy ? t('sending') : t('send')}
         </button>
       </div>
     </div>

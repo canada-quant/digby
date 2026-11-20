@@ -23,6 +23,7 @@ const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), message:
 vi.mock('sonner', () => ({ toast: mockToast }));
 
 import { SkillsTab, validateSkillDraft } from './SkillsTab';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const S = (name: string, description: string) => ({
   id: `00000000-0000-4000-8000-${name.padStart(12, '0').slice(-12)}`, name, description, createdAt: '', updatedAt: '',
@@ -239,7 +240,9 @@ describe('validateSkillDraft + placement', () => {
 
   it('is an Account tab (deep-linkable as ?tab=skills) rendering SkillsTab', () => {
     const PAGE = readFileSync(join(__dirname, 'page.tsx'), 'utf8');
-    expect(PAGE).toContain("{ id: 'skills',       label: 'Skills',        icon: Puzzle            }");
+    // SEC-8: tab names are catalog keys (same English text).
+    expect(PAGE).toContain("{ id: 'skills',       label: 'tabSkills',       icon: Puzzle            }");
+    expect(enCA.account.tabSkills).toBe('Skills');
     expect(PAGE).toContain("{activeTab === 'skills'       && <SkillsTab />}");
   });
 });

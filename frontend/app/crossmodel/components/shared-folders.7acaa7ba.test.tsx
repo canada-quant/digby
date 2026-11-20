@@ -21,6 +21,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const PAGE = readFileSync(
   fileURLToPath(new URL('../page.tsx', import.meta.url)),
@@ -84,7 +85,9 @@ describe('7acaa7ba — shared folders join the sidebar TREE', () => {
 
   it('shared folder rows carry the shared badge with owner/role tooltip', () => {
     expect(PAGE).toContain('{node.isSharedFolder && (');
-    expect(PAGE).toContain("title={`Shared by ${(node as any).ownerName ?? 'the project owner'}");
+    // SEC-8: the tooltip is a nav-catalog message (same English text in en-CA).
+    expect(PAGE).toContain("title={tNav('sharedFolderTitle', { owner: (node as any).ownerName ?? tNav('theProjectOwner')");
+    expect(enCA.nav.sharedFolderTitle).toBe('Shared by {owner} — you have {role} access');
   });
 
   it('viewer members do not get the "New chat" affordance in a shared folder (createProjectChat 403s for viewers)', () => {

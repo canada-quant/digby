@@ -20,15 +20,18 @@ import { PanelLeft, Settings } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { BrandLogo } from '@/components/ui/custom/BrandLogo';
 import { useBranding } from '@/app/branding/BrandingProvider';
+import { useT } from '@/lib/i18n/client';
 
 /** Coarse pointers (phones) get a 44px hit target without changing the look. */
 const COARSE_HIT = '[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11';
 
-export function RailBrandRow({ onCollapse, collapseLabel = 'Close sidebar' }: {
+export function RailBrandRow({ onCollapse, collapseLabel: collapseLabelProp }: {
   onCollapse: () => void;
   collapseLabel?: string;
 }) {
   const branding = useBranding();
+  const t = useT('nav');
+  const collapseLabel = collapseLabelProp ?? t('closeSidebar');
   return (
     <div className="flex h-14 flex-shrink-0 items-center gap-[9px] pl-4 pr-2.5">
       <BrandLogo compact size={22} alt="" priority className="size-[22px] object-contain" />
@@ -156,6 +159,7 @@ export const RailFooter = forwardRef<HTMLButtonElement, {
   { name, email, onOpenSettings, trailing, className, ...rest },
   ref,
 ) {
+  const t = useT('nav');
   const initial = (name || email || '?').trim().charAt(0).toUpperCase() || '?';
   return (
     <div className="flex-shrink-0 border-t border-line p-2">
@@ -179,8 +183,8 @@ export const RailFooter = forwardRef<HTMLButtonElement, {
           <button
             type="button"
             onClick={onOpenSettings}
-            title="Settings"
-            aria-label="Settings"
+            title={t('settings')}
+            aria-label={t('settings')}
             className={cn('mr-1.5 flex size-8 flex-shrink-0 items-center justify-center rounded-lg text-ink-3 transition-colors duration-150 hover:text-ink', COARSE_HIT)}
           >
             <Settings className="size-4" strokeWidth={1.75} />

@@ -10,6 +10,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const src = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 const PAGE = src('./page.tsx');
@@ -17,17 +18,20 @@ const PAGE = src('./page.tsx');
 describe('home Today card never vanishes while the calendar is connected', () => {
   it('renders an empty-day line when connected with no events', () => {
     expect(PAGE).toContain('{calendarConnected && !calendarLoading && calendarEvents.length === 0 && (');
-    expect(PAGE).toContain('Nothing on your calendar today.');
+    expect(PAGE).toContain("{tHome('nothingToday')}"); // SEC-8: catalog key
+    expect(enCA.home.nothingToday).toBe('Nothing on your calendar today.');
   });
   it('renders the failure + Retry when the read failed', () => {
-    expect(PAGE).toContain("Couldn&apos;t load your calendar right now.");
+    expect(PAGE).toContain("{tHome('calendarLoadError')}");
+    expect(enCA.home.calendarLoadError).toBe("Couldn't load your calendar right now.");
     expect(PAGE).toContain('onClick={loadCalendar}');
     expect(PAGE).toContain('setCalendarError(data.error ?? null);');
     // the fetch failure path sets the flag instead of swallowing silently
     expect(PAGE).toContain(".catch(() => { setCalendarError('unavailable'); })");
   });
   it('a dead Google token (rotated OAuth client) reads RECONNECT with a link to Integrations, never an empty day', () => {
-    expect(PAGE).toContain('Google needs to be reconnected to read your calendar.');
+    expect(PAGE).toContain("{tHome('googleReconnect')}");
+    expect(enCA.home.googleReconnect).toBe('Google needs to be reconnected to read your calendar.');
     expect(PAGE).toContain("router.push('/account?tab=integrations')");
     // 2026-11-06: the Google half moved into buildGoogleHomeCalendar so the
     // Apple half could be merged into ONE response — the reconnect verdict is

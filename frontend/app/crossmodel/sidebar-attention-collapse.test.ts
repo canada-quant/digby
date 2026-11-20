@@ -25,6 +25,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const read = (rel: string) =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
@@ -60,7 +61,9 @@ describe('1101e72c — "Decisions needed" rail block collapsed by default', () =
     // primary-action row — a 7px --warn dot with its halo, the sentence-case
     // count, a ChevronRight that turns when expanded.
     expect(DECISIONS).toContain('icon={<WarnDot />}');
-    expect(DECISIONS).toContain("decision${pendingOwnerDecisions.length === 1 ? ' needs' : 's need'} you");
+    // SEC-8: the count sentence is a plural catalog message (Intl.PluralRules).
+    expect(DECISIONS).toContain("tNav('decisionsNeedYou', { count: pendingOwnerDecisions.length })");
+    expect(enCA.nav.decisionsNeedYou).toEqual({ one: '{count} decision needs you', other: '{count} decisions need you' });
     expect(DECISIONS).toContain("decisionsExpanded && 'rotate-90'");
     expect(DECISIONS).toContain('{decisionsExpanded && (');
     // Cards live ONLY inside the expanded state — collapsed shows zero question

@@ -30,29 +30,32 @@ import {
   type EnableFailure,
   type PushSupport,
 } from '@/lib/web-push';
+import { useT } from '@/lib/i18n/client';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
+import type { MessageKey } from '@/lib/i18n/translate';
 
-export const PUSH_PRIVACY_NOTE =
-  'A notification carries only a short title, a generic line and a link to the chat — never your messages or what Digby found. It is relayed by your browser vendor’s push service (Google, Mozilla, Apple or Microsoft).';
-export const PUSH_SOVEREIGN_NOTE =
-  'This instance runs the sovereign profile: browser notifications stay off unless you turn them on here, and each one leaves through your browser vendor’s push service with that minimal payload.';
+/** The English notes (SEC-8: the copy lives in the account catalog; the component renders the active locale's). */
+export const PUSH_PRIVACY_NOTE = enCA.account.pushPrivacyNote;
+export const PUSH_SOVEREIGN_NOTE = enCA.account.pushSovereignNote;
 
-const SUPPORT_COPY: Record<Exclude<PushSupport, 'supported'>, string> = {
-  insecure: 'Browser notifications need a secure connection. Open Digby over HTTPS (or on localhost) to turn them on.',
-  'ios-install': 'On iPhone and iPad, add Digby to your Home Screen (Share → Add to Home Screen), then turn this on from the installed app.',
-  unsupported: 'This browser does not support web notifications.',
+const SUPPORT_COPY: Record<Exclude<PushSupport, 'supported'>, MessageKey<'account'>> = {
+  insecure: 'pushInsecure',
+  'ios-install': 'pushIosInstall',
+  unsupported: 'pushUnsupported',
 };
 
-const FAILURE_COPY: Record<EnableFailure, string> = {
+const FAILURE_COPY: Record<EnableFailure, MessageKey<'account'>> = {
   ...SUPPORT_COPY,
-  denied: 'Notifications are blocked for this site. Allow them in your browser’s site settings, then try again.',
-  dismissed: 'Notifications were not allowed.',
-  unavailable: 'Browser notifications are not available on this server right now.',
-  'no-worker': 'Digby’s background worker is not running yet — reload the page and try again.',
-  'push-service': 'Your browser could not reach its push service. On an offline or air-gapped network, browser notifications are not available.',
-  server: 'Could not save this browser — try again.',
+  denied: 'pushDenied',
+  dismissed: 'pushDismissed',
+  unavailable: 'pushUnavailable',
+  'no-worker': 'pushNoWorker',
+  'push-service': 'pushServiceUnreachable',
+  server: 'pushServerFailed',
 };
 
 export function BrowserNotificationsSection() {
+  const t = useT('account');
   const [loading, setLoading] = useState(true);
   const [support, setSupport] = useState<PushSupport>('supported');
   const [config, setConfig] = useState<WebPushConfig | null>(null);
@@ -103,15 +106,15 @@ export function BrowserNotificationsSection() {
         if (res.ok) {
           setOn(true);
           setThisDeviceId(res.id);
-          toast.success('Browser notifications are on for this device.');
+          toast.success(t('notificationsOn'));
         } else {
-          toast.error(FAILURE_COPY[res.reason]);
+          toast.error(t(FAILURE_COPY[res.reason]));
         }
       } else {
         await disableBrowserPush(webPushApi);
         setOn(false);
         setThisDeviceId(null);
-        toast.success('Browser notifications are off for this device.');
+        toast.success(t('notificationsOff'));
       }
     } finally {
       setBusy(false);
@@ -123,10 +126,10 @@ export function BrowserNotificationsSection() {
     setTesting(true);
     try {
       const r = await webPushApi.sendTest();
-      if (r.sent > 0) toast.success('Test sent — check your notifications.');
-      else toast.error('Nothing was delivered. If this server cannot reach the internet, browser notifications are not available here.');
+      if (r.sent > 0) toast.success(t('notificationsTestSent'));
+      else toast.error(t('notificationsTestNothing'));
     } catch {
-      toast.error('Could not send a test — wait a few seconds and try again.');
+      toast.error(t('notificationsTestFailed'));
     } finally {
       setTesting(false);
     }
@@ -137,14 +140,14 @@ export function BrowserNotificationsSection() {
       await webPushApi.removeDevice(id);
       if (id === thisDeviceId) await toggle(false);
     } catch {
-      toast.error('Could not remove that device.');
+      toast.error(t('notificationsRemoveFailed'));
     }
     void refreshDevices();
   };
 
   const available = !!config?.available;
   const canToggle = !loading && support === 'supported' && available && permission !== 'denied';
-  const status = loading
+  const statusKey = loading
     ? null
     : support !== 'supported'
       ? SUPPORT_COPY[support]
@@ -153,6 +156,7 @@ export function BrowserNotificationsSection() {
         : permission === 'denied'
           ? FAILURE_COPY.denied
           : null;
+  const status = statusKey ? t(statusKey) : null;
 
   return (
     <section className="rounded-xl border border-line bg-card p-6" data-testid="browser-notifications">
@@ -160,16 +164,16 @@ export function BrowserNotificationsSection() {
         <div className="flex items-start gap-3">
           <Bell className="size-4 text-ink mt-0.5 flex-shrink-0" />
           <div>
-            <h3 className="text-sm font-semibold mb-0.5">Browser notifications</h3>
+            <h3 className="text-sm font-semibold mb-0.5">{t('notificationsTitle')}</h3>
             <p className="text-xs text-ink-3 leading-relaxed">
-              Get a notification on this device when Digby asks you a question, needs your approval, or finishes a run you left running.
+              {t('notificationsHint')}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {(loading || busy) && <Loader2 className="size-3.5 animate-spin text-ink-3" aria-hidden />}
           <Switch
-            aria-label="Browser notifications on this device"
+            aria-label={t('notificationsToggleAria')}
             data-testid="browser-notifications-toggle"
             checked={on}
             disabled={!canToggle || busy}
@@ -186,28 +190,28 @@ export function BrowserNotificationsSection() {
         <div className="mt-3">
           <Button variant="outline" size="sm" className="h-7 text-xs" disabled={testing} onClick={() => void sendTest()} data-testid="browser-notifications-test">
             {testing && <Loader2 className="size-3.5 animate-spin mr-1" />}
-            Send a test
+            {t('notificationsSendTest')}
           </Button>
         </div>
       )}
 
-      <p className="mt-3 text-xs text-ink-3 leading-relaxed" data-testid="browser-notifications-privacy">{PUSH_PRIVACY_NOTE}</p>
+      <p className="mt-3 text-xs text-ink-3 leading-relaxed" data-testid="browser-notifications-privacy">{t('pushPrivacyNote')}</p>
       {config?.sovereign && (
-        <p className="mt-2 text-xs text-ink-3 leading-relaxed" data-testid="browser-notifications-sovereign">{PUSH_SOVEREIGN_NOTE}</p>
+        <p className="mt-2 text-xs text-ink-3 leading-relaxed" data-testid="browser-notifications-sovereign">{t('pushSovereignNote')}</p>
       )}
 
       {devices.length > 0 && (
         <div className="mt-4">
-          <p className="text-xs font-medium text-ink-2 mb-1.5">Devices with notifications on</p>
+          <p className="text-xs font-medium text-ink-2 mb-1.5">{t('notificationsDevices')}</p>
           <ul className="space-y-1" data-testid="browser-notifications-devices">
             {devices.map((d) => (
               <li key={d.id} className="flex items-center justify-between gap-2 text-xs">
                 <span className="text-ink-2">
                   {describeUserAgent(d.userAgent)}
-                  {d.id === thisDeviceId && <span className="text-ink-3"> · this browser</span>}
+                  {d.id === thisDeviceId && <span className="text-ink-3">{t('notificationsThisBrowser')}</span>}
                 </span>
                 <Button variant="ghost" size="sm" className="h-6 text-xs" onClick={() => void removeDevice(d.id)}>
-                  Remove
+                  {t('notificationsRemove')}
                 </Button>
               </li>
             ))}

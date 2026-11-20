@@ -28,6 +28,7 @@ import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { legalOperator } from '@/lib/site/legal';
 import { resolveContactEmail } from '@/lib/branding';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const LOGIN_PAGE = fileURLToPath(new URL('./page.tsx', import.meta.url));
 const FRONTEND_ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -36,6 +37,10 @@ const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const read = (abs: string): string => readFileSync(abs, 'utf8');
 
 const page = read(LOGIN_PAGE);
+// SEC-8 i18n: the page's visible copy moved into the auth catalog — `copy` is
+// the page source plus its en-CA strings, so the claims below stay pinned to
+// exactly the same English text.
+const copy = `${page}\n${Object.values(enCA.auth).join('\n')}`;
 
 /** The seven marketing cards (titles pin the card set without pinning layout). */
 const CARD_TITLES = [
@@ -58,7 +63,8 @@ describe('Login marketing surface (ticket ad9ef768)', () => {
     expect(read(fileURLToPath(new URL('../../lib/branding/index.ts', import.meta.url)))).toContain(
       "tagline: 'Ask once. Get the best of every AI.'"
     );
-    expect(page).toContain(
+    expect(page).toContain("{t('panelPitch')}");
+    expect(copy).toContain(
       'One question, every frontier model, one blended answer — with long-running coding sessions that ship real PRs.'
     );
   });
@@ -66,7 +72,7 @@ describe('Login marketing surface (ticket ad9ef768)', () => {
   it('declares all seven feature cards (the 4 originals + coding sessions, fleet, integrations)', () => {
     expect(page).toContain('const LOGIN_FEATURES');
     for (const title of CARD_TITLES) {
-      expect(page, `feature card missing: ${title}`).toContain(title);
+      expect(copy, `feature card missing: ${title}`).toContain(title);
     }
   });
 
@@ -90,11 +96,11 @@ describe('Login marketing surface (ticket ad9ef768)', () => {
     // make about their own instance. The strip now says only what is true of
     // ANY instance — keep it that way: a claim here must be checkable by
     // reading this repository.
-    expect(page).toContain('Self-hostable — AGPL-3.0');
-    expect(page).toContain('Frontier &amp; open-source models');
-    // The two removed claims must not creep back.
-    expect(page).not.toContain('MIT licensed');
-    expect(page).not.toContain('Live at digby.ai');
+    expect(copy).toContain('Self-hostable — AGPL-3.0');
+    expect(copy).toContain('Frontier & open-source models');
+    // The two removed claims must not creep back (in the page OR its catalog).
+    expect(copy).not.toContain('MIT licensed');
+    expect(copy).not.toContain('Live at digby.ai');
   });
 });
 

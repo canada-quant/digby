@@ -1,6 +1,7 @@
 'use client';
 
 import { Eye, EyeOff } from 'lucide-react';
+import { useT } from '@/lib/i18n/client';
 
 /**
  * Compact eye control with a ≥44px coarse-pointer hit area and a
@@ -9,15 +10,16 @@ import { Eye, EyeOff } from 'lucide-react';
 export function PasswordToggle({
   visible,
   onToggle,
-  showLabel = 'Show password',
-  hideLabel = 'Hide password',
+  showLabel,
+  hideLabel,
 }: {
   visible: boolean;
   onToggle: () => void;
   showLabel?: string;
   hideLabel?: string;
 }) {
-  const label = visible ? hideLabel : showLabel;
+  const t = useT('common');
+  const label = visible ? (hideLabel ?? t('hidePassword')) : (showLabel ?? t('showPassword'));
   return (
     <button
       type="button"

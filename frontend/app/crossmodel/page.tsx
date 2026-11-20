@@ -70,6 +70,8 @@ import { childrenApi } from '@/lib/api/children';
 import { useRouter } from 'next/navigation';
 import { cn } from '@/lib/utils';
 import { useBranding } from '@/app/branding/BrandingProvider';
+import { useFormat, useT, type ClientTranslator } from '@/lib/i18n/client';
+import type { MessageKey } from '@/lib/i18n/translate';
 import { BrandSpinner } from '@/components/ui/custom/BrandSpinner';
 import AppRail, { useRailOpen, RAIL_BREAKPOINT_PX } from '@/components/ui/custom/app-rail';
 import { useResizable } from '@/lib/use-resizable';
@@ -240,10 +242,11 @@ const NEAR_LIMIT_CHAT_CHARS = MAX_CHAT_MESSAGE_CHARS - 10_000;
  * neutral tokens, 2026-10-06 — no violet in chat chrome).
  */
 function ChatAttentionIndicator({ chat, generating, isOpen }: { chat: CrossModelChat; generating: boolean; isOpen: boolean }) {
+  const t = useT('nav');
   if (chat.awaitingInput) {
     return (
       <span
-        title={chat.awaitingKind === 'question' ? 'Waiting for your answer' : 'Waiting for your approval'}
+        title={chat.awaitingKind === 'question' ? t('waitingForAnswer') : t('waitingForApproval')}
         className="size-2 rounded-full bg-warn animate-pulse flex-shrink-0"
       />
     );
@@ -252,7 +255,7 @@ function ChatAttentionIndicator({ chat, generating, isOpen }: { chat: CrossModel
     return <Loader2 className="size-3 animate-spin text-ink-3 flex-shrink-0" />;
   }
   if (!isOpen && chatHasUnread(chat)) {
-    return <span title="New response" className="size-2 rounded-full bg-ok flex-shrink-0" />;
+    return <span title={t('newResponse')} className="size-2 rounded-full bg-ok flex-shrink-0" />;
   }
   return null;
 }
@@ -295,14 +298,15 @@ function folderAggregateStatus(
 
 /** Folder-row counterpart of ChatAttentionIndicator (shown when the folder is collapsed). */
 function FolderAttentionIndicator({ status }: { status: FolderStatus | null }) {
+  const t = useT('nav');
   if (status === 'awaiting') {
-    return <span title="A chat in this folder is waiting for your input" className="size-2 rounded-full bg-warn animate-pulse flex-shrink-0" />;
+    return <span title={t('folderWaiting')} className="size-2 rounded-full bg-warn animate-pulse flex-shrink-0" />;
   }
   if (status === 'running') {
     return <Loader2 className="size-3 animate-spin text-ink-3 flex-shrink-0" />;
   }
   if (status === 'unread') {
-    return <span title="New response in this folder" className="size-2 rounded-full bg-ok flex-shrink-0" />;
+    return <span title={t('folderNewResponse')} className="size-2 rounded-full bg-ok flex-shrink-0" />;
   }
   return null;
 }
@@ -438,12 +442,22 @@ function rememberFleetHidden(chatIds: ReadonlySet<string>): void {
 
 /** Starter prompts under the guest home composer (2026-10-16 site review) — a
  *  tap prefills the composer; signed-in users get personalised ones instead. */
-const GUEST_STARTERS = [
-  'Plan a 3-day trip to Québec City',
-  'What are my rights as a tenant in Ontario?',
-  'Summarise this week’s AI news in Canada',
-  'Write a polite email asking for an extension',
-] as const;
+// SEC-8: the starter copy lives in the home catalog.
+const GUEST_STARTERS: readonly MessageKey<'home'>[] = [
+  'guestStarterTrip',
+  'guestStarterTenant',
+  'guestStarterNews',
+  'guestStarterEmail',
+];
+
+/** Sidebar recency section → its dates-catalog label (lib/chat-recency RECENCY_LABELS is the en-CA copy). */
+const RECENCY_KEYS = {
+  today: 'recencyToday',
+  yesterday: 'recencyYesterday',
+  week: 'recencyWeek',
+  month: 'recencyMonth',
+  older: 'recencyOlder',
+} as const satisfies Record<string, MessageKey<'dates'>>;
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -467,34 +481,34 @@ const GUEST_STARTERS = [
  * dialog appeared, because the agent's request is asynchronous and its outcome
  * is not observable from here.
  */
-function appleCalendarNotice(apple: CalendarAppleHalf): string {
-  const device = apple.device || 'your Mac';
+function appleCalendarNotice(apple: CalendarAppleHalf, t: ClientTranslator<'home'>, intl?: string): string {
+  const device = apple.device || t('yourMac');
   const at = apple.consent ? new Date(apple.consent.at) : null;
   const when = at && !Number.isNaN(at.getTime())
-    ? at.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    ? at.toLocaleString(intl, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
     : '';
   switch (apple.state) {
     case 'calendar-never-requested':
       return apple.consent?.state === 'dialog-open'
-        ? `Waiting for Calendar permission on ${device} — a macOS prompt may be on that Mac's screen.`
+        ? t('appleWaitingForPermission', { device })
         : apple.consent?.state === 'bridge-failed'
-          ? `macOS wouldn't show the Calendar prompt on ${device}. Grant it by hand: System Settings → Privacy & Security → Calendars.`
-          : `macOS Calendar access hasn't been granted on ${device} yet. Open System Settings → Privacy & Security → Calendars on that Mac and enable the Digby agent.`;
+          ? t('applePromptFailed', { device })
+          : t('appleNotGranted', { device });
     case 'calendar-denied':
-      return `Calendar access is off for the Digby agent on ${device} — enable it in System Settings → Privacy & Security → Calendars.`;
+      return t('appleDenied', { device });
     case 'no-calendar-account':
       // 58394975: never assert "signed out" from a zero calendar count — the
       // agent cannot see EKEventStore.sources, so an iCloud account with
       // Calendars toggled off and a Mac with no account look identical here.
-      return `${device} can read calendars, but its Calendar reports no calendars — so there is nothing to show from it yet (not signed in to an Apple account, iCloud Calendars switched off, or no account added in Calendar.app).`;
+      return t('appleNoCalendars', { device });
     case 'calendar-unreachable':
-      return `Couldn't reach the calendar on ${device}.`;
+      return t('appleUnreachable', { device });
     case 'unsupported':
-      return `${device} needs a newer Digby agent to read Calendar.`;
+      return t('appleUnsupported', { device });
     case 'no-agent':
-      return 'No paired Mac can read Apple Calendar right now.';
+      return t('appleNoAgent');
     default:
-      return when ? `Mac calendar last checked ${when}.` : '';
+      return when ? t('appleLastChecked', { when }) : '';
   }
 }
 
@@ -503,6 +517,13 @@ export default function CrossModelPage() {
   // by app/layout.tsx; defaults to Digby when an operator configured nothing.
   const branding = useBranding();
   const router = useRouter();
+  // SEC-8 i18n: one translator per surface namespace + Intl formatting in the active locale.
+  const tNav = useT('nav');
+  const tHome = useT('home');
+  const tComposer = useT('composer');
+  const tCommon = useT('common');
+  const tDates = useT('dates');
+  const fmt = useFormat();
   const [user, setUser] = useState<any>(null);
   // Access token for the SSE invalidation stream (6201e0ee): EventSource
   // cannot set headers, so the chat-events subscription needs the raw token
@@ -894,7 +915,7 @@ export default function CrossModelPage() {
     setChats([]);
     setCurrentChatId(null);
     setMemoryFacts({});
-    toast.success('Logged out');
+    toast.success(tNav('loggedOut'));
   };
 
   const handleKidLogout = async () => {
@@ -902,11 +923,11 @@ export default function CrossModelPage() {
     setKidLogoutBusy(true);
     try {
       const ok = await childrenApi.verifyParentPin(kidLogoutPin);
-      if (!ok) { toast.error('Incorrect PIN.'); return; }
+      if (!ok) { toast.error(tNav('incorrectPin')); return; }
       setKidLogoutOpen(false);
       performLogout();
     } catch {
-      toast.error('Could not verify PIN.');
+      toast.error(tNav('pinVerifyFailed'));
     } finally {
       setKidLogoutBusy(false);
     }
@@ -1430,12 +1451,14 @@ export default function CrossModelPage() {
         setDraftOwner(null);
         if (hadToken) {
           localStorage.removeItem('accessToken');
-          toast.error('Your session expired. Please sign back in.', {
+          toast.error(tNav('sessionExpired'), {
             duration: 6000,
-            action: { label: 'Sign in', onClick: () => router.push('/login') },
+            action: { label: tNav('signIn'), onClick: () => router.push('/login') },
           });
         }
       });
+    // tNav is stable per locale; the bootstrap must not re-run on a language switch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
 
   useEffect(() => {
@@ -2191,7 +2214,7 @@ export default function CrossModelPage() {
             // as if nothing happened, with the dead id still in the URL's
             // wake. Say so instead: honest toast, no row, no mount.
             if (e?.response?.status === 404) {
-              toast.error('That chat no longer exists — it may have been deleted.');
+              toast.error(tNav('chatNoLongerExists'));
             }
           });
         }
@@ -2202,7 +2225,7 @@ export default function CrossModelPage() {
           setCurrentProjectId(proj.id);
           setCurrentProjectName(proj.name);
           setExpandedProjects(prev => new Set([...prev, proj.id]));
-          toast.info(`Now chatting in "${proj.name}" `);
+          toast.info(tNav('nowChattingIn', { name: proj.name }));
         }
       }
     }).catch(() => {});
@@ -2237,11 +2260,11 @@ export default function CrossModelPage() {
       const pagination = result?.pagination;
       setHasMoreChats(pagination ? nextPage < pagination.pages : false);
     } catch {
-      toast.error('Failed to load more chats');
+      toast.error(tNav('loadMoreChatsFailed'));
     } finally {
       setLoadingMoreChats(false);
     }
-  }, [loadingMoreChats, hasMoreChats, user, chatsPage, holdGhostRows]);
+  }, [loadingMoreChats, hasMoreChats, user, chatsPage, holdGhostRows, tNav]);
 
 
   // Load a specific chat from the sidebar — C3: every chat opens in the
@@ -2374,9 +2397,9 @@ export default function CrossModelPage() {
       loadChat(row);
       if (row.projectId) setExpandedProjects(prev => new Set([...prev, row.projectId as string]));
     } catch {
-      toast.error('Failed to open chat');
+      toast.error(tNav('openChatFailed'));
     }
-  }, [chats, loadChat]);
+  }, [chats, loadChat, tNav]);
 
   // ⌘K / Ctrl+K opens deep search (standard command-palette shortcut). Kids get
   // a stripped UI, so the shortcut is adults-only, same as the sidebar button.
@@ -2414,8 +2437,8 @@ export default function CrossModelPage() {
       } as CrossModelChat;
       setChats(prev => (prev.find(c => c.id === p.chatId) ? prev : [row, ...prev]));
       void loadChat(row);
-    }).catch(() => toast.error('Could not open that chat'));
-  }, [chats, loadChat]);
+    }).catch(() => toast.error(tNav('openThatChatFailed')));
+  }, [chats, loadChat, tNav]);
   // Inline task card (cohesive chat, 2026-09-28): a card's "Open session"
   // opens the spawned sub-session by id — the same open-by-id path the
   // pending-action rail uses (loads an unlisted chat on demand).
@@ -2540,14 +2563,14 @@ export default function CrossModelPage() {
       // Held against a stale list row until the server's rows agree (the PUT's own updatedAt orders them).
       noteGhostFlip(chatId, next, saved);
       setChats(prev => prev.map(c => c.id === chatId ? { ...c, ghostMode: next } : c));
-      toast.success(next ? 'Ghost mode on for this chat' : 'Ghost mode off');
+      toast.success(next ? tNav('ghostOn') : tNav('ghostOff'));
     } catch (err: any) {
-      toast.error(err?.response?.data?.error || err?.message || 'Could not change ghost mode');
+      toast.error(err?.response?.data?.error || err?.message || tNav('ghostChangeFailed'));
     } finally {
       chatGhostSavingRef.current = false;
       setChatGhostSaving(false);
     }
-  }, [noteGhostFlip]);
+  }, [noteGhostFlip, tNav]);
 
   // Rail "New chat": name the conversation up front and mount a fresh guest
   // view (startNewChat clears any lingering mount + auto-closes the mobile
@@ -2687,11 +2710,11 @@ export default function CrossModelPage() {
       patchRetainedChat(chatId, null); // never first-paint a deleted row on the next return
       dropDeletedChatFromView(chatId);
       refreshFolderLists(); // the folder's count badge must drop with the row
-      toast.success('Chat deleted');
+      toast.success(tNav('chatDeleted'));
     } catch {
-      toast.error('Failed to delete chat');
+      toast.error(tNav('deleteChatFailed'));
     }
-  }, [dropDeletedChatFromView, refreshFolderLists]);
+  }, [dropDeletedChatFromView, refreshFolderLists, tNav]);
 
   // Archive a chat — the primary de-clutter path (delete stays the permanent
   // one). No confirmation: archive is lossless, and the toast offers Undo.
@@ -2713,9 +2736,9 @@ export default function CrossModelPage() {
       // "still sits in the chat if you have it open" class — archive flavor).
       dropDeletedChatFromView(chatId);
       refreshFolderLists(); // the folder's count badge must drop with the row
-      toast.success('Chat archived', {
+      toast.success(tNav('chatArchived'), {
         action: {
-          label: 'Undo',
+          label: tNav('undo'),
           onClick: () => {
             void crossModelApi.restoreChat(chatId)
               .then(() => {
@@ -2723,16 +2746,16 @@ export default function CrossModelPage() {
                 setArchiveVersion(v => v + 1);
                 refreshFolderLists(); // the Undo restores the badge too
               })
-              .catch(() => toast.error('Failed to restore chat'));
+              .catch(() => toast.error(tNav('restoreChatFailed')));
           },
         },
       });
     } catch (err: unknown) {
       // 409s carry the honest reason (run active / schedules enabled) — surface it.
       const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
-      toast.error(msg || 'Failed to archive chat');
+      toast.error(msg || tNav('archiveChatFailed'));
     }
-  }, [dropDeletedChatFromView, refreshFolderLists]);
+  }, [dropDeletedChatFromView, refreshFolderLists, tNav]);
 
 
   // ── Attach a workspace (User Space P3, spec §6.3) — the ONE power gesture ──
@@ -2779,7 +2802,7 @@ export default function CrossModelPage() {
       // gates the queued-send branch below.
       if (messageText.length > MAX_CHAT_MESSAGE_CHARS) {
         toast.error(
-          `Message is ${messageText.length.toLocaleString()} characters — chat accepts at most ${MAX_CHAT_MESSAGE_CHARS.toLocaleString()}. Trim it or split it into parts.`,
+          tComposer('messageTooLong', { count: fmt.number(messageText.length), max: fmt.number(MAX_CHAT_MESSAGE_CHARS) }),
         );
         return;
       }
@@ -2895,7 +2918,7 @@ export default function CrossModelPage() {
     setCodeInitialDisplay(overrideDisplayContent ?? null);
     setCodeInitialImages([]);
   },
-  [user, mode, attachments, discardRecording, setNewChatGhost]
+  [user, mode, attachments, discardRecording, setNewChatGhost, tComposer, fmt]
 );
   // Safety-net wrapper: ANY rejection in the send pipeline (createChat race,
   // EventSource constructor, a thrown regression) must surface and reset —
@@ -2918,14 +2941,14 @@ export default function CrossModelPage() {
         // C3: no legacy stream state to reset — the converged view owns its
         // own stream lifecycle; a rejection here just surfaces.
         console.error('[Digby] Send pipeline failed:', sendErr);
-        toast.error('Failed to send your message — please try again.');
+        toast.error(tComposer('sendFailed'));
       } finally {
         sendInFlightRef.current = false;
         // Handed off with the session, or (no chat was created) dropped with it.
         homeSpokenBacklogRef.current.length = 0;
       }
     },
-    [handleSendMessageInner],
+    [handleSendMessageInner, tComposer],
   );
 
   // CHAT-7 hands-free on HOME: a finished utterance takes the NORMAL first-send
@@ -3101,9 +3124,9 @@ export default function CrossModelPage() {
       // first-paint the OLD title on the next return visit.
       patchRetainedChat(chatId, { title: trimmed });
     } catch {
-      toast.error('Failed to rename chat');
+      toast.error(tNav('renameChatFailed'));
     }
-  }, [renameValue]);
+  }, [renameValue, tNav]);
 
   const factEntries = Object.entries(memoryFacts);
 
@@ -3132,13 +3155,13 @@ export default function CrossModelPage() {
       setNewProjectName('');
       setNewProjectEmoji('📁');
       setNewProjectParentId('');
-      toast.success(`Folder "${project.name}" created`);
+      toast.success(tNav('folderCreated', { name: project.name }));
     } catch (err: any) {
-      toast.error(err?.response?.data?.error || 'Failed to create folder');
+      toast.error(err?.response?.data?.error || tNav('createFolderFailed'));
     } finally {
       setCreatingProject(false);
     }
-  }, [newProjectName, newProjectEmoji, newProjectParentId, getFolderPath]);
+  }, [newProjectName, newProjectEmoji, newProjectParentId, getFolderPath, tNav]);
 
   const toggleProject = useCallback((projectId: string) => {
     setExpandedProjects(prev => {
@@ -3219,24 +3242,24 @@ export default function CrossModelPage() {
     try {
       const result = await sharingApi.shareChatLink(shareChatId);
       setShareChatUrl(result.shareUrl);
-      toast.success('Share link created');
+      toast.success(tNav('shareLinkCreated'));
     } catch {
-      toast.error('Failed to create share link');
+      toast.error(tNav('shareLinkFailed'));
     } finally {
       setLoadingShare(false);
     }
-  }, [shareChatId]);
+  }, [shareChatId, tNav]);
 
   const handleRevokeShareLink = useCallback(async () => {
     if (!shareChatId) return;
     try {
       await sharingApi.revokeChatLink(shareChatId);
       setShareChatUrl(null);
-      toast.success('Share link revoked');
+      toast.success(tNav('shareLinkRevoked'));
     } catch {
-      toast.error('Failed to revoke share link');
+      toast.error(tNav('revokeShareLinkFailed'));
     }
-  }, [shareChatId]);
+  }, [shareChatId, tNav]);
 
   // ── Start new chat inside a project ─────────────────────────────────────
   // One-Digby: a project with a workspace IS a workspace project — "new chat"
@@ -3270,13 +3293,15 @@ export default function CrossModelPage() {
         setCodeChatId(sess.id);
         return;
       } catch (e: any) {
-        toast.error(e?.response?.data?.error || 'Could not start the chat');
+        toast.error(e?.response?.data?.error || tNav('startChatFailed'));
         return;
       }
     }
     setCodeChatId(null);
     setCodeChatPlain(false);
-    toast.info(`Now chatting in "${project.name}" `);
+    toast.info(tNav('nowChattingIn', { name: project.name }));
+    // tNav is stable per locale.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ── Move chat to project ─────────────────────────────────────────────────
@@ -3295,15 +3320,15 @@ export default function CrossModelPage() {
       }).catch(() => {});
       const targetProject = ownedProjects.find(p => p.id === targetProjectId);
       toast.success(targetProjectId
-        ? `Moved to "${targetProject?.name || 'folder'}"`
-        : 'Removed from folder'
+        ? tNav('movedTo', { name: targetProject?.name || tNav('folderFallback') })
+        : tNav('removedFromFolder')
       );
       setMovingChatId(null);
       setMovingToProjectId('');
     } catch {
-      toast.error('Failed to move chat');
+      toast.error(tNav('moveChatFailed'));
     }
-  }, [movingChatId, movingToProjectId, ownedProjects]);
+  }, [movingChatId, movingToProjectId, ownedProjects, tNav]);
 
   // ── Sidebar drag-and-drop handlers (P2) ────────────────────────────────────
   // A drag survives a lost mouseup (window blur: the pointer released over
@@ -3348,12 +3373,12 @@ export default function CrossModelPage() {
       try {
         await crossModelApi.updateChat(drag.chatId, { projectId: targetFolderId });
         const target = ownedProjectsRef.current.find((p) => p.id === targetFolderId);
-        toast.success(targetFolderId ? `Moved to "${target?.name || 'folder'}"` : 'Removed from folder');
+        toast.success(targetFolderId ? tNav('movedTo', { name: target?.name || tNav('folderFallback') }) : tNav('removedFromFolder'));
         projectsApi.list().then(({ owned, shared }) => { setOwnedProjects(owned); setSharedProjects(shared); }).catch(() => {});
       } catch (err: any) {
         // Roll back
         setChats((prev) => prev.map((c) => (c.id === drag.chatId ? { ...c, projectId: prevProjectId } : c)));
-        toast.error(err?.response?.data?.error || 'Failed to move chat');
+        toast.error(err?.response?.data?.error || tNav('moveChatFailed'));
       }
       return;
     }
@@ -3367,7 +3392,7 @@ export default function CrossModelPage() {
     if (targetFolderId) {
       const targetPathIds = getFolderPath(targetFolderId).map((p) => p.id);
       if (targetPathIds.includes(folderId)) {
-        toast.error('Cannot move a folder into itself or one of its subfolders');
+        toast.error(tNav('folderIntoItself'));
         return;
       }
       const targetDepth = targetPathIds.length - 1;
@@ -3379,7 +3404,7 @@ export default function CrossModelPage() {
       };
       walk(folderId, 0);
       if (targetDepth + 1 + subtreeHeight > MAX_FOLDER_DEPTH) {
-        toast.error(`Move would exceed the folder depth limit (max depth ${MAX_FOLDER_DEPTH})`);
+        toast.error(tNav('folderDepthLimit', { max: MAX_FOLDER_DEPTH }));
         return;
       }
     }
@@ -3389,14 +3414,14 @@ export default function CrossModelPage() {
     try {
       await projectsApi.move(folderId, targetFolderId);
       const target = ownedProjectsRef.current.find((p) => p.id === targetFolderId);
-      toast.success(targetFolderId ? `Moved "${moved.name}" into "${target?.name || 'folder'}"` : `Moved "${moved.name}" to top level`);
+      toast.success(targetFolderId ? tNav('folderMovedInto', { name: moved.name, target: target?.name || tNav('folderFallback') }) : tNav('folderMovedTop', { name: moved.name }));
       // Refresh for server-canonical depth/path.
       projectsApi.list().then(({ owned, shared }) => { setOwnedProjects(owned); setSharedProjects(shared); }).catch(() => {});
     } catch (err: any) {
       setOwnedProjects((prev) => prev.map((p) => (p.id === folderId ? { ...p, parentId: prevParentId } : p)));
-      toast.error(err?.response?.data?.error || 'Failed to move folder');
+      toast.error(err?.response?.data?.error || tNav('moveFolderFailed'));
     }
-  }, [chats, getFolderPath, flatFolders]);
+  }, [chats, getFolderPath, flatFolders, tNav]);
 
   // ── Canvas handlers ──────────────────────────────────────────────────────
 
@@ -3563,8 +3588,8 @@ export default function CrossModelPage() {
             {node.isSharedFolder && (
               <span
                 className="flex-shrink-0 ml-0.5 inline-flex text-muted-foreground"
-                title={`Shared by ${(node as any).ownerName ?? 'the project owner'} — you have ${(node as any).memberRole ?? 'member'} access`}
-                aria-label="Shared folder"
+                title={tNav('sharedFolderTitle', { owner: (node as any).ownerName ?? tNav('theProjectOwner'), role: (node as any).memberRole ?? 'member' })}
+                aria-label={tNav('sharedFolder')}
               >
                 <Users className="size-3" />
               </span>
@@ -3575,8 +3600,8 @@ export default function CrossModelPage() {
             {node.projectSupervisorEnabled === true && (
               <span
                 className="flex-shrink-0 ml-1 inline-flex text-success"
-                title="Project supervisor on — open folder settings to pause"
-                aria-label="Project supervisor on"
+                title={tNav('supervisorOnTitle')}
+                aria-label={tNav('supervisorOn')}
               >
                 <ShieldCheck className="size-3" />
               </span>
@@ -3590,7 +3615,7 @@ export default function CrossModelPage() {
             <button
               onClick={() => router.push(`/projects/${node.id}`)}
               className="p-1.5 md:p-1 rounded-md hover:bg-active text-ink-3 hover:text-ink transition-all flex-shrink-0"
-              title="Open folder settings (delete, members, knowledge)"
+              title={tNav('folderSettingsTitle')}
             >
               <Settings className="size-3.5" strokeWidth={1.75} />
             </button>
@@ -3608,7 +3633,7 @@ export default function CrossModelPage() {
                   type="button"
                   data-folder-session-summary={node.id}
                   className="flex w-full items-center gap-1.5 rounded-[9px] px-2.5 py-1 text-[11.5px] text-ink-3 hover:bg-hover hover:text-ink transition-colors text-left"
-                  title="Sessions in this folder — open the folder's Sessions tab"
+                  title={tNav('folderSessionsTitle')}
                   onClick={() => router.push(`/projects/${node.id}`)}
                 >
                   <span className={cn('size-1.5 rounded-full flex-shrink-0', summary.running > 0 ? 'bg-ok' : summary.scheduled > 0 ? 'bg-warn' : 'bg-muted-foreground/50')} />
@@ -3668,18 +3693,18 @@ export default function CrossModelPage() {
                       <button
                         onClick={(e) => { e.stopPropagation(); toggleChatChildren(chat.id); }}
                         className="flex-shrink-0 inline-flex items-center gap-0.5 text-[10px] text-muted-foreground hover:text-foreground rounded px-1 py-0.5 hover:bg-muted transition-colors"
-                        title={collapsed ? `Show ${childCount} sub-session${childCount === 1 ? '' : 's'}` : `Hide ${childCount} sub-session${childCount === 1 ? '' : 's'}`}
+                        title={collapsed ? tNav('showSubSessions', { count: childCount }) : tNav('hideSubSessions', { count: childCount })}
                       >
                         {collapsed ? <ChevronRight className="size-3" /> : <ChevronDown className="size-3" />}
                         {childCount}
                       </button>
                     )}
                     {chat.hasActiveSchedule && (
-                      <span title="Has an active schedule" className="flex-shrink-0 inline-flex"><CalendarClock className="size-3.5 text-muted-foreground" /></span>
+                      <span title={tNav('hasActiveSchedule')} className="flex-shrink-0 inline-flex"><CalendarClock className="size-3.5 text-muted-foreground" /></span>
                     )}
                     {/* User Space P3 (spec §6.3): the thread HAS a workspace. */}
                     {chat.hasWorkspaceState && (
-                      <span title="Has a workspace" className="flex-shrink-0 inline-flex"><GitBranch className="size-3.5 text-muted-foreground" /></span>
+                      <span title={tNav('hasWorkspace')} className="flex-shrink-0 inline-flex"><GitBranch className="size-3.5 text-muted-foreground" /></span>
                     )}
                     <ChatAttentionIndicator chat={chat} generating={effectiveGeneratingIds.has(chat.id)} isOpen={currentChatId === chat.id} />
                     <div className={cn(
@@ -3691,24 +3716,24 @@ export default function CrossModelPage() {
                     )} onClick={(e) => e.stopPropagation()}>
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <button className="p-1.5 md:p-1 rounded hover:bg-muted/80 text-muted-foreground hover:text-foreground transition-colors flex-shrink-0" title="More options">
+                          <button className="p-1.5 md:p-1 rounded hover:bg-muted/80 text-muted-foreground hover:text-foreground transition-colors flex-shrink-0" title={tNav('moreOptions')}>
                             <MoreVertical className="size-3.5 md:h-3 md:w-3" />
                           </button>
                         </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="w-40">
+                        <DropdownMenuContent align="end" className="min-w-40">
                           {/* 7acaa7ba: rename/share/archive/delete/move are owner-only
                               server-side — hide them on other people's chats in a
                               shared folder instead of surfacing a 403 toast. */}
                           {(!user?.id || !chat.userId || chat.userId === user.id) && (
                             <DropdownMenuItem onClick={() => { setRenamingChatId(chat.id); setRenameValue(chat.title); }}>
                               <Pencil className="size-3.5 mr-2" />
-                              Rename
+                              {tNav('rename')}
                             </DropdownMenuItem>
                           )}
                           {(!user?.id || !chat.userId || chat.userId === user.id) && (
                             <DropdownMenuItem onClick={() => handleOpenShareChat(chat.id)}>
                               <Share2 className="size-3.5 mr-2" />
-                              Share
+                              {tNav('share')}
                             </DropdownMenuItem>
                           )}
                           {/* CHAT-5: Export (owner-only server-side, like the items around it). */}
@@ -3719,7 +3744,7 @@ export default function CrossModelPage() {
                           {(!user?.id || !chat.userId || chat.userId === user.id) && (
                             <DropdownMenuItem onClick={() => void archiveChat(chat.id)}>
                               <Archive className="size-3.5 mr-2" />
-                              Archive
+                              {tNav('archive')}
                             </DropdownMenuItem>
                           )}
                           {/* Delete lives IN the row menu (walkthrough 2026-10-06: a
@@ -3728,7 +3753,7 @@ export default function CrossModelPage() {
                           {(!user?.id || !chat.userId || chat.userId === user.id) && (
                             <DropdownMenuItem variant="destructive" onClick={() => setDeletingChatId(chat.id)}>
                               <Trash2 className="size-3.5 mr-2" />
-                              Delete
+                              {tCommon('delete')}
                             </DropdownMenuItem>
                           )}
                         </DropdownMenuContent>
@@ -3744,7 +3769,7 @@ export default function CrossModelPage() {
                   onClick={() => setShowAllFolderChats(prev => new Set([...prev, node.id]))}
                   className="ml-3 flex min-h-[26px] w-[calc(100%-0.75rem)] items-center gap-1.5 rounded-[9px] rounded-l-none border-l border-line pl-2 text-[11.5px] text-ink-3 hover:text-ink hover:bg-hover transition-colors duration-150"
                 >
-                  +{moreChildren} more sub-session{moreChildren === 1 ? '' : 's'}
+                  {tNav('moreSubSessions', { count: moreChildren })}
                 </button>
               )}
               </Fragment>
@@ -3755,7 +3780,7 @@ export default function CrossModelPage() {
                 className="flex min-h-[30px] items-center gap-2 rounded-[9px] px-2.5 text-[12.5px] text-ink-3 hover:text-ink hover:bg-hover w-full transition-colors duration-150"
               >
                 <ChevronDown className="size-3" />
-                Show {hiddenChatCount} more
+                {tNav('showMoreChats', { count: hiddenChatCount })}
               </button>
             )}
             {showAllChats && folderPreview.overflow && (
@@ -3764,7 +3789,7 @@ export default function CrossModelPage() {
                 className="flex min-h-[30px] items-center gap-2 rounded-[9px] px-2.5 text-[12.5px] text-ink-3 hover:text-ink hover:bg-hover w-full transition-colors duration-150"
               >
                 <ChevronUp className="size-3" />
-                Show less
+                {tNav('showLess')}
               </button>
             )}
             {/* 7acaa7ba: editors can create chats in a shared folder; viewers
@@ -3775,7 +3800,7 @@ export default function CrossModelPage() {
                 className="flex min-h-[30px] items-center gap-2 rounded-[9px] px-2.5 text-[12.5px] text-ink-3 hover:text-ink hover:bg-hover w-full transition-colors duration-150"
               >
                 <Plus className="size-3" />
-                New chat
+                {tNav('newChat')}
               </button>
             )}
           </div>
@@ -3914,10 +3939,10 @@ export default function CrossModelPage() {
   // (null on home ⇒ no title button / Share pill).
   const headerChatTitle: string | null = (codeChatId || chatlessActive)
     ? (chatlessActive?.guest
-      ? (guestSessions.find(g => g.id === activeGuestId)?.title || 'New chat')
+      ? (guestSessions.find(g => g.id === activeGuestId)?.title || tNav('newChat'))
       : codeChatId
-        ? (chats.find(c => c.id === codeChatId)?.title || 'New chat')
-        : 'New chat')
+        ? (chats.find(c => c.id === codeChatId)?.title || tNav('newChat'))
+        : tNav('newChat'))
     : null;
   // Rename / Share are owner-only server-side (7acaa7ba) — offered only on the
   // signed-in owner's saved chat.
@@ -3971,7 +3996,7 @@ export default function CrossModelPage() {
         <div className="flex items-center justify-between gap-3 border-b border-warn/30 bg-warn/10 px-4 py-2 text-[13px] text-ink" role="alert">
           <span className="flex items-center gap-2">
             <span className="size-2 rounded-full bg-warn flex-shrink-0" aria-hidden />
-            Couldn&apos;t reach Digby — your session is saved. Check your connection and retry.
+            {tNav('authBootFailed')}
           </span>
           <Button
             variant="outline"
@@ -3979,7 +4004,7 @@ export default function CrossModelPage() {
             className="h-7 border-warn/40 px-3 text-xs"
             onClick={() => { authBootRetriedRef.current = 0; runAuthBootstrap(); }}
           >
-            <RefreshCw className="size-3.5" strokeWidth={1.75} /> Retry
+            <RefreshCw className="size-3.5" strokeWidth={1.75} /> {tCommon('retry')}
           </Button>
         </div>
       )}
@@ -3998,9 +4023,9 @@ export default function CrossModelPage() {
           <AppRail
             open={sidebarOpen}
             onClose={() => setSidebarOpen(false)}
-            label="Chat sidebar"
+            label={tNav('chatSidebar')}
             resizable={sidebarRail}
-            resizeLabel="Resize sidebar"
+            resizeLabel={tNav('resizeSidebar')}
           >
               {/* ── Digby Frontier rail head (2026-10-06): brand row (hat ·
                   "Digby" · collapse), then the primary actions — New chat,
@@ -4011,29 +4036,29 @@ export default function CrossModelPage() {
                 <RailActionRow
                   primary
                   icon={<SquarePen className="size-[17px]" strokeWidth={1.75} />}
-                  label="New chat"
+                  label={tNav('newChat')}
                   hint={<span className="hidden md:inline">⌘⇧O</span>}
                   onClick={startNewChat}
-                  title="New chat (⌘⇧O)"
+                  title={tNav('newChatShortcut')}
                 />
                 {/* Deep search across all chats + messages (ticket 4fd1de3c) —
                     also opens via ⌘K / Ctrl+K. Adults-only (kids get a stripped UI). */}
                 {!isKid && (
                   <RailActionRow
                     icon={<Search className="size-[17px]" strokeWidth={1.75} />}
-                    label="Search"
+                    label={tNav('search')}
                     hint={<span className="hidden md:inline">⌘K</span>}
                     onClick={() => setDeepSearchOpen(true)}
-                    title="Search all chats and messages (⌘K)"
+                    title={tNav('searchTitle')}
                   />
                 )}
                 {/* CHAT-11 — Assistants: build, share and browse assistants (/assistants).
                     Kids see only what a parent or an admin shared with them. */}
                 <RailActionRow
                   icon={<Bot className="size-[17px]" strokeWidth={1.75} />}
-                  label="Assistants"
+                  label={tNav('assistants')}
                   onClick={() => router.push('/assistants')}
-                  title="Assistants — build, share and browse"
+                  title={tNav('assistantsTitle')}
                 />
                 {/* SUP-2 — Agents: named agents you hand ongoing work to (/agents). Adults only. */}
                 {!isKid && (
@@ -4054,7 +4079,7 @@ export default function CrossModelPage() {
                   <>
                     <RailActionRow
                       icon={<WarnDot />}
-                      label={`${pendingOwnerDecisions.length} decision${pendingOwnerDecisions.length === 1 ? ' needs' : 's need'} you`}
+                      label={tNav('decisionsNeedYou', { count: pendingOwnerDecisions.length })}
                       hint={<ChevronRight className={cn('size-3.5 text-ink-3 transition-transform duration-200', decisionsExpanded && 'rotate-90')} />}
                       onClick={() => setDecisionsExpanded(v => !v)}
                       aria-expanded={decisionsExpanded}
@@ -4098,9 +4123,9 @@ export default function CrossModelPage() {
                         const triagedQs = pendingOtherItems.filter((p) => p.kind === 'owner_question').length;
                         const live = pendingOtherItems.filter((p) => !p.expired && p.kind !== 'owner_question').length;
                         const parts: string[] = [];
-                        if (live > 0) parts.push(`${live} need${live === 1 ? 's' : ''} your input`);
-                        if (triagedQs > 0) parts.push(`${triagedQs} question${triagedQs === 1 ? '' : 's'} your supervisor is handling`);
-                        return parts.length ? parts.join(' · ') : 'Recently expired';
+                        if (live > 0) parts.push(tNav('needYourInput', { count: live }));
+                        if (triagedQs > 0) parts.push(tNav('supervisorHandling', { count: triagedQs }));
+                        return parts.length ? parts.join(' · ') : tNav('recentlyExpired');
                       })()}
                       hint={<ChevronRight className={cn('size-3.5 text-ink-3 transition-transform duration-200', needsInputExpanded && 'rotate-90')} />}
                       onClick={() => setNeedsInputExpanded(v => !v)}
@@ -4116,12 +4141,12 @@ export default function CrossModelPage() {
                             key={`${p.chatId}:${p.id}`}
                             className="rounded-xl border border-line bg-raised px-3 py-2.5 opacity-80"
                           >
-                            <span className="block text-[13px] font-medium truncate text-ink-2">{p.title || 'Untitled chat'}</span>
+                            <span className="block text-[13px] font-medium truncate text-ink-2">{p.title || tNav('untitledChat')}</span>
                             <span className="block text-[12px] text-ink-3 truncate" title={p.question}>
                               {p.question}
                             </span>
                             <span className="block mt-1 text-[11.5px] text-ink-3">
-                              Expired unconfirmed — ask the chat to re-stage it if still wanted.
+                              {tNav('expiredUnconfirmed')}
                             </span>
                           </div>
                         ) : p.kind === 'confirmation' && p.stale ? (
@@ -4133,19 +4158,19 @@ export default function CrossModelPage() {
                             key={`${p.chatId}:${p.id}`}
                             className="rounded-xl border border-line bg-raised px-3 py-2.5"
                           >
-                            <span className="block text-[13px] font-medium truncate text-ink">{p.title || 'Untitled chat'}</span>
+                            <span className="block text-[13px] font-medium truncate text-ink">{p.title || tNav('untitledChat')}</span>
                             <span className="block text-[12px] leading-snug line-clamp-2 break-words text-ink-2" title={p.question}>
                               {p.question}
                             </span>
                             <span className="block mt-1 text-[11.5px] text-ink-3">
-                              Staged too long ago to run safely — ask the chat to re-stage it if still wanted.
+                              {tNav('stagedTooLongAgo')}
                             </span>
                             <div className="mt-2 flex gap-1.5">
                               <button
                                 onClick={() => void handleResolvePendingAction(p, 'cancel')}
                                 className="rounded-full border border-line px-2.5 py-1 text-[12px] text-ink-2 hover:bg-hover hover:border-line-2 transition-colors"
                               >
-                                Dismiss
+                                {tNav('dismiss')}
                               </button>
                             </div>
                           </div>
@@ -4154,7 +4179,7 @@ export default function CrossModelPage() {
                             key={`${p.chatId}:${p.id}`}
                             className="rounded-xl border border-line bg-raised px-3 py-2.5"
                           >
-                            <span className="block text-[13px] font-medium truncate text-ink">{p.title || 'Untitled chat'}</span>
+                            <span className="block text-[13px] font-medium truncate text-ink">{p.title || tNav('untitledChat')}</span>
                             <span className="block text-[12px] leading-snug line-clamp-2 break-words text-ink-2" title={p.question}>
                               {p.question}
                             </span>
@@ -4164,13 +4189,13 @@ export default function CrossModelPage() {
                                 onClick={() => void handleResolvePendingAction(p, 'confirm')}
                                 className="rounded-full bg-send px-3 py-1 text-[12px] font-medium text-send-ink hover:opacity-90 active:scale-[0.97] transition"
                               >
-                                Confirm
+                                {tNav('confirm')}
                               </button>
                               <button
                                 onClick={() => void handleResolvePendingAction(p, 'cancel')}
                                 className="rounded-full border border-line px-2.5 py-1 text-[12px] text-ink-2 hover:bg-hover hover:border-line-2 transition-colors"
                               >
-                                Cancel
+                                {tCommon('cancel')}
                               </button>
                             </div>
                           </div>
@@ -4206,11 +4231,11 @@ export default function CrossModelPage() {
                               type="button"
                               onClick={() => handleOpenPendingConfirmation(p)}
                               className="block w-full text-left"
-                              title="Open the chat"
+                              title={tNav('openTheChat')}
                             >
-                              <span className="block text-[13px] font-medium truncate text-ink">{p.title || 'Untitled chat'}</span>
+                              <span className="block text-[13px] font-medium truncate text-ink">{p.title || tNav('untitledChat')}</span>
                               <span className="block text-[12px] leading-snug line-clamp-2 break-words text-ink-2" title={p.question}>
-                                {p.kind === 'approval' ? 'Approval: ' : ''}{p.question}
+                                {p.kind === 'approval' ? tNav('approvalPrefix') : ''}{p.question}
                               </span>
                             </button>
                             <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -4222,16 +4247,16 @@ export default function CrossModelPage() {
                                     onClick={() => void handleResolvePendingApproval(p, 'allow')}
                                     className="rounded-full bg-send px-3 py-1 text-[12px] font-medium text-send-ink hover:opacity-90 active:scale-[0.97] transition disabled:opacity-50"
                                   >
-                                    Allow
+                                    {tNav('allow')}
                                   </button>
                                   <button
                                     type="button"
                                     disabled={resolvingDecisionId === p.id}
                                     onClick={() => void handleResolvePendingApproval(p, 'always')}
                                     className="rounded-full border border-line px-2.5 py-1 text-[12px] text-ink-2 hover:bg-hover hover:border-line-2 transition-colors disabled:opacity-50"
-                                    title="Allow this tool for the rest of the run"
+                                    title={tNav('alwaysTitle')}
                                   >
-                                    Always
+                                    {tNav('always')}
                                   </button>
                                   <button
                                     type="button"
@@ -4239,7 +4264,7 @@ export default function CrossModelPage() {
                                     onClick={() => void handleResolvePendingApproval(p, 'deny')}
                                     className="rounded-full border border-line px-2.5 py-1 text-[12px] text-ink-2 hover:bg-hover hover:border-line-2 hover:text-destructive transition-colors disabled:opacity-50"
                                   >
-                                    Deny
+                                    {tNav('deny')}
                                   </button>
                                 </>
                               ) : (
@@ -4261,14 +4286,14 @@ export default function CrossModelPage() {
                                 onClick={() => handleOpenPendingConfirmation(p)}
                                 className="ml-auto text-[11.5px] text-ink-3 hover:text-ink transition-colors"
                               >
-                                Open chat
+                                {tNav('openChat')}
                               </button>
                             </div>
                           </div>
                         )
                       ))}
                       {pendingOtherItems.length > 3 && (
-                        <p className="px-2 text-[11.5px] text-ink-3">+{pendingOtherItems.length - 3} more…</p>
+                        <p className="px-2 text-[11.5px] text-ink-3">{tNav('moreItems', { count: pendingOtherItems.length - 3 })}</p>
                       )}
                       </div>
                     )}
@@ -4295,12 +4320,12 @@ export default function CrossModelPage() {
                     onClick={() => setProjectsSectionCollapsed(prev => !prev)}
                     expanded={!projectsSectionCollapsed}
                     action={
-                      <RailLabelButton title="New folder" onClick={() => setShowNewProjectDialog(true)}>
+                      <RailLabelButton title={tNav('newFolder')} onClick={() => setShowNewProjectDialog(true)}>
                         <FolderPlus className="size-3.5" strokeWidth={1.75} />
                       </RailLabelButton>
                     }
                   >
-                    Folders
+                    {tNav('folders')}
                   </RailSectionLabel>
 
                   {!projectsSectionCollapsed && (!sidebarHydrated || treeProjects.length === 0 ? (
@@ -4310,14 +4335,14 @@ export default function CrossModelPage() {
                         className={cn(railRowClass(false), 'w-full text-left')}
                       >
                         <FolderPlus className="size-4 flex-shrink-0" strokeWidth={1.75} />
-                        New folder
+                        {tNav('newFolder')}
                       </button>
                     ) : (
                       // Ticket 26edb492: the folder tree is still fetching —
                       // skeleton rows instead of the bare "New Folder" button,
                       // which reads as "your folders are gone" on a slow first
                       // load.
-                      <div className="space-y-1 px-1 py-1" role="status" aria-label="Loading folders">
+                      <div className="space-y-1 px-1 py-1" role="status" aria-label={tNav('loadingFolders')}>
                         <Skeleton className="h-6 w-3/4" />
                         <Skeleton className="h-6 w-full" />
                         <Skeleton className="h-6 w-2/3" />
@@ -4329,8 +4354,8 @@ export default function CrossModelPage() {
                       {activeDrag && (
                         <RootDropZone
                           label={activeDrag.kind === 'chat'
-                            ? 'Drop here to remove from folder'
-                            : 'Drop here to move to top level'}
+                            ? tNav('dropToRemoveFromFolder')
+                            : tNav('dropToTopLevel')}
                         />
                       )}
                     </div>
@@ -4359,10 +4384,10 @@ export default function CrossModelPage() {
                       // rows + explicit "Loading chats…" copy instead. Copy +
                       // spinner idiom: ConnectedInstancesSection "Loading
                       // chats…".
-                      <div className="py-2 px-1 space-y-1" role="status" aria-label="Loading chats">
+                      <div className="py-2 px-1 space-y-1" role="status" aria-label={tNav('loadingChats')}>
                         <div className="flex items-center justify-center gap-1.5 py-2 text-xs text-muted-foreground">
                           <Loader2 className="size-3 animate-spin" />
-                          Loading chats…
+                          {tNav('loadingChatsEllipsis')}
                         </div>
                         <Skeleton className="h-7 w-full" />
                         <Skeleton className="h-7 w-5/6" />
@@ -4371,11 +4396,11 @@ export default function CrossModelPage() {
                     ) : chatListError ? (
                       // Honest failure (P4) — never render "No chats yet" over
                       // an errored fetch; Retry re-runs the first-page load.
-                      <LoadErrorState className="py-4" message="Couldn't load your chats." onRetry={() => void fetchChatList()} />
+                      <LoadErrorState className="py-4" message={tNav('chatsLoadError')} onRetry={() => void fetchChatList()} />
                     ) : (
                       <Empty className="py-4 px-3 gap-2 border-none">
                         <EmptyHeader>
-                          <EmptyDescription className="text-xs">No chats yet. Start chatting!</EmptyDescription>
+                          <EmptyDescription className="text-xs">{tNav('noChatsYet')}</EmptyDescription>
                         </EmptyHeader>
                       </Empty>
                     )
@@ -4388,7 +4413,7 @@ export default function CrossModelPage() {
                         onClick={sectionIdx === 0 ? () => setChatsSectionCollapsed(prev => !prev) : undefined}
                         expanded={sectionIdx === 0 ? !chatsSectionCollapsed : undefined}
                       >
-                        {section.label}
+                        {tDates(RECENCY_KEYS[section.bucket])}
                       </RailSectionLabel>
                     {!chatsSectionCollapsed && (
                     <div className="space-y-px">
@@ -4437,18 +4462,18 @@ export default function CrossModelPage() {
                                 <button
                                   onClick={(e) => { e.stopPropagation(); toggleChatChildren(chat.id); }}
                                   className="flex-shrink-0 inline-flex items-center gap-0.5 text-[10px] text-muted-foreground hover:text-foreground rounded px-1 py-0.5 hover:bg-muted transition-colors"
-                                  title={collapsed ? `Show ${childCount} sub-session${childCount === 1 ? '' : 's'}` : `Hide ${childCount} sub-session${childCount === 1 ? '' : 's'}`}
+                                  title={collapsed ? tNav('showSubSessions', { count: childCount }) : tNav('hideSubSessions', { count: childCount })}
                                 >
                                   {collapsed ? <ChevronRight className="size-3" /> : <ChevronDown className="size-3" />}
                                   {childCount}
                                 </button>
                               )}
                               {chat.hasActiveSchedule && (
-                                <span title="Has an active schedule" className="flex-shrink-0 inline-flex"><CalendarClock className="size-3.5 text-muted-foreground" /></span>
+                                <span title={tNav('hasActiveSchedule')} className="flex-shrink-0 inline-flex"><CalendarClock className="size-3.5 text-muted-foreground" /></span>
                               )}
                               {/* User Space P3 (spec §6.3): the thread HAS a workspace. */}
                               {chat.hasWorkspaceState && (
-                                <span title="Has a workspace" className="flex-shrink-0 inline-flex"><GitBranch className="size-3.5 text-muted-foreground" /></span>
+                                <span title={tNav('hasWorkspace')} className="flex-shrink-0 inline-flex"><GitBranch className="size-3.5 text-muted-foreground" /></span>
                               )}
                               <ChatAttentionIndicator chat={chat} generating={effectiveGeneratingIds.has(chat.id)} isOpen={currentChatId === chat.id} />
                               {/* Actions: ONE ⋮ menu (Rename · Share · Move · Archive · Delete) — absolute overlay on desktop (no layout shift), inline on mobile */}
@@ -4461,23 +4486,23 @@ export default function CrossModelPage() {
                               )} onClick={(e) => e.stopPropagation()}>
                                 <DropdownMenu>
                                   <DropdownMenuTrigger asChild>
-                                    <button className="p-1.5 md:p-1 rounded hover:bg-muted/80 text-muted-foreground hover:text-foreground transition-colors flex-shrink-0" title="More options">
+                                    <button className="p-1.5 md:p-1 rounded hover:bg-muted/80 text-muted-foreground hover:text-foreground transition-colors flex-shrink-0" title={tNav('moreOptions')}>
                                       <MoreVertical className="size-3.5 md:h-3 md:w-3" />
                                     </button>
                                   </DropdownMenuTrigger>
-                                  <DropdownMenuContent align="end" className="w-40">
+                                  <DropdownMenuContent align="end" className="min-w-40">
                                     <DropdownMenuItem onClick={() => { setRenamingChatId(chat.id); setRenameValue(chat.title); }}>
                                       <Pencil className="size-3.5 mr-2" />
-                                      Rename
+                                      {tNav('rename')}
                                     </DropdownMenuItem>
                                     <DropdownMenuItem onClick={() => handleOpenShareChat(chat.id)}>
                                       <Share2 className="size-3.5 mr-2" />
-                                      Share
+                                      {tNav('share')}
                                     </DropdownMenuItem>
                                     {visibleProjects.length > 0 && (
                                       <DropdownMenuItem onClick={() => { setMovingChatId(chat.id); setMovingToProjectId(''); }}>
                                         <FolderOpen className="size-3.5 mr-2" />
-                                        Move to Folder
+                                        {tNav('moveToFolder')}
                                       </DropdownMenuItem>
                                     )}
                                     {/* CHAT-5: Export Markdown / JSON. */}
@@ -4485,12 +4510,12 @@ export default function CrossModelPage() {
                                     {/* Archive above Delete — the primary de-clutter path (delete stays permanent) */}
                                     <DropdownMenuItem onClick={() => void archiveChat(chat.id)}>
                                       <Archive className="size-3.5 mr-2" />
-                                      Archive
+                                      {tNav('archive')}
                                     </DropdownMenuItem>
                                     {/* Delete in the row menu — one control per row (walkthrough 2026-10-06). */}
                                     <DropdownMenuItem variant="destructive" onClick={() => setDeletingChatId(chat.id)}>
                                       <Trash2 className="size-3.5 mr-2" />
-                                      Delete
+                                      {tCommon('delete')}
                                     </DropdownMenuItem>
                                   </DropdownMenuContent>
                                 </DropdownMenu>
@@ -4511,8 +4536,8 @@ export default function CrossModelPage() {
                         className="w-full text-center text-[12px] text-ink-3 hover:text-ink transition-colors py-1.5 rounded-[9px] hover:bg-hover disabled:opacity-50"
                       >
                         {loadingMoreChats
-                          ? <span className="flex items-center justify-center gap-1.5"><Loader2 className="size-3 animate-spin" />Loading…</span>
-                          : 'Load more'}
+                          ? <span className="flex items-center justify-center gap-1.5"><Loader2 className="size-3 animate-spin" />{tNav('loading')}</span>
+                          : tNav('loadMore')}
                       </button>
                     </div>
                   )}
@@ -4565,15 +4590,15 @@ export default function CrossModelPage() {
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <RailFooter
-                    name={[user.firstName, user.lastName].filter(Boolean).join(' ').trim() || user.email || 'Account'}
+                    name={[user.firstName, user.lastName].filter(Boolean).join(' ').trim() || user.email || tNav('account')}
                     email={user.email}
-                    title="Account menu"
-                    aria-label="Account menu"
+                    title={tNav('accountMenu')}
+                    aria-label={tNav('accountMenu')}
                     onOpenSettings={isKid ? undefined : () => router.push('/account')}
                     trailing={!isKid && pendingOwnerDecisions.length > 0 ? (
                       <span
                         className="flex-shrink-0 rounded-full bg-warn px-1.5 py-0.5 text-[10px] font-semibold leading-none text-send-ink dark:text-background"
-                        title={`${pendingOwnerDecisions.length} decision${pendingOwnerDecisions.length === 1 ? '' : 's'} needed — Management → Inbox`}
+                        title={tNav('decisionsNeededBadge', { count: pendingOwnerDecisions.length })}
                       >
                         {pendingOwnerDecisions.length}
                       </span>
@@ -4586,20 +4611,20 @@ export default function CrossModelPage() {
                     <>
                       <DropdownMenuItem onClick={() => router.push('/account')}>
                         <Settings className="size-4 mr-2" strokeWidth={1.75} />
-                        Settings
+                        {tNav('settings')}
                       </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => router.push('/files')}>
                         <Files className="size-4 mr-2" strokeWidth={1.75} />
-                        Files
+                        {tNav('files')}
                       </DropdownMenuItem>
                       {/* CHAT-5: Digby / ChatGPT / Claude export files → new chats. */}
                       <DropdownMenuItem onClick={() => setShowImportChatsDialog(true)}>
                         <FileUp className="size-4 mr-2" strokeWidth={1.75} />
-                        Import chats
+                        {tNav('importChats')}
                       </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => router.push('/management')}>
                         <Gauge className="size-4 mr-2" strokeWidth={1.75} />
-                        <span className="flex-1">Management</span>
+                        <span className="flex-1">{tNav('management')}</span>
                         {/* Decisions-needed badge (ticket 43212128): the open-decision
                             count rides the Management link too. */}
                         {pendingOwnerDecisions.length > 0 && (
@@ -4612,15 +4637,15 @@ export default function CrossModelPage() {
                   )}
                   <DropdownMenuItem onClick={() => router.push('/help')}>
                     <LifeBuoy className="size-4 mr-2" strokeWidth={1.75} />
-                    Help &amp; Docs
+                    {tNav('helpDocs')}
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => router.push('/privacy')}>
                     <Shield className="size-4 mr-2" strokeWidth={1.75} />
-                    Privacy Policy
+                    {tNav('privacyPolicy')}
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => router.push('/terms')}>
                     <ScrollText className="size-4 mr-2" strokeWidth={1.75} />
-                    Terms of Service
+                    {tNav('termsOfService')}
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onClick={() => {
@@ -4631,7 +4656,7 @@ export default function CrossModelPage() {
                     }}
                   >
                     <LogOut className="size-4 mr-2" strokeWidth={1.75} />
-                    Log out
+                    {tNav('logOut')}
                   </DropdownMenuItem>
                   <p className="px-2 pt-1.5 pb-1 text-[11px] text-ink-3">© {new Date().getFullYear()} Digby</p>
                 </DropdownMenuContent>
@@ -4889,7 +4914,7 @@ export default function CrossModelPage() {
               {user ? (
                 (() => {
                   const hour = new Date().getHours();
-                  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+                  const greeting = hour < 12 ? tHome('greetingMorning') : hour < 17 ? tHome('greetingAfternoon') : tHome('greetingEvening');
                   const firstName = (user.firstName || '').trim();
                   const w = homeWeather;
                   // US users read °F; everyone else °C
@@ -4904,11 +4929,11 @@ export default function CrossModelPage() {
                       <div className="flex items-center justify-center gap-3.5">
                         <BrandSpinner size={40} alt={branding.name} className="dg-float size-10 flex-shrink-0 select-none object-contain" />
                         <h1 className="m-0 font-serif text-[clamp(30px,7.5vw,40px)] font-normal leading-[1.1] tracking-[-0.015em] text-balance text-ink">
-                          {greeting}{firstName ? `, ${firstName}` : ''}
+                          {firstName ? tHome('greetingWithName', { greeting, name: firstName }) : greeting}
                         </h1>
                       </div>
                       <div className="mt-3.5 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[13.5px] text-ink-3">
-                        <span>{new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</span>
+                        <span>{new Date().toLocaleDateString(fmt.intl ?? 'en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</span>
                         {locationLabel && (
                           <>
                             <span className="opacity-50" aria-hidden>·</span>
@@ -4920,14 +4945,14 @@ export default function CrossModelPage() {
                             <span className="opacity-50" aria-hidden>·</span>
                             <span
                               className="flex items-center gap-[5px]"
-                              title={`Feels like ${useF ? `${Math.round(w.current.apparentC * 9 / 5 + 32)}°F` : `${w.current.apparentC}°C`} · Humidity ${w.current.humidity}% · Wind ${w.current.windKph} km/h`}
+                              title={tHome('weatherDetails', { feels: useF ? `${Math.round(w.current.apparentC * 9 / 5 + 32)}°F` : `${w.current.apparentC}°C`, humidity: w.current.humidity, wind: w.current.windKph })}
                             >
                               <WeatherIcon className="size-3.5" strokeWidth={1.75} aria-hidden />
                               {deg(w.current.tempC, w.current.tempF)} {w.current.description}
                             </span>
                             {w.today && (
                               <span className="tabular-nums">
-                                H {useF ? `${w.today.maxF}°` : `${w.today.maxC}°`} L {useF ? `${w.today.minF}°` : `${w.today.minC}°`}
+                                {tHome('highLow', { high: useF ? `${w.today.maxF}°` : `${w.today.maxC}°`, low: useF ? `${w.today.minF}°` : `${w.today.minC}°` })}
                               </span>
                             )}
                           </>
@@ -4947,8 +4972,8 @@ export default function CrossModelPage() {
                       once for search engines and screen readers. */}
                   <h1 className="sr-only">{branding.title}</h1>
                   <p className="mx-auto mt-3.5 max-w-md text-[13.5px] text-ink-3">
-                    {branding.name} is an AI assistant that handles every task — writing, coding, planning, and answers. Hosted and built entirely in Canada.{' '}
-                    <Link href="/about" className="underline decoration-line-2 underline-offset-[3px] hover:text-ink">Learn more</Link>
+                    {tHome('guestIntro', { brand: branding.name })}{' '}
+                    <Link href="/about" className="underline decoration-line-2 underline-offset-[3px] hover:text-ink">{tHome('learnMore')}</Link>
                   </p>
                 </>
               )}
@@ -4982,7 +5007,7 @@ export default function CrossModelPage() {
                 canSubmit={hasText || attachments.length > 0}
                 isStreaming={false}
                 onStop={() => {}}
-                placeholder={isRecording ? '🎤 Listening… speak now' : dragOver ? '📎 Drop files here…' : 'How can I help today?'}
+                placeholder={isRecording ? tComposer('placeholderListening') : dragOver ? tComposer('placeholderDropFiles') : tComposer('placeholderHome')}
                 dragOver={dragOver}
                 dragHandlers={{
                   onDragOver: e => { e.preventDefault(); setDragOver(true); },
@@ -5027,8 +5052,8 @@ export default function CrossModelPage() {
                       charCount > MAX_CHAT_MESSAGE_CHARS ? 'text-destructive font-medium' : 'text-muted-foreground',
                     )}
                   >
-                    {charCount.toLocaleString()} / {MAX_CHAT_MESSAGE_CHARS.toLocaleString()} characters
-                    {charCount > MAX_CHAT_MESSAGE_CHARS ? ' — too long to send' : ''}
+                    {tComposer('charCount', { count: fmt.number(charCount), max: fmt.number(MAX_CHAT_MESSAGE_CHARS) })}
+                    {charCount > MAX_CHAT_MESSAGE_CHARS ? tComposer('tooLongSuffix') : ''}
                   </p>
                 ) : undefined}
                 leftActions={<>
@@ -5041,8 +5066,8 @@ export default function CrossModelPage() {
                     className={cn(COMPOSER_ATTACH_BTN, attachments.length > 0 && 'text-ink border-line-2')}
                     onClick={() => fileInputRef.current?.click()}
                     disabled={uploading}
-                    title="Add files"
-                    aria-label="Attach files"
+                    title={tComposer('addFiles')}
+                    aria-label={tComposer('attachFiles')}
                   >
                     {uploading ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-[17px]" strokeWidth={1.75} />}
                   </button>
@@ -5092,8 +5117,8 @@ export default function CrossModelPage() {
                     // guard, never `disabled` (the tooltip is the reason).
                     aria-disabled={micGhostBlocked || undefined}
                     data-ghost-blocked={micGhostBlocked ? 'true' : undefined}
-                    title={micGhostBlocked ? GHOST_MIC_TOOLTIP : isTranscribing ? 'Transcribing…' : isRecording ? 'Stop recording' : 'Voice input'}
-                    aria-label={isTranscribing ? 'Transcribing' : isRecording ? 'Stop recording' : 'Voice input'}
+                    title={micGhostBlocked ? GHOST_MIC_TOOLTIP : isTranscribing ? tComposer('transcribingEllipsis') : isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}
+                    aria-label={isTranscribing ? tComposer('transcribing') : isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}
                   >
                     {isTranscribing
                       ? <Loader2 className="size-4 animate-spin" />
@@ -5123,20 +5148,20 @@ export default function CrossModelPage() {
                 /* Guest starters (2026-10-16 site review): the same quiet pills
                    signed-in users get — a tap prefills the composer, never sends. */
                 <div className="flex flex-wrap justify-center gap-2 pt-3">
-                  {GUEST_STARTERS.map((starter) => (
+                  {GUEST_STARTERS.map((starterKey) => (
                     <button
-                      key={starter}
-                      onClick={() => { setInput(starter); requestAnimationFrame(() => textareaRef.current?.focus()); }}
+                      key={starterKey}
+                      onClick={() => { setInput(tHome(starterKey)); requestAnimationFrame(() => textareaRef.current?.focus()); }}
                       className="rounded-full border border-line px-3.5 py-1.5 text-[13px] text-ink-2 transition-colors duration-150 hover:border-line-2 hover:bg-hover hover:text-ink"
                     >
-                      {starter}
+                      {tHome(starterKey)}
                     </button>
                   ))}
                 </div>
               )}
               {!user && (
                 <p className="pt-3 text-center text-[12.5px] text-ink-3">
-                  <Lightbulb className="inline size-3.5 -mt-0.5 mr-1" strokeWidth={1.75} />Sign in to save your chat history and build your AI memory
+                  <Lightbulb className="inline size-3.5 -mt-0.5 mr-1" strokeWidth={1.75} />{tHome('signInHint')}
                 </p>
               )}
             </div>
@@ -5148,22 +5173,22 @@ export default function CrossModelPage() {
               <div className="dg-rise-late mx-auto grid w-full max-w-[52rem] gap-9 px-4 pt-11 pb-16 text-left sm:px-6 [grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))]">
 
               {/* ── Your daily briefing ── */}
-              <section aria-label="Your daily briefing" className="min-w-0">
+              <section aria-label={tHome('dailyBriefing')} className="min-w-0">
                 <div className="flex items-center gap-2 px-2.5 pb-2.5 text-ink-2">
                   <Newspaper className="size-[15px] flex-shrink-0" strokeWidth={1.75} />
-                  <span className="flex-1 text-[13px] font-medium">Your daily briefing</span>
+                  <span className="flex-1 text-[13px] font-medium">{tHome('dailyBriefing')}</span>
                   {!newsLoading && newsHeadlines.length > 0 && readNewsIndices.size > 0 && (
                     <span className="text-[12px] text-ink-3 tabular-nums">
-                      {readNewsIndices.size}/{newsHeadlines.length} read
+                      {tHome('readCount', { read: readNewsIndices.size, total: newsHeadlines.length })}
                     </span>
                   )}
                   {expandedNewsIndices.size >= 2 && (
                     <button
                       onClick={() => setExpandedNewsIndices(new Set())}
                       className="text-[12px] text-ink-3 hover:text-ink transition-colors"
-                      title="Collapse all (Esc)"
+                      title={tHome('collapseAllTitle')}
                     >
-                      Collapse all
+                      {tHome('collapseAll')}
                     </button>
                   )}
                   {expandedNewsIndices.size === 0 && newsHeadlines.length >= 2 && (
@@ -5171,15 +5196,15 @@ export default function CrossModelPage() {
                       onClick={() => setExpandedNewsIndices(new Set(newsHeadlines.slice(0, newsVisibleCount).map((_, idx) => idx)))}
                       className="text-[12px] text-ink-3 hover:text-ink transition-colors"
                     >
-                      Expand all
+                      {tHome('expandAll')}
                     </button>
                   )}
                   {!newsLoading && (
                     <button
                       onClick={() => fetchNewsWithRetry(0)}
                       className="flex size-[26px] items-center justify-center rounded-[7px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-                      title="Refresh news"
-                      aria-label="Refresh news"
+                      title={tHome('refreshNews')}
+                      aria-label={tHome('refreshNews')}
                     >
                       <RefreshCw className="size-[13px]" strokeWidth={1.75} />
                     </button>
@@ -5188,7 +5213,7 @@ export default function CrossModelPage() {
                 {newsLoading ? (
                   <div className="flex items-center gap-2 px-2.5 py-6 text-[13.5px] text-ink-3">
                     <Loader2 className="size-4 animate-spin" />
-                    Curating your news…
+                    {tHome('curatingNews')}
                   </div>
                 ) : newsHeadlines.length === 0 ? (
                   <div className="px-2.5 py-4 text-[13.5px] text-ink-3">
@@ -5196,18 +5221,18 @@ export default function CrossModelPage() {
                       <p className="flex items-center gap-2" data-testid="news-unconfigured">
                         <Clock className="size-3.5" />
                         {newsUnconfiguredReason === 'formatter'
-                          ? 'Personalized news needs a background summarizer model, which isn\u2019t assigned on this Digby instance (an admin can set one under Account \u2192 Admin \u2192 Endpoints \u2192 Model roles \u2192 Utility).'
-                          : "Headlines need live web search, which isn\u2019t set up on this Digby instance."}
+                          ? tHome('newsNeedsSummarizer')
+                          : tHome('newsNeedsSearch')}
                       </p>
                     ) : newsDegraded ? (
                       <>
-                        <p className="flex items-center gap-2"><Clock className="size-3.5" />Personalized news is temporarily unavailable — we&apos;ll retry automatically.</p>
-                        <p className="mt-1 text-[12px]">Retrying every minute in the background</p>
+                        <p className="flex items-center gap-2"><Clock className="size-3.5" />{tHome('newsDegraded')}</p>
+                        <p className="mt-1 text-[12px]">{tHome('newsDegradedHint')}</p>
                       </>
                     ) : (
                       <>
-                        <p className="flex items-center gap-2"><Loader2 className="size-3.5 animate-spin" />Your news is being prepared — it&apos;ll appear shortly…</p>
-                        <p className="mt-1 text-[12px]">Checking every few seconds</p>
+                        <p className="flex items-center gap-2"><Loader2 className="size-3.5 animate-spin" />{tHome('newsPreparing')}</p>
+                        <p className="mt-1 text-[12px]">{tHome('newsPreparingHint')}</p>
                       </>
                     )}
                     <button
@@ -5215,7 +5240,7 @@ export default function CrossModelPage() {
                       className="mt-3 flex items-center gap-1.5 rounded-full border border-line bg-raised px-3 py-1.5 text-[12.5px] text-ink-2 transition-colors hover:border-line-2 hover:text-ink"
                     >
                       <RefreshCw className="size-3" />
-                      Refresh now
+                      {tHome('refreshNow')}
                     </button>
                   </div>
                 ) : (
@@ -5223,7 +5248,7 @@ export default function CrossModelPage() {
                     {newsHeadlines.slice(0, newsVisibleCount).map((item, i) => {
                       const isExpanded = expandedNewsIndices.has(i);
                       const isRead = readNewsIndices.has(i);
-                      const categoryLabel = item.category === 'local' ? 'Local' : item.category === 'us' ? 'Trending' : 'For you';
+                      const categoryLabel = item.category === 'local' ? tHome('categoryLocal') : item.category === 'us' ? tHome('categoryTrending') : tHome('categoryForYou');
                       return (
                         <div
                           key={i}
@@ -5234,7 +5259,7 @@ export default function CrossModelPage() {
                           <button
                             onClick={() => handleNewsExpand(i)}
                             className="flex w-full items-baseline gap-3 p-2.5 text-left"
-                            aria-label={`${isExpanded ? 'Collapse' : 'Expand'}: ${item.headline}`}
+                            aria-label={isExpanded ? tHome('collapseStory', { headline: item.headline }) : tHome('expandStory', { headline: item.headline })}
                             aria-expanded={isExpanded}
                           >
                             <span className={cn(
@@ -5261,8 +5286,8 @@ export default function CrossModelPage() {
                                     chip.kind === 'resurfaced' ? 'text-ink-2 font-medium' : 'text-ink-3'
                                   )}
                                   title={chip.kind === 'resurfaced'
-                                    ? 'This story reports an older event — the date shown is when it originally happened'
-                                    : 'Publication date reported by the source'}
+                                    ? tHome('resurfacedTitle')
+                                    : tHome('publishedTitle')}
                                 >
                                   {chip.text}
                                 </span>
@@ -5276,18 +5301,18 @@ export default function CrossModelPage() {
                               <div className="mt-2.5 flex flex-wrap items-center gap-2">
                                 <button
                                   onClick={() => handleNewsFollowUp(
-                                    buildNewsAskContext(item.chatPrompt || 'Tell me more about this story', item),
-                                    `📰 Tell me more about: ${item.headline}`
+                                    buildNewsAskContext(item.chatPrompt || tHome('tellMeMorePrompt'), item),
+                                    tHome('tellMeMoreDisplay', { headline: item.headline })
                                   )}
                                   className="flex items-center gap-1.5 rounded-full border border-line bg-raised px-3 py-1.5 text-[12.5px] text-ink-2 transition-colors hover:border-line-2 hover:text-ink"
                                 >
-                                  Ask {branding.name} about this
+                                  {tHome('askBrandAbout', { brand: branding.name })}
                                   <ArrowRight className="size-[13px]" />
                                 </button>
                                 {([
-                                  ['Implications', `What are the implications of this: ${item.headline}\n\nHere's what I read: ${item.summary}`, `📰 What are the implications of: ${item.headline}`],
-                                  ['How does this affect me?', `How does this affect me personally? ${item.headline}\n\nContext: ${item.summary}`, `📰 How does this affect me? ${item.headline}`],
-                                  ['Explain it simply', `Explain this in simple terms that anyone can understand: ${item.headline}\n\nFull story: ${item.summary}`, `📰 Explain simply: ${item.headline}`],
+                                  [tHome('implications'), tHome('implicationsPrompt', { headline: item.headline, summary: item.summary }), tHome('implicationsDisplay', { headline: item.headline })],
+                                  [tHome('affectsMe'), tHome('affectsMePrompt', { headline: item.headline, summary: item.summary }), tHome('affectsMeDisplay', { headline: item.headline })],
+                                  [tHome('explainSimply'), tHome('explainSimplyPrompt', { headline: item.headline, summary: item.summary }), tHome('explainSimplyDisplay', { headline: item.headline })],
                                 ] as const).map(([label, prompt, display]) => (
                                   <button
                                     key={label}
@@ -5303,11 +5328,11 @@ export default function CrossModelPage() {
                                     navigator.clipboard.writeText(`${item.headline}\n\n${item.summary}`);
                                     setCopiedNewsIndex(i);
                                     setTimeout(() => setCopiedNewsIndex(null), 2000);
-                                    toast.success('Story copied to clipboard');
+                                    toast.success(tHome('storyCopied'));
                                   }}
                                   className="flex size-[28px] items-center justify-center rounded-lg text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-                                  title="Copy story"
-                                  aria-label={`Copy: ${item.headline}`}
+                                  title={tHome('copyStory')}
+                                  aria-label={tHome('copyStoryAria', { headline: item.headline })}
                                 >
                                   {copiedNewsIndex === i ? <Check className="size-3.5" /> : <Copy className="size-3.5" strokeWidth={1.75} />}
                                 </button>
@@ -5318,12 +5343,12 @@ export default function CrossModelPage() {
                                       try { await navigator.share({ title: item.headline, text: shareText }); } catch { /* cancelled */ }
                                     } else {
                                       navigator.clipboard.writeText(shareText);
-                                      toast.success('Story copied for sharing');
+                                      toast.success(tHome('storyCopiedForSharing'));
                                     }
                                   }}
                                   className="flex size-[28px] items-center justify-center rounded-lg text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-                                  title="Share story"
-                                  aria-label={`Share: ${item.headline}`}
+                                  title={tHome('shareStory')}
+                                  aria-label={tHome('shareStoryAria', { headline: item.headline })}
                                 >
                                   <Share className="size-3.5" strokeWidth={1.75} />
                                 </button>
@@ -5345,15 +5370,15 @@ export default function CrossModelPage() {
                                 <input
                                   name="newsQ"
                                   type="text"
-                                  placeholder="Or ask your own question about this story…"
+                                  placeholder={tHome('askOwnQuestion')}
                                   className="h-8 flex-1 rounded-full border border-line bg-raised px-3 text-[12.5px] text-ink outline-none transition-colors placeholder:text-ink-3 focus:border-line-2"
                                   autoComplete="off"
                                 />
                                 <button
                                   type="submit"
                                   className="flex size-8 flex-shrink-0 items-center justify-center rounded-full text-ink-2 transition-colors hover:bg-hover hover:text-ink"
-                                  title="Ask about this story"
-                                  aria-label="Ask about this story"
+                                  title={tHome('askAboutStory')}
+                                  aria-label={tHome('askAboutStory')}
                                 >
                                   <ArrowUp className="size-3.5" strokeWidth={2} />
                                 </button>
@@ -5372,18 +5397,18 @@ export default function CrossModelPage() {
                     className="mt-1 flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12.5px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
                   >
                     <ChevronDown className="size-3.5" />
-                    Show {Math.min(6, newsHeadlines.length - newsVisibleCount)} more
+                    {tHome('showMore', { count: Math.min(6, newsHeadlines.length - newsVisibleCount) })}
                   </button>
                 )}
               </section>
 
               {/* ── Today (calendar) ── */}
-              <section aria-label="Today" className="min-w-0">
+              <section aria-label={tHome('today')} className="min-w-0">
               {!calendarConnected && !calendarLoading && (
                 <>
                   <div className="flex items-center gap-2 px-2.5 pb-2.5 text-ink-2">
                     <CalendarDays className="size-[15px] flex-shrink-0" strokeWidth={1.75} />
-                    <span className="flex-1 text-[13px] font-medium">Today</span>
+                    <span className="flex-1 text-[13px] font-medium">{tHome('today')}</span>
                   </div>
                   {/* Connect your calendar — same row styling, no dashed border / gradient */}
                   <button
@@ -5399,8 +5424,8 @@ export default function CrossModelPage() {
                       <CalendarDays className="size-[18px]" strokeWidth={1.75} />
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block text-[14px] text-ink">Connect your calendar</span>
-                      <span className="mt-0.5 block text-[12.5px] leading-snug text-ink-3">See today&apos;s schedule and get prep for every meeting.</span>
+                      <span className="block text-[14px] text-ink">{tHome('connectCalendar')}</span>
+                      <span className="mt-0.5 block text-[12.5px] leading-snug text-ink-3">{tHome('connectCalendarHint')}</span>
                     </span>
                     <ArrowRight className="size-4 flex-shrink-0 text-ink-3 transition-transform group-hover:translate-x-0.5" />
                   </button>
@@ -5411,7 +5436,7 @@ export default function CrossModelPage() {
                       as an empty/free day. */}
                   {calendarApple && calendarApple.state !== 'ok' && (
                     <div className="px-2.5 pb-2.5 text-[12.5px] leading-snug text-ink-3" data-testid={`calendar-apple-${calendarApple.state}`}>
-                      {appleCalendarNotice(calendarApple)}
+                      {appleCalendarNotice(calendarApple, tHome, fmt.intl)}
                     </div>
                   )}
                 </>
@@ -5425,25 +5450,25 @@ export default function CrossModelPage() {
                 <>
                   <div className="flex items-center gap-2 px-2.5 pb-2.5 text-ink-2">
                     <CalendarDays className="size-[15px] flex-shrink-0" strokeWidth={1.75} />
-                    <span className="flex-1 text-[13px] font-medium">Today</span>
+                    <span className="flex-1 text-[13px] font-medium">{tHome('today')}</span>
                   </div>
                   <div className="flex items-center gap-2 px-2.5 py-3 text-[13.5px] text-ink-3" data-testid={calendarError ? `calendar-error-${calendarError}` : 'calendar-empty'}>
                     {calendarError === 'reconnect' ? (
                       <>
-                        <span className="flex-1">Google needs to be reconnected to read your calendar.</span>
-                        <button type="button" onClick={() => router.push('/account?tab=integrations')} className="rounded-full border border-line px-2.5 py-1 text-[12px] text-ink-2 hover:bg-hover hover:border-line-2 transition-colors">Reconnect</button>
+                        <span className="flex-1">{tHome('googleReconnect')}</span>
+                        <button type="button" onClick={() => router.push('/account?tab=integrations')} className="rounded-full border border-line px-2.5 py-1 text-[12px] text-ink-2 hover:bg-hover hover:border-line-2 transition-colors">{tHome('reconnect')}</button>
                       </>
                     ) : calendarError ? (
                       <>
-                        <span className="flex-1">Couldn&apos;t load your calendar right now.</span>
-                        <button type="button" onClick={loadCalendar} className="rounded-full border border-line px-2.5 py-1 text-[12px] text-ink-2 hover:bg-hover hover:border-line-2 transition-colors">Retry</button>
+                        <span className="flex-1">{tHome('calendarLoadError')}</span>
+                        <button type="button" onClick={loadCalendar} className="rounded-full border border-line px-2.5 py-1 text-[12px] text-ink-2 hover:bg-hover hover:border-line-2 transition-colors">{tCommon('retry')}</button>
                       </>
                     ) : calendarApple && calendarApple.state !== 'ok' ? (
                       // A free day on Google is NOT a free day overall when the
                       // Mac half could not be read — say so (2026-11-06).
-                      <span data-testid={`calendar-apple-${calendarApple.state}`}>{appleCalendarNotice(calendarApple)}</span>
+                      <span data-testid={`calendar-apple-${calendarApple.state}`}>{appleCalendarNotice(calendarApple, tHome, fmt.intl)}</span>
                     ) : (
-                      <span>Nothing on your calendar today.</span>
+                      <span>{tHome('nothingToday')}</span>
                     )}
                   </div>
                 </>
@@ -5473,33 +5498,33 @@ export default function CrossModelPage() {
                 for (let idx = 0; idx < calendarEvents.length; idx++) {
                   if (isEventPast(calendarEvents[idx])) nowDividerAfterIndex = idx;
                 }
-                const nowLabel = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(/\s?[AP]M$/i, '');
+                const nowLabel = new Date().toLocaleTimeString(fmt.intl ?? 'en-US', { hour: 'numeric', minute: '2-digit' }).replace(/\s?[AP]M$/i, '');
                 return (
                 <>
                   <div className="flex items-center gap-2 px-2.5 pb-2.5 text-ink-2">
                     <CalendarDays className="size-[15px] flex-shrink-0" strokeWidth={1.75} />
-                    <span className="flex-1 text-[13px] font-medium">Today</span>
+                    <span className="flex-1 text-[13px] font-medium">{tHome('today')}</span>
                     {!calendarLoading && calendarEvents.length > 0 && (
                       <span className="text-[12px] text-ink-3 tabular-nums">
                         {pastCount > 0 && upcomingCount > 0
-                          ? `${pastCount} done · ${upcomingCount} upcoming`
+                          ? tHome('doneAndUpcoming', { done: pastCount, upcoming: upcomingCount })
                           : pastCount > 0
-                            ? `${pastCount} done`
-                            : `${calendarEvents.length} event${calendarEvents.length !== 1 ? 's' : ''}`}
+                            ? tHome('doneCount', { count: pastCount })
+                            : tHome('eventCount', { count: calendarEvents.length })}
                       </span>
                     )}
                   </div>
                   {calendarLoading ? (
                     <div className="flex items-center gap-2 px-2.5 py-6 text-[13.5px] text-ink-3">
                       <Loader2 className="size-4 animate-spin" />
-                      Loading your schedule…
+                      {tHome('loadingSchedule')}
                     </div>
                   ) : (
                     <div>
                       {calendarEvents.map((event, i) => {
                         const timeDisplay = event.startTime ? (
                           event.endTime ? `${event.startTime} – ${event.endTime}` : event.startTime
-                        ) : 'All day';
+                        ) : tHome('allDay');
                         const past = isEventPast(event);
                         const prompts = event.aiPrompts || (event.aiPrompt ? [event.aiPrompt] : []);
                         // "Now" divider between the last past event and the first upcoming one
@@ -5507,9 +5532,9 @@ export default function CrossModelPage() {
                         return (
                           <div key={i}>
                             {showNowDivider && (
-                              <div className="flex items-center gap-2 px-2.5 py-1" aria-label="Current time">
+                              <div className="flex items-center gap-2 px-2.5 py-1" aria-label={tHome('currentTime')}>
                                 <span className="size-1.5 flex-shrink-0 rounded-full bg-warn" />
-                                <span className="text-[11.5px] font-medium text-ink-2 tabular-nums">Now · {nowLabel}</span>
+                                <span className="text-[11.5px] font-medium text-ink-2 tabular-nums">{tHome('nowAt', { time: nowLabel })}</span>
                                 <span className="h-px flex-1 bg-line" />
                               </div>
                             )}
@@ -5528,7 +5553,7 @@ export default function CrossModelPage() {
                                         merges Apple + Google, so a row says which
                                         calendar it came from. */}
                                     {event.source === 'apple' && (
-                                      <span className="flex-shrink-0 rounded-full border border-line px-1.5 py-px text-[10.5px] uppercase tracking-wide text-ink-3" title={`From your Mac${calendarApple?.device ? ` (${calendarApple.device})` : ''}`}>Mac</span>
+                                      <span className="flex-shrink-0 rounded-full border border-line px-1.5 py-px text-[10.5px] uppercase tracking-wide text-ink-3" title={calendarApple?.device ? tHome('fromYourMacDevice', { device: calendarApple.device }) : tHome('fromYourMac')}>Mac</span>
                                     )}
                                   </div>
                                 )}
@@ -5583,15 +5608,15 @@ export default function CrossModelPage() {
           <span className="md-only text-muted-foreground/30">·</span>
           {/* Public-site links (2026-10-14 SEO pass): the chat home links into
               the site, and every site page links back here. */}
-          {([['/about', 'About', true], ['/features', 'Features', true], ['/private-ai', 'Private AI', false], ['/sovereign-ai', 'Sovereign AI', false], ['/learn', 'Learn', true], ['/faq', 'FAQ', false]] as const).map(([href, label, phone]) => (
+          {([['/about', 'footerAbout', true], ['/features', 'footerFeatures', true], ['/private-ai', 'footerPrivateAi', false], ['/sovereign-ai', 'footerSovereignAi', false], ['/learn', 'footerLearn', true], ['/faq', 'footerFaq', false]] as const).map(([href, label, phone]) => (
             <Fragment key={href}>
-              <Link href={href} className={cn('py-1.5 hover:text-foreground transition-colors md:py-0', !phone && 'md-only')}>{label}</Link>
+              <Link href={href} className={cn('py-1.5 hover:text-foreground transition-colors md:py-0', !phone && 'md-only')}>{tNav(label)}</Link>
               <span className={cn('text-muted-foreground/30', !phone && 'md-only')}>·</span>
             </Fragment>
           ))}
-          <Link href="/terms" className="py-1.5 hover:text-foreground transition-colors md:py-0">Terms<span className="max-md:hidden"> of Service</span></Link>
+          <Link href="/terms" className="py-1.5 hover:text-foreground transition-colors md:py-0">{tNav('footerTerms')}<span className="max-md:hidden">{tNav('footerTermsSuffix')}</span></Link>
           <span className="text-muted-foreground/30">·</span>
-          <Link href="/privacy" className="py-1.5 hover:text-foreground transition-colors md:py-0">Privacy<span className="max-md:hidden"> Policy</span></Link>
+          <Link href="/privacy" className="py-1.5 hover:text-foreground transition-colors md:py-0">{tNav('footerPrivacy')}<span className="max-md:hidden">{tNav('footerPrivacySuffix')}</span></Link>
           {/* L2/R2 review round 3 (blocking): same leak as the login footer — on a
               self-host this offered OUR mailbox to the operator's own users.
               Resolve from the branding snapshot; omit the separator too when
@@ -5609,18 +5634,18 @@ export default function CrossModelPage() {
       <AlertDialog open={!!deletingChatId} onOpenChange={(open) => !open && setDeletingChatId(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete this conversation?</AlertDialogTitle>
+            <AlertDialogTitle>{tNav('deleteChatTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
-              This will permanently delete the conversation and all its messages. This action cannot be undone.
+              {tNav('deleteChatBody')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{tCommon('cancel')}</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => deletingChatId && deleteChat(deletingChatId)}
               className="bg-destructive hover:bg-destructive/90"
             >
-              Delete
+              {tCommon('delete')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -5825,10 +5850,10 @@ export default function CrossModelPage() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <FolderPlus className="size-4 text-ink-3" />
-              New Folder
+              {tNav('newFolderTitle')}
             </DialogTitle>
             <DialogDescription>
-              Organize chats and add knowledge for a specific topic.
+              {tNav('newFolderHint')}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
@@ -5845,7 +5870,7 @@ export default function CrossModelPage() {
                     const val = [...e.target.value].slice(-1).join('');
                     if (val) setNewProjectEmoji(val);
                   }}
-                  placeholder="Type any emoji…"
+                  placeholder={tNav('emojiPlaceholder')}
                   className="flex-1 h-9 rounded-md border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-line-2"
                 />
               </div>
@@ -5866,10 +5891,10 @@ export default function CrossModelPage() {
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label className="text-xs">Folder name</Label>
+              <Label className="text-xs">{tNav('folderName')}</Label>
               <Input
                 autoFocus
-                placeholder="e.g. Marketing Research"
+                placeholder={tNav('folderNamePlaceholder')}
                 value={newProjectName}
                 onChange={(e) => setNewProjectName(e.target.value)}
                 onKeyDown={(e) => {
@@ -5882,16 +5907,16 @@ export default function CrossModelPage() {
             {/* Parent folder picker — root by default; folders at the depth cap can't take children */}
             {flatFolders.length > 0 && (
               <div className="space-y-1.5">
-                <Label className="text-xs">Parent folder</Label>
+                <Label className="text-xs">{tNav('parentFolder')}</Label>
                 <select
                   value={newProjectParentId}
                   onChange={(e) => setNewProjectParentId(e.target.value)}
                   className="w-full h-9 rounded-md border bg-background px-3 text-sm"
                 >
-                  <option value="">Top level (no parent)</option>
+                  <option value="">{tNav('topLevelNoParent')}</option>
                   {flatFolders.map((n) => (
                     <option key={n.id} value={n.id} disabled={n.treeDepth >= MAX_FOLDER_DEPTH}>
-                      {'\u00A0\u00A0'.repeat(n.treeDepth)}{n.emoji ? `${n.emoji} ` : ''}{n.name}{n.treeDepth >= MAX_FOLDER_DEPTH ? ' (max depth)' : ''}
+                      {'\u00A0\u00A0'.repeat(n.treeDepth)}{n.emoji ? `${n.emoji} ` : ''}{n.name}{n.treeDepth >= MAX_FOLDER_DEPTH ? tNav('maxDepthSuffix') : ''}
                     </option>
                   ))}
                 </select>
@@ -5904,7 +5929,7 @@ export default function CrossModelPage() {
               className="flex-1"
               onClick={() => setShowNewProjectDialog(false)}
             >
-              Cancel
+              {tCommon('cancel')}
             </Button>
             <Button
               className="flex-1 bg-send text-send-ink hover:opacity-90 border-0"
@@ -5912,14 +5937,14 @@ export default function CrossModelPage() {
               disabled={!newProjectName.trim() || creatingProject}
             >
               {creatingProject ? <Loader2 className="size-4 animate-spin mr-2" /> : null}
-              Create
+              {tCommon('create')}
             </Button>
           </div>
           <button
             onClick={() => { setShowNewProjectDialog(false); setShowImportProjectDialog(true); }}
             className="w-full text-center text-[11px] text-muted-foreground hover:text-foreground transition-colors pt-1"
           >
-            Building software? Import a <span className="text-ink-3 font-medium">code folder</span> instead (GitHub · git URL · blank) →
+            {tNav.rich('importCodeFolder', { codeFolder: <span className="text-ink-3 font-medium">{tNav('codeFolder')}</span> })}
           </button>
         </DialogContent>
       </Dialog>
@@ -5975,10 +6000,10 @@ export default function CrossModelPage() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <FolderOpen className="size-4 text-ink-3" />
-              Move to Folder
+              {tNav('moveToFolder')}
             </DialogTitle>
             <DialogDescription>
-              Add this conversation to a folder to use its knowledge base.
+              {tNav('moveToFolderHint')}
             </DialogDescription>
           </DialogHeader>
           <div className="py-3 space-y-3">
@@ -5987,7 +6012,7 @@ export default function CrossModelPage() {
               onChange={e => setMovingToProjectId(e.target.value)}
               className="w-full h-9 rounded-md border bg-background px-3 text-sm"
             >
-              <option value="">No folder (ungrouped)</option>
+              <option value="">{tNav('noFolderUngrouped')}</option>
               {flatFolders.map((n) => (
                 <option key={n.id} value={n.id}>
                   {'\u00A0\u00A0'.repeat(n.treeDepth)}{n.emoji ? `${n.emoji} ` : ''}{n.name}
@@ -5996,21 +6021,21 @@ export default function CrossModelPage() {
             </select>
             <p className="text-xs text-muted-foreground">
               {movingToProjectId
-                ? `This chat will be moved to "${ownedProjects.find(p => p.id === movingToProjectId)?.name}" and will use its knowledge base in future messages.`
-                : 'This chat will be removed from any folder.'
+                ? tNav('willMoveTo', { name: ownedProjects.find(p => p.id === movingToProjectId)?.name ?? '' })
+                : tNav('removedFromAnyFolder')
               }
             </p>
           </div>
           <div className="flex gap-2">
             <Button variant="outline" className="flex-1" onClick={() => setMovingChatId(null)}>
-              Cancel
+              {tCommon('cancel')}
             </Button>
             <Button
               className="flex-1 bg-send text-send-ink hover:opacity-90 border-0"
               onClick={handleMoveToProject}
             >
               <Check className="size-4 mr-2" />
-              Move
+              {tCommon('move')}
             </Button>
           </div>
         </DialogContent>
@@ -6022,10 +6047,10 @@ export default function CrossModelPage() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Share2 className="size-4 text-ink-3" />
-              Share Chat
+              {tNav('shareChatTitle')}
             </DialogTitle>
             <DialogDescription>
-              Anyone with this link can view this conversation read-only.
+              {tNav('shareChatHint')}
             </DialogDescription>
           </DialogHeader>
           <div className="py-3 space-y-4">
@@ -6046,30 +6071,30 @@ export default function CrossModelPage() {
                       navigator.clipboard.writeText(shareChatUrl);
                       setCopiedShareUrl(true);
                       setTimeout(() => setCopiedShareUrl(false), 2000);
-                      toast.success('Link copied!');
+                      toast.success(tNav('linkCopied'));
                     }}
                   >
                     {copiedShareUrl ? <Check className="size-4 mr-2" /> : <Copy className="size-4 mr-2" />}
-                    {copiedShareUrl ? 'Copied!' : 'Copy Link'}
+                    {copiedShareUrl ? tNav('copiedBang') : tNav('copyLink')}
                   </Button>
                   <Button
                     variant="outline"
                     onClick={handleRevokeShareLink}
                     className="text-destructive hover:text-destructive border-destructive/40 hover:border-destructive"
                   >
-                    Revoke
+                    {tNav('revoke')}
                   </Button>
                 </div>
               </div>
             ) : (
               <div className="text-center space-y-3">
-                <p className="text-sm text-muted-foreground">This chat doesn't have a share link yet.</p>
+                <p className="text-sm text-muted-foreground">{tNav('noShareLinkYet')}</p>
                 <Button
                   className="w-full bg-send text-send-ink hover:opacity-90 border-0"
                   onClick={handleCreateShareLink}
                 >
                   <Link2 className="size-4 mr-2" />
-                  Create Share Link
+                  {tNav('createShareLink')}
                 </Button>
               </div>
             )}
@@ -6083,10 +6108,10 @@ export default function CrossModelPage() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <LogOut className="size-4 text-ink-3" />
-              Parent PIN required
+              {tNav('parentPinRequired')}
             </DialogTitle>
             <DialogDescription>
-              Ask a parent to enter the PIN to log out of this account.
+              {tNav('parentPinHint')}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={(e) => { e.preventDefault(); handleKidLogout(); }} className="space-y-3">
@@ -6095,14 +6120,14 @@ export default function CrossModelPage() {
               type="password"
               inputMode="numeric"
               maxLength={6}
-              placeholder="Parent PIN"
+              placeholder={tNav('parentPinPlaceholder')}
               value={kidLogoutPin}
               onChange={(e) => setKidLogoutPin(e.target.value.replace(/\D/g, ''))}
             />
             <div className="flex gap-2 justify-end">
-              <Button type="button" variant="ghost" size="sm" onClick={() => { setKidLogoutOpen(false); setKidLogoutPin(''); }}>Cancel</Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => { setKidLogoutOpen(false); setKidLogoutPin(''); }}>{tCommon('cancel')}</Button>
               <Button type="submit" size="sm" disabled={kidLogoutBusy || !kidLogoutPin} className="gap-1.5 bg-send text-send-ink hover:opacity-90">
-                {kidLogoutBusy && <Loader2 className="size-3.5 animate-spin" />} Log out
+                {kidLogoutBusy && <Loader2 className="size-3.5 animate-spin" />} {tNav('logOut')}
               </Button>
             </div>
           </form>

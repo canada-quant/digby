@@ -169,7 +169,7 @@ describe('C3 guest mode [anonymous-route decision] — limited features + sign-u
 
   it('the view renders the paperclip for guests too (ticket 625773b5)', () => {
     expect(VIEW).not.toContain('{!plain?.guest && (');
-    expect(VIEW).toContain('aria-label="Attach files">');
+    expect(VIEW).toContain("aria-label={tComposer('attachFiles')}>"); // SEC-8: en-CA "Attach files"
   });
 });
 

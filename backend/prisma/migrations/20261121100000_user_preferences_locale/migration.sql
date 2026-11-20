@@ -1,0 +1,11 @@
+-- SEC-8 — the user's UI language (docs/I18N.md).
+--
+-- ADDITIVE ONLY: one NEW column on user_preferences with a constant default, so
+-- the ALTER is a metadata-only change on PostgreSQL 11+ (no table rewrite) and
+-- every existing row reads '' = "never chosen": the browser's cookie /
+-- Accept-Language keeps deciding for that user exactly as before.
+--
+-- Values: '' | 'en-CA' | 'fr-CA'. The allowed set is enforced by the API
+-- (PUT /api/crossmodel/preferences), not by a CHECK constraint, so adding a
+-- locale needs no migration.
+ALTER TABLE "user_preferences" ADD COLUMN "locale" TEXT NOT NULL DEFAULT '';

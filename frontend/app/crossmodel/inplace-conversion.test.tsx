@@ -16,6 +16,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const readSrc = (rel: string) => readFileSync(join(__dirname, rel), 'utf8');
 
@@ -164,7 +165,8 @@ describe('User Space P3 (§5) — the hidden user-space project renders as ungro
     // Both row renderers (folder + ungrouped sections) carry the badge.
     const badges = PAGE.match(/chat\.hasWorkspaceState && \(/g) || [];
     expect(badges.length).toBe(2);
-    expect(PAGE).toContain('title="Has a workspace"');
+    expect(PAGE).toContain("title={tNav('hasWorkspace')}"); // SEC-8: catalog key
+    expect(enCA.nav.hasWorkspace).toBe('Has a workspace');
   });
 });
 

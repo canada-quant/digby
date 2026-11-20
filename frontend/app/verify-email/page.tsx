@@ -37,6 +37,7 @@ import { CheckCircle2, Loader2, MailCheck, XCircle } from 'lucide-react';
 import { authApi } from '@/lib/auth';
 import { Button } from '@/components/ui/button';
 import { useBranding } from '@/app/branding/BrandingProvider';
+import { useT } from '@/lib/i18n/client';
 
 type State =
   | { kind: 'verifying' }
@@ -47,6 +48,7 @@ function VerifyEmailInner() {
   const searchParams = useSearchParams();
   const token = searchParams.get('token') ?? '';
   const branding = useBranding();
+  const t = useT('auth');
   const [state, setState] = useState<State>({ kind: 'verifying' });
   const [resending, setResending] = useState(false);
   const [resent, setResent] = useState<{ mailed: boolean; error?: string } | null>(null);
@@ -62,7 +64,7 @@ function VerifyEmailInner() {
 
   useEffect(() => {
     if (!token) {
-      setState({ kind: 'error', message: 'This link is missing its verification token.' });
+      setState({ kind: 'error', message: t('verifyMissingToken') });
       return;
     }
     let cancelled = false;
@@ -82,13 +84,15 @@ function VerifyEmailInner() {
         const msg =
           error?.response?.data?.error ||
           error?.response?.data?.message ||
-          'We could not verify that link. Please request a new one.';
+          t('verifyFailed');
         setState({ kind: 'error', message: msg });
       });
 
     return () => {
       cancelled = true;
     };
+    // t is stable per locale; the POST must fire once per token (see `attempt`).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
   const handleResend = useCallback(async () => {
@@ -104,13 +108,13 @@ function VerifyEmailInner() {
         mailed: false,
         error:
           status === 401
-            ? 'Sign in first, then request a new verification email.'
-            : error?.response?.data?.error || 'We could not send that email right now.',
+            ? t('verifySignInToResend')
+            : error?.response?.data?.error || t('verifySendFailed'),
       });
     } finally {
       setResending(false);
     }
-  }, []);
+  }, [t]);
 
   return (
     <div className="flex min-h-dvh items-center justify-center bg-background px-5 py-12 text-ink">
@@ -118,8 +122,8 @@ function VerifyEmailInner() {
         {state.kind === 'verifying' && (
           <div role="status" aria-live="polite">
             <Loader2 className="mx-auto mb-5 size-8 animate-spin text-muted-foreground" />
-            <h1 className="m-0 mb-2 text-2xl font-semibold">Verifying your email…</h1>
-            <p className="text-sm text-muted-foreground">This only takes a moment.</p>
+            <h1 className="m-0 mb-2 text-2xl font-semibold">{t('verifying')}</h1>
+            <p className="text-sm text-muted-foreground">{t('verifyingHint')}</p>
           </div>
         )}
 
@@ -127,15 +131,15 @@ function VerifyEmailInner() {
           <div role="status" aria-live="polite">
             <CheckCircle2 className="mx-auto mb-5 size-10 text-success" />
             <h1 className="m-0 mb-2 text-2xl font-semibold">
-              {state.alreadyVerified ? 'Already verified' : 'Email verified'}
+              {state.alreadyVerified ? t('alreadyVerified') : t('emailVerified')}
             </h1>
             <p className="mb-6 text-sm text-muted-foreground">
               {state.alreadyVerified
-                ? 'This email address was already confirmed — nothing more to do.'
-                : `Thanks — your email address is confirmed. Welcome to ${branding.name}.`}
+                ? t('alreadyVerifiedBody')
+                : t('verifiedBody', { brand: branding.name })}
             </p>
             <Button asChild className="h-11 w-full bg-send text-send-ink hover:opacity-90 border-0 font-semibold">
-              <Link href="/">Start chatting</Link>
+              <Link href="/">{t('startChatting')}</Link>
             </Button>
           </div>
         )}
@@ -143,7 +147,7 @@ function VerifyEmailInner() {
         {state.kind === 'error' && (
           <div role="alert">
             <XCircle className="mx-auto mb-5 size-10 text-destructive" />
-            <h1 className="m-0 mb-2 text-2xl font-semibold">That link didn&apos;t work</h1>
+            <h1 className="m-0 mb-2 text-2xl font-semibold">{t('linkFailed')}</h1>
             <p className="mb-6 text-sm text-muted-foreground">{state.message}</p>
 
             <div className="space-y-3">
@@ -155,10 +159,10 @@ function VerifyEmailInner() {
                 {resending ? (
                   <>
                     <Loader2 className="mr-2 size-4 animate-spin" />
-                    Sending…
+                    {t('sending')}
                   </>
                 ) : (
-                  'Send me a new link'
+                  t('sendNewLink')
                 )}
               </Button>
 
@@ -173,17 +177,17 @@ function VerifyEmailInner() {
                   {resent.mailed ? (
                     <>
                       <MailCheck className="size-4" />
-                      Sent — check your inbox.
+                      {t('sentCheckInbox')}
                     </>
                   ) : (
-                    resent.error || 'We could not send that email right now.'
+                    resent.error || t('verifySendFailed')
                   )}
                 </p>
               )}
 
               <p className="text-xs text-muted-foreground">
                 <Link href="/login" className="underline underline-offset-2 hover:text-ink">
-                  Back to sign in
+                  {t('backToSignIn')}
                 </Link>
               </p>
             </div>

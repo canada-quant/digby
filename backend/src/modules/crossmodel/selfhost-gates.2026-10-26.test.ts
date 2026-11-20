@@ -225,11 +225,15 @@ describe('the wiring — every degrade-forever surface consults the gate first',
 
   it('the frontend news card renders a distinct formatter-missing message (page.tsx)', () => {
     const src = read('../../../../frontend/app/crossmodel/page.tsx');
-    expect(src).toContain("newsUnconfiguredReason === 'formatter'");
-    expect(src).toContain('background summarizer model');
+    // SEC-8: the copy lives in the i18n catalog (frontend/lib/i18n); page.tsx
+    // picks the key per state. Pin both: the branch → key, and the key → copy.
+    const home = read('../../../../frontend/lib/i18n/catalogs/en-CA/home.ts');
+    expect(src).toMatch(/newsUnconfiguredReason === 'formatter'\s*\?\s*tHome\('newsNeedsSummarizer'\)/);
+    expect(home).toMatch(/newsNeedsSummarizer:[^\n]*background summarizer model/);
     // The dishonest degrade-forever copy still exists for REAL outages —
     // the fix split the states, it did not delete the outage copy.
-    expect(src).toContain('Personalized news is temporarily unavailable');
+    expect(src).toContain("tHome('newsDegraded')");
+    expect(home).toMatch(/newsDegraded:[^\n]*Personalized news is temporarily unavailable/);
   });
 
   it('the suggested-questions poll chain stops on unconfigured (no ~140s poll of a dead pipeline)', () => {

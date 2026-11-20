@@ -24,6 +24,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const read = (rel: string) =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
@@ -150,7 +151,9 @@ describe('P1.3 — visible panel toggle (discoverable without ⋯)', () => {
   it('FloatingChrome renders a PanelRight pill with tooltip + aria-pressed reflecting open state', () => {
     expect(CHROME).toContain('PanelRight');
     expect(CHROME).toContain('aria-pressed={!!workspaceOpen}');
-    expect(CHROME).toContain("workspaceOpen ? 'Hide side panel' : 'Show side panel'");
+    // SEC-8: the tooltip is nav-catalog keys (same English text).
+    expect(CHROME).toContain("workspaceOpen ? t('hideSidePanel') : t('showSidePanel')");
+    expect([enCA.nav.hideSidePanel, enCA.nav.showSidePanel]).toEqual(['Hide side panel', 'Show side panel']);
     expect(CHROME).toContain('onToggleWorkspace?.()');
   });
 
@@ -221,13 +224,15 @@ describe('P1.6 — "needs your input" rail block collapsed by default', () => {
   it('the compact row is a dot + live count + chevron; the cards render only behind the toggle', () => {
     // Digby Frontier (2026-10-06): a quiet primary-action row (WarnDot while
     // something needs input) instead of the amber banner block.
-    const block = region(PAGE, 'aria-expanded={needsInputExpanded}', '+{pendingOtherItems.length - 3} more');
+    // SEC-8: the rail copy is nav-catalog keys (same English text in en-CA).
+    const block = region(PAGE, 'aria-expanded={needsInputExpanded}', "tNav('moreItems', { count: pendingOtherItems.length - 3 })");
     expect(PAGE).toContain('<WarnDot />');
-    expect(PAGE).toContain('your input');
+    expect(PAGE).toContain("tNav('needYourInput', { count: live })");
+    expect(enCA.nav.needYourInput.other).toContain('your input');
     expect(block).toContain('{needsInputExpanded && (');
     // Dismiss/Confirm stay INSIDE the expanded state.
-    expect(block).toContain('Dismiss');
-    expect(block).toContain('Confirm');
+    expect(block).toContain("tNav('dismiss')");
+    expect(block).toContain("tNav('confirm')");
   });
 });
 

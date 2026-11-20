@@ -9,6 +9,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
+import { enCA } from '../lib/i18n/catalogs/en-CA';
 
 const FRONTEND_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const read = (rel: string): string => readFileSync(join(FRONTEND_ROOT, rel), 'utf8');
@@ -72,10 +73,13 @@ describe('UI polish — auth + coarse-pointer follow-up (live QA 2026-09-14)', (
     expect(src).toContain('flex-1 min-h-0 min-w-0 overflow-y-auto');
     expect(src).toContain('min-h-full');
     expect(src).not.toContain('placeholder="••••••••"');
-    expect(src).toContain('placeholder="Password"');
+    // SEC-8: visible copy lives in the en-CA catalog (same English text).
+    expect(src).toContain("placeholder={t('passwordPlaceholder')}");
+    expect(enCA.auth.passwordPlaceholder).toBe('Password');
     expect(src).toContain("from '@/components/ui/password-toggle'");
     expect(src).toContain('text-xs text-muted-foreground');
-    expect(src).toContain('Continue without an account');
+    expect(src).toContain("{t('continueWithoutAccount')}");
+    expect(enCA.auth.continueWithoutAccount).toBe('Continue without an account');
     expect(src).toContain('min-h-11');
   });
 
@@ -88,7 +92,9 @@ describe('UI polish — auth + coarse-pointer follow-up (live QA 2026-09-14)', (
 
   it('PageBackButton default name is explicit and coarse-floored', () => {
     const src = read('components/ui/page-back-button.tsx');
-    expect(src).toContain("label = 'Back to previous page'");
+    // SEC-8: the default name comes from the en-CA catalog (same English text).
+    expect(src).toContain("labelProp ?? t('backToPreviousPage')");
+    expect(enCA.common.backToPreviousPage).toBe('Back to previous page');
     expect(src).toContain('sr-only');
     expect(src).toContain('[@media(pointer:coarse)]:min-h-11');
   });
@@ -114,13 +120,14 @@ describe('UI polish — auth + coarse-pointer follow-up (live QA 2026-09-14)', (
     const guest = read('app/crossmodel/components/GuestSidebar.tsx');
     expect(guest).toContain('<RailBrandRow onCollapse={onClose} />');
     const parts = read('app/crossmodel/components/rail-parts.tsx');
-    expect(parts).toContain("collapseLabel = 'Close sidebar'");
+    expect(parts).toContain("collapseLabelProp ?? t('closeSidebar')"); // SEC-8: en-CA "Close sidebar"
+    expect(enCA.nav.closeSidebar).toBe('Close sidebar');
     expect(parts).toContain('aria-label={collapseLabel}');
     expect(parts).toContain('[@media(pointer:coarse)]:min-h-11');
     const page = read('app/crossmodel/page.tsx');
     expect(page).toContain('<RailBrandRow onCollapse={() => setSidebarOpen(false)} />');
-    expect(page).toContain("aria-label={isTranscribing ? 'Transcribing'");
-    expect(page).toContain('aria-label="Attach files"');
+    expect(page).toContain("aria-label={isTranscribing ? tComposer('transcribing')");
+    expect(page).toContain("aria-label={tComposer('attachFiles')}");
   });
 
   it('PWA install prompt sits above the composer and has a named 44px dismiss', () => {
