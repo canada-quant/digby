@@ -177,6 +177,12 @@ const ALLOWLIST = [
     description: 'Build assistants that bundle instructions, starters, knowledge and tools; share them with people and groups or publish them to your workspace gallery — and exactly what an assistant can and cannot change in a chat.',
   },
   {
+    source: 'docs/AGENTS.md',
+    slug: 'agents',
+    category: 'Using Digby',
+    description: 'Name an agent and hand it ongoing work: responsibilities, tools, schedules, its own memory and approval rules that only make it more careful, with pause, stop and one activity feed across all your agents.',
+  },
+  {
     source: 'docs/GHOST_MODE.md',
     slug: 'ghost-mode',
     category: 'Using Digby',

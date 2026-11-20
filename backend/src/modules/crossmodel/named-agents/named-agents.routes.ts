@@ -1,0 +1,206 @@
+/**
+ * SUP-2 named agents ("Agents") — router.
+ *
+ * AUTH IS APP-LEVEL: like assistants.routes.ts this router has NO internal
+ * `authenticate` — app.ts's single guard covers it (guests never reach it) —
+ * and it is mounted at the bare API prefix so it inherits that guard. Every
+ * handler is OWNER-ONLY: the service scopes each query by ownerId (an agent
+ * the caller does not own is a 404).
+ *
+ * CHILD ACCOUNTS (Digby Kids) are refused on EVERY route (rejectChild, per
+ * route — the chat-transfer idiom); the service refuses them again.
+ */
+import { Router } from 'express';
+import { z } from 'zod';
+import { rejectChild } from '../../../middleware/auth';
+import { validate } from '../../../middleware/validate';
+import { uuidString } from '../../../utils/zod-uuid';
+import { ASSISTANT_TOOL_GROUP_IDS } from '../assistants/assistant-tools';
+import { ACTION_DECISIONS } from '../action-rules/action-categories';
+import { NAMED_AGENT_COLORS, NAMED_AGENT_LIMITS } from './named-agent-limits';
+import { NAMED_AGENT_RULE_SCOPES } from './named-agent-rules';
+import {
+  activity, addMemory, addSchedule, create, get, handoff, list, memories, meta, pause, remove, removeMemory,
+  removeSchedule, resume, shareMemory, stop, update, updateSchedule,
+} from './named-agents.controller';
+
+// A NUL character cannot be stored in a Postgres TEXT column (it would surface
+// as a 500); refuse it as a validation error instead.
+const NO_NUL = (s: string) => !s.includes('\u0000');
+
+const nameField = z
+  .string()
+  .trim()
+  .min(1, 'Give the agent a name')
+  .max(NAMED_AGENT_LIMITS.nameMax, `Name must be at most ${NAMED_AGENT_LIMITS.nameMax} characters`)
+  .refine((s) => !/[\r\n]/.test(s), 'Name must be a single line')
+  .refine(NO_NUL, 'Name contains an invalid character');
+
+// One line — what the agent does.
+const descriptionField = z
+  .string()
+  .trim()
+  .max(NAMED_AGENT_LIMITS.descriptionMax, `Description must be at most ${NAMED_AGENT_LIMITS.descriptionMax} characters`)
+  .refine((s) => !/[\r\n]/.test(s), 'Description must be a single line')
+  .refine(NO_NUL, 'Description contains an invalid character');
+
+const emojiField = z
+  .string()
+  .trim()
+  .max(NAMED_AGENT_LIMITS.emojiMax, 'Use a single emoji')
+  .refine((s) => !/[\r\n\u0000]/.test(s), 'Use a single emoji')
+  .transform((s) => s || null)
+  .nullable();
+
+const colorField = z.enum(NAMED_AGENT_COLORS as unknown as [string, ...string[]], 'Unknown colour').nullable();
+
+// Responsibilities keep their formatting (no trim of inner whitespace).
+const instructionsField = z
+  .string()
+  .max(NAMED_AGENT_LIMITS.instructionsMax, `Responsibilities must be at most ${NAMED_AGENT_LIMITS.instructionsMax.toLocaleString('en-US')} characters`)
+  .refine(NO_NUL, 'Responsibilities contain an invalid character');
+
+// null = the default tool set; an array NARROWS the run to those groups.
+const toolGroupsField = z
+  .array(z.enum(ASSISTANT_TOOL_GROUP_IDS as unknown as [string, ...string[]], 'Unknown tool group'))
+  .max(ASSISTANT_TOOL_GROUP_IDS.length)
+  .nullable();
+
+// Admin-only (the service refuses a non-admin's model with a 403).
+const modelField = z.string().trim().max(200, 'Model id too long').refine(NO_NUL, 'Invalid model id').nullable();
+
+// Tighten-only: the service refuses `allow` with the reason (Allow rules live in Account → Approvals).
+const ruleField = z.object({
+  id: z.string().trim().max(64).optional(),
+  scope: z.enum(NAMED_AGENT_RULE_SCOPES),
+  match: z.string().trim().min(1, 'A rule needs a category, an action or a sentence').max(NAMED_AGENT_LIMITS.ruleTextMax, `A rule must be at most ${NAMED_AGENT_LIMITS.ruleTextMax} characters`).refine(NO_NUL, 'A rule contains an invalid character'),
+  decision: z.enum(ACTION_DECISIONS),
+  note: z.string().trim().max(NAMED_AGENT_LIMITS.ruleNoteMax, `A note must be at most ${NAMED_AGENT_LIMITS.ruleNoteMax} characters`).refine(NO_NUL, 'A note contains an invalid character').nullable().optional(),
+});
+const rulesField = z.array(ruleField).max(NAMED_AGENT_LIMITS.rulesMax, `Up to ${NAMED_AGENT_LIMITS.rulesMax} rules`);
+
+const agentBody = {
+  name: nameField,
+  description: descriptionField.optional(),
+  emoji: emojiField.optional(),
+  color: colorField.optional(),
+  instructions: instructionsField.optional(),
+  toolGroups: toolGroupsField.optional(),
+  model: modelField.optional(),
+  approvalRules: rulesField.optional(),
+  readsUserMemory: z.boolean().optional(),
+};
+
+const idParams = z.object({ id: uuidString('Invalid agent ID') });
+
+export const createNamedAgentSchema = z.object({ body: z.object(agentBody) });
+
+export const updateNamedAgentSchema = z.object({
+  params: idParams,
+  body: z
+    .object({ ...agentBody, name: nameField.optional() })
+    .refine((b) => Object.values(b).some((v) => v !== undefined), 'Nothing to update'),
+});
+
+export const namedAgentIdSchema = z.object({ params: idParams });
+
+export const handoffSchema = z.object({
+  params: idParams,
+  body: z.object({
+    task: z.string().trim().min(1, 'Describe the task').max(NAMED_AGENT_LIMITS.handoffMax, `A task must be at most ${NAMED_AGENT_LIMITS.handoffMax.toLocaleString('en-US')} characters`).refine(NO_NUL, 'The task contains an invalid character'),
+  }),
+});
+
+/** 15 minutes (the schedule floor) … 30 days (the schedule lifetime). */
+const SCHEDULE_MINUTES_MAX = 30 * 24 * 60;
+
+export const addScheduleSchema = z.object({
+  params: idParams,
+  body: z.object({
+    prompt: z.string().trim().min(1, 'Say what the agent should do each time').max(NAMED_AGENT_LIMITS.handoffMax, `At most ${NAMED_AGENT_LIMITS.handoffMax.toLocaleString('en-US')} characters`).refine(NO_NUL, 'The prompt contains an invalid character'),
+    kind: z.enum(['once', 'recurring']),
+    intervalMinutes: z.number().int().min(15, 'The shortest interval is 15 minutes').max(SCHEDULE_MINUTES_MAX, 'The longest interval is 30 days'),
+  }),
+});
+
+const scheduleParams = z.object({ id: uuidString('Invalid agent ID'), scheduleId: uuidString('Invalid schedule ID') });
+
+export const updateScheduleSchema = z.object({ params: scheduleParams, body: z.object({ enabled: z.boolean() }) });
+export const scheduleIdSchema = z.object({ params: scheduleParams });
+
+export const addMemorySchema = z.object({
+  params: idParams,
+  body: z.object({
+    key: z.string().trim().min(1, 'Give the fact a short label').max(NAMED_AGENT_LIMITS.memoryKeyMax, `A label must be at most ${NAMED_AGENT_LIMITS.memoryKeyMax} characters`),
+    value: z.string().trim().min(1, 'Write the fact').max(NAMED_AGENT_LIMITS.memoryValueMax, `A fact must be at most ${NAMED_AGENT_LIMITS.memoryValueMax} characters`),
+  }),
+});
+
+const memoryParams = z.object({ id: uuidString('Invalid agent ID'), memoryId: uuidString('Invalid memory ID') });
+export const memoryIdSchema = z.object({ params: memoryParams });
+
+export const activitySchema = z.object({
+  query: z.object({
+    agentId: uuidString('Invalid agent ID').optional(),
+    before: z.string().trim().max(400).optional(),
+    limit: z.coerce.number().int().min(1).max(NAMED_AGENT_LIMITS.activityPageMax).optional(),
+  }),
+});
+
+const router = Router();
+
+// GET /named-agents — List my agents with their status, schedules and what is waiting on me
+router.get('/named-agents', rejectChild, list);
+
+// GET /named-agents/meta — Agent form metadata: bounds, tool groups, colours, rule categories (+ models for admins)
+router.get('/named-agents/meta', rejectChild, meta);
+
+// GET /named-agents/activity — The activity feed across all my agents (filter by agentId; paginated by cursor)
+router.get('/named-agents/activity', rejectChild, validate(activitySchema), activity);
+
+// POST /named-agents — Create an agent and its home conversation (400 at the 10-agent cap; model is admin-only)
+router.post('/named-agents', rejectChild, validate(createNamedAgentSchema), create);
+
+// GET /named-agents/:id — Get one of my agents (responsibilities, rules, schedules)
+router.get('/named-agents/:id', rejectChild, validate(namedAgentIdSchema), get);
+
+// PATCH /named-agents/:id — Edit an agent (model is admin-only; rules may only tighten)
+router.patch('/named-agents/:id', rejectChild, validate(updateNamedAgentSchema), update);
+
+// DELETE /named-agents/:id — Delete an agent: archive it (stops it, cancels its schedules, keeps its history and memory)
+router.delete('/named-agents/:id', rejectChild, validate(namedAgentIdSchema), remove);
+
+// POST /named-agents/:id/handoff — Hand the agent a task now; it runs in the agent's home conversation (409 when paused or stopped)
+router.post('/named-agents/:id/handoff', rejectChild, validate(handoffSchema), handoff);
+
+// POST /named-agents/:id/pause — Pause: schedules stop firing and new tasks wait; a run in progress finishes
+router.post('/named-agents/:id/pause', rejectChild, validate(namedAgentIdSchema), pause);
+
+// POST /named-agents/:id/resume — Resume a paused or stopped agent; tasks that waited are delivered
+router.post('/named-agents/:id/resume', rejectChild, validate(namedAgentIdSchema), resume);
+
+// POST /named-agents/:id/stop — Stop: cancel the run in progress, drop waiting tasks and pause
+router.post('/named-agents/:id/stop', rejectChild, validate(namedAgentIdSchema), stop);
+
+// POST /named-agents/:id/schedules — Add a schedule (a recurring or one-time run in the agent's conversation)
+router.post('/named-agents/:id/schedules', rejectChild, validate(addScheduleSchema), addSchedule);
+
+// PATCH /named-agents/:id/schedules/:scheduleId — Pause or resume one of the agent's schedules
+router.patch('/named-agents/:id/schedules/:scheduleId', rejectChild, validate(updateScheduleSchema), updateSchedule);
+
+// DELETE /named-agents/:id/schedules/:scheduleId — Remove one of the agent's schedules
+router.delete('/named-agents/:id/schedules/:scheduleId', rejectChild, validate(scheduleIdSchema), removeSchedule);
+
+// GET /named-agents/:id/memories — What the agent remembers (its own memory, apart from yours)
+router.get('/named-agents/:id/memories', rejectChild, validate(namedAgentIdSchema), memories);
+
+// POST /named-agents/:id/memories — Add a fact to the agent's memory
+router.post('/named-agents/:id/memories', rejectChild, validate(addMemorySchema), addMemory);
+
+// DELETE /named-agents/:id/memories/:memoryId — Delete one fact from the agent's memory
+router.delete('/named-agents/:id/memories/:memoryId', rejectChild, validate(memoryIdSchema), removeMemory);
+
+// POST /named-agents/:id/memories/:memoryId/share — Copy one of the agent's facts into my general memory
+router.post('/named-agents/:id/memories/:memoryId/share', rejectChild, validate(memoryIdSchema), shareMemory);
+
+export default router;

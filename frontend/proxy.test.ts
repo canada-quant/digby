@@ -45,6 +45,10 @@ describe('proxy', () => {
     expect(proxy(req('/')).headers.get('x-middleware-rewrite')).toBe('https://digby.ai/crossmodel');
     expect(proxy(req('/account?tab=x')).headers.get('x-middleware-rewrite')).toBe('https://digby.ai/crossmodel/account?tab=x');
     expect(proxy(req('/shared/chat/t')).headers.get('x-middleware-rewrite')).toBe('https://digby.ai/crossmodel/shared/chat/t');
+    // SUP-2: the Agents area and an agent's own page.
+    expect(proxy(req('/agents?tab=activity')).headers.get('x-middleware-rewrite')).toBe('https://digby.ai/crossmodel/agents?tab=activity');
+    expect(proxy(req('/agents/abc')).headers.get('x-middleware-rewrite')).toBe('https://digby.ai/crossmodel/agents/abc');
+    expect(cleanPathFor('/crossmodel/agents/abc')).toBe('/agents/abc');
   });
 
   it('passes public site pages straight through (no prefix collisions)', () => {

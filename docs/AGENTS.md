@@ -1,0 +1,203 @@
+# Agents
+
+An **agent** is a teammate you name and hand ongoing work to. You give it responsibilities, the tools it
+may use and, if you like, a schedule. Then you hand it tasks, or let it work on its own. It works in its own
+conversation, keeps its own memory, and asks before anything you have told it to ask about.
+
+Some examples:
+
+- **Inbox triage**: every weekday at 8:00, label new email, archive newsletters and write a five-line
+  summary of what needs a reply.
+- **Weekly report**: every Friday, pull the week's numbers from your Sheets and draft the update.
+- **Project watcher**: every few hours, check a project's open items and flag what is stuck.
+
+Open **Agents** in the sidebar. The page has two tabs:
+
+- **Agents**: your agents as cards (up to 10), each with its status and what it has going on.
+- **Activity**: one feed across all your agents (see [Activity](#activity)).
+
+Digby Kids accounts don't have agents.
+
+## Creating an agent
+
+Select **New agent**.
+
+| Field | What it does | Limit |
+|---|---|---|
+| Name | Shown on its card, its page and its conversation. | 80 characters, one line |
+| Avatar and colour | An emoji on one of eight colours, so you can tell agents apart at a glance. | |
+| What it does | A one-line description for the card. | 200 characters, one line |
+| Responsibilities | Standing instructions for everything it does: tasks you hand it and its scheduled runs. | 8,000 characters |
+| Tools | All tools (the default), or only the groups you pick. | |
+| Schedule | Optional: run on its own every few minutes, hours or days, or once later. | 15 minutes to 30 days |
+| Approval rules | Extra care for this agent only (see [Approval rules](#approval-rules)). | 30 rules |
+| Memory | Whether it may use your memory as well as its own. | |
+| Model | **Admins only.** See [Model](#model-admins-only). | |
+
+**Tools** work exactly like an assistant's (see [Assistants](ASSISTANTS.md)): picking groups can only switch
+tools **off**. An agent never gets a tool your Digby or your account doesn't already allow, and a tool it
+switched off is refused even if the model asks for it by name.
+
+When you create an agent, Digby also creates its **conversation**: an ordinary chat named after it. Tasks
+you hand it, its scheduled runs and their results all land there, so its history is a real chat you can
+open, read and reply in. The conversation is in your chat list like any other.
+
+## Handing off a task
+
+Select **Hand off** on its card, or **Hand off a task** on its page, and describe the task. It is posted
+into the agent's conversation as your own message and runs there in the background, with the agent's
+responsibilities, tools, memory and approval rules. You can close the page and check back later.
+
+If the agent is already working on something, your task waits in its queue and starts when the current run
+finishes. You can also simply type into its conversation: that is a hand-off too.
+
+## Schedules
+
+On the agent's page, open **Schedules** to add, pause or remove schedules (up to 5 active). Each one says
+how often it runs and what the agent should do each time.
+
+Schedules are ordinary chat schedules on the agent's conversation, so the usual rules apply: at least 15
+minutes apart, a daily limit per chat, and a lifetime that extends each time it fires.
+
+Scheduled runs happen **without you**. Anything that needs your approval during one waits in your inbox
+instead of going ahead (see [Approval rules](#approval-rules)).
+
+## Pause, resume, stop and delete
+
+| | What happens |
+|---|---|
+| **Pause** | Its schedules are skipped and new tasks wait in its queue. A run already in progress finishes. Nothing is changed or deleted. |
+| **Resume** | It works again. Tasks that waited while it was paused start. Skipped schedules pick up at their next time (they never catch up all at once). |
+| **Stop** | The run in progress is cancelled now, tasks waiting in its queue are dropped, and it stays paused until you resume it. |
+| **Delete** | It stops, its schedules are cancelled and it leaves your agents. Its conversation is archived (still in your history) and its memory is kept. |
+
+Pause, Stop and Delete each ask you to confirm first. A card's quick pause button pauses straight away; it
+is easy to undo with Resume.
+
+## Memory
+
+An agent has **its own memory**, kept apart from yours:
+
+- When it learns something worth keeping for next time (a preference for this work, a standing decision,
+  where something lives), it saves it to **its** memory. In an agent's conversation, "remember this" and
+  "forget that" work on the agent's memory, not yours. Scheduled runs may save to it too.
+- Its memory rides along on every run of that agent, and only that agent.
+- Your other chats never see an agent's memory, and its conversation is never pulled into another chat's
+  "what did we discuss" recall.
+- By default the agent does **not** see your memory either. Turn on **Let it use my memory** in its
+  settings if you want it to know what Digby knows about you. (Your time zone is always used for dates.)
+
+On the agent's page, open **Memory** to see everything it remembers. You can add a fact, delete one, or
+**share** one into your own memory, after which your other chats know it too. Up to 200 facts per agent.
+Agents never save passwords, keys or tokens, and a ghost conversation never saves anything.
+
+## Approval rules
+
+Your approval rules in **Account → Approvals** apply to every agent, as they do to every chat (see
+[Approvals](APPROVALS.md)). An agent can have **extra** rules of its own, on top of yours, and they can only
+make it **more careful**:
+
+- **Ask me first**: a confirm card; nothing happens until you approve.
+- **Hand it to me**: it prepares the draft and you do the last step yourself.
+
+Write a rule for a whole kind of action (sending email, posting, calendar changes and so on) or in your own
+words ("ask before emailing anyone outside acme.com"). There is no "allow" for an agent rule: an agent can
+never loosen your rules, your admin's policy, or the actions Digby always asks about.
+
+**When nobody is around.** A scheduled run has no one to click Confirm, so it follows the same rules as any
+scheduled run: an action that needs approval is staged as a card in your **inbox** (Management → Inbox and
+the sidebar's pending items) and nothing happens until you approve it there. Some actions, such as sending
+from your own email, are never done by a scheduled run at all. Nothing is ever approved silently.
+
+## Activity
+
+The **Activity** tab shows one feed across all your agents, newest first, grouped by day. You can filter it
+to one agent; each agent's page shows its own feed too.
+
+| Row | Where it comes from |
+|---|---|
+| Task handed off, scheduled run started | The message that started the run, in the agent's conversation. |
+| Finished, run stopped | The agent's reply, with a preview of what it produced. |
+| No reply recorded | A run that started but left no reply (it failed or was stopped before answering). |
+| Actions (sent an email, created an event, ...) | Digby's record of each action it took, and whether it worked. |
+| Approval waiting, approved, declined, expired | The confirm cards the agent staged. **Review in inbox** opens them. |
+| Question waiting for you | A question the agent flagged for you. |
+| Created, paused, resumed, stopped, settings changed | The agent's own history. |
+
+The feed is built from records Digby already keeps; nothing extra is logged to make it.
+
+## Model (admins only)
+
+Choosing a model is admin-only everywhere in Digby. Only an admin sees or sets an agent's model, and it is
+used only when the same conditions as an assistant's hold: the admin who set it is still an admin, the
+instance's model policy allows it (a sovereign instance never uses a hosted model), the conversation has no
+model of its own, and the conversation is not in ghost mode. Otherwise the agent quietly uses the normal
+model.
+
+## Limits
+
+10 agents per person (deleted ones don't count), 80-character names, 200-character descriptions, 8,000
+characters of responsibilities, 5 active schedules, 30 approval rules and 200 memory facts per agent, and
+8,000 characters per task.
+
+## How it works
+
+This section is for operators and developers.
+
+**The object.** An agent is a `named_agents` row: name, description, emoji and colour, responsibilities
+(`instructions`), `toolGroups` (the assistant tool groups; `null` = all), an admin-only `model` with
+`modelSetById`, `approvalRules` (a JSON list of tighten-only rules), `readsUserMemory`, `status` (`active`,
+`paused` or `stopped`), `homeChatId`, and `archivedAt` (delete = archive). `channelBindings` and
+`organizationId` are placeholders for agents in Slack, Teams and meetings and for team-owned agents; nothing
+reads them yet. Its memory is `named_agent_memories` (key, value, source, the chat that wrote it,
+`sharedAt`).
+
+**The home conversation.** A chat carrying `crossmodel_chats.namedAgentId`, filed into the owner's hidden
+User Space like any new chat, with a pinned title. More chats can belong to one agent later (a thread per
+channel conversation); everything below works over all of an agent's chats.
+
+**Runs.** Every run in an agent's chat re-reads the agent and re-checks its owner (the per-run loader),
+then applies it through the same seams an assistant uses: the responsibilities and the agent's memory
+become a standing-instructions block (after the project chain, before your own chat instructions, and never
+above safety rules, approval rules or the system instructions); the tool groups narrow the run at the
+schema and again at execution; the admin-set model goes through the assistant model resolver and the
+instance policy. The user's general memory block is withheld unless `readsUserMemory`. The run's post-turn
+memory extraction is kept out of the user's memory (it is treated like a machine run's).
+
+**The gate.** While an agent is paused or stopped, no run starts in its chats: schedule firings and event
+wakes are skipped (`lastStatus` `skipped:agent_paused`, the cadence slides, nothing is disabled), and a
+hand-off, a typed message or an agent-to-agent message waits in the chat's queue, untouched, until resume
+nudges it. Stop also cancels the run in progress through the chat's own Stop path and drops the queue.
+
+**Rules.** An agent's rules load beside the owner's at each rule-governed action and enter the decision as
+tightening hits, never as the per-action rule (the only place an Allow can lower a decision). The card says
+which agent's rule asked.
+
+**Hand-off.** A hand-off goes through the normal send path as the owner's message (`userTurnAt` set), with
+`delivery: queue` so it never interrupts a run already in progress.
+
+## API
+
+All routes are under `/api/crossmodel`, need a signed-in adult account, and are owner-only: an agent you
+don't own answers `404`, exactly like one that does not exist. Child accounts get `403` on every route.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/named-agents` | Your agents, with status, schedules and what is waiting on you |
+| GET | `/named-agents/meta` | Form data: limits, tool groups, colours, rule categories; models for admins |
+| GET | `/named-agents/activity?agentId=&before=&limit=` | The activity feed (cursor-paginated, up to 100 a page) |
+| POST | `/named-agents` | Create an agent and its conversation (400 at 10) |
+| GET | `/named-agents/:id` | One agent: responsibilities, rules, schedules |
+| PATCH | `/named-agents/:id` | Edit (model is admin-only; rules may only tighten) |
+| DELETE | `/named-agents/:id` | Delete: archive, keeping history and memory |
+| POST | `/named-agents/:id/handoff` | Hand off a task (`{ task }`; 409 while paused or stopped) |
+| POST | `/named-agents/:id/pause` | Pause |
+| POST | `/named-agents/:id/resume` | Resume |
+| POST | `/named-agents/:id/stop` | Stop |
+| POST | `/named-agents/:id/schedules` | Add a schedule (`{ prompt, kind, intervalMinutes }`) |
+| PATCH | `/named-agents/:id/schedules/:scheduleId` | Pause or resume one schedule (`{ enabled }`) |
+| DELETE | `/named-agents/:id/schedules/:scheduleId` | Remove a schedule |
+| GET | `/named-agents/:id/memories` | What the agent remembers |
+| POST | `/named-agents/:id/memories` | Add a fact (`{ key, value }`) |
+| DELETE | `/named-agents/:id/memories/:memoryId` | Delete a fact |
+| POST | `/named-agents/:id/memories/:memoryId/share` | Copy a fact into your own memory |

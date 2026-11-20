@@ -86,6 +86,7 @@ export async function buildEpisodicBlock(
              JOIN crossmodel_chats c ON c.id = m."chatId"
              WHERE c."userId" = $2
                AND c."archivedAt" IS NULL -- archived chats leave episodic recall (search-defaults rule)
+               AND c."namedAgentId" IS NULL -- SUP-2: a named agent's conversation is its own memory, never a plain chat's recall
                AND ($3::text IS NULL OR m."chatId" <> $3)
                AND to_tsvector('english', m.content) @@ to_tsquery('english', $1)
              ORDER BY rank DESC, m."createdAt" DESC

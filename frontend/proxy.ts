@@ -30,6 +30,7 @@ import { isSelfHostedBuild } from '@/lib/site/instance';
 export const APP_SUB_PATHS = [
   'account',
   'admin',
+  'agents',
   'assistants',
   'files',
   'instances',

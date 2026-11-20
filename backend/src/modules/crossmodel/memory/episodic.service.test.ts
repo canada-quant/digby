@@ -66,6 +66,14 @@ describe('buildEpisodicBlock', () => {
     expect(mockedPrisma.$queryRawUnsafe.mock.calls[0].slice(1)).toContain('current-chat');
   });
 
+  test('SUP-2: a named agent\'s conversation is never a plain chat\'s episodic source (the FTS leg excludes agent chats)', async () => {
+    mockedPrisma.$queryRawUnsafe.mockResolvedValue([]);
+    await buildEpisodicBlock('u1', 'what did we discuss about invoices?', 'current-chat');
+    const sql = String(mockedPrisma.$queryRawUnsafe.mock.calls[0][0]);
+    expect(sql).toContain('c."namedAgentId" IS NULL');
+    expect(sql).toContain('c."archivedAt" IS NULL');
+  });
+
   test('returns empty on zero hits and on DB failure', async () => {
     mockedPrisma.$queryRawUnsafe.mockResolvedValue([]);
     expect(await buildEpisodicBlock('u1', 'what did we discuss before?', null)).toBe('');

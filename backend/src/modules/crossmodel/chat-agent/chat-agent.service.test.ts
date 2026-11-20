@@ -396,6 +396,15 @@ jest.mock('../assistants/assistant-runtime', () => ({
   loadAssistantForRun: (...a: any[]) => mockLoadAssistantForRun(...a),
 }));
 
+// SUP-2 named agents: the per-run loader and the run gate are stubbed (default:
+// the chat belongs to no agent, nothing is held).
+const mockLoadNamedAgentForRun: jest.Mock = jest.fn(async () => null);
+const mockNamedAgentRunBlocked: jest.Mock = jest.fn(async () => null);
+jest.mock('../named-agents/named-agent-runtime', () => ({
+  loadNamedAgentForRun: (...a: any[]) => mockLoadNamedAgentForRun(...a),
+  namedAgentRunBlocked: (...a: any[]) => mockNamedAgentRunBlocked(...a),
+}));
+
 import { __resetDrainAttemptLedgerForTests } from './message-queue.service';
 import {
   startDetachedChatRun, chatAgentRunKey, slimChatModelCards, summarizeToolEvidence,
@@ -6264,6 +6273,109 @@ describe('CHAT-11 — a chat started with an assistant', () => {
     const key = await startDetachedChatRun({ ...BASE, mode: 'single_thinking', userId: 'u1', chatId: 'chat-asst-sup', sessionId: null, messageOrigin: 'user', userTurnAt: new Date() });
     await waitFor(() => !isRunActive(key!));
     expect(mockLoadAssistantForRun).not.toHaveBeenCalled();
+  });
+});
+
+describe('SUP-2 — a named agent\'s home conversation runs WITH the agent', () => {
+  const agentMock = runCodingAgent as jest.Mock;
+  const { updateContextAsync } = jest.requireMock('../langgraph/memory.graph') as { updateContextAsync: jest.Mock };
+  const namedAgent = (over: Record<string, unknown> = {}) => ({
+    id: 'ag-1', namedAgentId: 'ag-1', name: 'Inbox triage', emoji: '📬', instructions: 'Label and summarise new email.',
+    knowledgeDocumentIds: [], ownerId: 'u1', toolGroups: ['connector_google', 'memory'], model: null, viewerIsOwner: true,
+    status: 'active', agent: { memory: ['- boss: Dana'], readsUserMemory: false }, ...over,
+  });
+  const homeRow = (over: Record<string, unknown> = {}) => ({ title: '📬 Inbox triage', isSupervisor: false, isProjectSupervisor: false, userId: 'u1', leadModel: null, projectId: 'userspace', ghostMode: false, assistantId: null, ...over });
+  const runIn = async (chatId: string, extra: Record<string, unknown> = {}) => {
+    const key = await startDetachedChatRun({ ...BASE, mode: 'single_thinking', userId: 'u1', chatId, sessionId: null, ...extra });
+    if (key) await waitFor(() => !isRunActive(key));
+    return key;
+  };
+  beforeEach(() => {
+    agentMock.mockReset();
+    agentMock.mockImplementation(async () => ({ finalText: 'A'.repeat(500), parts: [] }));
+    updateContextAsync.mockClear();
+    mockLoadNamedAgentForRun.mockReset();
+    mockLoadNamedAgentForRun.mockImplementation(async () => null);
+    mockNamedAgentRunBlocked.mockReset();
+    mockNamedAgentRunBlocked.mockImplementation(async () => null);
+  });
+  afterEach(() => {
+    agentMock.mockReset();
+    agentMock.mockImplementation(async () => ({ finalText: 'A'.repeat(500) }));
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title' }));
+    mockLoadNamedAgentForRun.mockReset();
+    mockLoadNamedAgentForRun.mockImplementation(async () => null);
+    mockNamedAgentRunBlocked.mockReset();
+    mockNamedAgentRunBlocked.mockImplementation(async () => null);
+  });
+
+  it('a hand-off (the owner\'s turn) runs with the agent\'s responsibilities, tool groups and memory scope', async () => {
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => homeRow());
+    mockLoadNamedAgentForRun.mockImplementation(async () => namedAgent());
+    await runIn('chat-agent-home', { messageOrigin: 'user', userTurnAt: new Date() });
+    expect(mockLoadNamedAgentForRun).toHaveBeenCalledWith('chat-agent-home', 'u1');
+    const ctxArgs = (buildChatQueryContext as jest.Mock).mock.calls.at(-1)?.[0];
+    expect(ctxArgs.assistant).toMatchObject({ id: 'ag-1', instructions: 'Label and summarise new email.', agent: { memory: ['- boss: Dana'], readsUserMemory: false } });
+    const input = agentMock.mock.calls.at(-1)?.[0];
+    expect(input.assistantToolGroups).toEqual(['connector_google', 'memory']);
+    expect(input.noWebTools).toBe(true);
+    // Memory scope: the exchange stays OUT of the user's general memory (no personal facts / user-scope distill).
+    expect(updateContextAsync).toHaveBeenCalledWith(expect.objectContaining({ chatId: 'chat-agent-home', machineRun: true }));
+  });
+
+  it('a scheduled run in the home conversation takes the agent the same way', async () => {
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => homeRow());
+    mockLoadNamedAgentForRun.mockImplementation(async () => namedAgent({ toolGroups: null }));
+    await runIn('chat-agent-sched', { messageOrigin: 'schedule', machineWake: true });
+    expect((buildChatQueryContext as jest.Mock).mock.calls.at(-1)?.[0].assistant).toMatchObject({ id: 'ag-1' });
+    expect(agentMock.mock.calls.at(-1)?.[0].assistantToolGroups).toBeUndefined(); // null groups = the default tool set
+  });
+
+  it('an admin-set agent model leads the run (the assistant model resolver, instance policy applied)', async () => {
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => homeRow({ projectId: null }));
+    mockLoadNamedAgentForRun.mockImplementation(async () => namedAgent({ model: 'deepseek-flash' }));
+    await runIn('chat-agent-model', { messageOrigin: 'user', userTurnAt: new Date() });
+    expect(agentMock.mock.calls.at(-1)?.[0].model).toBe('deepseek-flash');
+  });
+
+  it('a plain chat stays a plain chat: no agent in the context, the user\'s memory pipeline untouched', async () => {
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => homeRow({ title: 'Plain chat' }));
+    await runIn('chat-plain-sup2', { messageOrigin: 'user', userTurnAt: new Date() });
+    expect((buildChatQueryContext as jest.Mock).mock.calls.at(-1)?.[0].assistant).toBeUndefined();
+    expect(agentMock.mock.calls.at(-1)?.[0].assistantToolGroups).toBeUndefined();
+    expect(updateContextAsync.mock.calls.at(-1)?.[0].machineRun).toBe(false);
+  });
+
+  it('a chat started with an ASSISTANT never loads a named agent; a supervisor chat never does either', async () => {
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => homeRow({ assistantId: 'asst-1' }));
+    mockLoadAssistantForRun.mockImplementation(async () => ({ ok: true, assistant: { id: 'asst-1', name: 'Tax helper', emoji: null, instructions: 'x', knowledgeDocumentIds: [], ownerId: 'u1', toolGroups: null, model: null, viewerIsOwner: true } }));
+    try {
+      await runIn('chat-asst-not-agent', { messageOrigin: 'user', userTurnAt: new Date() });
+      expect(mockLoadNamedAgentForRun).not.toHaveBeenCalled();
+    } finally {
+      mockLoadAssistantForRun.mockImplementation(async () => ({ ok: false, reason: 'none' }));
+    }
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => homeRow({ isSupervisor: true, title: 'Fleet Supervisor' }));
+    await runIn('chat-sup-not-agent', { messageOrigin: 'user', userTurnAt: new Date() });
+    expect(mockLoadNamedAgentForRun).not.toHaveBeenCalled();
+  });
+
+  it('PAUSED / STOPPED: no run starts in the agent\'s chat (null = "busy" to every caller) — machine or human', async () => {
+    mockNamedAgentRunBlocked.mockImplementation(async (chatId: string) => (chatId === 'chat-agent-paused' ? 'paused' : null));
+    agentMock.mockClear();
+    expect(await runIn('chat-agent-paused', { messageOrigin: 'schedule', machineWake: true })).toBeNull();
+    expect(await runIn('chat-agent-paused', { messageOrigin: 'user', userTurnAt: new Date() })).toBeNull();
+    expect(isRunActive('chat:chat-agent-paused')).toBe(false);
+    expect(agentMock).not.toHaveBeenCalled();
+    // Another chat is unaffected.
+    expect(await runIn('chat-agent-other', { messageOrigin: 'user', userTurnAt: new Date() })).toBe('chat:chat-agent-other');
+  });
+
+  it('a paused agent\'s queue is HELD: the drain leaves it untouched (no delivery attempt spent)', async () => {
+    mockNamedAgentRunBlocked.mockImplementation(async () => 'paused');
+    mockPrisma.pendingChatMessage.findFirst.mockClear();
+    expect(await drainChatQueue('chat-agent-held', 'u1')).toBe(false);
+    expect(mockPrisma.pendingChatMessage.findFirst).not.toHaveBeenCalled();
   });
 });
 

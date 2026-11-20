@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T00:51:25.708Z",
+  "generatedAt": "2026-11-20T01:55:06.350Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1648,6 +1648,71 @@
           "depth": 2,
           "text": "Limits",
           "id": "limits"
+        },
+        {
+          "depth": 2,
+          "text": "API",
+          "id": "api"
+        }
+      ]
+    },
+    {
+      "slug": "agents",
+      "title": "Agents",
+      "description": "Name an agent and hand it ongoing work: responsibilities, tools, schedules, its own memory and approval rules that only make it more careful, with pause, stop and one activity feed across all your agents.",
+      "category": "Using Digby",
+      "source": "docs/AGENTS.md",
+      "filename": "agents.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Creating an agent",
+          "id": "creating-an-agent"
+        },
+        {
+          "depth": 2,
+          "text": "Handing off a task",
+          "id": "handing-off-a-task"
+        },
+        {
+          "depth": 2,
+          "text": "Schedules",
+          "id": "schedules"
+        },
+        {
+          "depth": 2,
+          "text": "Pause, resume, stop and delete",
+          "id": "pause-resume-stop-and-delete"
+        },
+        {
+          "depth": 2,
+          "text": "Memory",
+          "id": "memory"
+        },
+        {
+          "depth": 2,
+          "text": "Approval rules",
+          "id": "approval-rules"
+        },
+        {
+          "depth": 2,
+          "text": "Activity",
+          "id": "activity"
+        },
+        {
+          "depth": 2,
+          "text": "Model (admins only)",
+          "id": "model-admins-only"
+        },
+        {
+          "depth": 2,
+          "text": "Limits",
+          "id": "limits"
+        },
+        {
+          "depth": 2,
+          "text": "How it works",
+          "id": "how-it-works"
         },
         {
           "depth": 2,

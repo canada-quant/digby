@@ -646,6 +646,21 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       return null;
     }
   }
+  // SUP-2 (named agents): a chat that belongs to a PAUSED or STOPPED agent
+  // starts no run — schedule firings and hook wakes were already skipped
+  // upstream (schedule.service), and a hand-off or a message typed into its
+  // conversation waits in the chat's queue until the agent resumes (resume
+  // nudges the drain). null reads as "busy" to every caller. Fail-open: a chat
+  // with no agent, or any read error, runs exactly as before.
+  if (chatId) {
+    const agentHold = await import('../named-agents/named-agent-runtime')
+      .then((m) => m.namedAgentRunBlocked(chatId))
+      .catch(() => null);
+    if (agentHold) {
+      logger.info(`chat-agent: named agent for chat ${chatId} is ${agentHold} — not starting a run (it waits for resume)`, { source: 'chat-agent' });
+      return null;
+    }
+  }
   // ── Phase 2 Cloud: per-org quota on MACHINE runs (todo ea95fa0b leg 1 item 3) ──
   // The two human seams (streamQuery, platform sendChatMessage) reserve a slot
   // before they get here — so a human send is already metered and must NOT be
@@ -1269,6 +1284,9 @@ async function ackOnlyReportUpDrain(input: {
 export async function drainChatQueue(chatId: string, userId: string): Promise<boolean> {
   try {
     if (await isChatBusy(chatId)) return false; // a run owns the chat — ITS finally drains
+    // SUP-2: a paused / stopped named agent's queue is HELD (untouched, no
+    // delivery attempt spent) until it resumes — resume nudges this drain.
+    if (await import('../named-agents/named-agent-runtime').then((m) => m.namedAgentRunBlocked(chatId)).catch(() => null)) return false;
     let pending = await peekOldest(chatId);
     if (!pending) return false;
     // MERGE-1 kill-window fix (2026-11-05): consume-at-persist means a persist
@@ -2747,12 +2765,24 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // knowledge ride the context build, its tool groups narrow the run's tools
   // (runCodingAgent assistantToolGroups) and its admin-set model is resolved
   // below. Never on a supervisor chat; fail-open (any error ⇒ a normal chat).
-  const runAssistant = supervisorRow?.assistantId && userId && !supervisorRow.isSupervisor && !supervisorRow.isProjectSupervisor
+  const chatAssistant = supervisorRow?.assistantId && userId && !supervisorRow.isSupervisor && !supervisorRow.isProjectSupervisor
     ? await import('../assistants/assistant-runtime')
       .then((m) => m.loadAssistantForRun(supervisorRow.assistantId, userId))
       .then((r) => (r.ok ? r.assistant : null))
       .catch(() => null)
     : null;
+  // SUP-2 (named agents): a chat that belongs to one of the owner's named
+  // agents (its home conversation) runs WITH the agent — its responsibilities,
+  // tool groups, admin-set model and memory scope ride the SAME seams as an
+  // assistant's (named-agents/named-agent-runtime.ts). Loaded once per run with
+  // the owner re-checked; never on a supervisor chat; fail-open (any error ⇒ a
+  // normal chat). One read of named_agents, only when the chat has no assistant.
+  const runNamedAgent = !chatAssistant && chatId && userId && !supervisorRow?.isSupervisor && !supervisorRow?.isProjectSupervisor
+    ? await import('../named-agents/named-agent-runtime')
+      .then((m) => m.loadNamedAgentForRun(chatId, userId))
+      .catch(() => null)
+    : null;
+  const runAssistant = chatAssistant ?? runNamedAgent;
   if (runAssistant) {
     send('progress', { message: `${runAssistant.emoji ? `${runAssistant.emoji} ` : ''}${runAssistant.name}`, stage: 'context' });
   }
@@ -9034,7 +9064,12 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // RAW origin read on purpose (owner-dispatch 2026-10-01): the relayed text
     // is SUPERVISOR-authored, so it never feeds the personal-fact extractor —
     // the same rule the coding executor keeps (isHumanTypedRunInput).
-    const machineRun = args.machineWake === true || (args.messageOrigin != null && args.messageOrigin !== 'user');
+    const machineRun = args.machineWake === true || (args.messageOrigin != null && args.messageOrigin !== 'user')
+      // SUP-2: a named agent's run keeps its exchanges OUT of the user's general
+      // memory (no personal facts, no user-scope distill, no thread summary) —
+      // the agent keeps its own memory (named-agent-memory.ts). Project
+      // extraction still runs exactly as a machine run's does.
+      || !!runNamedAgent;
     if (!(machineRun && isSupervisorChat)) {
       // 2026-09-15 memory-wipe incident: a REAL user turn in a supervisor chat
       // is operational text — supervisorChat keeps it out of the PERSONAL

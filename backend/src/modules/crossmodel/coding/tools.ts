@@ -2944,6 +2944,17 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
       if (routed !== null) return routed;
     }
 
+    // SUP-2 (named agents): inside a named agent's conversation the account
+    // memory tools (remember_fact / forget_fact / list_memory) work on the
+    // AGENT's own memory, never the user's general memory. null = the chat is
+    // no agent's ⇒ the normal account tool below (one indexed read, only for
+    // these three tools).
+    if (name === 'remember_fact' || name === 'forget_fact' || name === 'list_memory') {
+      const { runNamedAgentMemoryTool } = await import('../named-agents/named-agent-memory');
+      const agentAnswer = await runNamedAgentMemoryTool(ctx, name, args);
+      if (agentAnswer !== null) return agentAnswer;
+    }
+
     // Platform tools (P1): thin wrappers over platform.service.ts — authz and
     // audit live there; gating above already applied.
     if (isPlatformTool(name)) return await executePlatformTool(ctx, name, args);
