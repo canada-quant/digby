@@ -2565,6 +2565,11 @@ jest.mock('../named-agents/named-agent-runtime', () => ({
   __esModule: true,
   namedAgentRunBlocked: (...a: any[]) => mockNamedAgentRunBlocked(...a),
 }));
+const mockProactiveDispatch = jest.fn(async (..._a: any[]): Promise<{ started: boolean; reason?: string } | null> => null);
+jest.mock('../named-agents/proactive/proactive-schedule', () => ({
+  __esModule: true,
+  proactiveScheduleDispatch: (...a: any[]) => mockProactiveDispatch(...a),
+}));
 
 describe('SUP-2 named agents × sweeper + fireScheduleTarget', () => {
   const NOW_MS = Date.now();
@@ -2592,6 +2597,7 @@ describe('SUP-2 named agents × sweeper + fireScheduleTarget', () => {
     mockSettingFind.mockReset().mockResolvedValue(null);
     invalidateSupervisorSwitchCache();
     mockNamedAgentRunBlocked.mockReset().mockResolvedValue(null);
+    mockProactiveDispatch.mockReset().mockResolvedValue(null);
   });
   afterAll(() => { mockNamedAgentRunBlocked.mockReset().mockResolvedValue(null); });
 
@@ -2637,6 +2643,32 @@ describe('SUP-2 named agents × sweeper + fireScheduleTarget', () => {
     mockNamedAgentRunBlocked.mockClear();
     expect((await fireScheduleTarget({ id: 'hook-p1', sessionId: 's-plain', prompt: '[EVENT] x', origin: 'hook' })).started).toBe(true);
     expect(mockNamedAgentRunBlocked).not.toHaveBeenCalled();
+  });
+
+  // SUP-5: an agent's MANAGED proactive schedule runs the pass pipeline — never a free-form turn.
+  it('SUP-5: the managed proactive schedule hands its firing to the pass (no chat run)', async () => {
+    const PROACTIVE = '[PROACTIVE PASS] Look through the owner’s connected mail.';
+    mockProactiveDispatch.mockResolvedValue({ started: true });
+    mockFindMany.mockResolvedValue([dueRow({ id: 'sch_pro', prompt: PROACTIVE })]);
+    await fireDue();
+    expect(mockProactiveDispatch).toHaveBeenCalledWith(expect.objectContaining({ id: 'sch_pro', sessionId: 's-agent' }));
+    expect(mockStartDetachedChatRun).not.toHaveBeenCalled();
+    expect(updatesWith((d) => d?.lastStatus === 'started')).toHaveLength(1);
+  });
+
+  it('SUP-5: a proactive firing that is not due is skipped (skipped:proactive_not_due), no run, no budget', async () => {
+    mockProactiveDispatch.mockResolvedValue({ started: false, reason: 'proactive_not_due' });
+    mockFindMany.mockResolvedValue([dueRow({ id: 'sch_pro', prompt: '[PROACTIVE PASS] x' })]);
+    await fireDue();
+    expect(mockStartDetachedChatRun).not.toHaveBeenCalled();
+    expect(updatesWith((d) => d?.lastStatus === 'skipped:proactive_not_due')).toHaveLength(1);
+    expect(updatesWith((d) => d?.runsCount != null)).toHaveLength(0);
+  });
+
+  it('SUP-5: every other firing on an agent chat carries on as before (the dispatch answers null)', async () => {
+    mockProactiveDispatch.mockResolvedValue(null);
+    await fireDue();
+    expect(mockStartDetachedChatRun).toHaveBeenCalledTimes(1);
   });
 });
 

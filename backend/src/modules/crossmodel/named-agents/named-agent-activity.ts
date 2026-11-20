@@ -21,14 +21,17 @@
  *                           resumed, stopped, edited, archived, schedule
  *                           added, memory shared) — the platform's existing
  *                           audit table, resource 'named_agents'.
+ *   named_agent_findings    SUP-5: what a proactive pass found (a deadline, a
+ *                           meeting to prepare, an open loop, a decision) —
+ *                           its short title and status, never source content.
  *
  * BOUNDED + PAGINATED: each source is read newest-first with `take: limit+1`
  * strictly after the cursor (sourceWindow — the window is in the query, so
- * rows sharing the cursor's timestamp never eat the take), the five lists are
+ * rows sharing the cursor's timestamp never eat the take), the six lists are
  * merged on (time desc, key desc) and cut to `limit`; the cursor is the last
  * row's (time, key). Because every source fetched one more row than the page
  * holds, the merged page can never skip a row of a truncated source. At most
- * 5 × (limit+1) rows are read per page; nothing new is written to build the
+ * 6 × (limit+1) rows are read per page; nothing new is written to build the
  * feed.
  */
 
@@ -48,7 +51,9 @@ export type ActivityKind =
   /** SUP-3: in a Slack / Teams channel — answered, offered, offer accepted / declined, held for review. */
   | 'channel'
   /** SUP-3: handed work to another of the owner's agents. */
-  | 'coordination';
+  | 'coordination'
+  /** SUP-5: a proactive pass found something (a deadline, a meeting to prepare, an open loop, a decision). */
+  | 'proactive';
 
 export type ActivityStatus = 'ok' | 'error' | 'waiting' | 'approved' | 'declined' | 'expired' | 'failed' | 'answered' | 'dismissed';
 
@@ -78,6 +83,9 @@ export interface ActivityItem {
   approvalId?: string;
   /** The tool behind an action / approval. */
   tool?: string;
+  /** SUP-5: the finding behind a 'proactive' row, and its kind. */
+  findingId?: string;
+  findingKind?: string;
 }
 
 export interface ActivityPage {
@@ -121,8 +129,8 @@ export function decodeActivityCursor(raw: unknown): Cursor | null {
 /**
  * One source's window strictly AFTER the cursor in the merged order (time
  * desc, key desc), expressed in its own query so `take` is never spent on
- * rows the cursor excludes (rows sharing the cursor's timestamp). The five
- * key prefixes (act, conf, msg, oq, rcpt) are none a prefix of another, so a
+ * rows the cursor excludes (rows sharing the cursor's timestamp). The six
+ * key prefixes (act, conf, find, msg, oq, rcpt) are none a prefix of another, so a
  * key's order against the cursor's is decided by the prefix alone unless the
  * prefixes match — then by the row id.
  */
@@ -214,6 +222,19 @@ const LIFECYCLE_TITLE: Record<string, string> = {
   'agent.meeting_left': 'Left a meeting',
   'agent.meeting_leave_requested': 'Asked to leave a meeting',
   'agent.meeting_settings': 'Meeting settings changed',
+  // SUP-5 — proactive work (what a pass found is kind 'proactive')
+  'agent.proactive_enabled': 'Proactive work turned on',
+  'agent.proactive_disabled': 'Proactive work turned off',
+  'agent.proactive_changed': 'Proactive settings changed',
+  'agent.proactive_failed': 'Proactive pass failed',
+};
+
+/** SUP-5: a finding's feed title, by kind (the finding's own short title is the detail). */
+const FINDING_TITLE: Record<string, string> = {
+  deadline: 'Found a deadline',
+  meeting: 'Prepared for a meeting',
+  open_loop: 'Found an open loop',
+  decision: 'Found a decision for you',
 };
 
 /** SUP-3: what happened in a channel (activities rows, ids and labels only — never message text). */
@@ -278,7 +299,7 @@ export async function buildActivityPage(
   const order = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
   const noChats = chatIds.length === 0;
 
-  const [messages, receipts, confirmations, questions, audits] = await Promise.all([
+  const [messages, receipts, confirmations, questions, audits, findings] = await Promise.all([
     noChats ? [] : prisma.crossModelMessage.findMany({
       where: { chatId: { in: chatIds }, role: { in: ['user', 'assistant'] }, ...sourceWindow('msg', cursor) },
       orderBy: order, take,
@@ -310,6 +331,12 @@ export async function buildActivityPage(
       },
       orderBy: order, take,
       select: { id: true, action: true, metadata: true, createdAt: true },
+    }),
+    // SUP-5: proactive findings (owner- and agent-scoped; title and status only).
+    prisma.namedAgentFinding.findMany({
+      where: { ownerId: scope.ownerId, agentId: { in: scope.agents.map((a) => a.id) }, ...sourceWindow('find', cursor) },
+      orderBy: order, take,
+      select: { id: true, agentId: true, kind: true, status: true, title: true, createdAt: true },
     }),
   ]);
 
@@ -433,6 +460,17 @@ export async function buildActivityPage(
     items.push({
       id: `act:${a.id}`, kind: 'lifecycle', at: new Date(a.createdAt).toISOString(), agent, chatId: null,
       title: LIFECYCLE_TITLE[a.action] ?? 'Changed', ...(detail ? { detail } : {}),
+    });
+  }
+
+  for (const f of findings as any[]) {
+    const agent = agentById.get(String(f.agentId ?? ''));
+    if (!agent) continue;
+    const status: ActivityStatus | undefined = f.status === 'done' ? 'ok' : f.status === 'dismissed' ? 'dismissed' : undefined;
+    items.push({
+      id: `find:${f.id}`, kind: 'proactive', at: new Date(f.createdAt).toISOString(), agent, chatId: null,
+      title: FINDING_TITLE[String(f.kind)] ?? 'Found something', detail: previewText(f.title), findingId: f.id, findingKind: String(f.kind),
+      ...(status ? { status } : {}),
     });
   }
 

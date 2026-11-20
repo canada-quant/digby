@@ -12,7 +12,9 @@
  * pendingConfirmation, ownerQuestion, crossModelMessage, runToolReceipt,
  * activity, pendingChatMessage — and, for SUP-3 (agents in channels),
  * inboundThread, inboundMessage, inboundChannelLink (compound unique keys,
- * upsert, `startsWith`, and JSONB `array_contains` containment).
+ * upsert, `startsWith`, and JSONB `array_contains` containment) — and, for
+ * SUP-5 (proactive agents), namedAgentProactive, namedAgentFinding and
+ * userMemory (plus Prisma's `{ increment: n }` number update).
  */
 
 export type Row = Record<string, any>;
@@ -32,6 +34,10 @@ export interface FakeDb {
   inboundThread: Row[];
   inboundMessage: Row[];
   inboundChannelLink: Row[];
+  /** SUP-5: proactive settings and findings. */
+  namedAgentProactive: Row[];
+  namedAgentFinding: Row[];
+  userMemory: Row[];
 }
 
 export function emptyDb(): FakeDb {
@@ -39,6 +45,7 @@ export function emptyDb(): FakeDb {
     user: [], namedAgent: [], namedAgentMemory: [], crossModelChat: [], chatSchedule: [], pendingConfirmation: [],
     ownerQuestion: [], crossModelMessage: [], runToolReceipt: [], activity: [], pendingChatMessage: [],
     inboundThread: [], inboundMessage: [], inboundChannelLink: [],
+    namedAgentProactive: [], namedAgentFinding: [], userMemory: [],
   };
 }
 
@@ -221,6 +228,9 @@ const UNIQUE: Partial<Record<keyof FakeDb, string[][]>> = {
   inboundThread: [['userId', 'channel', 'externalThreadId']],
   inboundMessage: [['channel', 'providerMessageId']],
   inboundChannelLink: [['channel', 'externalUserId']],
+  namedAgentProactive: [['agentId']],
+  namedAgentFinding: [['agentId', 'key']],
+  userMemory: [['userId']],
 };
 
 function violatesUnique(db: FakeDb, model: keyof FakeDb, data: Row, self?: Row): boolean {
@@ -233,10 +243,15 @@ function violatesUnique(db: FakeDb, model: keyof FakeDb, data: Row, self?: Row):
 
 let dbNullSentinel: unknown = Symbol('unset');
 
-function writeValues(data: Row): Row {
+function writeValues(data: Row, current?: Row): Row {
   const out: Row = {};
   for (const [k, v] of Object.entries(data)) {
     if (v === undefined) continue;
+    // Prisma's atomic number operation ({ increment: n }) — SUP-5's seenCount.
+    if (isPlainObject(v) && Object.keys(v).length === 1 && typeof v.increment === 'number') {
+      out[k] = (Number(current?.[k]) || 0) + v.increment;
+      continue;
+    }
     out[k] = v === dbNullSentinel ? null : v;
   }
   return out;
@@ -251,6 +266,8 @@ const DEFAULTS: Partial<Record<keyof FakeDb, () => Row>> = {
   namedAgentMemory: () => ({ source: 'agent', chatId: null, sharedAt: null, channelShareable: false }),
   inboundMessage: () => ({ userId: null, chatId: null, replyTarget: null, repliedAt: null }),
   crossModelChat: () => ({ namedAgentId: null, archivedAt: null, ghostMode: false, titlePinned: false }),
+  namedAgentProactive: () => ({ enabled: false, settings: null, scheduleId: null, passStartedAt: null, lastPassAt: null, lastPassStatus: null, lastPassStats: null }),
+  namedAgentFinding: () => ({ status: 'open', snoozedUntil: null, summary: '', dueAt: null, action: null, escalatedAt: null, seenCount: 1, resolvedAt: null }),
 };
 
 export function makeFakePrisma(getDb: () => FakeDb, opts: { dbNull?: unknown } = {}) {
@@ -291,7 +308,7 @@ export function makeFakePrisma(getDb: () => FakeDb, opts: { dbNull?: unknown } =
       const db = getDb();
       const r = (db[name] as Row[]).find((x) => matches(db, name, x, args.where));
       if (!r) throw prismaError('P2025');
-      const data = writeValues(args.data);
+      const data = writeValues(args.data, r);
       if (violatesUnique(db, name, { ...r, ...data }, r)) throw prismaError('P2002');
       Object.assign(r, data, { updatedAt: new Date(Date.now() + ++seq) });
       return project(db, name, r, args.select);
@@ -299,7 +316,7 @@ export function makeFakePrisma(getDb: () => FakeDb, opts: { dbNull?: unknown } =
     updateMany: async (args: any) => {
       const db = getDb();
       const rows = (db[name] as Row[]).filter((x) => matches(db, name, x, args.where));
-      for (const r of rows) Object.assign(r, writeValues(args.data), { updatedAt: new Date(Date.now() + ++seq) });
+      for (const r of rows) Object.assign(r, writeValues(args.data, r), { updatedAt: new Date(Date.now() + ++seq) });
       return { count: rows.length };
     },
     upsert: async (args: any) => {

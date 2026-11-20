@@ -33,6 +33,7 @@ import { useT } from '@/lib/i18n/client';
 import { ActivityFeed } from './ActivityFeed';
 import { AgentAvatar, BTN_DANGER, BTN_GHOST, BTN_PRIMARY, StatusPill } from './AgentBits';
 import { AgentChannels } from './AgentChannels';
+import { AgentProactive, withProactiveTab } from './AgentProactive';
 import { AgentForm } from './AgentForm';
 import { AgentMeetings } from './AgentMeetings';
 import { AgentMemory } from './AgentMemory';
@@ -126,7 +127,7 @@ export function AgentDetail({ agentId }: { agentId: string }) {
   const [agent, setAgent] = useState<NamedAgent | null>(null);
   const [error, setError] = useState<'missing' | 'failed' | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<AgentDetailTab>('activity');
+  const [tab, setTab] = useState<AgentDetailTab | 'proactive'>('activity');
   const [meta, setMeta] = useState<NamedAgentMeta | null>(null);
   const [metaError, setMetaError] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -136,7 +137,12 @@ export function AgentDetail({ agentId }: { agentId: string }) {
   const [feedKey, setFeedKey] = useState(0);
   // SUP-4: the Meetings tab's label comes from the i18n catalog.
   const tMeetings = useT('meetings');
-  const tabs = useMemo(() => TABS.map((x) => (x.id === 'meetings' ? { ...x, label: tMeetings('tab') } : x)), [tMeetings]);
+  // SUP-5: the Proactive tab, before Settings (its label from the `agents` catalog).
+  const tAgents = useT('agents');
+  const tabs = useMemo(
+    () => withProactiveTab(TABS.map((x) => (x.id === 'meetings' ? { ...x, label: tMeetings('tab') } : x)), tAgents('proactiveTab')),
+    [tMeetings, tAgents],
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -286,6 +292,7 @@ export function AgentDetail({ agentId }: { agentId: string }) {
         {tab === 'memory' && <AgentMemory agent={agent} />}
         {tab === 'channels' && <AgentChannels agent={agent} />}
         {tab === 'meetings' && <AgentMeetings agent={agent} />}
+        {tab === 'proactive' && <AgentProactive agent={agent} />}
         {tab === 'settings' && <SettingsSummary agent={agent} meta={meta} />}
       </div>
 

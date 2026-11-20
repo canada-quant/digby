@@ -22,6 +22,11 @@
  *   POST   /crossmodel/named-agents/:id/channels                 → ChannelBindingsView (201)
  *   PATCH  /crossmodel/named-agents/:id/channels/:bindingId      → ChannelBindingsView
  *   DELETE /crossmodel/named-agents/:id/channels/:bindingId      → ChannelBindingsView
+ *   GET    /crossmodel/named-agents/:id/proactive                → ProactiveView (SUP-5)
+ *   PUT    /crossmodel/named-agents/:id/proactive                → ProactiveView ({ enabled?, sources?, cadenceHours?, … })
+ *   POST   /crossmodel/named-agents/:id/proactive/run            → { started, startedAt } (202)
+ *   GET    /crossmodel/named-agents/:id/findings                 → FindingsPage (status, before, limit)
+ *   PATCH  /crossmodel/named-agents/:id/findings/:findingId      → Finding ({ status, snoozeHours? })
  *
  * Every route is owner-only server-side. The `model` field is present only in
  * an admin's responses (model choice is admin-only) — never send it as a
@@ -185,7 +190,102 @@ export interface ChannelBindingInput {
 
 export type ChannelBindingPatch = Partial<Pick<ChannelBindingInput, 'channelName' | 'mode' | 'offerWork' | 'allowedRequesters' | 'access'>>;
 
-export type ActivityKind = 'handoff' | 'run_started' | 'output' | 'stopped' | 'action' | 'approval' | 'question' | 'lifecycle' | 'channel' | 'coordination';
+// ── SUP-5: proactive work ──
+
+export type ProactiveSource = 'mail' | 'calendar' | 'documents';
+export type ProactiveProvider = 'google' | 'microsoft';
+
+export interface ProactiveSettings {
+  sources: Record<ProactiveSource, boolean>;
+  cadenceHours: number;
+  morningPass: boolean;
+  workStartHour: number;
+  workEndHour: number;
+  weekdaysOnly: boolean;
+  quietStartHour: number;
+  quietEndHour: number;
+}
+
+export interface ProactivePassStats {
+  trigger: 'schedule' | 'manual';
+  read: { mail: number; events: number; docs: number; bodies: number };
+  readErrors: number;
+  found: number;
+  new: number;
+  seen: number;
+  drafted: number;
+  approvals: number;
+  escalated: number;
+  held: number;
+  quiet: boolean;
+}
+
+export type FindingStatus = 'open' | 'done' | 'dismissed' | 'snoozed';
+export type FindingKind = 'deadline' | 'meeting' | 'open_loop' | 'decision';
+
+export interface ProactiveView {
+  agentId: string;
+  enabled: boolean;
+  settings: ProactiveSettings;
+  available: Record<ProactiveSource, ProactiveProvider[]>;
+  timezone: string;
+  timezoneKnown: boolean;
+  agentStatus: NamedAgentStatus;
+  nextPassAt: string | null;
+  running: boolean;
+  lastPass: { at: string | null; status: string | null; stats: ProactivePassStats | null } | null;
+  counts: Record<FindingStatus, number>;
+  limits: { cadenceHours: number[]; newPerPassMax: number; draftsPerPassMax: number; escalationsPerDayMax: number; waitingThresholdDays: number; snoozeMaxHours: number };
+}
+
+export type ProactiveUpdate = Partial<Omit<ProactiveSettings, 'sources'>> & { sources?: Partial<Record<ProactiveSource, boolean>>; enabled?: boolean };
+
+export interface FindingDraft {
+  state: 'saved' | 'approval' | 'handoff' | 'failed' | 'skipped';
+  provider: ProactiveProvider;
+  to: string[];
+  subject: string;
+  body: string;
+  confirmationId?: string;
+  draftId?: string;
+  link?: string;
+  links?: Record<string, string>;
+  reason?: string;
+  rule?: string;
+}
+
+export interface FindingAction {
+  link?: string;
+  checklist?: string[];
+  prep?: { attendees: string[]; related: Array<{ ref: string; source: string; id: string; title: string; link?: string }>; openQuestions: string[] };
+  loop?: 'promised' | 'waiting';
+  draft?: FindingDraft;
+  escalation?: { state: 'filed' | 'pending' | 'refused'; questionId?: string; question?: string; options?: string[]; recommendation?: string; reason?: string };
+}
+
+export interface Finding {
+  id: string;
+  kind: FindingKind;
+  status: FindingStatus;
+  snoozedUntil: string | null;
+  source: string;
+  title: string;
+  summary: string;
+  dueAt: string | null;
+  action: FindingAction | null;
+  seenCount: number;
+  lastSeenAt: string;
+  resolvedAt: string | null;
+  createdAt: string;
+}
+
+export interface FindingsPage {
+  findings: Finding[];
+  nextCursor: string | null;
+  counts: Record<FindingStatus, number>;
+}
+
+export type ActivityKind = 'handoff' | 'run_started' | 'output' | 'stopped' | 'action' | 'approval' | 'question' | 'lifecycle' | 'channel' | 'coordination' | 'proactive';
 export type ActivityStatus = 'ok' | 'error' | 'waiting' | 'approved' | 'declined' | 'expired' | 'failed' | 'answered' | 'dismissed';
 
 export interface ActivityAgentRef {
@@ -207,6 +307,9 @@ export interface ActivityItem {
   origin?: 'user' | 'schedule' | 'hook' | 'agent' | 'webhook';
   approvalId?: string;
   tool?: string;
+  /** SUP-5: the finding behind a 'proactive' row, and its kind. */
+  findingId?: string;
+  findingKind?: FindingKind;
 }
 
 export interface ActivityPage {
@@ -283,6 +386,25 @@ export const namedAgentsApi = {
     (await apiClient.patch(`${base}/${enc(id)}/channels/${enc(bindingId)}`, patch)).data.data,
 
   removeChannel: async (id: string, bindingId: string): Promise<ChannelBindingsView> => (await apiClient.delete(`${base}/${enc(id)}/channels/${enc(bindingId)}`)).data.data,
+
+  // SUP-5: proactive work
+  proactive: async (id: string): Promise<ProactiveView> => (await apiClient.get(`${base}/${enc(id)}/proactive`)).data.data,
+
+  updateProactive: async (id: string, patch: ProactiveUpdate): Promise<ProactiveView> => (await apiClient.put(`${base}/${enc(id)}/proactive`, patch)).data.data,
+
+  runProactive: async (id: string): Promise<{ started: true; startedAt: string }> => (await apiClient.post(`${base}/${enc(id)}/proactive/run`)).data.data,
+
+  findings: async (id: string, params: { status?: FindingStatus | 'all'; before?: string | null; limit?: number } = {}): Promise<FindingsPage> => {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set('status', params.status);
+    if (params.before) qs.set('before', params.before);
+    if (params.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs}` : '';
+    return (await apiClient.get(`${base}/${enc(id)}/findings${suffix}`)).data.data;
+  },
+
+  updateFinding: async (id: string, findingId: string, body: { status: FindingStatus; snoozeHours?: number }): Promise<Finding> =>
+    (await apiClient.patch(`${base}/${enc(id)}/findings/${enc(findingId)}`, body)).data.data,
 };
 
 /**

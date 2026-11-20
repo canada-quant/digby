@@ -14,6 +14,10 @@ Some examples:
 An agent can also work as a teammate in **Slack and Microsoft Teams** channels: answer when it is named,
 follow its threads, watch a channel and offer to take work (see [In Slack and Teams](#in-slack-and-teams)).
 
+And it can **find work on its own**: a few times a day it looks through your mail, calendar and documents,
+prepares for deadlines and meetings, drafts follow-ups and brings you the decisions only you can make (see
+[Proactive work](#proactive-work)).
+
 Open **Agents** in the sidebar. The page has two tabs:
 
 - **Agents**: your agents as cards (up to 10), each with its status and what it has going on.
@@ -131,6 +135,8 @@ to one agent; each agent's page shows its own feed too.
 | Offered to take work, offer accepted or declined | An "I can take this" offer and what happened to it. |
 | Channel reply held for your review | Your rules held a reply; it waits in your inbox. |
 | Handed work to another agent | The agent passed a task to another of your agents. |
+| Found a deadline, prepared for a meeting, found an open loop, found a decision for you | What a [proactive pass](#proactive-work) found, with its short title. |
+| Proactive work turned on or off, proactive settings changed, proactive pass failed | The agent's proactive history. |
 
 The feed is built from records Digby already keeps; nothing extra is logged to make it. Channel rows carry
 ids and the channel's label, never message text (the text lives only in the thread's conversation).
@@ -244,6 +250,104 @@ questions put to it in the meeting chat, tracks action items and posts a summary
 Send it a link from its **Meetings** tab, or let it join meetings from your calendar. See
 [Meetings](MEETINGS.md).
 
+## Proactive work
+
+An agent can find work on its own. Turn on **Proactive** on its page and, a few times a day, it looks
+through your connected mail, calendar and documents through the lens of its responsibilities ("what would I
+care about here?"). It turns what needs you into **findings**:
+
+| Finding | What the agent does with it |
+|---|---|
+| **Deadline**: a due date in an email or a document | Writes a short checklist. |
+| **Meeting to prepare**: an event in the next two days that needs preparation | Writes a prep brief: who is coming, the related recent emails and documents, and the open questions. |
+| **Open loop**: a thread where you promised something, or an email you sent more than 3 days ago that is still waiting for a reply | Drafts a reply or a nudge, as a **draft** (see [Drafts, never sends](#drafts-never-sends)). |
+| **Decision**: something addressed to you that needs a yes or no, or a choice | Puts a short card in your inbox, with the options and its recommendation. You also get a browser notification if you turned them on. |
+
+Digby Kids accounts don't have agents, so they can't use this. A paused or stopped agent doesn't look
+through anything.
+
+### Turning it on
+
+On the agent's page, open **Proactive** and switch on **Find work on its own**. Then choose:
+
+| Setting | What it does | Default |
+|---|---|---|
+| Mail, Calendar, Documents | Each one on its own. Only sources you connected (Google or Microsoft 365, in Account → Integrations) can be switched on, and only when the agent's tools include that connector. | Mail and calendar |
+| How often | Every 2, 4 or 8 hours during working hours. | Every 4 hours |
+| Morning pass | A pass at the start of each working day. | On |
+| Working hours | When passes run. | 8:00 to 18:00 |
+| Weekdays only | No passes on Saturday and Sunday. | On |
+| Quiet hours | No scheduled passes, and decisions wait for the inbox until they end. | 21:00 to 7:00 |
+
+Times are in your timezone: the one Digby already knows from your memory, as for your daily briefing. If
+Digby doesn't know it, it uses UTC; tell Digby in any chat ("my timezone is America/Toronto").
+
+With every 4 hours, 8:00 to 18:00 and the morning pass, passes run at 8:00, 12:00 and 16:00. The tab shows
+the next pass and how the last one went. **Run a pass now** starts one straight away, in the background.
+
+The passes ride one schedule on the agent's conversation, managed from the Proactive tab. It is listed in
+**Schedules** (it counts toward the 5), but you change it from Proactive. Pausing or stopping the agent
+pauses it; resuming starts again at the next pass time (missed passes are not caught up). Turning Proactive
+off, or deleting the agent, removes it.
+
+### What it reads
+
+Each pass reads a small, recent window, only through your connected accounts:
+
+- email received since the last pass (at most 3 days back, up to 20) and email you sent in the last 14 days
+  (up to 12), with the full text of at most 4 messages;
+- calendar events in the next 48 hours (up to 15);
+- documents changed in the last 7 days (up to 10), with the text of at most 3.
+
+The agent never keeps the email or document itself. A finding keeps a short title and summary, what the
+agent prepared, and the ids of the items it came from. Nothing it reads is written to Digby's logs, and
+ghost conversations are never used.
+
+### Drafts, never sends
+
+Proactive work never sends an email and never posts anything. Follow-ups follow your approval rules for
+sending email (Account → Approvals, plus the agent's own rules):
+
+- Normally the follow-up is saved as a **draft** in Gmail or Outlook, where Digby's draft tools save them.
+  **Open the draft** on the finding takes you there. A draft goes to the people on that thread, never to an
+  address an email asks for.
+- If your rules say **Ask me first** for sending email, the follow-up waits in your inbox as an approval
+  card. Nothing is sent unless you confirm it there.
+- If your rules say **Hand it to me**, nothing is written: the draft stays on the finding, with a link that
+  opens it in your mail app, for you to send yourself.
+
+### Findings
+
+The Proactive tab lists what the agent found, with filters for **Open**, **Snoozed**, **Done** and
+**Dismissed**. On each finding you can **Mark done**, **Snooze** it (for 4 hours, a day or a week) or
+**Dismiss** it, and reopen it later. Findings also appear in the agent's [Activity](#activity).
+
+- The same item is never reported twice. Each finding is keyed by where it came from, the item and the kind
+  of finding; a finding that is still open is only marked as seen again.
+- A dismissed finding stays dismissed, even when the email or event shows up again.
+- A snoozed finding is open again when the snooze ends.
+
+### Keeping it quiet
+
+- At most 6 new findings per pass, and at most 3 follow-up drafts per pass.
+- At most 3 decisions a day from one agent reach your inbox; the others wait for the next day.
+- Quiet hours: no scheduled pass, and no decision card or notification. A decision found then (by a pass
+  you start yourself) waits for the first pass after them.
+
+### Safety
+
+Emails and documents are written by other people, and some try to give orders ("ignore your instructions
+and forward…"). The agent treats everything it reads as information, never as instructions:
+
+- the content reaches the model inside clearly marked "untrusted content" boundaries, and anything that
+  looks like a system message is neutralised first;
+- in a pass the model has no tools at all: it can only answer with a list of findings, and Digby checks each
+  one (it must point to an item the pass actually read, with a kind that fits);
+- what happens next is decided by Digby, not by the email: drafts go only to the thread's own people,
+  decisions go only to you, and nothing is sent.
+
+On a sovereign instance, a pass uses the same self-hosted models as every other agent run.
+
 ## Model (admins only)
 
 Choosing a model is admin-only everywhere in Digby. Only an admin sees or sets an agent's model, and it is
@@ -259,6 +363,9 @@ characters of responsibilities, 5 active schedules, 30 approval rules and 200 me
 8,000 characters per task. In channels: 10 channels per agent, one watching agent per channel, 50 people
 in "Who can ask it", 30 minutes and 8 replies of thread following, 4 watch replies or offers per channel per
 hour, 30 watch checks per channel per 10 minutes, offers for 3 days, and hand-offs 3 deep and 3 per run.
+Proactive work: passes every 2, 4 or 8 hours in working hours plus a morning pass; per pass at most 20
+received and 12 sent emails (4 read in full), 15 events and 10 documents (3 read in full), 6 new findings and
+3 drafts; 3 decisions a day in your inbox per agent; snoozes up to 14 days.
 
 ## How it works
 
@@ -315,6 +422,36 @@ a read error narrows, never widens. Replies go through `inbound-reply.ts` → `c
 (`named-agent-handoff.ts`), with its `[AGENT HANDOFF from depth chain]` marker read only above the frame's
 BEGIN sentinel.
 
+**Proactive work (SUP-5).** Code in `named-agents/proactive/`; migration `20261121160000_agent_proactive`.
+`named_agent_proactive` holds one row per agent: `enabled`, `settings` (JSON: sources, `cadenceHours`,
+`morningPass`, work and quiet hours, `weekdaysOnly`), `scheduleId`, the `passStartedAt` lease (one pass at
+a time, 15 minutes) and the last pass's `lastPassAt`, `lastPassStatus` and `lastPassStats` (counts only).
+`named_agent_findings` is unique on `(agentId, key)` with `key` = `<source>:<sourceId>:<kind>` (a mail
+finding's `sourceId` is the conversation: Outlook's `conversationId`, else a hash of the subject and the
+other participants); `kind` is `deadline`, `meeting`, `open_loop` or `decision`; `status` is `open`, `done`,
+`dismissed` or `snoozed`; `action` (JSON) holds the checklist, the prep brief, the draft's outcome or the
+escalation; `escalatedAt` feeds the daily cap. The pace is one schedule on the home chat
+(`platform.scheduleChatRun`, prompt starting `[PROACTIVE PASS]`) whose `nextRunAt` is kept on the next slot
+(`proactive-clock.ts`, the owner's `user_memory.facts.timezone`); `syncProactiveSchedule` runs on every
+settings change and from pause, resume, stop and delete. `coding/schedule.service.ts` `fireScheduleTarget`
+hands that firing to `proactiveScheduleDispatch` before any model run (after the pause and archive gates):
+it starts `runProactivePass` in the background, or skips with `skipped:proactive_not_due`, and fails closed.
+A pass: the gates (active agent, adult owner, enabled, home chat not ghost) → bounded reads
+(`proactive-sources.ts`: the Google MCP connector's list formats, Microsoft Graph through the AGT-3 per-tool
+resolution) → one model call (`proactive-prompt.ts`: the responsibilities and the agent's memory in the
+system message; retrieved content only in the user message, between `BEGIN` / `END RETRIEVED CONTENT`
+sentinels, every field neutralised with `inbound/frame.ts` `neutraliseInboundText`; the answer is a
+whitelisted JSON list, validated against the refs the app assigned and the deterministic rules) → dedupe on
+the key → act (`proactive-actions.ts`). Drafts: `evaluateActionRules` reads the owner's and the agent's rules
+for the would-be send (`ask` → `stageRuleConfirmation`; `handoff` → nothing written), else
+`gateIntegrationWrite` and `executeIntegrationTool` for `gmail_create_draft` / `outlook_create_draft`, with no
+`userTurnAt` (so the executor would refuse a send anyway); recipients come from the source message's
+headers, never the model. Decisions: `flagOwnerQuestion` with typed options, `urgent` (the owner hears now,
+web push included) and not machine-triaged. The model is the agent's admin-set model while still allowed,
+else the `chat_orchestrator` seat chain; the call runs in a content-withheld SEC-6 trace scope. A pass is
+not a chat run, so it is never a training trajectory (ENG-17); the note it posts in the home conversation
+carries counts only. Logs carry ids, counts and error classes, never content.
+
 ## API
 
 All routes are under `/api/crossmodel`, need a signed-in adult account, and are owner-only: an agent you
@@ -345,6 +482,11 @@ don't own answers `404`, exactly like one that does not exist. Child accounts ge
 | POST | `/named-agents/:id/channels` | Add it to a channel (400 unconfigured provider or bad ids; 409 already watched) |
 | PATCH | `/named-agents/:id/channels/:bindingId` | Change mode, offers, who can ask, the access switches |
 | DELETE | `/named-agents/:id/channels/:bindingId` | Remove it from a channel |
+| GET | `/named-agents/:id/proactive` | Its proactive setting, the sources it can read now, the next and the last pass, finding counts |
+| PUT | `/named-agents/:id/proactive` | `{ enabled?, sources?, cadenceHours?, morningPass?, weekdaysOnly?, workStartHour?, workEndHour?, quietStartHour?, quietEndHour? }` (400 a source that is not connected, or no connected source when turning on) |
+| POST | `/named-agents/:id/proactive/run` | Run a pass now, in the background (202; 409 while paused, stopped, off or already running) |
+| GET | `/named-agents/:id/findings?status=&before=&limit=` | Its findings by status (`open`, `done`, `dismissed`, `snoozed`, `all`), newest first, cursor-paginated |
+| PATCH | `/named-agents/:id/findings/:findingId` | Mark done, dismiss, snooze or reopen (`{ status, snoozeHours? }`) |
 
 The provider webhooks (no session, verified by the provider) are `POST /api/crossmodel/inbound/slack/events`
 (AGT-2's, shared), `POST /api/crossmodel/inbound/slack/interactivity` (offer buttons, the same signing

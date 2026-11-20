@@ -207,6 +207,8 @@ jest.mock('./named-agents/named-agents.controller', () => {
     addSchedule: ok, updateSchedule: ok, removeSchedule: ok, memories: ok, addMemory: ok, removeMemory: ok, shareMemory: ok,
     // SUP-3: channel bindings + channel-shareable memory
     updateMemory: ok, channels: ok, addChannel: ok, updateChannel: ok, removeChannel: ok,
+    // SUP-5: proactive work + findings
+    proactive: ok, updateProactive: ok, runProactive: ok, findings: ok, updateFinding: ok,
   };
 });
 
@@ -616,6 +618,12 @@ describe('app-level authenticate guard — authed posture preserved', () => {
     ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/channels`, { provider: 'slack', workspaceId: 'T024BE7LF', channelId: 'C024BE91L' }],
     ['PATCH', `/api/crossmodel/named-agents/${AGENT_ID}/channels/bnd-1`, { mode: 'watch' }],
     ['DELETE', `/api/crossmodel/named-agents/${AGENT_ID}/channels/bnd-1`],
+    // SUP-5 — proactive work and its findings: the same posture (Digby Kids cannot enable it).
+    ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/proactive`],
+    ['PUT', `/api/crossmodel/named-agents/${AGENT_ID}/proactive`, { enabled: true, sources: { mail: true } }],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/proactive/run`],
+    ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/findings?status=open&limit=20`],
+    ['PATCH', `/api/crossmodel/named-agents/${AGENT_ID}/findings/${AGENT_MEMORY_ID}`, { status: 'done' }],
   ];
 
   it('named agents (SUP-2): 401 without a token on every route (guests have none)', async () => {

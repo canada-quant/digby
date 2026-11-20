@@ -4062,6 +4062,14 @@ export async function fireScheduleTarget(s: {
       logger.info(`coding schedule: ${s.id} cancelled/expired before fire — skipping stale firing`);
       return { started: false, reason: 'cancelled' };
     }
+    // SUP-5 (proactive agents): an agent's MANAGED proactive schedule runs the
+    // pass pipeline, never a free-form turn (the pause and archived gates above
+    // already ran). null = not a proactive firing; anything else is final.
+    if ((chat as any).namedAgentId) {
+      const { proactiveScheduleDispatch } = await import('../named-agents/proactive/proactive-schedule');
+      const proactive = await proactiveScheduleDispatch({ id: s.id, sessionId: s.sessionId, prompt: scheduleRow?.prompt ?? s.prompt });
+      if (proactive) return proactive;
+    }
   }
 
   // Continuation staleness guard (feedback fb8b609f): a [HARNESS CONTINUATION]
