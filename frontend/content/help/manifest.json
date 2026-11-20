@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T01:55:06.350Z",
+  "generatedAt": "2026-11-20T02:13:07.125Z",
   "docs": [
     {
       "slug": "self-host",
@@ -253,6 +253,66 @@
           "depth": 2,
           "text": "Connecting this instance to a cloud Digby (Digby Edge, Phase 3)",
           "id": "connecting-this-instance-to-a-cloud-digby-digby-edge-phase-3"
+        }
+      ]
+    },
+    {
+      "slug": "digby-lite",
+      "title": "Digby Lite — the whole product in one container",
+      "description": "Run all of Digby in one container with one volume: what is in and out, the few settings, backups, upgrades, and moving to the full stack.",
+      "category": "Self-hosting & Digby Edge",
+      "source": "docs/DIGBY_LITE.md",
+      "filename": "digby-lite.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Quick start",
+          "id": "quick-start"
+        },
+        {
+          "depth": 2,
+          "text": "The settings you might set",
+          "id": "the-settings-you-might-set"
+        },
+        {
+          "depth": 2,
+          "text": "What is in Lite, and what is not",
+          "id": "what-is-in-lite-and-what-is-not"
+        },
+        {
+          "depth": 2,
+          "text": "How it works",
+          "id": "how-it-works"
+        },
+        {
+          "depth": 2,
+          "text": "The data volume and backups",
+          "id": "the-data-volume-and-backups"
+        },
+        {
+          "depth": 2,
+          "text": "Upgrading Lite",
+          "id": "upgrading-lite"
+        },
+        {
+          "depth": 2,
+          "text": "Moving to the full stack",
+          "id": "moving-to-the-full-stack"
+        },
+        {
+          "depth": 2,
+          "text": "Resources",
+          "id": "resources"
+        },
+        {
+          "depth": 2,
+          "text": "Security notes",
+          "id": "security-notes"
+        },
+        {
+          "depth": 2,
+          "text": "Troubleshooting",
+          "id": "troubleshooting"
         }
       ]
     },

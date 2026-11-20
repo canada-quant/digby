@@ -1,0 +1,23 @@
+# digby-lite builds from the repository root (docker build -f docker/images/lite/Dockerfile .).
+# Allowlist: only what the Dockerfile copies reaches the build context.
+*
+!backend/package.json
+!backend/package-lock.json
+!backend/tsconfig.json
+!backend/prisma.config.ts
+!backend/openapi.json
+!backend/prisma
+!backend/src
+!frontend
+!docker/images/postgres/docker-entrypoint.sh
+
+**/node_modules
+**/.next
+**/.jest-tmp
+**/dist
+**/*.test.ts
+**/*.test.tsx
+**/__tests__
+**/*.log
+frontend/.env*
+frontend/tsconfig.tsbuildinfo

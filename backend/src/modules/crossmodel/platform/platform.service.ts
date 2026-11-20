@@ -32,6 +32,7 @@ import { isFrameworkAdminUser } from './framework-admin';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
+import { isDigbyLite, LITE_CODING_UNAVAILABLE } from '../../../lite/edition';
 import type { AgentAttachment } from '../chat-agent/chat-gate';
 import crossModelService from '../crossmodel.service';
 import { PatienceMode, AUTO_MODE, RoutableLevel, normalizePatienceMode, PATIENCE_MODES, storedModeToPreset } from '../types';
@@ -3339,6 +3340,9 @@ export async function startCodingSession(opts: {
    *  chainFromPrior (pass chainFromPrior:false with it). */
   startFromBranch?: string;
 }): Promise<StartedCodingSession & { permissionSource: string; spawnedByUserId?: string; spawnedByRole?: 'admin' | 'editor' }> {
+  // Digby Lite (roadmap SEC-5) has no coding sandbox or coding worker: refuse with
+  // why (REST create + the start_coding_session tool) instead of a session that never runs.
+  if (isDigbyLite()) throw new AppError(503, LITE_CODING_UNAVAILABLE);
   const callerUserId = opts.userId;
   const requestedProjectId = String(opts.projectId || '');
   const target = await resolveCodingSessionTarget(callerUserId, requestedProjectId);

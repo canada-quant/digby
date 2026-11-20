@@ -22,6 +22,7 @@
 
 import { instanceKind, isProdInstance } from './instance-targets';
 import { modelProfile } from '../../../config/model-profile';
+import { isDigbyLite, LITE_HELP } from '../../../lite/edition';
 
 export type SetupState = 'ready' | 'partial' | 'missing' | 'off';
 export type SetupGroup = 'instance' | 'models' | 'web' | 'integrations' | 'messaging' | 'media' | 'coding';
@@ -506,6 +507,24 @@ export function computeInstanceSetup(env: NodeJS.ProcessEnv = process.env, enric
   const features: SetupFeature[] = [];
 
   // ── Instance ────────────────────────────────────────────────────────────
+  // Digby Lite (roadmap SEC-5): say up front what this edition leaves out, so
+  // the rows below that need an extra container read as "not in Lite", not broken.
+  const lite = isDigbyLite(env);
+  if (lite) {
+    features.push({
+      key: 'digby_lite',
+      label: 'Digby Lite (one container)',
+      group: 'instance',
+      state: 'ready',
+      configured: true,
+      required: false,
+      summary: 'This instance runs Digby Lite: one container with its own database and no Redis. Coding sessions, the code interpreter, the bundled speech-to-text service, the browser service and the MCP connector containers are not part of it; move to the full self-host stack to add them.',
+      help: LITE_HELP,
+      missing: [],
+      present: ['DIGBY_LITE'],
+      hint: 'Back up the one data volume; to move to the full stack, restore a pg_dump (or reuse the database directory) and carry the secrets file over — Help → Digby Lite.',
+    });
+  }
   features.push({
     key: 'public_url',
     label: 'Public URL',
@@ -807,7 +826,21 @@ export function computeInstanceSetup(env: NodeJS.ProcessEnv = process.env, enric
   // ── Coding ──────────────────────────────────────────────────────────────
   const docker = enrichment.dockerAvailable;
   const dockerHost = has(env, 'DOCKER_HOST') ? ['DOCKER_HOST'] : [];
-  features.push({
+  if (lite) {
+    features.push({
+      key: 'coding_sandbox',
+      label: 'Coding sandbox (Docker)',
+      group: 'coding',
+      state: 'off',
+      configured: false,
+      required: false,
+      summary: 'Not part of Digby Lite: coding sessions need a Docker sandbox and the coding worker, which only the full self-host stack runs.',
+      help: LITE_HELP,
+      missing: [],
+      present: [],
+      hint: 'Move this instance to the full stack (Help → Digby Lite) to run coding sessions.',
+    });
+  } else features.push({
     key: 'coding_sandbox',
     label: 'Coding sandbox (Docker)',
     group: 'coding',

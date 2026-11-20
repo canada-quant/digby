@@ -1,0 +1,49 @@
+# Digby Lite — the whole product in ONE container, ONE volume (roadmap SEC-5).
+#
+#   docker compose -f docker-compose.lite.yml up -d
+#   open http://localhost:8080
+#
+# Inside: the backend, the frontend, an embedded PostgreSQL 16 + pgvector and
+# an in-process store in place of Redis. Secrets are generated on first boot
+# into the volume. What is in and out, upgrades, backups: docs/DIGBY_LITE.md.
+# The full stack (coding sessions, bundled STT, MCP connectors, browser
+# service) is docker-compose.selfhost.yml.
+#
+# Until a release publishes ghcr.io/canada-quant/digby-lite, `--build` builds
+# it from this checkout (docker/images/lite/Dockerfile, from the repo root).
+
+name: digby-lite
+
+services:
+  digby:
+    image: ${DIGBY_LITE_IMAGE:-ghcr.io/canada-quant/digby-lite:latest}
+    build:
+      context: .
+      dockerfile: docker/images/lite/Dockerfile
+    container_name: digby-lite
+    ports:
+      # Loopback by default: set DIGBY_LITE_BIND=0.0.0.0 (and SELFHOST_PUBLIC_URL,
+      # SELFHOST_ADMIN_EMAIL) to serve other machines.
+      - "${DIGBY_LITE_BIND:-127.0.0.1}:${DIGBY_LITE_PORT:-8080}:8080"
+    environment:
+      # Everything is optional. The three that matter:
+      #   SELFHOST_PUBLIC_URL   the URL browsers use, when not http://localhost:8080
+      #   SELFHOST_ADMIN_EMAIL  this address becomes the administrator
+      #   a model endpoint      e.g. SOVEREIGN_BASE_URL + SOVEREIGN_CHAT_MODEL, or
+      #                         register one in Account → Admin → Endpoints
+      # Any other backend setting from selfhost.env.example can be added here.
+      - SELFHOST_PUBLIC_URL=${SELFHOST_PUBLIC_URL:-}
+      - SELFHOST_ADMIN_EMAIL=${SELFHOST_ADMIN_EMAIL:-}
+      - MODEL_PROFILE=${MODEL_PROFILE:-}
+      - SOVEREIGN_BASE_URL=${SOVEREIGN_BASE_URL:-}
+      - SOVEREIGN_API_KEY=${SOVEREIGN_API_KEY:-}
+      - SOVEREIGN_CHAT_MODEL=${SOVEREIGN_CHAT_MODEL:-}
+      - SOVEREIGN_EMBEDDINGS_MODEL=${SOVEREIGN_EMBEDDINGS_MODEL:-}
+    volumes:
+      - digby_lite_data:/data
+    restart: unless-stopped
+    # The supervisor stops Node first, then PostgreSQL with a fast shutdown.
+    stop_grace_period: 60s
+
+volumes:
+  digby_lite_data:

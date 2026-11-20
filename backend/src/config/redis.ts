@@ -3,10 +3,21 @@ import type { RedisClientType } from 'redis';
 import { env } from './env';
 import logger from '../utils/logger';
 import { registerSpawnClaimStore, type SpawnClaimStore } from '../modules/crossmodel/platform/spawn-claim-store';
+import { resolveRedisMode } from './redis-mode';
+import { createMemoryRedisClient } from './redis-memory';
 
-const redisClient: RedisClientType = createClient({
-  url: env.REDIS_URL,
-});
+// REDIS_URL=memory:// (Digby Lite, roadmap SEC-5) selects the in-process store,
+// which implements the node-redis subset this codebase calls (redis-memory.ts).
+// Any other URL builds the node-redis client exactly as before.
+const redisMode = resolveRedisMode(env.REDIS_URL);
+const redisClient: RedisClientType = redisMode.kind === 'memory'
+  ? (createMemoryRedisClient({ maxMemoryBytes: redisMode.maxMemoryBytes }) as unknown as RedisClientType)
+  : createClient({
+    url: env.REDIS_URL,
+  });
+if (redisMode.kind === 'memory' && process.env.DIGBY_LITE !== '1') {
+  logger.warn('REDIS_URL=memory:// — in-process store: locks, counters and pub/sub are local to THIS process. Run a real Redis when more than one backend/worker/relay process shares the database.');
+}
 
 redisClient.on('error', (err) => {
   logger.error('Redis Client Error:', err);

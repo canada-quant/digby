@@ -13322,7 +13322,7 @@
             "description": "Authentication required"
           }
         },
-        "description": "Child sub-accounts are rejected (Digby Kids)."
+        "description": "Digby Lite has no coding sandbox: importing a project answers 503 with why (no-op elsewhere).\nChild sub-accounts are rejected (Digby Kids)."
       }
     },
     "/api/crossmodel/coding/projects/{id}": {

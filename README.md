@@ -74,6 +74,7 @@ Live at: **[digby.ai](https://digby.ai)**
 
 ### Self-hosting & Digby Edge
 - **🏠 Self-host the full stack** — one compose file (`docker-compose.selfhost.yml`) runs everything on your own machine or server: [`docs/SELF_HOST.md`](docs/SELF_HOST.md)
+- **📦 Digby Lite** — the whole product in one container with one volume (embedded PostgreSQL, no Redis, secrets generated on first boot): `docker run -d --name digby -p 127.0.0.1:8080:8080 -v digby-lite:/data ghcr.io/canada-quant/digby-lite` — [`docs/DIGBY_LITE.md`](docs/DIGBY_LITE.md)
 - **🔌 Custom model endpoints** — admins can point the instance at any OpenAI-compatible server (Ollama, vLLM, LM Studio, OpenRouter) from Account → Admin → Model endpoints
 - **☁️↔️🖥️ Connected instances** — pair a self-hosted "edge" instance to a cloud Digby over an outbound WSS tunnel (no inbound ports): [`docs/DIGBY_EDGE_TESTING.md`](docs/DIGBY_EDGE_TESTING.md)
 
@@ -239,8 +240,19 @@ memoryGraphNode (LangGraph)
 
 ## 📦 Quick Start
 
-Two ways to run Digby. The **published images** path needs no source clone and
-no build; the **from-source** path builds the stack locally.
+Two ways to run the full stack. The **published images** path needs no source
+clone and no build; the **from-source** path builds the stack locally.
+
+**Just trying it, or one small team?** [Digby Lite](docs/DIGBY_LITE.md) runs the
+whole product in **one container** with one volume (embedded PostgreSQL, no
+Redis, nothing to configure):
+
+```bash
+docker run -d --name digby --restart unless-stopped --stop-timeout 60 -p 127.0.0.1:8080:8080 -v digby-lite:/data ghcr.io/canada-quant/digby-lite:latest
+```
+
+It leaves out coding sessions, the bundled speech-to-text service and the
+integration containers; moving to the full stack keeps your data.
 
 ### A. Install from published images (no clone)
 

@@ -290,12 +290,58 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
+  # ── Digby Lite: the whole product in one image (roadmap SEC-5) ────────────
+  # Built from the REPOSITORY ROOT (it compiles the backend and the frontend),
+  # so it is not a matrix entry above; same tags, same cache scheme. The
+  # docs/DIGBY_LITE.md one-liner pulls :latest. own-images.yml smoke-tests the
+  # same Dockerfile on every change to it.
+  lite:
+    name: lite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to the registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image tag
+        id: tag
+        run: |
+          set -euo pipefail
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${{ inputs.tag || 'latest' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build + push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./docker/images/lite/Dockerfile
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ github.repository }}-lite:${{ steps.tag.outputs.value }}
+            ${{ env.REGISTRY }}/${{ github.repository }}-lite:sha-${{ github.sha }}
+            ${{ github.ref_type == 'tag' && format('{0}/{1}-lite:latest', env.REGISTRY, github.repository) || '' }}
+          # Source revision provenance (ticket b37bf85f): GET /api/health reports it as `revision`.
+          build-args: |
+            DEPLOY_SHA=${{ github.sha }}
+          cache-from: type=gha,scope=lite
+          cache-to: type=gha,mode=max,scope=lite
+
   # ── the release note a stranger actually reads ────────────────────────────
   # Emits the exact pull refs + digests into the run summary, so the artifact is
   # receipted in the workflow log rather than only living in the registry.
   summary:
     name: release summary
-    needs: [backend, frontend, images]
+    needs: [backend, frontend, images, lite]
     runs-on: ubuntu-latest
     steps:
       - name: Write image summary

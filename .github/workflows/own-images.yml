@@ -23,6 +23,13 @@ name: Digby-built images
 #             the harness's way (uid 1001, no network) runs its command shapes:
 #             git glob/grep/commit, setsid + curl readiness, offline npm ci, npx,
 #             yarn, and a native addon built by node-gyp
+#   lite      Digby Lite (roadmap SEC-5, docs/DIGBY_LITE.md): the whole product in
+#             one container — boots to healthy with no config, secrets generated
+#             0600 into the volume, migrations before the server, uid 999 / 1001,
+#             only :8080 public; the first admin registers and logs in; the login
+#             lockout and the auth limiter work on the in-process Redis store;
+#             a restart keeps secrets + data; docker stop shuts PostgreSQL down
+#             cleanly. Built from the repo root, so its own paths trigger it too.
 #
 # The upstream images named above are pulled ONLY as the "before" (or, for
 # node:20, the comparison) side of these tests; nothing here runs them in the
@@ -33,11 +40,18 @@ on:
     paths:
       - 'docker/images/**'
       - '.github/workflows/own-images.yml'
+      # Digby Lite also embeds these (the in-process Redis store, its supervisor)
+      - 'backend/src/lite/**'
+      - 'backend/src/config/redis*.ts'
+      - 'docker-compose.lite.yml'
   push:
     branches: [main]
     paths:
       - 'docker/images/**'
       - '.github/workflows/own-images.yml'
+      - 'backend/src/lite/**'
+      - 'backend/src/config/redis*.ts'
+      - 'docker-compose.lite.yml'
   workflow_dispatch:
 
 permissions:
@@ -101,3 +115,27 @@ jobs:
           cache-to: type=gha,mode=max,scope=own-stt
       - name: Smoke test
         run: ./docker/images/stt/smoke.sh digby-stt:ci
+
+  # Digby Lite builds from the REPOSITORY ROOT (backend + frontend + the
+  # postgres entrypoint), with docker/images/lite/Dockerfile.dockerignore as its
+  # allowlist; the backend tsc and the Next build make it the slow one.
+  lite:
+    name: lite · build + smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./docker/images/lite/Dockerfile
+          load: true
+          tags: digby-lite:ci
+          build-args: |
+            DEPLOY_SHA=${{ github.sha }}
+          cache-from: type=gha,scope=own-lite
+          cache-to: type=gha,mode=max,scope=own-lite
+      - name: Smoke test
+        run: ./docker/images/lite/smoke.sh digby-lite:ci
