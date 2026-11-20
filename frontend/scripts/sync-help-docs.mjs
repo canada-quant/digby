@@ -198,6 +198,12 @@ const ALLOWLIST = [
     description: 'Name an agent and hand it ongoing work: responsibilities, tools, schedules, its own memory and approval rules that only make it more careful, with pause, stop and one activity feed — and agents as teammates in Slack and Teams channels, channel-safe by default.',
   },
   {
+    source: 'docs/MEETINGS.md',
+    slug: 'meetings',
+    category: 'Using Digby',
+    description: 'Send an agent to a Google Meet, Zoom or Teams meeting (or let it join from your calendar): it announces itself, takes notes from the live captions, answers questions in the meeting chat, leaves on "Digby leave", and posts a summary with action items — plus what it needs, platform caveats and sovereign notes.',
+  },
+  {
     source: 'docs/GHOST_MODE.md',
     slug: 'ghost-mode',
     category: 'Using Digby',

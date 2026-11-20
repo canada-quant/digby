@@ -406,6 +406,10 @@ const CRON_JOBS: ReadonlyArray<{ id: string; intervalSec: number }> = [
   // rolling LOCAL dataset under TRAINING_DATA_DIR (age + size bounded). DB + local disk only — never calls out;
   // a no-op ('off') otherwise. NOT volume-bound (its own directory, not the workspaces volume).
   { id: 'training-capture', intervalSec: 3600 },
+  // meetings (SUP-4): calendar auto-join for agents whose owner opted in (idempotent per event), orphaned
+  // meeting pumps (a live meeting whose lease lapsed) and the hourly transcript retention. DB + outbound
+  // HTTPS only — NOT volume-bound. Kill switch MEETINGS_DISABLED=1 (auto-join; live meetings still end cleanly).
+  { id: 'meetings', intervalSec: 60 },
 ];
 
 /**
@@ -664,6 +668,11 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       const { runLearningsDreamCycle } = await import('./modules/crossmodel/coding/learnings-dream');
       const r = await runLearningsDreamCycle(); // never throws; a no-op under LEARNINGS_DREAM_DISABLED=1
       return `learnings dream: ${r.projects} project(s), ${r.clusters} cluster(s), ${r.absorbed} absorbed`;
+    },
+    meetings: async () => {
+      // SUP-4: never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus.
+      const { runMeetingsCronOnce } = await import('./modules/crossmodel/meetings/meetings.cron');
+      return runMeetingsCronOnce();
     },
     'merge-intents': async () => {
       // MERGE-INTENT-AWAIT (2026-10-20): both kill switches are read inside the pass (each half stands down alone).

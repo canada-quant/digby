@@ -35,6 +35,8 @@ export const CONVERTED_FILES = [
   'app/crossmodel/components/ArchivedSection.tsx',
   'app/crossmodel/components/DeepSearchDialog.tsx',
   'app/crossmodel/components/ChatTransferMenu.tsx',
+  'app/crossmodel/agents/AgentMeetings.tsx', // SUP-4
+  'app/crossmodel/agents/MeetingView.tsx', // SUP-4
   'components/i18n/LanguageSwitch.tsx',
   'components/ui/dialog.tsx',
   'components/ui/password-toggle.tsx',

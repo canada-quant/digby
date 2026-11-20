@@ -96,7 +96,7 @@ export const ACTION_CATEGORIES: readonly ActionCategoryDef[] = [
   },
   {
     id: 'public_post', label: 'Posting to channels and public feeds',
-    description: 'Posts to Slack channels, Discord channels, Teams channels and X. A content check runs first.',
+    description: 'Posts to Slack channels, Discord channels, Teams channels, X and meeting chats (an agent answering in a meeting). A content check runs first.',
     builtin: 'allow',
     builtinNote: 'Posts when you ask in chat, after a content check (secrets, personal data, anything inappropriate forces a confirm card). Scheduled runs never post.',
     decisions: ALL, neverAutoApprovable: false, contentCheck: true,
@@ -233,6 +233,8 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
   outlook_update_event: 'calendar',
   teams_post_channel_message: 'public_post',
   teams_send_chat_message: 'messages',
+  // SUP-4: an agent's answer in a meeting's text chat (people outside the org may read it).
+  meeting_chat_post: 'public_post',
   onedrive_upload_file: 'documents',
   // tasks
   asana_create_task: 'tasks',

@@ -2780,6 +2780,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   const runNamedAgent = !chatAssistant && chatId && userId && !supervisorRow?.isSupervisor && !supervisorRow?.isProjectSupervisor
     ? await import('../named-agents/named-agent-runtime')
       .then((m) => m.loadNamedAgentForRun(chatId, userId))
+      // SUP-4: a meeting chat of the agent runs on the meeting-safe tool set.
+      .then((a) => (a ? import('../meetings/meeting-safety').then((s) => s.applyMeetingSafety(a, chatId)) : a))
       .catch(() => null)
     : null;
   const runAssistant = chatAssistant ?? runNamedAgent;
@@ -9852,6 +9854,14 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     if (args.messageOrigin === 'webhook' && message.startsWith('[INBOUND ref=')) {
       void import('../inbound/inbound-reply')
         .then((m) => m.deliverInboundReplyForRun({ chatId, userId, message, finalText }))
+        .catch(() => {});
+    }
+    // SUP-4 meetings: a question put to an agent in a meeting (its message
+    // framed with a [MEETING ref=…] marker) answers in the meeting chat after
+    // the public_post gate. A no-op for every other run.
+    if (args.messageOrigin === 'webhook' && message.startsWith('[MEETING ref=')) {
+      void import('../meetings/meeting-answer')
+        .then((m) => m.deliverMeetingAnswerForRun({ chatId, userId, message, finalText }))
         .catch(() => {});
     }
     // Mobile push (M1, roadmap §3.2 item 3): the backgrounded app's wake

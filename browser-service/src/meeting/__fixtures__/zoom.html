@@ -1,0 +1,101 @@
+<!doctype html>
+<!--
+  SUP-4 fixture: the Zoom web client (/wc/join/<id>), reduced to the parts the
+  zoom-wc/2026-11 selector set reads: the cookie banner, the preview with a
+  name box and audio / video controls, the waiting room, the call footer, the
+  captions menu ("Captions" → "Show Captions"), subtitles WITHOUT speaker names
+  (the active-speaker label carries the name) and a contenteditable chat box.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Zoom Meeting</title>
+  <style>
+    .hidden { display: none !important; }
+    body { font-family: sans-serif; margin: 0; padding: 16px; }
+    button, li { display: inline-block; padding: 8px 12px; margin: 4px; border: 1px solid #888; cursor: pointer; list-style: none; }
+    #live-transcription-subtitle { position: fixed; bottom: 70px; left: 16px; right: 320px; background: #000; color: #fff; padding: 8px; min-height: 30px; }
+    .chat-container { position: fixed; right: 0; top: 0; bottom: 0; width: 300px; border-left: 1px solid #ccc; background: #fafafa; padding: 8px; }
+    .chat-box__chat-textarea { border: 1px solid #999; min-height: 30px; width: 260px; }
+  </style>
+  <script src="/__fixture-controller.js"></script>
+</head>
+<body>
+  <div id="cookie">
+    <p>We use cookies.</p>
+    <button id="onetrust-accept-btn-handler">Accept Cookies</button>
+  </div>
+
+  <section id="ph-signin">
+    <h2>This meeting is for authorized attendees only</h2>
+    <p>Please sign in to join this meeting.</p>
+  </section>
+
+  <section id="ph-prejoin">
+    <h2>Enter Meeting Info</h2>
+    <input id="input-for-name" type="text" placeholder="Your Name" aria-label="Your Name">
+    <button id="preview-audio-control-button" aria-label="Mute">Mute</button>
+    <button id="preview-video-control-button" aria-label="Stop Video">Stop Video</button>
+    <button class="preview-join-button" id="joinBtn">Join</button>
+  </section>
+
+  <section id="ph-lobby">
+    <p>Please wait, the meeting host will let you in soon.</p>
+  </section>
+
+  <section id="ph-call">
+    <div class="speaker-active-container__video-frame"><span class="video-avatar__avatar-name" id="activeName"></span></div>
+    <div id="live-transcription-subtitle" class="hidden"></div>
+    <footer>
+      <button id="ccBtn" aria-label="Captions">CC</button>
+      <ul id="ccMenu" class="hidden"><li id="ccShow">Show Captions</li><li>Caption settings</li></ul>
+      <button id="chatBtn" aria-label="open the chat panel">Chat</button>
+      <button aria-label="open the manage participants list pane"><span class="footer-button__number-counter" id="count">3</span></button>
+      <button class="footer__leave-btn" id="leaveBtn" aria-label="Leave">Leave</button>
+      <div id="leaveConfirmWrap" class="hidden"><button class="leave-meeting-options__btn" id="leaveConfirm">Leave Meeting</button></div>
+    </footer>
+    <div class="chat-container hidden" id="chatPanel">
+      <div id="chat-list-content"></div>
+      <div class="chat-box__chat-textarea" id="chatInput" contenteditable="true" aria-label="Type message here, press Enter to send"></div>
+    </div>
+  </section>
+
+  <section id="ph-end">
+    <p id="endText"></p>
+  </section>
+
+  <script>
+    __fxSetup({
+      phases: { prejoin: 'ph-prejoin', lobby: 'ph-lobby', call: 'ph-call', end: 'ph-end', signin: 'ph-signin' },
+      texts: {
+        ended: 'This meeting has been ended by host',
+        removed: 'You have been removed from this meeting by the host.',
+        denied: 'You have been denied entry to this meeting.',
+        left: 'You left the meeting.',
+      },
+      name: 'input-for-name', mic: 'preview-audio-control-button', cam: 'preview-video-control-button', join: 'joinBtn',
+      dismiss: 'onetrust-accept-btn-handler', dismissWrap: 'cookie',
+      cc: 'ccBtn', ccMenu: 'ccMenu', ccMenuItem: 'ccShow', captions: 'live-transcription-subtitle', activeSpeaker: 'activeName',
+      chatBtn: 'chatBtn', chatPanel: 'chatPanel', msgs: 'chat-list-content', chatInput: 'chatInput',
+      leave: 'leaveBtn', leaveConfirm: 'leaveConfirm', leaveConfirmWrap: 'leaveConfirmWrap', count: 'count', endText: 'endText',
+      toggleOff: (el, kind) => { el.setAttribute('aria-label', kind === 'mic' ? 'Unmute' : 'Start Video'); el.textContent = kind === 'mic' ? 'Unmute' : 'Start Video'; },
+      renderCount: (el, n) => { el.textContent = String(n); },
+      renderCaption: (_speaker, text) => {
+        const item = document.createElement('div');
+        item.className = 'live-transcription-subtitle__item';
+        item.textContent = text;
+        return item;
+      },
+      updateCaption: (item, text) => { item.textContent = text; },
+      renderMessage: (sender, text) => {
+        const m = document.createElement('div');
+        m.className = 'new-chat-message__container';
+        m.innerHTML = '<div class="chat-item__sender"></div><div class="new-chat-message__text-content"></div>';
+        m.querySelector('.chat-item__sender').textContent = sender;
+        m.querySelector('.new-chat-message__text-content').textContent = text;
+        return m;
+      },
+    });
+  </script>
+</body>
+</html>

@@ -32,6 +32,7 @@ import actionRuleRoutes from './modules/crossmodel/action-rules/action-rules.rou
 import browserAgentRoutes from './modules/crossmodel/browser-agent/browser-agent.routes';
 import assistantRoutes from './modules/crossmodel/assistants/assistants.routes';
 import namedAgentRoutes from './modules/crossmodel/named-agents/named-agents.routes';
+import meetingRoutes from './modules/crossmodel/meetings/meetings.routes';
 import generatedFilesPublicRoutes from './modules/crossmodel/generated-files-public.routes';
 import canvasRoutes from './modules/crossmodel/canvas.routes';
 import codingRoutes from './modules/crossmodel/coding/coding.routes';
@@ -625,6 +626,7 @@ mountApi(app, '', promptTemplateRoutes); // CHAT-9 — the caller's saved prompt
 mountApi(app, '', userSkillRoutes); // ENG-6 — the caller's SKILL.md skills (Account → Skills; loaded on demand by the agent); per-route rejectChild
 mountApi(app, '', actionRuleRoutes); // SUP-1 — the caller's approval rules (Account → Approvals: allow / ask / hand-off + custom rules); per-route rejectChild
 mountApi(app, '', namedAgentRoutes); // SUP-2 — the caller's named agents ("Agents": responsibilities, tools, memory, schedules, tighten-only rules, hand-off, pause / stop, the activity feed); owner-only, per-route rejectChild
+mountApi(app, '', meetingRoutes); // SUP-4 — meetings: send a named agent to a Google Meet / Zoom / Teams meeting (now or by its calendar opt-in), transcripts, summaries, per-agent meeting settings; owner-only, per-route rejectChild
 mountApi(app, '', browserAgentRoutes); // AGT-4 — browser agent: saved logins, private sign-in form, saved-login confirm, in-app takeover (owner-only); per-route rejectChild
 mountApi(app, '', canvasRoutes);
 mountApi(app, '', codingRoutes); // Digby Code — agentic coding tab

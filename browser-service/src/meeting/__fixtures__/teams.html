@@ -1,0 +1,110 @@
+<!doctype html>
+<!--
+  SUP-4 fixture: Microsoft Teams on the web, reduced to the parts the
+  teams/2026-11 selector set reads: the "how do you want to join" launcher,
+  the pre-join screen (name, camera / mic switches, Join now), the lobby, the
+  call bar with More → Language and speech → Turn on live captions, the
+  captions renderer (author + text per message), the chat pane with a
+  contenteditable composer, the roster count and Leave.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Microsoft Teams meeting</title>
+  <style>
+    .hidden { display: none !important; }
+    body { font-family: sans-serif; margin: 0; padding: 16px; }
+    button, [role="menuitem"], [role="switch"] { display: inline-block; padding: 8px 12px; margin: 4px; border: 1px solid #888; cursor: pointer; }
+    [data-tid="closed-caption-renderer-wrapper"] { position: fixed; bottom: 70px; left: 16px; right: 320px; background: #333; color: #fff; padding: 8px; min-height: 30px; }
+    #chatPane { position: fixed; right: 0; top: 0; bottom: 0; width: 300px; border-left: 1px solid #ccc; background: #fafafa; padding: 8px; }
+    [data-tid="ckeditor"] { border: 1px solid #999; min-height: 30px; width: 260px; }
+  </style>
+  <script src="/__fixture-controller.js"></script>
+</head>
+<body>
+  <section id="ph-launcher">
+    <h2>How do you want to join your Teams meeting?</h2>
+    <button>Download the Windows app</button>
+    <button data-tid="joinOnWeb" id="joinOnWeb">Continue on this browser</button>
+  </section>
+
+  <section id="ph-signin">
+    <h2>Sign in to join this meeting</h2>
+    <p>Your organization doesn't allow anonymous users to join.</p>
+  </section>
+
+  <section id="ph-prejoin">
+    <h2>Choose your video and audio options</h2>
+    <input id="dn" data-tid="prejoin-display-name-input" placeholder="Type your name">
+    <div id="vid" role="switch" data-tid="toggle-video" aria-checked="true" title="Turn camera off">camera</div>
+    <div id="mute" role="switch" data-tid="toggle-mute" aria-checked="true" title="Mute mic">mic</div>
+    <button id="joinNow" data-tid="prejoin-join-button">Join now</button>
+  </section>
+
+  <section id="ph-lobby">
+    <p>Someone in the meeting should let you in soon</p>
+  </section>
+
+  <section id="ph-call">
+    <div id="callBar">
+      <button id="chat-button" data-tid="chat-button" aria-label="Chat">Chat</button>
+      <button data-tid="roster-button" aria-label="People"><span data-tid="roster-button-tile-count" id="count">3</span></button>
+      <button id="callingButtons-showMoreBtn" aria-label="More">More</button>
+      <div id="moreMenu" class="hidden" role="menu">
+        <div role="menuitem" id="LanguageSpeechMenuControl-id">Language and speech</div>
+        <div role="menuitem">Settings</div>
+      </div>
+      <div id="moreSub" class="hidden" role="menu">
+        <div role="menuitem" id="closed-captions-button">Turn on live captions</div>
+      </div>
+      <button id="hangup-button" data-tid="hangup-main-btn" aria-label="Leave">Leave</button>
+    </div>
+    <div id="cc" class="hidden" data-tid="closed-caption-renderer-wrapper"></div>
+    <div id="chatPane" class="hidden">
+      <div id="chatList" data-tid="message-pane-list-viewport"></div>
+      <div id="composer" data-tid="ckeditor" role="textbox" contenteditable="true" aria-label="Type a message"></div>
+      <button id="sendBtn" data-tid="newMessageCommands-send" name="send">Send</button>
+    </div>
+  </section>
+
+  <section id="ph-end">
+    <p id="endText"></p>
+  </section>
+
+  <script>
+    __fxSetup({
+      phases: { launcher: 'ph-launcher', prejoin: 'ph-prejoin', lobby: 'ph-lobby', call: 'ph-call', end: 'ph-end', signin: 'ph-signin' },
+      texts: {
+        ended: 'The meeting has ended.',
+        removed: "You've been removed from this meeting",
+        denied: 'Sorry, but you were denied access to the meeting.',
+        left: 'You left the meeting. Thanks for joining!',
+      },
+      launcherBtn: 'joinOnWeb',
+      name: 'dn', mic: 'mute', cam: 'vid', join: 'joinNow',
+      more: 'callingButtons-showMoreBtn', moreMenu: 'moreMenu', moreItem: 'LanguageSpeechMenuControl-id', moreSub: 'moreSub', moreSubItem: 'closed-captions-button',
+      captions: 'cc', chatBtn: 'chat-button', chatPanel: 'chatPane', msgs: 'chatList', chatInput: 'composer', send: 'sendBtn',
+      leave: 'hangup-button', count: 'count', endText: 'endText', selfName: 'You',
+      toggleOff: (el) => el.setAttribute('aria-checked', 'false'),
+      renderCount: (el, n) => { el.textContent = String(n); },
+      renderCaption: (speaker, text) => {
+        const m = document.createElement('div');
+        m.setAttribute('data-tid', 'closed-caption-message');
+        m.innerHTML = '<span data-tid="author"></span><span data-tid="closed-caption-text"></span>';
+        m.querySelector('[data-tid="author"]').textContent = speaker;
+        m.querySelector('[data-tid="closed-caption-text"]').textContent = text;
+        return m;
+      },
+      updateCaption: (m, text) => { m.querySelector('[data-tid="closed-caption-text"]').textContent = text; },
+      renderMessage: (sender, text) => {
+        const m = document.createElement('div');
+        m.setAttribute('data-tid', 'chat-pane-message');
+        m.innerHTML = '<span data-tid="message-author-name"></span><div data-tid="chat-pane-message-body"></div>';
+        m.querySelector('[data-tid="message-author-name"]').textContent = sender;
+        m.querySelector('[data-tid="chat-pane-message-body"]').textContent = text;
+        return m;
+      },
+    });
+  </script>
+</body>
+</html>

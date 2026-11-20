@@ -163,6 +163,11 @@ export function describeAction(tool: string, args: any): ActionDescriptor | null
     case 'x_post':
       text = S(a.text) || undefined;
       break;
+    case 'meeting_chat_post':
+      // SUP-4: the meeting (its redacted link) is the target; the answer is the text.
+      if (S(a.meeting)) targets.push(S(a.meeting).toLowerCase());
+      text = S(a.text) || undefined;
+      break;
     // AGT-3 Microsoft 365 writes
     case 'outlook_send_mail':
     case 'outlook_create_draft':

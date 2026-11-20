@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T03:24:02.029Z",
+  "generatedAt": "2026-11-20T03:44:59.103Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1836,6 +1836,11 @@
         },
         {
           "depth": 2,
+          "text": "Meetings",
+          "id": "meetings"
+        },
+        {
+          "depth": 2,
           "text": "Model (admins only)",
           "id": "model-admins-only"
         },
@@ -1843,6 +1848,81 @@
           "depth": 2,
           "text": "Limits",
           "id": "limits"
+        },
+        {
+          "depth": 2,
+          "text": "How it works",
+          "id": "how-it-works"
+        },
+        {
+          "depth": 2,
+          "text": "API",
+          "id": "api"
+        }
+      ]
+    },
+    {
+      "slug": "meetings",
+      "title": "Meetings",
+      "description": "Send an agent to a Google Meet, Zoom or Teams meeting (or let it join from your calendar): it announces itself, takes notes from the live captions, answers questions in the meeting chat, leaves on \"Digby leave\", and posts a summary with action items — plus what it needs, platform caveats and sovereign notes.",
+      "category": "Using Digby",
+      "source": "docs/MEETINGS.md",
+      "filename": "meetings.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Sending an agent to a meeting",
+          "id": "sending-an-agent-to-a-meeting"
+        },
+        {
+          "depth": 2,
+          "text": "Joining from your calendar",
+          "id": "joining-from-your-calendar"
+        },
+        {
+          "depth": 2,
+          "text": "In the meeting",
+          "id": "in-the-meeting"
+        },
+        {
+          "depth": 2,
+          "text": "After the meeting",
+          "id": "after-the-meeting"
+        },
+        {
+          "depth": 2,
+          "text": "What it can use in a meeting",
+          "id": "what-it-can-use-in-a-meeting"
+        },
+        {
+          "depth": 2,
+          "text": "Meeting settings",
+          "id": "meeting-settings"
+        },
+        {
+          "depth": 2,
+          "text": "Captions and audio",
+          "id": "captions-and-audio"
+        },
+        {
+          "depth": 2,
+          "text": "Platform caveats",
+          "id": "platform-caveats"
+        },
+        {
+          "depth": 2,
+          "text": "Privacy",
+          "id": "privacy"
+        },
+        {
+          "depth": 2,
+          "text": "Sovereign mode",
+          "id": "sovereign-mode"
+        },
+        {
+          "depth": 2,
+          "text": "For administrators",
+          "id": "for-administrators"
         },
         {
           "depth": 2,

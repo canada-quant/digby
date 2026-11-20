@@ -513,6 +513,8 @@ describe('durable cron wiring (Phase 3)', () => {
     ['merge-intents', 120],
     // ENG-17: continuous training-trajectory capture to the rolling LOCAL dataset (a no-op until the admin turns it on).
     ['training-capture', 3600],
+    // SUP-4 meetings: calendar auto-join + orphaned meeting pumps + transcript retention (DB + HTTPS, kill switch inside).
+    ['meetings', 60],
   ];
 
   it('registers all sixteen jobs at boot and starts the cron loop with their handlers', async () => {

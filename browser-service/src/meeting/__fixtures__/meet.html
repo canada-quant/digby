@@ -1,0 +1,101 @@
+<!doctype html>
+<!--
+  SUP-4 fixture: a Google Meet guest page (2026 UI), reduced to the parts the
+  meet/2026-11 selector set reads. Not Google's markup — the same hooks
+  (aria labels, roles, the caption / chat class names) in a plain page.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Meet - abc-defg-hij</title>
+  <style>
+    .hidden { display: none !important; }
+    body { font-family: sans-serif; margin: 0; padding: 16px; }
+    button, [role="button"] { display: inline-block; padding: 8px 12px; margin: 4px; border: 1px solid #888; cursor: pointer; }
+    #captions { position: fixed; bottom: 80px; left: 16px; right: 320px; background: #222; color: #fff; padding: 8px; min-height: 40px; }
+    .nMcdL { margin: 4px 0; }
+    .NWpY1d { font-weight: bold; }
+    #chatPanel { position: fixed; right: 0; top: 0; bottom: 0; width: 300px; border-left: 1px solid #ccc; background: #fafafa; padding: 8px; }
+    #msgs { height: 70%; overflow: auto; }
+    textarea { width: 260px; height: 40px; }
+  </style>
+  <script src="/__fixture-controller.js"></script>
+</head>
+<body>
+  <section id="ph-signin">
+    <h1>You can't join this video call</h1>
+    <p>Sign in to join this call.</p>
+  </section>
+
+  <section id="ph-prejoin">
+    <h1>Ready to join?</h1>
+    <div id="mediaDialog" role="dialog">
+      <p>Do you want people to hear you in the meeting?</p>
+      <button id="noMedia">Continue without microphone and camera</button>
+    </div>
+    <label>What's your name? <input id="name" type="text" aria-label="Your name" placeholder="Your name"></label>
+    <div id="mic" role="button" tabindex="0" aria-label="Turn off microphone (ctrl + d)">mic</div>
+    <div id="cam" role="button" tabindex="0" aria-label="Turn off camera (ctrl + e)">cam</div>
+    <button id="ask"><span>Ask to join</span></button>
+  </section>
+
+  <section id="ph-lobby">
+    <p>Asking to be let in…</p>
+    <p>You'll join the call when someone lets you in</p>
+  </section>
+
+  <section id="ph-call">
+    <div id="toolbar">
+      <button id="cc" aria-label="Turn on captions (c)">CC</button>
+      <button id="chatBtn" aria-label="Chat with everyone">Chat</button>
+      <button id="people" aria-label="Show everyone"><span id="count">3</span></button>
+      <button id="leave" aria-label="Leave call">Leave</button>
+    </div>
+    <div id="captions" class="hidden" role="region" aria-label="Captions"></div>
+    <aside id="chatPanel" class="hidden" aria-label="In-call messages">
+      <div id="msgs"></div>
+      <textarea id="chatInput" aria-label="Send a message to everyone" placeholder="Send a message"></textarea>
+      <button id="send" aria-label="Send a message">Send</button>
+    </aside>
+  </section>
+
+  <section id="ph-end">
+    <p id="endText"></p>
+    <button>Rejoin</button>
+  </section>
+
+  <script>
+    __fxSetup({
+      phases: { prejoin: 'ph-prejoin', lobby: 'ph-lobby', call: 'ph-call', end: 'ph-end', signin: 'ph-signin' },
+      texts: {
+        ended: 'The call has ended',
+        removed: "You've been removed from the meeting",
+        denied: "You can't join this call. Someone in the call denied your request to join.",
+        left: 'You left the meeting',
+      },
+      name: 'name', mic: 'mic', cam: 'cam', join: 'ask', dismiss: 'noMedia', dismissWrap: 'mediaDialog',
+      cc: 'cc', captions: 'captions', chatBtn: 'chatBtn', chatPanel: 'chatPanel', msgs: 'msgs', chatInput: 'chatInput', send: 'send',
+      leave: 'leave', count: 'count', endText: 'endText',
+      toggleOff: (el, kind) => el.setAttribute('aria-label', kind === 'mic' ? 'Turn on microphone (ctrl + d)' : 'Turn on camera (ctrl + e)'),
+      renderCount: (el, n) => { el.textContent = String(n); },
+      renderCaption: (speaker, text) => {
+        const block = document.createElement('div');
+        block.className = 'nMcdL';
+        block.innerHTML = '<img alt="" width="16" height="16"><div class="NWpY1d"></div><div class="bh44bd"></div>';
+        block.querySelector('.NWpY1d').textContent = speaker;
+        block.querySelector('.bh44bd').textContent = text;
+        return block;
+      },
+      updateCaption: (block, text) => { block.querySelector('.bh44bd').textContent = text; },
+      renderMessage: (sender, text) => {
+        const m = document.createElement('div');
+        m.setAttribute('data-message-id', String(Math.random()).slice(2));
+        m.innerHTML = '<div class="poVWob"></div><div jsname="dTKtvb"></div>';
+        m.querySelector('.poVWob').textContent = sender;
+        m.querySelector('[jsname="dTKtvb"]').textContent = text;
+        return m;
+      },
+    });
+  </script>
+</body>
+</html>

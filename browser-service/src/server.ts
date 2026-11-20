@@ -18,12 +18,16 @@
 import * as fs from 'fs';
 import { BrowserContextManager, createServer } from './core';
 import { chromium } from 'playwright';
+import { MeetingManager } from './meeting/manager';
+import { meetingRoutes } from './meeting/http';
 
 const PORT = Number(process.env.BROWSER_SERVICE_PORT || 3100);
 const SECRET = process.env.BROWSER_SERVICE_SECRET || '';
 const DATA_DIR = process.env.BROWSER_SERVICE_DATA_DIR || '/data/contexts';
 const CONTEXTS_MAX = Number(process.env.BROWSER_CONTEXTS_MAX || 16);
 const IDLE_MS = Number(process.env.BROWSER_CONTEXT_IDLE_MS || 15 * 60_000);
+/** SUP-4: how many meetings this service may be in at once (each holds one context for its whole length). */
+const MEETINGS_MAX = Math.max(0, Number(process.env.BROWSER_MEETINGS_MAX ?? 4) || 0);
 /** Kill switch (BS-1 D3): =1 restores the pre-fix silent-healthy behaviour. */
 const INERT_LOUD = process.env.BS_INERT_LOUD_DISABLED !== '1';
 
@@ -63,7 +67,14 @@ const mgr = new BrowserContextManager({
   playwright: { chromium },
 });
 
-const server = createServer(mgr);
+// SUP-4 meeting sessions (join Meet / Zoom / Teams as a guest, read captions + chat).
+const meetings = new MeetingManager(mgr, {
+  maxMeetings: MEETINGS_MAX,
+  retainEndedMs: 10 * 60_000,
+  log: (msg) => console.log(`browser-service: ${msg}`),
+});
+
+const server = createServer(mgr, { routes: [meetingRoutes(mgr, meetings)], healthExtra: () => meetings.stats() });
 server.listen(PORT, '0.0.0.0', () => {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   console.log(`browser-service: listening on 0.0.0.0:${PORT} (contexts max ${CONTEXTS_MAX}, idle ${IDLE_MS}ms, data ${DATA_DIR}${SECRET ? '' : ', INERT — no secret'})`);
@@ -75,6 +86,7 @@ const shutdown = async (sig: string) => {
   console.log(`browser-service: ${sig} — persisting + closing contexts`);
   server.close();
   try {
+    await meetings.closeAll();
     await mgr.closeAll();
   } catch (e) {
     console.error('browser-service: closeAll failed', e);

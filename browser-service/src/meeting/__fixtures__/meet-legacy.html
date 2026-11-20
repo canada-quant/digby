@@ -1,0 +1,70 @@
+<!doctype html>
+<!--
+  SUP-4 fixture: the PREVIOUS Google Meet UI (the meet/2024-classic selector
+  set: jsname hooks, "Turn on captions (c)", captions in jsname="dsyhDe").
+  It exists to prove selector-set versioning: none of the 2026 fingerprints
+  are on this page, so the driver must pick the classic set and still join,
+  read captions and chat, and leave.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Meet (classic)</title>
+  <style>
+    .hidden { display: none !important; }
+    body { font-family: sans-serif; padding: 16px; }
+    button, div[jsname] { margin: 4px; }
+    button { padding: 8px 12px; }
+  </style>
+  <script src="/__fixture-controller.js"></script>
+</head>
+<body>
+  <section id="ph-prejoin">
+    <input id="name" jsname="YPqjbf" placeholder="Your name">
+    <div id="mic" jsname="hw0c9" data-is-muted="false" role="button">mic</div>
+    <div id="cam" jsname="psRWwc" data-is-muted="false" role="button">cam</div>
+    <button id="ask" jsname="Qx7uuf">Ask to join</button>
+  </section>
+  <section id="ph-lobby"><p>Asking to be let in…</p></section>
+  <section id="ph-call">
+    <button id="cc" aria-label="Turn on captions (c)">CC</button>
+    <button id="chatBtn" aria-label="Chat with everyone">Chat</button>
+    <div class="uGOf1d" id="count">3</div>
+    <button id="leave" jsname="CQylAd" aria-label="Leave">Leave</button>
+    <div id="captions" class="hidden" jsname="dsyhDe"></div>
+    <div id="chatPanel" class="hidden" jsname="xySENc">
+      <div id="msgs"></div>
+      <textarea id="chatInput" name="chatTextInput"></textarea>
+      <button id="send" aria-label="Send a message to everyone">Send</button>
+    </div>
+  </section>
+  <section id="ph-end"><p id="endText"></p></section>
+  <script>
+    __fxSetup({
+      phases: { prejoin: 'ph-prejoin', lobby: 'ph-lobby', call: 'ph-call', end: 'ph-end' },
+      texts: { ended: 'The call has ended', removed: 'You have been removed from the meeting', denied: "You can't join this call", left: 'You left the meeting' },
+      name: 'name', mic: 'mic', cam: 'cam', join: 'ask', cc: 'cc', captions: 'captions', chatBtn: 'chatBtn', chatPanel: 'chatPanel',
+      msgs: 'msgs', chatInput: 'chatInput', send: 'send', leave: 'leave', count: 'count', endText: 'endText',
+      toggleOff: (el) => el.setAttribute('data-is-muted', 'true'),
+      renderCount: (el, n) => { el.textContent = String(n); },
+      renderCaption: (speaker, text) => {
+        const b = document.createElement('div');
+        b.className = 'TBMuR';
+        b.innerHTML = '<div class="zs7s8d"></div><div class="iTTPOb"></div>';
+        b.querySelector('.zs7s8d').textContent = speaker;
+        b.querySelector('.iTTPOb').textContent = text;
+        return b;
+      },
+      updateCaption: (b, text) => { b.querySelector('.iTTPOb').textContent = text; },
+      renderMessage: (sender, text) => {
+        const m = document.createElement('div');
+        m.setAttribute('jsname', 'Ypafjf');
+        m.innerHTML = '<div class="YTbUzc"></div><div class="oIy2qc"></div>';
+        m.querySelector('.YTbUzc').textContent = sender;
+        m.querySelector('.oIy2qc').textContent = text;
+        return m;
+      },
+    });
+  </script>
+</body>
+</html>

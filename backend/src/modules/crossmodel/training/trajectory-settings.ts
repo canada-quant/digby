@@ -114,7 +114,9 @@ export function normalizeTrainingConfig(raw: unknown, base: TrainingDataConfig =
 
 export type ExclusionReason =
   | 'instance_off' | 'kid' | 'deleted' | 'deactivated' | 'opted_out' | 'not_opted_in'
-  | 'ghost' | 'author_excluded' | 'benchmark_canary' | 'no_steps' | 'filtered';
+  | 'ghost' | 'author_excluded' | 'benchmark_canary' | 'no_steps' | 'filtered'
+  // SUP-4: a meeting chat carries what other people in the meeting said (they never consented).
+  | 'meeting';
 
 export interface UserConsentFacts {
   isChild: boolean;

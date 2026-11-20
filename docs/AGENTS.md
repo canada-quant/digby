@@ -237,6 +237,13 @@ Other rules that always apply:
   [Activity](#activity).
 - Held replies and other approvals are in your inbox.
 
+## Meetings
+
+An agent can join a Google Meet, Zoom or Microsoft Teams meeting for you: it takes notes, answers
+questions put to it in the meeting chat, tracks action items and posts a summary to its conversation.
+Send it a link from its **Meetings** tab, or let it join meetings from your calendar. See
+[Meetings](MEETINGS.md).
+
 ## Model (admins only)
 
 Choosing a model is admin-only everywhere in Digby. Only an admin sees or sets an agent's model, and it is

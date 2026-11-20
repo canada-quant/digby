@@ -104,8 +104,16 @@ export class BrowserContextManager {
     return n;
   }
   private reaper: NodeJS.Timeout | null = null;
+  /** SUP-4: keys whose context must not be LRU-evicted or idle-reaped (a meeting in progress). */
+  private readonly pinned = new Set<string>();
+  /** SUP-4: keys whose storage state is never written to disk (a meeting guest has no login to keep). */
+  private readonly ephemeral = new Set<string>();
 
   constructor(private readonly cfg: ServiceConfig) {}
+
+  pin(key: string): void { this.pinned.add(key); }
+  unpin(key: string): void { this.pinned.delete(key); }
+  setEphemeral(key: string): void { this.ephemeral.add(key); }
 
   /** Context key → on-disk storage-state path (hash so ids never become paths). */
   statePath(key: string): string {
@@ -166,6 +174,7 @@ export class BrowserContextManager {
       let oldestKey: string | null = null;
       let oldest = Infinity;
       for (const [k, c] of this.live) {
+        if (this.pinned.has(k)) continue; // SUP-4: a meeting in progress is never the victim
         if (c.lastUsed < oldest) { oldest = c.lastUsed; oldestKey = k; }
       }
       if (!oldestKey) return;
@@ -260,6 +269,7 @@ export class BrowserContextManager {
   async persist(key: string): Promise<void> {
     const live = this.live.get(key);
     if (!live) return;
+    if (this.ephemeral.has(key)) return; // SUP-4: nothing of a meeting guest is kept
     try {
       fs.mkdirSync(this.cfg.dataDir, { recursive: true });
       await live.context.storageState({ path: this.statePath(key) });
@@ -276,6 +286,9 @@ export class BrowserContextManager {
     this.live.delete(key);
     try { await live.page?.close(); } catch { /* best-effort */ }
     try { await live.context.close(); } catch { /* best-effort */ }
+    if (this.ephemeral.delete(key)) {
+      try { fs.unlinkSync(this.statePath(key)); } catch { /* never written */ }
+    }
   }
 
   /** Idle reaper: close contexts untouched for idleMs. */
@@ -284,6 +297,7 @@ export class BrowserContextManager {
     this.reaper = setInterval(() => {
       const now = Date.now();
       for (const [key, live] of [...this.live.entries()]) {
+        if (this.pinned.has(key)) continue; // SUP-4: a meeting can sit quiet for longer than idleMs
         if (now - live.lastUsed > this.cfg.idleMs) {
           void this.closeContext(key).catch(() => {});
         }
@@ -851,7 +865,7 @@ export function htmlToText(html: string): string {
 
 // ── HTTP server ──────────────────────────────────────────────────────────────
 
-function readBody(req: http.IncomingMessage, limit = 10 * 1024 * 1024): Promise<string> {
+export function readBody(req: http.IncomingMessage, limit = 10 * 1024 * 1024): Promise<string> {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks: Buffer[] = [];
@@ -865,13 +879,16 @@ function readBody(req: http.IncomingMessage, limit = 10 * 1024 * 1024): Promise<
   });
 }
 
-function send(res: http.ServerResponse, code: number, body: unknown): void {
+export function send(res: http.ServerResponse, code: number, body: unknown): void {
   const payload = JSON.stringify(body);
   res.writeHead(code, { 'Content-Type': 'application/json' });
   res.end(payload);
 }
 
-export function createServer(mgr: BrowserContextManager): http.Server {
+/** An extra route family (SUP-4 meetings): answers true when it handled the request. */
+export type ExtraRoutes = (req: http.IncomingMessage, res: http.ServerResponse, url: URL) => Promise<boolean>;
+
+export function createServer(mgr: BrowserContextManager, opts: { routes?: ExtraRoutes[]; healthExtra?: () => Record<string, unknown> } = {}): http.Server {
   return http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
     try {
@@ -893,7 +910,7 @@ export function createServer(mgr: BrowserContextManager): http.Server {
             ...mgr.stats(),
           });
         }
-        return send(res, 200, { ok: true, status: 'ready', service: 'digby-browser-service', ...mgr.stats() });
+        return send(res, 200, { ok: true, status: 'ready', service: 'digby-browser-service', ...mgr.stats(), ...(opts.healthExtra?.() ?? {}) });
       }
 
       if (url.pathname === '/v1/action' && req.method === 'POST') {
@@ -906,6 +923,11 @@ export function createServer(mgr: BrowserContextManager): http.Server {
         const presented = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
         if (!mgr.verifyToken(parsed.sessionId, presented)) {
           return send(res, 401, { error: 'invalid session token' });
+        }
+        // SUP-4: a meeting's page is driven only by its meeting session — a
+        // generic action would navigate a live meeting away.
+        if (parsed.sessionId.startsWith('meeting:')) {
+          return send(res, 409, { ok: false, action: parsed.action.name, error: 'meeting sessions are driven through /v1/meeting/*', errorCode: 'invalid_request' });
         }
         const out = await executeAction(mgr, parsed);
         // BS-1 D1 (2026-11-02): this line used to read
@@ -926,6 +948,10 @@ export function createServer(mgr: BrowserContextManager): http.Server {
         if (!mgr.verifyToken(key, presented)) return send(res, 401, { error: 'invalid session token' });
         await mgr.closeContext(key);
         return send(res, 200, { ok: true });
+      }
+
+      for (const route of opts.routes ?? []) {
+        if (await route(req, res, url)) return;
       }
 
       return send(res, 404, { error: 'not found' });
