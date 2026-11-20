@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T04:38:21.876Z",
+  "generatedAt": "2026-11-20T04:49:57.588Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1843,6 +1843,41 @@
           "depth": 2,
           "text": "Meetings",
           "id": "meetings"
+        },
+        {
+          "depth": 2,
+          "text": "Proactive work",
+          "id": "proactive-work"
+        },
+        {
+          "depth": 3,
+          "text": "Turning it on",
+          "id": "turning-it-on"
+        },
+        {
+          "depth": 3,
+          "text": "What it reads",
+          "id": "what-it-reads"
+        },
+        {
+          "depth": 3,
+          "text": "Drafts, never sends",
+          "id": "drafts-never-sends"
+        },
+        {
+          "depth": 3,
+          "text": "Findings",
+          "id": "findings"
+        },
+        {
+          "depth": 3,
+          "text": "Keeping it quiet",
+          "id": "keeping-it-quiet"
+        },
+        {
+          "depth": 3,
+          "text": "Safety",
+          "id": "safety"
         },
         {
           "depth": 2,

@@ -1872,6 +1872,9 @@ model NamedAgent {
   /// SUP-4: the meetings it joined and its meeting settings (own tables, linked by agent id).
   meetings        Meeting[]
   meetingSettings NamedAgentMeetingSettings?
+  /// SUP-5: the proactive capability (one row, opt-in) and what it found.
+  proactive NamedAgentProactive?
+  findings  NamedAgentFinding[]
 
   @@index([ownerId, archivedAt])
   @@map("named_agents")
@@ -2019,6 +2022,76 @@ model NamedAgentMeetingSettings {
 
   @@index([ownerId])
   @@map("named_agent_meeting_settings")
+}
+
+/// SUP-5 — an agent's PROACTIVE capability: opt-in passes over the owner's
+/// connected mail, calendar and documents (named-agents/proactive/). One row
+/// per agent; absent = never set up (off). The cadence rides ONE managed
+/// coding_schedules row on the agent's home conversation (`scheduleId`, a soft
+/// reference — the schedule row cascades with its chat).
+model NamedAgentProactive {
+  agentId        String    @id
+  ownerId        String
+  enabled        Boolean   @default(false)
+  /// {sources: {mail, calendar, documents}, cadenceHours, morningPass,
+  /// workStartHour, workEndHour, weekdaysOnly, quietStartHour, quietEndHour}
+  /// (proactive-limits.ts normalizeProactiveSettings). NULL = the defaults.
+  settings       Json?
+  scheduleId     String?
+  /// The pass in progress (a lease: a second pass refuses while it is fresh).
+  passStartedAt  DateTime?
+  lastPassAt     DateTime?
+  /// ok | skipped:<reason> | error:<reason>
+  lastPassStatus String?
+  /// Counts only — never content: {read: {mail, events, docs}, found, new, drafted, escalated}.
+  lastPassStats  Json?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  agent NamedAgent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId])
+  @@index([scheduleId])
+  @@map("named_agent_proactive")
+}
+
+/// SUP-5 — one thing a proactive pass found: a deadline, a meeting to prepare,
+/// an open loop or a decision the owner has to make. `key` is stable across
+/// passes (`<source>:<sourceId>:<kind>`), so the same item is never reported
+/// twice; a dismissed finding stays dismissed. Short summaries and source ids
+/// only — never a mail or document body.
+model NamedAgentFinding {
+  id           String    @id @default(uuid())
+  agentId      String
+  ownerId      String
+  key          String
+  /// deadline | meeting | open_loop | decision
+  kind         String
+  /// open | done | dismissed | snoozed
+  status       String    @default("open")
+  snoozedUntil DateTime?
+  /// gmail | outlook | google_calendar | outlook_calendar | google_drive | onedrive
+  source       String
+  sourceId     String
+  title        String
+  summary      String    @default("")
+  dueAt        DateTime?
+  /// What the agent prepared or did (bounded): {prep?, checklist?, draft?, escalation?}.
+  action       Json?
+  /// When the decision went to the owner's inbox (the daily escalation cap counts these).
+  escalatedAt  DateTime?
+  seenCount    Int       @default(1)
+  lastSeenAt   DateTime  @default(now())
+  resolvedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  agent NamedAgent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@unique([agentId, key])
+  @@index([agentId, status, createdAt])
+  @@index([ownerId, escalatedAt])
+  @@map("named_agent_findings")
 }
 
 /// Per-user preferences — model set selection (Frontier vs Open Source), etc.

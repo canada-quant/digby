@@ -14,6 +14,7 @@ import nav from './nav';
 import home from './home';
 import meetings from './meetings';
 import sharing from './sharing';
+import agents from './agents';
 
 export const frCA: CatalogTranslation = {
   common,
@@ -26,4 +27,5 @@ export const frCA: CatalogTranslation = {
   home,
   meetings,
   sharing,
+  agents,
 };

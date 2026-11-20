@@ -54,6 +54,17 @@ import {
 import { normalizeNamedAgentRules, validateNamedAgentRules, type NamedAgentRule, type NamedAgentRuleInput } from './named-agent-rules';
 import { checkAgentMemoryFact, deleteAgentMemory, listAgentMemories, rememberForAgent, type NamedAgentMemoryDto } from './named-agent-memory';
 import * as ops from './named-agent-ops';
+import { isProactivePassPrompt } from './proactive/proactive-limits';
+
+/** SUP-5: keep the agent's managed proactive schedule in step with its status. Best-effort; never breaks the lifecycle action. */
+async function syncProactive(ownerId: string, agentId: string): Promise<void> {
+  try {
+    const { syncProactiveScheduleQuietly } = await import('./proactive/proactive-schedule');
+    await syncProactiveScheduleQuietly(ownerId, agentId);
+  } catch (err: any) {
+    logger.warn(`named-agents: proactive schedule sync for agent ${agentId} failed: ${err?.message ?? err}`);
+  }
+}
 
 export interface NamedAgentViewer {
   id: string;
@@ -435,6 +446,7 @@ export async function pauseNamedAgent(viewer: NamedAgentViewer, id: string): Pro
   const row = await ownedRow(scope, id);
   if (normalizeNamedAgentStatus(row.status) === 'paused') return toDetail(row, scope);
   const updated = await setStatus(scope, row, 'paused');
+  await syncProactive(scope.userId, id);
   await ops.auditNamedAgent(scope.userId, 'agent.paused', { agentId: id });
   return toDetail(updated, scope);
 }
@@ -445,6 +457,7 @@ export async function resumeNamedAgent(viewer: NamedAgentViewer, id: string): Pr
   const row = await ownedRow(scope, id);
   if (normalizeNamedAgentStatus(row.status) === 'active') return toDetail(row, scope);
   const updated = await setStatus(scope, row, 'active');
+  await syncProactive(scope.userId, id);
   for (const chatId of (await agentChatIds(scope.userId, [id])).get(id) ?? []) await ops.nudgeAgentQueue(chatId, scope.userId);
   await ops.auditNamedAgent(scope.userId, 'agent.resumed', { agentId: id });
   return toDetail(updated, scope);
@@ -458,6 +471,7 @@ export async function stopNamedAgent(viewer: NamedAgentViewer, id: string): Prom
   // run gate), so the queue drain the cancelled run's finally kicks finds the
   // agent stopped and leaves the queue alone.
   const updated = await setStatus(scope, row, 'stopped');
+  await syncProactive(scope.userId, id);
   let runsCancelled = 0;
   let queuedDropped = 0;
   for (const chatId of (await agentChatIds(scope.userId, [id])).get(id) ?? []) {
@@ -477,6 +491,7 @@ export async function archiveNamedAgent(viewer: NamedAgentViewer, id: string): P
     data: { archivedAt: new Date(), status: 'stopped', statusChangedAt: new Date() },
   });
   if (count === 0) throw notFound();
+  await syncProactive(scope.userId, id);
   const chats = (await agentChatIds(scope.userId, [id])).get(id) ?? [];
   for (const chatId of chats) {
     await ops.stopAgentChatRun(chatId).catch(() => false);
@@ -540,10 +555,19 @@ async function scheduleChat(scope: Scope, row: Row, scheduleId: string): Promise
   return s.sessionId;
 }
 
+/** SUP-5: the managed proactive schedule is changed from the Proactive tab only. */
+async function refuseManagedSchedule(scope: Scope, scheduleId: string): Promise<void> {
+  const s = await prisma.chatSchedule.findFirst({ where: { id: scheduleId, userId: scope.userId }, select: { prompt: true } }) as { prompt: string } | null;
+  if (s && isProactivePassPrompt(s.prompt)) {
+    throw new AppError(409, 'This schedule paces the agent’s proactive work. Change it or turn it off in the Proactive tab.');
+  }
+}
+
 export async function setNamedAgentScheduleEnabled(viewer: NamedAgentViewer, id: string, scheduleId: string, enabled: boolean) {
   const scope = await scopeFor(viewer);
   const row = await ownedRow(scope, id);
   const chatId = await scheduleChat(scope, row, scheduleId);
+  await refuseManagedSchedule(scope, scheduleId);
   return ops.setAgentScheduleEnabled({ ownerId: scope.userId, chatId, scheduleId, enabled });
 }
 
@@ -551,6 +575,7 @@ export async function removeNamedAgentSchedule(viewer: NamedAgentViewer, id: str
   const scope = await scopeFor(viewer);
   const row = await ownedRow(scope, id);
   const chatId = await scheduleChat(scope, row, scheduleId);
+  await refuseManagedSchedule(scope, scheduleId);
   await ops.cancelAgentSchedule({ ownerId: scope.userId, chatId, scheduleId });
   return { removed: true };
 }

@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
-  AlertTriangle, ArrowRightLeft, CheckCircle2, CircleHelp, CircleStop, Hash, Inbox, Loader2, MessageSquareText, Play, RefreshCw,
+  AlertTriangle, ArrowRightLeft, CheckCircle2, CircleHelp, CircleStop, Hash, Inbox, Loader2, MessageSquareText, Play, Radar, RefreshCw,
   Send, Settings2, ShieldQuestion, Sparkles, Wrench,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -34,6 +34,8 @@ const KIND_ICON: Record<ActivityItem['kind'], React.ElementType> = {
   // SUP-3: in a Slack / Teams channel; handed to another agent.
   channel: Hash,
   coordination: ArrowRightLeft,
+  // SUP-5: a proactive pass found something.
+  proactive: Radar,
 };
 
 const STATUS_BADGE: Partial<Record<NonNullable<ActivityItem['status']>, { label: string; className: string }>> = {

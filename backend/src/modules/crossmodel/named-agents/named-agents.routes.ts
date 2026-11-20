@@ -20,9 +20,10 @@ import { ACTION_DECISIONS } from '../action-rules/action-categories';
 import { NAMED_AGENT_COLORS, NAMED_AGENT_LIMITS } from './named-agent-limits';
 import { NAMED_AGENT_RULE_SCOPES } from './named-agent-rules';
 import { CHANNEL_LIMITS, CHANNEL_MODES, CHANNEL_PROVIDERS } from '../channel-agents/channel-binding';
+import { FINDING_STATUSES, PROACTIVE_CADENCE_HOURS, PROACTIVE_LIMITS } from './proactive/proactive-limits';
 import {
-  activity, addChannel, addMemory, addSchedule, channels, create, get, handoff, list, memories, meta, pause, remove, removeChannel,
-  removeMemory, removeSchedule, resume, shareMemory, stop, update, updateChannel, updateMemory, updateSchedule,
+  activity, addChannel, addMemory, addSchedule, channels, create, findings, get, handoff, list, memories, meta, pause, proactive, remove, removeChannel,
+  removeMemory, removeSchedule, resume, runProactive, shareMemory, stop, update, updateChannel, updateFinding, updateMemory, updateProactive, updateSchedule,
 } from './named-agents.controller';
 
 // A NUL character cannot be stored in a Postgres TEXT column (it would surface
@@ -183,6 +184,44 @@ export const updateChannelSchema = z.object({
 
 export const channelBindingIdSchema = z.object({ params: bindingParams });
 
+// ── SUP-5 proactive work ──
+const hourField = (min: number, max: number, what: string) => z.number().int(`${what} must be a whole hour`).min(min, `${what} must be between ${min} and ${max}`).max(max, `${what} must be between ${min} and ${max}`);
+
+export const proactiveUpdateSchema = z.object({
+  params: idParams,
+  body: z
+    .object({
+      enabled: z.boolean().optional(),
+      sources: z.object({ mail: z.boolean().optional(), calendar: z.boolean().optional(), documents: z.boolean().optional() }).strict().optional(),
+      cadenceHours: z.number().refine((n) => (PROACTIVE_CADENCE_HOURS as readonly number[]).includes(n), `Choose every ${PROACTIVE_CADENCE_HOURS.join(', ')} hours`).optional(),
+      morningPass: z.boolean().optional(),
+      weekdaysOnly: z.boolean().optional(),
+      workStartHour: hourField(0, 23, 'The start of working hours').optional(),
+      workEndHour: hourField(1, 24, 'The end of working hours').optional(),
+      quietStartHour: hourField(0, 23, 'The start of quiet hours').optional(),
+      quietEndHour: hourField(0, 23, 'The end of quiet hours').optional(),
+    })
+    .strict()
+    .refine((b) => Object.values(b).some((v) => v !== undefined), 'Nothing to update'),
+});
+
+export const findingsQuerySchema = z.object({
+  params: idParams,
+  query: z.object({
+    status: z.enum([...FINDING_STATUSES, 'all'] as [string, ...string[]]).optional(),
+    before: z.string().trim().max(400).optional(),
+    limit: z.coerce.number().int().min(1).max(PROACTIVE_LIMITS.findingsPageMax).optional(),
+  }),
+});
+
+export const findingActionSchema = z.object({
+  params: z.object({ id: uuidString('Invalid agent ID'), findingId: uuidString('Invalid finding ID') }),
+  body: z.object({
+    status: z.enum(FINDING_STATUSES, 'Choose done, dismissed, snoozed or open'),
+    snoozeHours: z.number().int().min(PROACTIVE_LIMITS.snoozeMinHours).max(PROACTIVE_LIMITS.snoozeMaxHours, 'Snooze for at most 14 days').optional(),
+  }).strict(),
+});
+
 export const activitySchema = z.object({
   query: z.object({
     agentId: uuidString('Invalid agent ID').optional(),
@@ -261,5 +300,20 @@ router.patch('/named-agents/:id/channels/:bindingId', rejectChild, validate(upda
 
 // DELETE /named-agents/:id/channels/:bindingId — Remove the agent from a channel
 router.delete('/named-agents/:id/channels/:bindingId', rejectChild, validate(channelBindingIdSchema), removeChannel);
+
+// GET /named-agents/:id/proactive — The agent's proactive setting, the sources it can read, the next and the last pass
+router.get('/named-agents/:id/proactive', rejectChild, validate(namedAgentIdSchema), proactive);
+
+// PUT /named-agents/:id/proactive — Turn proactive work on or off and choose its sources, cadence, working and quiet hours (connected sources only)
+router.put('/named-agents/:id/proactive', rejectChild, validate(proactiveUpdateSchema), updateProactive);
+
+// POST /named-agents/:id/proactive/run — Run a proactive pass now, in the background (409 when paused, stopped, off or already running)
+router.post('/named-agents/:id/proactive/run', rejectChild, validate(namedAgentIdSchema), runProactive);
+
+// GET /named-agents/:id/findings — What the agent's proactive passes found (filter by status; paginated by cursor)
+router.get('/named-agents/:id/findings', rejectChild, validate(findingsQuerySchema), findings);
+
+// PATCH /named-agents/:id/findings/:findingId — Mark a finding done, dismiss it, snooze it or reopen it
+router.patch('/named-agents/:id/findings/:findingId', rejectChild, validate(findingActionSchema), updateFinding);
 
 export default router;

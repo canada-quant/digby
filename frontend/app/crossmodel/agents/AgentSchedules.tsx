@@ -13,7 +13,8 @@ import { CalendarClock, Loader2, Plus, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Switch } from '@/components/ui/switch';
 import { namedAgentErrorMessage, namedAgentsApi, type NamedAgent, type NamedAgentSchedule } from '@/lib/api/named-agents';
-import { NAMED_AGENT_LIMITS, describeInterval, relativeFrom, scheduleMinutes, type ScheduleDraft } from '@/lib/named-agents';
+import { NAMED_AGENT_LIMITS, describeInterval, isProactiveSchedulePrompt, relativeFrom, scheduleMinutes, type ScheduleDraft } from '@/lib/named-agents';
+import { useT } from '@/lib/i18n/client';
 import { BTN_GHOST, BTN_PRIMARY, EmptyState, ICON_BTN, INPUT } from './AgentBits';
 
 function lastStatusLine(s: NamedAgentSchedule): string | null {
@@ -29,6 +30,7 @@ function lastStatusLine(s: NamedAgentSchedule): string | null {
 
 export function AgentSchedules({ agent, onChange }: { agent: NamedAgent; onChange: (schedules: NamedAgentSchedule[]) => void }) {
   const ids = useId();
+  const tAgents = useT('agents');
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState<ScheduleDraft>({ enabled: true, kind: 'recurring', every: 1, unit: 'days', prompt: '' });
   const [error, setError] = useState<string | null>(null);
@@ -103,6 +105,8 @@ export function AgentSchedules({ agent, onChange }: { agent: NamedAgent; onChang
         <ul className="space-y-2" aria-label={`${agent.name}'s schedules`}>
           {schedules.map((s) => {
             const note = lastStatusLine(s);
+            // SUP-5: the schedule that paces proactive work is changed from the Proactive tab only.
+            const managed = isProactiveSchedulePrompt(s.prompt);
             return (
               <li key={s.id} data-schedule-row={s.id} className={cn('flex items-start gap-3 rounded-lg border border-line p-3', !s.enabled && 'opacity-70')}>
                 <CalendarClock className="mt-0.5 size-4 flex-shrink-0 text-ink-3" aria-hidden="true" />
@@ -112,10 +116,10 @@ export function AgentSchedules({ agent, onChange }: { agent: NamedAgent; onChang
                     {s.enabled && s.nextRunAt && <span className="font-normal text-ink-3"> · next {relativeFrom(s.nextRunAt)}{paused ? ' (skipped while paused)' : ''}</span>}
                     {!s.enabled && <span className="font-normal text-ink-3"> · off</span>}
                   </p>
-                  <p className="mt-0.5 line-clamp-2 whitespace-pre-wrap break-words text-[12px] text-ink-2">{s.prompt}</p>
+                  <p className="mt-0.5 line-clamp-2 whitespace-pre-wrap break-words text-[12px] text-ink-2" {...(managed ? { 'data-schedule-managed': true } : {})}>{managed ? tAgents('scheduleManaged') : s.prompt}</p>
                   {note && <p className="mt-0.5 text-[11px] text-ink-3">{note}</p>}
                 </div>
-                <Switch
+                {!managed && <><Switch
                   checked={s.enabled}
                   disabled={busyId === s.id || (!s.enabled && full)}
                   onCheckedChange={(v) => void toggle(s, v)}
@@ -124,7 +128,7 @@ export function AgentSchedules({ agent, onChange }: { agent: NamedAgent; onChang
                 />
                 <button type="button" onClick={() => void remove(s)} disabled={busyId === s.id} className={cn(ICON_BTN, 'hover:text-destructive')} aria-label="Remove this schedule">
                   {busyId === s.id ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <Trash2 className="size-3.5" aria-hidden="true" />}
-                </button>
+                </button></>}
               </li>
             );
           })}

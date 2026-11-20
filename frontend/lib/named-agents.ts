@@ -333,3 +333,13 @@ export function bindingPlace(b: Pick<ChannelBinding, 'provider' | 'channelId' | 
 export function bindingWidened(b: Pick<ChannelBinding, 'access'>): boolean {
   return b.access.connectors || b.access.ownerMemory || b.access.coding;
 }
+
+// ── SUP-5: proactive work ──
+
+/** The managed proactive schedule's prompt starts with this marker (backend proactive-limits.ts PROACTIVE_PASS_MARKER). */
+export const PROACTIVE_PASS_MARKER = '[PROACTIVE PASS]';
+
+/** Is this the schedule that paces the agent's proactive work (managed from its Proactive tab)? */
+export function isProactiveSchedulePrompt(prompt: string | null | undefined): boolean {
+  return typeof prompt === 'string' && prompt.trimStart().startsWith(PROACTIVE_PASS_MARKER);
+}
