@@ -185,6 +185,8 @@ persistence:
   codingWorkspaces: { size: 10Gi, storageClass: "" }
   codingSessionEnv: { size: 1Gi, storageClass: "" }
   feedbackImages:   { size: 5Gi, storageClass: "" }
+  # ENG-17: training-data exports + the rolling capture (written only when an admin turns it on).
+  trainingData:     { size: 5Gi, storageClass: "" }
   browserContexts:  { size: 2Gi, storageClass: "" }
   caddyData:        { size: 1Gi, storageClass: "" }
 

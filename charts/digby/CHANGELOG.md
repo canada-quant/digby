@@ -5,6 +5,15 @@ Semver. **Every change to a template or `values.yaml` must bump `version` in
 pins this: the top entry must name the version in `Chart.yaml`, so a template
 edit that forgets the bump fails the suite rather than shipping silently.
 
+## v1.2.0
+
+- Added: a `training-data` claim (`persistence.trainingData`, default 5Gi) mounted
+  at `/app/training-data` on backend and worker, with `TRAINING_DATA_DIR`
+  pointing at it. ENG-17's training-data exports and its rolling capture land
+  there, the same layout as compose's `digby_training_data` volume; nothing is
+  written unless an admin turns training data on. Pinned by
+  `chart-parity.test.ts` (C20).
+
 ## v1.1.0
 
 The chart's first run on a live cluster (roadmap SEC-7). Until now it had only

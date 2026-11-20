@@ -93,6 +93,7 @@ persistence:
   codingWorkspaces: { size: 1Gi, storageClass: "" }
   codingSessionEnv: { size: 256Mi, storageClass: "" }
   feedbackImages:   { size: 256Mi, storageClass: "" }
+  trainingData:     { size: 128Mi, storageClass: "" }
   browserContexts:  { size: 256Mi, storageClass: "" }
   caddyData:        { size: 256Mi, storageClass: "" }
 

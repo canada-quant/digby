@@ -301,6 +301,8 @@ export function buildLiteEnv(input: { env: NodeJS.ProcessEnv; secrets: Record<Li
     CODING_WORKSPACE_ROOT: `${paths.appDataDir}/coding-workspaces`,
     CODING_ENV_ROOT: `${paths.appDataDir}/coding-session-env`,
     FEEDBACK_IMAGES_ROOT: `${paths.appDataDir}/feedback-images`,
+    // ENG-17: training-data exports + the rolling capture live on the one volume (backed up with it).
+    TRAINING_DATA_DIR: `${paths.appDataDir}/training-data`,
     NODE_OPTIONS: env.LITE_BACKEND_NODE_OPTIONS || '--max-old-space-size=1536',
   });
 

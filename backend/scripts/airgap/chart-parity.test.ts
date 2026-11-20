@@ -408,6 +408,18 @@ describe('charts/digby 1.1.0 — what the first live-cluster run found', () => {
     expect(read(path.join(REPO_ROOT, 'docker-compose.selfhost.yml'))).toContain('FEEDBACK_IMAGES_ROOT=/app/feedback-images');
   });
 
+  it('C20 TRAINING_DATA_DIR is where the training-data claim is mounted on backend + worker (and matches compose)', () => {
+    const b = tpl('backend.yaml');
+    const roots = [...b.matchAll(/name:\s*TRAINING_DATA_DIR\s*\n\s*value:\s*(\S+)/g)].map((x) => x[1]);
+    expect(roots).toEqual(['/app/training-data', '/app/training-data']); // backend + worker
+    expect(b.split('{ name: training-data, mountPath: /app/training-data }').length - 1).toBe(2);
+    expect(b.split('claimName: {{ $fullname }}-training-data }').length - 1).toBe(2);
+    expect(tpl('pvc.yaml')).toContain('"training-data" $p.trainingData');
+    const compose = read(path.join(REPO_ROOT, 'docker-compose.selfhost.yml'));
+    expect(compose).toContain('TRAINING_DATA_DIR=/app/training-data');
+    expect(compose).toContain('digby_training_data:/app/training-data');
+  });
+
   it('C17 observability values map to exactly the SEC-6 env names', () => {
     const names = [
       'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_HEADERS', 'LANGFUSE_HOST',

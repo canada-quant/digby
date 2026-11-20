@@ -63,6 +63,7 @@ export function planLiteDirs(paths: LitePaths): DirSpec[] {
     app(`${paths.appDataDir}/feedback-images`),
     app(`${paths.appDataDir}/coding-workspaces`),
     app(`${paths.appDataDir}/coding-session-env`),
+    app(`${paths.appDataDir}/training-data`),
   ];
 }
 
