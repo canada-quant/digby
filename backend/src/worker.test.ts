@@ -511,6 +511,8 @@ describe('durable cron wiring (Phase 3)', () => {
     ['learnings-dream', 86400],
     // MERGE-INTENT-AWAIT (2026-10-20): the 2-min merge-intent + condition-wake pass (kill switches read inside).
     ['merge-intents', 120],
+    // ENG-17: continuous training-trajectory capture to the rolling LOCAL dataset (a no-op until the admin turns it on).
+    ['training-capture', 3600],
   ];
 
   it('registers all sixteen jobs at boot and starts the cron loop with their handlers', async () => {

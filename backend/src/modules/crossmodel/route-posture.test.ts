@@ -293,6 +293,7 @@ import namedAgentRoutes from './named-agents/named-agents.routes';
 import { pushRoutes } from './push/push.routes';
 import { reportsRoutes } from './reports/reports.routes';
 import { visitorAdminRoutes } from './visitors/visitor.routes';
+import trainingDataRoutes from './training/training-data.routes';
 
 const mockedVerify = verifyAccessToken as jest.Mock;
 const ADULT = { userId: 'u1', email: 'a@b.c', role: 'USER' };
@@ -331,6 +332,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel/push', pushRoutes); // mobile push registration — behind the guard (mirrors app.ts)
   app.use('/api/crossmodel/reports', reportsRoutes); // content reports (M2-prep) — behind the guard (mirrors app.ts)
   app.use('/api/crossmodel', visitorAdminRoutes); // visitor analytics admin reads — behind the guard (mirrors app.ts)
+  app.use('/api/crossmodel', trainingDataRoutes); // ENG-17 training trajectories — post-guard, rejectChild, admin-gated per handler (mirrors app.ts)
   return app;
 }
 
@@ -1272,6 +1274,49 @@ describe('admin instance plugins (ENG-9) — posture', () => {
 
   it('an authed NON-admin reaches the handler, which 403s — never a router hole', async () => {
     for (const [method, path, body] of PLUGIN_ROUTES) {
+      const res = await send(method, path, body, 'good-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: 'Forbidden: admin access required' });
+    }
+  });
+});
+
+describe('training trajectories (ENG-17) — posture', () => {
+  const ADMIN_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/admin/training-data'],
+    ['PUT', '/api/crossmodel/admin/training-data/config', { enabled: true }],
+    ['POST', '/api/crossmodel/admin/training-data/exports', { since: '2026-11-01' }],
+    ['GET', '/api/crossmodel/admin/training-data/exports'],
+    ['GET', '/api/crossmodel/admin/training-data/exports/tx_0123456789abcdef'],
+    ['GET', '/api/crossmodel/admin/training-data/exports/tx_0123456789abcdef/download'],
+    ['DELETE', '/api/crossmodel/admin/training-data/exports/tx_0123456789abcdef'],
+    ['GET', '/api/crossmodel/admin/training-data/stream?since=2026-11-01'],
+    ['POST', '/api/crossmodel/admin/training-data/stats', { since: '2026-11-01' }],
+  ];
+  const USER_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/training-data/me'],
+    ['PUT', '/api/crossmodel/training-data/me', { choice: 'in' }],
+  ];
+  const send = (method: string, path: string, body: unknown, token?: string) => fetch(`${base}${path}`, {
+    method,
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  it('401s every route without a token (behind the single guard)', async () => {
+    for (const [method, path, body] of [...ADMIN_ROUTES, ...USER_ROUTES]) expect((await send(method, path, body)).status).toBe(401);
+  });
+
+  it('403s a child token on every route (rejectChild) — a kid has no training-data switch', async () => {
+    for (const [method, path, body] of [...ADMIN_ROUTES, ...USER_ROUTES]) {
+      const res = await send(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('an authed NON-admin reaches the admin handlers, which 403 — never a router hole', async () => {
+    for (const [method, path, body] of ADMIN_ROUTES) {
       const res = await send(method, path, body, 'good-token');
       expect(res.status).toBe(403);
       expect(await res.json()).toEqual({ error: 'Forbidden: admin access required' });

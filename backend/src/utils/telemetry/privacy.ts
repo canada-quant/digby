@@ -76,6 +76,32 @@ export function scrubText(input: unknown): string {
   }
 }
 
+/**
+ * The CREDENTIAL half of scrubText — every pass except the e-mail mask, in the
+ * same order (URL credentials, scanner-known secret shapes, auth headers /
+ * schemes, JWTs, long opaque runs). For a consumer that treats e-mail
+ * addresses as an opt-in PII redaction of its own (ENG-17 training
+ * trajectories); scrubText itself is unchanged. Never throws (a throw returns '').
+ */
+export function scrubSecretsText(input: unknown): string {
+  try {
+    let s = typeof input === 'string' ? input : String(input ?? '');
+    if (!s) return s;
+    s = redactUrlCredentials(s);
+    s = redactInboundSecrets(s);
+    s = s.replace(AUTH_HEADER_RE, (_m, name: string) => `${name}: ${SECRET_MASK}`);
+    s = s.replace(AUTH_SCHEME_RE, (_m, scheme: string) => `${scheme} ${SECRET_MASK}`);
+    s = s.replace(JWT_RE, SECRET_MASK);
+    s = s.replace(OPAQUE_RUN_RE, SECRET_MASK);
+    return s;
+  } catch {
+    return '';
+  }
+}
+
+/** The e-mail shape scrubText masks (shared so an opt-in PII pass matches the telemetry rule exactly). */
+export const EMAIL_PATTERN: RegExp = EMAIL_RE;
+
 const MAX_ATTR_STRING = 256;
 
 /**

@@ -401,6 +401,11 @@ const CRON_JOBS: ReadonlyArray<{ id: string; intervalSec: number }> = [
   // each outcome wakes the lane ONCE. DB + GitHub API only — NOT volume-bound. Kill switches
   // MERGE_INTENT_QUEUE_DISABLED=1 / AWAIT_CONDITION_DISABLED=1 (read inside the pass).
   { id: 'merge-intents', intervalSec: 120 },
+  // training-capture (ENG-17): continuous training-trajectory capture — when the admin turned BOTH the training-data
+  // switch and capture on (Account → Admin → Settings → Training data), appends each finished, consented run to the
+  // rolling LOCAL dataset under TRAINING_DATA_DIR (age + size bounded). DB + local disk only — never calls out;
+  // a no-op ('off') otherwise. NOT volume-bound (its own directory, not the workspaces volume).
+  { id: 'training-capture', intervalSec: 3600 },
 ];
 
 /**
@@ -665,6 +670,11 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       const { runHarnessWaitsOnce } = await import('./modules/crossmodel/coding/merge-intent.service');
       // Never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus.
       return runHarnessWaitsOnce();
+    },
+    'training-capture': async () => {
+      const { runTrainingCaptureOnce } = await import('./modules/crossmodel/training/trajectory-export');
+      // Never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus ('off' unless the admin turned it on).
+      return runTrainingCaptureOnce();
     },
   };
 }

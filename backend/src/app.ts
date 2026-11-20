@@ -60,6 +60,7 @@ import { CLOUD_LINK_RECEIVE_PATH_RE, cloudLinkReceiveLimiterKey } from './module
 import { INSTANCE_PAIR_PATH_RE } from './modules/crossmodel/instances/instances.service';
 import { visitorAdminRoutes } from './modules/crossmodel/visitors/visitor.routes';
 import { observabilityAdminRoutes } from './modules/crossmodel/observability/observability.routes';
+import trainingDataRoutes from './modules/crossmodel/training/training-data.routes';
 import { orgAdminRoutes } from './modules/crossmodel/org/org-admin.routes';
 import { orgMembersRoutes } from './modules/crossmodel/org/org-members.routes';
 import { orgSsoRoutes } from './modules/crossmodel/org/org-sso.routes';
@@ -639,6 +640,7 @@ mountApi(app, '/reports', reportsRoutes); // content reports (M2-prep 1.2/1.4) �
 mountApi(app, '', webhookAuthedRoutes); // per-chat webhook token lifecycle (owner-only); the OPEN fire router lives in crossmodel-open.routes.ts
 mountApi(app, '', visitorAdminRoutes); // first-party visitor analytics — Account → Admin → Users & traffic (admin-gated per handler); the OPEN POST /visit-events lives in crossmodel-open.routes.ts
 mountApi(app, '', observabilityAdminRoutes); // SEC-6 — telemetry export status (OTLP / Langfuse), read-only; Account → Admin → Jobs (admin-gated per handler)
+mountApi(app, '', trainingDataRoutes); // ENG-17 — training trajectories: admin export / stream / stats to LOCAL storage + each person's opt-in (rejectChild; admin-gated per handler)
 mountApi(app, '', orgAdminRoutes); // Phase 2 Cloud — tenant abuse kill switch + free-tier daily limit (admin-gated per handler)
 // Phase 3 Enterprise RBAC (todo c45f065e) — ORG-SCOPED, not instance-admin: every
 // handler is gated on the caller's `memberships.role` for the `:orgId` in its own

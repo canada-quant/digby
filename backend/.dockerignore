@@ -13,3 +13,5 @@ coverage
 .vscode
 .idea
 *.log
+# ENG-17: locally exported training trajectories are user content — never baked into an image
+training-data
