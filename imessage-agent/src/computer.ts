@@ -79,6 +79,15 @@ import { join, basename } from 'path';
 import { inflateSync } from 'zlib';
 import { typeStepsFor, charKeyTableJson, modifierKeyTableJson, modifierFlagTableJson, ALL_MODIFIER_KEYCODES } from './computer-keymap';
 import { noteMoveResult } from './permissions';
+import {
+  readAxElements,
+  axObservationFields,
+  parseAxActionRequest,
+  runAxAct,
+  frameCentre,
+  type AxElement,
+  type ShotGeometry,
+} from './computer-ax';
 
 function log(msg: string): void {
   console.log(`[${new Date().toISOString()}] [computer] ${msg}`);
@@ -133,6 +142,17 @@ export interface Observation {
    *  arriving as a zoom. It is the device-side proof of a corrupted event,
    *  reported whether or not the sweep rescued it. Absent from older agents. */
   clearedModifiers?: number;
+  /** AGT-6: the frontmost app's accessibility elements, read with this
+   *  screenshot by the digby-ax helper (computer-ax.ts) — frames in global
+   *  points, boxes in this image's pixels, secure-field values never present.
+   *  Absent = screenshot only (helper missing / no permission / off). */
+  elements?: AxElement[];
+  elementSource?: 'ax';
+  axApp?: string;
+  /** AGT-6: why there are (or are not) elements on this frame — one line. */
+  axStatus?: string;
+  /** AGT-6 computer_ax_action: what was performed (AXPress, set_value, click@x,y…). */
+  axPerformed?: string;
   error?: string;
 }
 
@@ -1744,6 +1764,9 @@ async function outputOf(cmd: string, args: string[], timeoutMs: number): Promise
   });
 }
 
+/** AGT-6: the last AX state logged (see screenshot()). */
+let lastAxLogKey = '';
+
 export async function screenshot(): Promise<Observation> {
   const blocked = await guard();
   if (blocked) return blocked;
@@ -1905,6 +1928,15 @@ export async function screenshot(): Promise<Observation> {
       ...(chosen ? { originX, originY, displayId: chosen.id } : {}),
     };
 
+    // AGT-6: the frontmost app's accessibility elements, read IN PARALLEL with
+    // the presence probes below. With unreliable geometry the list is still
+    // read (element actions need no image coordinates) but nothing gets a
+    // box. Never fails the screenshot: any problem becomes the axStatus line.
+    const axGeometry: ShotGeometry | null = picked.mismatch
+      ? null
+      : { originX, originY, screenWidth: lastShot.screenWidth, screenHeight: lastShot.screenHeight, imageWidth: iw, imageHeight: ih };
+    const axPromise = readAxElements(axGeometry).catch((e: any) => ({ kind: 'unavailable' as const, reason: 'failed' as const, detail: String(e?.message || e) }));
+
     // v0.6.1 (cu-diag fix #6): owner-presence facts. HID idle from the CG
     // reading (ioreg fallback), minus this agent's own posted events; a
     // remote-control session hint from the display names + process table.
@@ -1922,6 +1954,14 @@ export async function screenshot(): Promise<Observation> {
     const idle = classifyHidReading(rawIdle, idleReadAt, Date.now(), ownInputIntervals, lastHumanEventAt);
     lastHumanEventAt = idle.lastHuman;
     const remoteKinds = await remoteSessionKinds(topo ? topo.displays : []);
+    const ax = await axPromise;
+    const axFields = axObservationFields(ax, basename(process.execPath));
+    // Log the AX state when it CHANGES (available ↔ why not), not per frame.
+    const axLogKey = ax.kind === 'elements' ? 'elements' : `${ax.reason}:${ax.detail ?? ''}`;
+    if (axLogKey !== lastAxLogKey) {
+      lastAxLogKey = axLogKey;
+      log(axFields.axStatus);
+    }
 
     return {
       ok: true,
@@ -1947,6 +1987,8 @@ export async function screenshot(): Promise<Observation> {
       hidIdleSeconds: idle.idle === null ? null : Math.round(idle.idle * 10) / 10,
       hidIdleRawSeconds: rawIdle === null ? null : Math.round(rawIdle * 10) / 10,
       remoteSession: { active: remoteKinds.length > 0, kinds: remoteKinds },
+      // AGT-6: elements + status, or ONLY the status line (screenshots only).
+      ...axFields,
     };
   } catch (e: any) {
     const msg = e?.message || String(e);
@@ -2117,5 +2159,52 @@ export async function frontmost(): Promise<Observation> {
     const r = JSON.parse(out);
     if (r.error) return { ok: false, error: r.error };
     return { ok: true, frontmostApp: r.app || undefined, frontmostWindow: r.window || undefined };
+  });
+}
+
+/**
+ * AGT-6 `computer_ax_action` — act on ONE labelled element by its ref
+ * ("ax:<pid>:<path>" from the latest screenshot's element list).
+ *
+ * The digby-ax helper re-resolves the element, refuses with AX_STALE when the
+ * element at that place is no longer the same (role / subrole / title), then:
+ *   - AXPress / AXShowMenu / AXIncrement / … → performed through the AX API
+ *     (no pointer — immune to geometry and display topology);
+ *   - set_value → AXValue set (secure fields refused: AX_SECURE_REFUSED);
+ *   - focus → AXFocused;
+ *   - click → the helper only LOCATES the element; the click is posted here at
+ *     its FRESH centre in global points through the same verify-or-refuse JXA
+ *     click as computer_click (cursor read-back, mis-land refusal).
+ * Errors come back as "<CODE>: guidance" (the backend forwards them verbatim
+ * and may fall back to a coordinate click at the element's last-seen box).
+ */
+export async function axAction(params: Record<string, unknown>): Promise<Observation> {
+  return action(async () => {
+    const parsed = parseAxActionRequest(params);
+    if (!parsed.ok) return { ok: false, error: `AX_USAGE: ${parsed.error}` };
+    const req = parsed.req;
+    const r = await runAxAct(req);
+    if (!r.ok) {
+      if (r.code === 'AX_NOT_TRUSTED') permCache = null; // re-check the grant on the next action
+      return { ok: false, error: `${r.code}: ${r.error}` };
+    }
+    if (req.action !== 'click') return { ok: true, axPerformed: r.performed };
+    if (!r.frame) return { ok: false, error: 'AX_NO_FRAME: the element has no on-screen frame to click — use press, or click by coordinates' };
+    const c = frameCentre(r.frame);
+    const t0 = Date.now();
+    const out = await runJxa(JXA_RUNNER, ['click', JSON.stringify({ x: c.x, y: c.y, button: req.button, clicks: req.clicks })]);
+    markOwnInput(t0);
+    const j = JSON.parse(out);
+    if (j.misland === true) {
+      noteMoveResult(false); // a verified mis-land is provable dead input (same rule as click)
+      return { ok: false, error: j.error };
+    }
+    if (j.error) return { ok: false, error: j.error };
+    noteMoveResult(j.cursorVerified === true ? true : null);
+    return {
+      ok: true,
+      axPerformed: `click@${c.x},${c.y}`,
+      clearedModifiers: typeof j.clearedModifiers === 'number' ? j.clearedModifiers : undefined,
+    };
   });
 }

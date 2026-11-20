@@ -39,6 +39,7 @@ import {
 import {
   visionChat,
   visionConfigured,
+  groundingSeatConfigured,
   VisionInputItem,
   VisionToolDef,
 } from "./vision-client";
@@ -64,6 +65,19 @@ import {
   capturedAfterActionRecord,
   type LastDispatchFacts,
 } from "./final-frame-claim";
+import {
+  ELEMENT_LIST_MARKER,
+  elementSetFromObservation,
+  isActionableElement,
+  marksFor,
+  normalizeElementId,
+  planElementAction,
+  renderElementList,
+  type ElementActionName,
+  type ElementSet,
+} from "./elements";
+import { drawMarksOnJpeg } from "./set-of-marks";
+import { groundTarget } from "./grounding";
 
 const MAX_STEPS = 12;
 const DEADLINE_MS = 300_000;
@@ -717,7 +731,102 @@ const OBSERVE_REFUSED_ACTIONS: ReadonlySet<string> = new Set([
   "scroll",
   "open",
   "uia_invoke",
+  // AGT-6: element actions press, set and click — input like any other.
+  "click_element",
+  "press",
+  "set_value",
 ]);
+
+// ── AGT-6: labelled-element actions ─────────────────────────────────────────
+
+/** The element-id action vocabulary (elements.ts planElementAction). */
+export const ELEMENT_ACTION_NAMES: ReadonlySet<string> = new Set<ElementActionName>(["click_element", "press", "set_value"]);
+
+const ELEMENT_ID_PARAM = {
+  type: "string",
+  description: 'The element id — the number in brackets in the latest "Labelled UI elements" list, also drawn as a numbered mark on the screenshot (e.g. "12").',
+};
+const ELEMENT_TARGET_PARAM = {
+  type: "string",
+  description: "Only when you cannot tell which id: a short description of the element (e.g. \"the Send button in the compose window\"). The grounding model then picks the element.",
+};
+
+/** AGT-6: offered ONLY while the current screen has a labelled element list
+ *  with at least one actionable element (macOS AX elements on the frame, or
+ *  the last Windows uia_tree read) — a session without one keeps the exact
+ *  historical tool list. */
+export const ELEMENT_TOOLS: VisionToolDef[] = [
+  {
+    type: "function",
+    name: "click_element",
+    description:
+      "Click a LABELLED element by its id from the latest element list — more reliable than pixel coordinates. A plain click presses the element through the accessibility API (it lands even when the pixels are ambiguous or the window is on another display); button \"right\" or clicks 2 do a real right/double click at the element's current position. If you cannot tell which id, pass target instead of id and the grounding model will locate it.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: ELEMENT_ID_PARAM,
+        target: ELEMENT_TARGET_PARAM,
+        button: { type: "string", enum: ["left", "right"] },
+        clicks: { type: "number", enum: [1, 2] },
+        reasoning: { type: "string", description: "What you are clicking and why." },
+      },
+    },
+  },
+  {
+    type: "function",
+    name: "press",
+    description:
+      "Perform a named accessibility action on a labelled element. macOS: press (default), show_menu, increment, decrement, confirm, cancel, raise, pick, focus. Windows: invoke, toggle, expand, select, focus. Only the actions the list shows for that element work.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: ELEMENT_ID_PARAM,
+        target: ELEMENT_TARGET_PARAM,
+        action: { type: "string", description: "Which action (default press / invoke)." },
+        reasoning: { type: "string" },
+      },
+    },
+  },
+  {
+    type: "function",
+    name: "set_value",
+    description:
+      "Put text into a labelled text field by id, REPLACING what is there — no clicking or select-all needed. Secure (password) fields are refused: ask the user for those.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: ELEMENT_ID_PARAM,
+        target: ELEMENT_TARGET_PARAM,
+        value: { type: "string", description: "The exact text the field should contain." },
+        reasoning: { type: "string" },
+      },
+      required: ["value"],
+    },
+  },
+];
+
+/** AGT-6: the instruction addendum that rides only while element tools are
+ *  offered. `dedicatedGrounding` = the admin assigned the grounding seat its
+ *  own model, so describing targets is the preferred path. */
+export function elementToolsAddendum(dedicatedGrounding: boolean): string {
+  return (
+    "\n\nLABELLED ELEMENTS: when a frame comes with a \"Labelled UI elements\" list, prefer click_element / press / set_value with an id from THAT list over pixel clicks — ids are reassigned on every new list, so never reuse an id from an older one. " +
+    "Secure (password) fields show no value and cannot be set by id. " +
+    (dedicatedGrounding
+      ? "A dedicated grounding model is configured: when the right id is not obvious, pass target (a short description) instead of guessing an id or coordinates."
+      : "When the right id is not obvious, you may pass target (a short description) instead of id and a grounding call will pick the element.")
+  );
+}
+
+/** AGT-6: append the element tools (copies) when the screen has a usable list. */
+export function withElementTools(tools: VisionToolDef[], offer: boolean): VisionToolDef[] {
+  return offer ? [...tools, ...ELEMENT_TOOLS.map((t) => ({ ...t }))] : tools;
+}
+
+/** AGT-6: an element set is worth offering only when something in it can be acted on. */
+export function usableElementSet(set: ElementSet | null | undefined): ElementSet | null {
+  return set && set.elements.some((e) => isActionableElement(e)) ? set : null;
+}
 
 /** Ticket 8fe9429c — the refusal the vision model receives when it attempts an
  *  input action in observe-only mode. Named like the driver's own refusals so
@@ -805,6 +914,49 @@ function userImageMessage(text: string, base64: string): VisionInputItem {
       { type: "input_text", text },
       { type: "input_image", image_url: `data:image/jpeg;base64,${base64}` },
     ],
+  };
+}
+
+/** AGT-6: same context discipline for element lists — only the LATEST list
+ *  stays in the input (its ids are the only valid ones). */
+export const EARLIER_ELEMENT_LIST_PLACEHOLDER =
+  "[earlier element list dropped — its ids are no longer valid; use the latest list]";
+function stripOlderElementLists(input: VisionInputItem[]): void {
+  input.forEach((item) => {
+    if (!("role" in item) || item.role !== "user") return;
+    item.content = item.content.map((c) =>
+      c.type === "input_text" && c.text.startsWith(ELEMENT_LIST_MARKER)
+        ? { type: "input_text", text: EARLIER_ELEMENT_LIST_PLACEHOLDER }
+        : c,
+    );
+  });
+}
+
+/**
+ * AGT-6: the frame message, with the labelled element list (its own text
+ * part, so stripOlderElementLists can find it) and the frame marked with the
+ * same ids (set-of-marks). Without a set this is exactly userImageMessage.
+ * Returns the message plus the base64 actually sent (the grounding call looks
+ * at the same marked frame).
+ */
+export function frameMessageWithElements(
+  text: string,
+  base64: string,
+  set: ElementSet | null,
+): { message: VisionInputItem; sentBase64: string } {
+  if (!set) return { message: userImageMessage(text, base64), sentBase64: base64 };
+  const marked = set.positionsAvailable ? drawMarksOnJpeg(base64, marksFor(set)) : null;
+  const sent = marked || base64;
+  return {
+    message: {
+      role: "user",
+      content: [
+        { type: "input_text", text },
+        { type: "input_text", text: renderElementList(set) },
+        { type: "input_image", image_url: `data:image/jpeg;base64,${sent}` },
+      ],
+    },
+    sentBase64: sent,
   };
 }
 
@@ -966,7 +1118,7 @@ export function actionSignature(action: ComputerAction): string | null {
   // a scroll is how a list or a long page is traversed: three "up" presses
   // (app_error_logs 21:22Z) are not degeneration. The step cap bounds them.
   if (noOpProneKey(action) || action.name === "scroll") return null;
-  return `${action.name}:${JSON.stringify([
+  const parts: unknown[] = [
     action.x,
     action.y,
     action.button,
@@ -979,7 +1131,11 @@ export function actionSignature(action: ComputerAction): string | null {
     action.target,
     action.runtime_id,
     action.pattern,
-  ])}`;
+  ];
+  // AGT-6: an element action's identity is its id/action/target (appended
+  // only for those actions, so every other signature stays byte-identical).
+  if (ELEMENT_ACTION_NAMES.has(action.name)) parts.push(action.element_id, action.element_action, action.element_target);
+  return `${action.name}:${JSON.stringify(parts)}`;
 }
 
 /**
@@ -1704,12 +1860,50 @@ export async function runComputerAgentSession(
     const taskLine = clipped
       ? `${taskText.slice(0, TASK_TEXT_CHAR_CAP)}\n\n[TASK TRUNCATED at ${TASK_TEXT_CHAR_CAP} chars — the full task is ${taskText.length} chars; work with what is shown and report the truncation in your final answer]`
       : taskText;
-    inputItems.push(
-      userImageMessage(
-        `Task: ${taskLine}\n\nThis is the user's ${selection.platform === 'windows' ? 'Windows PC' : 'Mac'} screen right now (screenshot ${first.imageWidth}×${first.imageHeight} px — click in THIS pixel space).${frontmost}${displayLine}${degenerateCaution ? `\n\n${degenerateCaution}` : ""}${firstSplit}${presenceNote} Begin.`,
-        first.screenshotBase64,
-      ),
+    // ── AGT-6: labelled elements ───────────────────────────────────────────
+    // The element set the model's ids refer to. Replaced by every frame that
+    // carries macOS AX elements (cleared by a Mac frame without them — its ids
+    // described the previous screen) and by every Windows uia_tree read.
+    // (`null as …` keeps TS from narrowing these to `null` — they are
+    // reassigned inside applyElements.)
+    let elementSet = null as ElementSet | null;
+    // The frame the model last saw (marked when marks were drawn) — the
+    // grounding call looks at exactly that image.
+    let groundingFrame = null as { b64: string; w?: number; h?: number } | null;
+    // Did the admin give the grounding seat its own model? Read once, lazily
+    // (only a session that ever has an element list pays the config read).
+    let dedicatedGrounding = null as boolean | null;
+    let groundingCalls = 0;
+    let lastAxStatusKey = "";
+    const applyElements = async (o: ComputerObservation): Promise<void> => {
+      const next = elementSetFromObservation(o, selection.platform);
+      if (next !== undefined) elementSet = usableElementSet(next);
+      // One progress line per change of AX state (available ↔ the reason it
+      // is not) — the user sees why a Mac session is screenshot-only.
+      if (typeof o.axStatus === "string" && o.axStatus) {
+        const key = Array.isArray(o.elements) ? "available" : o.axStatus;
+        if (key !== lastAxStatusKey) {
+          lastAxStatusKey = key;
+          sendEvent("progress", { message: o.axStatus.slice(0, 240) });
+          logger.info(`computer loop: ${o.axStatus.slice(0, 240)} (device ${drivenDeviceId})`);
+        }
+      }
+      if (elementSet && dedicatedGrounding === null) {
+        try {
+          dedicatedGrounding = await groundingSeatConfigured();
+        } catch {
+          dedicatedGrounding = false;
+        }
+      }
+    };
+    await applyElements(first);
+    const firstMsg = frameMessageWithElements(
+      `Task: ${taskLine}\n\nThis is the user's ${selection.platform === 'windows' ? 'Windows PC' : 'Mac'} screen right now (screenshot ${first.imageWidth}×${first.imageHeight} px — click in THIS pixel space).${frontmost}${displayLine}${degenerateCaution ? `\n\n${degenerateCaution}` : ""}${firstSplit}${presenceNote} Begin.`,
+      first.screenshotBase64!,
+      elementSet,
     );
+    groundingFrame = { b64: firstMsg.sentBase64, w: first.imageWidth, h: first.imageHeight };
+    inputItems.push(firstMsg.message);
 
     try {
       for (steps = 0; steps < maxSteps;) {
@@ -1728,8 +1922,12 @@ export async function runComputerAgentSession(
           // be compared — the defect was that nothing ever did.
           counters.visionCalls = (counters.visionCalls ?? 0) + 1;
           if (carriesImage(inputItems)) counters.visionCallsWithImage = (counters.visionCallsWithImage ?? 0) + 1;
+          // AGT-6: element tools (and their one-paragraph doctrine) ride only
+          // while the current screen has a usable labelled list and the
+          // session may act; otherwise both are byte-identical to before.
+          const offerElementTools = !observeOnly && !!elementSet;
           result = await visionChat({
-            instructions,
+            instructions: offerElementTools ? instructions + elementToolsAddendum(dedicatedGrounding === true) : instructions,
             input: inputItems,
             // W1 (2026-09-25): per-platform tool doctrine — Windows rewrites the
             // modifier/app examples in the descriptions (same schemas); macOS
@@ -1739,10 +1937,13 @@ export async function runComputerAgentSession(
             // named to the model. The dispatch gate below is the enforcement.
             // cu-diag fix #3: + the `wait` tool (camera-safe, so observe-only
             // sessions get it too).
-            tools: withWaitTool(
-              observeOnly
-                ? observeOnlyTools(selection.platform, selection.agentVersion)
-                : computerToolsForPlatform(selection.platform, selection.agentVersion),
+            tools: withElementTools(
+              withWaitTool(
+                observeOnly
+                  ? observeOnlyTools(selection.platform, selection.agentVersion)
+                  : computerToolsForPlatform(selection.platform, selection.agentVersion),
+              ),
+              offerElementTools,
             ),
             reasoningEffort: "low",
             maxTokens: 4096,
@@ -1848,6 +2049,21 @@ export async function runComputerAgentSession(
             reasoning:
               typeof args.reasoning === "string" ? args.reasoning : undefined,
           };
+          // AGT-6: element-action args (id / action / target / value), read
+          // with the same defensive-shape discipline. `target` here is a
+          // DESCRIPTION for grounding, never open's app name.
+          if (ELEMENT_ACTION_NAMES.has(action.name)) {
+            action.element_id = normalizeElementId(args.id) ?? undefined;
+            action.element_action = typeof args.action === "string" ? args.action.slice(0, 40) : undefined;
+            action.element_target = typeof args.target === "string" && args.target.trim() ? args.target.trim().slice(0, 500) : undefined;
+            action.target = undefined;
+            if (action.name === "set_value") action.text = typeof args.value === "string" ? args.value : action.text;
+            if (action.name !== "click_element") {
+              action.button = undefined;
+              action.clicks = undefined;
+            }
+            action.direction = undefined;
+          }
 
           // Ticket 8f173260: a LONG `type` on a paste-capable device becomes a
           // paste — the model's verb choice must never be able to turn a
@@ -2020,6 +2236,71 @@ export async function runComputerAgentSession(
             continue;
           }
 
+          // ── AGT-6: resolve an element action before it can reach the device ─
+          // id → the element in the CURRENT labelled set (planElementAction);
+          // no id but a target description → ONE grounding call (the grounding
+          // seat, else the Computer-use vision seat) picks the element or a
+          // point. Every refusal rides the model's own function_call_output,
+          // like the paste gate above — nothing is dispatched.
+          let groundingNote = "";
+          if (ELEMENT_ACTION_NAMES.has(action.name)) {
+            const refuse = (error: string) => {
+              inputItems.push({ type: "function_call", call_id: call.callId, name: call.name, arguments: call.arguments });
+              inputItems.push({ type: "function_call_output", call_id: call.callId, output: JSON.stringify({ ok: false, error }) });
+            };
+            if (!action.element_id && action.element_target) {
+              groundingCalls += 1;
+              counters.groundingCalls = groundingCalls;
+              sendEvent("progress", { message: `Locating "${action.element_target.slice(0, 80)}" (grounding)…` });
+              const g = await groundTarget({
+                target: action.element_target,
+                task: taskText,
+                set: elementSet,
+                screenshotBase64: groundingFrame?.b64,
+                imageWidth: groundingFrame?.w,
+                imageHeight: groundingFrame?.h,
+              });
+              logger.info(
+                `computer loop: grounding ${g.ok ? (g.kind === "element" ? `→ [${g.id}]` : `→ (${g.x},${g.y})`) : `failed (${g.error})`} for "${action.element_target.slice(0, 80)}" on the ${g.role ?? "computer_vision"} seat${g.model ? ` (${g.model})` : ""} (step ${steps}, AGT-6)`,
+              );
+              if (!g.ok) {
+                refuse(`${g.error}. Pick an id from the latest list, act by coordinates, or take a screenshot if the screen changed.`);
+                continue;
+              }
+              if (g.kind === "element") {
+                action.element_id = g.id;
+                groundingNote = `grounding picked [${g.id}]${g.reason ? ` — ${g.reason}` : ""}`;
+              } else if (action.name === "set_value") {
+                refuse(`the grounding model located the target at (${g.x},${g.y}) but it is not a labelled field — click it there, then type.`);
+                continue;
+              } else {
+                // A point and no element: a plain pointer click at the
+                // grounded pixel (press/click_element both mean "activate").
+                action.name = "click";
+                action.x = g.x;
+                action.y = g.y;
+                action.button = action.button === "right" ? "right" : "left";
+                action.clicks = action.clicks === 2 ? 2 : 1;
+                groundingNote = `grounding located the target at (${g.x},${g.y}) — clicked there`;
+              }
+            }
+            if (ELEMENT_ACTION_NAMES.has(action.name)) {
+              const plan = planElementAction(elementSet, {
+                name: action.name as ElementActionName,
+                id: action.element_id,
+                action: action.element_action,
+                value: action.text,
+                button: action.button,
+                clicks: action.clicks,
+              });
+              if (!plan.ok) {
+                refuse(plan.error);
+                continue;
+              }
+              action.element = plan.element;
+            }
+          }
+
           // Ticket f2bcfdd4 (adversarial review A4): `mutatingInput` is hoisted
           // here because the end-of-run honesty test needs it alongside the
           // frontmost-app trace — see finalFrameClaim in final-frame-claim.ts.
@@ -2028,7 +2309,8 @@ export async function runComputerAgentSession(
             action.name === "type" ||
             action.name === "key" ||
             action.name === "paste" ||
-            action.name === "scroll";
+            action.name === "scroll" ||
+            ELEMENT_ACTION_NAMES.has(action.name);
           const prevFrontmost = lastFrontmost;
           // Ticket cc8f290b: this action IS about to reach the device. Counted
           // with the SAME vocabulary the observe-only gate refuses with, so the
@@ -2165,7 +2447,11 @@ export async function runComputerAgentSession(
                 // (the CORRECT outcome is "nothing changes"). type / modifier
                 // keys / scroll stay strike-eligible; the harness probe below
                 // is the arbiter of a genuinely dead write path.
-                const advisoryClick = action.name === "click" && !clickStrikesLegacy();
+                // AGT-6: element actions are advisory too — AX/UIA report their
+                // own success, so they are not the silent-CGEvent-drop class
+                // the strike exists for, and a press on an already-on toggle
+                // legitimately changes nothing.
+                const advisoryClick = (action.name === "click" || ELEMENT_ACTION_NAMES.has(action.name)) && !clickStrikesLegacy();
                 if (advisoryClick) {
                   noChangeAdvisory = true;
                   noChangeWarning =
@@ -2629,6 +2915,10 @@ export async function runComputerAgentSession(
                   ...(presenceGateWarning ? { ownerActive: presenceGateWarning } : {}),
                   ...(identicalShotNote ? { hint: identicalShotNote } : {}),
                   ...(probeNote ? { harnessProbe: probeNote } : {}),
+                  // AGT-6: what the element action actually did (a fallback
+                  // click, the grounding pick) — said, never implied.
+                  ...(groundingNote ? { grounding: groundingNote } : {}),
+                  ...(obs.actionNote ? { element: obs.actionNote } : {}),
                 })
               : JSON.stringify({
                   ok: false,
@@ -2644,6 +2934,12 @@ export async function runComputerAgentSession(
           });
           if (isTreeObservation) {
             stripOlderTrees(inputItems);
+            // AGT-6 (Windows parity): the uia_tree's structured tree becomes
+            // the labelled element list, so click_element / press / set_value
+            // work by short id over the same UIA wire (uia_invoke).
+            await applyElements(obs);
+            const uiaList = elementSet && elementSet.source === "uia" ? renderElementList(elementSet) : "";
+            if (uiaList) stripOlderElementLists(inputItems);
             inputItems.push({
               role: "user",
               content: [
@@ -2654,6 +2950,7 @@ export async function runComputerAgentSession(
                     "\n\n" +
                     obs.text,
                 },
+                ...(uiaList ? [{ type: "input_text" as const, text: uiaList }] : []),
               ],
             });
           }
@@ -2672,8 +2969,20 @@ export async function runComputerAgentSession(
           const frameIsReplay = frameForModel.frame?.replay === true;
           if (frameForModel.screenshotBase64 && frameForModel.imageWidth && frameForModel.imageHeight) {
             stripOlderImages(inputItems);
-            inputItems.push(
-              userImageMessage(
+            // AGT-6: this frame's labelled elements (a REPLAYED frame's ids
+            // would describe a screen that is gone — they are dropped, and so
+            // is any Mac set, until a fresh frame brings a new one).
+            if (frameIsReplay) {
+              if (selection.platform !== "windows") elementSet = null;
+            } else {
+              await applyElements(frameForModel);
+            }
+            // A Mac (AX) set is bound to THIS frame and rides it; a Windows
+            // (UIA) set keeps living in its uia_tree message until the next
+            // read, so it is neither re-sent nor stripped here.
+            const frameSet = elementSet && elementSet.source === "ax" ? elementSet : null;
+            if (frameSet || !elementSet) stripOlderElementLists(inputItems);
+            const frameMsg = frameMessageWithElements(
                 frameIsReplay
                   ? `STALE FRAME — REPLAY, NOT THE CURRENT SCREEN. The harness could not obtain a fresh capture after "${action.name}" and the harness probe (${frameForModel.frame?.replayReason || "the post-probe capture returned no frame"}; ${frameForModel.frame?.replayAgeMs ?? 0}ms old, captured ${frameForModel.frame?.capturedAt || "unknown"}). ` +
                     `Do NOT click in this image's pixel space — its coordinates may no longer match the screen. Take ONE screenshot to re-ground, or call done and report what you last verified.`
@@ -2684,8 +2993,10 @@ export async function runComputerAgentSession(
                     (splitWarning ? `\n\n${splitWarning}` : "") +
                     (presenceGateWarning ? `\n\n${presenceGateWarning}` : ""),
                 frameForModel.screenshotBase64,
-              ),
+                frameSet,
             );
+            groundingFrame = { b64: frameMsg.sentBase64, w: frameForModel.imageWidth, h: frameForModel.imageHeight };
+            inputItems.push(frameMsg.message);
           }
 
           // Write-path watchdog termination (ticket ac9022a0): NO_CHANGE_LIMIT

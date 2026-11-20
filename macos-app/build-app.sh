@@ -150,6 +150,25 @@ cp -R "$AGENT_DEPS/node_modules" "$AGENT_DEST/node_modules"
 cp "$NODE_DIR/bin/node" "$AGENT_DEST/DigbyHelper"
 echo "  (agent runtime darwin-$NARCH; better-sqlite3 compiled for Node $NODE_VERSION ABI)"
 
+# ── AGT-6: the accessibility-tree helper (digby-ax) ──────────────────────────
+# A small Swift CLI the agent spawns to read the frontmost app's AX tree as a
+# bounded JSON element list and to act on one element (AXPress / set value /
+# focus). It lands next to the agent (imessage-agent/bin/digby-ax — the path
+# computer-ax.ts looks for first) and runs as a child of DigbyHelper, so it
+# uses DigbyHelper's existing Accessibility grant: no new permission entry.
+# Missing helper = the agent's screenshot-only behaviour, so a failed compile
+# here is fatal (a DMG must not silently lose the feature).
+AX_SRC="$HERE/Sources/DigbyAX/main.swift"
+mkdir -p "$AGENT_DEST/bin"
+echo "▶ Compiling digby-ax (accessibility helper)…"
+swiftc -O -target arm64-apple-macos12.0 "$AX_SRC" -o "$BUILD/digby-ax-arm64" -framework Cocoa -framework ApplicationServices
+if swiftc -O -target x86_64-apple-macos12.0 "$AX_SRC" -o "$BUILD/digby-ax-x86_64" -framework Cocoa -framework ApplicationServices 2>/dev/null; then
+  lipo -create "$BUILD/digby-ax-arm64" "$BUILD/digby-ax-x86_64" -output "$AGENT_DEST/bin/digby-ax"
+else
+  cp "$BUILD/digby-ax-arm64" "$AGENT_DEST/bin/digby-ax"
+fi
+chmod +x "$AGENT_DEST/bin/digby-ax"
+
 echo "▶ Signing app (inside-out: agent binaries → app)…"
 # V8 (node) needs JIT entitlements under the hardened runtime, or it crashes at launch.
 NODE_ENT="$BUILD/agent-node.entitlements"
@@ -172,6 +191,9 @@ while IFS= read -r -d '' f; do
   codesign --force --options runtime --timestamp --sign "$APP_HASH" "$f"
 done < <(find "$AGENT_DEST" \( -name '*.node' -o -name '*.dylib' \) -type f -print0)
 codesign --force --options runtime --timestamp --entitlements "$NODE_ENT" --sign "$APP_HASH" "$AGENT_DEST/DigbyHelper"
+# AGT-6: the AX helper — hardened runtime, no entitlements (the AX API needs
+# none; the TCC Accessibility grant is DigbyHelper's, inherited as its parent).
+codesign --force --options runtime --timestamp --sign "$APP_HASH" "$AGENT_DEST/bin/digby-ax"
 codesign --force --options runtime --timestamp --entitlements "$HERE/Digby.entitlements" --sign "$APP_HASH" "$APP"
 # Prove the entitlement actually landed in the signature (ticket 61823826): the
 # whole bug was an invisible build-config gap, so the build refuses to finish

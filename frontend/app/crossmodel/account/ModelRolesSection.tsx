@@ -6,7 +6,8 @@
  * experience (Digby the lead, the Double Checker — ONE secondary model for
  * Level 2 and the Level 3 council — the Triple Checker council colleague,
  * The Helper fast tier, the background utility model, the capability seats —
- * Image reader, PDF reader (OCR), Browser agent, Computer-use vision, Digby
+ * Image reader, PDF reader (OCR), Browser agent, Computer-use vision, Grounding
+ * (AGT-6 — follows Computer-use vision until assigned), Digby
  * Kids — the RAG embeddings/reranker, and the speech seats ASR + TTS) at a
  * built-in model or any registered custom endpoint model ("<label>:<modelId>")
  * — so an Edge instance without the cloud provider keys can run the FULL
@@ -303,8 +304,9 @@ function DecisionRegistryPanel({ view, onRollout }: { view: DecisionRegistryView
 const NON_CHAT_ROLES = new Set(['embeddings', 'rerank', 'asr', 'tts']);
 
 /** Seats that send images inline — their custom endpoint models must be
- *  flagged [vision] as well as [coding]. Mirrors VISION_ROLES in the backend. */
-const VISION_ROLES = new Set(['vision_describe', 'pdf_ocr', 'computer_vision']);
+ *  flagged [vision] as well as [coding]. Mirrors VISION_ROLES in the backend
+ *  (AGT-6: + the Grounding seat, which sends the screenshot to locate a target). */
+const VISION_ROLES = new Set(['vision_describe', 'pdf_ocr', 'computer_vision', 'grounding']);
 
 /** Image GENERATION seats (owner ask 2026-09-24): the picker offers the
  *  backend's built-in image ids (builtInOptions) plus registry models flagged
@@ -1089,6 +1091,10 @@ export function ModelRolesSection() {
           const fallbackValue = fallbackDraft[role.key] ?? '';
           const fallbackDirty = role.fallbackable && fallbackValue !== (role.fallback ?? '');
           const showFallback = role.fallbackable && (fallbackOpen[role.key] || !!role.fallback || !!fallbackValue);
+          // An inheriting seat's "Default" IS the parent seat's model (AGT-6:
+          // the Grounding seat follows Computer-use vision) — name the parent
+          // so an admin sees that leaving it unset changes nothing.
+          const followsPersona = role.inheritsFrom ? roles.find(r => r.key === role.inheritsFrom)?.persona : undefined;
           return (
             <div key={role.key} className={cn('rounded-xl border p-3', (dirty || fallbackDirty) && 'border-brand-accent/50')}>
               <div className="flex flex-wrap items-center gap-2">
@@ -1150,7 +1156,7 @@ export function ModelRolesSection() {
                   className="h-8 max-w-[260px] rounded-md border bg-background px-2 text-xs font-mono"
                   aria-label={`${role.persona} model`}
                 >
-                  <option value="">Default — {role.defaultModel || (role.followsSession ? "each lane's own coding model" : 'built-in chain')}</option>
+                  <option value="">Default — {role.defaultModel || (role.followsSession ? "each lane's own coding model" : 'built-in chain')}{followsPersona ? ` (follows ${followsPersona})` : ''}</option>
                   {builtIns.length > 0 && (
                     <optgroup label="Built-in models">
                       {builtIns.map(id => <option key={id} value={id}>{id}</option>)}

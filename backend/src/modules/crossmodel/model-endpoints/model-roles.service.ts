@@ -61,6 +61,7 @@ export type ModelRoleKey =
   | 'pdf_ocr'             // "PDF reader (OCR)" — PDF page images → layout-faithful Markdown (was Gemini)
   | 'browser_agent'       // "Browser agent" — the browser_task sub-session + its cloud/Mac/computer routing decision
   | 'computer_vision'     // "Computer-use vision" — screenshot → next action for computer_task (was gpt-5.6-luna)
+  | 'grounding'           // "Grounding" (AGT-6, 2026-11-19) — target description + labelled elements + screenshot → the element/pixel; unset FOLLOWS Computer-use vision
   | 'kids'                // "Digby Kids" — every child sub-account chat (was a fixed qwen3.6-flash)
   | 'tts'                 // text-to-speech — '' = built-in DashScope qwen3-tts-flash (was OpenAI tts-1)
   // ── Decision seat (2026-09-24, owner: "build it all … with TypeSafe's API, then deploy the open-source alternative") ──
@@ -232,6 +233,15 @@ export const MODEL_ROLES: ModelRoleDef[] = [
   { key: 'computer_vision', persona: 'Computer-use vision', defaultModel: 'deepseek-flash', fallbackable: false,
     description: 'Drives the computer_task tool on a paired Mac: looks at each screenshot and picks the next click, keystroke or scroll. Called non-streaming with the screenshot inline plus function tools — needs a model that does BOTH vision and tool calling.',
     builtInFallback: 'If this model hangs or fails, the next provider in the seat chain serves the step — ultimately the built-in deepseek-flash. Each attempt is bounded to 45 s inside the step\'s 90 s budget, and a model that times out is moved to the back of the chain (never dropped) for 10 min — ticket c4fa5417. If every provider in that chain fails, the session ends with an honest report; actions already taken on the Mac stand.' },
+  // AGT-6 (2026-11-19): grounding is its own seat — WHERE is the thing the
+  // planner described — separate from the planning model above. Unset FOLLOWS
+  // the Computer-use vision seat (inheritsFrom), so nothing changes until the
+  // owner assigns it; under MODEL_PROFILE=sovereign it therefore follows the
+  // self-hosted vision model (inheriting seats carry no sovereign mapping of
+  // their own — sovereign-plan.ts).
+  { key: 'grounding', persona: 'Grounding', defaultModel: '', inheritsFrom: 'computer_vision', fallbackable: false,
+    description: 'Locates the target of a computer-use action: given the planner\'s short description ("the Send button"), the labelled element list (the macOS accessibility tree or Windows UI Automation) and the screenshot with the same ids drawn on it, it picks the element id, or the pixel, the description means. Called non-streaming with the screenshot inline and one select_target tool, and only when the planner asks for it (click_element / press / set_value with a target instead of an id). Unset = the Computer-use vision seat\'s model. A small GUI-grounding vision model is a good fit; it must do BOTH vision and tool calling.',
+    builtInFallback: 'Unset follows the Computer-use vision seat. If the grounding model hangs or fails, the next provider in this seat\'s chain serves (ultimately the built-in deepseek-flash), each attempt bounded inside a 45 s budget; if every provider fails, the planner gets the error back and acts by id or coordinates itself.' },
   { key: 'kids', persona: 'Digby Kids', defaultModel: 'qwen3.6-flash', fallbackable: false,
     description: 'Answers every chat from a child sub-account with the Socratic tutor prompt and bounded web search. Streamed. Nothing else on the platform (deep research, integrations, knowledge bases, memory) runs on this path.',
     builtInFallback: 'No fallback: a failing model returns an honest error to the child\'s chat.' },
@@ -296,7 +306,7 @@ export const NON_CHAT_ROLES = new Set<ModelRoleKey>(['embeddings', 'rerank', 'as
 /** Seats that send IMAGES inline (image_url parts) — the model must be
  *  vision-capable: a built-in from VISION_BUILT_IN_MODEL_IDS, or a registry
  *  model flagged [vision] (and [coding], which the run-path resolver requires). */
-export const VISION_ROLES = new Set<ModelRoleKey>(['vision_describe', 'pdf_ocr', 'computer_vision']);
+export const VISION_ROLES = new Set<ModelRoleKey>(['vision_describe', 'pdf_ocr', 'computer_vision', 'grounding']);
 /** Seats whose call shape is an IMAGE GENERATION request (2026-09-24): built-ins
  *  from IMAGE_BUILT_IN_OPTIONS (image-generate.ts), or a registry model flagged
  *  [image] — never a chat id, never the [coding] flag. */
@@ -327,7 +337,7 @@ export const VISION_BUILT_IN_MODEL_IDS = ['glm-5.3-flash', 'deepseek-flash', 'ki
  *  (one bounded call per step). Reasoning-always-on GLM is fine here (the
  *  browser agent has run glm-5.3 this way since 2026-06) — only the must-STREAM
  *  Kimi models are rejected (100+ s non-streaming blocks, the project-wide rule). */
-export const NON_STREAMING_TOOL_ROLES = new Set<ModelRoleKey>(['browser_agent', 'computer_vision', 'vision_describe', 'pdf_ocr']);
+export const NON_STREAMING_TOOL_ROLES = new Set<ModelRoleKey>(['browser_agent', 'computer_vision', 'vision_describe', 'pdf_ocr', 'grounding']);
 const MUST_STREAM_BUILT_INS = new Set(['kimi-k3', 'kimi-k2.6']);
 /** The proven agent lineup for the chat / supervisor / coding seats (tool loops,
  *  long context). The small utility models are deliberately not offered there. */
@@ -2162,6 +2172,11 @@ export async function testModelRole(roleKeyIn: string, candidate?: string, opts?
     spec = overrides['coding_default'] || ROLE_BY_KEY.coding_default.defaultModel;
     target = `unset — follows each lane's own coding model (probing the Workspace default seat: ${spec})`;
   }
+  // AGT-6: the grounding seat probes its REAL call shape — a screenshot
+  // inline + the select_target tool — so a model that reads images but never
+  // calls tools (or the reverse) fails here, not mid-task. An unset seat
+  // probes the Computer-use vision model it inherits (spec above).
+  if (roleKey === 'grounding') return probeGroundingRole(spec, target);
   // The fast seats are called NON-STREAMING at runtime (pipes, utility leg) —
   // probe THAT shape (owner 2026-09-08): a streaming first-chunk probe went
   // green for a default-thinking custom Qwen whose real non-streaming call
@@ -2205,6 +2220,73 @@ export async function testModelRoleStream(
     write(`data: ${JSON.stringify({ type: 'result', result })}\n\n`);
   } finally {
     clearInterval(hb);
+  }
+}
+
+/**
+ * AGT-6: the grounding seat's probe — one non-streaming completion with a
+ * small synthetic screenshot (a red and a blue button) inline, the two-element
+ * labelled list and the select_target tool: exactly a grounding step's shape.
+ * ok = the model answered with a select_target call; the detail says whether
+ * it picked the right element (a wrong pick still proves the call shape, and
+ * the admin sees it). Exported for tests.
+ */
+export async function probeGroundingRole(spec: string, target: string): Promise<ModelRoleTestResult> {
+  const t0 = Date.now();
+  let apiKey: string | undefined;
+  try {
+    const { resolveProviderForRun } = await import('../coding/coding-model');
+    const { seatCompletion, imageUrlPart } = await import('../seat-call');
+    const g = await import('../computer-agent/grounding');
+    const { toChatTools } = await import('../computer-agent/vision-client');
+    const provider = await resolveProviderForRun(spec);
+    if (spec.includes(':') && !provider.label.endsWith('(custom endpoint)')) {
+      return { ok: false, target, latencyMs: Date.now() - t0, error: `"${spec}" no longer resolves to an enabled, [coding]-flagged endpoint model — the run path would silently fall back to ${provider.model}.` };
+    }
+    apiKey = provider.apiKey;
+    if (!provider.apiKey && !spec.includes(':')) {
+      return { ok: false, target, latencyMs: Date.now() - t0, error: `The built-in provider for "${provider.model}" has no API key set on this instance (${provider.label}).` };
+    }
+    const image = g.groundingProbeImage();
+    if (!image) return { ok: false, target, latencyMs: Date.now() - t0, error: 'could not build the probe screenshot (jpeg-js unavailable on this server)' };
+    const messages = [
+      { role: 'system', content: g.GROUNDING_INSTRUCTIONS },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: `Target: ${g.GROUNDING_PROBE_TARGET}\nScreenshot: 160×100 px.\n\n${g.GROUNDING_PROBE_LIST}` },
+          imageUrlPart('image/jpeg', image),
+        ],
+      },
+    ];
+    const r = await seatCompletion(provider, messages, {
+      maxTokens: 512,
+      timeoutMs: roleTestTimeoutMs(spec),
+      tools: toChatTools([g.SELECT_TARGET_TOOL]),
+      toolChoice: 'auto',
+      reasoningEffort: 'low',
+    });
+    const call = r.toolCalls.find(tc => tc.name === 'select_target');
+    if (!call) {
+      return {
+        ok: false, target, latencyMs: Date.now() - t0,
+        error: `the model answered without calling select_target${r.text ? ` ("${r.text.slice(0, 60)}")` : ''} — the grounding seat needs a model that does vision AND tool calling.`,
+      };
+    }
+    const picked = g.parseGroundingAnswer({ functionCalls: [{ callId: call.id, name: call.name, arguments: call.arguments }], text: '' }, null, { width: 160, height: 100 });
+    let verdict: string;
+    try {
+      const args = JSON.parse(call.arguments || '{}');
+      const id = String(args.id ?? '').replace(/[^0-9]/g, '');
+      verdict = id === '1' ? 'picked [1] "Red" — correct'
+        : id ? `picked [${id}] — WRONG (expected [1] "Red"); the call shape works but this model grounds poorly`
+        : picked.ok && picked.kind === 'point' ? `answered a point (${picked.x},${picked.y}) instead of an id` : 'answered without an id';
+    } catch {
+      verdict = 'answered with unparseable arguments';
+    }
+    return { ok: true, target, latencyMs: Date.now() - t0, detail: `grounding call shape OK (screenshot inline + select_target tool, non-streaming) — ${verdict}` };
+  } catch (err: any) {
+    return { ok: false, target, latencyMs: Date.now() - t0, error: scrubError(err, apiKey, roleTestTimeoutMs(spec)) };
   }
 }
 

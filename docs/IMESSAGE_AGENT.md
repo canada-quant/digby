@@ -216,8 +216,119 @@ Every install shape and how to remove it (see also the component table in
   permission panes** (System Settings → Privacy & Security) can be deleted with their
   − buttons — macOS keeps rows for binaries that no longer exist.
 
+## Computer use: accessibility elements, labelled marks and the Grounding seat (AGT-6)
+
+Until AGT-6, Mac computer control read **screenshots only**: the vision model looked
+at pixels and clicked coordinates. Windows already had a UI Automation tree. Now a
+Mac screenshot also carries the frontmost app's **accessibility (AX) elements**, the
+model can act on an element **by a short id**, and finding the element a description
+refers to has its **own model seat**.
+
+**How it works.**
+- **`digby-ax`** is a small Swift helper (`macos-app/Sources/DigbyAX/main.swift`).
+  `macos-app/build-app.sh` compiles it (universal where possible), places it next to
+  the bundled agent (`Digby.app/Contents/Resources/imessage-agent/bin/digby-ax`) and
+  signs it with the app's identity and the hardened runtime. It walks the frontmost
+  app's focused window (`AXUIElementCreateApplication` → `AXFocusedWindow` →
+  `AXChildren`, attributes read in one `AXUIElementCopyMultipleAttributeValues` batch)
+  plus the menu bar's top-level items. It prints a bounded JSON list: role, subrole,
+  title / description / value (truncated), frame in global screen points, enabled /
+  focused, and the standard actions (`AXPress`, `AXShowMenu`, …).
+- **Limits** (defaults, hard caps in brackets): depth 30 [64], emitted elements 300
+  [800], visited nodes 2500 [6000], wall clock 1.5 s [5 s], 120 characters per text
+  field [500]. Each AX call is capped at 250 ms, so a hung app cannot hold the helper,
+  and the agent kills it 1.5 s after its own deadline. Env overrides on the Mac:
+  `DIGBY_AX_MAX_ELEMENTS`, `DIGBY_AX_MAX_DEPTH`, `DIGBY_AX_MAX_VISITED`,
+  `DIGBY_AX_TIMEOUT_MS`, `DIGBY_AX_MAX_TEXT`. Containers that clip (windows, scroll
+  areas, web areas) hide children scrolled out of view.
+- The agent (`imessage-agent/src/computer-ax.ts`) runs the walk **in parallel** with
+  the screenshot's other probes and projects each frame onto the returned image
+  (`box`, in image pixels). Image pixels per point are `imageWidth / screenWidth`
+  whatever the Retina backing scale, and the captured display's CG origin is
+  subtracted, so a display left of or above the main one works. Elements that are not
+  on the captured display get no box.
+- The backend (`computer-agent/elements.ts`) re-validates everything, keeps the
+  elements on the frame (at most 150, with actionable ones kept first), assigns ids
+  `1…n`, and sends the model a compact list
+  (`[12] button "Send" @(612,404 88×28) — press, show_menu`) next to the frame.
+  `set-of-marks.ts` draws the same ids as numbered tags on the copy of the frame the
+  model reads. It uses jpeg-js, which the backend already depends on. The raw frame
+  stays the watchdog baseline and the user's live view. Only the latest list stays in
+  the model's context, because ids are only valid for the list they came with.
+- **Element actions** (offered only while the current screen has a list):
+  `click_element {id}`, `press {id, action}`, `set_value {id, value}`. On a Mac they
+  dispatch `computer_ax_action {ref, action, expect}`. The helper re-resolves the
+  element by its child-index path, refuses with `AX_STALE` if the role, subrole or
+  title changed, and then performs `AXPress`, sets `AXValue`, sets `AXFocused`, or
+  (for right and double clicks, or elements with no `AXPress`) clicks the element's
+  **fresh** centre through the normal verify-or-refuse click. If the element action is
+  unsupported or stale, or the agent is older and has no `computer_ax_action`, the
+  backend clicks the element's box centre in the frame the model saw, and the action
+  result says so. AX and UIA actions never count as dead-input strikes: they report
+  their own success.
+- **Windows parity**: a `uia_tree` read now becomes the same labelled list (roles map
+  to UIA patterns), so `click_element` / `press` / `set_value` work by id over the
+  existing `computer_uia_invoke` wire. Windows rects are only placed on the frame when
+  the agent reports its virtual-screen origin; today's agent does not. So a Windows
+  right or double click by id is refused instead of guessed. AGT-6 also fixed a
+  field-name mismatch: the shipped Windows agent answers
+  `uiaText / uiaTreeData / uiaNodeCount`, and the backend used to read only
+  `text / tree / node_count`, so a real tree reached the model as an empty string.
+
+**Permissions.** The walk needs **Accessibility**, which computer use already
+requires: it was already checked on every poll, prompted at first launch, and named in
+the setup dialog. `digby-ax` runs as a child of DigbyHelper / DigbyAgent and uses that
+process's grant, so no new entry appears in the pane. A tarball (self-update) install
+has no bundled helper, so it falls back to the helper inside an installed
+`/Applications/Digby.app` (or `~/Applications`), or `DIGBY_AX_HELPER=<path>`.
+**Without the helper or the permission, nothing changes**: the screenshot is
+screenshot-only, exactly as before, plus one `axStatus` line, for example
+`accessibility elements unavailable: the Accessibility permission is not granted to
+"DigbyHelper" … — screenshots only`. The computer-use run shows this line as a
+progress note. `DIGBY_AX_ELEMENTS=off` on the Mac turns the feature off. Chrome and
+Electron build their web accessibility tree only when asked; `DIGBY_AX_CHROMIUM=on`
+sets `AXManualAccessibility` on the frontmost app. It is off by default because it
+costs the app some CPU.
+
+**Privacy.** A **secure text field** (`AXSecureTextField`) never has its value read:
+it is not read, truncated or hashed. The agent and the backend each drop any value
+on a secure field again. A secure field is listed as `[secure field — value hidden]`,
+and `set_value` on one is refused ("ask the user to enter it"). On Windows, an edit
+whose name says password, PIN or a translation of password is treated the same way.
+Values are truncated to 120 characters. Long text (a document) is read through
+`AXStringForRange` for the first characters only, never copied whole. The helper
+reads no other text-bearing attribute (`AXSelectedText` and so on).
+
+**The Grounding seat (model role `grounding`).** Planning ("what next?") and grounding
+("which element does *the blue Send button* mean?") are separate calls. When the
+planner passes `target` (a short description) instead of `id`, the loop makes **one**
+grounding call. That call carries the description, the labelled list, the marked
+frame and a single `select_target` tool. The answer is validated: the id must be in
+the current list, or the point must be inside the screenshot. The loop then dispatches
+the element action, or a plain click at the point. Set the seat under **Account →
+Admin → Endpoints → Model roles → Grounding**. It is a vision seat: built-ins are
+`glm-5.3-flash`, `deepseek-flash` and `qwen3.6-27b`; custom models must be flagged
+[vision], and Kimi is refused because it must stream. A small GUI-grounding model is a
+good fit. **Unset, it follows Computer-use vision**: the grounding call runs on
+exactly the planner's seat chain, so nothing changes until an admin assigns it. Once a
+dedicated model is set, the planner is told to prefer target descriptions. Under
+`MODEL_PROFILE=sovereign`, the unset seat follows the self-hosted vision model
+(`SOVEREIGN_VISION_MODEL`). It has no sovereign mapping of its own, like every
+inheriting seat. An explicit assignment must be a self-hosted endpoint: the registry
+refuses hosted model APIs, and the egress guard blocks them. The **Test** button and
+`test_model_role {role:'grounding'}` probe the real call shape: a small synthetic
+screenshot (red and blue buttons) inline plus `select_target`. They report whether the
+model picked the right one.
+
+**What was not run on a Mac (AGT-6):** the Swift helper was written against Apple's
+documented AX API but was neither compiled nor run in CI (Linux, no Swift toolchain).
+The helper's output parsing, bounds, privacy rules, projection, fallback and the
+whole backend path are unit-tested on Linux. The first DMG build compiles the helper,
+and the first real session exercises it.
+
 ## Security & privacy
 - chat.db is opened **read-only**; history stays on the Mac except the rows a tool returns.
+- Computer use reads the frontmost app's **accessibility tree** only while a computer-use task runs. It never reads a secure (password) field's value (see AGT-6 above).
 - Agent token stored **hashed (SHA-256)** server-side — not recoverable.
 - Pairing code is single-use, 10-min TTL.
 - Sends are explicit user actions; revoke instantly via Disconnect.

@@ -463,6 +463,10 @@ async function execute(command: AgentCommand): Promise<unknown> {
       return computer.openApp(String(params.target || ''));
     case 'computer_frontmost':
       return computer.frontmost();
+    // AGT-6: act on a labelled accessibility element (ref from the latest
+    // computer_screenshot's `elements`) — AXPress / set_value / focus / click.
+    case 'computer_ax_action':
+      return computer.axAction(params);
     // ── Permission onboarding actions (v0.6.0, ticket 2f646c10) — dispatched
     // by the Account → Integrations card's buttons. The card only enables them
     // while the agent is online (a dead helper can't bounce itself), and the

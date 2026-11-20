@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T23:25:41.135Z",
+  "generatedAt": "2026-11-20T00:23:16.867Z",
   "docs": [
     {
       "slug": "self-host",
@@ -528,6 +528,11 @@
           "depth": 2,
           "text": "Removing an old install (cleanup)",
           "id": "removing-an-old-install-cleanup"
+        },
+        {
+          "depth": 2,
+          "text": "Computer use: accessibility elements, labelled marks and the Grounding seat (AGT-6)",
+          "id": "computer-use-accessibility-elements-labelled-marks-and-the-grounding-seat-agt-6"
         },
         {
           "depth": 2,
