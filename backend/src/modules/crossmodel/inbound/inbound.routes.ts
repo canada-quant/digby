@@ -25,6 +25,9 @@ router.post('/discord/interactions', (req, res) => controller.discordInteraction
 router.get('/whatsapp/webhook', (req, res) => controller.whatsappVerify(req, res));
 router.post('/whatsapp/webhook', (req, res) => controller.whatsappWebhook(req, res));
 router.post('/email', (req, res) => controller.inboundEmail(req, res));
+// SUP-3 agents in channels: Slack offer buttons (signing secret) and Teams activities (Bot Framework JWT).
+router.post('/slack/interactivity', (req, res) => controller.slackInteractivity(req, res));
+router.post('/teams/messages', (req, res) => controller.teamsMessages(req, res));
 
 // ── User-facing (JWT) ──
 router.get('/channels', authenticate, rejectChild, (req, res, next) => controller.listChannels(req, res, next));

@@ -158,6 +158,7 @@ jest.mock('./inbound/inbound.controller', () => {
   return {
     __esModule: true,
     slackEvents: ok, discordInteractions: ok, whatsappVerify: ok, whatsappWebhook: ok, inboundEmail: ok,
+    slackInteractivity: ok, teamsMessages: ok, // SUP-3: offer buttons (Slack signature) + Teams activities (Bot Framework JWT)
     listChannels: ok, createPairingCode: ok, updateChannel: ok, unlinkChannel: ok,
     imessageInbound: ok, imessageInboundConfig: ok,
   };
@@ -204,6 +205,8 @@ jest.mock('./named-agents/named-agents.controller', () => {
     __esModule: true,
     list: ok, meta: ok, activity: ok, create: ok, get: ok, update: ok, remove: ok, handoff: ok, pause: ok, resume: ok, stop: ok,
     addSchedule: ok, updateSchedule: ok, removeSchedule: ok, memories: ok, addMemory: ok, removeMemory: ok, shareMemory: ok,
+    // SUP-3: channel bindings + channel-shareable memory
+    updateMemory: ok, channels: ok, addChannel: ok, updateChannel: ok, removeChannel: ok,
   };
 });
 
@@ -583,6 +586,12 @@ describe('app-level authenticate guard — authed posture preserved', () => {
     ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/memories`, { key: 'tone', value: 'brief' }],
     ['DELETE', `/api/crossmodel/named-agents/${AGENT_ID}/memories/${AGENT_MEMORY_ID}`],
     ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/memories/${AGENT_MEMORY_ID}/share`],
+    // SUP-3 — channel bindings and channel-shareable memory: the same posture (Digby Kids cannot bind).
+    ['PATCH', `/api/crossmodel/named-agents/${AGENT_ID}/memories/${AGENT_MEMORY_ID}`, { channelShareable: true }],
+    ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/channels`],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/channels`, { provider: 'slack', workspaceId: 'T024BE7LF', channelId: 'C024BE91L' }],
+    ['PATCH', `/api/crossmodel/named-agents/${AGENT_ID}/channels/bnd-1`, { mode: 'watch' }],
+    ['DELETE', `/api/crossmodel/named-agents/${AGENT_ID}/channels/bnd-1`],
   ];
 
   it('named agents (SUP-2): 401 without a token on every route (guests have none)', async () => {
@@ -837,6 +846,9 @@ describe('inbound channels — posture (AGT-2)', () => {
     ['GET', '/api/crossmodel/inbound/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=x&hub.challenge=1'],
     ['POST', '/api/crossmodel/inbound/whatsapp/webhook'],
     ['POST', '/api/crossmodel/inbound/email'],
+    // SUP-3: Slack offer buttons (signing secret, like events) and Teams activities (Bot Framework JWT).
+    ['POST', '/api/crossmodel/inbound/slack/interactivity'],
+    ['POST', '/api/crossmodel/inbound/teams/messages'],
   ];
   it('lets an anonymous provider reach every webhook handler (signature-verified inside — never a guard 401)', async () => {
     for (const [method, path] of WEBHOOKS) {

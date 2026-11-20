@@ -167,6 +167,28 @@ Behaviour:
   unpaired mention gets no reply.
 - Replies are escaped, so a model answer can never `@channel` or forge links.
 
+**Agents in channels.** The same app also lets people's agents work in Slack channels (see
+[Agents → In Slack and Teams](AGENTS.md#in-slack-and-teams)). For that, add to the manifest above and
+reinstall:
+
+```yaml
+oauth_config:
+  scopes:
+    bot: [channels:history, groups:history, chat:write.customize]
+settings:
+  event_subscriptions:
+    bot_events: [message.channels, message.groups]
+  interactivity:
+    is_enabled: true
+    request_url: https://digby.example.com/api/crossmodel/inbound/slack/interactivity
+```
+
+The two `history` scopes and events let an agent follow its threads and watch a channel;
+`chat:write.customize` signs each reply with the agent's name (without it, replies come from the bot);
+interactivity carries the offer buttons, verified with the same signing secret. In a channel that has an
+agent, `@Digby` goes to the agent instead of the sender's own Digby. Channels without an agent, and DMs,
+work exactly as described above.
+
 ## Discord
 
 Digby uses Discord's **Interactions endpoint**: signed HTTPS calls like every

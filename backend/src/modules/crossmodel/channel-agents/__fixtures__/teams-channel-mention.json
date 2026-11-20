@@ -1,0 +1,38 @@
+{
+  "type": "message",
+  "id": "1763572800123",
+  "timestamp": "2026-11-20T10:00:00.123Z",
+  "localTimestamp": "2026-11-20T11:00:00.123+01:00",
+  "serviceUrl": "https://smba.trafficmanager.net/amer/",
+  "channelId": "msteams",
+  "from": {
+    "id": "29:1q2w3e4r5t6y7u8i9o0p-carol",
+    "name": "Carol Diaz",
+    "aadObjectId": "c4401111-2222-4333-8444-555555555555"
+  },
+  "conversation": {
+    "isGroup": true,
+    "conversationType": "channel",
+    "tenantId": "72f988bf-86f1-41af-91ab-2d7cd011db47",
+    "id": "19:a1b2c3d4e5f6@thread.tacv2;messageid=1763572800123"
+  },
+  "recipient": { "id": "28:00000000-0000-4000-8000-0000000a0001", "name": "Digby" },
+  "textFormat": "plain",
+  "text": "<at>Digby</at> Ana: what changed in the Q3 plan?\n",
+  "attachments": [
+    { "contentType": "text/html", "content": "<div><div><span itemscope=\"\" itemtype=\"http://schema.skype.com/Mention\" itemid=\"0\">Digby</span> Ana: what changed in the Q3 plan?</div></div>" }
+  ],
+  "entities": [
+    { "type": "mention", "mentioned": { "id": "28:00000000-0000-4000-8000-0000000a0001", "name": "Digby" }, "text": "<at>Digby</at>" },
+    { "type": "clientInfo", "locale": "en-US", "country": "US", "platform": "Web", "timezone": "Europe/Berlin" }
+  ],
+  "channelData": {
+    "teamsChannelId": "19:a1b2c3d4e5f6@thread.tacv2",
+    "teamsTeamId": "19:t1e2a3m4@thread.tacv2",
+    "channel": { "id": "19:a1b2c3d4e5f6@thread.tacv2" },
+    "team": { "id": "19:t1e2a3m4@thread.tacv2" },
+    "tenant": { "id": "72f988bf-86f1-41af-91ab-2d7cd011db47" }
+  },
+  "locale": "en-US",
+  "localTimezone": "Europe/Berlin"
+}

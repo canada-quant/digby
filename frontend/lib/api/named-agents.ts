@@ -17,6 +17,11 @@
  *   POST   /crossmodel/named-agents/:id/memories                 → { memories, limit } (201)
  *   DELETE /crossmodel/named-agents/:id/memories/:memoryId       → { deleted: true }
  *   POST   /crossmodel/named-agents/:id/memories/:memoryId/share → { shared: true }
+ *   PATCH  /crossmodel/named-agents/:id/memories/:memoryId       → { memories, limit }  ({ channelShareable })
+ *   GET    /crossmodel/named-agents/:id/channels                 → ChannelBindingsView (SUP-3)
+ *   POST   /crossmodel/named-agents/:id/channels                 → ChannelBindingsView (201)
+ *   PATCH  /crossmodel/named-agents/:id/channels/:bindingId      → ChannelBindingsView
+ *   DELETE /crossmodel/named-agents/:id/channels/:bindingId      → ChannelBindingsView
  *
  * Every route is owner-only server-side. The `model` field is present only in
  * an admin's responses (model choice is admin-only) — never send it as a
@@ -125,11 +130,62 @@ export interface NamedAgentMemory {
   source: 'agent' | 'user';
   chatId: string | null;
   sharedAt: string | null;
+  /** SUP-3: shareable in Slack / Teams channels (the only facts a channel run sees). */
+  channelShareable?: boolean;
   createdAt: string;
   updatedAt: string;
 }
 
-export type ActivityKind = 'handoff' | 'run_started' | 'output' | 'stopped' | 'action' | 'approval' | 'question' | 'lifecycle';
+// ── SUP-3: agents in Slack / Teams channels ──
+
+export type ChannelProvider = 'slack' | 'teams';
+export type ChannelMode = 'mentions' | 'watch';
+
+export interface ChannelAccess {
+  /** The owner's connected accounts and devices (mail, calendar, files, Microsoft 365, Google, other connectors, browser). */
+  connectors: boolean;
+  /** The owner's general memory (when the agent itself may read it) and the memory tools. */
+  ownerMemory: boolean;
+  /** Code interpreter, coding sessions and the owner's chats / projects. */
+  coding: boolean;
+}
+
+export interface ChannelBinding {
+  id: string;
+  provider: ChannelProvider;
+  workspaceId: string;
+  channelId: string;
+  channelName: string | null;
+  mode: ChannelMode;
+  offerWork: boolean;
+  allowedRequesters: string[];
+  access: ChannelAccess;
+  ownerExternalId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChannelBindingsView {
+  bindings: ChannelBinding[];
+  providers: Array<{ id: ChannelProvider; label: string; configured: boolean; missing?: string[] }>;
+  limits: { bindingsPerAgent: number; requestersMax: number; channelNameMax: number; followQuietMinutes: number; followMaxTurns: number; watchRepliesPerHour: number };
+  owner: { slackPaired: boolean; teamsLinked: boolean };
+}
+
+export interface ChannelBindingInput {
+  provider: ChannelProvider;
+  workspaceId: string;
+  channelId: string;
+  channelName?: string | null;
+  mode?: ChannelMode;
+  offerWork?: boolean;
+  allowedRequesters?: string[];
+  access?: Partial<ChannelAccess>;
+}
+
+export type ChannelBindingPatch = Partial<Pick<ChannelBindingInput, 'channelName' | 'mode' | 'offerWork' | 'allowedRequesters' | 'access'>>;
+
+export type ActivityKind = 'handoff' | 'run_started' | 'output' | 'stopped' | 'action' | 'approval' | 'question' | 'lifecycle' | 'channel' | 'coordination';
 export type ActivityStatus = 'ok' | 'error' | 'waiting' | 'approved' | 'declined' | 'expired' | 'failed' | 'answered' | 'dismissed';
 
 export interface ActivityAgentRef {
@@ -215,6 +271,18 @@ export const namedAgentsApi = {
   removeMemory: async (id: string, memoryId: string): Promise<void> => { await apiClient.delete(`${base}/${enc(id)}/memories/${enc(memoryId)}`); },
 
   shareMemory: async (id: string, memoryId: string): Promise<void> => { await apiClient.post(`${base}/${enc(id)}/memories/${enc(memoryId)}/share`); },
+
+  setMemoryChannelShareable: async (id: string, memoryId: string, channelShareable: boolean): Promise<{ memories: NamedAgentMemory[]; limit: number }> =>
+    (await apiClient.patch(`${base}/${enc(id)}/memories/${enc(memoryId)}`, { channelShareable })).data.data,
+
+  channels: async (id: string): Promise<ChannelBindingsView> => (await apiClient.get(`${base}/${enc(id)}/channels`)).data.data,
+
+  addChannel: async (id: string, input: ChannelBindingInput): Promise<ChannelBindingsView> => (await apiClient.post(`${base}/${enc(id)}/channels`, input)).data.data,
+
+  updateChannel: async (id: string, bindingId: string, patch: ChannelBindingPatch): Promise<ChannelBindingsView> =>
+    (await apiClient.patch(`${base}/${enc(id)}/channels/${enc(bindingId)}`, patch)).data.data,
+
+  removeChannel: async (id: string, bindingId: string): Promise<ChannelBindingsView> => (await apiClient.delete(`${base}/${enc(id)}/channels/${enc(bindingId)}`)).data.data,
 };
 
 /**

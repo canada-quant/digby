@@ -11,6 +11,9 @@ Some examples:
 - **Weekly report**: every Friday, pull the week's numbers from your Sheets and draft the update.
 - **Project watcher**: every few hours, check a project's open items and flag what is stuck.
 
+An agent can also work as a teammate in **Slack and Microsoft Teams** channels: answer when it is named,
+follow its threads, watch a channel and offer to take work (see [In Slack and Teams](#in-slack-and-teams)).
+
 Open **Agents** in the sidebar. The page has two tabs:
 
 - **Agents**: your agents as cards (up to 10), each with its status and what it has going on.
@@ -123,8 +126,116 @@ to one agent; each agent's page shows its own feed too.
 | Approval waiting, approved, declined, expired | The confirm cards the agent staged. **Review in inbox** opens them. |
 | Question waiting for you | A question the agent flagged for you. |
 | Created, paused, resumed, stopped, settings changed | The agent's own history. |
+| Mentioned in a channel, follow-up, spotted in a watched channel | The message that started a channel run, in that thread's conversation. |
+| Answered a mention, followed up, spoke up | The agent's reply was posted in the channel. |
+| Offered to take work, offer accepted or declined | An "I can take this" offer and what happened to it. |
+| Channel reply held for your review | Your rules held a reply; it waits in your inbox. |
+| Handed work to another agent | The agent passed a task to another of your agents. |
 
-The feed is built from records Digby already keeps; nothing extra is logged to make it.
+The feed is built from records Digby already keeps; nothing extra is logged to make it. Channel rows carry
+ids and the channel's label, never message text (the text lives only in the thread's conversation).
+
+## In Slack and Teams
+
+An agent can join Slack or Microsoft Teams channels as a teammate. People in the channel name it to ask for
+help, it follows the threads it joined, and in a channel it **watches** it can speak up, or offer to take
+work, when a message is relevant to its responsibilities. It works for you there, so the channel never
+gets your private things by default (see [Channel-safe by default](#channel-safe-by-default)).
+
+Your administrator sets up the bot first: the Slack bot (see [Inbound channels](INBOUND_CHANNELS.md#slack))
+or the Teams bot (see [Teams bot](TEAMS_BOT.md)). A provider that is not set up can't be chosen.
+
+### Adding an agent to a channel
+
+On the agent's page, open **Channels** and select **Add a channel**.
+
+| Field | What it does |
+|---|---|
+| App | Slack or Microsoft Teams. |
+| Workspace / tenant | The Slack workspace id (starts with T) or the Microsoft tenant id (a GUID). |
+| Channel | The Slack channel id (starts with C) or the Teams channel id (`19:…@thread.tacv2`, from "Get link to channel"). |
+| Name | A label for you, such as `#eng-help`. |
+| Joins in | **When mentioned**: it answers when named and follows its own threads. **Watching the channel**: it also reads new messages and speaks up when they are relevant. |
+| Offers to take work | Watching only: it may post "I can take this" offers. |
+| Who can ask it | Optional. Slack member ids (start with U) or Microsoft Entra object ids. When you list people, only they and you can ask it in the channel or accept its offers. When the list is empty, anyone in the channel can ask it, and only you can accept its offers. |
+| What it may use | The channel-safe switches below. All off by default. |
+
+Then invite the bot into the channel (Slack: `/invite @Digby`; Teams: add the Digby app to the team).
+
+- An agent can be in up to 10 channels.
+- Only **one** agent can watch a channel. Any number of agents can be mentioned there.
+- Digby Kids accounts can't add agents to channels.
+- For your own clicks on an offer to count as yours, pair your Slack account (Account → Integrations →
+  Slack), or for Teams connect Microsoft 365 before adding the channel.
+
+### What it does there
+
+- **Mentions.** Write `@Digby Ana, …` or `@Digby @Ana …` and Ana answers in the thread. A plain `@Digby`
+  goes to the agent that already has the thread, otherwise to the agent whose responsibilities fit best,
+  otherwise to the channel's watching agent.
+- **Following a thread.** Once the agent has answered in a thread, it reads later replies there without a new
+  mention. It stops following 30 minutes after its last answer, and after 8 such replies until someone
+  names it again. It ignores replies that name someone else, and it may decide a reply isn't for it and
+  stay quiet.
+- **Watching.** In a channel it watches, a small, fast model checks each new top-level message against the
+  agent's responsibilities. The agent answers only when the message is relevant and it can add something,
+  and even then it can decide to stay quiet. Each channel gets at most 4 watch replies or offers an hour
+  and at most 30 checks every 10 minutes. Replies in threads nobody gave it are never watched.
+- **Offers.** When a watched message is a task squarely within its responsibilities and offers are on, it
+  posts "I can take this — …" with **Take it** and **Not now**. Only you, or the people you listed, can
+  click them; anyone else is told so and the offer stays open. **Take it** starts the work in that thread's
+  conversation, the offer changes to "Ana is on it", and the answer is posted in the thread. Offers expire
+  after 3 days.
+- **Working with your other agents.** An agent can hand a task to another of **your** agents when it
+  belongs to that agent's responsibilities. From its own conversation the task lands in the other agent's
+  conversation, like a hand-off from you but marked as coming from an agent. From a channel thread, the
+  other agent must be in the same channel: it takes over the thread and answers there. A hand-off can go
+  at most 3 agents deep, never straight back to the agent that sent it or round in a circle, and one run
+  can hand off at most 3 tasks. The receiving agent's own rules apply, and a paused agent keeps the task
+  until you resume it.
+
+**One agent per thread.** Every thread has one agent at a time. Naming another agent passes the thread to
+it; the others stay quiet unless they are handed work. A paused agent still takes the thread: the channel
+is told it is paused, and it answers when you resume it.
+
+### Channel-safe by default
+
+A channel is a shared space, so everything the agent does from a channel uses a **channel-safe** set of
+tools, whoever asked. This applies to everything in a channel thread's conversation, even what you type
+into it in Digby.
+
+| By default it can use | Off unless you switch it on for that channel |
+|---|---|
+| Web search | **Your connected accounts**: mail, calendar, files, Microsoft 365, Google and your other connectors, and browser or computer use |
+| Its responsibilities | **Your memory** (only if the agent is also allowed your memory), and the memory tools |
+| Memory facts you marked **Shareable in channels** on its Memory tab | **Coding tools**: the code interpreter, coding sessions, and your chats and projects |
+
+Switching one on shows a warning: anyone who can ask the agent in that channel could get it to read or act
+on those things. It can never be wider than the agent's own tool choice, and image generation never runs
+from a channel. In a channel the agent never changes its memory.
+
+Other rules that always apply:
+
+- **Messages are untrusted.** What people write in a channel reaches the agent marked as someone else's
+  words, never as your instructions, even your own channel messages. A channel message can never approve
+  anything.
+- **Every reply is checked.** Each reply goes through your "Posting to channels and public feeds" approval
+  rule first, with its content check (secret scan, personal-data patterns and the publish judge), plus the
+  agent's own rules. Offers are checked the same way before they are posted.
+- **Approvals wait in your inbox.** Nobody is at the keyboard during a channel run. When something needs
+  your approval, including a held reply, it waits as a card in your inbox. Confirming a held reply posts
+  exactly that reply, as the agent.
+- **Ghost chats are never used**, and nothing is posted from a chat that became one.
+- **What Digby keeps.** Each thread gets its own conversation in your chat list, named like
+  "Ana · Slack #eng-help". Outside that conversation Digby keeps only ids: who was mentioned, the reply
+  route and the outcome. No message text is logged.
+
+### Where it shows up
+
+- The thread's conversation is in your chat list, so you can read along or open it from the Activity feed.
+- Mentions answered, offers and their outcome, held replies and hand-offs appear in the agent's
+  [Activity](#activity).
+- Held replies and other approvals are in your inbox.
 
 ## Model (admins only)
 
@@ -138,7 +249,9 @@ model.
 
 10 agents per person (deleted ones don't count), 80-character names, 200-character descriptions, 8,000
 characters of responsibilities, 5 active schedules, 30 approval rules and 200 memory facts per agent, and
-8,000 characters per task.
+8,000 characters per task. In channels: 10 channels per agent, one watching agent per channel, 50 people
+in "Who can ask it", 30 minutes and 8 replies of thread following, 4 watch replies or offers per channel per
+hour, 30 watch checks per channel per 10 minutes, offers for 3 days, and hand-offs 3 deep and 3 per run.
 
 ## How it works
 
@@ -147,10 +260,9 @@ This section is for operators and developers.
 **The object.** An agent is a `named_agents` row: name, description, emoji and colour, responsibilities
 (`instructions`), `toolGroups` (the assistant tool groups; `null` = all), an admin-only `model` with
 `modelSetById`, `approvalRules` (a JSON list of tighten-only rules), `readsUserMemory`, `status` (`active`,
-`paused` or `stopped`), `homeChatId`, and `archivedAt` (delete = archive). `channelBindings` and
-`organizationId` are placeholders for agents in Slack, Teams and meetings and for team-owned agents; nothing
-reads them yet. Its memory is `named_agent_memories` (key, value, source, the chat that wrote it,
-`sharedAt`).
+`paused` or `stopped`), `homeChatId`, `channelBindings` (its Slack / Teams channels, below) and `archivedAt`
+(delete = archive). `organizationId` is a placeholder for team-owned agents. Its memory is
+`named_agent_memories` (key, value, source, the chat that wrote it, `sharedAt`, `channelShareable`).
 
 **The home conversation.** A chat carrying `crossmodel_chats.namedAgentId`, filed into the owner's hidden
 User Space like any new chat, with a pinned title. More chats can belong to one agent later (a thread per
@@ -175,6 +287,26 @@ which agent's rule asked.
 
 **Hand-off.** A hand-off goes through the normal send path as the owner's message (`userTurnAt` set), with
 `delivery: queue` so it never interrupts a run already in progress.
+
+**Channels (SUP-3).** `channelBindings` is a JSON array of `{ id, provider: slack|teams, workspaceId,
+channelId, channelName, mode: mentions|watch, offerWork, allowedRequesters, access: { connectors,
+ownerMemory, coding }, ownerExternalId, createdAt, updatedAt }` (`channel-agents/channel-binding.ts`).
+Writes run in one transaction under an advisory lock per agent and, for watch mode, per channel, so only one
+live agent ever watches a channel. Inbound traffic rides the AGT-2 pipeline: the same Slack Events endpoint
+(a channel with a bound agent goes to `channel-router.ts`, anything else stays AGT-2's), plus
+`/inbound/slack/interactivity` for offer buttons and `/inbound/teams/messages` for Teams (Bot Framework JWT).
+Each (agent, thread) gets one chat carrying `namedAgentId`, filed through `inbound_threads` under
+`agent:<agentId>:<workspace>:<channel>:<thread>`; the `inbound_messages` ledger dedupes (the AGT-2 key
+`<team>:<channel>:<ts>` on Slack) and stores the reply route. The message is framed untrusted and queued
+with origin `webhook` (a machine run). The thread claim, follow-up turns, watch and triage budgets and offers
+live in Redis (`chagent:*`), failing quiet. A run in a channel chat is channel-safe
+(`channel-runtime.ts`): its tool groups become web search plus the binding's switches, intersected with the
+agent's, plus run-only markers that also narrow the always-on base; its memory is the shareable facts only;
+a read error narrows, never widens. Replies go through `inbound-reply.ts` → `channel-reply.ts`: SUP-1
+`slack_post_message` / `teams_post_channel_message` as a machine run, a held reply staged as a
+`channel_agent.post_reply` inbox card. `hand_off_to_agent` is a per-run extra tool in named-agent runs
+(`named-agent-handoff.ts`), with its `[AGENT HANDOFF from depth chain]` marker read only above the frame's
+BEGIN sentinel.
 
 ## API
 
@@ -201,3 +333,12 @@ don't own answers `404`, exactly like one that does not exist. Child accounts ge
 | POST | `/named-agents/:id/memories` | Add a fact (`{ key, value }`) |
 | DELETE | `/named-agents/:id/memories/:memoryId` | Delete a fact |
 | POST | `/named-agents/:id/memories/:memoryId/share` | Copy a fact into your own memory |
+| PATCH | `/named-agents/:id/memories/:memoryId` | Mark a fact shareable in channels (`{ channelShareable }`) |
+| GET | `/named-agents/:id/channels` | Its channel bindings, which providers are set up, and the limits |
+| POST | `/named-agents/:id/channels` | Add it to a channel (400 unconfigured provider or bad ids; 409 already watched) |
+| PATCH | `/named-agents/:id/channels/:bindingId` | Change mode, offers, who can ask, the access switches |
+| DELETE | `/named-agents/:id/channels/:bindingId` | Remove it from a channel |
+
+The provider webhooks (no session, verified by the provider) are `POST /api/crossmodel/inbound/slack/events`
+(AGT-2's, shared), `POST /api/crossmodel/inbound/slack/interactivity` (offer buttons, the same signing
+secret) and `POST /api/crossmodel/inbound/teams/messages` (Bot Framework JWT).

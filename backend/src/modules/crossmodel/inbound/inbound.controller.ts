@@ -64,15 +64,34 @@ export async function slackEvents(req: Request, res: Response) {
   if (parsed.kind === 'challenge') return res.status(200).json({ challenge: parsed.challenge });
   // ACK inside Slack's 3-second window, then work.
   res.status(200).json({ ok: true });
-  if (parsed.kind !== 'message') return;
-  const msg = parsed.message;
-  void processInbound(msg)
-    .then(async (r) => {
-      if (r.notice && msg.replyTarget.channel === 'slack') {
-        await slackPostMessage({ channelId: msg.replyTarget.channelId, threadTs: msg.replyTarget.threadTs || undefined }, r.notice);
-      }
-    })
-    .catch((err) => logFailure('slack', err));
+  void (async () => {
+    // SUP-3: a channel an agent is bound to belongs to the teammate pipeline
+    // (mentions, thread follow-ups, watch); every other event — DMs, and
+    // channels no agent is in — stays on the AGT-2 path below.
+    const teammate = await import('../channel-agents/teammate.controller')
+      .then((m) => m.routeSlackEventBody(body))
+      .catch(() => 'fallback' as const);
+    if (teammate === 'handled' || parsed.kind !== 'message') return;
+    const msg = parsed.message;
+    const r = await processInbound(msg);
+    if (r.notice && msg.replyTarget.channel === 'slack') {
+      await slackPostMessage({ channelId: msg.replyTarget.channelId, threadTs: msg.replyTarget.threadTs || undefined }, r.notice);
+    }
+  })().catch((err) => logFailure('slack', err));
+}
+
+// ── SUP-3 teammate endpoints (agents in Slack / Teams channels) ────────────
+
+/** POST /inbound/slack/interactivity — offer buttons (signature-verified like events). */
+export async function slackInteractivity(req: Request, res: Response) {
+  const m = await import('../channel-agents/teammate.controller');
+  return m.slackInteractivity(req, res);
+}
+
+/** POST /inbound/teams/messages — Bot Framework activities (JWT-verified). */
+export async function teamsMessages(req: Request, res: Response) {
+  const m = await import('../channel-agents/teammate.controller');
+  return m.teamsMessages(req, res);
 }
 
 // ── Discord ─────────────────────────────────────────────────────────────────

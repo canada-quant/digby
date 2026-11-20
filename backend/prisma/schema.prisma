@@ -1796,7 +1796,11 @@ model NamedAgent {
   /// namedAgentId). SetNull: a deleted chat is re-created on the next hand-off.
   homeChatId      String?   @unique
   lastHandoffAt   DateTime?
-  /// SUP-3/SUP-4 (future): channel bindings. Inert today.
+  /// SUP-3: Slack / Teams channel bindings — a JSON array of
+  /// {id, provider, workspaceId, channelId, channelName, mode: mentions|watch,
+  /// offerWork, allowedRequesters, access: {connectors, ownerMemory, coding},
+  /// ownerExternalId, createdAt, updatedAt} (channel-agents/channel-binding.ts).
+  /// One live agent per (provider, workspace, channel) in watch mode.
   channelBindings Json?
   /// SUP-6 (future): the team (organization) that owns the agent. Soft ref. Inert today.
   organizationId  String?
@@ -1830,6 +1834,9 @@ model NamedAgentMemory {
   /// The chat whose run wrote it (soft ref).
   chatId    String?
   sharedAt  DateTime?
+  /// SUP-3: the owner marked this fact shareable in channels — the only agent
+  /// memory a Slack / Teams channel run sees.
+  channelShareable Boolean @default(false)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
 

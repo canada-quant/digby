@@ -43,6 +43,8 @@ import type { AssistantRunContext } from '../assistants/assistant-runtime';
 import { NAMED_AGENT_LIMITS, normalizeNamedAgentStatus, type NamedAgentStatus } from './named-agent-limits';
 import { normalizeNamedAgentRules, type NamedAgentRule } from './named-agent-rules';
 import { loadAgentMemoryForPrompt } from './named-agent-memory';
+import { channelRunToolGroups, describeChannelAccess, CHANNEL_PROVIDER_LABEL } from '../channel-agents/channel-binding';
+import { channelContextForChat, FAIL_CLOSED_CHANNEL, type ChannelRunContext } from '../channel-agents/channel-runtime';
 
 /** A named agent as one run sees it: the assistant-shaped context plus `agent`. */
 export type NamedAgentRunContext = AssistantRunContext & {
@@ -50,6 +52,12 @@ export type NamedAgentRunContext = AssistantRunContext & {
   /** For logs / the activity view only. */
   namedAgentId: string;
   status: NamedAgentStatus;
+  /**
+   * SUP-3: set when this chat is one of the agent's Slack / Teams thread chats
+   * — the run is CHANNEL-SAFE (channel-agents/channel-runtime.ts). null = its
+   * home conversation (or another non-channel chat of the agent).
+   */
+  channel: ChannelRunContext | null;
 };
 
 /** The live (non-archived) agent of `userId` that chat `chatId` belongs to. */
@@ -68,7 +76,7 @@ export async function loadNamedAgentForRun(chatId: string | null | undefined, us
       where: liveAgentForChatWhere(chatId, userId),
       select: {
         id: true, ownerId: true, name: true, emoji: true, instructions: true, toolGroups: true,
-        model: true, modelSetById: true, readsUserMemory: true, status: true,
+        model: true, modelSetById: true, readsUserMemory: true, status: true, channelBindings: true,
         owner: { select: { isChild: true } },
       },
     });
@@ -80,7 +88,17 @@ export async function loadNamedAgentForRun(chatId: string | null | undefined, us
       const setter = await prisma.user.findUnique({ where: { id: row.modelSetById }, select: { role: true, email: true, isChild: true, deletedAt: true } });
       if (setter && !setter.isChild && !setter.deletedAt && isAdminViewer(setter as any)) model = row.model;
     }
-    const memory = await loadAgentMemoryForPrompt(row.id, row.ownerId);
+    // SUP-3: a channel thread chat runs CHANNEL-SAFE. Fail-closed: a read
+    // error here narrows the run to "a channel chat with no access" — it never
+    // falls back to the agent's (or a plain chat's) full tool set.
+    let channel: ChannelRunContext | null;
+    try {
+      channel = await channelContextForChat(chatId, { id: row.id, ownerId: row.ownerId, channelBindings: (row as any).channelBindings });
+    } catch {
+      channel = { ...FAIL_CLOSED_CHANNEL };
+    }
+    const agentGroups = normalizeAssistantToolGroups(row.toolGroups);
+    const memory = await loadAgentMemoryForPrompt(row.id, row.ownerId, { channelOnly: !!channel });
     return {
       id: row.id,
       namedAgentId: row.id,
@@ -89,11 +107,22 @@ export async function loadNamedAgentForRun(chatId: string | null | undefined, us
       instructions: String(row.instructions ?? '').slice(0, NAMED_AGENT_LIMITS.instructionsMax).trim(),
       knowledgeDocumentIds: [],
       ownerId: row.ownerId,
-      toolGroups: normalizeAssistantToolGroups(row.toolGroups),
+      toolGroups: channel ? (channelRunToolGroups(agentGroups, channel.access) as AssistantRunContext['toolGroups']) : agentGroups,
       model,
       viewerIsOwner: true,
       status: normalizeNamedAgentStatus(row.status),
-      agent: { memory, readsUserMemory: row.readsUserMemory === true },
+      channel,
+      agent: {
+        memory,
+        readsUserMemory: row.readsUserMemory === true && (!channel || channel.access.ownerMemory),
+        ...(channel ? {
+          channel: {
+            provider: channel.provider ? CHANNEL_PROVIDER_LABEL[channel.provider] : 'the channel',
+            place: channel.place,
+            access: describeChannelAccess(channel.access),
+          },
+        } : {}),
+      },
     };
   } catch {
     return null;

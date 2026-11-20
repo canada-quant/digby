@@ -21,6 +21,7 @@ const api = vi.hoisted(() => ({
   list: vi.fn(), meta: vi.fn(), activity: vi.fn(), get: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), handoff: vi.fn(),
   pause: vi.fn(), resume: vi.fn(), stop: vi.fn(), addSchedule: vi.fn(), setScheduleEnabled: vi.fn(), removeSchedule: vi.fn(),
   memories: vi.fn(), addMemory: vi.fn(), removeMemory: vi.fn(), shareMemory: vi.fn(),
+  setMemoryChannelShareable: vi.fn(), channels: vi.fn(), addChannel: vi.fn(), updateChannel: vi.fn(), removeChannel: vi.fn(),
 }));
 vi.mock('@/lib/api/named-agents', async (orig) => {
   const real = await orig<typeof import('@/lib/api/named-agents')>();
@@ -169,5 +170,27 @@ describe('the tabs', () => {
     expect(settings).toContain('Google Workspace');
     expect(settings).toMatch(/Sending email → Ask me first/);
     expect(host.querySelector('[data-admin-model-summary]')).toBeNull();
+  });
+
+  it('SUP-3: a Channels tab lists its channels; a memory fact can be marked shareable in channels', async () => {
+    api.channels.mockResolvedValue({
+      bindings: [{ id: 'b1', provider: 'slack', workspaceId: 'T024BE7LF', channelId: 'C024BE91L', channelName: 'eng-help', mode: 'mentions', offerWork: false, allowedRequesters: [], access: { connectors: false, ownerMemory: false, coding: false }, ownerExternalId: null, createdAt: '', updatedAt: '' }],
+      providers: [{ id: 'slack', label: 'Slack', configured: true }, { id: 'teams', label: 'Microsoft Teams', configured: false }],
+      limits: { bindingsPerAgent: 10, requestersMax: 50, channelNameMax: 80, followQuietMinutes: 30, followMaxTurns: 8, watchRepliesPerHour: 4 },
+      owner: { slackPaired: false, teamsLinked: false },
+    });
+    await mount();
+    await click(tab('Channels'));
+    expect(api.channels).toHaveBeenCalledWith('ag1');
+    expect(host.querySelector('[data-channel-row="b1"]')?.textContent).toMatch(/Slack #eng-help/);
+    expect(host.querySelector('[data-owner-hint="slack"]')?.textContent).toMatch(/Pair your Slack account/);
+    api.setMemoryChannelShareable.mockResolvedValue({ memories: [{ id: 'm1', key: 'boss', value: 'Dana', source: 'agent', chatId: 'chat-home', sharedAt: null, channelShareable: true, createdAt: '', updatedAt: new Date().toISOString() }], limit: 200 });
+    await click(tab('Memory'));
+    const toggle = host.querySelector('[data-memory-row="m1"] [data-channel-shareable]')!;
+    expect(toggle.getAttribute('data-channel-shareable')).toBe('off');
+    await click(toggle);
+    expect(api.setMemoryChannelShareable).toHaveBeenCalledWith('ag1', 'm1', true);
+    expect(host.querySelector('[data-memory-row="m1"] [data-channel-shareable]')?.getAttribute('data-channel-shareable')).toBe('on');
+    expect(host.querySelector('[data-memory-row="m1"]')?.textContent).toMatch(/shareable in channels/);
   });
 });

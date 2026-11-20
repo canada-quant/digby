@@ -10,6 +10,11 @@
 
 import type {
   ActivityItem,
+  ChannelAccess,
+  ChannelBinding,
+  ChannelBindingInput,
+  ChannelMode,
+  ChannelProvider,
   NamedAgent,
   NamedAgentColor,
   NamedAgentInput,
@@ -215,4 +220,116 @@ export function activityDayLabel(iso: string, now: Date = new Date()): string {
   const y = new Date(now.getTime() - 86_400_000);
   if (day(d) === day(y)) return 'Yesterday';
   return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+// ── SUP-3: agents in Slack / Teams channels ─────────────────────────────────
+// The server (channel-agents/channel-binding.ts) is the authority; these give
+// an instant, field-level answer in the Channels tab.
+
+export const CHANNEL_LIMITS = Object.freeze({ bindingsPerAgent: 10, requestersMax: 50, channelNameMax: 80 });
+
+export const CHANNEL_PROVIDER_LABEL: Readonly<Record<ChannelProvider, string>> = Object.freeze({ slack: 'Slack', teams: 'Microsoft Teams' });
+
+/** What each channel-safe switch adds back, and the warning shown with it. */
+export const CHANNEL_ACCESS_COPY: Readonly<Record<keyof ChannelAccess, { label: string; detail: string; warning: string }>> = Object.freeze({
+  connectors: {
+    label: 'My connected accounts',
+    detail: 'Mail, calendar, files, Microsoft 365, Google and your other connectors, and browser or computer use.',
+    warning: 'Anyone who can ask it in this channel could get it to read or act on your mail, calendar and files.',
+  },
+  ownerMemory: {
+    label: 'My memory',
+    detail: 'What Digby remembers about you (only if this agent may use your memory), and the memory tools.',
+    warning: 'Anyone who can ask it in this channel could get it to repeat what Digby knows about you.',
+  },
+  coding: {
+    label: 'Coding tools',
+    detail: 'The code interpreter, coding sessions, and your chats and projects.',
+    warning: 'Anyone who can ask it in this channel could get it to run code or read your other chats.',
+  },
+});
+
+export interface ChannelDraft {
+  provider: ChannelProvider;
+  workspaceId: string;
+  channelId: string;
+  channelName: string;
+  mode: ChannelMode;
+  offerWork: boolean;
+  /** Comma / space / newline separated ids. */
+  requesters: string;
+  access: ChannelAccess;
+}
+
+export function emptyChannelDraft(provider: ChannelProvider = 'slack'): ChannelDraft {
+  return { provider, workspaceId: '', channelId: '', channelName: '', mode: 'mentions', offerWork: false, requesters: '', access: { connectors: false, ownerMemory: false, coding: false } };
+}
+
+const SLACK_TEAM = /^[TE][A-Z0-9]{2,30}$/;
+const SLACK_CHANNEL = /^[CG][A-Z0-9]{2,30}$/;
+const SLACK_USER = /^[UW][A-Z0-9]{2,30}$/;
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TEAMS_CHANNEL = /^19:[A-Za-z0-9_\-.]{1,200}@thread\.(?:tacv2|skype)$/;
+
+/** The requester ids in a free-text list (Slack `<@U…>` / `@U…` accepted). */
+export function parseRequesterList(text: string): string[] {
+  return String(text ?? '')
+    .split(/[\s,;]+/)
+    .map((s) => s.trim().replace(/^<@([A-Z0-9]+)(?:\|[^>]*)?>$/i, '$1').replace(/^@/, ''))
+    .filter(Boolean);
+}
+
+/** Teams' "Get link to channel" URL → the channel id (URL-decoded), else the input unchanged. */
+export function teamsChannelFromLink(raw: string): string {
+  const m = /\/channel\/([^/?#]+)/.exec(String(raw ?? ''));
+  if (!m) return String(raw ?? '').trim();
+  try { return decodeURIComponent(m[1]); } catch { return m[1]; }
+}
+
+export type ChannelDraftErrors = Partial<Record<'workspaceId' | 'channelId' | 'channelName' | 'requesters' | 'offerWork', string>>;
+
+export function validateChannelDraft(d: ChannelDraft): ChannelDraftErrors {
+  const e: ChannelDraftErrors = {};
+  const ws = d.workspaceId.trim();
+  const ch = d.channelId.trim();
+  if (d.provider === 'slack') {
+    if (!SLACK_TEAM.test(ws)) e.workspaceId = 'A Slack workspace id starts with T (for example T024BE7LF).';
+    if (/^D[A-Z0-9]+$/.test(ch)) e.channelId = 'An agent joins channels, not direct messages.';
+    else if (!SLACK_CHANNEL.test(ch)) e.channelId = 'A Slack channel id starts with C (open the channel details; the id is at the bottom).';
+  } else {
+    if (!GUID.test(ws)) e.workspaceId = 'A Microsoft tenant id is a GUID.';
+    if (!TEAMS_CHANNEL.test(teamsChannelFromLink(ch))) e.channelId = 'A Teams channel id looks like 19:…@thread.tacv2 (paste "Get link to channel").';
+  }
+  if (d.channelName.length > CHANNEL_LIMITS.channelNameMax) e.channelName = `At most ${CHANNEL_LIMITS.channelNameMax} characters.`;
+  if (/[\r\n]/.test(d.channelName)) e.channelName = 'One line.';
+  const ids = parseRequesterList(d.requesters);
+  if (ids.length > CHANNEL_LIMITS.requestersMax) e.requesters = `Up to ${CHANNEL_LIMITS.requestersMax} people.`;
+  const bad = ids.find((id) => (d.provider === 'slack' ? !SLACK_USER.test(id.toUpperCase()) : !GUID.test(id)));
+  if (bad) e.requesters = d.provider === 'slack' ? `"${bad.slice(0, 40)}" is not a Slack member id (it starts with U).` : `"${bad.slice(0, 40)}" is not an Entra object id (a GUID).`;
+  if (d.offerWork && d.mode !== 'watch') e.offerWork = 'Offers come from messages it watches — choose "Watching the channel".';
+  return e;
+}
+
+/** The POST body for a draft. */
+export function channelDraftToInput(d: ChannelDraft): ChannelBindingInput {
+  return {
+    provider: d.provider,
+    workspaceId: d.workspaceId.trim(),
+    channelId: d.provider === 'teams' ? teamsChannelFromLink(d.channelId) : d.channelId.trim(),
+    channelName: d.channelName.trim().replace(/^#/, '') || null,
+    mode: d.mode,
+    offerWork: d.mode === 'watch' && d.offerWork,
+    allowedRequesters: parseRequesterList(d.requesters).map((id) => (d.provider === 'slack' ? id.toUpperCase() : id.toLowerCase())),
+    access: { ...d.access },
+  };
+}
+
+/** "Slack #eng-help" — a binding's label. */
+export function bindingPlace(b: Pick<ChannelBinding, 'provider' | 'channelId' | 'channelName'>): string {
+  return `${CHANNEL_PROVIDER_LABEL[b.provider]} #${b.channelName || b.channelId}`;
+}
+
+/** Has the owner widened this binding past the channel-safe default? */
+export function bindingWidened(b: Pick<ChannelBinding, 'access'>): boolean {
+  return b.access.connectors || b.access.ownerMemory || b.access.coding;
 }

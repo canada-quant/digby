@@ -3410,7 +3410,7 @@
             "description": "Authentication required"
           }
         },
-        "description": "── Provider webhooks (public by session — signature-verified in the handler) ──\nProvider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window); one uniform 401 on any failure; 503 while the channel is unconfigured."
+        "description": "── Provider webhooks (public by session — signature-verified in the handler) ──\nProvider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window; SUP-3 Teams: the Bot Framework bearer JWT checked against the Bot Framework OpenID keys); one uniform 401 on any failure; 503 while the channel is unconfigured."
       }
     },
     "/api/crossmodel/inbound/discord/interactions": {
@@ -3432,7 +3432,7 @@
             "description": "Authentication required"
           }
         },
-        "description": "Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window); one uniform 401 on any failure; 503 while the channel is unconfigured."
+        "description": "Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window; SUP-3 Teams: the Bot Framework bearer JWT checked against the Bot Framework OpenID keys); one uniform 401 on any failure; 503 while the channel is unconfigured."
       }
     },
     "/api/crossmodel/inbound/whatsapp/webhook": {
@@ -3454,7 +3454,7 @@
             "description": "Authentication required"
           }
         },
-        "description": "Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window); one uniform 401 on any failure; 503 while the channel is unconfigured."
+        "description": "Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window; SUP-3 Teams: the Bot Framework bearer JWT checked against the Bot Framework OpenID keys); one uniform 401 on any failure; 503 while the channel is unconfigured."
       },
       "post": {
         "summary": "Whatsapp webhook",
@@ -3474,7 +3474,7 @@
             "description": "Authentication required"
           }
         },
-        "description": "Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window); one uniform 401 on any failure; 503 while the channel is unconfigured."
+        "description": "Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window; SUP-3 Teams: the Bot Framework bearer JWT checked against the Bot Framework OpenID keys); one uniform 401 on any failure; 503 while the channel is unconfigured."
       }
     },
     "/api/crossmodel/inbound/email": {
@@ -3496,7 +3496,51 @@
             "description": "Authentication required"
           }
         },
-        "description": "Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window); one uniform 401 on any failure; 503 while the channel is unconfigured."
+        "description": "Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window; SUP-3 Teams: the Bot Framework bearer JWT checked against the Bot Framework OpenID keys); one uniform 401 on any failure; 503 while the channel is unconfigured."
+      }
+    },
+    "/api/crossmodel/inbound/slack/interactivity": {
+      "post": {
+        "summary": "Slack interactivity",
+        "tags": [
+          "inbound"
+        ],
+        "security": [
+          {
+            "providerSignature": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SUP-3 agents in channels: Slack offer buttons (signing secret) and Teams activities (Bot Framework JWT).\nProvider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window; SUP-3 Teams: the Bot Framework bearer JWT checked against the Bot Framework OpenID keys); one uniform 401 on any failure; 503 while the channel is unconfigured."
+      }
+    },
+    "/api/crossmodel/inbound/teams/messages": {
+      "post": {
+        "summary": "Teams messages",
+        "tags": [
+          "inbound"
+        ],
+        "security": [
+          {
+            "providerSignature": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window; SUP-3 Teams: the Bot Framework bearer JWT checked against the Bot Framework OpenID keys); one uniform 401 on any failure; 503 while the channel is unconfigured."
       }
     },
     "/api/crossmodel/inbound/channels": {
@@ -12101,6 +12145,47 @@
             }
           }
         ]
+      },
+      "patch": {
+        "summary": "Mark one of the agent's facts shareable (or not) in Slack / Teams channels",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "memoryId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/crossmodel/named-agents/{id}/memories/{memoryId}/share": {
@@ -12137,6 +12222,158 @@
           },
           {
             "name": "memoryId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/channels": {
+      "get": {
+        "summary": "The agent's Slack / Teams channel bindings, which providers are set up, and the limits",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "Bind the agent to a Slack / Teams channel (configured providers only; one watcher per channel)",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/channels/{bindingId}": {
+      "patch": {
+        "summary": "Change a binding: mode, offers, who may ask, and the channel-safe access switches",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "bindingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Remove the agent from a channel",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "bindingId",
             "in": "path",
             "required": true,
             "schema": {
@@ -18410,7 +18647,7 @@
         "type": "apiKey",
         "in": "header",
         "name": "X-Provider-Signature",
-        "description": "Inbound channel webhooks (AGT-2): the calling provider signs the raw body — Slack `X-Slack-Signature` + `X-Slack-Request-Timestamp`, Discord `X-Signature-Ed25519` + `X-Signature-Timestamp`, Meta `X-Hub-Signature-256`, the inbound-email relay `X-Digby-Signature` + `X-Digby-Timestamp`."
+        "description": "Inbound channel webhooks (AGT-2): the calling provider signs the raw body — Slack `X-Slack-Signature` + `X-Slack-Request-Timestamp`, Discord `X-Signature-Ed25519` + `X-Signature-Timestamp`, Meta `X-Hub-Signature-256`, the inbound-email relay `X-Digby-Signature` + `X-Digby-Timestamp`. SUP-3 Teams activities carry `Authorization: Bearer <Bot Framework JWT>` instead."
       }
     }
   }

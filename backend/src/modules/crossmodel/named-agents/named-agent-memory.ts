@@ -39,11 +39,13 @@ export interface NamedAgentMemoryDto {
   source: 'agent' | 'user';
   chatId: string | null;
   sharedAt: Date | null;
+  /** SUP-3: shareable in Slack / Teams channels (the only facts a channel run sees). */
+  channelShareable: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
 
-const MEMORY_SELECT = { id: true, key: true, value: true, source: true, chatId: true, sharedAt: true, createdAt: true, updatedAt: true } as const;
+const MEMORY_SELECT = { id: true, key: true, value: true, source: true, chatId: true, sharedAt: true, channelShareable: true, createdAt: true, updatedAt: true } as const;
 
 function toDto(r: any): NamedAgentMemoryDto {
   return {
@@ -53,6 +55,7 @@ function toDto(r: any): NamedAgentMemoryDto {
     source: r.source === 'user' ? 'user' : 'agent',
     chatId: r.chatId ?? null,
     sharedAt: r.sharedAt ?? null,
+    channelShareable: r.channelShareable === true,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
   };
@@ -161,11 +164,15 @@ export function renderAgentMemoryLines(rows: ReadonlyArray<{ key: string; value:
   return out;
 }
 
-/** The agent's memory as prompt lines (never throws — a failure is no memory). */
-export async function loadAgentMemoryForPrompt(agentId: string, ownerId: string): Promise<string[]> {
+/**
+ * The agent's memory as prompt lines (never throws — a failure is no memory).
+ * SUP-3: `channelOnly` (a run started from a Slack / Teams channel) keeps only
+ * the facts the owner marked shareable in channels.
+ */
+export async function loadAgentMemoryForPrompt(agentId: string, ownerId: string, opts: { channelOnly?: boolean } = {}): Promise<string[]> {
   try {
     const rows = await prisma.namedAgentMemory.findMany({
-      where: { agentId, ownerId },
+      where: { agentId, ownerId, ...(opts.channelOnly ? { channelShareable: true } : {}) },
       orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
       select: { key: true, value: true },
       take: NAMED_AGENT_LIMITS.memoryMax,
@@ -212,15 +219,26 @@ export async function runNamedAgentMemoryTool(
     return null;
   }
   try {
+    // SUP-3: in one of the agent's Slack / Teams thread chats (a shared
+    // channel) the agent sees only the facts the owner marked shareable and
+    // never writes: channel members must not be able to plant or erase what it
+    // remembers. Fail-closed (a read error counts as a channel chat).
+    const { isAgentChannelChat } = await import('../channel-agents/channel-runtime');
+    const inChannel = await isAgentChannelChat(ctx.sessionId, agent.id, agent.ownerId);
     if (name === 'list_memory') {
-      const facts = await listAgentMemories(agent.id, agent.ownerId);
+      const facts = (await listAgentMemories(agent.id, agent.ownerId)).filter((f) => !inChannel || f.channelShareable);
       return j({
         scope: 'agent',
         agent: agent.name,
         facts: Object.fromEntries(facts.map((f) => [f.key, f.value])),
         count: facts.length,
-        note: "This is the agent's OWN memory, kept apart from the user's general memory.",
+        note: inChannel
+          ? "These are only the agent's facts the owner marked shareable in channels."
+          : "This is the agent's OWN memory, kept apart from the user's general memory.",
       });
+    }
+    if (inChannel) {
+      return j({ ok: false, tool: name, reason: 'channel_chat', message: "In a shared channel this agent does not change its memory. The owner can add or remove facts in the agent's Memory tab in Digby." });
     }
     if (ghost) {
       return j({ ok: false, tool: name, reason: 'ghost_chat', message: "This conversation is in ghost mode, so nothing from it is remembered. Put what matters in your answer instead." });
