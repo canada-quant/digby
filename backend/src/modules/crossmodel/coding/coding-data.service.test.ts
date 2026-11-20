@@ -393,20 +393,11 @@ const MSG = {
 
 /** Pin the transcript env flags per test (they're read per call, not at import). */
 function useTranscriptEnv() {
-  const saved: Record<string, string | undefined> = {};
+  // SEC-10 (2026-11-20): the TRANSCRIPT_DUAL_WRITE / TRANSCRIPT_READ / TRANSCRIPT_WRITE switches are retired —
+  // MERGE-1 left crossmodel_messages the only transcript table and no code reads them — so there is no env left
+  // to save and restore around these suites.
   beforeEach(() => {
     jest.clearAllMocks();
-    saved.d = process.env.TRANSCRIPT_DUAL_WRITE;
-    saved.r = process.env.TRANSCRIPT_READ;
-    saved.w = process.env.TRANSCRIPT_WRITE;
-    delete process.env.TRANSCRIPT_DUAL_WRITE;
-    delete process.env.TRANSCRIPT_READ;
-    delete process.env.TRANSCRIPT_WRITE;
-  });
-  afterEach(() => {
-    if (saved.d === undefined) delete process.env.TRANSCRIPT_DUAL_WRITE; else process.env.TRANSCRIPT_DUAL_WRITE = saved.d;
-    if (saved.r === undefined) delete process.env.TRANSCRIPT_READ; else process.env.TRANSCRIPT_READ = saved.r;
-    if (saved.w === undefined) delete process.env.TRANSCRIPT_WRITE; else process.env.TRANSCRIPT_WRITE = saved.w;
   });
 }
 
