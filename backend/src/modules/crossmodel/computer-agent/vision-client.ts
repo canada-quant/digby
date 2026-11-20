@@ -15,6 +15,7 @@
  */
 
 import logger from '../../../utils/logger';
+import { roleOverrideForRun } from '../coding/coding-model';
 import {
   describeSeatError,
   imageUrlPart,
@@ -193,6 +194,33 @@ export function toChatTools(tools: VisionToolDef[] | undefined): any[] | undefin
   return tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
 }
 
+/** Options for one seat-chain step (shared by the planning and grounding hops). */
+export interface SeatChainOpts {
+  instructions: string;
+  input: VisionInputItem[];
+  tools?: VisionToolDef[];
+  reasoningEffort?: 'low' | 'medium' | 'high';
+  maxTokens?: number;
+  timeout?: number;
+}
+
+/** Copy that differs per hop — the computer_vision strings are the historical
+ *  ones (operators and tests read them verbatim). */
+interface SeatChainCopy {
+  /** Log prefix, e.g. "computer vision". */
+  logName: string;
+  /** Thrown when the seat resolves to no provider at all. */
+  unavailable: string;
+  /** Prefix of the error when every provider failed. */
+  noneAnswered: string;
+}
+
+const COMPUTER_VISION_COPY: SeatChainCopy = {
+  logName: 'computer vision',
+  unavailable: `Computer-use vision seat unavailable. Assign a vision model under Account → Admin → Endpoints → Model roles → Computer-use vision, or set the provider key.`,
+  noneAnswered: 'no provider in the computer-use vision seat chain answered',
+};
+
 /**
  * One vision step, served off the seat's CHAIN (ticket c4fa5417).
  *
@@ -201,18 +229,22 @@ export function toChatTools(tools: VisionToolDef[] | undefined): any[] | undefin
  * provider can never consume it: a provider that times out is latched and the
  * next one in the chain serves the same step.
  */
-export async function visionChat(opts: {
-  instructions: string;
-  input: VisionInputItem[];
-  tools?: VisionToolDef[];
-  reasoningEffort?: 'low' | 'medium' | 'high';
-  maxTokens?: number;
-  timeout?: number;
-}): Promise<VisionChatResult> {
+export async function visionChat(opts: SeatChainOpts): Promise<VisionChatResult> {
+  return seatChainChat(COMPUTER_VISION_ROLE, COMPUTER_VISION_COPY, opts);
+}
+
+/**
+ * Walk one seat's provider CHAIN for a single step: the seat's model, its
+ * custom fallback, then the built-in default — each attempt bounded, a
+ * provider that times out latched to the back for 10 min. The latch is per
+ * provider (url::model) and shared by every hop in this module: a provider
+ * that hung for the planner is just as hung for grounding (AGT-6).
+ */
+async function seatChainChat(role: string, copy: SeatChainCopy, opts: SeatChainOpts): Promise<VisionChatResult> {
   const budgetMs = opts.timeout ?? COMPUTER_VISION_BUDGET_MS;
-  const chain = await seatProviderChain(COMPUTER_VISION_ROLE, COMPUTER_VISION_DEFAULT_MODEL, { requiresVision: true });
+  const chain = await seatProviderChain(role, COMPUTER_VISION_DEFAULT_MODEL, { requiresVision: true });
   if (!chain.length) {
-    throw new Error(`Computer-use vision seat unavailable. Assign a vision model under Account → Admin → Endpoints → Model roles → Computer-use vision, or set the provider key.`);
+    throw new Error(copy.unavailable);
   }
   // A provider that already timed out this process goes LAST — still reachable
   // (never silently dropped: an instance with one seat model must keep working),
@@ -252,16 +284,75 @@ export async function visionChat(opts: {
         model: provider.model,
       };
     } catch (err: any) {
-      warnSeatFailure(COMPUTER_VISION_ROLE, provider, err);
+      warnSeatFailure(role, provider, err);
       errors.push(`${provider.model} (${provider.label}): ${describeSeatError(err)}`);
       if (isVisionTimeout(err)) {
         timedOutUntil.set(providerLatchKey(provider), Date.now() + COMPUTER_VISION_TIMEOUT_LATCH_MS);
         logger.warn(
-          `computer vision: ${provider.model} (${provider.label}) did not answer within ${Math.round(attemptTimeout / 1000)}s — serving the next provider in the seat chain and demoting it behind them for ${Math.round(COMPUTER_VISION_TIMEOUT_LATCH_MS / 60000)} min (ticket c4fa5417).`,
+          `${copy.logName}: ${provider.model} (${provider.label}) did not answer within ${Math.round(attemptTimeout / 1000)}s — serving the next provider in the seat chain and demoting it behind them for ${Math.round(COMPUTER_VISION_TIMEOUT_LATCH_MS / 60000)} min (ticket c4fa5417).`,
           { source: 'computer-vision' },
         );
       }
     }
   }
-  throw new Error(`no provider in the computer-use vision seat chain answered — ${errors.join('; ')}`);
+  throw new Error(`${copy.noneAnswered} — ${errors.join('; ')}`);
+}
+
+// ── AGT-6: the GROUNDING seat ────────────────────────────────────────────────
+//
+// Grounding answers "which element / which pixel does this instruction
+// mean?" — a separate call from planning ("what should happen next?"). It has
+// its own admin-configurable seat (model role `grounding`), so an instance can
+// put a small, fast GUI-grounding model there while the planner stays a
+// general vision model.
+//
+// UNSET (no admin override) a grounding call runs on the COMPUTER-USE VISION
+// seat's chain — literally the providers the planner uses — so an instance
+// that never touches the new seat keeps the same model. Under
+// MODEL_PROFILE=sovereign that is the self-hosted vision model; an explicit
+// grounding override must itself be a self-hosted endpoint there (the
+// endpoint registry refuses hosted model APIs and the egress guard blocks them
+// at request time — the rule every seat follows).
+
+export const GROUNDING_ROLE = 'grounding';
+/** Grounding is one short call per targeted action — a tighter hop budget. */
+export const GROUNDING_BUDGET_MS = 45_000;
+
+/**
+ * Which seat serves a grounding call: `grounding` when the admin assigned it a
+ * model, else `computer_vision` (the fallback that keeps behaviour unchanged).
+ * Fail-open to computer_vision on a config-read hiccup.
+ */
+export async function groundingSeatRole(
+  readOverride: (role: string) => Promise<string> = roleOverrideForRun,
+): Promise<'grounding' | 'computer_vision'> {
+  try {
+    return (await readOverride(GROUNDING_ROLE)) ? 'grounding' : 'computer_vision';
+  } catch {
+    return 'computer_vision';
+  }
+}
+
+/** True when the admin assigned the grounding seat its own model. */
+export async function groundingSeatConfigured(
+  readOverride: (role: string) => Promise<string> = roleOverrideForRun,
+): Promise<boolean> {
+  return (await groundingSeatRole(readOverride)) === 'grounding';
+}
+
+/** One grounding step on the grounding seat (or, when unset, the vision seat). */
+export async function groundingChat(
+  opts: SeatChainOpts,
+  readOverride?: (role: string) => Promise<string>,
+): Promise<VisionChatResult & { role: 'grounding' | 'computer_vision' }> {
+  const role = await groundingSeatRole(readOverride);
+  const copy: SeatChainCopy = role === 'grounding'
+    ? {
+        logName: 'grounding',
+        unavailable: 'Grounding seat unavailable. Assign a vision model under Account → Admin → Endpoints → Model roles → Grounding (or clear it to use the Computer-use vision seat).',
+        noneAnswered: 'no provider in the grounding seat chain answered',
+      }
+    : COMPUTER_VISION_COPY;
+  const r = await seatChainChat(role, copy, { ...opts, timeout: opts.timeout ?? GROUNDING_BUDGET_MS });
+  return { ...r, role };
 }

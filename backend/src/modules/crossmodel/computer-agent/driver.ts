@@ -520,7 +520,10 @@ export class LocalComputerDriver implements ComputerDriver {
     if (action.name === "key") {
       if (isSpotlightKey(action)) this.spotlightArmed = true;
       else if (/^(return|enter)$/i.test(String(action.key || "").trim())) this.spotlightArmed = false;
-    } else if (action.name === "click" || action.name === "open" || action.name === "uia_invoke" || action.name === "paste") {
+    } else if (
+      action.name === "click" || action.name === "open" || action.name === "uia_invoke" || action.name === "paste" ||
+      action.name === "click_element" || action.name === "press" || action.name === "set_value"
+    ) {
       this.spotlightArmed = false;
     }
     if (ms > 0) await new Promise((r) => setTimeout(r, ms));
@@ -719,13 +722,18 @@ export class LocalComputerDriver implements ComputerDriver {
           // Normalize the success shape: keep tree/text/node_count as sent
           // (the agent's text is the contract), defaulting missing text so
           // the loop's model always gets something readable.
+          // AGT-6: the shipped Windows agent (commands.ts) names these fields
+          // uiaText / uiaTreeData / uiaNodeCount — accept both spellings, or a
+          // real agent's tree reaches the model as an empty string.
+          const uiaText = typeof r?.text === "string" ? r.text : typeof r?.uiaText === "string" ? r.uiaText : "";
+          const uiaCount = typeof r?.node_count === "number" ? r.node_count : typeof r?.uiaNodeCount === "number" ? r.uiaNodeCount : 0;
+          const uiaTreeData = r?.tree ?? r?.uiaTreeData;
           return {
             ok: true,
             action: action.name,
-            text: typeof r?.text === "string" ? r.text : "",
-            node_count:
-              typeof r?.node_count === "number" ? r.node_count : 0,
-            ...(r?.tree ? { tree: r.tree } : {}),
+            text: uiaText,
+            node_count: uiaCount,
+            ...(uiaTreeData ? { tree: uiaTreeData } : {}),
             // Only if the agent (contrary to contract) sent a frame along —
             // never dispatch one ourselves for a read.
             ...(typeof r?.screenshotBase64 === "string"
@@ -788,6 +796,10 @@ export class LocalComputerDriver implements ComputerDriver {
             };
           }
         }
+        case "click_element":
+        case "press":
+        case "set_value":
+          return await this.executeElementAction(action);
         default:
           return {
             ok: false,
@@ -797,6 +809,114 @@ export class LocalComputerDriver implements ComputerDriver {
       }
     } catch (e: any) {
       return { ok: false, action: action.name, error: e?.message || String(e) };
+    }
+  }
+
+  /**
+   * AGT-6: act on a LABELLED element. The loop has already resolved the
+   * model's id into `action.element` (elements.ts planElementAction).
+   *
+   *   macOS  → computer_ax_action {ref, action, expect, value?} — the agent
+   *            re-resolves the element in the accessibility tree, checks it is
+   *            still the same element, and performs AXPress / sets AXValue /
+   *            focuses it / clicks its FRESH centre.
+   *   Windows → computer_uia_invoke {runtime_id, pattern, value?} — the
+   *            existing W3 UIA wire (same 0.9.0 floor).
+   *
+   * Coordinate fallback (only when the plan allows it and the element was on
+   * the frame): a computer_click at the element's box centre in the image
+   * pixels the model saw — the same click a coordinate action would have sent
+   * — used when the element action is unsupported, the element moved, or an
+   * older agent does not know computer_ax_action. set_value's fallback also
+   * selects all and types, so the field ends up holding exactly the value.
+   *
+   * Like every input action: settle, then a fresh screenshot.
+   */
+  private async executeElementAction(action: ComputerAction): Promise<ComputerObservation> {
+    const el = action.element;
+    if (!el) {
+      return {
+        ok: false,
+        action: action.name,
+        error: `${action.name} could not be resolved to a labelled element — use an id from the latest list, or act by coordinates`,
+      };
+    }
+    const value = action.name === "set_value" ? String(action.text ?? "") : undefined;
+    let performed = false;
+    let failure = "";
+    let note: string | undefined;
+    try {
+      if (el.source === "ax" && el.ref && el.axAction) {
+        const params: Record<string, unknown> = {
+          ref: el.ref,
+          action: el.axAction,
+          expect: { role: el.role, ...(el.subrole ? { subrole: el.subrole } : {}), ...(el.name ? { title: el.name } : {}) },
+          ...(value !== undefined ? { value } : {}),
+          ...(el.axAction === "click" ? { button: el.button ?? "left", clicks: el.clicks ?? 1 } : {}),
+        };
+        const r: any = await this.dispatch("computer_ax_action", params);
+        if (r && r.ok === false) failure = String(r.error || "the element action failed");
+        else {
+          performed = true;
+          if (typeof r?.note === "string" && r.note) note = r.note;
+        }
+      } else if (el.source === "uia" && el.runtimeId && el.uiaPattern) {
+        const r: any = await this.dispatchUia("computer_uia_invoke", {
+          runtime_id: el.runtimeId,
+          pattern: el.uiaPattern,
+          ...(el.uiaPattern === "set_value" ? { value: value ?? "" } : {}),
+        });
+        if (r && r.ok === false) failure = String(r.error || "the UI Automation action failed");
+        else performed = true;
+      }
+    } catch (e: any) {
+      failure = e?.message || String(e);
+    }
+
+    if (!performed) {
+      const pureCoordinatePlan = !el.axAction && !el.uiaPattern;
+      if (!(el.centre && (el.coordinateFallback || pureCoordinatePlan))) {
+        // Agent refusals ('AX_STALE: …', 'UIA_E_NOT_FOUND: …') reach the model verbatim.
+        return { ok: false, action: action.name, error: failure || `${action.name} [${el.id}] could not be performed` };
+      }
+      const c = el.centre;
+      const click: any = await this.dispatch("computer_click", {
+        x: c.x,
+        y: c.y,
+        button: el.button === "right" ? "right" : "left",
+        clicks: el.clicks === 2 ? 2 : 1,
+      });
+      if (click && click.ok === false) {
+        return {
+          ...click,
+          action: action.name,
+          error: `${failure ? `element action failed (${failure}); ` : ""}the click at element [${el.id}]'s centre (${c.x},${c.y}) failed too: ${click.error || "unknown error"}`,
+        };
+      }
+      if (value !== undefined) {
+        // Replace, don't append: select all in the now-focused field, then type.
+        const selectAll: any = await this.dispatch("computer_key", { key: "a", modifiers: [el.source === "uia" ? "ctrl" : "cmd"] });
+        const typed: any = selectAll && selectAll.ok === false ? selectAll : await this.dispatch("computer_type", { text: value });
+        if (typed && typed.ok === false) {
+          return { ...typed, action: action.name, error: `clicked element [${el.id}] but typing the value failed: ${typed.error || "unknown error"}` };
+        }
+      }
+      note = pureCoordinatePlan
+        ? `clicked element [${el.id}] at its centre (${c.x},${c.y})`
+        : `${failure ? `element action unavailable (${failure.slice(0, 200)}) — ` : ""}clicked element [${el.id}] at its centre (${c.x},${c.y}) instead${value !== undefined ? " and typed the value" : ""}`;
+    }
+
+    try {
+      await this.settle(action);
+      const shot = await this.takeScreenshot(action.name);
+      return note ? { ...shot, actionNote: note } : shot;
+    } catch (shotErr: any) {
+      return {
+        ok: true,
+        action: action.name,
+        ...(note ? { actionNote: note } : {}),
+        error: `action succeeded but the follow-up screenshot failed: ${shotErr?.message || shotErr}`,
+      };
     }
   }
 }

@@ -133,7 +133,8 @@ describe('ModelRolesSection — Image generator seat (owner ask 2026-09-24)', ()
     expect(SECTION).toContain("const IMAGE_ROLES = new Set(['image_generate']);");
     // The existing role tables are untouched by the new seat.
     expect(SECTION).toContain("const NON_CHAT_ROLES = new Set(['embeddings', 'rerank', 'asr', 'tts']);");
-    expect(SECTION).toContain("const VISION_ROLES = new Set(['vision_describe', 'pdf_ocr', 'computer_vision']);");
+    // AGT-6 (2026-11-19): the Grounding seat joined the vision mirror.
+    expect(SECTION).toContain("const VISION_ROLES = new Set(['vision_describe', 'pdf_ocr', 'computer_vision', 'grounding']);");
   });
 
   it('the image seat picker = role.builtInOptions + registry models flagged [image] (never the [coding] filter)', () => {
@@ -649,5 +650,29 @@ describe('ModelRolesSection — Apply seats to existing sessions (2026-09-28)', 
     expect(applied[1]).toContain('1 override cleared');
     expect(applied[2]).toContain('1 live session re-stamped');
     expect(applied[4]).toContain('Errors: 1 — session abc: boom');
+  });
+});
+
+describe('ModelRolesSection — Grounding seat (AGT-6, 2026-11-19)', () => {
+  it('the Grounding seat is a vision seat in the UI mirror (its custom endpoint models must be flagged [vision])', () => {
+    expect(SECTION).toContain("const VISION_ROLES = new Set(['vision_describe', 'pdf_ocr', 'computer_vision', 'grounding']);");
+    expect(SECTION).toContain('const needsVision = VISION_ROLES.has(role.key);');
+  });
+
+  it('the row renders from the API role list (no per-seat hardcoding): persona, picker, built-ins and Test come from the backend', () => {
+    // The backend lists `grounding` (persona "Grounding", builtInOptions, inheritsFrom
+    // computer_vision); the generic row path renders it with a live Test button.
+    expect(SECTION).toContain('roles.map(role => {');
+    expect(SECTION).toContain('const builtIns = builtInsFor(role);');
+    expect(SECTION).toContain('onClick={() => runTest(role)}');
+  });
+
+  it('an inheriting seat names the seat it follows in its Default option ("follows Computer-use vision")', () => {
+    expect(SECTION).toContain('const followsPersona = role.inheritsFrom ? roles.find(r => r.key === role.inheritsFrom)?.persona : undefined;');
+    expect(SECTION).toContain("{followsPersona ? ` (follows ${followsPersona})` : ''}");
+  });
+
+  it('the api type carries inheritsFrom so the row can name the parent seat', () => {
+    expect(API).toContain('inheritsFrom?: string;');
   });
 });

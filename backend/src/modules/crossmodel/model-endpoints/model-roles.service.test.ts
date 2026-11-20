@@ -197,6 +197,7 @@ describe('role definitions (drift guard)', () => {
       pdf_ocr: 'glm-5.3-flash',           // pdf-extract.ts PDF_OCR_DEFAULT_MODEL (was Gemini)
       browser_agent: 'glm-5.3',           // browser-agent/glm-client.ts BROWSER_AGENT_DEFAULT_MODEL
       computer_vision: 'deepseek-flash',  // computer-agent/vision-client.ts COMPUTER_VISION_DEFAULT_MODEL (was gpt-5.6-luna)
+      grounding: '',                      // AGT-6: NO hardcoded id — inheritsFrom 'computer_vision' (vision-client.ts groundingSeatRole)
       kids: 'qwen3.6-flash',              // qwen-kid.integration.ts KID_MODEL
       asr: '',                            // speech.ts built-in STT chain (STT_BASE_URL → DashScope qwen3-asr-flash)
       tts: '',                            // speech.ts built-in DashScope qwen3-tts-flash (was OpenAI tts-1)
@@ -246,8 +247,8 @@ describe('project_supervisor seat (inherits from supervisor)', () => {
     expect(def).toMatchObject({ persona: 'Project Supervisor', defaultModel: '', inheritsFrom: 'supervisor' });
     expect(def.description).toMatch(/fan out workers/i);
     expect(def.description).toMatch(/58% zero-tool/);
-    // Three seats inherit (chat_quick → coding_helper, dynamic roster 2026-10-03; project_supervisor → supervisor; coding_reviewer → double_checker, roadmap item 4), and no parent itself inherits (one hop).
-    expect(MODEL_ROLES.filter(r => r.inheritsFrom).map(r => r.key)).toEqual(['chat_quick', 'project_supervisor', 'coding_reviewer']);
+    // Four seats inherit (chat_quick → coding_helper, dynamic roster 2026-10-03; project_supervisor → supervisor; coding_reviewer → double_checker, roadmap item 4; grounding → computer_vision, AGT-6), and no parent itself inherits (one hop).
+    expect(MODEL_ROLES.filter(r => r.inheritsFrom).map(r => r.key)).toEqual(['chat_quick', 'project_supervisor', 'coding_reviewer', 'grounding']);
     expect(MODEL_ROLES.find(r => r.key === 'double_checker')!.inheritsFrom).toBeUndefined();
     expect(MODEL_ROLES.find(r => r.key === 'supervisor')!.inheritsFrom).toBeUndefined();
     expect(NON_CHAT_ROLES.has('project_supervisor')).toBe(false);
@@ -476,8 +477,8 @@ describe('seat vocabulary (owner 2026-09-15)', () => {
       'chat_quick',
       'supervisor', 'project_supervisor', 'double_checker', 'triple_checker',
       'coding_default', 'coding_helper', 'coding_reviewer', 'coding_architect', 'coding_explorer', 'utility', 'embeddings', 'rerank',
-      // 2026-09-22 capability seats + speech seats
-      'vision_describe', 'pdf_ocr', 'browser_agent', 'computer_vision', 'kids', 'asr', 'tts',
+      // 2026-09-22 capability seats + speech seats (AGT-6: grounding listed right after computer_vision, the seat it follows)
+      'vision_describe', 'pdf_ocr', 'browser_agent', 'computer_vision', 'grounding', 'kids', 'asr', 'tts',
       // 2026-09-24 decision seat (platform/decision-gate.ts)
       'decision',
       // 2026-09-24 image generator seat (image-generate.ts)

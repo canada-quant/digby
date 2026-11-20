@@ -12,6 +12,8 @@
  * native screen points itself. The loop never does scaling math.
  */
 
+import type { ResolvedElement } from './elements';
+
 /** The action vocabulary the vision model is given as tools.
  *
  *  W3 (2026-09-25, Windows 0.9.0): two Windows-only members join the union —
@@ -29,6 +31,12 @@ export type ComputerActionName =
   | 'open'
   | 'uia_tree'
   | 'uia_invoke'
+  // AGT-6: act on a LABELLED element by its short id (elements.ts) — offered
+  // only while the current screen has a labelled element list (macOS AX
+  // elements on the frame, or the last Windows uia_tree read).
+  | 'click_element'
+  | 'press'
+  | 'set_value'
   | 'wait'
   | 'ask_user'
   | 'done';
@@ -68,6 +76,17 @@ export interface ComputerAction {
   message?: string;
   /** the model's short rationale for this step (surfaced for transparency) */
   reasoning?: string;
+  /** AGT-6 click_element / press / set_value — the element's short id from
+   *  the latest labelled list (the model may send a number). */
+  element_id?: string;
+  /** AGT-6 press — which action (AXPress / show_menu / toggle / expand …). */
+  element_action?: string;
+  /** AGT-6 — a description of the target for the GROUNDING seat to resolve
+   *  when the model passes no id (separate from `target`, which is open's). */
+  element_target?: string;
+  /** AGT-6 — the RESOLVED element the driver acts on. Set by the loop from
+   *  the labelled element set (planElementAction), never from model input. */
+  element?: ResolvedElement;
 }
 
 export interface ComputerObservation {
@@ -83,6 +102,29 @@ export interface ComputerObservation {
   /** uia_tree — how many nodes the linearized tree carried (bounded by
    *  max_nodes). Present only on uia_tree observations. */
   node_count?: number;
+  /** uia_tree — the structured UiaNode tree (AGT-6 flattens it into the
+   *  labelled element list; the model still reads `text`). */
+  tree?: unknown;
+  /** AGT-6 (Mac agent with the digby-ax helper): the frontmost app's
+   *  accessibility elements captured WITH this screenshot, frames in global
+   *  points and boxes in this image's pixels. Raw device data — the loop
+   *  re-validates it (elements.ts normalizeAxElements). Absent = screenshot
+   *  only (older agent, helper missing, permission missing). */
+  elements?: unknown;
+  elementSource?: 'ax';
+  /** AGT-6: why there are (or are not) elements on this frame — e.g.
+   *  "accessibility tree: 84 elements from Safari" or "accessibility elements
+   *  unavailable: … — screenshots only". */
+  axStatus?: string;
+  axApp?: string;
+  /** AGT-6: what an element action actually did when it was not the plain
+   *  element-native path (e.g. "clicked element [12] at its centre instead"),
+   *  or the agent's own note. Forwarded to the model in the action result. */
+  actionNote?: string;
+  /** AGT-6 (future agents): the captured region's origin in screen units,
+   *  so UIA rects can be projected onto the frame. */
+  screenOriginX?: number;
+  screenOriginY?: number;
   imageWidth?: number;
   imageHeight?: number;
   screenWidth?: number;
@@ -469,4 +511,7 @@ export interface ComputerHarnessCounters {
   visionCalls?: number;
   /** Vision calls whose request carried at least one image part. */
   visionCallsWithImage?: number;
+  /** AGT-6: grounding calls made this session (click_element / press /
+   *  set_value with a target description). Absent when none. */
+  groundingCalls?: number;
 }

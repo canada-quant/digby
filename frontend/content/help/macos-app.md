@@ -78,7 +78,7 @@ permissions** (System Settings → Privacy & Security):
 
 | Permission | Pane | What it unlocks |
 |---|---|---|
-| **Accessibility** | Privacy & Security → Accessibility | Computer control — moving the mouse and typing (the `computer_*` commands, CGEvent input) |
+| **Accessibility** | Privacy & Security → Accessibility | Computer control — moving the mouse and typing (the `computer_*` commands, CGEvent input), and reading the frontmost app's accessibility tree so Digby can act on labelled UI elements (AGT-6, `digby-ax`) |
 | **Screen Recording** | Privacy & Security → Screen Recording | Screenshots and screen visibility (computer use, image grounding) |
 | **Full Disk Access** | Privacy & Security → Full Disk Access | Reading your Messages (`~/Library/Messages/chat.db`) |
 
@@ -88,6 +88,19 @@ permissions** (System Settings → Privacy & Security):
 so a grant survives an update. To add it: open the pane, click **+**, and select
 the revealed `DigbyHelper` (the card's **Reveal DigbyHelper in Finder** button
 highlights the exact file), then toggle its switch ON.
+
+**The accessibility helper `digby-ax` (AGT-6).** `build-app.sh` compiles
+`Sources/DigbyAX/main.swift` into `Contents/Resources/imessage-agent/bin/digby-ax`
+and signs it with the hardened runtime. With every computer-use screenshot,
+the agent runs it to read the frontmost app's accessibility tree as a
+bounded element list. Limits: depth 30, 300 elements, 1.5 s. The element
+list lets the model click, press or fill an element by id. The helper is a
+child of DigbyHelper, so it uses **DigbyHelper's existing Accessibility grant**
+and adds no new entry to the pane. It never reads a secure (password) field's
+value. Without the helper or the grant, computer use falls back to
+screenshots only and says so. `DIGBY_AX_ELEMENTS=off` turns it off. See
+`docs/IMESSAGE_AGENT.md` → *Computer use: accessibility elements, labelled
+marks and the Grounding seat* for limits, privacy and the Grounding model seat.
 
 **Post-update relaunch self-heal (agent v0.6.0+).** When the .app bundle is swapped
 under a *running* helper — an update while the Mac agent was live — the old process
