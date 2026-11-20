@@ -469,6 +469,10 @@ services:
       # hosts / plain http by default (SSRF fence). A LAN-only instance may allow them.
       - USER_MCP_ALLOW_PRIVATE_HOSTS=${USER_MCP_ALLOW_PRIVATE_HOSTS:-}
       - USER_MCP_ALLOW_HTTP=${USER_MCP_ALLOW_HTTP:-}
+      # Air-gap mode (AGT-7, docs/CONNECTORS.md): DIGBY_AIRGAP=1 tells Digby this box has
+      # no internet — connector templates that call a vendor cloud or download a package
+      # at runtime (npx) are hidden and refused; the automation bridge keeps working.
+      - DIGBY_AIRGAP=${DIGBY_AIRGAP:-}
       # Instance plugins (docs/PLUGINS.md): unset = off. Set /app/plugins to read
       # ./plugins (mounted read-only below); each plugin is enabled in Admin → Settings → Plugins.
       - DIGBY_PLUGINS_DIR=${DIGBY_PLUGINS_DIR:-}
@@ -832,6 +836,10 @@ services:
       # hosts / plain http by default (SSRF fence). A LAN-only instance may allow them.
       - USER_MCP_ALLOW_PRIVATE_HOSTS=${USER_MCP_ALLOW_PRIVATE_HOSTS:-}
       - USER_MCP_ALLOW_HTTP=${USER_MCP_ALLOW_HTTP:-}
+      # Air-gap mode (AGT-7, docs/CONNECTORS.md): DIGBY_AIRGAP=1 tells Digby this box has
+      # no internet — connector templates that call a vendor cloud or download a package
+      # at runtime (npx) are hidden and refused; the automation bridge keeps working.
+      - DIGBY_AIRGAP=${DIGBY_AIRGAP:-}
       # Instance plugins (docs/PLUGINS.md): unset = off. Set /app/plugins to read
       # ./plugins (mounted read-only below); each plugin is enabled in Admin → Settings → Plugins.
       - DIGBY_PLUGINS_DIR=${DIGBY_PLUGINS_DIR:-}

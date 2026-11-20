@@ -119,6 +119,21 @@ const ALLOWLIST = [
     category: 'Platform & Integrations',
     description: 'Connect Outlook mail and calendar, Teams, OneDrive and SharePoint: the Entra ID app registration, redirect URI, least-privilege scopes per feature, admin consent, per-feature toggles, approval rules and the sovereign-profile note.',
   },
+  // Roadmap AGT-7: the connector catalogue (built-ins, one-click MCP servers,
+  // air-gap mode, the local demand log, computer control for apps with no
+  // connector) and the self-hosted automation bridge. docs/SELF_HOST.md links both.
+  {
+    source: 'docs/CONNECTORS.md',
+    slug: 'connectors',
+    category: 'Platform & Integrations',
+    description: 'Everything Digby connects to: the searchable catalogue and its statuses, the vetted one-click MCP servers, local servers, air-gap mode, requesting a connector, and computer control for apps without one.',
+  },
+  {
+    source: 'docs/AUTOMATION_BRIDGE.md',
+    slug: 'automation-bridge',
+    category: 'Platform & Integrations',
+    description: 'Bridge Digby to the n8n or Node-RED you already run: each flow becomes a tool, arguments are validated, read-only is declared, and every call follows your approval rules.',
+  },
   {
     source: 'docs/INBOUND_CHANNELS.md',
     slug: 'inbound-channels',

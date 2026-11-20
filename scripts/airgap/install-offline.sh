@@ -78,10 +78,14 @@ for(const k of ["JWT_SECRET","JWT_REFRESH_SECRET"]){
   const re=new RegExp("^"+k+"=.*$","m");
   s=re.test(s)?s.replace(re,k+"="+v):s+`\n${k}=${v}\n`;
 }
+// AGT-7: this bundle runs with no internet — air-gap mode hides and refuses
+// connector templates that need egress (docs/CONNECTORS.md).
+if(!/^DIGBY_AIRGAP=/m.test(s)) s+="\nDIGBY_AIRGAP=1\n";
 fs.writeFileSync(p,s);
 ' "$DIR/.env"
   chmod 600 "$DIR/.env"
   say "generated JWT_SECRET and JWT_REFRESH_SECRET locally; chmod 600"
+  say "DIGBY_AIRGAP=1 — connector templates that need internet egress are off"
 
   # First admin. Leaving it empty is SAFE: NOBODY is auto-promoted (fail-closed
   # default, 2026-11-11) — the first registered user does NOT become admin, so a

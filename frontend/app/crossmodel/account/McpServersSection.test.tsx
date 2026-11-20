@@ -77,6 +77,20 @@ describe('McpServerCard', () => {
     expect(out).toContain('can no longer be read');
   });
 
+  it('AGT-7: a bridge shows its badge, its base URL and declared read-only flows; a local server shows its command line', () => {
+    const bridge = server({
+      kind: 'bridge', url: 'https://n8n.example.com/mcp/digby', bridge: { provider: 'n8n', baseUrl: 'https://n8n.example.com/', path: 'digby', prefix: null },
+      tools: [{ name: 'get_open', exposedName: 'mcp_n8n_get_open', description: '[read-only] open invoices', readOnly: true, readOnlySource: 'declared', destructive: false, enabled: true }],
+    });
+    const out = html(createElement(McpServerCard, { server: bridge, expanded: true, now: NOW }));
+    expect(out).toContain('data-mcp-kind="bridge"');
+    expect(out).toContain('https://n8n.example.com/');
+    expect(out).toMatch(/mcp_n8n_get_open<\/code><span[^>]*>read-only \(declared\)/);
+    const local = html(createElement(McpServerCard, { server: server({ kind: 'local', url: '', command: 'npx', args: ['-y', 'pkg@1.0.0'] }), now: NOW }));
+    expect(local).toContain('data-mcp-kind="local"');
+    expect(local).toContain('npx -y pkg@1.0.0');
+  });
+
   it('renders the latest probe result', () => {
     const out = html(createElement(McpServerCard, { server: server(), now: NOW, probe: { ok: false, latencyMs: 3, transport: null, serverName: null, serverVersion: null, protocolVersion: null, toolCount: 0, tools: [], truncated: false, error: 'the server did not answer in time', errorClass: 'timeout' } }));
     expect(out).toContain('data-mcp-probe="fail"');

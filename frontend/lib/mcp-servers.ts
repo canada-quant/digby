@@ -52,7 +52,8 @@ export function templateAuthLabel(t: McpServerTemplate): string {
   switch (t.auth.kind) {
     case 'none': return 'No sign-in';
     case 'optional_bearer': return 'Token optional';
-    case 'bearer': return 'Token';
+    case 'bearer':
+    case 'env': return 'Token';
     case 'header': return t.auth.tokenLabel?.toLowerCase().includes('optional') ? 'Key optional' : 'API key';
     case 'oauth': return 'OAuth — coming soon';
   }

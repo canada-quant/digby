@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T05:15:19.283Z",
+  "generatedAt": "2026-11-20T05:27:59.124Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1123,6 +1123,101 @@
           "depth": 2,
           "text": "Limits in this version",
           "id": "limits-in-this-version"
+        }
+      ]
+    },
+    {
+      "slug": "connectors",
+      "title": "Connectors: what Digby can connect to",
+      "description": "Everything Digby connects to: the searchable catalogue and its statuses, the vetted one-click MCP servers, local servers, air-gap mode, requesting a connector, and computer control for apps without one.",
+      "category": "Platform & Integrations",
+      "source": "docs/CONNECTORS.md",
+      "filename": "connectors.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Finding a connector",
+          "id": "finding-a-connector"
+        },
+        {
+          "depth": 3,
+          "text": "Request a connector",
+          "id": "request-a-connector"
+        },
+        {
+          "depth": 2,
+          "text": "One-click MCP servers",
+          "id": "one-click-mcp-servers"
+        },
+        {
+          "depth": 3,
+          "text": "Local servers",
+          "id": "local-servers"
+        },
+        {
+          "depth": 3,
+          "text": "Proposed (not added)",
+          "id": "proposed-not-added"
+        },
+        {
+          "depth": 2,
+          "text": "Air-gap mode",
+          "id": "air-gap-mode"
+        },
+        {
+          "depth": 2,
+          "text": "Apps without a connector: computer control",
+          "id": "apps-without-a-connector-computer-control"
+        },
+        {
+          "depth": 2,
+          "text": "For developers",
+          "id": "for-developers"
+        }
+      ]
+    },
+    {
+      "slug": "automation-bridge",
+      "title": "Automation bridge: your own n8n or Node-RED as Digby tools",
+      "description": "Bridge Digby to the n8n or Node-RED you already run: each flow becomes a tool, arguments are validated, read-only is declared, and every call follows your approval rules.",
+      "category": "Platform & Integrations",
+      "source": "docs/AUTOMATION_BRIDGE.md",
+      "filename": "automation-bridge.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Set it up",
+          "id": "set-it-up"
+        },
+        {
+          "depth": 3,
+          "text": "n8n",
+          "id": "n8n"
+        },
+        {
+          "depth": 3,
+          "text": "Node-RED",
+          "id": "node-red"
+        },
+        {
+          "depth": 2,
+          "text": "Read-only flows",
+          "id": "read-only-flows"
+        },
+        {
+          "depth": 2,
+          "text": "Network rules",
+          "id": "network-rules"
+        },
+        {
+          "depth": 2,
+          "text": "Health",
+          "id": "health"
+        },
+        {
+          "depth": 2,
+          "text": "For developers",
+          "id": "for-developers"
         }
       ]
     },

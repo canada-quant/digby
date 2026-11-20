@@ -26,6 +26,17 @@ const serverFields = {
   // pathological paste.
   command: z.string().max(512).optional(),
   args: z.array(z.string().max(512)).max(16).optional(),
+  // AGT-7: a local server's NON-secret environment (its secret travels in
+  // authValue, stored encrypted), a local template's placeholder values, and
+  // the automation bridge (provider + base URL + n8n MCP path / Node-RED prefix).
+  env: z.record(z.string().max(64), z.string().max(2048)).optional(),
+  placeholders: z.record(z.string().max(40), z.string().max(512)).optional(),
+  bridge: z.object({
+    provider: z.enum(['n8n', 'node_red', 'activepieces']),
+    baseUrl: z.string().max(2048),
+    path: z.string().max(512).nullable().optional(),
+    prefix: z.string().max(120).nullable().optional(),
+  }).strict().optional(),
 };
 
 export const createUserMcpServerSchema = z.object({
@@ -43,6 +54,13 @@ export const updateUserMcpServerSchema = z.object({
     machineWrites: serverFields.machineWrites,
     command: serverFields.command,
     args: serverFields.args,
+    env: serverFields.env,
+    placeholders: serverFields.placeholders,
+    bridge: z.object({
+      baseUrl: z.string().max(2048).optional(),
+      path: z.string().max(512).nullable().optional(),
+      prefix: z.string().max(120).nullable().optional(),
+    }).strict().optional(),
     disabledTools: z.array(z.string().max(200)).max(500).optional(),
   }).strict(),
   params: z.object({ id: uuidString() }),
@@ -50,12 +68,16 @@ export const updateUserMcpServerSchema = z.object({
 
 export const testDraftUserMcpServerSchema = z.object({
   body: z.object({
-    url: serverFields.url,
+    url: serverFields.url.optional(),
     transport: serverFields.transport,
     authHeader: serverFields.authHeader,
     authValue: serverFields.authValue,
     command: serverFields.command,
     args: serverFields.args,
+    templateId: serverFields.templateId,
+    env: serverFields.env,
+    placeholders: serverFields.placeholders,
+    bridge: serverFields.bridge,
   }).strict(),
 });
 

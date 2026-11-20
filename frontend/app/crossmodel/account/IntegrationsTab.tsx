@@ -74,6 +74,7 @@ import { LoadErrorState } from '@/components/ui/load-error-state';
 import PlaidLinkButton from './PlaidLinkButton';
 import IMessageCard from './IMessageCard';
 import McpServersSection from './McpServersSection';
+import ConnectorCatalogSection from './ConnectorCatalogSection';
 import MicrosoftCard from './MicrosoftCard';
 import InboundChannelsSection from './InboundChannelsSection';
 
@@ -1261,10 +1262,15 @@ export function IntegrationsTab() {
       {/* Self-host setup hardening (2026-10-20): which integrations this instance has set up. */}
       {setup?.instance.selfHosted && <InstanceBanner setup={setup} />}
 
+      {/* ── AGT-7 connector catalogue: search every connector (built-ins, one-click MCP
+          servers, automation bridges, apps without one), request one, and set the
+          computer-control fallback. Built-in cards below carry data-connector-section. ── */}
+      <ConnectorCatalogSection />
+
       {/* ── Your Mac — the desktop app + the paired Mac agent (iMessage, browser,
           computer use). Leads the list: it is a device the user owns, not a
           SaaS account (settings audit 2026-09-21). ── */}
-      <div className="space-y-3" data-your-mac>
+      <div className="space-y-3" data-your-mac data-connector-section="mac">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Laptop className="size-5 text-brand-accent" />
@@ -1299,7 +1305,7 @@ export function IntegrationsTab() {
 
       {/* ── Google Workspace section ── */}
       <Separator />
-      <div className="space-y-3">
+      <div className="space-y-3" data-connector-section="google">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <GoogleIcon className="size-5" />
@@ -1378,6 +1384,7 @@ export function IntegrationsTab() {
 
       {/* ── Microsoft 365 section (AGT-3): Outlook mail + calendar, Teams, OneDrive, SharePoint.
           Owns its own status fetch, toggles and ?microsoft= redirect toasts (MicrosoftCard.tsx). ── */}
+      <div data-connector-section="microsoft" aria-hidden="true" style={{ marginTop: 0 }} />
       <MicrosoftCard
         selfHosted={!!setup?.instance.selfHosted}
         notice={gate('microsoft') && <NotSetUpNotice feature={gate('microsoft')!} label="Microsoft 365" admin={!!setup?.viewer.admin} />}
@@ -1385,7 +1392,7 @@ export function IntegrationsTab() {
 
       {/* ── GitHub section (multi-account: any number of OAuth + PAT connections) ── */}
       <Separator />
-      <div className="space-y-3">
+      <div className="space-y-3" data-connector-section="github">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <GitHubIcon className="size-5" />
@@ -1524,7 +1531,7 @@ export function IntegrationsTab() {
 
       {/* ── Slack section ── */}
       <Separator />
-      <div className="space-y-3">
+      <div className="space-y-3" data-connector-section="slack">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <SlackIcon className="size-5" />
@@ -1590,7 +1597,7 @@ export function IntegrationsTab() {
 
       {/* ── Asana section ── */}
       <Separator />
-      <div className="space-y-3">
+      <div className="space-y-3" data-connector-section="asana">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <AsanaIcon className="size-5" />
@@ -1645,7 +1652,7 @@ export function IntegrationsTab() {
 
       {/* ── Xero Accounting section ── */}
       <Separator />
-      <div className="space-y-3">
+      <div className="space-y-3" data-connector-section="xero">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <XeroIcon className="size-5" />
@@ -1711,7 +1718,7 @@ export function IntegrationsTab() {
 
       {/* ── Plaid Banking section ── */}
       <Separator />
-      <div className="space-y-3">
+      <div className="space-y-3" data-connector-section="plaid">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <svg viewBox="0 0 24 24" className="size-5" fill="none">
@@ -1791,7 +1798,7 @@ export function IntegrationsTab() {
 
       {/* ── Telegram section (single shared Digby bot + deep-link connect) ── */}
       <Separator />
-      <div className="space-y-3">
+      <div className="space-y-3" data-connector-section="telegram">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <TelegramIcon className="size-5" />
@@ -1881,7 +1888,7 @@ export function IntegrationsTab() {
 
       {/* ── X.com (Twitter) section ── */}
       <Separator />
-      <div className="space-y-3">
+      <div className="space-y-3" data-connector-section="x">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <XIcon className="size-5" />

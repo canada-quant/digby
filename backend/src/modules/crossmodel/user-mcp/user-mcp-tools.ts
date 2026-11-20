@@ -51,8 +51,10 @@ export interface CachedMcpTool {
    * — when the server sent NO readOnlyHint at all (many do not annotate; the
    * live DeepWiki server for one) — a strict read-verb NAME (get_/list_/
    * search_/read_/ask_ … with no write word anywhere in the name).
+   * 'declared' (AGT-7): an automation-bridge flow tagged [read-only] in its
+   * description — bridges never infer read-only from a name.
    */
-  readOnlySource?: 'annotation' | 'name';
+  readOnlySource?: 'annotation' | 'name' | 'declared';
   /** annotations.destructiveHint === true (shown in the UI; the doctrine names it). */
   destructive: boolean;
 }

@@ -224,6 +224,11 @@ word.
 - Notes: the Notes page (list, editor, history, attach to a chat), the
   composer's "attach a note" picker, the attached-notes chips and the card for
   one of Digby's note edits.
+- Integrations: the connector catalogue (search, categories, statuses,
+  "Request a connector", the computer-control setting, the admin's "Most
+  requested" list), the automation-bridge dialog and the local-server fields
+  of the MCP-server dialog (namespace `connectors`). The rest of the
+  Integrations tab is still English.
 - Shared building blocks: dialog close, password show and hide, the load-error
   state, the back button, and the shared-chat page title.
 - Relative and absolute dates, message times and numbers on those screens.
