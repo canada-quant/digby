@@ -1813,6 +1813,9 @@ model NamedAgent {
   homeChat CrossModelChat?    @relation("NamedAgentHomeChat", fields: [homeChatId], references: [id], onDelete: SetNull)
   chats    CrossModelChat[]   @relation("NamedAgentChats")
   memories NamedAgentMemory[]
+  /// SUP-4: the meetings it joined and its meeting settings (own tables, linked by agent id).
+  meetings        Meeting[]
+  meetingSettings NamedAgentMeetingSettings?
 
   @@index([ownerId, archivedAt])
   @@map("named_agents")
@@ -1845,6 +1848,121 @@ model NamedAgentMemory {
   @@unique([agentId, key])
   @@index([ownerId])
   @@map("named_agent_memories")
+}
+
+/// SUP-4 — a meeting a named agent was sent to (now, or by its calendar
+/// opt-in). The agent joins as a guest through the hosted browser service
+/// (browser-service meeting sessions), scrapes the platform's live captions
+/// and its text chat, and the transcript streams into a meeting CHAT owned by
+/// the agent (`chatId`, a crossmodel_chats row carrying namedAgentId) so the
+/// SUP-2 runtime, memory, rules and activity feed apply. `url` is stored but
+/// never logged: logs and the API's list view carry `urlRedacted` (tokens and
+/// passcodes stripped). Owner-scoped (ownerId) on every read; cascades with
+/// its agent.
+model Meeting {
+  id                  String    @id @default(uuid())
+  ownerId             String
+  agentId             String
+  /// The meeting chat (soft ref): crossmodel_chats.namedAgentId = agentId.
+  chatId              String?
+  /// meet | zoom | teams
+  platform            String
+  url                 String    @db.Text
+  urlRedacted         String
+  title               String    @default("")
+  /// manual | calendar
+  source              String    @default("manual")
+  /// Calendar auto-join idempotency key: `<provider>:<eventId>:<startIso>`.
+  calendarEventKey    String?
+  scheduledStart      DateTime?
+  /// scheduled | joining | lobby | joined | leaving | ended | failed
+  state               String    @default("joining")
+  /// ended | removed | alone | leave_command | owner_left | lobby_timeout | denied | sign_in_required | max_duration | error
+  endReason           String?
+  error               String?
+  /// [{ name, firstSeenAt }]
+  participants        Json?
+  /// [{ text, owner, at }]
+  actionItems         Json?
+  /// [{ text, at }]
+  decisions           Json?
+  /// Short notes per extracted segment (the final summary composes from them).
+  segmentNotes        Json?
+  summary             String?   @db.Text
+  summaryPostedAt     DateTime?
+  transcriptLineCount Int       @default(0)
+  /// The transcript line the incremental action-item pass last covered.
+  extractedThrough    Int       @default(0)
+  /// The transcript line the last meeting-chat checkpoint covered.
+  checkpointThrough   Int       @default(0)
+  /// The browser-service event cursor (events are polled after this seq).
+  eventCursor         Int       @default(0)
+  answersCount        Int       @default(0)
+  captionsSource      String    @default("captions")
+  pumpOwner           String?
+  pumpLeaseUntil      DateTime?
+  joinedAt            DateTime?
+  endedAt             DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  agent NamedAgent              @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  lines MeetingTranscriptLine[]
+
+  @@unique([agentId, calendarEventKey])
+  @@index([ownerId, createdAt])
+  @@index([agentId, createdAt])
+  @@index([state])
+  @@map("meetings")
+}
+
+/// SUP-4 — one transcript line: who said (or typed) what, and when. `source`
+/// is captions (the platform's own live captions), chat (the meeting's text
+/// chat) or audio (the optional speech-to-text fallback). Retention:
+/// MEETINGS_TRANSCRIPT_RETENTION_DAYS (the meeting row and its summary stay).
+model MeetingTranscriptLine {
+  id        String   @id @default(uuid())
+  meetingId String
+  seq       Int
+  speaker   String
+  text      String   @db.Text
+  /// captions | chat | audio
+  source    String   @default("captions")
+  spokenAt  DateTime
+  createdAt DateTime @default(now())
+
+  meeting Meeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+
+  @@unique([meetingId, seq])
+  @@index([meetingId, spokenAt])
+  @@map("meeting_transcript_lines")
+}
+
+/// SUP-4 — an agent's meeting settings (its own table, linked by agent id —
+/// never named_agents.channelBindings). Auto-join is OFF until the owner opts
+/// in; the meeting-safe tool set keeps personal connectors and the owner's
+/// general memory out of meeting turns unless switched on here.
+model NamedAgentMeetingSettings {
+  agentId              String   @id
+  ownerId              String
+  autoJoin             Boolean  @default(false)
+  leadMinutes          Int      @default(1)
+  onlyIfOrganizer      Boolean  @default(false)
+  onlyWithExternal     Boolean  @default(false)
+  keyword              String   @default("")
+  answerQuestions      Boolean  @default(true)
+  postSummaryInMeeting Boolean  @default(false)
+  emailSummary         Boolean  @default(false)
+  allowConnectors      Boolean  @default(false)
+  allowOwnerMemory     Boolean  @default(false)
+  audioFallback        Boolean  @default(false)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  agent NamedAgent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId])
+  @@map("named_agent_meeting_settings")
 }
 
 /// Per-user preferences — model set selection (Frontier vs Open Source), etc.

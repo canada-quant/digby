@@ -208,6 +208,12 @@ const LIFECYCLE_TITLE: Record<string, string> = {
   'agent.channel_unbound': 'Removed from a channel',
   'agent.channel_binding_changed': 'Channel settings changed',
   'agent.memory_channel_shareable': 'Channel memory sharing changed',
+  // SUP-4 meetings
+  'agent.meeting_started': 'Sent to a meeting',
+  'agent.meeting_joined': 'Joined a meeting',
+  'agent.meeting_left': 'Left a meeting',
+  'agent.meeting_leave_requested': 'Asked to leave a meeting',
+  'agent.meeting_settings': 'Meeting settings changed',
 };
 
 /** SUP-3: what happened in a channel (activities rows, ids and labels only — never message text). */
@@ -324,6 +330,8 @@ export async function buildActivityPage(
     const agent = agentOf(m.chatId);
     if (!agent) continue;
     const meta = (m.metadata && typeof m.metadata === 'object' ? m.metadata : {}) as Record<string, any>;
+    // SUP-4: a meeting's transcript checkpoints are a record, not a run's output.
+    if (meta.kind === 'meeting_transcript') continue;
     const base = { id: `msg:${m.id}`, at: new Date(m.createdAt).toISOString(), agent, chatId: m.chatId as string };
     if (m.role === 'user') {
       const origin = (['user', 'schedule', 'hook', 'agent', 'webhook'].includes(meta.origin) ? meta.origin : 'user') as ActivityItem['origin'];

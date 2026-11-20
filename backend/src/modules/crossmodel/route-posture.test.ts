@@ -210,6 +210,14 @@ jest.mock('./named-agents/named-agents.controller', () => {
   };
 });
 
+// Meetings (SUP-4): same shape — the real router, zod schemas and rejectChild
+// run; the handlers answer 200 (the service, owner-only tenancy, the start /
+// leave lifecycle and the settings are covered by meetings/meetings.routes.test.ts).
+jest.mock('./meetings/meetings.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return { __esModule: true, meta: ok, admin: ok, list: ok, start: ok, upcoming: ok, getSettings: ok, putSettings: ok, get: ok, leave: ok };
+});
+
 // Push registration (M1): the REAL routes + middleware run (that's the
 // posture under test) but the DB-touching service layer is stubbed — same
 // pattern as every controller mock above.
@@ -293,6 +301,7 @@ import userSkillRoutes from './skills/user-skills.routes';
 import actionRuleRoutes from './action-rules/action-rules.routes';
 import assistantRoutes from './assistants/assistants.routes';
 import namedAgentRoutes from './named-agents/named-agents.routes';
+import meetingRoutes from './meetings/meetings.routes';
 import { pushRoutes } from './push/push.routes';
 import { reportsRoutes } from './reports/reports.routes';
 import { visitorAdminRoutes } from './visitors/visitor.routes';
@@ -326,6 +335,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel', userSkillRoutes); // ENG-6 user skills — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', actionRuleRoutes); // SUP-1 approval rules — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', namedAgentRoutes); // SUP-2 named agents — post-guard, owner-only, per-route rejectChild (mirrors app.ts)
+  app.use('/api/crossmodel', meetingRoutes); // SUP-4 meetings — post-guard, owner-only, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', canvasRoutes);
   app.use('/api/crossmodel', codingRoutes);
   app.use('/api/crossmodel', codingRolesRoutes); // ENG-8 admin worker roles — post-guard, rejectChild, admin-gated per handler (mirrors app.ts)
@@ -611,6 +621,40 @@ describe('app-level authenticate guard — authed posture preserved', () => {
   it('named agents (SUP-2): an adult token reaches every handler', async () => {
     for (const [method, path, body] of NAMED_AGENT_ROUTES) {
       expect((await promptFetch(method, path, body, 'good-token')).status).toBe(200);
+    }
+  });
+
+  // Meetings (SUP-4): behind the single guard, adult-only on EVERY route.
+  const MEETING_ID = '123e4567-e89b-12d3-a456-426614174008';
+  const MEETING_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/meetings/meta'],
+    ['PUT', '/api/crossmodel/meetings/admin', { announceOnJoin: true }],
+    ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/meetings?limit=10`],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/meetings`, { url: 'https://meet.google.com/abc-defg-hij', title: 'Weekly sync' }],
+    ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/meetings/upcoming`],
+    ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/meeting-settings`],
+    ['PUT', `/api/crossmodel/named-agents/${AGENT_ID}/meeting-settings`, { autoJoin: true, leadMinutes: 2 }],
+    ['GET', `/api/crossmodel/meetings/${MEETING_ID}?after=0`],
+    ['POST', `/api/crossmodel/meetings/${MEETING_ID}/leave`, { postSummary: false }],
+  ];
+
+  it('meetings (SUP-4): 401 without a token on every route (guests have none)', async () => {
+    for (const [method, path, body] of MEETING_ROUTES) {
+      expect((await promptFetch(method, path, body)).status).toBe(401);
+    }
+  });
+
+  it('meetings (SUP-4): a child token is 403d on every route', async () => {
+    for (const [method, path, body] of MEETING_ROUTES) {
+      const res = await promptFetch(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('meetings (SUP-4): an adult token reaches every handler', async () => {
+    for (const [method, path, body] of MEETING_ROUTES) {
+      expect([method, path, (await promptFetch(method, path, body, 'good-token')).status]).toEqual([method, path, 200]);
     }
   });
 

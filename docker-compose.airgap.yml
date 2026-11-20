@@ -459,6 +459,12 @@ services:
       - BROWSER_SERVICE_ENABLED=${BROWSER_SERVICE_ENABLED:-}
       - BROWSER_SERVICE_SECRET=${BROWSER_SERVICE_SECRET:-}
       - BROWSER_SERVICE_URL=${BROWSER_SERVICE_URL:-http://browser-service:3100}
+      # Meetings (SUP-4, docs/MEETINGS.md): agents join Meet / Zoom / Teams through the
+      # browser service above. MEETINGS_DISABLED=1 withdraws the feature; the audio
+      # fallback is an admin opt-in; transcripts are kept 90 days by default (0 = keep).
+      - MEETINGS_DISABLED=${MEETINGS_DISABLED:-}
+      - MEETINGS_AUDIO_FALLBACK_ENABLED=${MEETINGS_AUDIO_FALLBACK_ENABLED:-}
+      - MEETINGS_TRANSCRIPT_RETENTION_DAYS=${MEETINGS_TRANSCRIPT_RETENTION_DAYS:-}
       # User-added MCP servers (Account → Integrations → MCP servers) refuse private
       # hosts / plain http by default (SSRF fence). A LAN-only instance may allow them.
       - USER_MCP_ALLOW_PRIVATE_HOSTS=${USER_MCP_ALLOW_PRIVATE_HOSTS:-}
@@ -816,6 +822,12 @@ services:
       - BROWSER_SERVICE_ENABLED=${BROWSER_SERVICE_ENABLED:-}
       - BROWSER_SERVICE_SECRET=${BROWSER_SERVICE_SECRET:-}
       - BROWSER_SERVICE_URL=${BROWSER_SERVICE_URL:-http://browser-service:3100}
+      # Meetings (SUP-4, docs/MEETINGS.md): agents join Meet / Zoom / Teams through the
+      # browser service above. MEETINGS_DISABLED=1 withdraws the feature; the audio
+      # fallback is an admin opt-in; transcripts are kept 90 days by default (0 = keep).
+      - MEETINGS_DISABLED=${MEETINGS_DISABLED:-}
+      - MEETINGS_AUDIO_FALLBACK_ENABLED=${MEETINGS_AUDIO_FALLBACK_ENABLED:-}
+      - MEETINGS_TRANSCRIPT_RETENTION_DAYS=${MEETINGS_TRANSCRIPT_RETENTION_DAYS:-}
       # User-added MCP servers (Account → Integrations → MCP servers) refuse private
       # hosts / plain http by default (SSRF fence). A LAN-only instance may allow them.
       - USER_MCP_ALLOW_PRIVATE_HOSTS=${USER_MCP_ALLOW_PRIVATE_HOSTS:-}
@@ -1179,6 +1191,8 @@ services:
       - BROWSER_SERVICE_DATA_DIR=/data/contexts
       - BROWSER_CONTEXTS_MAX=${BROWSER_CONTEXTS_MAX:-8}
       - BROWSER_CONTEXT_IDLE_MS=${BROWSER_CONTEXT_IDLE_MS:-900000}
+      # SUP-4: meetings this service may be in at once (each holds one context for its length).
+      - BROWSER_MEETINGS_MAX=${BROWSER_MEETINGS_MAX:-4}
     volumes:
       - digby_browser_contexts:/data/contexts
     healthcheck:

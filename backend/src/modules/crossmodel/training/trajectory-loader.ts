@@ -96,7 +96,7 @@ export async function* listCandidateRuns(client: LoaderClient, q: CandidateQuery
 /** A model answer row (agent engine, or a legacy pipeline answer with model cards) — not a harness-authored note. */
 export function isChatAnswerRow(metadata: unknown): boolean {
   const m = (metadata && typeof metadata === 'object' ? metadata : {}) as Record<string, any>;
-  if (m.verifier || m.kind === 'report_up_ack') return false;
+  if (m.verifier || m.kind === 'report_up_ack' || isMeetingNote(m)) return false;
   return m.engine === 'agent' || (!!m.models && typeof m.models === 'object');
 }
 
@@ -193,7 +193,29 @@ async function historyBefore(client: LoaderClient, chatId: string, before: Date,
     take: turns * 2,
     select: MESSAGE_SELECT,
   });
-  return rows.reverse();
+  // SUP-4: a meeting summary / notice posted into an agent's home chat is meeting content, never history.
+  return rows.filter((r) => !isMeetingNote((r as { metadata?: unknown }).metadata)).reverse();
+}
+
+/** SUP-4: a note the meetings module wrote (transcript checkpoint, summary, notice). Pure. */
+export function isMeetingNote(metadata: unknown): boolean {
+  const k = (metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).kind : null);
+  return typeof k === 'string' && k.startsWith('meeting_');
+}
+
+/**
+ * SUP-4: is this a MEETING chat (an agent's chat for one meeting)? Its runs
+ * carry what other people in the meeting said, so they are never exported.
+ * A client without the meetings table (fixtures) has none; a failed lookup is
+ * treated as a meeting chat (fail closed).
+ */
+async function isMeetingChat(client: LoaderClient, chatId: string): Promise<boolean> {
+  if (typeof client.meeting?.count !== 'function') return false;
+  try {
+    return (await client.meeting.count({ where: { chatId } })) > 0;
+  } catch {
+    return true;
+  }
 }
 
 async function sideTables(client: LoaderClient, args: { chatId: string; runId?: string; from: Date; to: Date; assistantIds: string[] }) {
@@ -303,6 +325,7 @@ async function loadChatRun(client: LoaderClient, messageId: string, cfg: Trainin
   if (!chat) return { missing: true };
   if (chat.codingState) return { missing: true }; // a coding session's rows belong to its agent run
   if (chat.ghostMode === true || !sec6ContentAllowed({ ghost: chat.ghostMode === true, kid: false })) return { excluded: 'ghost' };
+  if (await isMeetingChat(client, chat.id)) return { excluded: 'meeting' };
   const pre = await consent.verdict(chat.userId, []);
   if (!pre.ok) return { excluded: pre.reason };
   if (await hasGhostMarker(client, chat.id)) return { excluded: 'ghost' };

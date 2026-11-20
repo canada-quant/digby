@@ -2,18 +2,18 @@
 
 /**
  * One agent (SUP-2): who it is and its status, the controls (hand off, pause /
- * resume, stop, edit, delete, open its conversation) and five tabs — its
- * activity, its schedules, its memory, its Slack / Teams channels (SUP-3)
- * and its settings. Pause, Stop and Delete
+ * resume, stop, edit, delete, open its conversation) and six tabs — its
+ * activity, its schedules, its memory, its Slack / Teams channels (SUP-3),
+ * its meetings (SUP-4) and its settings. Pause, Stop and Delete
  * each confirm first and say exactly what happens.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import {
-  Activity, Brain, CalendarClock, CircleStop, Hash, Loader2, MessageSquareText, Pause, Pencil, Play, Send, Settings2, ShieldCheck, Trash2,
+  Activity, Brain, CalendarClock, CircleStop, Hash, Loader2, MessageSquareText, Pause, Pencil, Play, Send, Settings2, ShieldCheck, Trash2, Video,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -29,15 +29,17 @@ import { LoadErrorState } from '@/components/ui/load-error-state';
 import { ScrollableTabBar, type ScrollableTab } from '@/components/ui/scrollable-tab-bar';
 import { namedAgentErrorMessage, namedAgentsApi, type NamedAgent, type NamedAgentMeta } from '@/lib/api/named-agents';
 import { chatHref, relativeFrom } from '@/lib/named-agents';
+import { useT } from '@/lib/i18n/client';
 import { ActivityFeed } from './ActivityFeed';
 import { AgentAvatar, BTN_DANGER, BTN_GHOST, BTN_PRIMARY, StatusPill } from './AgentBits';
 import { AgentChannels } from './AgentChannels';
 import { AgentForm } from './AgentForm';
+import { AgentMeetings } from './AgentMeetings';
 import { AgentMemory } from './AgentMemory';
 import { AgentSchedules } from './AgentSchedules';
 import { HandoffDialog } from './HandoffDialog';
 
-export type AgentDetailTab = 'activity' | 'schedules' | 'memory' | 'channels' | 'settings';
+export type AgentDetailTab = 'activity' | 'schedules' | 'memory' | 'channels' | 'meetings' | 'settings';
 
 type Confirm = null | 'pause' | 'stop' | 'delete';
 
@@ -67,6 +69,7 @@ const TABS: ScrollableTab<AgentDetailTab>[] = [
   { id: 'schedules', label: 'Schedules', icon: CalendarClock },
   { id: 'memory', label: 'Memory', icon: Brain },
   { id: 'channels', label: 'Channels', icon: Hash },
+  { id: 'meetings', label: 'Meetings', icon: Video }, // SUP-4
   { id: 'settings', label: 'Settings', icon: Settings2 },
 ];
 
@@ -131,6 +134,9 @@ export function AgentDetail({ agentId }: { agentId: string }) {
   const [acting, setActing] = useState<'pause' | 'resume' | 'stop' | 'delete' | null>(null);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [feedKey, setFeedKey] = useState(0);
+  // SUP-4: the Meetings tab's label comes from the i18n catalog.
+  const tMeetings = useT('meetings');
+  const tabs = useMemo(() => TABS.map((x) => (x.id === 'meetings' ? { ...x, label: tMeetings('tab') } : x)), [tMeetings]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -272,13 +278,14 @@ export function AgentDetail({ agentId }: { agentId: string }) {
       </header>
 
       <div className="mt-5 border-b border-line">
-        <ScrollableTabBar ariaLabel={`${agent.name} sections`} value={tab} onChange={setTab} tabs={TABS} />
+        <ScrollableTabBar ariaLabel={`${agent.name} sections`} value={tab} onChange={setTab} tabs={tabs} />
       </div>
       <div className="pt-4">
         {tab === 'activity' && <ActivityFeed key={feedKey} agentId={agent.id} emptyBody={`When ${agent.name} starts work — a task you hand it or a scheduled run — it shows up here.`} />}
         {tab === 'schedules' && <AgentSchedules agent={agent} onChange={(schedules) => setAgent((a) => (a ? { ...a, schedules, scheduleCount: schedules.filter((s) => s.enabled).length } : a))} />}
         {tab === 'memory' && <AgentMemory agent={agent} />}
         {tab === 'channels' && <AgentChannels agent={agent} />}
+        {tab === 'meetings' && <AgentMeetings agent={agent} />}
         {tab === 'settings' && <SettingsSummary agent={agent} meta={meta} />}
       </div>
 
