@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T06:53:01.890Z",
+  "generatedAt": "2026-11-20T07:12:26.506Z",
   "docs": [
     {
       "slug": "self-host",
@@ -2318,6 +2318,86 @@
           "depth": 2,
           "text": "API",
           "id": "api"
+        }
+      ]
+    },
+    {
+      "slug": "mobile",
+      "title": "Digby on your phone (iOS and Android)",
+      "description": "Digby on iOS and Android: your agents, the inbox with approvals behind Face ID or a passcode, per-agent notifications with quiet hours and previews off by default, home-screen widgets, Shortcuts and Siri, and pointing the app at a self-hosted Digby.",
+      "category": "Using Digby",
+      "source": "docs/MOBILE.md",
+      "filename": "mobile.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Sign in",
+          "id": "sign-in"
+        },
+        {
+          "depth": 3,
+          "text": "Use your own (self-hosted) Digby",
+          "id": "use-your-own-self-hosted-digby"
+        },
+        {
+          "depth": 2,
+          "text": "The four tabs",
+          "id": "the-four-tabs"
+        },
+        {
+          "depth": 3,
+          "text": "Agents",
+          "id": "agents"
+        },
+        {
+          "depth": 3,
+          "text": "Inbox",
+          "id": "inbox"
+        },
+        {
+          "depth": 3,
+          "text": "Chats",
+          "id": "chats"
+        },
+        {
+          "depth": 3,
+          "text": "Settings",
+          "id": "settings"
+        },
+        {
+          "depth": 2,
+          "text": "Notifications",
+          "id": "notifications"
+        },
+        {
+          "depth": 2,
+          "text": "Home-screen widgets",
+          "id": "home-screen-widgets"
+        },
+        {
+          "depth": 2,
+          "text": "Shortcuts and Siri (iPhone)",
+          "id": "shortcuts-and-siri-iphone"
+        },
+        {
+          "depth": 2,
+          "text": "Android shortcuts",
+          "id": "android-shortcuts"
+        },
+        {
+          "depth": 2,
+          "text": "Language and appearance",
+          "id": "language-and-appearance"
+        },
+        {
+          "depth": 2,
+          "text": "Privacy at a glance",
+          "id": "privacy-at-a-glance"
+        },
+        {
+          "depth": 2,
+          "text": "Troubleshooting",
+          "id": "troubleshooting"
         }
       ]
     },

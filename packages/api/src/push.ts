@@ -24,6 +24,31 @@ export interface PushTransports {
   fcm: boolean;
 }
 
+/** SUP-8: the categories a mobile push can belong to ('runs' = ordinary chats, account-wide only). */
+export type MobilePushCategory = 'findings' | 'decisions' | 'approvals' | 'handoffs' | 'runs';
+export type AgentPushCategory = Exclude<MobilePushCategory, 'runs'>;
+
+/** GET/PUT /api/crossmodel/push/mobile/prefs — the backend filters what it sends with these. */
+export interface MobilePushPrefs {
+  /** Show the agent's name and a short preview on the lock screen (default off: title + counts only). */
+  showPreviews: boolean;
+  categories: Record<MobilePushCategory, boolean>;
+  /** Per-agent overrides; an absent key follows the account-wide switch. */
+  agents: Record<string, Partial<Record<AgentPushCategory, boolean>>>;
+  /** Local whole hours [start, end), wrapping midnight; null = off. */
+  quietHours: { startHour: number; endHour: number } | null;
+  timeZone: string | null;
+}
+
+export interface MobilePushPrefsPatch {
+  showPreviews?: boolean;
+  categories?: Partial<Record<MobilePushCategory, boolean>>;
+  /** null clears that agent's overrides. */
+  agents?: Record<string, Partial<Record<AgentPushCategory, boolean>> | null>;
+  quietHours?: { startHour: number; endHour: number } | null;
+  timeZone?: string | null;
+}
+
 export function fetchPush(client: DigbyApiClient) {
   return {
     /** POST /api/crossmodel/push/register — idempotent; bumps lastSeenAt. */
@@ -46,6 +71,18 @@ export function fetchPush(client: DigbyApiClient) {
         // block sign-out.
         if (!(err instanceof ApiError)) throw err;
       });
+    },
+
+    /** GET /api/crossmodel/push/mobile/prefs — SUP-8 notification settings (defaults when never saved). */
+    async getMobilePrefs(): Promise<MobilePushPrefs> {
+      const res = await client.request<{ success: boolean; data: MobilePushPrefs }>('/api/crossmodel/push/mobile/prefs');
+      return res.data;
+    },
+
+    /** PUT /api/crossmodel/push/mobile/prefs — merge a change; returns the saved settings. */
+    async saveMobilePrefs(patch: MobilePushPrefsPatch): Promise<MobilePushPrefs> {
+      const res = await client.request<{ success: boolean; data: MobilePushPrefs }>('/api/crossmodel/push/mobile/prefs', { method: 'PUT', body: patch });
+      return res.data;
     },
 
     /** GET /api/crossmodel/push/status — which transports the server configured. */

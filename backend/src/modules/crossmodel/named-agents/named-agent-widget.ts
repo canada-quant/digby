@@ -15,8 +15,9 @@
  * not on main yet; when they land, the agents a member may SEE come in through
  * those same two functions and this summary follows without a change here.
  *
- * CACHEABLE: the handler answers `Cache-Control: private, max-age=60` and
- * Express's ETag, so a widget refresh that finds nothing new is a 304.
+ * CACHEABLE: the handler answers `Cache-Control: private, no-cache` (always
+ * revalidate: a count just changed by an approval must show) with Express's
+ * ETag, so a refresh that finds nothing new is a 304 with no body.
  */
 
 import prisma from '../../../config/database';

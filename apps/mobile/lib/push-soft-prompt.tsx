@@ -25,6 +25,8 @@ import * as SecureStore from 'expo-secure-store';
 import * as Notifications from 'expo-notifications';
 import { useAuth } from './auth-context';
 import { registerExpoPushTokenIfGranted } from './push';
+import { useT } from './i18n';
+import { useTheme } from './theme';
 
 /** SecureStore key: presence = the soft-prompt has been shown (settled). */
 const PROMPT_SETTLED_KEY = 'digby.pushPromptSettled';
@@ -76,6 +78,8 @@ async function askNotificationPermission(): Promise<boolean> {
  */
 export function PushSoftPrompt(): React.JSX.Element {
   const { user, api } = useAuth();
+  const t = useT('notifications');
+  const { colors } = useTheme();
   const [visible, setVisible] = useState(false);
   const settledRef = useRef(false);
 
@@ -130,16 +134,7 @@ export function PushSoftPrompt(): React.JSX.Element {
     // Denial is a non-blocking path: push stays off, chat fully functional.
   }, []);
 
-  const body = useMemo(
-    () => (
-      <Text style={styles.body}>
-        Runs can take a while. Turn on notifications and Digby will tell you
-        when yours finishes — even if you leave the app. You can change this
-        anytime in Settings.
-      </Text>
-    ),
-    []
-  );
+  const body = useMemo(() => <Text style={[styles.body, { color: colors.textMuted }]}>{t('softBody')}</Text>, [t, colors.textMuted]);
 
   return (
     <Modal
@@ -151,8 +146,10 @@ export function PushSoftPrompt(): React.JSX.Element {
       accessibilityViewIsModal
     >
       <View style={styles.backdrop}>
-        <View style={styles.card}>
-          <Text style={styles.title}>Stay in the loop?</Text>
+        <View style={[styles.card, { backgroundColor: colors.surface }]}>
+          <Text style={[styles.title, { color: colors.text }]} accessibilityRole="header">
+            {t('softTitle')}
+          </Text>
           {body}
           <Pressable
             style={({ pressed }) => [
@@ -161,17 +158,17 @@ export function PushSoftPrompt(): React.JSX.Element {
             ]}
             onPress={onTurnOn}
             accessibilityRole="button"
-            accessibilityLabel="Turn on notifications"
+            accessibilityLabel={t('turnOn')}
           >
-            <Text style={styles.primaryBtnText}>Turn on</Text>
+            <Text style={styles.primaryBtnText}>{t('softTurnOn')}</Text>
           </Pressable>
           <Pressable
             style={({ pressed }) => [styles.secondaryBtn, pressed && styles.secondaryBtnPressed]}
             onPress={onNotNow}
             accessibilityRole="button"
-            accessibilityLabel="Not now"
+            accessibilityLabel={t('softNotNow')}
           >
-            <Text style={styles.secondaryBtnText}>Not now</Text>
+            <Text style={[styles.secondaryBtnText, { color: colors.accent }]}>{t('softNotNow')}</Text>
           </Pressable>
         </View>
       </View>

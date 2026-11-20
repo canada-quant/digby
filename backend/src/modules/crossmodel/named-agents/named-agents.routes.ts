@@ -318,7 +318,7 @@ router.get('/named-agents/meta', rejectChild, meta);
 // GET /named-agents/activity — The activity feed across all my agents (filter by agentId; paginated by cursor)
 router.get('/named-agents/activity', rejectChild, validate(activitySchema), activity);
 
-// GET /named-agents/widget-summary — Counts only, for the mobile home-screen widgets: each agent's status, open findings, pending approvals and last activity (private, 60 s cacheable)
+// GET /named-agents/widget-summary — Counts only, for the mobile home-screen widgets: each agent's status, open findings, pending approvals and last activity (private; ETag-revalidated, so an unchanged summary is a 304)
 router.get('/named-agents/widget-summary', rejectChild, widgetSummary);
 
 // POST /named-agents — Create an agent and its home conversation (400 at the 10-agent cap; model is admin-only)

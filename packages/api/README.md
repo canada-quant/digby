@@ -37,6 +37,16 @@ the mobile apps share one typed surface with the web app.
 | `chats.get` | `GET /api/ai-chats/:id` | full transcript |
 | `chats.create` | `POST /api/ai-chats` | |
 | `chats.send` | `POST /api/ai-chats/:id/messages` | no SSE (M1) |
+| `push.register` / `unregister` / `status` | `/api/crossmodel/push/register`, `DELETE /push/:token`, `/push/status` | M1 device tokens |
+| `push.getMobilePrefs` / `saveMobilePrefs` | `GET/PUT /api/crossmodel/push/mobile/prefs` | SUP-8: per-agent categories, quiet hours, previews (server-side filter) |
+| `agents.list` / `get` | `GET /api/crossmodel/named-agents[/:id]` | SUP-2, owner-only |
+| `agents.activity` | `GET /api/crossmodel/named-agents/activity?agentId&before&limit` | cursor-paginated feed |
+| `agents.findings` / `updateFinding` | `GET/PATCH /api/crossmodel/named-agents/:id/findings[/:findingId]` | SUP-5 |
+| `agents.handoff` / `pause` / `resume` | `POST /api/crossmodel/named-agents/:id/{handoff,pause,resume}` | |
+| `agents.widgetSummary` | `GET /api/crossmodel/named-agents/widget-summary` | SUP-8: counts only, ETag-revalidated |
+| `inbox.pending` | `GET /api/crossmodel/confirmations/pending` | approvals + "needs you" |
+| `inbox.confirm` / `cancel` | `POST /api/crossmodel/confirmations/:id/{confirm,cancel}` | confirm runs the server's stored args; mobile calls it only after device auth |
+| `inbox.answerQuestion` / `dismissQuestion` | `POST /api/crossmodel/owner-questions/:id/{answer,dismiss}` | |
 
 ## Usage
 

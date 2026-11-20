@@ -12486,7 +12486,7 @@
     },
     "/api/crossmodel/named-agents/widget-summary": {
       "get": {
-        "summary": "Counts only, for the mobile home-screen widgets: each agent's status, open findings, pending approvals and last activity (private, 60 s cacheable)",
+        "summary": "Counts only, for the mobile home-screen widgets: each agent's status, open findings, pending approvals and last activity (private; ETag-revalidated, so an unchanged summary is a 304)",
         "tags": [
           "named-agents"
         ],

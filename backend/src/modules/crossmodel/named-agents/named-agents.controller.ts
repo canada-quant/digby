@@ -75,9 +75,9 @@ export const activity = handle(async (req, res) => {
   res.json({ success: true, data: await buildActivityPage(scope, { limit, before: before ?? null, busyChatIds: busy }) });
 });
 
-/** GET /named-agents/widget-summary — SUP-8: counts only, for the mobile widgets; private, 60 s cacheable (+ ETag). */
+/** GET /named-agents/widget-summary — SUP-8: counts only, for the mobile widgets; private; revalidated by ETag (an unchanged summary is a 304). */
 export const widgetSummary = handle(async (req, res) => {
-  res.set('Cache-Control', 'private, max-age=60');
+  res.set('Cache-Control', 'private, no-cache');
   res.json({ success: true, data: await buildWidgetSummary(viewerOf(req)) });
 });
 

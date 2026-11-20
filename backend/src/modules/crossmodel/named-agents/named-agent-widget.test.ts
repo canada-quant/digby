@@ -9,7 +9,7 @@
  *    last activity — never a finding title, an approval summary or a question;
  *  - OWNER-ONLY: another user's agents, findings and approvals never count; an
  *    archived agent is absent; a child account is refused (403);
- *  - CACHEABLE: `Cache-Control: private, max-age=60` and an ETag (a repeat
+ *  - CACHEABLE: `Cache-Control: private, no-cache` and an ETag (a repeat
  *    with If-None-Match is a 304);
  *  - the route is not swallowed by GET /named-agents/:id.
  */
@@ -167,7 +167,7 @@ describe('GET /named-agents/widget-summary', () => {
 
   it('is privately cacheable with an ETag (repeat → 304)', async () => {
     const first = await get(ALICE);
-    expect(first.headers.get('cache-control')).toBe('private, max-age=60');
+    expect(first.headers.get('cache-control')).toBe('private, no-cache');
     const etag = first.headers.get('etag');
     expect(etag).toBeTruthy();
     // generatedAt moves with the clock, so pin it for the repeat.
