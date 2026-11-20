@@ -5,6 +5,26 @@ Semver. **Every change to a template or `values.yaml` must bump `version` in
 pins this: the top entry must name the version in `Chart.yaml`, so a template
 edit that forgets the bump fails the suite rather than shipping silently.
 
+## v1.5.0
+
+- Added: `airgap.enabled` → `DIGBY_AIRGAP=1` (AGT-7, docs/CONNECTORS.md):
+  connector templates that call a vendor's cloud or download a package when
+  they start are hidden and refused, and work sync and phone features are off.
+  The default-deny egress policy already keeps the pods off the internet, so an
+  install that does not open egress should turn it on.
+- Added: `skillRegistry` values for the signed skill registry (ENG-20,
+  docs/SELF_HOST.md "Skill registry"): `signingKeyRef` names a Secret key
+  holding the ed25519 signing key (never a plain value; a `signingKey` value
+  fails the render). It is mounted read-only at
+  `/etc/digby/skill-registry/signing-key.pem`, and
+  `DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE` points at it, so the key never sits in
+  the release record or the pod spec. `trustedKeys` (other publishers' public
+  keys, a string or a list) → `DIGBY_SKILL_REGISTRY_TRUSTED_KEYS`; anything but
+  a string or a list fails the render.
+- Rendered on backend and worker, as in compose, and only when set. Nothing
+  changes for an install that sets none of them. Pinned by
+  `chart-parity.test.ts` (C24, C25).
+
 ## v1.4.0
 
 - Added: `telephony` values for phone calls and texts (SUP-7,

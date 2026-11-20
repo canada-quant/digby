@@ -46,18 +46,26 @@ kubectl create namespace digby
 kubectl -n digby create secret generic digby-env --from-env-file=.env
 helm install digby ./chart/digby-<version>.tgz -n digby \
   -f ./compose/values.airgap.yaml \
-  --set backend.existingEnvSecret=digby-env
+  --set backend.existingEnvSecret=digby-env \
+  --set airgap.enabled=true
 ```
 
 The chart renders nothing unless every image has a digest: `helm template` fails
 by design on a tag-only ref, because a tag cannot be resolved on your network.
 
+`airgap.enabled=true` (chart 1.5.0) sets `DIGBY_AIRGAP=1` on the backend and the
+worker, as `install-offline.sh` does in `.env` for compose: connector templates
+that need internet egress are hidden and refused (docs/CONNECTORS.md). A `.env`
+seeded by `install-offline.sh` already carries `DIGBY_AIRGAP=1`, so a Secret made
+from it works without the flag too.
+
 Schema migrations run as a `post-install` / `pre-upgrade` hook Job, so
 `helm install` returns once they have applied. Since chart 1.1.0 the chart is
 installed on a real (kind) cluster in CI (`.github/workflows/helm-kind.yml`).
 `charts/digby/ci/kind-values.yaml` is a working, if throwaway, example of a full
-values file. The chart also takes `observability:` values (docs/OBSERVABILITY.md)
-and `ldap:` values (docs/LDAP.md).
+values file. The chart also takes `observability:` values (docs/OBSERVABILITY.md),
+`ldap:` values (docs/LDAP.md) and `skillRegistry:` values (docs/SELF_HOST.md,
+"Skill registry").
 
 **Coding container mode is OFF by default on Kubernetes.** It needs a Docker API;
 the chart only offers it via the host socket (`coding.containerMode: hostSocket`),
