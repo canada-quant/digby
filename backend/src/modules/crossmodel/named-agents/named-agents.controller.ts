@@ -37,6 +37,7 @@ import {
   updateChannelBinding,
 } from '../channel-agents/channel-bindings.service';
 import { actOnFinding, getProactive, listFindings, runProactiveNow, updateProactive as saveProactive } from './proactive/proactive.service';
+import { buildWidgetSummary } from './named-agent-widget';
 
 const viewerOf = (req: AuthRequest): NamedAgentViewer => ({
   id: req.user!.id,
@@ -72,6 +73,12 @@ export const activity = handle(async (req, res) => {
   const scope = await feedScope(viewerOf(req), agentId ?? null);
   const busy = await busyChatIds([...scope.chatToAgent.keys()]);
   res.json({ success: true, data: await buildActivityPage(scope, { limit, before: before ?? null, busyChatIds: busy }) });
+});
+
+/** GET /named-agents/widget-summary — SUP-8: counts only, for the mobile widgets; private, 60 s cacheable (+ ETag). */
+export const widgetSummary = handle(async (req, res) => {
+  res.set('Cache-Control', 'private, max-age=60');
+  res.json({ success: true, data: await buildWidgetSummary(viewerOf(req)) });
 });
 
 /** POST /named-agents — 201 with the new agent. */

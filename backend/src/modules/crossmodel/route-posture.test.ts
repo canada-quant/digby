@@ -222,6 +222,8 @@ jest.mock('./named-agents/named-agents.controller', () => {
     updateMemory: ok, channels: ok, addChannel: ok, updateChannel: ok, removeChannel: ok,
     // SUP-5: proactive work + findings
     proactive: ok, updateProactive: ok, runProactive: ok, findings: ok, updateFinding: ok,
+    // SUP-8: the mobile widgets' counts-only summary
+    widgetSummary: ok,
   };
 });
 // SUP-6 team agents: the same shape (their handlers live in named-agents/team/team.controller.ts).
@@ -287,6 +289,13 @@ jest.mock('./push/push.service', () => ({
   registerPushToken: jest.fn().mockResolvedValue(undefined),
   unregisterPushToken: jest.fn().mockResolvedValue(undefined),
   pushTransportsConfigured: jest.fn(() => ({ expo: true, apns: false, fcm: false })),
+}));
+// Mobile push preferences (SUP-8): same router, real routes + middleware, stubbed storage.
+jest.mock('./push/mobile-push', () => ({
+  __esModule: true,
+  ...jest.requireActual('./push/mobile-push'),
+  loadMobilePushPrefs: jest.fn().mockResolvedValue({}),
+  saveMobilePushPrefs: jest.fn().mockResolvedValue({}),
 }));
 // Browser Web Push (AGT-1): the /push/web/* routes share the push router —
 // real routes + middleware, stubbed service layer.
@@ -679,6 +688,8 @@ describe('app-level authenticate guard — authed posture preserved', () => {
     ['PUT', `/api/crossmodel/named-agents/${AGENT_ID}/proactive`, { enabled: true, sources: { mail: true } }],
     ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/proactive/run`],
     ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/findings?status=open&limit=20`],
+    // SUP-8
+    ['GET', '/api/crossmodel/named-agents/widget-summary'],
     ['PATCH', `/api/crossmodel/named-agents/${AGENT_ID}/findings/${AGENT_MEMORY_ID}`, { status: 'done' }],
     // SUP-6 — team agents (publish, roles, per-app identity, learnings, analytics): the same posture (Digby Kids cannot publish or join).
     ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/thread`],
@@ -1287,6 +1298,42 @@ describe('mobile push registration — posture (M1, roadmap §3.2 item 2)', () =
     });
     // Reached the handler (mocked DB layer) — NOT a guard 401.
     expect(res.status).toBe(200);
+  });
+});
+
+describe('mobile push preferences — posture (SUP-8)', () => {
+  // GET/PUT /push/mobile/prefs live on the same authed push router: behind the
+  // single guard, rejectChild; the caller's own row only (push/mobile-push.test.ts).
+  it.each([['GET'], ['PUT']])('401s a no-token %s /push/mobile/prefs', async (method) => {
+    const res = await fetch(`${base}/api/crossmodel/push/mobile/prefs`, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      ...(method === 'GET' ? {} : { body: '{}' }),
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it('403s a child token (rejectChild — Digby Kids never push)', async () => {
+    const res = await fetch(`${base}/api/crossmodel/push/mobile/prefs`, { headers: { authorization: 'Bearer child-token' } });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+  });
+
+  it('routes an authenticated GET / PUT through to the handler; PUT validates the body', async () => {
+    expect((await fetch(`${base}/api/crossmodel/push/mobile/prefs`, { headers: { ...bearer } })).status).toBe(200);
+    const put = (body: unknown) => fetch(`${base}/api/crossmodel/push/mobile/prefs`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', ...bearer },
+      body: JSON.stringify(body),
+    });
+    const { saveMobilePushPrefs } = jest.requireMock('./push/mobile-push');
+    saveMobilePushPrefs.mockClear();
+    expect((await put({ showPreviews: true, quietHours: { startHour: 22, endHour: 7 }, categories: { findings: false } })).status).toBe(200);
+    expect(saveMobilePushPrefs).toHaveBeenCalledTimes(1);
+    // The zod schema refuses an out-of-range hour and an unknown category before the handler runs.
+    expect((await put({ quietHours: { startHour: 25, endHour: 7 } })).status).not.toBe(200);
+    expect((await put({ categories: { approve_from_lock_screen: true } })).status).not.toBe(200);
+    expect(saveMobilePushPrefs).toHaveBeenCalledTimes(1);
   });
 });
 

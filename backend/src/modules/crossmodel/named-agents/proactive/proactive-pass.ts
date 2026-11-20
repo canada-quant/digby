@@ -46,6 +46,7 @@ import { isMorningSlot, isQuietTime, localDayStart, safeTimeZone } from './proac
 import { defaultScanReaders, gatherScanItems, sourceAvailability, type ScanReaders, type SourceAvailability } from './proactive-sources';
 import { buildScanMessages, parseScanAnswer, type ScanCandidate } from './proactive-prompt';
 import { defaultActionDeps, draftFollowUp, escalateDecision, type DraftOutcome, type ProactiveActionDeps } from './proactive-actions';
+import { notifyMobilePushLazy } from '../../push/mobile-push';
 
 export type PassTrigger = 'schedule' | 'manual';
 
@@ -297,6 +298,7 @@ export async function runProactivePass(
     const addresses = await ownerAddresses(ownerId, agent.owner?.email ?? null);
     const created: string[] = [];
     const createdKinds: FindingKind[] = [];
+    let firstTitle: string | null = null;
 
     if (PROACTIVE_SOURCES.some((s) => providers[s].length)) {
       const L = PROACTIVE_LIMITS;
@@ -374,6 +376,7 @@ export async function runProactivePass(
           }
           created.push(rowId);
           createdKinds.push(c.kind);
+          firstTitle ??= c.title;
           stats.new += 1;
           if (c.kind === 'open_loop' && c.item.type === 'mail' && c.draft && c.loop) {
             let draft: DraftOutcome;
@@ -400,6 +403,8 @@ export async function runProactivePass(
     await release({ lastPassAt: now, lastPassStatus: available0 ? 'ok' : 'skipped:no_sources', lastPassStats: stats as any });
     if (created.length) {
       await postPassNote(chatId, passNote(agent.name, createdKinds, stats), now);
+      // SUP-8: wake the phone — a count (and, only with previews on, the first title); never in the agent's quiet hours.
+      if (!stats.quiet) notifyMobilePushLazy(ownerId, { kind: 'finding', agentId, chatId, count: created.length, preview: firstTitle });
       logger.info(`proactive: agent ${agentId} pass (${opts.trigger}) — ${stats.new} new, ${stats.seen} seen, ${stats.drafted} drafted, ${stats.escalated} escalated`);
     }
     return { status: available0 ? 'ok' : 'skipped', ...(available0 ? {} : { reason: 'no_sources' }), stats, created };
