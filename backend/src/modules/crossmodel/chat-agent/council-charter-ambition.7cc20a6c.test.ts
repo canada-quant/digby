@@ -23,7 +23,8 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-const SERVICE_SOURCE = readFileSync(join(__dirname, 'chat-agent.service.ts'), 'utf8');
+// SEC-10 (2026-11-20): councilColleagueDoctrine moved (a pure move) from chat-agent.service.ts to chat-doctrine.ts.
+const SERVICE_SOURCE = readFileSync(join(__dirname, 'chat-doctrine.ts'), 'utf8');
 
 describe('council colleague charter — the ambition-map depth + range bullets (A2, 2026-10-15)', () => {
   it('both bullets are present verbatim in councilColleagueDoctrine', () => {

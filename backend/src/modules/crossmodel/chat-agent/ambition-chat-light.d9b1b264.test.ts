@@ -30,7 +30,10 @@ import { join } from 'path';
 
 import { followUpsInstruction, FOLLOWUPS_CHAR_BUDGET } from './capability-doctrine';
 
-const SERVICE_SOURCE = readFileSync(join(__dirname, 'chat-agent.service.ts'), 'utf8');
+// SEC-10 (2026-11-20): chat-agent.service.ts was split into sibling modules (pure moves). The service source is the
+// entry plus the split-out files, read in their original order.
+const SERVICE_SOURCE = ['chat-turn-helpers.ts', 'chat-queue-drain.ts', 'chat-agent-run-args.ts', 'chat-doctrine.ts', 'chat-agent.service.ts']
+  .map((f) => readFileSync(join(__dirname, f), 'utf8')).join('\n');
 const CHIPS_SOURCE = readFileSync(join(__dirname, '..', 'suggested-questions.service.ts'), 'utf8');
 
 // ── The three map drop-ins, VERBATIM (map §2 A3/A4/A5) ────────────────────────
