@@ -34,6 +34,7 @@ import { displayModelId } from '@/lib/model-alias';
 import { useMinimalView } from '@/lib/view-mode';
 import { Switch } from '@/components/ui/switch';
 import type { CodingChrome } from './FloatingChrome';
+import { SessionWorkspaceTargetGroup } from './WorkspaceTargetPicker';
 
 const AGENT_MODE_LABEL: Record<PermissionMode, string> = { auto: 'Auto', plan: 'Plan', ask: 'Ask' };
 const AGENT_MODE_HINT: Record<PermissionMode, string> = {
@@ -68,6 +69,8 @@ export interface SessionSettingsProps {
    *  sidebar row (the header badge reads it). `saved` is the PUT's answer (the
    *  chat row) — its updatedAt orders the host's hold against a stale list row. */
   onGhostChanged?: (chatId: string, ghostMode: boolean, saved?: unknown) => void;
+  /** ENG-11: the coding session whose run target / network this pane edits (owner-only; omit to hide). */
+  workspaceSessionId?: string | null;
 }
 
 const INSTRUCTIONS_MAX = 20000;
@@ -261,6 +264,7 @@ export default function SessionSettingsSection(props: SessionSettingsProps) {
   const minimal = useMinimalView();
   const {
     isLoggedIn, isKid, showPatience, onAttachWorkspace, onOpenAutonomy, coding, instructionsChatId, ghostChatId, ghostMode, onGhostChanged,
+    workspaceSessionId,
   } = props;
   const showAutonomy = isLoggedIn && !isKid && !!onOpenAutonomy;
 
@@ -320,6 +324,8 @@ export default function SessionSettingsSection(props: SessionSettingsProps) {
               onClick={() => coding.actions.openPr()}
             />
           </Group>
+          {/* ENG-11 / SEC-9: where the session's commands run + its network-off posture */}
+          {isLoggedIn && !isKid && workspaceSessionId && <SessionWorkspaceTargetGroup sessionId={workspaceSessionId} />}
           <Group
             title="Agent mode"
             hint="Auto grants this chat’s Autonomy automatically while selected; leaving Auto revokes it. Plain chats use the Autonomy grant above instead."

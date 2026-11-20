@@ -21,6 +21,10 @@ import { parseAskUserOptions, type AskUserOpts } from './ask-user-options';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs/promises';
+// ENG-11: the worktree's file I/O goes through the run's Workspace (types only + the host-copy
+// implementation — no container.service / prisma on tools.ts' load path).
+import { HOST_WORKTREE_FILES } from './workspace/host-files';
+import type { WorkspaceDescription, WorkspaceFiles } from './workspace/types';
 import * as path from 'path';
 import logger from '../../../utils/logger';
 import { logHandled } from '../../../utils/log-level';
@@ -256,6 +260,13 @@ export interface ToolContext {
    * isolated identically. cwd defaults to the worktree.
    */
   execShell: (command: string, cwd?: string, timeoutMs?: number) => Promise<{ stdout: string; stderr: string }>;
+  /**
+   * ENG-11: the run's Workspace (coding/workspace). read_file / write_file /
+   * edit_file / list_dir go through its `files` — the host copy of the worktree
+   * for every target (a remote target syncs it around each command). Absent
+   * (chat pipeline, tests) ⇒ the same fs calls directly.
+   */
+  workspace?: { files: WorkspaceFiles; describe(): WorkspaceDescription };
   /**
    * audit 2026-10-06 T7-7: can this session's shell see the WHOLE workspace
    * volume (other users' worktrees)? 'dev_container' / 'whole_volume' arm the
@@ -2264,6 +2275,11 @@ function shq(s: string): string {
   return `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 
+/** ENG-11: the worktree file API for this run (the Workspace's, else the host copy — identical fs calls). */
+function wsFiles(ctx: Pick<ToolContext, 'workspace'>): WorkspaceFiles {
+  return ctx.workspace?.files ?? HOST_WORKTREE_FILES;
+}
+
 /**
  * PCRE→ERE preflight for the grep tool (ticket 1ecde029, 2026-10-20).
  *
@@ -2972,7 +2988,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         const rpRoot = rootPathRefusal('read_file', ctx.worktree, String(args.path || ''));
         if (rpRoot) return rpRoot;
         const abs = await resolveRealInside(ctx.worktree, String(args.path || ''));
-        let content = await fs.readFile(abs, 'utf8');
+        let content = await wsFiles(ctx).readText(abs);
         // ENG-13: a RUNNING language server gets the file the agent just read (didOpen / didChange); never starts one.
         ctx.lsp?.noteRead(String(args.path || ''), content);
         if (args.start_line || args.end_line) {
@@ -2991,10 +3007,10 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
 
       case 'list_dir': {
         const abs = resolveInside(ctx.worktree, String(args.path || '.'));
-        const entries = await fs.readdir(abs, { withFileTypes: true });
+        const entries = await wsFiles(ctx).list(abs);
         return entries
           .filter(e => e.name !== '.git')
-          .map(e => (e.isDirectory() ? `${e.name}/` : e.name))
+          .map(e => (e.isDirectory ? `${e.name}/` : e.name))
           .sort()
           .join('\n') || '(empty)';
       }
@@ -3028,7 +3044,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
           const why = (errText.match(/\[exit:[^\]]*\]/)?.[0] || errText.split('\n').find(Boolean) || 'no output').slice(0, 300);
           // Never advise a fallback that is down for the same reason: when the
           // exec layer itself is gone, run_command rides the SAME execShell.
-          const fallback = /exec failed|Isolated execution is temporarily unavailable/i.test(errText)
+          const fallback = /exec failed|Isolated execution is (?:temporarily )?unavailable/i.test(errText)
             ? 'Shell tools share this transport, so switching tools will not help — report this as an infra block and continue with non-shell work.'
             : 'Retry the SAME call; if it persists, run_command is available.';
           return `[INFRA] Tool glob failed: the search did not complete (${why}) — the session shell is not available, so this is NOT a "no matches" verdict and NOT a missing file. ${fallback}`;
@@ -3275,12 +3291,12 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         const content = String(args.content ?? '');
         await ctx.checkpoints?.beforeWrite(String(args.path || ''), abs); // snapshot BEFORE the write; never throws
         try {
-          await fs.mkdir(path.dirname(abs), { recursive: true });
-          await fs.writeFile(abs, content, 'utf8');
+          await wsFiles(ctx).mkdirp(path.dirname(abs));
+          await wsFiles(ctx).writeText(abs, content);
         } catch (err: any) {
           if (!isPermissionError(err) || !(await healNodeAccess(ctx, abs))) throw err;
-          await fs.mkdir(path.dirname(abs), { recursive: true });
-          await fs.writeFile(abs, content, 'utf8');
+          await wsFiles(ctx).mkdirp(path.dirname(abs));
+          await wsFiles(ctx).writeText(abs, content);
         }
         ctx.emit('file_changed', { path: args.path, action: 'write' });
         ctx.diagnostics?.noteEdit(String(args.path || ''));
@@ -3306,7 +3322,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         const epRoot = rootPathRefusal('edit_file', ctx.worktree, String(args.path || ''));
         if (epRoot) return epRoot;
         const abs = await resolveRealInside(ctx.worktree, String(args.path || ''));
-        const cur = await fs.readFile(abs, 'utf8');
+        const cur = await wsFiles(ctx).readText(abs);
         await ctx.checkpoints?.beforeWrite(String(args.path || ''), abs, cur); // snapshot the pre-edit content; never throws
         const oldStr = String(args.old_string ?? '');
         const count = cur.split(oldStr).length - 1;
@@ -3334,10 +3350,10 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         // newStr LITERALLY.
         const next = cur.replace(oldStr, () => newStr);
         try {
-          await fs.writeFile(abs, next, 'utf8');
+          await wsFiles(ctx).writeText(abs, next);
         } catch (err: any) {
           if (!isPermissionError(err) || !(await healNodeAccess(ctx, abs))) throw err;
-          await fs.writeFile(abs, next, 'utf8');
+          await wsFiles(ctx).writeText(abs, next);
         }
         ctx.emit('file_changed', { path: args.path, action: 'edit' });
         ctx.diagnostics?.noteEdit(String(args.path || ''));

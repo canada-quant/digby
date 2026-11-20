@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T00:35:48.625Z",
+  "generatedAt": "2026-11-20T00:51:25.708Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1203,6 +1203,86 @@
           "depth": 2,
           "text": "Admin screen and API",
           "id": "admin-screen-and-api"
+        },
+        {
+          "depth": 2,
+          "text": "Limits",
+          "id": "limits"
+        }
+      ]
+    },
+    {
+      "slug": "workspaces",
+      "title": "Workspaces: where coding runs execute",
+      "description": "Workspace targets: run coding sessions in Docker, on an SSH host, in a Kubernetes cluster or on a remote Digby runner — plus network-off for untrusted repositories and gVisor / Kata sandbox runtimes.",
+      "category": "Platform & Integrations",
+      "source": "docs/WORKSPACES.md",
+      "filename": "workspaces.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Targets at a glance",
+          "id": "targets-at-a-glance"
+        },
+        {
+          "depth": 2,
+          "text": "How a remote target works",
+          "id": "how-a-remote-target-works"
+        },
+        {
+          "depth": 2,
+          "text": "Docker (the default)",
+          "id": "docker-the-default"
+        },
+        {
+          "depth": 2,
+          "text": "Local",
+          "id": "local"
+        },
+        {
+          "depth": 2,
+          "text": "SSH",
+          "id": "ssh"
+        },
+        {
+          "depth": 2,
+          "text": "Kubernetes",
+          "id": "kubernetes"
+        },
+        {
+          "depth": 2,
+          "text": "Remote runner",
+          "id": "remote-runner"
+        },
+        {
+          "depth": 2,
+          "text": "Network off",
+          "id": "network-off"
+        },
+        {
+          "depth": 2,
+          "text": "Sandbox runtime (gVisor, Kata)",
+          "id": "sandbox-runtime-gvisor-kata"
+        },
+        {
+          "depth": 2,
+          "text": "Picking a target",
+          "id": "picking-a-target"
+        },
+        {
+          "depth": 2,
+          "text": "Credentials",
+          "id": "credentials"
+        },
+        {
+          "depth": 2,
+          "text": "Admin screen and API",
+          "id": "admin-screen-and-api"
+        },
+        {
+          "depth": 2,
+          "text": "The runner protocol (digby-runner/1)",
+          "id": "the-runner-protocol-digby-runner1"
         },
         {
           "depth": 2,

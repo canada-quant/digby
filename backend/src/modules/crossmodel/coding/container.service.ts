@@ -45,6 +45,12 @@ import {
   recordContainerIdentity, forgetContainerIdentity,
   type ContainerReplacement,
 } from './container-identity';
+// SEC-9 / ENG-11: the PURE isolation helpers (no prisma — the policy READ is a
+// dynamic import of ./workspace/policy inside ensureSessionContainer).
+import {
+  DEFAULT_ISOLATION, isDefaultIsolation, isolationSignature, parseDockerRuntimes, missingRuntimeMessage,
+  type IsolationPolicy,
+} from './workspace/isolation';
 
 /** ISO telemetry from this module: only once the per-user switch is on (or for
  *  a session already placed per-user) — the switch off adds no rows. */
@@ -694,13 +700,79 @@ const BASE_CREATE = (name: string, sessionId: string, home: string) => [
   '--user', '1001:1001',
   '-e', `HOME=${home}`,
 ];
-const CREATE_TAIL = (sessionId: string, hardened = false) => [
-  '-w', WORKTREE_DIR(sessionId),
-  '--memory', '2g', '--cpus', '2',
-  '--network', 'bridge',
-  ...(hardened ? HARDENED_CREATE_ARGS : []),
-  RUNNER_IMAGE, 'sleep', 'infinity',
-];
+// SEC-9: a session with a NON-default isolation policy (network off and/or a
+// sandbox runtime) gets `--network none`, `--runtime <rt>`, the hardened flags
+// and a label naming its posture (so an existing container with another
+// posture is recreated). The default policy — and every caller that passes no
+// policy — produces today's args byte-for-byte (container-isolation.sec9.test.ts).
+const CREATE_TAIL = (sessionId: string, hardened = false, iso: IsolationPolicy | null = null) => {
+  const isolated = !!iso && !isDefaultIsolation(iso);
+  return [
+    '-w', WORKTREE_DIR(sessionId),
+    '--memory', '2g', '--cpus', '2',
+    '--network', isolated && iso!.network === 'off' ? 'none' : 'bridge',
+    ...(isolated && iso!.runtime ? ['--runtime', iso!.runtime] : []),
+    ...(isolated ? ['--label', `${ISOLATION_LABEL}=${isolationSignature(iso!)}`] : []),
+    ...(hardened || isolated ? HARDENED_CREATE_ARGS : []),
+    RUNNER_IMAGE, 'sleep', 'infinity',
+  ];
+};
+
+/** The label a non-default-isolation container carries (SEC-9): `net=off;rt=runsc`. */
+export const ISOLATION_LABEL = 'digby.code.isolation';
+
+/** Test/inspection seam: the create args for a session under a policy (scoped mounts omitted). */
+export function sessionCreateArgsForTest(sessionId: string, home: string, iso: IsolationPolicy | null, hardened = false): string[] {
+  return [...BASE_CREATE(containerName(sessionId), sessionId, home), ...CREATE_TAIL(sessionId, hardened, iso)];
+}
+
+// ── SEC-9 isolation state (per process) ──────────────────────────────────────
+// The policy the last ensure resolved for a session (what its container was
+// created / verified with), and the reason a policy refused the container.
+const sessionIsolation = new Map<string, IsolationPolicy>();
+const isolationRefusals = new Map<string, string>();
+/** The isolation policy the session's container was ensured with (DEFAULT_ISOLATION when unknown). */
+export function sessionIsolationPolicy(sessionId: string): IsolationPolicy {
+  return sessionIsolation.get(sessionId) ?? DEFAULT_ISOLATION;
+}
+/** Why the last ensure REFUSED on policy grounds (missing sandbox runtime, a target that is not docker, …); null otherwise. */
+export function isolationRefusalReason(sessionId: string): string | null {
+  return isolationRefusals.get(sessionId) ?? null;
+}
+
+const RUNTIMES_TTL_MS = 60_000;
+let runtimesMemo: { at: number; list: string[] } | null = null;
+/** The OCI runtimes the Docker daemon offers (`docker info` .Runtimes keys), memoized 60 s. null when the daemon cannot say. */
+export async function dockerRuntimes(opts?: { fresh?: boolean }): Promise<string[] | null> {
+  if (!opts?.fresh && runtimesMemo && Date.now() - runtimesMemo.at < RUNTIMES_TTL_MS) return runtimesMemo.list;
+  try {
+    const out = await docker(['info', '--format', '{{json .Runtimes}}'], 15_000);
+    const list = parseDockerRuntimes(out);
+    runtimesMemo = { at: Date.now(), list };
+    return list;
+  } catch { return null; }
+}
+/** Test seam: forget every SEC-9 memo. */
+export function __resetIsolationForTest(): void { sessionIsolation.clear(); isolationRefusals.clear(); runtimesMemo = null; }
+
+/** The session's isolation policy, read fresh (dynamic import keeps prisma's policy reader out of this module's static graph). Never throws. */
+async function resolveEnsureIsolation(sessionId: string): Promise<{ policy: IsolationPolicy; problem: string | null }> {
+  try {
+    const { resolveSessionWorkspace } = await import('./workspace/policy');
+    const r = await resolveSessionWorkspace(sessionId);
+    if (!r) return { policy: DEFAULT_ISOLATION, problem: null };
+    return { policy: r.policy, problem: r.targetProblem };
+  } catch {
+    return { policy: DEFAULT_ISOLATION, problem: null };
+  }
+}
+
+/** The posture label of an existing container: '' = no label (a default container), null = cannot read (absent / daemon). */
+async function containerIsolationLabel(name: string): Promise<string | null> {
+  try {
+    return (await docker(['inspect', '-f', `{{index .Config.Labels "${ISOLATION_LABEL}"}}`, name], 15_000)).trim().replace(/^<no value>$/, '');
+  } catch { return null; }
+}
 
 /**
  * Mark every path git-safe inside the disposable runner container. Legacy
@@ -890,6 +962,27 @@ export function dockerFailureReason(err: any, max = 240): string {
  */
 export async function ensureSessionContainer(sessionId: string): Promise<boolean> {
   if (!(await isDockerAvailable())) return false;
+  // SEC-9 / ENG-11: the session's isolation policy (network off, sandbox
+  // runtime) and run target. The default policy changes nothing below — the
+  // same docker calls, the same create args. A non-default one skips the
+  // shared dev container (it is tailnet-joined: it has network) and creates a
+  // per-session container with the posture, refusing — never falling back —
+  // when the posture cannot be honoured.
+  const { policy: iso, problem: isoProblem } = await resolveEnsureIsolation(sessionId);
+  sessionIsolation.set(sessionId, iso);
+  isolationRefusals.delete(sessionId);
+  const refuse = (reason: string): false => {
+    isolationRefusals.set(sessionId, reason);
+    logger.warn(`coding container: refusing a container for session ${sessionId} — ${reason}`);
+    return false;
+  };
+  if (isoProblem) return refuse(`${isoProblem}; ask an admin (Admin → Settings → Workspaces) or pick another target for this session`);
+  if (iso.targetKind !== 'docker') return refuse(`this session runs on the workspace target "${iso.targetName ?? iso.targetId}" (${iso.targetKind}), not in a container on this host`);
+  if (iso.runtime) {
+    const available = await dockerRuntimes();
+    if (!available || !available.includes(iso.runtime)) return refuse(missingRuntimeMessage(iso.runtime, available ?? []));
+  }
+  const isolated = !isDefaultIsolation(iso);
   // Shared dev container first (owner opt-in; dynamic import keeps the
   // dev-container chain out of this module's static graph for tests). Any
   // failure falls through to the per-session path below.
@@ -898,7 +991,7 @@ export async function ensureSessionContainer(sessionId: string): Promise<boolean
     const row = await prisma.chatCodingState.findUnique({ where: { id: sessionId }, select: { userId: true } });
     sessionUserId = row?.userId ?? null;
     let shared: string | null = null;
-    if (row?.userId) {
+    if (row?.userId && !isolated) {
       // ticket e2f40d10 review: dev-container.service caches a per-user HEALTH
       // verdict (healthyMemo, 20 s TTL) and its invalidator had no caller — so a
       // reaped shared container was re-resolved from the memo to the SAME dead
@@ -950,6 +1043,19 @@ export async function ensureSessionContainer(sessionId: string): Promise<boolean
   if (sessionRecentlyFailed(sessionId)) return false;
   const name = containerName(sessionId);
   try {
+    // SEC-9: an existing container created under ANOTHER posture (no label =
+    // a default container) is replaced — its network/runtime cannot change in
+    // place. Only checked for a non-default policy (the default path makes no
+    // extra docker call); an unreadable label (no such container) skips it.
+    if (isolated) {
+      const label = await containerIsolationLabel(name);
+      if (label !== null && label !== isolationSignature(iso)) {
+        logger.info(`coding container: ${name} runs with another isolation posture (${label || 'default'}) — recreating it as ${isolationSignature(iso)}`);
+        await docker(['rm', '-f', name]).catch(() => {});
+        forgetSessionUserRow(name); ghProvisionedAt.delete(name);
+        wholeVolumeContainers.delete(name); scopedContainers.delete(name); userSubtreeContainers.delete(name);
+      }
+    }
     // Already running?
     const running = (await docker(['ps', '--filter', `name=^${name}$`, '--format', '{{.Names}}'])).trim();
     if (running === name) { await noteContainerMountMode(name); await ensureSessionUserRow(name); await ensureGhCli(name); return true; }
@@ -999,7 +1105,7 @@ export async function ensureSessionContainer(sessionId: string): Promise<boolean
     const scoped = await scopedMountArgs(sessionId);
     if (scoped) {
       try {
-        await docker([...BASE_CREATE(name, sessionId, sandboxHomeDir(sessionId)), ...scoped, ...CREATE_TAIL(sessionId, hardened)], 180_000);
+        await docker([...BASE_CREATE(name, sessionId, sandboxHomeDir(sessionId)), ...scoped, ...CREATE_TAIL(sessionId, hardened, iso)], 180_000);
         await markGitSafe(name); // before the git self-verify, or dubious-ownership fails it
         if (await containerGitOk(name, sessionId)) {
           wholeVolumeContainers.delete(name); userSubtreeContainers.delete(name); scopedContainers.add(name);
@@ -1024,7 +1130,7 @@ export async function ensureSessionContainer(sessionId: string): Promise<boolean
     const subtreeArgs = perUser ? await userSubtreeFallbackArgs(sessionId) : null;
     if (subtreeArgs) {
       try {
-        await docker([...BASE_CREATE(name, sessionId, '/tmp'), ...subtreeArgs, ...CREATE_TAIL(sessionId, hardened)], 180_000);
+        await docker([...BASE_CREATE(name, sessionId, '/tmp'), ...subtreeArgs, ...CREATE_TAIL(sessionId, hardened, iso)], 180_000);
         await markGitSafe(name);
         if (await containerGitOk(name, sessionId)) {
           scopedContainers.delete(name); wholeVolumeContainers.delete(name); userSubtreeContainers.add(name);
@@ -1042,6 +1148,13 @@ export async function ensureSessionContainer(sessionId: string): Promise<boolean
       }
     }
 
+    // SEC-9: an ISOLATED session (network off / sandbox runtime — typically an
+    // untrusted repository) never gets the whole-volume mount: that mount shows
+    // every session's worktree to its shell. Refuse instead.
+    if (isolated) {
+      failedSessions.set(sessionId, Date.now());
+      return refuse('scoped workspace mounts are unavailable on this Docker host, and an isolated (network-off / sandboxed) session never falls back to the whole-volume mount');
+    }
     // Fallback: whole-volume mount (unchanged legacy behavior). HOME stays
     // /tmp here (review F2): the whole-volume mount already exposes every
     // session's data, so it must not ALSO put live credential homes on the

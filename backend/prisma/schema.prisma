@@ -1266,10 +1266,16 @@ model CrossModelProject {
   //    restore is instant and lossless. Partial index
   //    crossmodel_projects_archivedAt_idx (WHERE NOT NULL) is DB-only. ──
   archivedAt DateTime?
+  // ── ENG-11 / SEC-9 (2026-11-20): where this folder's coding runs execute and
+  //    its network posture. NULL = inherit (the admin default target / the
+  //    admin network default). networkMode: 'on' | 'off'. ──
+  workspaceTargetId String?
+  networkMode       String?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
   user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspaceTarget WorkspaceTarget? @relation(fields: [workspaceTargetId], references: [id], onDelete: SetNull)
   parent       CrossModelProject?  @relation("ProjectHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
   children     CrossModelProject[] @relation("ProjectHierarchy")
   chats        CrossModelChat[]
@@ -1817,11 +1823,16 @@ model ChatCodingState {
   // user_preferences.devContainerEgressAllow (whose own NULL = allow-all).
   // Explicit '[]' = this session may reach NOTHING over the tailnet proxy.
   tailnetEgressAllow String?
+  // ENG-11 / SEC-9 (2026-11-20): this session's run target and network posture.
+  // NULL = inherit the folder's, then the admin default. networkMode: 'on' | 'off'.
+  workspaceTargetId String?
+  networkMode       String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
   chat     CrossModelChat    @relation(fields: [id], references: [id], onDelete: Cascade)
   project  CrossModelProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  workspaceTarget WorkspaceTarget? @relation(fields: [workspaceTargetId], references: [id], onDelete: SetNull)
   agentRuns AgentRun[]
 
   @@index([projectId])
@@ -3262,6 +3273,50 @@ model PlaidAccessToken {
   @@unique([userId, itemId])
   @@index([userId])
   @@map("plaid_access_tokens")
+}
+
+/// ENG-11 — an admin-configured place coding runs execute (Admin → Settings →
+/// Workspaces): `docker` (a per-session container on the Digby host — the
+/// implicit default needs no row), `local` (the host worktree), `ssh` (a remote
+/// host over the system ssh binary), `kubernetes` (a pod per session) or
+/// `remote` (a Digby runner speaking the HTTP runner protocol). A project or a
+/// session points at one; NULL everywhere = the admin default, then docker.
+/// `config` holds the NON-secret connection settings (JSON). `secretEnc` holds
+/// every credential (ssh private key, bearer tokens, kubeconfig, client keys)
+/// as one AES-256-GCM-encrypted JSON blob (coding/credentials.service
+/// encryptValue) and is never returned by any API or logged. SSH host keys are
+/// pinned: `pendingHostKey` holds a scanned key until an admin confirms its
+/// fingerprint, then it moves to `knownHosts` (StrictHostKeyChecking=yes).
+/// SEC-9: `networkMode` 'off' is a floor for every session on the target;
+/// `sandboxRuntime` is the docker OCI runtime (runsc, kata-runtime) or the
+/// Kubernetes runtimeClassName — a configured runtime that is missing refuses
+/// the run, never falls back to runc.
+model WorkspaceTarget {
+  id                 String    @id @default(uuid())
+  name               String    @unique
+  type               String // 'docker' | 'local' | 'ssh' | 'kubernetes' | 'remote'
+  description        String?
+  enabled            Boolean   @default(true)
+  config             String    @default("{}") @db.Text
+  secretEnc          String?   @db.Text
+  knownHosts         String?   @db.Text
+  hostKeyFingerprint String?
+  hostKeyConfirmedAt DateTime?
+  hostKeyConfirmedBy String?
+  pendingHostKey     String?   @db.Text
+  networkMode        String? // 'on' | 'off' | NULL (inherit the admin default)
+  sandboxRuntime     String?
+  lastTestAt         DateTime?
+  lastTestOk         Boolean?
+  lastTestMessage    String?
+  createdBy          String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  projects CrossModelProject[]
+  sessions ChatCodingState[]
+
+  @@map("workspace_targets")
 }
 
 /// Admin-configurable key-value settings (e.g. rate limits, feature flags).

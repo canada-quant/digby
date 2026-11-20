@@ -24,6 +24,7 @@ Docker container and streams its work over SSE.
 | Context compaction | `compaction.ts` |
 | Worktrees / containers | `workspace.service.ts` / `container.service.ts` |
 | Local checkout via the Digby CLI (ENG-12) | `client-workspace.ts` (adapter + run gate), `client-workspace-tools.ts` (tools), `code-cli.controller.ts` / `code-cli.routes.ts` (API); docs/DIGBY_CODE_CLI.md |
+| Where commands run (Docker / local / SSH / Kubernetes / remote runner), network-off, sandbox runtime | `workspace/` — the `Workspace` interface (`types.ts`), the factory (`index.ts`), one file per target; docs/WORKSPACES.md |
 | Project scaffolding | `scaffolding.service.ts` |
 
 ## Invariants (don't break these)

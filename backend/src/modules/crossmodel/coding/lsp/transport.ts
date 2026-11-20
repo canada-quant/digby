@@ -20,6 +20,10 @@
  *
  * No container.service import here (that module's prisma import chain must
  * stay off tools.ts' load path): agent.ts injects the docker exec argv builder.
+ *
+ * ENG-11: agent.ts passes the run's Workspace start (`spawnInteractive`); the
+ * docker and local Workspaces call spawnLspScript (the path above), a remote
+ * Workspace (ssh, kubernetes) attaches the server's stdio over its transport.
  */
 
 import { spawn as nodeSpawn, type ChildProcess } from 'child_process';
@@ -78,22 +82,41 @@ export interface LspTransportDeps {
   /** `docker` argv for an interactive exec in the session's exec target (container.service interactiveExecArgv). */
   interactiveExecArgv: (sessionId: string, cwd: string, argv: string[]) => string[] | Promise<string[]>;
   spawnImpl?: typeof nodeSpawn;
+  /**
+   * ENG-11: the run's Workspace (coding/workspace) starts the server — the
+   * docker / local workspaces run exactly the container / host path below, a
+   * remote target (ssh, kubernetes) attaches stdio over its own transport.
+   * Absent = the path below, unchanged.
+   */
+  spawnInteractive?: (req: { cwd: string; script: string }) => Promise<{ ok: true; proc: LspProcessLike } | { ok: false; reason: string }>;
+}
+
+/**
+ * The container / host start of a language-server script — the pre-ENG-11
+ * transport, shared with the docker and local Workspaces (one implementation).
+ */
+export async function spawnLspScript(
+  deps: Pick<LspTransportDeps, 'useContainer' | 'containerMode' | 'interactiveExecArgv' | 'spawnImpl'>,
+  sessionId: string, worktree: string, script: string,
+): Promise<{ ok: true; proc: LspProcessLike } | { ok: false; reason: string }> {
+  const sp = deps.spawnImpl ?? nodeSpawn;
+  if (deps.useContainer()) {
+    const argv = await deps.interactiveExecArgv(sessionId, worktree, ['bash', '-c', script]);
+    const child = sp('docker', argv, { stdio: ['pipe', 'pipe', 'pipe'] });
+    return { ok: true, proc: child as unknown as LspProcessLike };
+  }
+  if (deps.containerMode()) {
+    return { ok: false, reason: 'the session container is unavailable, and language servers never run on the backend host in container mode' };
+  }
+  const child = sp('bash', ['-c', script], { cwd: worktree, env: lspHostEnv(), stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+  return { ok: true, proc: groupKillable(child) };
 }
 
 export function createLspSpawner(deps: LspTransportDeps): LspSpawner {
-  const sp = deps.spawnImpl ?? nodeSpawn;
   return async ({ sessionId, worktree, spec }) => {
     const script = lspStartScript(spec.command, spec.args);
-    if (deps.useContainer()) {
-      const argv = await deps.interactiveExecArgv(sessionId, worktree, ['bash', '-c', script]);
-      const child = sp('docker', argv, { stdio: ['pipe', 'pipe', 'pipe'] });
-      return { ok: true, proc: child as unknown as LspProcessLike };
-    }
-    if (deps.containerMode()) {
-      return { ok: false, reason: 'the session container is unavailable, and language servers never run on the backend host in container mode' };
-    }
-    const child = sp('bash', ['-c', script], { cwd: worktree, env: lspHostEnv(), stdio: ['pipe', 'pipe', 'pipe'], detached: true });
-    return { ok: true, proc: groupKillable(child) };
+    if (deps.spawnInteractive) return deps.spawnInteractive({ cwd: worktree, script });
+    return spawnLspScript(deps, sessionId, worktree, script);
   };
 }
 
