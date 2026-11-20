@@ -4158,6 +4158,356 @@
         ]
       }
     },
+    "/api/crossmodel/scim/v2/ServiceProviderConfig": {
+      "get": {
+        "summary": "Capability discovery (RFC 7643 §5); any live SCIM token, no scope required.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`."
+      }
+    },
+    "/api/crossmodel/scim/v2/Users": {
+      "get": {
+        "summary": "List the workspace's members as SCIM Users (startIndex/count paging, at most 500 a page; only `userName eq \"…\"` filters).",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `users:read` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`."
+      },
+      "post": {
+        "summary": "Provision a member, creating the account when the email is new; the role is clamped to MEMBER/BILLING and an already-provisioned user answers 409 with the existing resource.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "An active create is subject to the enterprise seat cap.\nSCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `users:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`."
+      }
+    },
+    "/api/crossmodel/scim/v2/Users/{id}": {
+      "get": {
+        "summary": "Read one member as a SCIM User; another workspace's user answers 404, like a nonexistent one.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `users:read` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "summary": "Replace a member's name, externalId and active state (an omitted `active` leaves it unchanged; reactivation is subject to the seat cap).",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `users:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Patch a member (RFC 7644 §3.5.2): active, name.givenName, name.familyName or externalId; any other path answers 400.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `users:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Deprovision a member: DEACTIVATE, never hard-delete.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "RFC 7644 lets a server choose how to satisfy a delete. Deleting the User row\nwould destroy a person's account (their chats, their own org) because an IdP\nremoved them from a tenant — catastrophic and irreversible. Deleting the\nmembership row would lose the deprovision state a subsequent GET must report\nand make `active:true` impossible. So DELETE means exactly what `active:false`\nmeans: access removed, records intact.\nSCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `users:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/scim/v2/Groups": {
+      "get": {
+        "summary": "List the workspace's SCIM groups (startIndex/count paging; only `displayName eq \"…\"` filters).",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `groups:read` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`."
+      },
+      "post": {
+        "summary": "Create a SCIM group (409 when the displayName is already taken in this workspace).",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `groups:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`."
+      }
+    },
+    "/api/crossmodel/scim/v2/Groups/{id}": {
+      "get": {
+        "summary": "Read one SCIM group; another workspace's group answers 404, like a nonexistent one.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `groups:read` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "summary": "Replace a SCIM group's displayName, externalId and members.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `groups:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Patch a SCIM group's displayName or members (add / remove / replace); any other path answers 400.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `groups:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Delete a SCIM group; member accounts and memberships are untouched.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `groups:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/crossmodel/branding/pack": {
       "get": {
         "summary": "The ACTIVE branding pack for this instance (public)",
@@ -22036,6 +22386,11 @@
         "type": "http",
         "scheme": "bearer",
         "description": "Per-chat inbound webhook token (`dgw_…`), minted per chat by its owner."
+      },
+      "scimToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "SCIM 2.0 provisioning token (`scim_…`): a per-organization bearer credential an identity provider presents to /scim/v2/*, minted, rotated and revoked by a workspace OWNER under /orgs/{orgId}/scim/tokens. Names its tenant and carries `users:read` / `users:write` / `groups:read` / `groups:write` scopes; it is not a user session and is not accepted anywhere else."
       },
       "providerSignature": {
         "type": "apiKey",

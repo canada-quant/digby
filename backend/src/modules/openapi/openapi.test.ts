@@ -32,6 +32,8 @@ describe('OpenAPI drift guard', () => {
     expect(discoveredKeys.has('post /api/auth/login')).toBe(true);
     expect(discoveredKeys.has('get /api/crossmodel/chats')).toBe(true);
     expect(discoveredKeys.has('get /api/crossmodel/platform/chats')).toBe(true);
+    // Mounted behind a rate limiter: mountApi(app, '/scim/v2', scimRateLimit, scimRoutes).
+    expect(discoveredKeys.has('get /api/crossmodel/scim/v2/Users')).toBe(true);
     expect(discoveredKeys.has('get /api/health')).toBe(true);
   });
 

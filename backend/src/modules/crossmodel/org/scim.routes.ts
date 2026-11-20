@@ -246,6 +246,7 @@ async function assertNotLastOwner(organizationId: string, userId: string): Promi
 
 // ── ServiceProviderConfig (RFC 7643 §5) ────────────────────────────────────
 
+// GET /ServiceProviderConfig — Capability discovery (RFC 7643 §5); any live SCIM token, no scope required.
 scimRoutes.get('/ServiceProviderConfig', authenticateScim, (_req, res) => {
   res.status(200).json({
     schemas: ['urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig'],
@@ -264,6 +265,7 @@ scimRoutes.get('/ServiceProviderConfig', authenticateScim, (_req, res) => {
 
 // ── Users ──────────────────────────────────────────────────────────────────
 
+// GET /Users — List the workspace's members as SCIM Users (startIndex/count paging, at most 500 a page; only `userName eq "…"` filters).
 scimRoutes.get('/Users', authenticateScim, requireScimScope('users:read'), async (req, res, next) => {
   try {
     const orgId = orgOf(req as ScimRequest);
@@ -292,6 +294,7 @@ scimRoutes.get('/Users', authenticateScim, requireScimScope('users:read'), async
   }
 });
 
+// GET /Users/:id — Read one member as a SCIM User; another workspace's user answers 404, like a nonexistent one.
 scimRoutes.get('/Users/:id', authenticateScim, requireScimScope('users:read'), async (req, res, next) => {
   try {
     const row = await prisma.membership.findUnique({
@@ -307,6 +310,8 @@ scimRoutes.get('/Users/:id', authenticateScim, requireScimScope('users:read'), a
   }
 });
 
+// POST /Users — Provision a member, creating the account when the email is new; the role is clamped to MEMBER/BILLING and an already-provisioned user answers 409 with the existing resource.
+// An active create is subject to the enterprise seat cap.
 scimRoutes.post('/Users', authenticateScim, requireScimScope('users:write'), async (req, res, next) => {
   try {
     const orgId = orgOf(req as ScimRequest);
@@ -469,6 +474,7 @@ function scimActor(req: ScimRequest): { tokenId: string; label: string } {
   };
 }
 
+// PUT /Users/:id — Replace a member's name, externalId and active state (an omitted `active` leaves it unchanged; reactivation is subject to the seat cap).
 scimRoutes.put('/Users/:id', authenticateScim, requireScimScope('users:write'), async (req, res, next) => {
   try {
     const orgId = orgOf(req as ScimRequest);
@@ -510,6 +516,7 @@ scimRoutes.put('/Users/:id', authenticateScim, requireScimScope('users:write'), 
   }
 });
 
+// PATCH /Users/:id — Patch a member (RFC 7644 §3.5.2): active, name.givenName, name.familyName or externalId; any other path answers 400.
 scimRoutes.patch('/Users/:id', authenticateScim, requireScimScope('users:write'), async (req, res, next) => {
   try {
     const orgId = orgOf(req as ScimRequest);
@@ -570,7 +577,7 @@ scimRoutes.patch('/Users/:id', authenticateScim, requireScimScope('users:write')
 type Operation = { op?: string; path?: string; value?: unknown };
 
 /**
- * DELETE /Users/:id — DEACTIVATE, never hard-delete.
+ * DELETE /Users/:id — Deprovision a member: DEACTIVATE, never hard-delete.
  *
  * RFC 7644 lets a server choose how to satisfy a delete. Deleting the User row
  * would destroy a person's account (their chats, their own org) because an IdP
@@ -597,6 +604,7 @@ scimRoutes.delete('/Users/:id', authenticateScim, requireScimScope('users:write'
 
 // ── Groups ─────────────────────────────────────────────────────────────────
 
+// GET /Groups — List the workspace's SCIM groups (startIndex/count paging; only `displayName eq "…"` filters).
 scimRoutes.get('/Groups', authenticateScim, requireScimScope('groups:read'), async (req, res, next) => {
   try {
     const orgId = orgOf(req as ScimRequest);
@@ -613,6 +621,7 @@ scimRoutes.get('/Groups', authenticateScim, requireScimScope('groups:read'), asy
   }
 });
 
+// GET /Groups/:id — Read one SCIM group; another workspace's group answers 404, like a nonexistent one.
 scimRoutes.get('/Groups/:id', authenticateScim, requireScimScope('groups:read'), async (req, res, next) => {
   try {
     const g = await prisma.scimGroup.findFirst({
@@ -631,6 +640,7 @@ function memberIds(raw: unknown): string[] {
   return [...new Set(raw.map((m) => (m && typeof m === 'object' ? (m as { value?: unknown }).value : m)).filter((v): v is string => typeof v === 'string' && v.length > 0))];
 }
 
+// POST /Groups — Create a SCIM group (409 when the displayName is already taken in this workspace).
 scimRoutes.post('/Groups', authenticateScim, requireScimScope('groups:write'), async (req, res, next) => {
   try {
     const orgId = orgOf(req as ScimRequest);
@@ -663,6 +673,7 @@ scimRoutes.post('/Groups', authenticateScim, requireScimScope('groups:write'), a
   }
 });
 
+// PUT /Groups/:id — Replace a SCIM group's displayName, externalId and members.
 scimRoutes.put('/Groups/:id', authenticateScim, requireScimScope('groups:write'), async (req, res, next) => {
   try {
     const orgId = orgOf(req as ScimRequest);
@@ -693,6 +704,7 @@ scimRoutes.put('/Groups/:id', authenticateScim, requireScimScope('groups:write')
   }
 });
 
+// PATCH /Groups/:id — Patch a SCIM group's displayName or members (add / remove / replace); any other path answers 400.
 scimRoutes.patch('/Groups/:id', authenticateScim, requireScimScope('groups:write'), async (req, res, next) => {
   try {
     const orgId = orgOf(req as ScimRequest);
@@ -749,6 +761,7 @@ scimRoutes.patch('/Groups/:id', authenticateScim, requireScimScope('groups:write
   }
 });
 
+// DELETE /Groups/:id — Delete a SCIM group; member accounts and memberships are untouched.
 scimRoutes.delete('/Groups/:id', authenticateScim, requireScimScope('groups:write'), async (req, res, next) => {
   try {
     const orgId = orgOf(req as ScimRequest);
