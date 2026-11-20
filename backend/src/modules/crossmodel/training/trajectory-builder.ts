@@ -36,6 +36,8 @@ import {
 } from './trajectory-privacy';
 // CHAT-15: note bodies the model saw (note tool results / arguments) never leave in the export.
 import { redactNoteToolSteps } from '../notes/note-training';
+// ENG-20: a skill draft propose_skill wrote (description / instructions / reason) never leaves in the export.
+import { redactSkillProposalSteps } from '../skills/skill-training';
 
 // ── Input: what the loader hands over ────────────────────────────────────────
 
@@ -557,6 +559,8 @@ export function buildTrajectory(src: RunSource, opts: BuildOptions): BuildResult
   // CHAT-15: a note's text reaches the export only where it appears in the chat
   // itself (the user's messages, the answers) — never through the note tools.
   redactNoteToolSteps(own as unknown as Parameters<typeof redactNoteToolSteps>[0]);
+  // ENG-20: the same for a skill draft — propose_skill keeps its name and trigger, the draft and its result do not.
+  redactSkillProposalSteps(own as unknown as Parameters<typeof redactSkillProposalSteps>[0]);
   steps.push(...own);
   if (!own.some((s) => s.type === 'assistant' || s.type === 'tool_result')) return { line: null, skipped: 'no_steps' };
 
