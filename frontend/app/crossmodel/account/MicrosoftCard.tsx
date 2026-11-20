@@ -22,6 +22,7 @@ import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { Switch } from '@/components/ui/switch';
 import { notConfiguredToast } from '@/lib/instance-setup';
+import WorkSyncPanel from './WorkSyncPanel';
 import {
   microsoftApi, microsoftConnectUrl, microsoftErrorCopy,
   type MicrosoftFeatureId, type MicrosoftFeatureState, type MicrosoftStatus,
@@ -279,6 +280,8 @@ export default function MicrosoftCard({ selfHosted, notice }: { selfHosted: bool
         onDisconnect={onDisconnect}
         onToggle={onToggle}
       />
+      {/* AGT-8: "Sync my files" — the personal OneDrive sync (own status fetch; hidden in air-gap mode). */}
+      {status.connected && <WorkSyncPanel provider="microsoft" />}
     </>
   );
 }

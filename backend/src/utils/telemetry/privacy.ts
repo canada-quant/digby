@@ -165,9 +165,9 @@ export function exportUserId(userId: string | null | undefined, exportRaw: boole
 
 // ── Content gate ──────────────────────────────────────────────────────────────
 
-/** May prompt / completion CONTENT be exported for work with these privacy facts? Only opt-in, never ghost, never kid. */
+/** May prompt / completion CONTENT be exported for work with these privacy facts? Only opt-in, never ghost, never kid, never after synced work files were read (AGT-8). */
 export function contentExportAllowed(captureContent: boolean, privacy: TracePrivacy): boolean {
-  return captureContent === true && privacy.ghost !== true && privacy.kid !== true;
+  return captureContent === true && privacy.ghost !== true && privacy.kid !== true && privacy.workContent !== true;
 }
 
 const MAX_CONTENT_CHARS = 32_000;

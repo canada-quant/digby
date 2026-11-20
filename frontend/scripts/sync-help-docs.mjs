@@ -128,6 +128,15 @@ const ALLOWLIST = [
     category: 'Platform & Integrations',
     description: 'Everything Digby connects to: the searchable catalogue and its statuses, the vetted one-click MCP servers, local servers, air-gap mode, requesting a connector, and computer control for apps without one.',
   },
+  // Roadmap AGT-8: permission-aware sync of Microsoft 365 / Google Drive work
+  // files. Linked from docs/SELF_HOST.md (Integrations) and from the
+  // "Sync my files" / Work sources surfaces.
+  {
+    source: 'docs/WORK_SYNC.md',
+    slug: 'work-sync',
+    category: 'Platform & Integrations',
+    description: 'Sync your OneDrive, SharePoint and Google Drive files so Digby can answer from them — with each file’s sharing kept and checked on every search: scopes and consent, who can see what, revocation timing, limits and air-gap mode.',
+  },
   {
     source: 'docs/AUTOMATION_BRIDGE.md',
     slug: 'automation-bridge',

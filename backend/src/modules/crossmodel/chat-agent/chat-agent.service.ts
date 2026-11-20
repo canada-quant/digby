@@ -2844,12 +2844,15 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   const channelFrameFence = !runAssistant && (await import('../channel-agents/channel-frame').then((m) => m.isTeammateFramedMessage(message)).catch(() => false));
   // CHAT-14: a participant's turn also carries the shared-safe policy (every loop of the turn inherits it).
   // SUP-6: a member's run of a team agent carries the per-app identity policy (team-identity.ts — enforced at the tool list and at execution).
-  const assistantToolInput: { assistantToolGroups?: string[]; noWebTools?: true; sharedToolPolicy?: SharedToolPolicy; teamIdentity?: TeamIdentityPolicy } = {
+  const assistantToolInput: { assistantToolGroups?: string[]; noWebTools?: true; sharedToolPolicy?: SharedToolPolicy; teamIdentity?: TeamIdentityPolicy; requesterUserId?: string } = {
     ...(runAssistant?.toolGroups
       ? { assistantToolGroups: [...runAssistant.toolGroups], ...(runAssistant.toolGroups.includes('web') ? {} : { noWebTools: true as const }) }
       : channelFrameFence ? { assistantToolGroups: ['web', 'channel_safe'] } : {}),
     ...(sharedParticipantTurn && sharedTurn?.toolPolicy ? { sharedToolPolicy: sharedTurn.toolPolicy } : {}),
     ...(runNamedAgent?.team?.member && runNamedAgent.team.identity ? { teamIdentity: runNamedAgent.team.identity } : {}),
+    // AGT-8: a participant's turn searches work files with the PARTICIPANT's source permissions, never the owner's.
+    // (A SUP-6 member's run already executes as the member — their own thread — so it needs no stand-in.)
+    ...(sharedParticipantTurn && sharedTurn?.authorId && !sharedTurn.degraded ? { requesterUserId: sharedTurn.authorId } : {}),
   };
   // Supervisor-class lanes: the FLEET supervisor (isSupervisor) AND a project's
   // dedicated supervisor (isProjectSupervisor, 2026-09-13) share the raised

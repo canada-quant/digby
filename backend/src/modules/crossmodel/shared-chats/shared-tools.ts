@@ -13,7 +13,9 @@
  *     - the files attached IN THIS CHAT (list_chat_files / read_chat_file —
  *       chat-file-tools.ts, scoped to the chat, never the owner's Files page or
  *       knowledge base);
- *     - planning (update_plan) and the model itself.
+ *     - planning (update_plan) and the model itself;
+ *     - search_work_files (AGT-8) — the PARTICIPANT's own org work files, read
+ *       with the participant's source permissions, never the owner's.
  *   NOT included, ever, on a participant turn: the owner's memory (read or
  *   write), knowledge base and Files page, chats / projects / schedules,
  *   coding and workspace tools, browser and computer use, image generation,
@@ -45,6 +47,10 @@ export const SHARED_SAFE_TOOL_NAMES: readonly string[] = Object.freeze([
   ...SHARED_WEB_TOOL_NAMES,
   ...CHAT_FILE_TOOL_NAMES,
   'update_plan',
+  // AGT-8: the PARTICIPANT's own synced org work files — searched with the
+  // participant's source permissions (never the owner's), org sources only
+  // (work-sync/work-files-tool.ts resolveRequester). Nothing of the owner's.
+  'search_work_files',
 ]);
 
 /** The owner's connected apps — what the widen toggle adds (by assistant group). */

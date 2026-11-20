@@ -66,6 +66,8 @@ export const CONVERTED_FILES = [
   'app/crossmodel/account/SkillRegistrySection.tsx', // ENG-20
   'app/crossmodel/account/SkillsTab.tsx', // ENG-6 / ENG-20 follow-up
   'app/crossmodel/account/McpServersSection.tsx', // AGT-7 follow-up
+  'app/crossmodel/account/WorkSyncPanel.tsx', // AGT-8
+  'app/crossmodel/account/WorkSourcesSection.tsx', // AGT-8
   'components/i18n/LanguageSwitch.tsx',
   'components/ui/dialog.tsx',
   'components/ui/password-toggle.tsx',

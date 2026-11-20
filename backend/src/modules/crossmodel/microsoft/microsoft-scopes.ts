@@ -57,11 +57,27 @@ export const MICROSOFT_OPTIONAL_SCOPES: Readonly<Record<string, MicrosoftFeature
   'ChannelMessage.Read.All': 'teams',
 });
 
-/** Every scope this integration can ever request (base + features + optional). */
+/**
+ * AGT-8 work sync (docs/WORK_SYNC.md) — read-only scopes requested
+ * INCREMENTALLY, only when the user turns "Sync my files" on (personal) or an
+ * admin connects an org source (org), never at connect time. A broader grant
+ * already on the connection (the files feature's Files.ReadWrite.All)
+ * satisfies them, so most connections need no new consent at all. Group
+ * membership for permission checks reads /me/transitiveMemberOf, which needs
+ * only User.Read (always granted).
+ */
+export const MICROSOFT_WORK_SYNC_SCOPES: Readonly<Record<'personal' | 'org', readonly string[]>> = Object.freeze({
+  personal: ['Files.Read'],
+  org: ['Files.Read.All', 'Sites.Read.All'],
+});
+
+/** Every scope this integration can ever request (base + features + optional + work sync). */
 export const MICROSOFT_ALL_SCOPES: readonly string[] = [
   ...MICROSOFT_BASE_SCOPES,
   ...MICROSOFT_FEATURES.flatMap((f) => MICROSOFT_FEATURE_SCOPES[f]),
   ...Object.keys(MICROSOFT_OPTIONAL_SCOPES),
+  ...MICROSOFT_WORK_SYNC_SCOPES.personal,
+  ...MICROSOFT_WORK_SYNC_SCOPES.org.filter((s) => s !== 'Sites.Read.All'),
 ];
 
 const GRAPH_RESOURCE_PREFIX = /^https:\/\/graph\.microsoft\.com\//i;
@@ -192,7 +208,8 @@ export function missingMicrosoftScopesForTool(tool: string, granted: readonly st
   const spec = MICROSOFT_TOOL_SPECS[tool];
   if (!spec) return [];
   const have = new Set((granted ?? []).map(normalizeMicrosoftScope));
-  const requestable = new Set(MICROSOFT_ALL_SCOPES.map(normalizeMicrosoftScope));
+  // What the FEATURE consent grants (AGT-8's work-sync scopes are requested only by the sync toggle, so never named here).
+  const requestable = new Set([...MICROSOFT_BASE_SCOPES, ...MICROSOFT_FEATURES.flatMap((f) => MICROSOFT_FEATURE_SCOPES[f]), ...Object.keys(MICROSOFT_OPTIONAL_SCOPES)].map(normalizeMicrosoftScope));
   const missing: string[] = [];
   for (const group of spec.anyOf) {
     if (group.some((s) => have.has(normalizeMicrosoftScope(s)))) continue;
