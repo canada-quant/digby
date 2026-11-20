@@ -34,6 +34,9 @@ import {
 // ride the generic PUT /admin/settings/:key with validation + audit + telemetry.
 import { getSupervisorSwitchState, isSupervisorSwitchKey, parseSwitchValue, setSupervisorSwitch } from './platform/supervisor-switch';
 
+// The interface of the same name below types the handler groups that mixinHandlerGroups copies onto this
+// prototype at module load (it throws on a duplicate method), so the declaration merge is intentional.
+// eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging
 export class CrossModelController {
 
   /**
@@ -137,6 +140,7 @@ export class CrossModelController {
 
 // SEC-10: the handler groups (crossmodel-controller.<area>.ts) are mixed onto this class's prototype, so
 // CrossModelController stays one flat controller with every route handler an own prototype method.
+// eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging -- see the class above: mixinHandlerGroups provides these
 export interface CrossModelController extends
   CrossModelChatHandlers, CrossModelChatRunHandlers, CrossModelStreamQueryHandlers, CrossModelMediaHandlers,
   CrossModelFeedbackHandlers, CrossModelAdminSettingsHandlers, CrossModelAdminUsersHandlers, CrossModelAdminMetricsHandlers,
