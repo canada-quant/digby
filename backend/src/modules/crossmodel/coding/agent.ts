@@ -1891,7 +1891,7 @@ async function runToolUntraced(
     const { executeWorkFilesTool } = await import('../work-sync/work-files-tool');
     return executeWorkFilesTool({
       userId: ctx.userId, sessionId: ctx.sessionId, requesterUserId: ctx.requesterUserId ?? null,
-      sharedToolPolicy: ctx.sharedToolPolicy ?? null, machineTriggered: ctx.machineTriggered, userTurnAt: ctx.userTurnAt,
+      sharedToolPolicy: ctx.sharedToolPolicy ?? null, teamIdentity: ctx.teamIdentity ?? null, machineTriggered: ctx.machineTriggered, userTurnAt: ctx.userTurnAt,
     }, tc.name, args);
   }
   if (isIntegrationTool(tc.name)) {

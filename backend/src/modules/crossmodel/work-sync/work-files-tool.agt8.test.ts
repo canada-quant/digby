@@ -84,7 +84,17 @@ describe('the requester, never a stand-in', () => {
     expect(out).not.toContain('bob-only.pdf');
   });
 
-  it('a team-agent run (SUP-6) answering Bob searches with BOB\'s principals — org sources only, never the owner\'s files', async () => {
+  it('a team member\'s run of a team agent (SUP-6) searches with the MEMBER\'s principals — even when the owner lent Microsoft 365 (\'owner\' identity)', async () => {
+    // SUP-6: the member's run executes as the member (their own thread); the policy names the owner and the requester.
+    const team = { agentId: 'agent-1', agentName: 'Finance helper', agentEmoji: null, ownerId: ALICE, ownerName: 'Alice', requesterId: BOB, requesterName: 'Bob', homeChatId: null, modes: { connector_microsoft: 'owner' }, botSlackChannels: [] };
+    const out = await run({ userId: BOB, sessionId: 'bob-thread', userTurnAt: new Date(), teamIdentity: team });
+    expect(out).toContain('bob-only.pdf');
+    expect(out).not.toMatch(/alice-only|alice-diary/);
+    // An inconsistent policy (the run is not the requester's) fails closed.
+    expect(await run({ userId: ALICE, sessionId: CHAT, userTurnAt: new Date(), teamIdentity: team })).toBe(WORK_FILES_MSG.noRequester);
+  });
+
+  it('a run that answers someone else (requesterUserId) searches with THAT person\'s principals, org sources only', async () => {
     const out = await run(human({ requesterUserId: BOB, userTurnAt: undefined, machineTriggered: true }));
     expect(out).toContain('bob-only.pdf');
     expect(out).not.toMatch(/alice-only|alice-diary/);
@@ -202,6 +212,7 @@ describe('registration', () => {
     expect(agent).toMatch(/CODING_EXCLUDED_TOOLS = new Set\(\[[^\]]*\.\.\.WORK_FILES_TOOL_NAMES\]\)/);
     expect(agent).toContain("await import('../work-sync/work-files-tool')");
     expect(agent).toContain('requesterUserId: ctx.requesterUserId ?? null');
+    expect(agent).toContain('teamIdentity: ctx.teamIdentity ?? null');
   });
 
   it('on the CHAT-14 shared-safe list (the participant\'s own org files), with a description inside the budget', () => {

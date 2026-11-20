@@ -6,8 +6,9 @@
  *   - a CHAT-14 shared-chat turn a PARTICIPANT started: the participant (the
  *     run executes as the chat owner, but the owner's principals are never
  *     used); no requester on such a turn → no results (fail closed);
- *   - a SUP-6 team-agent run answering a team member: that member
- *     (`requesterUserId` on the run).
+ *   - a SUP-6 team member's run of a team agent: the member — that run
+ *     executes as the member (their own thread), and an app the owner lent
+ *     ('owner' identity) never lends the owner's file permissions.
  *   Whenever the requester is NOT the run's own user, only ORG sources are
  *   searched — someone else (the chat owner, the agent's owner) reads that
  *   transcript, and a personal source is only ever for its owner's own eyes.
@@ -38,6 +39,14 @@ export interface WorkFilesToolContext {
   requesterUserId?: string | null;
   /** CHAT-14: set on a turn a shared-chat participant started (structural — any truthy policy). */
   sharedToolPolicy?: unknown;
+  /**
+   * SUP-6: set on a team member's run of a team agent. That run executes AS
+   * the member (their own thread), so the member is the requester. An app the
+   * owner lent ('owner' identity) never lends the owner's FILE permissions:
+   * search_work_files is not an integration call and is never routed to the
+   * owner's account.
+   */
+  teamIdentity?: { requesterId?: string | null } | null;
   machineTriggered?: boolean;
   userTurnAt?: Date;
 }
@@ -99,6 +108,11 @@ export async function embeddingSeatSelfHosted(): Promise<boolean> {
 export function resolveRequester(ctx: WorkFilesToolContext): { userId: string; scope: 'all' | 'org_only' } | null {
   const runUser = String(ctx.userId ?? '');
   const requester = typeof ctx.requesterUserId === 'string' && ctx.requesterUserId.trim() ? ctx.requesterUserId.trim() : null;
+  if (ctx.teamIdentity) {
+    // A team member's run is the member's own (their thread, their identity) — anything else is inconsistent: fail closed.
+    if (!runUser || ctx.teamIdentity.requesterId !== runUser || (requester && requester !== runUser)) return null;
+    return { userId: runUser, scope: 'all' };
+  }
   if (ctx.sharedToolPolicy) {
     // A participant's turn: the participant, never the owner standing in for them.
     if (!requester || requester === runUser) return null;
