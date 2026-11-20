@@ -267,18 +267,19 @@ function workflowBuildArgs(wfText: string): string[] {
 describe('published images are stamped with the commit they were built from', () => {
   const wf = read(WORKFLOW);
 
-  it('has exactly the three publish build-arg blocks a source-free install needs', () => {
+  it('has exactly the four publish build-arg blocks a source-free install needs', () => {
     // backend production + backend build stage (migrate pulls the -build tag)
-    // + frontend. Fewer means a published image ships without provenance.
+    // + frontend + Digby Lite (SEC-5: the one-container image). Fewer means a
+    // published image ships without provenance.
     const blocks = (codeLines(wf).join('\n').match(/^\s*build-args:\s*\|\s*$/gm) ?? []).length;
-    expect(blocks).toBe(3);
+    expect(blocks).toBe(4);
   });
 
-  it('hands github.sha to the backend production, backend build AND frontend', () => {
+  it('hands github.sha to the backend production, backend build, frontend AND lite', () => {
     const args = workflowBuildArgs(wf);
     const deployArgs = args.filter((a) => /^DEPLOY_SHA=/.test(a));
     // One per publish leg — a missing one is an image nobody can date.
-    expect(deployArgs).toHaveLength(3);
+    expect(deployArgs).toHaveLength(4);
     for (const a of deployArgs) expect(a).toBe('DEPLOY_SHA=${{ github.sha }}');
   });
 

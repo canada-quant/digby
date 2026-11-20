@@ -12,6 +12,7 @@ before:
 | `docker-socket-proxy` | `tecnativa/docker-socket-proxy` | `main.go` in this directory, on an empty (`scratch`) base |
 | `stt` | `ghcr.io/achetronic/parakeet` | the Apache-2.0 Parakeet server pinned to one commit; ASR models **exported during the build** from NVIDIA's official checkpoint; plus Digby's speaker diarization (`speakers/`, `overlay/`, `patches/`) with the 3D-Speaker CAM++ speaker-embedding model (Apache-2.0, sha256-pinned) baked in |
 | `coding-runner` | `node:20` (the `CODING_RUNNER_IMAGE` default, see Rollout) | Node.js 20 from the nodejs.org release tarball (sha256-pinned) plus the Debian packages `node:20` installs, on Debian 12, and the coding agent's language servers (sha512-pinned npm tarballs), plus the chat code interpreter's hash-pinned Python data libraries |
+| `lite` | — (new: the whole product in one container, roadmap SEC-5) | Debian 12 + the `postgres` image's PostgreSQL 16 + pgvector (PGDG) and its entrypoint, Node.js 20 from the nodejs.org tarball (the `coding-runner` pins), `tini` from Debian, and the backend + frontend built from this repository; see [Digby Lite](#digby-lite-one-container) |
 
 The base layers are official OS and toolchain images (`debian:bookworm-slim`, and
 `golang` / `python` for build stages only). Nothing from a third party runs as an
@@ -169,6 +170,40 @@ and that `diarize=true` answers the speaker JSON. When the host can fetch
 parakeet's two-voice test clip (pinned by commit and sha256), it also checks
 that the clip comes back as exactly two speakers alternating A, B, A, B.
 Tuning and the API are in [docs/VOICE.md](../../docs/VOICE.md#for-admins).
+
+## Digby Lite (one container)
+
+`docker/images/lite` is the one image that is not a building block of the
+compose stack: it is the whole product, for installs that want one container
+and one volume (user guide: [docs/DIGBY_LITE.md](../../docs/DIGBY_LITE.md)).
+
+- **Build context is the repository root.** It compiles the backend and the
+  frontend, so `docker build -f docker/images/lite/Dockerfile .`.
+  `Dockerfile.dockerignore` next to the Dockerfile is its allowlist; nothing
+  else from the tree reaches the build.
+- **Same conventions.** Debian 12 base, pinned inputs (the Node.js tarball's
+  sha256, the PGDG packages `postgres` installs), the optional `extra_ca`
+  build secret, `node:20`-free build stages, and a `smoke.sh` that `own-images.yml`
+  runs.
+- **PostgreSQL is the `postgres` image's.** The same packages and locale, uid/gid
+  999, and its `docker-entrypoint.sh` copied byte for byte (as
+  `digby-postgres-entrypoint`), so a Lite data directory is a drop-in for the
+  stack's database volume. Lite only adds `-c listen_addresses=127.0.0.1` on the
+  command line.
+- **No Redis server.** The backend runs with `REDIS_URL=memory://`, the in-process
+  store in `backend/src/config/redis-memory.ts`. That is correct only because
+  Lite runs the web and cron tiers in one process.
+- **Users.** `tini` (PID 1) and the supervisor run as root; PostgreSQL as 999; the
+  backend, frontend and proxy as 1001. Only `:8080` listens on a non-loopback
+  address.
+
+`smoke.sh` boots a fresh volume with only an admin email. It checks that
+secrets are generated 0600 and root-only, that migrations run before the
+server, the uids, and that only `:8080` listens publicly. It then registers
+and logs in the first admin, checks the setup checklist's Lite rows and the
+coding 503, and checks the login lockout and the auth rate limiter on the
+in-process store. Finally it checks that a restart keeps the secrets, data and
+tokens, and that `docker stop` shuts PostgreSQL down cleanly.
 
 ## Rollout
 

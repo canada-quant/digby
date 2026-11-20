@@ -32,6 +32,15 @@ const ALLOWLIST = [
     category: 'Self-hosting & Digby Edge',
     description: 'Run the full Digby stack on your own machine or server with Docker Compose.',
   },
+  // Roadmap SEC-5: the one-container edition. Allowlisted because the setup
+  // checklist's Digby Lite rows link to /help/digby-lite (backend lite/edition.ts
+  // LITE_HELP) and docs/SELF_HOST.md cross-links it.
+  {
+    source: 'docs/DIGBY_LITE.md',
+    slug: 'digby-lite',
+    category: 'Self-hosting & Digby Edge',
+    description: 'Run all of Digby in one container with one volume: what is in and out, the few settings, backups, upgrades, and moving to the full stack.',
+  },
   // Self-Hosted release audit L5 (todo 3c01f38c): the per-role required vs
   // optional matrix. Allowlisted because docs/SELF_HOST.md and
   // docs/DIGBY_MCP.md both cross-link to it — an un-allowlisted target renders

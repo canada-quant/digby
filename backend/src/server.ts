@@ -163,8 +163,19 @@ const startServer = async () => {
       await Promise.allSettled([primeDecisionModesOnce(), Promise.race([refreshDecisionBackends(), new Promise(res => setTimeout(res, 1500).unref())])]);
     }
 
-    // Start server
-    const httpServer = app.listen(PORT, '0.0.0.0', () => {
+    // Digby Lite (roadmap SEC-5): ONE process runs the web tier AND the durable
+    // cron tier (worker.ts with 0 coding slots — Lite has no coding sandbox), so
+    // the in-process Redis store (REDIS_URL=memory://) is shared by both. The
+    // full stack never sets DIGBY_LITE: its worker stays its own service.
+    let liteWorker: { stop: () => Promise<void> } | null = null;
+    if (process.env.DIGBY_LITE === '1') {
+      const { startWorker } = await import('./worker');
+      liteWorker = startWorker({ concurrency: 0 });
+    }
+
+    // Start server. BACKEND_LISTEN_HOST: Lite binds 127.0.0.1 (its proxy is the
+    // only published port); unset keeps every interface, as before.
+    const httpServer = app.listen(PORT, process.env.BACKEND_LISTEN_HOST || '0.0.0.0', () => {
       logger.info(`🚀 Server running on port ${PORT}`);
       // Warm the per-turn model-pick evidence (2026-10-05) so the first human turns after a deploy still get a pick
       // (platform/model-evidence.ts — cached 10 min per process). Fire-and-forget; never blocks or fails the boot.
@@ -202,6 +213,7 @@ const startServer = async () => {
         Promise.all([
           import('./modules/crossmodel/chat-agent/shutdown-interrupt').then((m) => m.interruptActiveChatRunsForShutdown('deploy')),
           import('./modules/crossmodel/chat-agent/late-crosscheck').then((m) => m.abandonPendingLateCrossChecks('deploy')),
+          liteWorker?.stop(), // Lite: stop claiming cron jobs (no coding runs to interrupt)
         ]).then(() => undefined),
         new Promise<void>((resolve) => setTimeout(resolve, 8_000)),
       ]).catch((err) => logger.warn('deploy-interrupt ritual failed (continuing shutdown):', err));

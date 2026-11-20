@@ -25,6 +25,13 @@ digby.ai unless you configure it to.
 > **From source** — clone the repo and `docker compose up -d --build`, which is
 > what the rest of this guide assumes unless a section says otherwise.
 
+> **🪶 Want one container instead?** [Digby Lite](./DIGBY_LITE.md) runs the
+> whole product in **one container with one volume**: an embedded PostgreSQL,
+> an in-process store instead of Redis, and secrets generated on first boot, so
+> there is nothing to configure. It leaves out coding sessions, the bundled STT
+> service, the browser service and the MCP connector containers. Its guide shows
+> how to move to this full stack with your data.
+
 ## Requirements
 
 - Docker + Docker Compose v2

@@ -12,6 +12,7 @@ import { rejectChild } from '../../../middleware/auth';
 import { requireFrameworkAdmin } from '../platform/framework-admin';
 import controller from './coding.controller';
 import streamController from './coding-stream.controller';
+import { LITE_CODING_UNAVAILABLE, rejectInLite } from '../../../lite/edition';
 
 const router = Router();
 
@@ -61,7 +62,8 @@ router.put('/coding/sessions/:id/tailnet-egress', controller.saveSessionTailnetE
 
 // Projects
 router.get('/coding/projects', controller.listProjects.bind(controller));
-router.post('/coding/projects', controller.importProject.bind(controller));
+// Digby Lite has no coding sandbox: importing a project answers 503 with why (no-op elsewhere).
+router.post('/coding/projects', rejectInLite(LITE_CODING_UNAVAILABLE), controller.importProject.bind(controller));
 router.delete('/coding/projects/:id', controller.deleteProject.bind(controller));
 
 // Sessions (nested under a project for create/list)
