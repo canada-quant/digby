@@ -88,6 +88,14 @@ describe('saved-login card frames', () => {
     s = reduceBrowserActivity(s, { action: 'saved_login_confirm_resolved', ok: true, runId: RUN, confirmationId: 'cf_1', decision: 'once' });
     expect(s.savedLoginConfirm).toBeUndefined();
   });
+
+  it('SUP-1: carries the approval rule that made Digby ask (and only a string one)', () => {
+    const card = { confirmationId: 'cf_2', origin: 'https://login.example.test', host: 'login.example.test', summary: 'Sign in?' };
+    const s = fold([NAV, { action: 'saved_login_confirm', ok: true, runId: RUN, savedLoginConfirm: { ...card, rule: 'Your rule: Signing in with saved logins → Ask' } }]);
+    expect(s.savedLoginConfirm?.rule).toBe('Your rule: Signing in with saved logins → Ask');
+    const t = fold([NAV, { action: 'saved_login_confirm', ok: true, runId: RUN, savedLoginConfirm: { ...card, rule: { html: '<b>x</b>' } } }]);
+    expect(t.savedLoginConfirm && 'rule' in t.savedLoginConfirm).toBe(false);
+  });
 });
 
 describe('parity — frames with no AGT-4 fields', () => {

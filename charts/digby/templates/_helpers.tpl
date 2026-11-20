@@ -139,6 +139,62 @@ the self-host isolation guards are disarmed and /api/health drops `revision`.
 {{- end }}
 
 {{/*
+digby.teamsBotEnv — agents in Microsoft Teams channels (SUP-3,
+docs/TEAMS_BOT.md), backend AND worker like compose. Same render-only-when-set
+rule as observability: the app id and tenant id are identifiers and may be
+values here; the app secret is a credential, so it comes from a Secret key
+(appSecretRef) or from the env Secret, never a plain value.
+*/}}
+{{- define "digby.teamsBotEnv" -}}
+{{- $b := (.Values.teams | default dict).bot | default dict -}}
+{{- with $b.appId }}
+- name: TEAMS_BOT_APP_ID
+  value: {{ . | quote }}
+{{- end }}
+{{- with $b.appSecretRef }}
+{{- if .name }}
+- name: TEAMS_BOT_APP_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name }}
+      key: {{ .key | default "teams-bot-app-secret" }}
+{{- end }}
+{{- end }}
+{{- with $b.tenantId }}
+- name: TEAMS_BOT_TENANT_ID
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
+digby.meetingsEnv — agents in meetings (SUP-4, docs/MEETINGS.md), backend AND
+worker like compose (the worker runs the calendar auto-join and the transcript
+retention sweep). Render-only-when-set. transcriptRetentionDays: empty = the
+backend default (90); 0 is a real value (keep transcripts), so it is tested
+for emptiness rather than truthiness, and anything but a whole number fails
+the render.
+*/}}
+{{- define "digby.meetingsEnv" -}}
+{{- $m := .Values.meetings | default dict -}}
+{{- if $m.disabled }}
+- name: MEETINGS_DISABLED
+  value: "1"
+{{- end }}
+{{- if $m.audioFallbackEnabled }}
+- name: MEETINGS_AUDIO_FALLBACK_ENABLED
+  value: "1"
+{{- end }}
+{{- $days := $m.transcriptRetentionDays -}}
+{{- if and (not (kindIs "invalid" $days)) (ne (toString $days) "") }}
+{{- if not (regexMatch "^[0-9]+$" (toString $days)) }}
+{{- fail "meetings.transcriptRetentionDays must be a whole number of days (0 = keep transcripts; empty = the default, 90)" }}
+{{- end }}
+- name: MEETINGS_TRANSCRIPT_RETENTION_DAYS
+  value: {{ toString $days | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
 digby.observabilityEnv — SEC-6 exporter wiring (docs/OBSERVABILITY.md). Every
 entry renders only when its value is set: an explicit `env:` entry beats
 `envFrom:`, so rendering an EMPTY value would silently switch off an exporter

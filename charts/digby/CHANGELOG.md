@@ -5,6 +5,21 @@ Semver. **Every change to a template or `values.yaml` must bump `version` in
 pins this: the top entry must name the version in `Chart.yaml`, so a template
 edit that forgets the bump fails the suite rather than shipping silently.
 
+## v1.3.0
+
+- Added: `teams.bot` values for agents in Microsoft Teams channels (SUP-3):
+  `appId` → `TEAMS_BOT_APP_ID`, `tenantId` → `TEAMS_BOT_TENANT_ID`, and
+  `appSecretRef` → `TEAMS_BOT_APP_SECRET` from a Secret key (never a plain value).
+- Added: `meetings` values for agents in meetings (SUP-4): `disabled` →
+  `MEETINGS_DISABLED=1`, `audioFallbackEnabled` →
+  `MEETINGS_AUDIO_FALLBACK_ENABLED=1`, and `transcriptRetentionDays` →
+  `MEETINGS_TRANSCRIPT_RETENTION_DAYS` (empty = the default, 90; `0` keeps
+  transcripts; anything but a whole number fails the render).
+- Both render on backend and worker, as in compose, and only when set, like
+  the observability block, so the same keys can stay in the env Secret instead.
+  Nothing changes for an install that sets none of them. Pinned by
+  `chart-parity.test.ts` (C21, C22).
+
 ## v1.2.0
 
 - Added: a `training-data` claim (`persistence.trainingData`, default 5Gi) mounted

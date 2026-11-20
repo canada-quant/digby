@@ -35,6 +35,8 @@ export interface ActionCategory {
   allowBlocked: string | null;
   /** The admin's minimum for this category, if any. */
   instanceFloor: 'ask' | 'handoff' | null;
+  /** Allow also covers scheduled and automatic runs here (signing in with saved logins). Older servers omit it. */
+  allowOnMachineRuns?: boolean;
 }
 
 export interface ActionRule {

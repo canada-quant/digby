@@ -27,6 +27,8 @@ vi.mock('@/lib/api/browser-agent', async (orig) => {
   return { ...real, browserAgentApi: api };
 });
 
+vi.mock('next/link', () => ({ default: ({ href, children, ...rest }: any) => createElement('a', { href, ...rest }, children) }));
+
 import { BrowserCredentialCard, BrowserSavedLoginCard } from './BrowserRunCards';
 
 const PASSWORD = 'hunter2-test';
@@ -140,5 +142,19 @@ describe('saved-login card', () => {
     await click(button(label));
     expect(api.answerSavedLogin).toHaveBeenCalledWith('cf_1', decision);
     expect($('[data-saved-login-card]')).toBeNull();
+  });
+
+  it('SUP-1: with no rule there is no rule line', async () => {
+    await mount(createElement(BrowserSavedLoginCard, { confirm: CONFIRM }));
+    expect($('[data-confirm-rule]')).toBeNull();
+  });
+
+  it('SUP-1: when an approval rule made Digby ask, the card names it and drops "Always for this site"', async () => {
+    await mount(createElement(BrowserSavedLoginCard, { confirm: { ...CONFIRM, rule: 'Your rule: Signing in with saved logins → Ask' } }));
+    expect($('[data-confirm-rule]')!.textContent).toContain('Your rule: Signing in with saved logins → Ask');
+    expect($('[data-confirm-rule] a')!.getAttribute('href')).toBe('/account?tab=approvals');
+    expect(button('Always for this site')).toBeUndefined();
+    expect(button('Allow once')).toBeDefined();
+    expect(button("Don't use")).toBeDefined();
   });
 });

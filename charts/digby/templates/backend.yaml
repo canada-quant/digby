@@ -101,6 +101,8 @@ spec:
             - name: NODE_OPTIONS
               value: {{ .Values.backend.env.NODE_OPTIONS | quote }}
             {{- with (include "digby.observabilityEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
+            {{- with (include "digby.teamsBotEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
+            {{- with (include "digby.meetingsEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
             {{- with (include "digby.ldapEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
             {{- with .Values.backend.extraEnv }}
             {{- toYaml . | nindent 12 }}
@@ -284,6 +286,8 @@ spec:
             - name: TRAINING_DATA_DIR
               value: /app/training-data
             {{- with (include "digby.observabilityEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
+            {{- with (include "digby.teamsBotEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
+            {{- with (include "digby.meetingsEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
           resources: {{- toYaml .Values.worker.resources | nindent 12 }}
           volumeMounts:
             - { name: coding-workspaces, mountPath: /app/coding-workspaces }

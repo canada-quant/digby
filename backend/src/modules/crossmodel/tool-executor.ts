@@ -1923,9 +1923,11 @@ export class ToolCache {
    *  drives the owner-presence gate; `lane` is the human-readable holder
    *  label recorded next to the device use-lock. Set once by agentLoop right
    *  after construction (a setter so the pinned constructor call stays
-   *  byte-identical). */
-  private runCtx: { machineTriggered?: boolean; lane?: string | null } = {};
-  setRunContext(ctx: { machineTriggered?: boolean; lane?: string | null }): void {
+   *  byte-identical). SUP-1: `unattended` (no person's turn behind the run —
+   *  action-gate isMachineRun, or a delegate of an unattended parent) reaches
+   *  browser_task for the saved-login reuse. */
+  private runCtx: { machineTriggered?: boolean; lane?: string | null; unattended?: boolean } = {};
+  setRunContext(ctx: { machineTriggered?: boolean; lane?: string | null; unattended?: boolean }): void {
     this.runCtx = { ...this.runCtx, ...ctx };
   }
 
@@ -2307,6 +2309,8 @@ export class ToolCache {
             // cu-diag fix #6: provenance for the COMPUTER handoff's
             // owner-presence gate + use-lock holder record.
             ...this.computerProvenance(),
+            // SUP-1: an unattended run never signs in with a saved login without its card unless an Allow rule says so.
+            ...(this.runCtx.unattended === true ? { unattended: true } : {}),
             // Tool-delegated session: the calling model still narrates
             // (progress/chunk/confirm stay private; ask_user surfaces in the
             // returned text) — but the per-action browser-observation

@@ -11,7 +11,9 @@
  *     moment they are sent. "Save this login" appears only where saving is
  *     allowed (never in a ghost chat).
  *   - BrowserSavedLoginCard — "Sign in to example.com as j•••@…?" before a saved
- *     login is reused: Allow once / Always for this site / Don't use.
+ *     login is reused: Allow once / Always for this site / Don't use. When one
+ *     of the person's approval rules made Digby ask (SUP-1), the card says so
+ *     and drops "Always for this site", which that rule outranks.
  *
  * Both are driven by the run's frames (lib/browser-activity.ts) and disappear
  * when the run reports the request resolved (or it expires).
@@ -22,6 +24,7 @@ import { Check, KeyRound, Loader2, LockKeyhole, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { browserAgentApi, browserAgentErrorMessage, httpStatus, type CredentialField, type SavedLoginDecision } from '@/lib/api/browser-agent';
 import type { BrowserActivityState, BrowserCredentialRequest, BrowserSavedLoginConfirm } from '@/lib/browser-activity';
+import { ConfirmRuleNote } from './ConfirmRuleNote';
 
 const CARD = 'dg-pop mt-3 overflow-hidden rounded-[20px] border border-line bg-raised font-sans shadow-(--shadow)';
 const INPUT = 'w-full rounded-md border border-border bg-background px-2.5 py-2 text-[14px] outline-none focus:border-brand-ring aria-[invalid=true]:border-destructive';
@@ -189,13 +192,17 @@ export function BrowserSavedLoginCard({ confirm }: { confirm: BrowserSavedLoginC
         <p id={`${ids}-q`} className="text-[13.5px] font-medium text-ink">{confirm.summary}</p>
       </div>
       <p className="mt-1 text-[12.5px] text-ink-3">Digby wants to use the login you saved for this site.</p>
+      <ConfirmRuleNote triggeredBy={confirm.rule} />
       <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" onClick={() => void answer('once')} disabled={!!busy} className={BTN_PRIMARY}>
           {busy === 'once' ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />} Allow once
         </button>
-        <button type="button" onClick={() => void answer('always')} disabled={!!busy} className={BTN_GHOST}>
-          {busy === 'always' && <Loader2 className="size-3.5 animate-spin" />} Always for this site
-        </button>
+        {/* SUP-1: a rule that makes Digby ask outranks "Always for this site", so the card does not offer it. */}
+        {!confirm.rule && (
+          <button type="button" onClick={() => void answer('always')} disabled={!!busy} className={BTN_GHOST}>
+            {busy === 'always' && <Loader2 className="size-3.5 animate-spin" />} Always for this site
+          </button>
+        )}
         <button type="button" onClick={() => void answer('deny')} disabled={!!busy} className={cn(BTN_GHOST, 'hover:text-destructive')}>
           {busy === 'deny' ? <Loader2 className="size-3.5 animate-spin" /> : <X className="size-3.5" />} Don&apos;t use
         </button>

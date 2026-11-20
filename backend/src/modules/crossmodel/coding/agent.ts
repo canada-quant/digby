@@ -2510,6 +2510,8 @@ async function agentLoopBody(
   toolCache.setRunContext?.({
     machineTriggered: input.machineTriggered === true,
     lane: `${opts.role ? `${opts.role} worker` : (profile.kind === 'coding' ? 'coding session' : 'chat')} ${input.sessionId}`,
+    // SUP-1 (saved logins in browser_task): the SAME machine-run test the approval rules use, plus a delegate of an unattended parent.
+    unattended: isMachineRun({ userTurnAt: input.userTurnAt, machineTriggered: input.machineTriggered }) || input.workerUnattended === true,
   });
   const alwaysAllow = new Set<string>();
 

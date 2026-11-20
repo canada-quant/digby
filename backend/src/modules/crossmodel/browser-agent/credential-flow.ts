@@ -5,11 +5,16 @@
  * The model names the fields on the page that is open now (kind + CSS
  * selector). Then:
  *
- *   1. SAVED LOGIN? When the user saved a login for this page's origin, the run
- *      asks first — a confirm card through pending-confirmations
- *      (saved-login-consent.ts): Allow once / Always for this site / Don't use.
- *      Allowed → the saved values are typed. "Don't use" → nothing from the
- *      saved login is typed; the private form below is offered instead.
+ *   1. SAVED LOGIN? When the user saved a login for this page's origin, the
+ *      owner's SUP-1 approval rules decide first (savedLoginReuseDecision,
+ *      category `saved_logins`): Allow signs in without a card, Hand off never
+ *      uses the saved login (the person signs in through the takeover), Ask
+ *      always shows the card. With no rule the run asks — a confirm card
+ *      through pending-confirmations (saved-login-consent.ts): Allow once /
+ *      Always for this site / Don't use — unless a person's turn is behind the
+ *      run and they chose "Always for this site". Allowed → the saved values
+ *      are typed. "Don't use" → nothing from the saved login is typed; the
+ *      private form below is offered instead.
  *   2. PRIVATE FORM: the run mints a one-time token bound to this run and user
  *      (run-control.ts) and emits a `credential_request` frame; the chat renders
  *      a form. The user's browser posts the values to the backend, which
@@ -91,6 +96,18 @@ export interface CredentialRunContext {
   onUserWait: (ms: number) => void;
   /** Emit a fresh live-view frame after the fill. */
   emitLiveFrame: (url?: string) => Promise<void>;
+  /**
+   * SUP-1: no real person's turn is behind this run (a schedule, a hook, an
+   * agent wake). A saved login is then used without its card only when an
+   * Allow rule says so; "Always for this site" does not reach such a run.
+   */
+  unattended?: boolean;
+  /**
+   * SUP-1 hand-off: offer the in-app takeover so the person signs in
+   * themselves, and wait for it (null = nobody took over in time). Absent
+   * when this browser cannot be taken over.
+   */
+  offerSignInTakeover?: () => Promise<{ note: string; url?: string } | null>;
   /** Test seams. */
   sleep?: (ms: number) => Promise<void>;
   pollMs?: number;
@@ -205,6 +222,72 @@ function toolLine(ctx: CredentialRunContext, message: string, url?: string): str
   return scrubCredentialText(`${message}${url ? `\nurl=${url}` : ''}\nRead the page to see whether you are signed in.`, ctx.knownValues);
 }
 
+export type SavedLoginReuse =
+  | { mode: 'use'; why: 'rule' | 'standing' }
+  | { mode: 'ask'; triggeredBy?: string }
+  | { mode: 'handoff'; triggeredBy?: string };
+
+/**
+ * SUP-1 — may this run sign in with the saved login, must it ask, or is the
+ * sign-in handed to the person? The owner's approval rules come FIRST (category
+ * `saved_logins`, built-in `ask`: a user rule, an admin floor, an agent rule, a
+ * custom rule); only when none of them speaks does the per-site "Always for
+ * this site" count, and then only on a person's turn. Never throws: an
+ * unreadable rule store is the built-in decision, and hasStandingApproval
+ * fails closed (ask). The resolver lets an Allow rule cover unattended runs
+ * for this category only (allowOnMachineRuns); a kid account's rules never
+ * apply, so it keeps today's behaviour.
+ */
+export async function savedLoginReuseDecision(
+  input: { userId: string; chatId: string; savedLoginId: string; origin: string; unattended: boolean },
+  hasStandingApproval: (userId: string, savedLoginId: string) => Promise<boolean>,
+): Promise<SavedLoginReuse> {
+  let ev: { decision: string; source: string; triggeredBy?: string } | null = null;
+  try {
+    const [{ evaluateActionRules }, { SAVED_LOGIN_REUSE_TOOL }] = await Promise.all([
+      import('../action-rules/action-gate'),
+      import('../action-rules/action-categories'),
+    ]);
+    ev = await evaluateActionRules(
+      // Only "is a person's turn behind this run" is read on this path, so the
+      // anchor is the moment of the decision, not the turn's own timestamp.
+      { userId: input.userId, sessionId: input.chatId, ...(input.unattended ? { machineTriggered: true } : { userTurnAt: new Date() }) },
+      SAVED_LOGIN_REUSE_TOOL,
+      { origin: input.origin, host: originHost(input.origin) },
+      'ask',
+    );
+  } catch {
+    ev = null;
+  }
+  const why = ev?.triggeredBy ? { triggeredBy: ev.triggeredBy } : {};
+  if (ev?.decision === 'handoff') return { mode: 'handoff', ...why };
+  if (ev?.decision === 'allow') return { mode: 'use', why: 'rule' };
+  if (ev && ev.source !== 'builtin') return { mode: 'ask', ...why };
+  if (!input.unattended && await hasStandingApproval(input.userId, input.savedLoginId).catch(() => false)) {
+    return { mode: 'use', why: 'standing' };
+  }
+  return { mode: 'ask' };
+}
+
+/**
+ * SUP-1 hand-off: the saved login is never typed; the person signs in
+ * themselves. On a takeover-capable browser the run offers the takeover and
+ * waits for it. Without one, null: the private form below is the way.
+ */
+async function handOffSignIn(ctx: CredentialRunContext, origin: string, triggeredBy: string | undefined): Promise<string | null> {
+  const host = originHost(origin);
+  logger.info(`browser agent: saved-login reuse for ${host} → handoff`);
+  if (!ctx.offerSignInTakeover) {
+    ctx.sendEvent('progress', { message: `Your approval rules hand sign-ins with a saved login to you. Sign in to ${host} with the private form in the chat.`, stage: 'browsing' });
+    return null;
+  }
+  ctx.sendEvent('progress', { message: `Your approval rules hand sign-ins with a saved login to you. Take over the browser in the live view and sign in to ${host} yourself. Digby is waiting.`, stage: 'browsing' });
+  const t = await ctx.offerSignInTakeover();
+  if (t) return scrubCredentialText(t.note, ctx.knownValues);
+  return `The user's approval rules hand sign-ins with a saved login to them${triggeredBy ? ` (${triggeredBy})` : ''}, and nobody took over the browser to sign in to ${host}, so nothing was typed. ` +
+    'Do not call request_credentials again in this task; finish with what you can do without signing in, and say they can take over the browser and sign in themselves.';
+}
+
 /** Saved-login path. Returns null when there is no saved login to offer (or it was declined). */
 async function trySavedLogin(
   ctx: CredentialRunContext,
@@ -219,14 +302,26 @@ async function trySavedLogin(
   const saved = await svc.findSavedLogin(ctx.userId, origin).catch(() => null);
   if (!saved) return null;
   const consent = await import('./saved-login-consent');
-  let decision: 'once' | 'always' | 'deny' | 'timeout';
-  if (await consent.hasStandingApproval(ctx.userId, saved.id)) {
-    decision = 'always';
-    ctx.sendEvent('progress', { message: `Signing in to ${originHost(origin)} with your saved login (you chose "Always for this site").`, stage: 'browsing' });
+  const policy = await savedLoginReuseDecision(
+    { userId: ctx.userId, chatId: ctx.chatId, savedLoginId: saved.id, origin, unattended: ctx.unattended === true },
+    consent.hasStandingApproval,
+  );
+  if (policy.mode === 'handoff') return handOffSignIn(ctx, origin, policy.triggeredBy);
+  let decision: 'once' | 'always' | 'rule' | 'deny' | 'timeout';
+  if (policy.mode === 'use') {
+    decision = policy.why === 'rule' ? 'rule' : 'always';
+    ctx.sendEvent('progress', {
+      message: policy.why === 'rule'
+        ? `Signing in to ${originHost(origin)} with your saved login (your approval rules allow it).`
+        : `Signing in to ${originHost(origin)} with your saved login (you chose "Always for this site").`,
+      stage: 'browsing',
+    });
   } else {
     await ctx.ensureRegistered();
     const staged = await consent.stageSavedLoginConfirmation({
       userId: ctx.userId, chatId: ctx.chatId, runId: ctx.runId, savedLoginId: saved.id, origin, username: saved.username,
+      ...(policy.triggeredBy ? { triggeredBy: policy.triggeredBy } : {}),
+      ...(ctx.unattended === true ? { machine: true } : {}),
     });
     ctx.sendEvent('browser-observation', {
       action: 'saved_login_confirm',
@@ -234,7 +329,8 @@ async function trySavedLogin(
       url: origin,
       driver: ctx.driverKind,
       runId: ctx.runId,
-      savedLoginConfirm: { confirmationId: staged.confirmationId, origin, host: originHost(origin), summary: staged.summary },
+      // `rule`: a SUP-1 rule made it ask, so "Always for this site" would not apply (the card hides it).
+      savedLoginConfirm: { confirmationId: staged.confirmationId, origin, host: originHost(origin), summary: staged.summary, ...(policy.triggeredBy ? { rule: policy.triggeredBy } : {}) },
     });
     ctx.sendEvent('progress', { message: `${staged.summary} Answer the card in the chat.`, stage: 'browsing' });
     const waitStart = Date.now();
@@ -248,7 +344,7 @@ async function trySavedLogin(
     });
   }
   logger.info(`browser agent: saved-login reuse for ${originHost(origin)} → ${decision}`);
-  if (decision !== 'once' && decision !== 'always') return null;
+  if (decision !== 'once' && decision !== 'always' && decision !== 'rule') return null;
   const password = await svc.revealSavedLoginSecret(saved.secretEnc);
   if (!password) {
     ctx.sendEvent('progress', { message: `Your saved login for ${originHost(origin)} can no longer be read (the server key changed) — sign in with the form instead.`, stage: 'browsing' });

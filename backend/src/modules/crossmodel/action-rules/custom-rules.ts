@@ -61,6 +61,8 @@ const CATEGORY_WORDS: Array<{ re: RegExp; cats: ActionCategory[] }> = [
   { re: /\b(schedules?|scheduling|scheduled|recurring|reminders?)\b/i, cats: ['schedules'] },
   { re: /\b(coding sessions?|coding|repos?|repositor(?:y|ies)|workspaces?)\b/i, cats: ['coding_work'] },
   { re: /\b(mcp)\b/i, cats: ['mcp_write'] },
+  { re: /\b(plugins?)\b/i, cats: ['plugin_tools'] },
+  { re: /\b(saved logins?|logins?|log(?:ging)?[ -]in|sign(?:ing)?[ -]in|sign-ins?|credentials?|passwords?)\b/i, cats: ['saved_logins'] },
   { re: /\b(share|shares|sharing|share links?|public links?)\b/i, cats: ['public_share'] },
   { re: /\b(delete|deletes|deleting|remove|removing|erase|erasing)\b/i, cats: ['delete'] },
   { re: /\b(pay|pays|paying|payments?|purchases?|purchasing|buy|buying|orders?|checkout|money|spend|spending|refunds?|transfers?)\b/i, cats: ['payments'] },
@@ -162,6 +164,11 @@ export function describeAction(tool: string, args: any): ActionDescriptor | null
       break;
     case 'x_post':
       text = S(a.text) || undefined;
+      break;
+    case 'browser.saved_login_reuse':
+      // AGT-4: the site is the target. Never the username, never a secret.
+      if (S(a.host)) targets.push(S(a.host).trim().toLowerCase());
+      subject = S(a.host) || undefined;
       break;
     case 'meeting_chat_post':
       // SUP-4: the meeting (its redacted link) is the target; the answer is the text.

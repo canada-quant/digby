@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T04:04:11.348Z",
+  "generatedAt": "2026-11-20T04:38:21.876Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1648,6 +1648,11 @@
           "depth": 2,
           "text": "What a rule can never do",
           "id": "what-a-rule-can-never-do"
+        },
+        {
+          "depth": 2,
+          "text": "Signing in with saved logins",
+          "id": "signing-in-with-saved-logins"
         },
         {
           "depth": 2,
