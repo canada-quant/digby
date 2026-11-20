@@ -25,7 +25,15 @@ name: Maintainer · exact-head gate
 #   1. runs the gate's own unit tests (the gate must be green to be trusted),
 #   2. evaluates the exact head SHA against policy.json,
 #   3. publishes ONE check run, `maintainer · exact-head attestation`, whose
-#      conclusion is the verdict — this is the check branch protection requires,
+#      conclusion is the verdict. Branch protection on `main` REQUIRES this
+#      context (enforced 2026-11-20, closing the reviewer-path bypass found by
+#      that day's audit: 71 merges had landed with this check red because it was
+#      advisory only), so a red gate now BLOCKS the merge for every writer,
+#      admins included (`enforce_admins: true`). `policy.json →
+#      required_contexts` mirrors the branch-protection list; `policy.json →
+#      required_checks` stays CI-only because the gate must never demand its own
+#      verdict check — evaluate-then-publish would deadlock on its own missing
+#      check run,
 #   4. reconciles the `maintainer:merge-ready` / `maintainer:blocked` labels,
 #   5. on PASS only, enables native auto-merge (squash) so GitHub merges the exact
 #      head once every required check is green.

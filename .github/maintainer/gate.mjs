@@ -461,10 +461,12 @@ export function evaluate({ pr, checks = [], comments = [], files = [], policy, n
  * WHY A PURE FUNCTION. Native auto-merge is a STANDING instruction: once armed, GitHub
  * merges as soon as the required checks are green, without re-consulting this gate. So
  * "do nothing" on a BLOCK is a defect — an auto-merge armed by an earlier PASS would
- * survive a later commit the gate rejected and merge it on the four ci.yml checks alone
- * (the attestation is not a required context; see docs/AUTONOMOUS_MAINTAINER.md §6).
- * Every non-pass verdict must therefore map to an ACTIVE disarm, and this function is
- * the single place that decision is made so the behaviour is testable without a network.
+ * survive a later commit the gate rejected. Since 2026-11-20 the attestation check is
+ * a REQUIRED context on `main` (docs/AUTONOMOUS_MAINTAINER.md §6), which blocks
+ * that merge on its own; the ACTIVE disarm stays as defence-in-depth for the day the
+ * required-context list is narrowed again. Every non-pass verdict must therefore map
+ * to an ACTIVE disarm, and this function is the single place that decision is made so
+ * the behaviour is testable without a network.
  *
  * 'skip' is reserved for a LEGACY pull request (policy.attestation.legacy_prs): those
  * predate the gate and their own wave rule governs them, so the pipeline must not write
