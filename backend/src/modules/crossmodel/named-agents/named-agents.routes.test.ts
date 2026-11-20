@@ -90,6 +90,7 @@ import { AppError } from '../../../middleware/app-error';
 import { emptyDb } from './named-agents.testkit';
 import { NAMED_AGENT_LIMITS } from './named-agent-limits';
 import { getNamedAgent } from './named-agents.service';
+import { homeChatTitle } from './named-agent-ops';
 
 const ALICE = 'a11ce000-0000-4000-8000-000000000001';
 const BOB = 'b0b00000-0000-4000-8000-000000000002';
@@ -149,9 +150,10 @@ beforeEach(() => {
     : pick === 'gpt-6'
       ? { ok: false, reason: 'sovereign', message: '"gpt-6" is a hosted vendor model and this instance runs MODEL_PROFILE=sovereign.' }
       : { ok: false, reason: 'not_offered' }));
-  mockOps.createAgentHomeChat.mockImplementation(async (ownerId: string, agent: { id: string; name: string }) => {
+  mockOps.createAgentHomeChat.mockImplementation(async (ownerId: string, agent: { id: string; name: string; emoji?: string | null }) => {
     const id = `cha70000-0000-4000-8000-${String(mockDb.crossModelChat.length + 1).padStart(12, '0')}`;
-    mockDb.crossModelChat.push({ id, userId: ownerId, title: agent.name, namedAgentId: agent.id, archivedAt: null, ghostMode: false });
+    // Titled like the real op: the derived title, pinned.
+    mockDb.crossModelChat.push({ id, userId: ownerId, title: homeChatTitle(agent), titlePinned: true, namedAgentId: agent.id, archivedAt: null, ghostMode: false });
     return id;
   });
   mockOps.deliverHandoff.mockResolvedValue({ delivery: 'started' });
@@ -215,6 +217,29 @@ describe('named agents — model, CRUD and validation', () => {
     expect(edited).toMatchObject({ name: 'Inbox sorter', toolGroups: null, instructions: 'New duties.' });
     expect(mockDb.crossModelChat[0].title).toBe('📬 Inbox sorter'); // the home conversation follows the rename
     expect(mockDb.activity.map((r) => r.action)).toEqual(['agent.created', 'agent.updated']);
+  });
+
+  it('a rename retitles the home conversation only while it carries the derived title; a title set by hand stays', async () => {
+    const a = await createAgent(ALICE, { emoji: '📬' });
+    const home = mockDb.crossModelChat.find((c) => c.id === a.homeChatId)!;
+    expect(home.title).toBe('📬 Inbox triage');
+    // A new emoji is a rename too.
+    await req('PATCH', `/named-agents/${a.id}`, ALICE, { emoji: '📨' });
+    expect(home.title).toBe('📨 Inbox triage');
+    // An edit that is not a rename leaves titles alone.
+    await req('PATCH', `/named-agents/${a.id}`, ALICE, { instructions: 'Only label.' });
+    expect(home.title).toBe('📨 Inbox triage');
+    // The owner renames the conversation by hand: later agent renames never overwrite it.
+    home.title = 'My mail desk';
+    await req('PATCH', `/named-agents/${a.id}`, ALICE, { name: 'Inbox sorter' });
+    expect(home.title).toBe('My mail desk');
+    expect(home.titlePinned).toBe(true);
+    // Another agent's chat with the same derived title is never touched.
+    const other = await createAgent(ALICE, { name: 'Inbox sorter', emoji: '📨' });
+    const otherHome = mockDb.crossModelChat.find((c) => c.id === other.homeChatId)!;
+    await req('PATCH', `/named-agents/${a.id}`, ALICE, { name: 'Inbox triage' });
+    expect(otherHome.title).toBe('📨 Inbox sorter');
+    expect(home.title).toBe('My mail desk');
   });
 
   it('gives a fresh agent a colour when none is picked', async () => {

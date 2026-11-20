@@ -59,7 +59,6 @@ const mockOps = {
   cancelAgentSchedule: jest.fn(),
   cancelAllAgentSchedules: jest.fn(),
   setAgentChatArchived: jest.fn(),
-  renameAgentChat: jest.fn(),
 };
 jest.mock('../named-agent-ops', () => {
   const actual = jest.requireActual('../named-agent-ops');
@@ -70,7 +69,7 @@ jest.mock('../named-agent-ops', () => {
     dropQueuedMessages: pass('dropQueuedMessages'), nudgeAgentQueue: pass('nudgeAgentQueue'), busyChatIds: pass('busyChatIds'),
     listAgentSchedules: pass('listAgentSchedules'), createAgentSchedule: pass('createAgentSchedule'), setAgentScheduleEnabled: pass('setAgentScheduleEnabled'),
     cancelAgentSchedule: pass('cancelAgentSchedule'), cancelAllAgentSchedules: pass('cancelAllAgentSchedules'), setAgentChatArchived: pass('setAgentChatArchived'),
-    renameAgentChat: pass('renameAgentChat'),
+    // retitleAgentChats is the real one: it runs against the fake DB.
   };
 });
 // The SUP-3 / SUP-5 owner-only surfaces: their services are real (owner gate first); their deep reads are stubbed.
@@ -83,8 +82,9 @@ import { ZodError } from 'zod';
 import router from '../named-agents.routes';
 import { AppError } from '../../../../middleware/app-error';
 import { loadNamedAgentForRun } from '../named-agent-runtime';
+import { homeChatTitle } from '../named-agent-ops';
 import {
-  ADA, AGENT, CARL, DEE, HOME, KIM, MIA, NATE, OLIVIA, OTHER, OTTO, PERSONAL, REX, TEAM, USER_ROWS, ZAGENT, ZARA, seedTeamWorld, threadFor,
+  ADA, AGENT, CARL, DEE, HOME, KIM, MIA, NATE, OLIVIA, OTHER, OTTO, PERSONAL, REX, TEAM, USER_ROWS, ZAGENT, ZARA, ZHOME, seedTeamWorld, threadFor,
 } from './team.fixture';
 
 let server: Server;
@@ -122,9 +122,10 @@ afterAll(async () => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockDb = seedTeamWorld();
-  mockOps.createAgentHomeChat.mockImplementation(async (userId: string, agent: { id: string; name: string }) => {
+  mockOps.createAgentHomeChat.mockImplementation(async (userId: string, agent: { id: string; name: string; emoji?: string | null }) => {
     const id = `c4a7e000-0000-4000-8000-${String(mockDb.crossModelChat.length + 500).padStart(12, '0')}`;
-    mockDb.crossModelChat.push({ id, userId, title: agent.name, namedAgentId: agent.id, archivedAt: null, ghostMode: false });
+    // Titled like the real op: the derived title, pinned.
+    mockDb.crossModelChat.push({ id, userId, title: homeChatTitle(agent), titlePinned: true, namedAgentId: agent.id, archivedAt: null, ghostMode: false });
     return id;
   });
   mockOps.deliverHandoff.mockResolvedValue({ delivery: 'started' });
@@ -309,6 +310,33 @@ describe('views: the list, the detail and role-aware fields', () => {
     const again = (await json(await req('POST', `/named-agents/${AGENT}/handoff`, CARL, { task: 'And the next one' }))).data;
     expect(again.chatId).toBe(r.chatId);
     expect(mockDb.activity.filter((a) => a.action === 'agent.handoff').map((a) => a.userId)).toEqual([CARL, CARL]);
+  });
+
+  it('a rename retitles the auto-titled threads of the people who can use it — never a title set by hand or a former member\'s thread', async () => {
+    const title = (id: string) => mockDb.crossModelChat.find((c) => c.id === id)!.title;
+    const mia = (await json(await req('POST', `/named-agents/${AGENT}/thread`, MIA))).data.chatId;
+    const carl = (await json(await req('POST', `/named-agents/${AGENT}/thread`, CARL))).data.chatId;
+    expect([title(HOME), title(mia), title(carl)]).toEqual(['🛠️ Ops buddy', '🛠️ Ops buddy', '🛠️ Ops buddy']);
+    // Carl named his own thread; Rex (removed from the team) still has his old thread; Olivia has an agent chat with its own title.
+    mockDb.crossModelChat.find((c) => c.id === carl)!.title = 'Carl’s ops desk';
+    const rex = threadFor(mockDb, REX);
+    mockDb.crossModelChat.find((c) => c.id === rex)!.title = '🛠️ Ops buddy';
+    mockDb.crossModelChat.push({ id: 'c4a70000-0000-4000-8000-0000000000c1', userId: OLIVIA, title: '#ops — release thread', namedAgentId: AGENT, archivedAt: null, ghostMode: false });
+
+    // A manager renames it: the owner's home and Mia's thread follow, Carl's own title stays, Rex's thread never hears of it.
+    expect((await req('PATCH', `/named-agents/${AGENT}`, MIA, { name: 'Ops pal' })).status).toBe(200);
+    expect(title(HOME)).toBe('🛠️ Ops pal');
+    expect(title(mia)).toBe('🛠️ Ops pal');
+    expect(title(carl)).toBe('Carl’s ops desk');
+    expect(title(rex)).toBe('🛠️ Ops buddy');
+    expect(title('c4a70000-0000-4000-8000-0000000000c1')).toBe('#ops — release thread');
+    expect(title(ZHOME)).toBe('Globex helper');
+
+    // Unpublished: only the owner's own conversation follows (the members no longer use the agent).
+    mockDb.namedAgent.find((a) => a.id === AGENT)!.organizationId = null;
+    expect((await req('PATCH', `/named-agents/${AGENT}`, OLIVIA, { emoji: '🧰' })).status).toBe(200);
+    expect(title(HOME)).toBe('🧰 Ops pal');
+    expect(title(mia)).toBe('🛠️ Ops pal');
   });
 
   it('a paused team agent refuses hand-offs from everyone', async () => {

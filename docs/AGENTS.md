@@ -55,7 +55,8 @@ switched off is refused even if the model asks for it by name.
 
 When you create an agent, Digby also creates its **conversation**: an ordinary chat named after it. Tasks
 you hand it, its scheduled runs and their results all land there, so its history is a real chat you can
-open, read and reply in. The conversation is in your chat list like any other.
+open, read and reply in. The conversation is in your chat list like any other. When you rename the agent or
+change its emoji, the conversation's name follows, unless you renamed the conversation yourself.
 
 ## Handing off a task
 
@@ -418,8 +419,9 @@ does not exist.
 ### Working with a team agent
 
 A teammate selects **Hand off a task** or **My conversation**. Their first one creates **their own
-conversation** with the agent, in their chat list, owned by them. Everything they do with the agent happens
-there, so it is **their** run:
+conversation** with the agent, in their chat list, owned by them. It is named after the agent and follows a
+rename while they can use the agent, unless they renamed it themselves. Everything they do with the agent
+happens there, so it is **their** run:
 
 - it follows the agent's responsibilities, its tools and its approval rules (on top of their own rules);
 - it uses **their** connected accounts, unless an app says otherwise (below); if they haven't connected an
@@ -597,7 +599,12 @@ access to 404 and a missing capability (`team-limits.ts` `teamRoleCan`) to 403; 
 meetings, proactive work and the activity feed stay owner-only. Manager edits are bounded in the service:
 tool groups must be a subset of the current ones, every existing rule must stay as strict or stricter, and
 `readsUserMemory` is refused. **Member threads** are chats the member owns carrying `namedAgentId`
-(created on the first hand-off or `POST /thread`, never ghost). `loadNamedAgentForRun` falls through to
+(created on the first hand-off or `POST /thread`, never ghost, titled `homeChatTitle` like the home
+conversation). **Renames**: an edit of `name` or `emoji` calls `named-agent-ops.ts` `retitleAgentChats` for the
+owner and every member with a thread whom `resolveTeamAccess` still admits (none while unpublished). A chat
+has no "titled by hand" marker (`titlePinned` is set both when Digby titles an agent chat and on any manual
+rename), so only chats whose title is still exactly the old derived title are retitled; the guard is in the
+write's own WHERE. `loadNamedAgentForRun` falls through to
 `team-runtime.ts` `loadTeamMemberRun` when the chat is not one of the runner's own agents: the
 responsibilities, tool groups, admin model and rules apply; memory is the approved learnings only
 (`approvedLearningLines`, neutralised and framed as facts); `readsUserMemory` is false; there is no agent

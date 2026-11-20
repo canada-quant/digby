@@ -5,17 +5,23 @@
  * card (health line, token preview, tools with read-only / changes-data
  * labels, the machine-writes switch), the probe line and the template grid;
  * plus the mount in IntegrationsTab (source pin — a Radix tree needs a DOM).
+ * i18n follow-up: the icon buttons' labels, the section's first (loading)
+ * render, and an fr-CA render of the card, the grid and the section. The
+ * dialog (a portal) is pinned in a real DOM by McpServersSection.dialog.test.
  */
 
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createElement } from 'react';
+import { createElement, type ReactElement } from 'react';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 
 vi.mock('@/lib/api-client', () => ({ default: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }), useServerInsertedHTML: vi.fn() }));
 
-import { McpHealthBadge, McpProbeLine, McpServerCard, McpTemplateGrid } from './McpServersSection';
+import McpServersSection, { McpHealthBadge, McpProbeLine, McpServerCard, McpTemplateGrid } from './McpServersSection';
+import { LocaleProvider } from '@/lib/i18n/client';
+import { localeMessages } from '@/lib/i18n/messages';
 import type { McpServer, McpServerTemplate } from '@/lib/api/mcp-servers';
 
 const server = (over: Partial<McpServer> = {}): McpServer => ({
@@ -125,5 +131,73 @@ describe('mount', () => {
     expect(src).toContain("import McpServersSection from './McpServersSection';");
     expect(src.indexOf('<McpServersSection />')).toBeGreaterThan(0);
     expect(src.indexOf('<McpServersSection />')).toBeLessThan(src.indexOf('WhatsApp section'));
+  });
+});
+
+describe('labels and states (i18n follow-up)', () => {
+  it('the icon-only buttons are labelled with the server they act on; the tools toggle says whether it is open', () => {
+    const out = html(createElement(McpServerCard, { server: server(), now: NOW }));
+    expect(out).toContain('aria-label="Test the connection to Linear"');
+    expect(out).toContain('aria-label="Edit Linear"');
+    expect(out).toContain('aria-label="Remove Linear"');
+    expect(out).toMatch(/aria-expanded="false"[^>]*>.*3 of 4 tools on/);
+  });
+
+  it('the section opens on a status line while it loads, with the add button ready', () => {
+    const out = html(createElement(McpServersSection));
+    expect(out).toContain('data-mcp-section');
+    expect(out).toMatch(/role="status"[^>]*>.*Loading your MCP servers…/);
+    expect(out).toMatch(/data-mcp-add="true"[^>]*>.*Add server/);
+    expect(out).not.toContain('data-mcp-empty');
+    expect(out).not.toContain('data-mcp-load-error');
+  });
+});
+
+describe('fr-CA', () => {
+  const fr = (el: ReactElement) => renderToStaticMarkup(createElement(LocaleProvider, { locale: 'fr-CA', messages: localeMessages('fr-CA') }, el));
+  const NBSP = ' ';
+
+  it('the server card: health line, tool count, tool labels, switches and button labels in French', () => {
+    const out = fr(createElement(McpServerCard, { server: server(), expanded: true, now: NOW }));
+    expect(out).toContain('En bon état');
+    expect(out).toContain(`4 outils · dernière vérification${NBSP}: il y a 4 min · 120 ms`);
+    expect(out).toContain('3 sur 4 outils activés');
+    expect(out).toContain('jeton ••••1234');
+    expect(out).toMatch(/mcp_linear_list_issues<\/code><span[^>]*>lecture seule</);
+    expect(out).toMatch(/mcp_linear_read_page<\/code><span[^>]*>lecture seule \(d’après le nom\)/);
+    expect(out).toMatch(/mcp_linear_create_issue<\/code><span[^>]*>modifie des données/);
+    expect(out).toMatch(/mcp_linear_delete_issue<\/code><span[^>]*>destructif/);
+    expect(out).toContain('Offrir à Digby');
+    expect(out).toContain('Autoriser les modifications lors des exécutions planifiées');
+    expect(out).toContain('aria-label="Tester la connexion à Linear"');
+    expect(out).toContain('aria-label="Retirer Linear"');
+    expect(out).not.toMatch(/tools on|Offer to Digby|checked 4 min/);
+  });
+
+  it('a failing server, the probe lines and the template grid in French; the server\'s own error text stays as sent', () => {
+    const failing = server({ health: { ...server().health, status: 'unhealthy', lastError: 'HTTP 401 — rejected', nextCheckAt: '2026-10-06T12:14:00Z' } });
+    const card = fr(createElement(McpServerCard, { server: failing, now: NOW }));
+    expect(card).toContain('En panne');
+    expect(card).toContain(`HTTP 401 — rejected · dernière vérification${NBSP}: il y a 4 min · prochaine vérification dans 10 min`);
+    const probe = fr(createElement(McpProbeLine, { probe: { ok: true, latencyMs: 80, transport: 'sse', serverName: null, serverVersion: null, protocolVersion: null, toolCount: 2, tools: [], truncated: true } }));
+    expect(probe).toContain('Connecté à ce serveur par SSE en 80 ms — 2 outils (liste tronquée).');
+    const timeout = fr(createElement(McpProbeLine, { probe: { ok: false, latencyMs: 3, transport: null, serverName: null, serverVersion: null, protocolVersion: null, toolCount: 0, tools: [], truncated: false, error: 'the server did not answer in time', errorClass: 'timeout' } }));
+    expect(timeout).toContain('the server did not answer in time Vérifiez l’URL et que le serveur est en marche.');
+    const templates: McpServerTemplate[] = [
+      { id: 'deepwiki', name: 'DeepWiki', description: 'Docs', url: 'https://mcp.deepwiki.com/mcp', urlRequired: false, transport: 'streamable_http', auth: { kind: 'none' }, docsUrl: 'https://docs.devin.ai', verifiedAt: '2026-10-06', category: 'docs' },
+      { id: 'notion', name: 'Notion', description: 'Pages', url: 'https://mcp.notion.com/mcp', urlRequired: false, transport: 'streamable_http', auth: { kind: 'oauth', note: 'OAuth only' }, docsUrl: 'https://developers.notion.com', verifiedAt: '2026-10-06', category: 'productivity' },
+    ];
+    const grid = fr(createElement(McpTemplateGrid, { templates, onPick: () => {} }));
+    expect(grid).toContain('Sans connexion');
+    expect(grid).toContain('OAuth — bientôt offert');
+  });
+
+  it('the section header, intro and loading line in French', () => {
+    const out = fr(createElement(McpServersSection));
+    expect(out).toContain('Serveurs MCP');
+    expect(out).toContain('Ajouter un serveur');
+    expect(out).toContain('mcp_&lt;serveur&gt;_&lt;outil&gt;');
+    expect(out).toContain('Chargement de vos serveurs MCP…');
+    expect(out).not.toMatch(/Add server|MCP servers|Loading/);
   });
 });
