@@ -80,6 +80,14 @@ images:
     repository: ghcr.io/canada-quant/digby-discord-mcp
     digest: ""
     tag: ""            # required — the reference docker load restores
+  # Rendered only with browserService.enabled. The bundle's
+  # render-chart-values.mjs already emits this key; without a default entry
+  # here, enabling the service crashed the render on a nil map instead of
+  # naming the missing digest (chart 1.1.0).
+  browserService:
+    repository: ghcr.io/canada-quant/digby-browser-service
+    digest: ""
+    tag: ""            # required — the reference docker load restores
 
 # Never for every pod. This is the air gap's enforcement, not a preference:
 # `IfNotPresent` would let a pod reach a registry the moment an image is absent,
@@ -95,6 +103,14 @@ backend:
   # 400-key surface that drifts every release). The operator's .env becomes a
   # Secret named here, consumed with envFrom. See install-offline.sh.
   existingEnvSecret: digby-env
+  # Render that Secret from values instead of creating it out of band. FOR CI
+  # AND LABS ONLY: Helm keeps every value in the release record (a base64
+  # Secret in the namespace), so anything here is readable by whoever can read
+  # Secrets there, and `helm get values` prints it. A production install
+  # creates the Secret itself (install-offline.sh does) and leaves this off.
+  envSecret:
+    create: false
+    data: {}
   # Chart-owned wiring the compose hardcodes — never operator-supplied.
   env:
     CODING_CONTAINER_MODE: "0"
@@ -239,6 +255,77 @@ backup:
   persistence:
     size: 10Gi
     storageClass: ""
+
+# ── Observability (roadmap SEC-6, docs/OBSERVABILITY.md) ────────────────────
+# First-class values for the OTLP and Langfuse exporters. Each env var is
+# rendered ONLY when its value here is set, so an operator who already keeps
+# OTEL_* / LANGFUSE_* in the env Secret is never overridden by an empty value
+# (an explicit `env:` entry wins over `envFrom:` in Kubernetes).
+#
+# Under MODEL_PROFILE=sovereign the backend only exports to a host on your own
+# network; an in-cluster `*.svc` / `*.cluster.local` name qualifies.
+observability:
+  otlp:
+    # OTEL_EXPORTER_OTLP_ENDPOINT — e.g. http://otel-collector.observability.svc.cluster.local:4318
+    endpoint: ""
+    # OTEL_EXPORTER_OTLP_HEADERS (`k=v,k2=v2`) from a Secret key, never a value
+    # here: collector auth headers are credentials.
+    headersSecretRef:
+      name: ""
+      key: otlp-headers
+  langfuse:
+    # LANGFUSE_HOST — e.g. http://langfuse-web.langfuse.svc.cluster.local:3000
+    host: ""
+    # LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY from one Secret.
+    secretRef:
+      name: ""
+      publicKeyKey: public-key
+      secretKeyKey: secret-key
+    # LANGFUSE_CAPTURE_CONTENT — prompt / completion text. Off unless your
+    # privacy review allows it; never exported for ghost chats or kid accounts.
+    captureContent: false
+  # Egress for an IN-CLUSTER collector or Langfuse, through the default-deny
+  # policy below. Nothing is rendered while this list is empty. Each entry
+  # MUST name a non-empty podSelector (the render fails otherwise: an empty
+  # selector would mean "every pod"), may add a namespaceSelector (omitted =
+  # this namespace only), and lists its ports. Never an ipBlock.
+  #   - podSelector: { app.kubernetes.io/name: opentelemetry-collector }
+  #     namespaceSelector: { kubernetes.io/metadata.name: observability }
+  #     ports: [{ port: 4318, protocol: TCP }]
+  collectors: []
+
+# ── LDAP / Active Directory sign-in (docs/LDAP.md) ──────────────────────────
+# Off unless `url` is set. Like observability above, each env var is rendered
+# only when set here, so the same keys may live in the env Secret instead.
+ldap:
+  # LDAP_URL — ldaps://dc1.corp.example:636, or ldap://…:389 with startTls.
+  url: ""
+  # LDAP_STARTTLS — upgrade an ldap:// connection before any credential is sent.
+  startTls: false
+  # LDAP_ALLOW_INSECURE — plain ldap:// with NO TLS. Labs only: every password
+  # crosses the network in clear text.
+  allowInsecure: false
+  # LDAP_BIND_DN + LDAP_BIND_PASSWORD (from a Secret) — the service account
+  # that searches for the user. Empty bindDn = an anonymous search.
+  bindDn: ""
+  bindPasswordSecretRef:
+    name: ""
+    key: ldap-bind-password
+  # LDAP_SEARCH_BASE — where users are searched (scope: subtree).
+  searchBase: ""
+  # LDAP_USER_FILTER_ATTR — the attribute the sign-in name is matched against
+  # (uid on OpenLDAP, sAMAccountName on Active Directory).
+  userFilterAttr: ""
+  # LDAP_EMAIL_ATTR (default mail).
+  emailAttr: ""
+  # LDAP_ADMIN_GROUP_DN / LDAP_ALLOWED_GROUP_DN.
+  adminGroupDn: ""
+  allowedGroupDn: ""
+  # LDAP_CA_FILE — a CA bundle (PEM) mounted from a Secret, trusted IN ADDITION
+  # to the system CAs. Certificate verification is never switched off.
+  caSecretRef:
+    name: ""
+    key: ca.crt
 
 # ── Network policy ──────────────────────────────────────────────────────────
 # The k8s twin of the CI gate's `--internal` docker network, and what makes the

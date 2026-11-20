@@ -5,6 +5,67 @@ Semver. **Every change to a template or `values.yaml` must bump `version` in
 pins this: the top entry must name the version in `Chart.yaml`, so a template
 edit that forgets the bump fails the suite rather than shipping silently.
 
+## v1.1.0
+
+The chart's first run on a live cluster (roadmap SEC-7). Until now it had only
+ever been templated. `.github/workflows/helm-kind.yml` now installs it on a kind
+cluster with images built from the checkout, on chart and image PRs and nightly.
+Preparing that run found the bugs below. Each one is pinned by
+`backend/scripts/airgap/chart-parity.test.ts` (C10–C19).
+
+- Fixed: the migrate Job was a `pre-install` hook. Helm creates no regular
+  resource until pre-install hooks finish, so the Job waited for a postgres, a
+  ServiceAccount and a Secret that could not exist yet. Every first install
+  deadlocked. It is now `post-install,pre-upgrade`, and it sets
+  `CHECKPOINT_DISABLE=1` so the Prisma CLI never dials out.
+- Fixed: backend, relay and worker used `command:`, which replaces the image
+  ENTRYPOINT in Kubernetes. That skipped `entrypoint.sh` (volume ownership repair
+  and the drop from root to `nodejs`), and the backend's `dist/index.js` does not
+  exist. They now use `args:` with `dist/server.js`, `dist/relay.js` and
+  `dist/worker.js`, the same as compose.
+- Fixed: `DATABASE_URL` had no `sslmode=disable`. `config/database.ts` turns TLS
+  on without it and the in-chart postgres has none, so the backend could never
+  connect. The URL also took the password from `values.postgres.password` even
+  when `postgres.existingSecret` was set. It now reads the password from the
+  Secret (`$(DIGBY_DB_PASSWORD)` expansion), and a non-URL-safe
+  `postgres.password` fails the render.
+- Fixed: the frontend listened only on the pod IP. Next binds to `$HOSTNAME`,
+  which Kubernetes sets to the pod name. It now sets `HOSTNAME=0.0.0.0`, the same
+  as compose.
+- Fixed: app pods had no `NODE_ENV=production` or `DIGBY_INSTANCE=selfhost`, so
+  the backend treated itself as the production Digby instance.
+- Fixed: the ServiceAccount was rendered inside the `networkPolicy.enabled`
+  guard and ignored `serviceAccount.create`. It is in its own template now, with
+  `automountServiceAccountToken: false`.
+- Fixed: claims that nothing mounts (`browser-contexts` without the browser
+  service, `caddy-data` without Caddy, `backups` until an upgrade) stayed Pending
+  on `WaitForFirstConsumer` storage classes, the default on kind, EKS, GKE and
+  AKS, so `helm install --wait` never finished. Those claims now render only with
+  their workload. Postgres mounts `backups` read-only, and the dump Job runs on
+  postgres's node. **Upgrading from 1.0.x restarts postgres once**, because its
+  pod template gains that mount.
+- Fixed: feedback images were written to the container layer. The volume was
+  mounted at `/app/uploads/feedback` while the code writes to
+  `$FEEDBACK_IMAGES_ROOT`. It is now `/app/feedback-images` on backend and worker,
+  the same as compose.
+- Fixed: enabling `browserService` crashed the render on a missing
+  `images.browserService` entry. It now has a default entry.
+- Added: `observability:` values for the SEC-6 exporters (`otlp.endpoint`,
+  `otlp.headersSecretRef`, `langfuse.host`, `langfuse.secretRef`,
+  `langfuse.captureContent`), mapped to `OTEL_EXPORTER_OTLP_ENDPOINT`,
+  `OTEL_EXPORTER_OTLP_HEADERS`, `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`,
+  `LANGFUSE_SECRET_KEY` and `LANGFUSE_CAPTURE_CONTENT`. Each one renders only
+  when set, so the same keys in the env Secret are never overridden.
+- Added: `observability.collectors`, an egress allowance to an in-cluster
+  collector selected by labels. Nothing renders while it is empty, an entry
+  without a podSelector fails the render, and there is still no ipBlock.
+- Added: `ldap:` values for LDAP / Active Directory sign-in (`docs/LDAP.md`). The
+  CA bundle is mounted from a Secret, and the bind password comes from a Secret.
+- Added: `backend.envSecret.create` renders the env Secret from values. This is
+  for CI and labs only, because Helm stores values in the release record.
+- Added: `charts/digby/ci/kind-values.yaml` (fake secrets only) and a
+  `.helmignore` that keeps `ci/` out of the packaged chart.
+
 ## v1.0.3
 
 First release of the air-gap-capable chart (Enterprise Phase 3, todo `e1578987`).

@@ -68,7 +68,9 @@ apiClient.interceptors.response.use(
     // If token expired, try to refresh
     // Skip refresh for auth endpoints — let the original error propagate (e.g. "Invalid credentials")
     const reqUrl: string = originalRequest.url || '';
-    const isAuthEndpoint = reqUrl.includes('/auth/login') || reqUrl.includes('/auth/register') || reqUrl.includes('/auth/refresh');
+    const isAuthEndpoint = reqUrl.includes('/auth/login') || reqUrl.includes('/auth/register') || reqUrl.includes('/auth/refresh')
+      // Directory sign-in (SEC-7): a wrong directory password is a 401 to show, not a session to refresh.
+      || reqUrl.includes('/auth/ldap/login');
 
     if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint) {
       // Dead-session refresh gate (f129, FS disposition 2026-10-13): once a refresh

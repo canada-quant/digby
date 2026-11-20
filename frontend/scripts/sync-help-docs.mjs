@@ -170,6 +170,12 @@ const ALLOWLIST = [
     category: 'Self-hosting & Digby Edge',
     description: 'Export traces, metrics and logs to an OpenTelemetry Collector (Grafana / Tempo) and model calls to a self-hosted Langfuse — privacy defaults and sovereign behaviour.',
   },
+  {
+    source: 'docs/LDAP.md',
+    slug: 'ldap',
+    category: 'Self-hosting & Digby Edge',
+    description: 'Let people sign in with their LDAP or Active Directory account: OpenLDAP and AD examples, TLS and CA bundles, admin and allowed groups, how accounts are created and linked, and troubleshooting.',
+  },
 ];
 
 // GitHub-style heading slug (github-slugger parity: punctuation stripped,

@@ -59,6 +59,23 @@ function LoginContent() {
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
 
+  /**
+   * Directory (LDAP / Active Directory) sign-in — roadmap SEC-7, docs/LDAP.md.
+   * Offered only when GET /auth/ldap/status says the instance has LDAP_URL set;
+   * any failure of that probe reads as "off", so the normal form is never
+   * hidden behind a broken request. The same Sign In tab switches between the
+   * email form and the directory form.
+   */
+  const [ldapEnabled, setLdapEnabled] = useState(false);
+  const [loginMode, setLoginMode] = useState<'password' | 'directory'>('password');
+  const [directoryUsername, setDirectoryUsername] = useState('');
+  const [directoryPassword, setDirectoryPassword] = useState('');
+  useEffect(() => {
+    let live = true;
+    void authApi.ldapStatus().then((s) => { if (live) setLdapEnabled(s.enabled); });
+    return () => { live = false; };
+  }, []);
+
   // Signup form
   const [signupEmail, setSignupEmail] = useState('');
   const [signupPassword, setSignupPassword] = useState('');
@@ -95,6 +112,29 @@ function LoginContent() {
       router.push(redirectTo);
     } catch (error: any) {
       const msg = error.response?.data?.error || error.response?.data?.message || 'Login failed. Check your email and password.';
+      setFormError(msg);
+      toast.error(msg);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleDirectoryLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    // An empty password is refused here AND by the backend: to a directory it is
+    // an unauthenticated bind, never a credential.
+    if (!directoryUsername.trim() || !directoryPassword) return;
+    setFormError(null);
+    setIsLoading(true);
+    try {
+      // The password is sent exactly as typed — a directory password may begin
+      // or end with a space, so it is NOT trimmed like the email form's.
+      await authApi.ldapLogin({ username: directoryUsername.trim(), password: directoryPassword });
+      trackVisitEvent('login', undefined, { flush: true });
+      toast.success('Welcome back! 👋');
+      router.push(redirectTo);
+    } catch (error: any) {
+      const msg = error.response?.data?.error || error.response?.data?.message || 'Sign-in failed. Check your directory username and password.';
       setFormError(msg);
       toast.error(msg);
     } finally {
@@ -303,8 +343,78 @@ function LoginContent() {
             ))}
           </div>
 
+          {/* ── DIRECTORY SIGN-IN TOGGLE (SEC-7) — only when the instance has LDAP on ── */}
+          {tab === 'login' && ldapEnabled && (
+            <button
+              type="button"
+              onClick={() => { setLoginMode((m) => (m === 'password' ? 'directory' : 'password')); setFormError(null); }}
+              aria-pressed={loginMode === 'directory'}
+              className="w-full min-h-11 mb-4 rounded-md border text-sm font-medium text-foreground hover:bg-muted/60 transition-colors touch-manipulation"
+            >
+              {loginMode === 'password' ? 'Sign in with your directory account' : 'Sign in with email and password instead'}
+            </button>
+          )}
+
+          {/* ── DIRECTORY LOGIN FORM (LDAP / Active Directory) ── */}
+          {tab === 'login' && ldapEnabled && loginMode === 'directory' && (
+            <form onSubmit={handleDirectoryLogin} className="space-y-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="directory-username">Directory username</Label>
+                <Input
+                  id="directory-username"
+                  type="text"
+                  placeholder="Your directory username"
+                  value={directoryUsername}
+                  onChange={(e) => setDirectoryUsername(e.target.value)}
+                  required
+                  disabled={isLoading}
+                  autoComplete="username"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  aria-invalid={!!formError}
+                  className="h-11"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="directory-password">Password</Label>
+                <div className="relative">
+                  <Input
+                    id="directory-password"
+                    type={showPassword ? 'text' : 'password'}
+                    placeholder="Directory password"
+                    value={directoryPassword}
+                    onChange={(e) => setDirectoryPassword(e.target.value)}
+                    required
+                    disabled={isLoading}
+                    autoComplete="current-password"
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    aria-invalid={!!formError}
+                    className="h-11 pr-12"
+                  />
+                  <PasswordToggle
+                    visible={showPassword}
+                    onToggle={() => setShowPassword(v => !v)}
+                  />
+                </div>
+              </div>
+              {formError && (
+                <p role="alert" className="text-sm text-destructive">{formError}</p>
+              )}
+              <Button
+                type="submit"
+                disabled={isLoading || !directoryUsername.trim() || !directoryPassword}
+                className="w-full h-11 bg-send text-send-ink hover:opacity-90 border-0 font-semibold mt-2"
+              >
+                {isLoading ? <><Loader2 className="size-4 mr-2 animate-spin" />Signing in…</> : 'Sign in with your directory account'}
+              </Button>
+            </form>
+          )}
+
           {/* ── LOGIN FORM ── */}
-          {tab === 'login' && (
+          {tab === 'login' && (!ldapEnabled || loginMode === 'password') && (
             <form onSubmit={handleLogin} className="space-y-4">
               <div className="space-y-1.5">
                 <Label htmlFor="login-email">Email</Label>

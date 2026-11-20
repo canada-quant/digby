@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T22:52:16.360Z",
+  "generatedAt": "2026-11-19T23:17:06.536Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1493,6 +1493,71 @@
           "depth": 2,
           "text": "Behaviour and limits",
           "id": "behaviour-and-limits"
+        }
+      ]
+    },
+    {
+      "slug": "ldap",
+      "title": "LDAP and Active Directory sign-in",
+      "description": "Let people sign in with their LDAP or Active Directory account: OpenLDAP and AD examples, TLS and CA bundles, admin and allowed groups, how accounts are created and linked, and troubleshooting.",
+      "category": "Self-hosting & Digby Edge",
+      "source": "docs/LDAP.md",
+      "filename": "ldap.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "How a directory sign-in works",
+          "id": "how-a-directory-sign-in-works"
+        },
+        {
+          "depth": 2,
+          "text": "Quick start",
+          "id": "quick-start"
+        },
+        {
+          "depth": 3,
+          "text": "OpenLDAP",
+          "id": "openldap"
+        },
+        {
+          "depth": 3,
+          "text": "Active Directory",
+          "id": "active-directory"
+        },
+        {
+          "depth": 2,
+          "text": "Settings",
+          "id": "settings"
+        },
+        {
+          "depth": 2,
+          "text": "TLS",
+          "id": "tls"
+        },
+        {
+          "depth": 2,
+          "text": "Groups",
+          "id": "groups"
+        },
+        {
+          "depth": 2,
+          "text": "Accounts",
+          "id": "accounts"
+        },
+        {
+          "depth": 2,
+          "text": "Kubernetes (Helm)",
+          "id": "kubernetes-helm"
+        },
+        {
+          "depth": 2,
+          "text": "Security",
+          "id": "security"
+        },
+        {
+          "depth": 2,
+          "text": "Troubleshooting",
+          "id": "troubleshooting"
         }
       ]
     }

@@ -9,6 +9,8 @@ import { chooseFbc, eventSourceUrlFrom, resolveMetaEventId, sendMetaCompleteRegi
 import { cookieTouch, FIRST_TOUCH_COOKIE, LAST_TOUCH_COOKIE, recordAuthVisit } from '../crossmodel/visitors/visitor.service';
 // Phase 2 Cloud: email verification surfaces (todo ea95fa0b leg 1 item 1).
 import { consumeEmailVerification, resendEmailVerification } from '../crossmodel/org/email-verification.service';
+// Roadmap SEC-7: directory (LDAP / Active Directory) sign-in.
+import { ldapLogin, ldapStatus } from './ldap/ldap-login.service';
 
 /** Cookie name for anonymous CrossModel session */
 const CM_SESSION_COOKIE = 'cm_session';
@@ -100,6 +102,62 @@ export class AuthController {
       if (sessionId) {
         contextService.migrateSessionToChat(sessionId, result.user.id).catch(err => {
           logger.warn('Session migration after login failed:', err);
+        });
+      }
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * GET /api/auth/ldap/status — public. `{ enabled }` tells the login page
+   * whether to offer "Sign in with your directory account". Says nothing else
+   * about the directory (no host, no base DN).
+   */
+  async ldapStatus(_req: Request, res: Response) {
+    res.json({ success: true, data: ldapStatus() });
+  }
+
+  /**
+   * POST /api/auth/ldap/login — { username, password }. Directory sign-in
+   * (roadmap SEC-7, docs/LDAP.md). Same cookies and body as /login: the session
+   * is minted by authService.issueSession. Rate-limited with login (app.ts).
+   */
+  async ldapLogin(req: Request, res: Response, next: NextFunction) {
+    try {
+      const body = (req.body ?? {}) as { username?: unknown; password?: unknown };
+      const result = await ldapLogin({
+        username: typeof body.username === 'string' ? body.username : '',
+        password: typeof body.password === 'string' ? body.password : '',
+        ipAddress: req.ip ?? null,
+        userAgent: req.get('user-agent') ?? null,
+      });
+
+      res.cookie('refreshToken', result.refreshToken, {
+        httpOnly: true,
+        secure: cookieSecure(),
+        sameSite: 'strict',
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+      issueAccessCookie(res, result.accessToken);
+
+      logger.info(`User logged in via directory: ${result.user.email}`);
+
+      res.json({
+        success: true,
+        data: {
+          user: result.user,
+          accessToken: result.accessToken,
+        },
+        message: 'Login successful',
+      });
+
+      void recordAuthVisit(req, result.user, result.ldap.created ? 'signup_complete' : 'login');
+
+      const sessionId = req.cookies?.[CM_SESSION_COOKIE];
+      if (sessionId) {
+        contextService.migrateSessionToChat(sessionId, result.user.id).catch(err => {
+          logger.warn('Session migration after directory login failed:', err);
         });
       }
     } catch (error) {

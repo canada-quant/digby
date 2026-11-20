@@ -1,14 +1,28 @@
 {{- if .Values.migrate.enabled }}
 {{/*
-Migrations — a pre-install/pre-upgrade hook Job running `prisma migrate deploy`.
+Migrations — a post-install/pre-upgrade hook Job running `prisma migrate deploy`.
+
+WHY POST-INSTALL, NOT PRE-INSTALL (chart 1.1.0 — the first live-cluster run,
+.github/workflows/helm-kind.yml)
+  Helm creates NONE of a release's regular resources until every pre-install
+  hook has finished. As a pre-install hook this Job therefore waited for a
+  postgres StatefulSet (and a ServiceAccount, and a password Secret) that Helm
+  would only create after the Job succeeded: on a fresh install the pod could
+  not even be created ("serviceaccount not found"), and had it been, the
+  pg_isready loop below would have timed out against a Service that did not
+  exist yet. Every first install deadlocked.
+  post-install runs right after the regular resources are created, which is
+  what compose does with its `migrate` service. pre-upgrade stays: on an upgrade
+  postgres already exists, and the schema must move BEFORE the new pods roll.
+  On a first install the app pods start alongside this Job; the backend's
+  readiness probe only checks DB/Redis connectivity, and the pods settle once
+  the schema lands.
 
 WHY AN INITCONTAINER WAIT AND NOT A HOOKED POSTGRES
-  Helm hook weights order hooks against EACH OTHER, not against regular
-  resources. A pre-install hook therefore runs BEFORE the postgres StatefulSet
-  exists, so the Job must wait for the database itself. The alternative — tagging
-  postgres as a pre-install hook so it exists first — puts a STATEFUL workload
-  into the hook lifecycle, which is how volumes get deleted on an uninstall. So:
-  postgres stays a normal resource, and this Job polls pg_isready.
+  Postgres becomes ready some seconds after it is created, so the Job still polls
+  pg_isready. The alternative — tagging postgres as a hook so it exists first —
+  puts a STATEFUL workload into the hook lifecycle, which is how volumes get
+  deleted on an uninstall. Postgres stays a normal resource.
 
 WHY backoffLimit 0
   A migration that half-applied must not be retried behind an operator's back.
@@ -27,9 +41,9 @@ metadata:
     {{- include "digby.labels" . | nindent 4 }}
     app.kubernetes.io/component: migrate
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
-    # -10 runs before the backup dump's own weight ordering is considered; the
-    # dump uses -20 so it lands FIRST (lower weight = earlier).
+    "helm.sh/hook": post-install,pre-upgrade
+    # On an upgrade the backup dump (weight -20) lands FIRST, then this (-10):
+    # Helm orders hooks of one phase by weight, lower first.
     "helm.sh/hook-weight": "-10"
     "helm.sh/hook-delete-policy": before-hook-creation
 spec:
@@ -66,7 +80,7 @@ spec:
             - name: PGPASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ default (printf "%s-postgres" (include "digby.fullname" .)) .Values.postgres.existingSecret }}
+                  name: {{ include "digby.postgresSecretName" . }}
                   key: postgres-password
                   optional: true
       {{- end }}
@@ -76,8 +90,12 @@ spec:
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           command: ["npx", "prisma", "migrate", "deploy"]
           env:
-            - name: DATABASE_URL
-              value: {{ include "digby.databaseUrl" . | quote }}
+            {{- with (include "digby.databaseEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
+            # The Prisma CLI's update check would dial checkpoint.prisma.io; under
+            # the default-deny egress policy that connection is dropped, not
+            # refused, so it can only hang. An air-gapped install never wants it.
+            - name: CHECKPOINT_DISABLE
+              value: "1"
           resources:
             requests: { cpu: 100m, memory: 256Mi }
             limits: { cpu: "1", memory: 1Gi }

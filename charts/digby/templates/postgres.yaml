@@ -64,7 +64,7 @@ spec:
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ default (printf "%s-postgres" (include "digby.fullname" .)) .Values.postgres.existingSecret }}
+                  name: {{ include "digby.postgresSecretName" . }}
                   key: postgres-password
             # pgvector is required by the schema; the compose image ships it.
             - name: PGDATA
@@ -83,6 +83,21 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
+            {{- if .Values.backup.preUpgradeDump }}
+            # Read-only: the pre-upgrade dump Job writes here (it is scheduled
+            # onto this pod's node, see backup-job.yaml). Mounting it binds the
+            # claim at install, and a restore is `kubectl exec … pg_restore
+            # /backups/<file>` with no extra pod.
+            - name: backups
+              mountPath: /backups
+              readOnly: true
+            {{- end }}
+      {{- if .Values.backup.preUpgradeDump }}
+      volumes:
+        - name: backups
+          persistentVolumeClaim:
+            claimName: {{ include "digby.fullname" . }}-backups
+      {{- end }}
   volumeClaimTemplates:
     - metadata:
         name: data

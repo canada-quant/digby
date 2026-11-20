@@ -35,6 +35,18 @@ spec:
     spec:
       restartPolicy: Never
       serviceAccountName: {{ include "digby.serviceAccountName" . }}
+      {{- if .Values.postgres.enabled }}
+      # The backups claim is ReadWriteOnce and postgres mounts it (read-only),
+      # so this pod must land on postgres's node or it can never attach.
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  {{- include "digby.selectorLabels" . | nindent 18 }}
+                  app.kubernetes.io/component: postgres
+      {{- end }}
       containers:
         - name: pg-dump
           image: {{ include "digby.image" (dict "image" .Values.images.postgres "name" "postgres" "root" $) }}
@@ -54,7 +66,7 @@ spec:
             - name: PGPASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ default (printf "%s-postgres" (include "digby.fullname" .)) .Values.postgres.existingSecret }}
+                  name: {{ include "digby.postgresSecretName" . }}
                   key: postgres-password
           volumeMounts:
             - name: backups
