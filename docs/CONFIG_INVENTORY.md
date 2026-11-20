@@ -11,7 +11,7 @@ undocumented. See the script header for exactly what counts as a read, a documen
 
 | | Count |
 |---|---:|
-| Env vars the backend reads (`backend/src`, 1256 non-test files, 37 env helpers found) | 1159 |
+| Env vars the backend reads (`backend/src`, 1264 non-test files, 37 env helpers found) | 1159 |
 | Dynamic name families (`<*>` = a computed part) | 7 |
 | Switches among them (`*_DISABLED` / `*_ENABLED` / `*_ENFORCE`, or a registry row) | 588 |
 | Plain settings (not switches) | 571 |
@@ -187,10 +187,10 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `BROWSER_SERVICE_ENABLED` | S | env example, docs, compose | `modules/crossmodel/browser-agent/session-browser-client.ts`, `modules/crossmodel/coding/tools.ts`, `modules/crossmodel/meetings/meeting-limits.ts` +1 more |
 | `BROWSER_SERVICE_SECRET` |  | env example, docs, compose | `modules/crossmodel/browser-agent/session-browser-client.ts`, `modules/crossmodel/meetings/meeting-limits.ts`, `modules/crossmodel/platform/instance-setup.ts` |
 | `BROWSER_SERVICE_URL` |  | env example, docs, compose | `modules/crossmodel/browser-agent/session-browser-client.ts` |
-| `BUSY_SKIP_ALARM_HOOK` |  | **no** | `modules/crossmodel/coding/schedule.service.ts` |
-| `BUSY_SKIP_ALARM_WARN_ALL` |  | **no** | `modules/crossmodel/coding/schedule.service.ts` |
-| `BUSY_STEER_DELIVERY_RUNG_QUEUE_DISABLED` | S | **no** | `modules/crossmodel/coding/schedule.service.ts` |
-| `BUSY_STEER_OWN_ONESHOT_QUEUE_DISABLED` | S | **no** | `modules/crossmodel/coding/schedule.service.ts` |
+| `BUSY_SKIP_ALARM_HOOK` |  | **no** | `modules/crossmodel/coding/schedule-sweeper.ts` |
+| `BUSY_SKIP_ALARM_WARN_ALL` |  | **no** | `modules/crossmodel/coding/schedule-sweeper.ts` |
+| `BUSY_STEER_DELIVERY_RUNG_QUEUE_DISABLED` | S | **no** | `modules/crossmodel/coding/schedule-fire.ts` |
+| `BUSY_STEER_OWN_ONESHOT_QUEUE_DISABLED` | S | **no** | `modules/crossmodel/coding/schedule-fire.ts` |
 | `CALL_IN_DISABLED` | S | **no** | `modules/crossmodel/chat-agent/call-in.ts` |
 | `CALL_IN_MAX_MS` |  | **no** | `modules/crossmodel/chat-agent/call-in.ts` |
 | `CAPABILITY_DETECT_LITELLM_MODEL_INFO_DISABLED` | S | **no** | `modules/crossmodel/model-endpoints/capability-detect.ts` |
@@ -281,9 +281,9 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `CONTEXT_GAUGE_CANARY_USER_IDS` |  | env example, compose | `modules/crossmodel/coding/context-gauge.ts` |
 | `CONTEXT_GAUGE_DISABLED` | S | **no** | `modules/crossmodel/coding/context-gauge.ts` |
 | `CONTINUATION_DEADLINE_CORROBORATION_DISABLED` | S | **no** | `modules/crossmodel/chat-agent/turn-continuation.ts` |
-| `CONTINUATION_FRAMING_DISABLED` | S | **no** | `modules/crossmodel/coding/schedule.service.ts` |
+| `CONTINUATION_FRAMING_DISABLED` | S | **no** | `modules/crossmodel/coding/schedule-continuation.ts` |
 | `CONTINUATION_MAX_ROUNDS` |  | **no** | `modules/crossmodel/chat-agent/turn-continuation.ts` |
-| `CONTINUATION_PROVIDER_THROTTLE_DELAY_MS` |  | **no** | `modules/crossmodel/coding/schedule.service.ts` |
+| `CONTINUATION_PROVIDER_THROTTLE_DELAY_MS` |  | **no** | `modules/crossmodel/coding/schedule-continuation.ts` |
 | `CONTINUATION_ZERO_MUTATION_MAX_ROUNDS` |  | **no** | `modules/crossmodel/coding/continuation-guard.ts` |
 | `COOKIE_SECURE` |  | env example, docs, compose, chart | `modules/auth/auth-cookie.ts`, `modules/crossmodel/platform/instance-setup.ts` |
 | `COUNCIL_ADDENDUM_GRACE_MS` |  | **no** | `modules/crossmodel/chat-agent/council-late-addendum.ts` |
@@ -864,13 +864,13 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `RELAY_BOX_IP` |  | **no** | `relay/relay-core.ts` |
 | `RELAY_PORT` |  | compose, chart | `modules/crossmodel/platform/platform-tools.ts`, `relay.ts`, `relay/relay-core.ts` |
 | `RELAY_PUBLIC_PORT` |  | **no** | `relay/relay-core.ts` |
-| `RENEW_ANCHOR_CHECK_ENFORCE` | S | **no** | `modules/crossmodel/coding/schedule.service.ts` |
-| `RENEW_MAX_GENERATIONS` |  | **no** | `modules/crossmodel/coding/schedule.service.ts` |
+| `RENEW_ANCHOR_CHECK_ENFORCE` | S | **no** | `modules/crossmodel/coding/schedule-core.ts` |
+| `RENEW_MAX_GENERATIONS` |  | **no** | `modules/crossmodel/coding/schedule-core.ts` |
 | `REPLAY_TEST_ROOT` |  | **no** | `modules/crossmodel/feedback/closure-evidence.ts` |
 | `REPORT_CLIP_V2_DISABLED` | S | **no** | `modules/crossmodel/coding/report-clip.ts` |
 | `REPORT_UP_ACK_ONLY_DRAIN` |  | **no** | `modules/crossmodel/platform/report-up.ts` |
 | `REPRO_ATTRIBUTION_DISABLED` | S | **no** | `modules/crossmodel/coding/repro-attribution.ts` |
-| `REQUIRED_PROBES_PAUSE_ENABLED` | S | **no** | `modules/crossmodel/coding/schedule.service.ts` |
+| `REQUIRED_PROBES_PAUSE_ENABLED` | S | **no** | `modules/crossmodel/coding/schedule-alarms.ts` |
 | `RESEARCH_NO_WALL_CLOCK_DISABLED` | S | **no** | `modules/crossmodel/chat-agent/council-dispatch.ts` |
 | `RESEARCH_REQUEST_AUTOSTART_DISABLED` | S | docs | `modules/crossmodel/platform/compute-policy-gate.ts` |
 | `RESEARCH_REQUEST_AUTOSTART_ENABLED` | S | **no** | `modules/crossmodel/platform/compute-policy-gate.ts` |
@@ -892,7 +892,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `RUN_CLAIM_TXN_TIMEOUT_MS` |  | **no** | `modules/crossmodel/coding/run-claim.ts` |
 | `RUN_COMMAND_PUSH_GUARD_ENFORCE` | S | **no** | `modules/crossmodel/coding/tools.ts` |
 | `RUN_COMMAND_WORKSPACE_GUARD_DISABLED` | S | **no** | `modules/crossmodel/coding/workspace-path-guard.ts` |
-| `RUN_DEADLINE_ENABLED` | S | **no** | `modules/crossmodel/coding/schedule.service.ts` |
+| `RUN_DEADLINE_ENABLED` | S | **no** | `modules/crossmodel/coding/schedule-continuation.ts` |
 | `RUN_MIRROR_COALESCE_DISABLED` | S | **no** | `modules/crossmodel/chat-agent/run-event-mirror.ts` |
 | `RUN_OUTCOME_CLAIMS_LINE_DISABLED` | S | **no** | `modules/crossmodel/platform/run-outcome-line.ts` |
 | `RUN_READ_CACHE_DISABLED` | S | **no** | `modules/crossmodel/coding/run-read-cache.ts` |
@@ -903,11 +903,11 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `SCHEDULE_ADAPTIVE_CADENCE_OWNER_ROWS` |  | **no** | `modules/crossmodel/coding/schedule-cadence.ts` |
 | `SCHEDULE_ALLCOMPLETE_IDLE_SKIP_DISABLED` | S | **no** | `modules/crossmodel/coding/allcomplete-charter.ts` |
 | `SCHEDULE_CHARTER_TERMINATION_ENFORCE` | S | **no** | `modules/crossmodel/coding/allcomplete-charter.ts` |
-| `SCHEDULE_DISABLED_ACTOR_DISABLED` | S | **no** | `modules/crossmodel/coding/schedule.service.ts` |
-| `SCHEDULE_DURATION_DEADLINE_ENABLED` | S | **no** | `modules/crossmodel/coding/schedule.service.ts` |
-| `SCHEDULE_DURATION_FIT_COLLAPSE_STRETCHED` |  | **no** | `modules/crossmodel/coding/schedule.service.ts` |
-| `SCHEDULE_DURATION_FIT_FIRST_FIRING_STRETCHED` |  | **no** | `modules/crossmodel/coding/schedule.service.ts` |
-| `SCHEDULE_DURATION_FIT_MULTIPLIER` |  | **no** | `modules/crossmodel/coding/schedule.service.ts` |
+| `SCHEDULE_DISABLED_ACTOR_DISABLED` | S | **no** | `modules/crossmodel/coding/schedule-core.ts` |
+| `SCHEDULE_DURATION_DEADLINE_ENABLED` | S | **no** | `modules/crossmodel/coding/schedule-continuation.ts` |
+| `SCHEDULE_DURATION_FIT_COLLAPSE_STRETCHED` |  | **no** | `modules/crossmodel/coding/schedule-caps.ts` |
+| `SCHEDULE_DURATION_FIT_FIRST_FIRING_STRETCHED` |  | **no** | `modules/crossmodel/coding/schedule-caps.ts` |
+| `SCHEDULE_DURATION_FIT_MULTIPLIER` |  | **no** | `modules/crossmodel/coding/schedule-caps.ts` |
 | `SCHEDULE_GET_DIRECT_LOOKUP_DISABLED` | S | **no** | `modules/crossmodel/platform/platform-tools.ts` |
 | `SCHEDULE_PROVENANCE_MACHINE_RUNS_DISABLED` | S | **no** | `modules/crossmodel/coding/schedule-provenance.ts` |
 | `SCIM_PUBLIC_BASE_URL` |  | **no** | `modules/crossmodel/org/scim.routes.ts` |
@@ -1009,14 +1009,14 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `SUPERVISOR_INTERVENTION_OUTCOMES_IN_TEST` |  | **no** | `modules/crossmodel/platform/intervention-outcomes.ts` |
 | `SUPERVISOR_JOURNAL_COMPACT_DISABLED` | S | **no** | `modules/crossmodel/coding/run-journal.service.ts` |
 | `SUPERVISOR_LEDGER_ARCHIVE_ANSWERED_DISABLED` | S | **no** | `modules/crossmodel/platform/supervisor-state-memory.ts`, `modules/crossmodel/platform/supervisor-state.service.ts` |
-| `SUPERVISOR_MACHINE_RUN_DAILY_CAP` |  | **no** | `modules/crossmodel/coding/schedule.service.ts` |
+| `SUPERVISOR_MACHINE_RUN_DAILY_CAP` |  | **no** | `modules/crossmodel/coding/schedule-caps.ts` |
 | `SUPERVISOR_MATERIAL_GATE_DISABLED` | S | **no** | `modules/crossmodel/platform/wake-material-rule.ts` |
 | `SUPERVISOR_MATERIAL_GATE_FLOOR_HOURS` |  | **no** | `modules/crossmodel/platform/wake-material-rule.ts` |
 | `SUPERVISOR_MATERIAL_GATE_SHADOW` |  | **no** | `modules/crossmodel/platform/wake-material-rule.ts` |
 | `SUPERVISOR_MATERIAL_TIERS_DISABLED` | S | **no** | `modules/crossmodel/platform/wake-material-rule.ts` |
 | `SUPERVISOR_MAX_EFFORT_DISABLED` | S | docs | `modules/crossmodel/coding/supervisor-max-effort.ts` |
 | `SUPERVISOR_NO_ACTION_NOTE_DISABLED` | S | **no** | `modules/crossmodel/chat-agent/no-action-note.ts` |
-| `SUPERVISOR_ONE_SWEEP_DISABLED` | S | **no** | `modules/crossmodel/coding/schedule.service.ts` |
+| `SUPERVISOR_ONE_SWEEP_DISABLED` | S | **no** | `modules/crossmodel/coding/schedule-crud.ts` |
 | `SUPERVISOR_ONLY_PERMA_AFTER` |  | **no** | `modules/crossmodel/coding/tool-scope.ts` |
 | `SUPERVISOR_OWNER_ANSWER_FIRST` |  | **no** | `modules/crossmodel/chat-agent/owner-answer-first.ts` |
 | `SUPERVISOR_OWNER_HISTORY_V2_DISABLED` | S | **no** | `modules/crossmodel/platform/owner-turn-history.ts` |
@@ -1045,7 +1045,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `SUPERVISOR_WAKE_HISTORY_NOTES` |  | **no** | `modules/crossmodel/platform/wake-material-rule.ts` |
 | `SUPERVISOR_WAKE_LEDGER_DIFF_DISABLED` | S | **no** | `modules/crossmodel/platform/wake-material-rule.ts` |
 | `SUPERVISOR_WAKE_LEDGER_IN_TEST` |  | **no** | `modules/crossmodel/platform/wake-material-rule.ts` |
-| `SWEEP_DOCTRINE_FORCE_INLINE` |  | **no** | `modules/crossmodel/coding/schedule.service.ts` |
+| `SWEEP_DOCTRINE_FORCE_INLINE` |  | **no** | `modules/crossmodel/coding/schedule-fire.ts` |
 | `SWEEP_TRIAGE_CONTROL_SAMPLE_DISABLED` | S | **no** | `modules/crossmodel/platform/sweep-triage.ts` |
 | `SWEEP_TRIAGE_OWNER_DIRECTIVES_DISABLED` | S | **no** | `modules/crossmodel/platform/sweep-triage.ts` |
 | `SYSTEM_FIRST_NORMALIZE_DISABLED` | S | **no** | `modules/crossmodel/coding/system-first.ts` |
