@@ -169,6 +169,7 @@ import { kickCodeIndexSync, buildCodeMatchesBlock } from './code-index.service';
 import { kickLearningsIndexSync, buildLearningsBlock, sliceLearningsForInjection, createFailureLearningNudger, looksLikeToolFailure } from './learnings-index.service';
 import { WorkerRole, workerRole, activeRoleNames, orchestratorRoleGuidance, isCodingRole, isWriterRole, type ActiveRole } from './roles';
 import { activeRoleRegistry } from './roles/role-registry';
+import { createIsolatedWorkerWorktree, workerIsolationDisabled } from './worker-isolation';
 import { isHelperTier, seatKeyOf } from './roles/role-schema';
 import { refreshCodingRoles as refreshCodingRolesForRun } from './roles/coding-roles.service';
 import { metricTriggerKindFor } from './metric-trigger-kind';
@@ -500,6 +501,7 @@ function buildDelegateSchemas(roles: readonly ActiveRole[]) {
           title: { type: 'string', description: 'Short label for the sub-task (shown in the UI).' },
           todo_id: { type: 'number', description: 'Optional plan step id this task fulfils (marked done/blocked on return).' },
           model: { type: 'string', enum: ['premium', 'helper'], description: 'Optional model tier for this worker: "helper" = fast low-cost model, "premium" = the full orchestrator model. Omit to use the role default.' },
+          isolate: { type: 'boolean', description: 'Run this writer in its OWN worktree branched from the current state, and merge its changes back on completion. Use when the work is independent of yours and of other workers — it can then run in parallel or in the background safely. Conflicts are reported, never silent.' },
         },
         required: ['role', 'task'],
       },
@@ -1748,13 +1750,15 @@ async function runToolUntraced(
     // anything else falls back to the role default (a hallucinated raw model id
     // must not select an arbitrary provider).
     const tier = args.model === 'premium' || args.model === 'helper' ? { model: String(args.model) } : undefined;
+    // WORKER ISOLATION (owner gap audit #10): the explicit opt-in rides the opts.
+    const isolate = args.isolate === true ? { isolate: true } : undefined;
     let foregroundNote = '';
     if (wantsBackground && ctx.delegateBackground) {
-      const bg = await ctx.delegateBackground([{ role, task: String(args.task || ''), title: String(args.title || role), todoId, opts: tier }], 'delegate');
+      const bg = await ctx.delegateBackground([{ role, task: String(args.task || ''), title: String(args.title || role), todoId, opts: { ...(tier ?? {}), ...(isolate ?? {}) } }], 'delegate');
       if (bg.handled) return bg.text;
       foregroundNote = bg.text;
     }
-    const out = await ctx.delegate(role, String(args.task || ''), String(args.title || role), todoId, tier);
+    const out = await ctx.delegate(role, String(args.task || ''), String(args.title || role), todoId, { ...(tier ?? {}), ...(isolate ?? {}) });
     return foregroundNote ? `${out}\n\n${foregroundNote}` : out;
   }
   if (tc.name === 'delegate_status') {
@@ -1769,7 +1773,9 @@ async function runToolUntraced(
     if (!tasks.length) return 'No tasks provided.';
     for (const t of tasks) {
       if (!isCodingRole(t?.role)) return `Unknown role "${t?.role}". Valid: ${activeRoleNames().join(', ')}.`;
-      if (isWriterRole(t.role)) return `Role "${t.role}" writes to the worktree — it cannot run in parallel. Use delegate() for coder/editor one at a time.`;
+      // An ISOLATED writer is safe in parallel (its own worktree, merged back);
+      // a shared-worktree writer still is not (owner gap audit #10).
+      if (isWriterRole(t.role) && t.opts?.isolate !== true) return `Role "${t.role}" writes to the shared worktree — it cannot run in parallel. Either pass isolate: true (its own worktree, merged back), or use delegate() for coder/editor one at a time.`;
     }
     let foregroundNote = '';
     if (wantsBackground && ctx.delegateBackground) {
@@ -2742,7 +2748,7 @@ async function agentLoopBody(
   // sink that keeps late turns out of an already-written spend row.
   type WorkerEnv = { handle: string; isCancelled: () => boolean; emitRaw: (ev: string, data: any) => void; usage: UsageAccumulator };
   const prepareDelegation = async (
-    role: string, task: string, title: string, todoId?: number, dOpts?: { model?: string; harnessReview?: boolean },
+    role: string, task: string, title: string, todoId?: number, dOpts?: { model?: string; harnessReview?: boolean; isolate?: boolean },
   ): Promise<string | { execute: (env?: WorkerEnv) => Promise<string> }> => {
     // ENG-8: the definition is captured HERE and travels with the worker.
     const def = workerRole(role);
@@ -2823,6 +2829,16 @@ async function agentLoopBody(
       execute: async (env?: WorkerEnv): Promise<string> => {
         const dEmit = env ? (ev: string, data: any) => env.emitRaw((opts.eventPrefix || '') + ev, data) : emit;
         const workerEnvInput = env ? { isCancelled: env.isCancelled, emit: env.emitRaw, usage: env.usage } : {};
+        // WORKER WORKTREE ISOLATION (owner gap audit #10): an isolated writer
+        // worker gets its OWN worktree branched from the session's current
+        // state, runs there (the existing worktree jail does the isolation),
+        // and its changes merge back on completion — so writer workers can run
+        // concurrently without corrupting the session worktree.
+        const iso = dOpts?.isolate && !workerIsolationDisabled() && input.worktree && def.permissions.writesWorktree
+          ? await createIsolatedWorkerWorktree(input.worktree, role).catch(() => null)
+          : null;
+        if (iso) dEmit('progress', { message: `worker runs in an ISOLATED worktree (${iso.branch}) — its changes merge back on completion`, stage: 'isolation' });
+        const workerWorktree = iso?.worktree ?? input.worktree;
         dEmit('subagent_start', { title, role, model: workerModel, ...(routedBySeat ? { seat: seatKey } : {}), ...(env ? { background: true, handle: env.handle } : {}) });
         const workerOpts = { maxSteps: def.maxSteps, allowSubagents: false, eventPrefix: 'subagent:' as const, role, roleDef: def, agentLabel: title || def.label, resultEnvelope: true };
         // Helper-SEAT semantics travel with the worker: a helper-tier role (or
@@ -2840,7 +2856,7 @@ async function agentLoopBody(
           // the same long transient table as the parent — otherwise they
           // silently kept the short interactive table and died inside the
           // same provider rate window the parent just survived.
-          { ...input, userMessage: task, history: [], model: workerModel, fastSeat, onCheckpoint: undefined, resumeFrom: undefined, schedulerNotice: undefined, machineClaimBar: undefined, evidenceGuardRejectBack: undefined, machineTriggered: undefined, ownerDispatch: undefined, workerUnattended: input.machineTriggered === true || input.ownerDispatch === true || undefined, parentTriggerKind: metricStamp.triggerKind, ...workerEnvInput },
+          { ...input, worktree: workerWorktree, userMessage: task, history: [], model: workerModel, fastSeat, onCheckpoint: undefined, resumeFrom: undefined, schedulerNotice: undefined, machineClaimBar: undefined, evidenceGuardRejectBack: undefined, machineTriggered: undefined, ownerDispatch: undefined, workerUnattended: input.machineTriggered === true || input.ownerDispatch === true || undefined, parentTriggerKind: metricStamp.triggerKind, ...workerEnvInput },
           workerOpts,
         );
         // A worker that produced NO final text is a silent failure (session
@@ -2851,7 +2867,7 @@ async function agentLoopBody(
         if (!sub.finalText?.trim()) {
           dEmit('subagent_start', { title: `${title} (retry)`, role });
           sub = await agentLoop(
-            { ...input, userMessage: `${task}\n\nIMPORTANT: your previous attempt returned no output. Complete the task and END with a written report of what you did/found — your final message IS the deliverable.`, history: [], model: workerModel, fastSeat, onCheckpoint: undefined, resumeFrom: undefined, schedulerNotice: undefined, machineClaimBar: undefined, evidenceGuardRejectBack: undefined, machineTriggered: undefined, ownerDispatch: undefined, workerUnattended: input.machineTriggered === true || input.ownerDispatch === true || undefined, parentTriggerKind: metricStamp.triggerKind, ...workerEnvInput },
+            { ...input, worktree: workerWorktree, userMessage: `${task}\n\nIMPORTANT: your previous attempt returned no output. Complete the task and END with a written report of what you did/found — your final message IS the deliverable.`, history: [], model: workerModel, fastSeat, onCheckpoint: undefined, resumeFrom: undefined, schedulerNotice: undefined, machineClaimBar: undefined, evidenceGuardRejectBack: undefined, machineTriggered: undefined, ownerDispatch: undefined, workerUnattended: input.machineTriggered === true || input.ownerDispatch === true || undefined, parentTriggerKind: metricStamp.triggerKind, ...workerEnvInput },
             workerOpts,
           );
         }
@@ -2954,7 +2970,15 @@ async function agentLoopBody(
             ? `\n\n[HARNESS: this worker's coding model ${sub.seatFallback.fromLabel} (${sub.seatFallback.from}) failed transiently mid-run — the worker finished on ${sub.seatFallback.to} (main-seat failover, seat_fallback telemetry). Tell the user the coding seat is unhealthy (Account → Admin → Endpoints → Model roles).]`
             : `\n\n[HARNESS: ${helperSeatAttributionLine(sub.seatFallback, 'worker finished')} — tell the user the custom Helper seat is unhealthy (Account → Admin → Endpoints → Model roles).]`
           : '';
-        return ws.summary + memoryPointer + seatNote;
+        let workerOut = ws.summary + memoryPointer + seatNote;
+        // WORKER WORKTREE ISOLATION (owner gap audit #10): merge the worker's
+        // changes back into the session worktree, then drop the temp worktree.
+        if (iso) {
+          const merge = await iso.mergeBack().catch((e: any) => ({ merged: false, note: `merge-back failed: ${e?.message ?? e}` }));
+          await iso.cleanup();
+          workerOut += `\n\n[ISOLATED WORKER] ${merge.note}`;
+        }
+        return workerOut;
       },
     };
   };
@@ -3137,7 +3161,7 @@ async function agentLoopBody(
       bgMetric('sync_fallback', null, { reason: 'no_chat', tasks: specs.length, via });
       return { handled: false, text: '[HARNESS: this session has no chat a late background report could be posted to — this ran in the FOREGROUND; the report is above.]' };
     }
-    const writer = specs.find(t => isCodingRole(t.role) && isWriterRole(t.role));
+    const writer = specs.find(t => isCodingRole(t.role) && isWriterRole(t.role) && t.opts?.isolate !== true);
     if (writer) {
       bgMetric('refused', null, { reason: 'writer_role', role: writer.role, tasks: specs.length, via });
       return { handled: true, text: `[BACKGROUND REFUSED — nothing was started] Role "${writer.role}" writes to the worktree, so it cannot run in the background (a concurrent write would race your own edits). Run it with a plain delegate (it blocks until done), or — for long independent work that should outlive this run — start_coding_session (its own worktree).` };

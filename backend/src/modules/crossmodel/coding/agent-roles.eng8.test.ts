@@ -265,7 +265,7 @@ describe('instance overrides and custom roles (stored row, applied at run start)
       .mockResolvedValueOnce(orchTurn([call('delegate_parallel', { tasks: [{ role: 'explorer', task: 'map' }, { role: 'doc_writer', task: 'fix docs' }] })]))
       .mockResolvedValueOnce(finalTurn('ok'));
     await runCodingAgent(makeInput());
-    expect(lastToolResult(mockRunModelTurn.mock.calls[1])).toContain('Role "doc_writer" writes to the worktree — it cannot run in parallel.');
+    expect(lastToolResult(mockRunModelTurn.mock.calls[1])).toContain('Role "doc_writer" writes to the shared worktree — it cannot run in parallel.');
     expect(mockRunModelTurn).toHaveBeenCalledTimes(2); // no worker ran
   });
 
