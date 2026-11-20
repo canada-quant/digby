@@ -585,6 +585,8 @@ describe('supervisor OWNER turn — origin-chosen history, [OWNER THREAD], [SINC
     // they overlapped it. The serial shape (reads starting only after the build — the 2026-10-23
     // finding) puts rows-start AFTER build-end and the run at ~2 s; the old <1700 ms ceiling was
     // the starved-runner flake.
+    expect(order.indexOf('rows-start')).toBeGreaterThanOrEqual(0); // the read really started
+    expect(order.indexOf('ledger-start')).toBeGreaterThanOrEqual(0); // (indexOf -1 would otherwise compare vacuously)
     expect(order.indexOf('rows-start')).toBeLessThan(order.indexOf('build-end'));
     expect(order.indexOf('ledger-start')).toBeLessThan(order.indexOf('build-end'));
     // Both blocks made it (each read finished inside its bound).
@@ -617,6 +619,8 @@ describe('supervisor OWNER turn — origin-chosen history, [OWNER THREAD], [SINC
     // Ordering, not the old <3200 ms ceiling (the 1.28x-slack flake the #140 review flagged):
     // the reads STARTED before the build settled, so waiting for them cost the run nothing
     // past the build. Serial reads would put rows-start after build-end and the run at ~4.5 s.
+    expect(order.indexOf('rows-start')).toBeGreaterThanOrEqual(0); // the read really started
+    expect(order.indexOf('ledger-start')).toBeGreaterThanOrEqual(0); // (indexOf -1 would otherwise compare vacuously)
     expect(order.indexOf('rows-start')).toBeLessThan(order.indexOf('build-end'));
     expect(order.indexOf('ledger-start')).toBeLessThan(order.indexOf('build-end'));
     const doctrine = String(lastInput().doctrineOverride);
@@ -653,7 +657,7 @@ describe('supervisor OWNER turn — origin-chosen history, [OWNER THREAD], [SINC
     expect(lastInput().history[0].content).toContain('MARK_3H');
     expect(failOpenRows()).toEqual([]);
     expect(mockLoadOwnerTurnRows.mock.calls.at(-1)?.[1]?.timeoutMs).toBeGreaterThan(5000);
-    await waitFor(() => !isRunActive('chat-own-pin'));
+    await waitFor(() => !isRunActive('chat:chat-own-pin'));
     await waitFor(() => mockOnSupervisorRunFinalized.mock.calls.length > 0);
   }, 15000);
 
