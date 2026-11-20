@@ -98,6 +98,22 @@ const account: NamespaceTranslation<typeof en> = {
   pushNoWorker: 'Le processus d’arrière-plan de Digby n’est pas encore lancé — rechargez la page et réessayez.',
   pushServiceUnreachable: 'Votre navigateur n’a pas pu joindre son service de notifications. Sur un réseau hors ligne ou isolé, les notifications du navigateur ne sont pas offertes.',
   pushServerFailed: 'Impossible d’enregistrer ce navigateur — réessayez.',
+  trainingTitle: 'Données d’entraînement',
+  trainingIntro: 'Votre instance peut utiliser les discussions et les sessions de code terminées pour améliorer ses propres modèles. Les données restent sur cette instance et les secrets sont toujours retirés. Les discussions en mode fantôme ne sont jamais utilisées.',
+  trainingIntroPii: 'Votre instance peut utiliser les discussions et les sessions de code terminées pour améliorer ses propres modèles. Les données restent sur cette instance, les secrets sont toujours retirés, et les adresses courriel et les numéros de téléphone sont masqués. Les discussions en mode fantôme ne sont jamais utilisées.',
+  trainingHowItWorks: 'Fonctionnement',
+  trainingLoadFailed: 'Impossible de charger votre choix pour les données d’entraînement.',
+  trainingSaveFailed: 'Impossible d’enregistrer votre choix pour les données d’entraînement.',
+  trainingChoiceAria: 'Choix pour les données d’entraînement',
+  trainingChoiceIn: 'Inclure mes sessions',
+  trainingChoiceOut: 'Exclure mes sessions',
+  trainingChoiceDefault: 'Suivre le réglage par défaut de l’instance',
+  trainingStatusOff: 'L’exportation des données d’entraînement est désactivée sur cette instance. Rien de ce qui vous concerne n’est exporté.',
+  trainingStatusInOptedIn: 'Vos sessions sont incluses (vous avez choisi de participer).',
+  trainingStatusInDefault: 'Vos sessions sont incluses (réglage par défaut de l’instance).',
+  trainingStatusOptedOut: 'Vos sessions sont exclues (vous avez choisi de ne pas participer).',
+  trainingStatusNotOptedIn: 'Vos sessions sont exclues tant que vous n’avez pas choisi de participer.',
+  trainingStatusNone: 'Vos sessions ne sont pas exportées.',
 };
 
 export default account;

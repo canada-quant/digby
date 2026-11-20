@@ -212,6 +212,16 @@ export function defaultLine(cfg: Pick<TrainingDataConfig, 'userDefault'>, consen
 }
 
 /** Why a person's runs are (not) included — for their own card. */
+/** The catalog key (account namespace) for the person's current status — the UI renders it through useT. */
+export type TrainingStatusKey = 'trainingStatusOff' | 'trainingStatusInOptedIn' | 'trainingStatusInDefault' | 'trainingStatusOptedOut' | 'trainingStatusNotOptedIn' | 'trainingStatusNone';
+export function myStatusKey(me: MyTrainingData): TrainingStatusKey {
+  if (!me.instanceEnabled) return 'trainingStatusOff';
+  if (me.included) return me.choice === 'in' ? 'trainingStatusInOptedIn' : 'trainingStatusInDefault';
+  if (me.reason === 'opted_out') return 'trainingStatusOptedOut';
+  if (me.reason === 'not_opted_in') return 'trainingStatusNotOptedIn';
+  return 'trainingStatusNone';
+}
+
 export function myStatusLine(me: MyTrainingData): string {
   if (!me.instanceEnabled) return 'Training data export is off on this instance, so nothing of yours is exported.';
   if (me.included) return me.choice === 'in' ? 'Your runs are included (you opted in).' : 'Your runs are included (the instance default).';
