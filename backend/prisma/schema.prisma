@@ -122,6 +122,7 @@ model User {
   actionRules          ActionRule[] // SUP-1 the user's own approval rules (Account → Approvals) — Cascade: they go with the account
   namedAgents          NamedAgent[] // SUP-2 the user's named agents ("Agents") — Cascade: they go with the account
   savedLogins          SavedLogin[] // AGT-4 browser-agent saved logins (encrypted) — Cascade: they go with the account
+  chatMemberships      ChatMember[] @relation("ChatMemberUser") // CHAT-14 shared conversations this user was invited to — Cascade
   // ── Fleet supervisor ──
   chatAutonomies       ChatAutonomy[]
   eventHooks           EventHook[]
@@ -1118,6 +1119,8 @@ model CrossModelChat {
   assistant    Assistant?          @relation(fields: [assistantId], references: [id], onDelete: SetNull) // CHAT-11
   namedAgent   NamedAgent?         @relation("NamedAgentChats", fields: [namedAgentId], references: [id], onDelete: SetNull) // SUP-2
   namedAgentHome NamedAgent?       @relation("NamedAgentHomeChat") // SUP-2: the agent whose home conversation this is
+  members       ChatMember[]       @relation("ChatMembers") // CHAT-14: people the owner invited into this live conversation — Cascade
+  shareSettings ChatShareSettings? // CHAT-14: the owner's per-chat sharing settings — Cascade
 
   @@index([userId])
   @@index([mode])
@@ -1442,6 +1445,59 @@ model CanvasShareLink {
   canvas CanvasDocument @relation(fields: [canvasId], references: [id], onDelete: Cascade)
 
   @@map("canvas_share_links")
+}
+
+/// CHAT-14 — a person the chat OWNER invited into one live shared
+/// conversation. The read-only public link (ChatShareLink) is unchanged; this
+/// is the "People" half of the share dialog.
+///
+///   - role 'participant' may send messages (and so start the assistant);
+///     'viewer' reads live and cannot send.
+///   - status 'pending' until the invitee accepts (an invite grants NOTHING);
+///     'active' after. Decline / leave / remove DELETE the row, so a stale row
+///     can never grant access and a re-invite starts clean.
+///   - Only users of the same Digby instance, never a Digby Kids account, and
+///     never on a ghost, supervisor, coding or named-agent chat (enforced by
+///     shared-chats/chat-members.service.ts at invite AND at every access).
+///   - Members cannot re-share: every mutation is owner-only.
+///
+/// Cascade both ways: the row goes with the chat and with either account.
+model ChatMember {
+  id          String    @id @default(uuid())
+  chatId      String
+  userId      String
+  /// 'participant' | 'viewer'
+  role        String    @default("participant")
+  /// 'pending' | 'active'
+  status      String    @default("pending")
+  /// The owner who sent the invite (soft reference — the owner is the chat's userId).
+  invitedById String
+  createdAt   DateTime  @default(now())
+  acceptedAt  DateTime?
+  updatedAt   DateTime  @updatedAt
+
+  chat CrossModelChat @relation("ChatMembers", fields: [chatId], references: [id], onDelete: Cascade)
+  user User           @relation("ChatMemberUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([chatId, userId])
+  @@index([userId, status])
+  @@map("chat_members")
+}
+
+/// CHAT-14 — the owner's sharing settings for one chat (no row = defaults).
+/// `participantsUseOwnerTools` is the explicit, warned widening: a run started
+/// by a participant then also gets the owner's connected apps. Off by default,
+/// so participant turns run on the shared-safe tool set
+/// (shared-chats/shared-tools.ts).
+model ChatShareSettings {
+  chatId                    String   @id
+  participantsUseOwnerTools Boolean  @default(false)
+  updatedById               String?
+  updatedAt                 DateTime @updatedAt
+
+  chat CrossModelChat @relation(fields: [chatId], references: [id], onDelete: Cascade)
+
+  @@map("chat_share_settings")
 }
 
 model ChatShareLink {

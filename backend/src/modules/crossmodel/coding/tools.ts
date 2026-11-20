@@ -497,6 +497,12 @@ export interface ToolContext {
    * every worker, on top of the schema filter. Undefined/null = no narrowing.
    */
   assistantToolGroups?: readonly string[] | null;
+  /**
+   * CHAT-14: the shared-chat participant tool policy this run is narrowed to
+   * (shared-chats/shared-tools.ts). Enforced at EXECUTION for the lead and every
+   * worker, on top of the schema filter. Undefined/null = no narrowing.
+   */
+  sharedToolPolicy?: import('../shared-chats/shared-tools').SharedToolPolicy | null;
   /** Diagnostics-after-edit sink (edit-diagnostics.ts): edit_file / write_file
    *  note the path; the run's tracker schedules the background pass. */
   diagnostics?: EditDiagnosticsSink;

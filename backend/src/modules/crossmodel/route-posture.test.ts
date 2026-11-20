@@ -218,6 +218,17 @@ jest.mock('./meetings/meetings.controller', () => {
   return { __esModule: true, meta: ok, admin: ok, list: ok, start: ok, upcoming: ok, getSettings: ok, putSettings: ok, get: ok, leave: ok };
 });
 
+// Shared conversations (CHAT-14): same shape — the real routers, zod schemas and
+// rejectChild run; the handlers answer 200 (membership / tenancy are covered by
+// shared-chats/shared-chats.routes.test.ts over real HTTP with a stateful store).
+jest.mock('./shared-chats/chat-members.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return {
+    __esModule: true,
+    people: ok, invite: ok, setRole: ok, remove: ok, settings: ok, sharedWithMe: ok, accept: ok, decline: ok, leave: ok, presence: ok, live: ok,
+  };
+});
+
 // Push registration (M1): the REAL routes + middleware run (that's the
 // posture under test) but the DB-touching service layer is stubbed — same
 // pattern as every controller mock above.
@@ -302,6 +313,7 @@ import actionRuleRoutes from './action-rules/action-rules.routes';
 import assistantRoutes from './assistants/assistants.routes';
 import namedAgentRoutes from './named-agents/named-agents.routes';
 import meetingRoutes from './meetings/meetings.routes';
+import { sharedChatsRoutes, sharedChatsOpenRoutes } from './shared-chats/shared-chats.routes';
 import { pushRoutes } from './push/push.routes';
 import { reportsRoutes } from './reports/reports.routes';
 import { visitorAdminRoutes } from './visitors/visitor.routes';
@@ -319,6 +331,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel', codingPublicRoutes);
   app.use('/api/crossmodel', generatedFilesPublicRoutes); // query-token download twin — pre-guard
   app.use('/api/crossmodel', crossmodelOpenRoutes);
+  app.use('/api/crossmodel', sharedChatsOpenRoutes); // CHAT-14 live room (SSE, ?token=) — open posture, handler self-checks (mirrors app.ts)
   app.use('/api/crossmodel/platform', platformRoutes); // P3 — self-authenticates (user JWT or scoped dgt_ token)
   app.use('/api/crossmodel', authenticate); // ── the single guard ──
   // CHAT-11 assistants — post-guard and BEFORE every blanket-rejectChild router (app.ts mounts it right after
@@ -336,6 +349,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel', actionRuleRoutes); // SUP-1 approval rules — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', namedAgentRoutes); // SUP-2 named agents — post-guard, owner-only, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', meetingRoutes); // SUP-4 meetings — post-guard, owner-only, per-route rejectChild (mirrors app.ts)
+  app.use('/api/crossmodel', sharedChatsRoutes); // CHAT-14 shared conversations — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', canvasRoutes);
   app.use('/api/crossmodel', codingRoutes);
   app.use('/api/crossmodel', codingRolesRoutes); // ENG-8 admin worker roles — post-guard, rejectChild, admin-gated per handler (mirrors app.ts)
@@ -656,6 +670,47 @@ describe('app-level authenticate guard — authed posture preserved', () => {
     for (const [method, path, body] of MEETING_ROUTES) {
       expect([method, path, (await promptFetch(method, path, body, 'good-token')).status]).toEqual([method, path, 200]);
     }
+  });
+
+  // Shared conversations (CHAT-14): behind the single guard, adult-only on EVERY route.
+  const SHARED_CHAT_ID = '123e4567-e89b-12d3-a456-426614174008';
+  const SHARED_MEMBER_ID = '123e4567-e89b-12d3-a456-426614174009';
+  const SHARED_CHAT_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/shared-chats'],
+    ['POST', `/api/crossmodel/shared-chats/${SHARED_CHAT_ID}/accept`],
+    ['POST', `/api/crossmodel/shared-chats/${SHARED_CHAT_ID}/decline`],
+    ['POST', `/api/crossmodel/shared-chats/${SHARED_CHAT_ID}/leave`],
+    ['GET', `/api/crossmodel/chats/${SHARED_CHAT_ID}/people`],
+    ['POST', `/api/crossmodel/chats/${SHARED_CHAT_ID}/people`, { identifier: 'ana@example.com', role: 'participant' }],
+    ['PATCH', `/api/crossmodel/chats/${SHARED_CHAT_ID}/people/${SHARED_MEMBER_ID}`, { role: 'viewer' }],
+    ['DELETE', `/api/crossmodel/chats/${SHARED_CHAT_ID}/people/${SHARED_MEMBER_ID}`],
+    ['PUT', `/api/crossmodel/chats/${SHARED_CHAT_ID}/share-settings`, { participantsUseOwnerTools: true }],
+    ['POST', `/api/crossmodel/chats/${SHARED_CHAT_ID}/presence`, { typing: true }],
+  ];
+
+  it('shared conversations (CHAT-14): 401 without a token on every authed route', async () => {
+    for (const [method, path, body] of SHARED_CHAT_ROUTES) {
+      expect((await promptFetch(method, path, body)).status).toBe(401);
+    }
+  });
+
+  it('shared conversations (CHAT-14): a child token is 403d on every route', async () => {
+    for (const [method, path, body] of SHARED_CHAT_ROUTES) {
+      const res = await promptFetch(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('shared conversations (CHAT-14): an adult token reaches every handler', async () => {
+    for (const [method, path, body] of SHARED_CHAT_ROUTES) {
+      expect((await promptFetch(method, path, body, 'good-token')).status).toBe(200);
+    }
+  });
+
+  it('shared conversations (CHAT-14): the live room SSE stays on the open router (EventSource ?token=) — its handler self-checks', async () => {
+    const res = await fetch(`${base}/api/crossmodel/chats/${SHARED_CHAT_ID}/live`);
+    expect(res.status).toBe(200); // reached the (mocked) handler, which answers 401 itself in production
   });
 
   // Archive/restore (owner 2026-09-08): four authed POST routes — behind the

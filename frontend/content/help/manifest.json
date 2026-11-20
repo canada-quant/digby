@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T03:44:59.103Z",
+  "generatedAt": "2026-11-20T04:04:11.348Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1933,6 +1933,56 @@
           "depth": 2,
           "text": "API",
           "id": "api"
+        }
+      ]
+    },
+    {
+      "slug": "shared-chats",
+      "title": "Shared conversations",
+      "description": "Invite people on your Digby into a live conversation as participants or viewers: live messages and presence, who wrote what, and exactly what Digby can use — and who approves — when someone else starts it.",
+      "category": "Using Digby",
+      "source": "docs/SHARED_CHATS.md",
+      "filename": "shared-chats.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Inviting people",
+          "id": "inviting-people"
+        },
+        {
+          "depth": 3,
+          "text": "What cannot be shared",
+          "id": "what-cannot-be-shared"
+        },
+        {
+          "depth": 2,
+          "text": "Working together",
+          "id": "working-together"
+        },
+        {
+          "depth": 2,
+          "text": "What Digby can use for whose message",
+          "id": "what-digby-can-use-for-whose-message"
+        },
+        {
+          "depth": 3,
+          "text": "Approvals always come to you",
+          "id": "approvals-always-come-to-you"
+        },
+        {
+          "depth": 3,
+          "text": "Memory",
+          "id": "memory"
+        },
+        {
+          "depth": 3,
+          "text": "Usage",
+          "id": "usage"
+        },
+        {
+          "depth": 2,
+          "text": "For developers",
+          "id": "for-developers"
         }
       ]
     },

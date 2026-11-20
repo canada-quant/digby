@@ -40,7 +40,9 @@ export interface ChatListNotice {
    *  mutated (renamed/archived/restored/deleted) — answered by ONE
    *  projectsApi.list() pull, not the chat-row delta fetch. */
   kind: 'chat.created' | 'chat.archived' | 'chat.restored' | 'chat.renamed' | 'chat.moved' | 'chat.deleted' | 'chat.message'
-    | 'project.renamed' | 'project.archived' | 'project.restored' | 'project.deleted';
+    | 'project.renamed' | 'project.archived' | 'project.restored' | 'project.deleted'
+    // CHAT-14: the viewer's "Shared with you" list changed (invite / accept / removal).
+    | 'chat.shared';
   /** The chat row that changed (chat.* kinds). */
   chatId?: string;
   /** The project/folder row that changed (project.* kinds). */

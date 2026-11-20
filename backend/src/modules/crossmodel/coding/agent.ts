@@ -77,6 +77,8 @@ import {
 } from './tool-groups';
 // CHAT-11: an assistant's tool narrowing (pure leaf over the tool-name leaves).
 import { assistantAllowsTool, narrowToolSchemasForAssistant } from '../assistants/assistant-tools';
+// CHAT-14: the shared-safe tool policy of a run a participant started in a shared chat (pure leaf).
+import { sharedPolicyAllowsTool, sharedPolicyKeepsGroup, sharedToolRefusal, type SharedToolPolicy } from '../shared-chats/shared-tools';
 // build 2026-10-08 A2 (tool diet): the guest subset + progressive disclosure on human chat turns.
 import {
   TOOL_DIET_METRIC, guestToolSubsetDisabled, guestToolSubset, isGuestSession, chatToolGroupsDisabled, toolDietConfig,
@@ -355,7 +357,9 @@ export const CHAT_ORCH_TOOLS = new Set(['search_engine', 'scrape_as_markdown', '
 // the CHAT — the coding roster (and its 128-tool arithmetic) stays unchanged.
 const CODING_EXCLUDED_TOOLS = new Set(['fetch_image', 'run_python']);
 /** CHAT-11: does the run's assistant keep this tool group? (No assistant narrowing ⇒ yes.) */
-function assistantGroupKept(input: { assistantToolGroups?: readonly string[] | null }, group: string): boolean {
+function assistantGroupKept(input: { assistantToolGroups?: readonly string[] | null; sharedToolPolicy?: SharedToolPolicy | null }, group: string): boolean {
+  // CHAT-14: a shared-chat participant turn never LOADS a group its policy cannot call.
+  if (!sharedPolicyKeepsGroup(input.sharedToolPolicy, group)) return false;
   return !input.assistantToolGroups || input.assistantToolGroups.includes(group);
 }
 function offloadRef(tool: string, args: any): string {
@@ -722,6 +726,16 @@ export interface AgentRunInput {
    * with the input. Undefined/null = no narrowing (byte-identical).
    */
   assistantToolGroups?: readonly string[] | null;
+  /**
+   * CHAT-14 (shared-chats/shared-tools.ts): the SHARED-SAFE tool policy of a
+   * run a participant started in someone else's shared chat — an allowlist
+   * (web search, the chat's own files, planning; plus the owner's connected
+   * apps when the owner widened the chat). Applied like the assistant
+   * narrowing — LAST over the schema list and again at execution — and
+   * inherited by every worker. Per-run extra tools keep their own authority.
+   * Undefined/null = not a participant turn (byte-identical).
+   */
+  sharedToolPolicy?: SharedToolPolicy | null;
   /** build 2026-10-08 A2b (coding/tool-diet.ts): the turn plan's lane + needs_live_web for a HUMAN chat turn — a
    *  getter over the plan chat-agent ALREADY computed (zero extra decision calls; null = no classified plan yet).
    *  Read at run start (the lane-aware starting tool set) and again at run end (the shadow row). */
@@ -1706,6 +1720,10 @@ async function runToolUntraced(
   if (ctx.assistantToolGroups && !assistantAllowsTool(tc.name, ctx.assistantToolGroups)) {
     return `Tool "${tc.name}" is not enabled for this chat's assistant. Answer with the tools you have, or tell the user this assistant does not have that capability.`;
   }
+  // CHAT-14: a shared-chat participant turn runs only its policy's tools (extras matched above).
+  if (ctx.sharedToolPolicy && !sharedPolicyAllowsTool(tc.name, ctx.sharedToolPolicy)) {
+    return sharedToolRefusal(tc.name, ctx.sharedToolPolicy);
+  }
 
   // Background delegation (coding/background-delegation.ts): `background:true`
   // hands the SAME validated task(s) to ctx.delegateBackground, which returns
@@ -2357,6 +2375,17 @@ async function agentLoopBody(
     const before = tools.length;
     tools = narrowToolSchemasForAssistant(tools, input.assistantToolGroups);
     if (tools.length !== before) logger.info(`coding agent [${agentLabel}]: assistant narrowing — ${tools.length} of ${before} tools (groups: ${input.assistantToolGroups.join(', ') || 'base only'})`);
+  }
+  // ── CHAT-14 SHARED-SAFE NARROWING (shared-chats/shared-tools.ts): a run a
+  //    participant started in a shared chat keeps only its policy's tools (and
+  //    the run's own extra tools). Applied after everything else, so it can only
+  //    remove; executeTool enforces the same policy at execution. ──
+  if (input.sharedToolPolicy) {
+    const before = tools.length;
+    const policy = input.sharedToolPolicy;
+    const extraNames = new Set((input.extraTools ?? []).map((t) => String(t?.schema?.function?.name ?? '')));
+    tools = tools.filter((t) => extraNames.has(String(t?.function?.name ?? '')) || sharedPolicyAllowsTool(t?.function?.name, policy));
+    logger.info(`coding agent [${agentLabel}]: shared-chat participant turn — ${tools.length} of ${before} tools (${policy.widened ? 'widened to the owner\'s connected apps' : 'shared-safe'})`);
   }
   const pluginHooks = runPlugins?.hooks ?? null;
   // What a hook is told about the run (a fresh object per call; `step` and the seat move).
@@ -3193,10 +3222,12 @@ async function agentLoopBody(
     allowedTools: roleDef
       ? new Set((input.noWebTools
           ? roleDef.tools.filter(n => !['search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe'].includes(n))
-          : roleDef.tools).filter(n => assistantAllowsTool(n, input.assistantToolGroups)))
+          : roleDef.tools).filter(n => assistantAllowsTool(n, input.assistantToolGroups) && sharedPolicyAllowsTool(n, input.sharedToolPolicy)))
       : undefined,
     // CHAT-11: the assistant's narrowing, enforced at execution (executeTool).
     ...(input.assistantToolGroups ? { assistantToolGroups: input.assistantToolGroups } : {}),
+    // CHAT-14: the shared-chat participant policy, enforced at execution (executeTool).
+    ...(input.sharedToolPolicy ? { sharedToolPolicy: input.sharedToolPolicy } : {}),
     // Run-plane identity for file_feedback context (chat pipeline vs coding
     // harness; the worker role for subagents).
     agentSurface: profile.kind === 'coding' ? 'coding' : 'chat',

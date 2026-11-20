@@ -116,6 +116,12 @@ import { ChatOpenContext } from '@/lib/chat-open-context';
 import { supervisorPanelFor, type SupervisorPanelTarget } from '@/lib/supervisor-panel';
 // CHAT-11: the empty chat for a chat started with an assistant (name, avatar, starters).
 import { AssistantEmptyState, chatAssistantFrom, type ChatAssistantInfo } from './assistant-empty-state';
+// CHAT-14: live shared conversations — the live room, author lines and the viewer's composer.
+import { useChatRoom, useChatRoomState, useChatMarkedShared, SHARED_CHATS_CHANGED_EVENT } from '@/lib/chat-room';
+import { sharedChatsApi, type ChatPeople, type SharedChatSummary } from '@/lib/api/shared-chats';
+import { sharedSummaryFrom } from '@/lib/shared-chat-summary';
+import { MessageAuthor } from './shared-chat/MessageAuthor';
+import { SharedViewerComposer } from './shared-chat/SharedViewerComposer';
 import { ProjectSupervisorPanel } from './supervisor-panel/ProjectSupervisorPanel';
 import { FleetSupervisorPanel } from './supervisor-panel/FleetSupervisorPanel';
 import { completePartsOmitted } from '@/lib/complete-event';
@@ -1335,17 +1341,21 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // CHAT-11: the chat's assistant (name, avatar, starters) — read from the SAME
   // light row read, access-checked server-side (null once it is unshared or deleted).
   const [chatAssistant, setChatAssistant] = useState<ChatAssistantInfo | null>(null);
+  // CHAT-14: the chat GET's additive `shared` field (only for a chat with members) — read from the same light read.
+  const [sharedInfo, setSharedInfo] = useState<SharedChatSummary | null>(null);
   const onAssistantChangeRef = useRef(onAssistantChange);
   useEffect(() => { onAssistantChangeRef.current = onAssistantChange; });
   useEffect(() => {
     setSupervisorPanel(null);
     setChatAssistant(null);
+    setSharedInfo(null);
     if (!chatId) return;
     let alive = true;
     crossModelApi.getChat(chatId, { messageLimit: 1 })
       .then(full => {
         if (!alive) return;
         if (!isKid) setSupervisorPanel(supervisorPanelFor(full));
+        setSharedInfo(sharedSummaryFrom(full));
         const a = chatAssistantFrom(full);
         setChatAssistant(a);
         onAssistantChangeRef.current?.(chatId, a ? { name: a.name, emoji: a.emoji } : null);
@@ -2971,7 +2981,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // re-fetches. Instead, reconcile against the server on visibility/focus: pull
   // the latest session and either show the final answer (run ended while away) or
   // re-attach the stream (still running but our connection is dead).
-  const resyncActive = useCallback(async () => {
+  // CHAT-14: `force` skips the 1.5 s focus/visibility dedupe — a shared chat's
+  // live room says "look now" (a member's message landed, a run started).
+  const resyncActive = useCallback(async (opts?: { force?: boolean }) => {
     const sid = activeIdRef.current;
     if (!sid) {
       // Guests (stream drops 2026-10-20, guest-reconnect.ts): no chat row, but a
@@ -3014,7 +3026,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     // while backgrounded — browsers suspend EventSource) or drop stale live
     // state when the run finished while we were away.
     if (plainRef.current) {
-      if (Date.now() - lastResyncRef.current < 1500) return; // focus + visibilitychange both fire
+      if (!opts?.force && Date.now() - lastResyncRef.current < 1500) return; // focus + visibilitychange both fire
       lastResyncRef.current = Date.now();
       await reloadPlain(sid);
       const es = esRef.current;
@@ -3105,6 +3117,58 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       if (listenOnline) window.removeEventListener('online', onOnline);
     };
   }, [resyncActive]);
+
+  // ── CHAT-14: live shared conversations (lib/chat-room.ts) ─────────────────
+  // A shared chat opens ONE live-room stream: every `activity` hint (someone's
+  // message landed, a run started / finished) re-reads the transcript and
+  // attaches to the run's stream via resyncActive — the same path a refocus
+  // takes — so members see each other's messages and Digby's streaming answer
+  // with no reload. Presence rides the room; the header reads it from the store.
+  const markedShared = useChatMarkedShared(chatId);
+  const sharedRoomEnabled = !!plain && !plain.guest && !!chatId && (!!sharedInfo || markedShared);
+  const sharedRoom = useChatRoomState(sharedRoomEnabled ? chatId : null);
+  const [sharedPeople, setSharedPeople] = useState<ChatPeople | null>(null);
+  useEffect(() => { setSharedPeople(null); }, [chatId]);
+  const refreshSharedPeople = useCallback(() => {
+    if (!chatId) return;
+    void sharedChatsApi.people(chatId)
+      .then((p) => { if (activeIdRef.current === chatId) setSharedPeople(p); })
+      .catch(() => undefined);
+  }, [chatId]);
+  useEffect(() => { if (sharedRoomEnabled) refreshSharedPeople(); }, [sharedRoomEnabled, refreshSharedPeople]);
+  const sharedRoomCtl = useChatRoom({
+    chatId,
+    enabled: sharedRoomEnabled,
+    onActivity: () => { void resyncActive({ force: true }); },
+    onMembersChanged: refreshSharedPeople,
+  });
+  // The people list is refetched on every `members` frame, so it wins over the stream's ready-time role.
+  const sharedRole = sharedPeople?.viewerRole ?? sharedRoom.role ?? sharedInfo?.role ?? null;
+  // A shared chat's VIEWER (or a member who was just removed) reads along; only participants send.
+  const sharedViewOnly = sharedRoomEnabled && (sharedRole === 'viewer' || sharedRoom.removed);
+  const sharedNames = useMemo(() => {
+    const map = new Map<string, string>();
+    if (sharedPeople) {
+      map.set(sharedPeople.owner.userId, sharedPeople.owner.name);
+      for (const m of sharedPeople.members) map.set(m.userId, m.name);
+    }
+    return map;
+  }, [sharedPeople]);
+  const sharedOwnerId = sharedPeople?.owner.userId ?? sharedInfo?.ownerId ?? null;
+  // The page forwards the `chat.shared` push (an invite was accepted, someone
+  // was removed): re-read the light summary so an open chat that JUST became
+  // shared (the owner's view) opens its room without a reload.
+  const sharedListenable = !!plain && !plain.guest;
+  useEffect(() => {
+    if (!chatId || !sharedListenable) return;
+    const onSharedChange = () => {
+      crossModelApi.getChat(chatId, { messageLimit: 1 })
+        .then((full) => { if (activeIdRef.current === chatId) setSharedInfo(sharedSummaryFrom(full)); })
+        .catch(() => undefined);
+    };
+    window.addEventListener(SHARED_CHATS_CHANGED_EVENT, onSharedChange);
+    return () => window.removeEventListener(SHARED_CHATS_CHANGED_EVENT, onSharedChange);
+  }, [chatId, sharedListenable]);
 
   // Autoscroll only when pinned to the bottom. Worker/verify chips, status
   // lines, and the approval card also grow the transcript — missing them here
@@ -4310,6 +4374,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // half-typed draft stays in the composer, untouched.
   const submitComposer = (spoken?: string) => {
     if (memberViewOnly) return; // 7acaa7ba: members watch; the owner runs
+    if (sharedViewOnly) return; // CHAT-14: a shared chat's viewer reads along; only participants send
+    sharedRoomCtl.stopTyping();
     // Ticket b54efe5d: the send circle has ONE meaning — queue behind
     // the live answer (plain; a guest holds it client-side) / steer
     // the live run (coding). Interrupting is its own small button
@@ -4802,7 +4868,19 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                         (58ffcf86 → C2 port); the viewer's own and legacy
                         unstamped rows carry none. Falls back to 'teammate' when
                         the author's name is unresolvable (e.g. deleted account). */}
-                    {isPlainTeammateMessage(m.plainMeta, plain?.viewerId) && (
+                    {/* CHAT-14: in a live shared conversation EVERY user message
+                        shows its author (avatar or initials + name; "You" for
+                        the viewer's own; unstamped rows are the owner's). */}
+                    {sharedRoomEnabled && sharedOwnerId ? (() => {
+                      const authorId = m.plainMeta?.authorId || sharedOwnerId;
+                      return (
+                        <MessageAuthor
+                          authorId={authorId}
+                          authorName={m.plainMeta?.authorName || sharedNames.get(authorId) || ''}
+                          viewerId={plain?.viewerId}
+                        />
+                      );
+                    })() : isPlainTeammateMessage(m.plainMeta, plain?.viewerId) && (
                       <span className="text-[11.5px] text-ink-3">
                         From: {m.plainMeta?.authorName || 'teammate'}
                       </span>
@@ -5412,6 +5490,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             p-3 rhythm. */}
         <div
           data-composer
+          // CHAT-14: typing in a shared chat tells the room (throttled in lib/chat-room.ts).
+          onKeyDown={sharedRoomEnabled ? () => sharedRoomCtl.noteTyping() : undefined}
           // Classes, not an inline style: an inline paddingBottom overrode
           // the desktop pad and the pill sat flush on the window edge
           // (owner 2026-09-16 "looks funny without any spacing underneath").
@@ -5433,7 +5513,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               exactly the duplicate the owner reported. queueItems/refreshQueue
               still exist: they are the server truth the bubbles read for
               positions and row ids. */}
-          <ChatComposer
+          {/* CHAT-14: a shared chat's VIEWER (or a member just removed) gets the
+              reason instead of a composer — only participants send. */}
+          {sharedViewOnly ? <SharedViewerComposer ownerName={sharedOwnerId ? sharedNames.get(sharedOwnerId) : null} removed={sharedRoom.removed} /> : <ChatComposer
             variant="code"
             // Enter semantics: device-aware default for BOTH session kinds
             // (2026-09-14, ticket 67fc53a7) — desktop Enter sends, Shift+Enter
@@ -5653,7 +5735,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 : plain ? <p data-composer-disclaimer className="text-[11.5px] text-ink-3 mt-2.5 text-center">Digby can make mistakes. Check important info.</p>
                 : undefined
             }
-          />
+          />}
           </div>{/* /measure */}
         </div>
       </div>

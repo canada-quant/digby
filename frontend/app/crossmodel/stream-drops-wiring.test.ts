@@ -67,7 +67,7 @@ describe('es.onerror — the guest reconnect (stream drops 2026-10-20)', () => {
 });
 
 describe('resyncActive — guests reconcile too', () => {
-  const resync = region(VIEW, 'const resyncActive = useCallback(async () => {', '// Plain mode (P2 increment 2)');
+  const resync = region(VIEW, 'const resyncActive = useCallback(async (opts?: { force?: boolean }) => {', '// Plain mode (P2 increment 2)');
 
   it('no early return for a guest with a session id: probe /state, reattach while live, hydrate when ended', () => {
     expect(resync).not.toMatch(/if \(!sid\) return;/);

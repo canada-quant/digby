@@ -13,6 +13,7 @@ import chat from './chat';
 import nav from './nav';
 import home from './home';
 import meetings from './meetings';
+import sharing from './sharing';
 
 export const enCA = {
   common,
@@ -24,6 +25,7 @@ export const enCA = {
   nav,
   home,
   meetings,
+  sharing,
 };
 
 export type Catalog = typeof enCA;

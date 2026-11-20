@@ -26,6 +26,7 @@
  * Island eats ~59px of a side edge); env() is 0 everywhere else.
  */
 
+import type { ReactNode } from 'react';
 import { SquarePen, PanelRight, PanelLeft, Share, Ghost } from 'lucide-react';
 import type { PermissionMode } from '@/lib/api/coding';
 import { cn } from '@/lib/utils';
@@ -88,13 +89,15 @@ export default function FloatingChrome(props: {
   ghostActive?: boolean;
   /** Share the open chat (the host's share dialog) — renders the Share pill. */
   onShare?: () => void;
+  /** CHAT-14: a shared conversation's member avatars + presence ("Ana is typing…"), before the Share pill. */
+  presence?: ReactNode;
   /** CHAT-11: the assistant the open chat was started with — a quiet chip beside the title. */
   assistant?: { name: string; emoji: string | null } | null;
 }) {
   const {
     isLoggedIn, sidebarOpen, onToggleSidebar, onNewChat,
     showWorkspaceToggle, workspaceOpen, onToggleWorkspace,
-    onLogin, onSignup, chatTitle, ghostActive, onShare, assistant,
+    onLogin, onSignup, chatTitle, ghostActive, onShare, assistant, presence,
   } = props;
   const inChat = chatTitle != null;
   const t = useT('nav');
@@ -171,6 +174,9 @@ export default function FloatingChrome(props: {
       )}
 
       <div className="flex-1" />
+
+      {/* CHAT-14: who else has this shared conversation open. */}
+      {inChat && presence}
 
       {/* Share pill (in a chat the signed-in owner can share). */}
       {inChat && onShare && (
