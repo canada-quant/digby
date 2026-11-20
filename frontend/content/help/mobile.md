@@ -28,9 +28,10 @@ On the sign-in screen tap **Use a self-hosted Digby** (or, once signed in,
 
 ### Agents
 
-Every agent you created on the web, with its status (active or paused), its
-open findings, what is waiting on you, and when it was last active. Pull down
-to refresh.
+Every agent you created on the web — and team agents shared with you as a
+manager or collaborator (marked "Team") — with its status (active or paused),
+its open findings, what is waiting on you, and when it was last active. For a
+team agent, only your own conversations with it count. Pull down to refresh.
 
 Tap an agent to:
 

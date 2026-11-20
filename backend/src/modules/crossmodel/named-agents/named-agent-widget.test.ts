@@ -11,7 +11,11 @@
  *    archived agent is absent; a child account is refused (403);
  *  - CACHEABLE: `Cache-Control: private, no-cache` and an ETag (a repeat
  *    with If-None-Match is a 304);
- *  - the route is not swallowed by GET /named-agents/:id.
+ *  - the route is not swallowed by GET /named-agents/:id;
+ *  - SUP-6 ROLE-SCOPED: a collaborator / manager sees a team agent with ONLY
+ *    their own threads' approvals and questions and never the owner's
+ *    findings; the owner never sees a member's approvals; an org admin with no
+ *    grant (see-only) and a member with no grant do not get the agent.
  */
 
 import type { FakeDb } from './named-agents.testkit';
@@ -31,6 +35,7 @@ jest.mock('../../../middleware/auth', () => ({
     req.user?.isChild ? res.status(403).json({ error: 'This feature is not available on a child account.', code: 'CHILD_ACCOUNT_FORBIDDEN' }) : next(),
 }));
 jest.mock('../view/view-mode', () => ({ isAdminViewer: () => false }));
+jest.mock('../org/audit-log', () => ({ recordAuthzRefusal: jest.fn(async () => undefined) }));
 const mockBusy = jest.fn(async (_ids: string[]) => new Set<string>());
 jest.mock('./named-agent-ops', () => ({ ...jest.requireActual('./named-agent-ops'), busyChatIds: (ids: string[]) => mockBusy(ids) }));
 
@@ -40,6 +45,7 @@ import { AddressInfo } from 'net';
 import router from './named-agents.routes';
 import { AppError } from '../../../middleware/app-error';
 import { emptyDb } from './named-agents.testkit';
+import { AGENT, ADA, CARL, DEE, HOME, MIA, OLIVIA, seedTeamWorld, threadFor } from './team/team.fixture';
 
 const ALICE = 'a11ce000-0000-4000-8000-000000000001';
 const BOB = 'b0b00000-0000-4000-8000-000000000002';
@@ -111,7 +117,7 @@ beforeAll(async () => {
   app.use((req: any, res, next) => {
     const id = req.header('x-test-user');
     if (!id) return res.status(401).json({ error: 'Unauthorized' });
-    req.user = { id, userId: id, email: `${id}@x.test`, role: 'USER', isChild: id === KID };
+    req.user = { id, userId: id, email: `${id}@x.test`, role: 'USER', isChild: id === KID || mockDb.user.find((u) => u.id === id)?.isChild === true };
     next();
   });
   app.use('/api/crossmodel', router);
@@ -138,7 +144,7 @@ describe('GET /named-agents/widget-summary', () => {
   it('counts per agent, owner-only, archived agents absent', async () => {
     const res = await get(ALICE);
     expect(res.status).toBe(200);
-    const { data } = await res.json();
+    const { data } = (await res.json()) as any;
     expect(data.v).toBe(1);
     const byId = Object.fromEntries(data.agents.map((a: any) => [a.id, a]));
     expect(Object.keys(byId).sort()).toEqual([A1, A2]);
@@ -156,7 +162,7 @@ describe('GET /named-agents/widget-summary', () => {
   });
 
   it('another user sees only their own agent', async () => {
-    const { data } = await (await get(BOB)).json();
+    const { data } = (await (await get(BOB)).json()) as any;
     expect(data.agents.map((a: any) => a.id)).toEqual([BOBS]);
     expect(data.agents[0]).toMatchObject({ openFindings: 1, pendingApprovals: 1 });
   });
@@ -180,5 +186,47 @@ describe('GET /named-agents/widget-summary', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('GET /named-agents/widget-summary — SUP-6 team agents (role-scoped)', () => {
+  let carlThread: string;
+  let miaThread: string;
+  beforeEach(() => {
+    mockDb = seedTeamWorld();
+    mockBusy.mockResolvedValue(new Set());
+    carlThread = threadFor(mockDb, CARL);
+    miaThread = threadFor(mockDb, MIA);
+    const future = new Date(Date.now() + 3_600_000);
+    mockDb.pendingConfirmation.push(
+      { id: 'pc-carl', userId: CARL, chatId: carlThread, status: 'pending', expiresAt: future, summary: 'Send Carl\'s draft' },
+      { id: 'pc-olivia', userId: OLIVIA, chatId: HOME, status: 'pending', expiresAt: future, summary: 'Send the owner draft' },
+    );
+    mockDb.ownerQuestion.push({ id: 'oq-mia', userId: MIA, chatId: miaThread, status: 'open', question: 'Which tracker?' });
+    mockDb.namedAgentFinding.push({ id: 'f-own', agentId: AGENT, ownerId: OLIVIA, key: 'k', kind: 'deadline', status: 'open', source: 'gmail', sourceId: 's', title: 'Owner private finding', summary: '', snoozedUntil: null, createdAt: new Date() });
+  });
+
+  const agentFor = async (user: string) => {
+    const res = await get(user);
+    expect(res.status).toBe(200);
+    const { data } = (await res.json()) as any;
+    return data.agents.find((a: any) => a.id === AGENT);
+  };
+
+  it('a collaborator counts only their own thread, and never the owner findings', async () => {
+    expect(await agentFor(CARL)).toMatchObject({ role: 'collaborator', openFindings: 0, pendingApprovals: 1, openQuestions: 0 });
+  });
+
+  it('a manager counts only their own thread too', async () => {
+    expect(await agentFor(MIA)).toMatchObject({ role: 'manager', openFindings: 0, pendingApprovals: 0, openQuestions: 1 });
+  });
+
+  it('the owner sees their findings and their own approvals, never a member one', async () => {
+    expect(await agentFor(OLIVIA)).toMatchObject({ role: 'owner', openFindings: 1, pendingApprovals: 1, openQuestions: 0 });
+  });
+
+  it('an org admin with no grant and a member with no grant do not get the agent', async () => {
+    expect(await agentFor(ADA)).toBeUndefined();
+    expect(await agentFor(DEE)).toBeUndefined();
   });
 });

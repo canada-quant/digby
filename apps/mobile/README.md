@@ -53,11 +53,12 @@ Each widget shows one agent: emoji and name, active / paused, open findings,
 what waits on you (approvals + questions) and the last activity. Tapping opens
 `digby://agent/<id>`.
 
-- **Data:** `GET /api/crossmodel/named-agents/widget-summary` — owner-scoped
-  (SUP-6 team agents are not on main yet; when they land they arrive through
-  the same `listNamedAgents` / `feedScope` and the summary follows), **counts
-  only**, `Cache-Control: private, no-cache` + ETag (an unchanged summary is a
-  304). The app turns it into a snapshot (`lib/widget-snapshot.ts`, an
+- **Data:** `GET /api/crossmodel/named-agents/widget-summary` — owner- and
+  role-scoped: your own agents, plus (SUP-6) team agents you work with as
+  manager or collaborator — for those only your own threads' approvals and
+  questions count, never the owner's findings (an org admin's see-only view is
+  left out). **Counts only**, `Cache-Control: private, no-cache` + ETag (an
+  unchanged summary is a 304). The app turns it into a snapshot (`lib/widget-snapshot.ts`, an
   allow-list: id, emoji, name, status, counts, last activity — **never a token
   or message content**) and writes it to:
   - iOS: App Group `group.ai.digby.mobile` UserDefaults (`ExtensionStorage`),
@@ -95,7 +96,7 @@ notification. "Show my approvals" opens the Inbox.
 ## Push (SUP-8)
 
 - **What notifies**, each switchable per agent (account-wide default + per-agent
-  override) in Settings → Notifications: **findings** (a proactive pass found
+  override, own agents and SUP-6 team agents you work with) in Settings → Notifications: **findings** (a proactive pass found
   something), **decisions needing you** (owner questions, live ask_user),
   **approvals** (staged actions, ask-mode tool approvals), **finished
   hand-offs** (a run in an agent's conversation finished); plus account-wide

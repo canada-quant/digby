@@ -91,6 +91,8 @@ export interface WidgetSummaryAgent {
   emoji: string | null;
   color: NamedAgentColor | null;
   status: NamedAgentStatus;
+  /** SUP-6: the caller's relation — their own agent, or a team agent they work with (counts are then their own threads'). */
+  role?: 'owner' | 'manager' | 'collaborator';
   running: boolean;
   openFindings: number;
   pendingApprovals: number;

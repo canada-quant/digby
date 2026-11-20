@@ -27,6 +27,13 @@ jest.mock('../../../utils/logger', () => ({
   default: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
 const mockDeliver = jest.fn(async (_u: string, _m: unknown) => undefined);
+const mockTeamAccess = jest.fn(async (_ref: unknown, _viewer: string): Promise<any> => null);
+const mockTeamIds = jest.fn(async (_viewer: string): Promise<any[]> => []);
+jest.mock('../named-agents/team/team-access', () => ({
+  __esModule: true,
+  resolveTeamAccess: (r: unknown, v: string) => mockTeamAccess(r, v),
+  teamAgentIdsForViewer: (v: string) => mockTeamIds(v),
+}));
 jest.mock('./push.service', () => ({ __esModule: true, deliverToUserDevices: (u: string, m: unknown) => mockDeliver(u, m) }));
 
 import {
@@ -53,6 +60,8 @@ beforeEach(() => {
   mockDb.crossModelChat.findFirst.mockResolvedValue(null);
   mockDb.userPreferences.findUnique.mockResolvedValue(null);
   mockDb.pushToken.findFirst.mockResolvedValue({ id: 'tok-1' });
+  mockTeamAccess.mockResolvedValue(null);
+  mockTeamIds.mockResolvedValue([]);
 });
 
 describe('preferences (pure)', () => {
@@ -199,6 +208,33 @@ describe('notifyMobilePush', () => {
   it('an agent the user does not own is not attributed (findings by agentId are owner-scoped)', async () => {
     await notifyMobilePush('u1', { kind: 'finding', agentId: AGENT, count: 1 });
     expect(mockDb.namedAgent.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: AGENT, ownerId: 'u1', archivedAt: null } }));
+  });
+});
+
+describe('SUP-6 team agents', () => {
+  const TEAM_AGENT = 'a9e00000-0000-4000-8000-0000000000aa';
+  const teamRow = { id: TEAM_AGENT, name: 'Ops buddy', emoji: '🛠️', ownerId: 'olivia', organizationId: 'team-1', archivedAt: null };
+
+  it('a collaborator thread is attributed to the team agent (their per-agent switch applies)', async () => {
+    mockDb.crossModelChat.findFirst.mockResolvedValue({ namedAgentId: TEAM_AGENT });
+    mockDb.namedAgent.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(teamRow);
+    mockTeamAccess.mockResolvedValue({ role: 'collaborator' });
+    mockDb.mobilePushPrefs.findUnique.mockResolvedValue({ agentPrefs: { [TEAM_AGENT]: { handoffs: false } } });
+    expect(await notifyMobilePush('carl', { kind: 'run_finished', chatId: CHAT })).toEqual({ sent: false, reason: 'muted' });
+  });
+
+  it('an org admin see-only view is not a working role: no attribution', async () => {
+    mockDb.crossModelChat.findFirst.mockResolvedValue({ namedAgentId: TEAM_AGENT });
+    mockDb.namedAgent.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(teamRow);
+    mockTeamAccess.mockResolvedValue({ role: null, orgAdmin: true });
+    await notifyMobilePush('ada', { kind: 'run_finished', chatId: CHAT });
+    expect((mockDeliver.mock.calls[0][1] as any).data.kind).toBe('run_finished');
+  });
+
+  it('per-agent settings can name the team agents the caller works with', async () => {
+    mockTeamIds.mockResolvedValue([{ id: TEAM_AGENT, access: { role: 'manager' } }, { id: 'admin-only', access: { role: null } }]);
+    const saved = await saveMobilePushPrefs('mia', { agents: { [TEAM_AGENT]: { findings: false }, 'admin-only': { findings: false } } });
+    expect(Object.keys(saved.agents)).toEqual([TEAM_AGENT]);
   });
 });
 

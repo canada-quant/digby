@@ -363,10 +363,21 @@ export async function loadMobilePushPrefs(userId: string): Promise<MobilePushPre
   }
 }
 
-/** The caller's live agent ids (owner-scoped; SUP-6 team agents join here when they land). */
+/** A SUP-6 role that works with the agent (an org admin's see-only view does not). */
+const WORKING_ROLES = new Set(['owner', 'manager', 'collaborator']);
+
+/**
+ * The agent ids whose notifications the caller may tune: their own live
+ * agents and (SUP-6) the team agents they hold a role on.
+ */
 async function visibleAgentIds(userId: string): Promise<Set<string>> {
   const rows = await (await db()).namedAgent.findMany({ where: { ownerId: userId, archivedAt: null }, select: { id: true }, take: MOBILE_PUSH_LIMITS.agentsMax });
-  return new Set((rows as Array<{ id: string }>).map((r) => r.id));
+  const ids = new Set((rows as Array<{ id: string }>).map((r) => r.id));
+  try {
+    const { teamAgentIdsForViewer } = await import('../named-agents/team/team-access');
+    for (const t of await teamAgentIdsForViewer(userId)) if (t.access.role && WORKING_ROLES.has(t.access.role)) ids.add(t.id);
+  } catch { /* team agents unavailable: own agents only */ }
+  return ids;
 }
 
 /** PUT — merge, prune to the caller's agents, upsert. Returns the saved view. */
@@ -388,7 +399,11 @@ export async function saveMobilePushPrefs(userId: string, patch: MobilePushPrefs
 
 // ── Send ────────────────────────────────────────────────────────────────────
 
-/** The owner's agent behind a chat (null for an ordinary chat, a chat they do not own, or a failed read). */
+/**
+ * The agent behind one of the user's OWN chats (their home conversation, or —
+ * SUP-6 — their own thread with a team agent); null for an ordinary chat, a
+ * chat they do not own, or a failed read.
+ */
 async function agentForChat(userId: string, chatId: string | undefined): Promise<{ id: string; name: string; emoji: string | null } | null> {
   if (!chatId) return null;
   try {
@@ -401,10 +416,20 @@ async function agentForChat(userId: string, chatId: string | undefined): Promise
   }
 }
 
+/** The agent, if the user owns it or (SUP-6) holds a working role on it as a team agent; else null. */
 async function agentById(userId: string, agentId: string): Promise<{ id: string; name: string; emoji: string | null } | null> {
   try {
-    const row = await (await db()).namedAgent.findFirst({ where: { id: agentId, ownerId: userId, archivedAt: null }, select: { id: true, name: true, emoji: true } }) as { id: string; name: string; emoji: string | null } | null;
-    return row ?? null;
+    const prisma = await db();
+    const owned = await prisma.namedAgent.findFirst({ where: { id: agentId, ownerId: userId, archivedAt: null }, select: { id: true, name: true, emoji: true } }) as { id: string; name: string; emoji: string | null } | null;
+    if (owned) return owned;
+    const row = await prisma.namedAgent.findFirst({
+      where: { id: agentId, archivedAt: null, NOT: { organizationId: null } },
+      select: { id: true, name: true, emoji: true, ownerId: true, organizationId: true, archivedAt: true },
+    }) as { id: string; name: string; emoji: string | null; ownerId: string; organizationId: string | null; archivedAt: Date | null } | null;
+    if (!row) return null;
+    const { resolveTeamAccess } = await import('../named-agents/team/team-access');
+    const access = await resolveTeamAccess({ id: row.id, ownerId: row.ownerId, organizationId: row.organizationId, archivedAt: row.archivedAt }, userId);
+    return access?.role && WORKING_ROLES.has(access.role) ? { id: row.id, name: row.name, emoji: row.emoji } : null;
   } catch {
     return null;
   }

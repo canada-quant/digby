@@ -62,6 +62,8 @@ const agents = {
   lastActivity: 'Last activity {when}',
   noActivity: 'No activity yet',
   pinned: 'Pinned',
+  roleManager: 'Team · manager',
+  roleCollaborator: 'Team · collaborator',
   openA11y: 'Open {name}, {status}',
   // Agent detail
   tabActivity: 'Activity',

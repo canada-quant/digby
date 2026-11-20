@@ -98,6 +98,7 @@ export default function Agents() {
                   {item.name}
                 </Text>
                 {pinned.includes(item.id) ? <Chip label={t('pinned')} /> : null}
+                {item.role === 'manager' || item.role === 'collaborator' ? <Chip label={item.role === 'manager' ? t('roleManager') : t('roleCollaborator')} /> : null}
               </View>
               <View style={styles.chips}>
                 <Chip label={item.running ? t('running') : status} tone={item.status === 'active' ? 'accent' : 'warning'} />

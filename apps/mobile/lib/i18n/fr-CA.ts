@@ -65,6 +65,8 @@ export const frCA: Translation = {
     lastActivity: 'Dernière activité {when}',
     noActivity: 'Aucune activité pour l’instant',
     pinned: 'Épinglé',
+    roleManager: 'Équipe · gestionnaire',
+    roleCollaborator: 'Équipe · collaborateur',
     openA11y: 'Ouvrir {name}, {status}',
     tabActivity: 'Activité',
     tabFindings: 'Constats',
