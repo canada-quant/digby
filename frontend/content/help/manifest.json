@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T04:49:57.588Z",
+  "generatedAt": "2026-11-20T05:15:19.283Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1963,6 +1963,71 @@
           "depth": 2,
           "text": "For administrators",
           "id": "for-administrators"
+        },
+        {
+          "depth": 2,
+          "text": "How it works",
+          "id": "how-it-works"
+        },
+        {
+          "depth": 2,
+          "text": "API",
+          "id": "api"
+        }
+      ]
+    },
+    {
+      "slug": "notes",
+      "title": "Notes",
+      "description": "Keep markdown notes that Digby can read and edit in place: attach a note to a chat, review every edit in its history and undo it, and what scheduled runs, ghost chats and shared chats can and cannot do with your notes.",
+      "category": "Using Digby",
+      "source": "docs/NOTES.md",
+      "filename": "notes.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "The Notes page",
+          "id": "the-notes-page"
+        },
+        {
+          "depth": 3,
+          "text": "When a note changes somewhere else",
+          "id": "when-a-note-changes-somewhere-else"
+        },
+        {
+          "depth": 2,
+          "text": "History and undo",
+          "id": "history-and-undo"
+        },
+        {
+          "depth": 2,
+          "text": "Notes in a chat",
+          "id": "notes-in-a-chat"
+        },
+        {
+          "depth": 3,
+          "text": "Attach a note to a chat",
+          "id": "attach-a-note-to-a-chat"
+        },
+        {
+          "depth": 3,
+          "text": "Ask Digby to keep notes",
+          "id": "ask-digby-to-keep-notes"
+        },
+        {
+          "depth": 3,
+          "text": "Who can change your notes",
+          "id": "who-can-change-your-notes"
+        },
+        {
+          "depth": 3,
+          "text": "Notes and training data",
+          "id": "notes-and-training-data"
+        },
+        {
+          "depth": 2,
+          "text": "Limits",
+          "id": "limits"
         },
         {
           "depth": 2,

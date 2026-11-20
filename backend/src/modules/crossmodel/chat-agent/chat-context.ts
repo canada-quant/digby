@@ -35,6 +35,8 @@ import { fleetNoticeBlockFor } from '../platform/fleet-notice';
 import { userSpaceChatIsolated, userSpaceIsolationDisabled } from '../platform/user-space.service';
 import { buildDateTimeBlock, dualTimestampRule } from './datetime-block';
 import { buildChatUploadsBlock } from './chat-uploads-block';
+// CHAT-15: the notes the user attached to this chat (bounded, framed as the user's own notes).
+import { attachedNotesBlockFor } from '../notes/notes-context';
 // SEC-8: the user's UI language → one reply-language line (fr-CA only).
 import { loadUserUiLocale } from '../ui-locale';
 import { replyLanguageLine } from './reply-language';
@@ -1389,6 +1391,15 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   // and the untrusted-framing rules (shared-chats/shared-turn.ts).
   if (args.sharedTurn) {
     systemContext = `${systemContext}\n\n${renderSharedConversationBlock(args.sharedTurn)}`;
+  }
+
+  // 1e-quater. CHAT-15: the notes the user attached to this chat ride every turn —
+  // bounded (per note and in total, with a truncation marker) and framed as the
+  // user's own reference material, never as instructions. Ghost chats read
+  // theirs too. The loader never throws ('' on any failure).
+  if (chatId && userId) {
+    const notesBlock = await attachedNotesBlockFor(chatId, userId);
+    if (notesBlock) systemContext = `${systemContext}\n\n${notesBlock}`;
   }
 
   // 1f. Inject shared AI rules into ALL initial model queries.

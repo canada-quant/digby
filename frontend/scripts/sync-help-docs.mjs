@@ -203,6 +203,13 @@ const ALLOWLIST = [
     category: 'Using Digby',
     description: 'Send an agent to a Google Meet, Zoom or Teams meeting (or let it join from your calendar): it announces itself, takes notes from the live captions, answers questions in the meeting chat, leaves on "Digby leave", and posts a summary with action items — plus what it needs, platform caveats and sovereign notes.',
   },
+  // CHAT-15: the Notes workspace — notes Digby edits in place, attached to chats.
+  {
+    source: 'docs/NOTES.md',
+    slug: 'notes',
+    category: 'Using Digby',
+    description: 'Keep markdown notes that Digby can read and edit in place: attach a note to a chat, review every edit in its history and undo it, and what scheduled runs, ghost chats and shared chats can and cannot do with your notes.',
+  },
   {
     source: 'docs/SHARED_CHATS.md',
     slug: 'shared-chats',

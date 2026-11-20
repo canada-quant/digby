@@ -79,6 +79,8 @@ import {
 import { assistantAllowsTool, narrowToolSchemasForAssistant } from '../assistants/assistant-tools';
 // CHAT-14: the shared-safe tool policy of a run a participant started in a shared chat (pure leaf).
 import { sharedPolicyAllowsTool, sharedPolicyKeepsGroup, sharedToolRefusal, type SharedToolPolicy } from '../shared-chats/shared-tools';
+// CHAT-15: the note tools' schemas (pure leaf); the executor is imported lazily at dispatch.
+import { NOTE_TOOL_NAMES, NOTE_TOOL_SCHEMAS, isNoteToolName } from '../notes/note-tool-schemas';
 // build 2026-10-08 A2 (tool diet): the guest subset + progressive disclosure on human chat turns.
 import {
   TOOL_DIET_METRIC, guestToolSubsetDisabled, guestToolSubset, isGuestSession, chatToolGroupsDisabled, toolDietConfig,
@@ -343,6 +345,11 @@ export const CHAT_ORCH_TOOLS = new Set(['search_engine', 'scrape_as_markdown', '
   // CHAT_CODE_INTERPRETER_DISABLED unset); workers never get it (ROLE_TOOLS
   // untouched) and coding lanes have run_command instead (CODING_EXCLUDED_TOOLS).
   'run_python',
+  // Notes (CHAT-15): list / read / create / edit the user's notes. Filtered per
+  // run below (notesToolsOffered: a signed-in adult's chat lead); the write
+  // gating (machine-run scope, ghost confirm, approval rules) lives in
+  // notes/note-tools.ts. Chat-only (CODING_EXCLUDED_TOOLS); workers never get them.
+  ...NOTE_TOOL_NAMES,
   ...INTEGRATION_TOOL_NAMES, ...CHAT_PROFILE_PLATFORM_TOOLS]);
 // fetch_image (e8ef6b04) is CHAT-ONLY — the inverse of VIEW_IMAGE_TOOL's
 // coding-only filter (tool-groups.ts): chat peers get no image parts, so the
@@ -355,7 +362,9 @@ export const CHAT_ORCH_TOOLS = new Set(['search_engine', 'scrape_as_markdown', '
 // run_python (CHAT-10) is chat-only the same way: a coding lane already runs
 // code in its session container (run_command), and the chat sandbox is keyed by
 // the CHAT — the coding roster (and its 128-tool arithmetic) stays unchanged.
-const CODING_EXCLUDED_TOOLS = new Set(['fetch_image', 'run_python']);
+// The note tools (CHAT-15) are chat-only the same way: notes are attached to
+// chats, and the coding roster's 128-tool arithmetic stays unchanged.
+const CODING_EXCLUDED_TOOLS = new Set(['fetch_image', 'run_python', ...NOTE_TOOL_NAMES]);
 /** CHAT-11: does the run's assistant keep this tool group? (No assistant narrowing ⇒ yes.) */
 function assistantGroupKept(input: { assistantToolGroups?: readonly string[] | null; sharedToolPolicy?: SharedToolPolicy | null }, group: string): boolean {
   // CHAT-14: a shared-chat participant turn never LOADS a group its policy cannot call.
@@ -1196,7 +1205,7 @@ export const CAPABILITY_REJECTION_RE =
 export function runToolSchemasForProbe(opts: { kind: 'chat' | 'coding'; supervisorTools?: boolean; allowSubagents?: boolean }): any[] {
   const allSchemas = [...CODING_TOOL_SCHEMA,
     ...TOOL_DEFINITIONS.filter(t => t.function.name !== 'web_pipe' && t.function.name !== 'youtube_pipe'),
-    ...INTEGRATION_TOOL_SCHEMA];
+    ...INTEGRATION_TOOL_SCHEMA, ...NOTE_TOOL_SCHEMAS];
   let tools: any[] = opts.kind === 'coding'
     ? [...allSchemas.filter(t => !CODING_EXCLUDED_TOOLS.has(t.function.name)), ...delegateToolSchemas(), LOAD_TOOL_GROUP_SCHEMA]
     : [...allSchemas.filter(t => CHAT_ORCH_TOOLS.has(t.function.name)),
@@ -1829,6 +1838,17 @@ async function runToolUntraced(
     }
     return ctx.plugins.execute(tc.name, args);
   }
+  // Notes (CHAT-15): the executor owns the gating (signed-in adult, machine-run
+  // scope, ghost confirm, the approval rules for edit_note, and — behind
+  // CHAT-14's shared-safe allowlist above, which already leaves these tools
+  // out — a second wall: a participant's turn never writes a note).
+  if (isNoteToolName(tc.name)) {
+    const { executeNoteTool } = await import('../notes/note-tools');
+    return executeNoteTool({
+      userId: ctx.userId, sessionId: ctx.sessionId, userTurnAt: ctx.userTurnAt, machineTriggered: ctx.machineTriggered,
+      permissionMode: ctx.permissionMode, runId: ctx.runId ?? null, sharedToolPolicy: ctx.sharedToolPolicy ?? null,
+    }, tc.name, args);
+  }
   if (isIntegrationTool(tc.name)) {
     // SUP-1: a WRITE (send / post / create / edit) passes the user's approval
     // rules first — ask stages a confirm card, hand-off answers with the
@@ -2226,7 +2246,7 @@ async function agentLoopBody(
   // (and never delegate — depth-1).
   const allSchemas = [...CODING_TOOL_SCHEMA,
     ...TOOL_DEFINITIONS.filter(t => t.function.name !== 'web_pipe' && t.function.name !== 'youtube_pipe'), // both pipes already in CODING_TOOL_SCHEMA
-    ...INTEGRATION_TOOL_SCHEMA];
+    ...INTEGRATION_TOOL_SCHEMA, ...NOTE_TOOL_SCHEMAS];
   let tools = roleDef
     ? allSchemas.filter(t => roleDef.tools.includes(t.function.name))
     : profile.kind === 'coding'
@@ -2365,6 +2385,18 @@ async function agentLoopBody(
       if (fresh.length) tools = [...tools, ...(fresh as typeof tools)];
     }
     for (const line of runPlugins?.statusLines ?? []) emit('progress', { message: line, stage: 'plugins' });
+  }
+  // Notes (CHAT-15): a signed-in adult's chat lead only — never a guest, a
+  // Digby Kids account or a worker (the executor refuses each by name too).
+  // Fail closed: any error in the check drops the tools. (After the plugin
+  // load: each reads the account on its own, and the plugin read goes first.)
+  if (tools.some(t => isNoteToolName(t.function.name))) {
+    let offered = false;
+    try {
+      const { notesToolsOffered } = await import('../notes/note-tools');
+      offered = await notesToolsOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null });
+    } catch { offered = false; }
+    if (!offered) tools = tools.filter(t => !isNoteToolName(t.function.name));
   }
   // ── CHAT-11 ASSISTANT NARROWING (assistants/assistant-tools.ts): a chat run
   //    with an assistant keeps only the assistant's tool groups plus the

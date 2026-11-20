@@ -70,6 +70,7 @@ your approval rules.
 |---|---|
 | Search the web and read pages, PDFs and videos | Use your connected apps (email, calendar, drive, Microsoft 365, Slack…), unless you allow it (below) |
 | Read the files attached **in this conversation** | Read your Files page, your knowledge base or your other chats |
+| Read the [notes](NOTES.md) you attached to this conversation | Create, change or detach a note, or read your other notes |
 | Plan and answer | Use your memory, or the participant's |
 | | Run code, use the browser or your computer, or start coding sessions |
 

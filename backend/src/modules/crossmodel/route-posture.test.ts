@@ -220,6 +220,14 @@ jest.mock('./meetings/meetings.controller', () => {
   return { __esModule: true, meta: ok, admin: ok, list: ok, start: ok, upcoming: ok, getSettings: ok, putSettings: ok, get: ok, leave: ok };
 });
 
+// Notes (CHAT-15): same shape — the real router, zod schemas and rejectChild
+// run; the handlers answer 200 (owner-only tenancy, member reads, revisions,
+// conflicts and attach are covered by notes/notes.routes.chat15.test.ts).
+jest.mock('./notes/notes.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return { __esModule: true, list: ok, create: ok, get: ok, update: ok, remove: ok, revisions: ok, revision: ok, restore: ok, undo: ok, chatNotes: ok, chatNote: ok, attach: ok, detach: ok };
+});
+
 // Shared conversations (CHAT-14): same shape — the real routers, zod schemas and
 // rejectChild run; the handlers answer 200 (membership / tenancy are covered by
 // shared-chats/shared-chats.routes.test.ts over real HTTP with a stateful store).
@@ -315,6 +323,7 @@ import actionRuleRoutes from './action-rules/action-rules.routes';
 import assistantRoutes from './assistants/assistants.routes';
 import namedAgentRoutes from './named-agents/named-agents.routes';
 import meetingRoutes from './meetings/meetings.routes';
+import noteRoutes from './notes/notes.routes';
 import { sharedChatsRoutes, sharedChatsOpenRoutes } from './shared-chats/shared-chats.routes';
 import { pushRoutes } from './push/push.routes';
 import { reportsRoutes } from './reports/reports.routes';
@@ -351,6 +360,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel', actionRuleRoutes); // SUP-1 approval rules — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', namedAgentRoutes); // SUP-2 named agents — post-guard, owner-only, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', meetingRoutes); // SUP-4 meetings — post-guard, owner-only, per-route rejectChild (mirrors app.ts)
+  app.use('/api/crossmodel', noteRoutes); // CHAT-15 notes — post-guard, owner-only (members read a shared chat's attached notes), per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', sharedChatsRoutes); // CHAT-14 shared conversations — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', canvasRoutes);
   app.use('/api/crossmodel', codingRoutes);
@@ -719,6 +729,46 @@ describe('app-level authenticate guard — authed posture preserved', () => {
   it('shared conversations (CHAT-14): the live room SSE stays on the open router (EventSource ?token=) — its handler self-checks', async () => {
     const res = await fetch(`${base}/api/crossmodel/chats/${SHARED_CHAT_ID}/live`);
     expect(res.status).toBe(200); // reached the (mocked) handler, which answers 401 itself in production
+  });
+
+  // Notes (CHAT-15): behind the single guard, adult-only on EVERY route.
+  const NOTE_ID = '123e4567-e89b-12d3-a456-42661417400c';
+  const NOTE_REV_ID = '123e4567-e89b-12d3-a456-42661417400a';
+  const NOTE_CHAT_ID = '123e4567-e89b-12d3-a456-42661417400b';
+  const NOTE_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/notes?q=milk&pinned=true'],
+    ['POST', '/api/crossmodel/notes', { title: 'Groceries', body: '- eggs' }],
+    ['GET', `/api/crossmodel/notes/${NOTE_ID}`],
+    ['PUT', `/api/crossmodel/notes/${NOTE_ID}`, { body: '- eggs\n- milk', expectedVersion: 1 }],
+    ['DELETE', `/api/crossmodel/notes/${NOTE_ID}`],
+    ['GET', `/api/crossmodel/notes/${NOTE_ID}/revisions`],
+    ['GET', `/api/crossmodel/notes/${NOTE_ID}/revisions/${NOTE_REV_ID}`],
+    ['POST', `/api/crossmodel/notes/${NOTE_ID}/revisions/${NOTE_REV_ID}/restore`, { expectedVersion: 2 }],
+    ['POST', `/api/crossmodel/notes/${NOTE_ID}/undo`, { version: 2 }],
+    ['GET', `/api/crossmodel/chats/${NOTE_CHAT_ID}/notes`],
+    ['GET', `/api/crossmodel/chats/${NOTE_CHAT_ID}/notes/${NOTE_ID}`],
+    ['POST', `/api/crossmodel/chats/${NOTE_CHAT_ID}/notes`, { noteId: NOTE_ID }],
+    ['DELETE', `/api/crossmodel/chats/${NOTE_CHAT_ID}/notes/${NOTE_ID}`],
+  ];
+
+  it('notes (CHAT-15): 401 without a token on every route (guests have none)', async () => {
+    for (const [method, path, body] of NOTE_ROUTES) {
+      expect((await promptFetch(method, path, body)).status).toBe(401);
+    }
+  });
+
+  it('notes (CHAT-15): a child token is 403d on every route', async () => {
+    for (const [method, path, body] of NOTE_ROUTES) {
+      const res = await promptFetch(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('notes (CHAT-15): an adult token reaches every handler', async () => {
+    for (const [method, path, body] of NOTE_ROUTES) {
+      expect([method, path, (await promptFetch(method, path, body, 'good-token')).status]).toEqual([method, path, 200]);
+    }
   });
 
   // Archive/restore (owner 2026-09-08): four authed POST routes — behind the

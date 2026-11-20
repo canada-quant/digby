@@ -45,8 +45,11 @@ import {
   ListChecks, CheckCheck, Play, Square, Activity,
   CheckCircle2, XCircle, AlertCircle, Globe, Mail, MailCheck, Send, Pencil, Check, X, Loader2, Brain, Zap,
   Copy, CopyCheck, Volume2, VolumeX, ThumbsDown, ThumbsUp, RotateCcw, CornerDownRight, Download, ExternalLink,
-  KeyRound, ShieldCheck, Clapperboard, RefreshCw, GitBranch, Crosshair, Stethoscope, SquareTerminal,
+  KeyRound, ShieldCheck, Clapperboard, RefreshCw, GitBranch, Crosshair, Stethoscope, SquareTerminal, NotebookPen,
 } from 'lucide-react';
+// CHAT-15: Digby's note edits get their own card (diff + Undo).
+import { NoteEditCard } from './notes/NoteEditCard';
+import { parseNoteEditResult } from '@/lib/note-edit';
 
 /**
  * Filename for a generated image's Download action (2026-09-24). The
@@ -253,6 +256,7 @@ export function GmailAttachmentActions({ args }: { args?: Record<string, unknown
 export function toolIcon(name: string) {
   if (name === 'run_command') return Terminal;
   if (name === 'run_python') return SquareTerminal;
+  if (name === 'list_notes' || name === 'read_note' || name === 'create_note' || name === 'edit_note') return NotebookPen;
   if (name === 'write_file' || name === 'edit_file' || name === 'apply_patch' || name === 'ast_rewrite' || name === 'lsp_rename') return FileEdit;
   if (name === 'grep' || name === 'glob' || name === 'ast_search' || name === 'search_engine' || name === 'search_memory' || name === 'web_pipe' || name === 'lsp_references') return Search;
   // ENG-13: the language-server lookups — jump to a definition, check types.
@@ -352,6 +356,11 @@ export function toolSummary(name: string, args: any): string {
   if (name === 'run_command') return `Ran a command${args?.command ? ` · ${String(args.command).slice(0, 60)}` : ''}`;
   // CHAT-10: the chat code interpreter (its own card — python-run-card.tsx — wherever the full view renders it).
   if (name === 'run_python') return `Ran Python${Array.isArray(args?.files) && args.files.length ? ` · ${args.files.length} file${args.files.length === 1 ? '' : 's'}` : ''}`;
+  // CHAT-15: the note tools.
+  if (name === 'list_notes') return `Looked through your notes${args?.query ? ` · ${String(args.query).slice(0, 50)}` : ''}`;
+  if (name === 'read_note') return 'Read a note';
+  if (name === 'create_note') return `Saved a note${args?.title ? ` · ${String(args.title).slice(0, 60)}` : ''}`;
+  if (name === 'edit_note') return 'Edited a note';
   if (name === 'write_file') return `Created ${args?.path || 'a file'}`;
   if (name === 'edit_file') return `Edited ${args?.path || 'a file'}`;
   // ENG-14: apply_patch carries { edits: [{ path, hunks }] } (the backend also
@@ -911,7 +920,7 @@ export function StruckDraftBlock({ text, ts, sizes }: { text: string; ts?: strin
 const ACTIVITY_ICONS: Record<ActivityKind, typeof Terminal> = {
   terminal: Terminal, edit: FileEdit, read: Search, web: Globe, browser: Globe, computer: Activity, github: Github,
   message: Send, routine: RotateCcw, session: Users, memory: Brain, image: Zap, video: Clapperboard, email: Send, calendar: RotateCcw,
-  drive: FileEdit, app: Zap, python: SquareTerminal, other: Wrench,
+  drive: FileEdit, app: Zap, python: SquareTerminal, notes: NotebookPen, other: Wrench,
 };
 
 /**
@@ -1039,6 +1048,11 @@ export const AssistantParts = memo(function AssistantParts({ parts, sizes, hideT
       if (p.name === 'run_python') {
         const atLiveEdge = ri === undefined && !parts.slice(i + 1).some((q) => q.type === 'tool_call' || (q.type === 'text' && (q.text || '').trim()));
         return { node: <PythonRunCard key={key} part={merged} live={atLiveEdge} />, consumed: 0 };
+      }
+      // CHAT-15: a successful note edit shows what changed, with Undo (anything else — a refusal, a confirm card — keeps the generic card).
+      if (p.name === 'edit_note') {
+        const parsed = parseNoteEditResult(merged.result);
+        if (parsed) return { node: <NoteEditCard key={key} edit={parsed} />, consumed: 0 };
       }
       return { node: <ToolCard key={key} part={merged} />, consumed: 0 };
     }

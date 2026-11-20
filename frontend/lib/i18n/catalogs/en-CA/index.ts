@@ -15,6 +15,7 @@ import home from './home';
 import meetings from './meetings';
 import sharing from './sharing';
 import agents from './agents';
+import notes from './notes';
 
 export const enCA = {
   common,
@@ -28,6 +29,7 @@ export const enCA = {
   meetings,
   sharing,
   agents,
+  notes,
 };
 
 export type Catalog = typeof enCA;

@@ -38,6 +38,15 @@ export const CONVERTED_FILES = [
   'app/crossmodel/agents/AgentMeetings.tsx', // SUP-4
   'app/crossmodel/agents/MeetingView.tsx', // SUP-4
   'app/crossmodel/agents/AgentProactive.tsx',
+  'app/crossmodel/notes/page.tsx', // CHAT-15
+  'app/crossmodel/notes/NotesView.tsx', // CHAT-15
+  'app/crossmodel/notes/NoteEditor.tsx', // CHAT-15
+  'app/crossmodel/notes/NoteHistory.tsx', // CHAT-15
+  'app/crossmodel/notes/AttachToChatDialog.tsx', // CHAT-15
+  'app/crossmodel/components/notes/AttachNoteButton.tsx', // CHAT-15
+  'app/crossmodel/components/notes/AttachedNotesBar.tsx', // CHAT-15
+  'app/crossmodel/components/notes/NoteEditCard.tsx', // CHAT-15
+  'app/crossmodel/components/notes/NotePreviewDialog.tsx', // CHAT-15
   'components/i18n/LanguageSwitch.tsx',
   'components/ui/dialog.tsx',
   'components/ui/password-toggle.tsx',

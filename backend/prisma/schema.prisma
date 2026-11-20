@@ -123,6 +123,7 @@ model User {
   namedAgents          NamedAgent[] // SUP-2 the user's named agents ("Agents") — Cascade: they go with the account
   savedLogins          SavedLogin[] // AGT-4 browser-agent saved logins (encrypted) — Cascade: they go with the account
   chatMemberships      ChatMember[] @relation("ChatMemberUser") // CHAT-14 shared conversations this user was invited to — Cascade
+  notes                Note[] // CHAT-15 the user's notes (the Notes workspace) — Cascade: they go with the account
   // ── Fleet supervisor ──
   chatAutonomies       ChatAutonomy[]
   eventHooks           EventHook[]
@@ -1121,6 +1122,7 @@ model CrossModelChat {
   namedAgentHome NamedAgent?       @relation("NamedAgentHomeChat") // SUP-2: the agent whose home conversation this is
   members       ChatMember[]       @relation("ChatMembers") // CHAT-14: people the owner invited into this live conversation — Cascade
   shareSettings ChatShareSettings? // CHAT-14: the owner's per-chat sharing settings — Cascade
+  noteAttachments NoteChatAttachment[] // CHAT-15: notes attached to this chat (the link cascades with the chat; the note never does)
 
   @@index([userId])
   @@index([mode])
@@ -4145,4 +4147,88 @@ model SecurityDenylist {
   @@index([expiresAt])
   @@index([revokedAt])
   @@map("security_denylists")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CHAT-15 — Notes: the user's own markdown notes (the Notes workspace).
+//
+// A NEW model, not a kind of CanvasDocument: a canvas is filed under ONE chat
+// (chatId NOT NULL, ON DELETE CASCADE with the chat), while a note belongs to
+// its OWNER, outlives every chat, and is attached to any number of chats. The
+// assistant edits a note in place with patch hunks (edit_note); every change
+// is a NoteRevision, so any edit — the assistant's above all — can be undone.
+// Digby Kids accounts have no notes (no files-like surface: the Files page and
+// the canvas routes refuse child tokens too). Bounds live in the API
+// (notes/note-limits.ts), not in CHECK constraints.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// One note. `version` is the current revision number (optimistic concurrency:
+/// a save names the version it edited; a stale save gets a 409).
+model Note {
+  id               String    @id @default(uuid())
+  userId           String    // the owner — every read and write is scoped by it
+  title            String
+  body             String    @db.Text // markdown
+  folder           String?   // optional single folder label (free text, trimmed)
+  tags             String[]  @default([])
+  pinned           Boolean   @default(false)
+  archivedAt       DateTime? // NULL = live; archived notes leave the default list and every chat's context
+  version          Int       @default(1)
+  /// Who made it: 'user' (the Notes page) or 'assistant' (create_note in a chat).
+  createdVia       String    @default("user")
+  /// Soft refs (no FK, they survive the chat / agent): the chat whose run made
+  /// it, and the named agent (SUP-2) whose run made it — the machine-run edit scope.
+  createdInChatId  String?
+  createdByAgentId String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user        User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  revisions   NoteRevision[]
+  attachments NoteChatAttachment[]
+
+  @@index([userId, archivedAt, updatedAt])
+  @@index([userId, createdByAgentId])
+  @@map("notes")
+}
+
+/// A note's history: the full title + body AFTER each change (the newest
+/// NOTE_LIMITS.revisionsKept are kept). source: 'create' | 'user' | 'assistant'
+/// | 'restore'. A run of quick saves by the person coalesces into ONE 'user'
+/// revision (autosave); every assistant edit and every restore is its own.
+model NoteRevision {
+  id        String   @id @default(uuid())
+  noteId    String
+  version   Int
+  title     String
+  body      String   @db.Text
+  source    String
+  /// Soft ref: the chat whose run made an assistant edit (NULL for the person's own edits).
+  chatId    String?
+  /// One line: "2 changes, +3 −1", "Restored version 4", "Created".
+  summary   String?
+  createdAt DateTime @default(now())
+
+  note Note @relation(fields: [noteId], references: [id], onDelete: Cascade)
+
+  @@unique([noteId, version])
+  @@map("note_revisions")
+}
+
+/// A note attached to a chat: its body rides that chat's context (bounded and
+/// framed as the user's own note), and machine runs of that chat may edit it.
+/// Cascades with either side — detaching never touches the note itself.
+model NoteChatAttachment {
+  id        String   @id @default(uuid())
+  noteId    String
+  chatId    String
+  userId    String   // who attached it (the chat's owner)
+  createdAt DateTime @default(now())
+
+  note Note           @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  chat CrossModelChat @relation(fields: [chatId], references: [id], onDelete: Cascade)
+
+  @@unique([noteId, chatId])
+  @@index([chatId])
+  @@map("note_chat_attachments")
 }

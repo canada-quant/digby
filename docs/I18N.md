@@ -221,6 +221,9 @@ word.
   Change password (security) and Browser notifications.
 - Agents: the Proactive tab (its label, settings, findings and their actions),
   and the managed-schedule note in an agent's Schedules tab.
+- Notes: the Notes page (list, editor, history, attach to a chat), the
+  composer's "attach a note" picker, the attached-notes chips and the card for
+  one of Digby's note edits.
 - Shared building blocks: dialog close, password show and hide, the load-error
   state, the back button, and the shared-chat page title.
 - Relative and absolute dates, message times and numbers on those screens.
