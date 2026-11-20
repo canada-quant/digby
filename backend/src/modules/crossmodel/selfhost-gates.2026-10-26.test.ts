@@ -152,7 +152,8 @@ describe('utilityChainUnconfigured — the structural gate (2026-10-26)', () => 
 
 describe('the wiring — every degrade-forever surface consults the gate first', () => {
   it('GET /news: the formatter gate answers unconfigured (with the reason) BEFORE any cache-miss machinery', () => {
-    const src = read('./crossmodel.controller.ts');
+    // SEC-10 (2026-11-20): the home handlers moved (pure moves) to crossmodel-controller.home.ts.
+    const src = read('./crossmodel-controller.home.ts');
     const searchGate = src.indexOf("webSearchMissingOnInstance())");
     const formatterGate = src.indexOf("utilityChainUnconfigured())");
     const cacheMiss = src.indexOf('getNewsFromCache(userId)');
@@ -165,7 +166,8 @@ describe('the wiring — every degrade-forever surface consults the gate first',
   });
 
   it('GET /suggested-questions: the same gate answers unconfigured BEFORE the generation kick', () => {
-    const src = read('./crossmodel.controller.ts');
+    // SEC-10 (2026-11-20): the home handlers moved (pure moves) to crossmodel-controller.home.ts.
+    const src = read('./crossmodel-controller.home.ts');
     // The gate text appears TWICE (news handler first) — the suggested-questions
     // copy is the second. Scope to the suggested-questions handler block.
     const handlerStart = src.indexOf('async getSuggestedQuestions');
@@ -192,7 +194,9 @@ describe('the wiring — every degrade-forever surface consults the gate first',
     // defaults unset→'prod'); a !isProdInstance() guard would silently
     // no-op the gates on exactly that box. The capability check is prod-safe
     // alone: env keys make it false before any config read.
-    const controller = read('./crossmodel.controller.ts');
+    // SEC-10 (2026-11-20): the controller is the entry plus its crossmodel-controller.<area>.ts handler files.
+    const controller = ['./crossmodel.controller.ts', ...require('fs').readdirSync(__dirname).filter((f: string) => /^crossmodel-controller\..+\.ts$/.test(f) && !f.endsWith('.test.ts')).map((f: string) => `./${f}`)]
+      .map((f: string) => read(f)).join('\n');
     const news = read('./news.service.ts');
     expect(controller).not.toMatch(/if\s*\(\s*!\s*isProdInstance\(\)\s*&&\s*await\s+utilityChainUnconfigured/);
     expect(news).not.toMatch(/!\s*prod\s*&&\s*\(?\s*await\s+utilityChainUnconfigured/);

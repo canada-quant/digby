@@ -58,7 +58,8 @@ describe('home Today card never vanishes while the calendar is connected', () =>
     const halve = src('../../../backend/src/modules/crossmodel/calendar/home-calendar.ts');
     expect(halve).toContain("return { connected: true, events: [], error: 'unavailable' };");
     expect(halve).toContain("return { connected, events: [], ...(connected ? { error: 'unavailable' } : {}) };");
-    const ctrl = src('../../../backend/src/modules/crossmodel/crossmodel.controller.ts');
+    // SEC-10 (2026-11-20): getCalendarEventsForHome moved (a pure move) to crossmodel-controller.home.ts.
+    const ctrl = src('../../../backend/src/modules/crossmodel/crossmodel-controller.home.ts');
     // The merged endpoint must still carry the Google error through to the
     // client (`data.error`) instead of swallowing it while merging sources.
     expect(ctrl).toContain('if (google?.error) data.error = google.error;');

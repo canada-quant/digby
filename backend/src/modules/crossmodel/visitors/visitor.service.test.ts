@@ -286,7 +286,8 @@ describe('wiring — the authoritative hooks (source pins)', () => {
   const read = (rel: string): string => fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
 
   it('streamQuery records chat_sent / dig_deeper for every human send — never a kid — with the guest spend session', () => {
-    const c = read('../crossmodel.controller.ts');
+    // SEC-10 (2026-11-20): streamQuery moved (a pure move) to crossmodel-controller.stream-query.ts.
+    const c = read('../crossmodel-controller.stream-query.ts');
     expect(c).toContain('if (!isChild && !(req.user as any)?.isChild) {');
     expect(c).toContain("type: escalation ? 'dig_deeper' : 'chat_sent',");
     expect(c).toContain('spendSessionId: !userId && !chatId && sessionId ? `anon-${sessionId}` : null,');

@@ -66,7 +66,8 @@ describe('research rung — the wording matches the inline run (docs-drift-1)', 
   });
 
   it('the escalation runs on the same request: the controller rewrites mode and falls through (no queue, no worker)', () => {
-    const controller = read(path.resolve(REPO_ROOT, 'backend/src/modules/crossmodel/crossmodel.controller.ts'));
+    // SEC-10 (2026-11-20): streamQuery moved (a pure move) to crossmodel-controller.stream-query.ts.
+    const controller = read(path.resolve(REPO_ROOT, 'backend/src/modules/crossmodel/crossmodel-controller.stream-query.ts'));
     // unify-routing (same audit wave): the controller derives the run MODE from the ONE escalation resolver's preset.
     expect(controller).toContain('mode = escalationPlan(rung, 0).preset;');
     expect(controller).toContain('escalation = { ofMessageId: row.id, rung };');
