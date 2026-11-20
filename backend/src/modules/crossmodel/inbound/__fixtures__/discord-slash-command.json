@@ -1,0 +1,44 @@
+{
+  "app_permissions": "2248473465835073",
+  "application_id": "1300000000000000001",
+  "authorizing_integration_owners": {
+    "0": "1300000000000000100"
+  },
+  "channel": {
+    "id": "1300000000000000200",
+    "name": "general",
+    "type": 0,
+    "guild_id": "1300000000000000100"
+  },
+  "channel_id": "1300000000000000200",
+  "context": 0,
+  "data": {
+    "id": "1300000000000000300",
+    "name": "digby",
+    "options": [
+      {
+        "name": "prompt",
+        "type": 3,
+        "value": "Summarise the last release notes"
+      }
+    ],
+    "type": 1
+  },
+  "entitlements": [],
+  "guild_id": "1300000000000000100",
+  "guild_locale": "en-US",
+  "id": "1300000000000000400",
+  "locale": "en-GB",
+  "member": {
+    "roles": [],
+    "user": {
+      "id": "1300000000000000500",
+      "username": "ana",
+      "global_name": "Ana",
+      "bot": false
+    }
+  },
+  "token": "test-interaction-token-guild",
+  "type": 2,
+  "version": 1
+}

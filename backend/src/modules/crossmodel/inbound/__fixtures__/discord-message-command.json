@@ -1,0 +1,36 @@
+{
+  "application_id": "1300000000000000001",
+  "channel": {
+    "id": "1300000000000000600",
+    "type": 1
+  },
+  "channel_id": "1300000000000000600",
+  "context": 1,
+  "data": {
+    "id": "1300000000000000301",
+    "name": "Ask Digby",
+    "type": 3,
+    "target_id": "1300000000000000700",
+    "resolved": {
+      "messages": {
+        "1300000000000000700": {
+          "id": "1300000000000000700",
+          "content": "Can someone explain what an idempotency key is?",
+          "author": {
+            "id": "1300000000000000800",
+            "username": "bob"
+          }
+        }
+      }
+    }
+  },
+  "id": "1300000000000000401",
+  "user": {
+    "id": "1300000000000000500",
+    "username": "ana",
+    "global_name": null
+  },
+  "token": "test-interaction-token-dm",
+  "type": 2,
+  "version": 1
+}

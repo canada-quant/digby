@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T00:23:16.867Z",
+  "generatedAt": "2026-11-20T00:30:41.270Z",
   "docs": [
     {
       "slug": "self-host",
@@ -988,6 +988,91 @@
           "depth": 2,
           "text": "Limits in this version",
           "id": "limits-in-this-version"
+        }
+      ]
+    },
+    {
+      "slug": "inbound-channels",
+      "title": "Inbound channels: message Digby from Slack, Discord, WhatsApp, email and iMessage",
+      "description": "Message Digby from Slack, Discord, WhatsApp, email and iMessage: pairing, the safety model, provider setup (Slack app, Discord interactions, Meta webhook, Postfix / SES / Mailgun relays) and what was verified.",
+      "category": "Platform & Integrations",
+      "source": "docs/INBOUND_CHANNELS.md",
+      "filename": "inbound-channels.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "How it works",
+          "id": "how-it-works"
+        },
+        {
+          "depth": 2,
+          "text": "Safety",
+          "id": "safety"
+        },
+        {
+          "depth": 2,
+          "text": "Pairing",
+          "id": "pairing"
+        },
+        {
+          "depth": 2,
+          "text": "Slack",
+          "id": "slack"
+        },
+        {
+          "depth": 2,
+          "text": "Discord",
+          "id": "discord"
+        },
+        {
+          "depth": 2,
+          "text": "WhatsApp",
+          "id": "whatsapp"
+        },
+        {
+          "depth": 2,
+          "text": "Email",
+          "id": "email"
+        },
+        {
+          "depth": 3,
+          "text": "A signing relay (shell)",
+          "id": "a-signing-relay-shell"
+        },
+        {
+          "depth": 3,
+          "text": "Postfix",
+          "id": "postfix"
+        },
+        {
+          "depth": 3,
+          "text": "AWS SES",
+          "id": "aws-ses"
+        },
+        {
+          "depth": 3,
+          "text": "Mailgun",
+          "id": "mailgun"
+        },
+        {
+          "depth": 2,
+          "text": "iMessage",
+          "id": "imessage"
+        },
+        {
+          "depth": 2,
+          "text": "Environment variables",
+          "id": "environment-variables"
+        },
+        {
+          "depth": 2,
+          "text": "What was verified, and what was not",
+          "id": "what-was-verified-and-what-was-not"
+        },
+        {
+          "depth": 2,
+          "text": "Troubleshooting",
+          "id": "troubleshooting"
         }
       ]
     },

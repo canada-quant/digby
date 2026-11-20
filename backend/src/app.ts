@@ -52,6 +52,8 @@ import { webhookAuthedRoutes } from './modules/crossmodel/webhook.routes';
 import { pushRoutes } from './modules/crossmodel/push/push.routes';
 import { reportsRoutes } from './modules/crossmodel/reports/reports.routes';
 import { WEBHOOK_FIRE_PATH_RE, webhookFireLimiterKey } from './modules/crossmodel/webhook.service';
+import { inboundRawBody } from './modules/crossmodel/inbound/raw-body';
+import { INBOUND_WEBHOOK_PATH_RE } from './modules/crossmodel/inbound/webhook-paths';
 import { CLOUD_LINK_RECEIVE_PATH_RE, cloudLinkReceiveLimiterKey } from './modules/crossmodel/cloud-link/cloud-link.service';
 import { INSTANCE_PAIR_PATH_RE } from './modules/crossmodel/instances/instances.service';
 import { visitorAdminRoutes } from './modules/crossmodel/visitors/visitor.routes';
@@ -114,6 +116,12 @@ app.use(cors({
 // body) with headroom, while capping the in-memory body an anonymous caller can
 // force us to buffer (was 300 MB — a memory-DoS vector). All text endpoints are
 // KB-scale. (2026-07-21 pre-launch audit)
+// AGT-2 inbound channels: the signed provider webhooks (Slack, Discord,
+// WhatsApp, inbound email) need their RAW bytes for signature verification and
+// a far tighter size bound than 75 MB. inboundRawBody reads ONLY those four
+// POST routes as a bounded Buffer (413 over the limit); the stream is then
+// finished, so the parsers below skip them. Every other request passes through.
+mountApi(app, '/inbound', inboundRawBody);
 app.use(express.json({ limit: '75mb' }));
 app.use(express.urlencoded({ extended: true, limit: '75mb' }));
 // Express 5 / body-parser 2: req.body is UNDEFINED (not {}) when no parser
@@ -403,6 +411,23 @@ const webhookFireRateLimit = rateLimit({
   skip: (req) => !WEBHOOK_FIRE_PATH_RE.test(req.path),
 });
 mountApi(app, '', webhookFireRateLimit);
+
+// AGT-2 inbound channel webhooks: public by session (each provider SIGNS its
+// requests; the handlers verify), and every accepted message can start a paid
+// run — cap per caller IP in front of the per-sender limiter
+// (inbound/rate-limit.ts) and the per-chat queue cap. Generous: Slack and Meta
+// deliver from shared egress pools, and a 401 still counts (online signature
+// guessing stays throttled per source).
+const inboundWebhookRateLimit = rateLimit({
+  windowMs: 5 * 60 * 1000, // 5 minutes
+  max: 600,                 // 600 webhook calls per 5 minutes per IP
+  message: { error: 'Too many requests.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: new RedisRateLimitStore('rl:inbound:'),
+  skip: (req) => !INBOUND_WEBHOOK_PATH_RE.test(req.path),
+});
+mountApi(app, '', inboundWebhookRateLimit);
 
 // Cloud→edge receive rate limiting (Digby Edge Phase 5): POST
 // /cloud-link/receive is tunnel-only (JWT + ADMIN + x-cloud-relay header)

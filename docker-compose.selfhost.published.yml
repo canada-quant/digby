@@ -474,6 +474,18 @@ services:
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - TELEGRAM_BOT_USERNAME=${TELEGRAM_BOT_USERNAME:-}
       - TELEGRAM_WEBHOOK_SECRET=${TELEGRAM_WEBHOOK_SECRET:-}
+      # Inbound channels (AGT-2) — each is off until its secrets are set
+      # (docs/INBOUND_CHANNELS.md). The worker gets them too: a queued inbound
+      # message can finish on either process, and its reply is sent from there.
+      - SLACK_BOT_TOKEN=${SLACK_BOT_TOKEN:-}
+      - SLACK_SIGNING_SECRET=${SLACK_SIGNING_SECRET:-}
+      - DISCORD_PUBLIC_KEY=${DISCORD_PUBLIC_KEY:-}
+      - WHATSAPP_TOKEN=${WHATSAPP_TOKEN:-}
+      - WHATSAPP_PHONE_NUMBER_ID=${WHATSAPP_PHONE_NUMBER_ID:-}
+      - WHATSAPP_APP_SECRET=${WHATSAPP_APP_SECRET:-}
+      - WHATSAPP_VERIFY_TOKEN=${WHATSAPP_VERIFY_TOKEN:-}
+      - INBOUND_EMAIL_SECRET=${INBOUND_EMAIL_SECRET:-}
+      - INBOUND_EMAIL_ALLOWED_SENDERS=${INBOUND_EMAIL_ALLOWED_SENDERS:-}
       # Email as Digby (ticket 54f237bf) — send_email_as_digby SMTP (all optional; unset = not configured)
       - DIGBY_SMTP_HOST=${DIGBY_SMTP_HOST:-smtp.gmail.com}
       - DIGBY_SMTP_PORT=${DIGBY_SMTP_PORT:-587}
@@ -807,6 +819,18 @@ services:
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - TELEGRAM_BOT_USERNAME=${TELEGRAM_BOT_USERNAME:-}
       - TELEGRAM_WEBHOOK_SECRET=${TELEGRAM_WEBHOOK_SECRET:-}
+      # Inbound channels (AGT-2) — each is off until its secrets are set
+      # (docs/INBOUND_CHANNELS.md). The worker gets them too: a queued inbound
+      # message can finish on either process, and its reply is sent from there.
+      - SLACK_BOT_TOKEN=${SLACK_BOT_TOKEN:-}
+      - SLACK_SIGNING_SECRET=${SLACK_SIGNING_SECRET:-}
+      - DISCORD_PUBLIC_KEY=${DISCORD_PUBLIC_KEY:-}
+      - WHATSAPP_TOKEN=${WHATSAPP_TOKEN:-}
+      - WHATSAPP_PHONE_NUMBER_ID=${WHATSAPP_PHONE_NUMBER_ID:-}
+      - WHATSAPP_APP_SECRET=${WHATSAPP_APP_SECRET:-}
+      - WHATSAPP_VERIFY_TOKEN=${WHATSAPP_VERIFY_TOKEN:-}
+      - INBOUND_EMAIL_SECRET=${INBOUND_EMAIL_SECRET:-}
+      - INBOUND_EMAIL_ALLOWED_SENDERS=${INBOUND_EMAIL_ALLOWED_SENDERS:-}
       # Email as Digby (ticket 54f237bf) — send_email_as_digby SMTP (all optional; unset = not configured)
       - DIGBY_SMTP_HOST=${DIGBY_SMTP_HOST:-smtp.gmail.com}
       - DIGBY_SMTP_PORT=${DIGBY_SMTP_PORT:-587}

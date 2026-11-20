@@ -193,4 +193,30 @@ describe('openapi-scanner — the real app.ts mount graph', () => {
   ])('keeps %s public (mounted before the guard)', (key) => {
     expect(ops.get(key)?.security).toEqual([]);
   });
+
+  it.each([
+    'POST /api/crossmodel/inbound/slack/events',
+    'POST /api/crossmodel/inbound/discord/interactions',
+    'GET /api/crossmodel/inbound/whatsapp/webhook',
+    'POST /api/crossmodel/inbound/whatsapp/webhook',
+    'POST /api/crossmodel/inbound/email',
+  ])('documents %s as a provider-signed webhook (AGT-2 — no session, signature-verified)', (key) => {
+    expect(ops.get(key)?.security).toEqual([{ providerSignature: [] }]);
+  });
+
+  it.each([
+    'GET /api/crossmodel/inbound/channels',
+    'POST /api/crossmodel/inbound/{channel}/pairing-code',
+    'PATCH /api/crossmodel/inbound/{channel}',
+    'DELETE /api/crossmodel/inbound/{channel}/link',
+  ])('documents %s as authenticated (per-route authenticate in the open router)', (key) => {
+    expect(ops.get(key)?.security).toEqual(AUTHED);
+  });
+
+  it.each([
+    'GET /api/crossmodel/imessage/agent/inbound-config',
+    'POST /api/crossmodel/imessage/agent/inbound',
+  ])('documents %s as bridge-agent-token authenticated', (key) => {
+    expect(ops.get(key)?.security).toEqual([{ agentToken: [] }]);
+  });
 });

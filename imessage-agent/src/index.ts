@@ -22,6 +22,11 @@ import { writeRunningAgentStamp } from './running-agent';
 import { trySelfUpdate, noteHealthyPoll, runWatchdog, selfTest } from './self-update';
 import { healRuntimeIfCoupled } from './runtime-dylib';
 import { listChats, getMessages, checkAccess } from './chatdb';
+// AGT-2 iMessage inbound — forwards allowlisted contacts' new messages over the agent link (inbound.ts).
+import { startInboundForwarder } from './inbound';
+import { readNewIncomingMessages, maxMessageRowId } from './inbound-chatdb';
+import { dirname as inboundStateDir } from 'path';
+import { writeFileSync as writeInboundState, readFileSync as readInboundState } from 'fs';
 import { sendMessage } from './sender';
 import { listEvents, calendarAuthStatus } from './calendar';
 import { readConsentEpisode } from './calendar-consent';
@@ -936,6 +941,31 @@ async function runLoop(): Promise<void> {
   // 2026-10-29): the last advert we logged, so an exposure/drift flip is logged
   // ONCE per change (never every 25 s poll).
   let lastRemoteAccessAdvert = '';
+
+  // ── AGT-2 iMessage INBOUND forwarder ──────────────────────────────────────
+  // Beside the command long-poll: new incoming iMessages from the contacts the
+  // owner allowlisted in Digby (Account → Integrations → iMessage) are POSTed
+  // to /imessage/agent/inbound; everyone else's messages never leave the Mac.
+  // Off until the owner adds a contact (the backend answers enabled:false for
+  // an empty allowlist). The watermark (last chat.db ROWID read) persists next
+  // to config.json so a relaunch never replays history. Never fatal: a chat.db
+  // read error (FDA missing) just logs and retries on the next tick.
+  const inboundStatePath = `${inboundStateDir(configPath())}/inbound-state.json`;
+  startInboundForwarder({
+    getConfig: () => config,
+    readNewMessages: (after, limit) => readNewIncomingMessages(after, limit),
+    maxRowId: () => maxMessageRowId(),
+    loadWatermark: () => {
+      try {
+        const n = Number(JSON.parse(readInboundState(inboundStatePath, 'utf8'))?.watermark);
+        return Number.isFinite(n) && n >= 0 ? n : null;
+      } catch { return null; }
+    },
+    saveWatermark: (n) => {
+      try { writeInboundState(inboundStatePath, JSON.stringify({ watermark: n }), { mode: 0o600 }); } catch { /* next tick retries */ }
+    },
+    log,
+  });
 
   // eslint-disable-next-line no-constant-condition
   while (true) {

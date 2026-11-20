@@ -1,0 +1,31 @@
+{
+  "token": "test-verification-token",
+  "team_id": "T0TEAM001",
+  "context_team_id": "T0TEAM001",
+  "api_app_id": "A0APP0001",
+  "event": {
+    "client_msg_id": "6f1c2c1e-0000-4000-8000-000000000001",
+    "type": "app_mention",
+    "text": "<@U0BOT0001> what changed in the Q3 plan? see <https://example.com/plan|the plan> and <#C0CHAN001|general>",
+    "user": "U0USER001",
+    "ts": "1763572800.000200",
+    "team": "T0TEAM001",
+    "thread_ts": "1763572700.000100",
+    "channel": "C0CHAN001",
+    "event_ts": "1763572800.000200"
+  },
+  "type": "event_callback",
+  "event_id": "Ev0EVENT0001",
+  "event_time": 1763572800,
+  "authorizations": [
+    {
+      "enterprise_id": null,
+      "team_id": "T0TEAM001",
+      "user_id": "U0BOT0001",
+      "is_bot": true,
+      "is_enterprise_install": false
+    }
+  ],
+  "is_ext_shared_channel": false,
+  "event_context": "4-test"
+}
