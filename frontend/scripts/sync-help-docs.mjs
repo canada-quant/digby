@@ -232,6 +232,13 @@ const ALLOWLIST = [
     category: 'Using Digby',
     description: 'Keep markdown notes that Digby can read and edit in place: attach a note to a chat, review every edit in its history and undo it, and what scheduled runs, ghost chats and shared chats can and cannot do with your notes.',
   },
+  // SUP-8: the mobile app (agents, inbox, notifications, widgets, Shortcuts, self-host).
+  {
+    source: 'docs/MOBILE.md',
+    slug: 'mobile',
+    category: 'Using Digby',
+    description: 'Digby on iOS and Android: your agents, the inbox with approvals behind Face ID or a passcode, per-agent notifications with quiet hours and previews off by default, home-screen widgets, Shortcuts and Siri, and pointing the app at a self-hosted Digby.',
+  },
   {
     source: 'docs/SHARED_CHATS.md',
     slug: 'shared-chats',

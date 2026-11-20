@@ -20,7 +20,25 @@ export type {
 } from './client';
 export { fetchAuth, fetchChats, fetchCrossModelChats } from './endpoints';
 export { fetchPush } from './push';
-export type { RegisterPushArgs, PushTransports } from './push';
+export type { RegisterPushArgs, PushTransports, MobilePushPrefs, MobilePushPrefsPatch, MobilePushCategory, AgentPushCategory } from './push';
+export { fetchAgents } from './agents';
+export type {
+  NamedAgentStatus,
+  NamedAgentColor,
+  NamedAgentSummary,
+  NamedAgentDetail,
+  AgentActivityKind,
+  AgentActivityItem,
+  AgentActivityPage,
+  FindingStatus,
+  AgentFinding,
+  AgentFindingsPage,
+  WidgetSummary,
+  WidgetSummaryAgent,
+  HandoffResult,
+} from './agents';
+export { fetchInbox } from './inbox';
+export type { InboxKind, InboxEntry, InboxActionResult } from './inbox';
 export { fetchReports, REPORT_REASONS } from './reports';
 export type { ReportContentArgs, ReportReason } from './reports';
 export * from './types';

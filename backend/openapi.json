@@ -12484,6 +12484,31 @@
         "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
+    "/api/crossmodel/named-agents/widget-summary": {
+      "get": {
+        "summary": "Counts only, for the mobile home-screen widgets: each agent's status, open findings, pending approvals and last activity (private; ETag-revalidated, so an unchanged summary is a 304)",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
     "/api/crossmodel/named-agents/{id}": {
       "get": {
         "summary": "Get one of my agents (responsibilities, rules, schedules)",
@@ -19221,6 +19246,54 @@
             }
           }
         ]
+      }
+    },
+    "/api/crossmodel/push/mobile/prefs": {
+      "get": {
+        "summary": "The caller's mobile notification settings: per-agent categories, quiet hours, previews (defaults when never saved).",
+        "tags": [
+          "push"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "put": {
+        "summary": "Change the caller's mobile notification settings (agent overrides are kept for the caller's own agents only).",
+        "tags": [
+          "push"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
     "/api/crossmodel/push/status": {

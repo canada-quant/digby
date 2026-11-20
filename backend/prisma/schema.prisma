@@ -137,6 +137,7 @@ model User {
   generatedFiles       GeneratedFile[]
   pushTokens           PushToken[]
   webPushSubscriptions WebPushSubscription[] // AGT-1 browser push (Cascade: account deletion drops them)
+  mobilePushPrefs      MobilePushPrefs? // SUP-8 mobile push preferences (Cascade: account deletion drops them)
   contentReports       ContentReport[] // moderation queue entries (SetNull — trail survives account deletion)
   modelEndpoints       ModelEndpoint[]
   connectedInstances   ConnectedInstance[]
@@ -936,6 +937,33 @@ model WebPushSubscription {
 
   @@index([userId])
   @@map("web_push_subscriptions")
+}
+
+/// SUP-8 — the mobile app's push preferences, one row per user (no row = the
+/// defaults: every category on, no quiet hours, previews off). Server-side, so
+/// the BACKEND filters what it sends (push/mobile-push.ts decideMobilePush) —
+/// a muted category never leaves the instance.
+model MobilePushPrefs {
+  userId         String   @id
+  /// Show the agent's name and a short preview on the lock screen. Default OFF:
+  /// a push then carries a fixed title and counts only.
+  showPreviews   Boolean  @default(false)
+  /// Account-wide switches: { findings, decisions, approvals, handoffs, runs } (booleans; absent = on).
+  categories     Json?
+  /// Per-agent overrides keyed by agent id: { [agentId]: { findings?, decisions?, approvals?, handoffs? } }.
+  /// Bounded and pruned to the caller's own agents on every write (push/mobile-push.ts).
+  agentPrefs     Json?
+  /// Quiet hours, local whole hours 0–23 (start == end or NULL = off), read in timeZone.
+  quietStartHour Int?
+  quietEndHour   Int?
+  /// The device's IANA time zone (reported by the app); NULL = UTC.
+  timeZone       String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("mobile_push_prefs")
 }
 
 /// The instance's Web Push VAPID key pair (AGT-1). ONE row (id 'default'),

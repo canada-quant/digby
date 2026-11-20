@@ -12,6 +12,7 @@ import { rejectChild } from '../../../middleware/auth';
 import { validate } from '../../../middleware/validate';
 import { z } from 'zod';
 import { registerPushToken, unregisterPushToken, pushTransportsConfigured } from './push.service';
+import { AGENT_PUSH_CATEGORIES, MOBILE_PUSH_CATEGORIES, MOBILE_PUSH_LIMITS, loadMobilePushPrefs, saveMobilePushPrefs } from './mobile-push';
 import {
   getWebPushConfig,
   listWebPushSubscriptions,
@@ -53,6 +54,49 @@ pushRoutes.delete('/:token', async (req, res, next) => {
     if (!user?.id) return res.status(401).json({ error: 'Authentication required' });
     await unregisterPushToken(user.id, String(req.params.token || ''));
     return res.json({ success: true, data: { unregistered: true } });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// ── Mobile push preferences (SUP-8) ─────────────────────────────────────────
+// The caller's own row only (userId from the token). The backend applies
+// these before it sends anything (push/mobile-push.ts decideMobilePush).
+
+const hourField = z.number().int().min(0).max(23);
+const categorySwitches = <K extends string>(keys: readonly K[]) =>
+  z.object(Object.fromEntries(keys.map((k) => [k, z.boolean().optional()])) as Record<K, z.ZodOptional<z.ZodBoolean>>).strict();
+
+const mobilePrefsSchema = z.object({
+  body: z.object({
+    showPreviews: z.boolean().optional(),
+    categories: categorySwitches(MOBILE_PUSH_CATEGORIES).optional(),
+    agents: z
+      .record(z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, 'Invalid agent ID'), categorySwitches(AGENT_PUSH_CATEGORIES).nullable())
+      .refine((m) => Object.keys(m).length <= MOBILE_PUSH_LIMITS.agentsMax, `Up to ${MOBILE_PUSH_LIMITS.agentsMax} agents`)
+      .optional(),
+    quietHours: z.object({ startHour: hourField, endHour: hourField }).strict().nullable().optional(),
+    timeZone: z.string().trim().max(64).nullable().optional(),
+  }).strict(),
+});
+
+/** GET /mobile/prefs — The caller's mobile notification settings: per-agent categories, quiet hours, previews (defaults when never saved). */
+pushRoutes.get('/mobile/prefs', async (req, res, next) => {
+  try {
+    const user = (req as any).user;
+    if (!user?.id) return res.status(401).json({ error: 'Authentication required' });
+    return res.json({ success: true, data: await loadMobilePushPrefs(user.id) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+/** PUT /mobile/prefs — Change the caller's mobile notification settings (agent overrides are kept for the caller's own agents only). */
+pushRoutes.put('/mobile/prefs', validate(mobilePrefsSchema), async (req, res, next) => {
+  try {
+    const user = (req as any).user;
+    if (!user?.id) return res.status(401).json({ error: 'Authentication required' });
+    return res.json({ success: true, data: await saveMobilePushPrefs(user.id, req.body) });
   } catch (error) {
     return next(error);
   }

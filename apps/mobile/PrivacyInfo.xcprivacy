@@ -64,7 +64,10 @@
 			</array>
 		</dict>
 		<!-- Device ID — the push notification token (Expo/APNs/FCM), used to
-		     deliver "your run finished" notifications. -->
+		     deliver notifications (a run finished, an agent's findings, an
+		     approval or decision waiting). SUP-8: what each push may carry is
+		     the user's own per-agent setting, stored server-side; payloads
+		     carry a title and counts unless the user turns previews on. -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeDeviceID</string>
@@ -82,6 +85,7 @@
 	<array>
 		<!-- Required-reason APIs: the standard Expo/React Native set.
 		     CA92.1 = access info written by the app itself.
+		     1C8F.1 = info shared within the app's App Group (widget, Shortcuts).
 		     C617.1 = timestamps of files inside the app container.
 		     35F9.1 = measure elapsed time relative to boot. -->
 		<dict>
@@ -90,6 +94,11 @@
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>CA92.1</string>
+				<!-- 1C8F.1 (SUP-8) = info shared with the app's own widget
+				     extension through the App Group group.ai.digby.mobile: the
+				     counts-only widget snapshot and the one-shot Shortcuts
+				     hand-over. -->
+				<string>1C8F.1</string>
 			</array>
 		</dict>
 		<dict>
