@@ -102,6 +102,22 @@ const account = {
   pushNoWorker: 'Digby’s background worker is not running yet — reload the page and try again.',
   pushServiceUnreachable: 'Your browser could not reach its push service. On an offline or air-gapped network, browser notifications are not available.',
   pushServerFailed: 'Could not save this browser — try again.',
+  trainingTitle: 'Training data',
+  trainingIntro: 'Your instance can use finished conversations and coding runs to improve its own models. The data stays on this instance, secrets are always removed. Ghost chats are never used.',
+  trainingIntroPii: 'Your instance can use finished conversations and coding runs to improve its own models. The data stays on this instance, secrets are always removed, and e-mail addresses and phone numbers are masked. Ghost chats are never used.',
+  trainingHowItWorks: 'How it works',
+  trainingLoadFailed: 'Could not load your training data choice.',
+  trainingSaveFailed: 'Could not save your training data choice.',
+  trainingChoiceAria: 'Training data choice',
+  trainingChoiceIn: 'Include my runs',
+  trainingChoiceOut: 'Leave my runs out',
+  trainingChoiceDefault: 'Use the instance default',
+  trainingStatusOff: 'Training data export is off on this instance, so nothing of yours is exported.',
+  trainingStatusInOptedIn: 'Your runs are included (you opted in).',
+  trainingStatusInDefault: 'Your runs are included (the instance default).',
+  trainingStatusOptedOut: 'Your runs are left out (you opted out).',
+  trainingStatusNotOptedIn: 'Your runs are left out until you opt in.',
+  trainingStatusNone: 'Your runs are not exported.',
 } as const;
 
 export default account;

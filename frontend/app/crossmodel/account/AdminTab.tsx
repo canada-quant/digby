@@ -46,6 +46,8 @@ import { HeldTicketsSection } from './HeldTicketsSection';
 // Delegation ledger (build 2026-10-08 D): the SHADOW delegation task ledger + tool-intent journal readout.
 import { DelegationTasksSection } from './DelegationTasksSection';
 import { ObservabilitySection } from './ObservabilitySection';
+// ENG-17: training trajectories — the instance switch, defaults, PII redaction, exports (local disk only).
+import { TrainingDataSection } from './TrainingDataSection';
 import {
   Server,
   Settings,
@@ -1117,6 +1119,9 @@ export function AdminTab() {
 
           {/* Workspaces — where coding runs execute: Docker / SSH / Kubernetes / remote runner targets, network-off, sandbox runtime (ENG-11, SEC-9) */}
           <WorkspacesSection />
+
+          {/* Training data — export finished runs as training trajectories to this server's disk (ENG-17) */}
+          <TrainingDataSection />
 
           {/* Deep Research Daily Limit */}
           <div className="rounded-lg border bg-card p-5 space-y-4">

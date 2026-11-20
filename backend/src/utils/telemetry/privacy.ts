@@ -43,7 +43,14 @@ export function isForbiddenAttributeKey(key: string): boolean {
   return FORBIDDEN_KEY_SEGMENT.test(last) || FORBIDDEN_KEY_ANYWHERE.test(key);
 }
 
-const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+/**
+ * An e-mail address. The local part and domain are BOUNDED (RFC 5321: 64 / 253)
+ * so a match attempt scans a fixed width: the unbounded `[…]+@` form restarted
+ * at every character of a long run with no '@' and went quadratic (a 20 KB
+ * whitespace-free tool result took ~1.8 s; ENG-17's export timed out in CI). An
+ * over-long local part is still masked — the match starts 64 chars before '@'.
+ */
+const EMAIL_RE = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}/g;
 const AUTH_SCHEME_RE = /\b(Bearer|Basic|Token|ApiKey|Digest)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 const AUTH_HEADER_RE = /\b(authorization|proxy-authorization|x-api-key|api-key|cookie|set-cookie)\s*[:=]\s*[^\s,;]+(\s+[^\s,;]+)?/gi;
 /** A JSON Web Token (an access token in a log line or an error body). */
@@ -75,6 +82,32 @@ export function scrubText(input: unknown): string {
     return '';
   }
 }
+
+/**
+ * The CREDENTIAL half of scrubText — every pass except the e-mail mask, in the
+ * same order (URL credentials, scanner-known secret shapes, auth headers /
+ * schemes, JWTs, long opaque runs). For a consumer that treats e-mail
+ * addresses as an opt-in PII redaction of its own (ENG-17 training
+ * trajectories); scrubText itself is unchanged. Never throws (a throw returns '').
+ */
+export function scrubSecretsText(input: unknown): string {
+  try {
+    let s = typeof input === 'string' ? input : String(input ?? '');
+    if (!s) return s;
+    s = redactUrlCredentials(s);
+    s = redactInboundSecrets(s);
+    s = s.replace(AUTH_HEADER_RE, (_m, name: string) => `${name}: ${SECRET_MASK}`);
+    s = s.replace(AUTH_SCHEME_RE, (_m, scheme: string) => `${scheme} ${SECRET_MASK}`);
+    s = s.replace(JWT_RE, SECRET_MASK);
+    s = s.replace(OPAQUE_RUN_RE, SECRET_MASK);
+    return s;
+  } catch {
+    return '';
+  }
+}
+
+/** The e-mail shape scrubText masks (shared so an opt-in PII pass matches the telemetry rule exactly). */
+export const EMAIL_PATTERN: RegExp = EMAIL_RE;
 
 const MAX_ATTR_STRING = 256;
 

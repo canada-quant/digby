@@ -513,11 +513,15 @@ services:
       - CODING_WORKSPACE_VOLUME=digby_coding_workspaces
       - CODING_ENV_ROOT=/app/coding-session-env
       - FEEDBACK_IMAGES_ROOT=/app/feedback-images
+      # ENG-17: exports + the rolling capture land here; shared by backend and worker
+      # so a download works from any box. Nothing is written unless an admin turns it on.
+      - TRAINING_DATA_DIR=/app/training-data
       - DOCKER_HOST=tcp://docker-socket-proxy:2375
     volumes:
       - digby_coding_workspaces:/app/coding-workspaces
       - digby_coding_session_env:/app/coding-session-env
       - digby_feedback_images:/app/feedback-images
+      - digby_training_data:/app/training-data
       - ./deploy-state:/deploy-state
       - ./plugins:/app/plugins:ro
     depends_on:
@@ -872,6 +876,9 @@ services:
       - CODING_WORKSPACE_VOLUME=digby_coding_workspaces
       - CODING_ENV_ROOT=/app/coding-session-env
       - FEEDBACK_IMAGES_ROOT=/app/feedback-images
+      # ENG-17: exports + the rolling capture land here; shared by backend and worker
+      # so a download works from any box. Nothing is written unless an admin turns it on.
+      - TRAINING_DATA_DIR=/app/training-data
       - DOCKER_HOST=tcp://docker-socket-proxy:2375
       # Dev-container memory ceiling for coding sessions. Unset = derived from
       # the host (host − 8 GiB, floor 12g); set e.g. 6g on a small box.
@@ -880,6 +887,7 @@ services:
       - digby_coding_workspaces:/app/coding-workspaces
       - digby_coding_session_env:/app/coding-session-env
       - digby_feedback_images:/app/feedback-images
+      - digby_training_data:/app/training-data
       - ./deploy-state:/deploy-state
       - ./plugins:/app/plugins:ro
     depends_on:
@@ -1194,6 +1202,7 @@ volumes:
   digby_feedback_images:
     name: digby_feedback_images
   digby_browser_contexts:
+  digby_training_data:
 
 networks:
   digby-network:

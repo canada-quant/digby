@@ -203,6 +203,14 @@ const ALLOWLIST = [
     category: 'Self-hosting & Digby Edge',
     description: 'Export traces, metrics and logs to an OpenTelemetry Collector (Grafana / Tempo) and model calls to a self-hosted Langfuse — privacy defaults and sovereign behaviour.',
   },
+  // ENG-17: the admin's guide to training-trajectory export (the instance switch, per-person opt-in, what is
+  // redacted, the JSONL format and reward labels). Linked from Admin → Settings → Training data and Profile.
+  {
+    source: 'docs/TRAINING_TRAJECTORIES.md',
+    slug: 'training-trajectories',
+    category: 'Self-hosting & Digby Edge',
+    description: 'Export finished runs as training trajectories for your own models: the instance switch, per-person opt-in, what is redacted, the digby-trajectory/1 format, reward labels and the reward formula — all on your instance.',
+  },
   {
     source: 'docs/LDAP.md',
     slug: 'ldap',

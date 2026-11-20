@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T02:13:14.544Z",
+  "generatedAt": "2026-11-20T02:27:18.207Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1878,6 +1878,91 @@
           "depth": 2,
           "text": "Behaviour and limits",
           "id": "behaviour-and-limits"
+        }
+      ]
+    },
+    {
+      "slug": "training-trajectories",
+      "title": "Training trajectories",
+      "description": "Export finished runs as training trajectories for your own models: the instance switch, per-person opt-in, what is redacted, the digby-trajectory/1 format, reward labels and the reward formula — all on your instance.",
+      "category": "Self-hosting & Digby Edge",
+      "source": "docs/TRAINING_TRAJECTORIES.md",
+      "filename": "training-trajectories.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Who is included",
+          "id": "who-is-included"
+        },
+        {
+          "depth": 2,
+          "text": "What is removed before anything is written",
+          "id": "what-is-removed-before-anything-is-written"
+        },
+        {
+          "depth": 2,
+          "text": "Which runs are covered",
+          "id": "which-runs-are-covered"
+        },
+        {
+          "depth": 2,
+          "text": "The format: digby-trajectory/1",
+          "id": "the-format-digby-trajectory1"
+        },
+        {
+          "depth": 3,
+          "text": "Steps",
+          "id": "steps"
+        },
+        {
+          "depth": 3,
+          "text": "Reward labels",
+          "id": "reward-labels"
+        },
+        {
+          "depth": 3,
+          "text": "The scalar reward: digby-reward/1",
+          "id": "the-scalar-reward-digby-reward1"
+        },
+        {
+          "depth": 3,
+          "text": "Signals Digby does not record yet",
+          "id": "signals-digby-does-not-record-yet"
+        },
+        {
+          "depth": 2,
+          "text": "Exporting",
+          "id": "exporting"
+        },
+        {
+          "depth": 3,
+          "text": "Account → Admin → Settings → Training data",
+          "id": "account--admin--settings--training-data"
+        },
+        {
+          "depth": 3,
+          "text": "API (admin only)",
+          "id": "api-admin-only"
+        },
+        {
+          "depth": 3,
+          "text": "Command line",
+          "id": "command-line"
+        },
+        {
+          "depth": 3,
+          "text": "Continuous capture",
+          "id": "continuous-capture"
+        },
+        {
+          "depth": 3,
+          "text": "Where files go",
+          "id": "where-files-go"
+        },
+        {
+          "depth": 2,
+          "text": "Example line",
+          "id": "example-line"
         }
       ]
     },

@@ -47,6 +47,14 @@ if [ -d "$DEPLOY_STATE" ]; then
   chown nodejs:nodejs "$DEPLOY_STATE" 2>/dev/null || true
 fi
 chown nodejs:nodejs "$WORKSPACE" "$ENVROOT" 2>/dev/null || true
+# ENG-17 training-data volume (TRAINING_DATA_DIR, digby_training_data): the same
+# root-owned named-volume problem as the two roots above. Exports and the rolling
+# capture are written by nodejs, so the ROOT inode is all that needs repairing —
+# no walk. Absent/unset on deployments without the volume.
+TRAINING="${TRAINING_DATA_DIR:-}"
+if [ -n "$TRAINING" ] && [ -d "$TRAINING" ]; then
+  chown nodejs:nodejs "$TRAINING" 2>/dev/null || true
+fi
 
 # Provisioning-critical paths (ticket 9f31aa75, 2026-11-12). The non-recursive
 # chown above covers only the ROOT inode, and the deep walk below is gated by a
