@@ -43,7 +43,7 @@ import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import { assertUserMcpUrl, McpUrlError, redactMcpUrl } from './url-guard';
-import { connectMcp, probeMcpServer, McpClientError, toMcpClientError, type McpConnection, type McpProbeResult, type McpTransportPref } from './mcp-client';
+import { connectMcp, probeMcpServer, McpClientError, toMcpClientError, type McpConnection, type McpProbeResult, type McpServerTarget, type McpTransportPref } from './mcp-client';
 import {
   type CachedMcpTool, type DoctrineServer, type McpErrorClassLite, type McpHealthStatus,
   buildUserMcpDoctrine, callTimeoutMs, exposedToolNames, formatCallContent, functionSchemaFor,
@@ -55,7 +55,10 @@ import {
   deleteServerRows, emptyHealth, encryptSecret, getHealth, getServer, listAllHealth, listAllServers,
   listUserHealth, listUserServers, mergeHealth, putServer, resetHealth, rowKey, tryDecrypt,
 } from './user-mcp.store';
-import { templateById } from './user-mcp-templates';
+import { templateById, materializeLocalArgs, LOCAL_PLACEHOLDER_RE, type McpServerTemplate } from './user-mcp-templates';
+import { automationProvider, bridgeCachedTool, normalizeNodeRedPrefix, resolveBridgeEndpoint, type AutomationProviderId } from './automation-bridge';
+import { validateArgs } from './json-schema-lite';
+import { airgapMode, downloadsAtRuntime } from '../connectors/airgap';
 
 // ── View models ──────────────────────────────────────────────────────────────
 
@@ -65,8 +68,8 @@ export interface UserMcpToolView {
   title?: string;
   description: string;
   readOnly: boolean;
-  /** annotation = the server said so; name = inferred from a read-verb name (no readOnlyHint sent). */
-  readOnlySource?: 'annotation' | 'name';
+  /** annotation = the server said so; name = inferred from a read-verb name (no readOnlyHint sent); declared = a bridged flow tagged [read-only]. */
+  readOnlySource?: 'annotation' | 'name' | 'declared';
   destructive: boolean;
   enabled: boolean;
 }
@@ -88,11 +91,21 @@ export interface UserMcpServerView {
   enabled: boolean;
   machineWrites: boolean;
   templateId: string | null;
+  /** AGT-7: remote (HTTPS), local (stdio on the Digby host) or bridge (a self-hosted automation tool). */
+  kind: 'remote' | 'local' | 'bridge';
+  /** AGT-7: a local server's NON-secret environment (its secret is never returned — hasAuth / authPreview only). */
+  env: Record<string, string> | null;
+  /** AGT-7: the automation bridge — provider, the base URL (secrets masked) and its path / prefix. */
+  bridge: { provider: AutomationProviderId; baseUrl: string; path: string | null; prefix: string | null } | null;
   createdAt: string;
   updatedAt: string;
   health: Omit<StoredMcpHealth, 'tools'>;
   tools: UserMcpToolView[];
 }
+
+/** AGT-7: who is asking — only an instance admin may add or change a LOCAL (stdio) server. */
+export interface UserMcpViewer { admin: boolean }
+const NO_VIEWER: UserMcpViewer = { admin: false };
 
 export interface UserMcpProbeView {
   ok: boolean;
@@ -120,6 +133,9 @@ function toView(s: StoredMcpServer, h: StoredMcpHealth): UserMcpServerView {
     authHeader: s.authHeader, hasAuth: !!s.authEnc, authPreview: s.authPreview,
     authUnreadable: !!s.authEnc && tryDecrypt(s.authEnc) === null,
     enabled: s.enabled, machineWrites: !!s.machineWrites, templateId: s.templateId,
+    kind: s.bridge ? 'bridge' : isLocal(s) ? 'local' : 'remote',
+    env: s.env && Object.keys(s.env).length ? { ...s.env } : null,
+    bridge: s.bridge ? { provider: s.bridge.provider, baseUrl: s.bridge.baseUrlDisplay, path: s.bridge.path, prefix: s.bridge.prefix } : null,
     createdAt: s.createdAt, updatedAt: s.updatedAt,
     health,
     tools: tools.map((t, i) => ({
@@ -129,8 +145,17 @@ function toView(s: StoredMcpServer, h: StoredMcpHealth): UserMcpServerView {
   };
 }
 
-function probeView(p: McpProbeResult, secrets: Array<string | null>): UserMcpProbeView {
-  const tools = (p.tools ?? []).map((t) => toCachedTool(t));
+/** AGT-7: a bridged flow is read-only only by declaration; a plain MCP tool may be read-only by name. */
+function cachedToolFor(s: Pick<StoredMcpServer, 'bridge'> | null, t: Parameters<typeof toCachedTool>[0]) {
+  return s?.bridge ? bridgeCachedTool(t) : toCachedTool(t);
+}
+
+function isLocal(s: Pick<StoredMcpServer, 'transport' | 'command' | 'bridge'>): boolean {
+  return !s.bridge && (s.transport === 'stdio' || !!s.command);
+}
+
+function probeView(p: McpProbeResult, secrets: Array<string | null>, s: Pick<StoredMcpServer, 'bridge'> | null = null): UserMcpProbeView {
+  const tools = (p.tools ?? []).map((t) => cachedToolFor(s, t));
   return {
     ok: p.ok,
     latencyMs: p.latencyMs,
@@ -164,6 +189,12 @@ export interface UserMcpServerInput {
    *  a stdio server; url stays ''. Spawned with an args ARRAY (never a shell). */
   command?: string;
   args?: string[];
+  /** AGT-7: a local server's NON-secret environment (template env fields / custom). */
+  env?: Record<string, string>;
+  /** AGT-7: values for a local template's `{key}` placeholders (e.g. the folder). */
+  placeholders?: Record<string, string>;
+  /** AGT-7: an automation bridge — the tool, its address, and its path (n8n MCP path / Node-RED prefix). */
+  bridge?: { provider?: string; baseUrl?: string; path?: string | null; prefix?: string | null };
 }
 
 const HEADER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
@@ -184,10 +215,16 @@ function normalizeUrl(raw: unknown): URL {
   }
 }
 
-/** The McpServerTarget for a stored server — REMOTE (url) or STDIO (command+args). */
-function mcpTargetFor(s: StoredMcpServer, sec: { url: string; authValue: string | null }): { url: string; transport: McpTransportPref; headers?: Record<string, string>; command?: string; args?: string[] } {
-  if (s.transport === 'stdio' || (!sec.url && s.command)) {
-    return { url: '', transport: 'stdio', command: s.command ?? '', args: s.args ?? [] };
+/** The McpServerTarget for a stored server — REMOTE (url), STDIO (command+args+env) or a REST bridge (AGT-7). */
+function mcpTargetFor(s: StoredMcpServer, sec: { url: string; authValue: string | null }): McpServerTarget {
+  if (s.bridge && automationProvider(s.bridge.provider)?.strategy === 'rest') {
+    return { url: '', transport: 'auto', rest: { provider: s.bridge.provider, baseUrl: sec.url, headers: headersFor(s, sec), prefix: s.bridge.prefix } };
+  }
+  if (isLocal(s)) {
+    // AGT-7: the child gets its own env + its decrypted secret (under the env name in authHeader) — nothing of the backend's.
+    const env: Record<string, string> = { ...(s.env ?? {}) };
+    if (s.authHeader && sec.authValue) env[s.authHeader] = sec.authValue;
+    return { url: '', transport: 'stdio', command: s.command ?? '', args: s.args ?? [], env };
   }
   return { url: sec.url, transport: s.transport, headers: headersFor(s, sec) };
 }
@@ -218,6 +255,179 @@ function previewOf(value: string): string | null {
   return bare.length >= 8 ? `••••${bare.slice(-4)}` : bare ? '••••' : null;
 }
 
+
+// ── AGT-7: local (stdio) servers, bridges, air-gap ──────────────────────────
+
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const FORBIDDEN_ENV_NAMES = /^(?:PATH|HOME|LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|DYLD_.*|NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONSTARTUP|BASH_ENV|ENV|PERL5OPT|RUBYOPT)$/i;
+const MAX_ENV_VARS = 16;
+
+function normalizeEnvName(raw: unknown, what = 'environment variable'): string {
+  const n = String(raw ?? '').trim();
+  if (!ENV_NAME_RE.test(n)) throw bad(`The ${what} name may only use letters, digits and underscores (and not start with a digit).`);
+  if (FORBIDDEN_ENV_NAMES.test(n)) throw bad(`"${n}" cannot be set for a local server.`);
+  return n;
+}
+
+/** A local server's secret — single line, bounded, stored as typed (no "Bearer" prefix: it is an env value). */
+function normalizeSecretValue(raw: string | undefined): string {
+  const v = String(raw ?? '').trim();
+  if (/[\r\n]/.test(v)) throw bad('The secret must be a single line.');
+  if (v.length > 8_192) throw bad('The secret is too long (max 8,192 characters).');
+  return v;
+}
+
+function normalizeEnvMap(raw: unknown): Record<string, string> {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw bad('env must be an object of NAME: value pairs.');
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length > MAX_ENV_VARS) throw bad(`A local server takes at most ${MAX_ENV_VARS} environment variables.`);
+  const out: Record<string, string> = {};
+  for (const [k, v] of entries) {
+    const name = normalizeEnvName(k);
+    const value = String(v ?? '');
+    if (/[\r\n\0]/.test(value)) throw bad(`${name} must be a single line.`);
+    if (value.length > 2_048) throw bad(`${name} is too long (max 2,048 characters).`);
+    out[name] = value;
+  }
+  return out;
+}
+
+/** A template this instance can add — refused in air-gap mode when it needs egress, refused when its bridge is not wired yet. */
+function assertTemplateUsable(t: McpServerTemplate | null): void {
+  if (!t) return;
+  if (airgapMode() && !t.airgap) {
+    throw bad(`${t.name} cannot work on this air-gapped instance (${t.downloadsAtRuntime ? 'it downloads its package from the npm registry when it starts' : 'it calls the vendor\'s cloud'}). DIGBY_AIRGAP=1 turns it off.`);
+  }
+  if (t.kind === 'bridge' && t.bridge) {
+    const p = automationProvider(t.bridge.provider);
+    if (!p?.supported) throw bad(p?.unsupportedReason ?? 'That automation bridge is not available yet.');
+  }
+}
+
+function assertLocalAllowed(viewer: UserMcpViewer): void {
+  if (!viewer.admin) throw new AppError(403, 'Only an instance admin can add or change a local server — it runs a program on the machine Digby runs on.');
+}
+
+function assertNoRuntimeDownloadInAirgap(command: string | null, args: string[] | null): void {
+  if (airgapMode() && downloadsAtRuntime(command, args ?? [])) {
+    throw bad(`"${String(command).split(/\s+/)[0]}" downloads its package when it starts, and this instance is air-gapped (DIGBY_AIRGAP=1). Install the server on the host and run its program directly instead.`);
+  }
+}
+
+interface ResolvedLocal { command: string; args: string[]; env: Record<string, string>; secretEnv: string | null }
+
+/**
+ * A LOCAL server's command line + env. From a local template: the template's
+ * pinned command and args (placeholders filled), its declared env fields only
+ * (fixed ones forced), its secret env name. Custom: the command as typed (no
+ * shell metacharacters), bounded args, validated env.
+ */
+function resolveLocal(input: UserMcpServerInput, template: McpServerTemplate | null, current?: StoredMcpServer): ResolvedLocal {
+  if (template?.kind === 'local' && template.local) {
+    const values: Record<string, string> = {};
+    const readBack = (args: readonly string[] | null | undefined) => {
+      if (!Array.isArray(args) || args.length !== template.local!.args.length) return;
+      template.local!.args.forEach((a, i) => { const m = a.match(LOCAL_PLACEHOLDER_RE); if (m) values[m[1]] = String(args[i] ?? ''); });
+    };
+    readBack(current?.args);
+    readBack(input.args);
+    Object.assign(values, input.placeholders ?? {});
+    let args: string[];
+    try { args = materializeLocalArgs(template, values); } catch (err: any) { throw bad(err.message); }
+    const given = input.env !== undefined ? normalizeEnvMap(input.env) : { ...(current?.env ?? {}) };
+    const env: Record<string, string> = {};
+    const fields = template.local.env ?? [];
+    for (const name of Object.keys(given)) {
+      if (!fields.some((f) => f.name === name)) throw bad(`${template.name} does not take ${name}.`);
+    }
+    for (const f of fields) {
+      const v = f.fixed ? (f.default ?? '') : String(given[f.name] ?? f.default ?? '').trim();
+      if (f.required && !v) throw bad(`Fill in "${f.label}".`);
+      if (v) env[f.name] = v;
+    }
+    return { command: template.local.command, args, env, secretEnv: template.auth.kind === 'env' ? template.auth.envName ?? null : null };
+  }
+  const command = String(input.command ?? current?.command ?? '').trim();
+  if (!command) throw bad('A stdio server needs the command to run (e.g. "npx").');
+  if (command.length > 512) throw bad('The command is too long.');
+  if (/[;&|`$><\r\n]/.test(command)) throw bad('The command must not use shell characters (; & | ` $ > <) — pass arguments in the args list.');
+  const rawArgs = input.args !== undefined ? input.args : current?.args ?? [];
+  const args = Array.isArray(rawArgs) ? rawArgs.map((a) => String(a).slice(0, 512)).slice(0, 16) : [];
+  const env = input.env !== undefined ? normalizeEnvMap(input.env) : { ...(current?.env ?? {}) };
+  return { command, args, env, secretEnv: null };
+}
+
+interface ResolvedBridge { provider: AutomationProviderId; endpoint: URL; base: URL; path: string | null; prefix: string | null }
+
+function resolveBridge(input: UserMcpServerInput, template: McpServerTemplate | null, current?: StoredMcpServer['bridge']): ResolvedBridge {
+  const providerId = input.bridge?.provider ?? template?.bridge?.provider ?? current?.provider;
+  const provider = automationProvider(providerId);
+  if (!provider) throw bad('Pick the automation tool to bridge to (n8n or Node-RED).');
+  if (!provider.supported) throw bad(provider.unsupportedReason ?? `${provider.name} is not available yet.`);
+  const base = normalizeUrl(input.bridge?.baseUrl ?? input.url);
+  const pathIn = input.bridge?.path !== undefined ? input.bridge.path : current?.path;
+  const path = provider.id === 'n8n' ? (String(pathIn ?? '').trim() || null) : null;
+  let prefix: string | null = null;
+  if (provider.id === 'node_red') {
+    try { prefix = normalizeNodeRedPrefix(input.bridge?.prefix ?? current?.prefix ?? null); } catch (err: any) { throw bad(err.message); }
+  }
+  let endpointRaw: string;
+  try { endpointRaw = resolveBridgeEndpoint(provider.id, base.toString(), path); } catch (err: any) { throw bad(err.message); }
+  return { provider: provider.id, endpoint: normalizeUrl(endpointRaw), base, path, prefix };
+}
+
+const BRIDGE_TEMPLATE_ID: Record<AutomationProviderId, string> = { n8n: 'bridge-n8n', node_red: 'bridge-node-red', activepieces: 'bridge-activepieces' };
+
+interface ServerFields {
+  url: string;
+  transport: McpTransportPref;
+  command: string | null;
+  args: string[] | null;
+  env: Record<string, string> | null;
+  bridge: StoredMcpServer['bridge'];
+  authHeader: string;
+  authValue: string;
+}
+
+function inputKind(input: UserMcpServerInput, template: McpServerTemplate | null): 'remote' | 'local' | 'bridge' {
+  if (input.bridge || template?.kind === 'bridge') return 'bridge';
+  if (template?.kind === 'local' || input.transport === 'stdio' || (!input.url && !!input.command)) return 'local';
+  return 'remote';
+}
+
+/** One NEW server's stored fields from the input — remote, local or bridge — with every AGT-7 gate applied. */
+function resolveServerFields(input: UserMcpServerInput, template: McpServerTemplate | null, viewer: UserMcpViewer): ServerFields {
+  const kind = inputKind(input, template);
+  if (kind === 'bridge') {
+    const b = resolveBridge(input, template);
+    const rest = automationProvider(b.provider)!.strategy === 'rest';
+    const authHeader = normalizeHeaderName(input.authHeader ?? (input.authValue ? 'Authorization' : ''));
+    const authValue = authHeader ? normalizeAuthValue(authHeader, input.authValue ?? '') : '';
+    return {
+      url: (rest ? b.base : b.endpoint).toString(),
+      transport: rest ? 'auto' : normalizeTransport(input.transport === 'stdio' ? 'auto' : input.transport),
+      command: null, args: null, env: null,
+      bridge: { provider: b.provider, baseUrlDisplay: redactMcpUrl(b.base.toString()), baseEnc: encryptSecret(b.base.toString()), path: b.path, prefix: b.prefix },
+      authHeader, authValue,
+    };
+  }
+  if (kind === 'local') {
+    assertLocalAllowed(viewer);
+    const l = resolveLocal(input, template?.kind === 'local' ? template : null);
+    assertNoRuntimeDownloadInAirgap(l.command, l.args);
+    const secretName = l.secretEnv ?? (input.authHeader ? normalizeEnvName(input.authHeader, 'secret') : '');
+    if (secretName && l.env[secretName] !== undefined) throw bad(`${secretName} is the secret — leave it out of the environment fields.`);
+    const authValue = secretName ? normalizeSecretValue(input.authValue) : '';
+    return { url: '', transport: 'stdio', command: l.command, args: l.args, env: Object.keys(l.env).length ? l.env : null, bridge: null, authHeader: secretName, authValue };
+  }
+  const url = normalizeUrl(input.url);
+  const authHeader = normalizeHeaderName(input.authHeader ?? (input.authValue ? 'Authorization' : ''));
+  const authValue = authHeader ? normalizeAuthValue(authHeader, input.authValue ?? '') : '';
+  if (authHeader && !authValue && input.authValue !== undefined && input.authValue !== '') throw bad('The token is empty.');
+  return { url: url.toString(), transport: normalizeTransport(input.transport), command: null, args: null, env: null, bridge: null, authHeader, authValue };
+}
+
 // ── Probe + health recording ─────────────────────────────────────────────────
 
 /** In-process probe limiter: a Test button must not turn the backend into a request cannon. */
@@ -239,7 +449,8 @@ interface Secrets { url: string; authValue: string | null }
 
 function secretsOf(s: StoredMcpServer): Secrets | { error: string } {
   const url = tryDecrypt(s.urlEnc);
-  if (!url) return { error: 'The stored URL no longer decrypts (the server secret rotated) — edit the server and re-enter its URL.' };
+  // A local (stdio) server stores an EMPTY url — only a failed decrypt, or an empty url on a remote server, is an error.
+  if (url === null || (!url && !isLocal(s) && !s.bridge)) return { error: 'The stored URL no longer decrypts (the server secret rotated) — edit the server and re-enter its URL.' };
   if (s.authEnc) {
     const authValue = tryDecrypt(s.authEnc);
     if (authValue === null) return { error: 'The stored token no longer decrypts (the server secret rotated) — edit the server and re-enter the token.' };
@@ -276,7 +487,7 @@ export async function probeAndRecord(s: StoredMcpServer): Promise<UserMcpProbeVi
     secrets = [sec.authValue, sec.url];
     result = await probeMcpServer(mcpTargetFor(s, sec), { timeoutMs: probeTimeoutMs() });
   }
-  const view = probeView(result, secrets);
+  const view = probeView(result, secrets, s);
   const now = Date.now();
   const base = prev ?? null;
   const counters = nextHealth({
@@ -286,7 +497,7 @@ export async function probeAndRecord(s: StoredMcpServer): Promise<UserMcpProbeVi
   }, { ok: result.ok, at: now, source, error: view.error, errorClass: (('error' in sec) ? 'config' : (view.errorClass as McpErrorClassLite | undefined)) });
   const patch: Partial<StoredMcpHealth> = { ...counters, lastLatencyMs: result.latencyMs };
   if (result.ok) {
-    const tools = (result.tools ?? []).map((t) => toCachedTool(t));
+    const tools = (result.tools ?? []).map((t) => cachedToolFor(s, t));
     const prevNames = new Set((base?.tools ?? []).map((t) => t.name));
     const nextNames = new Set(tools.map((t) => t.name));
     const added = [...nextNames].filter((n) => !prevNames.has(n)).length;
@@ -339,90 +550,130 @@ export async function listServers(userId: string): Promise<UserMcpServerView[]> 
   return servers.map((s) => toView(s, health.get(s.id) ?? emptyHealth()));
 }
 
-export async function createServer(userId: string, input: UserMcpServerInput): Promise<{ server: UserMcpServerView; probe: UserMcpProbeView | null }> {
+export async function createServer(userId: string, input: UserMcpServerInput, viewer: UserMcpViewer = NO_VIEWER): Promise<{ server: UserMcpServerView; probe: UserMcpProbeView | null }> {
   assertEnabled();
   const existing = await listUserServers(userId);
   if (existing.length >= maxServersPerUser()) throw bad(`You can add up to ${maxServersPerUser()} MCP servers — remove one first.`);
   const name = normalizeName(input.name);
-  // STDIO (owner gap audit #12): a LOCAL server — command + args, no URL. The
-  // command is stored as typed and spawned with an args ARRAY (never a shell).
-  const isStdio = input.transport === 'stdio' || (!input.url && !!input.command);
-  const command = isStdio ? String(input.command ?? '').trim() : null;
-  if (isStdio && !command) throw bad('A stdio server needs the command to run (e.g. "npx").');
-  if (isStdio && /\s/.test(command!) && !/^\//.test(command!) && !command!.includes('\\')) {
-    // A bare multi-word command is allowed (npm-style "npx -y pkg") — spawn
-    // splits it; but reject shell metacharacters outright.
-    if (/[;&|`$><]/.test(command!)) throw bad('The command must not use shell characters (; & | ` $ > <) — pass arguments in the args list.');
-  }
-  const args = isStdio ? (Array.isArray(input.args) ? input.args.map((a) => String(a).slice(0, 512)).slice(0, 16) : []) : null;
-  const url = isStdio ? '' : normalizeUrl(input.url);
-  const authHeader = normalizeHeaderName(input.authHeader ?? (input.authValue ? 'Authorization' : ''));
-  const authValue = authHeader ? normalizeAuthValue(authHeader, input.authValue ?? '') : '';
-  if (authHeader && !authValue && input.authValue !== undefined && input.authValue !== '') throw bad('The token is empty.');
-  const now = new Date().toISOString();
+  // AGT-7: a template the instance cannot run (air-gap, an unwired bridge) is refused up front.
   const template = templateById(input.templateId ?? null);
+  assertTemplateUsable(template);
+  // REMOTE (url + optional auth header), LOCAL (STDIO, owner gap audit #12 — a
+  // command + args spawned with an args ARRAY, never a shell; admin only since
+  // AGT-7, its secret in an env var) or a BRIDGE (AGT-7 — a self-hosted
+  // automation tool).
+  const f = resolveServerFields(input, template, viewer);
+  const now = new Date().toISOString();
   const s: StoredMcpServer = {
     id: randomUUID(),
     userId,
     name,
     slug: uniqueSlug(name, existing.map((e) => e.slug)),
-    urlEnc: encryptSecret(url.toString()),
-    urlDisplay: redactMcpUrl(url.toString()),
-    transport: isStdio ? 'stdio' : normalizeTransport(input.transport),
-    command,
-    args,
-    authHeader: authValue ? authHeader : '',
-    authEnc: authValue ? encryptSecret(authValue) : null,
-    authPreview: authValue ? previewOf(authValue) : null,
+    urlEnc: encryptSecret(f.url),
+    urlDisplay: f.url ? redactMcpUrl(f.url) : '',
+    transport: f.transport,
+    command: f.command,
+    args: f.args,
+    env: f.env,
+    bridge: f.bridge,
+    authHeader: f.authValue ? f.authHeader : '',
+    authEnc: f.authValue ? encryptSecret(f.authValue) : null,
+    authPreview: f.authValue ? previewOf(f.authValue) : null,
     enabled: input.enabled !== false,
     machineWrites: input.machineWrites === true,
     disabledTools: [],
-    templateId: template?.id ?? null,
+    templateId: template?.id ?? (f.bridge ? BRIDGE_TEMPLATE_ID[f.bridge.provider] : null),
     createdAt: now,
     updatedAt: now,
   };
   await putServer(s);
   await resetHealth(userId, s.id);
-  logger.info(`user-mcp: user ${userId.slice(0, 8)} added server ${s.slug} (${s.urlDisplay}, auth=${s.authEnc ? 'set' : 'none'})`);
+  logger.info(`user-mcp: user ${userId.slice(0, 8)} added ${s.bridge ? `${s.bridge.provider} bridge` : isLocal(s) ? 'local server' : 'server'} ${s.slug} (${s.urlDisplay || s.command}, auth=${s.authEnc ? 'set' : 'none'})`);
   // Self-integrating: probe at once so the tools are cached before the next turn.
   const probe = s.enabled && takeProbeSlot(userId) ? await probeAndRecord(s) : null;
   const health = await getHealth(userId, s.id).catch(() => emptyHealth());
   return { server: toView(s, health), probe };
 }
 
-export async function updateServer(userId: string, serverId: string, patch: UserMcpServerInput): Promise<{ server: UserMcpServerView; probe: UserMcpProbeView | null } | null> {
+export async function updateServer(userId: string, serverId: string, patch: UserMcpServerInput, viewer: UserMcpViewer = NO_VIEWER): Promise<{ server: UserMcpServerView; probe: UserMcpProbeView | null } | null> {
   assertEnabled();
   const s = await getServer(userId, serverId);
   if (!s) return null;
   let reprobe = false;
+  let freshConnection = false;
   const next: StoredMcpServer = { ...s };
+  const local = isLocal(s);
   if (patch.name !== undefined) {
     next.name = normalizeName(patch.name);
     // The slug (and so every exposed tool name) is STABLE across renames — a rename must not re-key tools mid-conversation.
   }
-  if (patch.url !== undefined) {
-    const url = normalizeUrl(patch.url);
-    next.urlEnc = encryptSecret(url.toString());
-    next.urlDisplay = redactMcpUrl(url.toString());
-    reprobe = true;
-  }
-  if (patch.transport !== undefined) { next.transport = normalizeTransport(patch.transport); reprobe = true; }
-  // STDIO (owner gap audit #12): command/args patch handling — a change re-probes.
-  if (patch.command !== undefined) { next.command = String(patch.command ?? '').trim().slice(0, 512) || null; reprobe = true; }
-  if (patch.args !== undefined) { next.args = Array.isArray(patch.args) ? patch.args.map((a) => String(a).slice(0, 512)).slice(0, 16) : null; reprobe = true; }
-  if (patch.authHeader !== undefined || patch.authValue !== undefined) {
-    const header = patch.authHeader !== undefined ? normalizeHeaderName(patch.authHeader) : s.authHeader;
-    if (patch.authValue !== undefined) {
-      const value = header ? normalizeAuthValue(header, patch.authValue) : '';
-      next.authHeader = value ? header : '';
-      next.authEnc = value ? encryptSecret(value) : null;
-      next.authPreview = value ? previewOf(value) : null;
-    } else if (!header) {
-      next.authHeader = ''; next.authEnc = null; next.authPreview = null;
-    } else {
-      next.authHeader = header; // renamed header, same token
+  if (s.bridge) {
+    // AGT-7: a bridge — the base URL / path / prefix re-resolve the endpoint.
+    if (patch.url !== undefined || patch.bridge !== undefined) {
+      // A path / prefix-only edit keeps the stored base URL (encrypted — it may carry a secret).
+      const storedBase = tryDecrypt(s.bridge.baseEnc ?? null) ?? (automationProvider(s.bridge.provider)?.strategy === 'rest' ? tryDecrypt(s.urlEnc) : null) ?? '';
+      const baseUrl = patch.bridge?.baseUrl ?? patch.url ?? storedBase;
+      const b = resolveBridge({ url: baseUrl, bridge: { provider: s.bridge.provider, baseUrl, path: patch.bridge?.path, prefix: patch.bridge?.prefix } }, null, s.bridge);
+      const rest = automationProvider(b.provider)!.strategy === 'rest';
+      const url = (rest ? b.base : b.endpoint).toString();
+      next.urlEnc = encryptSecret(url);
+      next.urlDisplay = redactMcpUrl(url);
+      next.bridge = { provider: b.provider, baseUrlDisplay: redactMcpUrl(b.base.toString()), baseEnc: encryptSecret(b.base.toString()), path: b.path, prefix: b.prefix };
+      reprobe = true; freshConnection = true;
     }
-    reprobe = true;
+  } else if (local) {
+    // STDIO (owner gap audit #12; AGT-7): the command line / env — admin only, template-pinned, air-gap checked.
+    if (patch.command !== undefined || patch.args !== undefined || patch.env !== undefined || patch.placeholders !== undefined) {
+      assertLocalAllowed(viewer);
+      const template = templateById(s.templateId);
+      const l = resolveLocal(patch, template?.kind === 'local' ? template : null, s);
+      assertNoRuntimeDownloadInAirgap(l.command, l.args);
+      next.command = l.command;
+      next.args = l.args;
+      next.env = Object.keys(l.env).length ? l.env : null;
+      reprobe = true;
+    }
+  } else {
+    if (patch.url !== undefined) {
+      const url = normalizeUrl(patch.url);
+      next.urlEnc = encryptSecret(url.toString());
+      next.urlDisplay = redactMcpUrl(url.toString());
+      reprobe = true; freshConnection = true;
+    }
+    if (patch.transport !== undefined) { next.transport = normalizeTransport(patch.transport); reprobe = true; freshConnection = true; }
+  }
+  if (patch.authHeader !== undefined || patch.authValue !== undefined) {
+    if (local) {
+      // A local server's secret is an env value: its NAME comes from the template (or the patch), never a header.
+      if (patch.authHeader !== undefined || patch.authValue !== undefined) assertLocalAllowed(viewer);
+      const template = templateById(s.templateId);
+      const name = template?.kind === 'local' && template.auth.kind === 'env'
+        ? template.auth.envName ?? ''
+        : patch.authHeader !== undefined ? (patch.authHeader ? normalizeEnvName(patch.authHeader, 'secret') : '') : s.authHeader;
+      if (patch.authValue !== undefined) {
+        const value = name ? normalizeSecretValue(patch.authValue) : '';
+        next.authHeader = value ? name : '';
+        next.authEnc = value ? encryptSecret(value) : null;
+        next.authPreview = value ? previewOf(value) : null;
+      } else if (!name) {
+        next.authHeader = ''; next.authEnc = null; next.authPreview = null;
+      } else {
+        next.authHeader = name;
+      }
+    } else {
+      const header = patch.authHeader !== undefined ? normalizeHeaderName(patch.authHeader) : s.authHeader;
+      if (patch.authValue !== undefined) {
+        const value = header ? normalizeAuthValue(header, patch.authValue) : '';
+        next.authHeader = value ? header : '';
+        next.authEnc = value ? encryptSecret(value) : null;
+        next.authPreview = value ? previewOf(value) : null;
+      } else if (!header) {
+        next.authHeader = ''; next.authEnc = null; next.authPreview = null;
+      } else {
+        next.authHeader = header; // renamed header, same token
+      }
+    }
+    reprobe = true; freshConnection = true;
   }
   if (patch.enabled !== undefined) { if (patch.enabled && !s.enabled) reprobe = true; next.enabled = !!patch.enabled; }
   if (patch.machineWrites !== undefined) next.machineWrites = !!patch.machineWrites;
@@ -432,7 +683,7 @@ export async function updateServer(userId: string, serverId: string, patch: User
   next.updatedAt = new Date().toISOString();
   await putServer(next);
   // A changed URL / transport / token is a NEW connection: forget the old verdict, probe fresh.
-  if (reprobe && (patch.url !== undefined || patch.transport !== undefined || patch.authValue !== undefined || patch.authHeader !== undefined)) {
+  if (reprobe && freshConnection) {
     await resetHealth(userId, serverId).catch(() => { /* the probe below rewrites it */ });
   }
   const probe = reprobe && next.enabled && takeProbeSlot(userId) ? await probeAndRecord(next) : null;
@@ -460,21 +711,19 @@ export async function testServer(userId: string, serverId: string): Promise<{ se
   return { server: toView(s, health), probe };
 }
 
-/** "Test connection" in the Add form — nothing is stored. */
-export async function testDraft(userId: string, input: UserMcpServerInput): Promise<UserMcpProbeView> {
+/** "Test connection" in the Add form — nothing is stored. Remote, local (admin) or bridge, with the same gates as a save. */
+export async function testDraft(userId: string, input: UserMcpServerInput, viewer: UserMcpViewer = NO_VIEWER): Promise<UserMcpProbeView> {
   assertEnabled();
-  const url = normalizeUrl(input.url);
-  const authHeader = normalizeHeaderName(input.authHeader ?? (input.authValue ? 'Authorization' : ''));
-  const authValue = authHeader ? normalizeAuthValue(authHeader, input.authValue ?? '') : '';
+  const template = templateById(input.templateId ?? null);
+  assertTemplateUsable(template);
+  const f = resolveServerFields(input, template, viewer);
   if (!takeProbeSlot(userId)) throw new AppError(429, 'Too many connection tests — wait a few minutes.');
-  const isStdio = input.transport === 'stdio' || (!input.url && !!input.command);
-  const result = isStdio
-    ? await probeMcpServer({ url: '', transport: 'stdio', command: String(input.command ?? '').trim(), args: Array.isArray(input.args) ? input.args.map(String).slice(0, 16) : [] }, { timeoutMs: probeTimeoutMs() })
-    : await probeMcpServer({
-        url: url.toString(), transport: normalizeTransport(input.transport),
-        headers: authHeader && authValue ? { [authHeader]: authValue } : {},
-      }, { timeoutMs: probeTimeoutMs() });
-  return probeView(result, [authValue || null, url.toString()]);
+  const draft = {
+    transport: f.transport, command: f.command, args: f.args, env: f.env, bridge: f.bridge,
+    authHeader: f.authValue ? f.authHeader : '',
+  } as StoredMcpServer;
+  const result = await probeMcpServer(mcpTargetFor(draft, { url: f.url, authValue: f.authValue || null }), { timeoutMs: probeTimeoutMs() });
+  return probeView(result, [f.authValue || null, f.url || null], draft);
 }
 
 // ── Health sweep (worker cron `user-mcp-health`) ─────────────────────────────
@@ -652,6 +901,14 @@ export async function loadUserMcpRunTools(userId: string | null | undefined, opt
     if ('error' in sec) return `MCP SERVER UNAVAILABLE — "${s.name}": ${sec.error}`;
     const secrets = [sec.authValue, sec.url];
     const callArgs = args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {};
+    // AGT-7: a bridged flow runs real automation — its arguments are checked
+    // against the flow's own input schema BEFORE anything reaches the tool.
+    if (s.bridge) {
+      const check = validateArgs(tool.inputSchema, callArgs);
+      if (!check.ok) {
+        return JSON.stringify({ ok: false, tool: name, reason: 'invalid_arguments', message: `NOT RUN: the arguments do not match the input of "${tool.name}" on ${s.name}: ${check.errors.join('; ')}. Fix them and call again.` });
+      }
+    }
     const t0 = Date.now();
     const telemetry = (ok: boolean, errorClass: string | null) => {
       try {
@@ -668,7 +925,7 @@ export async function loadUserMcpRunTools(userId: string | null | undefined, opt
       let conn: McpConnection;
       if (sse) {
         conn = await connectMcp({ url: sec.url, transport: 'sse', headers: headersFor(s, sec) }, { timeoutMs: probeTimeoutMs() });
-      } else if (s.transport === 'stdio' || s.command) {
+      } else if (isLocal(s)) {
         // STDIO (owner gap audit #12): a LOCAL server — a FRESH connection per
         // call (the child lives only for this call; no shared long-lived pool,
         // so a crashed server can never poison later calls).
@@ -676,7 +933,10 @@ export async function loadUserMcpRunTools(userId: string | null | undefined, opt
       } else {
         let p = conns.get(s.id);
         if (!p) {
-          p = connectMcp({ url: sec.url, transport: entry.transport, headers: headersFor(s, sec) }, { timeoutMs: probeTimeoutMs() });
+          // A REST bridge (AGT-7) carries its own target; an HTTP server reuses the transport its last probe detected.
+          const target = mcpTargetFor(s, sec);
+          if (!target.rest && entry.transport !== 'rest') target.transport = entry.transport;
+          p = connectMcp(target, { timeoutMs: probeTimeoutMs() });
           conns.set(s.id, p);
           p.catch(() => conns.delete(s.id));
         }

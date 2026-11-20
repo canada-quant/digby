@@ -44,6 +44,15 @@ Pick Default again to remove your rule.
 | Deleting data | Always asks, even in Auto mode. |
 | Payments and purchases | Follows the session's permission mode. |
 
+Flows from the automation bridge (your own n8n or Node-RED,
+[AUTOMATION_BRIDGE.md](AUTOMATION_BRIDGE.md)) count as **Your MCP servers**,
+unless the flow says `[read-only]` in its description.
+
+When Digby uses your computer or the browser for an app with no connector
+([CONNECTORS.md](CONNECTORS.md)), approval cards cannot see the clicks. So
+before it sends, posts, pays, deletes, shares or changes access that way, it
+asks you in chat first. It names the categories you set to Ask or Hand off.
+
 ## What a rule can never do
 
 Rules make Digby more careful, or skip a card you would always click. They

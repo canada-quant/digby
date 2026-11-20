@@ -47,6 +47,9 @@ export const CONVERTED_FILES = [
   'app/crossmodel/components/notes/AttachedNotesBar.tsx', // CHAT-15
   'app/crossmodel/components/notes/NoteEditCard.tsx', // CHAT-15
   'app/crossmodel/components/notes/NotePreviewDialog.tsx', // CHAT-15
+  'app/crossmodel/account/ConnectorCatalogSection.tsx', // AGT-7
+  'app/crossmodel/account/AutomationBridgeDialog.tsx', // AGT-7
+  'app/crossmodel/account/LocalServerFields.tsx', // AGT-7
   'components/i18n/LanguageSwitch.tsx',
   'components/ui/dialog.tsx',
   'components/ui/password-toggle.tsx',

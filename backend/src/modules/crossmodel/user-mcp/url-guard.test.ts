@@ -6,7 +6,7 @@
 
 import dns from 'dns';
 import {
-  assertUserMcpUrl, guardedLookup, isBlockedMcpAddress, isBlockedMcpHostname, McpUrlError, redactMcpUrl,
+  assertUserMcpUrl, guardedLookup, isBlockedMcpAddress, isBlockedMcpHostname, isCloudMetadataAddress, isCloudMetadataHostname, McpUrlError, redactMcpUrl,
 } from './url-guard';
 
 const ENV = { ...process.env };
@@ -91,6 +91,32 @@ describe('guardedLookup (connect-time DNS check — rebinding safe)', () => {
     guardedLookup('nas.example.com', {}, (err, address) => {
       expect(err).toBeNull();
       expect(address).toBe('192.168.0.2');
+      done();
+    });
+  });
+});
+
+describe('AGT-7: cloud metadata is refused ALWAYS (even with USER_MCP_ALLOW_PRIVATE_HOSTS=1)', () => {
+  it.each(['169.254.169.254', '169.254.170.2', '169.254.0.1', '100.100.100.200', 'fd00:ec2::254', '[fd00:ec2::254]', '::ffff:169.254.169.254'])(
+    'isCloudMetadataAddress(%s)', (ip) => expect(isCloudMetadataAddress(ip)).toBe(true),
+  );
+  it.each(['10.0.0.5', '192.168.1.10', '127.0.0.1', '100.100.100.201', '8.8.8.8', 'fd00::1'])('not metadata: %s', (ip) => expect(isCloudMetadataAddress(ip)).toBe(false));
+
+  it('assertUserMcpUrl refuses metadata hosts and IPs with private hosts allowed; a LAN host passes', () => {
+    process.env.USER_MCP_ALLOW_PRIVATE_HOSTS = '1';
+    process.env.USER_MCP_ALLOW_HTTP = '1';
+    for (const url of ['http://169.254.169.254/latest/meta-data/', 'http://169.254.170.2/v2/credentials', 'http://metadata.google.internal/computeMetadata/v1/', 'http://[fd00:ec2::254]/', 'http://100.100.100.200/']) {
+      expect(() => assertUserMcpUrl(url)).toThrow(/metadata/);
+    }
+    expect(isCloudMetadataHostname('instance-data.ec2.internal')).toBe(true);
+    expect(assertUserMcpUrl('http://192.168.1.20:5678/mcp/digby').hostname).toBe('192.168.1.20');
+  });
+
+  it('guardedLookup refuses a name that RESOLVES to a metadata address, private hosts allowed or not', (done) => {
+    process.env.USER_MCP_ALLOW_PRIVATE_HOSTS = '1';
+    jest.spyOn(dns, 'lookup').mockImplementation(((_h: string, _o: any, cb: any) => cb(null, [{ address: '169.254.169.254', family: 4 }])) as any);
+    guardedLookup('rebind.example.com', {}, (err) => {
+      expect((err as any)?.code).toBe('EMCPBLOCKED');
       done();
     });
   });

@@ -40,6 +40,7 @@ import { attachedNotesBlockFor } from '../notes/notes-context';
 // SEC-8: the user's UI language → one reply-language line (fr-CA only).
 import { loadUserUiLocale } from '../ui-locale';
 import { replyLanguageLine } from './reply-language';
+import { connectorFallbackNoteFor } from '../connectors/connector-fallback';
 import { listShellCredentialNames } from '../coding/credentials.service';
 // Self-host setup hardening (2026-10-20): instance-level configuration truth (pure leaf).
 import { integrationsMissingOnInstance, webSearchMissingOnInstance, WEB_SEARCH_UNCONFIGURED_IDENTITY_NOTE } from '../platform/instance-setup';
@@ -1440,6 +1441,11 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   if (integrationStatusBlock) {
     systemContext = `${systemContext}\n\n${integrationStatusBlock}`;
   }
+  // 1i-bis. AGT-7: apps WITHOUT a connector — offer (or, with the user's
+  // standing permission, use) the paired computer or the browser instead of
+  // failing, under SUP-1 and the device's consent (connectors/connector-fallback.ts).
+  const fallbackNote = await connectorFallbackNoteFor(userId).catch(() => '');
+  if (fallbackNote) systemContext = `${systemContext}\n\n${fallbackNote}`;
 
   // 1j. Follow-up reference enrichment — MUST run BEFORE truncation (needs full history).
   // When the user asks a short follow-up like "what's Teranet?" referencing something

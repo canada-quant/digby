@@ -15,6 +15,12 @@
  * tools off, allow changes on scheduled runs (off by default — unattended runs
  * see read-only tools only), remove.
  *
+ * AGT-7: the connector catalogue above opens this section's dialogs
+ * (CONNECTOR_PICK_EVENT): a remote template pre-fills the form, a LOCAL
+ * template shows its pinned command line + fields (LocalServerFields — admins
+ * only), a bridge opens the automation-bridge dialog ("Add automation bridge"
+ * here too). New strings use the `connectors` catalog.
+ *
  * The section hides itself when the backend answers 404 (USER_MCP_DISABLED=1).
  * Pure helpers live in lib/mcp-servers.ts; the presentational pieces below are
  * exported for the static-markup tests.
@@ -23,7 +29,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import {
-  AlertCircle, CheckCircle2, ChevronDown, ChevronRight, ExternalLink, Loader2, Pencil, Plug, Plus, RefreshCw, ShieldAlert, Trash2, Zap,
+  AlertCircle, CheckCircle2, ChevronDown, ChevronRight, ExternalLink, Loader2, Pencil, Plug, Plus, RefreshCw, ShieldAlert, Trash2, Workflow, Zap,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -36,7 +42,11 @@ import {
   AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { cn } from '@/lib/utils';
-import { mcpServersApi, type McpProbe, type McpServer, type McpServerTemplate, type McpTransportPref } from '@/lib/api/mcp-servers';
+import { mcpServersApi, type AutomationProvider, type AutomationProviderId, type McpProbe, type McpServer, type McpServerTemplate, type McpTransportPref } from '@/lib/api/mcp-servers';
+import { useT } from '@/lib/i18n/client';
+import { CONNECTOR_PICK_EVENT, type ConnectorPickDetail } from '@/lib/connectors';
+import AutomationBridgeDialog from './AutomationBridgeDialog';
+import { EMPTY_LOCAL, LocalServerFields, localInput, missingLocalField, type LocalValues } from './LocalServerFields';
 import {
   EMPTY_DRAFT, draftFromTemplate, healthBadge, healthLine, inputFromDraft, patchFromDraft, probeSummary, templateAuthLabel,
   validateDraft, type McpAuthMode, type McpServerDraft,
@@ -108,6 +118,7 @@ export interface McpServerCardProps {
 }
 
 export function McpServerCard(p: McpServerCardProps) {
+  const tc = useT('connectors');
   const s = p.server;
   const enabledTools = s.tools.filter((t) => t.enabled).length;
   return (
@@ -117,9 +128,11 @@ export function McpServerCard(p: McpServerCardProps) {
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-xs font-semibold truncate">{s.name}</span>
             <McpHealthBadge status={s.health.status} enabled={s.enabled} />
+            {s.kind === 'local' && <Badge variant="outline" data-mcp-kind="local" className="text-[10px] h-5 px-1.5">{tc('kindLocal')}</Badge>}
+            {s.kind === 'bridge' && <Badge variant="outline" data-mcp-kind="bridge" className="text-[10px] h-5 px-1.5">{tc('kindBridge')}</Badge>}
             {s.hasAuth && <Badge variant="outline" className="text-[10px] h-5 px-1.5">token {s.authPreview ?? 'set'}</Badge>}
           </div>
-          <p className="text-[10px] text-muted-foreground font-mono truncate" title={s.url}>{s.url}</p>
+          <p className="text-[10px] text-muted-foreground font-mono truncate" title={s.url || s.bridge?.baseUrl || ''}>{s.bridge?.baseUrl || s.url || [s.command, ...(s.args ?? [])].filter(Boolean).join(' ')}</p>
         </div>
         <div className="flex items-center gap-1 flex-shrink-0">
           <Button variant="ghost" size="sm" className="size-7 p-0" title="Test connection" disabled={p.busy} onClick={p.onTest}>
@@ -178,7 +191,7 @@ export function McpServerCard(p: McpServerCardProps) {
                     <div className="flex items-center gap-1 flex-wrap">
                       <code className="text-[10px] font-mono break-all">{t.exposedName || t.name}</code>
                       <span className={cn('text-[11px]', t.readOnly ? 'text-ink-3' : t.destructive ? 'text-destructive' : 'text-warn-ink')}>
-                        {t.readOnly ? (t.readOnlySource === 'name' ? 'read-only (by name)' : 'read-only') : t.destructive ? 'destructive' : 'changes data'}
+                        {t.readOnly ? (t.readOnlySource === 'name' ? 'read-only (by name)' : t.readOnlySource === 'declared' ? tc('readOnlyDeclared') : 'read-only') : t.destructive ? 'destructive' : 'changes data'}
                       </span>
                     </div>
                     {t.description && <p className="text-[10px] text-muted-foreground line-clamp-2">{t.description}</p>}
@@ -205,17 +218,27 @@ function McpServerDialog({
   onClose: () => void;
   onSaved: (server: McpServer, probe: McpProbe | null) => void;
 }) {
+  const tc = useT('connectors');
   const [draft, setDraft] = useState<McpServerDraft>(initial);
+  // AGT-7: a LOCAL template (stdio) — its placeholders, settings and secret.
+  const isLocal = !editing && template?.kind === 'local' && !!template.local;
+  const [local, setLocal] = useState<LocalValues>(EMPTY_LOCAL);
   const [clearToken, setClearToken] = useState(false);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [probe, setProbe] = useState<McpProbe | null>(null);
-  useEffect(() => { setDraft(initial); setProbe(null); setClearToken(false); }, [initial, open]);
+  useEffect(() => { setDraft(initial); setProbe(null); setClearToken(false); setLocal(EMPTY_LOCAL); }, [initial, open]);
   const set = (patch: Partial<McpServerDraft>) => { setDraft((d) => ({ ...d, ...patch })); setProbe(null); };
-  const problem = validateDraft(draft, { requireName: !editing, editing: !!editing });
+  const missingLocal = isLocal ? missingLocalField(template!, local) : null;
+  const problem = isLocal ? (missingLocal ? tc('localFieldRequired', { field: missingLocal }) : null) : validateDraft(draft, { requireName: !editing, editing: !!editing });
 
   const test = async () => {
     if (problem) { toast.error(problem); return; }
+    if (isLocal) {
+      setTesting(true);
+      try { const { name: _n, ...body } = localInput(template!, draft.name, local); setProbe(await mcpServersApi.testDraft(body)); } catch (err) { toast.error(errText(err, 'Test failed')); } finally { setTesting(false); }
+      return;
+    }
     if (editing && !draft.url.trim()) { setTesting(true); try { const r = await mcpServersApi.test(editing.id); setProbe(r.probe); } catch (err) { toast.error(errText(err, 'Test failed')); } finally { setTesting(false); } return; }
     setTesting(true);
     try {
@@ -230,7 +253,7 @@ function McpServerDialog({
     try {
       const out = editing
         ? await mcpServersApi.update(editing.id, patchFromDraft(draft, editing, { clearToken }))
-        : await mcpServersApi.create(inputFromDraft(draft));
+        : isLocal ? await mcpServersApi.create(localInput(template!, draft.name, local)) : await mcpServersApi.create(inputFromDraft(draft));
       onSaved(out.server, out.probe);
     } catch (err) { toast.error(errText(err, 'Could not save the server')); } finally { setSaving(false); }
   };
@@ -262,6 +285,7 @@ function McpServerDialog({
             <label className="text-[11px] font-medium">Name</label>
             <Input className="h-8 text-xs" value={draft.name} placeholder={editing?.name ?? 'e.g. Linear'} onChange={(e) => set({ name: e.target.value })} />
           </div>
+          {isLocal ? <LocalServerFields template={template!} values={local} onChange={(v) => { setLocal(v); setProbe(null); }} /> : <>
           <div className="space-y-1">
             <label className="text-[11px] font-medium">Server URL</label>
             <Input className="h-8 text-xs font-mono" value={draft.url} placeholder={editing ? `${editing.url} (unchanged)` : template?.urlHint ?? 'https://…/mcp'} onChange={(e) => set({ url: e.target.value })} />
@@ -313,6 +337,7 @@ function McpServerDialog({
             )}
             <p className="text-[10px] text-muted-foreground">Encrypted at rest; never shown again or sent anywhere but this server.</p>
           </div>
+          </>}
           {probe && <McpProbeLine probe={probe} />}
           {probe?.ok && probe.tools.length > 0 && (
             <p className="text-[10px] text-muted-foreground break-words">Tools: {probe.tools.slice(0, 12).map((t) => t.name).join(', ')}{probe.tools.length > 12 ? ` +${probe.tools.length - 12} more` : ''}</p>
@@ -342,7 +367,10 @@ function McpServerDialog({
 
 export default function McpServersSection() {
   const [servers, setServers] = useState<McpServer[] | null>(null);
+  const tc = useT('connectors');
   const [templates, setTemplates] = useState<McpServerTemplate[]>([]);
+  const [bridges, setBridges] = useState<AutomationProvider[]>([]);
+  const [bridgeDialog, setBridgeDialog] = useState<{ provider?: AutomationProviderId } | null>(null);
   const [hidden, setHidden] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
@@ -352,9 +380,10 @@ export default function McpServersSection() {
 
   const load = useCallback(async () => {
     try {
-      const [list, tpl] = await Promise.all([mcpServersApi.list(), mcpServersApi.templates().catch(() => [] as McpServerTemplate[])]);
+      const [list, info] = await Promise.all([mcpServersApi.list(), mcpServersApi.templatesInfo().catch(() => ({ templates: [] as McpServerTemplate[], bridges: [] as AutomationProvider[], airgap: false }))]);
       setServers(list);
-      setTemplates(tpl);
+      setTemplates(info.templates);
+      setBridges(info.bridges);
       setLoadFailed(false);
     } catch (err: any) {
       if (err?.response?.status === 404) { setHidden(true); return; }
@@ -363,6 +392,20 @@ export default function McpServersSection() {
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
+
+  // AGT-7: the connector catalogue asks this section to open a template's dialog or the bridge dialog.
+  useEffect(() => {
+    const onPick = (ev: Event) => {
+      const detail = (ev as CustomEvent<ConnectorPickDetail>).detail;
+      const tpl = templates.find((x) => x.id === detail?.templateId);
+      if (!tpl) return;
+      if (tpl.kind === 'bridge') { setBridgeDialog({ provider: tpl.bridge?.provider }); return; }
+      setDialog({ editing: null, template: tpl, draft: draftFromTemplate(tpl) });
+      document.querySelector('[data-mcp-section]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+    window.addEventListener(CONNECTOR_PICK_EVENT, onPick);
+    return () => window.removeEventListener(CONNECTOR_PICK_EVENT, onPick);
+  }, [templates]);
 
   const replace = (s: McpServer) => setServers((list) => (list ?? []).some((x) => x.id === s.id) ? (list ?? []).map((x) => (x.id === s.id ? s : x)) : [...(list ?? []), s]);
 
@@ -406,9 +449,16 @@ export default function McpServersSection() {
           <span className="text-sm font-semibold">MCP servers</span>
           {list.length > 0 && <Badge variant="outline" className="text-[10px] h-4 px-1.5">{list.length} added</Badge>}
         </div>
-        <Button size="sm" variant="outline" className="h-7 text-xs gap-1.5 flex-shrink-0" onClick={() => setDialog({ editing: null, template: null, draft: { ...EMPTY_DRAFT } })}>
-          <Plus className="size-3.5" /> Add server
-        </Button>
+        <div className="flex items-center gap-1.5 flex-shrink-0">
+          {bridges.some((b) => b.supported) && (
+            <Button size="sm" variant="outline" className="h-7 text-xs gap-1.5" data-add-bridge onClick={() => setBridgeDialog({})}>
+              <Workflow className="size-3.5" /> {tc('addBridge')}
+            </Button>
+          )}
+          <Button size="sm" variant="outline" className="h-7 text-xs gap-1.5" onClick={() => setDialog({ editing: null, template: null, draft: { ...EMPTY_DRAFT } })}>
+            <Plus className="size-3.5" /> Add server
+          </Button>
+        </div>
       </div>
       <p className="text-[11px] text-muted-foreground leading-relaxed">
         Connect any remote MCP server — Digby tests it, lists its tools and uses them in your chats and coding sessions
@@ -450,9 +500,24 @@ export default function McpServersSection() {
       {templates.length > 0 && (
         <div className="rounded-xl border p-3 space-y-2">
           <p className="text-[11px] font-medium">Quick start</p>
-          <McpTemplateGrid templates={templates} onPick={(t) => setDialog({ editing: null, template: t, draft: draftFromTemplate(t) })} />
+          <McpTemplateGrid templates={templates.filter((t) => !t.kind || t.kind === 'remote')} onPick={(t) => setDialog({ editing: null, template: t, draft: draftFromTemplate(t) })} />
           <p className="text-[10px] text-muted-foreground">Remote servers only; every URL is from the vendor&apos;s own docs. OAuth-only servers (Notion, Sentry, …) need sign-in support that is coming next.</p>
         </div>
+      )}
+
+      {bridgeDialog && (
+        <AutomationBridgeDialog
+          open
+          providers={bridges}
+          initialProvider={bridgeDialog.provider}
+          onClose={() => setBridgeDialog(null)}
+          onSaved={(server, probe) => {
+            replace(server);
+            setProbes((p) => ({ ...p, [server.id]: probe }));
+            setExpanded((e) => ({ ...e, [server.id]: true }));
+            setBridgeDialog(null);
+          }}
+        />
       )}
 
       {dialog && (

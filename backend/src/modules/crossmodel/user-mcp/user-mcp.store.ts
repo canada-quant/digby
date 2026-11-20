@@ -26,6 +26,7 @@ import prisma from '../../../config/database';
 import { storeGet, storePut, storeDelete } from '../memory/context-store';
 import type { CachedMcpTool, McpHealthStatus, McpErrorClassLite } from './user-mcp-tools';
 import type { McpTransport, McpTransportPref } from './mcp-client';
+import type { AutomationProviderId } from './automation-bridge';
 
 export const SERVERS_NS = ['user-mcp'];
 export const HEALTH_NS = ['user-mcp-health'];
@@ -48,7 +49,15 @@ export interface StoredMcpServer {
    *  only for a stdio server; url stays '' for one. */
   command: string | null;
   args: string[] | null;
-  /** Auth header NAME ('' = no auth). */
+  /** STDIO (AGT-7): the server's NON-secret environment (database host, a
+   *  fixed telemetry switch …). Its secret lives encrypted in authEnc, under
+   *  the env-var name held in authHeader. Absent on older rows. */
+  env?: Record<string, string> | null;
+  /** AGT-7: an automation bridge (automation-bridge.ts). urlEnc holds the
+   *  resolved endpoint (n8n: the MCP URL; Node-RED: the admin API root).
+   *  Absent / null = a plain MCP server. */
+  bridge?: { provider: AutomationProviderId; baseUrlDisplay: string; /** The base URL, encrypted (a path-only edit re-resolves from it). */ baseEnc?: string; path: string | null; prefix: string | null } | null;
+  /** Auth header NAME ('' = no auth). For a stdio server: the env-var NAME of its secret. */
   authHeader: string;
   /** Encrypted auth header VALUE (null = none). */
   authEnc: string | null;

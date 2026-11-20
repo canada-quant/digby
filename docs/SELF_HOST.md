@@ -1433,6 +1433,13 @@ keyword-only until the Embeddings seat is assigned (see *Troubleshooting*).
 
 ## Integrations (Google, GitHub, X, Slack, Asana, Xero, Discord — optional)
 
+Account → Integrations opens with the **connector catalogue**. It holds these
+built-in connectors, one-click MCP servers, the automation bridge to your own
+n8n or Node-RED, and computer control for apps with no connector:
+[CONNECTORS.md](CONNECTORS.md) and [AUTOMATION_BRIDGE.md](AUTOMATION_BRIDGE.md).
+On an instance with no internet, set `DIGBY_AIRGAP=1` to hide and refuse
+connectors that need egress.
+
 Until a provider is configured its card on Account → Integrations reads
 **Not set up on this instance** (admins see the env names, the callback URL to
 register and a link here; users see who to ask), the chat's integration status
