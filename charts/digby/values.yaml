@@ -296,6 +296,35 @@ observability:
   #     ports: [{ port: 4318, protocol: TCP }]
   collectors: []
 
+# ── Agents in Microsoft Teams channels (SUP-3, docs/TEAMS_BOT.md) ────────────
+# Off until the app id and the app secret are set. Like observability above,
+# each env var is rendered (on backend and worker) only when set here, so the
+# same keys may live in the env Secret instead.
+teams:
+  bot:
+    # TEAMS_BOT_APP_ID — the Azure Bot registration's Microsoft App ID.
+    appId: ""
+    # TEAMS_BOT_APP_SECRET from a Secret key, never a value here: it is the
+    # bot's client secret.
+    appSecretRef:
+      name: ""
+      key: teams-bot-app-secret
+    # TEAMS_BOT_TENANT_ID — a single-tenant bot's tenant id. Empty = multi-tenant.
+    tenantId: ""
+
+# ── Agents in meetings (SUP-4, docs/MEETINGS.md) ────────────────────────────
+# Rendered (on backend and worker) only when set, like the blocks above.
+meetings:
+  # MEETINGS_DISABLED=1 — withdraws the feature: sending an agent to a meeting
+  # answers 503 and calendar auto-join stops.
+  disabled: false
+  # MEETINGS_AUDIO_FALLBACK_ENABLED=1 — lets an agent record the meeting's audio
+  # for speech-to-text when captions can't be turned on. Off by default.
+  audioFallbackEnabled: false
+  # MEETINGS_TRANSCRIPT_RETENTION_DAYS — days transcript lines are kept (the
+  # summary stays). Empty = the default, 90. 0 = keep them.
+  transcriptRetentionDays: ""
+
 # ── LDAP / Active Directory sign-in (docs/LDAP.md) ──────────────────────────
 # Off unless `url` is set. Like observability above, each env var is rendered
 # only when set here, so the same keys may live in the env Secret instead.

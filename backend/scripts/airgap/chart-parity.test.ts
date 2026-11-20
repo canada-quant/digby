@@ -39,6 +39,13 @@
  *         set, and the collector egress rule is opt-in and never an ipBlock
  *     C18 charts/digby/ci/kind-values.yaml renders, and its secrets are fake
  *     C19 ldap values map to the LDAP_* env names the backend reads
+ *     C20 TRAINING_DATA_DIR is where the training-data claim is mounted
+ *
+ *   Chart 1.3.0 — the SUP-3 / SUP-4 env compose forwards, values-driven:
+ *     C21 teams.bot values map to TEAMS_BOT_*, the app secret only ever from a
+ *         Secret key; rendered on backend + worker, only when set
+ *     C22 meetings values map to MEETINGS_*; rendered on backend + worker,
+ *         only when set; transcriptRetentionDays 0 is kept, a non-number fails
  *
  *   C3/C4/C9 and the helm halves of C10-C19 shell out to `helm` and SKIP when it
  *   is absent — the same pattern the repo uses for optional tooling. A skip is
@@ -418,6 +425,90 @@ describe('charts/digby 1.1.0 — what the first live-cluster run found', () => {
     const compose = read(path.join(REPO_ROOT, 'docker-compose.selfhost.yml'));
     expect(compose).toContain('TRAINING_DATA_DIR=/app/training-data');
     expect(compose).toContain('digby_training_data:/app/training-data');
+  });
+
+  /** The env names one helper renders (its define up to the next define). */
+  const helperNames = (define: string): string[] => {
+    const h = read(HELPER);
+    const start = h.indexOf(`define "${define}"`);
+    expect(start).toBeGreaterThan(0);
+    const next = h.indexOf('{{- define "', start + 10);
+    const block = h.slice(start, next === -1 ? undefined : next);
+    return [...block.matchAll(/- name:\s*([A-Z_]+)/g)].map((x) => x[1]);
+  };
+  const composeForwards = (name: string): number => {
+    const compose = read(path.join(REPO_ROOT, 'docker-compose.selfhost.yml'));
+    return compose.split(`- ${name}=\${${name}:-}`).length - 1;
+  };
+
+  it('C21 teams.bot values map to exactly the SUP-3 env names; the app secret only ever from a Secret', () => {
+    const names = ['TEAMS_BOT_APP_ID', 'TEAMS_BOT_APP_SECRET', 'TEAMS_BOT_TENANT_ID'];
+    expect(helperNames('digby.teamsBotEnv').sort()).toEqual([...names].sort());
+    const cfg = read(path.join(BACKEND_DIR, 'src', 'modules', 'crossmodel', 'channel-agents', 'channel-config.ts'));
+    const doc = read(path.join(REPO_ROOT, 'docs', 'TEAMS_BOT.md'));
+    for (const n of names) {
+      expect(cfg).toContain(`env.${n}`);
+      expect(doc).toContain(n);
+      expect({ n, forwards: composeForwards(n) }).toEqual({ n, forwards: 2 }); // compose: backend + worker
+    }
+    const h = read(HELPER);
+    expect(h).toMatch(/name: TEAMS_BOT_APP_SECRET\s*\n\s*valueFrom:\s*\n\s*secretKeyRef:/);
+    expect(h).not.toMatch(/name: TEAMS_BOT_APP_SECRET\s*\n\s*value:/);
+    const v = read(VALUES);
+    const block = v.slice(v.indexOf('\nteams:'), v.indexOf('\nmeetings:'));
+    for (const key of ['bot:', 'appId: ""', 'appSecretRef:', 'key: teams-bot-app-secret', 'tenantId: ""']) expect(block).toContain(key);
+    expect(block).not.toMatch(/^\s+appSecret:/m);
+    // backend + worker, never the relay.
+    const b = tpl('backend.yaml');
+    expect(b.split('include "digby.teamsBotEnv"').length - 1).toBe(2);
+    expect(b.slice(b.indexOf('---- relay ----'), b.indexOf('---- worker ----'))).not.toContain('teamsBotEnv');
+  });
+
+  it('C22 meetings values map to exactly the SUP-4 env names', () => {
+    const names = ['MEETINGS_DISABLED', 'MEETINGS_AUDIO_FALLBACK_ENABLED', 'MEETINGS_TRANSCRIPT_RETENTION_DAYS'];
+    expect(helperNames('digby.meetingsEnv').sort()).toEqual([...names].sort());
+    const limits = read(path.join(BACKEND_DIR, 'src', 'modules', 'crossmodel', 'meetings', 'meeting-limits.ts'));
+    const doc = read(path.join(REPO_ROOT, 'docs', 'MEETINGS.md'));
+    for (const n of names) {
+      expect(limits).toContain(`env.${n}`);
+      expect(doc).toContain(n);
+      expect({ n, forwards: composeForwards(n) }).toEqual({ n, forwards: 2 }); // compose: backend + worker
+    }
+    // The backend reads 1|true|yes; the chart writes "1".
+    expect(limits).toMatch(/\^\(1\|true\|yes\)\$/);
+    const v = read(VALUES);
+    const block = v.slice(v.indexOf('\nmeetings:'), v.indexOf('\nldap:'));
+    for (const key of ['disabled: false', 'audioFallbackEnabled: false', 'transcriptRetentionDays: ""']) expect(block).toContain(key);
+    const b = tpl('backend.yaml');
+    expect(b.split('include "digby.meetingsEnv"').length - 1).toBe(2);
+    expect(b.slice(b.indexOf('---- relay ----'), b.indexOf('---- worker ----'))).not.toContain('meetingsEnv');
+  });
+
+  maybe('C21b/C22b Teams and meetings env render only when set, on backend and worker; retention 0 is kept, a non-number fails', () => {
+    const def = render();
+    expect(def).not.toMatch(/TEAMS_BOT_|MEETINGS_/);
+
+    const on = render({
+      teams: { bot: { appId: '00000000-1111-4222-8333-444444444444', tenantId: 'contoso.example', appSecretRef: { name: 'teams-bot' } } },
+      meetings: { disabled: true, audioFallbackEnabled: true, transcriptRetentionDays: 0 },
+    });
+    for (const name of ['-backend', '-worker']) {
+      const d = findDoc(on, 'Deployment', name)!;
+      expect(d).toMatch(/name:\s*TEAMS_BOT_APP_ID\s*\n\s*value:\s*"00000000-1111-4222-8333-444444444444"/);
+      expect(d).toMatch(/name:\s*TEAMS_BOT_APP_SECRET\s*\n\s*valueFrom:\s*\n\s*secretKeyRef:\s*\n\s*name:\s*teams-bot\s*\n\s*key:\s*teams-bot-app-secret\s*\n/);
+      expect(d).toMatch(/name:\s*TEAMS_BOT_TENANT_ID\s*\n\s*value:\s*"contoso\.example"/);
+      expect(d).toMatch(/name:\s*MEETINGS_DISABLED\s*\n\s*value:\s*"1"/);
+      expect(d).toMatch(/name:\s*MEETINGS_AUDIO_FALLBACK_ENABLED\s*\n\s*value:\s*"1"/);
+      expect(d).toMatch(/name:\s*MEETINGS_TRANSCRIPT_RETENTION_DAYS\s*\n\s*value:\s*"0"/);
+    }
+    expect(findDoc(on, 'Deployment', '-relay')!).not.toMatch(/TEAMS_BOT_|MEETINGS_/);
+
+    const some = render({ teams: { bot: { appId: 'abc' } }, meetings: { transcriptRetentionDays: 30 } });
+    const be = findDoc(some, 'Deployment', '-backend')!;
+    expect(be).toMatch(/name:\s*MEETINGS_TRANSCRIPT_RETENTION_DAYS\s*\n\s*value:\s*"30"/);
+    expect(be).not.toMatch(/TEAMS_BOT_APP_SECRET|TEAMS_BOT_TENANT_ID|MEETINGS_DISABLED|MEETINGS_AUDIO_FALLBACK_ENABLED/);
+
+    expect(renderError({ meetings: { transcriptRetentionDays: 'forever' } })).toContain('meetings.transcriptRetentionDays must be a whole number');
   });
 
   it('C17 observability values map to exactly the SEC-6 env names', () => {
