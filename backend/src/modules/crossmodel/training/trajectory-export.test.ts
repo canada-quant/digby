@@ -29,7 +29,7 @@ import { validateTrajectoryLine, type TrajectoryLine } from './trajectory-schema
 import { generateTrajectories, matchesFilters, newStats, pruneRolling, runTrainingCaptureOnce, writeTrajectories, type ExportFilters } from './trajectory-export';
 import { normalizeTrainingConfig, resolveConsent, defaultIncluded, TRAINING_STORE_NS, TRAINING_CONFIG_KEY } from './trajectory-settings';
 import { scenario, WINDOW, SECOND, KID, GHOST_CHAT } from './__fixtures__/scenario.testkit';
-import { OWNER } from './__fixtures__/runs';
+import { OWNER, at } from './__fixtures__/runs';
 
 const secret = () => `ghp_${crypto.randomBytes(24).toString('hex').slice(0, 36)}`;
 const ON = normalizeTrainingConfig({ enabled: true });
@@ -100,6 +100,36 @@ describe('the privacy gate in the loader', () => {
     const multi = await exportAll(scenario({ secret: secret() }), normalizeTrainingConfig({ enabled: true, userDefault: 'include' }));
     expect(multi.lines.map((l) => l.id).sort()).toEqual(['chat:msg-chat-1', 'chat:msg-chat-2', 'coding:run-coding-1']);
     expect(multi.stats.excluded).toMatchObject({ opted_out: 1, kid: 1, deleted: 1 });
+  });
+
+  it('the per-turn ghost stamp: turns written in ghost mode stay out after the chat leaves it, and so does a run whose history carries them', async () => {
+    const LEFT = 'llllllll-0000-4000-8000-000000000001';
+    const s = scenario({ secret: secret(), choices: { [OWNER]: 'in' } });
+    // A chat that WAS ghost and is normal now: no hygiene marker (the loop_metrics row was never written, or is gone).
+    s.db.chats.push({ id: LEFT, userId: OWNER, ghostMode: false, isSupervisor: false, isProjectSupervisor: false, systemPrompt: null, project: null, codingState: null });
+    const row = (id: string, role: 'user' | 'assistant', sec: number, content: string, ghost: boolean) => ({
+      id, chatId: LEFT, role, content, createdAt: new Date(at(sec)), updatedAt: role === 'assistant' ? new Date(at(sec + 5)) : null,
+      metadata: role === 'assistant'
+        ? { engine: 'agent', models: { digby: { modelUsed: 'deepseek-flash' } }, ...(ghost ? { ghost: true } : {}) }
+        : { authorId: OWNER, ...(ghost ? { ghost: true } : {}) },
+      parts: role === 'assistant' ? [{ type: 'text', text: content }] : null,
+    });
+    s.db.messages.push(
+      row('lg-u1', 'user', 7000, 'a question asked in ghost mode', true), row('lg-a1', 'assistant', 7001, 'a ghost-era answer', true),
+      row('lg-u2', 'user', 7100, 'asked after ghost mode was turned off', false), row('lg-a2', 'assistant', 7101, 'a normal answer', false),
+    );
+    const { lines, stats } = await exportAll(s);
+    // The ghost-era turn is out, and so is the next one: its history carries the ghost-era turn.
+    expect(lines.map((l) => l.id)).not.toContain('chat:lg-a1');
+    expect(lines.map((l) => l.id)).not.toContain('chat:lg-a2');
+    expect(JSON.stringify(lines)).not.toContain('ghost-era');
+    expect(stats.excluded.ghost).toBe(4); // the ghost chat, the marker chat + these two
+    // With no history carried, the turn written after ghost mode is exported; the stamped one never is.
+    const noHistory = await exportAll(s, normalizeTrainingConfig({ enabled: true, historyTurns: 0 }));
+    expect(noHistory.lines.map((l) => l.id)).toContain('chat:lg-a2');
+    expect(noHistory.lines.map((l) => l.id)).not.toContain('chat:lg-a1');
+    expect(JSON.stringify(noHistory.lines)).not.toContain('a question asked in ghost mode');
+    expect(JSON.stringify(noHistory.lines)).not.toContain('ghost-era');
   });
 
   it('a second person opting in does not pull in the owner', async () => {

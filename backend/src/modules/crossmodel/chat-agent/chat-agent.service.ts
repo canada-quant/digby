@@ -36,7 +36,7 @@ import { toolLaneHintFromPlan } from '../coding/tool-diet';
 import { githubFileReadToolDisabled } from '../coding/integration-tool-schema';
 import { microsoftGraphToolsEnabled } from '../coding/integration-tool-schema'; // AGT-3: the Microsoft 365 line in userAppsBlock
 import { dispatchOnlyTurnTools } from './dispatch-turn';
-import { bindTelemetryRunSession, bindTracePrivacy, chatRunTelemetryIdDisabled, currentTelemetryRunId, runWithTelemetryRun } from '../../../utils/run-telemetry-context';
+import { bindTelemetryRunSession, bindTracePrivacy, chatRunTelemetryIdDisabled, currentTelemetryRunId, currentTraceScope, runWithTelemetryRun } from '../../../utils/run-telemetry-context';
 import { traceRun } from '../../../utils/telemetry/telemetry';
 import { unbackedDispatchClaimIds, inventedReceiptIds, unbackedClaimNotice, unbackedFreshnessClaim, unbackedFreshnessNotice, unbackedFreshnessRetryDisabled, unbackedActionClaims, unbackedActionNotice, unbackedActionRetryDisabled, filterHonestReferences, residualUnbackedClaims, rewriteUnbackedClaims, unbackedClaimRewriteDisabled, noActionToolNote, noActionToolNoteDisabled, stripNoActionToolNote, actedSinceTurn, NO_ACTION_TOOL_NOTE, unbackedMachineWakeDisabled, toolNounCitedIds, inventedToolNounIds, unbackedCredentialClaims, citedOwnReceiptIds, citedChatLinkIds, groundFollowThroughCitations, followThroughIdGroundingDisabled, inventedReceiptSpans, receiptTripleGroundingDisabled, receiptTripleEnforceDisabled, receiptToolMismatches, tripleAggregateLogLevel, artifactAttributionMismatches } from './unbacked-claim';
 // BRIEFING-UNVERIFIED-FILTER (supervisor SOTA round 3, 2026-10-20): the action-class footnote + owner-briefing
@@ -126,7 +126,7 @@ import { createTurnUsageLedger } from './turn-spend';
 import type { UsageAccumulator } from '../coding/cost';
 // WI-O #4c (2026-09-25): a plain chat's stored lead-model pick (crossmodel_chats.leadModel).
 import { chatLeadOverrideForRun, chatLeadRunRefusal } from './chat-lead-model';
-import { ghostModeDisabled, ghostSingleModelPlan } from './ghost-runtime';
+import { ghostModeDisabled, ghostSingleModelPlan, ghostTurnStamp, recentGhostTurns } from './ghost-runtime';
 // CHAT-10: the pure leaf marking ghost chats whose code-interpreter sandbox ends with the turn.
 import { takeGhostPythonTurn } from '../code-interpreter-turns';
 import { resolveGhostEndpointForRun, type ResolvedGhostEndpoint } from '../model-endpoints/ghost-endpoint.service';
@@ -2764,7 +2764,13 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   const ghostRun = (supervisorRow ? supervisorRow.ghostMode === true : args.ghost === true) && !ghostModeDisabled();
   // Roadmap SEC-6: a ghost chat exports nothing beyond anonymous aggregate metrics. Bound on the stored flag even
   // under the ghost kill switch (the user still chose a private chat); a no-op while telemetry export is off.
-  if (ghostRun || supervisorRow?.ghostMode === true) bindTracePrivacy({ ghost: true });
+  // ENG-17 follow-up: the same flag stamps metadata.ghost on every row this run persists (ghost-runtime ghostTurnStamp).
+  const ghostStamp = ghostRun || supervisorRow?.ghostMode === true;
+  if (ghostStamp) bindTracePrivacy({ ghost: true });
+  // …and a chat that LEFT ghost mode still has ghost-era turns in the recent transcript its prompt is built from:
+  // no content export for it either. Only while a trace scope is live (export on); two bounded reads; a failed read counts as ghost.
+  else if (chatId && currentTraceScope() && !supervisorRow?.isSupervisor && !supervisorRow?.isProjectSupervisor
+    && await recentGhostTurns(prisma, chatId).catch(() => true)) bindTracePrivacy({ ghost: true });
   // Resolve the designation ONCE per run, up front: a resolvable spec routes
   // every leg below; anything else keeps the normal lineup and says so
   // honestly (never a throw — ghost must not brick the chat).
@@ -3295,6 +3301,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       : false;
     const userMetadata = {
       ...(originMetadata ?? {}),
+      ...ghostTurnStamp(ghostStamp),
       ...(args.attachmentMeta?.length ? { attachments: args.attachmentMeta } : {}),
       ...(authorId ? { authorId } : {}),
       // Owner-armed schedule firing (ticket 6ef770a1): the row's
@@ -8355,6 +8362,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     && ownerAskReplyText.trim().length > 0 && !isHarnessErrorNote(finalText) && !WAKE_NOOP_NOTE_RE.test(ownerAskReplyText);
 
   const metadata = {
+    ...ghostTurnStamp(ghostStamp), // ENG-17 follow-up: a turn written in ghost mode stays identifiable after the chat leaves it
     // ticket 0c647003: the owner-turn forged-chrome strip's stamp (present only when something was stripped)
     ...(forgedChromeStrip ? { forgedChrome: { v: 1, ...forgedChromeStrip, ownerTurn: true } } : {}),
     // webSearch here means "web tools were AVAILABLE to the run" (always true

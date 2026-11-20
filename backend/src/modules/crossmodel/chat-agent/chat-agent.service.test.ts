@@ -8374,6 +8374,71 @@ describe('ghost mode routing + privacy (owner 2026-10-22)', () => {
     expect(workerMock).not.toHaveBeenCalled();
   });
 
+  describe('ENG-17 follow-up — the per-turn ghost stamp (metadata.ghost) on persisted rows', () => {
+    const rowsFor = (chatId: string) => (mockPrisma.crossModelMessage.create as jest.Mock).mock.calls
+      .map((c) => c[0]?.data).filter((d) => d?.chatId === chatId);
+    const runIn = async (chatId: string, ghostMode: boolean) => {
+      mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'New Chat', isSupervisor: false, isProjectSupervisor: false, userId: 'u1', leadModel: null, projectId: null, ghostMode }));
+      const key = await startDetachedChatRun({ ...BASE, userId: 'u1', chatId, sessionId: null });
+      await waitFor(() => !isRunActive(key!));
+      await new Promise(r => setTimeout(r, 50));
+      return rowsFor(chatId);
+    };
+
+    it('a ghost chat stamps BOTH the user row and the answer row it persists', async () => {
+      setGhostDesignationForTests('homelab:abliterated-llama-70b');
+      const rows = await runIn('chat-ghost-stamp', true);
+      const user = rows.find((d) => d.role === 'user');
+      const answer = rows.find((d) => d.role === 'assistant');
+      expect(user?.metadata?.ghost).toBe(true);
+      expect(user?.metadata?.authorId).toBe('u1'); // the stamp rides beside the existing fields
+      expect(answer?.metadata?.ghost).toBe(true);
+      expect(answer?.metadata?.engine).toBe('agent');
+    });
+
+    it('…even under the kill switch (the person still chose a private chat), and with no designation', async () => {
+      process.env.CHAT_GHOST_MODE_DISABLED = '1';
+      setGhostDesignationForTests(null);
+      const rows = await runIn('chat-ghost-stamp-off', true);
+      expect(rows.filter((d) => d.role === 'user' || d.role === 'assistant').every((d) => d.metadata?.ghost === true)).toBe(true);
+      expect(rows.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('a normal chat writes NO stamp (rows exactly as before)', async () => {
+      setGhostDesignationForTests('homelab:abliterated-llama-70b');
+      const rows = await runIn('chat-plain-stamp', false);
+      expect(rows.length).toBeGreaterThanOrEqual(2);
+      for (const d of rows) expect(d.metadata && 'ghost' in d.metadata).toBeFalsy();
+    });
+
+    it('SEC-6: while a trace is live, a normal run in a chat whose recent transcript holds ghost-era turns is marked ghost (no content export); a clean chat is not', async () => {
+      const { runWithTraceScope } = jest.requireActual('../../../utils/run-telemetry-context');
+      const msg = mockPrisma.crossModelMessage as any;
+      const prevCount = msg.count;
+      let stamped = 1;
+      msg.findMany = jest.fn(async () => [{ id: 'm1' }, { id: 'm2' }]);
+      msg.count = jest.fn(async (a: any) => (a?.where?.metadata?.path?.[0] === 'ghost' ? stamped : prevCount(a)));
+      try {
+        const traced = async (chatId: string) => {
+          const scope: any = { traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), sampled: true };
+          await runWithTraceScope(scope, () => runIn(chatId, false));
+          return scope.ghost === true;
+        };
+        expect(await traced('chat-left-ghost')).toBe(true);
+        expect(msg.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { chatId: 'chat-left-ghost' }, take: 80, select: { id: true } }));
+        stamped = 0;
+        expect(await traced('chat-never-ghost')).toBe(false);
+        // No trace scope (telemetry export off — the default): not even the read.
+        msg.findMany.mockClear();
+        await runIn('chat-no-trace', false);
+        expect(msg.findMany).not.toHaveBeenCalledWith(expect.objectContaining({ take: 80, select: { id: true } }));
+      } finally {
+        delete msg.findMany;
+        msg.count = prevCount;
+      }
+    });
+  });
+
   it('a NON-ghost chat is untouched: the normal seats resolve (kimi-k3 lead) and the checker still runs', async () => {
     setGhostDesignationForTests('homelab:abliterated-llama-70b');
     mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'New Chat', isSupervisor: false, isProjectSupervisor: false, userId: 'u1', leadModel: null, projectId: null, ghostMode: false }));
