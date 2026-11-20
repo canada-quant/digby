@@ -43,7 +43,14 @@ export function isForbiddenAttributeKey(key: string): boolean {
   return FORBIDDEN_KEY_SEGMENT.test(last) || FORBIDDEN_KEY_ANYWHERE.test(key);
 }
 
-const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+/**
+ * An e-mail address. The local part and domain are BOUNDED (RFC 5321: 64 / 253)
+ * so a match attempt scans a fixed width: the unbounded `[…]+@` form restarted
+ * at every character of a long run with no '@' and went quadratic (a 20 KB
+ * whitespace-free tool result took ~1.8 s; ENG-17's export timed out in CI). An
+ * over-long local part is still masked — the match starts 64 chars before '@'.
+ */
+const EMAIL_RE = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}/g;
 const AUTH_SCHEME_RE = /\b(Bearer|Basic|Token|ApiKey|Digest)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 const AUTH_HEADER_RE = /\b(authorization|proxy-authorization|x-api-key|api-key|cookie|set-cookie)\s*[:=]\s*[^\s,;]+(\s+[^\s,;]+)?/gi;
 /** A JSON Web Token (an access token in a log line or an error body). */

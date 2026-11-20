@@ -43,6 +43,29 @@ describe('scrubText', () => {
   });
 });
 
+describe('scrubText e-mail masking stays linear (ENG-17 CI timeout)', () => {
+  it('masks ordinary addresses exactly as before', () => {
+    expect(scrubText('mail jane.doe+x@example.co.uk, first.last@sub.domain.example.org now'))
+      .toBe(`mail ${EMAIL_MASK}, ${EMAIL_MASK} now`);
+    expect(scrubText('user@localhost has no TLD')).toBe('user@localhost has no TLD');
+  });
+
+  it('still masks an address whose local part is longer than RFC 5321 allows (64)', () => {
+    const out = scrubText(`x ${'q'.repeat(100)}@ex.com y`);
+    expect(out).toContain(EMAIL_MASK);
+    expect(out).not.toContain('@ex.com');
+  });
+
+  it('does not go quadratic on long runs with no @ (was ~200 ms per 20 KB, unbounded)', () => {
+    for (const big of ['a'.repeat(200_000), 'a.'.repeat(100_000), `${'b'.repeat(150_000)}@`]) {
+      const t0 = Date.now();
+      scrubText(big);
+      // The old pattern needed seconds here; the bounded one is linear. Generous for a loaded CI box.
+      expect(Date.now() - t0).toBeLessThan(1500);
+    }
+  });
+});
+
 describe('scrubAttributes', () => {
   it('drops credential / person / content keys, keeps the semantic-convention names', () => {
     expect(isForbiddenAttributeKey('http.request.header.authorization')).toBe(true);
