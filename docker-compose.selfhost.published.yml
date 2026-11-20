@@ -464,6 +464,14 @@ services:
       # Instance plugins (docs/PLUGINS.md): unset = off. Set /app/plugins to read
       # ./plugins (mounted read-only below); each plugin is enabled in Admin → Settings → Plugins.
       - DIGBY_PLUGINS_DIR=${DIGBY_PLUGINS_DIR:-}
+      # Skill registry (docs/SELF_HOST.md "Skill registry"): all optional. The ed25519
+      # SIGNING key (inline PEM, or a path to a mounted secret) enables publishing; the
+      # TRUSTED public keys (inline, or a file) let you import signed bundles from
+      # another Digby. No key = publishing off; no trusted key = imports refused.
+      - DIGBY_SKILL_REGISTRY_SIGNING_KEY=${DIGBY_SKILL_REGISTRY_SIGNING_KEY:-}
+      - DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE=${DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE:-}
+      - DIGBY_SKILL_REGISTRY_TRUSTED_KEYS=${DIGBY_SKILL_REGISTRY_TRUSTED_KEYS:-}
+      - DIGBY_SKILL_REGISTRY_TRUSTED_KEYS_FILE=${DIGBY_SKILL_REGISTRY_TRUSTED_KEYS_FILE:-}
       # First admin: the account registered (or next signed in) with this email
       # becomes ADMIN on THIS instance — no psql needed (Account → Admin → Setup).
       # Promotion is FAIL-CLOSED by default: with the email unset, nobody is
@@ -827,6 +835,14 @@ services:
       # Instance plugins (docs/PLUGINS.md): unset = off. Set /app/plugins to read
       # ./plugins (mounted read-only below); each plugin is enabled in Admin → Settings → Plugins.
       - DIGBY_PLUGINS_DIR=${DIGBY_PLUGINS_DIR:-}
+      # Skill registry (docs/SELF_HOST.md "Skill registry"): all optional. The ed25519
+      # SIGNING key (inline PEM, or a path to a mounted secret) enables publishing; the
+      # TRUSTED public keys (inline, or a file) let you import signed bundles from
+      # another Digby. No key = publishing off; no trusted key = imports refused.
+      - DIGBY_SKILL_REGISTRY_SIGNING_KEY=${DIGBY_SKILL_REGISTRY_SIGNING_KEY:-}
+      - DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE=${DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE:-}
+      - DIGBY_SKILL_REGISTRY_TRUSTED_KEYS=${DIGBY_SKILL_REGISTRY_TRUSTED_KEYS:-}
+      - DIGBY_SKILL_REGISTRY_TRUSTED_KEYS_FILE=${DIGBY_SKILL_REGISTRY_TRUSTED_KEYS_FILE:-}
       # First admin: the account registered (or next signed in) with this email
       # becomes ADMIN on THIS instance — no psql needed (Account → Admin → Setup).
       # Promotion is FAIL-CLOSED by default: with the email unset, nobody is

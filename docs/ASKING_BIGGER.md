@@ -147,6 +147,51 @@ instructions only when a task matches, so having many skills costs little.
 You can keep up to 50 skills, each up to 64 KB. Skills are private to your
 account. Digby Kids accounts do not have skills.
 
+### Skills Digby suggests
+
+Digby can draft a skill from its own work, in two cases only: when you ask it
+to ("save this as a skill"), or right after it finishes a task that took
+several steps and that you are likely to want done the same way again.
+
+- **A suggestion does nothing until you accept it.** It waits in **Account →
+  Skills → Suggested**, with a link to the chat it came from, Digby's reason,
+  and its scan result. Edit the name, description or instructions, then
+  **Accept** (it becomes one of your skills) or **Reject**.
+- A named agent can suggest skills too; its suggestions are labelled with the
+  agent's name.
+- Digby never suggests skills from a scheduled or automatic run, a ghost chat
+  or a Digby Kids account, and at most two per conversation turn.
+
+### The skill registry
+
+Your Digby's admins can publish skills for everyone in **Account → Skills →
+Registry**. **Install** one to add it to your skills, pinned to the version you
+installed; when a newer version is published you see **Update to …**, and
+nothing changes until you update.
+
+Every registry version is signed. Digby checks the signature when you install
+a skill and every time it loads one, so a version that was changed after it was
+signed, signed by a key your Digby does not trust, or revoked by an admin is
+shown as refused and is not used.
+
+### Scanning
+
+Every skill is scanned when it is saved, published, imported or suggested:
+
+- **Credentials** — API keys, tokens, private keys, passwords in links and
+  cloud credentials. These block the save: a skill is text that is shared and
+  read into prompts, so put a placeholder in instead.
+- **Risky instructions** — sending your memory, files or conversation to an
+  outside address, turning off approvals or safety checks, running downloaded
+  code (`curl … | sh`), hidden or encoded content, and prompt-injection
+  phrases. These are warnings: the skill saves, and the warnings are listed on
+  it.
+- **Invisible characters** — text-direction controls and hidden tag characters
+  block; zero-width characters warn.
+
+Repository skills are scanned when Digby loads them, and any warning is passed
+to Digby with the skill rather than blocking it.
+
 ---
 
 *The framing on this page is adapted from "How to be more ambitious: A tutorial

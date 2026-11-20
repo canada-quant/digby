@@ -17,7 +17,8 @@ import { join } from 'path';
 const api = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), create: vi.fn(), importSkillMd: vi.fn(), update: vi.fn(), remove: vi.fn() }));
 vi.mock('@/lib/api/skills', async (orig) => {
   const real = await orig<typeof import('@/lib/api/skills')>();
-  return { ...real, skillsApi: api };
+  // ENG-20: the Suggested badge reads the suggestion list at mount — an empty one here.
+  return { ...real, skillsApi: api, skillSuggestionsApi: { ...real.skillSuggestionsApi, list: async () => ({ pending: [], recent: [], limit: 20 }) } };
 });
 const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), message: vi.fn() }));
 vi.mock('sonner', () => ({ toast: mockToast }));

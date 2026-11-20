@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T06:01:34.518Z",
+  "generatedAt": "2026-11-20T06:12:40.577Z",
   "docs": [
     {
       "slug": "self-host",
@@ -203,6 +203,11 @@
           "depth": 2,
           "text": "Plugins (optional)",
           "id": "plugins-optional"
+        },
+        {
+          "depth": 2,
+          "text": "Skill registry (optional)",
+          "id": "skill-registry-optional"
         },
         {
           "depth": 2,
@@ -986,6 +991,11 @@
         },
         {
           "depth": 3,
+          "text": "Skill registry and suggested skills",
+          "id": "skill-registry-and-suggested-skills"
+        },
+        {
+          "depth": 3,
           "text": "Assistants",
           "id": "assistants"
         },
@@ -1678,6 +1688,21 @@
           "depth": 2,
           "text": "Skills",
           "id": "skills"
+        },
+        {
+          "depth": 3,
+          "text": "Skills Digby suggests",
+          "id": "skills-digby-suggests"
+        },
+        {
+          "depth": 3,
+          "text": "The skill registry",
+          "id": "the-skill-registry"
+        },
+        {
+          "depth": 3,
+          "text": "Scanning",
+          "id": "scanning"
         }
       ]
     },

@@ -26,6 +26,7 @@ import { CloudLinkSection } from './CloudLinkSection';
 import { SupervisorsSection } from './SupervisorsSection';
 import { CodingRolesSection } from './CodingRolesSection';
 import { PluginsSection } from './PluginsSection';
+import { SkillRegistrySection } from './SkillRegistrySection';
 import { WorkspacesSection } from './WorkspacesSection';
 import { WebSearchSection } from './WebSearchSection';
 import { SetupSection } from './SetupSection';
@@ -1116,6 +1117,9 @@ export function AdminTab() {
 
           {/* Plugins — the instance plugins in the server's plugin directory: hooks + tools, enable / disable (ENG-9) */}
           <PluginsSection />
+
+          {/* Skill registry — publish signed skills, import signed bundles (no network), the trusted keys, scan findings with override, revoke (ENG-20) */}
+          <SkillRegistrySection />
 
           {/* Workspaces — where coding runs execute: Docker / SSH / Kubernetes / remote runner targets, network-off, sandbox runtime (ENG-11, SEC-9) */}
           <WorkspacesSection />

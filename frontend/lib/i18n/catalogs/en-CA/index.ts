@@ -18,6 +18,7 @@ import agents from './agents';
 import notes from './notes';
 import connectors from './connectors';
 import teamAgents from './teamAgents';
+import skills from './skills';
 
 export const enCA = {
   common,
@@ -34,6 +35,7 @@ export const enCA = {
   notes,
   connectors,
   teamAgents,
+  skills,
 };
 
 export type Catalog = typeof enCA;
