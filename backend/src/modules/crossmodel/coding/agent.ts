@@ -2363,7 +2363,20 @@ async function agentLoopBody(
   if (!opts.role && !input.sessionId.startsWith('anon-') && input.userId && assistantGroupKept(input, 'skills')) {
     try {
       const { loadRunSkills } = await import('../skills/run-skills');
-      runSkills = await loadRunSkills({ userId: input.userId, worktree: profile.workspaceTools ? input.worktree : null });
+      runSkills = await loadRunSkills({
+        userId: input.userId,
+        worktree: profile.workspaceTools ? input.worktree : null,
+        // ENG-20: propose_skill only on an ATTENDED run — a live user turn, no
+        // machine trigger / owner dispatch / unattended worker, not a shared-chat
+        // participant (ghost chats and Digby Kids are refused inside loadRunSkills).
+        proposal: input.userTurnAt && input.machineTriggered !== true && input.ownerDispatch !== true && input.workerUnattended !== true && !input.sharedToolPolicy
+          ? {
+            sessionId: input.sessionId,
+            userTurnText: typeof input.userTurnText === 'string' ? input.userTurnText : input.userMessage,
+            toolCallNames: () => messages.flatMap((m: any) => (m?.role === 'assistant' && Array.isArray(m.tool_calls) ? m.tool_calls.map((tc: any) => String(tc?.function?.name ?? '')) : [])),
+          }
+          : null,
+      });
     } catch (err: any) {
       logger.warn(`coding agent: skills unavailable this run (non-fatal): ${err?.message || err}`);
       runSkills = null;
@@ -2374,7 +2387,7 @@ async function agentLoopBody(
       if (fresh.length) tools = [...tools, ...fresh];
       if (messages[0]?.role === 'system' && typeof messages[0].content === 'string') messages[0].content += runSkills.index;
       for (const line of runSkills.statusLines) emit('progress', { message: line, stage: 'skills' });
-      logger.info(`coding agent: ${runSkills.count} skill(s) in the index (${runSkills.repoCount} repository, ${runSkills.userCount} user${runSkills.shadowed.length ? `, ${runSkills.shadowed.length} user skill(s) hidden by a repository skill` : ''})`);
+      logger.info(`coding agent: ${runSkills.count} skill(s) in the index (${runSkills.repoCount} repository, ${runSkills.userCount} user, ${runSkills.registryCount} registry${runSkills.shadowed.length ? `, ${runSkills.shadowed.length} skill(s) hidden by a repository skill` : ''}${runSkills.proposalsOffered ? '; propose_skill offered' : ''})`);
     }
   }
   // ── INSTANCE PLUGINS (ENG-9, plugins/run-plugins.ts): what the instance

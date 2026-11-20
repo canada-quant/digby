@@ -177,6 +177,19 @@ jest.mock('./skills/user-skills.controller', () => {
   const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
   return { __esModule: true, listSkills: ok, createSkill: ok, importSkill: ok, getSkill: ok, updateSkill: ok, deleteSkill: ok };
 });
+// Skill registry + suggestions + registry admin (ENG-20): the real router, zod
+// schemas and rejectChild run; the USER handlers answer 200 (the services are
+// covered by skills/skill-registry.*.test.ts); the ADMIN handlers are the real
+// ones, whose admin check answers 403 before anything is read.
+jest.mock('./skills/skill-registry.controller', () => {
+  const actual = jest.requireActual('./skills/skill-registry.controller');
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return {
+    __esModule: true, ...actual,
+    listRegistry: ok, getRegistrySkill: ok, installSkill: ok, updateInstall: ok, uninstallSkill: ok,
+    listSkillSuggestions: ok, getSkillSuggestion: ok, updateSkillSuggestion: ok, acceptSkillSuggestion: ok, rejectSkillSuggestion: ok, deleteSkillSuggestion: ok,
+  };
+});
 // Approval rules (SUP-1): same shape — the real router, zod schemas and
 // rejectChild run; the handlers answer 200 (the service is covered by
 // action-rules/action-rules.routes.test.ts).
@@ -328,6 +341,7 @@ import workspaceTargetRoutes from './coding/workspace/workspace-targets.routes';
 import { webhookAuthedRoutes } from './webhook.routes';
 import promptTemplateRoutes from './prompts/prompt-templates.routes';
 import userSkillRoutes from './skills/user-skills.routes';
+import skillRegistryRoutes from './skills/skill-registry.routes';
 import actionRuleRoutes from './action-rules/action-rules.routes';
 import assistantRoutes from './assistants/assistants.routes';
 import namedAgentRoutes from './named-agents/named-agents.routes';
@@ -366,6 +380,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel', generatedFilesRoutes); // list/delete + Bearer download — post-guard
   app.use('/api/crossmodel', promptTemplateRoutes); // CHAT-9 saved prompts — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', userSkillRoutes); // ENG-6 user skills — post-guard, per-route rejectChild (mirrors app.ts)
+  app.use('/api/crossmodel', skillRegistryRoutes); // ENG-20 skill registry / suggestions / registry admin — post-guard, per-route rejectChild, admin-gated per handler (mirrors app.ts)
   app.use('/api/crossmodel', actionRuleRoutes); // SUP-1 approval rules — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', namedAgentRoutes); // SUP-2 named agents — post-guard, owner-only, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', meetingRoutes); // SUP-4 meetings — post-guard, owner-only, per-route rejectChild (mirrors app.ts)
@@ -1316,6 +1331,7 @@ describe('app.ts ordering contract — static tripwire', () => {
       "mountApi(app, '', visitorAdminRoutes)",
       "mountApi(app, '', promptTemplateRoutes)",
       "mountApi(app, '', userSkillRoutes)",
+      "mountApi(app, '', skillRegistryRoutes)",
       "mountApi(app, '', namedAgentRoutes)",
     ]) {
       expect(mountIndex(authed)).toBeGreaterThan(guard);
@@ -1430,6 +1446,61 @@ describe('workspace targets (ENG-11 / SEC-9) — posture', () => {
       expect(res.status).toBe(403);
       expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
     }
+  });
+
+  it('an authed NON-admin reaches the admin handlers, which 403 — never a router hole', async () => {
+    for (const [method, path, body] of ADMIN_ROUTES) {
+      const res = await send(method, path, body, 'good-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: 'Forbidden: admin access required' });
+    }
+  });
+});
+
+describe('skill registry, suggestions and registry admin (ENG-20) — posture', () => {
+  const ID = '123e4567-e89b-12d3-a456-426614174009';
+  const USER_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/skill-registry'],
+    ['GET', `/api/crossmodel/skill-registry/${ID}`],
+    ['POST', `/api/crossmodel/skill-registry/${ID}/install`, {}],
+    ['PATCH', `/api/crossmodel/skill-registry/${ID}/install`, {}],
+    ['DELETE', `/api/crossmodel/skill-registry/${ID}/install`],
+    ['GET', '/api/crossmodel/skill-suggestions'],
+    ['GET', `/api/crossmodel/skill-suggestions/${ID}`],
+    ['PATCH', `/api/crossmodel/skill-suggestions/${ID}`, { description: 'Better.' }],
+    ['POST', `/api/crossmodel/skill-suggestions/${ID}/accept`, {}],
+    ['POST', `/api/crossmodel/skill-suggestions/${ID}/reject`],
+    ['DELETE', `/api/crossmodel/skill-suggestions/${ID}`],
+  ];
+  const ADMIN_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/admin/skill-registry'],
+    ['POST', '/api/crossmodel/admin/skill-registry/scan', { name: 'a', description: 'd', body: 'b' }],
+    ['POST', '/api/crossmodel/admin/skill-registry/publish', { name: 'a', description: 'd', body: 'b' }],
+    ['POST', '/api/crossmodel/admin/skill-registry/import', { bundle: '{}' }],
+    ['GET', '/api/crossmodel/admin/skill-registry/export'],
+    ['GET', `/api/crossmodel/admin/skill-registry/versions/${ID}`],
+    ['POST', `/api/crossmodel/admin/skill-registry/versions/${ID}/revoke`, { reason: 'Outdated' }],
+  ];
+  const send = (method: string, path: string, body: unknown, token?: string) => fetch(`${base}${path}`, {
+    method,
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  it('401s every route without a token (behind the single guard)', async () => {
+    for (const [method, path, body] of [...USER_ROUTES, ...ADMIN_ROUTES]) expect([path, (await send(method, path, body)).status]).toEqual([path, 401]);
+  });
+
+  it('403s a child token on every route (rejectChild)', async () => {
+    for (const [method, path, body] of [...USER_ROUTES, ...ADMIN_ROUTES]) {
+      const res = await send(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('an adult reaches every user handler', async () => {
+    for (const [method, path, body] of USER_ROUTES) expect([path, (await send(method, path, body, 'good-token')).status]).toEqual([path, 200]);
   });
 
   it('an authed NON-admin reaches the admin handlers, which 403 — never a router hole', async () => {

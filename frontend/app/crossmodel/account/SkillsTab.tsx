@@ -14,23 +14,36 @@
  * Instructions are shown as React text — never rendered as HTML. Child
  * accounts never reach this tab (the account page bounces them, and the API
  * refuses them). Same shape as the Prompts tab (CHAT-9).
+ *
+ * ENG-20: three sections — My skills (each with its scan badge; a save the
+ * scan blocks shows the findings in the form, warnings save and are shown),
+ * Suggested (skills Digby proposed, skills/SkillSuggestions.tsx) and Registry
+ * (the signed instance registry, skills/SkillRegistryBrowser.tsx). Deep link:
+ * ?tab=skills&section=suggested|registry. New copy goes through useT('skills').
  */
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { FileUp, Loader2, Pencil, Plus, Puzzle, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { LoadErrorState } from '@/components/ui/load-error-state';
+import { useT } from '@/lib/i18n/client';
 import {
   SKILL_LIMITS,
   SKILL_NAME_RE,
+  scanErrorOf,
   skillApiErrorMessage,
+  skillSuggestionsApi,
   skillsApi,
   utf8Bytes,
+  type ScanSummary,
   type UserSkill,
   type UserSkillInput,
   type UserSkillSummary,
 } from '@/lib/api/skills';
+import { ScanBadge, ScanFindings } from './skills/SkillScan';
+import { SkillSuggestions } from './skills/SkillSuggestions';
+import { SkillRegistryBrowser } from './skills/SkillRegistryBrowser';
 
 const INPUT =
   'w-full rounded-md border border-border bg-transparent px-2.5 py-1.5 text-sm outline-none focus:border-brand-ring ' +
@@ -70,6 +83,8 @@ export interface SkillFormProps {
 /** The add / edit form. Errors sit under their field and are announced. */
 export function SkillForm({ initial, takenNames, onSave, onCancel }: SkillFormProps) {
   const ids = useId();
+  const t = useT('skills');
+  const [blockedScan, setBlockedScan] = useState<ScanSummary | null>(null);
   const [name, setName] = useState(initial?.name ?? '');
   const [description, setDescription] = useState(initial?.description ?? '');
   const [body, setBody] = useState(initial?.body ?? '');
@@ -93,11 +108,14 @@ export function SkillForm({ initial, takenNames, onSave, onCancel }: SkillFormPr
     if (errs.description) { descriptionRef.current?.focus(); return; }
     if (errs.body) { bodyRef.current?.focus(); return; }
     setSaving(true);
+    setBlockedScan(null);
     try {
       await onSave(draft);
     } catch (err) {
+      const blocked = scanErrorOf(err);
       const message = skillApiErrorMessage(err, 'Could not save the skill. Try again.');
-      if (httpStatus(err) === 409) { setErrors({ name: message }); nameRef.current?.focus(); }
+      if (blocked) { setBlockedScan(blocked.scan); setFormError(blocked.message); }
+      else if (httpStatus(err) === 409) { setErrors({ name: message }); nameRef.current?.focus(); }
       else setFormError(message);
     } finally {
       setSaving(false);
@@ -176,6 +194,8 @@ export function SkillForm({ initial, takenNames, onSave, onCancel }: SkillFormPr
       </div>
 
       {formError && <p role="alert" className="text-[12px] text-destructive">{formError}</p>}
+      <ScanFindings scan={blockedScan} title={t('scanBlockedTitle')} />
+      {!blockedScan && initial?.scan && initial.scan.verdict !== 'clean' && <ScanFindings scan={initial.scan as ScanSummary} />}
 
       <div className="flex items-center gap-2">
         <button type="submit" disabled={saving} className={BTN_PRIMARY}>
@@ -191,6 +211,8 @@ export function SkillForm({ initial, takenNames, onSave, onCancel }: SkillFormPr
 /** Paste a SKILL.md or choose the file; the server parses it (one parser for repo and user skills). */
 export function SkillImportForm({ onImport, onCancel }: { onImport: (content: string) => Promise<void>; onCancel: () => void }) {
   const ids = useId();
+  const t = useT('skills');
+  const [blockedScan, setBlockedScan] = useState<ScanSummary | null>(null);
   const [content, setContent] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -209,10 +231,13 @@ export function SkillImportForm({ onImport, onCancel }: { onImport: (content: st
     if (utf8Bytes(content) > SKILL_LIMITS.bodyMaxBytes) { setError(`A SKILL.md can be at most ${KB} KB.`); return; }
     setBusy(true);
     setError(null);
+    setBlockedScan(null);
     try {
       await onImport(content);
     } catch (err) {
-      setError(skillApiErrorMessage(err, 'Could not import that SKILL.md. Try again.'));
+      const blocked = scanErrorOf(err);
+      if (blocked) setBlockedScan(blocked.scan);
+      setError(blocked ? blocked.message : skillApiErrorMessage(err, 'Could not import that SKILL.md. Try again.'));
     } finally {
       setBusy(false);
     }
@@ -238,6 +263,7 @@ export function SkillImportForm({ onImport, onCancel }: { onImport: (content: st
         </p>
         {error && <p id={`${ids}-error`} role="alert" className="mt-1 text-[11.5px] text-destructive">{error}</p>}
       </div>
+      <ScanFindings scan={blockedScan} title={t('scanBlockedTitle')} />
       <div className="flex flex-wrap items-center gap-2">
         <button type="submit" disabled={busy} className={BTN_PRIMARY}>
           {busy && <Loader2 className="size-3.5 animate-spin" />} Import
@@ -259,7 +285,50 @@ export function SkillImportForm({ onImport, onCancel }: { onImport: (content: st
   );
 }
 
+type SkillsSection = 'mine' | 'suggested' | 'registry';
+const SECTIONS: readonly SkillsSection[] = ['mine', 'suggested', 'registry'];
+
+function initialSection(): SkillsSection {
+  if (typeof window === 'undefined') return 'mine';
+  const s = new URLSearchParams(window.location.search).get('section');
+  return s === 'suggested' || s === 'registry' ? s : 'mine';
+}
+
+/** ENG-20 — the section switcher: My skills / Suggested (with the pending count) / Registry. */
+function SectionTabs({ section, onChange, pending }: { section: SkillsSection; onChange: (s: SkillsSection) => void; pending: number }) {
+  const t = useT('skills');
+  const label: Record<SkillsSection, string> = { mine: t('sectionMine'), suggested: t('sectionSuggested'), registry: t('sectionRegistry') };
+  return (
+    <div role="tablist" aria-label={t('sectionsAria')} className="flex flex-wrap gap-1 border-b border-border">
+      {SECTIONS.map((s) => (
+        <button
+          key={s}
+          type="button"
+          role="tab"
+          id={`skills-tab-${s}`}
+          aria-selected={section === s}
+          aria-controls={`skills-panel-${s}`}
+          data-skills-section={s}
+          onClick={() => onChange(s)}
+          className={cn(
+            '-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs',
+            section === s ? 'border-brand-accent font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground',
+          )}
+        >
+          {label[s]}
+          {s === 'suggested' && pending > 0 && (
+            <span className="rounded-full bg-brand-accent/15 px-1.5 text-[10.5px] tabular-nums text-brand-accent" data-pending-count>{pending}</span>
+          )}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function SkillsTab() {
+  const t = useT('skills');
+  const [section, setSection] = useState<SkillsSection>(initialSection);
+  const [pendingCount, setPendingCount] = useState(0);
   const [skills, setSkills] = useState<UserSkillSummary[] | null>(null);
   const [limit, setLimit] = useState(50);
   const [loading, setLoading] = useState(true);
@@ -280,12 +349,32 @@ export function SkillsTab() {
       .finally(() => setLoading(false));
   };
   useEffect(() => { load(); }, []);
+  // The Suggested badge: one light read at mount (a failure just hides the count).
+  useEffect(() => { skillSuggestionsApi.list().then((r) => setPendingCount(r.pending.length)).catch(() => undefined); }, []);
+  const onPendingCount = useCallback((n: number) => setPendingCount(n), []);
+  const changeSection = (next: SkillsSection) => {
+    setSection(next);
+    try {
+      const url = new URL(window.location.href);
+      if (next === 'mine') url.searchParams.delete('section'); else url.searchParams.set('section', next);
+      window.history.replaceState(window.history.state, '', url.toString());
+    } catch { /* deep link is a convenience */ }
+  };
 
   const list = skills ?? [];
   const atCap = list.length >= limit;
   const takenExcept = (id?: string) => new Set(list.filter((s) => s.id !== id).map((s) => s.name));
   const sortByName = (xs: UserSkillSummary[]) => [...xs].sort((a, b) => a.name.localeCompare(b.name));
-  const summary = (s: UserSkill): UserSkillSummary => ({ id: s.id, name: s.name, description: s.description, createdAt: s.createdAt, updatedAt: s.updatedAt });
+  const summary = (s: UserSkill): UserSkillSummary => ({
+    id: s.id, name: s.name, description: s.description, createdAt: s.createdAt, updatedAt: s.updatedAt,
+    scan: s.scan ? { verdict: s.scan.verdict, counts: s.scan.counts } : null,
+  });
+  /** A save that carried scan warnings is announced as such (they are listed on the skill). */
+  const announceSaved = (saved: UserSkill, fallback: string) => {
+    const warn = saved.scan?.verdict === 'warn' ? saved.scan.counts.warn : 0;
+    if (warn) toast.warning(t('savedWithWarnings', { name: saved.name, count: warn }));
+    else toast.success(fallback);
+  };
   const close = () => { setEditing(null); setEditingSkill(null); };
 
   const openEdit = async (s: UserSkillSummary) => {
@@ -307,7 +396,7 @@ export function SkillsTab() {
     const saved = id ? await skillsApi.update(id, draft) : await skillsApi.create(draft);
     setSkills((cur) => sortByName(id ? (cur ?? []).map((s) => (s.id === id ? summary(saved) : s)) : [...(cur ?? []), summary(saved)]));
     close();
-    toast.success(id ? `Saved ${saved.name}` : `Added ${saved.name}`);
+    announceSaved(saved, id ? `Saved ${saved.name}` : `Added ${saved.name}`);
   };
 
   const importSkill = async (content: string) => {
@@ -315,7 +404,7 @@ export function SkillsTab() {
     setSkills((cur) => sortByName([...(cur ?? []), summary(saved)]));
     close();
     const ignored = saved.ignoredKeys?.length ? ` (ignored: ${saved.ignoredKeys.join(', ')})` : '';
-    toast.success(`Imported ${saved.name}${ignored}`);
+    announceSaved(saved, `Imported ${saved.name}${ignored}`);
   };
 
   const remove = async (s: UserSkillSummary) => {
@@ -353,7 +442,20 @@ export function SkillsTab() {
         </p>
       </div>
 
-      {loadError && !skills ? (
+      <SectionTabs section={section} onChange={changeSection} pending={pendingCount} />
+
+      {section === 'suggested' && (
+        <div role="tabpanel" id="skills-panel-suggested" aria-labelledby="skills-tab-suggested">
+          <SkillSuggestions onPendingCount={onPendingCount} onAccepted={(skill) => setSkills((cur) => sortByName([...(cur ?? []).filter((x) => x.id !== skill.id), summary(skill)]))} />
+        </div>
+      )}
+      {section === 'registry' && (
+        <div role="tabpanel" id="skills-panel-registry" aria-labelledby="skills-tab-registry">
+          <SkillRegistryBrowser />
+        </div>
+      )}
+
+      {section === 'mine' && (<div role="tabpanel" id="skills-panel-mine" aria-labelledby="skills-tab-mine" className="space-y-6">{loadError && !skills ? (
         <LoadErrorState message="Couldn't load your skills." onRetry={load} retrying={loading} className="py-6" />
       ) : (
         <>
@@ -393,8 +495,9 @@ export function SkillsTab() {
                 }
                 return (
                   <li key={s.id} data-skill-row={s.name} className="rounded-lg border border-border px-3 py-2.5">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <code className="min-w-0 truncate font-mono text-xs font-medium">{s.name}</code>
+                      <ScanBadge scan={s.scan} />
                       <span className="flex-1" />
                       <button type="button" onClick={() => void openEdit(s)} disabled={opening === s.id} aria-label={`Edit ${s.name}`} title="Edit" className={ICON_BTN}>
                         {opening === s.id ? <Loader2 className="size-3.5 animate-spin" /> : <Pencil className="size-3.5" />}
@@ -425,7 +528,7 @@ export function SkillsTab() {
             </ul>
           )}
         </>
-      )}
+      )}</div>)}
     </div>
   );
 }

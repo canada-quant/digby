@@ -422,7 +422,61 @@ answers `201` with the saved skill, `PATCH` `200` with the updated one, `DELETE`
 `{ "deleted": true }`.
 
 Errors: `400` (a field out of bounds, an invalid `SKILL.md`, an empty `PATCH`, or the limit of 50 skills
-per user reached), `404` (not found or not yours), `409` (you already have a skill with that name).
+per user reached), `404` (not found or not yours), `409` (you already have a skill with that name, or you
+installed a registry skill with that name), `422` (the scan found a problem that blocks the save).
+
+Every save (create, edit, import) is **scanned** for credentials and for instructions that turn the agent
+against its owner. A blocking finding is `422` with
+`{ "error", "code": "SKILL_SCAN_BLOCKED", "needsOverride": false, "scan": { "verdict", "counts", "findings": [ … ] } }`
+and nothing is saved; warnings save, and the saved skill carries `scan`. Each finding has a `rule`, a
+`category`, a `severity` (`block` or `warn`), the `field` and `line`, and a masked `excerpt` — a credential's
+value is never sent back. `GET /crossmodel/skills` adds each skill's `scan` (verdict and counts).
+
+### Skill registry and suggested skills
+
+The signed skill registry (in the app: **Account → Skills → Registry**) and the skills Digby proposed
+from your chats (**Account → Skills → Suggested**). Installs and suggestions are the caller's own;
+another user's suggestion is `404`. Child accounts get `403` on every route.
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | `/crossmodel/skill-registry` | Required (not child accounts) | Browse the registry, with your installs, their state and update notices |
+| GET | `/crossmodel/skill-registry/:id` | Required (not child accounts) | One registry skill: versions, signature status, scan and instructions |
+| POST | `/crossmodel/skill-registry/:id/install` | Required (not child accounts) | Install (the latest verified version, or `{ "versionId" }`), pinned to that version |
+| PATCH | `/crossmodel/skill-registry/:id/install` | Required (not child accounts) | Move your pin (default: the latest verified version) |
+| DELETE | `/crossmodel/skill-registry/:id/install` | Required (not child accounts) | Uninstall |
+| GET | `/crossmodel/skill-suggestions` | Required (not child accounts) | Pending suggestions, plus the recently reviewed |
+| GET | `/crossmodel/skill-suggestions/:id` | Required (not child accounts) | One suggestion, with its instructions, source chat and scan |
+| PATCH | `/crossmodel/skill-suggestions/:id` | Required (not child accounts) | Edit a pending suggestion (`name`, `description`, `body`) |
+| POST | `/crossmodel/skill-suggestions/:id/accept` | Required (not child accounts) | Accept (optionally edited): it becomes one of your skills |
+| POST | `/crossmodel/skill-suggestions/:id/reject` | Required (not child accounts) | Reject |
+| DELETE | `/crossmodel/skill-suggestions/:id` | Required (not child accounts) | Delete |
+
+A registry item carries `latest` (the highest version whose signature verifies and that is not revoked or
+blocked) and `installed` (`{ versionId, version, state, updateAvailable }`). `state` is `ok`, `tampered`,
+`untrusted_key`, `malformed`, `revoked` or `blocked`; anything but `ok` means the agent refuses to load
+that install. Install and update verify the version first (`409` when it does not verify, is revoked, or
+you have a personal skill with that name; `400` at the limit of 50 installs).
+
+Admin routes (ADMIN only — anyone else gets `403 { "error": "Forbidden: admin access required" }`):
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | `/crossmodel/admin/skill-registry` | Admin | Publishing status, the trusted keys, every version's signature, scan and installs |
+| POST | `/crossmodel/admin/skill-registry/scan` | Admin | Scan a skill without saving it |
+| POST | `/crossmodel/admin/skill-registry/publish` | Admin | Publish a new signed version |
+| POST | `/crossmodel/admin/skill-registry/import` | Admin | Import a signed bundle (`{ "bundle", "dryRun"?, "override"? }`) |
+| GET | `/crossmodel/admin/skill-registry/export` | Admin | Download the registry as a signed bundle |
+| GET | `/crossmodel/admin/skill-registry/versions/:id` | Admin | One version with its instructions and findings |
+| POST | `/crossmodel/admin/skill-registry/versions/:id/revoke` | Admin | Revoke a version (`{ "reason" }`) |
+
+`publish` takes `{ "name", "description", "body" }` or `{ "content": "<SKILL.md>" }`, plus an optional
+`"version"` (MAJOR.MINOR.PATCH; it must be higher than the latest) and `"override": { "reason" }`. It is
+`409` when no signing key is configured (the message says how to set one), `422` with
+`"code": "SKILL_SCAN_BLOCKED"` for a blocking finding, and `422` with `"code": "SKILL_SCAN_NEEDS_OVERRIDE"`
+when the scan only warned and no override reason was given. `import` answers per entry (`imported`,
+`ready` on a dry run, `present`, or `refused` with the reason) and is `409` when no trusted key is
+configured. The bundle format is in [SELF_HOST.md](SELF_HOST.md#skill-registry-optional).
 
 ### Assistants
 

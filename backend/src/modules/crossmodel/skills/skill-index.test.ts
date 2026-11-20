@@ -89,3 +89,17 @@ describe('skillCatalog', () => {
     expect(skillCatalog(all, 3).split('\n')).toEqual(['- c0 [user] — User skill c0.', '- c1 [user] — User skill c1.', '- c2 [user] — User skill c2.', '(+2 more)']);
   });
 });
+
+describe('ENG-20 — the registry scope', () => {
+  const reg = (name: string): SkillIndexEntry => ({ name, description: `Registry skill ${name}.`, scope: 'registry' });
+  const repoE = (name: string): SkillIndexEntry => ({ name, description: `Repo skill ${name}.`, scope: 'repo' });
+  it('precedence is repo > user > registry; a repository skill hides a registry one', () => {
+    const { skills, shadowed } = resolveSkillPrecedence([repoE('deploy')], [user('standup')], [reg('deploy'), reg('standup'), reg('release-notes')]);
+    expect(skills.map((s) => `${s.name}:${s.scope}`)).toEqual(['deploy:repo', 'standup:user', 'release-notes:registry']);
+    expect(shadowed).toEqual(['deploy']);
+  });
+  it('the index names the registry scope only when a registry skill is listed', () => {
+    expect(buildSkillIndex([user('a'), reg('b')])).toContain('[registry] skills were installed by the owner from this Digby\'s signed skill registry');
+    expect(buildSkillIndex([user('a')])).not.toContain('[registry]');
+  });
+});

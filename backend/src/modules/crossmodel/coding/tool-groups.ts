@@ -45,7 +45,8 @@
  * tool-scope, skills/skill-tool-names, plugins/plugin-tool-names). No env reads outside the two switch
  * helpers, no prisma.
  *
- * ENG-6 (SKILL.md skills): the `skills` group holds load_skill / read_skill_file.
+ * ENG-6 (SKILL.md skills): the `skills` group holds load_skill / read_skill_file
+ * (and, ENG-20, propose_skill on an attended adult run).
  * Those tools exist only on a run that carries skills (skills/run-skills.ts —
  * appended by agent.ts like the user's MCP tools), so the group is listed only
  * there; such a run preloads it (initialToolGroups `skills`).
@@ -167,7 +168,7 @@ export const TOOL_GROUP_DESCRIPTIONS: Readonly<Record<ToolGroupId, string>> = Ob
   connector_microsoft: 'Microsoft 365: Outlook mail search/read/send/reply/draft, Outlook calendar list/create/update, Teams teams/channels/chats read + post, OneDrive and SharePoint search/read/upload.',
   connector_mcp: 'The user\'s OWN MCP servers (Account → Integrations → MCP servers): every tool named mcp_<server>_<tool> — services Digby has no built-in connector for.',
   // ENG-6: SKILL.md skills ride this group (skills/run-skills.ts) — present only on a run that carries skills.
-  skills: 'Skills: load_skill loads the full instructions of a skill listed under "Skills" in your instructions (repository or the owner\'s own); read_skill_file reads a file inside a repository skill\'s folder.',
+  skills: 'Skills: load_skill loads the full instructions of a skill listed under "Skills" in your instructions (repository, the owner\'s own, or installed from the registry); read_skill_file reads a file inside a repository skill\'s folder; propose_skill drafts a skill for the owner to review.',
   // ENG-9: instance plugin tools (plugins/plugin-tools.ts) — present only on a run whose instance has an enabled plugin with tools.
   plugins: 'Instance plugins installed by this instance\'s admin: every tool named plugin_<plugin>_<tool> (prompt tools that return instructions, and tools on the plugin\'s own endpoint).',
   // ENG-13: the language-server tools (coding/lsp/lsp-tools.ts) — coding lanes only.

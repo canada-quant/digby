@@ -117,6 +117,8 @@ model User {
   chatFiles            ChatFile[]
   promptTemplates      PromptTemplate[] // CHAT-9 saved prompts (/commands) — Cascade: they go with the account
   userSkills           UserSkill[] // ENG-6 user-scope SKILL.md skills (Account → Skills) — Cascade: they go with the account
+  skillSuggestions     SkillSuggestion[] // ENG-20 skills Digby proposed from its own runs (Account → Skills → Suggested) — Cascade
+  registrySkillInstalls RegistrySkillInstall[] // ENG-20 registry skills the user installed, pinned to a version — Cascade
   assistants           Assistant[] // CHAT-11 assistants the user built — Cascade: they go with the account (chats that used one keep running as plain chats)
   assistantShares      AssistantShare[] @relation("AssistantShareUser") // CHAT-11 assistants shared with this user — Cascade
   actionRules          ActionRule[] // SUP-1 the user's own approval rules (Account → Approvals) — Cascade: they go with the account
@@ -1661,9 +1663,154 @@ model UserSkill {
   updatedAt   DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// ENG-20: the scan of the last save (secrets + abuse heuristics). No column on this table.
+  scan SkillScan?
 
   @@unique([userId, name])
   @@map("user_skills")
+}
+
+/// ENG-20 — one INSTANCE skill in the signed skill registry (one row per name).
+/// Admins publish versions (signed with the registry key, which lives in env or
+/// a mounted secret — never here) or import them from a signed bundle; users
+/// browse and install one into their library, pinned to a version. Bounds and
+/// rules: crossmodel/skills/skill-registry.service.ts.
+model RegistrySkill {
+  id          String   @id @default(uuid())
+  /// The skill name (the SKILL.md name pattern). Unique on the instance.
+  name        String   @unique
+  /// Who published the first version (soft reference: an admin may be deleted).
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  versions RegistrySkillVersion[]
+  installs RegistrySkillInstall[]
+
+  @@map("registry_skills")
+}
+
+/// ENG-20 — one IMMUTABLE, SIGNED version of a registry skill. The ed25519
+/// signature covers a canonical encoding of (name, version, description, body,
+/// author, createdAt) — crossmodel/skills/registry-signing.ts. The app never
+/// updates these columns; a row whose signature no longer verifies against a
+/// trusted key is refused at install and at load ("tampered"). Revocation is a
+/// separate, unsigned state an admin sets.
+model RegistrySkillVersion {
+  id              String    @id @default(uuid())
+  registrySkillId String
+  name            String
+  /// MAJOR.MINOR.PATCH
+  version         String
+  description     String
+  body            String    @db.Text
+  /// The publisher as signed (a display name / instance label).
+  author          String
+  /// The signed creation time (part of the signature — set by the publisher).
+  createdAt       DateTime
+  /// base64 ed25519 signature over the canonical encoding.
+  signature       String
+  /// Fingerprint of the signing public key (registry-signing.ts keyIdFor).
+  keyId           String
+  /// published (signed here) | imported (from a signed bundle)
+  source          String    @default("published")
+  /// For an imported version: the bundle's issuer label (display only).
+  importedFrom    String?
+  publishedById   String?
+  revokedAt       DateTime?
+  revokedReason   String?
+  revokedById     String?
+  insertedAt      DateTime  @default(now())
+
+  skill    RegistrySkill          @relation(fields: [registrySkillId], references: [id], onDelete: Cascade)
+  installs RegistrySkillInstall[]
+  scan     SkillScan?
+
+  @@unique([registrySkillId, version])
+  @@map("registry_skill_versions")
+}
+
+/// ENG-20 — a user's install of a registry skill, PINNED to one version. An
+/// update notice shows when a newer verified version exists; updating moves the
+/// pin. The agent loads the pinned version's body, verified at load.
+model RegistrySkillInstall {
+  id              String   @id @default(uuid())
+  userId          String
+  registrySkillId String
+  versionId       String
+  installedAt     DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user    User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  skill   RegistrySkill        @relation(fields: [registrySkillId], references: [id], onDelete: Cascade)
+  version RegistrySkillVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, registrySkillId])
+  @@index([registrySkillId])
+  @@index([versionId])
+  @@map("registry_skill_installs")
+}
+
+/// ENG-20 — a skill Digby PROPOSED from one of its own runs (the propose_skill
+/// tool). Never live: it waits in Account → Skills → Suggested until the owner
+/// accepts it (it becomes a user skill) or rejects it. sourceChatId and
+/// namedAgentId are soft references (a deleted chat or agent keeps the row).
+model SkillSuggestion {
+  id              String    @id @default(uuid())
+  userId          String
+  name            String
+  description     String
+  body            String    @db.Text
+  /// Why Digby proposed it (shown to the owner).
+  rationale       String    @default("")
+  /// user_request (the owner asked) | reusable (Digby judged a finished multi-step task reusable)
+  trigger         String
+  sourceChatId    String?
+  namedAgentId    String?
+  /// The named agent's name when it proposed (kept if the agent is renamed or archived).
+  agentName       String?
+  /// pending | accepted | rejected
+  status          String    @default("pending")
+  acceptedSkillId String?
+  decidedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scan SkillScan?
+
+  @@index([userId, status, createdAt])
+  @@map("skill_suggestions")
+}
+
+/// ENG-20 — the scan record of one skill text (secrets + abuse heuristics,
+/// crossmodel/skills/skill-scan.ts): one per registry version (kept for the
+/// version's life), and the latest one per user skill / suggestion. Findings
+/// carry rule ids, line refs and MASKED excerpts — never a secret's value.
+model SkillScan {
+  id                String    @id @default(uuid())
+  /// registry_version | user_skill | suggestion
+  subjectType       String
+  registryVersionId String?   @unique
+  userSkillId       String?   @unique
+  suggestionId      String?   @unique
+  /// clean | warn | block
+  verdict           String
+  /// [{ rule, category, severity, line, column, message, excerpt }]
+  findings          Json
+  scannerVersion    String
+  contentSha256     String
+  /// An admin published / imported over warnings (never over a block).
+  overriddenById    String?
+  overrideReason    String?
+  overriddenAt      DateTime?
+  createdAt         DateTime  @default(now())
+
+  registryVersion RegistrySkillVersion? @relation(fields: [registryVersionId], references: [id], onDelete: Cascade)
+  userSkill       UserSkill?            @relation(fields: [userSkillId], references: [id], onDelete: Cascade)
+  suggestion      SkillSuggestion?      @relation(fields: [suggestionId], references: [id], onDelete: Cascade)
+
+  @@map("skill_scans")
 }
 
 /// SUP-1 — the user's own APPROVAL RULES (Account → Approvals).

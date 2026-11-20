@@ -55,6 +55,10 @@ export const CONVERTED_FILES = [
   'app/crossmodel/agents/AgentLearnings.tsx',
   'app/crossmodel/agents/AgentAnalytics.tsx',
   'app/crossmodel/agents/TeamBadge.tsx',
+  'app/crossmodel/account/skills/SkillScan.tsx', // ENG-20
+  'app/crossmodel/account/skills/SkillSuggestions.tsx', // ENG-20
+  'app/crossmodel/account/skills/SkillRegistryBrowser.tsx', // ENG-20
+  'app/crossmodel/account/SkillRegistrySection.tsx', // ENG-20
   'components/i18n/LanguageSwitch.tsx',
   'components/ui/dialog.tsx',
   'components/ui/password-toggle.tsx',

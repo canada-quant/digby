@@ -1584,6 +1584,87 @@ next to the compose file (it is mounted read-only into the backend and worker at
 Account → Admin → Settings → Plugins. A plugin starts disabled, and enabling it pins its files.
 See [PLUGINS.md](PLUGINS.md) for the format, the hook rules and the trust model.
 
+## Skill registry (optional)
+
+Admins can publish **signed skills** that everyone on the instance can install (Account → Skills →
+Registry), and exchange them with other Digby instances as signed bundles — with no network fetch, so it
+works air-gapped. It is managed in **Account → Admin → Settings → Skill registry**. Every variable below is
+optional; with none set, the registry still lists nothing and users' own skills work as before.
+
+**Keys live in the deployment, never in the database.** A trusted-key list in the database would let
+anyone with database write access re-sign a row they changed; keeping the keys in configuration means a
+row edited in the database is refused when it is installed or loaded ("tampered").
+
+| Variable | What it is |
+|---|---|
+| `DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE` | Path to this instance's ed25519 **private** key (PKCS#8 PEM), mounted as a secret. Enables publishing. |
+| `DIGBY_SKILL_REGISTRY_SIGNING_KEY` | The same key inline (`\n`-escaped PEM is accepted). Prefer the file. |
+| `DIGBY_SKILL_REGISTRY_TRUSTED_KEYS` | Public keys of other publishers whose bundles you accept: comma-separated `label=key` entries, the key as 64 hex characters or base64 of the raw 32 bytes. |
+| `DIGBY_SKILL_REGISTRY_TRUSTED_KEYS_FILE` | A file of trusted public keys: PEM blocks, each with an optional `# label` line above it, and/or the one-line forms. |
+
+- **No signing key** ⇒ publishing is disabled, and the admin page says how to enable it.
+- **No trusted key** ⇒ imports are refused and no registry skill loads. The instance's own public key
+  (derived from its signing key) is always trusted for its own versions.
+- **Rotating the signing key**: add the old public key to the trusted keys first, or every version signed
+  with it stops loading ("untrusted key").
+
+Generate a key pair with OpenSSL, keep the private half on the server only, and share the public half
+with instances that should accept your bundles:
+
+```bash
+openssl genpkey -algorithm ed25519 -out skill-registry.pem
+chmod 600 skill-registry.pem
+openssl pkey -in skill-registry.pem -pubout            # the public key (PEM) to share
+```
+
+Mount it into **both** the backend and the worker (the worker verifies skills when the agent loads them),
+for example in a `docker-compose.override.yml`:
+
+```yaml
+services:
+  backend:
+    volumes: ["./secrets/skill-registry.pem:/run/secrets/skill-registry.pem:ro"]
+  worker:
+    volumes: ["./secrets/skill-registry.pem:/run/secrets/skill-registry.pem:ro"]
+```
+
+and set `DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE=/run/secrets/skill-registry.pem` in `.env`, then recreate
+the stack.
+
+**What is signed.** Each published version is immutable. Its ed25519 signature covers a canonical,
+length-prefixed encoding of exactly six fields — name, version, description, instructions, author and
+creation time — so a change to any of them breaks it. Versions are `MAJOR.MINOR.PATCH` and only go up; to
+withdraw one, **Revoke** it (it can no longer be installed, and installs pinned to it stop loading).
+
+**Bundles.** **Export bundle** downloads a JSON file of every unrevoked, verified version:
+
+```json
+{
+  "format": "digby-skill-bundle",
+  "formatVersion": 1,
+  "issuer": "Digby (ed25519:0123456789abcdef)",
+  "exportedAt": "2026-11-20T10:00:00.000Z",
+  "keys": [{ "keyId": "ed25519:0123456789abcdef", "publicKey": "<base64 raw key>" }],
+  "skills": [
+    { "name": "release-notes", "version": "1.2.0", "description": "…", "body": "…",
+      "author": "Ada Admin", "createdAt": "2026-11-20T09:58:12.345Z",
+      "keyId": "ed25519:0123456789abcdef", "signature": "<base64>" }
+  ]
+}
+```
+
+On the receiving instance, add the publisher's public key to the trusted keys (compare it with the
+publisher out of band — the `keys` list in a bundle is for display only and is never trusted on its own),
+then **Import a signed bundle**: **Check bundle** shows what would happen to each skill, and **Import**
+writes the ones that verify. A skill already present with the same signature is skipped; the same name
+and version with different content is refused. At most 100 skills per bundle. Nothing is fetched.
+
+**Scanning.** Every publish, import, user save and suggestion is scanned for credentials (which block)
+and for risky instructions — sending data out, disabling approvals or safety, running downloaded code,
+encoded payloads, prompt-injection markers, invisible characters (which warn; text-direction controls
+block). To publish or import over warnings an admin gives an **override reason**, which is kept with the
+version's scan record. A block cannot be overridden: fix the skill, or ask the publisher for a new version.
+
 ## Observability: OpenTelemetry and Langfuse (optional)
 
 Digby can send its traces, metrics and logs to an OpenTelemetry Collector

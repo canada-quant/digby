@@ -28,6 +28,7 @@ import chatTransferRoutes from './modules/crossmodel/chat-transfer/chat-transfer
 import messageActionsRoutes from './modules/crossmodel/message-actions/message-actions.routes';
 import promptTemplateRoutes from './modules/crossmodel/prompts/prompt-templates.routes';
 import userSkillRoutes from './modules/crossmodel/skills/user-skills.routes';
+import skillRegistryRoutes from './modules/crossmodel/skills/skill-registry.routes';
 import actionRuleRoutes from './modules/crossmodel/action-rules/action-rules.routes';
 import browserAgentRoutes from './modules/crossmodel/browser-agent/browser-agent.routes';
 import assistantRoutes from './modules/crossmodel/assistants/assistants.routes';
@@ -627,6 +628,7 @@ mountApi(app, '', chatTransferRoutes); // CHAT-5 — export one chat (Markdown /
 mountApi(app, '', messageActionsRoutes); // CHAT-2 — regenerate / edit-and-resend (owner-only; re-run through GET /stream) + branch from any message
 mountApi(app, '', promptTemplateRoutes); // CHAT-9 — the caller's saved prompts (/commands in the composer); per-route rejectChild
 mountApi(app, '', userSkillRoutes); // ENG-6 — the caller's SKILL.md skills (Account → Skills; loaded on demand by the agent); per-route rejectChild
+mountApi(app, '', skillRegistryRoutes); // ENG-20 — the signed skill registry (browse / install / update), skills Digby proposed (review), and the registry admin (publish / import / export / revoke; admin-gated per handler); per-route rejectChild
 mountApi(app, '', actionRuleRoutes); // SUP-1 — the caller's approval rules (Account → Approvals: allow / ask / hand-off + custom rules); per-route rejectChild
 mountApi(app, '', namedAgentRoutes); // SUP-2 — the caller's named agents ("Agents": responsibilities, tools, memory, schedules, tighten-only rules, hand-off, pause / stop, the activity feed); owner-only, per-route rejectChild
 mountApi(app, '', meetingRoutes); // SUP-4 — meetings: send a named agent to a Google Meet / Zoom / Teams meeting (now or by its calendar opt-in), transcripts, summaries, per-agent meeting settings; owner-only, per-route rejectChild

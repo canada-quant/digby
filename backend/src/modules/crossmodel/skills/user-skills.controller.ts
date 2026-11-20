@@ -10,7 +10,8 @@
  *
  * Bodies are already validated and normalized by the route schemas. Errors ride
  * next(error): the global errorHandler maps AppError (404 / 409 / 400) and
- * ZodError (400).
+ * ZodError (400). ENG-20: a save the skill scan blocks answers 422 with the
+ * findings (sendScanError); a saved skill carries its scan.
  */
 
 import { NextFunction, Response } from 'express';
@@ -24,6 +25,7 @@ import {
   listUserSkills,
   updateUserSkill,
 } from './user-skills.service';
+import { sendScanError } from './skill-scan-records';
 
 /** GET /skills — every skill of the caller (no bodies), alphabetical, plus the cap. */
 export async function listSkills(req: AuthRequest, res: Response, next: NextFunction) {
@@ -31,6 +33,7 @@ export async function listSkills(req: AuthRequest, res: Response, next: NextFunc
     const skills = await listUserSkills(req.user!.id);
     res.json({ success: true, data: { skills, limit: USER_SKILL_LIMITS.maxPerUser } });
   } catch (error) {
+    if (sendScanError(res, error)) return;
     next(error);
   }
 }
@@ -42,6 +45,7 @@ export async function createSkill(req: AuthRequest, res: Response, next: NextFun
     const skill = await createUserSkill(req.user!.id, { name, description, body });
     res.status(201).json({ success: true, data: skill });
   } catch (error) {
+    if (sendScanError(res, error)) return;
     next(error);
   }
 }
@@ -53,6 +57,7 @@ export async function importSkill(req: AuthRequest, res: Response, next: NextFun
     const { skill, ignoredKeys } = await importUserSkill(req.user!.id, content, { name });
     res.status(201).json({ success: true, data: { ...skill, ignoredKeys } });
   } catch (error) {
+    if (sendScanError(res, error)) return;
     next(error);
   }
 }
@@ -63,6 +68,7 @@ export async function getSkill(req: AuthRequest, res: Response, next: NextFuncti
     const skill = await getUserSkill(req.user!.id, String(req.params.id));
     res.json({ success: true, data: skill });
   } catch (error) {
+    if (sendScanError(res, error)) return;
     next(error);
   }
 }
@@ -74,6 +80,7 @@ export async function updateSkill(req: AuthRequest, res: Response, next: NextFun
     const skill = await updateUserSkill(req.user!.id, String(req.params.id), { name, description, body });
     res.json({ success: true, data: skill });
   } catch (error) {
+    if (sendScanError(res, error)) return;
     next(error);
   }
 }
@@ -84,6 +91,7 @@ export async function deleteSkill(req: AuthRequest, res: Response, next: NextFun
     await deleteUserSkill(req.user!.id, String(req.params.id));
     res.json({ success: true, data: { deleted: true } });
   } catch (error) {
+    if (sendScanError(res, error)) return;
     next(error);
   }
 }
