@@ -93,6 +93,12 @@ const ALLOWLIST = [
     description: 'External REST API and scoped agent tokens for chats, coding sessions, schedules, and fleet automation.',
   },
   {
+    source: 'docs/DIGBY_CODE_CLI.md',
+    slug: 'digby-code-cli',
+    category: 'Platform & Integrations',
+    description: 'Use Digby Code from your terminal with the digby CLI: install, log in with an agent token, approve inline, and work on a local checkout safely.',
+  },
+  {
     source: 'docs/api-reference.md',
     slug: 'api-reference',
     category: 'Platform & Integrations',

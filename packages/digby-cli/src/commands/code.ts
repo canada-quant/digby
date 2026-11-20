@@ -1,0 +1,231 @@
+/**
+ * digby code — an interactive REPL (or one --once turn) on a coding session:
+ * a SERVER session in a repo-backed folder, or a LOCAL-CHECKOUT session whose
+ * tools run on this machine (--local [path]).
+ */
+
+import * as readline from 'node:readline';
+import * as path from 'node:path';
+import * as os from 'node:os';
+import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { ApiError, type DigbyApi, type ClientBinding, type SessionDetail } from '../api';
+import { UsageError, type CodeOptions, type PermissionMode } from '../args';
+import { Approver, type LineAsker } from '../approvals';
+import { Renderer } from '../render';
+import { runTurn, type LocalContext, type TurnResult } from '../session-runner';
+import { LocalExecutor } from '../local/executor';
+import { DEFAULT_DENY, validatePatterns } from '../local/policy';
+import { connect, ask, EXIT, type Io } from './common';
+
+const MODE_BLURB: Record<PermissionMode, string> = {
+  ask: 'Digby asks before every edit or command',
+  plan: 'read-only: Digby reads and plans, but cannot edit or run commands',
+  auto: 'Digby edits files and runs commands WITHOUT asking',
+};
+
+function gitOut(cwd: string, args: string[]): Promise<string> {
+  return new Promise((resolve) => {
+    execFile('git', args, { cwd, timeout: 5_000 }, (err, stdout) => resolve(err ? '' : String(stdout).trim()));
+  });
+}
+
+/** ~/src/app instead of /Users/me/src/app. */
+export function displayPath(p: string, home = os.homedir()): string {
+  if (home && (p === home || p.startsWith(home + path.sep))) return `~${p.slice(home.length).split(path.sep).join('/')}`;
+  return p;
+}
+
+function exitFor(r: TurnResult): number {
+  if (r.ok) return EXIT.ok;
+  return r.status === 'stopped' ? EXIT.interrupted : EXIT.failed;
+}
+
+async function resolveSessionId(api: DigbyApi, raw: string): Promise<string> {
+  if (raw.length >= 32) return raw;
+  const { sessions } = await api.listSessions({ limit: 100 });
+  const hits = sessions.filter((s) => s.id.startsWith(raw));
+  if (hits.length === 1) return hits[0].id;
+  if (!hits.length) throw new UsageError(`no session starts with "${raw}" (see digby sessions)`);
+  throw new UsageError(`"${raw}" matches ${hits.length} sessions — use more characters`);
+}
+
+async function waitReady(api: DigbyApi, id: string, render: Renderer): Promise<SessionDetail> {
+  const deadline = Date.now() + 180_000;
+  let s = await api.getSession(id);
+  if (s.status === 'provisioning') render.info('Preparing the workspace…');
+  while (s.status === 'provisioning' && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 1_500));
+    s = await api.getSession(id);
+  }
+  return s;
+}
+
+export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
+  const render = new Renderer({ out: io.stdout, err: io.stderr, env: io.env, json: cmd.json, noColor: cmd.noColor, verbose: cmd.verbose });
+  const tty = !!io.stdin.isTTY;
+  if (!cmd.once && !tty) throw new UsageError('the interactive session needs a terminal — use --once "<prompt>" for scripts');
+  const { api, config } = await connect(io);
+
+  // ── Resolve the session ──
+  let session: SessionDetail | null = null;
+  if (cmd.resume) {
+    session = await api.getSession(await resolveSessionId(api, cmd.resume));
+    if (session.clientWorkspace && !cmd.local) {
+      throw new UsageError(`session ${session.id.slice(0, 8)} works on a local checkout (${session.clientWorkspace.root}) — resume it with --local from that checkout`);
+    }
+    if (!session.clientWorkspace && cmd.local) throw new UsageError(`session ${session.id.slice(0, 8)} runs in a server workspace — resume it without --local`);
+    if (cmd.mode && cmd.mode !== session.permissionMode) {
+      throw new UsageError(`session ${session.id.slice(0, 8)} is in ${session.permissionMode} mode — change the mode in Digby, or start a new session with --mode ${cmd.mode}`);
+    }
+  }
+
+  // ── Local checkout ──
+  let local: LocalContext | undefined;
+  const mode: PermissionMode = session?.permissionMode ?? cmd.mode ?? (cmd.local ? 'ask' : 'auto');
+  if (cmd.local) {
+    const allow = [...(config.local?.allow ?? []), ...cmd.allow];
+    const deny = [...(cmd.noDefaultDeny ? [] : DEFAULT_DENY), ...(config.local?.deny ?? []), ...cmd.deny];
+    const bad = validatePatterns([...allow, ...deny]);
+    if (bad) throw new UsageError(bad);
+    const raw = cmd.localPath ?? io.cwd;
+    const expanded = raw === '~' || raw.startsWith('~/') ? path.join(os.homedir(), raw.slice(1)) : raw;
+    const opTimeoutSec = cmd.opTimeoutSec ?? config.local?.opTimeoutSec ?? 300;
+    let executor: LocalExecutor;
+    try {
+      executor = await LocalExecutor.create({ root: path.resolve(io.cwd, expanded), policy: { allow, deny }, opTimeoutMs: Math.min(600, Math.max(1, opTimeoutSec)) * 1000 });
+    } catch (err: any) {
+      throw new UsageError(err?.message ?? String(err));
+    }
+    const root = executor.root;
+    const label = displayPath(root);
+    const branch = await gitOut(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    if (session?.clientWorkspace && session.clientWorkspace.root !== label) {
+      render.warn(`this session was started on ${session.clientWorkspace.root}; you are resuming it on ${label}`);
+    }
+    const user = (() => { try { return os.userInfo().username; } catch { return 'you'; } })();
+    if (!cmd.json) {
+      render.line(render.paint('bold', 'Digby Code — local checkout'));
+      render.line(`  ${render.paint('dim', 'checkout')}  ${label}${branch ? render.paint('dim', `  (git: ${branch})`) : ''}`);
+      render.line(`  ${render.paint('dim', 'runs as ')}  ${user} on ${os.hostname()} — edits and commands happen on THIS machine with your permissions`);
+      render.line(`  ${render.paint('dim', 'mode    ')}  ${render.paint(mode === 'auto' ? 'yellow' : 'bold', mode)} — ${MODE_BLURB[mode]}`);
+      render.line(`  ${render.paint('dim', 'policy  ')}  deny ${deny.length} pattern(s)${allow.length ? `, allow only ${allow.length} pattern(s)` : ', any other command allowed'}; ${opTimeoutSec}s per command`);
+    }
+    if (!cmd.yes) {
+      if (!tty) throw new UsageError('local mode needs your confirmation — pass --yes to confirm without a terminal');
+      const a = (await ask(io, `Start in ${mode} mode? [y/N] `)).trim().toLowerCase();
+      if (a !== 'y' && a !== 'yes') { render.info('Not started.'); return EXIT.ok; }
+    }
+    const binding: ClientBinding = {
+      v: 1, clientId: randomUUID().replace(/-/g, ''), root: label, name: path.basename(root) || label,
+      platform: process.platform, shell: executor.shellLabel, permissionAck: mode, opTimeoutMs: Math.min(600, Math.max(1, opTimeoutSec)) * 1000,
+    };
+    local = { executor, binding };
+    if (!session) {
+      const created = await api.createSession({
+        ...(cmd.title ? { title: cmd.title } : {}), permissionMode: mode, ...(cmd.model ? { model: cmd.model } : {}),
+        local: {
+          root: label, name: binding.name, platform: process.platform, hostname: os.hostname(),
+          fingerprint: createHash('sha256').update(`${os.hostname()}:${root}`).digest('hex'),
+          ...(branch && branch !== 'HEAD' ? { gitBranch: branch } : {}),
+        },
+      });
+      session = await api.getSession(created.id);
+    }
+  } else if (!session) {
+    if (!cmd.folder) {
+      const { folders } = await api.listFolders().catch(() => ({ folders: [] as Array<{ id: string; name: string }> }));
+      const hint = folders.length ? `\nYour repo-backed folders:\n${folders.slice(0, 15).map((f) => `  ${f.id}  ${f.name}`).join('\n')}` : '';
+      throw new UsageError(`choose where to work: --local [path] for a checkout on this machine, or --folder <id> for a repo-backed folder on the server.${hint}`);
+    }
+    const created = await api.createSession({ ...(cmd.title ? { title: cmd.title } : {}), ...(cmd.mode ? { permissionMode: cmd.mode } : {}), ...(cmd.model ? { model: cmd.model } : {}), folderId: cmd.folder });
+    session = await waitReady(api, created.id, render);
+  }
+  const s = session!;
+
+  const cleanup = async () => {
+    if (!local) return;
+    local.executor.killAll();
+    await api.releaseClient(s.id, local.binding.clientId).catch(() => undefined);
+  };
+
+  // ── One turn (--once) ──
+  if (cmd.once) {
+    const approver = new Approver(render, tty ? { question: (q) => ask(io, q) } : null);
+    const ac = new AbortController();
+    let sigints = 0;
+    const onSigint = () => {
+      sigints++;
+      if (sigints > 1) { local?.executor.killAll(); process.exit(EXIT.interrupted); }
+      ac.abort();
+    };
+    process.on('SIGINT', onSigint);
+    try {
+      const r = await runTurn({ api, sessionId: s.id, message: cmd.prompt!, render, approver, local, signal: ac.signal });
+      if (!r.ok && r.message) render.error(r.message);
+      if (cmd.json) render.emitJson({ type: 'turn_result', data: { sessionId: s.id, ...r } });
+      return exitFor(r);
+    } finally {
+      process.off('SIGINT', onSigint);
+      await cleanup();
+    }
+  }
+
+  // ── REPL ──
+  const rl = readline.createInterface({ input: io.stdin, output: io.stdout, terminal: true, historySize: 200 });
+  let closed = false;
+  rl.on('close', () => { closed = true; });
+  const asker: LineAsker = { question: (q) => new Promise((resolve) => { if (closed) resolve(''); else rl.question(q, resolve); }) };
+  const approver = new Approver(render, asker);
+  let current: AbortController | null = null;
+  rl.on('SIGINT', () => {
+    if (current) {
+      if (current.signal.aborted) { local?.executor.killAll(); rl.close(); return; }
+      current.abort();
+      return;
+    }
+    rl.close();
+  });
+  render.line(`${render.paint('bold', s.title)} ${render.paint('dim', `· ${s.id.slice(0, 8)} · ${s.permissionMode} mode${local ? ` · local ${local.binding.root}` : s.folder ? ` · ${s.folder.name}` : ''}`)}`);
+  if (cmd.resume && s.recent?.length) {
+    const last = [...s.recent].reverse().find((m) => m.role === 'assistant' && m.content.trim());
+    if (last) render.info(`last reply: ${last.content.trim().split('\n')[0].slice(0, 160)}`);
+  }
+  render.info('Type a prompt. Ctrl-C stops a running turn (twice to quit); /help for commands.');
+  const turn = async (message: string) => {
+    current = new AbortController();
+    try {
+      const r = await runTurn({ api, sessionId: s.id, message, render, approver, local, signal: current.signal });
+      if (!r.ok && r.message) render.error(r.message);
+      else if (r.status === 'stopped') render.info('Stopped.');
+      if (r.status === 'disconnected' && local) render.warn('the run stopped because this client lost its connection; nothing more runs locally');
+    } catch (err: any) {
+      render.error(err instanceof ApiError ? err.message : String(err?.message ?? err));
+    } finally {
+      current = null;
+    }
+  };
+  try {
+    if (cmd.prompt) await turn(cmd.prompt);
+    for (;;) {
+      if (closed) break;
+      const line = (await asker.question(render.paint('cyan', '> '))).trim();
+      if (closed) break;
+      if (!line) continue;
+      if (line === '/exit' || line === '/quit') break;
+      if (line === '/help') {
+        render.line('/session  show this session · /exit  quit · Ctrl-C  stop the running turn');
+        continue;
+      }
+      if (line === '/session') {
+        render.line(`${s.id}  ${s.permissionMode} mode${local ? `  local ${local.binding.root}` : ''}`);
+        continue;
+      }
+      await turn(line);
+    }
+  } finally {
+    rl.close();
+    await cleanup();
+  }
+  return EXIT.ok;
+}

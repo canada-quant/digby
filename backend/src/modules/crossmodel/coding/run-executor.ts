@@ -53,10 +53,11 @@ import { createDeltaCoalescer, type DeltaKind } from './delta-coalescer';
 import { durableEventData } from './durable-event-payload';
 import type { PermissionMode } from './tools';
 import {
-  startLiveRun, pushRunEvent, endLiveRun, cancelRun, isRunCancelled,
+  startLiveRun, pushRunEvent, endLiveRun, cancelRun, isRunCancelled, isRunActive,
   setRunEventTap, primeRunSeq, isRunShutdownInterrupted, runStartedAt,
   isDrainYieldRequested, markRunShutdownInterrupted,
 } from './live-runs';
+import { clientWorkspaceGate, ensureClientScratchDir, ClientWorkspace } from './client-workspace'; // ENG-12 local checkout
 import {
   finalizeAgentRun, finalizeAgentRunShutdownInterrupted, writeCheckpoint, heartbeatAgentRun,
   appendAgentEvent, getMaxAgentEventSeq, markRunFailed, markInputConsumed,
@@ -794,7 +795,15 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
   // ── Worktree pre-flight (re-provision on demand — the branch survives in the mirror).
   // Resume durability (812767b7): a checkpoint-carried worktree snapshot rebuilds a
   // wiped worktree on the agent's actual branch with uncommitted work restored. ──
-  const { error: notRunnable, reprovisioned: worktreeReprovisioned } = await ensureRunnable(session, userId, claimed.checkpoint?.worktree ?? null);
+  // ENG-12: a client-workspace session (the user's local checkout via the Digby
+  // CLI) never provisions a server worktree — it runs only from the CLI that
+  // started this run, while connected (client-workspace.ts clientWorkspaceGate);
+  // its ctx.worktree is a server scratch dir that never holds the user's files.
+  const clientGate = await clientWorkspaceGate(session, claimed.input);
+  if (clientGate.kind === 'client') session.worktreePath = await ensureClientScratchDir(id);
+  const { error: notRunnable, reprovisioned: worktreeReprovisioned } = clientGate.kind === 'none'
+    ? await ensureRunnable(session, userId, claimed.checkpoint?.worktree ?? null)
+    : { error: clientGate.kind === 'refuse' ? clientGate.message : null, reprovisioned: false };
   if (notRunnable) {
     // The row's error keeps the whole cause chain; the event stays the plain
     // user-facing message.
@@ -1828,9 +1837,26 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
     // budget for the finalize-side budget observer (machineProfile is
     // try-scoped; the observer reads the hoisted copy).
     stepBudgetForObserver = machineProfile?.maxSteps ?? null;
+    // ENG-12: the local-checkout adapter — ops ride this run's own event stream to
+    // the CLI; a lost client stops the run (no further op is ever sent).
+    const clientWorkspace = clientGate.kind === 'client'
+      ? new ClientWorkspace({
+          binding: clientGate.binding, sessionId: id, runId: claimed.id, worktree: session.worktreePath!, emit,
+          isCancelled: () => isRunCancelled(id),
+          isActive: () => isRunActive(id),
+          onDisconnect: () => {
+            cancelRun(id);
+            denyPendingForSession(id);
+            resolvePendingForSession(id);
+            emit('stopped', { reason: 'client_disconnected' });
+          },
+        })
+      : null;
+    clientWorkspace?.startPresenceWatch();
     const agentInput: AgentRunInput = {
       ...(machineProfile ? { profile: machineProfile } : {}),
       worktree: session.worktreePath!,
+      ...(clientWorkspace ? { clientWorkspace } : {}),
       sessionId: id,
       runId: claimed.id, // receipts persist under the durable row — a RESUMED run's guard sees prior attempts' executions
       // E5 cost stamp (2026-09-25): the shadow decision that gated this firing

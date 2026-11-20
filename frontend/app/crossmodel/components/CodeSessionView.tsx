@@ -396,6 +396,19 @@ function ProviderBadge({ provider }: { provider: string }) {
   return <span className="text-[12px] border border-border rounded px-1.5 py-0.5 text-ink-3">{label}</span>;
 }
 
+/** ENG-12: the session works on the user's local checkout through the Digby CLI (tools run on their machine). */
+function ClientBadge({ root }: { root: string }) {
+  return (
+    <span
+      className="text-[12px] font-mono border border-line rounded px-1.5 py-0.5 bg-hover text-ink-2"
+      title={`Runs on a local checkout (${root}) through the Digby CLI — start it from that terminal: digby code --local`}
+      data-testid="client-badge"
+    >
+      client
+    </span>
+  );
+}
+
 /** Project-level coding AGENT picker (owner ask 2026-09-04): writes the
  *  folder's codingModel setting via the projects API. The override wins over
  *  the session's stamped model on the NEXT run (run-executor swap), so
@@ -554,10 +567,11 @@ export function OverviewPanel({
             <div className="flex items-center gap-1.5 font-medium">
               <FolderGit2 className="size-4 text-brand-accent shrink-0" />
               <span className="truncate flex-1">{project?.name || 'Folder'}</span>
-              {project && <ProviderBadge provider={project.provider} />}
+              {session.clientWorkspace ? <ClientBadge root={session.clientWorkspace.root} /> : project && <ProviderBadge provider={project.provider} />}
             </div>
             <dl className="text-xs space-y-1 text-muted-foreground">
               <div className="flex items-center gap-1.5"><GitBranch className="size-3 shrink-0" /><span className="font-mono truncate">{session.branch}</span></div>
+              {session.clientWorkspace && <div className="flex justify-between gap-2"><dt>Checkout</dt><dd className="font-mono truncate" title={session.clientWorkspace.root}>{session.clientWorkspace.root}</dd></div>}
               <div className="flex justify-between gap-2"><dt>Base</dt><dd className="font-mono truncate">{session.baseBranch}</dd></div>
               {/* displayModelId: sessions stamped before a model cutover store the LEGACY id (e.g. glm-5.2) — show the current one. */}
               {!minimal && <div className="flex justify-between gap-2 items-center"><dt>Agent</dt><ProjectAgentPicker projectId={session.projectId} sessionModel={displayModelId(session.model)} /></div>}

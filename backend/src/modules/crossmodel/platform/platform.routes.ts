@@ -43,6 +43,7 @@ import {
   PlatformRequest,
 } from '../../../middleware/agent-auth';
 import * as platform from './platform.service';
+import codeCliRoutes from '../coding/code-cli.routes';
 import crossModelService from '../crossmodel.service';
 import {
   platformListChatsSchema,
@@ -90,6 +91,10 @@ const platformRateLimit = rateLimit({
 });
 
 router.use(authenticatePlatform);
+// ENG-12 — the Digby CLI (`digby code` / `digby sessions` / `digby status`): code:run,
+// rejectChild, owner-only handlers, and its OWN limiter — mounted before the 300/min
+// one below because a local-checkout run posts one workspace-op reply per tool call.
+router.use('/code', codeCliRoutes);
 router.use(platformRateLimit);
 
 /** Map platform.service AppError status codes like the existing controllers do. */

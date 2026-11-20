@@ -626,6 +626,24 @@ change stops it until it is enabled again). There is no route that uploads or wr
 | GET | `/crossmodel/admin/plugins` | A fresh scan of the plugin directory: each plugin's status (enabled / disabled / changed / invalid / missing), version, hooks and tools |
 | PUT | `/crossmodel/admin/plugins/:name` | Body `{ "enabled": true \| false }`: enable (after loading its hooks once) or disable one plugin |
 
+### Digby Code CLI (`/crossmodel/platform/code`)
+User JWT or an agent token with `code:run`; child accounts refused; session routes owner-only. Used by the `digby` CLI ([docs/DIGBY_CODE_CLI.md](DIGBY_CODE_CLI.md)).
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/crossmodel/platform/code/status` | The caller, the token's scopes, and the CLI protocol version |
+| GET | `/crossmodel/platform/code/folders` | Repo-backed folders a server session can start in |
+| GET | `/crossmodel/platform/code/sessions` | The caller's coding sessions; `?local=1` keeps local-checkout ones; each row carries `clientWorkspace` (null for a server session) |
+| POST | `/crossmodel/platform/code/sessions` | Start a session: `{ folderId }` (server) or `{ local: { root, name, fingerprint, platform }, permissionMode }` (local checkout) |
+| GET | `/crossmodel/platform/code/sessions/:id` | Detail + the last few transcript rows |
+| POST | `/crossmodel/platform/code/sessions/:id/run` | `{ message, client? }`: queue a user-anchored run (`client` is required for, and only accepted by, a local session) |
+| GET | `/crossmodel/platform/code/sessions/:id/stream` | SSE run stream; `?local=1&clientId=` makes the open stream the client's presence |
+| POST | `/crossmodel/platform/code/sessions/:id/stop` | Stop the running run |
+| POST | `/crossmodel/platform/code/sessions/:id/ops/:opId` | `{ clientId, ok, result?, error?, code? }`: the client's reply to one workspace op |
+| DELETE | `/crossmodel/platform/code/sessions/:id/client?clientId=` | The client is exiting: drop its presence now |
+| POST | `/crossmodel/platform/code/approvals/:approvalId` | `{ decision: allow \| always \| deny }` |
+| POST | `/crossmodel/platform/code/questions/:questionId` | `{ answer }` |
+
 ### Other Modules
 | Module | Base Path | Notes |
 |--------|-----------|-------|
