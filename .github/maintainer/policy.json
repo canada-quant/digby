@@ -16,6 +16,13 @@
     "frontend \u00b7 typecheck + lint + test + build",
     "secret scan (gitleaks)"
   ],
+  "required_contexts": [
+    "backend \u00b7 typecheck + lint",
+    "backend \u00b7 jest",
+    "frontend \u00b7 typecheck + lint + test + build",
+    "secret scan (gitleaks)",
+    "maintainer \u00b7 exact-head attestation"
+  ],
   "attestation": {
     "marker": "digby-maintainer-attestation",
     "schema_version": 1,

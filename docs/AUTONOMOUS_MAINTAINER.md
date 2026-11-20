@@ -23,8 +23,8 @@ exact commit, and they cannot be satisfied by who you are.
 | Policy | `.github/maintainer/policy.json` | One machine-readable file: required checks, security-sensitive paths, priorities, attestation rules. Changing the rules is a reviewable diff. |
 | Gate logic | `.github/maintainer/gate.mjs` | Pure decision function. No network, no checkout. Deterministic: same inputs ⇒ same verdict. |
 | Intake logic | `.github/maintainer/intake.mjs` | Pure triage: priority, labels, route, and the next action for the lane. |
-| Gate self-test | `.github/maintainer/*.test.mjs` | `node --test` — 77 behavioural tests pinning how the gate *fails*: 57 gate-logic tests in `gate.test.mjs` (incl. 6 `jobExitCode` cases), 16 PR-resolution tests in `gate-run.test.mjs`, 4 workflow pins in `gate-workflow.test.mjs`. The gate must be green to be trusted. (Counts drift as pins are added — the durable fact is the suite runs in CI and every defect class named here has a fail-first test.) |
-| Gate workflow | `.github/workflows/maintainer-gate.yml` | Runs the gate on every PR event, on every PR comment, and on `workflow_run` completion of `ci.yml`; publishes the `maintainer · exact-head attestation` check (published, not branch-protection-required — see §6). The job id is `evaluate`, NOT `gate`: a job id becomes a check-run name on the evaluated head, and a non-required failing job check pins the PR at UNSTABLE (name-agnostic) — so the job's own exit code is delivery-coded (see `jobExitCode` in `gate.mjs`), not verdict-coded. |
+| Gate self-test | `.github/maintainer/*.test.mjs` | `node --test` — 83 behavioural tests pinning how the gate *fails*: 57 gate-logic tests in `gate.test.mjs` (incl. 6 `jobExitCode` cases), 16 PR-resolution tests in `gate-run.test.mjs`, 4 workflow pins in `gate-workflow.test.mjs`, 6 bypass-replay pins in `gate-required-attestation.test.mjs` (2026-11-20). The gate must be green to be trusted. (Counts drift as pins are added — the durable fact is the suite runs in CI and every defect class named here has a fail-first test.) |
+| Gate workflow | `.github/workflows/maintainer-gate.yml` | Runs the gate on every PR event, on every PR comment, and on `workflow_run` completion of `ci.yml`; publishes the `maintainer · exact-head attestation` check (a branch-protection REQUIRED context on `main` since 2026-11-20 — see §6). The job id is `evaluate`, NOT `gate`: a job id becomes a check-run name on the evaluated head, and a non-required failing job check pins the PR at UNSTABLE (name-agnostic) — so the job's own exit code is delivery-coded (see `jobExitCode` in `gate.mjs`), not verdict-coded. |
 | Intake workflow | `.github/workflows/maintainer-intake.yml` | Triages a new issue/PR once, deterministically, with an evidence comment. |
 | Post-merge workflow | `.github/workflows/maintainer-postmerge.yml` | Verifies the *merge result*: required checks on the merge commit, and (opt-in) the dogfood revision. |
 | Lane scripts | `scripts/maintainer/*.mjs` | What the recurring lane runs: `gate-run`, `attest`, `postmerge`, `revert`. |
@@ -298,15 +298,18 @@ command below):
   independent-review requirement is enforced by the *gate* from a machine-verifiable
   attestation on the exact head, not by GitHub's review counter, which a same-account
   lane cannot satisfy on its own PR.
-- `maintainer · exact-head attestation` is **published but NOT in `required_status_checks`**,
-  and the reason is ordinary: **a required check that reports `failure` blocks every
-  merge.** The gate blocks whenever CI is in progress or no attestation exists
-  (`check_not_green:*=in_progress`, `attestation_missing_for_head` — check run
-  `130757394556` on `daee15bf`), which is the normal state of a PR before review. So
-  requiring it blocked `main` for every principal including the owner
-  (`enforce_admins: true`) until it was removed. There is no GitHub-mechanism mystery
-  here; a required check simply has to be able to report success, and this one cannot
-  before a review exists.
+- `maintainer · exact-head attestation` is **required** in `required_status_checks`
+  (since 2026-11-20; the list is mirrored in-tree as `policy.json → required_contexts`).
+  It was briefly required during activation and removed, because a required check that
+  can only report `failure` deadlocks every merge — back then the gate could not
+  pass on any organic PR event (see the `workflow_run` row in §14). The 2026-11-17 fix
+  (PR #50) gave the check a reachable success path: CI completes, the `workflow_run`
+  re-trigger re-evaluates, and an attestation on the exact head makes it PASS (proved by
+  #43, #57, #75 and #140 merging through it). Requiring it therefore stopped being a
+  deadlock and became the enforcement: a PR without a valid attestation is merge-BLOCKED
+  for every writer, admins included (`enforce_admins: true`). That is the gate working,
+  not a wedge — the unblock is an attestation, which any writer can obtain from an
+  independent reviewer.
 - `enforce_admins: true`, no force pushes, no deletions.
 
 ```bash
@@ -318,26 +321,26 @@ gh api repos/OWNER/REPO --jq '{allow_auto_merge, allow_squash_merge, delete_bran
 Changing the required-check list is therefore a change to a protected branch's
 configuration, not to a workflow — and is recorded in the organisation audit log.
 
-**Known gap: the attestation is not branch-protection-enforceable.** Because the
-attestation check legitimately fails until a review exists, it cannot be a required
-context without deadlocking every PR. Until it is enforced structurally, a principal who
-ignores the gate could merge after the four `ci.yml` checks alone. The way to close it is
-**not** to require a check that must fail first: it is to publish, from a PR-anchored
-`pull_request` workflow running trusted default-branch logic, a check whose *passing*
-state is "CI green AND attestation valid" — one check that can be required because it
-has a reachable success path. A GitHub App token is the alternative (a PAT cannot publish
-check runs: `403 You must authenticate via a GitHub App`). Both are recorded as open work
-in §14, not as done.
+**Closed gap (2026-11-20): the attestation is now branch-protection-enforced.** The
+2026-11-20 governance audit (79-PR corrected scope: every Claude-authored or
+`claude/*`-branch PR, found by a comment-signature sweep) showed **71 of 72 merged PRs
+had landed with this check red** — exact-head CI green, no attestation,
+`maintainer:blocked` label, merged anyway — because the check was advisory. Requiring
+it (2026-11-20, recorded in the organisation audit log) closed that bypass for every
+writer. The earlier objection ("a required check that must fail before review deadlocks
+every merge") no longer holds: the check has a reachable success path, so failing until
+a review exists is the intended block, not a deadlock. The one-time activation-era
+removal is history (§12.2) and must not recur — if this check ever deadlocks again,
+the reachable-success-path property broke, and THAT is what needs fixing.
 
-**Break-glass (deliberate, documented, and narrow).** The attestation is not a required
-check today, so a broken gate does not block merges through the four CI checks and
-break-glass is unnecessary. If a required gate check is added later, a broken gate would
-block every merge including the PR that fixes it; the escape hatch is then: an admin
-temporarily removes that one context, merges the gate fix through the four CI checks plus
-a manual review, then **restores it in the same sitting** and records both actions, and
-§12.2 is updated rather than left falsified. This is strictly worse than a passing gate
-and is never used to land a feature — if you find yourself reaching for it twice for the
-same reason, the gate is misdesigned and the gate is what needs reviewing.
+**Break-glass (deliberate, documented, and narrow).** The attestation IS a required
+check, so a broken gate blocks every merge including the PR that fixes it; the escape
+hatch is: an admin temporarily removes that one context, merges the gate fix through the
+four CI checks plus a manual review, then **restores it in the same sitting** and records
+both actions, and §12.2 is updated rather than left falsified. This is strictly worse
+than a passing gate and is never used to land a feature — if you find yourself reaching
+for it twice for the same reason, the gate is misdesigned and the gate is what needs
+reviewing.
 
 ---
 
@@ -561,7 +564,8 @@ The check run is the primary artifact because it is **immutable per head** and
    configuration change, announced in the runbook, never a quiet step taken to land a
    specific PR. This happened once, during activation: `maintainer · exact-head
    attestation` was briefly required, blocked all merges (it reports `failure` until an
-   attestation exists), and was removed. The organisation audit log shows
+   attestation exists), and was removed. (Required again on 2026-11-20, legitimately:
+   the check now has a reachable success path — see §6.) The organisation audit log shows
    `required_status_check.create` ×5 and a later `required_status_check.destroy` by
    `example-org`; both are visible above board and neither is a pattern to repeat. If you
    find yourself removing a required check more than once, the gate is misdesigned.
@@ -598,7 +602,7 @@ Every row was read back from the GitHub API, not assumed from the code:
 | Piece | State | Evidence |
 | --- | --- | --- |
 | `ci.yml` four checks, unchanged | ACTIVE, and the four are **required** on `main` | `required_status_checks.contexts` = the four contexts |
-| `maintainer · exact-head attestation` check | **PUBLISHED, NOT required** | `required_status_checks.contexts` does not list it; see §6 "Known gap" for why it cannot be, and what would fix it |
+| `maintainer · exact-head attestation` check | **PUBLISHED AND REQUIRED on `main` (since 2026-11-20)** | `required_status_checks.contexts` lists it alongside the four CI checks; mirrored in `policy.json → required_contexts`; see §6 for the history (briefly required at activation, removed as a deadlock, required again once the success path became reachable) |
 | Gate workflow (`pull_request_target`) | **ACTIVE but never PASSES on an organic PR event** — see caveat | at `be6da94`: `pull_request_target` 10 runs — **0 success** / 5 failure / 4 cancelled; `issue_comment` 1 — 0 success / 1 failure; `workflow_dispatch` 9 — 9 success. Integers drift as runs accrue; the durable fact is **0 success on any organic PR event**, and every PASS so far came from a manual dispatch. **Fixed 2026-11-17 (PR #50):** the early `pull_request_target` evaluation honestly BLOCKs while CI is still running, and the old verdict-coded exit 1 painted a failing job check on the PR head that nothing repaints (the `workflow_run` re-trigger's job check lands on the default-branch sha) — that is WHY no organic run could ever succeed. The exit code is now delivery-coded (`jobExitCode`): a published BLOCK exits 0, the attestation check run on the head carries the verdict |
 | `workflow_run` (CI-completed) re-trigger | **LIVE — and it carried a defect that gated the wrong PR; fixed 2026-11-17** | The trigger fires on every `CI` completion, including the `push: [main]` pipeline, so it is live. **Defect (observed, now fixed):** on a main-push completion `resolvePrNumber()` fell back to `GET /commits/<sha>/pulls`, which answers with an OPEN pull request whose **base** is that main commit; the gate then evaluated that PR's head against an event about main — publishing a `maintainer · exact-head attestation` check run on the PR (run `44028398594`: `check_run_id.published: true`, id `133851625004`), **disarming its auto-merge** (`auto_merge.disarmed: true`), and exiting 1, so main's own gate run was red. Named instances: `44028398594` on main `bbb9da00` → PR #47; `44021707765` (main `fae4aae`) → PR #46; `44022133509` → PR #45 head `2f31d1d6`; `44019978651` and `44020962864` → PR #45 head `de83b071`. (`44020671639` is NOT one of these — it is a legitimate `pull_request_target` run on PR #46's own head.) A same-repository `workflow_run.pull_requests[]` can also be non-empty and non-deterministic, so the guard must run before that source too. The job-level `if:` does **not** cover this — the same main push produced both a skip (`44026182743`) and a run (`44028398594`) — so the code guard is the real defence; do not delete it as redundant. **Fix:** a default-branch completion resolves to `null` before every other source and the CLI reports `{skipped:'not_a_pull_request_event'}` with exit 0, in a branch placed before `buildVerdict`, so no check run, label or auto-merge write is reachable. Fail-CLOSED: a missing `repository.default_branch` keeps the old sha-fallback/loud-throw behaviour. Its **PR-resolution fallback is unit-exercised** by `.github/maintainer/gate-run.test.mjs` — 16 behavioural tests; all but the last stub the transport (`globalThis.fetch`, the single egress of `api()`) and cover the fork shape (`workflow_run.pull_requests: []` → sha lookup), the unambiguous `[0]` payload, the two-PR ambiguity that must throw rather than pick, closed-only results, a 404, **the default-branch skip (with and without a non-empty `pull_requests[]`), the non-default branch that must still resolve, the fail-closed arm and the `GATE_HEAD_SHA` override**; the last one **spawns the real CLI** (a child process, so the fetch stub does not apply to it) and pins the exit-0 skip payload. Two are **fail-first**: reverting the `.body` destructure in `prNumberForHeadSha` (the MAJOR-1 dead-resolver defect), or removing the default-branch guard, each takes a test from pass to fail |
 | Intake workflow | ACTIVE — one `triage` check per opened issue/PR | check `130757216598` on `daee15bf` |
@@ -629,9 +633,11 @@ Every row was read back from the GitHub API, not assumed from the code:
   `.github/maintainer/gate-workflow.test.mjs` pins the block so a future
   least-privilege cleanup cannot silently re-break arming. The repo-level
   `allow_auto_merge` setting was already `true`; that alone was never the blocker.
-- **The attestation check reports `failure` until an attestation exists** (see §6), which
-  is why it cannot be a required context: a required check that must fail before review
-  deadlocks every merge. Check `130757394556` on `daee15bf` is the worked example —
+- **The attestation check reports `failure` until an attestation exists** (see §6).
+  Since 2026-11-20 it IS a required context on `main`: the `workflow_run` re-trigger
+  gives it a reachable success path, so failing before a review exists is the intended
+  merge-block (the unblock is an attestation), not a deadlock. Check `130757394556` on
+  `daee15bf` is the worked example —
   `conclusion: failure`, title `BLOCK — 5 reason(s)`, reasons `check_not_green:*=in_progress`
   plus `attestation_missing_for_head`. **Do not** explain this by a GitHub
   `pull_request_target` counting rule: an earlier draft did, citing
@@ -639,8 +645,9 @@ Every row was read back from the GitHub API, not assumed from the code:
   returns `{"state":"pending","total_count":0}` for *every* commit in this repo, including
   `3e86b632` and `95361f28`, which met their required checks and merged. `/status` reads
   legacy commit statuses (none are written here); check runs live at `/check-runs`.
-  The gap-closer is a single PR-anchored check whose passing state means "CI green AND
-  attestation valid" — a check with a *reachable success path* can be required.
+  The required check is the gate's own `maintainer · exact-head attestation`, whose
+  passing state already means "CI green AND attestation valid" — it became requirable
+  when PR #50 made that success path reachable on organic events.
 - **`DOGFOOD_HEALTH_URL` is unset**, so the dogfood leg reports
   `configured: false`. That is not a pass; it is an honest "not configured". Set the
   repository *variable* (no credential involved) to activate it.

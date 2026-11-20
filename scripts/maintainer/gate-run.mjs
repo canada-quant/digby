@@ -251,11 +251,13 @@ async function reconcileLabels(pr, result, policy) {
  *
  * WHY THIS EXISTS. GitHub's native auto-merge is a standing instruction to the
  * merge queue: once armed, it merges the branch as soon as the REQUIRED checks go
- * green — it does not re-consult this gate. So an auto-merge armed by an earlier
- * PASS survives a later commit that the gate BLOCKS, and with the attestation not
- * in `required_status_checks` (see docs/AUTONOMOUS_MAINTAINER.md §6) the four
- * `ci.yml` checks going green would merge a head this gate rejected. Every
- * non-pass verdict must therefore actively DISARM, not merely decline to arm.
+ * green — it does not re-consult this gate. The attestation check has been a
+ * REQUIRED context on `main` since 2026-11-20 (see docs/AUTONOMOUS_MAINTAINER.md
+ * §6), so a blocked head can no longer fire an armed auto-merge through the
+ * checks alone — but the disarm stays as defence-in-depth: the required-context
+ * list is one repo-settings change away from being narrowed, and native
+ * auto-merge never re-consults the gate on its own. Every non-pass verdict must
+ * therefore actively DISARM, not merely decline to arm.
  */
 /** Read the PR's live auto-merge state. Used to CONFIRM a disarm actually happened. */
 async function readAutoMergeArmed(prNumber) {
