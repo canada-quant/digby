@@ -1,0 +1,26 @@
+{
+  "token": "test-verification-token",
+  "team_id": "T0TEAM001",
+  "api_app_id": "A0APP0001",
+  "event": {
+    "client_msg_id": "6f1c2c1e-0000-4000-8000-000000000002",
+    "type": "message",
+    "text": "pair ABCD2345",
+    "user": "U0USER001",
+    "ts": "1763572900.000300",
+    "team": "T0TEAM001",
+    "channel": "D0DMCHAN01",
+    "event_ts": "1763572900.000300",
+    "channel_type": "im"
+  },
+  "type": "event_callback",
+  "event_id": "Ev0EVENT0002",
+  "event_time": 1763572900,
+  "authorizations": [
+    {
+      "team_id": "T0TEAM001",
+      "user_id": "U0BOT0001",
+      "is_bot": true
+    }
+  ]
+}

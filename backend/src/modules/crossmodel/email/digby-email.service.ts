@@ -130,6 +130,16 @@ export interface SendDigbyEmailInput {
   subject: string;
   text: string;
   cc?: string;
+  /** AGT-2 inbound email replies: the Message-ID being answered (threads the reply in the person's mail client). */
+  inReplyTo?: string;
+  /** AGT-2 inbound email replies: the References chain (oldest first). */
+  references?: string[];
+}
+
+/** A `<msg-id>` token only — header values never carry CR/LF or anything else (no header injection). */
+function cleanMessageId(v: unknown): string | null {
+  const s = String(v ?? '').trim();
+  return /^<[^<>\s]{1,250}>$/.test(s) ? s : null;
 }
 
 export type SendDigbyEmailResult =
@@ -216,6 +226,10 @@ export async function sendDigbyEmail(
       secure: config.port === 465,
       auth: { user: config.user, pass: config.pass },
     });
+    const inReplyTo = cleanMessageId(input?.inReplyTo);
+    const references = Array.isArray(input?.references)
+      ? input.references.map(cleanMessageId).filter((x): x is string => !!x).slice(-20)
+      : [];
     const info = await transporter.sendMail({
       from: config.from,
       replyTo: config.user,
@@ -223,6 +237,8 @@ export async function sendDigbyEmail(
       ...(cc ? { cc } : {}),
       subject,
       text,
+      ...(inReplyTo ? { inReplyTo } : {}),
+      ...(references.length ? { references } : {}),
     });
     const messageId = typeof info?.messageId === 'string' ? info.messageId : '';
     recordOutcome(opts.sessionId, { outcome: 'sent', to: recipientPrefix(to), ...(cc ? { cc: recipientPrefix(cc) } : {}), messageId, subjectChars: subject.length, textChars: text.length });

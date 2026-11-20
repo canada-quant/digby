@@ -39,6 +39,19 @@ async function authenticateAgent(req: Request, res: Response, next: NextFunction
 router.post('/pair/complete', (req, res, next) => controller.completePair(req, res, next));
 router.get('/agent/poll', authenticateAgent, (req, res) => controller.agentPoll(req, res));
 router.post('/agent/result', authenticateAgent, (req, res) => controller.agentResult(req, res));
+// AGT-2 iMessage INBOUND — the Mac forwards new incoming iMessages from the
+// owner's allowlisted contacts (and reads that allowlist). Same agent-token
+// auth and dial-out posture as the poll/result link; the backend re-checks the
+// allowlist and frames every message as third-party content (inbound/).
+// Dynamic import: keeps this router's static graph (and every suite that
+// mounts it) free of the inbound pipeline's Prisma/Redis edges.
+const inboundController = () => import('../inbound/inbound.controller');
+router.get('/agent/inbound-config', authenticateAgent, (req, res) => {
+  void inboundController().then((m) => m.imessageInboundConfig(req, res)).catch(() => res.status(503).json({ error: 'unavailable' }));
+});
+router.post('/agent/inbound', authenticateAgent, (req, res) => {
+  void inboundController().then((m) => m.imessageInbound(req, res)).catch(() => res.status(503).json({ error: 'unavailable' }));
+});
 // RELAY DATA PLANE — the DEVICE half (ticket c468f922, owner ruling
 // 2026-10-29/30). These are the device's dial-OUT: it polls us, we never dial
 // it, and no inbound port exists on the Mac/PC. Agent-token auth like the poll

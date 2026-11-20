@@ -105,6 +105,12 @@ const ALLOWLIST = [
     description: 'Connect Outlook mail and calendar, Teams, OneDrive and SharePoint: the Entra ID app registration, redirect URI, least-privilege scopes per feature, admin consent, per-feature toggles, approval rules and the sovereign-profile note.',
   },
   {
+    source: 'docs/INBOUND_CHANNELS.md',
+    slug: 'inbound-channels',
+    category: 'Platform & Integrations',
+    description: 'Message Digby from Slack, Discord, WhatsApp, email and iMessage: pairing, the safety model, provider setup (Slack app, Discord interactions, Meta webhook, Postfix / SES / Mailgun relays) and what was verified.',
+  },
+  {
     source: 'docs/PLUGINS.md',
     slug: 'plugins',
     category: 'Platform & Integrations',

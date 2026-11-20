@@ -106,6 +106,9 @@ model User {
   plaidTokens          PlaidAccessToken[]
   imessageAgents       IMessageAgent[]
   telegramLinks        TelegramLink[]
+  inboundChannelLinks    InboundChannelLink[] // AGT-2 paired Slack/Discord/WhatsApp/email identities — Cascade
+  inboundChannelSettings InboundChannelSetting[] // AGT-2 per-channel inbound on/off + iMessage allowlist — Cascade
+  inboundThreads         InboundThread[] // AGT-2 external thread → Digby chat map — Cascade
   codingCredentials    CodingCredential[]
   chatSchedules        ChatSchedule[]
   codingProjects       CodingProject[] // @deprecated (One-Digby merge) — retained for rollback; unread
@@ -3145,6 +3148,99 @@ model TelegramLink {
 
   @@index([userId])
   @@map("telegram_links")
+}
+
+/// AGT-2 inbound channels — one external identity PAIRED to one Digby user.
+/// Slack ('T…:U…' team+user), Discord (user id), WhatsApp (wa_id) and email
+/// (the lowercased sender address) pair through a one-time code the user mints
+/// in Account → Integrations and sends to the bot. The (channel,
+/// externalUserId) unique index is the "never routed to someone else's
+/// account" invariant: an external identity maps to exactly ONE Digby user.
+/// iMessage does not pair here — the paired Mac's agent token names the user
+/// and the owner's contact allowlist lives on inbound_channel_settings.
+model InboundChannelLink {
+  id             String    @id @default(uuid())
+  userId         String
+  channel        String // 'slack' | 'discord' | 'whatsapp' | 'email'
+  externalUserId String
+  displayName    String? // the provider's label for the sender, for the card only
+  lastInboundAt  DateTime?
+  linkedAt       DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([channel, externalUserId])
+  @@index([userId])
+  @@map("inbound_channel_links")
+}
+
+/// AGT-2 — the user's per-channel inbound settings: on/off, last inbound time,
+/// and (iMessage) the contact allowlist + the group-chat opt-in. No row = the
+/// channel is ON for a paired identity (pairing is the opt-in) and iMessage
+/// accepts nobody (an empty allowlist).
+model InboundChannelSetting {
+  id            String    @id @default(uuid())
+  userId        String
+  channel       String // 'slack' | 'discord' | 'whatsapp' | 'email' | 'imessage'
+  enabled       Boolean   @default(true)
+  /// iMessage only: [{ handle, label? }] — the contacts whose messages the Mac forwards.
+  allowlist     Json?
+  /// iMessage only: forward group chats too (off by default).
+  allowGroups   Boolean   @default(false)
+  lastInboundAt DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, channel])
+  @@map("inbound_channel_settings")
+}
+
+/// AGT-2 — one external thread → one Digby chat, per paired user. chatId is a
+/// SOFT ref (no FK, the parentChatId convention): a deleted, archived or ghost
+/// chat is detected at lookup and the thread is re-pointed at a fresh chat —
+/// inbound never writes into a ghost chat and never revives an archived one.
+model InboundThread {
+  id               String    @id @default(uuid())
+  userId           String
+  channel          String
+  externalThreadId String
+  chatId           String
+  lastInboundAt    DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, channel, externalThreadId])
+  @@index([chatId])
+  @@map("inbound_threads")
+}
+
+/// AGT-2 — the dedupe ledger + reply routing for every inbound message. The
+/// (channel, providerMessageId) unique index makes a provider retry a no-op.
+/// NO message text is stored: only ids, the outcome and the reply target the
+/// channel's send path needs (no secrets — tokens are read from env at send
+/// time). Rows older than 30 days are pruned opportunistically.
+model InboundMessage {
+  id                String    @id @default(uuid())
+  channel           String
+  providerMessageId String
+  userId            String?
+  chatId            String?
+  /// 'received' | 'queued' | 'replying' | 'replied' | 'held' | 'failed' | 'ignored' | 'rate_limited' | 'refused' | 'paired'
+  status            String
+  replyTarget       Json?
+  receivedAt        DateTime
+  repliedAt         DateTime?
+  createdAt         DateTime  @default(now())
+
+  @@unique([channel, providerMessageId])
+  @@index([userId, createdAt])
+  @@index([createdAt])
+  @@map("inbound_messages")
 }
 
 /// Per-user Plaid access tokens — encrypted at rest with AES-256-GCM.

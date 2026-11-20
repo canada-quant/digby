@@ -34,6 +34,7 @@ import xeroOAuthRouter from './xero/xero-oauth.routes';
 import plaidRouter from './plaid/plaid.routes';
 import imessageRouter from './imessage/imessage.routes';
 import telegramRouter from './telegram/telegram.routes';
+import inboundRouter from './inbound/inbound.routes';
 import { webhookOpenRoutes } from './webhook.routes';
 import { postVisitEvents } from './visitors/visitor.controller';
 import { visitEventsBodyParser } from './visitors/visitor.routes';
@@ -239,6 +240,14 @@ router.use('/imessage', imessageRouter);
 // endpoint is public (called by Telegram with no JWT — verified via the
 // X-Telegram-Bot-Api-Secret-Token header). User routes inside apply auth.
 router.use('/telegram', telegramRouter);
+
+// ── Inbound channels (AGT-2): Slack, Discord, WhatsApp, inbound email ─────────
+// Mounted before the app-level authenticate guard: the provider webhooks are
+// public by session and authenticated by SIGNATURE inside each handler (Slack
+// signing secret, Discord Ed25519, Meta X-Hub-Signature-256, the inbound-email
+// HMAC); their raw bounded bodies come from inbound/raw-body.ts (app.ts, ahead
+// of express.json). The user routes inside apply authenticate + rejectChild.
+router.use('/inbound', inboundRouter);
 
 // ── Per-chat inbound webhooks ─────────────────────────────────────────────────
 // Mounted before the app-level authenticate guard: POST /webhooks/:chatId/fire

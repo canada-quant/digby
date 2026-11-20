@@ -149,6 +149,19 @@ jest.mock('./webhook.controller', () => ({
   createChatWebhook: (_req: any, res: any) => res.status(200).json({ ok: true }),
   deleteChatWebhook: (_req: any, res: any) => res.status(200).json({ ok: true }),
 }));
+// Inbound channels (AGT-2): named handler exports — the provider webhooks
+// (open router, signature-verified INSIDE the handler) and the user routes
+// (per-route authenticate + rejectChild). Posture is under test, not the
+// handlers (inbound/inbound.controller.test.ts drives those over HTTP).
+jest.mock('./inbound/inbound.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return {
+    __esModule: true,
+    slackEvents: ok, discordInteractions: ok, whatsappVerify: ok, whatsappWebhook: ok, inboundEmail: ok,
+    listChannels: ok, createPairingCode: ok, updateChannel: ok, unlinkChannel: ok,
+    imessageInbound: ok, imessageInboundConfig: ok,
+  };
+});
 // Saved prompts (CHAT-9): named handler exports — the real router, zod schemas
 // and rejectChild run; the handlers answer 200 (the service is covered by
 // prompts/prompt-templates.routes.test.ts).
@@ -749,6 +762,59 @@ describe('per-chat inbound webhooks — posture (2026-08-23)', () => {
     });
     expect(res.status).toBe(403);
     expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+  });
+});
+
+describe('inbound channels — posture (AGT-2)', () => {
+  // Provider webhooks: unauthenticated by SESSION (Slack, Discord, Meta and the
+  // mail relay carry no JWT) — each handler verifies the provider SIGNATURE.
+  const WEBHOOKS: Array<[string, string]> = [
+    ['POST', '/api/crossmodel/inbound/slack/events'],
+    ['POST', '/api/crossmodel/inbound/discord/interactions'],
+    ['GET', '/api/crossmodel/inbound/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=x&hub.challenge=1'],
+    ['POST', '/api/crossmodel/inbound/whatsapp/webhook'],
+    ['POST', '/api/crossmodel/inbound/email'],
+  ];
+  it('lets an anonymous provider reach every webhook handler (signature-verified inside — never a guard 401)', async () => {
+    for (const [method, path] of WEBHOOKS) {
+      const res = await fetch(`${base}${path}`, { method, ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: '{}' } : {}) });
+      expect(res.status).toBe(200);
+    }
+    expect(mockedVerify).not.toHaveBeenCalled();
+  });
+
+  const USER_ROUTES: Array<[string, string]> = [
+    ['GET', '/api/crossmodel/inbound/channels'],
+    ['POST', '/api/crossmodel/inbound/slack/pairing-code'],
+    ['PATCH', '/api/crossmodel/inbound/imessage'],
+    ['DELETE', '/api/crossmodel/inbound/discord/link'],
+  ];
+  it('401s every user route without a token (per-route authenticate inside the open router)', async () => {
+    for (const [method, path] of USER_ROUTES) {
+      expect((await fetch(`${base}${path}`, { method })).status).toBe(401);
+    }
+  });
+  it('403s a child token on every user route (rejectChild — Digby Kids never pairs an external channel)', async () => {
+    for (const [method, path] of USER_ROUTES) {
+      const res = await fetch(`${base}${path}`, { method, headers: { authorization: 'Bearer child-token' } });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+  it('an adult token reaches every user handler', async () => {
+    for (const [method, path] of USER_ROUTES) {
+      expect((await fetch(`${base}${path}`, { method, headers: bearer })).status).toBe(200);
+    }
+  });
+  it('app.ts reads the signed webhooks RAW and bounded BEFORE express.json, and rate-limits them per IP', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const appSource: string = fs.readFileSync(path.resolve(__dirname, '../../app.ts'), 'utf8');
+    const raw = appSource.indexOf("mountApi(app, '/inbound', inboundRawBody);");
+    expect(raw).toBeGreaterThan(-1);
+    expect(raw).toBeLessThan(appSource.indexOf("app.use(express.json({ limit: '75mb' }));"));
+    expect(appSource).toContain("store: new RedisRateLimitStore('rl:inbound:')");
+    expect(appSource).toContain("mountApi(app, '', inboundWebhookRateLimit);");
   });
 });
 

@@ -9794,6 +9794,16 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         await m.clearHookDepth(chatId);
       })
       .catch(() => {});
+    // AGT-2 inbound channels: a run started by an inbound Slack / Discord /
+    // WhatsApp / email / iMessage message (webhook origin, its message framed
+    // with an [INBOUND ref=…] marker) answers on that channel. A no-op for
+    // every other run (inbound-reply claims only its own ledger row);
+    // fire-and-forget, never blocks or fails the finalize.
+    if (args.messageOrigin === 'webhook' && message.startsWith('[INBOUND ref=')) {
+      void import('../inbound/inbound-reply')
+        .then((m) => m.deliverInboundReplyForRun({ chatId, userId, message, finalText }))
+        .catch(() => {});
+    }
     // Mobile push (M1, roadmap §3.2 item 3): the backgrounded app's wake
     // signal. Fire-and-forget off the request path; payloads carry ids/titles
     // only (never message bodies). Skips the FRONTEND user turn — a user

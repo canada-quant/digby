@@ -71,6 +71,9 @@
       "name": "imessage"
     },
     {
+      "name": "inbound"
+    },
+    {
       "name": "instances"
     },
     {
@@ -2638,6 +2641,50 @@
         "description": "iMessage bridge agent bearer token (not a user JWT)."
       }
     },
+    "/api/crossmodel/imessage/agent/inbound-config": {
+      "get": {
+        "summary": "Imessage inbound config",
+        "tags": [
+          "imessage"
+        ],
+        "security": [
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "iMessage bridge agent bearer token (not a user JWT)."
+      }
+    },
+    "/api/crossmodel/imessage/agent/inbound": {
+      "post": {
+        "summary": "Imessage inbound",
+        "tags": [
+          "imessage"
+        ],
+        "security": [
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "iMessage bridge agent bearer token (not a user JWT)."
+      }
+    },
     "/api/crossmodel/imessage/agent/relay/frames": {
       "get": {
         "summary": "Agent get relay frames",
@@ -3333,6 +3380,244 @@
             "description": "Authentication required"
           }
         }
+      }
+    },
+    "/api/crossmodel/inbound/slack/events": {
+      "post": {
+        "summary": "Slack events",
+        "tags": [
+          "inbound"
+        ],
+        "security": [
+          {
+            "providerSignature": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "── Provider webhooks (public by session — signature-verified in the handler) ──\nProvider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window); one uniform 401 on any failure; 503 while the channel is unconfigured."
+      }
+    },
+    "/api/crossmodel/inbound/discord/interactions": {
+      "post": {
+        "summary": "Discord interactions",
+        "tags": [
+          "inbound"
+        ],
+        "security": [
+          {
+            "providerSignature": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window); one uniform 401 on any failure; 503 while the channel is unconfigured."
+      }
+    },
+    "/api/crossmodel/inbound/whatsapp/webhook": {
+      "get": {
+        "summary": "Whatsapp verify",
+        "tags": [
+          "inbound"
+        ],
+        "security": [
+          {
+            "providerSignature": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window); one uniform 401 on any failure; 503 while the channel is unconfigured."
+      },
+      "post": {
+        "summary": "Whatsapp webhook",
+        "tags": [
+          "inbound"
+        ],
+        "security": [
+          {
+            "providerSignature": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window); one uniform 401 on any failure; 503 while the channel is unconfigured."
+      }
+    },
+    "/api/crossmodel/inbound/email": {
+      "post": {
+        "summary": "Inbound email",
+        "tags": [
+          "inbound"
+        ],
+        "security": [
+          {
+            "providerSignature": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window); one uniform 401 on any failure; 503 while the channel is unconfigured."
+      }
+    },
+    "/api/crossmodel/inbound/channels": {
+      "get": {
+        "summary": "List channels",
+        "tags": [
+          "inbound"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "── User-facing (JWT) ──\nChild sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/inbound/{channel}/pairing-code": {
+      "post": {
+        "summary": "Create pairing code",
+        "tags": [
+          "inbound"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "channel",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/inbound/{channel}": {
+      "patch": {
+        "summary": "Update channel",
+        "tags": [
+          "inbound"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "channel",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/inbound/{channel}/link": {
+      "delete": {
+        "summary": "Unlink channel",
+        "tags": [
+          "inbound"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "channel",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/crossmodel/webhooks/{chatId}/fire": {
@@ -16371,6 +16656,12 @@
         "type": "http",
         "scheme": "bearer",
         "description": "Per-chat inbound webhook token (`dgw_…`), minted per chat by its owner."
+      },
+      "providerSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Provider-Signature",
+        "description": "Inbound channel webhooks (AGT-2): the calling provider signs the raw body — Slack `X-Slack-Signature` + `X-Slack-Request-Timestamp`, Discord `X-Signature-Ed25519` + `X-Signature-Timestamp`, Meta `X-Hub-Signature-256`, the inbound-email relay `X-Digby-Signature` + `X-Digby-Timestamp`."
       }
     }
   }

@@ -75,6 +75,7 @@ import PlaidLinkButton from './PlaidLinkButton';
 import IMessageCard from './IMessageCard';
 import McpServersSection from './McpServersSection';
 import MicrosoftCard from './MicrosoftCard';
+import InboundChannelsSection from './InboundChannelsSection';
 
 // ── Google icon (inline SVG — no external image dep) ─────────────────────────
 function GoogleIcon({ className }: { className?: string }) {
@@ -1873,6 +1874,10 @@ export function IntegrationsTab() {
           </div>
         )}
       </div>
+
+      {/* ── Inbound channels (AGT-2): Slack, Discord, WhatsApp, email, iMessage ── */}
+      <Separator />
+      <InboundChannelsSection />
 
       {/* ── X.com (Twitter) section ── */}
       <Separator />

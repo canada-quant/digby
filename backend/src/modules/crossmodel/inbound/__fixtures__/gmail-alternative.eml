@@ -1,0 +1,41 @@
+Return-Path: <ana@example.com>
+Received: from mail-sor-f41.example.com (mail-sor-f41.example.com [203.0.113.41])
+        by mx.digby.example.test with SMTP id abc123
+        for <digby@digby.example.test>; Wed, 19 Nov 2026 09:20:11 -0800 (PST)
+MIME-Version: 1.0
+References: <CAF0001-root@mail.example.com> <digby-reply-1@digby.example.test>
+In-Reply-To: <digby-reply-1@digby.example.test>
+From: =?UTF-8?B?QW5hIEzDs3Bleg==?= <Ana@Example.com>
+Date: Wed, 19 Nov 2026 09:20:01 -0800
+Message-ID: <CAF0002-reply@mail.example.com>
+Subject: =?UTF-8?Q?Re:_Trip_to_M=C3=A1laga?=
+ =?UTF-8?Q?_=E2=80=94_hotels?=
+To: Digby <digby@digby.example.test>
+Content-Type: multipart/alternative; boundary="000000000000a1b2c3"
+
+--000000000000a1b2c3
+Content-Type: text/plain; charset="UTF-8"
+Content-Transfer-Encoding: quoted-printable
+
+Thanks! Can you also check flights from Lisbon on the 12th? Ideally under =
+=E2=82=AC200.
+
+Ana
+
+On Wed, Nov 19, 2026 at 8:02 AM Digby <digby@digby.example.test> wrote:
+
+> Here are three hotels near the old town:
+> 1. Hotel Uno
+> 2. Hotel Dos
+>
+
+--000000000000a1b2c3
+Content-Type: text/html; charset="UTF-8"
+Content-Transfer-Encoding: quoted-printable
+
+<div dir=3D"ltr">Thanks! Can you also check flights from Lisbon on the 12th=
+? Ideally under =E2=82=AC200.<br><br>Ana</div><br><div class=3D"gmail_quote=
+">On Wed, Nov 19, 2026 at 8:02 AM Digby wrote:<blockquote>Here are three ho=
+tels</blockquote></div>
+
+--000000000000a1b2c3--

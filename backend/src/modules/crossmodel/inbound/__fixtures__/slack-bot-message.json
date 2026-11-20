@@ -1,0 +1,22 @@
+{
+  "team_id": "T0TEAM001",
+  "api_app_id": "A0APP0001",
+  "type": "event_callback",
+  "event_id": "Ev0EVENT0003",
+  "event": {
+    "type": "message",
+    "subtype": "bot_message",
+    "bot_id": "B0BOT0001",
+    "text": "I am a bot",
+    "ts": "1763573000.000400",
+    "channel": "D0DMCHAN01",
+    "channel_type": "im"
+  },
+  "authorizations": [
+    {
+      "team_id": "T0TEAM001",
+      "user_id": "U0BOT0001",
+      "is_bot": true
+    }
+  ]
+}
