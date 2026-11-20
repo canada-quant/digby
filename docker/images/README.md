@@ -10,7 +10,7 @@ before:
 | `redis` | `redis:7-alpine` | Redis 8 compiled from the upstream source release (sha256-pinned) |
 | `caddy` | `caddy:2-alpine` | Caddy compiled from source (stock modules) |
 | `docker-socket-proxy` | `tecnativa/docker-socket-proxy` | `main.go` in this directory, on an empty (`scratch`) base |
-| `stt` | `ghcr.io/achetronic/parakeet` | the Apache-2.0 Parakeet server pinned to one commit; ASR models **exported during the build** from NVIDIA's official checkpoint |
+| `stt` | `ghcr.io/achetronic/parakeet` | the Apache-2.0 Parakeet server pinned to one commit; ASR models **exported during the build** from NVIDIA's official checkpoint; plus Digby's speaker diarization (`speakers/`, `overlay/`, `patches/`) with the 3D-Speaker CAM++ speaker-embedding model (Apache-2.0, sha256-pinned) baked in |
 | `coding-runner` | `node:20` (the `CODING_RUNNER_IMAGE` default, see Rollout) | Node.js 20 from the nodejs.org release tarball (sha256-pinned) plus the Debian packages `node:20` installs, on Debian 12, and the coding agent's language servers (sha512-pinned npm tarballs), plus the chat code interpreter's hash-pinned Python data libraries |
 
 The base layers are official OS and toolchain images (`debian:bookworm-slim`, and
@@ -36,7 +36,11 @@ Existing data volumes keep working when an install switches images. Each
   connection, so nothing unchecked can follow an allowed request.
 - **caddy**: the same paths (`/etc/caddy/Caddyfile`, `/data`, `/config`).
 - **stt**: the same server, route and port (`POST /v1/audio/transcriptions` on
-  `:5092`).
+  `:5092`). A request without `diarize=true` is answered byte for byte as
+  before. Speaker diarization is an addition: `diarize=true` (with optional
+  `num_speakers` / `min_speakers` / `max_speakers`) returns speaker-labelled
+  segments, and `GET /v1/audio/capabilities` advertises it (see
+  [STT speaker diarization](#stt-speaker-diarization)).
 - **coding-runner**: a superset of `node:20`: every Debian package it installs
   and every command on its `PATH` (plus `netcat-openbsd` for the dev container's
   `tssh`), the same Node.js build (20.20.2, byte-identical binary), yarn 1.22.22
@@ -123,6 +127,48 @@ docker build --secret id=extra_ca,src=/path/to/proxy-ca.pem -t digby-redis:dev d
 
 CI (`.github/workflows/own-images.yml`) builds and smoke-tests every image on each
 change. `publish-images.yml` publishes them with every release.
+
+## STT speaker diarization
+
+`docker/images/stt` adds "who said what" to the Parakeet server, with no
+hosted dependency and nothing fetched at run time:
+
+- **Model.** `3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx`
+  (3D-Speaker CAM++, Apache-2.0, ModelScope
+  `iic/speech_campplus_sv_zh_en_16k-common_advanced`, as exported by
+  sherpa-onnx). It is 28 MB and gives 192-dim embeddings. The `speaker`
+  build stage downloads it from the sherpa-onnx release (`SPEAKER_MODEL_URL`)
+  and checks `SPEAKER_MODEL_SHA256`. It is baked in at
+  `/models/speaker/embedding.onnx`. An air-gapped build host points
+  `SPEAKER_MODEL_URL` at its own mirror. Any sherpa-onnx speaker-embedding
+  model (WeSpeaker, ERes2Net) can be swapped in the same way: the server reads
+  the model's own metadata for its input scaling.
+- **Code.** `speakers/` is the diarizer, a Go package with its own `go.mod`
+  so `cd docker/images/stt/speakers && go test ./...` runs without Docker or
+  the parakeet tree. It holds the Silero VAD speech regions, the windows, the
+  Kaldi fbank (pinned against kaldi-native-fbank), the ONNX embeddings, the
+  average-linkage clustering and the word-to-speaker assignment.
+  `overlay/internal/server/digby_speakers.go` holds the `diarize=true`
+  handler and `GET /v1/audio/capabilities`. `patches/parakeet-speakers.patch`
+  is the few lines that wire both into the upstream server. The build
+  copies them in, applies the patch, then runs `go vet` and `go test` on
+  both packages before `go build`. If a new `PARAKEET_COMMIT` breaks the
+  patch, the build fails.
+- **Why in-process (and not a sidecar).** The server already decodes the
+  audio and has per-word timings from the decoder. The diarizer runs beside
+  the transcription on the same samples, in the same ONNX Runtime and the
+  same port. A sentence that spans a change of speaker is split at the word,
+  which a sidecar working from segment timings could not do.
+- **Upstream's own diarizer.** The pinned parakeet commit also ships an
+  optional NVIDIA Nemotron-3-Diarization path (`-enable-diarization`). This
+  image does not bake that model in. The Digby path takes `diarize=true`
+  whenever its model is present.
+
+Smoke (`smoke.sh`) checks that the capabilities route reports diarization
+and that `diarize=true` answers the speaker JSON. When the host can fetch
+parakeet's two-voice test clip (pinned by commit and sha256), it also checks
+that the clip comes back as exactly two speakers alternating A, B, A, B.
+Tuning and the API are in [docs/VOICE.md](../../docs/VOICE.md#for-admins).
 
 ## Rollout
 

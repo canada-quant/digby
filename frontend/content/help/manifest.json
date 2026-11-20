@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T23:17:06.536Z",
+  "generatedAt": "2026-11-19T23:25:41.135Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1253,6 +1253,21 @@
           "depth": 2,
           "text": "Hands-free voice",
           "id": "hands-free-voice"
+        },
+        {
+          "depth": 2,
+          "text": "Who said what (speaker labels)",
+          "id": "who-said-what-speaker-labels"
+        },
+        {
+          "depth": 3,
+          "text": "What to expect",
+          "id": "what-to-expect"
+        },
+        {
+          "depth": 3,
+          "text": "For admins",
+          "id": "for-admins"
         }
       ]
     },

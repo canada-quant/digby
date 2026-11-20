@@ -1150,6 +1150,13 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // Voice input (0c256c3a): shared hook (same as plain chat) — send/steer paths
   // call voice.discardRecording() so a committed draft is never re-injected.
   const voice = useVoiceComposer({ composerRef, speech: { chatId, ghost: !!plain?.ghost, ghostAllowed: ghostSpeech.asrSelfHosted } });
+  // CHAT-13: audio attachments offer "Transcribe" (speaker-labelled where the
+  // seat supports it) to signed-in viewers; the request names this chat so the
+  // server enforces its ghost posture. Guests never get the action.
+  const attachmentSpeechScope = useMemo(
+    () => (plain?.guest ? undefined : { chatId, ghost: !!plain?.ghost }),
+    [plain?.guest, plain?.ghost, chatId],
+  );
   const [hasText, setHasText] = useState(false);
   // "How Digby answered" disclosure per assistant row (Digby Frontier).
   const [howOpen, setHowOpen] = useState<Record<string, boolean>>({});
@@ -4735,6 +4742,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                         attachments={m.plainMeta.attachments}
                         variant="bubble"
                         className="flex flex-wrap gap-1.5 justify-end"
+                        speechScope={attachmentSpeechScope}
                       />
                     )}
                     {/* CHAT-2 Edit and resend: the bubble becomes an inline
@@ -5259,6 +5267,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                       attachments={m.plainMeta.attachments}
                       variant="bubble"
                       className="flex flex-wrap gap-1.5 justify-end"
+                      speechScope={attachmentSpeechScope}
                     />
                   )}
                   {(m.content || (!m.parts?.some(p => p.type === 'image') && !m.plainMeta?.attachments?.length)) && (

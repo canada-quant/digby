@@ -36,6 +36,7 @@ jest.mock('./model-endpoints/model-endpoints.service', () => ({
 import axios from 'axios';
 import logger from '../../utils/logger';
 import { transcribeAudio, textToSpeech, synthesizeSpeechProgressively, splitForSpeech, concatWav, dashScopeVoice, sttConfigured, ghostSpeechPosture, GhostSpeechRefusedError, DASHSCOPE_ASR_MODEL, DASHSCOPE_TTS_MODEL } from './speech';
+import { transcribeAudioDetailed, speechCapabilities, parseDiarizedResponse, parseDiarizeHints, resetSpeechCapabilityCache } from './speech';
 
 const mockedPost = axios.post as jest.Mock;
 const mockedGet = axios.get as jest.Mock;
@@ -452,5 +453,209 @@ describe('ghost speech — self-hosted first leg only, no fallback', () => {
     const spoken = await textToSpeech('Hello there.');
     expect(spoken.model).toBe(DASHSCOPE_TTS_MODEL);
     expect(mockedPost.mock.calls[1][0]).toBe(MULTIMODAL);
+  });
+});
+
+/* ── Speaker diarization (CHAT-13, docs/VOICE.md "Who said what"): diarize=true
+ *  goes ONLY to a self-hosted leg whose STT server advertises it; every other
+ *  leg answers the plain request and the result says why there are no
+ *  speakers. transcribeAudio itself is untouched (default-off parity). ─────── */
+describe('transcribeAudioDetailed — speakers from a self-hosted seat that supports them', () => {
+  const STT = 'http://stt:5092/v1';
+  const CAPS_ON = { data: { object: 'audio.capabilities', diarization: { enabled: true, method: 'embedding-clustering', max_speakers: 16 } } };
+  const DIARIZED = {
+    data: {
+      task: 'transcribe', text: 'Hello there. Hi.', speakers: ['S1', 'S2'],
+      segments: [{ speaker: 'S1', start: 0.5, end: 1.4, text: 'Hello there.' }, { speaker: 'S2', start: 4, end: 4.3, text: 'Hi.' }],
+      turns: [{ speaker: 'S1', start: 0.4, end: 3.1 }, { speaker: 'S2', start: 3.6, end: 5 }],
+    },
+  };
+  const formOf = (call: any[]) => call[1].getBuffer().toString('binary') as string;
+  beforeEach(() => { resetSpeechCapabilityCache(); });
+
+  it('a diarizing self-hosted STT service gets diarize=true plus the hints, and its segments come back', async () => {
+    setEnv({ STT_BASE_URL: STT, DASHSCOPE_API_KEY: 'test-key' });
+    mockedGet.mockResolvedValueOnce(CAPS_ON);
+    mockedPost.mockResolvedValueOnce(DIARIZED);
+    const r = await transcribeAudioDetailed(AUDIO, 'meeting.mp3', 'audio/mpeg', { diarize: { numSpeakers: 2 } });
+    expect(r).toEqual({
+      text: 'Hello there. Hi.', speakers: ['S1', 'S2'], speakersReason: null,
+      segments: DIARIZED.data.segments, turns: DIARIZED.data.turns,
+    });
+    expect(mockedGet.mock.calls[0][0]).toBe('http://stt:5092/v1/audio/capabilities');
+    expect(mockedGet.mock.calls[0][1].headers.Authorization).toBe('Bearer digby-local-stt');
+    expect(mockedPost.mock.calls[0][0]).toBe('http://stt:5092/v1/audio/transcriptions');
+    const body = formOf(mockedPost.mock.calls[0]);
+    expect(body).toMatch(/name="diarize"\r\n\r\ntrue/);
+    expect(body).toMatch(/name="num_speakers"\r\n\r\n2/);
+    expect(body).not.toContain('name="response_format"');
+    expect(body).not.toContain('min_speakers');
+  });
+
+  it('min/max bounds are passed when there is no exact count', async () => {
+    setEnv({ STT_BASE_URL: STT });
+    mockedGet.mockResolvedValueOnce(CAPS_ON);
+    mockedPost.mockResolvedValueOnce(DIARIZED);
+    await transcribeAudioDetailed(AUDIO, 'm.wav', 'audio/wav', { diarize: { minSpeakers: 2, maxSpeakers: 4 } });
+    const body = formOf(mockedPost.mock.calls[0]);
+    expect(body).toMatch(/name="min_speakers"\r\n\r\n2/);
+    expect(body).toMatch(/name="max_speakers"\r\n\r\n4/);
+    expect(body).not.toContain('num_speakers');
+  });
+
+  it('a self-hosted server that does NOT advertise diarization (stock parakeet: 404) gets the plain request → speakers null, seat_unsupported', async () => {
+    setEnv({ STT_BASE_URL: STT, DASHSCOPE_API_KEY: 'test-key' });
+    mockedGet.mockRejectedValueOnce(Object.assign(new Error('Request failed with status code 404'), { response: { status: 404 } }));
+    mockedPost.mockResolvedValueOnce({ data: 'plain transcript' });
+    const r = await transcribeAudioDetailed(AUDIO, 'm.wav', 'audio/wav', { diarize: {} });
+    expect(r).toEqual({ text: 'plain transcript', speakers: null, segments: null, turns: null, speakersReason: 'seat_unsupported' });
+    expect(mockedPost).toHaveBeenCalledTimes(1);
+    const body = formOf(mockedPost.mock.calls[0]);
+    expect(body).not.toContain('diarize');
+    expect(body).toMatch(/name="response_format"\r\n\r\ntext/); // byte-for-byte the legacy request
+  });
+
+  it('a hosted leg (DashScope) is never sent a diarize request or a capability probe → speakers null, hosted_provider', async () => {
+    setEnv({ DASHSCOPE_API_KEY: 'test-key' });
+    mockedPost.mockResolvedValueOnce({ data: { choices: [{ message: { content: 'cloud transcript' } }] } });
+    const r = await transcribeAudioDetailed(AUDIO, 'm.wav', 'audio/wav', { diarize: { numSpeakers: 3 } });
+    expect(r).toEqual({ text: 'cloud transcript', speakers: null, segments: null, turns: null, speakersReason: 'hosted_provider' });
+    expect(mockedGet).not.toHaveBeenCalled();
+    expect(JSON.stringify(mockedPost.mock.calls[0][1])).not.toMatch(/diariz|speaker/i);
+  });
+
+  it('a hosted override is never probed either', async () => {
+    setEnv({ STT_BASE_URL: STT });
+    mockGetModelRoleOverrides.mockResolvedValue({ asr: 'cloud:whisper' });
+    mockResolveRegistryModel.mockResolvedValue({ ...REG, baseUrl: 'https://api.openai.com/v1' });
+    mockedPost.mockResolvedValueOnce({ data: 'hosted transcript' });
+    const r = await transcribeAudioDetailed(AUDIO, 'm.wav', 'audio/wav', { diarize: {} });
+    expect(r.speakersReason).toBe('hosted_provider');
+    expect(mockedGet).not.toHaveBeenCalled();
+    expect(formOf(mockedPost.mock.calls[0])).not.toContain('diarize');
+  });
+
+  it('a diarizing self-hosted override (registered endpoint) is probed at its own base', async () => {
+    mockGetModelRoleOverrides.mockResolvedValue({ asr: 'my-stt:parakeet-tdt-0.6b-v3' });
+    mockResolveRegistryModel.mockResolvedValue(REG);
+    mockedGet.mockResolvedValueOnce(CAPS_ON);
+    mockedPost.mockResolvedValueOnce(DIARIZED);
+    const r = await transcribeAudioDetailed(AUDIO, 'm.wav', 'audio/wav', { diarize: {} });
+    expect(r.speakers).toEqual(['S1', 'S2']);
+    expect(mockedGet.mock.calls[0][0]).toBe('http://10.0.0.5:11434/v1/audio/capabilities');
+    expect(mockedGet.mock.calls[0][1].headers.Authorization).toBe('Bearer sk-registry-secret');
+  });
+
+  it('a diarized request that fails is retried ONCE on the same leg as plain text → diarization_failed (no hosted fallback)', async () => {
+    setEnv({ STT_BASE_URL: STT, DASHSCOPE_API_KEY: 'test-key' });
+    mockedGet.mockResolvedValueOnce(CAPS_ON);
+    mockedPost.mockRejectedValueOnce(new Error('HTTP 500')).mockResolvedValueOnce({ data: 'plain after all' });
+    const r = await transcribeAudioDetailed(AUDIO, 'm.wav', 'audio/wav', { diarize: {} });
+    expect(r).toEqual({ text: 'plain after all', speakers: null, segments: null, turns: null, speakersReason: 'diarization_failed' });
+    expect(mockedPost.mock.calls.map(([url]) => url)).toEqual(['http://stt:5092/v1/audio/transcriptions', 'http://stt:5092/v1/audio/transcriptions']);
+    expect(mockWarn).toHaveBeenCalledWith(expect.stringContaining('diarized request failed'));
+  });
+
+  it('the STT leg failing outright falls to DashScope exactly as before — and the result says hosted_provider', async () => {
+    setEnv({ STT_BASE_URL: STT, DASHSCOPE_API_KEY: 'test-key' });
+    mockedGet.mockResolvedValueOnce(CAPS_ON);
+    mockedPost
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      .mockResolvedValueOnce({ data: { choices: [{ message: { content: 'cloud transcript' } }] } });
+    const r = await transcribeAudioDetailed(AUDIO, 'm.wav', 'audio/wav', { diarize: {} });
+    expect(r.speakersReason).toBe('hosted_provider');
+    expect(r.text).toBe('cloud transcript');
+    expect(mockedPost.mock.calls[2][0]).toBe(COMPAT_CHAT);
+  });
+
+  it('ghost: a hosted first leg is refused before any request (diarize changes nothing)', async () => {
+    setEnv({ DASHSCOPE_API_KEY: 'test-key' });
+    await expect(transcribeAudioDetailed(AUDIO, 'm.wav', 'audio/wav', { ghost: true, diarize: {} })).rejects.toMatchObject({ code: 'GHOST_SPEECH_REFUSED' });
+    expect(mockedPost).not.toHaveBeenCalled();
+    expect(mockedGet).not.toHaveBeenCalled();
+  });
+
+  it('ghost: the self-hosted diarizing STT serves with speakers; when it fails outright the error surfaces (no DashScope)', async () => {
+    setEnv({ STT_BASE_URL: STT, DASHSCOPE_API_KEY: 'test-key' });
+    mockedGet.mockResolvedValue(CAPS_ON);
+    mockedPost.mockResolvedValueOnce(DIARIZED);
+    expect((await transcribeAudioDetailed(AUDIO, 'm.wav', 'audio/wav', { ghost: true, diarize: {} })).speakers).toEqual(['S1', 'S2']);
+    mockedPost.mockReset();
+    mockedPost.mockRejectedValue(new Error('socket hang up'));
+    await expect(transcribeAudioDetailed(AUDIO, 'm.wav', 'audio/wav', { ghost: true, diarize: {} })).rejects.toThrow('socket hang up');
+    expect(mockedPost.mock.calls.some(([url]) => url === COMPAT_CHAT)).toBe(false);
+  });
+
+  it('the capability answer is cached (one probe for several requests)', async () => {
+    setEnv({ STT_BASE_URL: STT });
+    mockedGet.mockResolvedValue(CAPS_ON);
+    mockedPost.mockResolvedValue(DIARIZED);
+    await transcribeAudioDetailed(AUDIO, 'm.wav', 'audio/wav', { diarize: {} });
+    await transcribeAudioDetailed(AUDIO, 'm.wav', 'audio/wav', { diarize: {} });
+    expect(mockedGet).toHaveBeenCalledTimes(1);
+  });
+
+  it('default-off parity: transcribeAudio never probes capabilities and sends the legacy form', async () => {
+    setEnv({ STT_BASE_URL: STT });
+    mockedPost.mockResolvedValueOnce({ data: 'legacy' });
+    expect(await transcribeAudio(AUDIO, 'note.webm', 'audio/webm')).toBe('legacy');
+    expect(mockedGet).not.toHaveBeenCalled();
+    const body = formOf(mockedPost.mock.calls[0]);
+    expect(body).toMatch(/name="response_format"\r\n\r\ntext/);
+    expect(body).not.toContain('diarize');
+  });
+});
+
+describe('speechCapabilities — the probe behind GET /speech/capabilities', () => {
+  beforeEach(() => { resetSpeechCapabilityCache(); });
+
+  it('reports diarization from the FIRST leg: none, hosted, stock server, diarizing server', async () => {
+    expect(await speechCapabilities()).toEqual({ diarization: false, reason: 'not_configured', maxSpeakers: null });
+    setEnv({ DASHSCOPE_API_KEY: 'test-key' });
+    expect(await speechCapabilities()).toEqual({ diarization: false, reason: 'hosted_provider', maxSpeakers: null });
+    expect(mockedGet).not.toHaveBeenCalled();
+    setEnv({ DASHSCOPE_API_KEY: 'test-key', STT_BASE_URL: 'http://stt:5092/v1' });
+    mockedGet.mockRejectedValueOnce(new Error('404'));
+    expect(await speechCapabilities()).toEqual({ diarization: false, reason: 'seat_unsupported', maxSpeakers: null });
+    resetSpeechCapabilityCache();
+    mockedGet.mockResolvedValueOnce({ data: { diarization: { enabled: true, max_speakers: 16 } } });
+    expect(await speechCapabilities()).toEqual({ diarization: true, reason: null, maxSpeakers: 16 });
+  });
+
+  it('a hosted override is reported hosted without being probed', async () => {
+    setEnv({ STT_BASE_URL: 'http://stt:5092/v1' });
+    mockGetModelRoleOverrides.mockResolvedValue({ asr: 'cloud:whisper' });
+    mockResolveRegistryModel.mockResolvedValue({ ...REG, baseUrl: 'https://api.openai.com/v1' });
+    expect(await speechCapabilities()).toEqual({ diarization: false, reason: 'hosted_provider', maxSpeakers: null });
+    expect(mockedGet).not.toHaveBeenCalled();
+  });
+});
+
+describe('parseDiarizedResponse / parseDiarizeHints (pure)', () => {
+  it('normalises integer speakers (stock parakeet diarizer) to S<n+1> and keeps first-appearance order', () => {
+    const r = parseDiarizedResponse({
+      text: '',
+      segments: [{ speaker: 1, start: 0, end: 1, text: ' later ' }, { speaker: 0, start: 1, end: 2, text: 'first' }, { speaker: 0, start: 2, end: 3, text: '' }],
+    });
+    expect(r.segments).toEqual([{ speaker: 'S2', start: 0, end: 1, text: 'later' }, { speaker: 'S1', start: 1, end: 2, text: 'first' }]);
+    expect(r.speakers).toEqual(['S2', 'S1']);
+    expect(r.text).toBe('later first');
+    expect(r.turns).toEqual([]);
+  });
+
+  it('lists a speaker who has turns but no words (the ASR caught none of it)', () => {
+    const r = parseDiarizedResponse({ text: 'hi', speakers: ['S1', 'S2'], segments: [{ speaker: 'S1', start: 0, end: 1, text: 'hi' }], turns: [{ speaker: 'S1', start: 0, end: 1 }, { speaker: 'S2', start: 2, end: 3 }] });
+    expect(r.speakers).toEqual(['S1', 'S2']);
+  });
+
+  it('validates hints: whole numbers 1..16, min ≤ max, an exact count drops the bounds', () => {
+    expect(parseDiarizeHints({})).toEqual({ hints: {} });
+    expect(parseDiarizeHints({ numSpeakers: 3, minSpeakers: 1, maxSpeakers: 5 })).toEqual({ hints: { numSpeakers: 3 } });
+    expect(parseDiarizeHints({ minSpeakers: '2', maxSpeakers: 4 })).toEqual({ hints: { minSpeakers: 2, maxSpeakers: 4 } });
+    expect(parseDiarizeHints({ numSpeakers: '' })).toEqual({ hints: {} });
+    for (const bad of [{ numSpeakers: 0 }, { numSpeakers: 17 }, { numSpeakers: 2.5 }, { maxSpeakers: 'many' }, { minSpeakers: 5, maxSpeakers: 2 }]) {
+      expect(parseDiarizeHints(bad)).toHaveProperty('error');
+    }
   });
 });

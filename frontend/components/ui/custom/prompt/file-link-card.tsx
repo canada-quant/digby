@@ -30,9 +30,10 @@
  * ChatFilesSection.canPreview / the backend's mimeEssence rule.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
+  AudioLines,
   Download,
   FileDown,
   FileJson,
@@ -45,8 +46,11 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { chatFilesApi, filesApi } from '@/lib/api/crossmodel';
+import { chatFilesApi, filesApi, type DetailedTranscription, type SpeechScope } from '@/lib/api/crossmodel';
+import { isGhostSpeechRefusal, transcribeRecording } from '@/app/crossmodel/components/use-voice-composer';
+import { GHOST_SPEECH_REASON } from '@/lib/ghost-mode';
 import { ImageLightbox } from './image-lightbox';
+import { SpeakerTranscript, speakerNamesStorageKey, speakersUnavailableText } from './speaker-transcript';
 
 // ─── Route-shape recognizer (pure — unit-tested directly) ───────────────────
 
@@ -493,13 +497,20 @@ type AudioState =
 export function AudioFilePlayer({
   target,
   filename,
+  speechScope,
 }: {
   target: { kind: 'chat-file'; id: string; route: 'download' | 'inline' };
   filename?: string;
+  /** CHAT-13: the chat this recording belongs to. Given → a "Transcribe"
+   *  action (speaker-labelled when the instance supports it) whose request
+   *  names the chat, so a ghost chat's posture is enforced by the server.
+   *  Omitted (markdown links, unknown context) → no action at all. */
+  speechScope?: SpeechScope;
 }) {
   const { id, route } = target;
   const [state, setState] = useState<AudioState>({ status: 'loading' });
   const [busy, setBusy] = useState(false);
+  const blobRef = useRef<Blob | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -511,6 +522,7 @@ export function AudioFilePlayer({
           setState({ status: 'error' });
           return;
         }
+        blobRef.current = blob;
         objectUrl = URL.createObjectURL(blob);
         setState({ status: 'ready', url: objectUrl });
       })
@@ -549,6 +561,14 @@ export function AudioFilePlayer({
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
           </Button>
         </span>
+        {speechScope && (
+          <RecordingTranscript
+            fileId={id}
+            filename={filename}
+            scope={speechScope}
+            getBlob={() => blobRef.current}
+          />
+        )}
       </span>
     );
   }
@@ -563,6 +583,101 @@ export function AudioFilePlayer({
       className="my-2 flex h-10 w-full max-w-md items-center justify-center rounded-lg border bg-muted/30"
     >
       <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-hidden />
+    </span>
+  );
+}
+
+// ─── RecordingTranscript (CHAT-13 — who said what in an uploaded recording) ──
+
+type RecordingTranscriptState =
+  | { status: 'idle' }
+  | { status: 'working' }
+  | { status: 'done'; result: DetailedTranscription }
+  | { status: 'error'; message: string };
+
+/** The speaker-count choices offered (0 = let the server work it out). */
+export const SPEAKER_COUNT_CHOICES = [0, 1, 2, 3, 4, 5, 6] as const;
+
+/**
+ * "Transcribe" for an attached recording: sends the already-fetched clip to
+ * the Speech-to-text seat with diarize on (and the optional speaker count),
+ * then shows the speaker-labelled transcript — or, when the seat cannot
+ * separate speakers, the plain transcript and the reason. Nothing is sent
+ * until the button is pressed.
+ */
+export function RecordingTranscript({
+  fileId,
+  filename,
+  scope,
+  getBlob,
+}: {
+  fileId: string;
+  filename?: string;
+  scope: SpeechScope;
+  getBlob: () => Blob | null;
+}) {
+  const [state, setState] = useState<RecordingTranscriptState>({ status: 'idle' });
+  const [count, setCount] = useState<number>(0);
+
+  async function run() {
+    const blob = getBlob();
+    if (!blob || state.status === 'working') return;
+    setState({ status: 'working' });
+    try {
+      const result = await transcribeRecording(
+        blob, blob.type || 'audio/webm', filename || 'recording', scope,
+        { diarize: count > 0 ? { numSpeakers: count } : {} },
+      );
+      setState({ status: 'done', result });
+    } catch (err) {
+      setState({
+        status: 'error',
+        message: isGhostSpeechRefusal(err)
+          ? `Transcription is off in ghost mode: ${GHOST_SPEECH_REASON}.`
+          : 'Transcription failed. Please try again.',
+      });
+    }
+  }
+
+  if (state.status === 'done') {
+    const { result } = state;
+    if (result.speakers && result.segments && result.segments.length > 0) {
+      return <SpeakerTranscript segments={result.segments} speakers={result.speakers} storageKey={speakerNamesStorageKey(fileId)} />;
+    }
+    return (
+      <span className="flex w-full flex-col gap-1 rounded-lg border bg-muted/30 p-3" data-recording-transcript="plain">
+        <span className="text-sm text-foreground [overflow-wrap:anywhere]">{result.text || 'No speech was recognised in this recording.'}</span>
+        {!result.speakers && <span className="text-xs text-muted-foreground">{speakersUnavailableText(result.speakersReason)}</span>}
+      </span>
+    );
+  }
+
+  return (
+    <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-recording-transcript={state.status}>
+      <Button
+        variant="outline" size="sm" className="h-7 gap-1.5 px-2.5 text-xs"
+        disabled={state.status === 'working'}
+        onClick={() => void run()}
+      >
+        {state.status === 'working'
+          ? <Loader2 className="size-3.5 animate-spin" aria-hidden />
+          : <AudioLines className="size-3.5" aria-hidden />}
+        {state.status === 'working' ? 'Transcribing…' : 'Transcribe'}
+      </Button>
+      <label className="inline-flex items-center gap-1">
+        <span>Speakers</span>
+        <select
+          value={count}
+          disabled={state.status === 'working'}
+          onChange={(e) => setCount(Number(e.target.value))}
+          className="h-7 rounded-md border border-input bg-background px-1.5 text-xs text-foreground"
+          aria-label="How many people speak in this recording"
+        >
+          {SPEAKER_COUNT_CHOICES.map((n) => <option key={n} value={n}>{n === 0 ? 'Auto' : n}</option>)}
+        </select>
+      </label>
+      {state.status === 'working' && <span role="status">Working out who said what…</span>}
+      {state.status === 'error' && <span role="alert" className="text-destructive">{state.message}</span>}
     </span>
   );
 }

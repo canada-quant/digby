@@ -16,7 +16,8 @@ name: Digby-built images
 #   socket    every call the coding sandboxes make works through the proxy —
 #   proxy     including `docker exec` (an HTTP upgrade with a body), stdin, exit
 #             codes and `docker cp` — and networks/volumes/system/swarm are refused
-#   stt       the baked-in models answer POST /v1/audio/transcriptions (200)
+#   stt       the baked-in models answer POST /v1/audio/transcriptions (200);
+#             diarize=true answers speaker segments (two voices -> S1/S2)
 #   coding    a superset of node:20 (every package and PATH command, same Node
 #   runner    major, root default, node uid 1000); a session container created
 #             the harness's way (uid 1001, no network) runs its command shapes:

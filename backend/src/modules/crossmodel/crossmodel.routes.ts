@@ -59,8 +59,11 @@ router.use('/mcp-servers', userMcpRoutes);
 /**
  * POST /api/crossmodel/transcribe
  * Transcribe audio on the Speech-to-text seat (speech.ts — DashScope qwen3-asr-flash by default).
- * Body: { audio: base64String, mimeType?: string, filename?: string, chatId?: string, ghost?: boolean }
- * 404 chatId not readable · 409 { code: 'GHOST_SPEECH_REFUSED' } ghost chat on a hosted seat.
+ * Body: { audio: base64String, mimeType?: string, filename?: string, chatId?: string, ghost?: boolean,
+ *         diarize?: boolean, numSpeakers?: number, minSpeakers?: number, maxSpeakers?: number }
+ * diarize: true (CHAT-13) answers { text, speakers, segments, turns, speakersReason }: speakers come only
+ * from a self-hosted seat whose STT server supports diarization, else speakers: null + speakersReason.
+ * 400 bad speaker hint · 404 chatId not readable · 409 { code: 'GHOST_SPEECH_REFUSED' } ghost chat on a hosted seat.
  */
 router.post('/transcribe', controller.transcribeAudio);
 
@@ -91,6 +94,13 @@ router.post('/tts/stream', controller.textToSpeechStream);
  * True = that seat runs on a self-hosted endpoint, so POST /transcribe (asr) or /tts and /tts/stream (tts) accept a ghost chat's speech.
  */
 router.get('/speech/ghost-status', controller.ghostSpeechStatus);
+
+/**
+ * GET /api/crossmodel/speech/capabilities
+ * What POST /transcribe with diarize: true would do here (CHAT-13): { diarization, reason, maxSpeakers }.
+ * diarization = the Speech-to-text seat is self-hosted and its STT server separates speakers.
+ */
+router.get('/speech/capabilities', controller.speechCapabilities);
 
 // ── Images ────────────────────────────────────────────────────────────────
 

@@ -28,6 +28,7 @@
 
 import { Paperclip, Play } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import type { SpeechScope } from '@/lib/api/crossmodel';
 import { AudioFilePlayer, AuthedFileImage } from './file-link-card';
 
 /** The chip shape every transcript surface carries (persisted metadata +
@@ -89,11 +90,15 @@ export function TranscriptAttachmentChips({
   attachments,
   variant,
   className,
+  speechScope,
 }: {
   attachments: TranscriptAttachmentChip[];
   variant: keyof typeof SKIN;
   /** Layout of the chip row (each surface keeps its own alignment). */
   className?: string;
+  /** CHAT-13: the chat these attachments belong to — enables "Transcribe"
+   *  (speaker-labelled) on audio attachments. Omitted = no transcribe action. */
+  speechScope?: SpeechScope;
 }) {
   if (!attachments?.length) return null;
   const skin = SKIN[variant];
@@ -112,6 +117,7 @@ export function TranscriptAttachmentChips({
             <AudioFilePlayer
               target={{ kind: 'chat-file', id: a.fileId!, route: 'inline' }}
               filename={a.filename}
+              speechScope={speechScope}
             />
           )}
           <span className={skin.chip}>

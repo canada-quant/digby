@@ -18,6 +18,13 @@
  *      verified live 2026-09-22: 241 s OK, 333 s → 400 "audio is too long").
  *   An earlier leg failing → warn + next leg; nothing left → the error surfaces.
  *
+ * SPEAKERS (CHAT-13) — `transcribeAudioDetailed` runs the same chain and, when
+ * asked to diarize, sends diarize=true ONLY to a self-hosted leg whose server
+ * advertises it (GET <base>/audio/capabilities — the Digby-built STT image).
+ * Any other leg answers the plain request and the result says why there are
+ * no speakers (`speakers: null`, `speakersReason`). `transcribeAudio` (every
+ * existing caller) is unchanged.
+ *
  * TEXT-TO-SPEECH — `textToSpeech` (the speaker button on transcripts; the Mac
  * app's voice mode plays the same bytes):
  *   1. the `tts` model-role override (OpenAI-compatible POST /audio/speech →
@@ -233,7 +240,18 @@ export interface TranscribeOpts {
   ghost?: boolean;
 }
 
-export async function transcribeAudio(audioBuffer: Buffer, filename: string, mimeType: string, opts?: TranscribeOpts): Promise<string> {
+/** One leg of the asr chain, as the chain hands it to a leg runner. */
+type AsrLeg =
+  | { leg: 'override' | 'stt_service'; url: string; model: string; apiKey: string }
+  | { leg: 'dashscope'; apiKey: string };
+
+/**
+ * The asr chain itself (override → self-hosted STT → DashScope), shared by
+ * transcribeAudio and transcribeAudioDetailed so both make the same leg
+ * choices, the same ghost gate and the same fallbacks; `run` performs one
+ * leg's request.
+ */
+async function runAsrChain<T>(opts: TranscribeOpts | undefined, run: (leg: AsrLeg) => Promise<T>): Promise<T> {
   const sttBaseUrl = opts?.onlyDashScope ? '' : sttBaseUrlFromEnv();
   const dashscopeKey = (process.env.DASHSCOPE_API_KEY || '').trim();
   const hasBuiltInLeg = !!sttBaseUrl || !!dashscopeKey;
@@ -246,13 +264,9 @@ export async function transcribeAudio(audioBuffer: Buffer, filename: string, mim
   if (opts?.ghost && !asrSeatPosture(override, sttBaseUrl, dashscopeKey).selfHosted) throw new GhostSpeechRefusedError('asr');
   if (override) {
     try {
-      return await postTranscription(override.url, {
-        model: override.model,
-        apiKey: override.apiKey,
-        // Self-hosted override servers can be CPU-only too: long YouTube audio
-        // (≤45min) transcribes in minutes.
-        timeoutMs: 600_000,
-      }, audioBuffer, filename, mimeType);
+      // Self-hosted override servers can be CPU-only too: long YouTube audio
+      // (≤45min) transcribes in minutes (the leg runner's 600 s timeout).
+      return await run({ leg: 'override', url: override.url, model: override.model, apiKey: override.apiKey });
     } catch (err: any) {
       if (noFallback || !hasBuiltInLeg) throw err;
       logger.warn(`transcribeAudio: asr role override "${override.spec}" failed (${err?.message || err}) — falling back to the built-in STT chain`);
@@ -260,19 +274,272 @@ export async function transcribeAudio(audioBuffer: Buffer, filename: string, mim
   }
   if (sttBaseUrl) {
     try {
-      return await postTranscription(`${sttBaseUrl}/audio/transcriptions`, {
+      return await run({
+        leg: 'stt_service',
+        url: `${sttBaseUrl}/audio/transcriptions`,
         model: (process.env.STT_MODEL || 'whisper-1').trim(),
         apiKey: (process.env.STT_API_KEY || 'digby-local-stt').trim(),
-        // Self-hosted CPU: long YouTube audio (≤45min) transcribes in minutes.
-        timeoutMs: 600_000,
-      }, audioBuffer, filename, mimeType);
+      });
     } catch (err: any) {
       if (noFallback || !dashscopeKey) throw err;
       logger.warn(`transcribeAudio: STT service at ${sttBaseUrl} failed (${err?.message || err}) — falling back to DashScope ${DASHSCOPE_ASR_MODEL} (≤5 min of audio)`);
     }
   }
-  if (dashscopeKey) return transcribeWithDashScope(audioBuffer, filename, mimeType, dashscopeKey);
+  if (dashscopeKey) return run({ leg: 'dashscope', apiKey: dashscopeKey });
   throw new Error('Speech-to-text is not configured on this instance: assign a model to the Speech-to-text (ASR) seat (Account → Admin → Endpoints → Model roles), set STT_BASE_URL (self-hosted STT), or set DASHSCOPE_API_KEY.');
+}
+
+/** Self-hosted CPU: long YouTube audio (≤45min) transcribes in minutes. */
+const ASR_LEG_TIMEOUT_MS = 600_000;
+
+/** One plain (text) request on a leg — exactly what every leg sent before diarization existed. */
+function plainLegTranscription(leg: AsrLeg, audioBuffer: Buffer, filename: string, mimeType: string): Promise<string> {
+  if (leg.leg === 'dashscope') return transcribeWithDashScope(audioBuffer, filename, mimeType, leg.apiKey);
+  return postTranscription(leg.url, { model: leg.model, apiKey: leg.apiKey, timeoutMs: ASR_LEG_TIMEOUT_MS }, audioBuffer, filename, mimeType);
+}
+
+export async function transcribeAudio(audioBuffer: Buffer, filename: string, mimeType: string, opts?: TranscribeOpts): Promise<string> {
+  return runAsrChain(opts, (leg) => plainLegTranscription(leg, audioBuffer, filename, mimeType));
+}
+
+// ── Speaker diarization (CHAT-13, docs/VOICE.md "Who said what") ─────────────
+//
+// Only a SELF-HOSTED leg whose server advertises diarization (GET
+// <base>/audio/capabilities → { diarization: { enabled: true } }, the
+// Digby-built STT image) is ever sent diarize=true. No hosted leg in the chain
+// diarizes natively (DashScope qwen3-asr-flash has no speaker output, and a
+// hosted override is never probed), so a hosted leg answers the plain request
+// and the result says why there are no speakers. The chain, the ghost gate and
+// the fallbacks are runAsrChain's, unchanged: diarization never adds a leg,
+// and a ghost request still never leaves the self-hosted first leg.
+
+/** Speaker hints, passed through to the STT server (1..MAX_DIARIZE_SPEAKERS). */
+export interface DiarizeHints {
+  numSpeakers?: number;
+  minSpeakers?: number;
+  maxSpeakers?: number;
+}
+
+/** The most speakers a hint may name (the STT image's own limit). */
+export const MAX_DIARIZE_SPEAKERS = 16;
+
+/** One piece of transcript and who said it (S1, S2… in order of first appearance). */
+export interface SpeakerSegment { speaker: string; start: number; end: number; text: string }
+/** Who spoke when, straight from the diarizer (includes speech with no transcribed words). */
+export interface SpeakerTurn { speaker: string; start: number; end: number }
+
+/**
+ * Why a diarize request came back without speakers:
+ *  - hosted_provider: the leg that answered is a hosted provider; none in the
+ *    chain diarizes natively, so it was sent the plain request;
+ *  - seat_unsupported: a self-hosted seat whose server does not advertise
+ *    diarization (e.g. stock parakeet, an older Digby STT image);
+ *  - diarization_failed: the server advertised it but the diarized request
+ *    failed, so the same seat answered the plain request.
+ */
+export type SpeakersUnavailableReason = 'hosted_provider' | 'seat_unsupported' | 'diarization_failed';
+
+export interface DetailedTranscription {
+  text: string;
+  /** Labels in order of first appearance, or null when the transcript carries no speakers. */
+  speakers: string[] | null;
+  segments: SpeakerSegment[] | null;
+  turns: SpeakerTurn[] | null;
+  /** Set exactly when speakers is null. */
+  speakersReason: SpeakersUnavailableReason | null;
+}
+
+const CAPABILITY_TTL_MS = 60_000;
+const CAPABILITY_TIMEOUT_MS = 3_000;
+const capabilityCache = new Map<string, { at: number; diarization: boolean; maxSpeakers: number | null }>();
+
+/** Test seam: forget cached capability answers. */
+export function resetSpeechCapabilityCache(): void { capabilityCache.clear(); }
+
+/** The capabilities URL for a leg's /audio/transcriptions URL. */
+function capabilitiesUrl(transcriptionsUrl: string): string {
+  return transcriptionsUrl.replace(/\/audio\/transcriptions$/, '/audio/capabilities');
+}
+
+/**
+ * Does the STT server behind a SELF-HOSTED leg diarize? GET
+ * <base>/audio/capabilities (cached 60 s). Any failure — 404 on a server that
+ * predates the route, a timeout — reads as "no". Never called for a hosted
+ * host: nothing is sent to a hosted provider to find out.
+ */
+async function legDiarization(url: string, apiKey: string): Promise<{ diarization: boolean; maxSpeakers: number | null }> {
+  const capsUrl = capabilitiesUrl(url);
+  const key = `${capsUrl}\u0000${apiKey}`;
+  const hit = capabilityCache.get(key);
+  if (hit && Date.now() - hit.at < CAPABILITY_TTL_MS) return { diarization: hit.diarization, maxSpeakers: hit.maxSpeakers };
+  let diarization = false;
+  let maxSpeakers: number | null = null;
+  try {
+    const res = await axios.get(capsUrl, {
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+      timeout: CAPABILITY_TIMEOUT_MS,
+    });
+    const d = res?.data?.diarization;
+    diarization = d?.enabled === true;
+    maxSpeakers = diarization && Number.isInteger(d?.max_speakers) ? d.max_speakers : null;
+  } catch {
+    diarization = false;
+  }
+  capabilityCache.set(key, { at: Date.now(), diarization, maxSpeakers });
+  return { diarization, maxSpeakers };
+}
+
+/** "S1" for a string label; an integer index (stock parakeet's own diarizer) becomes S<n+1>. */
+function speakerLabel(v: unknown): string {
+  if (typeof v === 'number' && Number.isInteger(v) && v >= 0) return `S${v + 1}`;
+  const s = String(v ?? '').trim();
+  return s || 'S1';
+}
+
+function num(v: unknown): number {
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) ? Math.max(0, n) : 0;
+}
+
+/** Pure: the STT server's diarize=true JSON → segments/turns/speakers (labels normalised). */
+export function parseDiarizedResponse(data: any): Omit<DetailedTranscription, 'speakersReason'> {
+  const segments: SpeakerSegment[] = (Array.isArray(data?.segments) ? data.segments : [])
+    .filter((s: any) => s && typeof s.text === 'string')
+    .map((s: any) => ({ speaker: speakerLabel(s.speaker), start: num(s.start), end: num(s.end), text: s.text.trim() }))
+    .filter((s: SpeakerSegment) => s.text);
+  const turns: SpeakerTurn[] = (Array.isArray(data?.turns) ? data.turns : [])
+    .filter((t: any) => t && t.speaker !== undefined)
+    .map((t: any) => ({ speaker: speakerLabel(t.speaker), start: num(t.start), end: num(t.end) }));
+  const order: string[] = [];
+  const listed = Array.isArray(data?.speakers) ? data.speakers.map(speakerLabel) : [];
+  for (const s of [...listed, ...turns.map((t) => t.speaker), ...segments.map((s) => s.speaker)]) {
+    if (!order.includes(s)) order.push(s);
+  }
+  const text = typeof data?.text === 'string' && data.text.trim()
+    ? data.text.trim()
+    : segments.map((s) => s.text).join(' ');
+  return { text, speakers: order, segments, turns };
+}
+
+async function postDiarizedTranscription(
+  leg: { url: string; model: string; apiKey: string },
+  hints: DiarizeHints,
+  audioBuffer: Buffer,
+  filename: string,
+  mimeType: string,
+): Promise<Omit<DetailedTranscription, 'speakersReason'>> {
+  const FormData = require('form-data');
+  const form = new FormData();
+  form.append('file', audioBuffer, { filename, contentType: mimeType });
+  form.append('model', leg.model);
+  form.append('diarize', 'true');
+  if (hints.numSpeakers) form.append('num_speakers', String(hints.numSpeakers));
+  if (hints.minSpeakers) form.append('min_speakers', String(hints.minSpeakers));
+  if (hints.maxSpeakers) form.append('max_speakers', String(hints.maxSpeakers));
+  const response = await axios.post(leg.url, form, {
+    headers: { 'Authorization': `Bearer ${leg.apiKey}`, ...form.getHeaders() },
+    timeout: ASR_LEG_TIMEOUT_MS,
+    maxContentLength: 100 * 1024 * 1024,
+    maxBodyLength: 200 * 1024 * 1024,
+  });
+  if (!response?.data || typeof response.data !== 'object' || !Array.isArray(response.data.segments)) {
+    throw new Error('the STT server answered diarize=true without speaker segments');
+  }
+  return parseDiarizedResponse(response.data);
+}
+
+function withoutSpeakers(text: string, reason: SpeakersUnavailableReason): DetailedTranscription {
+  return { text, speakers: null, segments: null, turns: null, speakersReason: reason };
+}
+
+/**
+ * Pure: validate diarize hints from a request body. Absent/empty hints are
+ * fine; anything else must be a whole number 1..MAX_DIARIZE_SPEAKERS, and
+ * min ≤ max. Returns the hints or an error message.
+ */
+export function parseDiarizeHints(body: Record<string, unknown>): { hints: DiarizeHints } | { error: string } {
+  const hints: DiarizeHints = {};
+  for (const key of ['numSpeakers', 'minSpeakers', 'maxSpeakers'] as const) {
+    const raw = body[key];
+    if (raw === undefined || raw === null || raw === '') continue;
+    const n = typeof raw === 'number' ? raw : Number(raw);
+    if (!Number.isInteger(n) || n < 1 || n > MAX_DIARIZE_SPEAKERS) {
+      return { error: `${key} must be a whole number from 1 to ${MAX_DIARIZE_SPEAKERS}` };
+    }
+    hints[key] = n;
+  }
+  if (hints.numSpeakers) {
+    delete hints.minSpeakers;
+    delete hints.maxSpeakers;
+  } else if (hints.minSpeakers && hints.maxSpeakers && hints.minSpeakers > hints.maxSpeakers) {
+    return { error: 'minSpeakers cannot be greater than maxSpeakers' };
+  }
+  return { hints };
+}
+
+/**
+ * transcribeAudio plus speaker diarization when the leg that answers can do it
+ * (see the section note above). The chain, the ghost gate and the fallbacks
+ * are transcribeAudio's. A diarized request that fails on a server that
+ * advertised it is retried ONCE on the same leg as a plain transcript
+ * (speakersReason 'diarization_failed') rather than falling to another leg.
+ */
+export async function transcribeAudioDetailed(
+  audioBuffer: Buffer,
+  filename: string,
+  mimeType: string,
+  opts?: TranscribeOpts & { diarize?: DiarizeHints },
+): Promise<DetailedTranscription> {
+  const hints = opts?.diarize ?? {};
+  return runAsrChain(opts, async (leg) => {
+    if (leg.leg === 'dashscope' || !isSelfHostedModelHost(urlHost(leg.url))) {
+      return withoutSpeakers(await plainLegTranscription(leg, audioBuffer, filename, mimeType), 'hosted_provider');
+    }
+    const caps = await legDiarization(leg.url, leg.apiKey);
+    if (!caps.diarization) {
+      return withoutSpeakers(await plainLegTranscription(leg, audioBuffer, filename, mimeType), 'seat_unsupported');
+    }
+    try {
+      return { ...(await postDiarizedTranscription(leg, hints, audioBuffer, filename, mimeType)), speakersReason: null };
+    } catch (err: any) {
+      logger.warn(`transcribeAudioDetailed: diarized request failed on the ${leg.leg} leg (${err?.response?.data?.error?.message || err?.message || err}) — answering without speakers`);
+      return withoutSpeakers(await plainLegTranscription(leg, audioBuffer, filename, mimeType), 'diarization_failed');
+    }
+  });
+}
+
+export interface SpeechCapabilities {
+  /** True when the leg that answers first would diarize (diarize=true gives speakers). */
+  diarization: boolean;
+  /** Why not, when diarization is false: no seat at all, a hosted seat, or a server that does not advertise it. */
+  reason: 'not_configured' | 'hosted_provider' | 'seat_unsupported' | null;
+  /** The server's speaker limit when it diarizes. */
+  maxSpeakers: number | null;
+}
+
+/**
+ * What diarize=true would do on this instance right now, judged on the asr
+ * chain's FIRST leg (the one that answers when nothing fails). Booleans and a
+ * reason only — never a host, model or key. Never throws.
+ */
+export async function speechCapabilities(): Promise<SpeechCapabilities> {
+  try {
+    const dashscopeKey = (process.env.DASHSCOPE_API_KEY || '').trim();
+    const sttBaseUrl = sttBaseUrlFromEnv();
+    const override = await resolveNonChatRole('asr', '/audio/transcriptions');
+    const posture = asrSeatPosture(override, sttBaseUrl, dashscopeKey);
+    if (posture.leg === 'none') return { diarization: false, reason: 'not_configured', maxSpeakers: null };
+    if (posture.leg === 'dashscope' || !posture.selfHosted) return { diarization: false, reason: 'hosted_provider', maxSpeakers: null };
+    const leg = posture.leg === 'override' && override
+      ? { url: override.url, apiKey: override.apiKey }
+      : { url: `${sttBaseUrl}/audio/transcriptions`, apiKey: (process.env.STT_API_KEY || 'digby-local-stt').trim() };
+    const caps = await legDiarization(leg.url, leg.apiKey);
+    return caps.diarization
+      ? { diarization: true, reason: null, maxSpeakers: caps.maxSpeakers }
+      : { diarization: false, reason: 'seat_unsupported', maxSpeakers: null };
+  } catch {
+    return { diarization: false, reason: 'seat_unsupported', maxSpeakers: null };
+  }
 }
 
 /** True when SOME leg of speech-to-text can run here (gates the youtube_pipe slow path). */
