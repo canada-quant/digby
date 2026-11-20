@@ -509,6 +509,17 @@ services:
       - TEAMS_BOT_APP_ID=${TEAMS_BOT_APP_ID:-}
       - TEAMS_BOT_APP_SECRET=${TEAMS_BOT_APP_SECRET:-}
       - TEAMS_BOT_TENANT_ID=${TEAMS_BOT_TENANT_ID:-}
+      # Phone calls and texts (SUP-7, docs/TELEPHONY.md) — off until TELEPHONY_PROVIDER (twilio | telnyx) and its credentials are set.
+      # A credential can also come from a mounted secret file: TWILIO_AUTH_TOKEN_FILE / TELNYX_API_KEY_FILE.
+      - TELEPHONY_PROVIDER=${TELEPHONY_PROVIDER:-}
+      - TELEPHONY_PUBLIC_URL=${TELEPHONY_PUBLIC_URL:-}
+      - TELEPHONY_TRANSCRIPT_RETENTION_DAYS=${TELEPHONY_TRANSCRIPT_RETENTION_DAYS:-}
+      - TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID:-}
+      - TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN:-}
+      - TELNYX_API_KEY=${TELNYX_API_KEY:-}
+      - TELNYX_PUBLIC_KEY=${TELNYX_PUBLIC_KEY:-}
+      - TELNYX_CONNECTION_ID=${TELNYX_CONNECTION_ID:-}
+      - TELNYX_MESSAGING_PROFILE_ID=${TELNYX_MESSAGING_PROFILE_ID:-}
       # Email as Digby (ticket 54f237bf) — send_email_as_digby SMTP (all optional; unset = not configured)
       - DIGBY_SMTP_HOST=${DIGBY_SMTP_HOST:-smtp.gmail.com}
       - DIGBY_SMTP_PORT=${DIGBY_SMTP_PORT:-587}
@@ -892,6 +903,17 @@ services:
       - TEAMS_BOT_APP_ID=${TEAMS_BOT_APP_ID:-}
       - TEAMS_BOT_APP_SECRET=${TEAMS_BOT_APP_SECRET:-}
       - TEAMS_BOT_TENANT_ID=${TEAMS_BOT_TENANT_ID:-}
+      # Phone calls and texts (SUP-7, docs/TELEPHONY.md) — off until TELEPHONY_PROVIDER (twilio | telnyx) and its credentials are set.
+      # A credential can also come from a mounted secret file: TWILIO_AUTH_TOKEN_FILE / TELNYX_API_KEY_FILE.
+      - TELEPHONY_PROVIDER=${TELEPHONY_PROVIDER:-}
+      - TELEPHONY_PUBLIC_URL=${TELEPHONY_PUBLIC_URL:-}
+      - TELEPHONY_TRANSCRIPT_RETENTION_DAYS=${TELEPHONY_TRANSCRIPT_RETENTION_DAYS:-}
+      - TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID:-}
+      - TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN:-}
+      - TELNYX_API_KEY=${TELNYX_API_KEY:-}
+      - TELNYX_PUBLIC_KEY=${TELNYX_PUBLIC_KEY:-}
+      - TELNYX_CONNECTION_ID=${TELNYX_CONNECTION_ID:-}
+      - TELNYX_MESSAGING_PROFILE_ID=${TELNYX_MESSAGING_PROFILE_ID:-}
       # Email as Digby (ticket 54f237bf) — send_email_as_digby SMTP (all optional; unset = not configured)
       - DIGBY_SMTP_HOST=${DIGBY_SMTP_HOST:-smtp.gmail.com}
       - DIGBY_SMTP_PORT=${DIGBY_SMTP_PORT:-587}

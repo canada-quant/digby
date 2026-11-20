@@ -410,6 +410,10 @@ const CRON_JOBS: ReadonlyArray<{ id: string; intervalSec: number }> = [
   // meeting pumps (a live meeting whose lease lapsed) and the hourly transcript retention. DB + outbound
   // HTTPS only — NOT volume-bound. Kill switch MEETINGS_DISABLED=1 (auto-join; live meetings still end cleanly).
   { id: 'meetings', intervalSec: 60 },
+  // telephony (SUP-7): voicemail transcription retries (recordings the speech stack could not take yet; deleted at
+  // the provider once transcribed) and the hourly transcript / text-body retention. DB + outbound HTTPS only —
+  // NOT volume-bound. Off ('off') while TELEPHONY_PROVIDER is unset; retention still clears old words.
+  { id: 'telephony', intervalSec: 300 },
 ];
 
 /**
@@ -673,6 +677,11 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       // SUP-4: never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus.
       const { runMeetingsCronOnce } = await import('./modules/crossmodel/meetings/meetings.cron');
       return runMeetingsCronOnce();
+    },
+    telephony: async () => {
+      // SUP-7: never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus.
+      const { runTelephonyCronOnce } = await import('./modules/crossmodel/telephony/telephony.cron');
+      return runTelephonyCronOnce();
     },
     'merge-intents': async () => {
       // MERGE-INTENT-AWAIT (2026-10-20): both kill switches are read inside the pass (each half stands down alone).

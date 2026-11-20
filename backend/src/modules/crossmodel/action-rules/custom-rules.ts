@@ -52,6 +52,9 @@ const CATEGORY_WORDS: Array<{ re: RegExp; cats: ActionCategory[] }> = [
   { re: /\b(send|sends|sending|sent)\b/i, cats: ['email_send', 'messages', 'public_post'] },
   { re: /\b(drafts?)\b/i, cats: ['email_send', 'messages', 'public_post'] },
   { re: /\b(messages?|messaging|texts?|texting|sms|imessages?|dms?|direct messages?)\b/i, cats: ['messages'] },
+  // SUP-7: texts and calls from a Digby number.
+  { re: /\b(texts?|texting|sms|text messages?)\b/i, cats: ['sms_send'] },
+  { re: /\b(phone calls?|calls?|calling|phones?|dial|dialing|ring)\b/i, cats: ['phone_call'] },
   { re: /\b(slack|discord)\b/i, cats: ['messages', 'public_post'] },
   { re: /\b(post|posts|posting|tweet|tweets|tweeting|twitter|x\.com|publish|publishing|publicly)\b/i, cats: ['public_post'] },
   { re: /\b(calendar|meetings?|invites?|invitations?|events?|appointments?)\b/i, cats: ['calendar'] },
@@ -169,6 +172,13 @@ export function describeAction(tool: string, args: any): ActionDescriptor | null
       // AGT-4: the site is the target. Never the username, never a secret.
       if (S(a.host)) targets.push(S(a.host).trim().toLowerCase());
       subject = S(a.host) || undefined;
+      break;
+    case 'send_sms':
+    case 'sms_reply':
+    case 'place_phone_call':
+      // SUP-7: the one recipient (E.164) is the target; the text / what the call says is the text.
+      if (S(a.to)) targets.push(S(a.to).replace(/[^\d+]/g, ''));
+      text = S(a.text ?? a.message) || undefined;
       break;
     case 'meeting_chat_post':
       // SUP-4: the meeting (its redacted link) is the target; the answer is the text.

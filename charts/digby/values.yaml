@@ -358,6 +358,41 @@ ldap:
     name: ""
     key: ca.crt
 
+# ── Phone calls and texts (SUP-7, docs/TELEPHONY.md) ────────────────────────
+# Off unless `provider` is set. Rendered (on backend and worker) only when set,
+# like the blocks above, so the same keys may live in the env Secret instead.
+# The default-deny egress NetworkPolicy below also blocks the carrier's API
+# (api.twilio.com / api.telnyx.com): allow that egress yourself, and expose the
+# webhook and media paths on a public https address.
+telephony:
+  # TELEPHONY_PROVIDER — twilio | telnyx. Empty = off (the UI says so).
+  provider: ""
+  # TELEPHONY_PUBLIC_URL — the public https origin the provider calls
+  # (webhooks + the wss media stream). Empty = SELFHOST_PUBLIC_URL.
+  publicUrl: ""
+  # TELEPHONY_TRANSCRIPT_RETENTION_DAYS — days call transcripts and text
+  # bodies are kept (the call / text records stay). Empty = 90. 0 = keep.
+  transcriptRetentionDays: ""
+  twilio:
+    # TWILIO_ACCOUNT_SID — the account (AC…), an identifier.
+    accountSid: ""
+    # TWILIO_AUTH_TOKEN from a Secret key, never a value here: it signs and
+    # authenticates everything.
+    authTokenRef:
+      name: ""
+      key: twilio-auth-token
+  telnyx:
+    # TELNYX_API_KEY from a Secret key, never a value here.
+    apiKeyRef:
+      name: ""
+      key: telnyx-api-key
+    # TELNYX_PUBLIC_KEY — the base64 Ed25519 webhook public key (public).
+    publicKey: ""
+    # TELNYX_CONNECTION_ID — the Call Control application (voice).
+    connectionId: ""
+    # TELNYX_MESSAGING_PROFILE_ID — optional, for sends.
+    messagingProfileId: ""
+
 # ── Network policy ──────────────────────────────────────────────────────────
 # The k8s twin of the CI gate's `--internal` docker network, and what makes the
 # air-gap claim true on a customer cluster rather than only in CI.

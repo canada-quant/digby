@@ -4466,3 +4466,240 @@ model NoteChatAttachment {
   @@index([chatId])
   @@map("note_chat_attachments")
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SUP-7 — TELEPHONY: phone calls and text messages through a provider with
+// Canadian numbers (Twilio or Telnyx). Every table is new; owner / agent ids
+// are soft references (no relation on users or named_agents), so the schema
+// change is additive only. Docs: docs/TELEPHONY.md.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// SUP-7 — a number that already exists in the provider account, registered by
+/// an admin (by E.164) and assigned to a named agent or to a person's own
+/// Digby. One number per agent (assignedAgentId unique); the service keeps one
+/// per person's own line.
+model TelephonyNumber {
+  id               String    @id @default(uuid())
+  e164             String    @unique
+  /// twilio | telnyx (a SIP-trunk adapter would add its own id)
+  provider         String
+  /// The provider's own id for the number (Twilio PN… sid, Telnyx phone number id).
+  providerNumberId String?
+  label            String    @default("")
+  /// agent | user | null (unassigned)
+  assignedKind     String?
+  assignedAgentId  String?   @unique
+  /// The line's owner: the agent's owner, or the person whose own Digby it is.
+  assignedUserId   String?
+  assignedById     String?
+  assignedAt       DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([assignedUserId])
+  @@map("telephony_numbers")
+}
+
+/// SUP-7 — who may call or text a line and what it says. `lineKey` is
+/// `agent:<agentId>` or `user:<userId>`.
+model TelephonyLineSettings {
+  lineKey             String   @id
+  ownerId             String
+  agentId             String?
+  /// E.164 numbers that get a requester turn (the SUP-3 posture).
+  allowedCallers      String[] @default([])
+  allowedTexters      String[] @default([])
+  greeting            String   @default("")
+  voicemailEnabled    Boolean  @default(true)
+  /// ignore | inbox — a text or call from a number nobody listed.
+  unknownSenderPolicy String   @default("ignore")
+  /// Widen a requester turn: the owner's connected apps / general memory.
+  allowConnectors     Boolean  @default(false)
+  allowOwnerMemory    Boolean  @default(false)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([ownerId])
+  @@map("telephony_line_settings")
+}
+
+/// SUP-7 — a person's own phone, verified with a code sent by SMS. A text or
+/// call from it is the owner (caller ID can be spoofed, so it never approves anything).
+model TelephonyVerifiedPhone {
+  userId     String   @id
+  e164       String   @unique
+  verifiedAt DateTime
+
+  @@map("telephony_verified_phones")
+}
+
+/// SUP-7 — a verification in progress (the code is stored hashed, never plain).
+model TelephonyPhoneVerification {
+  userId    String   @id
+  e164      String
+  codeHash  String
+  attempts  Int      @default(0)
+  sends     Int      @default(1)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("telephony_phone_verifications")
+}
+
+/// SUP-7 — a number that texted STOP (carrier compliance). Every send to it is
+/// blocked until it texts START.
+model TelephonyOptOut {
+  e164      String   @id
+  keyword   String
+  /// keyword | admin
+  source    String   @default("keyword")
+  numberId  String?
+  createdAt DateTime @default(now())
+
+  @@map("telephony_opt_outs")
+}
+
+/// SUP-7 — one call, inbound or outbound. Metadata only; the words are in
+/// telephony_transcript_lines (retention sweep). Audio is never stored.
+model TelephonyCall {
+  id                 String    @id @default(uuid())
+  numberId           String?
+  provider           String
+  providerCallId     String?   @unique
+  /// inbound | outbound
+  direction          String
+  ownerId            String
+  agentId            String?
+  orgId              String?
+  chatId             String?
+  remoteE164         String
+  /// owner | allowed | unknown | recipient
+  callerKind         String
+  /// ringing | in_progress | completed | voicemail | declined | failed | no_answer | busy | canceled
+  status             String    @default("ringing")
+  /// agent | voicemail | declined
+  mode               String    @default("agent")
+  endReason          String?
+  turns              Int       @default(0)
+  durationSec        Int       @default(0)
+  costEstimateMicros Int       @default(0)
+  confirmationId     String?
+  /// Outbound: the approved message the call opens with (cleared with the transcript).
+  openingText        String?   @db.Text
+  /// pending | transcribed | failed (voicemail only)
+  voicemailState     String?
+  /// The provider's recording id / URL (never the audio).
+  voicemailRef       String?
+  voicemailAttempts  Int       @default(0)
+  answeredAt         DateTime?
+  endedAt            DateTime?
+  transcriptPurgedAt DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  lines TelephonyTranscriptLine[]
+
+  @@index([ownerId, createdAt])
+  @@index([agentId, createdAt])
+  @@index([orgId, createdAt])
+  @@index([remoteE164])
+  @@index([voicemailState])
+  @@map("telephony_calls")
+}
+
+/// SUP-7 — one line of a call transcript (caller, agent or system).
+/// TELEPHONY_TRANSCRIPT_RETENTION_DAYS (the call row stays).
+model TelephonyTranscriptLine {
+  id        String   @id @default(uuid())
+  callId    String
+  seq       Int
+  /// caller | agent | system
+  speaker   String
+  text      String   @db.Text
+  spokenAt  DateTime
+  createdAt DateTime @default(now())
+
+  call TelephonyCall @relation(fields: [callId], references: [id], onDelete: Cascade)
+
+  @@unique([callId, seq])
+  @@map("telephony_transcript_lines")
+}
+
+/// SUP-7 — one text message, inbound or outbound. `body` is cleared by the
+/// retention sweep (bodyPurgedAt); the row (metadata) stays.
+model TelephonyMessage {
+  id                 String    @id @default(uuid())
+  numberId           String?
+  provider           String
+  /// The provider's message id (dedupe for inbound; the send result for outbound).
+  providerMessageId  String?   @unique
+  /// inbound | outbound
+  direction          String
+  ownerId            String?
+  agentId            String?
+  orgId              String?
+  chatId             String?
+  remoteE164         String
+  /// owner | allowed | unknown | recipient | system
+  senderKind         String?
+  /// received | ignored | noted | queued | replied | sent | blocked | failed | opt_out | opt_in | help | unrouted
+  status             String
+  body               String?   @db.Text
+  segments           Int       @default(1)
+  costEstimateMicros Int       @default(0)
+  keyword            String?
+  confirmationId     String?
+  /// Outbound replies: the inbound message they answer.
+  replyToId          String?
+  error              String?
+  bodyPurgedAt       DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([ownerId, createdAt])
+  @@index([agentId, createdAt])
+  @@index([orgId, createdAt])
+  @@index([remoteE164, direction])
+  @@map("telephony_messages")
+}
+
+/// SUP-7 — the chat a line keeps for one remote number: `owner` (the owner's
+/// own texts on a person's line; an agent line uses the agent's home chat) or
+/// `requester` (an allowed texter / caller — the chat runs phone-safe).
+model TelephonyThread {
+  id         String   @id @default(uuid())
+  lineKey    String
+  remoteE164 String
+  /// owner | requester
+  kind       String
+  ownerId    String
+  agentId    String?
+  chatId     String
+  lastAt     DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@unique([lineKey, remoteE164, kind])
+  @@index([chatId])
+  @@map("telephony_threads")
+}
+
+/// SUP-7 — the instance's telephony limits (one row, id 'instance'): monthly
+/// caps per person and per organisation, the country allowlist beyond NANP and
+/// price overrides for the cost estimates. Absent = the defaults.
+model TelephonySettings {
+  id                   String   @id @default("instance")
+  userMonthlyMinutes   Int      @default(300)
+  userMonthlySms       Int      @default(500)
+  /// null = no organisation cap
+  orgMonthlyMinutes    Int?
+  orgMonthlySms        Int?
+  /// Country calling codes beyond NANP (+1) that outbound may reach, e.g. ["44", "33"].
+  countryAllowlist     String[] @default([])
+  pricePerMinuteMicros Int?
+  pricePerSmsMicros    Int?
+  updatedById          String?
+  updatedAt            DateTime @updatedAt
+
+  @@map("telephony_settings")
+}

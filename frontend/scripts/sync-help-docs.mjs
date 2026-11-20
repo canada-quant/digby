@@ -218,6 +218,13 @@ const ALLOWLIST = [
     category: 'Using Digby',
     description: 'Send an agent to a Google Meet, Zoom or Teams meeting (or let it join from your calendar): it announces itself, takes notes from the live captions, answers questions in the meeting chat, leaves on "Digby leave", and posts a summary with action items — plus what it needs, platform caveats and sovereign notes.',
   },
+  // SUP-7: phone calls and texts — agents' and people's Digby numbers (Twilio / Telnyx).
+  {
+    source: 'docs/TELEPHONY.md',
+    slug: 'telephony',
+    category: 'Using Digby',
+    description: 'Give an agent a Canadian phone number: it answers your texts and calls and those of people you allow, says it is an AI and that calls are transcribed, takes voicemail, and calls or texts someone only after you approve — with STOP handling, quiet hours, caps and the provider setup.',
+  },
   // CHAT-15: the Notes workspace — notes Digby edits in place, attached to chats.
   {
     source: 'docs/NOTES.md',

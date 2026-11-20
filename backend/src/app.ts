@@ -36,6 +36,9 @@ import namedAgentRoutes from './modules/crossmodel/named-agents/named-agents.rou
 import meetingRoutes from './modules/crossmodel/meetings/meetings.routes';
 import { sharedChatsRoutes, sharedChatsOpenRoutes } from './modules/crossmodel/shared-chats/shared-chats.routes';
 import noteRoutes from './modules/crossmodel/notes/notes.routes';
+import telephonyRoutes from './modules/crossmodel/telephony/telephony.routes';
+import telephonyWebhookRoutes from './modules/crossmodel/telephony/telephony-webhooks.routes';
+import { TELEPHONY_WEBHOOK_PATH_RE, telephonyRawBody } from './modules/crossmodel/telephony/telephony-webhooks';
 import generatedFilesPublicRoutes from './modules/crossmodel/generated-files-public.routes';
 import canvasRoutes from './modules/crossmodel/canvas.routes';
 import codingRoutes from './modules/crossmodel/coding/coding.routes';
@@ -129,6 +132,9 @@ app.use(cors({
 // POST routes as a bounded Buffer (413 over the limit); the stream is then
 // finished, so the parsers below skip them. Every other request passes through.
 mountApi(app, '/inbound', inboundRawBody);
+// SUP-7 telephony: the provider webhooks are signed over their RAW bytes too
+// (Twilio form posts, Telnyx JSON) — bounded at 256 KB, read before express.json.
+mountApi(app, '/telephony/webhooks', telephonyRawBody);
 app.use(express.json({ limit: '75mb' }));
 app.use(express.urlencoded({ extended: true, limit: '75mb' }));
 // Express 5 / body-parser 2: req.body is UNDEFINED (not {}) when no parser
@@ -436,6 +442,19 @@ const inboundWebhookRateLimit = rateLimit({
 });
 mountApi(app, '', inboundWebhookRateLimit);
 
+// SUP-7 telephony webhooks: public by session, signature-gated in the handler;
+// a call or text can cost money, so cap per caller IP (a 401 / 403 still counts).
+const telephonyWebhookRateLimit = rateLimit({
+  windowMs: 5 * 60 * 1000, // 5 minutes
+  max: 600,                 // 600 webhook calls per 5 minutes per IP (provider egress is shared)
+  message: { error: 'Too many requests.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: new RedisRateLimitStore('rl:telephony:'),
+  skip: (req) => !TELEPHONY_WEBHOOK_PATH_RE.test(req.path),
+});
+mountApi(app, '', telephonyWebhookRateLimit);
+
 // Cloud→edge receive rate limiting (Digby Edge Phase 5): POST
 // /cloud-link/receive is tunnel-only (JWT + ADMIN + x-cloud-relay header)
 // and every accepted call can start a paid AI run on the edge — cap per
@@ -570,6 +589,7 @@ mountApi(app, '', generatedFilesPublicRoutes); // generated-file download (query
 // it did cover. `security-denylist.mount-order.test.ts` pins this shape.
 mountApi(app, '', crossmodelOpenRoutes); // stream/upload/feedback/OAuth/webhooks — open posture
 mountApi(app, '', sharedChatsOpenRoutes); // CHAT-14 — a shared chat's live room (SSE, ?token=); the handler self-checks 401 / 403 kid / 404 no access
+mountApi(app, '', telephonyWebhookRoutes); // SUP-7 — telephony provider webhooks (Twilio / Telnyx): open by session, signature-verified + replay-guarded in the handler, 404 for a number that is not ours
 // Phase 3 Enterprise SSO/SAML (todo 3ad2b010) — the OPEN half. A federated user
 // is by definition not signed in yet, so these MUST precede the guard; every
 // callback still has to present a single-use `state` this server issued.
@@ -633,6 +653,7 @@ mountApi(app, '', actionRuleRoutes); // SUP-1 — the caller's approval rules (A
 mountApi(app, '', namedAgentRoutes); // SUP-2 — the caller's named agents ("Agents": responsibilities, tools, memory, schedules, tighten-only rules, hand-off, pause / stop, the activity feed); owner-only, per-route rejectChild
 mountApi(app, '', meetingRoutes); // SUP-4 — meetings: send a named agent to a Google Meet / Zoom / Teams meeting (now or by its calendar opt-in), transcripts, summaries, per-agent meeting settings; owner-only, per-route rejectChild
 mountApi(app, '', noteRoutes); // CHAT-15 — notes: the caller's markdown notes (list / search / CRUD, revision history with restore and undo, attach to chats); owner-only, per-route rejectChild
+mountApi(app, '', telephonyRoutes); // SUP-7 — telephony: Account → Phone (verify your number, your own Digby line), an agent's phone settings, call transcripts, Admin → Phone (provider status, numbers, caps, metadata-only log); per-route rejectChild
 mountApi(app, '', browserAgentRoutes); // AGT-4 — browser agent: saved logins, private sign-in form, saved-login confirm, in-app takeover (owner-only); per-route rejectChild
 mountApi(app, '', sharedChatsRoutes); // CHAT-14 — live shared conversations: people (owner-managed), invites, leave, presence; per-route rejectChild
 mountApi(app, '', canvasRoutes);

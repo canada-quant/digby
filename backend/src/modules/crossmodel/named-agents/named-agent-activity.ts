@@ -38,6 +38,7 @@
 import prisma from '../../../config/database';
 import { NAMED_AGENT_LIMITS, type NamedAgentColor } from './named-agent-limits';
 import { framedBody } from '../channel-agents/channel-frame';
+import { phoneFramedBody } from '../telephony/phone-frame';
 
 export type ActivityKind =
   | 'handoff'
@@ -222,6 +223,8 @@ const LIFECYCLE_TITLE: Record<string, string> = {
   'agent.meeting_left': 'Left a meeting',
   'agent.meeting_leave_requested': 'Asked to leave a meeting',
   'agent.meeting_settings': 'Meeting settings changed',
+  // SUP-7 telephony (calls and texts themselves are transcript notes in the agent's chats)
+  'agent.phone_settings': 'Phone settings changed',
   // SUP-5 — proactive work (what a pass found is kind 'proactive')
   'agent.proactive_enabled': 'Proactive work turned on',
   'agent.proactive_disabled': 'Proactive work turned off',
@@ -261,6 +264,9 @@ const CHANNEL_TITLE: Record<string, (meta: Record<string, any>) => string> = {
 /** SUP-3: the run-start row of a framed channel / hand-off message (title + the sender's words). Pure. */
 export function framedRunStart(content: string): { title: string; detail: string } | null {
   const c = String(content ?? '');
+  // SUP-7: a text to the agent's phone number (its sender's words, never the frame).
+  const phone = phoneFramedBody(c);
+  if (phone !== null) return { title: 'Text message', detail: previewText(phone) };
   const body = framedBody(c);
   if (body === null) return null;
   let title: string | null = null;

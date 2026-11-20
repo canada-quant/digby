@@ -221,6 +221,9 @@ word.
   Change password (security) and Browser notifications.
 - Agents: the Proactive tab (its label, settings, findings and their actions),
   and the managed-schedule note in an agent's Schedules tab.
+- Phone (SUP-7): Account → Phone (verify your number, your own Digby number),
+  an agent's Phone tab (settings, calls and texts) and the Phone section of
+  Admin (`telephony` catalog).
 - Notes: the Notes page (list, editor, history, attach to a chat), the
   composer's "attach a note" picker, the attached-notes chips and the card for
   one of Digby's note edits.
@@ -250,7 +253,7 @@ catalogs when it is converted. Add a converted file to
 - **Account tabs** other than Profile and Appearance: Memory, Prompts, Skills,
   Approvals, Saved logins, Coding, Developer, Feedback, Integrations, Kids and
   Admin.
-- **Other app areas:** Management, Assistants, Agents (all but the Proactive tab), Files, project and folder
+- **Other app areas:** Management, Assistants, Agents (all but the Proactive and Phone tabs), Files, project and folder
   settings, Instances, the AI Profile interview (`/profile`), and the body of
   shared chat and project pages.
 - **Inside a chat:** Digby Code session chrome, the side panel (Settings,

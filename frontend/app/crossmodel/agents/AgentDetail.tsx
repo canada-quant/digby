@@ -41,6 +41,7 @@ import { ActivityFeed } from './ActivityFeed';
 import { AgentAvatar, BTN_DANGER, BTN_GHOST, BTN_PRIMARY, StatusPill } from './AgentBits';
 import { AgentChannels } from './AgentChannels';
 import { AgentProactive, withProactiveTab } from './AgentProactive';
+import { AgentPhone, withPhoneTab } from './AgentPhone';
 import { AgentForm } from './AgentForm';
 import { AgentMeetings } from './AgentMeetings';
 import { AgentMemory } from './AgentMemory';
@@ -140,7 +141,7 @@ export function AgentDetail({ agentId }: { agentId: string }) {
   const [agent, setAgent] = useState<NamedAgent | null>(null);
   const [error, setError] = useState<'missing' | 'failed' | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<AgentDetailTab | 'proactive'>('activity');
+  const [tab, setTab] = useState<AgentDetailTab | 'proactive' | 'phone'>('activity');
   const [opening, setOpening] = useState(false);
   // SUP-6: team-agent strings.
   const tTeam = useT('teamAgents');
@@ -155,6 +156,8 @@ export function AgentDetail({ agentId }: { agentId: string }) {
   const tMeetings = useT('meetings');
   // SUP-5: the Proactive tab, before Settings (its label from the `agents` catalog).
   const tAgents = useT('agents');
+  // SUP-7: the Phone tab's label comes from the `telephony` catalog.
+  const tPhone = useT('telephony');
   const tabs = useMemo(() => {
     const owner = !agent || ownsAgent(agent);
     const published = !!agent?.team?.published;
@@ -167,7 +170,8 @@ export function AgentDetail({ agentId }: { agentId: string }) {
       ] : []),
     ] : [];
     if (owner) {
-      const own = withProactiveTab(TABS.map((x) => (x.id === 'meetings' ? { ...x, label: tMeetings('tab') } : x)), tAgents('proactiveTab'));
+      // SUP-7: the Phone tab (owner only), before Settings.
+      const own = withPhoneTab(withProactiveTab(TABS.map((x) => (x.id === 'meetings' ? { ...x, label: tMeetings('tab') } : x)), tAgents('proactiveTab')), tPhone('tab'));
       const at = own.findIndex((x) => x.id === 'settings');
       own.splice(at < 0 ? own.length : at, 0, ...teamTabs);
       return own;
@@ -178,8 +182,8 @@ export function AgentDetail({ agentId }: { agentId: string }) {
       ...(agent && agentCan(agent, 'schedules') ? [TABS.find((x) => x.id === 'schedules')!] : []),
       ...teamTabs,
       settings,
-    ] as ScrollableTab<AgentDetailTab | 'proactive'>[];
-  }, [agent, tMeetings, tAgents, tTeam]);
+    ] as ScrollableTab<AgentDetailTab | 'proactive' | 'phone'>[];
+  }, [agent, tMeetings, tAgents, tTeam, tPhone]);
   // A tab the viewer's role does not open falls back to the first one they have.
   useEffect(() => {
     if (agent && tabs.length && !tabs.some((x) => x.id === tab)) setTab(tabs[0].id);
@@ -385,6 +389,7 @@ export function AgentDetail({ agentId }: { agentId: string }) {
         {shown === 'channels' && <AgentChannels agent={agent} />}
         {shown === 'meetings' && <AgentMeetings agent={agent} />}
         {shown === 'proactive' && <AgentProactive agent={agent} />}
+        {shown === 'phone' && <AgentPhone agent={agent} />}
         {shown === 'settings' && <SettingsSummary agent={agent} meta={meta} />}
         {shown === 'team' && <AgentTeam agent={agent} onPublishedChange={() => void load()} />}
         {shown === 'learnings' && <AgentLearnings agent={agent} />}

@@ -195,6 +195,76 @@ the render.
 {{- end }}
 
 {{/*
+digby.telephonyEnv — phone calls and texts (SUP-7, docs/TELEPHONY.md), backend
+AND worker like compose (the worker runs the voicemail retries and the
+transcript retention). Render-only-when-set, like the blocks above: identifiers
+(the provider, the Twilio account SID, the Telnyx public key, connection and
+messaging profile ids, the public URL) may be values here; the Twilio auth token
+and the Telnyx API key are credentials, so they come from a Secret key
+(authTokenRef / apiKeyRef) or from the env Secret, never a plain value.
+transcriptRetentionDays: empty = the backend default (90); 0 keeps them; anything
+but a whole number fails the render.
+*/}}
+{{- define "digby.telephonyEnv" -}}
+{{- $t := .Values.telephony | default dict -}}
+{{- $tw := $t.twilio | default dict -}}
+{{- $tx := $t.telnyx | default dict -}}
+{{- with $t.provider }}
+{{- if not (has . (list "twilio" "telnyx")) }}
+{{- fail "telephony.provider must be twilio or telnyx (empty = off)" }}
+{{- end }}
+- name: TELEPHONY_PROVIDER
+  value: {{ . | quote }}
+{{- end }}
+{{- with $t.publicUrl }}
+- name: TELEPHONY_PUBLIC_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- $days := $t.transcriptRetentionDays -}}
+{{- if and (not (kindIs "invalid" $days)) (ne (toString $days) "") }}
+{{- if not (regexMatch "^[0-9]+$" (toString $days)) }}
+{{- fail "telephony.transcriptRetentionDays must be a whole number of days (0 = keep transcripts; empty = the default, 90)" }}
+{{- end }}
+- name: TELEPHONY_TRANSCRIPT_RETENTION_DAYS
+  value: {{ toString $days | quote }}
+{{- end }}
+{{- with $tw.accountSid }}
+- name: TWILIO_ACCOUNT_SID
+  value: {{ . | quote }}
+{{- end }}
+{{- with $tw.authTokenRef }}
+{{- if .name }}
+- name: TWILIO_AUTH_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name }}
+      key: {{ .key | default "twilio-auth-token" }}
+{{- end }}
+{{- end }}
+{{- with $tx.apiKeyRef }}
+{{- if .name }}
+- name: TELNYX_API_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name }}
+      key: {{ .key | default "telnyx-api-key" }}
+{{- end }}
+{{- end }}
+{{- with $tx.publicKey }}
+- name: TELNYX_PUBLIC_KEY
+  value: {{ . | quote }}
+{{- end }}
+{{- with $tx.connectionId }}
+- name: TELNYX_CONNECTION_ID
+  value: {{ . | quote }}
+{{- end }}
+{{- with $tx.messagingProfileId }}
+- name: TELNYX_MESSAGING_PROFILE_ID
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
 digby.observabilityEnv — SEC-6 exporter wiring (docs/OBSERVABILITY.md). Every
 entry renders only when its value is set: an explicit `env:` entry beats
 `envFrom:`, so rendering an EMPTY value would silently switch off an exporter

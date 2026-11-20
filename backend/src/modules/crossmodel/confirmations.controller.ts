@@ -417,6 +417,28 @@ class ConfirmationsController {
           return res.json({ success: false, error: String(postErr?.message ?? postErr) });
         }
       }
+      // SUP-7: a call or text a run staged (send_sms / place_phone_call), or a
+      // held reply to someone who texted the line (sms_reply). Confirm executes
+      // the STAGED args through the telephony gate, which re-runs every hard
+      // check (blocked numbers, opt-out, quiet hours, caps) before dialling.
+      if (row.tool === 'send_sms' || row.tool === 'place_phone_call' || row.tool === 'sms_reply') {
+        if (!(await resolvePendingConfirmation(id, 'consumed'))) return res.json({ success: false, error: 'already_resolved' });
+        try {
+          const { executeConfirmedTelephonyTool } = await import('./telephony/outbound');
+          const out = await executeConfirmedTelephonyTool(userId, row.tool, row.args, row.chatId, id);
+          let refused: string | null = null;
+          try { const env = JSON.parse(out); if (env?.ok === false) refused = String(env.message ?? 'Not sent.'); } catch { /* plain text = done */ }
+          if (refused) {
+            await recordConfirmationResult(id, { error: refused.slice(0, 400) }, true);
+            return res.json({ success: false, error: refused.slice(0, 400) });
+          }
+          await recordConfirmationResult(id, { output: out.slice(0, 4000) });
+          return res.json({ success: true, result: out.slice(0, 2000) });
+        } catch (telErr: any) {
+          await recordConfirmationResult(id, { error: String(telErr?.message ?? telErr) }, true);
+          return res.json({ success: false, error: String(telErr?.message ?? telErr) });
+        }
+      }
       // Moot auto-resolve (ticket 3ce5f6d0 case A): the requested end state
       // already holds (e.g. the schedule disabled itself) — resolve WITH a
       // receipt; an owner click on a moot card never executes a no-op.

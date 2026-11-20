@@ -1575,6 +1575,20 @@ service aliases the container as `discord-mcp`). The bot token lives ONLY
 in the `discord-mcp` container; the
 backend never sees it.
 
+## Phone calls and texts (optional)
+
+Agents (and people's own Digby) can have Canadian phone numbers from **Twilio** or **Telnyx**: they answer
+texts and calls from their owner and the people the owner allows, and can call or text someone once the
+owner approves each one. It is off until you set `TELEPHONY_PROVIDER` (`twilio` or `telnyx`) and the
+provider's credentials in `.env` (or point `TWILIO_AUTH_TOKEN_FILE` / `TELNYX_API_KEY_FILE` at a mounted
+secret file), then add the numbers you own there in **Account → Admin → Phone**. Texts need an address the
+provider can reach; calls need this Digby on a public **https** address (`TELEPHONY_PUBLIC_URL`, default
+`SELFHOST_PUBLIC_URL`), because the live call audio is a `wss://` WebSocket. The bundled Caddy entrypoint
+already forwards the webhooks and the WebSocket (`/api/*`, upgrades included); a proxy of your own must pass
+WebSocket upgrades on `/api/crossmodel/telephony/media/` and keep them open for up to 10 minutes. An
+air-gapped install (`DIGBY_AIRGAP=1`) has no phone features. The provider setup, the webhook URLs, the
+consent and CRTC notes, costs and caps are in [TELEPHONY.md](TELEPHONY.md).
+
 ## Plugins (optional)
 
 Instance plugins add hooks around the agent's tool and model calls, and extra tools, without

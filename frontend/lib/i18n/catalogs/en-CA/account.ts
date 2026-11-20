@@ -12,6 +12,7 @@ const account = {
   tabSkills: 'Skills',
   tabApprovals: 'Approvals',
   tabLogins: 'Saved logins',
+  tabPhone: 'Phone',
   tabAppearance: 'Appearance',
   tabCoding: 'Coding',
   tabDeveloper: 'Developer',

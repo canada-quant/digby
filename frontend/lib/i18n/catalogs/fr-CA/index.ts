@@ -15,6 +15,7 @@ import home from './home';
 import meetings from './meetings';
 import sharing from './sharing';
 import agents from './agents';
+import telephony from './telephony';
 import notes from './notes';
 import connectors from './connectors';
 import teamAgents from './teamAgents';
@@ -36,4 +37,5 @@ export const frCA: CatalogTranslation = {
   connectors,
   teamAgents,
   skills,
+  telephony,
 };

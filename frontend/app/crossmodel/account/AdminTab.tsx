@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { relativeTime, absoluteDate } from '@/lib/relative-time';
 import { ScrollableTabBar } from '@/components/ui/scrollable-tab-bar';
+import { useT } from '@/lib/i18n/client';
 import JobsSection from './JobsSection';
 import { ModelEndpointsSection } from './ModelEndpointsSection';
 import { ModelRolesSection } from './ModelRolesSection';
@@ -49,6 +50,7 @@ import { DelegationTasksSection } from './DelegationTasksSection';
 import { ObservabilitySection } from './ObservabilitySection';
 // ENG-17: training trajectories — the instance switch, defaults, PII redaction, exports (local disk only).
 import { TrainingDataSection } from './TrainingDataSection';
+import { TelephonyAdminSection } from './TelephonyAdminSection';
 import {
   Server,
   Settings,
@@ -75,15 +77,18 @@ import {
   Wrench,
   Palette,
   Building2,
+  Phone,
   UserX,
   UserCheck,
   KeyRound,
 } from 'lucide-react';
 
-type AdminSection = 'overview' | 'setup' | 'jobs' | 'users' | 'traffic' | 'feedback' | 'costs' | 'settings' | 'endpoints' | 'cloud' | 'instances' | 'branding' | 'org-branding' | 'licence';
+type AdminSection = 'overview' | 'setup' | 'jobs' | 'users' | 'traffic' | 'feedback' | 'costs' | 'settings' | 'endpoints' | 'cloud' | 'instances' | 'branding' | 'org-branding' | 'licence' | 'phone';
 
 export function AdminTab() {
   const [section, setSection] = useState<AdminSection>('overview');
+  // SUP-7: the Phone section's label comes from the `telephony` catalog.
+  const tPhone = useT('telephony');
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [usage, setUsage] = useState<DeepResearchUsageEntry[]>([]);
   const [usageDate, setUsageDate] = useState('');
@@ -323,6 +328,8 @@ export function AdminTab() {
     // open to OWNER/ADMIN/BILLING (the payer must see seats and support), and
     // install/uninstall are OWNER-only server-side.
     { id: 'licence', label: 'Licence', icon: ShieldCheck },
+    // SUP-7: phone calls and texts — the provider, numbers and their assignment, caps, the metadata-only log.
+    { id: 'phone', label: tPhone('adminSection'), icon: Phone },
     { id: 'cloud', label: 'Cloud link', icon: Cloud },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
@@ -1095,6 +1102,7 @@ export function AdminTab() {
       {section === 'branding' && <BrandingPacksSection />}
       {section === 'org-branding' && <OrgBrandingSection />}
       {section === 'licence' && <LicenceSection />}
+      {section === 'phone' && <TelephonyAdminSection />}
 
       {/* SETUP (self-host setup hardening 2026-10-20): what this instance has configured + how to fix each gap */}
       {section === 'setup' && <SetupSection />}

@@ -183,6 +183,11 @@ const startServer = async () => {
       logger.info(`📚 API Documentation: http://localhost:${PORT}/api-docs`);
       logger.info(`Environment: ${env.NODE_ENV}`);
     });
+    // SUP-7 telephony: the provider media WebSocket (/api/{crossmodel,digby}/telephony/media/*) for live calls.
+    // Only that path is handled; it refuses the upgrade unless a provider is set up (TELEPHONY_PROVIDER).
+    import('./modules/crossmodel/telephony/media-server')
+      .then((m) => m.attachTelephonyMediaServer(httpServer))
+      .catch((err) => logger.warn(`telephony media server did not attach: ${err?.message || err}`));
 
     const gracefulShutdown = async (signal: string) => {
       logger.info(`${signal} received, shutting down gracefully`);
