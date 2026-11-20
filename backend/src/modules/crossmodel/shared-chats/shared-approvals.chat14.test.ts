@@ -83,7 +83,8 @@ describe('fence 1 — a participant turn carries no user-turn anchor', () => {
     const src = readFileSync(join(__dirname, '..', 'chat-agent', 'chat-agent.service.ts'), 'utf8');
     expect(src).toContain('if (sharedParticipantTurn) userTurnAt = undefined;');
     // …and the participant's run is the owner's: started with userId = the owner, authorUserId = the participant.
-    const ctrl = readFileSync(join(__dirname, '..', 'crossmodel.controller.ts'), 'utf8');
+    // SEC-10 (2026-11-20): streamQuery moved (a pure move) to crossmodel-controller.stream-query.ts.
+    const ctrl = readFileSync(join(__dirname, '..', 'crossmodel-controller.stream-query.ts'), 'utf8');
     expect(ctrl).toContain('userId: runUserId,');
     expect(ctrl).toContain("...(participantSend && userId ? { authorUserId: userId } : {}),");
   });
@@ -112,7 +113,8 @@ describe('fence 2 — the approval routes are owner-only', () => {
 });
 
 describe('fence 3 — a participant\'s message is never the owner\'s decision (pinned at the send seam)', () => {
-  const ctrl = readFileSync(join(__dirname, '..', 'crossmodel.controller.ts'), 'utf8');
+  // SEC-10 (2026-11-20): streamQuery moved (a pure move) to crossmodel-controller.stream-query.ts.
+  const ctrl = readFileSync(join(__dirname, '..', 'crossmodel-controller.stream-query.ts'), 'utf8');
   it('skips message-as-answer and machine-run preemption for a participant send', () => {
     expect(ctrl).toMatch(/if \(chatId && userId && !participantSend\) \{\s*const \{ resolveParkedQuestionWithOwnerText \}/);
     expect(ctrl).toMatch(/if \(chatId && userId && !participantSend\) \{\s*const p = await preemptMachineRunForUserMessage/);

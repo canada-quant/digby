@@ -157,7 +157,8 @@ describe('pure helpers', () => {
 });
 
 describe('the Feedback tab hides harness rows from non-admins (source pins — the controller is too heavy to boot here)', () => {
-  const CONTROLLER = readFileSync(join(__dirname, '..', 'crossmodel.controller.ts'), 'utf8');
+  // SEC-10 (2026-11-20): the feedback handlers moved (pure moves) to crossmodel-controller.feedback.ts.
+  const CONTROLLER = readFileSync(join(__dirname, '..', 'crossmodel-controller.feedback.ts'), 'utf8');
   it('getFeatureRequests filters with hiddenFromSubjectTab and subtracts the hidden rows from the counts', () => {
     expect(CONTROLLER).toContain("const requests = allRequests.filter((r) => !hiddenFromSubjectTab(r, requesterIsAdmin));");
     expect(CONTROLLER).toContain("hiddenRows = (agentRows as any[]).filter((r) => hiddenFromSubjectTab(r, false));");

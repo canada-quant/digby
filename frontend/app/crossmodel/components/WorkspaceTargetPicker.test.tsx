@@ -111,7 +111,8 @@ describe('ProjectWorkspaceTargetPicker', () => {
   it('is mounted in the session settings pane and the Overview folder rows', () => {
     const settings = readFileSync(join(__dirname, 'SessionSettingsSection.tsx'), 'utf8');
     expect(settings).toContain('<SessionWorkspaceTargetGroup sessionId={workspaceSessionId} />');
-    const overview = readFileSync(join(__dirname, 'CodeSessionView.tsx'), 'utf8');
+    // SEC-10 (2026-11-20): OverviewPanel moved (a pure move) to CodeSessionOverviewPanel.tsx.
+    const overview = readFileSync(join(__dirname, 'CodeSessionOverviewPanel.tsx'), 'utf8');
     expect(overview).toContain('<ProjectWorkspaceTargetPicker projectId={session.projectId} />');
     const page = readFileSync(join(__dirname, '..', 'page.tsx'), 'utf8');
     expect(page).toContain('workspaceSessionId={user && !isKid && codeChatId && !codeChatPlain ? codeChatId : null}');

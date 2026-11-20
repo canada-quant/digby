@@ -263,8 +263,8 @@ describe('compute depth cannot bypass the reservation', () => {
       expect(guardAt).toBeLessThan(runAt);
     };
 
-    // The web SSE send.
-    seam(path.join('crossmodel', 'crossmodel.controller.ts'), 'guardOrgSend(userId)', 'const runKey = await startDetachedChatRun(');
+    // The web SSE send (SEC-10, 2026-11-20: streamQuery moved — a pure move — to crossmodel-controller.stream-query.ts).
+    seam(path.join('crossmodel', 'crossmodel-controller.stream-query.ts'), 'guardOrgSend(userId)', 'const runKey = await startDetachedChatRun(');
     // The REST / agent-token seam.
     seam(path.join('crossmodel', 'platform', 'platform.service.ts'), 'guardOrgSend(userId)', 'const started = await startDetachedChatRun(');
 

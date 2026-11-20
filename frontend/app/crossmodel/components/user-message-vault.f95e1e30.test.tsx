@@ -131,7 +131,8 @@ describe('the transcript mounts the vault button behind BOTH rails', () => {
   it('a live/guest echo (no uuid row id) never gets a button', () => {
     // CROSSMODEL_MSG_ID_RE is the uuid shape the route validates; a tmp-/steer-
     // echo id fails it, so the gate already excludes those rows.
-    expect(VIEW).toContain("const CROSSMODEL_MSG_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;");
+    // SEC-10 (2026-11-20): CROSSMODEL_MSG_ID_RE moved (a pure move) to code-session-snapshots.ts.
+    expect(readFileSync(resolve(__dirname, './code-session-snapshots.ts'), 'utf8')).toContain("const CROSSMODEL_MSG_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;");
     expect(mountWindow()).toContain('CROSSMODEL_MSG_ID_RE.test(m.id) && !!chatId && !memberViewOnly');
   });
 });

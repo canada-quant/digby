@@ -44,7 +44,10 @@ import { crossCheckPlatformScopeRule, crossCheckFleetScopeNote, crossCheckVerify
 import { shouldSpawnChecker } from './compute-policy-wiring';
 import { presetPlan } from '../platform/compute-policy-gate';
 
-const SERVICE_SOURCE = readFileSync(join(__dirname, 'chat-agent.service.ts'), 'utf8');
+// SEC-10 (2026-11-20): chat-agent.service.ts was split into sibling modules (pure moves). The service source is the
+// entry plus the split-out files, read in their original order.
+const SERVICE_SOURCE = ['chat-turn-helpers.ts', 'chat-queue-drain.ts', 'chat-agent-run-args.ts', 'chat-doctrine.ts', 'chat-agent.service.ts']
+  .map((f) => readFileSync(join(__dirname, f), 'utf8')).join('\n');
 
 describe('crossCheckFleetScopeNote — exemption content (ticket f08fcd6f)', () => {
   const note = crossCheckFleetScopeNote();

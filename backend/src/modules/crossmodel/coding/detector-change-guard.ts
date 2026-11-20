@@ -38,7 +38,9 @@ export function detectorChangeGuardObserveOnly(env: NodeJS.ProcessEnv = process.
 /** The framework detectors whose source changes need a recall replay. */
 export const DETECTOR_SOURCES: ReadonlyArray<{ name: string; re: RegExp }> = [
   { name: 'action-verifier', re: /(^|\/)platform\/action-verifier\.ts$/ },
-  { name: 'evidence-guard', re: /(^|\/)coding\/run-evidence-guard\.ts$/ },
+  // SEC-10 (2026-11-20): the evidence guard was split (pure moves) from run-evidence-guard.ts into the sibling
+  // run-evidence-<part>.ts modules — every one of them is the same detector. Test files (`*.test.ts`) never match.
+  { name: 'evidence-guard', re: /(^|\/)coding\/run-evidence-(guard|claims|clock|notes|quotes|verify|citations|verdict|apply|claims-block)\.ts$/ },
   { name: 'handback-detector', re: /(^|\/)chat-agent\/handback-detector\.ts$/ },
   { name: 'nightly-suite', re: /(^|\/)scripts\/e2e\/query-suite\.py$/ },
 ];
