@@ -16,7 +16,7 @@ type: application
 
 # Chart version — semver, MUST bump on any template/values change. Pinned by
 # backend/scripts/airgap/chart-parity.test.ts against CHANGELOG.md.
-version: 1.4.0
+version: 1.5.0
 
 # The Digby release this chart tracks (docs/SELF_HOST.md).
 appVersion: "1.0.3"

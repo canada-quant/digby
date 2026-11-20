@@ -4,6 +4,7 @@
 !backend/package.json
 !backend/package-lock.json
 !backend/tsconfig.json
+!backend/tsconfig.build.json
 !backend/prisma.config.ts
 !backend/openapi.json
 !backend/prisma

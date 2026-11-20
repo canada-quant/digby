@@ -9,8 +9,9 @@
  * (users, memberships, organizations, crossmodel_chats and the two OAuth token
  * tables), with the columns those queries read.
  *
- * PGlite (`@electric-sql/pglite`, `-socket`) ships with the Prisma CLI's dev
- * tooling (devDependency tree). It runs in a CHILD process
+ * PGlite (`@electric-sql/pglite`, `-socket`) is an explicit devDependency of
+ * backend/, pinned to the versions the Prisma CLI's dev tooling (`@prisma/dev`)
+ * also requires, so the lockfile keeps one copy. It runs in a CHILD process
  * (pglite-server.testkit.cjs — its dynamic import() cannot run inside jest's
  * VM) and Prisma connects through `@prisma/adapter-pg` to its Postgres
  * wire-protocol socket on an ephemeral localhost port.

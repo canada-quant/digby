@@ -265,6 +265,74 @@ but a whole number fails the render.
 {{- end }}
 
 {{/*
+digby.airgapEnv — air-gap mode (AGT-7, docs/CONNECTORS.md), backend AND worker
+like compose (the worker runs the cloud work sync, which air-gap mode turns
+off). DIGBY_AIRGAP=1 tells Digby this instance has no route to the internet:
+connector templates that call a vendor's cloud or download a package when they
+start are hidden and refused, and work sync and phone features are off.
+Render-only-when-set: with airgap.enabled off nothing is rendered, so a
+DIGBY_AIRGAP=1 kept in the env Secret still applies (an explicit EMPTY entry
+would override it, the observability rule).
+*/}}
+{{- define "digby.airgapEnv" -}}
+{{- if (.Values.airgap | default dict).enabled }}
+- name: DIGBY_AIRGAP
+  value: "1"
+{{- end }}
+{{- end }}
+
+{{/*
+digby.skillRegistrySigningKeySecret — the Secret holding the skill registry's
+signing key (skillRegistry.signingKeyRef.name), or "" when none is set. Shared
+by digby.skillRegistryEnv and the volume the backend template mounts, so the
+env entry and the mount are always rendered together.
+*/}}
+{{- define "digby.skillRegistrySigningKeySecret" -}}
+{{- $s := .Values.skillRegistry | default dict -}}
+{{- (($s.signingKeyRef | default dict).name | default "") -}}
+{{- end }}
+
+{{/*
+digby.skillRegistryEnv — the signed skill registry (ENG-20, docs/SELF_HOST.md
+"Skill registry"), backend AND worker like compose (the worker verifies a
+registry skill when an agent loads it). Render-only-when-set, like the blocks
+above.
+
+The SIGNING key is an ed25519 private key, so it comes from a Secret key
+(signingKeyRef), never a plain value: a value would sit in the Helm release
+record, readable with `helm get values`. It is MOUNTED as a file at
+/etc/digby/skill-registry/signing-key.pem and DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE
+points at it (the form SELF_HOST.md prefers; registry-keys.ts re-reads the file,
+so an updated Secret reaches the pods without a restart). The inline
+DIGBY_SKILL_REGISTRY_SIGNING_KEY is never rendered, and a `signingKey` value
+fails the render instead of being silently ignored.
+
+The TRUSTED keys are other publishers' PUBLIC keys, so they may be a value
+here, like the Telnyx public key: a string of comma- or newline-separated
+`label=key` entries or PEM blocks, or a list of them (joined with newlines).
+*/}}
+{{- define "digby.skillRegistryEnv" -}}
+{{- $s := .Values.skillRegistry | default dict -}}
+{{- if $s.signingKey }}
+{{- fail "skillRegistry.signingKey is not supported: the signing key is a private key, so it comes from a Secret key (skillRegistry.signingKeyRef), never a plain value" }}
+{{- end }}
+{{- if include "digby.skillRegistrySigningKeySecret" . }}
+- name: DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE
+  value: /etc/digby/skill-registry/signing-key.pem
+{{- end }}
+{{- $tk := $s.trustedKeys -}}
+{{- if kindIs "slice" $tk }}
+{{- $tk = join "\n" $tk }}
+{{- else if not (or (kindIs "invalid" $tk) (kindIs "string" $tk)) }}
+{{- fail "skillRegistry.trustedKeys must be a string or a list of strings (label=key entries or PEM public keys)" }}
+{{- end }}
+{{- with $tk }}
+- name: DIGBY_SKILL_REGISTRY_TRUSTED_KEYS
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
 digby.observabilityEnv — SEC-6 exporter wiring (docs/OBSERVABILITY.md). Every
 entry renders only when its value is set: an explicit `env:` entry beats
 `envFrom:`, so rendering an EMPTY value would silently switch off an exporter

@@ -1440,6 +1440,13 @@ n8n or Node-RED, and computer control for apps with no connector:
 On an instance with no internet, set `DIGBY_AIRGAP=1` to hide and refuse
 connectors that need egress.
 
+On **Kubernetes**, the Helm chart (1.5.0) sets it from `airgap.enabled: true`
+in `charts/digby/values.yaml`, on the backend and the worker. The chart's
+default-deny egress `NetworkPolicy` already keeps the pods off the internet, so
+turn it on unless you open egress yourself: Digby then hides what cannot work
+instead of letting it time out. With it off the chart renders nothing, so a
+`DIGBY_AIRGAP=1` kept in the backend's env Secret still applies.
+
 Until a provider is configured its card on Account → Integrations reads
 **Not set up on this instance** (admins see the env names, the callback URL to
 register and a link here; users see who to ask), the chat's integration status
@@ -1664,6 +1671,27 @@ services:
 
 and set `DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE=/run/secrets/skill-registry.pem` in `.env`, then recreate
 the stack.
+
+On **Kubernetes**, the Helm chart (1.5.0) has a `skillRegistry` block in `charts/digby/values.yaml`. The
+signing key comes from a Secret key, never a plain value (a `signingKey` value fails the render). The chart
+mounts it read-only into the backend and the worker at `/etc/digby/skill-registry/signing-key.pem` and
+points `DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE` at it. The trusted keys are public, so they are a value: a
+string in the `DIGBY_SKILL_REGISTRY_TRUSTED_KEYS` format, or a list of entries.
+
+```bash
+kubectl -n digby create secret generic digby-skill-registry \
+  --from-file=skill-registry-signing-key=skill-registry.pem
+```
+
+```yaml
+skillRegistry:
+  signingKeyRef: { name: digby-skill-registry, key: skill-registry-signing-key }
+  trustedKeys:
+    - "Partner Digby=<base64 public key>"
+```
+
+Each one renders only when set, so the same variables can stay in the backend's env Secret instead. Don't
+also put `DIGBY_SKILL_REGISTRY_SIGNING_KEY` in that Secret: the inline key wins over the file.
 
 **What is signed.** Each published version is immutable. Its ed25519 signature covers a canonical,
 length-prefixed encoding of exactly six fields — name, version, description, instructions, author and

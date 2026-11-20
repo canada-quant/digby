@@ -181,8 +181,13 @@ describe('skill scan — linear time (bounded quantifiers)', () => {
     ['many short lines', rep('curl x\n', KB200 / 7)],
     ['zero-width characters', rep('a​', KB200 / 2)],
   ])('200 KB of %s scans in well under a second', (_label, text) => {
-    const t0 = Date.now();
+    // CPU time, not wall time: on a shared CI runner the wall clock also counts time this
+    // worker spent waiting for a CPU (#138 saw 1.6-1.7 s for a ~60 ms scan while another
+    // timing test failed in the same run). A quadratic pattern still burns tens of
+    // CPU-seconds on 200 KB (the old e-mail regex took 22 s), so the check keeps its teeth.
+    const cpu0 = process.cpuUsage();
     scanSkill({ name: 'demo', description: 'd', body: text });
-    expect(Date.now() - t0).toBeLessThan(1500);
+    const { user, system } = process.cpuUsage(cpu0);
+    expect((user + system) / 1000).toBeLessThan(1500);
   });
 });

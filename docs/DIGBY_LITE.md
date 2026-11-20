@@ -63,6 +63,16 @@ and so on. Lite fixes a few settings itself and ignores yours for them:
 `DATABASE_URL`, the bind address, `DOCKER_HOST`, `CODING_CONTAINER_MODE`,
 `CODING_WORKER_CONCURRENCY` (always 0) and `DEPLOY_ENABLED`.
 
+**Air-gap mode** works the same way. On a machine with no internet, pass
+`-e DIGBY_AIRGAP=1` (`docker-compose.lite.yml` forwards `DIGBY_AIRGAP` from your
+shell or `.env`). Connectors that need internet egress are then hidden and
+refused, and work sync and phone features are off, as in the full stack (see
+[CONNECTORS.md § Air-gap mode](./CONNECTORS.md#air-gap-mode)). Lite has no
+air-gap setting of its own: the one backend process runs the background jobs
+too, so the flag covers everything. The air-gapped bundle does not carry the
+Lite image, so copy it across yourself (`docker save` on a connected machine,
+`docker load` on the air-gapped one).
+
 Settings specific to Lite:
 
 | Setting | Default | What it does |

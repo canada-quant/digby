@@ -39,6 +39,10 @@ services:
       - SOVEREIGN_API_KEY=${SOVEREIGN_API_KEY:-}
       - SOVEREIGN_CHAT_MODEL=${SOVEREIGN_CHAT_MODEL:-}
       - SOVEREIGN_EMBEDDINGS_MODEL=${SOVEREIGN_EMBEDDINGS_MODEL:-}
+      # Air-gap mode (AGT-7, docs/CONNECTORS.md): DIGBY_AIRGAP=1 on a box with no
+      # internet hides and refuses connectors that need egress; work sync and
+      # phone features are off.
+      - DIGBY_AIRGAP=${DIGBY_AIRGAP:-}
     volumes:
       - digby_lite_data:/data
     restart: unless-stopped

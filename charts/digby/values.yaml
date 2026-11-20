@@ -393,6 +393,45 @@ telephony:
     # TELNYX_MESSAGING_PROFILE_ID — optional, for sends.
     messagingProfileId: ""
 
+# ── Skill registry (ENG-20, docs/SELF_HOST.md "Skill registry") ──────────────
+# Admins publish signed skills everyone can install and import signed bundles
+# from another Digby, with no network fetch. All optional. Rendered (on backend
+# and worker: the worker verifies a registry skill when an agent loads it) only
+# when set, like the blocks above, so the same keys may live in the env Secret
+# instead.
+skillRegistry:
+  # The ed25519 SIGNING key (PKCS#8 PEM) from a Secret key, never a value here:
+  # it is a private key. Mounted read-only at
+  # /etc/digby/skill-registry/signing-key.pem, with
+  # DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE pointing at it. Empty name =
+  # publishing is off (Admin → Settings → Skill registry says so).
+  #   openssl genpkey -algorithm ed25519 -out skill-registry.pem
+  #   kubectl create secret generic digby-skill-registry \
+  #     --from-file=skill-registry-signing-key=skill-registry.pem
+  signingKeyRef:
+    name: ""
+    key: skill-registry-signing-key
+  # DIGBY_SKILL_REGISTRY_TRUSTED_KEYS — PUBLIC keys of other publishers whose
+  # bundles you accept, so a value is fine: a string of comma- or newline-
+  # separated `label=key` entries (the key as 64 hex characters or base64 of
+  # the raw 32 bytes) or PEM public keys, or a list of them. Empty = imports
+  # are refused (this Digby's own key is always trusted for its own versions).
+  #   trustedKeys:
+  #     - "Partner Digby=<base64 public key>"
+  trustedKeys: ""
+
+# ── Air-gap mode (AGT-7, docs/CONNECTORS.md) ────────────────────────────────
+# DIGBY_AIRGAP=1 on backend and worker: this instance has no route to the
+# internet. Connector templates that call a vendor's cloud, and local MCP
+# servers that download their package when they start (npx, uvx, …), are
+# hidden and refused; work sync and phone features are off. The default-deny
+# egress policy below already keeps the pods off the internet, so turn this on
+# unless you open egress yourself: Digby then hides what cannot work instead of
+# letting it time out. Off renders nothing, so DIGBY_AIRGAP may stay in the env
+# Secret instead.
+airgap:
+  enabled: false
+
 # ── Network policy ──────────────────────────────────────────────────────────
 # The k8s twin of the CI gate's `--internal` docker network, and what makes the
 # air-gap claim true on a customer cluster rather than only in CI.
