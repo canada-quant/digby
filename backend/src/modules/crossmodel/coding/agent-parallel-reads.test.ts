@@ -145,11 +145,24 @@ const DELAY_MS = 60;
 let active = 0;
 let maxConcurrent = 0;
 const execTimes: Array<{ name: string; start: number; end: number }> = [];
-const instrumentExecutor = () => {
+/**
+ * `gateAt`: hold every call until that many are in flight at once (or until
+ * GATE_FALLBACK_MS passes, so a serial regression fails the assertion instead
+ * of hanging). This proves overlap without a wall-clock bound, which a loaded
+ * CI runner can blow through even when the calls do run concurrently.
+ */
+const GATE_FALLBACK_MS = 1_000;
+const instrumentExecutor = (opts: { gateAt?: number } = {}) => {
+  let openGate: () => void = () => {};
+  const gate = new Promise<void>((r) => { openGate = r; });
   mockExecuteCodingTool.mockImplementation(async (_ctx: any, name: string, _args: any) => {
     const start = Date.now();
     active += 1;
     maxConcurrent = Math.max(maxConcurrent, active);
+    if (opts.gateAt) {
+      if (active >= opts.gateAt) openGate();
+      await Promise.race([gate, new Promise((r) => setTimeout(r, GATE_FALLBACK_MS))]);
+    }
     await new Promise((r) => setTimeout(r, DELAY_MS));
     active -= 1;
     execTimes.push({ name, start, end: Date.now() });
@@ -174,7 +187,7 @@ afterAll(() => { delete process.env.PARALLEL_READ_TOOLS_DISABLED; });
 
 describe('parallel read-only tool dispatch (owner gap audit #3)', () => {
   it('three read-only calls in ONE turn run CONCURRENTLY and their results process in call order', async () => {
-    instrumentExecutor();
+    instrumentExecutor({ gateAt: 3 });
     mockRunModelTurn
       .mockResolvedValueOnce(readTurn(['search_memory', 'list_memory', 'search_memory']))
       .mockResolvedValueOnce(FINAL);
@@ -182,10 +195,10 @@ describe('parallel read-only tool dispatch (owner gap audit #3)', () => {
     const r = await runCodingAgent(makeInput({ emit: (t: string, d: any) => events.push({ type: t, data: d }) }));
     expect(r.finalText).toBe(FINAL.content);
     expect(mockExecuteCodingTool).toHaveBeenCalledTimes(3);
-    // CONCURRENT: the three 60 ms calls overlapped (max concurrency ≥ 2; wall time far below 3×60 ms).
-    expect(maxConcurrent).toBeGreaterThanOrEqual(2);
-    const wall = execTimes[execTimes.length - 1].end - execTimes[0].start;
-    expect(wall).toBeLessThan(DELAY_MS * 3);
+    // CONCURRENT: all three calls were in flight at the same moment. The gate
+    // only opens once the third call has entered, so a serial dispatcher tops
+    // out at 1 here; no wall-clock bound, which flaked on a loaded CI runner.
+    expect(maxConcurrent).toBe(3);
     // ORDER: the tool_call events fire in the model's call order, and each
     // call's result text matches its own tool (no cross-wiring).
     const callEvents = events.filter((e) => e.type === 'tool_call').map((e) => e.data.name);
