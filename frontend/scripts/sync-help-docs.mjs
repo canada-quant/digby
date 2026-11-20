@@ -204,6 +204,12 @@ const ALLOWLIST = [
     description: 'Send an agent to a Google Meet, Zoom or Teams meeting (or let it join from your calendar): it announces itself, takes notes from the live captions, answers questions in the meeting chat, leaves on "Digby leave", and posts a summary with action items — plus what it needs, platform caveats and sovereign notes.',
   },
   {
+    source: 'docs/SHARED_CHATS.md',
+    slug: 'shared-chats',
+    category: 'Using Digby',
+    description: 'Invite people on your Digby into a live conversation as participants or viewers: live messages and presence, who wrote what, and exactly what Digby can use — and who approves — when someone else starts it.',
+  },
+  {
     source: 'docs/GHOST_MODE.md',
     slug: 'ghost-mode',
     category: 'Using Digby',

@@ -82,6 +82,11 @@ import { createRetainedCache, CHAT_LIST_CACHE_MAX, CHAT_LIST_CACHE_TTL_MS } from
 import { clearAllDrafts, chatDraftKey, HOME_DRAFT_KEY, setDraftOwner, syncDraftOwnerFromAuth } from '@/lib/draft-store';
 import { forgetBrowserPushLocally } from '@/lib/web-push';
 import { useChatListEvents } from '@/lib/chat-events';
+// CHAT-14: live shared conversations — the People section, header presence, "Shared with you".
+import { ChatPeopleSection } from './components/shared-chat/ChatPeopleSection';
+import { ChatPresence } from './components/shared-chat/ChatPresence';
+import { SharedWithYouSection, SHARED_CHATS_CHANGED_EVENT } from './components/shared-chat/SharedWithYouSection';
+import type { SharedChatViewerRole } from '@/lib/api/shared-chats';
 import { chatFlavorFromRow, chatFlavorFetchFallback } from '@/lib/chat-flavor';
 import { trackVisitEvent } from '@/lib/visitor-analytics';
 import {
@@ -523,6 +528,7 @@ export default function CrossModelPage() {
   const tComposer = useT('composer');
   const tCommon = useT('common');
   const tDates = useT('dates');
+  const tSharing = useT('sharing'); // CHAT-14
   const fmt = useFormat();
   const [user, setUser] = useState<any>(null);
   // Access token for the SSE invalidation stream (6201e0ee): EventSource
@@ -1056,6 +1062,8 @@ export default function CrossModelPage() {
   const [shareChatUrl, setShareChatUrl] = useState<string | null>(null);
   const [loadingShare, setLoadingShare] = useState(false);
   const [copiedShareUrl, setCopiedShareUrl] = useState(false);
+  // CHAT-14: the share dialog opened by a MEMBER (people list only — no link controls).
+  const [shareMemberView, setShareMemberView] = useState(false);
 
   // ── Move to project state ─────────────────────────────────────────────────
   const [movingChatId, setMovingChatId] = useState<string | null>(null);
@@ -1913,6 +1921,12 @@ export default function CrossModelPage() {
         handleChatDeletedNotice(notice.chatId);
         return;
       }
+      // CHAT-14: an invitation arrived / was accepted, or the viewer was
+      // removed — the "Shared with you" group re-reads its list.
+      if (notice.kind === 'chat.shared') {
+        window.dispatchEvent(new Event(SHARED_CHATS_CHANGED_EVENT));
+        return;
+      }
       // Owner 2026-10-27 (stale-rename sweep, review round 2 defect 2): a
       // FOLDER row mutated elsewhere (renamed/archived/restored/deleted) —
       // the chat-row delta feed can never see folder rows, so the sidebar's
@@ -2431,6 +2445,8 @@ export default function CrossModelPage() {
     crossModelApi.getChat(p.chatId, { messageLimit: 1 }).then((full: any) => {
       const row = {
         id: full.id, title: full.title, projectId: full.projectId, mode: full.mode,
+        // CHAT-14: the owner id — a shared chat opened by a MEMBER must not offer the owner's Share pill (headerCanManage).
+        ...(typeof full.userId === 'string' ? { userId: full.userId } : {}),
         codeCapable: full.codeCapable, hasWorkspaceState: full.hasWorkspaceState, messages: [],
         createdAt: full.createdAt || new Date().toISOString(),
         updatedAt: full.updatedAt || new Date().toISOString(),
@@ -2445,6 +2461,10 @@ export default function CrossModelPage() {
   const openChatById = useCallback((id: string) => {
     handleOpenPendingConfirmation({ chatId: id } as PendingConfirmation);
   }, [handleOpenPendingConfirmation]);
+  // CHAT-14: the viewer left — or lost — a shared chat: close it if it is open.
+  const handleSharedChatLeft = useCallback((chatId: string) => {
+    dropDeletedChatFromView(chatId);
+  }, [dropDeletedChatFromView]);
 
   // Start a brand new chat
   const startNewChat = useCallback(() => {
@@ -3224,6 +3244,7 @@ export default function CrossModelPage() {
 
   // ── Share chat handler ────────────────────────────────────────────────────
   const handleOpenShareChat = useCallback(async (chatId: string) => {
+    setShareMemberView(false);
     setShareChatId(chatId);
     setShareChatUrl(null);
     setLoadingShare(true);
@@ -3235,6 +3256,14 @@ export default function CrossModelPage() {
     } catch {}
     setLoadingShare(false);
   }, []);
+
+  // CHAT-14: the header's presence opens the People dialog — the owner gets the
+  // full share dialog; a member gets the people list only (members never re-share).
+  const handleOpenPeople = useCallback((chatId: string, role: SharedChatViewerRole | null) => {
+    if (role === 'owner') { void handleOpenShareChat(chatId); return; }
+    setShareMemberView(true);
+    setShareChatId(chatId);
+  }, [handleOpenShareChat]);
 
   const handleCreateShareLink = useCallback(async () => {
     if (!shareChatId) return;
@@ -3981,6 +4010,8 @@ export default function CrossModelPage() {
               : !!chats.find(c => c.id === codeChatId)?.ghostMode
         }
         onShare={headerCanManage && codeChatId && !isKid ? () => void handleOpenShareChat(codeChatId) : undefined}
+        // CHAT-14: who else has this shared conversation open (reads the live room's store — no page state).
+        presence={codeChatId && user && !isKid ? <ChatPresence chatId={codeChatId} viewerId={user.id} onOpenPeople={(role) => handleOpenPeople(codeChatId, role)} /> : undefined}
         // CHAT-11: the open chat's assistant (access-checked by the server's chat read).
         assistant={codeChatId ? chatAssistants[codeChatId] ?? null : null}
       />
@@ -4310,6 +4341,11 @@ export default function CrossModelPage() {
                 onDragCancel={() => setActiveDrag(null)}
               >
               <div className="flex-1 overflow-y-auto min-h-0 px-2 pb-3">
+
+                {/* ── CHAT-14: SHARED WITH YOU — invitations + chats others shared (hidden while empty) ── */}
+                {user && !isKid && (
+                  <SharedWithYouSection activeChatId={codeChatId} onOpenChat={openChatById} onLeftChat={handleSharedChatLeft} />
+                )}
 
                 {/* ── FOLDERS SECTION ── */}
                 {/* Sentence-case label (Digby Frontier); the label itself
@@ -6043,17 +6079,31 @@ export default function CrossModelPage() {
 
       {/* ── Share Chat Dialog ── */}
       <Dialog open={!!shareChatId} onOpenChange={(open) => !open && setShareChatId(null)}>
-        <DialogContent className="max-w-sm">
+        <DialogContent className="max-h-[90dvh] max-w-md overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Share2 className="size-4 text-ink-3" />
               {tNav('shareChatTitle')}
             </DialogTitle>
-            <DialogDescription>
-              {tNav('shareChatHint')}
-            </DialogDescription>
+            {!shareMemberView && (
+              <DialogDescription>
+                {tNav('shareChatHint')}
+              </DialogDescription>
+            )}
           </DialogHeader>
-          <div className="py-3 space-y-4">
+          {/* CHAT-14: People — invite people on this Digby into the live conversation
+              (a member sees the list read-only); the read-only link below is unchanged. */}
+          {shareChatId && (
+            <div className="border-b border-line pb-4">
+              <ChatPeopleSection
+                chatId={shareChatId}
+                viewerId={user?.id ?? null}
+                onLeft={() => { const left = shareChatId; setShareChatId(null); if (left) handleSharedChatLeft(left); }}
+              />
+            </div>
+          )}
+          {!shareMemberView && <div className="py-3 space-y-4">
+            <h3 className="text-sm font-medium text-ink">{tSharing('linkSectionTitle')}</h3>
             {loadingShare ? (
               <div className="flex items-center justify-center py-4">
                 <Loader2 className="size-5 animate-spin text-muted-foreground" />
@@ -6098,7 +6148,7 @@ export default function CrossModelPage() {
                 </Button>
               </div>
             )}
-          </div>
+          </div>}
         </DialogContent>
       </Dialog>
 

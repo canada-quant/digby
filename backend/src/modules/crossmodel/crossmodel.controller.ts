@@ -62,6 +62,10 @@ import { searchWithBrightData } from './mcp-search';
 import { boundSerpForContext } from './chat-agent/serp-bound';
 import { runBrowserAgentSession } from './browser-agent';
 import { decideChatGate, mapAttachmentForAgent, chatWriteAccessGranted, chatReadAccessGranted, streamAccessDeniedError } from './chat-agent/chat-gate';
+// CHAT-14: live shared conversations — participant sends, the member stream cut-off, the room hints.
+import { memberChatAccess, participantSendAccess } from './shared-chats/chat-members.service';
+import { notifyChatRoomActivity, registerMemberConnection } from './shared-chats/chat-room';
+import { SHARED_CHAT_VIEWER_CODE, SHARED_CHAT_VIEWER_SEND_MESSAGE } from './shared-chats/shared-chat-limits';
 import { isGhostChatRow } from './chat-agent/ghost-runtime';
 import { parseChatRerun, loadRerunImageAttachments, RERUN_REFUSED_MESSAGES, type ChatRerun } from './chat-agent/chat-rerun';
 
@@ -748,6 +752,23 @@ export class CrossModelController {
       // error; the helper re-gates on req.user and emits nothing otherwise.
       reportAuthzDenial(req, err?.deniedResource);
       return res.status(err.statusCode || 404).json({ error: err.message || 'Chat not found' });
+    }
+
+    // CHAT-14: a MEMBER of a live shared conversation (not the owner) watching
+    // the run: removing them closes this stream at once, on whichever box
+    // holds it (shared-chats/chat-room.ts kickChatMember).
+    if (chat.userId !== userId && await memberChatAccess(chatId, userId).catch(() => null)) {
+      const sseRes = res;
+      const unregister = registerMemberConnection(chatId, userId, () => {
+        try {
+          if (!sseRes.writableEnded) {
+            sseRes.write(`data: ${JSON.stringify({ type: 'error', data: { message: 'You no longer have access to this chat.', code: 'CHAT_ACCESS_REVOKED' } })}\n\n`);
+            sseRes.end();
+          }
+        } catch { /* already gone */ }
+        setImmediate(() => { try { sseRes.socket?.destroy(); } catch { /* already gone */ } });
+      });
+      req.on('close', unregister);
     }
 
     const message = typeof req.query.message === 'string' ? req.query.message : '';
@@ -2501,11 +2522,24 @@ export class CrossModelController {
           // a project editor/admin (mirrors getChatAccess 'write' — a project
           // member CAN legitimately send messages in a shared chat; viewers
           // may read but not inject). 'Chat not found' avoids leaking existence.
+          // CHAT-14: the identity the run executes as. A PARTICIPANT of a live
+          // shared conversation sends into the OWNER's chat: the run is the
+          // owner's (history, approvals) with the participant as its author,
+          // and shared-chats/shared-turn.ts restricts what it may touch.
+          let runUserId: string | null = userId ?? null;
+          let participantSend = false;
           if (chatId) {
             const { access, exists } = userId
               ? await crossModelService.getChatAccess(chatId, userId).catch(() => ({ access: 'none' as const, exists: false }))
               : { access: 'none' as const, exists: false };
-            if (!chatWriteAccessGranted({ userId, access, exists })) {
+            const participant = userId && exists && access === 'read' && !chatWriteAccessGranted({ userId, access, exists })
+              ? await participantSendAccess(chatId, userId).catch(() => null)
+              : null;
+            if (participant) {
+              runUserId = participant.ownerId;
+              participantSend = true;
+            }
+            if (!chatWriteAccessGranted({ userId, access, exists }) && !participant) {
               // Breadth feed (goal 6c5459d9, todo 44de011d): same narrow shape —
               // a REAL chat this verified caller has no relationship to. This
               // handler answers the denial itself in the SSE stream, so it reports
@@ -2515,7 +2549,9 @@ export class CrossModelController {
               // actionable session-expired message; an authenticated VIEWER
               // member gets the actionable view-access message (7acaa7ba); an
               // authenticated stranger keeps the non-leaking 'Chat not found'.
-              sendEvent('error', streamAccessDeniedError({ userId, access }));
+              // CHAT-14: a VIEWER of a live shared conversation gets its own reason.
+              const sharedViewer = userId && access === 'read' ? await memberChatAccess(chatId, userId).catch(() => null) : null;
+              sendEvent('error', sharedViewer ? { message: SHARED_CHAT_VIEWER_SEND_MESSAGE, code: SHARED_CHAT_VIEWER_CODE } : streamAccessDeniedError({ userId, access }));
               clearInterval(keepaliveTimer);
               if (!res.writableEnded) res.end();
               return;
@@ -2620,11 +2656,14 @@ export class CrossModelController {
                 // promote/cancel THIS message immediately — "Send now" =
                 // queue → stop → promote needs the id without a second GET.
                 sendEvent('queued', { position, id: pendingId });
+                // CHAT-14: a shared chat's other members see the queued bubble at once.
+                notifyChatRoomActivity(chatId, 'queued');
                 // F2(b) enqueue-side nudge (incident 2026-09-04): if the busy
                 // check raced the active run's finalize (its drain already ran),
                 // nothing would deliver this row until the sweep — attempt an
                 // immediate drain shortly (no-op while genuinely busy).
-                nudgeQueueDrainSoon(chatId, userId);
+                // CHAT-14: the drain runs as the chat's OWNER (runUserId) — never a participant.
+                nudgeQueueDrainSoon(chatId, runUserId ?? userId);
                 return;
               } catch (err: any) {
                 if (err?.statusCode === 409) {
@@ -2671,7 +2710,9 @@ export class CrossModelController {
               // below cancels that run and null-resolves its waits, so the
               // answer (durable record + flagged rows) must be stamped first.
               let answeredParkedQuestion = false;
-              if (chatId && userId) {
+              // CHAT-14: only the OWNER's text answers the owner's parked card — a
+              // participant's message is never the owner's decision (it queues).
+              if (chatId && userId && !participantSend) {
                 const { resolveParkedQuestionWithOwnerText } = await import('./message-as-answer');
                 answeredParkedQuestion = (await resolveParkedQuestionWithOwnerText({ chatId, userId, text: message }).catch(() => ({ resolved: false }))).resolved;
               }
@@ -2685,7 +2726,8 @@ export class CrossModelController {
               // gate fails safe — and coding runs never carry it.
               let freed = false;
               let preempted = false;
-              if (chatId && userId) {
+              // CHAT-14: a participant never cancels the owner's machine work — their message queues.
+              if (chatId && userId && !participantSend) {
                 const p = await preemptMachineRunForUserMessage(chatId).catch(() => ({ preempted: false, freed: false }));
                 freed = p.freed;
                 preempted = p.preempted;
@@ -2783,9 +2825,13 @@ export class CrossModelController {
           // breached the Quick-lane bar on a wedged X trends prefetch). The
           // race starts the run with whatever settled; legs keep settling in
           // the background.
-          const { additionalContext: integrationContext, imessagePairedAgentId } = await buildIntegrationContextBounded(() =>
-            buildIntegrationContext({ userId: userId ?? null, message, sendEvent }),
-          );
+          // CHAT-14: never on a participant's send — the prefetch would be the
+          // OWNER's connected-app data (the run's context drops it as well).
+          const { additionalContext: integrationContext, imessagePairedAgentId } = participantSend
+            ? { additionalContext: undefined, imessagePairedAgentId: undefined }
+            : await buildIntegrationContextBounded(() =>
+              buildIntegrationContext({ userId: userId ?? null, message, sendEvent }),
+            );
           // Guest location (owner 2026-09-23): guests have no memory `location`
           // fact, so local questions ("best place for tacos") had nothing to
           // anchor on. Browser-reported ?userLocation first, else an
@@ -2803,7 +2849,9 @@ export class CrossModelController {
           // (returned here), never a recomputed key — the ephemeral case
           // mints a fresh uuid key inside, which a recomputation can't match.
           const runKey = await startDetachedChatRun({
-            userId: userId ?? null,
+            // CHAT-14: a participant's run executes as the chat's OWNER, authored by the participant.
+            userId: runUserId,
+            ...(participantSend && userId ? { authorUserId: userId } : {}),
             chatId: chatId ?? null,
             sessionId: sessionId ?? null,
             message,

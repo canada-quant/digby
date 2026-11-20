@@ -10,6 +10,8 @@ import { annotateCredentialPaste } from './platform/credential-paste';
 // ADMIN-ONLY — resolved once here so every chat read/write path that funnels
 // through getChatAccess inherits the boundary instead of each route re-deciding.
 import { frameworkChatHiddenForUser, frameworkProjectIdSoft, isFrameworkAdminUser } from './platform/framework-admin';
+// CHAT-14: live shared conversations — the member leg of getChatAccess and the chat GET's `shared` field.
+import { memberChatAccess, sharedChatSummary } from './shared-chats/chat-members.service';
 
 /** The ticket-f95e1e30 map step: attach the one-tap vault flag to a transcript
  *  DTO row. Value-free and additive — a row with nothing to say is returned
@@ -249,6 +251,15 @@ export class CrossModelService {
       if (rank >= 2) return { access: 'write', exists: true };
       if (rank === 1) return { access: 'read', exists: true };
     }
+
+    // CHAT-14 (shared-chats/chat-members.service.ts): an ACTIVE member of a
+    // live shared conversation reads it exactly like a project viewer — every
+    // route that funnels through here (transcript, run stream, files, queue …)
+    // inherits the boundary. Participants SEND through the stream route's own
+    // member check (never 'write': that would also open settings and rename).
+    // A pending invitee, a removed member, or a chat that turned ghost / was
+    // handed to an agent reads as a stranger.
+    if (await memberChatAccess(chatId, userId).catch(() => null)) return { access: 'read', exists: true };
 
     return { access: 'none', exists: true };
   }
@@ -824,7 +835,9 @@ export class CrossModelService {
       // a Redis/DB hiccup degrades to false, never a 500.
       const { isChatBusy } = await import('./chat-agent/chat-busy');
       const running = await isChatBusy(chatId).catch(() => false);
-      return { ...chat!, messages, access, running, ...(messageAuthors ? { messageAuthors } : {}), ...(pendingMessages.length ? { pendingMessages } : {}) };
+      // CHAT-14: additive — present only when the chat has members.
+      const shared = await sharedChatSummary(chatId, userId, access === 'owner');
+      return { ...chat!, messages, access, running, ...(messageAuthors ? { messageAuthors } : {}), ...(pendingMessages.length ? { pendingMessages } : {}), ...(shared ? { shared } : {}) };
     }
 
     // ── Paged path: newest `messageLimit` messages (optionally older than the
@@ -904,6 +917,8 @@ export class CrossModelService {
     // so omitting it here would leave the mid-run revert exactly as broken.
     const { isChatBusy: isChatBusyPaged } = await import('./chat-agent/chat-busy');
     const running = await isChatBusyPaged(chatId).catch(() => false);
+    // CHAT-14: additive — present only when the chat has members.
+    const shared = await sharedChatSummary(chatId, userId, access === 'owner');
     return {
       ...chat!,
       messages,
@@ -913,6 +928,7 @@ export class CrossModelService {
       ...(hasMoreMessages && page.length ? { nextMessagesBefore: page[0].id } : {}),
       ...(messageAuthors ? { messageAuthors } : {}),
       ...(pendingMessages.length ? { pendingMessages } : {}),
+      ...(shared ? { shared } : {}),
     };
   }
 

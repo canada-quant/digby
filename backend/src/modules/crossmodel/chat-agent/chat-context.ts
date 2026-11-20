@@ -41,6 +41,8 @@ import { replyLanguageLine } from './reply-language';
 import { listShellCredentialNames } from '../coding/credentials.service';
 // Self-host setup hardening (2026-10-20): instance-level configuration truth (pure leaf).
 import { integrationsMissingOnInstance, webSearchMissingOnInstance, WEB_SEARCH_UNCONFIGURED_IDENTITY_NOTE } from '../platform/instance-setup';
+// CHAT-14: shared conversations — attribution + the participant-turn memory scope.
+import { isParticipantTurn, renderSharedConversationBlock, attributeSharedHistory, loadHistoryAuthors, historyNameResolver, type SharedTurn } from '../shared-chats/shared-turn';
 
 type SendEventFn = (type: string, data: any) => void;
 type ConversationMessage = { role: 'user' | 'assistant'; content: string };
@@ -866,6 +868,16 @@ export interface LoadChatContextArgs {
    * null/absent = a normal chat, byte-identical to before.
    */
   assistant?: (AssistantPromptFacts & { ownerId: string }) | null;
+  /**
+   * CHAT-14: the run's shared-conversation facts (shared-chats/shared-turn.ts),
+   * resolved once by chat-agent.service. Present on every turn of a chat with
+   * members: the history's user messages are prefixed with their authors and
+   * the [SHARED CONVERSATION] block rides the system context. On a turn a
+   * PARTICIPANT started it also scopes memory: the owner's memory, knowledge
+   * base, project learnings / state, fleet notice, integration status and any
+   * pre-fetched integration data are left out. null/absent = byte-identical.
+   */
+  sharedTurn?: SharedTurn | null;
   sendEvent?: SendEventFn;
 }
 
@@ -895,9 +907,13 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   const sessionId = args.sessionId ?? undefined;
   const sendEvent: SendEventFn = args.sendEvent ?? (() => {});
   sendEvent('progress', { message: 'Preparing context...', stage: 'context' });
+  // CHAT-14: a turn a PARTICIPANT started in a shared chat reads none of the
+  // owner's memory or knowledge (see LoadChatContextArgs.sharedTurn).
+  const sharedRestricted = isParticipantTurn(args.sharedTurn);
   // SEC-8: started now so the one-row read overlaps the context load; awaited at
-  // 1f. Never rejects (null on any failure or for a guest).
-  const uiLocalePromise = loadUserUiLocale(userId);
+  // 1f. Never rejects (null on any failure or for a guest). CHAT-14: a
+  // participant's turn answers in the PARTICIPANT's language.
+  const uiLocalePromise = loadUserUiLocale(sharedRestricted ? args.sharedTurn!.authorId : userId);
 
   // 1a. Determine project context early (needed for RAG)
   let projectId: string | null = null;
@@ -954,7 +970,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   // never rejects.
   let projectScopePromise: Promise<ProjectRetrievalScope> | null = null;
   let earlyLearnings: Promise<MemBlendedHit[]> | null = null;
-  if (userId && chatId && projectId && projectName) {
+  if (userId && chatId && projectId && projectName && !sharedRestricted) {
     const pid = projectId;
     projectScopePromise = resolveProjectRetrievalScope(pid, userId);
     projectScopePromise.catch(() => undefined); // handled where it is awaited (RAG section)
@@ -1073,12 +1089,24 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   // reads the user's timezone from it (a setting, not shared content).
   const memoryForClock = memoryContext;
   if (args.assistant?.agent && !args.assistant.agent.readsUserMemory) memoryContext = undefined;
+  // CHAT-14: a participant's turn never sees the owner's memory or project state.
+  if (sharedRestricted) {
+    memoryContext = undefined;
+    langGraphProjectStateBlock = '';
+  }
+  // CHAT-14: every turn of a shared chat sees who wrote each user message.
+  if (args.sharedTurn && chatId && conversationHistory.length) {
+    const authorRows = await loadHistoryAuthors(chatId);
+    const nameOf = await historyNameResolver(args.sharedTurn, authorRows);
+    conversationHistory = attributeSharedHistory(conversationHistory, authorRows, nameOf);
+  }
 
   // 1c. RAG context injection for project chats
   let retrievedSources: RetrievedChunk[] = [];
   let systemContext = memoryContext;
 
-  if (userId && chatId && projectId && projectName) {
+  // CHAT-14: neither knowledge arm runs on a participant's turn (the owner's knowledge base / projects).
+  if (userId && chatId && projectId && projectName && !sharedRestricted) {
     try {
       // P2 folder tree: retrieval scopes to the folder + its ancestors
       // (knowledge filed at "Work" is visible in "Work/Client A"). Flag on →
@@ -1162,7 +1190,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
           : langGraphProjectStateBlock;
       }
     }
-  } else if (userId) {
+  } else if (userId && !sharedRestricted) {
     // Account-wide RAG for a chat with NO project (blended-RAG bonus, owner
     // decision 2026-08-13): the user's knowledge base follows them into plain
     // sidebar chats — retrieval covers every project THEY OWN, each chunk
@@ -1293,7 +1321,9 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   // [Custom Instructions] — a project-less chat would otherwise drop it).
   // CHAT-11: an assistant's block leads, the user's own instructions follow
   // (and win); without an assistant this is the pre-CHAT-11 block exactly.
-  const standingBlock = !projectId
+  // CHAT-14: a participant's turn in a project chat skipped the project block
+  // above, so it keeps the chat's own instructions here (never the folder chain's).
+  const standingBlock = !projectId || sharedRestricted
     ? composeChatStandingInstructions({ assistantBlock: args.assistant ? renderAssistantInstructionsBlock(args.assistant) : null, chatInstructions: chatSystemPrompt })
     : null;
   if (standingBlock) {
@@ -1320,13 +1350,14 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   // 1d-bis. The owner's FLEET NOTICE (platform/fleet-notice.ts): one owner-written
   // block every agent of this user reads — plain chats, project supervisors and
   // the Fleet Supervisor all build their context here. Cached 60 s, never throws.
-  if (userId) {
+  if (userId && !sharedRestricted) {
     const fleetNotice = await fleetNoticeBlockFor(userId).catch(() => '');
     if (fleetNotice) systemContext = `${fleetNotice}\n\n${systemContext}`;
   }
 
   // 1e. Inject additional context (e.g. Google Workspace data pre-fetched by controller)
-  if (args.additionalContext) {
+  // CHAT-14: never on a participant's turn — it is the owner's connected-app data.
+  if (args.additionalContext && !sharedRestricted) {
     systemContext = `${systemContext}\n\n${args.additionalContext}`;
   }
 
@@ -1352,6 +1383,12 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     } catch (err: any) {
       logger.warn('Pipeline chat-uploads block failed:', err.message);
     }
+  }
+
+  // 1e-ter. CHAT-14: who is in this shared conversation, who wrote this turn,
+  // and the untrusted-framing rules (shared-chats/shared-turn.ts).
+  if (args.sharedTurn) {
+    systemContext = `${systemContext}\n\n${renderSharedConversationBlock(args.sharedTurn)}`;
   }
 
   // 1f. Inject shared AI rules into ALL initial model queries.
@@ -1387,7 +1424,8 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   // 1i. Inject dynamic integration status — tells models which integrations THIS user
   // has connected vs. available. Enables accurate personalized answers like
   // "You have Google Workspace connected. You can also connect Xero, Plaid, Slack, and Asana."
-  const integrationStatusBlock = await buildIntegrationStatusBlock(userId);
+  // CHAT-14: not on a participant's turn (it lists what the OWNER connected).
+  const integrationStatusBlock = sharedRestricted ? '' : await buildIntegrationStatusBlock(userId);
   if (integrationStatusBlock) {
     systemContext = `${systemContext}\n\n${integrationStatusBlock}`;
   }
@@ -1487,6 +1525,8 @@ export async function buildChatQueryContext(args: {
   isSupervisorChat?: boolean;
   /** CHAT-11: the chat's access-checked assistant (see LoadChatContextArgs). */
   assistant?: LoadChatContextArgs['assistant'];
+  /** CHAT-14: the run's shared-conversation facts (see LoadChatContextArgs). */
+  sharedTurn?: SharedTurn | null;
 }): Promise<ChatQueryContext> {
   const out = await loadChatContextNode({
     userId: args.userId,
@@ -1501,6 +1541,7 @@ export async function buildChatQueryContext(args: {
     retrievalMessage: args.retrievalMessage,
     isSupervisorChat: args.isSupervisorChat,
     ...(args.assistant ? { assistant: args.assistant } : {}),
+    ...(args.sharedTurn ? { sharedTurn: args.sharedTurn } : {}),
   });
   return {
     systemContext: out.systemContext || '',

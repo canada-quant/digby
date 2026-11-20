@@ -130,6 +130,11 @@ import { ghostModeDisabled, ghostSingleModelPlan } from './ghost-runtime';
 // CHAT-10: the pure leaf marking ghost chats whose code-interpreter sandbox ends with the turn.
 import { takeGhostPythonTurn } from '../code-interpreter-turns';
 import { resolveGhostEndpointForRun, type ResolvedGhostEndpoint } from '../model-endpoints/ghost-endpoint.service';
+// CHAT-14: live shared conversations — who started the run, its tool policy, the room hints.
+import { resolveSharedTurnForRun, type SharedTurn } from '../shared-chats/shared-turn';
+import type { SharedToolPolicy } from '../shared-chats/shared-tools';
+import { chatFileToolsFor } from '../shared-chats/chat-file-tools';
+import { notifyChatRoomActivity } from '../shared-chats/chat-room';
 import { frontLoadRunOutcome } from '../platform/run-outcome-line';
 import { endLiveRun, isRunActive, tryStartLiveRun, cancelRun, setRunEventTap, setRunMeta, bindLiveRun, type BoundLiveRun } from '../coding/live-runs';
 import { wrapInjectWithRetireNudge } from './retire-nudge';
@@ -1012,6 +1017,9 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
   // → persisted metadata.machineMessage) so the orphan sweeper can re-fire a
   // dead wake down this same path with a FRESH preamble (ticket bb2eca92).
   if (args.machineWake) args = { ...args, machineWakeOriginalMessage: args.message, message: machineWakePreamble() + (supervisorStateBlock ? `\n${supervisorStateBlock}\n` : '') + args.message, ...(wakeLedgerAt ? { wakeLedgerAt } : {}) };
+  // CHAT-14: a SHARED chat's open member views re-read the chat and attach to
+  // this run's stream (a hint only — no content; a no-op for unshared chats).
+  notifyChatRoomActivity(chatId, 'run_started');
   void (async () => {
     try {
       await runChatAgentTurn({
@@ -1065,6 +1073,8 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       // Release the cross-process claim BEFORE draining — the drain's fresh
       // start must be able to re-claim it.
       if (chatId) await releaseChatLiveRun(chatId);
+      // CHAT-14: the run ended — member views that were not attached re-read the transcript.
+      notifyChatRoomActivity(chatId, 'run_finished');
       if (guestSessionId) await clearGuestSessionRunLive(guestSessionId);
       // Busy-chat queue (2026-08-07): messages enqueued while THIS run was
       // active (pending_chat_messages) start automatically — THE immediate
@@ -2796,14 +2806,27 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   if (runAssistant) {
     send('progress', { message: `${runAssistant.emoji ? `${runAssistant.emoji} ` : ''}${runAssistant.name}`, stage: 'context' });
   }
+  // CHAT-14 (shared conversations, shared-chats/shared-turn.ts): who started
+  // THIS run in a chat with members. null = not a shared chat / not a human
+  // turn — byte-identical. A PARTICIPANT's turn runs on the shared-safe tool
+  // policy, reads and writes none of the owner's memory, carries no user-turn
+  // anchor (approvals go to the owner) and bills to the participant.
+  const sharedTurn: SharedTurn | null = chatId && !(supervisorRow?.isSupervisor || supervisorRow?.isProjectSupervisor)
+    ? await resolveSharedTurnForRun({ chatId, runUserId: userId, authorUserId: args.authorUserId ?? null, messageOrigin: args.messageOrigin ?? null, recoveryForMessageId: args.recoveryForMessageId ?? null })
+    : null;
+  const sharedParticipantTurn = sharedTurn?.kind === 'participant';
   // What the assistant narrows the run's tools to (null = no narrowing). Workers inherit noWebTools.
   // SUP-3 fence: a message the teammate pipeline framed (a Slack / Teams channel
   // thread) whose agent did not load this time (an archived agent, a read
   // error) still never runs with the owner's full tool set — channel-safe only.
   const channelFrameFence = !runAssistant && (await import('../channel-agents/channel-frame').then((m) => m.isTeammateFramedMessage(message)).catch(() => false));
-  const assistantToolInput: { assistantToolGroups?: string[]; noWebTools?: true } = runAssistant?.toolGroups
-    ? { assistantToolGroups: [...runAssistant.toolGroups], ...(runAssistant.toolGroups.includes('web') ? {} : { noWebTools: true as const }) }
-    : channelFrameFence ? { assistantToolGroups: ['web', 'channel_safe'] } : {};
+  // CHAT-14: a participant's turn also carries the shared-safe policy (every loop of the turn inherits it).
+  const assistantToolInput: { assistantToolGroups?: string[]; noWebTools?: true; sharedToolPolicy?: SharedToolPolicy } = {
+    ...(runAssistant?.toolGroups
+      ? { assistantToolGroups: [...runAssistant.toolGroups], ...(runAssistant.toolGroups.includes('web') ? {} : { noWebTools: true as const }) }
+      : channelFrameFence ? { assistantToolGroups: ['web', 'channel_safe'] } : {}),
+    ...(sharedParticipantTurn && sharedTurn?.toolPolicy ? { sharedToolPolicy: sharedTurn.toolPolicy } : {}),
+  };
   // Supervisor-class lanes: the FLEET supervisor (isSupervisor) AND a project's
   // dedicated supervisor (isProjectSupervisor, 2026-09-13) share the raised
   // budget, title pin, state doc, and evidence discipline gates below.
@@ -2860,6 +2883,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     isSupervisorChat,
     // CHAT-11: the assistant's instructions + knowledge scope (null = a normal chat).
     ...(runAssistant ? { assistant: runAssistant } : {}),
+    // CHAT-14: attribution + (participant turns) the owner-memory scope.
+    ...(sharedTurn ? { sharedTurn } : {}),
   });
   // Session titles (2026-09-27): a supervisor's title carries the CURRENT
   // wake's verb as its step half ("CanLaw Supervisor · sweep") — written at
@@ -3349,6 +3374,13 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // user-turn anchor (the human's message triggered this run directly).
     userTurnAt = args.userTurnAt;
   }
+  // CHAT-14: a PARTICIPANT's message is never a confirmation anchor. The run
+  // executes as the owner, so an anchored turn would let the participant's
+  // "yes, do it" consume a confirmation staged for the OWNER. Unanchored, every
+  // approval-gated action is staged as a card only the owner can confirm
+  // (consumePendingConfirmation → 'no_user_turn'; the confirm routes are
+  // owner-only) and destructive tools are refused outright.
+  if (sharedParticipantTurn) userTurnAt = undefined;
 
   // Title for brand-new chats — generated UP FRONT from the question alone
   // (owner, 2026-07-16: the sidebar shouldn't wait for the answer). Fire-and-
@@ -4921,6 +4953,9 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     ...(args.routingSource ? { routingSource: args.routingSource } : (args.machineWake === true || (args.messageOrigin != null && args.messageOrigin !== 'user')) ? { routingSource: 'machine' } : {}),
   };
   turnSpendStamp = chatMetricStamp; // WI-D: the turn's run_spend row carries this stamp
+  // CHAT-14: a participant's turn bills to the PARTICIPANT (meta.billUserId —
+  // the spend cap, the admin cost table and the org token meters read it).
+  if (sharedParticipantTurn && sharedTurn?.authorId) turnSpendStamp = { ...chatMetricStamp, billUserId: sharedTurn.authorId };
   // N9 (2026-09-25): machine-wake reasoning-effort score (decision-gate purpose
   // `wake_effort`, platform/wake-effort.ts; SHADOW by default). The gate runs
   // CONCURRENTLY with the orchestrator call — never awaited before it, so no
@@ -5120,8 +5155,11 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
         recordLoopMetric({ kind: LOOP_METRIC_KINDS.DEPLOY_RETIRE_NUDGE, sessionId: chatId ?? undefined, stamp: chatMetricStamp, meta: { ...(chatId ? { chatId } : {}), step, remainingSeconds, isSupervisorWake: isSupervisorChat } });
       },
     }),
+    // CHAT-14: a participant's turn reads the files attached IN THIS CHAT through
+    // two chat-scoped tools (the owner's document tools are outside its policy).
     extraTools: (() => {
       const base = councilTools ?? (callIn ? [callIn.tool] : undefined);
+      if (sharedParticipantTurn && chatId) return [...(base ?? []), ...(agentHandoffTool ? [agentHandoffTool] : []), ...chatFileToolsFor(chatId)];
       return agentHandoffTool ? [...(base ?? []), agentHandoffTool] : base;
     })(),
     emit: (type, data) => {
@@ -9077,6 +9115,11 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // any other chat. One gate covers the whole updateContextAsync pipeline.
     if (ghostRun) {
       logger.info(`chat-agent: ghost chat ${chatId ?? 'guest'} — memory/learning extraction skipped`, { source: 'chat-agent' });
+    } else if (sharedParticipantTurn) {
+      // CHAT-14: a participant's words never become the OWNER's memory — no
+      // personal facts, no episodic distill, no thread state, no project
+      // extraction from a turn someone else started.
+      logger.info(`chat-agent: shared chat ${chatId} — participant turn, memory/learning extraction skipped`, { source: 'chat-agent' });
     } else {
     // RAW origin read on purpose (owner-dispatch 2026-10-01): the relayed text
     // is SUPERVISOR-authored, so it never feeds the personal-fact extractor —

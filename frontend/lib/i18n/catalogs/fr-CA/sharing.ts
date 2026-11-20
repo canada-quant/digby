@@ -1,0 +1,92 @@
+import type { NamespaceTranslation } from '../../translate';
+import type en from '../en-CA/sharing';
+
+/** fr-CA — les discussions partagées en direct (CHAT-14) : personnes, invitations, présence, lecteurs et auteurs des messages. */
+const sharing: NamespaceTranslation<typeof en> = {
+  // Dialogue de partage — Personnes
+  peopleTitle: 'Personnes',
+  peopleHint: 'Invitez des personnes de ce Digby dans la discussion en direct. Les participants peuvent envoyer des messages ; les lecteurs suivent la discussion.',
+  identifierLabel: 'Courriel ou nom d’utilisateur',
+  identifierPlaceholder: 'Courriel ou nom d’utilisateur',
+  roleLabel: 'Rôle',
+  roleOwner: 'Propriétaire',
+  roleParticipant: 'Participant',
+  roleViewer: 'Lecteur',
+  roleParticipantHint: 'Peut envoyer des messages',
+  roleViewerHint: 'Suit la discussion en direct',
+  invite: 'Inviter',
+  inviting: 'Invitation en cours…',
+  invited: 'Invitation envoyée à {name}',
+  inviteFailed: 'Impossible d’envoyer l’invitation',
+  inConversation: 'Dans cette discussion',
+  pendingInvites: 'Invités',
+  pendingBadge: 'En attente',
+  you: 'Vous',
+  removePerson: 'Retirer {name}',
+  cancelInvite: 'Annuler l’invitation de {name}',
+  personRemoved: '{name} a été retiré de la discussion',
+  removeFailed: 'Impossible de retirer {name}',
+  madeParticipant: '{name} peut maintenant envoyer des messages',
+  madeViewer: '{name} peut maintenant seulement suivre la discussion',
+  roleFailed: 'Impossible de changer le rôle',
+  changeRoleFor: 'Rôle de {name}',
+  noPeopleYet: 'Personne d’autre ne participe encore à cette discussion.',
+  peopleLoading: 'Chargement des personnes…',
+  peopleLoadFailed: 'Impossible de charger les personnes de cette discussion.',
+  retry: 'Réessayer',
+  membersMax: { one: 'Vous pouvez inviter jusqu’à {count} personne.', other: 'Vous pouvez inviter jusqu’à {count} personnes.' },
+  ownerOnlyManages: 'Seul le propriétaire peut inviter ou retirer des personnes.',
+  blockGhost: 'Les discussions fantômes sont privées et ne peuvent pas être partagées avec des personnes.',
+  blockNamedAgent: 'Les discussions qui appartiennent à un agent restent réservées au propriétaire pour l’instant.',
+  blockSupervisor: 'Les discussions de supervision ne peuvent pas être partagées avec des personnes.',
+  blockCoding: 'Les séances de programmation ne peuvent pas être partagées avec des personnes.',
+  widenLabel: 'Permettre aux participants d’utiliser mes applications connectées',
+  widenHintOff: 'Les messages des participants peuvent seulement utiliser la recherche Web et les fichiers joints ici.',
+  widenHintOn: 'Les messages des participants peuvent aussi utiliser vos applications connectées. Tout ce qui demande une approbation vous est toujours soumis.',
+  widenWarningTitle: 'Partager vos applications connectées ?',
+  widenWarningBody: 'Les messages des participants pourront utiliser vos applications connectées (courriel, agenda, Drive, Slack et plus) par l’entremise de Digby. Votre mémoire reste privée, et toute action qui demande une approbation vous est toujours soumise.',
+  widenConfirm: 'Activer',
+  widenTurnedOn: 'Les participants peuvent maintenant utiliser vos applications connectées',
+  widenTurnedOff: 'Les participants sont revenus à la recherche Web et aux fichiers de cette discussion',
+  widenFailed: 'Impossible de modifier ce paramètre',
+  linkSectionTitle: 'Lien en lecture seule',
+
+  // Barre latérale — Partagées avec vous
+  sharedWithYou: 'Partagées avec vous',
+  inviteAsParticipant: '{name} vous invite à vous joindre à la discussion',
+  inviteAsViewer: '{name} vous invite à suivre la discussion',
+  accept: 'Accepter',
+  decline: 'Refuser',
+  joined: 'Vous avez rejoint {title}',
+  declined: 'Invitation refusée',
+  acceptFailed: 'Impossible d’accepter l’invitation',
+  declineFailed: 'Impossible de refuser l’invitation',
+  sharedBy: 'Partagée par {name}',
+  viewOnly: 'Lecture seule',
+  leave: 'Quitter',
+  leaveTitle: 'Quitter {title}',
+  left: 'Vous avez quitté la discussion',
+  leaveFailed: 'Impossible de quitter la discussion',
+  sharedLoadFailed: 'Impossible de charger les discussions partagées avec vous.',
+
+  // En-tête — présence
+  sharedConversation: 'Discussion partagée',
+  peopleCount: { one: '{count} personne dans cette discussion', other: '{count} personnes dans cette discussion' },
+  typingOne: '{name} écrit…',
+  typingMany: { one: '{count} personne écrit…', other: '{count} personnes écrivent…' },
+  viewingOne: '{name} consulte la discussion',
+  viewingTwo: '{first} et {second} consultent la discussion',
+  viewingMany: { one: '{name} et {count} autre personne consultent la discussion', other: '{name} et {count} autres personnes consultent la discussion' },
+  managePeople: 'Personnes dans cette discussion',
+
+  // Zone de rédaction — lecteur
+  viewerComposerTitle: 'Vous êtes lecteur',
+  viewerComposerBody: 'Vous pouvez suivre la discussion en direct, mais pas envoyer de messages. Demandez à {owner} de vous nommer participant.',
+  removedNotice: 'Vous n’avez plus accès à cette discussion.',
+
+  // Transcription — auteurs des messages
+  authorYou: 'Vous',
+  messageFrom: 'Message de {name}',
+};
+
+export default sharing;

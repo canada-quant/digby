@@ -98,6 +98,9 @@ const HUMAN_MSG = `m."role" = 'user' AND COALESCE(m."metadata"->>'origin', 'user
  * Columns: at, usd, kind, sid.
  */
 export function resolveSpendSql(p: SqlParams, from: Date, to: Date): string {
+  // CHAT-14: a run a participant started in someone else's shared chat carries
+  // meta.billUserId (server-written) — it bills to that participant, not to the
+  // chat's owner. Only ever consulted for a real chat row (c."userId" set).
   return `SELECT lm."createdAt" AS at, COALESCE(lm."value", 0)::float AS usd,
       CASE WHEN c."userId" IS NOT NULL THEN 'user'
            WHEN lm."sessionId" LIKE 'anon-%' AND ve."visitorId" IS NOT NULL THEN 'visitor'
@@ -105,7 +108,7 @@ export function resolveSpendSql(p: SqlParams, from: Date, to: Date): string {
            WHEN lm."sessionId" LIKE 'chatless-%' THEN 'chatless'
            WHEN lm."sessionId" = '${DECISION_GATE_SPEND_SESSION}' THEN 'decision_gate'
            ELSE 'other' END AS kind,
-      COALESCE(c."userId", ve."visitorId", '') AS sid
+      COALESCE(CASE WHEN c."userId" IS NOT NULL THEN NULLIF(lm."meta"->>'billUserId', '') END, c."userId", ve."visitorId", '') AS sid
     FROM "loop_metrics" lm
     LEFT JOIN "crossmodel_chats" c ON c."id" = lm."sessionId"
     LEFT JOIN LATERAL (

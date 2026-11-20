@@ -50,7 +50,7 @@ import {
 
 // ── Payload (kind-driven — no caller-supplied text) ─────────────────────────
 
-export type WebPushKind = 'question' | 'approval' | 'run_finished' | 'test';
+export type WebPushKind = 'question' | 'approval' | 'run_finished' | 'chat_invite' | 'test';
 
 export interface WebPushEvent {
   kind: WebPushKind;
@@ -78,6 +78,8 @@ const COPY: Record<WebPushKind, { title: string; body: string }> = {
   question: { title: 'Digby has a question', body: 'Open the chat to answer.' },
   approval: { title: 'Approval needed', body: 'Digby is waiting for your go-ahead.' },
   run_finished: { title: 'Digby finished', body: 'Your run finished — tap to open.' },
+  // CHAT-14: someone invited this user into a shared conversation (opens the app; the invite waits in "Shared with you").
+  chat_invite: { title: 'New shared chat', body: 'You were invited to a conversation — tap to open.' },
   test: { title: 'Digby', body: 'Browser notifications are on.' },
 };
 
@@ -86,6 +88,7 @@ const DELIVERY: Record<WebPushKind, { ttl: number; urgency: 'high' | 'normal' }>
   question: { ttl: 24 * 3600, urgency: 'high' },
   approval: { ttl: 24 * 3600, urgency: 'high' },
   run_finished: { ttl: 6 * 3600, urgency: 'normal' },
+  chat_invite: { ttl: 24 * 3600, urgency: 'normal' },
   test: { ttl: 300, urgency: 'high' },
 };
 

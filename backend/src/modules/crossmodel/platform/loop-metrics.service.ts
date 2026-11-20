@@ -105,6 +105,11 @@ export interface MetricStamp {
    *  lane chat's charterGoalId (else its charter todo's goal), so per-goal spend is a plain filter on
    *  meta.goalId (get_spend scope 'goal', the [BOARD] 7d $). Kill switch GOAL_SPEND_ATTRIBUTION_DISABLED=1. */
   goalId?: string;
+  /** CHAT-14 (shared conversations): the user a run BILLS to when it is not the chat's owner — a turn a participant
+   *  started in someone else's shared chat. Server-written only; the spend attribution (visitor-analytics
+   *  resolveSpendSql → the lifetime spend cap and the admin cost table) and the org token meters read it before the
+   *  chat owner. Absent = the chat owner, as always. */
+  billUserId?: string;
 }
 
 /**
@@ -147,6 +152,7 @@ function stampMeta(stamp: MetricStamp | undefined): Record<string, unknown> | un
   if (stamp.selfAuditDecisionId) out.selfAuditDecisionId = stamp.selfAuditDecisionId;
   if (stamp.selfAuditRoundId) out.selfAuditRoundId = stamp.selfAuditRoundId;
   if (stamp.goalId) out.goalId = stamp.goalId;
+  if (stamp.billUserId) out.billUserId = stamp.billUserId;
   return Object.keys(out).length ? out : undefined;
 }
 

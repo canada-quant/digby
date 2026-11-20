@@ -62,7 +62,10 @@ export interface ChatListEvent {
    * projectsApi.list() pull (authorization/visibility stay in that path).
    */
   kind: 'chat.created' | 'chat.archived' | 'chat.restored' | 'chat.renamed' | 'chat.moved' | 'chat.deleted' | 'chat.message'
-    | 'project.renamed' | 'project.archived' | 'project.restored' | 'project.deleted';
+    | 'project.renamed' | 'project.archived' | 'project.restored' | 'project.deleted'
+    // CHAT-14: the user's "Shared with you" list changed (an invite arrived, an
+    // invite was accepted, or they were removed) — the sidebar re-reads it.
+    | 'chat.shared';
   /** The chat row that changed (chat.* kinds — a bare id; authorization stays in the fetch). */
   chatId?: string;
   /** The project/folder row that changed (project.* kinds — same hint-only contract). */

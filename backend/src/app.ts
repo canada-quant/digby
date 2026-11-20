@@ -33,6 +33,7 @@ import browserAgentRoutes from './modules/crossmodel/browser-agent/browser-agent
 import assistantRoutes from './modules/crossmodel/assistants/assistants.routes';
 import namedAgentRoutes from './modules/crossmodel/named-agents/named-agents.routes';
 import meetingRoutes from './modules/crossmodel/meetings/meetings.routes';
+import { sharedChatsRoutes, sharedChatsOpenRoutes } from './modules/crossmodel/shared-chats/shared-chats.routes';
 import generatedFilesPublicRoutes from './modules/crossmodel/generated-files-public.routes';
 import canvasRoutes from './modules/crossmodel/canvas.routes';
 import codingRoutes from './modules/crossmodel/coding/coding.routes';
@@ -566,6 +567,7 @@ mountApi(app, '', generatedFilesPublicRoutes); // generated-file download (query
 // which was the 2026-11-09 defect) and would double the lookup on the prefixes
 // it did cover. `security-denylist.mount-order.test.ts` pins this shape.
 mountApi(app, '', crossmodelOpenRoutes); // stream/upload/feedback/OAuth/webhooks — open posture
+mountApi(app, '', sharedChatsOpenRoutes); // CHAT-14 — a shared chat's live room (SSE, ?token=); the handler self-checks 401 / 403 kid / 404 no access
 // Phase 3 Enterprise SSO/SAML (todo 3ad2b010) — the OPEN half. A federated user
 // is by definition not signed in yet, so these MUST precede the guard; every
 // callback still has to present a single-use `state` this server issued.
@@ -628,6 +630,7 @@ mountApi(app, '', actionRuleRoutes); // SUP-1 — the caller's approval rules (A
 mountApi(app, '', namedAgentRoutes); // SUP-2 — the caller's named agents ("Agents": responsibilities, tools, memory, schedules, tighten-only rules, hand-off, pause / stop, the activity feed); owner-only, per-route rejectChild
 mountApi(app, '', meetingRoutes); // SUP-4 — meetings: send a named agent to a Google Meet / Zoom / Teams meeting (now or by its calendar opt-in), transcripts, summaries, per-agent meeting settings; owner-only, per-route rejectChild
 mountApi(app, '', browserAgentRoutes); // AGT-4 — browser agent: saved logins, private sign-in form, saved-login confirm, in-app takeover (owner-only); per-route rejectChild
+mountApi(app, '', sharedChatsRoutes); // CHAT-14 — live shared conversations: people (owner-managed), invites, leave, presence; per-route rejectChild
 mountApi(app, '', canvasRoutes);
 mountApi(app, '', codingRoutes); // Digby Code — agentic coding tab
 mountApi(app, '', codingRolesRoutes); // ENG-8 — admin worker-role definitions (built-ins + instance overrides / custom roles); admin-gated per handler, rejectChild
