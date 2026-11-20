@@ -242,6 +242,24 @@ jest.mock('./meetings/meetings.controller', () => {
   return { __esModule: true, meta: ok, admin: ok, list: ok, start: ok, upcoming: ok, getSettings: ok, putSettings: ok, get: ok, leave: ok };
 });
 
+// Telephony (SUP-7): the signed-in routes — the real router, zod schemas and
+// rejectChild run; the handlers answer 200 (the service, tenancy and the admin
+// checks are covered by telephony/telephony.routes.test.ts) — and the OPEN
+// provider webhooks, whose handlers verify the provider signature inside
+// (telephony/telephony-webhooks.test.ts drives those over HTTP).
+jest.mock('./telephony/telephony.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return {
+    __esModule: true,
+    me: ok, startVerify: ok, confirmVerify: ok, removePhone: ok, updateMyLine: ok, myActivity: ok, call: ok, agentPhone: ok, updateAgentPhone: ok,
+    adminOverview: ok, adminSettings: ok, adminAddNumber: ok, adminUpdateNumber: ok, adminRemoveNumber: ok, adminLogs: ok,
+  };
+});
+jest.mock('./telephony/telephony-webhooks', () => ({
+  __esModule: true,
+  telephonyWebhook: () => (_req: any, res: any) => res.status(200).json({ ok: true }),
+}));
+
 // Notes (CHAT-15): same shape — the real router, zod schemas and rejectChild
 // run; the handlers answer 200 (owner-only tenancy, member reads, revisions,
 // conflicts and attach are covered by notes/notes.routes.chat15.test.ts).
@@ -347,6 +365,8 @@ import assistantRoutes from './assistants/assistants.routes';
 import namedAgentRoutes from './named-agents/named-agents.routes';
 import meetingRoutes from './meetings/meetings.routes';
 import noteRoutes from './notes/notes.routes';
+import telephonyRoutes from './telephony/telephony.routes';
+import telephonyWebhookRoutes from './telephony/telephony-webhooks.routes';
 import { sharedChatsRoutes, sharedChatsOpenRoutes } from './shared-chats/shared-chats.routes';
 import { pushRoutes } from './push/push.routes';
 import { reportsRoutes } from './reports/reports.routes';
@@ -366,6 +386,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel', generatedFilesPublicRoutes); // query-token download twin — pre-guard
   app.use('/api/crossmodel', crossmodelOpenRoutes);
   app.use('/api/crossmodel', sharedChatsOpenRoutes); // CHAT-14 live room (SSE, ?token=) — open posture, handler self-checks (mirrors app.ts)
+  app.use('/api/crossmodel', telephonyWebhookRoutes); // SUP-7 telephony provider webhooks — open posture, signature-verified in the handler (mirrors app.ts)
   app.use('/api/crossmodel/platform', platformRoutes); // P3 — self-authenticates (user JWT or scoped dgt_ token)
   app.use('/api/crossmodel', authenticate); // ── the single guard ──
   // CHAT-11 assistants — post-guard and BEFORE every blanket-rejectChild router (app.ts mounts it right after
@@ -385,6 +406,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel', namedAgentRoutes); // SUP-2 named agents — post-guard, owner-only, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', meetingRoutes); // SUP-4 meetings — post-guard, owner-only, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', noteRoutes); // CHAT-15 notes — post-guard, owner-only (members read a shared chat's attached notes), per-route rejectChild (mirrors app.ts)
+  app.use('/api/crossmodel', telephonyRoutes); // SUP-7 telephony — post-guard, owner / admin-gated, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', sharedChatsRoutes); // CHAT-14 shared conversations — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', canvasRoutes);
   app.use('/api/crossmodel', codingRoutes);
@@ -1085,6 +1107,78 @@ describe('inbound channels — posture (AGT-2)', () => {
     expect(raw).toBeLessThan(appSource.indexOf("app.use(express.json({ limit: '75mb' }));"));
     expect(appSource).toContain("store: new RedisRateLimitStore('rl:inbound:')");
     expect(appSource).toContain("mountApi(app, '', inboundWebhookRateLimit);");
+  });
+});
+
+describe('telephony — posture (SUP-7)', () => {
+  // Provider webhooks: unauthenticated by SESSION (Twilio and Telnyx carry no
+  // JWT) — each handler verifies the provider SIGNATURE over the raw body.
+  const WEBHOOKS: Array<[string, string]> = [
+    ['POST', '/api/crossmodel/telephony/webhooks/twilio/sms'],
+    ['POST', '/api/crossmodel/telephony/webhooks/twilio/voice'],
+    ['POST', '/api/crossmodel/telephony/webhooks/twilio/status'],
+    ['POST', '/api/crossmodel/telephony/webhooks/twilio/recording'],
+    ['POST', '/api/crossmodel/telephony/webhooks/twilio/sms-status'],
+    ['POST', '/api/crossmodel/telephony/webhooks/telnyx'],
+  ];
+  it('lets an anonymous provider reach every webhook handler (signature-verified inside — never a guard 401)', async () => {
+    for (const [method, path] of WEBHOOKS) {
+      const res = await fetch(`${base}${path}`, { method, headers: { 'content-type': 'application/json' }, body: '{}' });
+      expect([path, res.status]).toEqual([path, 200]);
+    }
+    expect(mockedVerify).not.toHaveBeenCalled();
+  });
+
+  const TEL_AGENT = '123e4567-e89b-12d3-a456-426614174010';
+  const TEL_ID = '123e4567-e89b-12d3-a456-426614174011';
+  const USER_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/telephony/me'],
+    ['POST', '/api/crossmodel/telephony/me/phone/verify', { phone: '+15145550123' }],
+    ['POST', '/api/crossmodel/telephony/me/phone/confirm', { code: '123456' }],
+    ['DELETE', '/api/crossmodel/telephony/me/phone'],
+    ['PUT', '/api/crossmodel/telephony/me/line', { greeting: 'Hello' }],
+    ['GET', '/api/crossmodel/telephony/me/activity'],
+    ['GET', `/api/crossmodel/telephony/calls/${TEL_ID}`],
+    ['GET', `/api/crossmodel/named-agents/${TEL_AGENT}/phone`],
+    ['PUT', `/api/crossmodel/named-agents/${TEL_AGENT}/phone`, { voicemailEnabled: false }],
+    ['GET', '/api/crossmodel/telephony/admin'],
+    ['PUT', '/api/crossmodel/telephony/admin/settings', { userMonthlySms: 100 }],
+    ['POST', '/api/crossmodel/telephony/admin/numbers', { e164: '+15145550100' }],
+    ['PATCH', `/api/crossmodel/telephony/admin/numbers/${TEL_ID}`, { label: 'Front desk' }],
+    ['DELETE', `/api/crossmodel/telephony/admin/numbers/${TEL_ID}`],
+    ['GET', '/api/crossmodel/telephony/admin/log?kind=calls'],
+  ];
+  const tfetch = (method: string, path: string, body?: unknown, token?: string) => fetch(`${base}${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  it('401s every signed-in route without a token', async () => {
+    for (const [method, path, body] of USER_ROUTES) expect([path, (await tfetch(method, path, body)).status]).toEqual([path, 401]);
+  });
+  it('403s a child token on every signed-in route (Digby Kids never gets a phone)', async () => {
+    for (const [method, path, body] of USER_ROUTES) {
+      const res = await tfetch(method, path, body, 'child-token');
+      expect([path, res.status]).toEqual([path, 403]);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+  it('an adult token reaches every signed-in handler', async () => {
+    for (const [method, path, body] of USER_ROUTES) expect([path, (await tfetch(method, path, body, 'good-token')).status]).toEqual([path, 200]);
+  });
+  it('app.ts reads the webhooks RAW before express.json, rate-limits them per IP, mounts them open and the rest behind the guard', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const appSource: string = fs.readFileSync(path.resolve(__dirname, '../../app.ts'), 'utf8');
+    const raw = appSource.indexOf("mountApi(app, '/telephony/webhooks', telephonyRawBody);");
+    expect(raw).toBeGreaterThan(-1);
+    expect(raw).toBeLessThan(appSource.indexOf("app.use(express.json({ limit: '75mb' }));"));
+    expect(appSource).toContain("store: new RedisRateLimitStore('rl:telephony:')");
+    expect(appSource).toContain("mountApi(app, '', telephonyWebhookRateLimit);");
+    const guard = appSource.indexOf("mountApi(app, '', authenticate);");
+    expect(appSource.indexOf("mountApi(app, '', telephonyWebhookRoutes);")).toBeGreaterThan(-1);
+    expect(appSource.indexOf("mountApi(app, '', telephonyWebhookRoutes);")).toBeLessThan(guard);
+    expect(appSource.indexOf("mountApi(app, '', telephonyRoutes);")).toBeGreaterThan(guard);
   });
 });
 

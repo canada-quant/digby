@@ -140,6 +140,9 @@
       "name": "telegram"
     },
     {
+      "name": "telephony"
+    },
+    {
       "name": "training"
     },
     {
@@ -3989,6 +3992,90 @@
             }
           }
         ]
+      }
+    },
+    "/api/crossmodel/telephony/webhooks/twilio/sms": {
+      "post": {
+        "summary": "Twilio: an inbound text to one of this Digby's numbers (X-Twilio-Signature)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/crossmodel/telephony/webhooks/twilio/voice": {
+      "post": {
+        "summary": "Twilio: an incoming call; answers TwiML (live agent, voicemail or decline) (X-Twilio-Signature)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/crossmodel/telephony/webhooks/twilio/status": {
+      "post": {
+        "summary": "Twilio: call status callbacks, and the end of a voicemail recording (X-Twilio-Signature)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/crossmodel/telephony/webhooks/twilio/recording": {
+      "post": {
+        "summary": "Twilio: a voicemail recording is ready to transcribe (X-Twilio-Signature)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/crossmodel/telephony/webhooks/twilio/sms-status": {
+      "post": {
+        "summary": "Twilio: delivery status of a text Digby sent (X-Twilio-Signature)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/crossmodel/telephony/webhooks/telnyx": {
+      "post": {
+        "summary": "Telnyx: every messaging and Call Control event (Ed25519 signature + timestamp)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
       }
     },
     "/api/crossmodel/orgs/{orgId}/sso/start": {
@@ -14510,6 +14597,427 @@
             }
           }
         ]
+      }
+    },
+    "/api/crossmodel/telephony/me": {
+      "get": {
+        "summary": "Whether phone calls and texts are available here, my verified phone, my own Digby number and its settings, this month's usage",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/telephony/me/phone/verify": {
+      "post": {
+        "summary": "Text a 6-digit code to my phone ({ phone })",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/telephony/me/phone/confirm": {
+      "post": {
+        "summary": "Confirm my phone with the code ({ code })",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/telephony/me/phone": {
+      "delete": {
+        "summary": "Remove my verified phone",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/telephony/me/line": {
+      "put": {
+        "summary": "My own Digby number's settings (allowed callers and texters, greeting, voicemail, unknown senders)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/telephony/me/activity": {
+      "get": {
+        "summary": "Calls and texts on my own Digby number (transcripts until the retention period ends)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/telephony/calls/{callId}": {
+      "get": {
+        "summary": "One of my calls with its transcript",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "callId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/phone": {
+      "get": {
+        "summary": "One of my agents' phone number, phone settings and recent calls and texts",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "summary": "Change one of my agents' phone settings",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/telephony/admin": {
+      "get": {
+        "summary": "Admin: provider status (never a secret), webhook URLs, numbers and their assignment, caps and the country allowlist",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/telephony/admin/settings": {
+      "put": {
+        "summary": "Admin: monthly caps per person and per organisation, the country allowlist, price overrides",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/telephony/admin/numbers": {
+      "post": {
+        "summary": "Admin: register a number that already exists in the provider account ({ e164, label? })",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/telephony/admin/numbers/{numberId}": {
+      "patch": {
+        "summary": "Admin: label a number or assign it to an agent or a person ({ label?, assign? })",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller).",
+        "parameters": [
+          {
+            "name": "numberId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Admin: unregister a number (it stays in the provider account)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller).",
+        "parameters": [
+          {
+            "name": "numberId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/telephony/admin/log": {
+      "get": {
+        "summary": "Admin: the call and text log, metadata only (masked numbers, no words)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
       }
     },
     "/api/crossmodel/browser-agent/saved-logins": {

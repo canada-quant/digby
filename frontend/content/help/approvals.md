@@ -39,6 +39,8 @@ Pick Default again to remove your rule.
 | Signing in with saved logins (the browser reusing a login you saved for a site) | Asks with a card before each sign-in, unless you chose "Always for this site". Scheduled and automatic runs always ask. |
 | Your MCP servers | Follows the session's permission mode: Auto runs them, Ask asks you, Plan blocks them. |
 | Plugin tools (tools from plugins your admin installed that change data) | Follows the session's permission mode. Scheduled and automatic runs are not offered them. Plugin tools that only read are not affected. |
+| Phone calls (calls Digby places from your Digby number, see [Phone calls and texts](TELEPHONY.md)) | Asks with a card before every call. A first call to a number is never automatic. |
+| Text messages (texts Digby sends, and replies to people who text your Digby number) | Asks with a card before every new text. A first text to a number is never automatic. Replies to someone who texted your Digby number are sent unless your rule says Ask. |
 | Sharing publicly | Always asks. |
 | Access and account security | Always asks. |
 | Deleting data | Always asks, even in Auto mode. |
@@ -72,6 +74,11 @@ never go further than that:
   Approvals tab shows it when they have.
 - **A coding session's Ask and Plan modes still apply.** Allow does not skip
   an approval the session's permission mode asks for.
+- **A first call or text to a number is never automatic.** Even with an Allow
+  rule for Phone calls or Text messages, Digby asks before contacting a number
+  you have never successfully called or texted. Emergency, N11, premium and
+  short numbers are refused outright, and calls and texts only go out in the
+  daytime hours (see [Phone calls and texts](TELEPHONY.md#calling-and-texting-someone-for-you)).
 - **Kid accounts** have no Approvals tab, and rules never apply to them.
 
 ## Signing in with saved logins

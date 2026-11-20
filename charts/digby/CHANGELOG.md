@@ -5,6 +5,22 @@ Semver. **Every change to a template or `values.yaml` must bump `version` in
 pins this: the top entry must name the version in `Chart.yaml`, so a template
 edit that forgets the bump fails the suite rather than shipping silently.
 
+## v1.4.0
+
+- Added: `telephony` values for phone calls and texts (SUP-7,
+  docs/TELEPHONY.md): `provider` → `TELEPHONY_PROVIDER` (twilio | telnyx;
+  anything else fails the render), `publicUrl` → `TELEPHONY_PUBLIC_URL`,
+  `transcriptRetentionDays` → `TELEPHONY_TRANSCRIPT_RETENTION_DAYS` (empty = 90,
+  `0` keeps, anything but a whole number fails the render),
+  `twilio.accountSid` → `TWILIO_ACCOUNT_SID`, `twilio.authTokenRef` →
+  `TWILIO_AUTH_TOKEN` and `telnyx.apiKeyRef` → `TELNYX_API_KEY` from Secret keys
+  (never plain values), and `telnyx.publicKey` / `connectionId` /
+  `messagingProfileId` → `TELNYX_PUBLIC_KEY` / `TELNYX_CONNECTION_ID` /
+  `TELNYX_MESSAGING_PROFILE_ID`.
+- Rendered on backend and worker, as in compose, and only when set. Nothing
+  changes for an install that sets none of them (telephony stays off). Pinned by
+  `chart-parity.test.ts` (C23).
+
 ## v1.3.0
 
 - Added: `teams.bot` values for agents in Microsoft Teams channels (SUP-3):

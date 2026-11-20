@@ -2799,9 +2799,16 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       .then((m) => m.loadNamedAgentForRun(chatId, userId))
       // SUP-4: a meeting chat of the agent runs on the meeting-safe tool set.
       .then((a) => (a ? import('../meetings/meeting-safety').then((s) => s.applyMeetingSafety(a, chatId)) : a))
+      // SUP-7: a phone requester chat of the agent (an allowed texter) runs on the phone-safe set.
+      .then((a) => (a ? import('../telephony/telephony-safety').then((s) => s.applyPhoneSafety(a, chatId, message)) : a))
       .catch(() => null)
     : null;
-  const runAssistant = chatAssistant ?? runNamedAgent;
+  // SUP-7: a requester chat on a person's OWN Digby number (no agent behind it)
+  // runs phone-safe through the same assistant seam. null for every other chat.
+  const phoneLineRequester = !chatAssistant && !runNamedAgent && chatId && userId && !supervisorRow?.isSupervisor && !supervisorRow?.isProjectSupervisor
+    ? await import('../telephony/telephony-safety').then((m) => m.phoneRequesterContext(chatId, userId, message)).catch(() => null)
+    : null;
+  const runAssistant = chatAssistant ?? runNamedAgent ?? phoneLineRequester;
   // SUP-3: a named agent may hand work to another of the SAME owner's agents
   // (hand_off_to_agent — depth / ping-pong / per-run limits inside; from a
   // channel thread the work stays in that channel). Fail-open: no tool.
@@ -2809,6 +2816,13 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   const agentHandoffTool = runNamedAgent && !runNamedAgent.team?.member && chatId && userId
     ? await import('../named-agents/named-agent-handoff')
       .then((m) => m.makeHandOffTool({ ownerId: userId, fromAgent: { id: runNamedAgent.id, name: runNamedAgent.name }, chatId, runMessage: message, channel: runNamedAgent.channel ?? null }))
+      .catch(() => null)
+    : null;
+  // SUP-7: send_sms / place_phone_call — only with a Digby number to send from,
+  // never in a phone requester or Slack / Teams channel thread. Fail-closed: no tools.
+  const phoneToolkit = chatId && userId && !phoneLineRequester && !runNamedAgent?.channel
+    ? await import('../telephony/telephony-tools')
+      .then(async (m) => ((await m.phoneToolsOffered({ userId, chatId, agentId: runNamedAgent?.id ?? null })) ? m : null))
       .catch(() => null)
     : null;
   if (runAssistant) {
@@ -5171,7 +5185,11 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // CHAT-14: a participant's turn reads the files attached IN THIS CHAT through
     // two chat-scoped tools (the owner's document tools are outside its policy).
     extraTools: (() => {
-      const base = councilTools ?? (callIn ? [callIn.tool] : undefined);
+      // SUP-7: send_sms / place_phone_call ride with the base tools (never on a shared-chat participant's turn).
+      const phone = phoneToolkit && chatId && userId && !sharedParticipantTurn
+        ? phoneToolkit.makePhoneTools({ ownerId: userId, chatId, agentId: runNamedAgent?.id ?? null, userTurnAt, machineTriggered: runIsMachineTriggered })
+        : [];
+      const base = phone.length ? [...(councilTools ?? (callIn ? [callIn.tool] : [])), ...phone] : councilTools ?? (callIn ? [callIn.tool] : undefined);
       if (sharedParticipantTurn && chatId) return [...(base ?? []), ...(agentHandoffTool ? [agentHandoffTool] : []), ...chatFileToolsFor(chatId)];
       return agentHandoffTool ? [...(base ?? []), agentHandoffTool] : base;
     })(),
@@ -9919,6 +9937,14 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     if (args.messageOrigin === 'webhook' && message.startsWith('[MEETING ref=')) {
       void import('../meetings/meeting-answer')
         .then((m) => m.deliverMeetingAnswerForRun({ chatId, userId, message, finalText }))
+        .catch(() => {});
+    }
+    // SUP-7 telephony: a run started by a text to a Digby number (its message
+    // framed with a [PHONE ref=…] marker) answers by text, after the opt-out,
+    // cap and SUP-1 checks. A no-op for every other run.
+    if (args.messageOrigin === 'webhook' && message.startsWith('[PHONE ref=')) {
+      void import('../telephony/sms-reply')
+        .then((m) => m.deliverPhoneReplyForRun({ chatId, userId, message, finalText }))
         .catch(() => {});
     }
     // Mobile push (M1, roadmap §3.2 item 3): the backgrounded app's wake

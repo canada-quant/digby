@@ -55,6 +55,9 @@ export const ACTION_CATEGORY_IDS = [
   'saved_logins',
   'mcp_write',
   'plugin_tools',
+  // SUP-7: phone calls and text messages Digby places (default ask; never auto-approved to a number never contacted before).
+  'phone_call',
+  'sms_send',
   'public_share',
   'account_security',
   'delete',
@@ -184,6 +187,20 @@ export const ACTION_CATEGORIES: readonly ActionCategoryDef[] = [
     decisions: ALL, neverAutoApprovable: false,
   },
   {
+    id: 'phone_call', label: 'Phone calls',
+    description: 'Calls Digby places from your Digby number (an agent’s number or your own): it says who it is, that it is an AI and that the call is transcribed.',
+    builtin: 'ask',
+    builtinNote: 'Asks with a card before every call. A call to a number you have never called or texted is never auto-approved, and emergency, N11, premium and short numbers are always blocked.',
+    decisions: ALL, neverAutoApprovable: false,
+  },
+  {
+    id: 'sms_send', label: 'Text messages',
+    description: 'Texts Digby sends from your Digby number, including replies to someone who texted it.',
+    builtin: 'ask',
+    builtinNote: 'Asks with a card before every new text (one recipient each). A first text to a number you never contacted is never auto-approved. Replies to someone who texted your Digby number are sent unless your rule says Ask.',
+    decisions: ALL, neverAutoApprovable: false,
+  },
+  {
     id: 'public_share', label: 'Sharing publicly',
     description: 'Public share links for chats, canvases and projects.',
     builtin: 'ask',
@@ -272,6 +289,10 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
   // CHAT-15: Digby editing one of your notes in place (each edit is a revision you can undo).
   // create_note is not rule-governed — a new note is your own new content, like create_document.
   edit_note: 'documents',
+  // SUP-7 telephony: an outbound text / call (staged card id = the tool), and a reply to someone who texted the line.
+  send_sms: 'sms_send',
+  sms_reply: 'sms_send',
+  place_phone_call: 'phone_call',
   // tasks
   asana_create_task: 'tasks',
   asana_update_task: 'tasks',

@@ -14,6 +14,9 @@ Some examples:
 An agent can also work as a teammate in **Slack and Microsoft Teams** channels: answer when it is named,
 follow its threads, watch a channel and offer to take work (see [In Slack and Teams](#in-slack-and-teams)).
 
+It can have a **phone number**: it answers your texts and calls, and those of people you allow, and can
+call or text someone for you once you approve (see [Phone](#phone)).
+
 And it can **find work on its own**: a few times a day it looks through your mail, calendar and documents,
 prepares for deadlines and meetings, drafts follow-ups and brings you the decisions only you can make (see
 [Proactive work](#proactive-work)).
@@ -254,6 +257,22 @@ An agent can join a Google Meet, Zoom or Microsoft Teams meeting for you: it tak
 questions put to it in the meeting chat, tracks action items and posts a summary to its conversation.
 Send it a link from its **Meetings** tab, or let it join meetings from your calendar. See
 [Meetings](MEETINGS.md).
+
+## Phone
+
+An admin can give an agent a phone number (a Canadian number from Twilio or Telnyx). Open its **Phone** tab:
+
+- **Your texts and calls** (from the phone you verified in Account → Phone) are hand-offs: a text lands in
+  the agent's conversation and it texts back; a call is a short spoken conversation.
+- **People you allow** get their own phone-safe conversation: web search only, none of your memory or
+  connected apps unless you widen it, and the agent passes their requests to you instead of acting on them.
+- **Anyone else** is ignored, or put in your inbox, as you choose. Voicemail is transcribed into your inbox.
+- Every call starts by saying it is an AI assistant and that the call is transcribed. A call has no tools:
+  what a caller asks for becomes a card in your inbox.
+- The agent can also call or text someone for you. Every call and text is a card you confirm first
+  (**Phone calls** and **Text messages** in your approval rules), and a first contact is never automatic.
+
+See [Phone calls and texts](TELEPHONY.md).
 
 ## Proactive work
 
@@ -648,6 +667,8 @@ does not allow answers `403`. Child accounts get `403` on every route.
 | PATCH | `/named-agents/:id/learnings/:learningId` | Approve, optionally edited, or reject (`{ action, key?, value? }`) |
 | DELETE | `/named-agents/:id/learnings/:learningId` | Remove a learning |
 | GET | `/named-agents/:id/analytics?days=7\|30` | Usage counts: the team's for the owner and managers, your own for collaborators |
+| GET | `/named-agents/:id/phone` | Its phone number, phone settings and recent calls and texts (see [Telephony](TELEPHONY.md#api)) |
+| PUT | `/named-agents/:id/phone` | `{ allowedCallers?, allowedTexters?, greeting?, voicemailEnabled?, unknownSenderPolicy?, allowConnectors?, allowOwnerMemory? }` |
 
 `GET /named-agents` also returns `teamAgents` (the team agents you can see, each with a `team` block: your
 role, the team, the owner's name and your capabilities) and `teamNotices` (agents unpublished because their

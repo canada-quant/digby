@@ -47,6 +47,12 @@
  *     C22 meetings values map to MEETINGS_*; rendered on backend + worker,
  *         only when set; transcriptRetentionDays 0 is kept, a non-number fails
  *
+ *   Chart 1.4.0 — the SUP-7 telephony env compose forwards, values-driven:
+ *     C23 telephony values map to TELEPHONY_* / TWILIO_* / TELNYX_*; the Twilio
+ *         auth token and the Telnyx API key only ever from a Secret key;
+ *         rendered on backend + worker, only when set; a bad provider or a
+ *         non-number retention fails the render
+ *
  *   C3/C4/C9 and the helm halves of C10-C19 shell out to `helm` and SKIP when it
  *   is absent — the same pattern the repo uses for optional tooling. A skip is
  *   loud, never silent.
@@ -509,6 +515,49 @@ describe('charts/digby 1.1.0 — what the first live-cluster run found', () => {
     expect(be).not.toMatch(/TEAMS_BOT_APP_SECRET|TEAMS_BOT_TENANT_ID|MEETINGS_DISABLED|MEETINGS_AUDIO_FALLBACK_ENABLED/);
 
     expect(renderError({ meetings: { transcriptRetentionDays: 'forever' } })).toContain('meetings.transcriptRetentionDays must be a whole number');
+  });
+
+  it('C23 telephony values map to exactly the SUP-7 env names; credentials only ever from a Secret', () => {
+    const names = [
+      'TELEPHONY_PROVIDER', 'TELEPHONY_PUBLIC_URL', 'TELEPHONY_TRANSCRIPT_RETENTION_DAYS', 'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN',
+      'TELNYX_API_KEY', 'TELNYX_PUBLIC_KEY', 'TELNYX_CONNECTION_ID', 'TELNYX_MESSAGING_PROFILE_ID',
+    ];
+    expect(helperNames('digby.telephonyEnv').sort()).toEqual([...names].sort());
+    const cfg = read(path.join(BACKEND_DIR, 'src', 'modules', 'crossmodel', 'telephony', 'telephony-config.ts'));
+    const doc = read(path.join(REPO_ROOT, 'docs', 'TELEPHONY.md'));
+    for (const n of names) {
+      expect({ n, inConfig: cfg.includes(n) }).toEqual({ n, inConfig: true });
+      expect({ n, inDoc: doc.includes(n) }).toEqual({ n, inDoc: true });
+      expect({ n, forwards: composeForwards(n) }).toEqual({ n, forwards: 2 }); // compose: backend + worker
+    }
+    const h = read(HELPER);
+    for (const secret of ['TWILIO_AUTH_TOKEN', 'TELNYX_API_KEY']) {
+      expect(h).toMatch(new RegExp(`name: ${secret}\\s*\\n\\s*valueFrom:\\s*\\n\\s*secretKeyRef:`));
+      expect(h).not.toMatch(new RegExp(`name: ${secret}\\s*\\n\\s*value:`));
+    }
+    const v = read(VALUES);
+    const block = v.slice(v.indexOf('\ntelephony:'), v.indexOf('\nnetworkPolicy:'));
+    for (const key of ['provider: ""', 'publicUrl: ""', 'transcriptRetentionDays: ""', 'accountSid: ""', 'authTokenRef:', 'key: twilio-auth-token', 'apiKeyRef:', 'key: telnyx-api-key', 'publicKey: ""', 'connectionId: ""']) {
+      expect(block).toContain(key);
+    }
+    expect(block).not.toMatch(/^\s+(authToken|apiKey):/m);
+    const b = tpl('backend.yaml');
+    expect(b.split('include "digby.telephonyEnv"').length - 1).toBe(2);
+    expect(b.slice(b.indexOf('---- relay ----'), b.indexOf('---- worker ----'))).not.toContain('telephonyEnv');
+  });
+
+  maybe('C23b telephony env renders only when set, on backend and worker; a bad provider or retention fails', () => {
+    expect(render()).not.toMatch(/TELEPHONY_|TWILIO_|TELNYX_/);
+    const on = render({ telephony: { provider: 'twilio', publicUrl: 'https://digby.example.test', transcriptRetentionDays: 0, twilio: { accountSid: 'AC00000000000000000000000000000000', authTokenRef: { name: 'twilio' } } } });
+    for (const name of ['-backend', '-worker']) {
+      const d = findDoc(on, 'Deployment', name)!;
+      expect(d).toMatch(/name:\s*TELEPHONY_PROVIDER\s*\n\s*value:\s*"twilio"/);
+      expect(d).toMatch(/name:\s*TELEPHONY_TRANSCRIPT_RETENTION_DAYS\s*\n\s*value:\s*"0"/);
+      expect(d).toMatch(/name:\s*TWILIO_AUTH_TOKEN\s*\n\s*valueFrom:\s*\n\s*secretKeyRef:\s*\n\s*name:\s*twilio\s*\n\s*key:\s*twilio-auth-token\s*\n/);
+    }
+    expect(findDoc(on, 'Deployment', '-relay')!).not.toMatch(/TELEPHONY_|TWILIO_/);
+    expect(renderError({ telephony: { provider: 'carrier-pigeon' } })).toContain('telephony.provider must be twilio or telnyx');
+    expect(renderError({ telephony: { transcriptRetentionDays: 'forever' } })).toContain('telephony.transcriptRetentionDays must be a whole number');
   });
 
   it('C17 observability values map to exactly the SEC-6 env names', () => {

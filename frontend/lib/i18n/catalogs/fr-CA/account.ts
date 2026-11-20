@@ -13,6 +13,7 @@ const account: NamespaceTranslation<typeof en> = {
   tabSkills: 'Compétences',
   tabApprovals: 'Approbations',
   tabLogins: 'Identifiants',
+  tabPhone: 'Téléphone',
   tabAppearance: 'Apparence',
   tabCoding: 'Code',
   tabDeveloper: 'Développeur',

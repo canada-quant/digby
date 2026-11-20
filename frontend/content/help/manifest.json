@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T06:12:40.577Z",
+  "generatedAt": "2026-11-20T06:53:01.890Z",
   "docs": [
     {
       "slug": "self-host",
@@ -198,6 +198,11 @@
           "depth": 2,
           "text": "Integrations (Google, GitHub, X, Slack, Asana, Xero, Discord — optional)",
           "id": "integrations-google-github-x-slack-asana-xero-discord--optional"
+        },
+        {
+          "depth": 2,
+          "text": "Phone calls and texts (optional)",
+          "id": "phone-calls-and-texts-optional"
         },
         {
           "depth": 2,
@@ -1966,6 +1971,11 @@
         },
         {
           "depth": 2,
+          "text": "Phone",
+          "id": "phone"
+        },
+        {
+          "depth": 2,
           "text": "Proactive work",
           "id": "proactive-work"
         },
@@ -2128,6 +2138,116 @@
           "depth": 2,
           "text": "How it works",
           "id": "how-it-works"
+        },
+        {
+          "depth": 2,
+          "text": "API",
+          "id": "api"
+        }
+      ]
+    },
+    {
+      "slug": "telephony",
+      "title": "Phone calls and texts",
+      "description": "Give an agent a Canadian phone number: it answers your texts and calls and those of people you allow, says it is an AI and that calls are transcribed, takes voicemail, and calls or texts someone only after you approve — with STOP handling, quiet hours, caps and the provider setup.",
+      "category": "Using Digby",
+      "source": "docs/TELEPHONY.md",
+      "filename": "telephony.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "What it does",
+          "id": "what-it-does"
+        },
+        {
+          "depth": 2,
+          "text": "Your phone (Account → Phone)",
+          "id": "your-phone-account--phone"
+        },
+        {
+          "depth": 2,
+          "text": "An agent's phone",
+          "id": "an-agents-phone"
+        },
+        {
+          "depth": 2,
+          "text": "Text messages",
+          "id": "text-messages"
+        },
+        {
+          "depth": 2,
+          "text": "Calls",
+          "id": "calls"
+        },
+        {
+          "depth": 2,
+          "text": "Calling and texting someone for you",
+          "id": "calling-and-texting-someone-for-you"
+        },
+        {
+          "depth": 2,
+          "text": "Consent and the CRTC rules",
+          "id": "consent-and-the-crtc-rules"
+        },
+        {
+          "depth": 2,
+          "text": "Costs and limits",
+          "id": "costs-and-limits"
+        },
+        {
+          "depth": 2,
+          "text": "Privacy",
+          "id": "privacy"
+        },
+        {
+          "depth": 2,
+          "text": "For administrators",
+          "id": "for-administrators"
+        },
+        {
+          "depth": 3,
+          "text": "What you need",
+          "id": "what-you-need"
+        },
+        {
+          "depth": 3,
+          "text": "Twilio",
+          "id": "twilio"
+        },
+        {
+          "depth": 3,
+          "text": "Telnyx",
+          "id": "telnyx"
+        },
+        {
+          "depth": 3,
+          "text": "Environment",
+          "id": "environment"
+        },
+        {
+          "depth": 3,
+          "text": "Admin → Phone",
+          "id": "admin--phone"
+        },
+        {
+          "depth": 3,
+          "text": "Adding a SIP trunk later",
+          "id": "adding-a-sip-trunk-later"
+        },
+        {
+          "depth": 3,
+          "text": "Troubleshooting",
+          "id": "troubleshooting"
+        },
+        {
+          "depth": 2,
+          "text": "How it works",
+          "id": "how-it-works"
+        },
+        {
+          "depth": 2,
+          "text": "What was verified, and what was not",
+          "id": "what-was-verified-and-what-was-not"
         },
         {
           "depth": 2,

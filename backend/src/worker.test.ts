@@ -515,6 +515,8 @@ describe('durable cron wiring (Phase 3)', () => {
     ['training-capture', 3600],
     // SUP-4 meetings: calendar auto-join + orphaned meeting pumps + transcript retention (DB + HTTPS, kill switch inside).
     ['meetings', 60],
+    // SUP-7 telephony: voicemail transcription retries + transcript retention (DB + HTTPS, off without a provider).
+    ['telephony', 300],
   ];
 
   it('registers all sixteen jobs at boot and starts the cron loop with their handlers', async () => {

@@ -168,14 +168,14 @@ describe('the agent page is role-aware', () => {
   it('the owner of a published agent gets Team, Learnings and Analytics beside the usual tabs; unpublished: Team only', async () => {
     api.get.mockResolvedValue(agent({ team: OWNER, homeChatId: 'chat-home' }));
     await mount(createElement(AgentDetail, { agentId: 'ag1' }));
-    expect(tabs()).toEqual(['Activity', 'Schedules', 'Memory', 'Channels', 'Meetings', 'Proactive', 'Team', 'Learnings', 'Analytics', 'Settings']);
+    expect(tabs()).toEqual(['Activity', 'Schedules', 'Memory', 'Channels', 'Meetings', 'Proactive', 'Phone', 'Team', 'Learnings', 'Analytics', 'Settings']);
     expect(btn('Delete Ops buddy')).toBeDefined();
     expect(host.querySelector('[data-team-badge]')!.textContent).toBe('Team · Acme');
     act(() => root.unmount());
     host.remove();
     api.get.mockResolvedValue(agent({ homeChatId: 'chat-home' }));
     await mount(createElement(AgentDetail, { agentId: 'ag1' }));
-    expect(tabs()).toEqual(['Activity', 'Schedules', 'Memory', 'Channels', 'Meetings', 'Proactive', 'Team', 'Settings']);
+    expect(tabs()).toEqual(['Activity', 'Schedules', 'Memory', 'Channels', 'Meetings', 'Proactive', 'Phone', 'Team', 'Settings']);
     expect(host.querySelector('[data-team-badge]')).toBeNull();
   });
 

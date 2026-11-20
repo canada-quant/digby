@@ -38,6 +38,11 @@ export const CONVERTED_FILES = [
   'app/crossmodel/agents/AgentMeetings.tsx', // SUP-4
   'app/crossmodel/agents/MeetingView.tsx', // SUP-4
   'app/crossmodel/agents/AgentProactive.tsx',
+  'app/crossmodel/agents/AgentPhone.tsx', // SUP-7
+  'app/crossmodel/account/PhoneTab.tsx', // SUP-7
+  'app/crossmodel/account/TelephonyAdminSection.tsx', // SUP-7
+  'app/crossmodel/phone/LineSettingsForm.tsx', // SUP-7
+  'app/crossmodel/phone/PhoneActivityList.tsx', // SUP-7
   'app/crossmodel/notes/page.tsx', // CHAT-15
   'app/crossmodel/notes/NotesView.tsx', // CHAT-15
   'app/crossmodel/notes/NoteEditor.tsx', // CHAT-15
