@@ -79,6 +79,9 @@ conversation ever routes through a model the admin did not designate.
   workspace (the copies of your files and anything the program left there) at
   the end of every answer. The files the program saved are delivered as usual
   and are deleted together with the conversation.
+- Reads the [notes](NOTES.md) you attached to the conversation, like any chat,
+  but never saves a note on its own: when Digby wants to create or change a
+  note, you get a confirm card, and the note is written only when you confirm.
 
 **Does not:**
 

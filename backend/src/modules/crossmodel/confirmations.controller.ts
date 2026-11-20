@@ -416,8 +416,14 @@ class ConfirmationsController {
         // human turn its send anchor keys on. Everything else is a platform
         // tool, exactly as before.
         const { isIntegrationTool } = await import('./coding/integration-tool-schema');
+        const { isNoteToolName } = await import('./notes/note-tool-schemas');
         let out: string;
-        if (isIntegrationTool(row.tool)) {
+        if (isNoteToolName(row.tool)) {
+          // CHAT-15: a staged note write (a ghost chat's explicit save, or an
+          // approval rule on edit_note) — the owner's click is the save.
+          const { executeConfirmedNoteTool } = await import('./notes/note-tools');
+          out = await executeConfirmedNoteTool(userId, row.chatId, row.tool, row.args);
+        } else if (isIntegrationTool(row.tool)) {
           const { executeIntegrationTool } = await import('./coding/coding-integrations');
           out = await executeIntegrationTool(userId, row.tool, row.args, { userTurnAt: new Date(), sessionId: row.chatId });
         } else {

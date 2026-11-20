@@ -14,6 +14,8 @@ const nav: NamespaceTranslation<typeof en> = {
   searchTitle: 'Rechercher dans toutes les discussions et tous les messages (⌘K)',
   assistants: 'Assistants',
   assistantsTitle: 'Assistants — créer, partager et parcourir',
+  notes: 'Notes',
+  notesTitle: 'Notes — prenez des notes ; Digby peut les modifier directement',
   settings: 'Paramètres',
 
   decisionsNeedYou: { one: '{count} décision vous attend', other: '{count} décisions vous attendent' },

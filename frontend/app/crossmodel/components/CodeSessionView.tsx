@@ -93,6 +93,9 @@ import { usePolling } from '@/lib/use-polling';
 import ChatComposer, { COMPOSER_ATTACH_BTN, COMPOSER_TOOL_BTN, SEND_BTN } from './ChatComposer';
 import GhostComposerToggle from './GhostComposerToggle';
 import ChatModelPicker from './ChatModelPicker';
+// CHAT-15: attach notes to this chat (the composer picker + the attached-notes bar).
+import { AttachNoteButton } from './notes/AttachNoteButton';
+import { AttachedNotesBar } from './notes/AttachedNotesBar';
 import { AttachmentChips, uploadChatFiles, type AttachmentInfo } from './attachments';
 import MachineWakeBlock from './MachineWakeBlock';
 import MachineTurnGroup from './MachineTurnGroup';
@@ -5628,7 +5631,10 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 else handleIncomingFiles(e.dataTransfer.files);
               },
             }}
-            topContent={plain ? (plain.attachmentsBar ?? undefined) : pendingImages.length > 0 || pendingUploads.length > 0 || imageNote ? (
+            topContent={plain ? (
+              // CHAT-15: the notes attached to this chat ride above the upload chips (signed-in adults' own chats).
+              plain.guest || isKid || !chatId ? (plain.attachmentsBar ?? undefined) : <><AttachedNotesBar chatId={chatId} refreshSignal={live.running} />{plain.attachmentsBar}</>
+            ) : pendingImages.length > 0 || pendingUploads.length > 0 || imageNote ? (
               <>
                 {pendingImages.length > 0 && (
                   <div className="flex flex-wrap gap-2 pb-2">
@@ -5706,6 +5712,10 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                   server offers no choice. */}
               {plain && !plain.guest && chatId && plain.leadModelChatId === chatId && plainLoaded && !supervisorChat && (
               <ChatModelPicker chatId={chatId} ghost={plain.ghost} />
+              )}
+              {/* CHAT-15 — attach a note: the owner's own plain chat, a signed-in adult (never a guest, a kid or a member). */}
+              {plain && !plain.guest && !isKid && !memberViewOnly && chatId && plain.ownChatId === chatId && (
+              <AttachNoteButton chatId={chatId} ghost={!!plain.ghost} />
               )}
             </>)}
             hiddenFileInput={plain ? (

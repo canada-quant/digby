@@ -34,6 +34,8 @@ import {
   CREDENTIAL_KEY_RE, capArgs, newRedactionCounter, pseudonym, scrubAndCap, scrubArgs, scrubTrainingText, sha256Tagged,
   type RedactionCounter,
 } from './trajectory-privacy';
+// CHAT-15: note bodies the model saw (note tool results / arguments) never leave in the export.
+import { redactNoteToolSteps } from '../notes/note-training';
 
 // ── Input: what the loader hands over ────────────────────────────────────────
 
@@ -552,6 +554,9 @@ export function buildTrajectory(src: RunSource, opts: BuildOptions): BuildResult
   if (src.error && src.status === 'failed' && !own.some((s) => s.type === 'error')) {
     own.push({ type: 'error', content: src.error, ...(toIso(src.finishedAt) ? { at: toIso(src.finishedAt) } : {}) });
   }
+  // CHAT-15: a note's text reaches the export only where it appears in the chat
+  // itself (the user's messages, the answers) — never through the note tools.
+  redactNoteToolSteps(own as unknown as Parameters<typeof redactNoteToolSteps>[0]);
   steps.push(...own);
   if (!own.some((s) => s.type === 'assistant' || s.type === 'tool_result')) return { line: null, skipped: 'no_steps' };
 

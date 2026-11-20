@@ -62,6 +62,7 @@ import {
   FileUp,
   Bot,
   Workflow,
+  NotebookPen,
 } from 'lucide-react';
 import { authApi } from '@/lib/auth';
 import { chatHasUnreadReply } from '@/lib/chat-attention';
@@ -4098,6 +4099,16 @@ export default function CrossModelPage() {
                     label="Agents"
                     onClick={() => router.push('/agents')}
                     title="Agents — named teammates for ongoing work"
+                  />
+                )}
+                {/* CHAT-15 — Notes: markdown notes Digby can edit in place (/notes). Adults only
+                    (Kids has no files-like surface; every notes route refuses child accounts). */}
+                {!isKid && (
+                  <RailActionRow
+                    icon={<NotebookPen className="size-[17px]" strokeWidth={1.75} />}
+                    label={tNav('notes')}
+                    onClick={() => router.push('/notes')}
+                    title={tNav('notesTitle')}
                   />
                 )}
 

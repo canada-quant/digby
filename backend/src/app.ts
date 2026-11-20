@@ -34,6 +34,7 @@ import assistantRoutes from './modules/crossmodel/assistants/assistants.routes';
 import namedAgentRoutes from './modules/crossmodel/named-agents/named-agents.routes';
 import meetingRoutes from './modules/crossmodel/meetings/meetings.routes';
 import { sharedChatsRoutes, sharedChatsOpenRoutes } from './modules/crossmodel/shared-chats/shared-chats.routes';
+import noteRoutes from './modules/crossmodel/notes/notes.routes';
 import generatedFilesPublicRoutes from './modules/crossmodel/generated-files-public.routes';
 import canvasRoutes from './modules/crossmodel/canvas.routes';
 import codingRoutes from './modules/crossmodel/coding/coding.routes';
@@ -629,6 +630,7 @@ mountApi(app, '', userSkillRoutes); // ENG-6 — the caller's SKILL.md skills (A
 mountApi(app, '', actionRuleRoutes); // SUP-1 — the caller's approval rules (Account → Approvals: allow / ask / hand-off + custom rules); per-route rejectChild
 mountApi(app, '', namedAgentRoutes); // SUP-2 — the caller's named agents ("Agents": responsibilities, tools, memory, schedules, tighten-only rules, hand-off, pause / stop, the activity feed); owner-only, per-route rejectChild
 mountApi(app, '', meetingRoutes); // SUP-4 — meetings: send a named agent to a Google Meet / Zoom / Teams meeting (now or by its calendar opt-in), transcripts, summaries, per-agent meeting settings; owner-only, per-route rejectChild
+mountApi(app, '', noteRoutes); // CHAT-15 — notes: the caller's markdown notes (list / search / CRUD, revision history with restore and undo, attach to chats); owner-only, per-route rejectChild
 mountApi(app, '', browserAgentRoutes); // AGT-4 — browser agent: saved logins, private sign-in form, saved-login confirm, in-app takeover (owner-only); per-route rejectChild
 mountApi(app, '', sharedChatsRoutes); // CHAT-14 — live shared conversations: people (owner-managed), invites, leave, presence; per-route rejectChild
 mountApi(app, '', canvasRoutes);

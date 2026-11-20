@@ -129,7 +129,7 @@ export const ACTION_CATEGORIES: readonly ActionCategoryDef[] = [
   },
   {
     id: 'documents', label: 'Documents and files',
-    description: 'Creating or editing Google Docs, Sheets, Slides, Drive files, Gmail and Outlook drafts, and OneDrive uploads.',
+    description: 'Creating or editing Google Docs, Sheets, Slides, Drive files, Gmail and Outlook drafts, OneDrive uploads, and Digby editing your notes.',
     builtin: 'allow',
     builtinNote: 'Writes when you ask, and in scheduled runs (your own files, reversible).',
     decisions: ALL, neverAutoApprovable: false,
@@ -269,6 +269,9 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
   // SUP-4: an agent's answer in a meeting's text chat (people outside the org may read it).
   meeting_chat_post: 'public_post',
   onedrive_upload_file: 'documents',
+  // CHAT-15: Digby editing one of your notes in place (each edit is a revision you can undo).
+  // create_note is not rule-governed — a new note is your own new content, like create_document.
+  edit_note: 'documents',
   // tasks
   asana_create_task: 'tasks',
   asana_update_task: 'tasks',

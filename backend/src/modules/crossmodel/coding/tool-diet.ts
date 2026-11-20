@@ -392,6 +392,8 @@ export const QUICK_TEXT_CUES: ReadonlyArray<readonly [RegExp, readonly string[]]
   [/\b(?:video|clip|reel|short|animation|animate|motion|mp4|b-?roll)\b/i, ['generate_video']],
   // CHAT-10: a data / code / calculation ask needs the code interpreter (present only where its sandbox runs).
   [/\b(?:python|csv|xlsx|excel|spreadsheet|dataset|dataframe|pandas|chart|plot|graph|histogram|regression|calculate|compute|statistics?|analy[sz]e|convert)\b/i, ['run_python']],
+  // CHAT-15: "my notes", "add it to the note", "write this down" need the note tools (present only for signed-in adults).
+  [/\b(?:notes?|notebook|jot|write (?:this|that|it) down)\b/i, ['list_notes', 'read_note', 'create_note', 'edit_note']],
   [/\b(?:browse|browser|log ?in|sign ?in|click|website)\b/i, ['browser_task']],
   [/\b(?:remind(?:er)?|schedule|every (?:day|morning|evening|night|week|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|tomorrow at|in \d+ (?:min(?:ute)?s?|hours?))\b/i, ['schedule_message', 'list_schedules', 'update_schedule', 'cancel_schedule']],
   [/\b(?:repo|repository|coding session|pull request|deploy|build (?:me )?(?:an? )?(?:app|site|website|tool))\b/i, ['start_coding_session']],

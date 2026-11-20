@@ -65,8 +65,9 @@ export interface ToolActivityGroupingOptions {
 // update_plan is EXCLUDED: its PlanCard is a distinct, valuable visual that
 // must never fold into a collapsed pill (it breaks the run instead). The same
 // for run_python (CHAT-10): its "Ran Python" card carries the code, the output
-// and the saved files, and its charts render right under it.
-const UNFOLDED_TOOLS: ReadonlySet<string> = new Set(['update_plan', 'run_python']);
+// and the saved files, and its charts render right under it. And edit_note
+// (CHAT-15): its card shows what changed in the note and carries Undo.
+const UNFOLDED_TOOLS: ReadonlySet<string> = new Set(['update_plan', 'run_python', 'edit_note']);
 const isToolSingle = (item: ProseRenderItem): item is Extract<ProseRenderItem, { kind: 'part' }> =>
   item.kind === 'part'
   && (item.part.type === 'tool_call' || item.part.type === 'tool_result')
@@ -143,6 +144,10 @@ export function toolKindNoun(name: string): [string, string] {
     case 'write_file': return ['file created', 'files created'];
     case 'run_command': return ['command', 'commands'];
     case 'run_python': return ['Python run', 'Python runs'];
+    // CHAT-15: the note tools.
+    case 'list_notes': return ['notes lookup', 'notes lookups'];
+    case 'read_note': return ['note read', 'notes read'];
+    case 'create_note': return ['note saved', 'notes saved'];
     case 'grep': case 'glob': case 'search_code_semantic': case 'ast_search': return ['code search', 'code searches'];
     case 'ast_rewrite': return ['code rewrite', 'code rewrites'];
     // ENG-13: the language-server tools.
