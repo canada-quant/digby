@@ -484,6 +484,12 @@ orgMembersRoutes.delete('/orgs/:orgId/members/:userId', validate(memberParamsSch
       where: { userId_organizationId: { userId: targetUserId, organizationId: orgId } },
     });
     logger.info(`org-rbac: ${userId} removed user ${targetUserId} (${target.role}) from org ${orgId}`);
+    // SUP-6: their team-agent access ends with the membership (evaluated at read
+    // time); agents they OWN in this org are unpublished now (fail closed) and
+    // the agents' managers see a notice. Best-effort — never fails the removal.
+    await import('../named-agents/team/team-access')
+      .then((m) => m.onOrgMembershipChanged(orgId, targetUserId))
+      .catch(() => 0);
     await recordAuditEvent({
       organizationId: orgId,
       action: 'member.removed',

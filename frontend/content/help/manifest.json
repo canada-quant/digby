@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T05:27:59.124Z",
+  "generatedAt": "2026-11-20T06:01:34.518Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1973,6 +1973,46 @@
           "depth": 3,
           "text": "Safety",
           "id": "safety"
+        },
+        {
+          "depth": 2,
+          "text": "Team agents",
+          "id": "team-agents"
+        },
+        {
+          "depth": 3,
+          "text": "Publishing",
+          "id": "publishing"
+        },
+        {
+          "depth": 3,
+          "text": "Roles",
+          "id": "roles"
+        },
+        {
+          "depth": 3,
+          "text": "Working with a team agent",
+          "id": "working-with-a-team-agent"
+        },
+        {
+          "depth": 3,
+          "text": "Whose accounts it uses",
+          "id": "whose-accounts-it-uses"
+        },
+        {
+          "depth": 3,
+          "text": "Team learnings",
+          "id": "team-learnings"
+        },
+        {
+          "depth": 3,
+          "text": "Analytics",
+          "id": "analytics"
+        },
+        {
+          "depth": 3,
+          "text": "Exclusions",
+          "id": "exclusions"
         },
         {
           "depth": 2,

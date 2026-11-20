@@ -14,7 +14,9 @@
  * inboundThread, inboundMessage, inboundChannelLink (compound unique keys,
  * upsert, `startsWith`, and JSONB `array_contains` containment) — and, for
  * SUP-5 (proactive agents), namedAgentProactive, namedAgentFinding and
- * userMemory (plus Prisma's `{ increment: n }` number update).
+ * userMemory (plus Prisma's `{ increment: n }` number update) — and, for
+ * SUP-6 (team agents), organization, membership, namedAgentTeam,
+ * namedAgentMember, namedAgentLearning and loopMetric.
  */
 
 export type Row = Record<string, any>;
@@ -38,6 +40,13 @@ export interface FakeDb {
   namedAgentProactive: Row[];
   namedAgentFinding: Row[];
   userMemory: Row[];
+  /** SUP-6: teams (organizations), memberships, team settings, grants, learnings, spend rows. */
+  organization: Row[];
+  membership: Row[];
+  namedAgentTeam: Row[];
+  namedAgentMember: Row[];
+  namedAgentLearning: Row[];
+  loopMetric: Row[];
 }
 
 export function emptyDb(): FakeDb {
@@ -46,6 +55,7 @@ export function emptyDb(): FakeDb {
     ownerQuestion: [], crossModelMessage: [], runToolReceipt: [], activity: [], pendingChatMessage: [],
     inboundThread: [], inboundMessage: [], inboundChannelLink: [],
     namedAgentProactive: [], namedAgentFinding: [], userMemory: [],
+    organization: [], membership: [], namedAgentTeam: [], namedAgentMember: [], namedAgentLearning: [], loopMetric: [],
   };
 }
 
@@ -231,6 +241,9 @@ const UNIQUE: Partial<Record<keyof FakeDb, string[][]>> = {
   namedAgentProactive: [['agentId']],
   namedAgentFinding: [['agentId', 'key']],
   userMemory: [['userId']],
+  membership: [['userId', 'organizationId']],
+  namedAgentTeam: [['agentId']],
+  namedAgentMember: [['agentId', 'userId']],
 };
 
 function violatesUnique(db: FakeDb, model: keyof FakeDb, data: Row, self?: Row): boolean {
@@ -268,6 +281,11 @@ const DEFAULTS: Partial<Record<keyof FakeDb, () => Row>> = {
   crossModelChat: () => ({ namedAgentId: null, archivedAt: null, ghostMode: false, titlePinned: false }),
   namedAgentProactive: () => ({ enabled: false, settings: null, scheduleId: null, passStartedAt: null, lastPassAt: null, lastPassStatus: null, lastPassStats: null }),
   namedAgentFinding: () => ({ status: 'open', snoozedUntil: null, summary: '', dueAt: null, action: null, escalatedAt: null, seenCount: 1, resolvedAt: null }),
+  organization: () => ({ personal: false, suspended: false }),
+  membership: () => ({ role: 'MEMBER', isDefault: false, deactivatedAt: null }),
+  namedAgentTeam: () => ({ defaultRole: 'none', appIdentities: null, publishedAt: null, publishedById: null, firstPublishedAt: null, unpublishedAt: null, unpublishReason: null, lastOrganizationId: null }),
+  namedAgentMember: () => ({ addedById: null }),
+  namedAgentLearning: () => ({ status: 'proposed', proposedById: null, chatId: null, reviewedById: null, reviewedAt: null }),
 };
 
 export function makeFakePrisma(getDb: () => FakeDb, opts: { dbNull?: unknown } = {}) {

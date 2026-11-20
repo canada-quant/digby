@@ -401,6 +401,22 @@ class ConfirmationsController {
           return res.json({ success: false, error: String(postErr?.message ?? postErr) });
         }
       }
+      // SUP-6: a team agent's Slack post through the Digby bot that the
+      // requester's approval rules held. Confirm posts the STAGED text through
+      // the bot (never the requester's or the owner's personal Slack), after
+      // re-checking the requester's access and the agent's channel.
+      if (row.tool === 'team_agent.bot_post') {
+        if (!(await resolvePendingConfirmation(id, 'consumed'))) return res.json({ success: false, error: 'already_resolved' });
+        try {
+          const { postTeamBotMessage } = await import('./named-agents/team/team-identity');
+          const out = await postTeamBotMessage(userId, row.args);
+          await recordConfirmationResult(id, { output: out });
+          return res.json({ success: true, result: out });
+        } catch (postErr: any) {
+          await recordConfirmationResult(id, { error: String(postErr?.message ?? postErr) }, true);
+          return res.json({ success: false, error: String(postErr?.message ?? postErr) });
+        }
+      }
       // Moot auto-resolve (ticket 3ce5f6d0 case A): the requested end state
       // already holds (e.g. the schedule disabled itself) — resolve WITH a
       // receipt; an owner click on a moot card never executes a no-op.

@@ -24,6 +24,12 @@
  *     chat-agent/ghost-runtime.ts ghostTurnStamp). The stamp is what tells a
  *     chat's ghost-era turns apart once it is switched back to normal; it rides
  *     the rows, so it outlives the loop_metrics marker.
+ *   - SUP-6: a run in any chat of a TEAM agent (a member's own thread or the
+ *     owner's conversations) from the agent's first publish on is excluded
+ *     ('team_agent'): it carries the owner's responsibilities and team
+ *     learnings written by other people. firstPublishedAt never moves, so an
+ *     agent unpublished later keeps its team-era runs out. A failed lookup
+ *     excludes (fail closed); a client without the table (fixtures) has none.
  * The client is injected (a Prisma subset) so tests drive it with fixtures.
  */
 
@@ -180,7 +186,7 @@ async function hasGhostMarker(client: LoaderClient, chatId: string): Promise<boo
 
 const MESSAGE_SELECT = { id: true, role: true, content: true, parts: true, metadata: true, createdAt: true, updatedAt: true };
 const CHAT_SELECT = {
-  id: true, userId: true, ghostMode: true, isSupervisor: true, isProjectSupervisor: true, systemPrompt: true,
+  id: true, userId: true, ghostMode: true, isSupervisor: true, isProjectSupervisor: true, systemPrompt: true, namedAgentId: true,
   project: { select: { systemPrompt: true } },
   codingState: { select: { model: true } },
 };
@@ -224,6 +230,21 @@ async function isMeetingChat(client: LoaderClient, chatId: string): Promise<bool
   if (typeof client.meeting?.count !== 'function') return false;
   try {
     return (await client.meeting.count({ where: { chatId } })) > 0;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * SUP-6: is this run in a chat of a TEAM agent, at or after its first publish?
+ * Fail closed (a failed lookup excludes); a client without the table has none.
+ */
+export async function isTeamAgentRun(client: LoaderClient, chat: { namedAgentId?: string | null }, at: Date): Promise<boolean> {
+  if (!chat.namedAgentId || typeof client.namedAgentTeam?.findUnique !== 'function') return false;
+  try {
+    const team = await client.namedAgentTeam.findUnique({ where: { agentId: chat.namedAgentId }, select: { firstPublishedAt: true } });
+    const first = team?.firstPublishedAt ? new Date(team.firstPublishedAt).getTime() : null;
+    return first !== null && new Date(at).getTime() >= first;
   } catch {
     return true;
   }
@@ -276,6 +297,7 @@ async function loadCodingRun(client: LoaderClient, runId: string, cfg: TrainingD
   const chat = await client.crossModelChat.findUnique({ where: { id: run.sessionId }, select: CHAT_SELECT });
   if (!chat) return { missing: true };
   if (chat.ghostMode === true || !sec6ContentAllowed({ ghost: chat.ghostMode === true, kid: false })) return { excluded: 'ghost' };
+  if (await isTeamAgentRun(client, chat, run.finishedAt ?? run.updatedAt ?? run.createdAt)) return { excluded: 'team_agent' };
   const pre = await consent.verdict(chat.userId, []);
   if (!pre.ok) return { excluded: pre.reason };
   if (await hasGhostMarker(client, chat.id)) return { excluded: 'ghost' };
@@ -338,6 +360,7 @@ async function loadChatRun(client: LoaderClient, messageId: string, cfg: Trainin
   if (chat.codingState) return { missing: true }; // a coding session's rows belong to its agent run
   if (chat.ghostMode === true || !sec6ContentAllowed({ ghost: chat.ghostMode === true, kid: false })) return { excluded: 'ghost' };
   if (await isMeetingChat(client, chat.id)) return { excluded: 'meeting' };
+  if (await isTeamAgentRun(client, chat, row.createdAt)) return { excluded: 'team_agent' };
   const pre = await consent.verdict(chat.userId, []);
   if (!pre.ok) return { excluded: pre.reason };
   if (await hasGhostMarker(client, chat.id)) return { excluded: 'ghost' };

@@ -159,7 +159,7 @@ export function validateNamedAgentDraft(d: NamedAgentDraft, opts: { creating: bo
 }
 
 /** The request body for a draft. `model` is only ever sent by an admin. */
-export function draftToInput(d: NamedAgentDraft, opts: { isAdmin: boolean }): NamedAgentInput {
+export function draftToInput(d: NamedAgentDraft, opts: { isAdmin: boolean; omitOwnerFields?: boolean }): NamedAgentInput {
   return {
     name: d.name.trim(),
     description: d.description.trim(),
@@ -168,7 +168,8 @@ export function draftToInput(d: NamedAgentDraft, opts: { isAdmin: boolean }): Na
     instructions: d.instructions,
     toolGroups: d.toolGroups,
     approvalRules: d.rules.map((r) => ({ ...(r.id ? { id: r.id } : {}), scope: r.scope, match: r.match.trim(), decision: r.decision, note: r.note?.trim() || null })),
-    readsUserMemory: d.readsUserMemory,
+    // SUP-6: a team agent's manager never sends the owner's memory switch.
+    ...(opts.omitOwnerFields ? {} : { readsUserMemory: d.readsUserMemory }),
     ...(opts.isAdmin ? { model: d.model.trim() || null } : {}),
   };
 }

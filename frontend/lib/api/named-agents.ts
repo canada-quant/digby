@@ -27,8 +27,24 @@
  *   POST   /crossmodel/named-agents/:id/proactive/run            → { started, startedAt } (202)
  *   GET    /crossmodel/named-agents/:id/findings                 → FindingsPage (status, before, limit)
  *   PATCH  /crossmodel/named-agents/:id/findings/:findingId      → Finding ({ status, snoozeHours? })
+ *   SUP-6 team agents:
+ *   POST   /crossmodel/named-agents/:id/thread                   → { chatId } (my conversation: the owner's home, a member's own thread)
+ *   GET    /crossmodel/named-agents/:id/team                     → TeamView
+ *   POST   /crossmodel/named-agents/:id/publish                  → TeamView ({ organizationId })
+ *   POST   /crossmodel/named-agents/:id/unpublish                → { unpublished }
+ *   PATCH  /crossmodel/named-agents/:id/team                     → TeamView ({ defaultRole?, identities?, acknowledgeOwnerAccounts? })
+ *   POST   /crossmodel/named-agents/:id/team/members             → TeamView ({ identifier, role, acknowledgeManager? })
+ *   PATCH  /crossmodel/named-agents/:id/team/members/:userId     → TeamView ({ role, acknowledgeManager? })
+ *   DELETE /crossmodel/named-agents/:id/team/members/:userId     → TeamView
+ *   GET    /crossmodel/named-agents/:id/learnings                → LearningsView (status, limit)
+ *   POST   /crossmodel/named-agents/:id/learnings                → TeamLearning ({ key, value })
+ *   PATCH  /crossmodel/named-agents/:id/learnings/:learningId    → TeamLearning ({ action, key?, value? })
+ *   DELETE /crossmodel/named-agents/:id/learnings/:learningId    → { deleted: true }
+ *   GET    /crossmodel/named-agents/:id/analytics?days=7|30      → AgentAnalytics
  *
- * Every route is owner-only server-side. The `model` field is present only in
+ * Every route is owner-only server-side unless the agent is a SUP-6 team
+ * agent: then its managers and collaborators reach it per their role (the
+ * `team.capabilities` on an agent say what the viewer may do). The `model` field is present only in
  * an admin's responses (model choice is admin-only) — never send it as a
  * non-admin.
  */
@@ -84,6 +100,116 @@ export interface NamedAgentSummary {
   updatedAt: string;
   /** Admins only. */
   model?: string | null;
+  /** SUP-6: present on a published agent, and for every viewer who is not its owner. */
+  team?: NamedAgentTeamInfo;
+}
+
+// ── SUP-6: team agents ──
+
+export type TeamRole = 'owner' | 'manager' | 'collaborator';
+export type TeamCapability = 'view' | 'handoff' | 'edit' | 'lifecycle' | 'schedules' | 'members' | 'identity' | 'learnings:review' | 'analytics:team' | 'unpublish';
+
+export interface NamedAgentTeamInfo {
+  /** null = an admin of the team with no role on the agent (see + unpublish only). */
+  role: TeamRole | null;
+  orgAdmin: boolean;
+  published: boolean;
+  organization: { id: string; name: string } | null;
+  ownerName: string | null;
+  capabilities: TeamCapability[];
+}
+
+export type IdentityMode = 'user' | 'owner' | 'bot';
+export type IdentityUnavailableReason = 'personal_app' | 'instance_bot' | 'own_servers' | 'no_bot' | 'bot_not_configured' | 'not_in_tools';
+
+export interface IdentityAppView {
+  app: string;
+  label: string;
+  mode: IdentityMode;
+  inTools: boolean;
+  modes: Array<{ mode: IdentityMode; available: boolean; reason?: IdentityUnavailableReason }>;
+}
+
+export interface TeamMember {
+  userId: string;
+  name: string;
+  email: string;
+  role: 'manager' | 'collaborator';
+  addedAt: string;
+}
+
+export interface TeamView {
+  agentId: string;
+  viewerRole: TeamRole;
+  published: boolean;
+  organization: { id: string; name: string } | null;
+  publishTargets: Array<{ id: string; name: string }>;
+  publishBlocked: 'ghost_home' | null;
+  defaultRole: 'none' | 'collaborator';
+  members: TeamMember[];
+  identities: IdentityAppView[];
+  canGrantManager: boolean;
+  canUseOwnerAccounts: boolean;
+  learningsWaiting: number;
+  limits: { membersMax: number };
+}
+
+export type LearningStatus = 'proposed' | 'approved' | 'rejected' | 'superseded';
+
+export interface TeamLearning {
+  id: string;
+  key: string;
+  value: string;
+  status: LearningStatus;
+  proposedBy: { id: string; name: string } | null;
+  reviewedBy: { id: string; name: string } | null;
+  reviewedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  mine: boolean;
+}
+
+export interface LearningsView {
+  learnings: TeamLearning[];
+  reviewer: boolean;
+  counts: { proposed: number; approved: number };
+  limits: { approvedMax: number; proposedMax: number; keyMax: number; valueMax: number };
+}
+
+export interface AnalyticsMemberRow {
+  userId: string;
+  name: string;
+  role: TeamRole | 'former';
+  runs: number;
+  tokensIn: number;
+  tokensOut: number;
+  costUsd: number;
+  handoffs: number;
+  approvalsAsked: number;
+  approvalsApproved: number;
+  learningsProposed: number;
+  learningsApproved: number;
+}
+
+export interface AgentAnalytics {
+  agentId: string;
+  days: number;
+  since: string;
+  scope: 'team' | 'self';
+  totals: {
+    runs: number; activeMembers: number; tokensIn: number; tokensOut: number; costUsd: number; costKnown: boolean; handoffs: number;
+    approvalsAsked: number; approvalsApproved: number; ownerAccountApprovals?: { asked: number; approved: number }; findingsHandled?: number;
+    learningsProposed: number; learningsApproved: number;
+  };
+  members: AnalyticsMemberRow[];
+}
+
+export interface TeamAgentNotice {
+  agentId: string;
+  agentName: string;
+  reason: 'owner_left';
+  organizationId: string | null;
+  at: string;
 }
 
 export interface NamedAgent extends NamedAgentSummary {
@@ -328,7 +454,7 @@ const enc = encodeURIComponent;
 const base = '/crossmodel/named-agents';
 
 export const namedAgentsApi = {
-  list: async (): Promise<{ agents: NamedAgentSummary[]; limit: number }> => (await apiClient.get(base)).data.data,
+  list: async (): Promise<{ agents: NamedAgentSummary[]; limit: number; teamAgents?: NamedAgentSummary[]; teamNotices?: TeamAgentNotice[] }> => (await apiClient.get(base)).data.data,
 
   meta: async (): Promise<NamedAgentMeta> => (await apiClient.get(`${base}/meta`)).data.data,
 
@@ -405,7 +531,55 @@ export const namedAgentsApi = {
 
   updateFinding: async (id: string, findingId: string, body: { status: FindingStatus; snoozeHours?: number }): Promise<Finding> =>
     (await apiClient.patch(`${base}/${enc(id)}/findings/${enc(findingId)}`, body)).data.data,
+
+  // SUP-6: team agents
+  openThread: async (id: string): Promise<{ chatId: string }> => (await apiClient.post(`${base}/${enc(id)}/thread`)).data.data,
+
+  team: async (id: string): Promise<TeamView> => (await apiClient.get(`${base}/${enc(id)}/team`)).data.data,
+
+  publish: async (id: string, organizationId: string): Promise<TeamView> => (await apiClient.post(`${base}/${enc(id)}/publish`, { organizationId })).data.data,
+
+  unpublish: async (id: string): Promise<{ unpublished: boolean }> => (await apiClient.post(`${base}/${enc(id)}/unpublish`)).data.data,
+
+  updateTeam: async (id: string, patch: { defaultRole?: 'none' | 'collaborator'; identities?: Record<string, IdentityMode>; acknowledgeOwnerAccounts?: boolean }): Promise<TeamView> =>
+    (await apiClient.patch(`${base}/${enc(id)}/team`, patch)).data.data,
+
+  addMember: async (id: string, input: { identifier: string; role: 'manager' | 'collaborator'; acknowledgeManager?: boolean }): Promise<TeamView> =>
+    (await apiClient.post(`${base}/${enc(id)}/team/members`, input)).data.data,
+
+  updateMember: async (id: string, userId: string, input: { role: 'manager' | 'collaborator'; acknowledgeManager?: boolean }): Promise<TeamView> =>
+    (await apiClient.patch(`${base}/${enc(id)}/team/members/${enc(userId)}`, input)).data.data,
+
+  removeMember: async (id: string, userId: string): Promise<TeamView> => (await apiClient.delete(`${base}/${enc(id)}/team/members/${enc(userId)}`)).data.data,
+
+  learnings: async (id: string, params: { status?: LearningStatus | 'all'; limit?: number } = {}): Promise<LearningsView> => {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set('status', params.status);
+    if (params.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs}` : '';
+    return (await apiClient.get(`${base}/${enc(id)}/learnings${suffix}`)).data.data;
+  },
+
+  addLearning: async (id: string, input: { key: string; value: string }): Promise<TeamLearning> => (await apiClient.post(`${base}/${enc(id)}/learnings`, input)).data.data,
+
+  reviewLearning: async (id: string, learningId: string, input: { action: 'approve' | 'reject'; key?: string; value?: string }): Promise<TeamLearning> =>
+    (await apiClient.patch(`${base}/${enc(id)}/learnings/${enc(learningId)}`, input)).data.data,
+
+  removeLearning: async (id: string, learningId: string): Promise<void> => { await apiClient.delete(`${base}/${enc(id)}/learnings/${enc(learningId)}`); },
+
+  analytics: async (id: string, days: 7 | 30): Promise<AgentAnalytics> => (await apiClient.get(`${base}/${enc(id)}/analytics?days=${days}`)).data.data,
 };
+
+/** SUP-6: what the viewer may do with an agent — everything when they own it (no team block, or role owner). */
+export function agentCan(agent: Pick<NamedAgentSummary, 'team'>, cap: TeamCapability): boolean {
+  if (!agent.team || agent.team.role === 'owner') return true;
+  return agent.team.capabilities.includes(cap);
+}
+
+/** SUP-6: does the viewer own this agent? */
+export function ownsAgent(agent: Pick<NamedAgentSummary, 'team'>): boolean {
+  return !agent.team || agent.team.role === 'owner';
+}
 
 /**
  * The server's own sentence for a refused request (its `error`, or the first

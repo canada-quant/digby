@@ -1860,7 +1860,11 @@ model NamedAgent {
   /// ownerExternalId, createdAt, updatedAt} (channel-agents/channel-binding.ts).
   /// One live agent per (provider, workspace, channel) in watch mode.
   channelBindings Json?
-  /// SUP-6 (future): the team (organization) that owns the agent. Soft ref. Inert today.
+  /// SUP-6: the team (a NON-personal organization) the owner published the
+  /// agent to. NULL = private to its owner (the SUP-2 behaviour). Soft ref:
+  /// access is re-evaluated at every read against CURRENT memberships
+  /// (named-agents/team/team-access.ts), so a removed member, a role change
+  /// or the owner leaving the org cuts access at once.
   organizationId  String?
   /// Delete = archive: the row, its conversation and memories are kept.
   archivedAt      DateTime?
@@ -1877,9 +1881,92 @@ model NamedAgent {
   /// SUP-5: the proactive capability (one row, opt-in) and what it found.
   proactive NamedAgentProactive?
   findings  NamedAgentFinding[]
+  /// SUP-6: team publishing settings, the people granted a role, and the
+  /// reviewed team learnings (own tables, linked by agent id).
+  team      NamedAgentTeam?
+  members   NamedAgentMember[]
+  learnings NamedAgentLearning[]
 
   @@index([ownerId, archivedAt])
+  @@index([organizationId, archivedAt])
   @@map("named_agents")
+}
+
+/// SUP-6 — a named agent's TEAM settings: one row per agent that was ever
+/// published. The publish target itself is named_agents.organizationId; this
+/// row holds the org-wide default role, the per-app identity choices
+/// (`appIdentities`: { "<connector group>": "user" | "owner" | "bot" }), who
+/// published it and when (`firstPublishedAt` never moves: the ENG-17 export
+/// excludes every run of the agent's chats from then on), and why it was last
+/// unpublished (`owner_left` feeds the managers' notice).
+model NamedAgentTeam {
+  agentId            String    @id
+  ownerId            String
+  /// none | collaborator — what every member of the org gets without a grant.
+  defaultRole        String    @default("none")
+  appIdentities      Json?
+  publishedAt        DateTime?
+  publishedById      String?
+  firstPublishedAt   DateTime?
+  unpublishedAt      DateTime?
+  /// owner | org_admin | owner_left | archived
+  unpublishReason    String?
+  lastOrganizationId String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  agent NamedAgent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([lastOrganizationId, unpublishedAt])
+  @@map("named_agent_teams")
+}
+
+/// SUP-6 — one person granted a role on a team agent (manager | collaborator).
+/// The owner is never a row (named_agents.ownerId is). A grant only counts
+/// while the person is an ACTIVE member of the agent's organization —
+/// evaluated at read time, never cached. userId / addedById are soft refs.
+model NamedAgentMember {
+  id        String   @id @default(uuid())
+  agentId   String
+  userId    String
+  /// manager | collaborator
+  role      String
+  addedById String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  agent NamedAgent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@unique([agentId, userId])
+  @@index([userId])
+  @@map("named_agent_members")
+}
+
+/// SUP-6 — a reviewed TEAM LEARNING. A member's run that calls remember_fact
+/// in a team agent PROPOSES one (status proposed, never in any prompt); a
+/// manager or the owner approves it (optionally edited), rejects it, or adds
+/// one directly. Only `approved` learnings ride every member's runs, framed as
+/// agent memory (background facts), never as instructions. proposedById /
+/// reviewedById record who proposed and who approved; chatId is the proposing
+/// run's chat (soft refs).
+model NamedAgentLearning {
+  id           String    @id @default(uuid())
+  agentId      String
+  key          String
+  value        String
+  /// proposed | approved | rejected | superseded
+  status       String    @default("proposed")
+  proposedById String?
+  chatId       String?
+  reviewedById String?
+  reviewedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  agent NamedAgent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([agentId, status, createdAt])
+  @@map("named_agent_learnings")
 }
 
 /// SUP-2 — one fact a named agent remembers (its OWN memory scope). Written by

@@ -133,6 +133,7 @@ import { resolveGhostEndpointForRun, type ResolvedGhostEndpoint } from '../model
 // CHAT-14: live shared conversations — who started the run, its tool policy, the room hints.
 import { resolveSharedTurnForRun, type SharedTurn } from '../shared-chats/shared-turn';
 import type { SharedToolPolicy } from '../shared-chats/shared-tools';
+import type { TeamIdentityPolicy } from '../named-agents/team/team-identity';
 import { chatFileToolsFor } from '../shared-chats/chat-file-tools';
 import { notifyChatRoomActivity } from '../shared-chats/chat-room';
 import { frontLoadRunOutcome } from '../platform/run-outcome-line';
@@ -2804,7 +2805,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // SUP-3: a named agent may hand work to another of the SAME owner's agents
   // (hand_off_to_agent — depth / ping-pong / per-run limits inside; from a
   // channel thread the work stays in that channel). Fail-open: no tool.
-  const agentHandoffTool = runNamedAgent && chatId && userId
+  // SUP-6: never on a member's own thread with a team agent (the owner's fleet is not theirs to hand work to).
+  const agentHandoffTool = runNamedAgent && !runNamedAgent.team?.member && chatId && userId
     ? await import('../named-agents/named-agent-handoff')
       .then((m) => m.makeHandOffTool({ ownerId: userId, fromAgent: { id: runNamedAgent.id, name: runNamedAgent.name }, chatId, runMessage: message, channel: runNamedAgent.channel ?? null }))
       .catch(() => null)
@@ -2827,11 +2829,13 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // error) still never runs with the owner's full tool set — channel-safe only.
   const channelFrameFence = !runAssistant && (await import('../channel-agents/channel-frame').then((m) => m.isTeammateFramedMessage(message)).catch(() => false));
   // CHAT-14: a participant's turn also carries the shared-safe policy (every loop of the turn inherits it).
-  const assistantToolInput: { assistantToolGroups?: string[]; noWebTools?: true; sharedToolPolicy?: SharedToolPolicy } = {
+  // SUP-6: a member's run of a team agent carries the per-app identity policy (team-identity.ts — enforced at the tool list and at execution).
+  const assistantToolInput: { assistantToolGroups?: string[]; noWebTools?: true; sharedToolPolicy?: SharedToolPolicy; teamIdentity?: TeamIdentityPolicy } = {
     ...(runAssistant?.toolGroups
       ? { assistantToolGroups: [...runAssistant.toolGroups], ...(runAssistant.toolGroups.includes('web') ? {} : { noWebTools: true as const }) }
       : channelFrameFence ? { assistantToolGroups: ['web', 'channel_safe'] } : {}),
     ...(sharedParticipantTurn && sharedTurn?.toolPolicy ? { sharedToolPolicy: sharedTurn.toolPolicy } : {}),
+    ...(runNamedAgent?.team?.member && runNamedAgent.team.identity ? { teamIdentity: runNamedAgent.team.identity } : {}),
   };
   // Supervisor-class lanes: the FLEET supervisor (isSupervisor) AND a project's
   // dedicated supervisor (isProjectSupervisor, 2026-09-13) share the raised
@@ -4963,6 +4967,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // CHAT-14: a participant's turn bills to the PARTICIPANT (meta.billUserId —
   // the spend cap, the admin cost table and the org token meters read it).
   if (sharedParticipantTurn && sharedTurn?.authorId) turnSpendStamp = { ...chatMetricStamp, billUserId: sharedTurn.authorId };
+  // SUP-6: a member's run of a team agent is THEIR run (their own thread) — it bills to them, stated explicitly.
+  else if (runNamedAgent?.team?.member && userId) turnSpendStamp = { ...chatMetricStamp, billUserId: userId };
   // N9 (2026-09-25): machine-wake reasoning-effort score (decision-gate purpose
   // `wake_effort`, platform/wake-effort.ts; SHADOW by default). The gate runs
   // CONCURRENTLY with the orchestrator call — never awaited before it, so no
