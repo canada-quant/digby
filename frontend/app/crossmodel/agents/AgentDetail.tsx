@@ -2,8 +2,9 @@
 
 /**
  * One agent (SUP-2): who it is and its status, the controls (hand off, pause /
- * resume, stop, edit, delete, open its conversation) and four tabs — its
- * activity, its schedules, its memory and its settings. Pause, Stop and Delete
+ * resume, stop, edit, delete, open its conversation) and five tabs — its
+ * activity, its schedules, its memory, its Slack / Teams channels (SUP-3)
+ * and its settings. Pause, Stop and Delete
  * each confirm first and say exactly what happens.
  */
 
@@ -12,7 +13,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import {
-  Activity, Brain, CalendarClock, CircleStop, Loader2, MessageSquareText, Pause, Pencil, Play, Send, Settings2, ShieldCheck, Trash2,
+  Activity, Brain, CalendarClock, CircleStop, Hash, Loader2, MessageSquareText, Pause, Pencil, Play, Send, Settings2, ShieldCheck, Trash2,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -30,12 +31,13 @@ import { namedAgentErrorMessage, namedAgentsApi, type NamedAgent, type NamedAgen
 import { chatHref, relativeFrom } from '@/lib/named-agents';
 import { ActivityFeed } from './ActivityFeed';
 import { AgentAvatar, BTN_DANGER, BTN_GHOST, BTN_PRIMARY, StatusPill } from './AgentBits';
+import { AgentChannels } from './AgentChannels';
 import { AgentForm } from './AgentForm';
 import { AgentMemory } from './AgentMemory';
 import { AgentSchedules } from './AgentSchedules';
 import { HandoffDialog } from './HandoffDialog';
 
-export type AgentDetailTab = 'activity' | 'schedules' | 'memory' | 'settings';
+export type AgentDetailTab = 'activity' | 'schedules' | 'memory' | 'channels' | 'settings';
 
 type Confirm = null | 'pause' | 'stop' | 'delete';
 
@@ -64,6 +66,7 @@ const TABS: ScrollableTab<AgentDetailTab>[] = [
   { id: 'activity', label: 'Activity', icon: Activity },
   { id: 'schedules', label: 'Schedules', icon: CalendarClock },
   { id: 'memory', label: 'Memory', icon: Brain },
+  { id: 'channels', label: 'Channels', icon: Hash },
   { id: 'settings', label: 'Settings', icon: Settings2 },
 ];
 
@@ -275,6 +278,7 @@ export function AgentDetail({ agentId }: { agentId: string }) {
         {tab === 'activity' && <ActivityFeed key={feedKey} agentId={agent.id} emptyBody={`When ${agent.name} starts work — a task you hand it or a scheduled run — it shows up here.`} />}
         {tab === 'schedules' && <AgentSchedules agent={agent} onChange={(schedules) => setAgent((a) => (a ? { ...a, schedules, scheduleCount: schedules.filter((s) => s.enabled).length } : a))} />}
         {tab === 'memory' && <AgentMemory agent={agent} />}
+        {tab === 'channels' && <AgentChannels agent={agent} />}
         {tab === 'settings' && <SettingsSummary agent={agent} meta={meta} />}
       </div>
 

@@ -513,8 +513,8 @@ function toOpenApiPath(p: string): { path: string; params: string[] } {
 
 // ── Security / notes inference ───────────────────────────────────────────────
 
-/** AGT-2 inbound channel webhooks (signature-verified in the controller). */
-const INBOUND_PROVIDER_WEBHOOK_RE = /\/inbound\/(?:slack\/events|discord\/interactions|whatsapp\/webhook|email)$/;
+/** AGT-2 inbound channel webhooks (signature-verified in the controller); SUP-3 adds Slack interactivity and Teams activities. */
+const INBOUND_PROVIDER_WEBHOOK_RE = /\/inbound\/(?:slack\/events|slack\/interactivity|discord\/interactions|whatsapp\/webhook|email|teams\/messages)$/;
 
 function inferSecurity(
   middleware: string[],
@@ -533,7 +533,7 @@ function inferSecurity(
   } else if (INBOUND_PROVIDER_WEBHOOK_RE.test(fullPath)) {
     // AGT-2: the inbound channel webhooks are public by SESSION and verified by
     // the provider's SIGNATURE inside the controller (no middleware to observe).
-    notes.push('Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window); one uniform 401 on any failure; 503 while the channel is unconfigured.');
+    notes.push('Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window; SUP-3 Teams: the Bot Framework bearer JWT checked against the Bot Framework OpenID keys); one uniform 401 on any failure; 503 while the channel is unconfigured.');
     security = [{ providerSignature: [] }];
   } else if (has('authenticatePlatform')) {
     notes.push('Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).');
@@ -866,7 +866,7 @@ export function buildOpenApiSpec(version: string, backendRoot: string): Record<s
           type: 'apiKey',
           in: 'header',
           name: 'X-Provider-Signature',
-          description: 'Inbound channel webhooks (AGT-2): the calling provider signs the raw body — Slack `X-Slack-Signature` + `X-Slack-Request-Timestamp`, Discord `X-Signature-Ed25519` + `X-Signature-Timestamp`, Meta `X-Hub-Signature-256`, the inbound-email relay `X-Digby-Signature` + `X-Digby-Timestamp`.',
+          description: 'Inbound channel webhooks (AGT-2): the calling provider signs the raw body — Slack `X-Slack-Signature` + `X-Slack-Request-Timestamp`, Discord `X-Signature-Ed25519` + `X-Signature-Timestamp`, Meta `X-Hub-Signature-256`, the inbound-email relay `X-Digby-Signature` + `X-Digby-Timestamp`. SUP-3 Teams activities carry `Authorization: Bearer <Bot Framework JWT>` instead.',
         },
       },
     },

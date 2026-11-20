@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
-  AlertTriangle, CheckCircle2, CircleHelp, CircleStop, Inbox, Loader2, MessageSquareText, Play, RefreshCw,
+  AlertTriangle, ArrowRightLeft, CheckCircle2, CircleHelp, CircleStop, Hash, Inbox, Loader2, MessageSquareText, Play, RefreshCw,
   Send, Settings2, ShieldQuestion, Sparkles, Wrench,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -31,6 +31,9 @@ const KIND_ICON: Record<ActivityItem['kind'], React.ElementType> = {
   approval: ShieldQuestion,
   question: CircleHelp,
   lifecycle: Settings2,
+  // SUP-3: in a Slack / Teams channel; handed to another agent.
+  channel: Hash,
+  coordination: ArrowRightLeft,
 };
 
 const STATUS_BADGE: Partial<Record<NonNullable<ActivityItem['status']>, { label: string; className: string }>> = {
@@ -48,7 +51,8 @@ function ActivityRow({ item, showAgent }: { item: ActivityItem; showAgent: boole
   const Icon = item.status === 'error' || item.status === 'failed' ? AlertTriangle : item.kind === 'output' && item.status === 'ok' ? CheckCircle2 : KIND_ICON[item.kind] ?? MessageSquareText;
   const badge = item.status ? STATUS_BADGE[item.status] : undefined;
   const needsYou = activityNeedsYou(item);
-  const waitingApproval = (item.kind === 'approval' || item.kind === 'question') && item.status === 'waiting';
+  // SUP-3: a channel reply held for review waits in the inbox too.
+  const waitingApproval = (item.kind === 'approval' || item.kind === 'question' || item.kind === 'channel') && item.status === 'waiting';
   return (
     <li data-activity-row={item.kind} data-activity-id={item.id} className={cn('flex gap-3 rounded-lg px-2 py-2.5', needsYou && 'bg-warn/5')}>
       <span

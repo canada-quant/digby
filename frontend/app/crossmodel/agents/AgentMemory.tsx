@@ -3,12 +3,14 @@
 /**
  * What an agent remembers (SUP-2) — its OWN memory, kept apart from yours.
  * The agent writes it as it works; you can add a fact, delete one, or share
- * one into your own memory (then your other chats know it too).
+ * one into your own memory (then your other chats know it too). SUP-3: mark a
+ * fact "Shareable in channels" — the only memory a Slack / Teams channel run
+ * of the agent sees.
  */
 
 import { useCallback, useEffect, useId, useState } from 'react';
 import { toast } from 'sonner';
-import { Brain, Loader2, Plus, Share2, Trash2 } from 'lucide-react';
+import { Brain, Hash, Loader2, Plus, Share2, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { LoadErrorState } from '@/components/ui/load-error-state';
 import { namedAgentErrorMessage, namedAgentsApi, type NamedAgent, type NamedAgentMemory } from '@/lib/api/named-agents';
@@ -74,6 +76,19 @@ export function AgentMemory({ agent, onCount }: { agent: NamedAgent; onCount?: (
     }
   };
 
+  const setChannelShareable = async (m: NamedAgentMemory, shareable: boolean) => {
+    setBusyId(m.id);
+    try {
+      const r = await namedAgentsApi.setMemoryChannelShareable(agent.id, m.id, shareable);
+      setItems(r.memories);
+      toast.message(shareable ? `"${m.key}" can now be used in ${agent.name}'s channels.` : `"${m.key}" stays out of ${agent.name}'s channels.`);
+    } catch (err) {
+      toast.error(namedAgentErrorMessage(err, 'Could not change that.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const share = async (m: NamedAgentMemory) => {
     setBusyId(m.id);
     try {
@@ -94,6 +109,7 @@ export function AgentMemory({ agent, onCount }: { agent: NamedAgent; onCount?: (
         <span>
           {agent.name} keeps its own memory, apart from yours.{' '}
           {agent.readsUserMemory ? 'It can also use your memory (you turned that on).' : 'It does not see your memory; turn that on in its settings if you want it to.'}
+          {' '}In Slack and Teams channels it uses only the facts you mark shareable in channels (#).
         </span>
       </p>
       {error && !items ? (
@@ -117,9 +133,21 @@ export function AgentMemory({ agent, onCount }: { agent: NamedAgent; onCount?: (
                 <div className="min-w-0 flex-1">
                   <p className="text-[12.5px] text-ink"><span className="font-medium">{m.key}</span>: <span className="break-words">{m.value}</span></p>
                   <p className="mt-0.5 text-[11px] text-ink-3">
-                    {m.source === 'user' ? 'Added by you' : 'Saved by the agent'} · {relativeFrom(m.updatedAt)}{m.sharedAt ? ' · shared with your memory' : ''}
+                    {m.source === 'user' ? 'Added by you' : 'Saved by the agent'} · {relativeFrom(m.updatedAt)}{m.sharedAt ? ' · shared with your memory' : ''}{m.channelShareable ? ' · shareable in channels' : ''}
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => void setChannelShareable(m, !m.channelShareable)}
+                  disabled={busyId === m.id}
+                  className={cn(ICON_BTN, m.channelShareable && 'text-brand-text')}
+                  aria-pressed={!!m.channelShareable}
+                  aria-label={`${m.channelShareable ? 'Stop sharing' : 'Share'} "${m.key}" in channels`}
+                  title={m.channelShareable ? 'Shareable in channels — click to keep it out' : 'Keep out of channels — click to make it shareable in Slack / Teams'}
+                  data-channel-shareable={m.channelShareable ? 'on' : 'off'}
+                >
+                  <Hash className="size-3.5" aria-hidden="true" />
+                </button>
                 <button type="button" onClick={() => void share(m)} disabled={busyId === m.id || !!m.sharedAt} className={ICON_BTN} aria-label={`Share "${m.key}" with my memory`} title={m.sharedAt ? 'Already in your memory' : 'Copy into my memory'}>
                   <Share2 className="size-3.5" aria-hidden="true" />
                 </button>

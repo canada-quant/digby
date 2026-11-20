@@ -498,6 +498,10 @@ services:
       - WHATSAPP_VERIFY_TOKEN=${WHATSAPP_VERIFY_TOKEN:-}
       - INBOUND_EMAIL_SECRET=${INBOUND_EMAIL_SECRET:-}
       - INBOUND_EMAIL_ALLOWED_SENDERS=${INBOUND_EMAIL_ALLOWED_SENDERS:-}
+      # Agents in Teams (SUP-3, docs/TEAMS_BOT.md) — off until the app id + secret are set.
+      - TEAMS_BOT_APP_ID=${TEAMS_BOT_APP_ID:-}
+      - TEAMS_BOT_APP_SECRET=${TEAMS_BOT_APP_SECRET:-}
+      - TEAMS_BOT_TENANT_ID=${TEAMS_BOT_TENANT_ID:-}
       # Email as Digby (ticket 54f237bf) — send_email_as_digby SMTP (all optional; unset = not configured)
       - DIGBY_SMTP_HOST=${DIGBY_SMTP_HOST:-smtp.gmail.com}
       - DIGBY_SMTP_PORT=${DIGBY_SMTP_PORT:-587}
@@ -851,6 +855,10 @@ services:
       - WHATSAPP_VERIFY_TOKEN=${WHATSAPP_VERIFY_TOKEN:-}
       - INBOUND_EMAIL_SECRET=${INBOUND_EMAIL_SECRET:-}
       - INBOUND_EMAIL_ALLOWED_SENDERS=${INBOUND_EMAIL_ALLOWED_SENDERS:-}
+      # Agents in Teams (SUP-3, docs/TEAMS_BOT.md) — off until the app id + secret are set.
+      - TEAMS_BOT_APP_ID=${TEAMS_BOT_APP_ID:-}
+      - TEAMS_BOT_APP_SECRET=${TEAMS_BOT_APP_SECRET:-}
+      - TEAMS_BOT_TENANT_ID=${TEAMS_BOT_TENANT_ID:-}
       # Email as Digby (ticket 54f237bf) — send_email_as_digby SMTP (all optional; unset = not configured)
       - DIGBY_SMTP_HOST=${DIGBY_SMTP_HOST:-smtp.gmail.com}
       - DIGBY_SMTP_PORT=${DIGBY_SMTP_PORT:-587}

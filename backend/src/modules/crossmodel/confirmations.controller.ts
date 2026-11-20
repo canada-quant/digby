@@ -386,6 +386,21 @@ class ConfirmationsController {
         const r = await resolveSavedLoginConfirmation({ id, userId, decision: 'once' });
         return res.json(r.ok ? { success: true, result: 'Allowed once — Digby is signing in.' } : { success: false, error: 'already_resolved' });
       }
+      // SUP-3: an agent's Slack / Teams reply that the approval rules held.
+      // Confirm posts the STAGED text in the staged thread through the bot
+      // (never the owner's personal Slack / Teams connection).
+      if (row.tool === 'channel_agent.post_reply') {
+        if (!(await resolvePendingConfirmation(id, 'consumed'))) return res.json({ success: false, error: 'already_resolved' });
+        try {
+          const { postHeldChannelReply } = await import('./channel-agents/channel-reply');
+          const out = await postHeldChannelReply(userId, row.args);
+          await recordConfirmationResult(id, { output: out });
+          return res.json({ success: true, result: out });
+        } catch (postErr: any) {
+          await recordConfirmationResult(id, { error: String(postErr?.message ?? postErr) }, true);
+          return res.json({ success: false, error: String(postErr?.message ?? postErr) });
+        }
+      }
       // Moot auto-resolve (ticket 3ce5f6d0 case A): the requested end state
       // already holds (e.g. the schedule disabled itself) — resolve WITH a
       // receipt; an owner click on a moot card never executes a no-op.

@@ -34,6 +34,7 @@
 
 import prisma from '../../../config/database';
 import { NAMED_AGENT_LIMITS, type NamedAgentColor } from './named-agent-limits';
+import { framedBody } from '../channel-agents/channel-frame';
 
 export type ActivityKind =
   | 'handoff'
@@ -43,7 +44,11 @@ export type ActivityKind =
   | 'action'
   | 'approval'
   | 'question'
-  | 'lifecycle';
+  | 'lifecycle'
+  /** SUP-3: in a Slack / Teams channel — answered, offered, offer accepted / declined, held for review. */
+  | 'channel'
+  /** SUP-3: handed work to another of the owner's agents. */
+  | 'coordination';
 
 export type ActivityStatus = 'ok' | 'error' | 'waiting' | 'approved' | 'declined' | 'expired' | 'failed' | 'answered' | 'dismissed';
 
@@ -198,7 +203,52 @@ const LIFECYCLE_TITLE: Record<string, string> = {
   'agent.handoff': 'Task handed off',
   'agent.schedule_added': 'Schedule added',
   'agent.memory_shared': 'Memory shared with you',
+  // SUP-3 — channels (bindings are settings; what happened in a channel is kind 'channel')
+  'agent.channel_bound': 'Added to a channel',
+  'agent.channel_unbound': 'Removed from a channel',
+  'agent.channel_binding_changed': 'Channel settings changed',
+  'agent.memory_channel_shareable': 'Channel memory sharing changed',
 };
+
+/** SUP-3: what happened in a channel (activities rows, ids and labels only — never message text). */
+const CHANNEL_TITLE: Record<string, (meta: Record<string, any>) => string> = {
+  'agent.channel_replied': (m) => {
+    const where = typeof m.place === 'string' && m.place ? ` in ${m.place}` : '';
+    if (m.approved) return `Posted after your approval${where}`;
+    switch (m.kind) {
+      case 'mention': return `Answered a mention${where}`;
+      case 'follow': return `Followed up in a thread${where}`;
+      case 'watch': return `Spoke up${where}`;
+      case 'offer': return `Replied on accepted work${where}`;
+      case 'handoff': return `Answered handed-over work${where}`;
+      default: return `Answered${where}`;
+    }
+  },
+  'agent.channel_reply_held': () => 'Channel reply held for your review',
+  'agent.offer_posted': (m) => `Offered to take work${typeof m.place === 'string' && m.place ? ` in ${m.place}` : ''}`,
+  'agent.offer_held': () => 'Offer held by your rules (not posted)',
+  'agent.offer_accepted': (m) => `Offer accepted${m.byOwner ? ' by you' : ''}${typeof m.place === 'string' && m.place ? ` in ${m.place}` : ''}`,
+  'agent.offer_declined': (m) => `Offer declined${typeof m.place === 'string' && m.place ? ` in ${m.place}` : ''}`,
+};
+
+/** SUP-3: the run-start row of a framed channel / hand-off message (title + the sender's words). Pure. */
+export function framedRunStart(content: string): { title: string; detail: string } | null {
+  const c = String(content ?? '');
+  const body = framedBody(c);
+  if (body === null) return null;
+  let title: string | null = null;
+  if (c.startsWith('[INBOUND ref=') && / thread — the answer to this turn is posted in that thread\]/.test(c.split('\n', 1)[0])) {
+    title = /\nYou were mentioned in /.test(c) || /^You were mentioned in /m.test(c) ? 'Mentioned in a channel'
+      : /A new reply in a thread you joined/.test(c) ? 'Follow-up in a channel thread'
+        : /a channel you watch\./.test(c) ? 'Spotted in a watched channel'
+          : /Your offer to take this on in /.test(c) ? 'Accepted offer — work started'
+            : /handed you this, from a thread in /.test(c) ? 'Handed over by another agent'
+              : 'Message in a channel';
+  } else if (/BEGIN TASK HANDED OVER BY ANOTHER AGENT/.test(c)) {
+    title = 'Handed over by another agent';
+  }
+  return title ? { title, detail: previewText(body) } : null;
+}
 
 // ── The feed ─────────────────────────────────────────────────────────────────
 
@@ -278,6 +328,7 @@ export async function buildActivityPage(
     if (m.role === 'user') {
       const origin = (['user', 'schedule', 'hook', 'agent', 'webhook'].includes(meta.origin) ? meta.origin : 'user') as ActivityItem['origin'];
       const text = typeof meta.machineMessage === 'string' && meta.machineMessage ? meta.machineMessage : m.content;
+      const framed = origin === 'webhook' || origin === 'agent' ? framedRunStart(String(m.content ?? '')) : null;
       const next = nextInChat.get(m.id);
       const unanswered = next
         ? next.role === 'user'
@@ -285,8 +336,8 @@ export async function buildActivityPage(
       items.push({
         ...base,
         kind: origin === 'user' ? 'handoff' : 'run_started',
-        title: ORIGIN_TITLE[origin ?? 'user'],
-        detail: previewText(text),
+        title: framed?.title ?? ORIGIN_TITLE[origin ?? 'user'],
+        detail: framed ? framed.detail : previewText(text),
         origin,
         ...(unanswered ? { status: 'error' as const } : {}),
       });
@@ -347,6 +398,27 @@ export async function buildActivityPage(
     if (!agent) continue;
     // A hand-off already shows as its message row; its audit row is not repeated.
     if (a.action === 'agent.handoff') continue;
+    if (CHANNEL_TITLE[a.action]) {
+      items.push({
+        id: `act:${a.id}`, kind: 'channel', at: new Date(a.createdAt).toISOString(), agent,
+        chatId: typeof meta.chatId === 'string' ? meta.chatId : null,
+        title: CHANNEL_TITLE[a.action](meta),
+        ...(a.action === 'agent.channel_reply_held' ? { status: 'waiting' as const } : {}),
+        ...(a.action === 'agent.offer_declined' ? { status: 'declined' as const } : {}),
+        ...(a.action === 'agent.offer_accepted' ? { status: 'approved' as const } : {}),
+      });
+      continue;
+    }
+    if (a.action === 'agent.handed_to_agent') {
+      const to = agentById.get(String(meta.toAgentId ?? ''));
+      items.push({
+        id: `act:${a.id}`, kind: 'coordination', at: new Date(a.createdAt).toISOString(), agent,
+        chatId: typeof meta.chatId === 'string' ? meta.chatId : null,
+        title: `Handed work to ${to ? to.name : 'another agent'}`,
+        detail: meta.where === 'channel' ? 'In the same channel thread.' : 'In its own conversation.',
+      });
+      continue;
+    }
     const detail = a.action === 'agent.stopped' && (meta.runsCancelled || meta.queuedDropped)
       ? `${meta.runsCancelled ? 'Cancelled the run in progress' : 'Nothing was running'}${meta.queuedDropped ? `; dropped ${meta.queuedDropped} waiting task${meta.queuedDropped === 1 ? '' : 's'}` : ''}.`
       : undefined;

@@ -126,6 +126,12 @@ const ALLOWLIST = [
     description: 'Message Digby from Slack, Discord, WhatsApp, email and iMessage: pairing, the safety model, provider setup (Slack app, Discord interactions, Meta webhook, Postfix / SES / Mailgun relays) and what was verified.',
   },
   {
+    source: 'docs/TEAMS_BOT.md',
+    slug: 'teams-bot',
+    category: 'Platform & Integrations',
+    description: 'Set up the Microsoft Teams bot so agents can work in Teams channels: the Azure Bot registration, the three environment variables, the app manifest template, how Digby checks Bot Framework tokens, and what was not tested live.',
+  },
+  {
     source: 'docs/PLUGINS.md',
     slug: 'plugins',
     category: 'Platform & Integrations',
@@ -189,7 +195,7 @@ const ALLOWLIST = [
     source: 'docs/AGENTS.md',
     slug: 'agents',
     category: 'Using Digby',
-    description: 'Name an agent and hand it ongoing work: responsibilities, tools, schedules, its own memory and approval rules that only make it more careful, with pause, stop and one activity feed across all your agents.',
+    description: 'Name an agent and hand it ongoing work: responsibilities, tools, schedules, its own memory and approval rules that only make it more careful, with pause, stop and one activity feed — and agents as teammates in Slack and Teams channels, channel-safe by default.',
   },
   {
     source: 'docs/GHOST_MODE.md',

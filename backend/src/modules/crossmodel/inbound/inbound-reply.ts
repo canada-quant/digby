@@ -98,6 +98,17 @@ export async function deliverInboundReplyForRun(args: {
   });
   if (claimed.count !== 1) return 'skipped';
   const row = await prisma.inboundMessage.findUnique({ where: { id: ref }, select: { replyTarget: true } });
+  // SUP-3: an agent working as a teammate in a Slack / Teams channel — its
+  // row carries a TeammateReplyTarget; channel-reply.ts posts in the thread
+  // (quiet / SUP-1 gate / held → inbox) and finishes the ledger row itself.
+  if (row?.replyTarget && typeof row.replyTarget === 'object' && 'teammate' in (row.replyTarget as object)) {
+    const { isTeammateTarget } = await import('../channel-agents/channel-events');
+    if (isTeammateTarget(row.replyTarget)) {
+      const { deliverTeammateReply } = await import('../channel-agents/channel-reply');
+      const r = await deliverTeammateReply({ ref, chatId: args.chatId, userId: args.userId, finalText: args.finalText, target: row.replyTarget });
+      return r === 'quiet' ? 'skipped' : r;
+    }
+  }
   const target = row?.replyTarget as ReplyTarget | null | undefined;
   if (!target || typeof target !== 'object' || !('channel' in target)) {
     await prisma.inboundMessage.update({ where: { id: ref }, data: { status: 'failed' } }).catch(() => undefined);

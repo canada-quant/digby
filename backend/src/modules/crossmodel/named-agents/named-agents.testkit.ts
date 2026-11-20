@@ -10,7 +10,9 @@
  *
  * Models: user, namedAgent, namedAgentMemory, crossModelChat, chatSchedule,
  * pendingConfirmation, ownerQuestion, crossModelMessage, runToolReceipt,
- * activity, pendingChatMessage.
+ * activity, pendingChatMessage — and, for SUP-3 (agents in channels),
+ * inboundThread, inboundMessage, inboundChannelLink (compound unique keys,
+ * upsert, `startsWith`, and JSONB `array_contains` containment).
  */
 
 export type Row = Record<string, any>;
@@ -27,13 +29,24 @@ export interface FakeDb {
   runToolReceipt: Row[];
   activity: Row[];
   pendingChatMessage: Row[];
+  inboundThread: Row[];
+  inboundMessage: Row[];
+  inboundChannelLink: Row[];
 }
 
 export function emptyDb(): FakeDb {
   return {
     user: [], namedAgent: [], namedAgentMemory: [], crossModelChat: [], chatSchedule: [], pendingConfirmation: [],
     ownerQuestion: [], crossModelMessage: [], runToolReceipt: [], activity: [], pendingChatMessage: [],
+    inboundThread: [], inboundMessage: [], inboundChannelLink: [],
   };
+}
+
+/** JSONB containment (`@>`): every key of `want` is in `have`, recursively; an array contains each wanted element. */
+function jsonContains(have: any, want: any): boolean {
+  if (Array.isArray(want)) return Array.isArray(have) && want.every((w) => have.some((h: any) => jsonContains(h, w)));
+  if (want && typeof want === 'object') return !!have && typeof have === 'object' && !Array.isArray(have) && Object.entries(want).every(([k, v]) => jsonContains(have[k], v));
+  return have === want;
 }
 
 type RelDef = { model: keyof FakeDb; many: boolean; resolve: (db: FakeDb, row: Row) => Row | Row[] | null };
@@ -86,6 +99,12 @@ function matchValue(v: any, cond: any): boolean {
       case 'contains':
         if (typeof v !== 'string' || !norm(v).includes(norm(arg))) return false;
         break;
+      case 'startsWith':
+        if (typeof v !== 'string' || !norm(v).startsWith(norm(arg))) return false;
+        break;
+      case 'array_contains':
+        if (!jsonContains(v, arg)) return false;
+        break;
       case 'has':
         if (!Array.isArray(v) || !v.includes(arg)) return false;
         break;
@@ -122,6 +141,11 @@ export function matches(db: FakeDb, model: string, row: Row, where: any): boolea
     }
     if (k === 'NOT') {
       if (matches(db, model, row, cond)) return false;
+      continue;
+    }
+    // A compound unique selector ({ userId_channel: { userId, channel } }).
+    if (k.includes('_') && isPlainObject(cond) && Object.keys(cond).length > 1 && Object.keys(cond).every((f) => k.split('_').includes(f))) {
+      if (!matches(db, model, row, cond)) return false;
       continue;
     }
     const rel = RELATIONS[model]?.[k];
@@ -194,6 +218,9 @@ const UNIQUE: Partial<Record<keyof FakeDb, string[][]>> = {
   namedAgentMemory: [['agentId', 'key']],
   namedAgent: [['homeChatId']],
   user: [['email']],
+  inboundThread: [['userId', 'channel', 'externalThreadId']],
+  inboundMessage: [['channel', 'providerMessageId']],
+  inboundChannelLink: [['channel', 'externalUserId']],
 };
 
 function violatesUnique(db: FakeDb, model: keyof FakeDb, data: Row, self?: Row): boolean {
@@ -221,7 +248,8 @@ const DEFAULTS: Partial<Record<keyof FakeDb, () => Row>> = {
     approvalRules: null, readsUserMemory: false, status: 'active', statusChangedAt: null, homeChatId: null,
     lastHandoffAt: null, channelBindings: null, organizationId: null, archivedAt: null,
   }),
-  namedAgentMemory: () => ({ source: 'agent', chatId: null, sharedAt: null }),
+  namedAgentMemory: () => ({ source: 'agent', chatId: null, sharedAt: null, channelShareable: false }),
+  inboundMessage: () => ({ userId: null, chatId: null, replyTarget: null, repliedAt: null }),
   crossModelChat: () => ({ namedAgentId: null, archivedAt: null, ghostMode: false, titlePinned: false }),
 };
 
@@ -273,6 +301,20 @@ export function makeFakePrisma(getDb: () => FakeDb, opts: { dbNull?: unknown } =
       const rows = (db[name] as Row[]).filter((x) => matches(db, name, x, args.where));
       for (const r of rows) Object.assign(r, writeValues(args.data), { updatedAt: new Date(Date.now() + ++seq) });
       return { count: rows.length };
+    },
+    upsert: async (args: any) => {
+      const db = getDb();
+      const r = (db[name] as Row[]).find((x) => matches(db, name, x, args.where));
+      if (r) {
+        Object.assign(r, writeValues(args.update), { updatedAt: new Date(Date.now() + ++seq) });
+        return project(db, name, r, args.select);
+      }
+      const now = new Date(Date.now() + seq);
+      const data = writeValues(args.create);
+      if (violatesUnique(db, name, data)) throw prismaError('P2002');
+      const row: Row = { id: data.id ?? fakeId(String(name)), createdAt: now, updatedAt: now, ...(DEFAULTS[name]?.() ?? {}), ...data };
+      (db[name] as Row[]).push(row);
+      return project(db, name, row, args.select);
     },
     delete: async (args: any) => {
       const db = getDb();

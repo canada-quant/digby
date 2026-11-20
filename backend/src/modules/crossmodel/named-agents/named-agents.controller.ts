@@ -29,6 +29,13 @@ import {
 } from './named-agents.service';
 import { buildActivityPage } from './named-agent-activity';
 import { busyChatIds } from './named-agent-ops';
+import {
+  addChannelBinding,
+  listChannelBindings,
+  removeChannelBinding,
+  setMemoryChannelShareable,
+  updateChannelBinding,
+} from '../channel-agents/channel-bindings.service';
 
 const viewerOf = (req: AuthRequest): NamedAgentViewer => ({
   id: req.user!.id,
@@ -139,4 +146,33 @@ export const removeMemory = handle(async (req, res) => {
 /** POST /named-agents/:id/memories/:memoryId/share — copy into my general memory. */
 export const shareMemory = handle(async (req, res) => {
   res.json({ success: true, data: await shareNamedAgentMemory(viewerOf(req), id(req), String(req.params.memoryId)) });
+});
+
+/** PATCH /named-agents/:id/memories/:memoryId — { channelShareable } (SUP-3). */
+export const updateMemory = handle(async (req, res) => {
+  res.json({ success: true, data: await setMemoryChannelShareable(viewerOf(req), id(req), String(req.params.memoryId), req.body.channelShareable === true) });
+});
+
+// ── SUP-3 channel bindings ──
+
+const bindingId = (req: AuthRequest) => String(req.params.bindingId);
+
+/** GET /named-agents/:id/channels */
+export const channels = handle(async (req, res) => {
+  res.json({ success: true, data: await listChannelBindings(viewerOf(req), id(req)) });
+});
+
+/** POST /named-agents/:id/channels — 201 with the updated list. */
+export const addChannel = handle(async (req, res) => {
+  res.status(201).json({ success: true, data: await addChannelBinding(viewerOf(req), id(req), req.body) });
+});
+
+/** PATCH /named-agents/:id/channels/:bindingId */
+export const updateChannel = handle(async (req, res) => {
+  res.json({ success: true, data: await updateChannelBinding(viewerOf(req), id(req), bindingId(req), req.body) });
+});
+
+/** DELETE /named-agents/:id/channels/:bindingId */
+export const removeChannel = handle(async (req, res) => {
+  res.json({ success: true, data: await removeChannelBinding(viewerOf(req), id(req), bindingId(req)) });
 });

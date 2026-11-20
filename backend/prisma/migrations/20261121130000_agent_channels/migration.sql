@@ -1,0 +1,21 @@
+-- SUP-3 — Agents in Slack and Teams: channel bindings, channel-safe memory.
+--
+-- named_agents.channelBindings already exists (SUP-2 reserved it, JSONB,
+-- NULL = no bindings); SUP-3 starts writing it. The only schema change is ONE
+-- NEW boolean on named_agent_memories: the owner marks a fact shareable in
+-- channels, and a channel run of the agent sees only those facts.
+--
+-- ADDITIVE ONLY: a NOT NULL column with a constant DEFAULT (no table rewrite on
+-- Postgres 11+), nothing backfilled — every existing fact reads false, which is
+-- the safe default (a channel run sees none of the agent's memory until the
+-- owner shares a fact).
+--
+-- Agent threads in channels reuse inbound_threads (one Digby chat per external
+-- thread; externalThreadId = 'agent:<agentId>:<workspace>:<channel>:<thread>')
+-- and the inbound_messages ledger (ids and the reply route only — no message
+-- text), so no new table is needed.
+--
+-- ROLLBACK: ALTER TABLE "named_agent_memories" DROP COLUMN "channelShareable";
+
+-- AlterTable
+ALTER TABLE "named_agent_memories" ADD COLUMN "channelShareable" BOOLEAN NOT NULL DEFAULT false;

@@ -19,9 +19,10 @@ import { ASSISTANT_TOOL_GROUP_IDS } from '../assistants/assistant-tools';
 import { ACTION_DECISIONS } from '../action-rules/action-categories';
 import { NAMED_AGENT_COLORS, NAMED_AGENT_LIMITS } from './named-agent-limits';
 import { NAMED_AGENT_RULE_SCOPES } from './named-agent-rules';
+import { CHANNEL_LIMITS, CHANNEL_MODES, CHANNEL_PROVIDERS } from '../channel-agents/channel-binding';
 import {
-  activity, addMemory, addSchedule, create, get, handoff, list, memories, meta, pause, remove, removeMemory,
-  removeSchedule, resume, shareMemory, stop, update, updateSchedule,
+  activity, addChannel, addMemory, addSchedule, channels, create, get, handoff, list, memories, meta, pause, remove, removeChannel,
+  removeMemory, removeSchedule, resume, shareMemory, stop, update, updateChannel, updateMemory, updateSchedule,
 } from './named-agents.controller';
 
 // A NUL character cannot be stored in a Postgres TEXT column (it would surface
@@ -139,6 +140,49 @@ export const addMemorySchema = z.object({
 const memoryParams = z.object({ id: uuidString('Invalid agent ID'), memoryId: uuidString('Invalid memory ID') });
 export const memoryIdSchema = z.object({ params: memoryParams });
 
+export const updateMemorySchema = z.object({
+  params: memoryParams,
+  body: z.object({ channelShareable: z.boolean() }),
+});
+
+// ── SUP-3 channel bindings ──
+const bindingParams = z.object({
+  id: uuidString('Invalid agent ID'),
+  bindingId: z.string().trim().regex(/^[A-Za-z0-9-]{1,40}$/, 'Invalid binding ID'),
+});
+const channelAccessField = z.object({
+  connectors: z.boolean().optional(),
+  ownerMemory: z.boolean().optional(),
+  coding: z.boolean().optional(),
+}).strict();
+const channelEditable = {
+  channelName: z.string().trim().max(CHANNEL_LIMITS.channelNameMax, `A channel name must be at most ${CHANNEL_LIMITS.channelNameMax} characters`).refine(NO_NUL, 'Invalid channel name').nullable().optional(),
+  mode: z.enum(CHANNEL_MODES).optional(),
+  offerWork: z.boolean().optional(),
+  allowedRequesters: z.array(z.string().trim().max(64)).max(CHANNEL_LIMITS.requestersMax, `Up to ${CHANNEL_LIMITS.requestersMax} people`).optional(),
+  access: channelAccessField.optional(),
+};
+
+export const addChannelSchema = z.object({
+  params: idParams,
+  body: z.object({
+    provider: z.enum(CHANNEL_PROVIDERS, 'Choose Slack or Microsoft Teams'),
+    workspaceId: z.string().trim().min(1, 'Add the workspace id').max(64),
+    channelId: z.string().trim().min(1, 'Add the channel id').max(220),
+    ...channelEditable,
+  }),
+});
+
+export const updateChannelSchema = z.object({
+  params: bindingParams,
+  body: z
+    // provider / workspace / channel ride through so the service can explain that they cannot change.
+    .object({ ...channelEditable, provider: z.unknown().optional(), workspaceId: z.unknown().optional(), channelId: z.unknown().optional() })
+    .refine((b) => Object.values(b).some((v) => v !== undefined), 'Nothing to update'),
+});
+
+export const channelBindingIdSchema = z.object({ params: bindingParams });
+
 export const activitySchema = z.object({
   query: z.object({
     agentId: uuidString('Invalid agent ID').optional(),
@@ -202,5 +246,20 @@ router.delete('/named-agents/:id/memories/:memoryId', rejectChild, validate(memo
 
 // POST /named-agents/:id/memories/:memoryId/share — Copy one of the agent's facts into my general memory
 router.post('/named-agents/:id/memories/:memoryId/share', rejectChild, validate(memoryIdSchema), shareMemory);
+
+// PATCH /named-agents/:id/memories/:memoryId — Mark one of the agent's facts shareable (or not) in Slack / Teams channels
+router.patch('/named-agents/:id/memories/:memoryId', rejectChild, validate(updateMemorySchema), updateMemory);
+
+// GET /named-agents/:id/channels — The agent's Slack / Teams channel bindings, which providers are set up, and the limits
+router.get('/named-agents/:id/channels', rejectChild, validate(namedAgentIdSchema), channels);
+
+// POST /named-agents/:id/channels — Bind the agent to a Slack / Teams channel (configured providers only; one watcher per channel)
+router.post('/named-agents/:id/channels', rejectChild, validate(addChannelSchema), addChannel);
+
+// PATCH /named-agents/:id/channels/:bindingId — Change a binding: mode, offers, who may ask, and the channel-safe access switches
+router.patch('/named-agents/:id/channels/:bindingId', rejectChild, validate(updateChannelSchema), updateChannel);
+
+// DELETE /named-agents/:id/channels/:bindingId — Remove the agent from a channel
+router.delete('/named-agents/:id/channels/:bindingId', rejectChild, validate(channelBindingIdSchema), removeChannel);
 
 export default router;

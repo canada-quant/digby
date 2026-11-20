@@ -47,10 +47,19 @@ describe('AGT-2 wiring', () => {
     expect(rawBodyParserFor('PATCH', '/slack')).toBeNull();
   });
 
+  it('SUP-3: the Slack interactivity and Teams activity endpoints are limited and read raw, bounded bodies', () => {
+    for (const p of ['/inbound/slack/interactivity', '/inbound/teams/messages', '/INBOUND/Teams/Messages/']) expect(INBOUND_WEBHOOK_PATH_RE.test(p)).toBe(true);
+    for (const p of ['/inbound/teams', '/inbound/slack/interactivity/x']) expect(INBOUND_WEBHOOK_PATH_RE.test(p)).toBe(false);
+    expect(rawBodyParserFor('POST', '/slack/interactivity')).toBe('small');
+    expect(rawBodyParserFor('POST', '/teams/messages')).toBe('small');
+    expect(rawBodyParserFor('GET', '/teams/messages')).toBeNull();
+  });
+
   it('the router serves those paths and nothing else without a session', () => {
     const r = src('inbound/inbound.routes.ts');
     for (const line of r.split('\n').filter((l) => /^router\.(get|post|patch|delete)\(/.test(l))) {
-      const open = /\/slack\/events'|\/discord\/interactions'|\/whatsapp\/webhook'|'\/email'/.test(line);
+      // SUP-3 adds the Slack offer buttons (signed like events) and the Teams activity endpoint (Bot Framework JWT).
+      const open = /\/slack\/events'|\/slack\/interactivity'|\/discord\/interactions'|\/whatsapp\/webhook'|'\/email'|\/teams\/messages'/.test(line);
       expect({ line, authenticated: line.includes('authenticate, rejectChild') }).toEqual({ line, authenticated: !open });
     }
   });

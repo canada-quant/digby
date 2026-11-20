@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T02:27:18.207Z",
+  "generatedAt": "2026-11-20T03:24:02.029Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1212,6 +1212,56 @@
       ]
     },
     {
+      "slug": "teams-bot",
+      "title": "Teams bot: agents in Microsoft Teams channels",
+      "description": "Set up the Microsoft Teams bot so agents can work in Teams channels: the Azure Bot registration, the three environment variables, the app manifest template, how Digby checks Bot Framework tokens, and what was not tested live.",
+      "category": "Platform & Integrations",
+      "source": "docs/TEAMS_BOT.md",
+      "filename": "teams-bot.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "What you need",
+          "id": "what-you-need"
+        },
+        {
+          "depth": 2,
+          "text": "1. Register the bot",
+          "id": "1-register-the-bot"
+        },
+        {
+          "depth": 2,
+          "text": "2. Set the environment variables",
+          "id": "2-set-the-environment-variables"
+        },
+        {
+          "depth": 2,
+          "text": "3. Make the Teams app",
+          "id": "3-make-the-teams-app"
+        },
+        {
+          "depth": 2,
+          "text": "4. Add it to a team, then add an agent to a channel",
+          "id": "4-add-it-to-a-team-then-add-an-agent-to-a-channel"
+        },
+        {
+          "depth": 2,
+          "text": "How Digby checks Teams requests",
+          "id": "how-digby-checks-teams-requests"
+        },
+        {
+          "depth": 2,
+          "text": "What was verified, and what was not",
+          "id": "what-was-verified-and-what-was-not"
+        },
+        {
+          "depth": 2,
+          "text": "Troubleshooting",
+          "id": "troubleshooting"
+        }
+      ]
+    },
+    {
       "slug": "plugins",
       "title": "Plugins",
       "description": "Instance plugins: hooks before and after tool and model calls, declarative tools, the package format and the trust model — installed and enabled by the admin.",
@@ -1719,7 +1769,7 @@
     {
       "slug": "agents",
       "title": "Agents",
-      "description": "Name an agent and hand it ongoing work: responsibilities, tools, schedules, its own memory and approval rules that only make it more careful, with pause, stop and one activity feed across all your agents.",
+      "description": "Name an agent and hand it ongoing work: responsibilities, tools, schedules, its own memory and approval rules that only make it more careful, with pause, stop and one activity feed — and agents as teammates in Slack and Teams channels, channel-safe by default.",
       "category": "Using Digby",
       "source": "docs/AGENTS.md",
       "filename": "agents.md",
@@ -1758,6 +1808,31 @@
           "depth": 2,
           "text": "Activity",
           "id": "activity"
+        },
+        {
+          "depth": 2,
+          "text": "In Slack and Teams",
+          "id": "in-slack-and-teams"
+        },
+        {
+          "depth": 3,
+          "text": "Adding an agent to a channel",
+          "id": "adding-an-agent-to-a-channel"
+        },
+        {
+          "depth": 3,
+          "text": "What it does there",
+          "id": "what-it-does-there"
+        },
+        {
+          "depth": 3,
+          "text": "Channel-safe by default",
+          "id": "channel-safe-by-default"
+        },
+        {
+          "depth": 3,
+          "text": "Where it shows up",
+          "id": "where-it-shows-up"
         },
         {
           "depth": 2,

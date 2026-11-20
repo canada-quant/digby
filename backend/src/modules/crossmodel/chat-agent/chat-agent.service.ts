@@ -2783,13 +2783,25 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       .catch(() => null)
     : null;
   const runAssistant = chatAssistant ?? runNamedAgent;
+  // SUP-3: a named agent may hand work to another of the SAME owner's agents
+  // (hand_off_to_agent — depth / ping-pong / per-run limits inside; from a
+  // channel thread the work stays in that channel). Fail-open: no tool.
+  const agentHandoffTool = runNamedAgent && chatId && userId
+    ? await import('../named-agents/named-agent-handoff')
+      .then((m) => m.makeHandOffTool({ ownerId: userId, fromAgent: { id: runNamedAgent.id, name: runNamedAgent.name }, chatId, runMessage: message, channel: runNamedAgent.channel ?? null }))
+      .catch(() => null)
+    : null;
   if (runAssistant) {
     send('progress', { message: `${runAssistant.emoji ? `${runAssistant.emoji} ` : ''}${runAssistant.name}`, stage: 'context' });
   }
   // What the assistant narrows the run's tools to (null = no narrowing). Workers inherit noWebTools.
+  // SUP-3 fence: a message the teammate pipeline framed (a Slack / Teams channel
+  // thread) whose agent did not load this time (an archived agent, a read
+  // error) still never runs with the owner's full tool set — channel-safe only.
+  const channelFrameFence = !runAssistant && (await import('../channel-agents/channel-frame').then((m) => m.isTeammateFramedMessage(message)).catch(() => false));
   const assistantToolInput: { assistantToolGroups?: string[]; noWebTools?: true } = runAssistant?.toolGroups
     ? { assistantToolGroups: [...runAssistant.toolGroups], ...(runAssistant.toolGroups.includes('web') ? {} : { noWebTools: true as const }) }
-    : {};
+    : channelFrameFence ? { assistantToolGroups: ['web', 'channel_safe'] } : {};
   // Supervisor-class lanes: the FLEET supervisor (isSupervisor) AND a project's
   // dedicated supervisor (isProjectSupervisor, 2026-09-13) share the raised
   // budget, title pin, state doc, and evidence discipline gates below.
@@ -5106,7 +5118,10 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
         recordLoopMetric({ kind: LOOP_METRIC_KINDS.DEPLOY_RETIRE_NUDGE, sessionId: chatId ?? undefined, stamp: chatMetricStamp, meta: { ...(chatId ? { chatId } : {}), step, remainingSeconds, isSupervisorWake: isSupervisorChat } });
       },
     }),
-    extraTools: councilTools ?? (callIn ? [callIn.tool] : undefined),
+    extraTools: (() => {
+      const base = councilTools ?? (callIn ? [callIn.tool] : undefined);
+      return agentHandoffTool ? [...(base ?? []), agentHandoffTool] : base;
+    })(),
     emit: (type, data) => {
       // Hand-off polish (CT-2 a): notice the successful spawn as its tool
       // result streams (the same envelope reader the finalize card uses).

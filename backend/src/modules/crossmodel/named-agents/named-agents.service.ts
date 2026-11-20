@@ -593,6 +593,39 @@ export async function shareNamedAgentMemory(viewer: NamedAgentViewer, id: string
   return { shared: true };
 }
 
+// ── For the channel bindings (SUP-3) ────────────────────────────────────────
+
+/**
+ * The caller's scope and one of their LIVE agents (owner-only: anyone else's
+ * is a 404; a child account is refused) — the gate every channel-binding
+ * route goes through before channel-agents/channel-bindings.service.ts reads
+ * or writes the agent's bindings.
+ */
+export async function ownedAgentForViewer(viewer: NamedAgentViewer, id: string): Promise<{
+  ownerId: string;
+  admin: boolean;
+  agent: { id: string; name: string; emoji: string | null; status: NamedAgentStatus; homeChatId: string | null };
+}> {
+  const scope = await scopeFor(viewer);
+  const row = await ownedRow(scope, id);
+  return {
+    ownerId: scope.userId,
+    admin: scope.admin,
+    agent: { id: row.id, name: row.name, emoji: row.emoji ?? null, status: normalizeNamedAgentStatus(row.status), homeChatId: row.homeChatId ?? null },
+  };
+}
+
+/**
+ * SUP-3: the home conversation of one of `ownerId`'s LIVE agents, created or
+ * restored on demand — where an agent → agent hand-off lands. null = no such
+ * live agent of this owner.
+ */
+export async function ensureHomeChatFor(ownerId: string, agentId: string): Promise<string | null> {
+  const row = await prisma.namedAgent.findFirst({ where: { id: agentId, ownerId, archivedAt: null }, select: ROW_SELECT }) as Row | null;
+  if (!row) return null;
+  return ensureHomeChat(row);
+}
+
 // ── For the activity feed ────────────────────────────────────────────────────
 
 /** The caller's live agents (id, name, emoji, colour) and their chats — what the feed is built over. */

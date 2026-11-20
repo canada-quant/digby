@@ -141,11 +141,42 @@ export function normalizeAssistantToolGroups(v: unknown): AssistantToolGroupId[]
   return out;
 }
 
+/**
+ * SUP-3 (agents in Slack / Teams): RUN-ONLY narrowing markers — never a stored
+ * assistant group (normalizeAssistantToolGroups and the route schemas drop
+ * them), added to a run's groups only by named-agents/named-agent-runtime.ts
+ * for a CHANNEL-originated run. With CHANNEL_SAFE_MARKER present the
+ * always-on BASE is narrowed too, to CHANNEL_SAFE_BASE_TOOLS (planning,
+ * research delegation, the gateway, the agent hand-off): a run started from a
+ * shared channel reads no owner files, searches no session memory and
+ * schedules nothing. Each CHANNEL_SAFE_PLUS marker adds a slice of the base
+ * back, only when the owner switched it on for that binding.
+ */
+export const CHANNEL_SAFE_MARKER = 'channel_safe';
+export const CHANNEL_SAFE_PLUS = Object.freeze({
+  files: 'channel_safe+files',
+  memory: 'channel_safe+memory',
+  coding: 'channel_safe+coding',
+});
+export const CHANNEL_SAFE_BASE_TOOLS: ReadonlySet<string> = new Set([
+  'update_plan', 'delegate', 'delegate_parallel', 'delegate_status', 'load_tool_group', 'list_tool_groups', 'load_tools',
+  'hand_off_to_agent',
+]);
+const CHANNEL_SAFE_PLUS_TOOLS: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
+  [CHANNEL_SAFE_PLUS.files]: new Set(['list_files', 'read_document', 'create_document', 'update_document', 'fill_pdf_form']),
+  [CHANNEL_SAFE_PLUS.memory]: new Set(['search_memory']),
+  [CHANNEL_SAFE_PLUS.coding]: new Set(['schedule_self', 'run_command', 'read_file', 'list_dir', 'glob', 'grep']),
+});
+
 /** May a run narrowed to `groups` use this tool? null groups ⇒ always (no narrowing). */
 export function assistantAllowsTool(name: string | null | undefined, groups: readonly string[] | null | undefined): boolean {
   if (groups === null || groups === undefined) return true;
   const g = assistantGroupForTool(name);
-  return g === null || groups.includes(g);
+  if (g !== null) return groups.includes(g);
+  if (!groups.includes(CHANNEL_SAFE_MARKER)) return true;
+  const n = String(name ?? '');
+  if (CHANNEL_SAFE_BASE_TOOLS.has(n)) return true;
+  return groups.some((m) => CHANNEL_SAFE_PLUS_TOOLS[m]?.has(n) === true);
 }
 
 /**
