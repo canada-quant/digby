@@ -30,7 +30,9 @@ const readSrc = (rel: string): string =>
 // SEC-10 (2026-11-20): page.tsx's module-level helpers moved (pure moves) to sibling modules — the page source
 // is those modules plus page.tsx, in their original order.
 const PAGE = ['./sidebar-tree.tsx', './chat-list-retention.ts', './page-helpers.ts', './page.tsx'].map((f) => readSrc(f)).join('\n'); // the converged shell (was the legacy view)
-const VIEW = readSrc('./components/CodeSessionView.tsx'); // the ONE session view
+// SEC-10 (2026-11-20): CodeSessionView.tsx's module-level types, caches and Overview panel moved (pure moves) to
+// sibling modules — the view source is those modules plus CodeSessionView.tsx, in their original order.
+const VIEW = ['./components/code-session-types.ts', './components/code-session-snapshots.ts', './components/CodeSessionOverviewPanel.tsx', './components/CodeSessionView.tsx'].map((f) => readSrc(f)).join('\n'); // the ONE session view
 const PLAIN = readSrc('./plain-session.ts'); // plain-mode bridge (chatless transport)
 const TRANSCRIPT = readSrc('./components/code-transcript.tsx'); // canonical transcript parts
 const CHROME = readSrc('./components/FloatingChrome.tsx'); // floating sidebar toggle + ⋯ menu

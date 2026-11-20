@@ -115,7 +115,9 @@ describe('buildPlainDepthConfig — signed-in Auto sends no modeSource; a guest 
 // SEC-10 (2026-11-20): page.tsx's module-level helpers moved (pure moves) to sibling modules — the page source
 // is those modules plus page.tsx, in their original order.
 const PAGE = ['./sidebar-tree.tsx', './chat-list-retention.ts', './page-helpers.ts', './page.tsx'].map((f) => read(f)).join('\n');
-const VIEW = read('./components/CodeSessionView.tsx');
+// SEC-10 (2026-11-20): CodeSessionView.tsx's module-level types, caches and Overview panel moved (pure moves) to
+// sibling modules — the view source is those modules plus CodeSessionView.tsx, in their original order.
+const VIEW = ['./components/code-session-types.ts', './components/code-session-snapshots.ts', './components/CodeSessionOverviewPanel.tsx', './components/CodeSessionView.tsx'].map((f) => read(f)).join('\n');
 
 describe('page.tsx — no mode origin is tracked any more (roster 2026-10-06 B-3; source pins)', () => {
   it('the picker setters, the origin memory and the chat-open level restore are gone', () => {

@@ -38,7 +38,11 @@ const readSrc = (rel: string): string =>
 // SEC-10 (2026-11-20): page.tsx's module-level helpers moved (pure moves) to sibling modules — the page source
 // is those modules plus page.tsx, in their original order.
 const PAGE = ['./sidebar-tree.tsx', './chat-list-retention.ts', './page-helpers.ts', './page.tsx'].map((f) => readSrc(f)).join('\n');
-const VIEW = readSrc('./components/CodeSessionView.tsx');
+// SEC-10 (2026-11-20): CodeSessionView.tsx's module-level types, caches and Overview panel moved (pure moves) to
+// sibling modules — the view source is those modules plus CodeSessionView.tsx, in their original order.
+const VIEW = ['./components/code-session-types.ts', './components/code-session-snapshots.ts', './components/CodeSessionOverviewPanel.tsx', './components/CodeSessionView.tsx'].map((f) => readSrc(f)).join('\n');
+/** The entry module itself — what the page's dynamic import of the view resolves to. */
+const VIEW_ENTRY = readSrc('./components/CodeSessionView.tsx');
 
 describe('Deleted-chat view clearing — page.tsx (owner 2026-10-27)', () => {
   it('declares the ONE shared view-clearing handler and it unmounts the open view', () => {
@@ -185,6 +189,8 @@ describe('Deleted-chat terminal state — CodeSessionView.tsx (owner 2026-10-27)
   it('exports purgeSessionSnapshot so the page can drop the cached transcript of a deleted chat', () => {
     expect(VIEW).toContain('export function purgeSessionSnapshot(chatId: string): void');
     expect(VIEW).toContain('sessionSnapshots.delete(chatId);');
+    // …and the view module the page dynamic-imports still exports it (SEC-10: a re-export of the cache module).
+    expect(VIEW_ENTRY).toContain("export { purgeSessionSnapshot } from './code-session-snapshots';");
   });
 
   it('the cold-load catches map a 404 to the deleted state, not no_workspace/error', () => {
