@@ -1853,8 +1853,19 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
         })
       : null;
     clientWorkspace?.startPresenceWatch();
+    // ENG-11 / SEC-9: the session's workspace target + network / runtime policy
+    // (workspace/policy.ts). null = the built-in docker target with today's
+    // posture — nothing is carried and the run is byte-identical. A read
+    // failure also carries nothing: container.service re-resolves the policy
+    // itself when it ensures the container, so network-off is never lost.
+    // A local-checkout (ENG-12) run executes on the user's machine through the
+    // CLI, so no server-side workspace target applies to it.
+    const workspaceSpec = clientWorkspace ? null : await import('./workspace/policy')
+      .then(async (m) => m.specFromResolution(await m.resolveSessionWorkspace(id)))
+      .catch(() => null);
     const agentInput: AgentRunInput = {
       ...(machineProfile ? { profile: machineProfile } : {}),
+      ...(workspaceSpec ? { workspace: workspaceSpec } : {}),
       worktree: session.worktreePath!,
       ...(clientWorkspace ? { clientWorkspace } : {}),
       sessionId: id,

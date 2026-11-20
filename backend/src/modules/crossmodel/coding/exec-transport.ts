@@ -44,7 +44,7 @@
 export function isExecTransportFailure(stderr: string | undefined | null): boolean {
   const s = (stderr || '').slice(0, 2000);
   if (!s) return false;
-  if (/No such container|is not running|Error response from daemon|Cannot connect to the Docker daemon|Isolated execution is temporarily unavailable/i.test(s)) return true;
+  if (/No such container|is not running|Error response from daemon|Cannot connect to the Docker daemon|Isolated execution is (?:temporarily )?unavailable/i.test(s)) return true;
   if (/runc-process|OCI runtime exec failed|stdout maxBuffer length exceeded/i.test(s)) return true;
   if (/— timed out\]/.test(s)) return true;
   // A spawn that never produced a shell (no docker CLI on the box, ENOENT on the

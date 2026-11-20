@@ -271,6 +271,7 @@ import canvasRoutes from './canvas.routes';
 import codingRoutes from './coding/coding.routes';
 import codingRolesRoutes from './coding/roles/coding-roles.routes';
 import pluginRoutes from './plugins/plugins.routes';
+import workspaceTargetRoutes from './coding/workspace/workspace-targets.routes';
 import { webhookAuthedRoutes } from './webhook.routes';
 import promptTemplateRoutes from './prompts/prompt-templates.routes';
 import userSkillRoutes from './skills/user-skills.routes';
@@ -311,6 +312,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel', codingRoutes);
   app.use('/api/crossmodel', codingRolesRoutes); // ENG-8 admin worker roles — post-guard, rejectChild, admin-gated per handler (mirrors app.ts)
   app.use('/api/crossmodel', pluginRoutes); // ENG-9 admin instance plugins — post-guard, rejectChild, admin-gated per handler (mirrors app.ts)
+  app.use('/api/crossmodel', workspaceTargetRoutes); // ENG-11 workspace targets — post-guard, rejectChild, admin- / owner-gated per handler (mirrors app.ts)
   app.use('/api/crossmodel', webhookAuthedRoutes); // webhook token lifecycle — owner-only, behind the guard (the OPEN fire router rides inside crossmodelOpenRoutes)
   app.use('/api/crossmodel/push', pushRoutes); // mobile push registration — behind the guard (mirrors app.ts)
   app.use('/api/crossmodel/reports', reportsRoutes); // content reports (M2-prep) — behind the guard (mirrors app.ts)
@@ -1137,6 +1139,51 @@ describe('Digby CLI routes (ENG-12) — posture', () => {
     const cliSrc: string = fs.readFileSync(path.join(__dirname, 'coding/code-cli.routes.ts'), 'utf8');
     expect(cliSrc).toMatch(/^router\.use\(requireScope\('code:run'\)\);$/m);
     expect(cliSrc).toMatch(/^router\.use\(rejectChild\);$/m);
+  });
+});
+
+describe('workspace targets (ENG-11 / SEC-9) — posture', () => {
+  const ADMIN_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/admin/workspace-targets'],
+    ['POST', '/api/crossmodel/admin/workspace-targets', { name: 'Spark', type: 'docker' }],
+    ['PUT', '/api/crossmodel/admin/workspace-targets/t1', { enabled: false }],
+    ['DELETE', '/api/crossmodel/admin/workspace-targets/t1'],
+    ['POST', '/api/crossmodel/admin/workspace-targets/t1/test'],
+    ['POST', '/api/crossmodel/admin/workspace-targets/t1/host-key/scan', {}],
+    ['POST', '/api/crossmodel/admin/workspace-targets/t1/host-key/confirm', { fingerprint: 'SHA256:abcdefgh' }],
+    ['PUT', '/api/crossmodel/admin/workspace-settings', { untrustedNetworkOff: true }],
+  ];
+  const USER_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/coding/workspace-targets'],
+    ['GET', '/api/crossmodel/coding/sessions/s1/workspace'],
+    ['PUT', '/api/crossmodel/coding/sessions/s1/workspace', { networkMode: 'off' }],
+    ['GET', '/api/crossmodel/coding/projects/p1/workspace'],
+    ['PUT', '/api/crossmodel/coding/projects/p1/workspace', { networkMode: 'off' }],
+  ];
+  const send = (method: string, path: string, body: unknown, token?: string) => fetch(`${base}${path}`, {
+    method,
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  it('401s every route without a token (behind the single guard)', async () => {
+    for (const [method, path, body] of [...ADMIN_ROUTES, ...USER_ROUTES]) expect((await send(method, path, body)).status).toBe(401);
+  });
+
+  it('403s a child token on every route (rejectChild)', async () => {
+    for (const [method, path, body] of [...ADMIN_ROUTES, ...USER_ROUTES]) {
+      const res = await send(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('an authed NON-admin reaches the admin handlers, which 403 — never a router hole', async () => {
+    for (const [method, path, body] of ADMIN_ROUTES) {
+      const res = await send(method, path, body, 'good-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: 'Forbidden: admin access required' });
+    }
   });
 });
 

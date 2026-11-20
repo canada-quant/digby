@@ -26,6 +26,7 @@ import { CloudLinkSection } from './CloudLinkSection';
 import { SupervisorsSection } from './SupervisorsSection';
 import { CodingRolesSection } from './CodingRolesSection';
 import { PluginsSection } from './PluginsSection';
+import { WorkspacesSection } from './WorkspacesSection';
 import { WebSearchSection } from './WebSearchSection';
 import { SetupSection } from './SetupSection';
 import { DebugModeSection } from './DebugModeSection';
@@ -1113,6 +1114,9 @@ export function AdminTab() {
 
           {/* Plugins — the instance plugins in the server's plugin directory: hooks + tools, enable / disable (ENG-9) */}
           <PluginsSection />
+
+          {/* Workspaces — where coding runs execute: Docker / SSH / Kubernetes / remote runner targets, network-off, sandbox runtime (ENG-11, SEC-9) */}
+          <WorkspacesSection />
 
           {/* Deep Research Daily Limit */}
           <div className="rounded-lg border bg-card p-5 space-y-4">

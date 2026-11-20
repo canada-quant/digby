@@ -123,6 +123,12 @@ const ALLOWLIST = [
     description: 'Instance plugins: hooks before and after tool and model calls, declarative tools, the package format and the trust model — installed and enabled by the admin.',
   },
   {
+    source: 'docs/WORKSPACES.md',
+    slug: 'workspaces',
+    category: 'Platform & Integrations',
+    description: 'Workspace targets: run coding sessions in Docker, on an SSH host, in a Kubernetes cluster or on a remote Digby runner — plus network-off for untrusted repositories and gVisor / Kata sandbox runtimes.',
+  },
+  {
     source: 'docs/DEPTH_AND_DIG_DEEPER.md',
     slug: 'depth',
     category: 'Using Digby',

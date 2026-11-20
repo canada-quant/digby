@@ -3696,8 +3696,15 @@ async function installDependencies(sessionId: string, worktree: string): Promise
   const install = config?.commands?.install;
   if (!install) return; // no detected package manager — nothing to install
   try {
-    const { ensureSessionContainer, execInContainer, hostExecFallbackAllowed, dockerProbeSkipReason } = await import('../coding/container.service');
+    const containerSvc = await import('../coding/container.service');
+    const { ensureSessionContainer, execInContainer, hostExecFallbackAllowed, dockerProbeSkipReason } = containerSvc;
     const useContainer = await ensureSessionContainer(sessionId).catch(() => false);
+    // SEC-9: a network-off session's container cannot download anything — skip
+    // the install instead of letting the package manager retry for minutes.
+    if (useContainer && (containerSvc as any).sessionIsolationPolicy?.(sessionId)?.network === 'off') {
+      logger.info(`platform: dep install skipped for session ${sessionId} — network access is off for this session (SEC-9)`);
+      return;
+    }
     // FAIL CLOSED (2026-10-20): in container mode the install never runs as
     // bash inside this process — it is skipped (best-effort, like a failed
     // install); the session's own isolated shell can install later. A process

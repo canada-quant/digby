@@ -3890,6 +3890,8 @@ export default function CrossModelPage() {
           setChats(prev => prev.map(c => c.id === chatId ? { ...c, ghostMode } : c));
         }}
         coding={codeChrome}
+        // ENG-11: the coding session's run target + network (owner-only server-side; plain chats have none).
+        workspaceSessionId={user && !isKid && codeChatId && !codeChatPlain ? codeChatId : null}
       />
     ),
   } : null;

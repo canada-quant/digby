@@ -121,6 +121,7 @@ import { completePartsOmitted } from '@/lib/complete-event';
 import { codingActionRowFor } from '@/lib/coding-feedback';
 import { useMinimalView, isMinimalHidden, minimalNoteLabel, groupMinimalNotes } from '@/lib/view-mode';
 import { MinimalNoteLine } from './MinimalNoteLine';
+import { ProjectWorkspaceTargetPicker } from './WorkspaceTargetPicker';
 
 import {
   Plus, Loader2, GitBranch, FolderGit2, ChevronDown, ShieldCheck, X, Check,
@@ -575,6 +576,8 @@ export function OverviewPanel({
               <div className="flex justify-between gap-2"><dt>Base</dt><dd className="font-mono truncate">{session.baseBranch}</dd></div>
               {/* displayModelId: sessions stamped before a model cutover store the LEGACY id (e.g. glm-5.2) — show the current one. */}
               {!minimal && <div className="flex justify-between gap-2 items-center"><dt>Agent</dt><ProjectAgentPicker projectId={session.projectId} sessionModel={displayModelId(session.model)} /></div>}
+              {/* ENG-11 / SEC-9: the folder's run target + network, with the network-off badge */}
+              {!minimal && <ProjectWorkspaceTargetPicker projectId={session.projectId} />}
               <div className="flex justify-between gap-2"><dt>Mode</dt><dd>{MODE_LABEL[session.permissionMode]}</dd></div>
               <div className="flex justify-between gap-2 items-center"><dt>Status</dt>
                 <dd className="flex items-center gap-1.5"><span className={cn('size-2 rounded-full', STATUS_DOT[session.status] || 'bg-muted-foreground')} />{session.status}</dd>

@@ -150,7 +150,12 @@ import {
 } from './tool-scope';
 import { PLATFORM_TOOL_NAMES } from '../platform/platform-tool-names';
 import { getValidToken } from '../github/token-manager';
-import { ensureSessionContainer, execInContainer, isContainerMode, reapOrphanedBuildProcesses, workspaceExecExposure, noteSessionContainerIdentity, recoverSessionShellContainer } from './container.service';
+import { isContainerMode, noteSessionContainerIdentity } from './container.service';
+// ENG-11: every workspace operation (exec, interactive processes, the isolated
+// target's lifecycle) goes through the run's Workspace — the built-in docker
+// target by default (byte-compatible with the container.service calls this
+// file made before), or the session's ssh / kubernetes / remote / local target.
+import { createDefaultWorkspace, openRunWorkspace, type Workspace, type WorkspaceSpec } from './workspace';
 import { containerReplacementNotice } from './container-identity';
 import { gatherSessionCredentialEnv, credentialEnvNote } from './session-credentials';
 import { credentialScrubValues, ghProxyShellPrefix } from './credential-proxy'; // build 2026-10-08 ISO (+ 2026-10-11 ISO-GH: the gh kit prefix)
@@ -377,8 +382,6 @@ import { UsageAccumulator, estimateTurnUsage } from './cost';
 import { trimToPreModel, RunCheckpoint } from './run-state';
 import { loadSessionUsage, commitRunUsage, mergeRunIntoSession, emptySessionUsage, SessionUsage } from './usage-store';
 import { recordRunSpend, recordLoopMetric, noteSeatFallback, LOOP_METRIC_KINDS, MetricStamp } from '../platform/loop-metrics.service';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import * as crypto from 'crypto';
 import { newWebToolCapState, webToolCapCheck, webToolCapRefusal, webToolsOfClass, type WebToolCaps, type WebToolCapState } from './web-tool-cap';
 import {
@@ -388,7 +391,6 @@ import {
   spillBackgroundReport, clearBackgroundReportSpills, finalizeSpillClearIds, type BackgroundTaskSpec, type BackgroundWorker,
 } from './background-delegation';
 
-const execFileAsyncAgent = promisify(execFile);
 
 /** A throwing budget hook never breaks the loop — fail open (no collapse). */
 function safeForceFinalTurn(hook: () => boolean): boolean {
@@ -423,17 +425,7 @@ export const FINAL_TURN_NOTICE = '[HARNESS NOTICE — not typed by the user] FIN
 export const CHECKPOINT_TURN_NOTICE = '[HARNESS NOTICE — not typed by the user] CHECKPOINT — this is NOT the end of the run: this round\'s step budget is spent, so tool calls pause for this ONE turn, and the harness resumes this SAME task right after with your tools back and the plan\'s unfinished steps listed. Do NOT write a final report, run outcome, "not done this run" list or summary. Reply with ONE short line: the next concrete action you will take when tools return.';
 export function finalTurnCheckpointDisabled(): boolean { return process.env.FINAL_TURN_CHECKPOINT_DISABLED === '1'; }
 
-/** In-process bash fallback (secret-scrubbed env, cwd-locked). */
-async function execInProcess(command: string, cwd: string, timeoutMs: number, extraEnv?: Record<string, string>): Promise<{ stdout: string; stderr: string }> {
-  return execFileAsyncAgent('bash', ['-lc', command], {
-    cwd,
-    // Base scrubbed env (NO Digby provider/infra secrets) + the user's own
-    // connected-integration credentials (extraEnv) so the shell has chat-parity access.
-    env: { PATH: process.env.PATH, HOME: cwd, LANG: 'C.UTF-8', CI: '1', GIT_TERMINAL_PROMPT: '0', NODE_ENV: 'development', ...(extraEnv || {}) },
-    timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024,
-  }).then(r => ({ stdout: r.stdout.toString(), stderr: r.stderr.toString() }))
-    .catch((e: any) => ({ stdout: e.stdout?.toString() || '', stderr: (e.stderr?.toString() || '') + `\n[exit: ${e.code ?? 'error'}${e.killed ? ' — timed out' : ''}]` }));
-}
+// In-process bash fallback: workspace/local.ts execOnHost (moved verbatim, ENG-11).
 
 const MAX_STEPS = 200;        // top-level orchestrator tool rounds (keep in sync with CODING_PROFILE.maxSteps)
 
@@ -641,6 +633,10 @@ const DOC_SEAM_ID_TOOLS = new Set(['update_document', 'read_document', 'fill_pdf
 export interface AgentRunInput {
   worktree: string;
   sessionId: string;
+  /** ENG-11 / SEC-9: the session's resolved workspace target + isolation policy (run-executor,
+   *  workspace/policy.ts). Omitted = the built-in docker target — today's behaviour, byte-for-byte.
+   *  Workers inherit it with the input (they run in the same workspace). */
+  workspace?: WorkspaceSpec;
   projectId: string;
   /**
    * ENG-12 — the session works on the user's LOCAL CHECKOUT through the Digby CLI
@@ -2493,10 +2489,18 @@ async function agentLoopBody(
   // `let`, not `const`: the shell executor re-resolves this once mid-run when it
   // is false (ticket 093e9a61) so a single miss at run start cannot disable
   // every shell tool for the whole firing. See execShell below.
-  let useContainer = profile.workspaceTools && !input.clientWorkspace ? await ensureSessionContainer(input.sessionId) : false; // ENG-12: a local checkout never gets a server container
+  // ENG-11: the run's Workspace. No spec = the built-in docker target, built
+  // synchronously (ensure() is exactly ensureSessionContainer(sessionId)).
+  // ENG-12: a local checkout never gets a server workspace or container.
+  const workspace: Workspace | null = !profile.workspaceTools || input.clientWorkspace
+    ? null
+    : input.workspace
+      ? await openRunWorkspace({ sessionId: input.sessionId, worktree: input.worktree, spec: input.workspace })
+      : createDefaultWorkspace({ sessionId: input.sessionId, worktree: input.worktree });
+  let useContainer = workspace ? await workspace.ensure() : false;
   // One bounded lazy re-resolve per run (ticket 093e9a61) — never per tool call.
   let shellRecoveryTried = false;
-  if (useContainer) emit('progress', { message: 'Using isolated session container', stage: 'container' });
+  if (useContainer) emit('progress', { message: workspace!.kind === 'docker' ? 'Using isolated session container' : `Using workspace target ${workspace!.describe().name}`, stage: 'container' });
   // Orphan reaper (ticket db25c401): exec legs (tsc/jest/prisma) from prior
   // "terminated" runs survive their wrappers and pin the container cgroup at
   // its memory ceiling — the next verify tsc then gets SIGKILLed (exit 137,
@@ -2505,7 +2509,7 @@ async function agentLoopBody(
   // >30-min-old legs — young same-session orphans slip through); best-effort,
   // never blocks the run.
   if (useContainer) {
-    const reaped = await reapOrphanedBuildProcesses(input.sessionId).catch(() => 0);
+    const reaped = await workspace!.reapOrphans().catch(() => 0);
     if (reaped > 0) emit('progress', { message: `Reaped ${reaped} orphaned build process(es) left by earlier runs — freed container memory for this run's verify chain`, stage: 'container' });
   }
   // Container-replacement detection (ticket c25f8b7e). The container NAME is
@@ -2518,7 +2522,7 @@ async function agentLoopBody(
   // container" hours later with a half-written artifact (the 2026-11-03
   // Schooltime lanes 19dd22bc / 60dfc8a8). Best-effort by contract: a first
   // sighting, an unreadable id or a bookkeeping failure reports nothing.
-  const containerReplacement = useContainer
+  const containerReplacement = useContainer && workspace?.kind === 'docker'
     ? await noteSessionContainerIdentity(input.sessionId).catch(() => null)
     : null;
   if (containerReplacement) {
@@ -2549,6 +2553,12 @@ async function agentLoopBody(
     if (note) messages[0].content += note;
     // Fresh-shell discipline (applies to every coding mode).
     messages[0].content += `\n\n[SHELL STATE]\nEach run_command runs in a FRESH shell — cd, export, and PATH changes do NOT persist to the next command. So:\n- Reference tools/files by ABSOLUTE path, or cd inside the SAME command (\`cd sub && npm test\`).\n- To install a CLI, use its standard installer/prefix; $HOME/.local/bin, $HOME/bin and /usr/local/bin are ALWAYS on PATH, so a normally-installed tool is found next command. Check with \`command -v <tool>\` before assuming it's missing. $HOME IS /tmp: under disk pressure a pre-exec guard wipes /tmp between commands (preserving ONLY $HOME/.local, $HOME/bin and /tmp/digby-proc), so installs elsewhere in /tmp (pip --target /tmp/…, scratch tool dirs) can vanish before the next command — put tool payloads in $HOME/.local (pip install --user) or in the worktree. That keep-list survives the WIPE, not a CONTAINER REPLACEMENT (ticket 9a391db3): the whole writable layer — including $HOME/.local and $HOME/bin when HOME=/tmp — goes with a swapped container, so a tool that answered fine earlier and now exits 127 is that, not a broken PATH: re-check with \`command -v <tool>\` and reinstall it (image-shipped bins in /usr/local/bin and anything vendored in the worktree survive).\n- To make an env var or PATH addition PERSIST across commands, append it to $DIGBY_ENV (already exported; sourced before every command): \`echo 'export FOO=bar' >> "$DIGBY_ENV"\`. Do NOT re-run installs or re-symlink each turn — persist once via $DIGBY_ENV.\n- FILE TOOLS ARE WORKTREE-SCOPED: read_file/write_file/edit_file/list_dir reject absolute paths outside the worktree, and the shell's real /tmp is a DIFFERENT filesystem than a worktree "tmp/" dir — a write_file to "/tmp/x" would never reach run_command's /tmp (this split-brain ran a stale script in prod once). Keep scratch files shared with the shell INSIDE the worktree and reference them relative to the worktree (the shell's cwd), or write them inside run_command itself.`;
+  }
+  // ENG-11 / SEC-9: where commands run and the network / runtime posture.
+  // '' for the default docker target with network on (prompt unchanged).
+  if (workspace && messages[0]?.role === 'system') {
+    const wsNote = workspace.environmentNote();
+    if (wsNote) messages[0].content += wsNote;
   }
   // Container-replacement notice (ticket c25f8b7e) — its own block, placed
   // BEFORE the standing shell-state notes so it cannot be skimmed past: it
@@ -2604,22 +2614,26 @@ async function agentLoopBody(
     // Schooltime lanes). One bounded re-resolve per run recovers the firing.
     // Only the transition false->true is attempted, so the added cost to a lane
     // with no container at all is ONE provisioning attempt per run, not per call.
-    if (isContainerMode() && !useContainer && !shellRecoveryTried) {
+    const ws = workspace!;
+    if (ws.failClosed && !useContainer && !shellRecoveryTried) {
       shellRecoveryTried = true;
-      if (await recoverSessionShellContainer(input.sessionId).catch(() => false)) {
+      if (await ws.recover().catch(() => false)) {
         useContainer = true;
         emit('progress', { message: 'Session shell recovered — the session container was re-provisioned mid-run (a deploy/restart wave or a transient Docker miss at run start). Shell tools work again for the rest of this run; background processes and container-local files from the old container are gone — re-check any artifact an earlier run produced before relying on it.', stage: 'container' });
       }
     }
-    if (isContainerMode() && !useContainer) {
+    if (ws.failClosed && !useContainer) {
       // Still no container after the one recovery attempt: say WHY it is
       // unrecoverable and that it is infra, not the lane's command.
+      // ENG-11 / SEC-9: a POLICY refusal (missing sandbox runtime, an
+      // unconfirmed host key, a network-off session on a target that cannot
+      // enforce it…) names its cause; the generic text is unchanged.
+      const why = ws.unavailableReason();
+      if (why) return { stdout: '', stderr: `Isolated execution is unavailable: ${why}. Shell/command tools are disabled — do not retry in a loop; report this and continue with non-shell work if possible. The worktree on disk is untouched.` };
       return { stdout: '', stderr: 'Isolated execution is temporarily unavailable (the session container is not healthy and re-provisioning it failed). Shell/command tools are disabled — do not retry in a loop; report this and continue with non-shell work if possible. The worktree on disk is untouched and the next run re-provisions automatically.' };
     }
-    const wrapped = shellPrefix + command;
-    const r = useContainer
-      ? await execInContainer(input.sessionId, wrapped, cwd || input.worktree, timeoutMs, credEnv)
-      : await execInProcess(wrapped, cwd || input.worktree, timeoutMs, credEnv);
+    const wrapped = shellPrefix + ws.shellPrefix() + command;
+    const r = await ws.exec(wrapped, { cwd: cwd || input.worktree, timeoutMs, env: credEnv });
     return { stdout: scrub(r.stdout), stderr: scrub(r.stderr) };
   };
 
@@ -3137,7 +3151,9 @@ async function agentLoopBody(
     execShell: input.clientWorkspace ? input.clientWorkspace.execShell : execShell,
     ...(input.clientWorkspace ? { clientWorkspace: input.clientWorkspace } : {}),
     // audit 2026-10-06 T7-7: arms the run_command workspace-scope guard where the shell sees the whole volume.
-    workspaceExposure: () => (useContainer ? workspaceExecExposure(input.sessionId) : null),
+    workspaceExposure: () => (useContainer && workspace ? workspace.exposure() : null),
+    // ENG-11: file I/O on the worktree goes through the run's Workspace (the host copy for every target).
+    ...(workspace ? { workspace } : {}),
     // aa6b6da2: arms run_command's credential-name near-miss guard — the injected
     // NAMES (never values) so a misspelled name is flagged at the point of failure.
     credentialEnvNames: Object.keys(credEnv).filter((k) => !k.startsWith('GIT_CONFIG_')),
@@ -3355,6 +3371,8 @@ async function agentLoopBody(
         useContainer: () => useContainer,
         containerMode: () => isContainerMode(),
         interactiveExecArgv: async (sid, cwd, argv) => (await import('./container.service')).interactiveExecArgv(sid, cwd, argv),
+        // ENG-11: the run's Workspace starts the server (docker / local: the path above; ssh / kubernetes: their transport).
+        ...(workspace ? { spawnInteractive: (req: { cwd: string; script: string }) => workspace.spawnInteractive(req) } : {}),
       }),
       // Live (getters): a mid-run container recovery flips useContainer.
       get bundledTsserverPath() { return useContainer ? LSP_RUNNER_BUNDLED_TSSERVER : hostBundledTsserver(); },
