@@ -4731,6 +4731,8 @@ model TelephonySettings {
   updatedAt            DateTime @updatedAt
 
   @@map("telephony_settings")
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // AGT-8 — PERMISSION-AWARE WORK SYNC (docs/WORK_SYNC.md). Microsoft 365
 // (OneDrive / SharePoint libraries via driveItem delta) and Google Workspace
