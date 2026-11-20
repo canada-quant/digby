@@ -50,6 +50,11 @@ export const CONVERTED_FILES = [
   'app/crossmodel/account/ConnectorCatalogSection.tsx', // AGT-7
   'app/crossmodel/account/AutomationBridgeDialog.tsx', // AGT-7
   'app/crossmodel/account/LocalServerFields.tsx', // AGT-7
+  // SUP-6 team agents
+  'app/crossmodel/agents/AgentTeam.tsx',
+  'app/crossmodel/agents/AgentLearnings.tsx',
+  'app/crossmodel/agents/AgentAnalytics.tsx',
+  'app/crossmodel/agents/TeamBadge.tsx',
   'components/i18n/LanguageSwitch.tsx',
   'components/ui/dialog.tsx',
   'components/ui/password-toggle.tsx',

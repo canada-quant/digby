@@ -81,6 +81,8 @@ import { assistantAllowsTool, narrowToolSchemasForAssistant } from '../assistant
 import { sharedPolicyAllowsTool, sharedPolicyKeepsGroup, sharedToolRefusal, type SharedToolPolicy } from '../shared-chats/shared-tools';
 // CHAT-15: the note tools' schemas (pure leaf); the executor is imported lazily at dispatch.
 import { NOTE_TOOL_NAMES, NOTE_TOOL_SCHEMAS, isNoteToolName } from '../notes/note-tool-schemas';
+// SUP-6: a team member's per-app identity policy (tool list + execution routing; executors imported lazily).
+import { narrowToolSchemasForTeamIdentity, routeTeamIdentityCall, teamIdentityAllowsTool, type TeamIdentityPolicy } from '../named-agents/team/team-identity';
 // build 2026-10-08 A2 (tool diet): the guest subset + progressive disclosure on human chat turns.
 import {
   TOOL_DIET_METRIC, guestToolSubsetDisabled, guestToolSubset, isGuestSession, chatToolGroupsDisabled, toolDietConfig,
@@ -745,6 +747,16 @@ export interface AgentRunInput {
    * Undefined/null = not a participant turn (byte-identical).
    */
   sharedToolPolicy?: SharedToolPolicy | null;
+  /**
+   * SUP-6 (named-agents/team/team-identity.ts): a member's run of a TEAM agent —
+   * whose account each connected app uses (the requester's own by default;
+   * the owner's, or a bot, where a manager / the owner chose it). Applied like
+   * the assistant narrowing — over the schema list and again at execution,
+   * where an owner-account call runs as the owner (a write always stages the
+   * OWNER's approval card) and a bot-mode call posts through the bot.
+   * Inherited by every worker. Undefined/null = not a team member's run.
+   */
+  teamIdentity?: TeamIdentityPolicy | null;
   /** build 2026-10-08 A2b (coding/tool-diet.ts): the turn plan's lane + needs_live_web for a HUMAN chat turn — a
    *  getter over the plan chat-agent ALREADY computed (zero extra decision calls; null = no classified plan yet).
    *  Read at run start (the lane-aware starting tool set) and again at run end (the shadow row). */
@@ -1733,6 +1745,12 @@ async function runToolUntraced(
   if (ctx.sharedToolPolicy && !sharedPolicyAllowsTool(tc.name, ctx.sharedToolPolicy)) {
     return sharedToolRefusal(tc.name, ctx.sharedToolPolicy);
   }
+  // SUP-6: a team member's run routes each app by its identity (owner account /
+  // bot); null = the requester's own connection, the normal path below.
+  if (ctx.teamIdentity) {
+    const routed = await routeTeamIdentityCall(ctx.teamIdentity, tc.name, args, { sessionId: ctx.sessionId, userTurnAt: ctx.userTurnAt, machineTriggered: ctx.machineTriggered });
+    if (routed !== null) return routed;
+  }
 
   // Background delegation (coding/background-delegation.ts): `background:true`
   // hands the SAME validated task(s) to ctx.delegateBackground, which returns
@@ -2418,6 +2436,15 @@ async function agentLoopBody(
     const extraNames = new Set((input.extraTools ?? []).map((t) => String(t?.schema?.function?.name ?? '')));
     tools = tools.filter((t) => extraNames.has(String(t?.function?.name ?? '')) || sharedPolicyAllowsTool(t?.function?.name, policy));
     logger.info(`coding agent [${agentLabel}]: shared-chat participant turn — ${tools.length} of ${before} tools (${policy.widened ? 'widened to the owner\'s connected apps' : 'shared-safe'})`);
+  }
+  // ── SUP-6 TEAM IDENTITY (named-agents/team/team-identity.ts): a member's run
+  //    of a team agent sees only the tools its per-app identity allows (a bot
+  //    app keeps the bot's tools; an owner-account app keeps the tools that can
+  //    run as the owner). Only removes; executeTool routes the same policy. ──
+  if (input.teamIdentity) {
+    const before = tools.length;
+    tools = narrowToolSchemasForTeamIdentity(tools, input.teamIdentity);
+    if (tools.length !== before) logger.info(`coding agent [${agentLabel}]: team identity — ${tools.length} of ${before} tools`);
   }
   const pluginHooks = runPlugins?.hooks ?? null;
   // What a hook is told about the run (a fresh object per call; `step` and the seat move).
@@ -3256,12 +3283,14 @@ async function agentLoopBody(
     allowedTools: roleDef
       ? new Set((input.noWebTools
           ? roleDef.tools.filter(n => !['search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe'].includes(n))
-          : roleDef.tools).filter(n => assistantAllowsTool(n, input.assistantToolGroups) && sharedPolicyAllowsTool(n, input.sharedToolPolicy)))
+          : roleDef.tools).filter(n => assistantAllowsTool(n, input.assistantToolGroups) && sharedPolicyAllowsTool(n, input.sharedToolPolicy) && teamIdentityAllowsTool(n, input.teamIdentity)))
       : undefined,
     // CHAT-11: the assistant's narrowing, enforced at execution (executeTool).
     ...(input.assistantToolGroups ? { assistantToolGroups: input.assistantToolGroups } : {}),
     // CHAT-14: the shared-chat participant policy, enforced at execution (executeTool).
     ...(input.sharedToolPolicy ? { sharedToolPolicy: input.sharedToolPolicy } : {}),
+    // SUP-6: the team member's per-app identity, routed at execution (executeTool).
+    ...(input.teamIdentity ? { teamIdentity: input.teamIdentity } : {}),
     // Run-plane identity for file_feedback context (chat pipeline vs coding
     // harness; the worker role for subagents).
     agentSurface: profile.kind === 'coding' ? 'coding' : 'chat',

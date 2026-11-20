@@ -44,9 +44,11 @@ export interface AgentFormProps {
   initial?: NamedAgent;
   onSaved: (a: NamedAgent, created: boolean, note?: string) => void;
   onCancel: () => void;
+  /** SUP-6: a team agent's MANAGER is editing — the owner's memory switch is not theirs (hidden and never sent). */
+  teamManager?: boolean;
 }
 
-export function AgentForm({ meta, initial, onSaved, onCancel }: AgentFormProps) {
+export function AgentForm({ meta, initial, onSaved, onCancel, teamManager = false }: AgentFormProps) {
   const ids = useId();
   const isAdmin = meta.isAdmin === true;
   const creating = !initial;
@@ -80,7 +82,7 @@ export function AgentForm({ meta, initial, onSaved, onCancel }: AgentFormProps) 
     if (Object.keys(errs).length) return;
     setSaving(true);
     try {
-      const body = draftToInput(draft, { isAdmin });
+      const body = draftToInput(draft, { isAdmin, omitOwnerFields: teamManager });
       let saved = initial ? await namedAgentsApi.update(initial.id, body) : await namedAgentsApi.create(body);
       let note: string | undefined;
       if (creating && draft.schedule.enabled) {
@@ -312,8 +314,8 @@ export function AgentForm({ meta, initial, onSaved, onCancel }: AgentFormProps) 
         <RulesEditor rules={draft.rules} categories={meta.ruleCategories} onChange={(rules) => set('rules', rules)} error={errors.rules} />
       </fieldset>
 
-      {/* Memory */}
-      <fieldset>
+      {/* Memory — the owner's own memory switch (SUP-6: never a team manager's) */}
+      {!teamManager && <fieldset>
         <legend className={LEGEND}>Memory</legend>
         <p className="mb-2 flex items-start gap-1.5 text-[11.5px] text-ink-3">
           <Brain className="mt-px size-3.5 flex-shrink-0" aria-hidden="true" />
@@ -326,7 +328,7 @@ export function AgentForm({ meta, initial, onSaved, onCancel }: AgentFormProps) 
             <span className="text-ink-3">— what Digby remembers about you (preferences, people, past chats) is shared with this agent&apos;s runs.</span>
           </span>
         </label>
-      </fieldset>
+      </fieldset>}
 
       {/* Model — ADMIN ONLY. Never rendered for anyone else. */}
       {isAdmin && (

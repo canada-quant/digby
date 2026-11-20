@@ -17,6 +17,7 @@ import sharing from './sharing';
 import agents from './agents';
 import notes from './notes';
 import connectors from './connectors';
+import teamAgents from './teamAgents';
 
 export const frCA: CatalogTranslation = {
   common,
@@ -32,4 +33,5 @@ export const frCA: CatalogTranslation = {
   agents,
   notes,
   connectors,
+  teamAgents,
 };

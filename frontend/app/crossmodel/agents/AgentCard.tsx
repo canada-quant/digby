@@ -10,7 +10,7 @@
 import Link from 'next/link';
 import { CalendarClock, Inbox, Loader2, Pause, Play, Send } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { NamedAgentSummary } from '@/lib/api/named-agents';
+import { agentCan, type NamedAgentSummary } from '@/lib/api/named-agents';
 import { relativeFrom } from '@/lib/named-agents';
 import { AgentAvatar, BTN_GHOST, ICON_BTN, StatusPill } from './AgentBits';
 
@@ -20,11 +20,16 @@ export interface AgentCardProps {
   onHandoff: (a: NamedAgentSummary) => void;
   onPause: (a: NamedAgentSummary) => void;
   onResume: (a: NamedAgentSummary) => void;
+  /** SUP-6: a team agent's role badge (the viewer's role, or "published to"). */
+  badge?: React.ReactNode;
 }
 
-export function AgentCard({ agent: a, busy, onHandoff, onPause, onResume }: AgentCardProps) {
+export function AgentCard({ agent: a, busy, onHandoff, onPause, onResume, badge }: AgentCardProps) {
   const titleId = `agent-${a.id}-name`;
   const active = a.status === 'active';
+  // SUP-6: on a team agent, only the controls the viewer's role allows (the server refuses the rest anyway).
+  const canHandoff = agentCan(a, 'handoff');
+  const canLifecycle = agentCan(a, 'lifecycle');
   return (
     <li
       data-agent-card={a.id}
@@ -40,8 +45,9 @@ export function AgentCard({ agent: a, busy, onHandoff, onPause, onResume }: Agen
               {a.name}
             </Link>
           </h3>
-          <p className="mt-1">
+          <p className="mt-1 flex flex-wrap items-center gap-1.5">
             <StatusPill status={a.status} running={a.running} note={a.statusNote} />
+            {badge}
           </p>
         </div>
       </div>
@@ -63,11 +69,13 @@ export function AgentCard({ agent: a, busy, onHandoff, onPause, onResume }: Agen
         )}
       </ul>
       <div className="relative z-10 mt-auto flex items-center gap-1.5 pt-1">
-        <button type="button" onClick={() => onHandoff(a)} disabled={!active} className={BTN_GHOST} aria-label={`Hand off a task to ${a.name}`} title={active ? 'Hand off a task' : 'Resume the agent to hand off work'}>
-          <Send className="size-3.5" aria-hidden="true" /> Hand off
-        </button>
+        {canHandoff && (
+          <button type="button" onClick={() => onHandoff(a)} disabled={!active} className={BTN_GHOST} aria-label={`Hand off a task to ${a.name}`} title={active ? 'Hand off a task' : 'Resume the agent to hand off work'}>
+            <Send className="size-3.5" aria-hidden="true" /> Hand off
+          </button>
+        )}
         <span className="flex-1" />
-        {active ? (
+        {!canLifecycle ? null : active ? (
           <button type="button" onClick={() => onPause(a)} disabled={busy === 'pause'} className={ICON_BTN} aria-label={`Pause ${a.name}`} title="Pause">
             {busy === 'pause' ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <Pause className="size-3.5" aria-hidden="true" />}
           </button>

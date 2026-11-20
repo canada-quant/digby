@@ -59,7 +59,7 @@ There is no i18n library. The layer is small and lives in `frontend/lib/i18n/`:
 | --- | --- |
 | `config.ts` | The locale list (`LOCALES`), `DEFAULT_LOCALE`, the cookie name, the language names, and `intlLocale()` (the tag passed to `Intl`). |
 | `negotiate.ts` | `negotiateLocale({ saved, cookie, acceptLanguage })`, a pure function. |
-| `catalogs/en-CA/*.ts` | The source catalog, one module per surface (namespace): `common`, `dates`, `auth`, `account`, `composer`, `chat`, `nav`, `home`, `agents`. |
+| `catalogs/en-CA/*.ts` | The source catalog, one module per surface (namespace): `common`, `dates`, `auth`, `account`, `composer`, `chat`, `nav`, `home`, `agents`, `teamAgents`. |
 | `catalogs/fr-CA/*.ts` | The French catalog, typed against the source. A missing or extra key is a type error. |
 | `translate.ts` | The translator core: interpolation and plurals. |
 | `client.tsx` | `<LocaleProvider>` plus the `useT`, `useFormat` and `useLocale` hooks (`'use client'`). |

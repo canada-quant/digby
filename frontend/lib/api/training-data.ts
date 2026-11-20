@@ -169,6 +169,7 @@ export const EXCLUSION_LABELS: Record<string, string> = {
   deactivated: 'deactivated account',
   ghost: 'ghost chat',
   author_excluded: 'written into by an excluded person',
+  team_agent: 'team agent conversation',
   benchmark_canary: 'benchmark data',
   no_steps: 'nothing produced',
   filtered: 'did not match the filters',

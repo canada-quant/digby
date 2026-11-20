@@ -25,6 +25,14 @@
  *   RULES             loadNamedAgentRulesForSession feeds the SUP-1 gate
  *                     (action-gate.ts), tighten-only.
  *
+ * SUP-6 (team agents): a chat that is a MEMBER's own thread with a team agent
+ * (the member owns the chat; team/team-runtime.ts) loads through the team
+ * path — the same read-time access check every route uses, the approved team
+ * learnings instead of any private memory, the per-app identity policy, and
+ * never the owner's (or the member's) general memory. The owner's own runs of
+ * a PUBLISHED agent also see the approved learnings; an unpublished agent's
+ * runs are byte-identical to SUP-2.
+ *
  * THE GATE. namedAgentRunBlocked: a chat whose agent is PAUSED or STOPPED
  * starts no run (startDetachedChatRun, drainChatQueue) and takes no schedule
  * firing or hook wake (coding/schedule.service.ts). Archived agents no longer
@@ -45,6 +53,7 @@ import { normalizeNamedAgentRules, type NamedAgentRule } from './named-agent-rul
 import { loadAgentMemoryForPrompt } from './named-agent-memory';
 import { channelRunToolGroups, describeChannelAccess, CHANNEL_PROVIDER_LABEL } from '../channel-agents/channel-binding';
 import { channelContextForChat, FAIL_CLOSED_CHANNEL, type ChannelRunContext } from '../channel-agents/channel-runtime';
+import type { TeamRunFacts } from './team/team-runtime';
 
 /** A named agent as one run sees it: the assistant-shaped context plus `agent`. */
 export type NamedAgentRunContext = AssistantRunContext & {
@@ -58,6 +67,12 @@ export type NamedAgentRunContext = AssistantRunContext & {
    * home conversation (or another non-channel chat of the agent).
    */
   channel: ChannelRunContext | null;
+  /**
+   * SUP-6: set on a team agent's run — a member's own thread (`member: true`,
+   * with the per-app identity policy) or the owner's run of a published agent.
+   * Absent = the SUP-2 run.
+   */
+  team?: TeamRunFacts | null;
 };
 
 /** The live (non-archived) agent of `userId` that chat `chatId` belongs to. */
@@ -77,10 +92,12 @@ export async function loadNamedAgentForRun(chatId: string | null | undefined, us
       select: {
         id: true, ownerId: true, name: true, emoji: true, instructions: true, toolGroups: true,
         model: true, modelSetById: true, readsUserMemory: true, status: true, channelBindings: true,
+        organizationId: true,
         owner: { select: { isChild: true } },
       },
     });
-    if (!row) return null;
+    // SUP-6: not one of the runner's own agents — maybe their own thread with a team agent.
+    if (!row) return await import('./team/team-runtime').then((m) => m.loadTeamMemberRun(chatId, userId)).catch(() => null);
     // Digby Kids accounts own no agents (every route refuses them); a stray row never runs as one.
     if ((row as any).owner?.isChild) return null;
     let model: string | null = null;
@@ -99,6 +116,11 @@ export async function loadNamedAgentForRun(chatId: string | null | undefined, us
     }
     const agentGroups = normalizeAssistantToolGroups(row.toolGroups);
     const memory = await loadAgentMemoryForPrompt(row.id, row.ownerId, { channelOnly: !!channel });
+    // SUP-6: the owner's run of a PUBLISHED agent also sees its approved team
+    // learnings (never in a channel thread). Unpublished: nothing changes.
+    const owned = !channel && (row as any).organizationId
+      ? await import('./team/team-runtime').then((m) => m.ownerTeamFacts(row as any)).catch(() => null)
+      : null;
     return {
       id: row.id,
       namedAgentId: row.id,
@@ -112,8 +134,10 @@ export async function loadNamedAgentForRun(chatId: string | null | undefined, us
       viewerIsOwner: true,
       status: normalizeNamedAgentStatus(row.status),
       channel,
+      ...(owned ? { team: owned.team } : {}),
       agent: {
         memory,
+        ...(owned ? { team: owned.facts } : {}),
         readsUserMemory: row.readsUserMemory === true && (!channel || channel.access.ownerMemory),
         ...(channel ? {
           channel: {
@@ -148,14 +172,23 @@ export async function namedAgentRunBlocked(chatId: string | null | undefined): P
   }
 }
 
-/** The live agent a chat belongs to (for the memory tools): id, owner, name and the chat's ghost flag. */
-export async function namedAgentForChat(chatId: string, userId: string): Promise<{ id: string; ownerId: string; name: string; ghost: boolean } | null> {
+/**
+ * The live agent a chat belongs to (for the memory tools): id, owner, name and
+ * the chat's ghost flag. SUP-6: `teamMember` is set when the chat is the
+ * runner's own thread with a TEAM agent (their memory tools propose learnings).
+ */
+export async function namedAgentForChat(chatId: string, userId: string): Promise<{ id: string; ownerId: string; name: string; ghost: boolean; teamMember?: { role: 'manager' | 'collaborator' } } | null> {
   try {
     const row = await prisma.namedAgent.findFirst({
       where: liveAgentForChatWhere(chatId, userId),
       select: { id: true, ownerId: true, name: true, chats: { where: { id: chatId }, select: { ghostMode: true } } },
     });
-    if (!row) return null;
+    if (!row) {
+      const { teamAgentForMemberChat } = await import('./team/team-runtime');
+      const found = await teamAgentForMemberChat(chatId, userId);
+      if (!found) return null;
+      return { id: found.row.id, ownerId: found.row.ownerId, name: found.row.name, ghost: found.ghost, teamMember: { role: found.access.role } };
+    }
     const chat = Array.isArray((row as any).chats) ? (row as any).chats[0] : null;
     return { id: row.id, ownerId: row.ownerId, name: row.name, ghost: chat?.ghostMode === true };
   } catch {
@@ -170,6 +203,11 @@ export async function loadNamedAgentRulesForSession(sessionId: string, userId: s
     where: liveAgentForChatWhere(sessionId, userId),
     select: { name: true, approvalRules: true },
   });
-  if (!row) return null;
+  if (!row) {
+    // SUP-6: a member's own thread with a team agent — the agent's rules tighten their run too.
+    const { teamRulesForMemberChat } = await import('./team/team-runtime');
+    const team = await teamRulesForMemberChat(sessionId, userId);
+    return team ? { name: team.name, rules: normalizeNamedAgentRules(team.approvalRules) } : null;
+  }
   return { name: row.name, rules: normalizeNamedAgentRules(row.approvalRules) };
 }

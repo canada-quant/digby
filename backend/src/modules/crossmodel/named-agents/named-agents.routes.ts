@@ -4,8 +4,10 @@
  * AUTH IS APP-LEVEL: like assistants.routes.ts this router has NO internal
  * `authenticate` — app.ts's single guard covers it (guests never reach it) —
  * and it is mounted at the bare API prefix so it inherits that guard. Every
- * handler is OWNER-ONLY: the service scopes each query by ownerId (an agent
- * the caller does not own is a 404).
+ * handler is OWNER-ONLY unless the agent is a SUP-6 team agent: then the
+ * service's read-time team check admits its managers and collaborators (and
+ * org admins, to see and unpublish it) per route — an agent the caller cannot
+ * reach is a 404 either way.
  *
  * CHILD ACCOUNTS (Digby Kids) are refused on EVERY route (rejectChild, per
  * route — the chat-transfer idiom); the service refuses them again.
@@ -21,6 +23,10 @@ import { NAMED_AGENT_COLORS, NAMED_AGENT_LIMITS } from './named-agent-limits';
 import { NAMED_AGENT_RULE_SCOPES } from './named-agent-rules';
 import { CHANNEL_LIMITS, CHANNEL_MODES, CHANNEL_PROVIDERS } from '../channel-agents/channel-binding';
 import { FINDING_STATUSES, PROACTIVE_CADENCE_HOURS, PROACTIVE_LIMITS } from './proactive/proactive-limits';
+import { DEFAULT_ROLES, GRANT_ROLES, IDENTITY_APPS, IDENTITY_MODES, TEAM_LIMITS } from './team/team-limits';
+import {
+  addMember, analytics, createLearning, learnings, openThread, publish, removeLearning, removeMember, reviewLearning, team, unpublish, updateMember, updateTeam,
+} from './team/team.controller';
 import {
   activity, addChannel, addMemory, addSchedule, channels, create, findings, get, handoff, list, memories, meta, pause, proactive, remove, removeChannel,
   removeMemory, removeSchedule, resume, runProactive, shareMemory, stop, update, updateChannel, updateFinding, updateMemory, updateProactive, updateSchedule,
@@ -230,6 +236,76 @@ export const activitySchema = z.object({
   }),
 });
 
+// ── SUP-6 team agents ──
+export const publishSchema = z.object({
+  params: idParams,
+  body: z.object({ organizationId: uuidString('Invalid team ID') }).strict(),
+});
+
+const identityModeField = z.enum(IDENTITY_MODES, 'Choose user, owner or bot');
+
+export const teamSettingsSchema = z.object({
+  params: idParams,
+  body: z
+    .object({
+      defaultRole: z.enum(DEFAULT_ROLES, 'Choose none or collaborator').optional(),
+      identities: z.partialRecord(z.enum(IDENTITY_APPS as unknown as [string, ...string[]], 'Unknown app'), identityModeField).optional(),
+      acknowledgeOwnerAccounts: z.boolean().optional(),
+    })
+    .strict()
+    .refine((b) => b.defaultRole !== undefined || b.identities !== undefined, 'Nothing to update'),
+});
+
+const grantRoleField = z.enum(GRANT_ROLES, 'Choose manager or collaborator');
+
+export const addMemberSchema = z.object({
+  params: idParams,
+  body: z.object({
+    identifier: z.string().trim().min(1, 'Add an email or a username').max(TEAM_LIMITS.identifierMax).refine(NO_NUL, 'Invalid email or username'),
+    role: grantRoleField,
+    acknowledgeManager: z.boolean().optional(),
+  }).strict(),
+});
+
+const memberParams = z.object({ id: uuidString('Invalid agent ID'), userId: uuidString('Invalid user ID') });
+
+export const updateMemberSchema = z.object({
+  params: memberParams,
+  body: z.object({ role: grantRoleField, acknowledgeManager: z.boolean().optional() }).strict(),
+});
+
+export const memberIdSchema = z.object({ params: memberParams });
+
+export const learningsQuerySchema = z.object({
+  params: idParams,
+  query: z.object({
+    status: z.enum(['proposed', 'approved', 'rejected', 'superseded', 'all']).optional(),
+    limit: z.coerce.number().int().min(1).max(TEAM_LIMITS.learningsPageMax).optional(),
+  }),
+});
+
+const learningKeyField = z.string().trim().min(1, 'Give the learning a short label').max(TEAM_LIMITS.learningKeyMax, `A label must be at most ${TEAM_LIMITS.learningKeyMax} characters`).refine(NO_NUL, 'Invalid label');
+const learningValueField = z.string().trim().min(1, 'Write the learning').max(TEAM_LIMITS.learningValueMax, `A learning must be at most ${TEAM_LIMITS.learningValueMax} characters`).refine(NO_NUL, 'Invalid text');
+
+export const addLearningSchema = z.object({
+  params: idParams,
+  body: z.object({ key: learningKeyField, value: learningValueField }).strict(),
+});
+
+const learningParams = z.object({ id: uuidString('Invalid agent ID'), learningId: uuidString('Invalid learning ID') });
+
+export const reviewLearningSchema = z.object({
+  params: learningParams,
+  body: z.object({ action: z.enum(['approve', 'reject'], 'Choose approve or reject'), key: learningKeyField.optional(), value: learningValueField.optional() }).strict(),
+});
+
+export const learningIdSchema = z.object({ params: learningParams });
+
+export const analyticsSchema = z.object({
+  params: idParams,
+  query: z.object({ days: z.coerce.number().int().refine((n) => (TEAM_LIMITS.analyticsWindows as readonly number[]).includes(n), 'Choose 7 or 30 days').optional() }),
+});
+
 const router = Router();
 
 // GET /named-agents — List my agents with their status, schedules and what is waiting on me
@@ -315,5 +391,44 @@ router.get('/named-agents/:id/findings', rejectChild, validate(findingsQuerySche
 
 // PATCH /named-agents/:id/findings/:findingId — Mark a finding done, dismiss it, snooze it or reopen it
 router.patch('/named-agents/:id/findings/:findingId', rejectChild, validate(findingActionSchema), updateFinding);
+
+// POST /named-agents/:id/thread — Open my conversation with the agent (the owner's home, or a team member's own thread; created on first use)
+router.post('/named-agents/:id/thread', rejectChild, validate(namedAgentIdSchema), openThread);
+
+// GET /named-agents/:id/team — The agent's team: where it is published, who has a role, the team-wide default and each app's identity
+router.get('/named-agents/:id/team', rejectChild, validate(namedAgentIdSchema), team);
+
+// POST /named-agents/:id/publish — Publish the agent to a team you belong to (owner only; never a personal workspace)
+router.post('/named-agents/:id/publish', rejectChild, validate(publishSchema), publish);
+
+// POST /named-agents/:id/unpublish — Unpublish a team agent (its owner, or an admin of its team); access ends at once
+router.post('/named-agents/:id/unpublish', rejectChild, validate(namedAgentIdSchema), unpublish);
+
+// PATCH /named-agents/:id/team — Change the team-wide default role and each app's identity (only the owner can lend their own account)
+router.patch('/named-agents/:id/team', rejectChild, validate(teamSettingsSchema), updateTeam);
+
+// POST /named-agents/:id/team/members — Give a member of the team a role on the agent (managers only by the owner)
+router.post('/named-agents/:id/team/members', rejectChild, validate(addMemberSchema), addMember);
+
+// PATCH /named-agents/:id/team/members/:userId — Change someone's role on the agent
+router.patch('/named-agents/:id/team/members/:userId', rejectChild, validate(updateMemberSchema), updateMember);
+
+// DELETE /named-agents/:id/team/members/:userId — Remove someone's role on the agent
+router.delete('/named-agents/:id/team/members/:userId', rejectChild, validate(memberIdSchema), removeMember);
+
+// GET /named-agents/:id/learnings — The team learnings: the review queue for managers, the approved ones and your own proposals for collaborators
+router.get('/named-agents/:id/learnings', rejectChild, validate(learningsQuerySchema), learnings);
+
+// POST /named-agents/:id/learnings — Add a team learning directly (managers and the owner; approved at once)
+router.post('/named-agents/:id/learnings', rejectChild, validate(addLearningSchema), createLearning);
+
+// PATCH /named-agents/:id/learnings/:learningId — Approve (optionally edited) or reject a proposed team learning
+router.patch('/named-agents/:id/learnings/:learningId', rejectChild, validate(reviewLearningSchema), reviewLearning);
+
+// DELETE /named-agents/:id/learnings/:learningId — Remove a team learning
+router.delete('/named-agents/:id/learnings/:learningId', rejectChild, validate(learningIdSchema), removeLearning);
+
+// GET /named-agents/:id/analytics — Usage over 7 or 30 days: the team's for managers and the owner, your own for collaborators (counts only)
+router.get('/named-agents/:id/analytics', rejectChild, validate(analyticsSchema), analytics);
 
 export default router;

@@ -43,7 +43,9 @@ anyone else, change roles, or create a public link. They can **Leave** the conve
 
 - **Ghost chats** are private. They cannot be shared, and turning ghost mode on for a shared chat locks its
   members out.
-- **Chats that belong to an agent** (see [Agents](AGENTS.md)) stay owner-only for now.
+- **Chats that belong to an agent** (see [Agents](AGENTS.md)) stay owner-only for now. That includes your own
+  conversation with a team agent; to share an agent, publish it to your team instead (see
+  [Team agents](AGENTS.md#team-agents)).
 - **Supervisor chats** and **coding sessions** cannot be shared.
 - **Digby Kids** accounts cannot invite people, and cannot be invited.
 

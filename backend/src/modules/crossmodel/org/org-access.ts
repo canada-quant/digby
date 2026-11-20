@@ -202,7 +202,18 @@ export type OrgCapability =
    * asset sha256, which is what an incident review actually needs. See
    * audit-log.ts.
    */
-  | 'branding:manage';
+  | 'branding:manage'
+  /**
+   * SEE the team agents published to the org and UNPUBLISH any of them
+   * (SUP-6 team agents, named-agents/team/team-access.ts).
+   *
+   * Held by OWNER and ADMIN, following `org:update`: it removes access (an
+   * unpublish only ever narrows who may use an agent) and grants none — an
+   * admin never gains a role on the agent, never uses it, and never sees its
+   * conversations, memory or analytics. A plain MEMBER sees only the team
+   * agents someone granted them (or that the org-wide default opens to them).
+   */
+  | 'agents:manage';
 
 /**
  * The capability table — THE authority for this whole module family.
@@ -248,6 +259,8 @@ const CAPABILITIES: Record<OrgRoleName, ReadonlySet<OrgCapability>> = {
     // already inside it. Activation is `critical` in the audit ledger.
     'branding:read',
     'branding:manage',
+    // SUP-6: unpublishing a team agent only removes access — see `agents:manage`.
+    'agents:manage',
   ]),
   ADMIN: new Set<OrgCapability>([
     'org:read',
@@ -273,6 +286,8 @@ const CAPABILITIES: Record<OrgRoleName, ReadonlySet<OrgCapability>> = {
     // why this does NOT follow the sso/scim/licence ownership pattern.
     'branding:read',
     'branding:manage',
+    // SUP-6: an admin may see the org's team agents and unpublish one; it gains no role on them.
+    'agents:manage',
   ]),
   BILLING: new Set<OrgCapability>(['org:read', 'billing:read', 'billing:update', 'licence:read']),
   MEMBER: new Set<OrgCapability>(['org:read']),
@@ -297,6 +312,7 @@ export const ORG_CAPABILITIES: readonly OrgCapability[] = [
   'licence:manage',
   'branding:read',
   'branding:manage',
+  'agents:manage',
 ];
 
 /** The capabilities of one role. Returns an empty set for an unknown value — deny by default. */

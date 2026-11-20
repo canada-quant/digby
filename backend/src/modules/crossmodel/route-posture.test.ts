@@ -211,6 +211,15 @@ jest.mock('./named-agents/named-agents.controller', () => {
     proactive: ok, updateProactive: ok, runProactive: ok, findings: ok, updateFinding: ok,
   };
 });
+// SUP-6 team agents: the same shape (their handlers live in named-agents/team/team.controller.ts).
+jest.mock('./named-agents/team/team.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return {
+    __esModule: true,
+    openThread: ok, team: ok, publish: ok, unpublish: ok, updateTeam: ok, addMember: ok, updateMember: ok, removeMember: ok,
+    learnings: ok, createLearning: ok, reviewLearning: ok, removeLearning: ok, analytics: ok,
+  };
+});
 
 // Meetings (SUP-4): same shape — the real router, zod schemas and rejectChild
 // run; the handlers answer 200 (the service, owner-only tenancy, the start /
@@ -634,6 +643,20 @@ describe('app-level authenticate guard — authed posture preserved', () => {
     ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/proactive/run`],
     ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/findings?status=open&limit=20`],
     ['PATCH', `/api/crossmodel/named-agents/${AGENT_ID}/findings/${AGENT_MEMORY_ID}`, { status: 'done' }],
+    // SUP-6 — team agents (publish, roles, per-app identity, learnings, analytics): the same posture (Digby Kids cannot publish or join).
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/thread`],
+    ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/team`],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/publish`, { organizationId: AGENT_SCHEDULE_ID }],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/unpublish`],
+    ['PATCH', `/api/crossmodel/named-agents/${AGENT_ID}/team`, { defaultRole: 'collaborator', identities: { connector_google: 'user' } }],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/team/members`, { identifier: 'ana@example.com', role: 'collaborator' }],
+    ['PATCH', `/api/crossmodel/named-agents/${AGENT_ID}/team/members/${AGENT_MEMORY_ID}`, { role: 'manager', acknowledgeManager: true }],
+    ['DELETE', `/api/crossmodel/named-agents/${AGENT_ID}/team/members/${AGENT_MEMORY_ID}`],
+    ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/learnings?status=proposed&limit=20`],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/learnings`, { key: 'tone', value: 'brief' }],
+    ['PATCH', `/api/crossmodel/named-agents/${AGENT_ID}/learnings/${AGENT_MEMORY_ID}`, { action: 'approve' }],
+    ['DELETE', `/api/crossmodel/named-agents/${AGENT_ID}/learnings/${AGENT_MEMORY_ID}`],
+    ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/analytics?days=30`],
   ];
 
   it('named agents (SUP-2): 401 without a token on every route (guests have none)', async () => {
