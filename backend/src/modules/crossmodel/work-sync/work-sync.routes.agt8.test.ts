@@ -192,6 +192,21 @@ describe('admin work sources', () => {
   });
 });
 
+describe('the worker cron', () => {
+  it('runs due sources only: first syncs and stale deltas — never paused, backing-off or freshly synced ones', async () => {
+    const mk = (over: Record<string, unknown>) => mockDb.prisma.workSyncSource.create({ data: { kind: 'org', provider: 'microsoft', ownerUserId: ADMIN, name: 'x', ...over } });
+    const crawl = await mk({ phase: 'crawl', lastSyncAt: new Date() });
+    const stale = await mk({ phase: 'delta', lastSyncAt: new Date(Date.now() - 10 * 60_000) });
+    await mk({ phase: 'delta', lastSyncAt: new Date() }); // fresh
+    await mk({ phase: 'crawl', status: 'paused' });
+    await mk({ phase: 'crawl', backoffUntil: new Date(Date.now() + 60_000) });
+    const summary = await runWorkSyncCronOnce();
+    expect(mockRuns.sort()).toEqual([crawl.id, stale.id].sort());
+    expect(summary).toMatch(/^work sync: 2\/2 source\(s\) ran/);
+    expect(summary.length).toBeLessThanOrEqual(200);
+  });
+});
+
 describe('purge paths', () => {
   it('disconnecting the provider purges the personal source and stops the org sources that account connected', async () => {
     const personal = await mockDb.prisma.workSyncSource.create({ data: { kind: 'personal', provider: 'microsoft', ownerUserId: ALICE, name: 'OneDrive' } });

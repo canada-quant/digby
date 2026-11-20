@@ -1480,6 +1480,26 @@ single-tenant app, `MS_GRAPH_TENANT`). Its tokens are encrypted with
 `GOOGLE_TOKEN_ENCRYPTION_KEY`. Scopes, admin consent and per-feature switches:
 [MICROSOFT_365.md](MICROSOFT_365.md).
 
+**Work files (permission-aware sync).** Once Microsoft 365 or Google is set
+up, people can turn on **Sync my files** and an admin can connect SharePoint
+libraries and Google shared drives under **Account → Admin → Work sources**.
+There is nothing extra to configure: no new environment variable, no extra
+container. The sync runs in the existing worker (`work-sync` job, every 5
+minutes) and stores text, embeddings and each file's access list in Postgres
+(migration `20261121230000_work_sync`). It embeds with the instance's
+**Embeddings** seat — put that seat on a self-hosted endpoint to keep file text
+on your network. Two notes for operators:
+
+- If your Entra ID tenant requires admin consent for `Files.Read.All` /
+  `Sites.Read.All`, grant it once for the app before an admin connects a
+  SharePoint library. Google group-aware permissions need a Workspace admin to
+  allow `admin.directory.group.readonly`; without it, files shared with a
+  Google Group are not visible to its members (they fail closed).
+- With `DIGBY_AIRGAP=1` work sync is off and hidden.
+
+Scopes, the permission model, revocation timing and limits:
+[WORK_SYNC.md](WORK_SYNC.md).
+
 **Slack user-token scopes** (set on your Slack app under *OAuth & Permissions →
 User Token Scopes* — Digby requests them via `user_scope` at connect time; the
 app config must not conflict with them):

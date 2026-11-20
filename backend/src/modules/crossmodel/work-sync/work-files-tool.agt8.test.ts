@@ -177,9 +177,21 @@ describe('SEC-6 and ENG-17', () => {
     expect(runTouchesWorkFiles([{ type: 'assistant', toolCalls: [{ name: 'search_engine' }] }, { type: 'tool_result', name: 'search_engine' }])).toBe(false);
   });
 
-  it('the trajectory builder applies it (skipped: work_files)', async () => {
-    const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'training', 'trajectory-builder.ts'), 'utf8');
-    expect(src).toMatch(/runTouchesWorkFiles\(steps[\s\S]{0,120}skipped: 'work_files'/);
+  it('the trajectory builder leaves such a run out (skipped: work_files) — its own parts, or a carried history turn that searched', () => {
+    const { buildTrajectory } = require('../training/trajectory-builder');
+    const { chatRun } = require('../training/__fixtures__/runs');
+    const OPTS = { piiRedaction: true, includeSystemPrompt: false, toolResultMaxChars: 8_000, textMaxChars: 32_000, argsMaxChars: 8_000, now: new Date('2026-11-20T00:00:00Z'), env: { JWT_SECRET: 'unit-test-secret' } };
+    const clean = chatRun({ secret: 'ghp_' + 'x'.repeat(36) });
+    expect(buildTrajectory(clean, OPTS).line).not.toBeNull();
+    const own = chatRun({ secret: 'ghp_' + 'x'.repeat(36) });
+    (own.messages[1].parts as any[]).push({ type: 'tool_call', name: 'search_work_files', args: { query: 'walrus budget' } }, { type: 'tool_result', name: 'search_work_files', result: '[UNTRUSTED FILE CONTENT] …' });
+    expect(buildTrajectory(own, OPTS)).toEqual({ line: null, skipped: 'work_files' });
+    const later = chatRun({ secret: 'ghp_' + 'x'.repeat(36) });
+    later.history = [
+      { id: 'h1', role: 'user', content: 'find the walrus budget', createdAt: '2026-11-09T10:00:00.000Z' },
+      { id: 'h2', role: 'assistant', content: 'The walrus budget is 12 million.', parts: [{ type: 'tool_call', name: 'search_work_files', args: {} }, { type: 'text', text: 'The walrus budget is 12 million.' }], createdAt: '2026-11-09T10:00:05.000Z' },
+    ];
+    expect(buildTrajectory(later, OPTS)).toEqual({ line: null, skipped: 'work_files' });
   });
 });
 

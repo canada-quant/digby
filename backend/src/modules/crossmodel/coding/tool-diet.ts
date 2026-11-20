@@ -392,6 +392,8 @@ export const QUICK_TEXT_CUES: ReadonlyArray<readonly [RegExp, readonly string[]]
   [/\b(?:video|clip|reel|short|animation|animate|motion|mp4|b-?roll)\b/i, ['generate_video']],
   // CHAT-10: a data / code / calculation ask needs the code interpreter (present only where its sandbox runs).
   [/\b(?:python|csv|xlsx|excel|spreadsheet|dataset|dataframe|pandas|chart|plot|graph|histogram|regression|calculate|compute|statistics?|analy[sz]e|convert)\b/i, ['run_python']],
+  // AGT-8: "in my files", "on SharePoint", "our shared drive" need the synced work-files search (present only with a sync source in reach).
+  [/\b(?:my|our|work|team|synced) (?:files?|docs?|documents?|drive)\b|\b(?:onedrive|sharepoint|shared drive|google drive)\b/i, ['search_work_files']],
   // CHAT-15: "my notes", "add it to the note", "write this down" need the note tools (present only for signed-in adults).
   [/\b(?:notes?|notebook|jot|write (?:this|that|it) down)\b/i, ['list_notes', 'read_note', 'create_note', 'edit_note']],
   [/\b(?:browse|browser|log ?in|sign ?in|click|website)\b/i, ['browser_task']],

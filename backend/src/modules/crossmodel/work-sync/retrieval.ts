@@ -99,7 +99,7 @@ export function visibilityPredicate(p: { user: string; principals: string; perso
       OR (
         s.kind = 'org'
         AND s.status = 'active'
-        AND s."lastSuccessAt" IS NOT NULL AND s."lastSuccessAt" > ${p.fresh}::timestamp
+        AND s."lastSuccessAt" IS NOT NULL AND s."lastSuccessAt" > (${p.fresh}::timestamptz AT TIME ZONE 'UTC')
         AND cardinality(${p.principals}::text[]) > 0
         AND i."aclStale" = false
         AND (s."organizationId" IS NULL OR EXISTS (
@@ -176,7 +176,7 @@ export async function searchWorkFiles(opts: WorkSearchOptions): Promise<WorkSear
   } catch {
     principals = []; // fail closed: no org results
   }
-  const fresh = new Date(deps.now() - WORK_SYNC_LIMITS.orgFreshnessMs);
+  const fresh = new Date(deps.now() - WORK_SYNC_LIMITS.orgFreshnessMs).toISOString(); // UTC, cast in SQL — Prisma stores DateTime as UTC in timestamp(3)
   const params = [opts.requesterUserId, principals, personal, opts.provider ?? '', candidates, fresh] as const;
   let semantic: any[] = [];
   let keyword: any[] = [];

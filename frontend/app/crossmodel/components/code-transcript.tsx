@@ -270,7 +270,7 @@ export function toolIcon(name: string) {
   if (name === 'read_process_output' || name === 'list_processes') return Activity;
   if (name.startsWith('github_')) return Github;
   if (name === 'gmail_search' || name === 'drive_search' || name === 'slack_search' || name === 'asana_search') return Search;
-  if (name === 'outlook_search_mail' || name === 'onedrive_search_files' || name === 'sharepoint_search_files') return Search;
+  if (name === 'outlook_search_mail' || name === 'onedrive_search_files' || name === 'sharepoint_search_files' || name === 'search_work_files') return Search;
   return Wrench;
 }
 

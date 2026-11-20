@@ -51,6 +51,7 @@ import { ObservabilitySection } from './ObservabilitySection';
 // ENG-17: training trajectories — the instance switch, defaults, PII redaction, exports (local disk only).
 import { TrainingDataSection } from './TrainingDataSection';
 import { TelephonyAdminSection } from './TelephonyAdminSection';
+import { WorkSourcesSection } from './WorkSourcesSection';
 import {
   Server,
   Settings,
@@ -81,11 +82,13 @@ import {
   UserX,
   UserCheck,
   KeyRound,
+  FolderSync,
 } from 'lucide-react';
 
-type AdminSection = 'overview' | 'setup' | 'jobs' | 'users' | 'traffic' | 'feedback' | 'costs' | 'settings' | 'endpoints' | 'cloud' | 'instances' | 'branding' | 'org-branding' | 'licence' | 'phone';
+type AdminSection = 'overview' | 'setup' | 'jobs' | 'users' | 'traffic' | 'feedback' | 'costs' | 'settings' | 'endpoints' | 'cloud' | 'instances' | 'branding' | 'org-branding' | 'licence' | 'phone' | 'work-sources';
 
 export function AdminTab() {
+  const tWorkSync = useT('workSync');
   const [section, setSection] = useState<AdminSection>('overview');
   // SUP-7: the Phone section's label comes from the `telephony` catalog.
   const tPhone = useT('telephony');
@@ -331,6 +334,8 @@ export function AdminTab() {
     // SUP-7: phone calls and texts — the provider, numbers and their assignment, caps, the metadata-only log.
     { id: 'phone', label: tPhone('adminSection'), icon: Phone },
     { id: 'cloud', label: 'Cloud link', icon: Cloud },
+    // AGT-8: org work sources — SharePoint libraries / Google shared drives synced with their sharing.
+    { id: 'work-sources', label: tWorkSync('adminTabLabel'), icon: FolderSync },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
@@ -1096,6 +1101,7 @@ export function AdminTab() {
 
       {/* CLOUD LINK (Digby Edge — this instance paired TO a cloud, edge side) */}
       {section === 'cloud' && <CloudLinkSection />}
+      {section === 'work-sources' && <WorkSourcesSection />}
 
       {/* BRANDING PACKS (Phase 2 Cloud, todo 61dc8aaf) — seasonal/holiday skins
           an admin puts on and takes off at runtime; no rebuild, no fork. */}

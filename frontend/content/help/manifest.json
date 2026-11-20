@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T07:16:00.900Z",
+  "generatedAt": "2026-11-20T07:21:32.333Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1188,6 +1188,61 @@
           "depth": 2,
           "text": "For developers",
           "id": "for-developers"
+        }
+      ]
+    },
+    {
+      "slug": "work-sync",
+      "title": "Work files: permission-aware sync for Microsoft 365 and Google Drive",
+      "description": "Sync your OneDrive, SharePoint and Google Drive files so Digby can answer from them — with each file’s sharing kept and checked on every search: scopes and consent, who can see what, revocation timing, limits and air-gap mode.",
+      "category": "Platform & Integrations",
+      "source": "docs/WORK_SYNC.md",
+      "filename": "work-sync.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Turning on \"Sync my files\"",
+          "id": "turning-on-sync-my-files"
+        },
+        {
+          "depth": 2,
+          "text": "Work sources (admins)",
+          "id": "work-sources-admins"
+        },
+        {
+          "depth": 2,
+          "text": "Scopes and consent",
+          "id": "scopes-and-consent"
+        },
+        {
+          "depth": 2,
+          "text": "Who can see what (the permission model)",
+          "id": "who-can-see-what-the-permission-model"
+        },
+        {
+          "depth": 2,
+          "text": "Revocation timing",
+          "id": "revocation-timing"
+        },
+        {
+          "depth": 2,
+          "text": "Limits",
+          "id": "limits"
+        },
+        {
+          "depth": 2,
+          "text": "What is stored, and where it goes",
+          "id": "what-is-stored-and-where-it-goes"
+        },
+        {
+          "depth": 2,
+          "text": "Air-gap mode",
+          "id": "air-gap-mode"
+        },
+        {
+          "depth": 2,
+          "text": "What Digby calls (for reviewers)",
+          "id": "what-digby-calls-for-reviewers"
         }
       ]
     },
