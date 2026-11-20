@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T02:13:07.125Z",
+  "generatedAt": "2026-11-20T02:13:14.544Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1943,6 +1943,71 @@
           "depth": 2,
           "text": "Troubleshooting",
           "id": "troubleshooting"
+        }
+      ]
+    },
+    {
+      "slug": "languages",
+      "title": "Languages (English and French)",
+      "description": "Use Digby in English or Canadian French: choose your language, how Digby picks it and answers in it, and how to add a string or a language.",
+      "category": "Using Digby",
+      "source": "docs/I18N.md",
+      "filename": "languages.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Choosing your language",
+          "id": "choosing-your-language"
+        },
+        {
+          "depth": 2,
+          "text": "How the language is picked",
+          "id": "how-the-language-is-picked"
+        },
+        {
+          "depth": 2,
+          "text": "How it is built (for developers)",
+          "id": "how-it-is-built-for-developers"
+        },
+        {
+          "depth": 3,
+          "text": "Using it",
+          "id": "using-it"
+        },
+        {
+          "depth": 3,
+          "text": "Message format",
+          "id": "message-format"
+        },
+        {
+          "depth": 2,
+          "text": "Adding a string",
+          "id": "adding-a-string"
+        },
+        {
+          "depth": 2,
+          "text": "Adding a language",
+          "id": "adding-a-language"
+        },
+        {
+          "depth": 2,
+          "text": "Conventions",
+          "id": "conventions"
+        },
+        {
+          "depth": 2,
+          "text": "Guards",
+          "id": "guards"
+        },
+        {
+          "depth": 2,
+          "text": "Translated screens",
+          "id": "translated-screens"
+        },
+        {
+          "depth": 2,
+          "text": "Still English only",
+          "id": "still-english-only"
         }
       ]
     }

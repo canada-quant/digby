@@ -45,8 +45,9 @@ describe('ticket 3dcb5b99 — the mic renders in every composer (voice input UI 
     expect(src).toContain('useVoiceComposer');
     expect(src).toMatch(/rightActions=\{\(?<>?/);
     // The button itself: the Voice input affordance with its recording states.
-    expect(src).toContain("'Voice input'");
-    expect(src).toContain("'Stop recording'");
+    // SEC-8: a converted host renders the same words from the composer catalog.
+    expect(src).toMatch(/'Voice input'|tComposer\('voiceInput'\)/);
+    expect(src).toMatch(/'Stop recording'|tComposer\('stopRecording'\)/);
   });
 
   it('the supervisor chat hands the tap to the shared hook and turns the mic off on send', () => {

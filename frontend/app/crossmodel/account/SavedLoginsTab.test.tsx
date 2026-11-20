@@ -22,6 +22,7 @@ const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), message:
 vi.mock('sonner', () => ({ toast: mockToast }));
 
 import { SavedLoginsTab, lastUsedLabel } from './SavedLoginsTab';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const L = (host: string, over: Record<string, unknown> = {}) => ({
   id: `00000000-0000-4000-8000-${host.length.toString().padStart(12, '0')}`,
@@ -107,7 +108,9 @@ describe('SavedLoginsTab', () => {
 
   it('is a registered, deep-linkable account tab', () => {
     const page = readFileSync(join(__dirname, 'page.tsx'), 'utf8');
-    expect(page).toContain("{ id: 'logins',       label: 'Saved logins',  icon: KeySquare         }");
+    // SEC-8: tab names are catalog keys (same English text).
+    expect(page).toContain("{ id: 'logins',       label: 'tabLogins',       icon: KeySquare         }");
+    expect(enCA.account.tabLogins).toBe('Saved logins');
     expect(page).toContain("{activeTab === 'logins'       && <SavedLoginsTab />}");
   });
 });

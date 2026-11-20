@@ -21,6 +21,8 @@
  * fresh list.
  */
 
+import { enCA } from './i18n/catalogs/en-CA';
+
 /** One of the caller's own queued messages, in drain order (server truth). */
 export interface QueuedItem {
   /** pending_chat_messages id — the handle the control endpoints take. */
@@ -62,15 +64,15 @@ export type QueueRefusalCode = 'QUEUE_ITEM_GONE' | 'QUEUE_NOT_OWNER' | 'QUEUE_NO
  *  circle otherwise reads as a second, ordinary "Send now" and a voice-control
  *  user saying "click Send now" would silently kill their live run. `title` is
  *  the hover/long-press tooltip with the same promise in friendlier words. */
+// SEC-8: the words live in the composer catalog; this map keeps the en-CA
+// source copy (tests) and ChatComposer renders the active locale's via INTERRUPT_KEYS.
+export const INTERRUPT_KEYS = {
+  chat: { label: 'interruptChatLabel', title: 'interruptChatTitle' },
+  code: { label: 'interruptCodeLabel', title: 'interruptCodeTitle' },
+} as const;
 export const INTERRUPT_AFFORDANCE: Record<'chat' | 'code', { label: string; title: string }> = {
-  chat: {
-    label: 'Send now — stop the current answer',
-    title: 'Send now — stop this answer and send your message immediately.',
-  },
-  code: {
-    label: 'Send now — stop this run',
-    title: 'Send now — stop this run and send your message immediately.',
-  },
+  chat: { label: enCA.composer.interruptChatLabel, title: enCA.composer.interruptChatTitle },
+  code: { label: enCA.composer.interruptCodeLabel, title: enCA.composer.interruptCodeTitle },
 };
 
 /**

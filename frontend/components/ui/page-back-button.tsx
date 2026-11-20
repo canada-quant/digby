@@ -3,6 +3,7 @@
 import { ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { useT } from '@/lib/i18n/client';
 
 /**
  * Shared back control for secondary page chrome (Account, Management, Help,
@@ -11,13 +12,15 @@ import { cn } from '@/lib/utils';
  */
 export function PageBackButton({
   onClick,
-  label = 'Back to previous page',
+  label: labelProp,
   className,
 }: {
   onClick: () => void;
   label?: string;
   className?: string;
 }) {
+  const t = useT('common');
+  const label = labelProp ?? t('backToPreviousPage');
   return (
     <Button
       type="button"

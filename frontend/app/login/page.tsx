@@ -19,6 +19,9 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { reportGoogleAdsSignup } from '@/lib/google-ads';
 import { trackVisitEvent } from '@/lib/visitor-analytics';
 import { currentFbc, newMetaEventId, reportMetaSignup } from '@/lib/meta-pixel';
+import { useT } from '@/lib/i18n/client';
+import { LanguageSwitch } from '@/components/i18n/LanguageSwitch';
+import type { MessageKey } from '@/lib/i18n/translate';
 
 type Tab = 'login' | 'signup';
 
@@ -32,18 +35,20 @@ type Tab = 'login' | 'signup';
  * paired computer use (Mac/PC agents). Keep it that way — no aspirational
  * features on a login page.
  */
-const LOGIN_FEATURES: { icon: string; title: string; desc: string; wide?: boolean }[] = [
-  { icon: '🧠', title: 'The whole AI council', desc: 'Frontier and open-source models queried in parallel, cross-checked, and blended into one answer.' },
-  { icon: '🎭', title: 'Learns who you are', desc: 'Remembers your style, projects and context across sessions — and forgets on command.' },
-  { icon: '📋', title: 'Canvas workspace', desc: 'Documents, code, diagrams and HTML live-edit beside the chat — share or save them.' },
-  { icon: '📁', title: 'Projects & knowledge', desc: 'Organise chats into projects and upload documents — a private knowledge base that grounds every answer.' },
-  { icon: '🚀', title: 'Coding sessions that ship', desc: 'Hand Digby a task: it gets its own worktree and branch, codes, tests, and opens the PR.' },
-  { icon: '⏰', title: 'A fleet while you sleep', desc: 'Schedule recurring runs, wake sessions from webhooks, spawn sub-agents that report back.' },
-  { icon: '🛠️', title: 'Works inside your tools', wide: true, desc: 'Gmail, Slack, Asana, GitHub, Google Drive and X — read and acted on where the work already lives. Pair a Mac or PC and Digby can drive its screen.' },
+// SEC-8: the card copy lives in the auth catalog (lib/i18n/catalogs/*/auth.ts).
+const LOGIN_FEATURES: { icon: string; title: MessageKey<'auth'>; desc: MessageKey<'auth'>; wide?: boolean }[] = [
+  { icon: '🧠', title: 'featureCouncilTitle', desc: 'featureCouncilDesc' },
+  { icon: '🎭', title: 'featureMemoryTitle', desc: 'featureMemoryDesc' },
+  { icon: '📋', title: 'featureCanvasTitle', desc: 'featureCanvasDesc' },
+  { icon: '📁', title: 'featureProjectsTitle', desc: 'featureProjectsDesc' },
+  { icon: '🚀', title: 'featureCodingTitle', desc: 'featureCodingDesc' },
+  { icon: '⏰', title: 'featureFleetTitle', desc: 'featureFleetDesc' },
+  { icon: '🛠️', title: 'featureToolsTitle', wide: true, desc: 'featureToolsDesc' },
 ];
 
 function LoginContent() {
   const branding = useBranding();
+  const t = useT('auth');
   const router = useRouter();
   const searchParams = useSearchParams();
 
@@ -108,10 +113,10 @@ function LoginContent() {
       await authApi.login({ email: loginEmail.trim(), password: loginPassword.trim() });
       // Visitor analytics: the client copy of the login step (the server records it authoritatively too).
       trackVisitEvent('login', undefined, { flush: true });
-      toast.success('Welcome back! 👋');
+      toast.success(t('welcomeBackToast'));
       router.push(redirectTo);
     } catch (error: any) {
-      const msg = error.response?.data?.error || error.response?.data?.message || 'Login failed. Check your email and password.';
+      const msg = error.response?.data?.error || error.response?.data?.message || t('loginFailed');
       setFormError(msg);
       toast.error(msg);
     } finally {
@@ -131,10 +136,10 @@ function LoginContent() {
       // or end with a space, so it is NOT trimmed like the email form's.
       await authApi.ldapLogin({ username: directoryUsername.trim(), password: directoryPassword });
       trackVisitEvent('login', undefined, { flush: true });
-      toast.success('Welcome back! 👋');
+      toast.success(t('welcomeBackToast'));
       router.push(redirectTo);
     } catch (error: any) {
-      const msg = error.response?.data?.error || error.response?.data?.message || 'Sign-in failed. Check your directory username and password.';
+      const msg = error.response?.data?.error || error.response?.data?.message || t('directoryLoginFailed');
       setFormError(msg);
       toast.error(msg);
     } finally {
@@ -147,13 +152,13 @@ function LoginContent() {
     if (!signupEmail.trim() || !signupPassword) return;
 
     if (signupPassword.length < 8) {
-      setFormError('Password must be at least 8 characters');
-      toast.error('Password must be at least 8 characters');
+      setFormError(t('passwordTooShort', { min: 8 }));
+      toast.error(t('passwordTooShort', { min: 8 }));
       return;
     }
     if (signupConfirm && signupPassword !== signupConfirm) {
-      setFormError("Passwords don't match");
-      toast.error("Passwords don't match");
+      setFormError(t('passwordsDontMatch'));
+      toast.error(t('passwordsDontMatch'));
       return;
     }
     // Phase 2 Cloud (todo ea95fa0b): the acceptance is a real gate in the UI even
@@ -161,8 +166,8 @@ function LoginContent() {
     // policy switch exists to avoid refusing the pre-existing account back
     // catalogue; it is not a licence for a NEW signup to skip the checkbox.
     if (!acceptedTerms) {
-      setFormError('Please accept the Terms of Service and Acceptable Use to continue.');
-      toast.error('Please accept the Terms of Service and Acceptable Use to continue.');
+      setFormError(t('acceptTermsRequired'));
+      toast.error(t('acceptTermsRequired'));
       return;
     }
 
@@ -193,10 +198,10 @@ function LoginContent() {
       trackVisitEvent('signup_complete', undefined, { flush: true });
       // Meta Pixel CompleteRegistration (owner 2026-10-07, lib/meta-pixel.ts) — never blocks or breaks the sign-up.
       reportMetaSignup(metaEventId);
-      toast.success(`Account created! Welcome to ${branding.name} 🎉`);
+      toast.success(t('accountCreatedToast', { brand: branding.name }));
       router.push(redirectTo);
     } catch (error: any) {
-      const msg = error.response?.data?.error || error.response?.data?.message || 'Sign up failed. Try a different email.';
+      const msg = error.response?.data?.error || error.response?.data?.message || t('signupFailed');
       setFormError(msg);
       toast.error(msg);
     } finally {
@@ -239,7 +244,7 @@ function LoginContent() {
             {branding.tagline}
           </p>
           <p className="text-sm text-white/60 mb-8 leading-relaxed">
-            One question, every frontier model, one blended answer — with long-running coding sessions that ship real PRs.
+            {t('panelPitch')}
           </p>
 
           <Separator className="bg-white/20 mb-8" />
@@ -253,9 +258,9 @@ function LoginContent() {
               >
                 <div className="flex items-center gap-2 mb-1.5">
                   <span className="text-xl flex-shrink-0" aria-hidden>{icon}</span>
-                  <p className="font-semibold text-white text-sm leading-tight">{title}</p>
+                  <p className="font-semibold text-white text-sm leading-tight">{t(title)}</p>
                 </div>
-                <p className="text-xs text-white/70 leading-relaxed">{desc}</p>
+                <p className="text-xs text-white/70 leading-relaxed">{t(desc)}</p>
               </div>
             ))}
           </div>
@@ -267,9 +272,9 @@ function LoginContent() {
               every self-host, where it is both wrong and not the operator's
               claim to make. It now states only what is true of ANY instance. */}
           <div className="mt-8 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-white/50">
-            <span>Self-hostable — AGPL-3.0</span>
+            <span>{t('trustSelfHost')}</span>
             <span aria-hidden>·</span>
-            <span>Frontier &amp; open-source models</span>
+            <span>{t('trustModels')}</span>
           </div>
         </div>
         </div>
@@ -285,17 +290,18 @@ function LoginContent() {
       >
         <div className="flex min-h-full flex-col items-center px-6 lg:px-12 pt-[max(1.25rem,env(safe-area-inset-top,0px))] pb-[max(6.5rem,calc(env(safe-area-inset-bottom,0px)+5.5rem))]">
         <div className="w-full max-w-md flex flex-1 flex-col justify-center py-2">
-        {/* Back link */}
-        <div className="w-full mb-6">
+        {/* Back link + language switch (SEC-8: no user yet — the cookie carries the choice) */}
+        <div className="w-full mb-6 flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={() => router.push('/')}
-            aria-label="Back to home"
-            className="inline-flex items-center gap-1.5 min-h-11 px-1 -ml-1 text-sm text-muted-foreground hover:text-foreground transition-colors touch-manipulation"
+            aria-label={t('backToHomeAria')}
+            className="inline-flex min-w-0 items-center gap-1.5 min-h-11 px-1 -ml-1 text-sm text-muted-foreground hover:text-foreground transition-colors touch-manipulation"
           >
-            <ArrowLeft className="size-3.5" aria-hidden />
-            Back to {branding.name}
+            <ArrowLeft className="size-3.5 shrink-0" aria-hidden />
+            <span className="truncate">{t('backToBrand', { brand: branding.name })}</span>
           </button>
+          <LanguageSwitch />
         </div>
 
         {/* Mobile logo (hidden on lg) */}
@@ -315,30 +321,28 @@ function LoginContent() {
         <div className="w-full max-w-md">
           <div className="mb-6">
             <h2 className="text-2xl font-bold tracking-tight">
-              {tab === 'login' ? 'Welcome back' : 'Create an account'}
+              {tab === 'login' ? t('welcomeBack') : t('createAnAccount')}
             </h2>
             <p className="text-muted-foreground mt-1">
-              {tab === 'login'
-                ? 'Sign in to save your conversations and AI memory'
-                : 'Join to save chats, build AI memory, and more'}
+              {tab === 'login' ? t('loginSubtitle') : t('signupSubtitle')}
             </p>
           </div>
 
           {/* Tab switcher */}
           <div className="flex items-center rounded-lg border p-0.5 bg-muted/40 mb-6 w-full">
-            {(['login', 'signup'] as Tab[]).map((t) => (
+            {(['login', 'signup'] as Tab[]).map((tabName) => (
               <button
-                key={t}
+                key={tabName}
                 type="button"
-                onClick={() => { setTab(t); setFormError(null); }}
+                onClick={() => { setTab(tabName); setFormError(null); }}
                 className={cn(
                   'flex-1 min-h-10 py-2 text-sm font-medium rounded-md transition-all',
-                  tab === t
+                  tab === tabName
                     ? 'bg-background text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground'
                 )}
               >
-                {t === 'login' ? 'Sign In' : 'Sign Up'}
+                {tabName === 'login' ? t('tabSignIn') : t('tabSignUp')}
               </button>
             ))}
           </div>
@@ -351,7 +355,7 @@ function LoginContent() {
               aria-pressed={loginMode === 'directory'}
               className="w-full min-h-11 mb-4 rounded-md border text-sm font-medium text-foreground hover:bg-muted/60 transition-colors touch-manipulation"
             >
-              {loginMode === 'password' ? 'Sign in with your directory account' : 'Sign in with email and password instead'}
+              {loginMode === 'password' ? t('useDirectory') : t('useEmailInstead')}
             </button>
           )}
 
@@ -359,11 +363,11 @@ function LoginContent() {
           {tab === 'login' && ldapEnabled && loginMode === 'directory' && (
             <form onSubmit={handleDirectoryLogin} className="space-y-4">
               <div className="space-y-1.5">
-                <Label htmlFor="directory-username">Directory username</Label>
+                <Label htmlFor="directory-username">{t('directoryUsername')}</Label>
                 <Input
                   id="directory-username"
                   type="text"
-                  placeholder="Your directory username"
+                  placeholder={t('directoryUsernamePlaceholder')}
                   value={directoryUsername}
                   onChange={(e) => setDirectoryUsername(e.target.value)}
                   required
@@ -377,12 +381,12 @@ function LoginContent() {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="directory-password">Password</Label>
+                <Label htmlFor="directory-password">{t('password')}</Label>
                 <div className="relative">
                   <Input
                     id="directory-password"
                     type={showPassword ? 'text' : 'password'}
-                    placeholder="Directory password"
+                    placeholder={t('directoryPasswordPlaceholder')}
                     value={directoryPassword}
                     onChange={(e) => setDirectoryPassword(e.target.value)}
                     required
@@ -408,7 +412,7 @@ function LoginContent() {
                 disabled={isLoading || !directoryUsername.trim() || !directoryPassword}
                 className="w-full h-11 bg-send text-send-ink hover:opacity-90 border-0 font-semibold mt-2"
               >
-                {isLoading ? <><Loader2 className="size-4 mr-2 animate-spin" />Signing in…</> : 'Sign in with your directory account'}
+                {isLoading ? <><Loader2 className="size-4 mr-2 animate-spin" />{t('signingIn')}</> : t('useDirectory')}
               </Button>
             </form>
           )}
@@ -417,11 +421,11 @@ function LoginContent() {
           {tab === 'login' && (!ldapEnabled || loginMode === 'password') && (
             <form onSubmit={handleLogin} className="space-y-4">
               <div className="space-y-1.5">
-                <Label htmlFor="login-email">Email</Label>
+                <Label htmlFor="login-email">{t('email')}</Label>
                 <Input
                   id="login-email"
                   type="email"
-                  placeholder="you@example.com"
+                  placeholder={t('emailPlaceholder')}
                   value={loginEmail}
                   onChange={(e) => setLoginEmail(e.target.value)}
                   onAnimationStart={(e) => {
@@ -439,12 +443,12 @@ function LoginContent() {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="login-password">Password</Label>
+                <Label htmlFor="login-password">{t('password')}</Label>
                 <div className="relative">
                     <Input
                       id="login-password"
                       type={showPassword ? 'text' : 'password'}
-                      placeholder="Password"
+                      placeholder={t('passwordPlaceholder')}
                       value={loginPassword}
                       onChange={(e) => setLoginPassword(e.target.value)}
                       onAnimationStart={(e) => {
@@ -474,17 +478,17 @@ function LoginContent() {
                 disabled={isLoading || !loginEmail.trim() || !loginPassword}
                 className="w-full h-11 bg-send text-send-ink hover:opacity-90 border-0 font-semibold mt-2"
               >
-                {isLoading ? <><Loader2 className="size-4 mr-2 animate-spin" />Signing in…</> : 'Sign In'}
+                {isLoading ? <><Loader2 className="size-4 mr-2 animate-spin" />{t('signingIn')}</> : t('signIn')}
               </Button>
 
               <p className="text-center text-sm text-muted-foreground pt-2">
-                Don't have an account?{' '}
+                {t('noAccount')}{' '}
                 <button
                   type="button"
                   onClick={() => setTab('signup')}
                   className="text-ink hover:text-ink-2 font-medium transition-colors"
                 >
-                  Sign up free
+                  {t('signUpFree')}
                 </button>
               </p>
             </form>
@@ -494,11 +498,11 @@ function LoginContent() {
           {tab === 'signup' && (
             <form onSubmit={handleSignup} className="space-y-4">
               <div className="space-y-1.5">
-                <Label htmlFor="signup-name">Name <span className="text-muted-foreground font-normal">(optional)</span></Label>
+                <Label htmlFor="signup-name">{t('name')} <span className="text-muted-foreground font-normal">{t('optional')}</span></Label>
                 <Input
                   id="signup-name"
                   type="text"
-                  placeholder="Your name"
+                  placeholder={t('namePlaceholder')}
                   value={signupName}
                   onChange={(e) => setSignupName(e.target.value)}
                   disabled={isLoading}
@@ -507,11 +511,11 @@ function LoginContent() {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="signup-email">Email</Label>
+                <Label htmlFor="signup-email">{t('email')}</Label>
                 <Input
                   id="signup-email"
                   type="email"
-                  placeholder="you@example.com"
+                  placeholder={t('emailPlaceholder')}
                   value={signupEmail}
                   onChange={(e) => setSignupEmail(e.target.value)}
                   required
@@ -521,12 +525,12 @@ function LoginContent() {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="signup-password">Password</Label>
+                <Label htmlFor="signup-password">{t('password')}</Label>
                 <div className="relative">
                   <Input
                     id="signup-password"
                     type={showPassword ? 'text' : 'password'}
-                    placeholder="At least 8 characters"
+                    placeholder={t('passwordMinPlaceholder', { min: 8 })}
                     value={signupPassword}
                     onChange={(e) => setSignupPassword(e.target.value)}
                     required
@@ -542,12 +546,12 @@ function LoginContent() {
                 </div>
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="signup-confirm">Confirm Password</Label>
+                <Label htmlFor="signup-confirm">{t('confirmPassword')}</Label>
                 <div className="relative">
                   <Input
                     id="signup-confirm"
                     type={showConfirm ? 'text' : 'password'}
-                    placeholder="Re-enter password"
+                    placeholder={t('confirmPasswordPlaceholder')}
                     value={signupConfirm}
                     onChange={(e) => setSignupConfirm(e.target.value)}
                     disabled={isLoading}
@@ -562,12 +566,12 @@ function LoginContent() {
                   <PasswordToggle
                     visible={showConfirm}
                     onToggle={() => setShowConfirm(v => !v)}
-                    showLabel="Show confirmation password"
-                    hideLabel="Hide confirmation password"
+                    showLabel={t('showConfirmPassword')}
+                    hideLabel={t('hideConfirmPassword')}
                   />
                 </div>
                 {signupConfirm && signupPassword !== signupConfirm && (
-                  <p role="alert" className="text-xs text-destructive">Passwords don't match</p>
+                  <p role="alert" className="text-xs text-destructive">{t('passwordsDontMatch')}</p>
                 )}
               </div>
               {formError && tab === 'signup' && (
@@ -591,15 +595,18 @@ function LoginContent() {
                   htmlFor="signup-terms"
                   className="text-xs leading-relaxed text-muted-foreground cursor-pointer select-none"
                 >
-                  I accept the{' '}
-                  <Link href="/terms" target="_blank" rel="noopener noreferrer" className="text-ink hover:text-ink-2 underline underline-offset-2">
-                    Terms of Service
-                  </Link>{' '}
-                  and{' '}
-                  <Link href="/terms#acceptable-use" target="_blank" rel="noopener noreferrer" className="text-ink hover:text-ink-2 underline underline-offset-2">
-                    Acceptable Use
-                  </Link>
-                  .
+                  {t.rich('acceptTerms', {
+                    terms: (
+                      <Link href="/terms" target="_blank" rel="noopener noreferrer" className="text-ink hover:text-ink-2 underline underline-offset-2">
+                        {t('termsOfService')}
+                      </Link>
+                    ),
+                    aup: (
+                      <Link href="/terms#acceptable-use" target="_blank" rel="noopener noreferrer" className="text-ink hover:text-ink-2 underline underline-offset-2">
+                        {t('acceptableUse')}
+                      </Link>
+                    ),
+                  })}
                 </label>
               </div>
 
@@ -614,21 +621,21 @@ function LoginContent() {
                 }
                 className="w-full h-11 bg-send text-send-ink hover:opacity-90 border-0 font-semibold mt-2"
               >
-                {isLoading ? <><Loader2 className="size-4 mr-2 animate-spin" />Creating account…</> : 'Create Account'}
+                {isLoading ? <><Loader2 className="size-4 mr-2 animate-spin" />{t('creatingAccount')}</> : t('createAccount')}
               </Button>
 
               <p className="text-center text-xs text-muted-foreground pt-1">
-                By signing up, any conversation you've had anonymously will be saved to your account.
+                {t('anonymousChatsSaved')}
               </p>
 
               <p className="text-center text-sm text-muted-foreground">
-                Already have an account?{' '}
+                {t('haveAccount')}{' '}
                 <button
                   type="button"
                   onClick={() => setTab('login')}
                   className="text-ink hover:text-ink-2 font-medium transition-colors"
                 >
-                  Sign in
+                  {t('signInLink')}
                 </button>
               </p>
             </form>
@@ -641,7 +648,7 @@ function LoginContent() {
               className="text-sm text-muted-foreground hover:text-foreground transition-colors flex items-center justify-center gap-1.5 mx-auto min-h-11 px-2 touch-manipulation"
             >
               <Zap className="size-3.5 text-warn" />
-              Continue without an account
+              {t('continueWithoutAccount')}
             </button>
           </div>
         </div>
@@ -655,9 +662,9 @@ function LoginContent() {
       >
         <span>© {new Date().getFullYear()} {branding.name}</span>
         <span className="text-muted-foreground/30">·</span>
-        <Link href="/terms" className="hover:text-foreground transition-colors min-h-11 inline-flex items-center">Terms</Link>
+        <Link href="/terms" className="hover:text-foreground transition-colors min-h-11 inline-flex items-center">{t('footerTerms')}</Link>
         <span className="text-muted-foreground/30">·</span>
-        <Link href="/privacy" className="hover:text-foreground transition-colors min-h-11 inline-flex items-center">Privacy</Link>
+        <Link href="/privacy" className="hover:text-foreground transition-colors min-h-11 inline-flex items-center">{t('footerPrivacy')}</Link>
         {/* L2/R2 review round 3 (blocking): this footer hardcoded OUR mailbox, so
             a self-hoster's users were routed to Digby — the same false claim
             /privacy had just stopped making. Resolve from the branding snapshot

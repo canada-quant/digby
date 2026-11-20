@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useT } from '@/lib/i18n/client';
+import type { MessageKey } from '@/lib/i18n/translate';
 
 /**
  * Rotating hero tagline for the logged-out home screen (owner request
@@ -9,18 +11,20 @@ import { useEffect, useState } from 'react';
  * swaps without animation. No aria-live — announcing every rotation would
  * spam screen readers; the current phrase is simply read as-is.
  */
-const TAGLINES = [
-  'Hosted on Canadian soil',
-  'Sovereign. Secure. Yours.',
-  'Writes. Codes. Creates.',
-  'Eh-I, done right',
-  'Polite, but powerful',
-  'Double-double the productivity',
+// SEC-8: the phrases live in the home catalog (French adapts the wordplay).
+const TAGLINES: readonly MessageKey<'home'>[] = [
+  'taglineSoil',
+  'taglineSovereign',
+  'taglineWrites',
+  'taglineEhI',
+  'taglinePolite',
+  'taglineDoubleDouble',
 ];
 
 const ROTATE_MS = 3000;
 
 export default function RotatingTagline() {
+  const t = useT('home');
   const [index, setIndex] = useState(0);
 
   useEffect(() => {
@@ -32,7 +36,7 @@ export default function RotatingTagline() {
     <h2 className="m-0 font-serif text-[clamp(28px,7vw,40px)] font-normal leading-[1.1] tracking-[-0.015em] text-balance text-ink">
       {/* key remounts per phrase so the entrance animation replays on each swap */}
       <span key={index} className="rotating-tagline-swap">
-        {TAGLINES[index]}
+        {t(TAGLINES[index])}
       </span>
       <style>{`
         .rotating-tagline-swap {

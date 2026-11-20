@@ -3,6 +3,7 @@
 import { CircleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { useT } from '@/lib/i18n/client';
 
 /**
  * Honest load-failure state — shown instead of empty/"not connected" states
@@ -10,7 +11,7 @@ import { cn } from '@/lib/utils';
  * Pattern source: management LogsTab / DashboardTab error+Retry blocks.
  */
 export function LoadErrorState({
-  message = "Couldn't load this — check your connection and try again.",
+  message,
   onRetry,
   retrying,
   className,
@@ -20,6 +21,7 @@ export function LoadErrorState({
   retrying?: boolean;
   className?: string;
 }) {
+  const t = useT('common');
   return (
     <div
       role="alert"
@@ -31,10 +33,10 @@ export function LoadErrorState({
       <div className="size-10 rounded-full bg-destructive/10 text-destructive flex items-center justify-center">
         <CircleAlert className="size-5" aria-hidden />
       </div>
-      <p className="text-sm text-foreground max-w-sm text-balance">{message}</p>
+      <p className="text-sm text-foreground max-w-sm text-balance">{message ?? t('loadError')}</p>
       {onRetry && (
         <Button size="sm" variant="outline" onClick={onRetry} disabled={retrying} className="min-h-10">
-          {retrying ? 'Retrying…' : 'Retry'}
+          {retrying ? t('retrying') : t('retry')}
         </Button>
       )}
     </div>

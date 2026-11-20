@@ -25,6 +25,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const API_SRC = readFileSync(
   fileURLToPath(new URL('../../../lib/api/crossmodel.ts', import.meta.url)),
@@ -134,8 +135,11 @@ describe('the speaker button (PlainMessageActions) — progressive playback wiri
   });
 
   it('a failed tail is an honest partial error, and total failure keeps the legacy toast', () => {
-    expect(TRANSCRIPT_SRC).toContain('Read aloud stopped early — the speech service dropped part of the answer.');
-    expect(TRANSCRIPT_SRC).toContain("'Text-to-speech failed. Please try again.'");
+    // SEC-8: the two toasts are catalog keys (same English text in en-CA).
+    expect(TRANSCRIPT_SRC).toContain("? t('ttsStoppedEarly')");
+    expect(TRANSCRIPT_SRC).toContain(": t('ttsFailed')");
+    expect(enCA.chat.ttsStoppedEarly).toBe('Read aloud stopped early — the speech service dropped part of the answer.');
+    expect(enCA.chat.ttsFailed).toBe('Text-to-speech failed. Please try again.');
   });
 
   it('aborting the stream (stop button) cancels the fetch and every queued clip', () => {

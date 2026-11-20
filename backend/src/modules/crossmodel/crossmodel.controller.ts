@@ -51,6 +51,7 @@ import { loadAttachment, combineAttachments, Attachment } from './upload.control
 import { resolveStagedUploads, attachmentDropAnnotation } from './attachment-resolution';
 import { persistChatUploads } from './chat-files.service';
 import prisma from '../../config/database';
+import { isSupportedUiLocale, SUPPORTED_UI_LOCALES } from './ui-locale';
 import { decisionSpendSummary } from './platform/decision-gate-spend';
 import { decisionPriceFor, decisionCallUsd, DECISION_SPEND_PROFILE, DECISION_GATE_SYNTHETIC_SESSION } from './platform/decision-gate-pricing';
 import { FEEDBACK_TYPES } from './feedback/feedback.service';
@@ -463,6 +464,8 @@ export class CrossModelController {
           // (the read never echoed the stored value). Owner-reported 2026-07-22.
           chatEngine: (prefs as any)?.chatEngine ?? '',
           devContainerEnabled: prefs?.devContainerEnabled ?? false,
+          // SEC-8: the saved UI language — '' when the user never chose one.
+          locale: prefs?.locale ?? '',
         },
       });
     } catch (error) {
@@ -473,12 +476,13 @@ export class CrossModelController {
   /**
    * PUT /api/crossmodel/preferences
    * Upsert the user's model set preference. Body: { modelSet: 'frontier' | 'open_source' }
+   * (any subset of modelSet / coding fields / locale — SEC-8: 'en-CA' | 'fr-CA').
    */
   async updatePreferences(req: Request, res: Response, next: NextFunction) {
     try {
       const userId = req.user!.id;
-      const { modelSet, codingModel, codingPermissionMode, devContainerEnabled } = req.body as {
-        modelSet?: string; codingModel?: string; codingPermissionMode?: string; devContainerEnabled?: boolean;
+      const { modelSet, codingModel, codingPermissionMode, devContainerEnabled, locale } = req.body as {
+        modelSet?: string; codingModel?: string; codingPermissionMode?: string; devContainerEnabled?: boolean; locale?: unknown;
       };
 
       if (modelSet !== undefined && modelSet !== 'frontier' && modelSet !== 'open_source') {
@@ -506,6 +510,10 @@ export class CrossModelController {
       if (devContainerEnabled !== undefined && typeof devContainerEnabled !== 'boolean') {
         return res.status(400).json({ success: false, message: 'devContainerEnabled must be a boolean' });
       }
+      // SEC-8: only a supported UI locale is stored (never the dev pseudo-locale).
+      if (locale !== undefined && !isSupportedUiLocale(locale)) {
+        return res.status(400).json({ success: false, message: `locale must be one of ${SUPPORTED_UI_LOCALES.join(', ')}` });
+      }
       // 2026-07-23 agentic-only cutover: chatEngine is no longer validated or
       // persisted — every chat runs the agent engine now. The column stays in
       // the schema (old clients still send/read the key; it is accepted and
@@ -516,6 +524,7 @@ export class CrossModelController {
       if (codingModel !== undefined) data.codingModel = codingModel;
       if (codingPermissionMode !== undefined) data.codingPermissionMode = codingPermissionMode;
       if (devContainerEnabled !== undefined) data.devContainerEnabled = devContainerEnabled;
+      if (locale !== undefined) data.locale = locale;
 
       const prefs = await prisma.userPreferences.upsert({
         where: { userId },
@@ -550,6 +559,7 @@ export class CrossModelController {
           codingPermissionMode: prefs.codingPermissionMode,
           chatEngine: (prefs as any).chatEngine ?? '',
           devContainerEnabled: prefs.devContainerEnabled ?? false,
+          locale: prefs.locale ?? '',
         },
       });
     } catch (error) {

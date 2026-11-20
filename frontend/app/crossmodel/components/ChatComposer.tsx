@@ -30,7 +30,8 @@ import type { ClipboardEvent, DragEvent, ReactNode, RefObject } from 'react';
 import { ArrowUp, CornerUpRight, ListEnd, Loader2, Square } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import ChatComposerTextarea, { type ChatComposerHandle } from './ChatComposerTextarea';
-import { INTERRUPT_AFFORDANCE, showInterruptControl } from '@/lib/queue-controls';
+import { INTERRUPT_KEYS, showInterruptControl } from '@/lib/queue-controls';
+import { useT } from '@/lib/i18n/client';
 
 export interface ChatComposerDragHandlers {
   onDragOver: (e: DragEvent<HTMLFormElement>) => void;
@@ -155,10 +156,12 @@ export default function ChatComposer({
   slashCommands,
 }: ChatComposerProps) {
   const isCode = variant === 'code';
+  const t = useT('composer');
   // The interrupt control's words (it is icon-only; these are its accessible
-  // name + tooltip). One place, so UI and tests agree.
-  const interrupt = INTERRUPT_AFFORDANCE[isCode ? 'code' : 'chat'];
-  const resolvedStopTitle = stopTitle ?? (isCode ? 'Stop the run' : 'Stop generating');
+  // name + tooltip). One place (the composer catalog), so UI and tests agree.
+  const interruptKeys = INTERRUPT_KEYS[isCode ? 'code' : 'chat'];
+  const interrupt = { label: t(interruptKeys.label), title: t(interruptKeys.title) };
+  const resolvedStopTitle = stopTitle ?? (isCode ? t('stopRun') : t('stopGenerating'));
   // Mid-reply with an EMPTY draft: the send circle IS Stop. With a draft the
   // circle submits (queue / steer) and a ghost Stop sits beside it.
   const stopAsPrimary = !!isStreaming && !!onStop && !canSubmit && !submitPending;
@@ -254,9 +257,9 @@ export default function ChatComposer({
                 disabled={!canSubmit || (isCode && !!submitPending)}
                 className={SEND_BTN}
                 title={submitTitle ?? (isStreaming
-                  ? (isCode ? 'Steer the run — send this to the agent now' : 'Queue message')
-                  : (isCode ? 'Send' : 'Send message'))}
-                aria-label={submitTitle ?? (isStreaming ? (isCode ? 'Steer the run' : 'Queue message') : 'Send message')}
+                  ? (isCode ? t('steerRunTitle') : t('queueMessage'))
+                  : (isCode ? t('send') : t('sendMessage')))}
+                aria-label={submitTitle ?? (isStreaming ? (isCode ? t('steerRun') : t('queueMessage')) : t('sendMessage'))}
               >
                 {submitPending
                   ? <Loader2 className="size-4 animate-spin" />

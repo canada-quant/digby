@@ -26,6 +26,7 @@ import { PromptsTab } from './PromptsTab';
 import { __resetSavedPromptsForTests, getSavedPromptsState } from '@/lib/saved-prompts-store';
 import { __resetDraftsForTests } from '@/lib/draft-store';
 import type { BuiltinSlashCommand } from '@/lib/saved-prompts';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const P = (command: string, name: string, body: string) => ({
   id: `00000000-0000-4000-8000-${command.padStart(12, '0').slice(-12)}`, command, name, body, createdAt: '', updatedAt: '',
@@ -298,7 +299,9 @@ describe('delete', () => {
 describe('placement', () => {
   const PAGE = readFileSync(join(__dirname, 'page.tsx'), 'utf8');
   it('is an Account tab (deep-linkable as ?tab=prompts) rendering PromptsTab', () => {
-    expect(PAGE).toContain("{ id: 'prompts',      label: 'Prompts',       icon: SquareSlash       }");
+    // SEC-8: tab names are catalog keys (same English text).
+    expect(PAGE).toContain("{ id: 'prompts',      label: 'tabPrompts',      icon: SquareSlash       }");
+    expect(enCA.account.tabPrompts).toBe('Prompts');
     expect(PAGE).toContain("{activeTab === 'prompts'      && <PromptsTab />}");
   });
 });

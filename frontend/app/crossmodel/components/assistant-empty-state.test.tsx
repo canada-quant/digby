@@ -14,6 +14,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { AssistantEmptyState, chatAssistantFrom } from './assistant-empty-state';
 import FloatingChrome from './FloatingChrome';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 let host: HTMLDivElement;
 let root: Root;
@@ -98,6 +99,8 @@ describe('wiring (source-level)', () => {
     const page = read('../page.tsx');
     expect(page).toContain('onAssistantChange={handleChatAssistant}');
     expect(page).toContain('assistant={codeChatId ? chatAssistants[codeChatId] ?? null : null}');
-    expect(page).toMatch(/label="Assistants"\s+onClick=\{\(\) => router\.push\('\/assistants'\)\}/);
+    // SEC-8: the rail label is a catalog key (en-CA "Assistants").
+    expect(page).toMatch(/label=\{tNav\('assistants'\)\}\s+onClick=\{\(\) => router\.push\('\/assistants'\)\}/);
+    expect(enCA.nav.assistants).toBe('Assistants');
   });
 });

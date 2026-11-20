@@ -30,6 +30,7 @@ vi.mock('next/link', () => ({ default: ({ href, children, ...rest }: any) => cre
 import { ApprovalsTab, categoryChoices, categoryExplanation, validateCustomRule } from './ApprovalsTab';
 import { ConfirmRuleNote } from '../components/ConfirmRuleNote';
 import type { ActionCategory, ActionRule } from '@/lib/api/action-rules';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const CAT = (over: Partial<ActionCategory> & { id: string }): ActionCategory => ({
   label: over.id, description: `About ${over.id}`, builtin: 'allow', builtinNote: `Built-in for ${over.id}.`,
@@ -273,7 +274,9 @@ describe('confirm card rule note', () => {
 describe('account page wiring', () => {
   it('is an Account tab (deep-linkable as ?tab=approvals) rendering ApprovalsTab', () => {
     const PAGE = readFileSync(join(__dirname, 'page.tsx'), 'utf8');
-    expect(PAGE).toContain("{ id: 'approvals',    label: 'Approvals',     icon: ShieldCheck       }");
+    // SEC-8: tab names are catalog keys (same English text).
+    expect(PAGE).toContain("{ id: 'approvals',    label: 'tabApprovals',    icon: ShieldCheck       }");
+    expect(enCA.account.tabApprovals).toBe('Approvals');
     expect(PAGE).toContain("{activeTab === 'approvals'    && <ApprovalsTab />}");
   });
 });

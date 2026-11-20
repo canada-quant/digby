@@ -5,6 +5,8 @@ import UtcClockLocalizer from './UtcClockLocalizer';
 import { DEFAULT_DESCRIPTION, DEFAULT_TITLE, OG_IMAGE, isOriginlessSelfHost, organizationLd, softwareApplicationLd, websiteLd } from '@/lib/site/seo';
 import { SITE_URL } from '@/lib/site/content';
 import { brandingFromEnv } from '@/lib/branding';
+import { LocaleProvider } from '@/lib/i18n/client';
+import { getRequestI18n } from '@/lib/i18n/server';
 
 // The chat app is served at the ROOT (proxy.ts rewrites / → /crossmodel), so
 // this metadata is the digby.ai home page's: the canonical is the bare domain
@@ -53,9 +55,15 @@ export const metadata: Metadata = {
 
 const HOME_JSON_LD = JSON.stringify([organizationLd(), websiteLd(), softwareApplicationLd()]).replace(/</g, '\\u003c');
 
-export default function CrossModelLayout({ children }: { children: React.ReactNode }) {
+export default async function CrossModelLayout({ children }: { children: React.ReactNode }) {
+  // SEC-8 i18n: the request's locale (cookie → Accept-Language) and its
+  // messages for every app surface; the provider also sets <html lang> and
+  // applies the signed-in user's saved language over the cookie. Reading the
+  // request makes the app shell render per request (the marketing site, under
+  // the static root layout, keeps its prerender).
+  const { locale, messages } = await getRequestI18n();
   return (
-    <>
+    <LocaleProvider locale={locale} messages={messages} syncSavedPreference>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: HOME_JSON_LD }} />
       {/* D1 publish-images canonicals (todo b1e970ac): on an originless
           self-host build the metadata API cannot carry the canonical (Next
@@ -75,6 +83,6 @@ export default function CrossModelLayout({ children }: { children: React.ReactNo
       {/* In the installed app (standalone), external links open in this in-app
           browser overlay (Back-to-Digby chrome) instead of hijacking the window. */}
       <InAppBrowser />
-    </>
+    </LocaleProvider>
   );
 }

@@ -21,13 +21,44 @@
  */
 
 import { formatDistanceToNow } from 'date-fns';
+import { DEFAULT_LOCALE, intlLocale, type AnyLocale } from './i18n/config';
+
+/**
+ * SEC-8 i18n: every formatter takes an optional UI `locale` (last argument).
+ * English (the default) is byte-identical to the pre-SEC-8 output; fr-CA
+ * formats through Intl (RelativeTimeFormat / toLocaleDateString('fr-CA')).
+ * Components get locale-bound versions from useFormat() (lib/i18n/client).
+ */
+
+/** The two sub-minute words, overridable from a catalog (useFormat passes the active locale's). */
+export interface RelativeTimeLabels {
+  justNow: string;
+  inUnderAMinute: string;
+}
+const EN_LABELS: RelativeTimeLabels = { justNow: 'just now', inUnderAMinute: 'in <1 min' };
+
+const rtfCache = new Map<string, Intl.RelativeTimeFormat>();
+function rtf(locale: string, style: 'short' | 'long'): Intl.RelativeTimeFormat {
+  const key = `${locale}|${style}`;
+  let f = rtfCache.get(key);
+  if (!f) {
+    f = new Intl.RelativeTimeFormat(locale, { style, numeric: style === 'long' ? 'auto' : 'always' });
+    rtfCache.set(key, f);
+  }
+  return f;
+}
 
 /**
  * Compact relative time — handles future dates ("in 5m") for schedule
  * nextRunAt. Falls back to an absolute locale date past ~30 days.
  * `nowMs` is injectable for deterministic tests; production callers omit it.
  */
-export function relativeTime(dateStr: string | null | undefined, nowMs: number = Date.now()): string {
+export function relativeTime(
+  dateStr: string | null | undefined,
+  nowMs: number = Date.now(),
+  locale: AnyLocale = DEFAULT_LOCALE,
+  labels: RelativeTimeLabels = EN_LABELS,
+): string {
   if (!dateStr) return '—';
   const then = new Date(dateStr).getTime();
   if (Number.isNaN(then)) return '—';
@@ -36,19 +67,40 @@ export function relativeTime(dateStr: string | null | undefined, nowMs: number =
   const mins = Math.floor(abs / 60000);
   // Sub-minute must keep its direction: a schedule firing in 30s labelled
   // "just now" reads as "it already ran".
-  if (mins < 1) return diff >= 0 ? 'in <1 min' : 'just now';
+  if (mins < 1) return diff >= 0 ? labels.inUnderAMinute : labels.justNow;
+  const intl = intlLocale(locale);
+  const sign = diff >= 0 ? 1 : -1;
   let core: string;
-  if (mins < 60) core = `${mins}m`;
-  else {
+  if (mins < 60) {
+    if (intl) return rtf(intl, 'short').format(sign * mins, 'minute');
+    core = `${mins}m`;
+  } else {
     const hrs = Math.floor(mins / 60);
-    if (hrs < 24) core = `${hrs}h`;
-    else {
+    if (hrs < 24) {
+      if (intl) return rtf(intl, 'short').format(sign * hrs, 'hour');
+      core = `${hrs}h`;
+    } else {
       const days = Math.floor(hrs / 24);
-      if (days < 30) core = `${days}d`;
-      else return new Date(then).toLocaleDateString();
+      if (days < 30) {
+        if (intl) return rtf(intl, 'short').format(sign * days, 'day');
+        core = `${days}d`;
+      } else return new Date(then).toLocaleDateString(intl);
     }
   }
   return diff >= 0 ? `in ${core}` : `${core} ago`;
+}
+
+/** Long-form relative time through Intl (non-English locales): the largest whole unit, "il y a 3 heures". */
+function intlRelativeLong(d: Date, intl: string, nowMs: number): string {
+  const diffS = Math.round((d.getTime() - nowMs) / 1000);
+  const abs = Math.abs(diffS);
+  const f = rtf(intl, 'long');
+  if (abs < 60) return f.format(diffS, 'second');
+  if (abs < 3600) return f.format(Math.round(diffS / 60), 'minute');
+  if (abs < 86400) return f.format(Math.round(diffS / 3600), 'hour');
+  if (abs < 86400 * 30) return f.format(Math.round(diffS / 86400), 'day');
+  if (abs < 86400 * 365) return f.format(Math.round(diffS / (86400 * 30)), 'month');
+  return f.format(Math.round(diffS / (86400 * 365)), 'year');
 }
 
 /**
@@ -57,14 +109,15 @@ export function relativeTime(dateStr: string | null | undefined, nowMs: number =
  * to an absolute locale date if date-fns throws, so callers can render the
  * result directly without their own guards.
  */
-export function relativeTimeLong(iso: string | Date | null | undefined): string {
+export function relativeTimeLong(iso: string | Date | null | undefined, locale: AnyLocale = DEFAULT_LOCALE): string {
   if (!iso) return '';
   const d = iso instanceof Date ? iso : new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
+  const intl = intlLocale(locale);
   try {
-    return formatDistanceToNow(d, { addSuffix: true });
+    return intl ? intlRelativeLong(d, intl, Date.now()) : formatDistanceToNow(d, { addSuffix: true });
   } catch {
-    return d.toLocaleDateString();
+    return d.toLocaleDateString(intl);
   }
 }
 
@@ -87,10 +140,11 @@ const ABSOLUTE_DATE_OPTIONS: Record<Exclude<AbsoluteDateStyle, 'numeric'>, Intl.
  * items). Returns '' for missing/unparseable input so callers never render
  * "Invalid Date".
  */
-export function absoluteDate(iso: string | null | undefined, style: AbsoluteDateStyle = 'numeric'): string {
+export function absoluteDate(iso: string | null | undefined, style: AbsoluteDateStyle = 'numeric', locale: AnyLocale = DEFAULT_LOCALE): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  if (style === 'numeric') return d.toLocaleDateString();
-  return d.toLocaleDateString(undefined, ABSOLUTE_DATE_OPTIONS[style]);
+  const intl = intlLocale(locale);
+  if (style === 'numeric') return d.toLocaleDateString(intl);
+  return d.toLocaleDateString(intl, ABSOLUTE_DATE_OPTIONS[style]);
 }

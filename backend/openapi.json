@@ -6194,7 +6194,7 @@
     },
     "/api/crossmodel/preferences": {
       "get": {
-        "summary": "Get user's model set preference (frontier vs open_source)",
+        "summary": "Get user's preferences (model set, coding settings, UI locale)",
         "tags": [
           "crossmodel"
         ],
@@ -6216,7 +6216,7 @@
         }
       },
       "put": {
-        "summary": "Update user's model set preference",
+        "summary": "Update user's preferences (any subset of the fields)",
         "tags": [
           "crossmodel"
         ],

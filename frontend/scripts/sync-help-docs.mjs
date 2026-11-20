@@ -209,6 +209,14 @@ const ALLOWLIST = [
     category: 'Self-hosting & Digby Edge',
     description: 'Let people sign in with their LDAP or Active Directory account: OpenLDAP and AD examples, TLS and CA bundles, admin and allowed groups, how accounts are created and linked, and troubleshooting.',
   },
+  // SEC-8: choosing English or French (and how Digby answers), plus the
+  // developer guide to adding strings and languages.
+  {
+    source: 'docs/I18N.md',
+    slug: 'languages',
+    category: 'Using Digby',
+    description: 'Use Digby in English or Canadian French: choose your language, how Digby picks it and answers in it, and how to add a string or a language.',
+  },
 ];
 
 // GitHub-style heading slug (github-slugger parity: punctuation stripped,

@@ -17,6 +17,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const PAGE = readFileSync(
   fileURLToPath(new URL('./page.tsx', import.meta.url)),
@@ -36,7 +37,9 @@ describe('auth bootstrap (2026-10-09 hang fix)', () => {
   });
 
   it('the banner says the session is saved and offers Retry', () => {
-    expect(PAGE).toContain("Couldn&apos;t reach Digby — your session is saved");
+    // SEC-8: the banner copy lives in the nav catalog (same English text).
+    expect(PAGE).toContain("{tNav('authBootFailed')}");
+    expect(enCA.nav.authBootFailed).toContain("Couldn't reach Digby — your session is saved");
     expect(PAGE).toContain('authBootRetriedRef.current = 0; runAuthBootstrap();');
   });
 
@@ -47,7 +50,8 @@ describe('auth bootstrap (2026-10-09 hang fix)', () => {
   it('the definitive-401 contract is untouched (session expiry still signs out honestly)', () => {
     // 05303f58: only a surviving 401 ends the session — the toast + token
     // removal path must still exist verbatim.
-    expect(PAGE).toContain("'Your session expired. Please sign back in.'");
+    expect(PAGE).toContain("toast.error(tNav('sessionExpired')");
+    expect(enCA.nav.sessionExpired).toBe('Your session expired. Please sign back in.');
     expect(PAGE).toContain('localStorage.removeItem(\'accessToken\')');
     expect(PAGE).toContain('isDefinitiveAuthFailure(err)');
   });

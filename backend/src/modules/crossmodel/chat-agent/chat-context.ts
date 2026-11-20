@@ -35,6 +35,9 @@ import { fleetNoticeBlockFor } from '../platform/fleet-notice';
 import { userSpaceChatIsolated, userSpaceIsolationDisabled } from '../platform/user-space.service';
 import { buildDateTimeBlock, dualTimestampRule } from './datetime-block';
 import { buildChatUploadsBlock } from './chat-uploads-block';
+// SEC-8: the user's UI language → one reply-language line (fr-CA only).
+import { loadUserUiLocale } from '../ui-locale';
+import { replyLanguageLine } from './reply-language';
 import { listShellCredentialNames } from '../coding/credentials.service';
 // Self-host setup hardening (2026-10-20): instance-level configuration truth (pure leaf).
 import { integrationsMissingOnInstance, webSearchMissingOnInstance, WEB_SEARCH_UNCONFIGURED_IDENTITY_NOTE } from '../platform/instance-setup';
@@ -892,6 +895,9 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   const sessionId = args.sessionId ?? undefined;
   const sendEvent: SendEventFn = args.sendEvent ?? (() => {});
   sendEvent('progress', { message: 'Preparing context...', stage: 'context' });
+  // SEC-8: started now so the one-row read overlaps the context load; awaited at
+  // 1f. Never rejects (null on any failure or for a guest).
+  const uiLocalePromise = loadUserUiLocale(userId);
 
   // 1a. Determine project context early (needed for RAG)
   let projectId: string | null = null;
@@ -1353,6 +1359,11 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   // to the model when it generates its initial response (before synthesis).
   // Fix: severity-2 bug where all 3 initial models agreed on wrong model-version claims
   // and the synthesizer couldn't correct consensus. Now ALL models get the rule upfront.
+  // 1f-pre. SEC-8 reply language: a user whose UI is in Canadian French gets
+  // French answers unless they write in another language. One line, fr-CA
+  // only; English and "never chosen" add nothing (chat-agent/reply-language.ts).
+  const replyLine = replyLanguageLine(await uiLocalePromise);
+  if (replyLine) systemContext = `${systemContext}\n\n${replyLine}`;
   systemContext = `${systemContext}\n\n${SHARED_AI_RULES}`;
 
   // 1g. Inject model context window information so models know their capabilities.

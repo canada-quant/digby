@@ -15,6 +15,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const get = vi.fn();
 const post = vi.fn();
@@ -70,7 +71,9 @@ describe('login page directory sign-in [login/page.tsx]', () => {
 
   it('offers "Sign in with your directory account" only when enabled, on the Sign In tab', () => {
     expect(PAGE).toContain("{tab === 'login' && ldapEnabled && (");
-    expect(PAGE).toContain('Sign in with your directory account');
+    // SEC-8: the label lives in the en-CA catalog (same English text).
+    expect(PAGE).toContain("t('useDirectory')");
+    expect(enCA.auth.useDirectory).toBe('Sign in with your directory account');
     expect(PAGE).toContain("tab === 'login' && ldapEnabled && loginMode === 'directory'");
     // The email form stays the default whenever LDAP is off.
     expect(PAGE).toContain("tab === 'login' && (!ldapEnabled || loginMode === 'password')");

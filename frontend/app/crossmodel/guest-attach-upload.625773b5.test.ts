@@ -24,6 +24,7 @@ import { fileURLToPath } from 'url';
 vi.mock('@/lib/api-client', () => ({ ensureFreshAuthCookie: vi.fn(async () => {}) }));
 
 import { buildPlainStreamUrl } from './plain-session';
+import { enCA } from '@/lib/i18n/catalogs/en-CA';
 
 const readSrc = (p: string) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
 const PAGE = readSrc('./page.tsx');
@@ -94,7 +95,8 @@ describe('625773b5 [page.tsx] — the attach surface renders for guests', () => 
   it('the paperclip is not user-gated and its hidden input is always mounted', () => {
     expect(PAGE).not.toContain('{!!user && (\n                  <button');
     expect(PAGE).not.toContain('hiddenFileInput={user ? (');
-    expect(PAGE).toContain('aria-label="Attach files"');
+    expect(PAGE).toContain("aria-label={tComposer('attachFiles')}"); // SEC-8: catalog key
+    expect(enCA.composer.attachFiles).toBe('Attach files');
   });
 
   it('staged uploads reach the view for a chatless guest mount', () => {

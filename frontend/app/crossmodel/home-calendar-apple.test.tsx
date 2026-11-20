@@ -17,9 +17,12 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
+import { withCatalogCopy } from '@/lib/i18n/test-helpers';
 
 const src = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 const PAGE = src('./page.tsx');
+// SEC-8: the page's English copy lives in the home catalog.
+const PAGE_COPY = withCatalogCopy(PAGE, 'home');
 const API = src('../../lib/api/crossmodel.ts');
 
 describe('Today card renders the Apple half', () => {
@@ -37,19 +40,20 @@ describe('Today card renders the Apple half', () => {
   it('a Mac read FAILURE is never rendered as "Nothing on your calendar today"', () => {
     // The empty-day branch must consult the apple state first.
     expect(PAGE).toContain('calendarApple && calendarApple.state !== \'ok\' ? (');
-    expect(PAGE).toContain('appleCalendarNotice(calendarApple)');
+    expect(PAGE).toContain('appleCalendarNotice(calendarApple, tHome, fmt.intl)');
     // And the not-connected branch surfaces the reason too (an Apple-only user
     // with a failing Mac must not just see "Connect your calendar").
     expect(PAGE).toMatch(/calendarApple\.state !== 'ok' && \(/);
   });
 
   it('the copy names the Mac and never claims a dialog appeared', () => {
-    expect(PAGE).toContain("function appleCalendarNotice(apple: CalendarAppleHalf): string");
-    expect(PAGE).toContain('System Settings → Privacy & Security → Calendars');
+    // SEC-8: the sentences live in the home catalog — PAGE_COPY is the page plus its en-CA copy.
+    expect(PAGE).toContain("function appleCalendarNotice(apple: CalendarAppleHalf, t: ClientTranslator<'home'>, intl?: string): string");
+    expect(PAGE_COPY).toContain('System Settings → Privacy & Security → Calendars');
     // The unverifiable sentence this whole change removes.
-    expect(PAGE).not.toMatch(/dialog was just triggered/i);
+    expect(PAGE_COPY).not.toMatch(/dialog was just triggered/i);
     // A pending prompt is described as POSSIBLE, never as shown.
-    expect(PAGE).toMatch(/may be on that Mac's screen/);
+    expect(PAGE_COPY).toMatch(/may be on that Mac's screen/);
   });
 
   it('every classified state has its own honest sentence', () => {
