@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Typed Digby API client (pure TypeScript, injectable fetch) shared by the web client and mobile apps.",
+  "license": "MIT",
   "main": "src/index.ts",
   "types": "src/index.ts",
   "sideEffects": false,

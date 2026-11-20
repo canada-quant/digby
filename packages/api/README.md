@@ -64,3 +64,7 @@ const chats = fetchChats(api);
 await auth.login({ email, password });
 const list = await chats.list({ page: 1, limit: 20 });
 ```
+
+## License
+
+MIT — see [`LICENSE`](LICENSE). The Digby server this talks to is AGPL-3.0-or-later or commercial; see the repository's [`LICENSE-COMMERCIAL.md`](../../LICENSE-COMMERCIAL.md).

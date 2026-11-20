@@ -311,3 +311,7 @@ set.
   module from a sibling `agent-*` tree (same dep version) and FAILS LOUDLY if
   none loads. A `better-sqlite3` version bump requires a Team-signed module
   shipped with the release tarball — see `docs/IMESSAGE_AGENT.md` (ticket 0e4c9601).
+
+## License
+
+MIT — see [`LICENSE`](LICENSE). The Digby server this talks to is AGPL-3.0-or-later or commercial; see the repository's [`LICENSE-COMMERCIAL.md`](../LICENSE-COMMERCIAL.md).
