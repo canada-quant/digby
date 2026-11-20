@@ -613,12 +613,37 @@ export async function updateNamedAgent(viewer: NamedAgentViewer, id: string, pat
   const { count } = await prisma.namedAgent.updateMany({ where: { id, ownerId: row.ownerId, archivedAt: null }, data: data as any });
   if (count === 0) throw notFound();
   const { row: updated, access: after } = await accessRow(scope, id, 'view');
-  if ((patch.name !== undefined || patch.emoji !== undefined) && updated.homeChatId) {
-    await ops.renameAgentChat(row.ownerId, updated.homeChatId, updated);
+  if (patch.name !== undefined || patch.emoji !== undefined) {
+    // The owner's home conversation and the members' threads follow the new name — only where the title is still the derived one.
+    await ops.retitleAgentChats({ agentId: id, userIds: await retitleUserIds(updated), previous: row, next: updated });
   }
   // The owner's own history says who changed it (a manager's edit steers the owner's runs too).
   await ops.auditNamedAgent(row.ownerId, 'agent.updated', { agentId: id, fields: Object.keys(data).filter((k) => k !== 'modelSetById'), ...(isOwner ? {} : { byUserId: scope.userId }) });
   return toDetail(updated, scope, after);
+}
+
+/**
+ * SUP-6: whose agent chats follow a rename — the owner, and each member with a
+ * thread who can STILL use the agent (resolveTeamAccess, read now). A former
+ * member keeps their old thread under the name they knew: a rename made after
+ * they lost access never reaches them. Bounded; a failed read leaves members out.
+ */
+async function retitleUserIds(row: Row): Promise<string[]> {
+  const users = new Set<string>([row.ownerId]);
+  if (!row.organizationId) return [...users];
+  try {
+    const threads = await prisma.crossModelChat.findMany({
+      where: { namedAgentId: row.id, userId: { not: row.ownerId } },
+      select: { userId: true },
+      take: 500,
+    }) as Array<{ userId: string }>;
+    for (const userId of new Set(threads.map((t) => t.userId))) {
+      if (await resolveTeamAccess(refOf(row), userId)) users.add(userId);
+    }
+  } catch (err: any) {
+    logger.warn(`named-agents: member threads of agent ${row.id} not retitled (${err?.code ?? err?.name ?? 'error'})`);
+  }
+  return [...users];
 }
 
 async function setStatus(scope: Scope, row: Row, status: NamedAgentStatus): Promise<{ row: Row; access: TeamAccess }> {
