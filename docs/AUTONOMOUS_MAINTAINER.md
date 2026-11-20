@@ -262,7 +262,7 @@ Three properties worth stating plainly:
    evaluated after every required check was already green, and GitHub refuses
    `enablePullRequestAutoMerge` with "Pull request is in clean status" — an arm
    that can never fire, so the PR would sit mergeable forever), the gate falls
-   back to the same sha-pinned merge PUT the runbook's manual path uses
+   back to the sha-pinned merge PUT of the gate's own `--merge` mode
    (`gate-run.mjs → mergeAtHead`): the verdict is already PASS on that exact
    head, the PUT carries `sha` so GitHub refuses a moved head, and a PR that is
    not actually mergeable is refused by GitHub and reported as `merged:false`.

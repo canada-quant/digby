@@ -91,9 +91,12 @@ on:
 #   executes the reviewed gate scripts from the default branch (see the
 #   pull_request_target note above), so the widened token is reachable only by
 #   trusted, gate-reviewed code. The same permission also empowers
-#   mergeAtHead (PUT /pulls/{n}/merge) in that trusted script; the workflow
-#   passes only --enable-auto-merge today, and any change to that flag line is
-#   itself a workflow diff this same gate reviews. The fail-first test
+#   mergeAtHead (PUT /pulls/{n}/merge) in that trusted script. Since PR #148
+#   the --enable-auto-merge path itself reaches mergeAtHead through the
+#   arm-refusal fallback (a PASS whose arm did not take effect falls back to the
+#   sha-pinned merge PUT -- gate-run.mjs -> enableAutoMerge), so the merge
+#   capability is exercised by today's flag line, and any change to that line is
+#   still a workflow diff this same gate reviews. The fail-first test
 #   `.github/maintainer/gate-workflow.test.mjs` pins this block — and that no
 #   job-scoped block narrows it — so a future "least privilege" cleanup cannot
 #   silently re-break arming.

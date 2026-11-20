@@ -18,9 +18,10 @@
 // share the /graphql endpoint.
 //
 // FAIL-FIRST: reverting enableAutoMerge to the old error handling (return
-// {enabled:false} on any body.errors; no live-state read; no fallback) fails the
-// first two tests. Removing only the merge fallback fails the second. Removing only
-// the payload/live-state confirmation fails the first, third and fifth.
+// {enabled:false} on any body.errors; no live-state read; no fallback) fails five
+// of the eight tests (1, 2, 3, 5 and 6). Removing only the merge fallback fails
+// the second. Removing only the payload/live-state confirmation fails the first,
+// third and fifth.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
