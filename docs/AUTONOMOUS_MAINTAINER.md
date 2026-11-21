@@ -238,8 +238,11 @@ required CI on head (ci.yml: 4 checks)
         ▼
   GitHub merges the EXACT head once every required check is green
   (arm refused/failed → sha-pinned merge PUT at the same PASS verdict)
-  (diff touches .github/workflows/** → arm skipped; the PUT carries the OPTIONAL
-   MAINTAINER_MERGE_TOKEN, or the PASS is annotated and an owner merges — §6, property 4)
+  (diff touches .github/workflows/** → the native path is REFUSED: any standing
+   arm is disarmed before the PUT, and the PUT carries the OPTIONAL
+   MAINTAINER_MERGE_TOKEN, or the PASS is annotated and an owner merges — §6,
+   property 4; an arm the gate cannot disarm or read BLOCKS the merge via the
+   required check)
 ```
 
 Four properties worth stating plainly:
@@ -284,9 +287,12 @@ Four properties worth stating plainly:
    PUT answered that 403, which threw and left a green gate check next to a
    failed run nobody could tell apart from a real gate failure. Since ticket
    8eb3b4c7 the gate treats `.github/workflows/**` (`policy.json →
-   merge_token_paths`) as its own merge class: the native arm is SKIPPED there —
-   at a PASS every required check is green, so the arm's deferred-merge value is
-   nil and the synchronous PUT is the deterministic path — and the PUT carries
+   merge_token_paths`) as its own merge class — and since ticket 0bae72e6 the
+   native arm is REFUSED there, not merely skipped: every gate run reads the
+   live auto-merge state and disables any standing arm (whoever armed it)
+   before the PUT — at a PASS every required check is green, so the arm's
+   deferred-merge value is nil and the synchronous PUT is the deterministic
+   path — and the PUT carries
    the OPTIONAL `MAINTAINER_MERGE_TOKEN` secret when configured — **a
    fine-grained PAT scoped to THIS repository only, with Contents read/write +
    Workflows read/write, is the documented primary** (the narrowest grant that
@@ -304,8 +310,15 @@ Four properties worth stating plainly:
    required. A CONFIGURED token that still fails
    (`workflow_files_merge_token_refused`, `workflow_files_merge_failed`) keeps
    the run RED on purpose: the arm promised the merge and did not deliver it.
-   Behavioural pins: the 8eb3b4c7 section of `gate-arm.test.mjs` (including a
-   verbatim replay of the observed 403), the pure-function pins in
+   And since ticket 0bae72e6 a standing arm the gate cannot disarm — or a live
+   state it cannot even read — BLOCKS the merge outright: the gate republishes
+   its own REQUIRED attestation check as a failure (the `evaluate` job check is
+   not a required context, so a red exit alone cannot stop an armed auto-merge),
+   and the next run that confirms no arm stands republishes the PASS. The
+   `auto_merge_enabled` trigger re-evaluates an arm placed while the gate is
+   idle (§9).
+   Behavioural pins: the 8eb3b4c7 and 0bae72e6 sections of `gate-arm.test.mjs`
+   (including a verbatim replay of the observed 403), the pure-function pins in
    `gate.test.mjs`, and the secret's workflow wiring pin in
    `gate-workflow.test.mjs`.
 

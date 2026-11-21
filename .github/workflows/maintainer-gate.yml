@@ -42,12 +42,12 @@ name: Maintainer · exact-head gate
 #      8eb3b4c7: a PR whose diff touches `.github/workflows/**`. GitHub refuses the
 #      run's own App token for workflow-file merges (the arm never takes there and
 #      the sha-pinned PUT answers 403 "without `workflows` permission"), so the gate
-#      skips the arm on that class and runs the PUT with the OPTIONAL
+#      refuses the native path on that class and runs the PUT with the OPTIONAL
 #      MAINTAINER_MERGE_TOKEN secret — see the env comment on the evaluate step.
 #      Without that secret those PRs get a PASS annotated on the check run
 #      (`merge-arm: workflow_files_no_merge_token`) and an owner merge lands them.
-#      Since ticket 0bae72e6 the native path is REFUSED outright on that class, not
-#      merely skipped: the gate reads the live auto-merge state and DISABLES any
+#      Since ticket 0bae72e6 that refusal is ACTIVE, not merely a matter of not
+#      arming: the gate reads the live auto-merge state and DISABLES any
 #      standing arm — whoever armed it — before the PUT, annotating the check run
 #      (`merge-arm: workflow_files_native_auto_merge_disabled`), because a
 #      bot-landed auto-merge fires no push events and no gate dispatch and would

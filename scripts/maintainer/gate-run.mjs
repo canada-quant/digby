@@ -412,7 +412,9 @@ export async function enableAutoMerge(pr, result, policy) {
   // can never be merged by the run's GITHUB_TOKEN — GitHub refuses App installation
   // tokens for workflow-file merges ("…without `workflows` permission", observed
   // verbatim on gate run 44868773028 / PR #145) and the native arm never takes on
-  // that class — so the arm is SKIPPED and the sha-pinned PUT runs with the arm-only
+  // that class — so since ticket 0bae72e6 the native path is REFUSED outright there
+  // (any standing arm is disarmed before the PUT; an unconfirmed refusal BLOCKS via
+  // the required check) and the sha-pinned PUT runs with the arm-only
   // MAINTAINER_MERGE_TOKEN when that secret is configured. At a PASS every required
   // check is green by definition, so the arm's deferred-merge value is nil; the PUT
   // is synchronous and reports GitHub's own refusal message — the deterministic

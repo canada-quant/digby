@@ -558,7 +558,7 @@ export function mergeArmAnnotation(outcome) {
     return [
       '### ⚠ merge arm: workflow-file PR — automated merge unavailable (`merge-arm: workflow_files_no_merge_token`)',
       '',
-      'The verdict is **PASS** and this check is green. The diff touches `.github/workflows/**`, and GitHub refuses the run’s `GITHUB_TOKEN` (a GitHub App installation token) for workflow-file merges — 403 “without `workflows` permission”, a permission a workflow cannot grant its own token. Native auto-merge does not arm on this class either.',
+      'The verdict is **PASS** and this check is green. The diff touches `.github/workflows/**`, and GitHub refuses the run’s `GITHUB_TOKEN` (a GitHub App installation token) for workflow-file merges — 403 “without `workflows` permission”, a permission a workflow cannot grant its own token. Native auto-merge is refused outright on this class (ticket 0bae72e6): any standing arm is disarmed before the PUT, and an arm the gate cannot disarm or even read BLOCKS the merge via this required check.',
       '',
       '**An owner merge is required** (squash, this exact head), or set the `MAINTAINER_MERGE_TOKEN` repository secret — a fine-grained PAT scoped to this repository only (Contents read/write + Workflows read/write — the recommended form), or a classic PAT with `repo` + `workflow` scope (works, but those scopes are repo-wide) — and the gate merges this class itself, sha-pinned. That token is used ONLY to merge: every evaluation, label and check-run write keeps the restricted run token. See `docs/AUTONOMOUS_MAINTAINER.md` §6.',
     ].join('\n');
