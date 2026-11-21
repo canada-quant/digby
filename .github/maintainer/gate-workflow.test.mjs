@@ -166,3 +166,14 @@ test('REGRESSION (8eb3b4c7): the OPTIONAL arm-only merge token is mapped in the 
   );
   assert.match(step, /^\s+GITHUB_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}$/m, 'the restricted GITHUB_TOKEN mapping must remain');
 });
+
+// REGRESSION (MG-2, 8eb3b4c7 follow-up): the gate must keep `actions: write` so it
+// can dispatch maintainer-postmerge after a merge IT landed. A GITHUB_TOKEN-authored
+// merge commit fires no push events (PR #149's merge commit 8fe6a263 carried zero
+// push-triggered suites, while PR #147's native-auto-merge commit carried nine), so
+// without the dispatch — which the actions:write permission enables — a gate-landed
+// merge runs no post-merge verification at all.
+test('REGRESSION (MG-2): the gate workflow grants actions: write so it can dispatch the post-merge verification', () => {
+  const perms = workflowPermissions();
+  assert.equal(perms.actions, 'write', 'the gate must be able to workflow_dispatch maintainer-postmerge for a merge it landed');
+});

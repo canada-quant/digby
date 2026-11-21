@@ -4,6 +4,14 @@ name: Maintainer · post-merge verification
 # merge, and an install that boots but runs an older revision is not a successful
 # dogfood. This workflow checks the merge result itself, independently of the PR.
 #
+# TWO TRIGGERS: `push` to main (a human- or native-auto-merge-landed commit), and
+# `workflow_dispatch` sent by the maintainer gate after a merge the GATE itself
+# landed (MG-2, 8eb3b4c7 follow-up). A GITHUB_TOKEN-authored merge commit fires
+# no push events (PR #149's merge commit carried zero post-merge suites while
+# PR #147's native-auto-merge commit carried nine), so without the dispatch a
+# gate-landed merge would run no post-merge verification at all. The gate pins
+# the dispatch to the exact merge sha via the `sha` input below.
+#
 # LEGS
 #   ci      — the REQUIRED checks concluded `success` on the merge commit. If a
 #             required check is ABSENT it is reported as `absent`, never as green

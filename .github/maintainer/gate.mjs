@@ -560,7 +560,7 @@ export function mergeArmAnnotation(outcome) {
       '',
       'The verdict is **PASS** and this check is green. The diff touches `.github/workflows/**`, and GitHub refuses the run’s `GITHUB_TOKEN` (a GitHub App installation token) for workflow-file merges — 403 “without `workflows` permission”, a permission a workflow cannot grant its own token. Native auto-merge does not arm on this class either.',
       '',
-      '**An owner merge is required** (squash, this exact head), or set the `MAINTAINER_MERGE_TOKEN` repository secret — a classic PAT with `repo` + `workflow` scope, or a fine-grained PAT with Contents read/write + Workflows read/write on this repository — and the gate merges this class itself, sha-pinned. That token is used ONLY to merge: every evaluation, label and check-run write keeps the restricted run token. See `docs/AUTONOMOUS_MAINTAINER.md` §6.',
+      '**An owner merge is required** (squash, this exact head), or set the `MAINTAINER_MERGE_TOKEN` repository secret — a fine-grained PAT scoped to this repository only (Contents read/write + Workflows read/write — the recommended form), or a classic PAT with `repo` + `workflow` scope (works, but those scopes are repo-wide) — and the gate merges this class itself, sha-pinned. That token is used ONLY to merge: every evaluation, label and check-run write keeps the restricted run token. See `docs/AUTONOMOUS_MAINTAINER.md` §6.',
     ].join('\n');
   }
   if (outcome.classification === 'workflow_files_merge_token_refused') {
@@ -579,6 +579,23 @@ export function mergeArmAnnotation(outcome) {
       `GitHub answered: ${String(outcome.message || '?').slice(0, 400)}`,
       '',
       'The gate PASSed and `MAINTAINER_MERGE_TOKEN` is configured, but the sha-pinned merge did not complete — this run stays red on purpose. Check the message above; an owner merge (squash, this exact head) remains available.',
+    ].join('\n');
+  }
+  // MN-3 (8eb3b4c7 follow-up): a NON-403 refusal — 405/409/422, GitHub's merge
+  // conflict / head-moved / validation answers — on the WORKFLOW-FILE class with
+  // the run token must STILL annotate. Without this branch such a refusal leaves
+  // the verdict check run green and silent while only the job log explains the
+  // un-merged PR: exactly the indistinguishable shape the ticket exists to remove.
+  // Workflow-class ONLY — an ordinary-PR refusal keeps its pre-8eb3b4c7 quiet
+  // shape, and an unclassified 403 on EITHER class still THROWS in gate-run.mjs
+  // (the loud handling is preserved there).
+  if (outcome.workflow_class) {
+    return [
+      '### ⚠ merge arm: workflow-file PR — the sha-pinned merge was refused (`merge-arm: workflow_files_merge_refused`)',
+      '',
+      `GitHub answered ${outcome.status}: ${String(outcome.message || '?').slice(0, 400)}`,
+      '',
+      'The verdict is **PASS** and this check is green. The diff touches `.github/workflows/**`, and the sha-pinned merge PUT with the run’s `GITHUB_TOKEN` was refused for a reason OTHER than the workflows-permission wall — the message above is GitHub’s own. Push to the PR and the gate re-evaluates the new head; an owner merge (squash, this exact head) also remains available.',
     ].join('\n');
   }
   return null;
@@ -644,6 +661,11 @@ export function jobExitCode({ decision, checkRunId, autoMerge, merge } = {}) {
   if (decision === 'pass' && outcome && !outcome.merged && !outcome.skipped && outcome.reason !== 'gate_blocked') {
     if (outcome.merge_token_used === true) return 1;
     if (outcome.classification === 'workflow_files_no_merge_token') return 0;
+    // MN-3: a non-403 refusal on the workflow-file class is ANNOTATED on the
+    // verdict check run (mergeArmAnnotation) — the same handled shape as the
+    // no-token degradation, so the run stays green and the PR is not pinned at
+    // UNSTABLE by a failed job check nothing repaints (the PR #48/#50 trap).
+    if (outcome.workflow_class === true) return 0;
   }
   return 0;
 }

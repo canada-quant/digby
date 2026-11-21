@@ -287,9 +287,13 @@ Four properties worth stating plainly:
    merge_token_paths`) as its own merge class: the native arm is SKIPPED there —
    at a PASS every required check is green, so the arm's deferred-merge value is
    nil and the synchronous PUT is the deterministic path — and the PUT carries
-   the OPTIONAL `MAINTAINER_MERGE_TOKEN` secret when configured (a classic PAT
-   with `repo` + `workflow` scope, or a fine-grained PAT with Contents
-   read/write + Workflows read/write on this repository). That token may do ONE
+   the OPTIONAL `MAINTAINER_MERGE_TOKEN` secret when configured — **a
+   fine-grained PAT scoped to THIS repository only, with Contents read/write +
+   Workflows read/write, is the documented primary** (the narrowest grant that
+   works, and it carries an expiry); a classic PAT with `repo` + `workflow`
+   scope also works but is stated honestly: those scopes grant workflow-file
+   write across EVERY repository the token can see, not just this one. That
+   token may do ONE
    thing: this merge PUT. Evaluation, labels, check runs and every read keep the
    restricted run token. Secret absent — the default, and the kill switch
    (delete it and the class reverts to owner merges): the PASS stands, the run
@@ -426,12 +430,17 @@ read-only for `pull_request`, required checks run without credentials (see the h
 of `ci.yml`), and the pipeline adds no secret of its own. The credential every run
 uses is the ephemeral `GITHUB_TOKEN`, scoped per workflow and expired when it ends —
 with ONE deliberate, optional exception (ticket 8eb3b4c7, §6, property 4): the
-`MAINTAINER_MERGE_TOKEN` repository secret, a workflow-scoped PAT that exists only so
+`MAINTAINER_MERGE_TOKEN` repository secret — a fine-grained PAT scoped to this
+repository only (Contents read/write + Workflows read/write; the documented
+primary), or a classic PAT with `repo` + `workflow` scope (works, but those
+scopes are repo-wide) — that exists only so
 the merge arm can merge the `.github/workflows/**` class GitHub refuses to the run's
 own App token. It is exposed only to the gate `evaluate` step's env and read only by
 `mergeAtHead` (`gh.mjs → api(authToken)`) — never by evaluation, labels or check-run
-writes, and never by any `pull_request` CI run; it is reachable only by this trusted
-gate code, which never executes pull-request content (the rule above). Deleting the
+writes, and never by the secretless `pull_request`-triggered CI jobs that run on the
+pull-request head; the one trusted exposure is the gate's own evaluate step, which
+checks out the default branch only and
+never executes pull-request content (the rule above). Deleting the
 secret is the kill switch: the class reverts to annotated, owner-merged pull requests
 with no other behaviour change.
 
@@ -532,7 +541,14 @@ the digest and it is rejected (`digest_mismatch`).
 
 ## 9. Post-merge verification, dogfood and rollback
 
-`maintainer-postmerge.yml` runs on every push to `main`.
+`maintainer-postmerge.yml` runs on every push to `main` — and, since the 8eb3b4c7
+follow-up (MG-2), on a `workflow_dispatch` the gate itself sends after a merge the
+gate landed. A `GITHUB_TOKEN`-authored merge commit fires no push events (observed
+on PR #149: merge commit `8fe6a263` carried zero push-triggered suites, while
+PR #147's native-auto-merge commit carried nine), so without the dispatch a
+gate-landed merge would run no post-merge verification at all. The dispatch is
+pinned to the exact merge sha (the `sha` input); the gate run's evidence records it
+under `postmerge_dispatch`.
 
 **Leg 1 — required checks on the merge commit.** All four required checks must be
 `success` **on the merge commit itself**. An `absent` check is reported as `absent`
@@ -632,8 +648,10 @@ The check run is the primary artifact because it is **immutable per head** and
    find yourself removing a required check more than once, the gate is misdesigned.
 3. No attestation is ever hand-edited.
 4. No secret is added to this repository beyond the ONE deliberate, optional exception
-   of §6, property 4 (ticket 8eb3b4c7): `MAINTAINER_MERGE_TOKEN`, an arm-only workflow-scoped
-   PAT used solely by the sha-pinned merge PUT for `.github/workflows/**` pull requests
+   of §6, property 4 (ticket 8eb3b4c7): `MAINTAINER_MERGE_TOKEN`, an arm-only PAT
+   (fine-grained, this repository only — the documented primary; a classic PAT with
+   `repo` + `workflow` works but is repo-wide) used solely by the sha-pinned merge PUT
+   for `.github/workflows/**` pull requests
    — never for evaluation, labels or check runs, and deletable as a kill switch.
    Everything else uses the ephemeral `GITHUB_TOKEN` only.
 5. No repository visibility change, no release/tag, no `:latest` move from this
