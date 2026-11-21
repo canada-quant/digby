@@ -393,7 +393,7 @@ export async function enableAutoMerge(pr, result, policy) {
   if (action === 'disable') return disableAutoMerge(pr);
   // WHICH token may merge this pull request (ticket 8eb3b4c7). A workflow-file PR
   // can never be merged by the run's GITHUB_TOKEN — GitHub refuses App installation
-  // tokens for workflow-file merges ("…without workflows permission", observed
+  // tokens for workflow-file merges ("…without `workflows` permission", observed
   // verbatim on gate run 44868773028 / PR #145) and the native arm never takes on
   // that class — so the arm is SKIPPED and the sha-pinned PUT runs with the arm-only
   // MAINTAINER_MERGE_TOKEN when that secret is configured. At a PASS every required

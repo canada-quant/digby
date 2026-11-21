@@ -284,7 +284,7 @@ const WF_RESULT = {
   evidence: { head_sha: SHA, merge_token_paths_touched: ['.github/workflows/ci.yml'] },
 };
 const OBSERVED_403_MESSAGE =
-  'refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without workflows permission';
+  'refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission';
 
 test('8eb3b4c7 REPLAY (run 44868773028 / PR #145): workflow-file PR, secret ABSENT — arm never attempted, PUT carries the run token, the verbatim 403 is CLASSIFIED, not thrown', async () => {
   await withRepoEnv(async () => {

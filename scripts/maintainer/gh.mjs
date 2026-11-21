@@ -5,7 +5,7 @@
 // merge arm: `mergeToken()` exposes the OPTIONAL `MAINTAINER_MERGE_TOKEN`
 // repository secret — a workflow-scoped PAT that can merge pull requests whose
 // diff touches `.github/workflows/**`, the one class GitHub refuses to the run's
-// own App installation token (403 "…without workflows permission", observed on
+// own App installation token (403 "…without `workflows` permission", observed on
 // gate run 44868773028 / PR #145). It is passed EXPLICITLY and ONLY by
 // gate-run.mjs's mergeAtHead (`authToken`); evaluation, labels, check runs and
 // every read never see it. Secret absent (the default, and the kill switch):

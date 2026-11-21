@@ -716,6 +716,39 @@ test('REGRESSION: main()\'s publish path uses jobExitCode, never decision alone'
   assert.ok(!/decision === 'pass' \? 0 : 1/.test(publishExit), 'the publish path must not exit on the verdict alone');
 });
 
+// REGRESSION (ticket 8eb3b4c7, review finding M2): the helpers were pinned in
+// isolation but main()'s WIRING of them was not — a refactor that dropped the
+// annotateCheck call or the merge: argument into jobExitCode failed nothing. This
+// reads main()'s own source, like the pin above.
+test('REGRESSION (8eb3b4c7): main() annotates the merge-arm outcome and threads it into the exit code', () => {
+  const src = readFileSync(new URL('../../scripts/maintainer/gate-run.mjs', import.meta.url), 'utf8');
+  const mainStart = src.indexOf('async function main()');
+  assert.ok(mainStart !== -1, 'main() not found');
+  const entryAt = src.indexOf('if (import.meta.url', mainStart);
+  assert.ok(entryAt !== -1, 'module-entry wrapper not found');
+  const body = src.slice(mainStart, entryAt);
+  // Strip comments so prose cannot satisfy the pin.
+  const stripped = body.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+  // The merge outcome must cover BOTH modes: --merge evidence and the
+  // --enable-auto-merge fallback.
+  assert.match(
+    stripped,
+    /mergeOutcome = evidence\.merge \|\| \(evidence\.auto_merge && evidence\.auto_merge\.fallback_merge\)/,
+    'the merge outcome must be derived from both modes evidence',
+  );
+  assert.match(stripped, /mergeArmAnnotation\(mergeOutcome\)/, 'the annotation text must come from mergeArmAnnotation');
+  assert.match(
+    stripped,
+    /if \(annotation\) \{\s*\n\s*evidence\.merge_arm_annotation = await annotateCheck\(/,
+    'a non-null annotation must be published onto the verdict check run',
+  );
+  assert.match(
+    stripped,
+    /jobExitCode\(\{[^}]*merge: evidence\.merge/,
+    'the publish-path exit must thread the --merge outcome into jobExitCode',
+  );
+});
+
 // ---------------------------------------------------------------------------
 // The workflow-file merge class (ticket 8eb3b4c7).
 //
@@ -782,7 +815,7 @@ test('8eb3b4c7 mergeTokenPlan: a result computed before this change (no merge_to
 
 test('8eb3b4c7 classifyMergeFailure: REPLAY of the verbatim observed 403 (gate run 44868773028 / PR #145) classifies; every other shape does not', () => {
   const observed =
-    'refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without workflows permission';
+    'refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission';
   assert.equal(
     classifyMergeFailure(403, observed, { workflowFiles: ['.github/workflows/ci.yml'], hasMergeToken: false }),
     'workflow_files_no_merge_token',

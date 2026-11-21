@@ -498,7 +498,7 @@ export function autoMergeAction(result) {
  * `workflows` permission is not a `permissions:` key a workflow can grant that
  * token. Observed live (PR #145, gate run 44868773028): the native arm never takes
  * on this class (zero auto_merge events) and the sha-pinned PUT answers 403
- * "…without workflows permission". Ordinary pull requests are UNTOUCHED: the
+ * "…without `workflows` permission". Ordinary pull requests are UNTOUCHED: the
  * restricted run token merges them fine, so the optional MAINTAINER_MERGE_TOKEN is
  * deliberately NOT used for them — least privilege, smallest change.
  *
@@ -528,7 +528,7 @@ export function mergeTokenPlan(result, { hasMergeToken = false } = {}) {
  * knows. The two 403 shapes it distinguishes (ticket 8eb3b4c7):
  *   - the run token hitting the workflows-permission wall — observed VERBATIM on
  *     gate run 44868773028 (PR #145): "refusing to allow a GitHub App to create or
- *     update workflow `.github/workflows/ci.yml` without workflows permission";
+ *     update workflow `.github/workflows/ci.yml` without `workflows` permission";
  *   - the configured merge token STILL being refused (wrong scope, expired…) —
  *     GitHub words the PAT shape "without `workflow` scope".
  * Anything else returns null and the caller keeps its loud handling: an
@@ -558,7 +558,7 @@ export function mergeArmAnnotation(outcome) {
     return [
       '### ⚠ merge arm: workflow-file PR — automated merge unavailable (`merge-arm: workflow_files_no_merge_token`)',
       '',
-      'The verdict is **PASS** and this check is green. The diff touches `.github/workflows/**`, and GitHub refuses the run’s `GITHUB_TOKEN` (a GitHub App installation token) for workflow-file merges — 403 “without workflows permission”, a permission a workflow cannot grant its own token. Native auto-merge does not arm on this class either.',
+      'The verdict is **PASS** and this check is green. The diff touches `.github/workflows/**`, and GitHub refuses the run’s `GITHUB_TOKEN` (a GitHub App installation token) for workflow-file merges — 403 “without `workflows` permission”, a permission a workflow cannot grant its own token. Native auto-merge does not arm on this class either.',
       '',
       '**An owner merge is required** (squash, this exact head), or set the `MAINTAINER_MERGE_TOKEN` repository secret — a classic PAT with `repo` + `workflow` scope, or a fine-grained PAT with Contents read/write + Workflows read/write on this repository — and the gate merges this class itself, sha-pinned. That token is used ONLY to merge: every evaluation, label and check-run write keeps the restricted run token. See `docs/AUTONOMOUS_MAINTAINER.md` §6.',
     ].join('\n');
