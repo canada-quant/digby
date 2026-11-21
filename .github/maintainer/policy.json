@@ -54,6 +54,9 @@
     "scripts/publish/**",
     "scripts/maintainer/**"
   ],
+  "merge_token_paths": [
+    ".github/workflows/**"
+  ],
   "waivable_paths": [
     "docs/**",
     "**/*.md",

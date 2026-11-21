@@ -134,3 +134,35 @@ test('the gate JOB is not named gate (a job id becomes a check-run that pins eve
   assert.ok(!jobIds.includes("gate"), `no job may be named gate - it collides with the merge gates own check-run name (found: ${jobIds.join(", ")})`);
   assert.ok(jobIds.includes("evaluate"), `expected the gate job id to be evaluate (found: ${jobIds.join(", ")})`);
 });
+
+// REGRESSION (ticket 8eb3b4c7): the OPTIONAL arm-only merge token must be wired to
+// the evaluate step — and nowhere else.
+//
+// WHY THIS PIN. The gate's GITHUB_TOKEN is an App installation token, which GitHub
+// refuses for merges that modify workflow files ("without workflows permission",
+// observed verbatim on gate run 44868773028 / PR #145); the fix routes ONLY the
+// sha-pinned merge PUT through the MAINTAINER_MERGE_TOKEN secret. Two jobs: the
+// secret is MAPPED in the evaluate step's env (deleting the env line fails this —
+// verified by mutation while writing this test), and the `secrets.` mapping appears
+// NOWHERE else in the workflow, so no other step can grow a reference the
+// merge-arm-only design does not cover. Prose mentions in comments are allowed —
+// only a second MAPPING is a leak.
+test('REGRESSION (8eb3b4c7): the OPTIONAL arm-only merge token is mapped in the evaluate step and nowhere else', () => {
+  const text = readFileSync(WORKFLOW, 'utf8');
+  const mappings = text.match(/\$\{\{ secrets\.MAINTAINER_MERGE_TOKEN \}\}/g) || [];
+  assert.equal(
+    mappings.length,
+    1,
+    `secrets.MAINTAINER_MERGE_TOKEN must be mapped exactly once (the evaluate step env) — found ${mappings.length}`,
+  );
+  const stepStart = text.indexOf('- name: Evaluate and publish the verdict');
+  assert.ok(stepStart !== -1, 'evaluate step not found');
+  const nextStep = text.indexOf('\n      - name: ', stepStart + 1);
+  const step = text.slice(stepStart, nextStep === -1 ? text.length : nextStep);
+  assert.match(
+    step,
+    /^\s+MAINTAINER_MERGE_TOKEN: \$\{\{ secrets\.MAINTAINER_MERGE_TOKEN \}\}$/m,
+    'the evaluate step env must map MAINTAINER_MERGE_TOKEN to the repository secret',
+  );
+  assert.match(step, /^\s+GITHUB_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}$/m, 'the restricted GITHUB_TOKEN mapping must remain');
+});

@@ -38,6 +38,15 @@ name: Maintainer · exact-head gate
 #   5. on PASS only, enables native auto-merge (squash) so GitHub merges the exact
 #      head once every required check is green.
 #
+#      The ONE class that escapes both merge mechanisms is handled since ticket
+#      8eb3b4c7: a PR whose diff touches `.github/workflows/**`. GitHub refuses the
+#      run's own App token for workflow-file merges (the arm never takes there and
+#      the sha-pinned PUT answers 403 "without workflows permission"), so the gate
+#      skips the arm on that class and runs the PUT with the OPTIONAL
+#      MAINTAINER_MERGE_TOKEN secret — see the env comment on the evaluate step.
+#      Without that secret those PRs get a PASS annotated on the check run
+#      (`merge-arm: workflow_files_no_merge_token`) and an owner merge lands them.
+#
 #   A new commit on the branch re-runs all of this from scratch. A previous PASS
 #   does not carry over: the attestation is bound to a head SHA (see
 #   docs/AUTONOMOUS_MAINTAINER.md § Attestation), and auto-merge is re-evaluated
@@ -151,6 +160,20 @@ jobs:
       - name: Evaluate and publish the verdict
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # OPTIONAL arm-only merge token (ticket 8eb3b4c7): a PAT with workflow
+          # scope (classic: repo + workflow; fine-grained: Contents read/write +
+          # Workflows read/write on this repository) that can merge PRs whose diff
+          # touches .github/workflows/** — the one class GitHub refuses to the run's
+          # own App token (403 "without workflows permission", observed on gate run
+          # 44868773028 / PR #145) and on which native auto-merge never arms.
+          # gate-run.mjs reads it ONLY in mergeAtHead (the sha-pinned merge PUT);
+          # evaluation, labels and check runs keep the restricted GITHUB_TOKEN above.
+          # Absent — the default, and the kill switch — those PRs get a PASS with a
+          # self-explaining `merge-arm:` annotation on the check run and an owner
+          # merge; never a silent failure. This secret is reachable only by trusted
+          # gate code: the workflow checks out the default branch only and never
+          # executes pull-request code (see the pull_request_target note above).
+          MAINTAINER_MERGE_TOKEN: ${{ secrets.MAINTAINER_MERGE_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
           GATE_DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: node scripts/maintainer/gate-run.mjs --enable-auto-merge
