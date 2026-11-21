@@ -1110,6 +1110,7 @@ test('0bae72e6 nativeAutoMergeAnnotation: distinct markers, and ONLY the refusal
     native_auto_merge: 'refused',
     was_armed: true,
     disarm: { disarmed: true, failed: false, enabled: false },
+    plan: { klass: 'workflow_files' },
   });
   assert.match(disabled, /merge-arm: workflow_files_native_auto_merge_disabled/);
   assert.doesNotMatch(disabled, /refusal_failed/);
@@ -1122,6 +1123,7 @@ test('0bae72e6 nativeAutoMergeAnnotation: distinct markers, and ONLY the refusal
     native_auto_merge: 'refused',
     was_armed: true,
     disarm: { disarmed: false, failed: true, reason: 'disarm call failed (network)' },
+    plan: { klass: 'workflow_files' },
   });
   assert.match(failed, /merge-arm: workflow_files_native_auto_merge_refusal_failed/);
   assert.match(failed, /This merge is BLOCKED/);
@@ -1133,6 +1135,7 @@ test('0bae72e6 nativeAutoMergeAnnotation: distinct markers, and ONLY the refusal
     native_auto_merge: 'refused',
     was_armed: null,
     disarm: { failed: true, reason: 'auto-merge state unreadable: bad credentials' },
+    plan: { klass: 'workflow_files' },
   });
   assert.match(unreadable, /merge-arm: workflow_files_native_auto_merge_refusal_failed/);
   assert.match(unreadable, /could not be read/i);
@@ -1145,12 +1148,46 @@ test('0bae72e6 nativeAutoMergeAnnotation: distinct markers, and ONLY the refusal
     was_armed: true,
     disarm: { failed: true, reason: 'disarm call failed (network)' },
     fallback_merge: { merged: true, merge_sha: 'd'.repeat(40) },
+    plan: { klass: 'workflow_files' },
   });
   assert.match(mergedFailed, /merge-arm: workflow_files_native_auto_merge_refusal_failed/);
   assert.match(mergedFailed, /cannot auto-merge/);
   assert.match(mergedFailed, /audit trail/);
   assert.doesNotMatch(mergedFailed, /BLOCKED/);
   assert.doesNotMatch(mergedFailed, /red on purpose/);
+});
+
+test('d25b3e87 nativeAutoMergeAnnotation: the ordinary class carries its OWN class-prefixed markers and prose', () => {
+  // The refusal shape enableAutoMerge returns for the ordinary class since
+  // d25b3e87 carries plan.klass 'ordinary' (a shape with no plan reads as
+  // ordinary too — the pre-d25b3e87 shapes carried no plan at all).
+  const disabled = nativeAutoMergeAnnotation({
+    native_auto_merge: 'refused',
+    was_armed: true,
+    disarm: { disarmed: true, failed: false, enabled: false },
+    plan: { klass: 'ordinary' },
+  });
+  assert.match(disabled, /merge-arm: ordinary_native_auto_merge_disabled/);
+  assert.doesNotMatch(disabled, /workflow_files/);
+  assert.match(disabled, /ordinary PR/);
+  assert.match(disabled, /ticket d25b3e87/);
+  assert.match(disabled, /no post-merge verification/i);
+  assert.doesNotMatch(disabled, /refusal_failed/);
+  const failed = nativeAutoMergeAnnotation({
+    native_auto_merge: 'refused',
+    was_armed: null,
+    disarm: { failed: true, reason: 'auto-merge state unreadable: bad credentials' },
+  });
+  assert.match(failed, /merge-arm: ordinary_native_auto_merge_refusal_failed/);
+  assert.match(failed, /ordinary PR/);
+  assert.match(failed, /This merge is BLOCKED/);
+  assert.match(failed, /could not be read/i);
+  const mergedQuiet = nativeAutoMergeAnnotation({
+    native_auto_merge: 'refused',
+    was_armed: false,
+    plan: { klass: 'ordinary' },
+  });
+  assert.equal(mergedQuiet, null, 'a quiet was_armed:false annotates nothing on the ordinary class too');
 });
 
 test('0bae72e6 review finding 1: nativeRefusalBlocksMerge — the ONE predicate behind the exit code and the required-check republish', () => {

@@ -9,8 +9,15 @@
 //   (default)      evaluate + publish the check run + reconcile labels
 //   --json         print the verdict as JSON (no writes; safe for local runs)
 //   --enable-auto-merge
-//                  after a PASS, turn on native auto-merge for the PR
+//                  after a PASS, LAND the merge: refuse native auto-merge (read and
+//                  disarm any standing arm, whoever armed it) and PUT the sha-pinned
+//                  merge — main() then dispatches maintainer-postmerge on the merge
+//                  sha. The flag name is historical: before ticket d25b3e87 it armed
+//                  native auto-merge instead (0bae72e6 had already refused that
+//                  path on the workflow-file class; d25b3e87 refused it everywhere).
 //   --merge        after a PASS, merge at the EXACT head sha (API refuses a moved head)
+//                  — operator mode that bypasses the arm machinery (the live-state
+//                  read/disarm and its refusal evidence); this workflow never passes it
 //
 // Exit codes — they differ by mode, because in the WORKFLOW the job's own exit
 //   code is itself a published check run on the PR head (see jobExitCode in
@@ -357,46 +364,13 @@ async function disableAutoMerge(pr) {
   return { enabled: false, disarmed: true, status };
 }
 
-/**
- * Confirm what an enablePullRequestAutoMerge attempt ACTUALLY did.
- *
- * WHY THIS EXISTS (observed live, 2026-11-20): the GraphQL response can carry errors
- * AND a successful mutation payload at the same time. Gate run 874 (PR #147) armed
- * auto-merge — github-actions[bot] squash-merged at 19:31:26Z — while the response
- * also carried "Resource not accessible by integration". The previous code returned
- * {enabled:false} on ANY body.errors and never looked at body.data, misreporting its
- * own successful arm as failed. The mirror-image shape (run 870, PR #146) is a
- * REFUSED arm ("Pull request is in clean status") that also comes back with errors
- * and no payload. Only the mutation's own payload, then the LIVE state — the same
- * confirmation disableAutoMerge performs — separates the two.
- */
-async function confirmArm(pr, status, body) {
-  const errs = (body && body.errors) || null;
-  // Positive proof from the mutation's own payload wins over any errors.
-  const payload = body && body.data && body.data.enablePullRequestAutoMerge;
-  if (payload && payload.pullRequest && payload.pullRequest.autoMergeRequest) {
-    return errs
-      ? { enabled: true, status, reason: `armed despite GraphQL errors: ${errs.map((e) => e.message).join('; ')}` }
-      : { enabled: true, status };
-  }
-  // No payload proof — a refused arm, a payload-less 200, or a synthesized transport
-  // failure: never ASSUME either way, read the live state (mirrors disableAutoMerge).
-  const now = await readAutoMergeArmed(pr.number);
-  if (now.ok) {
-    return now.armed
-      ? {
-          enabled: true,
-          status,
-          reason: `arm confirmed from live state${errs ? ` despite errors: ${errs.map((e) => e.message).join('; ')}` : ''}`,
-        }
-      : {
-          enabled: false,
-          status,
-          reason: errs ? errs.map((e) => e.message).join('; ') : 'no autoMergeRequest in payload or live state',
-        };
-  }
-  return { enabled: null, failed: true, reason: `arm outcome unconfirmed: ${now.reason}` };
-}
+// confirmArm — the enablePullRequestAutoMerge confirmation helper — was REMOVED by
+// ticket d25b3e87: the gate no longer arms native auto-merge on any class, so there
+// is no arm outcome left to confirm. Its run-874/run-870 history (an arm that
+// succeeded despite GraphQL errors; an arm refused "in clean status" once every
+// required check was already green) is what proved the arm's deferred-merge value
+// was nil — the observation the universal refusal now stands on. disableAutoMerge
+// keeps its own payload/live-state confirmation; that path is still live.
 
 export async function enableAutoMerge(pr, result, policy) {
   // Every write path consults mayMutate() first: a LEGACY pull request predates the gate
@@ -411,76 +385,51 @@ export async function enableAutoMerge(pr, result, policy) {
   // WHICH token may merge this pull request (ticket 8eb3b4c7). A workflow-file PR
   // can never be merged by the run's GITHUB_TOKEN — GitHub refuses App installation
   // tokens for workflow-file merges ("…without `workflows` permission", observed
-  // verbatim on gate run 44868773028 / PR #145) and the native arm never takes on
-  // that class — so since ticket 0bae72e6 the native path is REFUSED outright there
-  // (any standing arm is disarmed before the PUT; an unconfirmed refusal BLOCKS via
-  // the required check) and the sha-pinned PUT runs with the arm-only
-  // MAINTAINER_MERGE_TOKEN when that secret is configured. At a PASS every required
-  // check is green by definition, so the arm's deferred-merge value is nil; the PUT
-  // is synchronous and reports GitHub's own refusal message — the deterministic
-  // path. Ordinary PRs keep the restricted run token everywhere.
+  // verbatim on gate run 44868773028 / PR #145) — so the sha-pinned PUT runs with
+  // the arm-only MAINTAINER_MERGE_TOKEN when that secret is configured; without that
+  // secret those PRs get a PASS annotated on the check run
+  // (`merge-arm: workflow_files_no_merge_token`) and an owner merge lands them.
+  // Ordinary PRs keep the restricted run token everywhere — least privilege.
   const plan = mergeTokenPlan(result, { hasMergeToken: Boolean(mergeToken()) });
-  if (plan.klass === 'workflow_files') {
-    // Ticket 0bae72e6: the native path is REFUSED on this class, not merely
-    // skipped. A standing auto-merge — armed by an earlier revision of this gate,
-    // a bot, or any other writer — survived the skip-only shape, and it bot-lands
-    // the merge with neither a push event (GitHub suppresses them for App-authored
-    // commits) nor the gate's own dispatch: a workflow-file PR merged with NO
-    // post-merge verification, exactly what this gate exists to prevent (docs §9
-    // KNOWN GAP; reviewer note N-1 on PR #150). Read the live state and actively
-    // DISARM whatever is armed before the PUT; jobExitCode keeps the run RED when
-    // a surviving arm cannot be ruled out and the PUT did not land the PR, and
-    // nativeAutoMergeAnnotation puts the explanation on the check run.
-    const standing = await readAutoMergeArmed(pr.number);
-    let disarm = null;
-    if (!standing.ok) {
-      disarm = {
-        enabled: null,
-        disarmed: false,
-        failed: true,
-        reason: `auto-merge state unreadable: ${standing.reason}`,
-      };
-    } else if (standing.armed) {
-      disarm = await disableAutoMerge(pr);
-    }
-    const fallback = await mergeAtHead(pr, result, policy, { plan });
-    return {
-      enabled: false,
-      skipped_arm: 'workflow_files_class',
-      native_auto_merge: 'refused',
-      was_armed: standing.ok ? standing.armed : null,
-      disarm,
-      plan,
-      fallback_merge: fallback,
+  // Ticket d25b3e87: native auto-merge is REFUSED on EVERY class. The workflow-file
+  // class has been refused since ticket 0bae72e6; this extends the refusal to the
+  // ordinary class, where the gate itself was the one arming it (PR #147: armed by
+  // gate run 874, bot-landed, zero post-merge runs — docs §9). A bot-landed
+  // auto-merge fires neither a push event (GitHub suppresses them for App-authored
+  // commits) nor the gate's own dispatch, so it lands with NO post-merge
+  // verification; at a PASS every required check is green by definition, so the
+  // arm's deferred-merge value is nil, and the synchronous sha-pinned PUT — which
+  // main() follows with a maintainer-postmerge dispatch on the merge sha — is the
+  // deterministic path. A standing auto-merge — armed by an earlier revision of
+  // this gate (exactly the transition this change creates), a bot, or any other
+  // writer — bot-lands the merge the same way, so the live state is read and
+  // whatever is armed is actively DISARMED before the PUT; jobExitCode keeps the
+  // run RED when a surviving arm cannot be ruled out and the PUT did not land the
+  // PR, nativeAutoMergeAnnotation puts the explanation on the check run, and an
+  // unconfirmed refusal BLOCKS via the required check. The `auto_merge_enabled`
+  // trigger re-evaluates an arm placed while the gate is idle.
+  const standing = await readAutoMergeArmed(pr.number);
+  let disarm = null;
+  if (!standing.ok) {
+    disarm = {
+      enabled: null,
+      disarmed: false,
+      failed: true,
+      reason: `auto-merge state unreadable: ${standing.reason}`,
     };
+  } else if (standing.armed) {
+    disarm = await disableAutoMerge(pr);
   }
-  const query = `mutation($id:ID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:SQUASH}){pullRequest{number autoMergeRequest{enabledAt}}}}`;
-  let status;
-  let body;
-  try {
-    ({ status, body } = await api('/graphql', {
-      method: 'POST',
-      body: { query, variables: { id: pr.node_id } },
-      allowStatus: [200, 400, 422],
-    }));
-  } catch (err) {
-    // Transport failure: a thrown arm call says nothing about whether the arm reached
-    // GitHub — confirm the live state rather than assuming either way.
-    status = null;
-    body = { errors: [{ message: `arm call failed: ${err && err.message}` }] };
-  }
-  const arm = await confirmArm(pr, status, body);
-  if (arm.enabled) return arm;
-  // A PASS whose arm did not take effect — for ANY reason, not only the observed
-  // "clean status" refusal (run 870, PR #146: a PASS evaluated after every required
-  // check was already green, so native auto-merge can never fire and the PR would sit
-  // mergeable forever waiting for an arm that will not come). The gate has already
-  // published PASS for this exact head; mergeAtHead is sha-pinned (GitHub refuses a
-  // moved head), re-checks mayMutate and eligible_for_auto_merge, and reports
-  // merged:false with GitHub's own message when the PR is not actually mergeable —
-  // so the fallback is safe to attempt on every not-enabled arm outcome.
   const fallback = await mergeAtHead(pr, result, policy, { plan });
-  return { ...arm, fallback_merge: fallback };
+  return {
+    enabled: false,
+    skipped_arm: plan.klass === 'workflow_files' ? 'workflow_files_class' : 'ordinary_class',
+    native_auto_merge: 'refused',
+    was_armed: standing.ok ? standing.armed : null,
+    disarm,
+    plan,
+    fallback_merge: fallback,
+  };
 }
 
 async function mergeAtHead(pr, result, policy, { plan } = {}) {
