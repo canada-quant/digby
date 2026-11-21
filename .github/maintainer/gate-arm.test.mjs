@@ -27,7 +27,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { enableAutoMerge, annotateCheck, dispatchPostmerge } from '../../scripts/maintainer/gate-run.mjs';
-import { mergeArmAnnotation } from '../../.github/maintainer/gate.mjs';
+import { jobExitCode, mergeArmAnnotation, nativeAutoMergeAnnotation } from '../../.github/maintainer/gate.mjs';
 
 const REPO = 'canada-quant/digby';
 const SHA = '48343c97d4b0b555b21f54ecd8971530505e7e9d';
@@ -110,6 +110,16 @@ const ARM = ['/graphql', 'enablePullRequestAutoMerge'];
 const DISARM = ['/graphql', 'disablePullRequestAutoMerge'];
 const READ = ['/graphql', 'query($owner'];
 const MERGE = [`/repos/${REPO}/pulls/23/merge`, null];
+
+// 0bae72e6: the workflow-file class reads the LIVE auto-merge state before the
+// sha-pinned PUT (the standing-arm refusal). The two payloads below carry
+// `autoMergeRequest` exactly as GitHub returns it.
+const NOT_ARMED = { json: { data: { repository: { pullRequest: { number: 23, autoMergeRequest: null } } } } };
+const ARMED = {
+  json: { data: { repository: { pullRequest: { number: 23, autoMergeRequest: { enabledAt: '2026-11-21T00:00:00Z' } } } } },
+};
+const DISARMED_OK = { json: { data: { disablePullRequestAutoMerge: { pullRequest: { number: 23, autoMergeRequest: null } } } } };
+const DISARM_ERROR = { json: { errors: [{ message: 'Resource not accessible by integration' }] } };
 
 test('run-874 shape: GraphQL errors AND a successful payload — the arm is reported ENABLED, no fallback', async () => {
   await withRepoEnv(async () => {
@@ -292,7 +302,7 @@ const OBSERVED_403_MESSAGE =
 
 test('8eb3b4c7 REPLAY (run 44868773028 / PR #145): workflow-file PR, secret ABSENT — arm never attempted, PUT carries the run token, the verbatim 403 is CLASSIFIED, not thrown', async () => {
   await withRepoEnv(async () => {
-    await stubFetch([[MERGE, { status: 403, json: { message: OBSERVED_403_MESSAGE } }]], async (calls) => {
+    await stubFetch([[READ, NOT_ARMED], [MERGE, { status: 403, json: { message: OBSERVED_403_MESSAGE } }]], async (calls) => {
       const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
       assert.equal(
         calls.filter((c) => c.body.includes('enablePullRequestAutoMerge')).length,
@@ -316,7 +326,7 @@ test('8eb3b4c7 REPLAY (run 44868773028 / PR #145): workflow-file PR, secret ABSE
 
 test('8eb3b4c7: workflow-file PR, secret CONFIGURED — the PUT carries ONLY the merge token and lands the merge', async () => {
   await withRepoEnv(async () => {
-    await stubFetch([[MERGE, { json: { merged: true, sha: 'm'.repeat(40) } }]], async (calls) => {
+    await stubFetch([[READ, NOT_ARMED], [MERGE, { json: { merged: true, sha: 'm'.repeat(40) } }]], async (calls) => {
       const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
       assert.equal(calls.filter((c) => c.body.includes('enablePullRequestAutoMerge')).length, 0);
       const put = calls.find((c) => c.url.includes('/pulls/23/merge'));
@@ -332,6 +342,7 @@ test('8eb3b4c7: workflow-file PR, secret CONFIGURED but still refused — classi
   await withRepoEnv(async () => {
     await stubFetch(
       [
+        [READ, NOT_ARMED],
         [
           MERGE,
           {
@@ -375,7 +386,7 @@ test('8eb3b4c7 (least privilege): an ORDINARY PR never touches the merge token, 
 
 test('8eb3b4c7: an UNRELATED 403 on the merge PUT still THROWS — the pre-fix loud handling is preserved for unknown shapes', async () => {
   await withRepoEnv(async () => {
-    await stubFetch([[MERGE, { status: 403, json: { message: 'Resource not accessible by integration' } }]], async () => {
+    await stubFetch([[READ, NOT_ARMED], [MERGE, { status: 403, json: { message: 'Resource not accessible by integration' } }]], async () => {
       await assert.rejects(() => enableAutoMerge(PR_OBJ, WF_RESULT, POLICY), /pulls\/23\/merge -> 403/);
     });
   });
@@ -385,6 +396,7 @@ test('8eb3b4c7: the documented degradation is ANNOTATED onto the verdict check r
   await withRepoEnv(async () => {
     await stubFetch(
       [
+        [READ, NOT_ARMED],
         [MERGE, { status: 403, json: { message: OBSERVED_403_MESSAGE } }],
         ['/check-runs/777', { json: { id: 777 } }],
       ],
@@ -429,6 +441,7 @@ test('MN-2 (8eb3b4c7 follow-up): a FAILED annotation PATCH is reported, never th
   await withRepoEnv(async () => {
     await stubFetch(
       [
+        [READ, NOT_ARMED],
         [MERGE, { status: 409, json: { message: 'head sha does not match' } }],
         ['/check-runs/777', { throw: 'PATCH check-runs/777 -> 403' }],
       ],
@@ -450,6 +463,7 @@ test('MN-4 (8eb3b4c7 follow-up): a NON-403 refusal on the workflow-file class is
   await withRepoEnv(async () => {
     await stubFetch(
       [
+        [READ, NOT_ARMED],
         [MERGE, { status: 409, json: { message: 'head sha does not match' } }],
         ['/check-runs/777', { json: { id: 777 } }],
       ],
@@ -486,6 +500,7 @@ test('MG-2 (8eb3b4c7 follow-up): a gate-landed merge dispatches maintainer-postm
     const mergeSha = 'e'.repeat(40);
     await stubFetch(
       [
+        [READ, NOT_ARMED],
         [MERGE, { status: 200, json: { merged: true, sha: mergeSha, message: 'Pull Request successfully merged' } }],
         [POSTMERGE_DISPATCH, { status: 204, json: null }],
       ],
@@ -556,4 +571,164 @@ test('MG-2 (8eb3b4c7 follow-up): a bad environment is REPORTED, never thrown —
     if (saved === undefined) delete process.env.GITHUB_REPOSITORY;
     else process.env.GITHUB_REPOSITORY = saved;
   }
+});
+
+// ---------------------------------------------------------------------------
+// Ticket 0bae72e6: the native/bot auto-merge path on the WORKFLOW-FILE class.
+//
+// REPLAY of the gap (docs §9 KNOWN GAP; reviewer note N-1 on PR #150): the
+// workflow_files branch of enableAutoMerge skipped the gate's OWN arm and nothing
+// else — a STANDING auto-merge (armed by an earlier gate revision, a bot, or any
+// other writer) survived a PASS untouched, and once the sha-pinned PUT was
+// refused (secret absent: the App-token 403; or any non-403 refusal) that arm
+// bot-landed the workflow PR with neither a push event (GitHub suppresses them
+// for App-authored commits) nor the gate's own dispatch: a green-looking merge
+// with NO post-merge verification at all. The pins below hold the fix to the
+// ticket's option (b): the live state is READ, a standing arm is actively
+// DISARMED before the PUT, the refusal is recorded on the evidence and annotated
+// with its own machine-greppable marker, the run stays LOUD (exit 1) while a
+// surviving arm cannot be ruled out and the PUT did not land the PR, and the
+// ordinary class keeps arming exactly as before.
+// FAIL-FIRST: reverting the workflow_files branch to the skip-only shape (no
+// live-state read, no disarm, no native_auto_merge evidence) fails every test in
+// this section except the ordinary-class regression at the end.
+// ---------------------------------------------------------------------------
+
+test('0bae72e6: a STANDING arm on a workflow-file PR is read and DISARMED before the sha-pinned PUT — refusal recorded, annotated, run stays green', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch(
+      [
+        [READ, ARMED],
+        [DISARM, DISARMED_OK],
+        [MERGE, { status: 403, json: { message: OBSERVED_403_MESSAGE } }],
+      ],
+      async (calls) => {
+        const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
+        assert.equal(r.native_auto_merge, 'refused', 'the native path is REFUSED on this class, not merely skipped');
+        assert.equal(r.was_armed, true, 'the standing arm is on the record');
+        assert.equal(r.skipped_arm, 'workflow_files_class');
+        assert.equal(r.enabled, false);
+        assert.equal(r.disarm.disarmed, true);
+        assert.equal(r.fallback_merge.merged, false);
+        assert.equal(r.fallback_merge.classification, 'workflow_files_no_merge_token');
+        // Order matters: read -> disarm -> PUT. A disarm that lands only AFTER a
+        // failed PUT leaves the danger window open for however long it takes.
+        const readIdx = calls.findIndex((c) => c.url.includes('/graphql') && c.body.includes('query($owner'));
+        const disarmIdx = calls.findIndex((c) => c.body.includes('disablePullRequestAutoMerge'));
+        const putIdx = calls.findIndex((c) => c.url.includes('/pulls/23/merge'));
+        assert.ok(readIdx !== -1 && disarmIdx !== -1 && putIdx !== -1, 'read, disarm and PUT must all fire');
+        assert.ok(readIdx < disarmIdx, 'the live state is read BEFORE the disarm');
+        assert.ok(disarmIdx < putIdx, 'the disarm lands BEFORE the sha-pinned PUT');
+        assert.equal(calls.filter((c) => c.body.includes('enablePullRequestAutoMerge')).length, 0, 'the gate itself never arms on this class');
+        // The refusal is CONFIRMED (disarmed) — the documented quiet degradation keeps exit 0.
+        assert.equal(jobExitCode({ decision: 'pass', checkRunId: { published: true, id: 1 }, autoMerge: r }), 0);
+        const ann = nativeAutoMergeAnnotation(r);
+        assert.match(ann, /merge-arm: workflow_files_native_auto_merge_disabled/);
+        assert.doesNotMatch(ann, /refusal_failed/);
+        assert.match(ann, /disabled it/i);
+      },
+    );
+  });
+});
+
+test('0bae72e6: a standing arm the disarm FAILS to remove keeps the run LOUD (exit 1) and annotated with the refusal_failed marker', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch(
+      [
+        [READ, ARMED],
+        [DISARM, DISARM_ERROR],
+        // disableAutoMerge re-reads the live state after a GraphQL error; the arm
+        // SURVIVED — the exact unverified bot-merge danger the ticket names.
+        [MERGE, { status: 403, json: { message: OBSERVED_403_MESSAGE } }],
+      ],
+      async (calls) => {
+        const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
+        assert.equal(r.was_armed, true);
+        assert.equal(r.disarm.failed, true);
+        assert.equal(r.disarm.enabled, true, 'the live re-read confirms the arm survived');
+        assert.equal(r.fallback_merge.merged, false);
+        // Two live reads: the standing read + disableAutoMerge's confirmation read.
+        assert.equal(calls.filter((c) => c.url.includes('/graphql') && c.body.includes('query($owner')).length, 2);
+        assert.equal(jobExitCode({ decision: 'pass', checkRunId: { published: true, id: 1 }, autoMerge: r }), 1, 'a surviving arm on a workflow-file head must stay loud');
+        const ann = nativeAutoMergeAnnotation(r);
+        assert.match(ann, /merge-arm: workflow_files_native_auto_merge_refusal_failed/);
+        assert.match(ann, /red on purpose/i);
+        assert.match(ann, /failed to disable it/i);
+      },
+    );
+  });
+});
+
+test('0bae72e6: an UNREADABLE live state never assumes no arm — was_armed:null, run stays LOUD (fail closed)', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch(
+      [
+        [READ, { json: { errors: [{ message: 'Bad credentials' }] } }],
+        [MERGE, { status: 403, json: { message: OBSERVED_403_MESSAGE } }],
+      ],
+      async () => {
+        const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
+        assert.equal(r.was_armed, null, 'the state was never confirmed — neither armed nor not-armed');
+        assert.equal(r.disarm.failed, true);
+        assert.match(r.disarm.reason, /auto-merge state unreadable: Bad credentials/);
+        assert.equal(r.fallback_merge.merged, false);
+        assert.equal(jobExitCode({ decision: 'pass', checkRunId: { published: true, id: 1 }, autoMerge: r }), 1, 'an unconfirmable refusal must stay loud');
+        const ann = nativeAutoMergeAnnotation(r);
+        assert.match(ann, /merge-arm: workflow_files_native_auto_merge_refusal_failed/);
+        assert.match(ann, /could not be read/i);
+        assert.match(ann, /red on purpose/i);
+      },
+    );
+  });
+});
+
+test('0bae72e6: a workflow-file PR with NO standing arm stays exactly the documented quiet degradation — no disarm call, no annotation, exit 0', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch([[READ, NOT_ARMED], [MERGE, { status: 403, json: { message: OBSERVED_403_MESSAGE } }]], async (calls) => {
+      const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
+      assert.equal(r.was_armed, false);
+      assert.equal(r.disarm, null, 'nothing to disarm — no mutation is spent');
+      assert.equal(r.native_auto_merge, 'refused');
+      assert.equal(calls.filter((c) => c.body.includes('disablePullRequestAutoMerge')).length, 0, 'no disarm call when not armed');
+      assert.equal(jobExitCode({ decision: 'pass', checkRunId: { published: true, id: 1 }, autoMerge: r }), 0);
+      assert.equal(nativeAutoMergeAnnotation(r), null, 'a quiet not-armed state annotates nothing');
+    });
+  });
+});
+
+test('0bae72e6: a surviving arm goes QUIET once the gate\'s PUT landed the PR — a merged pull request cannot auto-merge', async () => {
+  await withRepoEnv(async () => {
+    const mergeSha = 'd'.repeat(40);
+    await stubFetch(
+      [
+        [READ, ARMED],
+        [DISARM, DISARM_ERROR],
+        [READ, ARMED],
+        [MERGE, { status: 200, json: { merged: true, sha: mergeSha, message: 'Pull Request successfully merged' } }],
+      ],
+      async () => {
+        const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
+        assert.equal(r.was_armed, true);
+        assert.equal(r.disarm.failed, true, 'the disarm itself failed');
+        assert.equal(r.fallback_merge.merged, true, 'but the gate\'s PUT landed the PR anyway');
+        assert.equal(jobExitCode({ decision: 'pass', checkRunId: { published: true, id: 1 }, autoMerge: r }), 0, 'a merged PR cannot auto-merge — no loud exit');
+        // The annotation still reports the refusal honestly (with its failed
+        // disarm), but the run must not go red over a closed pull request.
+        assert.match(nativeAutoMergeAnnotation(r), /refusal_failed/);
+      },
+    );
+  }, { mergeToken: 'pat-0bae72e6' });
+});
+
+test('0bae72e6 (class scope): an ORDINARY PR keeps arming native auto-merge — no live-state read, no refusal evidence', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch([[ARM, { json: { data: { enablePullRequestAutoMerge: { pullRequest: { number: 23, autoMergeRequest: { enabledAt: '2026-11-21T00:00:00Z' } } } } } }]], async (calls) => {
+      const r = await enableAutoMerge(PR_OBJ, PASS_RESULT, POLICY);
+      assert.equal(r.enabled, true, 'the ordinary class arms exactly as before');
+      assert.equal(r.native_auto_merge, undefined, 'no refusal evidence on the ordinary class');
+      assert.equal(r.was_armed, undefined);
+      assert.equal(calls.filter((c) => c.url.includes('/graphql') && c.body.includes('query($owner')).length, 0, 'no standing-arm read on the ordinary class');
+      assert.equal(jobExitCode({ decision: 'pass', checkRunId: { published: true, id: 1 }, autoMerge: r }), 0);
+    });
+  });
 });

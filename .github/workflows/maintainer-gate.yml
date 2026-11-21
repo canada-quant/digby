@@ -46,6 +46,14 @@ name: Maintainer · exact-head gate
 #      MAINTAINER_MERGE_TOKEN secret — see the env comment on the evaluate step.
 #      Without that secret those PRs get a PASS annotated on the check run
 #      (`merge-arm: workflow_files_no_merge_token`) and an owner merge lands them.
+#      Since ticket 0bae72e6 the native path is REFUSED outright on that class, not
+#      merely skipped: the gate reads the live auto-merge state and DISABLES any
+#      standing arm — whoever armed it — before the PUT, annotating the check run
+#      (`merge-arm: workflow_files_native_auto_merge_disabled`), because a
+#      bot-landed auto-merge fires no push events and no gate dispatch and would
+#      land workflow changes with no post-merge verification at all. A standing
+#      arm the gate cannot disarm (or cannot even read) turns the run red on
+#      purpose (`merge-arm: workflow_files_native_auto_merge_refusal_failed`).
 #
 #   A new commit on the branch re-runs all of this from scratch. A previous PASS
 #   does not carry over: the attestation is bound to a head SHA (see

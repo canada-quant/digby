@@ -15,10 +15,16 @@ name: Maintainer · post-merge verification
 # post-merge verification at all. The gate pins the dispatch to the exact merge
 # sha (`sha`) and the ATTESTED PR head (`head`).
 #
-# KNOWN GAP (unchanged by MG-2): a NATIVE auto-merge (label-armed, bot-landed)
-# fires neither a push event nor a gate dispatch, so it still runs no
-# post-merge verification. Covering it needs a separate trigger and is
-# deliberately out of scope for this change.
+# KNOWN GAP, narrowed by ticket 0bae72e6: on the WORKFLOW-FILE class the gate
+# now refuses native auto-merge outright — it reads the live state and disables
+# any standing arm before the sha-pinned merge (annotated `merge-arm:
+# workflow_files_native_auto_merge_disabled`), so a bot-landed auto-merge can no
+# longer land a workflow-touching PR unverified. The RESIDUAL gap is the ordinary
+# class: a native auto-merge the gate itself arms on an ordinary PASS still
+# bot-lands with no push event and no dispatch (the gate verified every required
+# check on the exact head before arming, but the merge commit itself runs no
+# post-merge verification). Covering that needs its own change and is
+# deliberately out of scope here.
 #
 # LEGS
 #   ci      — the REQUIRED checks concluded `success` on the merge commit. If a

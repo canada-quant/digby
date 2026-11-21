@@ -24,6 +24,8 @@ import {
   mayMutate,
   mergeArmAnnotation,
   mergeTokenPlan,
+  nativeAutoMergeAnnotation,
+  nativeRefusalUnconfirmed,
   parseAttestations,
   sha256,
   summarise,
@@ -736,7 +738,16 @@ test('REGRESSION (8eb3b4c7): main() annotates the merge-arm outcome and threads 
     /mergeOutcome = evidence\.merge \|\| \(evidence\.auto_merge && evidence\.auto_merge\.fallback_merge\)/,
     'the merge outcome must be derived from both modes evidence',
   );
-  assert.match(stripped, /mergeArmAnnotation\(mergeOutcome\)/, 'the annotation text must come from mergeArmAnnotation');
+  assert.match(
+    stripped,
+    /mergeArmAnnotation\(mergeOutcome\)/,
+    'the annotation text must come from mergeArmAnnotation',
+  );
+  assert.match(
+    stripped,
+    /nativeAutoMergeAnnotation\(evidence\.auto_merge\)/,
+    'the native-refusal annotation must be wired from the auto-merge evidence (ticket 0bae72e6)',
+  );
   assert.match(
     stripped,
     /if \(annotation\) \{\s*\n\s*evidence\.merge_arm_annotation = await annotateCheck\(/,
@@ -1026,4 +1037,151 @@ test('MN-4 (8eb3b4c7 follow-up): jobExitCode keeps the annotated non-403 workflo
     }),
     0,
   );
+});
+
+// ---------------------------------------------------------------------------
+// The native/bot auto-merge refusal on the workflow-file class (ticket
+// 0bae72e6) — pure-logic pins. The behavioural replay lives in gate-arm.test.mjs;
+// these pin the helpers themselves: the single predicate behind the loud exit and
+// the annotation marker, the annotation's distinct markers and quiet shape, and
+// jobExitCode's pass-side rule. FAIL-FIRST: deleting nativeRefusalUnconfirmed /
+// nativeAutoMergeAnnotation and the jobExitCode pass-side block fails every test
+// in this section.
+// ---------------------------------------------------------------------------
+
+test('0bae72e6 nativeRefusalUnconfirmed: loud exactly for armed-and-not-disarmed and unreadable; quiet for the rest', () => {
+  // quiet: nothing refused (no arm object, or the ordinary-class shape)
+  assert.equal(nativeRefusalUnconfirmed(null), false);
+  assert.equal(nativeRefusalUnconfirmed({ enabled: true }), false);
+  assert.equal(nativeRefusalUnconfirmed({ native_auto_merge: 'skipped' }), false);
+  // quiet: refused and confirmed NOT armed
+  assert.equal(nativeRefusalUnconfirmed({ native_auto_merge: 'refused', was_armed: false }), false);
+  // quiet: armed AND successfully disarmed
+  assert.equal(
+    nativeRefusalUnconfirmed({
+      native_auto_merge: 'refused',
+      was_armed: true,
+      disarm: { disarmed: true, failed: false, enabled: false },
+    }),
+    false,
+  );
+  // loud: armed, disarm failed (every failure shape)
+  assert.equal(
+    nativeRefusalUnconfirmed({ native_auto_merge: 'refused', was_armed: true, disarm: { disarmed: false, failed: true } }),
+    true,
+  );
+  assert.equal(
+    nativeRefusalUnconfirmed({ native_auto_merge: 'refused', was_armed: true, disarm: { enabled: true, disarmed: false } }),
+    true,
+  );
+  assert.equal(nativeRefusalUnconfirmed({ native_auto_merge: 'refused', was_armed: true, disarm: null }), true);
+  // loud: unreadable (null) or missing (undefined) live state — never assume no arm
+  assert.equal(nativeRefusalUnconfirmed({ native_auto_merge: 'refused', was_armed: null, disarm: { failed: true } }), true);
+  assert.equal(nativeRefusalUnconfirmed({ native_auto_merge: 'refused' }), true);
+});
+
+test('0bae72e6 nativeAutoMergeAnnotation: distinct markers, and ONLY the refusal states annotate', () => {
+  // quiet shapes annotate nothing
+  assert.equal(nativeAutoMergeAnnotation(null), null);
+  assert.equal(nativeAutoMergeAnnotation({ enabled: true }), null);
+  assert.equal(nativeAutoMergeAnnotation({ native_auto_merge: 'refused', was_armed: false }), null);
+  // a disarmed standing arm: the HANDLED marker
+  const disabled = nativeAutoMergeAnnotation({
+    native_auto_merge: 'refused',
+    was_armed: true,
+    disarm: { disarmed: true, failed: false, enabled: false },
+  });
+  assert.match(disabled, /merge-arm: workflow_files_native_auto_merge_disabled/);
+  assert.doesNotMatch(disabled, /refusal_failed/);
+  assert.match(disabled, /disabled it/i);
+  assert.match(disabled, /no post-merge verification/i);
+  // a surviving arm: the LOUD marker and red-on-purpose prose
+  const failed = nativeAutoMergeAnnotation({
+    native_auto_merge: 'refused',
+    was_armed: true,
+    disarm: { disarmed: false, failed: true, reason: 'disarm call failed (network)' },
+  });
+  assert.match(failed, /merge-arm: workflow_files_native_auto_merge_refusal_failed/);
+  assert.match(failed, /red on purpose/i);
+  assert.match(failed, /disarm call failed/);
+  // an unreadable state: the same loud marker, never assuming no arm
+  const unreadable = nativeAutoMergeAnnotation({
+    native_auto_merge: 'refused',
+    was_armed: null,
+    disarm: { failed: true, reason: 'auto-merge state unreadable: bad credentials' },
+  });
+  assert.match(unreadable, /merge-arm: workflow_files_native_auto_merge_refusal_failed/);
+  assert.match(unreadable, /could not be read/i);
+  assert.match(unreadable, /red on purpose/i);
+});
+
+test('0bae72e6 jobExitCode: a workflow-class PASS stays GREEN only when the native refusal is confirmed or the PUT merged', () => {
+  const checkRunId = { published: true, id: 1 };
+  // quiet: not armed at all, PUT not merged (the documented no-token degradation)
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      autoMerge: {
+        native_auto_merge: 'refused',
+        was_armed: false,
+        fallback_merge: { merged: false, classification: 'workflow_files_no_merge_token' },
+      },
+    }),
+    0,
+  );
+  // quiet: armed and disarmed, PUT not merged
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      autoMerge: {
+        native_auto_merge: 'refused',
+        was_armed: true,
+        disarm: { disarmed: true, failed: false, enabled: false },
+        fallback_merge: { merged: false },
+      },
+    }),
+    0,
+  );
+  // loud: armed, disarm failed, PUT did not merge — the unverified bot-merge danger
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      autoMerge: {
+        native_auto_merge: 'refused',
+        was_armed: true,
+        disarm: { failed: true, enabled: true },
+        fallback_merge: { merged: false, classification: 'workflow_files_no_merge_token' },
+      },
+    }),
+    1,
+  );
+  // loud: state unreadable, PUT did not merge
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      autoMerge: { native_auto_merge: 'refused', was_armed: null, fallback_merge: { merged: false } },
+    }),
+    1,
+  );
+  // quiet: the disarm failed BUT the gate's PUT already landed the PR — a merged
+  // PR cannot auto-merge
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      autoMerge: {
+        native_auto_merge: 'refused',
+        was_armed: true,
+        disarm: { failed: true },
+        fallback_merge: { merged: true, merge_sha: 'a'.repeat(40) },
+      },
+    }),
+    0,
+  );
+  // the ordinary class is untouched: an armed ordinary arm on a PASS stays exit 0
+  assert.equal(jobExitCode({ decision: 'pass', checkRunId, autoMerge: { enabled: true } }), 0);
 });

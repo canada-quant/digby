@@ -32,6 +32,7 @@ import {
   mayMutate,
   mergeArmAnnotation,
   mergeTokenPlan,
+  nativeAutoMergeAnnotation,
   summarise,
 } from '../../.github/maintainer/gate.mjs';
 import { api, getCheckRuns, getComments, getFiles, getPr, mergeToken, repoRef } from './gh.mjs';
@@ -402,8 +403,38 @@ export async function enableAutoMerge(pr, result, policy) {
   // path. Ordinary PRs keep the restricted run token everywhere.
   const plan = mergeTokenPlan(result, { hasMergeToken: Boolean(mergeToken()) });
   if (plan.klass === 'workflow_files') {
+    // Ticket 0bae72e6: the native path is REFUSED on this class, not merely
+    // skipped. A standing auto-merge — armed by an earlier revision of this gate,
+    // a bot, or any other writer — survived the skip-only shape, and it bot-lands
+    // the merge with neither a push event (GitHub suppresses them for App-authored
+    // commits) nor the gate's own dispatch: a workflow-file PR merged with NO
+    // post-merge verification, exactly what this gate exists to prevent (docs §9
+    // KNOWN GAP; reviewer note N-1 on PR #150). Read the live state and actively
+    // DISARM whatever is armed before the PUT; jobExitCode keeps the run RED when
+    // a surviving arm cannot be ruled out and the PUT did not land the PR, and
+    // nativeAutoMergeAnnotation puts the explanation on the check run.
+    const standing = await readAutoMergeArmed(pr.number);
+    let disarm = null;
+    if (!standing.ok) {
+      disarm = {
+        enabled: null,
+        disarmed: false,
+        failed: true,
+        reason: `auto-merge state unreadable: ${standing.reason}`,
+      };
+    } else if (standing.armed) {
+      disarm = await disableAutoMerge(pr);
+    }
     const fallback = await mergeAtHead(pr, result, policy, { plan });
-    return { enabled: false, skipped_arm: 'workflow_files_class', plan, fallback_merge: fallback };
+    return {
+      enabled: false,
+      skipped_arm: 'workflow_files_class',
+      native_auto_merge: 'refused',
+      was_armed: standing.ok ? standing.armed : null,
+      disarm,
+      plan,
+      fallback_merge: fallback,
+    };
   }
   const query = `mutation($id:ID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:SQUASH}){pullRequest{number autoMergeRequest{enabledAt}}}}`;
   let status;
@@ -633,9 +664,14 @@ async function main() {
   }
 
   // The merge arm runs AFTER the verdict was published; a workflow-file PR the gate
-  // could not merge carries its explanation on the check run itself (ticket 8eb3b4c7).
+  // could not merge carries its explanation on the check run itself (ticket
+  // 8eb3b4c7), and a native auto-merge the gate REFUSED and disarmed on that class
+  // carries its own distinct marker (ticket 0bae72e6). Both annotate the SAME
+  // verdict check run, best-effort, in one PATCH.
   const mergeOutcome = evidence.merge || (evidence.auto_merge && evidence.auto_merge.fallback_merge) || null;
-  const annotation = mergeArmAnnotation(mergeOutcome);
+  const mergeAnnotation = mergeArmAnnotation(mergeOutcome);
+  const nativeAnnotation = nativeAutoMergeAnnotation(evidence.auto_merge);
+  const annotation = [mergeAnnotation, nativeAnnotation].filter(Boolean).join('\n\n');
   if (annotation) {
     evidence.merge_arm_annotation = await annotateCheck(checkId, pr, result, annotation);
   }

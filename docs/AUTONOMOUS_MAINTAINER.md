@@ -551,8 +551,18 @@ without the dispatch a gate-landed merge would run no post-merge verification at
 all. The dispatch is pinned to the exact merge sha and carries the attested PR
 head (the `sha` and `head` inputs); the gate run's evidence records it under
 `postmerge_dispatch`. A native auto-merge (label-armed, bot-landed) fires neither
-a push event nor a dispatch and remains without post-merge verification — a
-known gap, deliberately out of MG-2's scope.
+a push event nor a dispatch, so it lands without post-merge verification. Since
+ticket 0bae72e6 that gap is CLOSED for the workflow-file class: the gate refuses
+native auto-merge outright there — it reads the live state and disables any
+standing arm (whoever armed it) before the sha-pinned PUT, annotating the check
+run (`merge-arm: workflow_files_native_auto_merge_disabled`; a surviving arm
+turns the run red on purpose, `workflow_files_native_auto_merge_refusal_failed`),
+so the merge path for that class is the gate's attested PUT with its dispatch, or
+an owner merge whose push events fire this workflow. The RESIDUAL gap is the
+ordinary class: a native auto-merge the gate itself arms on an ordinary PASS
+still bot-lands with no push event and no dispatch (every required check was
+verified on the exact head before arming, but the merge commit itself runs no
+post-merge verification) — a known gap, deliberately out of scope there.
 
 **Leg 1 — required checks, on the merge commit or the attested head.** All four
 required checks must be `success` **on the merge commit itself**. An `absent`
