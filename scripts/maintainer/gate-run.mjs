@@ -475,6 +475,9 @@ async function mergeAtHead(pr, result, policy, { plan } = {}) {
     merged: Boolean(body && body.merged),
     status,
     message: body && body.message,
+    // The merge commit GitHub created (present on the 200 answer) — the gate
+    // dispatches post-merge verification pinned to THIS sha (dispatchPostmerge).
+    merge_sha: (body && body.sha) || null,
     classification,
     workflow_class: resolved.klass === 'workflow_files',
     merge_token_used: useMergeToken,
@@ -515,6 +518,68 @@ export async function annotateCheck(checkRunId, pr, result, annotationText) {
       published: false,
       reason: 'annotation_patch_failed',
       detail: String((err && err.message) || err).slice(0, 400),
+    };
+  }
+}
+
+/**
+ * Dispatch the post-merge verification workflow for a merge the GATE itself landed
+ * (MG-2, 8eb3b4c7 follow-up).
+ *
+ * WHY THIS EXISTS (observed live, 2026-11-21): a merge commit authored by the run's
+ * GITHUB_TOKEN (an App installation identity) fires NO push events — GitHub
+ * suppresses them for App-authored commits. PR #149's gate-landed merge commit
+ * 8fe6a263 carries ZERO push-triggered suites, and PR #147's native-auto-merge
+ * commit (same day, same class — also bot-landed) carried zero `ci.yml` runs
+ * and zero post-merge runs; the nine check runs on that sha were the gate's own
+ * evaluate runs, not push-triggered suites (adversarial review of PR #150,
+ * 2026-11-21). `maintainer-postmerge.yml` triggers on `push: [main]`, so a
+ * gate-landed merge would otherwise run NO post-merge verification at all. The
+ * gate closes that gap itself: workflow_dispatch, pinned to the exact merge sha
+ * and carrying the ATTESTED PR head — the App-token merge commit has no check
+ * runs of its own, so the verification falls back to the head's (postmerge.mjs).
+ *
+ * Best-effort by design — the merge already landed and the verdict was delivered,
+ * so a refused dispatch is REPORTED in the run's evidence, never a failed run.
+ */
+export async function dispatchPostmerge(mergeSha, pr, result, policy) {
+  // Same rule as every other write path: a LEGACY pull request is never mutated by
+  // this pipeline — and dispatching verification for a PR it must not touch is a
+  // write in its own right (the workflow posts a summary and an artifact).
+  if (!mayMutate(result)) return { dispatched: false, reason: 'legacy_pr' };
+  if (!mergeSha) return { dispatched: false, reason: 'no_merge_sha' };
+  try {
+    // repoRef() INSIDE the try (adversarial review of PR #150): the merge already
+    // landed and the verdict was delivered, so even a bad environment must be
+    // REPORTED here, never thrown.
+    const { owner, repo } = repoRef();
+    const { status } = await api(`/repos/${owner}/${repo}/actions/workflows/maintainer-postmerge.yml/dispatches`, {
+      method: 'POST',
+      body: {
+        ref: (policy && policy.default_branch) || 'main',
+        // `sha` pins the verification to the exact merge commit; `head` is the
+        // ATTESTED PR head. The App-token merge commit carries no check runs of
+        // its own (no push events), so postmerge verifies the required checks on
+        // the head when tree(merge) === tree(head) — the squash of a head that
+        // is current with base (see postmerge.mjs).
+        inputs: { sha: mergeSha, head: pr.head.sha },
+      },
+    });
+    // 204 is GitHub's workflow_dispatch answer; 200 is tolerated so a future API
+    // change reads as the success it is, not a phantom refusal.
+    return {
+      dispatched: status === 204 || status === 200,
+      status,
+      workflow: 'maintainer-postmerge.yml',
+      sha: mergeSha,
+      head: pr.head.sha,
+    };
+  } catch (err) {
+    return {
+      dispatched: false,
+      reason: 'dispatch_failed',
+      detail: String((err && err.message) || err).slice(0, 400),
+      sha: mergeSha,
     };
   }
 }
@@ -573,6 +638,14 @@ async function main() {
   const annotation = mergeArmAnnotation(mergeOutcome);
   if (annotation) {
     evidence.merge_arm_annotation = await annotateCheck(checkId, pr, result, annotation);
+  }
+
+  // MG-2: a merge the GATE landed fires no push events (GitHub suppresses them for
+  // App-authored commits — PR #149's merge commit carried zero post-merge suites),
+  // so the gate dispatches the post-merge verification itself, pinned to the merge
+  // sha and carrying the attested PR head (the merge commit has no check runs).
+  if (mergeOutcome && mergeOutcome.merged) {
+    evidence.postmerge_dispatch = await dispatchPostmerge(mergeOutcome.merge_sha, pr, result, policy);
   }
 
   console.log(JSON.stringify(evidence, null, 2));

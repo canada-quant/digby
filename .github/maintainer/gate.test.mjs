@@ -929,3 +929,101 @@ test('8eb3b4c7 jobExitCode: an ordinary PR whose PUT did not merge keeps the pre
     0,
   );
 });
+
+// ---------------------------------------------------------------------------
+// The 8eb3b4c7 follow-up pins (MN-1, MN-3/MN-4) — the policy pin and the
+// workflow-class non-403 refusal.
+// ---------------------------------------------------------------------------
+
+// MN-1 (mutation M6 survivor): nothing pinned policy.json ITSELF — an edit to
+// the merge_token_paths globs in the real policy would silently re-scope which
+// pull requests the gate treats as the workflow-file class (and which it will
+// merge with the arm-only token). This reads the REAL policy file, not a fixture.
+test('MN-1 (8eb3b4c7 follow-up): policy.json pins merge_token_paths to exactly the workflow-file class', () => {
+  const policy = JSON.parse(readFileSync(new URL('./policy.json', import.meta.url), 'utf8'));
+  assert.deepEqual(policy.merge_token_paths, ['.github/workflows/**']);
+  // The class must stay inside BOTH the security-sensitive and the never-waivable
+  // globs: a merge-token path outside them would demand an escalated merge token
+  // for paths the gate reviews LESS.
+  assert.ok(
+    (policy.security_sensitive_paths || []).includes('.github/workflows/**'),
+    'merge_token_paths must remain a subset of security_sensitive_paths',
+  );
+  assert.ok(
+    (policy.never_waivable_paths || []).includes('.github/workflows/**'),
+    'merge_token_paths must remain a subset of never_waivable_paths',
+  );
+});
+
+// MN-3/MN-4 (PROMOTED from follow-ups): a NON-403 refusal (405/409/422 — merge
+// conflict, head moved, validation) on the workflow-file class with the run
+// token must STILL annotate the published verdict check run. Before this branch
+// the check run stayed green and silent while only the job log explained the
+// un-merged PR — the indistinguishable shape the ticket exists to remove.
+// FAIL-FIRST: removing the `outcome.workflow_class` branch of mergeArmAnnotation
+// (and the matching jobExitCode line) fails both tests below.
+test('MN-3 (8eb3b4c7 follow-up): a NON-403 refusal on the workflow-file class still annotates; the ordinary class stays quiet', () => {
+  for (const [status, message] of [
+    [405, 'Pull Request is not mergeable'],
+    [409, 'head sha does not match'],
+    [422, 'Validation Failed'],
+  ]) {
+    const text = mergeArmAnnotation({
+      merged: false,
+      status,
+      message,
+      classification: null,
+      workflow_class: true,
+      merge_token_used: false,
+    });
+    assert.ok(text, `status ${status} must annotate on the workflow-file class`);
+    assert.match(text, /merge-arm: workflow_files_merge_refused/);
+    assert.match(text, /owner merge/i);
+  }
+  // The ordinary class keeps the pre-8eb3b4c7 quiet shape (no annotation).
+  assert.equal(
+    mergeArmAnnotation({ merged: false, status: 409, message: 'head moved', merge_token_used: false, classification: null }),
+    null,
+  );
+  // The 403 classifications still win over the generic branch.
+  assert.match(
+    mergeArmAnnotation({
+      merged: false,
+      status: 403,
+      classification: 'workflow_files_no_merge_token',
+      workflow_class: true,
+      merge_token_used: false,
+    }),
+    /merge-arm: workflow_files_no_merge_token/,
+  );
+});
+
+test('MN-4 (8eb3b4c7 follow-up): jobExitCode keeps the annotated non-403 workflow-class refusal green (exit 0)', () => {
+  const checkRunId = { published: true, id: 1 };
+  const refused = {
+    merged: false,
+    status: 409,
+    message: 'head sha does not match',
+    classification: null,
+    workflow_class: true,
+    merge_token_used: false,
+  };
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      autoMerge: { enabled: false, skipped_arm: 'workflow_files_class', fallback_merge: refused },
+    }),
+    0,
+  );
+  assert.equal(jobExitCode({ decision: 'pass', checkRunId, merge: refused }), 0);
+  // An ordinary-class refusal is unchanged: 0 through the default path.
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      merge: { merged: false, status: 409, message: 'head moved', merge_token_used: false, classification: null },
+    }),
+    0,
+  );
+});

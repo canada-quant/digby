@@ -287,9 +287,13 @@ Four properties worth stating plainly:
    merge_token_paths`) as its own merge class: the native arm is SKIPPED there —
    at a PASS every required check is green, so the arm's deferred-merge value is
    nil and the synchronous PUT is the deterministic path — and the PUT carries
-   the OPTIONAL `MAINTAINER_MERGE_TOKEN` secret when configured (a classic PAT
-   with `repo` + `workflow` scope, or a fine-grained PAT with Contents
-   read/write + Workflows read/write on this repository). That token may do ONE
+   the OPTIONAL `MAINTAINER_MERGE_TOKEN` secret when configured — **a
+   fine-grained PAT scoped to THIS repository only, with Contents read/write +
+   Workflows read/write, is the documented primary** (the narrowest grant that
+   works, and it carries an expiry); a classic PAT with `repo` + `workflow`
+   scope also works but is stated honestly: those scopes grant workflow-file
+   write across EVERY repository the token can see, not just this one. That
+   token may do ONE
    thing: this merge PUT. Evaluation, labels, check runs and every read keep the
    restricted run token. Secret absent — the default, and the kill switch
    (delete it and the class reverts to owner merges): the PASS stands, the run
@@ -426,12 +430,17 @@ read-only for `pull_request`, required checks run without credentials (see the h
 of `ci.yml`), and the pipeline adds no secret of its own. The credential every run
 uses is the ephemeral `GITHUB_TOKEN`, scoped per workflow and expired when it ends —
 with ONE deliberate, optional exception (ticket 8eb3b4c7, §6, property 4): the
-`MAINTAINER_MERGE_TOKEN` repository secret, a workflow-scoped PAT that exists only so
+`MAINTAINER_MERGE_TOKEN` repository secret — a fine-grained PAT scoped to this
+repository only (Contents read/write + Workflows read/write; the documented
+primary), or a classic PAT with `repo` + `workflow` scope (works, but those
+scopes are repo-wide) — that exists only so
 the merge arm can merge the `.github/workflows/**` class GitHub refuses to the run's
 own App token. It is exposed only to the gate `evaluate` step's env and read only by
 `mergeAtHead` (`gh.mjs → api(authToken)`) — never by evaluation, labels or check-run
-writes, and never by any `pull_request` CI run; it is reachable only by this trusted
-gate code, which never executes pull-request content (the rule above). Deleting the
+writes, and never by the secretless `pull_request`-triggered CI jobs that run on the
+pull-request head; the one trusted exposure is the gate's own evaluate step, which
+checks out the default branch only and
+never executes pull-request content (the rule above). Deleting the
 secret is the kill switch: the class reverts to annotated, owner-merged pull requests
 with no other behaviour change.
 
@@ -532,11 +541,37 @@ the digest and it is rejected (`digest_mismatch`).
 
 ## 9. Post-merge verification, dogfood and rollback
 
-`maintainer-postmerge.yml` runs on every push to `main`.
+`maintainer-postmerge.yml` runs on every push to `main` — and, since the 8eb3b4c7
+follow-up (MG-2), on a `workflow_dispatch` the gate itself sends after a merge the
+gate landed. Bot-landed commits fire no push events (observed on PR #149: merge
+commit `8fe6a263` carried zero push-triggered suites; PR #147's native-auto-merge
+commit carried zero `ci.yml` runs and zero post-merge runs — the nine check runs
+on that sha were the gate's own evaluate runs, not push-triggered suites), so
+without the dispatch a gate-landed merge would run no post-merge verification at
+all. The dispatch is pinned to the exact merge sha and carries the attested PR
+head (the `sha` and `head` inputs); the gate run's evidence records it under
+`postmerge_dispatch`. A native auto-merge (label-armed, bot-landed) fires neither
+a push event nor a dispatch and remains without post-merge verification — a
+known gap, deliberately out of MG-2's scope.
 
-**Leg 1 — required checks on the merge commit.** All four required checks must be
-`success` **on the merge commit itself**. An `absent` check is reported as `absent`
-and fails the leg: a skipped workflow is not a pass.
+**Leg 1 — required checks, on the merge commit or the attested head.** All four
+required checks must be `success` **on the merge commit itself**. An `absent`
+check is reported as `absent` and fails the leg: a skipped workflow is not a pass.
+For a gate-landed merge the dispatch carries the **attested PR head**, and a
+`GITHUB_TOKEN`-authored merge commit carries *no* check runs at all — so when
+the merge commit's tree equals the attested head's tree (the squash of a head
+that is current with base), the required checks are verified **on the head**
+instead: the identical tree is the exact content those pull_request-triggered
+checks tested green, and the gate only merges green, attested heads. (Tree
+equality proves content identity — every workflow definition included — but
+not that every trigger path ran: workflows fired only by
+`push`/`workflow_dispatch`/`pull_request_target` are not exercised by the
+required checks.) The merge commit's own check-run list is recorded in the
+artifact as evidence. A tree **mismatch** is reported as `merge_tree_differs`
+and fails the leg — the comparison reads `tree.sha` from the real
+`/git/commits` envelope, where `tree` is an object; a `String(tree)`
+comparison is vacuously equal and must not return (MG-2b, pinned by the
+regression test).
 
 **Leg 2 — dogfood (opt-in).** If the repository variable `DOGFOOD_HEALTH_URL` is set,
 the workflow probes it and requires the reported `revision` to be the merge commit.
@@ -574,6 +609,13 @@ node scripts/maintainer/revert.mjs --sha "$MERGE_SHA" --original-pr "$PR" \
 Simultaneously, a **follow-up issue** is opened with the failure evidence so the
 defect is not lost when the revert lands. The revert restores service; the follow-up
 fixes the cause; they are separate items on purpose.
+
+A `merge_tree_differs` failure is a different animal: the landed tree is not the
+attested head's tree (the base moved under the merge, or a non-squash method was
+used). That is not evidence the merge is red — it is evidence the attestation no
+longer describes what landed. The lane refreshes the PR onto `main`, re-runs the
+reviewer on the new head, and re-attests; it reverts only if the landed delta is
+not the PR's own.
 
 For a dogfood instance specifically, the established rollback is the documented
 `pull` + `up -d` to the previous pinned tag (`docs/SELF_HOST.md` § Pinning a release),
@@ -632,8 +674,10 @@ The check run is the primary artifact because it is **immutable per head** and
    find yourself removing a required check more than once, the gate is misdesigned.
 3. No attestation is ever hand-edited.
 4. No secret is added to this repository beyond the ONE deliberate, optional exception
-   of §6, property 4 (ticket 8eb3b4c7): `MAINTAINER_MERGE_TOKEN`, an arm-only workflow-scoped
-   PAT used solely by the sha-pinned merge PUT for `.github/workflows/**` pull requests
+   of §6, property 4 (ticket 8eb3b4c7): `MAINTAINER_MERGE_TOKEN`, an arm-only PAT
+   (fine-grained, this repository only — the documented primary; a classic PAT with
+   `repo` + `workflow` works but is repo-wide) used solely by the sha-pinned merge PUT
+   for `.github/workflows/**` pull requests
    — never for evaluation, labels or check runs, and deletable as a kill switch.
    Everything else uses the ephemeral `GITHUB_TOKEN` only.
 5. No repository visibility change, no release/tag, no `:latest` move from this

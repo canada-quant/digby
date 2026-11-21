@@ -26,7 +26,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { enableAutoMerge, annotateCheck } from '../../scripts/maintainer/gate-run.mjs';
+import { enableAutoMerge, annotateCheck, dispatchPostmerge } from '../../scripts/maintainer/gate-run.mjs';
 import { mergeArmAnnotation } from '../../.github/maintainer/gate.mjs';
 
 const REPO = 'canada-quant/digby';
@@ -62,7 +62,11 @@ async function stubFetch(routes, fn) {
       if (!u.includes(urlPart)) continue;
       if (bodyPart && !bodyText.includes(bodyPart)) continue;
       if (handler.throw) throw new Error(handler.throw);
-      return new Response(JSON.stringify(handler.json), {
+      // A null-body status (204 — GitHub's workflow_dispatch answer) must carry
+      // NO body: undici's Response constructor throws on a body with 204, which
+      // would fake a transport failure the real API never produces.
+      const resBody = handler.json === undefined || handler.json === null ? null : JSON.stringify(handler.json);
+      return new Response(resBody, {
         status: handler.status || 200,
         headers: { 'content-type': 'application/json' },
       });
@@ -409,4 +413,147 @@ test('8eb3b4c7: annotateCheck without a published check run is an honest no-op, 
       assert.equal(calls.length, 0);
     });
   });
+});
+
+// ---------------------------------------------------------------------------
+// The 8eb3b4c7 follow-up pins (MN-2, MN-4 behavioural, MG-2) — the best-effort
+// annotation catch, the non-403 workflow-class refusal, and the post-merge
+// dispatch for gate-landed merges.
+// ---------------------------------------------------------------------------
+
+// MN-2: the annotation PATCH is best-effort BY DESIGN (the verdict was already
+// delivered when it runs), so a failed PATCH must be REPORTED, never thrown — a
+// red job check here would pin the PR head at UNSTABLE for an annotation's sake
+// (the PR #48/#50 trap). This pins the catch in gate-run.mjs annotateCheck.
+test('MN-2 (8eb3b4c7 follow-up): a FAILED annotation PATCH is reported, never thrown — best-effort by design', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch(
+      [
+        [MERGE, { status: 409, json: { message: 'head sha does not match' } }],
+        ['/check-runs/777', { throw: 'PATCH check-runs/777 -> 403' }],
+      ],
+      async () => {
+        const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
+        const out = await annotateCheck({ published: true, id: 777 }, PR_OBJ, WF_RESULT, mergeArmAnnotation(r.fallback_merge));
+        assert.equal(out.published, false);
+        assert.equal(out.reason, 'annotation_patch_failed');
+        assert.match(out.detail, /PATCH check-runs\/777/);
+      },
+    );
+  });
+});
+
+// MN-4 (behavioural): the workflow-file class, secret ABSENT, refused with a
+// NON-403 (here 409 — GitHub's head-moved answer): the verdict check run must
+// still carry the merge-arm annotation.
+test('MN-4 (8eb3b4c7 follow-up): a NON-403 refusal on the workflow-file class is ANNOTATED onto the verdict check run', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch(
+      [
+        [MERGE, { status: 409, json: { message: 'head sha does not match' } }],
+        ['/check-runs/777', { json: { id: 777 } }],
+      ],
+      async (calls) => {
+        const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
+        assert.equal(r.fallback_merge.merged, false);
+        assert.equal(r.fallback_merge.status, 409);
+        assert.equal(r.fallback_merge.classification, null);
+        assert.equal(r.fallback_merge.workflow_class, true);
+        assert.equal(r.fallback_merge.merge_token_used, false);
+        const out = await annotateCheck({ published: true, id: 777 }, PR_OBJ, WF_RESULT, mergeArmAnnotation(r.fallback_merge));
+        assert.equal(out.published, true);
+        const patch = calls.find((c) => c.url.includes('/check-runs/777'));
+        assert.ok(patch, 'the verdict check run must be PATCHed');
+        const body = JSON.parse(patch.body);
+        assert.match(body.output.summary, /merge-arm: workflow_files_merge_refused/);
+        assert.match(body.output.summary, /head sha does not match/);
+      },
+    );
+  });
+});
+
+// MG-2: a merge the GATE landed fires no push events (GitHub suppresses them for
+// App-authored commits — PR #149's merge commit 8fe6a263 carried ZERO
+// push-triggered suites; PR #147's bot-landed native-auto-merge commit carried
+// zero ci.yml runs too, its nine check runs being the gate's own evaluate
+// runs), so the gate dispatches maintainer-postmerge itself, pinned to the
+// merge sha and carrying the attested PR head. 204 is GitHub's
+// workflow_dispatch answer.
+const POSTMERGE_DISPATCH = [`/repos/${REPO}/actions/workflows/maintainer-postmerge.yml/dispatches`, null];
+
+test('MG-2 (8eb3b4c7 follow-up): a gate-landed merge dispatches maintainer-postmerge pinned to the merge sha', async () => {
+  await withRepoEnv(async () => {
+    const mergeSha = 'e'.repeat(40);
+    await stubFetch(
+      [
+        [MERGE, { status: 200, json: { merged: true, sha: mergeSha, message: 'Pull Request successfully merged' } }],
+        [POSTMERGE_DISPATCH, { status: 204, json: null }],
+      ],
+      async (calls) => {
+        const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
+        assert.equal(r.fallback_merge.merged, true);
+        assert.equal(r.fallback_merge.merge_sha, mergeSha, 'the merge outcome must carry the merge commit sha');
+        const out = await dispatchPostmerge(r.fallback_merge.merge_sha, PR_OBJ, WF_RESULT, POLICY);
+        assert.equal(out.dispatched, true);
+        assert.equal(out.status, 204);
+        assert.equal(out.head, SHA, 'the dispatch outcome records the attested head it passed');
+        const post = calls.find((c) => c.url.includes('/actions/workflows/maintainer-postmerge.yml/dispatches'));
+        assert.ok(post, 'the dispatch must fire');
+        assert.equal(post.method, 'POST');
+        assert.equal(post.headers.Authorization, 'Bearer stub-token', 'the dispatch uses the restricted run token — never the merge token');
+        const body = JSON.parse(post.body);
+        assert.equal(body.ref, 'main');
+        assert.equal(body.inputs.sha, mergeSha);
+        // The App-token merge commit carries NO check runs of its own (it fires
+        // no push events), so the dispatch must also carry the ATTESTED PR head —
+        // postmerge verifies the required checks on it when
+        // tree(merge) === tree(head) (adversarial review of PR #150, the blocker).
+        assert.equal(body.inputs.head, SHA);
+      },
+    );
+  });
+});
+
+test('MG-2 (8eb3b4c7 follow-up): a refused dispatch is REPORTED, never thrown — the merge already landed', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch([[POSTMERGE_DISPATCH, { status: 403, json: { message: 'Resource not accessible by integration' } }]], async () => {
+      const out = await dispatchPostmerge('f'.repeat(40), PR_OBJ, WF_RESULT, POLICY);
+      assert.equal(out.dispatched, false);
+      assert.equal(out.reason, 'dispatch_failed');
+      assert.match(out.detail, /403/);
+    });
+  });
+});
+
+test('MG-2 (8eb3b4c7 follow-up): a legacy PR or a missing merge sha never dispatches', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch([], async (calls) => {
+      assert.deepEqual(await dispatchPostmerge('f'.repeat(40), PR_OBJ, LEGACY_RESULT, POLICY), {
+        dispatched: false,
+        reason: 'legacy_pr',
+      });
+      assert.deepEqual(await dispatchPostmerge(null, PR_OBJ, WF_RESULT, POLICY), {
+        dispatched: false,
+        reason: 'no_merge_sha',
+      });
+      assert.equal(calls.length, 0, 'no network call at all');
+    });
+  });
+});
+
+test('MG-2 (8eb3b4c7 follow-up): a bad environment is REPORTED, never thrown — the merge already landed', async () => {
+  // repoRef() sits INSIDE the dispatch's try (adversarial review of PR #150): a
+  // missing GITHUB_REPOSITORY must surface as dispatch_failed evidence, not
+  // crash a run whose merge and verdict were already delivered.
+  const saved = process.env.GITHUB_REPOSITORY;
+  delete process.env.GITHUB_REPOSITORY;
+  try {
+    const out = await dispatchPostmerge('f'.repeat(40), PR_OBJ, WF_RESULT, POLICY);
+    assert.equal(out.dispatched, false);
+    assert.equal(out.reason, 'dispatch_failed');
+    assert.match(out.detail, /GITHUB_REPOSITORY/);
+  } finally {
+    if (saved === undefined) delete process.env.GITHUB_REPOSITORY;
+    else process.env.GITHUB_REPOSITORY = saved;
+  }
 });

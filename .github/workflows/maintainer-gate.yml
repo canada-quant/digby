@@ -105,7 +105,11 @@ on:
 #   arm-refusal fallback (a PASS whose arm did not take effect falls back to the
 #   sha-pinned merge PUT -- gate-run.mjs -> enableAutoMerge), so the merge
 #   capability is exercised by today's flag line, and any change to that line is
-#   still a workflow diff this same gate reviews. The fail-first test
+#   still a workflow diff this same gate reviews. `actions: write` (MG-2,
+#   8eb3b4c7 follow-up) lets the gate dispatch maintainer-postmerge after a
+#   merge IT landed: a GITHUB_TOKEN-authored merge commit fires no push events
+#   (PR #149's merge commit carried zero post-merge suites), so without this
+#   dispatch that merge would run no verification at all. The fail-first test
 #   `.github/maintainer/gate-workflow.test.mjs` pins this block — and that no
 #   job-scoped block narrows it — so a future "least privilege" cleanup cannot
 #   silently re-break arming.
@@ -114,6 +118,7 @@ permissions:
   checks: write
   pull-requests: write
   issues: write
+  actions: write
 
 # One evaluation per PR head. Superseded runs are cancelled — a stale verdict is
 # worse than no verdict.
@@ -161,8 +166,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # OPTIONAL arm-only merge token (ticket 8eb3b4c7): a PAT with workflow
-          # scope (classic: repo + workflow; fine-grained: Contents read/write +
-          # Workflows read/write on this repository) that can merge PRs whose diff
+          # scope (fine-grained, recommended: Contents read/write + Workflows
+          # read/write on THIS repository only, with an expiry; classic: repo +
+          # workflow — works, but those scopes are repo-wide) that can merge PRs whose diff
           # touches .github/workflows/** — the one class GitHub refuses to the run's
           # own App token (403 "without `workflows` permission", observed on gate run
           # 44868773028 / PR #145) and on which native auto-merge never arms.

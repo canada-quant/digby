@@ -4,10 +4,30 @@ name: Maintainer · post-merge verification
 # merge, and an install that boots but runs an older revision is not a successful
 # dogfood. This workflow checks the merge result itself, independently of the PR.
 #
+# TWO TRIGGERS: `push` to main (a commit landed by a HUMAN or a PAT — those
+# fire push events), and `workflow_dispatch` sent by the maintainer gate after a
+# merge the GATE itself landed (MG-2, 8eb3b4c7 follow-up). Bot-landed commits
+# fire NO push events: PR #149's gate-landed merge commit 8fe6a263 carried zero
+# post-merge suites, and PR #147's native-auto-merge commit carried zero ci.yml
+# runs and zero post-merge runs too (the nine check runs on that sha were the
+# gate's own evaluate runs, not push-triggered suites — adversarial review of
+# PR #150, 2026-11-21). Without the dispatch a gate-landed merge would run no
+# post-merge verification at all. The gate pins the dispatch to the exact merge
+# sha (`sha`) and the ATTESTED PR head (`head`).
+#
+# KNOWN GAP (unchanged by MG-2): a NATIVE auto-merge (label-armed, bot-landed)
+# fires neither a push event nor a gate dispatch, so it still runs no
+# post-merge verification. Covering it needs a separate trigger and is
+# deliberately out of scope for this change.
+#
 # LEGS
 #   ci      — the REQUIRED checks concluded `success` on the merge commit. If a
 #             required check is ABSENT it is reported as `absent`, never as green
-#             (a skipped workflow must not read as a pass).
+#             (a skipped workflow must not read as a pass). When the dispatch
+#             carries the ATTESTED PR head and tree(merge) === tree(head) (the
+#             squash of a head current with base), the checks are verified on the
+#             head instead — an App-token merge commit carries none of its own.
+#             A tree mismatch is reported as `merge_tree_differs` and fails.
 #   dogfood — OPT-IN. If the repository defines the variable
 #             `DOGFOOD_HEALTH_URL`, this probes it and requires the reported
 #             `revision` to be the merge commit. Unset => reported as
@@ -31,14 +51,22 @@ on:
         description: Commit sha to verify (defaults to the branch head)
         required: false
         type: string
+      head:
+        description: Attested PR head sha (gate-landed merges) — the required checks are verified on it when tree(merge) === tree(head)
+        required: false
+        type: string
 
 permissions:
   contents: read
   checks: read
   issues: write
 
+# Keyed on the sha being VERIFIED (the `sha` input when dispatched, else the
+# pushed commit): a dispatch's github.sha is the branch head it ran on, which
+# can diverge from the merge commit under verification — and the §10 audit
+# trail names the artifact `postmerge-<verified sha>`.
 concurrency:
-  group: maintainer-postmerge-${{ github.sha }}
+  group: maintainer-postmerge-${{ github.event.inputs.sha || github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -60,6 +88,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MERGE_SHA: ${{ github.event.inputs.sha || github.sha }}
+          HEAD_SHA: ${{ github.event.inputs.head || '' }}
           DOGFOOD_HEALTH_URL: ${{ vars.DOGFOOD_HEALTH_URL }}
         run: |
           set +e
@@ -79,7 +108,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: postmerge-${{ github.sha }}
+          name: postmerge-${{ github.event.inputs.sha || github.sha }}
           path: postmerge.json
           if-no-files-found: warn
           retention-days: 30
