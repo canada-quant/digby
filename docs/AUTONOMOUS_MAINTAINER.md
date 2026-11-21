@@ -561,10 +561,17 @@ For a gate-landed merge the dispatch carries the **attested PR head**, and a
 `GITHUB_TOKEN`-authored merge commit carries *no* check runs at all — so when
 the merge commit's tree equals the attested head's tree (the squash of a head
 that is current with base), the required checks are verified **on the head**
-instead: identical content and identical workflow definitions were already
-tested green there, and the gate only merges green, attested heads. The merge
-commit's own check-run list is recorded in the artifact as evidence. A tree
-**mismatch** is reported as `merge_tree_differs` and fails the leg.
+instead: the identical tree is the exact content those pull_request-triggered
+checks tested green, and the gate only merges green, attested heads. (Tree
+equality proves content identity — every workflow definition included — but
+not that every trigger path ran: workflows fired only by
+`push`/`workflow_dispatch`/`pull_request_target` are not exercised by the
+required checks.) The merge commit's own check-run list is recorded in the
+artifact as evidence. A tree **mismatch** is reported as `merge_tree_differs`
+and fails the leg — the comparison reads `tree.sha` from the real
+`/git/commits` envelope, where `tree` is an object; a `String(tree)`
+comparison is vacuously equal and must not return (MG-2b, pinned by the
+regression test).
 
 **Leg 2 — dogfood (opt-in).** If the repository variable `DOGFOOD_HEALTH_URL` is set,
 the workflow probes it and requires the reported `revision` to be the merge commit.
