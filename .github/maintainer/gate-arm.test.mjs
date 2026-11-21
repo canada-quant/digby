@@ -474,9 +474,11 @@ test('MN-4 (8eb3b4c7 follow-up): a NON-403 refusal on the workflow-file class is
 
 // MG-2: a merge the GATE landed fires no push events (GitHub suppresses them for
 // App-authored commits — PR #149's merge commit 8fe6a263 carried ZERO
-// push-triggered suites, while PR #147's native-auto-merge commit carried nine),
-// so the gate dispatches maintainer-postmerge itself, pinned to the merge sha.
-// 204 is GitHub's workflow_dispatch answer.
+// push-triggered suites; PR #147's bot-landed native-auto-merge commit carried
+// zero ci.yml runs too, its nine check runs being the gate's own evaluate
+// runs), so the gate dispatches maintainer-postmerge itself, pinned to the
+// merge sha and carrying the attested PR head. 204 is GitHub's
+// workflow_dispatch answer.
 const POSTMERGE_DISPATCH = [`/repos/${REPO}/actions/workflows/maintainer-postmerge.yml/dispatches`, null];
 
 test('MG-2 (8eb3b4c7 follow-up): a gate-landed merge dispatches maintainer-postmerge pinned to the merge sha', async () => {
@@ -494,6 +496,7 @@ test('MG-2 (8eb3b4c7 follow-up): a gate-landed merge dispatches maintainer-postm
         const out = await dispatchPostmerge(r.fallback_merge.merge_sha, PR_OBJ, WF_RESULT, POLICY);
         assert.equal(out.dispatched, true);
         assert.equal(out.status, 204);
+        assert.equal(out.head, SHA, 'the dispatch outcome records the attested head it passed');
         const post = calls.find((c) => c.url.includes('/actions/workflows/maintainer-postmerge.yml/dispatches'));
         assert.ok(post, 'the dispatch must fire');
         assert.equal(post.method, 'POST');
@@ -501,6 +504,11 @@ test('MG-2 (8eb3b4c7 follow-up): a gate-landed merge dispatches maintainer-postm
         const body = JSON.parse(post.body);
         assert.equal(body.ref, 'main');
         assert.equal(body.inputs.sha, mergeSha);
+        // The App-token merge commit carries NO check runs of its own (it fires
+        // no push events), so the dispatch must also carry the ATTESTED PR head —
+        // postmerge verifies the required checks on it when
+        // tree(merge) === tree(head) (adversarial review of PR #150, the blocker).
+        assert.equal(body.inputs.head, SHA);
       },
     );
   });
@@ -531,4 +539,21 @@ test('MG-2 (8eb3b4c7 follow-up): a legacy PR or a missing merge sha never dispat
       assert.equal(calls.length, 0, 'no network call at all');
     });
   });
+});
+
+test('MG-2 (8eb3b4c7 follow-up): a bad environment is REPORTED, never thrown — the merge already landed', async () => {
+  // repoRef() sits INSIDE the dispatch's try (adversarial review of PR #150): a
+  // missing GITHUB_REPOSITORY must surface as dispatch_failed evidence, not
+  // crash a run whose merge and verdict were already delivered.
+  const saved = process.env.GITHUB_REPOSITORY;
+  delete process.env.GITHUB_REPOSITORY;
+  try {
+    const out = await dispatchPostmerge('f'.repeat(40), PR_OBJ, WF_RESULT, POLICY);
+    assert.equal(out.dispatched, false);
+    assert.equal(out.reason, 'dispatch_failed');
+    assert.match(out.detail, /GITHUB_REPOSITORY/);
+  } finally {
+    if (saved === undefined) delete process.env.GITHUB_REPOSITORY;
+    else process.env.GITHUB_REPOSITORY = saved;
+  }
 });

@@ -659,13 +659,16 @@ export function jobExitCode({ decision, checkRunId, autoMerge, merge } = {}) {
   // pre-8eb3b4c7 quiet shape.
   const outcome = merge || (autoMerge && autoMerge.fallback_merge) || null;
   if (decision === 'pass' && outcome && !outcome.merged && !outcome.skipped && outcome.reason !== 'gate_blocked') {
+    // The ONLY loud pass-side shape is a CONFIGURED merge token that failed to
+    // land the PR (above). Every other non-merged shape — the documented
+    // no-token degradation, the MN-3 annotated non-403 workflow-class refusal,
+    // an ordinary-class merged:false — stays green via the fall-through
+    // return 0 below, for the reasons documented in the comment above this
+    // branch. (Two explicit `return 0` lines used to sit here; they were
+    // behaviourally dead — the fall-through already returned 0 — and were
+    // removed after the adversarial review of PR #150 flagged the vacuous one.
+    // The tests pin the exit-0 OUTCOME, which the fall-through provides.)
     if (outcome.merge_token_used === true) return 1;
-    if (outcome.classification === 'workflow_files_no_merge_token') return 0;
-    // MN-3: a non-403 refusal on the workflow-file class is ANNOTATED on the
-    // verdict check run (mergeArmAnnotation) — the same handled shape as the
-    // no-token degradation, so the run stays green and the PR is not pinned at
-    // UNSTABLE by a failed job check nothing repaints (the PR #48/#50 trap).
-    if (outcome.workflow_class === true) return 0;
   }
   return 0;
 }

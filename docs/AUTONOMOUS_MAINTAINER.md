@@ -543,16 +543,28 @@ the digest and it is rejected (`digest_mismatch`).
 
 `maintainer-postmerge.yml` runs on every push to `main` — and, since the 8eb3b4c7
 follow-up (MG-2), on a `workflow_dispatch` the gate itself sends after a merge the
-gate landed. A `GITHUB_TOKEN`-authored merge commit fires no push events (observed
-on PR #149: merge commit `8fe6a263` carried zero push-triggered suites, while
-PR #147's native-auto-merge commit carried nine), so without the dispatch a
-gate-landed merge would run no post-merge verification at all. The dispatch is
-pinned to the exact merge sha (the `sha` input); the gate run's evidence records it
-under `postmerge_dispatch`.
+gate landed. Bot-landed commits fire no push events (observed on PR #149: merge
+commit `8fe6a263` carried zero push-triggered suites; PR #147's native-auto-merge
+commit carried zero `ci.yml` runs and zero post-merge runs — the nine check runs
+on that sha were the gate's own evaluate runs, not push-triggered suites), so
+without the dispatch a gate-landed merge would run no post-merge verification at
+all. The dispatch is pinned to the exact merge sha and carries the attested PR
+head (the `sha` and `head` inputs); the gate run's evidence records it under
+`postmerge_dispatch`. A native auto-merge (label-armed, bot-landed) fires neither
+a push event nor a dispatch and remains without post-merge verification — a
+known gap, deliberately out of MG-2's scope.
 
-**Leg 1 — required checks on the merge commit.** All four required checks must be
-`success` **on the merge commit itself**. An `absent` check is reported as `absent`
-and fails the leg: a skipped workflow is not a pass.
+**Leg 1 — required checks, on the merge commit or the attested head.** All four
+required checks must be `success` **on the merge commit itself**. An `absent`
+check is reported as `absent` and fails the leg: a skipped workflow is not a pass.
+For a gate-landed merge the dispatch carries the **attested PR head**, and a
+`GITHUB_TOKEN`-authored merge commit carries *no* check runs at all — so when
+the merge commit's tree equals the attested head's tree (the squash of a head
+that is current with base), the required checks are verified **on the head**
+instead: identical content and identical workflow definitions were already
+tested green there, and the gate only merges green, attested heads. The merge
+commit's own check-run list is recorded in the artifact as evidence. A tree
+**mismatch** is reported as `merge_tree_differs` and fails the leg.
 
 **Leg 2 — dogfood (opt-in).** If the repository variable `DOGFOOD_HEALTH_URL` is set,
 the workflow probes it and requires the reported `revision` to be the merge commit.
@@ -590,6 +602,13 @@ node scripts/maintainer/revert.mjs --sha "$MERGE_SHA" --original-pr "$PR" \
 Simultaneously, a **follow-up issue** is opened with the failure evidence so the
 defect is not lost when the revert lands. The revert restores service; the follow-up
 fixes the cause; they are separate items on purpose.
+
+A `merge_tree_differs` failure is a different animal: the landed tree is not the
+attested head's tree (the base moved under the merge, or a non-squash method was
+used). That is not evidence the merge is red — it is evidence the attestation no
+longer describes what landed. The lane refreshes the PR onto `main`, re-runs the
+reviewer on the new head, and re-attests; it reverts only if the landed delta is
+not the PR's own.
 
 For a dogfood instance specifically, the established rollback is the documented
 `pull` + `up -d` to the previous pinned tag (`docs/SELF_HOST.md` § Pinning a release),
