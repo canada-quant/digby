@@ -154,6 +154,40 @@ jobs:
       - name: Docker image build (deploy shape)
         run: docker build -t digby-mcp:ci .
 
+  mcp-connectors:
+    # The six MCP connectors in one process (docs/MCP_GATEWAY.md). Builds each
+    # connector with its own lockfile, then runs the host's tests, which drive
+    # every real connector through it. own-images.yml builds the image itself.
+    name: mcp-connectors · build + tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            mcp-connectors/package-lock.json
+            github-mcp/package-lock.json
+            google-mcp/package-lock.json
+            slack-mcp/package-lock.json
+            asana-mcp/package-lock.json
+            discord-mcp/package-lock.json
+            x-mcp/package-lock.json
+      - name: Build the connectors and the host
+        run: |
+          set -euo pipefail
+          for d in github-mcp google-mcp slack-mcp asana-mcp discord-mcp x-mcp mcp-connectors; do
+            (cd "$d" && npm ci --no-audit --no-fund && npm run build)
+          done
+      - name: x-mcp tests
+        working-directory: x-mcp
+        run: npm test
+      - name: Host tests (routing, dependency parity, every real connector end to end)
+        working-directory: mcp-connectors
+        run: npm test
+
   digby-cli:
     # The `digby` terminal client (packages/digby-cli, ENG-12) had no job here,
     # so its first compile against the PINNED toolchain would have been a user's
