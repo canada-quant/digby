@@ -238,8 +238,11 @@ required CI on head (ci.yml: 4 checks)
         ▼
   GitHub merges the EXACT head once every required check is green
   (arm refused/failed → sha-pinned merge PUT at the same PASS verdict)
-  (diff touches .github/workflows/** → arm skipped; the PUT carries the OPTIONAL
-   MAINTAINER_MERGE_TOKEN, or the PASS is annotated and an owner merges — §6, property 4)
+  (diff touches .github/workflows/** → the native path is REFUSED: any standing
+   arm is disarmed before the PUT, and the PUT carries the OPTIONAL
+   MAINTAINER_MERGE_TOKEN, or the PASS is annotated and an owner merges — §6,
+   property 4; an arm the gate cannot disarm or read BLOCKS the merge via the
+   required check)
 ```
 
 Four properties worth stating plainly:
@@ -284,9 +287,12 @@ Four properties worth stating plainly:
    PUT answered that 403, which threw and left a green gate check next to a
    failed run nobody could tell apart from a real gate failure. Since ticket
    8eb3b4c7 the gate treats `.github/workflows/**` (`policy.json →
-   merge_token_paths`) as its own merge class: the native arm is SKIPPED there —
-   at a PASS every required check is green, so the arm's deferred-merge value is
-   nil and the synchronous PUT is the deterministic path — and the PUT carries
+   merge_token_paths`) as its own merge class — and since ticket 0bae72e6 the
+   native arm is REFUSED there, not merely skipped: every gate run reads the
+   live auto-merge state and disables any standing arm (whoever armed it)
+   before the PUT — at a PASS every required check is green, so the arm's
+   deferred-merge value is nil and the synchronous PUT is the deterministic
+   path — and the PUT carries
    the OPTIONAL `MAINTAINER_MERGE_TOKEN` secret when configured — **a
    fine-grained PAT scoped to THIS repository only, with Contents read/write +
    Workflows read/write, is the documented primary** (the narrowest grant that
@@ -304,8 +310,15 @@ Four properties worth stating plainly:
    required. A CONFIGURED token that still fails
    (`workflow_files_merge_token_refused`, `workflow_files_merge_failed`) keeps
    the run RED on purpose: the arm promised the merge and did not deliver it.
-   Behavioural pins: the 8eb3b4c7 section of `gate-arm.test.mjs` (including a
-   verbatim replay of the observed 403), the pure-function pins in
+   And since ticket 0bae72e6 a standing arm the gate cannot disarm — or a live
+   state it cannot even read — BLOCKS the merge outright: the gate republishes
+   its own REQUIRED attestation check as a failure (the `evaluate` job check is
+   not a required context, so a red exit alone cannot stop an armed auto-merge),
+   and the next run that confirms no arm stands republishes the PASS. The
+   `auto_merge_enabled` trigger re-evaluates an arm placed while the gate is
+   idle (§9).
+   Behavioural pins: the 8eb3b4c7 and 0bae72e6 sections of `gate-arm.test.mjs`
+   (including a verbatim replay of the observed 403), the pure-function pins in
    `gate.test.mjs`, and the secret's workflow wiring pin in
    `gate-workflow.test.mjs`.
 
@@ -551,8 +564,23 @@ without the dispatch a gate-landed merge would run no post-merge verification at
 all. The dispatch is pinned to the exact merge sha and carries the attested PR
 head (the `sha` and `head` inputs); the gate run's evidence records it under
 `postmerge_dispatch`. A native auto-merge (label-armed, bot-landed) fires neither
-a push event nor a dispatch and remains without post-merge verification — a
-known gap, deliberately out of MG-2's scope.
+a push event nor a dispatch, so it lands without post-merge verification. Since
+ticket 0bae72e6 that gap is closed for the workflow-file class in every state the
+gate can observe: every run reads the live state and disables any standing arm
+(whoever armed it) before the sha-pinned PUT, annotating the check run
+(`merge-arm: workflow_files_native_auto_merge_disabled`); an arm it cannot disarm
+or even read BLOCKS the merge — the gate republishes its own REQUIRED
+attestation check as a failure (`workflow_files_native_auto_merge_refusal_failed`),
+and it turns green again on the next run that confirms no arm stands; and the
+`auto_merge_enabled` trigger re-evaluates an arm placed while the gate is idle
+(residual: the seconds between such an arm and that run landing; the manual
+`--merge` operator mode bypasses the arm machinery). The merge path for that
+class is therefore the gate's attested PUT with its dispatch, or an owner merge
+whose push events fire this workflow. The remaining KNOWN GAP is the ordinary
+class: a native auto-merge the gate itself arms on an ordinary PASS still
+bot-lands with no push event and no dispatch (every required check was verified
+on the exact head before arming, but the merge commit itself runs no post-merge
+verification) — deliberately out of scope there.
 
 **Leg 1 — required checks, on the merge commit or the attested head.** All four
 required checks must be `success` **on the merge commit itself**. An `absent`
