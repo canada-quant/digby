@@ -141,7 +141,7 @@ on:
 #   dispatch that merge would run no verification at all. The fail-first test
 #   `.github/maintainer/gate-workflow.test.mjs` pins this block — and that no
 #   job-scoped block narrows it — so a future "least privilege" cleanup cannot
-#   silently re-break arming.
+#   silently re-break the disarm + sha-pinned PUT merge path.
 permissions:
   contents: write
   checks: write

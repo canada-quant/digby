@@ -24,12 +24,12 @@ name: Maintainer · post-merge verification
 # a failure (`merge-arm: workflow_files_native_auto_merge_refusal_failed`), and
 # the `auto_merge_enabled` trigger re-evaluates an arm placed while the gate is
 # idle (residual: the seconds before that run lands; the manual `--merge`
-# operator mode bypasses the arm machinery). The remaining KNOWN GAP is the
-# ordinary class: a native auto-merge the gate itself arms on an ordinary PASS
-# still bot-lands with no push event and no dispatch (the gate verified every
-# required check on the exact head before arming, but the merge commit itself
-# runs no post-merge verification). Covering that needs its own change and is
-# deliberately out of scope here.
+# operator mode bypasses the arm machinery). CLOSED by ticket d25b3e87: the
+# ordinary class is refused too — the gate reads the live arm state and
+# disables any standing arm on EVERY class before the sha-pinned merge
+# (annotated `merge-arm: <class>_native_auto_merge_disabled`), so no gate
+# merge bot-lands without the dispatch above. The repo-level
+# `allow_auto_merge` setting stays `true`; the gate simply never arms it.
 #
 # LEGS
 #   ci      — the REQUIRED checks concluded `success` on the merge commit. If a
