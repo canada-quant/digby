@@ -11,8 +11,9 @@ exact commit, and they cannot be satisfied by who you are.
 > **Nothing here trusts author identity.** A pull request from the repository owner,
 > from an outside contributor, or from another agent travels the *same* path and is
 > blocked by the *same* checks. There is no "trusted author" shortcut and no blanket
-> auto-merge: auto-merge is only ever enabled *after* every gate has passed on the
-> current head, and a new commit invalidates all of it.
+> auto-merge: the gate never arms native auto-merge — on a PASS it lands the merge
+> itself (the sha-pinned PUT) and dispatches post-merge verification — and a new
+> commit invalidates all of it.
 
 ---
 
@@ -233,16 +234,16 @@ required CI on head (ci.yml: 4 checks)
         │
         ▼
   label maintainer:merge-ready
-  native auto-merge enabled (squash)
-        │
-        ▼
-  GitHub merges the EXACT head once every required check is green
-  (arm refused/failed → sha-pinned merge PUT at the same PASS verdict)
-  (diff touches .github/workflows/** → the native path is REFUSED: any standing
-   arm is disarmed before the PUT, and the PUT carries the OPTIONAL
+  the gate LANDS the merge: sha-pinned squash PUT at the exact evaluated head
+  (native auto-merge REFUSED on every class — ticket d25b3e87; any standing
+   arm is read and disarmed before the PUT, whoever armed it)
+  (diff touches .github/workflows/** → the PUT carries the OPTIONAL
    MAINTAINER_MERGE_TOKEN, or the PASS is annotated and an owner merges — §6,
    property 4; an arm the gate cannot disarm or read BLOCKS the merge via the
    required check)
+        │
+        ▼
+  the gate dispatches maintainer-postmerge pinned to the merge sha (MG-2)
 ```
 
 Four properties worth stating plainly:
@@ -259,24 +260,30 @@ Four properties worth stating plainly:
    survive a later commit the gate BLOCKS. Every non-pass verdict therefore calls
    `disablePullRequestAutoMerge` (`gate-run.mjs → disableAutoMerge`) and disarms it,
    not merely declines to re-arm it.
-3. **Auto-merge is enabled, not performed — with one deliberate exception.** The
-   gate turns on GitHub's native auto-merge after a PASS; GitHub waits for the
-   required checks. The lane never holds a token that merges on a timer, and a red
-   required check cancels the merge automatically. The exception: when the ARM
-   itself is refused or fails (observed live on PR #146, gate run 870: a PASS
-   evaluated after every required check was already green, and GitHub refuses
-   `enablePullRequestAutoMerge` with "Pull request is in clean status" — an arm
-   that can never fire, so the PR would sit mergeable forever), the gate falls
-   back to the sha-pinned merge PUT of the gate's own `--merge` mode
-   (`gate-run.mjs → mergeAtHead`): the verdict is already PASS on that exact
-   head, the PUT carries `sha` so GitHub refuses a moved head, and a PR that is
-   not actually mergeable is refused by GitHub and reported as `merged:false`.
-   Whether the arm took effect is CONFIRMED, never assumed: the mutation's own
-   payload wins over GraphQL errors (run 874, PR #147: the arm and the bot's
-   merge both succeeded while the response also carried "Resource not accessible
-   by integration"), and without payload proof the live `autoMergeRequest`
-   state is read — the same confirmation `disableAutoMerge` performs on the
-   disarm side. Behavioural pins: `.github/maintainer/gate-arm.test.mjs`.
+3. **The gate performs the merge itself — attested, sha-pinned, dispatched.**
+   Since ticket d25b3e87 a PASS lands through the gate's own sha-pinned squash
+   PUT (`gate-run.mjs → enableAutoMerge → mergeAtHead`) on every class, and the
+   gate then dispatches `maintainer-postmerge` pinned to the merge sha (§9).
+   Native auto-merge — the previous path, and until d25b3e87 the ordinary
+   class's ONLY path — is refused outright everywhere (0bae72e6 refused it on
+   the workflow-file class first): a bot-landed auto-merge fires no push events
+   and no gate dispatch, so it landed with no post-merge verification at all
+   (observed on PR #147, armed by gate run 874). History: the arm USED to be
+   the primary path ("enable, not perform"), and the run-870 observation (a
+   PASS evaluated after every required check was already green answered "Pull
+   request is in clean status" — an arm that can never fire) plus the run-874
+   observation (an arm that succeeded despite GraphQL errors and bot-landed
+   the merge unverified) are what proved the arm's deferred-merge value was nil
+   and its landings unverified — the argument d25b3e87 stands on. The
+   exact-head guarantee is unchanged and stronger: the PUT carries `sha` so
+   GitHub refuses a moved head, a PR that is not actually mergeable is refused
+   by GitHub and reported as `merged:false`, and every standing arm — armed by
+   an earlier gate revision, a bot, or any other writer — is read and actively
+   DISARMED before the PUT (`disableAutoMerge` confirms the disarm from the
+   mutation's own payload on the success path, and falls back to reading the
+   live `autoMergeRequest` state whenever the call errors or its payload is
+   unusable — never assuming an error is benign). Behavioural
+   pins: `.github/maintainer/gate-arm.test.mjs`.
 4. **Workflow-file PRs are the one class the run's own token cannot merge — and
    the gate says so on the check run.** `GITHUB_TOKEN` in an Actions run is a
    GitHub App installation token, and GitHub refuses it for merges whose diff
@@ -288,7 +295,8 @@ Four properties worth stating plainly:
    failed run nobody could tell apart from a real gate failure. Since ticket
    8eb3b4c7 the gate treats `.github/workflows/**` (`policy.json →
    merge_token_paths`) as its own merge class — and since ticket 0bae72e6 the
-   native arm is REFUSED there, not merely skipped: every gate run reads the
+   native arm is REFUSED there, not merely skipped (ticket d25b3e87 extended
+   that refusal to the ordinary class, §6 property 3): every gate run reads the
    live auto-merge state and disables any standing arm (whoever armed it)
    before the PUT — at a PASS every required check is green, so the arm's
    deferred-merge value is nil and the synchronous PUT is the deterministic
@@ -546,7 +554,7 @@ the digest and it is rejected (`digest_mismatch`).
 | --- | --- |
 | Triage, label, comment with evidence | Merge without a `pass` verdict on the head |
 | Open branches, PRs, revert PRs | Force-push `main`, rewrite history, delete branches mid-review |
-| Run the gate and enable auto-merge on PASS | Enable auto-merge on a `block` |
+| Run the gate; on PASS, let it land the merge itself (sha-pinned PUT + post-merge dispatch) | Arm any form of native auto-merge, or merge on a `block` |
 | Probe the dogfood health endpoint | Touch Cloud production / `digby.ai` |
 | Escalate to the owner | Change repository visibility, publish a release, move `:latest` |
 
@@ -565,22 +573,21 @@ all. The dispatch is pinned to the exact merge sha and carries the attested PR
 head (the `sha` and `head` inputs); the gate run's evidence records it under
 `postmerge_dispatch`. A native auto-merge (label-armed, bot-landed) fires neither
 a push event nor a dispatch, so it lands without post-merge verification. Since
-ticket 0bae72e6 that gap is closed for the workflow-file class in every state the
-gate can observe: every run reads the live state and disables any standing arm
-(whoever armed it) before the sha-pinned PUT, annotating the check run
-(`merge-arm: workflow_files_native_auto_merge_disabled`); an arm it cannot disarm
+ticket 0bae72e6 that gap is closed for the workflow-file class, and since ticket
+d25b3e87 for the ordinary class as well — the gate no longer arms native
+auto-merge on ANY class: every run reads the live state and disables any
+standing arm (whoever armed it) before the sha-pinned PUT, annotating the check
+run (`merge-arm: <class>_native_auto_merge_disabled`); an arm it cannot disarm
 or even read BLOCKS the merge — the gate republishes its own REQUIRED
-attestation check as a failure (`workflow_files_native_auto_merge_refusal_failed`),
+attestation check as a failure (`<class>_native_auto_merge_refusal_failed`),
 and it turns green again on the next run that confirms no arm stands; and the
 `auto_merge_enabled` trigger re-evaluates an arm placed while the gate is idle
 (residual: the seconds between such an arm and that run landing; the manual
-`--merge` operator mode bypasses the arm machinery). The merge path for that
+`--merge` operator mode bypasses the arm machinery). The merge path on every
 class is therefore the gate's attested PUT with its dispatch, or an owner merge
-whose push events fire this workflow. The remaining KNOWN GAP is the ordinary
-class: a native auto-merge the gate itself arms on an ordinary PASS still
-bot-lands with no push event and no dispatch (every required check was verified
-on the exact head before arming, but the merge commit itself runs no post-merge
-verification) — deliberately out of scope there.
+whose push events fire this workflow. The former ordinary-class KNOWN GAP (an
+auto-merge the gate itself armed on an ordinary PASS bot-landing with no push
+event and no dispatch — PR #147) is closed by the same refusal.
 
 **Leg 1 — required checks, on the merge commit or the attested head.** All four
 required checks must be `success` **on the merge commit itself**. An `absent`
@@ -743,7 +750,7 @@ Every row was read back from the GitHub API, not assumed from the code:
 | `workflow_run` (CI-completed) re-trigger | **LIVE — and it carried a defect that gated the wrong PR; fixed 2026-11-17** | The trigger fires on every `CI` completion, including the `push: [main]` pipeline, so it is live. **Defect (observed, now fixed):** on a main-push completion `resolvePrNumber()` fell back to `GET /commits/<sha>/pulls`, which answers with an OPEN pull request whose **base** is that main commit; the gate then evaluated that PR's head against an event about main — publishing a `maintainer · exact-head attestation` check run on the PR (run `44028398594`: `check_run_id.published: true`, id `133851625004`), **disarming its auto-merge** (`auto_merge.disarmed: true`), and exiting 1, so main's own gate run was red. Named instances: `44028398594` on main `bbb9da00` → PR #47; `44021707765` (main `fae4aae`) → PR #46; `44022133509` → PR #45 head `2f31d1d6`; `44019978651` and `44020962864` → PR #45 head `de83b071`. (`44020671639` is NOT one of these — it is a legitimate `pull_request_target` run on PR #46's own head.) A same-repository `workflow_run.pull_requests[]` can also be non-empty and non-deterministic, so the guard must run before that source too. The job-level `if:` does **not** cover this — the same main push produced both a skip (`44026182743`) and a run (`44028398594`) — so the code guard is the real defence; do not delete it as redundant. **Fix:** a default-branch completion resolves to `null` before every other source and the CLI reports `{skipped:'not_a_pull_request_event'}` with exit 0, in a branch placed before `buildVerdict`, so no check run, label or auto-merge write is reachable. Fail-CLOSED: a missing `repository.default_branch` keeps the old sha-fallback/loud-throw behaviour. Its **PR-resolution fallback is unit-exercised** by `.github/maintainer/gate-run.test.mjs` — 16 behavioural tests; all but the last stub the transport (`globalThis.fetch`, the single egress of `api()`) and cover the fork shape (`workflow_run.pull_requests: []` → sha lookup), the unambiguous `[0]` payload, the two-PR ambiguity that must throw rather than pick, closed-only results, a 404, **the default-branch skip (with and without a non-empty `pull_requests[]`), the non-default branch that must still resolve, the fail-closed arm and the `GATE_HEAD_SHA` override**; the last one **spawns the real CLI** (a child process, so the fetch stub does not apply to it) and pins the exit-0 skip payload. Two are **fail-first**: reverting the `.body` destructure in `prNumberForHeadSha` (the MAJOR-1 dead-resolver defect), or removing the default-branch guard, each takes a test from pass to fail |
 | Intake workflow | ACTIVE — one `triage` check per opened issue/PR | check `130757216598` on `daee15bf` |
 | Post-merge workflow | ACTIVE — verifies the merge result on every push to `main` | run `43089400448` on `3e86b632`: `verdict=verified`, `ci.ok=true` over all four checks, artifact `13888069194` |
-| Auto-merge (repo setting) | ACTIVE | `allow_auto_merge: true`; enabled per PR only after a PASS |
+| Auto-merge (repo setting) | ON at the repo level, per-PR path retired | `allow_auto_merge: true` stays; since d25b3e87 nothing is enabled per PR — the gate refuses native auto-merge on every class and lands the merge itself on PASS |
 | Dogfood deploy leg | **NOT ACTIVE — `configured: false`** | `DOGFOOD_HEALTH_URL` unset; the leg reports `ok: null`, which is **not** a pass |
 | Pull requests that predate the gate | exempt by number, never mutated | `policy.json → legacy_prs` |
 
@@ -756,19 +763,21 @@ Every row was read back from the GitHub API, not assumed from the code:
   verdict from its own shell — it must let the workflow publish it, or accept the
   local dry run's `published: false` result, which is reported explicitly rather
   than silently.
-- **Auto-merge arming needs `contents: write`, and read is not enough.** The GraphQL
-  mutations `enablePullRequestAutoMerge` / `disablePullRequestAutoMerge` are
-  merge-class operations. A gate `GITHUB_TOKEN` with only `contents: read` answers
-  them `403 Resource not accessible by integration` — observed live on both
-  directions: the ENABLE mutation failing on a passing, eligible head (gate run
-  43167467546, decision "pass" / `eligible_for_auto_merge: true`), and the DISARM
-  mutation failing on a blocked head (gate run 43168554157, PR #30's head — verdict
-  BLOCK with five reasons: four `check_not_green:*=in_progress` while CI was still
-  running, plus `attestation_missing_for_head`). The workflow therefore grants
-  `contents: write` (see the comment on the `permissions:` block), and
-  `.github/maintainer/gate-workflow.test.mjs` pins the block so a future
-  least-privilege cleanup cannot silently re-break arming. The repo-level
-  `allow_auto_merge` setting was already `true`; that alone was never the blocker.
+- **Disarming standing arms and landing the merge both need `contents: write`, and
+  read is not enough.** The `disablePullRequestAutoMerge` GraphQL mutation and the
+  sha-pinned merge PUT are merge-class operations. A gate `GITHUB_TOKEN` with only
+  `contents: read` answers them `403 Resource not accessible by integration` —
+  observed live on the DISARM mutation failing on a blocked head (gate run
+  43168554157, PR #30's head — verdict BLOCK with five reasons: four
+  `check_not_green:*=in_progress` while CI was still running, plus
+  `attestation_missing_for_head`), and historically on the ENABLE mutation failing
+  on a passing, eligible head (gate run 43167467546, decision "pass" /
+  `eligible_for_auto_merge: true`) before d25b3e87 removed that mutation. The
+  workflow therefore grants `contents: write` (see the comment on the
+  `permissions:` block), and `.github/maintainer/gate-workflow.test.mjs` pins the
+  block so a future least-privilege cleanup cannot silently re-break the disarm +
+  PUT merge path. The repo-level `allow_auto_merge` setting was already `true`;
+  that alone was never the blocker.
 - **The attestation check reports `failure` until an attestation exists** (see §6).
   Since 2026-11-20 it IS a required context on `main`: the `workflow_run` re-trigger
   gives it a reachable success path, so failing before a review exists is the intended

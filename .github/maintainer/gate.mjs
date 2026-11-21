@@ -466,7 +466,11 @@ export function evaluate({ pr, checks = [], comments = [], files = [], policy, n
 
 /**
  * What to do with GitHub's native auto-merge for this verdict: 'enable', 'disable' or
- * 'skip'.
+ * 'skip'. The vocabulary is historical (ticket d25b3e87): 'enable' no longer arms
+ * native auto-merge — it means "run the merge arm step", which refuses native
+ * auto-merge on every class and lands the attested sha-pinned merge
+ * (gate-run.mjs → enableAutoMerge, whose name is historical the same way, like
+ * the workflow's --enable-auto-merge flag).
  *
  * WHY A PURE FUNCTION. Native auto-merge is a STANDING instruction: once armed, GitHub
  * merges as soon as the required checks are green, without re-consulting this gate. So
@@ -490,8 +494,9 @@ export function autoMergeAction(result) {
 }
 
 /**
- * HOW the merge arm runs for this verdict: which token each merge-class call uses,
- * and whether the native auto-merge arm is attempted at all (ticket 8eb3b4c7).
+ * HOW the merge arm runs for this verdict: which token each merge-class call uses
+ * (ticket 8eb3b4c7). Since ticket d25b3e87 the native auto-merge arm is attempted
+ * on NO class at all — enableAutoMerge refuses it everywhere.
  *
  * WHY A SEPARATE CLASS. The run's GITHUB_TOKEN is a GitHub App installation token,
  * and GitHub refuses it for merges whose diff modifies workflow files: the
@@ -502,12 +507,14 @@ export function autoMergeAction(result) {
  * restricted run token merges them fine, so the optional MAINTAINER_MERGE_TOKEN is
  * deliberately NOT used for them — least privilege, smallest change.
  *
- * On the workflow-file class the native arm is SKIPPED, not retried with the merge
- * token: the arm is a standing instruction whose behaviour with a workflow-scoped
- * PAT is undocumented, while the sha-pinned PUT is synchronous, deterministic and
- * reports GitHub's own refusal message. At a PASS every required check is green by
- * definition, so the arm's one value — deferring the merge until checks finish —
- * is nil.
+ * Native auto-merge is refused on every class (ticket 0bae72e6 for the
+ * workflow-file class; ticket d25b3e87 for the ordinary class, where the gate
+ * itself was the one arming it): the arm is a standing instruction whose
+ * behaviour with a workflow-scoped PAT is undocumented and whose bot-landed
+ * merge fires no push events and no gate dispatch, while the sha-pinned PUT is
+ * synchronous, deterministic and reports GitHub's own refusal message. At a PASS
+ * every required check is green by definition, so the arm's one value —
+ * deferring the merge until checks finish — is nil.
  */
 export function mergeTokenPlan(result, { hasMergeToken = false } = {}) {
   const touched =
@@ -602,13 +609,14 @@ export function mergeArmAnnotation(outcome) {
 }
 
 /**
- * True when a REFUSED native auto-merge on the workflow-file class could not be
- * confirmed away: a standing arm that failed to disarm, or a live state that
- * could not be read at all (ticket 0bae72e6).
+ * True when a REFUSED native auto-merge could not be confirmed away: a standing arm
+ * that failed to disarm, or a live state that could not be read at all (ticket
+ * 0bae72e6; extended from the workflow-file class to every class by ticket
+ * d25b3e87).
  *
  * This is the ONE predicate behind both consumers so they cannot drift apart:
  * jobExitCode keeps exactly these states LOUD (exit 1) and nativeAutoMergeAnnotation
- * marks exactly these `workflow_files_native_auto_merge_refusal_failed`. An
+ * marks exactly these `<class>_native_auto_merge_refusal_failed`. An
  * unreadable state is NEVER assumed to mean "no arm" — the same fail-closed rule
  * disableAutoMerge applies to its own confirmation reads.
  */
@@ -640,8 +648,9 @@ export function nativeRefusalBlocksMerge(autoMerge, merge) {
 }
 
 /**
- * The NATIVE auto-merge refusal annotation for the workflow-file class (ticket
- * 0bae72e6), or null when there is nothing to say.
+ * The NATIVE auto-merge refusal annotation (ticket 0bae72e6 for the workflow-file
+ * class; ticket d25b3e87 extended the refusal to the ordinary class), or null
+ * when there is nothing to say.
  *
  * WHY THIS EXISTS. On `.github/workflows/**` diffs the gate does not merely skip
  * its own native auto-merge arm — it REFUSES the path: any standing arm (armed by
@@ -668,12 +677,20 @@ export function nativeAutoMergeAnnotation(arm) {
   // answers 0 and the merge already happened.
   const merged = Boolean(arm.fallback_merge && arm.fallback_merge.merged);
   const reason = disarm && disarm.reason ? ` — ${String(disarm.reason).slice(0, 300)}` : '';
+  // Ticket d25b3e87 extended this refusal from the workflow-file class to every
+  // class; the markers and prose stay CLASS-PREFIXED so a grep can still tell
+  // which class a given refusal came from.
+  const wf = Boolean(arm.plan && arm.plan.klass === 'workflow_files');
+  const klass = wf ? 'workflow_files' : 'ordinary';
+  const klassLabel = wf ? 'workflow-file PR' : 'ordinary PR';
   const lines = [
     unconfirmed
-      ? '### ⚠ merge arm: workflow-file PR — native auto-merge REFUSED, the refusal is NOT confirmed (`merge-arm: workflow_files_native_auto_merge_refusal_failed`)'
-      : '### ⚠ merge arm: workflow-file PR — native auto-merge REFUSED, standing arm disabled (`merge-arm: workflow_files_native_auto_merge_disabled`)',
+      ? `### ⚠ merge arm: ${klassLabel} — native auto-merge REFUSED, the refusal is NOT confirmed (\`merge-arm: ${klass}_native_auto_merge_refusal_failed\`)`
+      : `### ⚠ merge arm: ${klassLabel} — native auto-merge REFUSED, standing arm disabled (\`merge-arm: ${klass}_native_auto_merge_disabled\`)`,
     '',
-    'Native auto-merge is refused outright for diffs touching `.github/workflows/**` (ticket 0bae72e6): a bot-landed auto-merge fires no push events and no gate dispatch, so it would merge workflow changes with **no post-merge verification at all**. The merge path for this class is the gate’s attested sha-pinned PUT — which dispatches `maintainer-postmerge` on the exact merge sha — or an owner merge (a user-authored merge fires the push-triggered verification).',
+    wf
+      ? 'Native auto-merge is refused outright for diffs touching `.github/workflows/**` (ticket 0bae72e6): a bot-landed auto-merge fires no push events and no gate dispatch, so it would merge workflow changes with **no post-merge verification at all**. The merge path for this class is the gate’s attested sha-pinned PUT — which dispatches `maintainer-postmerge` on the exact merge sha — or an owner merge (a user-authored merge fires the push-triggered verification).'
+      : 'Native auto-merge is refused outright on the ordinary class too (ticket d25b3e87 — the gap MG-2 left open when 0bae72e6 closed the workflow-file class): a bot-landed auto-merge fires no push events and no gate dispatch, so it would merge with **no post-merge verification at all** — PR #147 landed exactly that way. The merge path is the gate’s attested sha-pinned PUT — which dispatches `maintainer-postmerge` on the exact merge sha — or an owner merge (a user-authored merge fires the push-triggered verification).',
   ];
   if (arm.was_armed === true) {
     lines.push(
@@ -681,7 +698,7 @@ export function nativeAutoMergeAnnotation(arm) {
       unconfirmed
         ? merged
           ? `A standing auto-merge was ARMED on this pull request (by an earlier gate revision, a bot, or any other writer) and this run **failed to disable it**${reason}. The gate’s own sha-pinned PUT landed the pull request anyway — a merged pull request cannot auto-merge — and the failed disarm is recorded here for the audit trail.`
-          : `A standing auto-merge was ARMED on this pull request (by an earlier gate revision, a bot, or any other writer) and this run **failed to disable it**${reason}. **This merge is BLOCKED**: an armed auto-merge left on a workflow-file head would bot-land it unverified, so the gate republished its REQUIRED attestation check as a failure — it turns green again on the next gate run that confirms no arm stands. Re-run the gate (any pull request event) or remove the arm manually.`
+          : `A standing auto-merge was ARMED on this pull request (by an earlier gate revision, a bot, or any other writer) and this run **failed to disable it**${reason}. **This merge is BLOCKED**: an armed auto-merge left standing on this head would bot-land it unverified, so the gate republished its REQUIRED attestation check as a failure — it turns green again on the next gate run that confirms no arm stands. Re-run the gate (any pull request event) or remove the arm manually.`
         : 'A standing auto-merge was ARMED on this pull request (by an earlier gate revision, a bot, or any other writer) and this run **disabled it** before the sha-pinned merge. If the merge PUT below did not land the pull request, an owner merge remains available.',
     );
   } else {
@@ -689,7 +706,7 @@ export function nativeAutoMergeAnnotation(arm) {
       '',
       merged
         ? `The live auto-merge state could not be read${reason}, so the refusal could not be confirmed. The gate’s own sha-pinned PUT landed the pull request anyway — a merged pull request cannot auto-merge — and the unreadable state is recorded here for the audit trail.`
-        : `The live auto-merge state could not be read${reason}, so the refusal cannot be confirmed. **This merge is BLOCKED** rather than assuming no arm exists: an armed auto-merge left on a workflow-file head would bot-land it unverified, so the gate republished its REQUIRED attestation check as a failure — it turns green again on the next gate run that confirms no arm stands. Re-run the gate (any pull request event) or remove the arm manually.`,
+        : `The live auto-merge state could not be read${reason}, so the refusal cannot be confirmed. **This merge is BLOCKED** rather than assuming no arm exists: an armed auto-merge left standing on this head would bot-land it unverified, so the gate republished its REQUIRED attestation check as a failure — it turns green again on the next gate run that confirms no arm stands. Re-run the gate (any pull request event) or remove the arm manually.`,
     );
   }
   return lines.join('\n');
@@ -764,10 +781,11 @@ export function jobExitCode({ decision, checkRunId, autoMerge, merge } = {}) {
     // The tests pin the exit-0 OUTCOME, which the fall-through provides.)
     if (outcome.merge_token_used === true) return 1;
   }
-  // Pass-side native-path refusal (ticket 0bae72e6, review finding 1): on the
-  // workflow-file class the gate REFUSES native auto-merge and disarms any
-  // standing arm. A refusal it could not confirm — an arm that survived the
-  // disarm, or a live state that could not be read — is the pass-side danger:
+  // Pass-side native-path refusal (ticket 0bae72e6, review finding 1; ticket
+  // d25b3e87 extended it to the ordinary class): the gate REFUSES native
+  // auto-merge and disarms any standing arm on every class. A refusal it could
+  // not confirm — an arm that survived the disarm, or a live state that could
+  // not be read — is the pass-side danger:
   // it bot-lands the merge with no push events and no dispatch, i.e. with NO
   // post-merge verification. This exit keeps the RUN red, but the BLOCK is
   // enforced by main() republishing the gate's REQUIRED attestation check as a

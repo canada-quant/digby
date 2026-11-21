@@ -59,16 +59,17 @@ function workflowPermissions() {
   return entries;
 }
 
-test('REGRESSION: the gate workflow grants contents: write so it can arm auto-merge', () => {
+test('REGRESSION: the gate workflow grants contents: write so it can disarm standing arms and land the merge PUT', () => {
   const perms = workflowPermissions();
   assert.equal(
     perms.contents,
     'write',
-    'maintainer-gate.yml must grant contents: write — enablePullRequestAutoMerge and '
-      + 'disablePullRequestAutoMerge are merge-class GraphQL mutations and a '
-      + 'contents: read GITHUB_TOKEN answers them 403 "Resource not accessible '
-      + 'by integration" (observed live on gate runs 43167467546 [enable, on a '
-      + 'passing eligible head] and 43168554157 [disarm, on a blocked head])',
+    'maintainer-gate.yml must grant contents: write — disablePullRequestAutoMerge '
+      + '(the standing-arm disarm) and the sha-pinned merge PUT are merge-class '
+      + 'operations and a contents: read GITHUB_TOKEN answers them 403 "Resource '
+      + 'not accessible by integration" (observed live on gate run 43168554157 '
+      + '[disarm, on a blocked head]; the enable mutation failed the same way on '
+      + 'run 43167467546 before d25b3e87 removed it)',
   );
 });
 

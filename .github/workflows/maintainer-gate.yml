@@ -35,21 +35,28 @@ name: Maintainer · exact-head gate
 #      verdict check — evaluate-then-publish would deadlock on its own missing
 #      check run,
 #   4. reconciles the `maintainer:merge-ready` / `maintainer:blocked` labels,
-#   5. on PASS only, enables native auto-merge (squash) so GitHub merges the exact
-#      head once every required check is green.
+#   5. on PASS only, LANDS the merge itself: the sha-pinned squash PUT at the exact
+#      evaluated head (GitHub refuses a moved head), followed by a
+#      maintainer-postmerge dispatch pinned to the merge sha (MG-2). Native
+#      auto-merge is REFUSED on every class (ticket d25b3e87; 0bae72e6 had refused
+#      it on the workflow-file class first): a bot-landed auto-merge fires no push
+#      events and no gate dispatch, so it would merge with no post-merge
+#      verification at all — PR #147 landed exactly that way while the ordinary
+#      class still armed it.
 #
-#      The ONE class that escapes both merge mechanisms is handled since ticket
-#      8eb3b4c7: a PR whose diff touches `.github/workflows/**`. GitHub refuses the
-#      run's own App token for workflow-file merges (the arm never takes there and
-#      the sha-pinned PUT answers 403 "without `workflows` permission"), so the gate
-#      refuses the native path on that class and runs the PUT with the OPTIONAL
+#      The ONE class whose PUT needs help is handled since ticket 8eb3b4c7: a PR
+#      whose diff touches `.github/workflows/**`. GitHub can refuse the run's own
+#      App token for workflow-file merges (the arm never took there and the
+#      sha-pinned PUT can answer 403 "without `workflows` permission" — an
+#      intermittent refusal, per MG-1), so the gate runs the PUT with the OPTIONAL
 #      MAINTAINER_MERGE_TOKEN secret — see the env comment on the evaluate step.
 #      Without that secret those PRs get a PASS annotated on the check run
 #      (`merge-arm: workflow_files_no_merge_token`) and an owner merge lands them.
-#      Since ticket 0bae72e6 that refusal is ACTIVE, not merely a matter of not
-#      arming: the gate reads the live auto-merge state and DISABLES any
-#      standing arm — whoever armed it — before the PUT, annotating the check run
-#      (`merge-arm: workflow_files_native_auto_merge_disabled`), because a
+#      Since ticket 0bae72e6 — and since ticket d25b3e87 on the ordinary class too —
+#      that refusal is ACTIVE, not merely a matter of not arming: the gate reads
+#      the live auto-merge state and DISABLES any standing arm — whoever armed it
+#      — before the PUT, annotating the check run
+#      (`merge-arm: <class>_native_auto_merge_disabled`), because a
 #      bot-landed auto-merge fires no push events and no gate dispatch and would
 #      land workflow changes with no post-merge verification at all. A standing
 #      arm the gate cannot disarm (or cannot even read) BLOCKS the merge, not
@@ -98,11 +105,13 @@ on:
 
 # Least privilege for a gate — with ONE deliberate widening.
 #
-#   contents: write is REQUIRED for the auto-merge arming step, and read is not
-#   enough. The GraphQL mutations enablePullRequestAutoMerge /
-#   disablePullRequestAutoMerge are merge-class operations; a GITHUB_TOKEN with
+#   contents: write is REQUIRED for the merge step, and read is not
+#   enough. The GraphQL mutation disablePullRequestAutoMerge and the sha-pinned
+#   merge PUT are merge-class operations; a GITHUB_TOKEN with
 #   only `contents: read` answers them 403 "Resource not accessible by
-#   integration".
+#   integration". (The enablePullRequestAutoMerge half of the original
+#   justification is historical — ticket d25b3e87 removed the arm — but the
+#   disarm and the PUT keep the requirement exactly.)
 #
 #   Observed live, both directions:
 #     - gate run 43167467546 (workflow_dispatch): decision "pass",
@@ -120,10 +129,10 @@ on:
 #   executes the reviewed gate scripts from the default branch (see the
 #   pull_request_target note above), so the widened token is reachable only by
 #   trusted, gate-reviewed code. The same permission also empowers
-#   mergeAtHead (PUT /pulls/{n}/merge) in that trusted script. Since PR #148
-#   the --enable-auto-merge path itself reaches mergeAtHead through the
-#   arm-refusal fallback (a PASS whose arm did not take effect falls back to the
-#   sha-pinned merge PUT -- gate-run.mjs -> enableAutoMerge), so the merge
+#   mergeAtHead (PUT /pulls/{n}/merge) in that trusted script. Since ticket
+#   d25b3e87 the --enable-auto-merge path IS the sha-pinned merge (gate-run.mjs
+#   -> enableAutoMerge lands it directly on every class; PR #148's arm-refusal
+#   fallback became the only path), so the merge
 #   capability is exercised by today's flag line, and any change to that line is
 #   still a workflow diff this same gate reviews. `actions: write` (MG-2,
 #   8eb3b4c7 follow-up) lets the gate dispatch maintainer-postmerge after a
@@ -132,7 +141,7 @@ on:
 #   dispatch that merge would run no verification at all. The fail-first test
 #   `.github/maintainer/gate-workflow.test.mjs` pins this block — and that no
 #   job-scoped block narrows it — so a future "least privilege" cleanup cannot
-#   silently re-break arming.
+#   silently re-break the disarm + sha-pinned PUT merge path.
 permissions:
   contents: write
   checks: write
