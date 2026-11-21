@@ -25,6 +25,7 @@ import {
   mergeArmAnnotation,
   mergeTokenPlan,
   nativeAutoMergeAnnotation,
+  nativeRefusalBlocksMerge,
   nativeRefusalUnconfirmed,
   parseAttestations,
   sha256,
@@ -748,6 +749,25 @@ test('REGRESSION (8eb3b4c7): main() annotates the merge-arm outcome and threads 
     /nativeAutoMergeAnnotation\(evidence\.auto_merge\)/,
     'the native-refusal annotation must be wired from the auto-merge evidence (ticket 0bae72e6)',
   );
+  // Review finding 4: pinning the CALL was too weak — dropping nativeAnnotation
+  // from the composed join passed the pin. Pin the composition itself.
+  assert.match(
+    stripped,
+    /const annotation = \[mergeAnnotation, nativeAnnotation\]\.filter\(Boolean\)\.join\('\\n\\n'\)/,
+    'the composed annotation must INCLUDE the native-refusal annotation, not merely call it',
+  );
+  // Review finding 1: the BLOCK is the required-check republish, wired to the
+  // one predicate the exit code uses.
+  assert.match(
+    stripped,
+    /nativeRefusalBlocksMerge\(evidence\.auto_merge, mergeOutcome\)/,
+    'the required-check failure republish must be wired to the blocking predicate',
+  );
+  assert.match(
+    stripped,
+    /failVerdictCheck\(\s*checkId,/,
+    'the republish must call failVerdictCheck with the published check-run id',
+  );
   assert.match(
     stripped,
     /if \(annotation\) \{\s*\n\s*evidence\.merge_arm_annotation = await annotateCheck\(/,
@@ -1095,15 +1115,19 @@ test('0bae72e6 nativeAutoMergeAnnotation: distinct markers, and ONLY the refusal
   assert.doesNotMatch(disabled, /refusal_failed/);
   assert.match(disabled, /disabled it/i);
   assert.match(disabled, /no post-merge verification/i);
-  // a surviving arm: the LOUD marker and red-on-purpose prose
+  // a surviving arm: the LOUD marker and BLOCKING prose (review finding 1: the
+  // required attestation check is republished as a failure — a red exit alone
+  // cannot stop an armed auto-merge, the `evaluate` job check is not required)
   const failed = nativeAutoMergeAnnotation({
     native_auto_merge: 'refused',
     was_armed: true,
     disarm: { disarmed: false, failed: true, reason: 'disarm call failed (network)' },
   });
   assert.match(failed, /merge-arm: workflow_files_native_auto_merge_refusal_failed/);
-  assert.match(failed, /red on purpose/i);
+  assert.match(failed, /This merge is BLOCKED/);
+  assert.match(failed, /REQUIRED attestation check as a failure/);
   assert.match(failed, /disarm call failed/);
+  assert.doesNotMatch(failed, /red on purpose/);
   // an unreadable state: the same loud marker, never assuming no arm
   const unreadable = nativeAutoMergeAnnotation({
     native_auto_merge: 'refused',
@@ -1112,7 +1136,50 @@ test('0bae72e6 nativeAutoMergeAnnotation: distinct markers, and ONLY the refusal
   });
   assert.match(unreadable, /merge-arm: workflow_files_native_auto_merge_refusal_failed/);
   assert.match(unreadable, /could not be read/i);
-  assert.match(unreadable, /red on purpose/i);
+  assert.match(unreadable, /This merge is BLOCKED/);
+  // review finding 5: on a MERGED pull request the same marker carries
+  // audit-trail prose only — never a blocking or red-run claim (jobExitCode
+  // answers 0 there)
+  const mergedFailed = nativeAutoMergeAnnotation({
+    native_auto_merge: 'refused',
+    was_armed: true,
+    disarm: { failed: true, reason: 'disarm call failed (network)' },
+    fallback_merge: { merged: true, merge_sha: 'd'.repeat(40) },
+  });
+  assert.match(mergedFailed, /merge-arm: workflow_files_native_auto_merge_refusal_failed/);
+  assert.match(mergedFailed, /cannot auto-merge/);
+  assert.match(mergedFailed, /audit trail/);
+  assert.doesNotMatch(mergedFailed, /BLOCKED/);
+  assert.doesNotMatch(mergedFailed, /red on purpose/);
+});
+
+test('0bae72e6 review finding 1: nativeRefusalBlocksMerge — the ONE predicate behind the exit code and the required-check republish', () => {
+  // quiet: nothing refused / the ordinary-class shape / confirmed not armed /
+  // armed but successfully disarmed
+  assert.equal(nativeRefusalBlocksMerge(null, null), false);
+  assert.equal(nativeRefusalBlocksMerge({ enabled: true }, null), false);
+  assert.equal(nativeRefusalBlocksMerge({ native_auto_merge: 'refused', was_armed: false }, { merged: false }), false);
+  assert.equal(
+    nativeRefusalBlocksMerge(
+      { native_auto_merge: 'refused', was_armed: true, disarm: { disarmed: true, failed: false, enabled: false } },
+      { merged: false },
+    ),
+    false,
+  );
+  // blocking: unconfirmed AND the PUT did not merge — via the merge argument OR
+  // the autoMerge evidence's own fallback_merge
+  assert.equal(nativeRefusalBlocksMerge({ native_auto_merge: 'refused', was_armed: true, disarm: { failed: true } }, { merged: false }), true);
+  assert.equal(
+    nativeRefusalBlocksMerge({ native_auto_merge: 'refused', was_armed: true, disarm: { failed: true }, fallback_merge: { merged: false } }, null),
+    true,
+  );
+  assert.equal(nativeRefusalBlocksMerge({ native_auto_merge: 'refused', was_armed: null }, { merged: false }), true);
+  // quiet: unconfirmed BUT the PUT merged — a merged PR cannot auto-merge
+  assert.equal(
+    nativeRefusalBlocksMerge({ native_auto_merge: 'refused', was_armed: true, disarm: { failed: true }, fallback_merge: { merged: true } }, null),
+    false,
+  );
+  assert.equal(nativeRefusalBlocksMerge({ native_auto_merge: 'refused', was_armed: null }, { merged: true }), false);
 });
 
 test('0bae72e6 jobExitCode: a workflow-class PASS stays GREEN only when the native refusal is confirmed or the PUT merged', () => {

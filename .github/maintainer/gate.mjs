@@ -622,6 +622,24 @@ export function nativeRefusalUnconfirmed(arm) {
 }
 
 /**
+ * True when an unconfirmed native-path refusal must BLOCK the merge, not merely
+ * alarm: the refusal is unconfirmed AND the gate's own PUT did not land the pull
+ * request (a merged PR cannot auto-merge) (ticket 0bae72e6, review finding 1).
+ *
+ * This one predicate drives BOTH consumers so they cannot drift apart: the job
+ * exit code keeps the RUN red, and main() republishes the gate's REQUIRED
+ * attestation check as a failure (failVerdictCheck) — the `evaluate` JOB check
+ * is not a required context (and on workflow_run re-triggers its job check lands
+ * on the default-branch sha, not the PR head), so only the gate's own required
+ * check can actually stop an armed native auto-merge.
+ */
+export function nativeRefusalBlocksMerge(autoMerge, merge) {
+  if (!nativeRefusalUnconfirmed(autoMerge)) return false;
+  const outcome = merge || (autoMerge && autoMerge.fallback_merge) || null;
+  return !(outcome && outcome.merged);
+}
+
+/**
  * The NATIVE auto-merge refusal annotation for the workflow-file class (ticket
  * 0bae72e6), or null when there is nothing to say.
  *
@@ -644,6 +662,12 @@ export function nativeAutoMergeAnnotation(arm) {
   if (arm.was_armed === false) return null;
   const disarm = arm.disarm || null;
   const unconfirmed = nativeRefusalUnconfirmed(arm);
+  // Review finding 5: a merged pull request cannot auto-merge, so an unconfirmed
+  // refusal on a merged PR is audit-trail evidence, NOT a blocking claim — the
+  // prose must never say the run is red or the merge blocked when jobExitCode
+  // answers 0 and the merge already happened.
+  const merged = Boolean(arm.fallback_merge && arm.fallback_merge.merged);
+  const reason = disarm && disarm.reason ? ` — ${String(disarm.reason).slice(0, 300)}` : '';
   const lines = [
     unconfirmed
       ? '### ⚠ merge arm: workflow-file PR — native auto-merge REFUSED, the refusal is NOT confirmed (`merge-arm: workflow_files_native_auto_merge_refusal_failed`)'
@@ -655,13 +679,17 @@ export function nativeAutoMergeAnnotation(arm) {
     lines.push(
       '',
       unconfirmed
-        ? `A standing auto-merge was ARMED on this pull request (by an earlier gate revision, a bot, or any other writer) and this run **failed to disable it**${disarm && disarm.reason ? ` — ${String(disarm.reason).slice(0, 300)}` : ''}. **This run is red on purpose**: an armed auto-merge left on a workflow-file head can bot-land the merge unverified. Re-run the gate (any pull request event) or remove the arm manually before merging.`
+        ? merged
+          ? `A standing auto-merge was ARMED on this pull request (by an earlier gate revision, a bot, or any other writer) and this run **failed to disable it**${reason}. The gate’s own sha-pinned PUT landed the pull request anyway — a merged pull request cannot auto-merge — and the failed disarm is recorded here for the audit trail.`
+          : `A standing auto-merge was ARMED on this pull request (by an earlier gate revision, a bot, or any other writer) and this run **failed to disable it**${reason}. **This merge is BLOCKED**: an armed auto-merge left on a workflow-file head would bot-land it unverified, so the gate republished its REQUIRED attestation check as a failure — it turns green again on the next gate run that confirms no arm stands. Re-run the gate (any pull request event) or remove the arm manually.`
         : 'A standing auto-merge was ARMED on this pull request (by an earlier gate revision, a bot, or any other writer) and this run **disabled it** before the sha-pinned merge. If the merge PUT below did not land the pull request, an owner merge remains available.',
     );
   } else {
     lines.push(
       '',
-      `The live auto-merge state could not be read${disarm && disarm.reason ? ` — ${String(disarm.reason).slice(0, 300)}` : ''}, so the refusal cannot be confirmed. **This run is red on purpose** rather than assuming no arm exists: an armed auto-merge left on a workflow-file head can bot-land the merge unverified.`,
+      merged
+        ? `The live auto-merge state could not be read${reason}, so the refusal could not be confirmed. The gate’s own sha-pinned PUT landed the pull request anyway — a merged pull request cannot auto-merge — and the unreadable state is recorded here for the audit trail.`
+        : `The live auto-merge state could not be read${reason}, so the refusal cannot be confirmed. **This merge is BLOCKED** rather than assuming no arm exists: an armed auto-merge left on a workflow-file head would bot-land it unverified, so the gate republished its REQUIRED attestation check as a failure — it turns green again on the next gate run that confirms no arm stands. Re-run the gate (any pull request event) or remove the arm manually.`,
     );
   }
   return lines.join('\n');
@@ -736,16 +764,17 @@ export function jobExitCode({ decision, checkRunId, autoMerge, merge } = {}) {
     // The tests pin the exit-0 OUTCOME, which the fall-through provides.)
     if (outcome.merge_token_used === true) return 1;
   }
-  // Pass-side native-path refusal (ticket 0bae72e6): on the workflow-file class
-  // the gate REFUSES native auto-merge and disarms any standing arm. A refusal it
-  // could not confirm — an arm that survived the disarm, or a live state that
-  // could not be read — is the pass-side danger: it bot-lands the merge with no
-  // push events and no dispatch, i.e. with NO post-merge verification. Loud
-  // (exit 1) unless the gate's own PUT already landed the pull request: a merged
-  // PR cannot auto-merge. The red job check also pins the head at UNSTABLE, which
-  // native auto-merge refuses to merge ("Pull request is in unstable status") —
-  // the PR #48/#50 trap, here working FOR the gate instead of against it.
-  if (decision === 'pass' && nativeRefusalUnconfirmed(autoMerge) && !(outcome && outcome.merged)) {
+  // Pass-side native-path refusal (ticket 0bae72e6, review finding 1): on the
+  // workflow-file class the gate REFUSES native auto-merge and disarms any
+  // standing arm. A refusal it could not confirm — an arm that survived the
+  // disarm, or a live state that could not be read — is the pass-side danger:
+  // it bot-lands the merge with no push events and no dispatch, i.e. with NO
+  // post-merge verification. This exit keeps the RUN red, but the BLOCK is
+  // enforced by main() republishing the gate's REQUIRED attestation check as a
+  // failure (failVerdictCheck): the evaluate JOB check is not a required context
+  // — and on workflow_run re-triggers its job check lands on the default-branch
+  // sha, not the PR head — so a red exit alone cannot stop an armed auto-merge.
+  if (decision === 'pass' && nativeRefusalBlocksMerge(autoMerge, merge)) {
     return 1;
   }
   return 0;

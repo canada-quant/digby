@@ -52,8 +52,15 @@ name: Maintainer · exact-head gate
 #      (`merge-arm: workflow_files_native_auto_merge_disabled`), because a
 #      bot-landed auto-merge fires no push events and no gate dispatch and would
 #      land workflow changes with no post-merge verification at all. A standing
-#      arm the gate cannot disarm (or cannot even read) turns the run red on
-#      purpose (`merge-arm: workflow_files_native_auto_merge_refusal_failed`).
+#      arm the gate cannot disarm (or cannot even read) BLOCKS the merge, not
+#      just the run (`merge-arm: workflow_files_native_auto_merge_refusal_failed`):
+#      the gate republishes its own REQUIRED attestation check as a failure — the
+#      `evaluate` job check is not a required context, so a red exit alone cannot
+#      stop an armed auto-merge — and the next run that confirms no arm stands
+#      republishes the PASS. The `auto_merge_enabled` trigger above re-evaluates
+#      an arm placed while the gate is idle; the residual is the seconds between
+#      such an arm and that run landing. The manual `--merge` operator mode
+#      bypasses the arm machinery (this workflow never passes it).
 #
 #   A new commit on the branch re-runs all of this from scratch. A previous PASS
 #   does not carry over: the attestation is bound to a head SHA (see
@@ -62,7 +69,12 @@ name: Maintainer · exact-head gate
 
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, edited, labeled, unlabeled]
+    # 0bae72e6 (review finding 2): `auto_merge_enabled` must re-trigger the gate.
+    # Without it, an arm placed while the gate is idle (by an earlier revision, a
+    # bot, or any writer) produces no gate run — no disarm, no annotation — until
+    # some unrelated event fires. With it, a late arm on a workflow-file PR is
+    # read and disarmed within seconds of being placed.
+    types: [opened, reopened, synchronize, ready_for_review, edited, labeled, unlabeled, auto_merge_enabled]
   # A comment can add or replace the attestation, so it must re-trigger the gate.
   issue_comment:
     types: [created, edited]

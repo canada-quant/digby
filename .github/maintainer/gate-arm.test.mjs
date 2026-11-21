@@ -26,8 +26,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { enableAutoMerge, annotateCheck, dispatchPostmerge } from '../../scripts/maintainer/gate-run.mjs';
-import { jobExitCode, mergeArmAnnotation, nativeAutoMergeAnnotation } from '../../.github/maintainer/gate.mjs';
+import { enableAutoMerge, annotateCheck, dispatchPostmerge, failVerdictCheck } from '../../scripts/maintainer/gate-run.mjs';
+import { jobExitCode, mergeArmAnnotation, nativeAutoMergeAnnotation, nativeRefusalBlocksMerge } from '../../.github/maintainer/gate.mjs';
 
 const REPO = 'canada-quant/digby';
 const SHA = '48343c97d4b0b555b21f54ecd8971530505e7e9d';
@@ -590,8 +590,11 @@ test('MG-2 (8eb3b4c7 follow-up): a bad environment is REPORTED, never thrown —
 // surviving arm cannot be ruled out and the PUT did not land the PR, and the
 // ordinary class keeps arming exactly as before.
 // FAIL-FIRST: reverting the workflow_files branch to the skip-only shape (no
-// live-state read, no disarm, no native_auto_merge evidence) fails every test in
-// this section except the ordinary-class regression at the end.
+// live-state read, no disarm, no native_auto_merge evidence) fails the FIVE
+// behavioural pins of this section (the ordinary-class regression survives by
+// design). Reverting main()'s WIRING instead — dropping the composed annotation
+// or the nativeRefusalBlocksMerge republish — fails the source-correlation pins
+// in gate.test.mjs: each mutation has its own pin (review findings 3 and 4).
 // ---------------------------------------------------------------------------
 
 test('0bae72e6: a STANDING arm on a workflow-file PR is read and DISARMED before the sha-pinned PUT — refusal recorded, annotated, run stays green', async () => {
@@ -652,7 +655,7 @@ test('0bae72e6: a standing arm the disarm FAILS to remove keeps the run LOUD (ex
         assert.equal(jobExitCode({ decision: 'pass', checkRunId: { published: true, id: 1 }, autoMerge: r }), 1, 'a surviving arm on a workflow-file head must stay loud');
         const ann = nativeAutoMergeAnnotation(r);
         assert.match(ann, /merge-arm: workflow_files_native_auto_merge_refusal_failed/);
-        assert.match(ann, /red on purpose/i);
+        assert.match(ann, /This merge is BLOCKED/);
         assert.match(ann, /failed to disable it/i);
       },
     );
@@ -676,7 +679,7 @@ test('0bae72e6: an UNREADABLE live state never assumes no arm — was_armed:null
         const ann = nativeAutoMergeAnnotation(r);
         assert.match(ann, /merge-arm: workflow_files_native_auto_merge_refusal_failed/);
         assert.match(ann, /could not be read/i);
-        assert.match(ann, /red on purpose/i);
+        assert.match(ann, /This merge is BLOCKED/);
       },
     );
   });
@@ -713,11 +716,77 @@ test('0bae72e6: a surviving arm goes QUIET once the gate\'s PUT landed the PR �
         assert.equal(r.fallback_merge.merged, true, 'but the gate\'s PUT landed the PR anyway');
         assert.equal(jobExitCode({ decision: 'pass', checkRunId: { published: true, id: 1 }, autoMerge: r }), 0, 'a merged PR cannot auto-merge — no loud exit');
         // The annotation still reports the refusal honestly (with its failed
-        // disarm), but the run must not go red over a closed pull request.
-        assert.match(nativeAutoMergeAnnotation(r), /refusal_failed/);
+        // disarm) — but review finding 5: NEVER a blocking or red-run claim on a
+        // pull request that is already merged.
+        const ann = nativeAutoMergeAnnotation(r);
+        assert.match(ann, /refusal_failed/);
+        assert.match(ann, /cannot auto-merge/);
+        assert.doesNotMatch(ann, /BLOCKED/);
+        assert.doesNotMatch(ann, /red on purpose/);
+        // ...and main() must NOT republish the required check as a failure for it
+        assert.equal(nativeRefusalBlocksMerge(r, r.fallback_merge), false);
       },
     );
   }, { mergeToken: 'pat-0bae72e6' });
+});
+
+test('0bae72e6 review finding 1: an unconfirmed refusal REPUBLISHES the required verdict check as a failure — the only thing that blocks an armed auto-merge', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch(
+      [
+        [READ, ARMED],
+        [DISARM, DISARM_ERROR],
+        // disableAutoMerge's confirmation re-read: the arm SURVIVED
+        [MERGE, { status: 403, json: { message: OBSERVED_403_MESSAGE } }],
+        ['/check-runs/777', { json: { id: 777 } }],
+      ],
+      async (calls) => {
+        const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
+        // main() runs failVerdictCheck exactly when this predicate holds
+        assert.equal(nativeRefusalBlocksMerge(r, r.fallback_merge), true);
+        const out = await failVerdictCheck({ published: true, id: 777 }, PR_OBJ, WF_RESULT, nativeAutoMergeAnnotation(r));
+        assert.equal(out.failed, true);
+        const patch = calls.filter((c) => c.url.includes('/check-runs/777')).pop();
+        assert.ok(patch, 'the verdict check run must be PATCHed');
+        assert.equal(patch.method, 'PATCH');
+        const body = JSON.parse(patch.body);
+        assert.equal(body.conclusion, 'failure', 'the REQUIRED check must carry conclusion failure');
+        assert.equal(body.status, 'completed');
+        assert.match(body.output.title, /native auto-merge refusal unconfirmed/i);
+        assert.match(body.output.summary, /workflow_files_native_auto_merge_refusal_failed/);
+        // the run is red too
+        assert.equal(jobExitCode({ decision: 'pass', checkRunId: { published: true, id: 777 }, autoMerge: r }), 1);
+      },
+    );
+  });
+});
+
+test('0bae72e6 review finding 1: failVerdictCheck is an honest no-op without a published check run or on a legacy PR', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch([], async (calls) => {
+      assert.deepEqual(await failVerdictCheck({ published: false, reason: 'token_cannot_create_check_runs' }, PR_OBJ, WF_RESULT, 'x'), {
+        failed: false,
+        reason: 'check_not_published',
+      });
+      assert.deepEqual(await failVerdictCheck({ published: true, id: 777 }, PR_OBJ, LEGACY_RESULT, 'x'), {
+        failed: false,
+        reason: 'legacy_pr',
+      });
+      assert.equal(calls.length, 0, 'no network call at all');
+    });
+  });
+});
+
+test('0bae72e6 review finding 7: a payload-less 200 is NOT a confirmed disarm — the state is unconfirmed, fail closed', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch([[DISARM, { status: 200, json: {} }]], async () => {
+      const r = await enableAutoMerge(PR_OBJ, BLOCK_RESULT, POLICY);
+      assert.equal(r.disarmed, false);
+      assert.equal(r.failed, true);
+      assert.equal(r.enabled, null);
+      assert.match(r.reason, /no payload/);
+    });
+  });
 });
 
 test('0bae72e6 (class scope): an ORDINARY PR keeps arming native auto-merge — no live-state read, no refusal evidence', async () => {
