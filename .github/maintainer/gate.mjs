@@ -114,9 +114,17 @@ export function classifyFiles(files = [], policy = {}) {
   const securitySensitive = entries
     .filter((e) => matchesAnyPath(e.filename, policy.security_sensitive_paths || []))
     .map((e) => e.filename);
+  // Paths whose diff the run's GITHUB_TOKEN can never MERGE (ticket 8eb3b4c7):
+  // GitHub refuses an App installation token for merges that modify workflow files —
+  // the `workflows` permission exists for PATs and Apps holding that grant, and it is
+  // NOT a `permissions:` key a workflow can set on GITHUB_TOKEN. A pull request
+  // touching these needs the arm-only MAINTAINER_MERGE_TOKEN; see mergeTokenPlan().
+  const mergeTokenFiles = entries
+    .filter((e) => matchesAnyPath(e.filename, policy.merge_token_paths || []))
+    .map((e) => e.filename);
   const categories = [...new Set(entries.map((e) => e.category))].sort();
   const waivable = entries.length > 0 && entries.every((e) => e.waivable && !e.never_waivable);
-  return { entries, securitySensitive, categories, waivable };
+  return { entries, securitySensitive, mergeTokenFiles, categories, waivable };
 }
 
 /** Extract fenced attestation payloads from PR comments, in comment order. */
@@ -325,6 +333,7 @@ export function evaluate({ pr, checks = [], comments = [], files = [], policy, n
     changed_files: cls.entries.length,
     categories: cls.categories,
     security_sensitive_paths: cls.securitySensitive,
+    merge_token_paths_touched: cls.mergeTokenFiles,
     waivable: cls.waivable,
     generated_at: now,
   };
@@ -357,6 +366,7 @@ export function evaluate({ pr, checks = [], comments = [], files = [], policy, n
   if (pr.draft === true) reasons.push('pr_is_draft');
   if (pr.base && pr.base.ref !== policy.default_branch) reasons.push('base_not_default_branch:' + pr.base.ref);
   if (cls.securitySensitive.length > 0) notes.push('security_sensitive_paths_touched');
+  if (cls.mergeTokenFiles.length > 0) notes.push('merge_token_paths_touched');
 
   // 3. Truncation guard: the changed-file list is paginated, and a partial list
   //    would silently drop a security-sensitive file — and with it the security
@@ -480,6 +490,101 @@ export function autoMergeAction(result) {
 }
 
 /**
+ * HOW the merge arm runs for this verdict: which token each merge-class call uses,
+ * and whether the native auto-merge arm is attempted at all (ticket 8eb3b4c7).
+ *
+ * WHY A SEPARATE CLASS. The run's GITHUB_TOKEN is a GitHub App installation token,
+ * and GitHub refuses it for merges whose diff modifies workflow files: the
+ * `workflows` permission is not a `permissions:` key a workflow can grant that
+ * token. Observed live (PR #145, gate run 44868773028): the native arm never takes
+ * on this class (zero auto_merge events) and the sha-pinned PUT answers 403
+ * "…without `workflows` permission". Ordinary pull requests are UNTOUCHED: the
+ * restricted run token merges them fine, so the optional MAINTAINER_MERGE_TOKEN is
+ * deliberately NOT used for them — least privilege, smallest change.
+ *
+ * On the workflow-file class the native arm is SKIPPED, not retried with the merge
+ * token: the arm is a standing instruction whose behaviour with a workflow-scoped
+ * PAT is undocumented, while the sha-pinned PUT is synchronous, deterministic and
+ * reports GitHub's own refusal message. At a PASS every required check is green by
+ * definition, so the arm's one value — deferring the merge until checks finish —
+ * is nil.
+ */
+export function mergeTokenPlan(result, { hasMergeToken = false } = {}) {
+  const touched =
+    result && result.evidence && Array.isArray(result.evidence.merge_token_paths_touched)
+      ? result.evidence.merge_token_paths_touched
+      : [];
+  if (touched.length === 0) return { klass: 'ordinary', arm: 'github_token', put: 'github_token', files: [] };
+  return {
+    klass: 'workflow_files',
+    arm: 'skip',
+    put: hasMergeToken ? 'merge_token' : 'github_token',
+    files: touched,
+  };
+}
+
+/**
+ * Classify a refused sha-pinned merge PUT, or null when it is not a shape this gate
+ * knows. The two 403 shapes it distinguishes (ticket 8eb3b4c7):
+ *   - the run token hitting the workflows-permission wall — observed VERBATIM on
+ *     gate run 44868773028 (PR #145): "refusing to allow a GitHub App to create or
+ *     update workflow `.github/workflows/ci.yml` without `workflows` permission";
+ *   - the configured merge token STILL being refused (wrong scope, expired…) —
+ *     GitHub words the PAT shape "without `workflow` scope".
+ * Anything else returns null and the caller keeps its loud handling: an
+ * unclassified failure is never quietly re-labelled.
+ */
+export function classifyMergeFailure(status, message, { workflowFiles = [], hasMergeToken = false } = {}) {
+  const workflowClass = Array.isArray(workflowFiles) && workflowFiles.length > 0;
+  if (status !== 403 || !workflowClass) return null;
+  if (!/without\s+`?workflows?`?\s+(?:permission|scope)/i.test(String(message || ''))) return null;
+  return hasMergeToken ? 'workflow_files_merge_token_refused' : 'workflow_files_no_merge_token';
+}
+
+/**
+ * The merge-arm annotation to append to the verdict check run's summary, or null
+ * when there is nothing to say. Markers are machine-greppable (`merge-arm: <code>`)
+ * so a lane can detect the state without parsing prose.
+ *
+ * The DOCUMENTED degradation (workflow-file PR, no merge token configured) must be
+ * self-explaining ON THE CHECK RUN: the verdict is PASS and that check is green,
+ * so a failed job log alone was indistinguishable from a real gate failure — the
+ * rediscovery trap ticket 8eb3b4c7 exists to remove.
+ */
+export function mergeArmAnnotation(outcome) {
+  if (!outcome || outcome.merged) return null;
+  if (outcome.skipped || outcome.reason === 'gate_blocked') return null;
+  if (outcome.classification === 'workflow_files_no_merge_token') {
+    return [
+      '### ⚠ merge arm: workflow-file PR — automated merge unavailable (`merge-arm: workflow_files_no_merge_token`)',
+      '',
+      'The verdict is **PASS** and this check is green. The diff touches `.github/workflows/**`, and GitHub refuses the run’s `GITHUB_TOKEN` (a GitHub App installation token) for workflow-file merges — 403 “without `workflows` permission”, a permission a workflow cannot grant its own token. Native auto-merge does not arm on this class either.',
+      '',
+      '**An owner merge is required** (squash, this exact head), or set the `MAINTAINER_MERGE_TOKEN` repository secret — a classic PAT with `repo` + `workflow` scope, or a fine-grained PAT with Contents read/write + Workflows read/write on this repository — and the gate merges this class itself, sha-pinned. That token is used ONLY to merge: every evaluation, label and check-run write keeps the restricted run token. See `docs/AUTONOMOUS_MAINTAINER.md` §6.',
+    ].join('\n');
+  }
+  if (outcome.classification === 'workflow_files_merge_token_refused') {
+    return [
+      '### ⚠ merge arm: workflow-file PR — MAINTAINER_MERGE_TOKEN refused the merge (`merge-arm: workflow_files_merge_token_refused`)',
+      '',
+      `GitHub answered: ${String(outcome.message || '?').slice(0, 400)}`,
+      '',
+      'The merge token is configured but GitHub still refused a workflow-file merge — check that token’s `workflow` scope (classic) or Workflows permission (fine-grained) and its expiry. An owner merge (squash, this exact head) remains available while the secret is fixed.',
+    ].join('\n');
+  }
+  if (outcome.merge_token_used) {
+    return [
+      '### ⚠ merge arm: workflow-file PR — the configured merge token did not land the merge (`merge-arm: workflow_files_merge_failed`)',
+      '',
+      `GitHub answered: ${String(outcome.message || '?').slice(0, 400)}`,
+      '',
+      'The gate PASSed and `MAINTAINER_MERGE_TOKEN` is configured, but the sha-pinned merge did not complete — this run stays red on purpose. Check the message above; an owner merge (squash, this exact head) remains available.',
+    ].join('\n');
+  }
+  return null;
+}
+
+/**
  * The workflow JOB's exit code (PR #50, independent-review blocker).
  *
  * The verdict is carried by the `maintainer · exact-head attestation` CHECK RUN that
@@ -511,7 +616,7 @@ export function autoMergeAction(result) {
  *     a disable attempt): an armed auto-merge left on a blocked head is the one
  *     block-side danger, and it must stay loud.
  */
-export function jobExitCode({ decision, checkRunId, autoMerge } = {}) {
+export function jobExitCode({ decision, checkRunId, autoMerge, merge } = {}) {
   const delivered = Boolean(
     checkRunId &&
       (checkRunId.published ||
@@ -525,6 +630,20 @@ export function jobExitCode({ decision, checkRunId, autoMerge } = {}) {
     (autoMerge.failed === true || autoMerge.enabled === true)
   ) {
     return 1;
+  }
+  // Pass-side merge-arm outcome (ticket 8eb3b4c7). The DOCUMENTED degradation — a
+  // workflow-file PR the gate cannot merge because no MAINTAINER_MERGE_TOKEN is
+  // configured — is a HANDLED state: the verdict was delivered and the check run
+  // carries the self-explaining `merge-arm:` annotation, so the run stays green like
+  // every other delivered verdict (a non-zero exit here would pin the PR head at
+  // UNSTABLE — the PR #48/#50 trap — and read as a gate failure). A CONFIGURED merge
+  // token that fails to land the PR is NOT handled: the arm promised the merge and
+  // did not deliver it, and that stays loud. Ordinary-class merged:false keeps the
+  // pre-8eb3b4c7 quiet shape.
+  const outcome = merge || (autoMerge && autoMerge.fallback_merge) || null;
+  if (decision === 'pass' && outcome && !outcome.merged && !outcome.skipped && outcome.reason !== 'gate_blocked') {
+    if (outcome.merge_token_used === true) return 1;
+    if (outcome.classification === 'workflow_files_no_merge_token') return 0;
   }
   return 0;
 }

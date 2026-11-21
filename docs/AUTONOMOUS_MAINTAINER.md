@@ -23,7 +23,7 @@ exact commit, and they cannot be satisfied by who you are.
 | Policy | `.github/maintainer/policy.json` | One machine-readable file: required checks, security-sensitive paths, priorities, attestation rules. Changing the rules is a reviewable diff. |
 | Gate logic | `.github/maintainer/gate.mjs` | Pure decision function. No network, no checkout. Deterministic: same inputs ⇒ same verdict. |
 | Intake logic | `.github/maintainer/intake.mjs` | Pure triage: priority, labels, route, and the next action for the lane. |
-| Gate self-test | `.github/maintainer/*.test.mjs` | `node --test` — 84 behavioural tests pinning how the gate *fails*: 57 gate-logic tests in `gate.test.mjs` (incl. 6 `jobExitCode` cases), 16 PR-resolution tests in `gate-run.test.mjs`, 4 workflow pins in `gate-workflow.test.mjs`, 7 bypass-replay pins in `gate-required-attestation.test.mjs` (2026-11-20; extended to the writer dimension the same day). The gate must be green to be trusted. (Counts drift as pins are added — the durable fact is the suite runs in CI and every defect class named here has a fail-first test.) |
+| Gate self-test | `.github/maintainer/*.test.mjs` | `node --test` — 110 behavioural tests pinning how the gate *fails*: 67 gate-logic tests in `gate.test.mjs` (incl. 9 `jobExitCode` cases and 10 for the workflow-file merge class, ticket 8eb3b4c7), 15 arm-confirmation/merge-fallback tests in `gate-arm.test.mjs`, 16 PR-resolution tests in `gate-run.test.mjs`, 5 workflow pins in `gate-workflow.test.mjs`, 7 bypass-replay pins in `gate-required-attestation.test.mjs` (2026-11-20; extended to the writer dimension the same day). The gate must be green to be trusted. (Counts drift as pins are added — the durable fact is the suite runs in CI and every defect class named here has a fail-first test.) |
 | Gate workflow | `.github/workflows/maintainer-gate.yml` | Runs the gate on every PR event, on every PR comment, and on `workflow_run` completion of `ci.yml`; publishes the `maintainer · exact-head attestation` check (a branch-protection REQUIRED context on `main` since 2026-11-20 — see §6). The job id is `evaluate`, NOT `gate`: a job id becomes a check-run name on the evaluated head, and a non-required failing job check pins the PR at UNSTABLE (name-agnostic) — so the job's own exit code is delivery-coded (see `jobExitCode` in `gate.mjs`), not verdict-coded. |
 | Intake workflow | `.github/workflows/maintainer-intake.yml` | Triages a new issue/PR once, deterministically, with an evidence comment. |
 | Post-merge workflow | `.github/workflows/maintainer-postmerge.yml` | Verifies the *merge result*: required checks on the merge commit, and (opt-in) the dogfood revision. |
@@ -238,9 +238,11 @@ required CI on head (ci.yml: 4 checks)
         ▼
   GitHub merges the EXACT head once every required check is green
   (arm refused/failed → sha-pinned merge PUT at the same PASS verdict)
+  (diff touches .github/workflows/** → arm skipped; the PUT carries the OPTIONAL
+   MAINTAINER_MERGE_TOKEN, or the PASS is annotated and an owner merges — §6, property 4)
 ```
 
-Three properties worth stating plainly:
+Four properties worth stating plainly:
 
 1. **Exact head or nothing.** Every check run the gate reads is filtered to
    `head_sha === pr.head.sha`. A green run on an older commit does not count
@@ -272,6 +274,36 @@ Three properties worth stating plainly:
    by integration"), and without payload proof the live `autoMergeRequest`
    state is read — the same confirmation `disableAutoMerge` performs on the
    disarm side. Behavioural pins: `.github/maintainer/gate-arm.test.mjs`.
+4. **Workflow-file PRs are the one class the run's own token cannot merge — and
+   the gate says so on the check run.** `GITHUB_TOKEN` in an Actions run is a
+   GitHub App installation token, and GitHub refuses it for merges whose diff
+   modifies workflow files ("…without `workflows` permission" — a permission that
+   is not a `permissions:` key a workflow can grant its own token). Observed live
+   (PR #145, gate run 44868773028, 2026-11-21): on that class the native arm
+   never took (zero `auto_merge` events on the PR timeline) and the sha-pinned
+   PUT answered that 403, which threw and left a green gate check next to a
+   failed run nobody could tell apart from a real gate failure. Since ticket
+   8eb3b4c7 the gate treats `.github/workflows/**` (`policy.json →
+   merge_token_paths`) as its own merge class: the native arm is SKIPPED there —
+   at a PASS every required check is green, so the arm's deferred-merge value is
+   nil and the synchronous PUT is the deterministic path — and the PUT carries
+   the OPTIONAL `MAINTAINER_MERGE_TOKEN` secret when configured (a classic PAT
+   with `repo` + `workflow` scope, or a fine-grained PAT with Contents
+   read/write + Workflows read/write on this repository). That token may do ONE
+   thing: this merge PUT. Evaluation, labels, check runs and every read keep the
+   restricted run token. Secret absent — the default, and the kill switch
+   (delete it and the class reverts to owner merges): the PASS stands, the run
+   stays green (the verdict was delivered; a red job check here would pin the
+   PR head at UNSTABLE and read as a gate failure), and the check run itself
+   carries a self-explaining, machine-greppable annotation —
+   `merge-arm: workflow_files_no_merge_token` — saying an owner merge is
+   required. A CONFIGURED token that still fails
+   (`workflow_files_merge_token_refused`, `workflow_files_merge_failed`) keeps
+   the run RED on purpose: the arm promised the merge and did not deliver it.
+   Behavioural pins: the 8eb3b4c7 section of `gate-arm.test.mjs` (including a
+   verbatim replay of the observed 403), the pure-function pins in
+   `gate.test.mjs`, and the secret's workflow wiring pin in
+   `gate-workflow.test.mjs`.
 
 `maintainer:blocked` is applied on every non-pass verdict, so a lane (and a human
 scanning the list) sees *why* nothing is happening without opening the check.
@@ -357,6 +389,12 @@ than a passing gate and is never used to land a feature — if you find yourself
 for it twice for the same reason, the gate is misdesigned and the gate is what needs
 reviewing.
 
+A gate fix the gate itself PASSes needs none of that, even when its diff touches
+`.github/workflows/**`: that class cannot be merged by the pipeline's own token
+(§6, property 4), so the documented landing is a plain owner squash-merge at the green head —
+exactly how PR #145 landed (owner merge 2026-11-21T05:02:46Z, two minutes after the
+PASS). Break-glass is only for a gate fix that cannot pass its own gate.
+
 ---
 
 ## 7. Where untrusted code may run
@@ -385,9 +423,17 @@ does it under these constraints:
 
 Forks and untrusted contributors get **no secrets**: GitHub's default is already
 read-only for `pull_request`, required checks run without credentials (see the header
-of `ci.yml`), and the pipeline adds no secret of its own. There is no new repository
-secret anywhere in this design — the only credential used is the ephemeral
-`GITHUB_TOKEN` of each run, scoped per workflow and expired when it ends.
+of `ci.yml`), and the pipeline adds no secret of its own. The credential every run
+uses is the ephemeral `GITHUB_TOKEN`, scoped per workflow and expired when it ends —
+with ONE deliberate, optional exception (ticket 8eb3b4c7, §6, property 4): the
+`MAINTAINER_MERGE_TOKEN` repository secret, a workflow-scoped PAT that exists only so
+the merge arm can merge the `.github/workflows/**` class GitHub refuses to the run's
+own App token. It is exposed only to the gate `evaluate` step's env and read only by
+`mergeAtHead` (`gh.mjs → api(authToken)`) — never by evaluation, labels or check-run
+writes, and never by any `pull_request` CI run; it is reachable only by this trusted
+gate code, which never executes pull-request content (the rule above). Deleting the
+secret is the kill switch: the class reverts to annotated, owner-merged pull requests
+with no other behaviour change.
 
 ---
 
@@ -585,8 +631,11 @@ The check run is the primary artifact because it is **immutable per head** and
    `example-org`; both are visible above board and neither is a pattern to repeat. If you
    find yourself removing a required check more than once, the gate is misdesigned.
 3. No attestation is ever hand-edited.
-4. No secret is added to this repository — the pipeline uses the ephemeral
-   `GITHUB_TOKEN` only.
+4. No secret is added to this repository beyond the ONE deliberate, optional exception
+   of §6, property 4 (ticket 8eb3b4c7): `MAINTAINER_MERGE_TOKEN`, an arm-only workflow-scoped
+   PAT used solely by the sha-pinned merge PUT for `.github/workflows/**` pull requests
+   — never for evaluation, labels or check runs, and deletable as a kill switch.
+   Everything else uses the ephemeral `GITHUB_TOKEN` only.
 5. No repository visibility change, no release/tag, no `:latest` move from this
    pipeline.
 6. Deployment identifiers and credentials never appear in a commit, comment or log.
@@ -663,6 +712,15 @@ Every row was read back from the GitHub API, not assumed from the code:
   The required check is the gate's own `maintainer · exact-head attestation`, whose
   passing state already means "CI green AND attestation valid" — it became requirable
   when PR #50 made that success path reachable on organic events.
+- **The run's `GITHUB_TOKEN` cannot merge pull requests that modify workflow files**
+  (ticket 8eb3b4c7, observed live on PR #145 / gate run 44868773028). `GITHUB_TOKEN`
+  is an App installation token; the REST merge endpoint answers 403 “without
+  `workflows` permission” for diffs touching `.github/workflows/**`, and `workflows` is
+  not a `permissions:` key a workflow can grant its own token — no permission change
+  to this workflow can fix it, only the arm-only `MAINTAINER_MERGE_TOKEN` PAT (§6, property 4)
+  or an owner merge. The `maintainer-gate.yml` env wiring comment and
+  `gate-workflow.test.mjs` pin that the secret is mapped exactly once, to the evaluate
+  step.
 - **`DOGFOOD_HEALTH_URL` is unset**, so the dogfood leg reports
   `configured: false`. That is not a pass; it is an honest "not configured". Set the
   repository *variable* (no credential involved) to activate it.

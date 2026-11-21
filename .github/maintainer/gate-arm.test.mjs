@@ -26,7 +26,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { enableAutoMerge } from '../../scripts/maintainer/gate-run.mjs';
+import { enableAutoMerge, annotateCheck } from '../../scripts/maintainer/gate-run.mjs';
+import { mergeArmAnnotation } from '../../.github/maintainer/gate.mjs';
 
 const REPO = 'canada-quant/digby';
 const SHA = '48343c97d4b0b555b21f54ecd8971530505e7e9d';
@@ -55,7 +56,7 @@ async function stubFetch(routes, fn) {
   globalThis.fetch = async (url, init) => {
     const u = String(url);
     const bodyText = init && init.body ? String(init.body) : '';
-    calls.push({ url: u, method: (init && init.method) || 'GET', body: bodyText });
+    calls.push({ url: u, method: (init && init.method) || 'GET', body: bodyText, headers: (init && init.headers) || null });
     for (const [match, handler] of routes) {
       const [urlPart, bodyPart] = match;
       if (!u.includes(urlPart)) continue;
@@ -75,10 +76,21 @@ async function stubFetch(routes, fn) {
   }
 }
 
-async function withRepoEnv(fn) {
-  const saved = { GITHUB_REPOSITORY: process.env.GITHUB_REPOSITORY, GITHUB_TOKEN: process.env.GITHUB_TOKEN };
+/**
+ * Set the repo/token env, optionally provisioning the arm-only merge token
+ * (ticket 8eb3b4c7). With no `mergeToken` option the secret is ABSENT — the
+ * documented default, and the kill switch.
+ */
+async function withRepoEnv(fn, { mergeToken } = {}) {
+  const saved = {
+    GITHUB_REPOSITORY: process.env.GITHUB_REPOSITORY,
+    GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+    MAINTAINER_MERGE_TOKEN: process.env.MAINTAINER_MERGE_TOKEN,
+  };
   process.env.GITHUB_REPOSITORY = REPO;
   process.env.GITHUB_TOKEN = 'stub-token';
+  if (mergeToken === undefined) delete process.env.MAINTAINER_MERGE_TOKEN;
+  else process.env.MAINTAINER_MERGE_TOKEN = mergeToken;
   try {
     return await fn();
   } finally {
@@ -252,5 +264,149 @@ test('a BLOCK-side disable never fires the merge fallback', async () => {
         assert.equal(calls.filter((c) => c.url.includes('/pulls/23/merge')).length, 0, 'no merge PUT on a block');
       },
     );
+  });
+});
+
+// --- ticket 8eb3b4c7: the workflow-file merge class ----------------------------------
+//
+// REPLAY of the live failure (gate run 44868773028, PR #145, 2026-11-21T05:00:40Z):
+// a PASS on a PR whose diff touches .github/workflows/** — the native arm never took
+// (zero auto_merge events on the PR timeline) and the sha-pinned PUT answered the
+// VERBATIM 403 below, which THREW out of api() (403 was not an allowed status) and
+// left a green gate check next to a failed run nobody could tell apart from a real
+// failure. The pins: no arm attempt on that class, the PUT routed by the OPTIONAL
+// arm-only merge token, the 403 CLASSIFIED and ANNOTATED instead of thrown, and the
+// ordinary-PR path byte-identical. FAIL-FIRST: reverting the plan routing in
+// enableAutoMerge/mergeAtHead (arm attempted on the class; 403 thrown again) fails
+// every test in this section.
+const WF_RESULT = {
+  ...PASS_RESULT,
+  evidence: { head_sha: SHA, merge_token_paths_touched: ['.github/workflows/ci.yml'] },
+};
+const OBSERVED_403_MESSAGE =
+  'refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission';
+
+test('8eb3b4c7 REPLAY (run 44868773028 / PR #145): workflow-file PR, secret ABSENT — arm never attempted, PUT carries the run token, the verbatim 403 is CLASSIFIED, not thrown', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch([[MERGE, { status: 403, json: { message: OBSERVED_403_MESSAGE } }]], async (calls) => {
+      const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
+      assert.equal(
+        calls.filter((c) => c.body.includes('enablePullRequestAutoMerge')).length,
+        0,
+        'the native arm must NOT be attempted on the workflow-file class (it can never take there)',
+      );
+      const put = calls.find((c) => c.url.includes('/pulls/23/merge'));
+      assert.ok(put, 'the sha-pinned PUT must fire');
+      assert.equal(put.method, 'PUT');
+      assert.equal(put.headers.Authorization, 'Bearer stub-token', 'with the secret absent the PUT carries the restricted run token');
+      assert.equal(r.enabled, false);
+      assert.equal(r.skipped_arm, 'workflow_files_class');
+      assert.equal(r.fallback_merge.merged, false);
+      assert.equal(r.fallback_merge.status, 403);
+      assert.equal(r.fallback_merge.classification, 'workflow_files_no_merge_token');
+      assert.equal(r.fallback_merge.merge_token_used, false);
+      assert.equal(r.fallback_merge.workflow_class, true);
+    });
+  });
+});
+
+test('8eb3b4c7: workflow-file PR, secret CONFIGURED — the PUT carries ONLY the merge token and lands the merge', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch([[MERGE, { json: { merged: true, sha: 'm'.repeat(40) } }]], async (calls) => {
+      const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
+      assert.equal(calls.filter((c) => c.body.includes('enablePullRequestAutoMerge')).length, 0);
+      const put = calls.find((c) => c.url.includes('/pulls/23/merge'));
+      assert.equal(put.headers.Authorization, 'Bearer pat-8eb3b4c7', 'the sha-pinned PUT must carry the arm-only merge token');
+      assert.equal(r.fallback_merge.merged, true);
+      assert.equal(r.fallback_merge.merge_token_used, true);
+      assert.equal(r.fallback_merge.classification, null);
+    });
+  }, { mergeToken: 'pat-8eb3b4c7' });
+});
+
+test('8eb3b4c7: workflow-file PR, secret CONFIGURED but still refused — classified as the TOKEN\'s problem, not the run token\'s', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch(
+      [
+        [
+          MERGE,
+          {
+            status: 403,
+            json: {
+              message:
+                'refusing to allow a Personal Access Token to create or update workflow `.github/workflows/ci.yml` without `workflow` scope',
+            },
+          },
+        ],
+      ],
+      async () => {
+        const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
+        assert.equal(r.fallback_merge.merged, false);
+        assert.equal(r.fallback_merge.merge_token_used, true);
+        assert.equal(r.fallback_merge.classification, 'workflow_files_merge_token_refused');
+      },
+    );
+  }, { mergeToken: 'pat-8eb3b4c7' });
+});
+
+test('8eb3b4c7 (least privilege): an ORDINARY PR never touches the merge token, even when the secret is configured', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch(
+      [
+        [ARM, { json: { errors: [{ message: 'Pull request Pull request is in clean status' }], data: { enablePullRequestAutoMerge: null } } }],
+        [READ, { json: { data: { repository: { pullRequest: { autoMergeRequest: null } } } } }],
+        [MERGE, { json: { merged: true, sha: 'm'.repeat(40) } }],
+      ],
+      async (calls) => {
+        const r = await enableAutoMerge(PR_OBJ, PASS_RESULT, POLICY);
+        assert.equal(r.enabled, false);
+        assert.ok(r.fallback_merge && r.fallback_merge.merged, 'the ordinary fallback path is unchanged');
+        assert.equal(r.fallback_merge.merge_token_used, false);
+        const put = calls.find((c) => c.url.includes('/pulls/23/merge'));
+        assert.equal(put.headers.Authorization, 'Bearer stub-token', 'the merge token is for the workflow-file class ONLY');
+      },
+    );
+  }, { mergeToken: 'pat-8eb3b4c7' });
+});
+
+test('8eb3b4c7: an UNRELATED 403 on the merge PUT still THROWS — the pre-fix loud handling is preserved for unknown shapes', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch([[MERGE, { status: 403, json: { message: 'Resource not accessible by integration' } }]], async () => {
+      await assert.rejects(() => enableAutoMerge(PR_OBJ, WF_RESULT, POLICY), /pulls\/23\/merge -> 403/);
+    });
+  });
+});
+
+test('8eb3b4c7: the documented degradation is ANNOTATED onto the verdict check run', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch(
+      [
+        [MERGE, { status: 403, json: { message: OBSERVED_403_MESSAGE } }],
+        ['/check-runs/777', { json: { id: 777 } }],
+      ],
+      async (calls) => {
+        const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
+        const out = await annotateCheck({ published: true, id: 777 }, PR_OBJ, WF_RESULT, mergeArmAnnotation(r.fallback_merge));
+        assert.equal(out.published, true);
+        const patch = calls.find((c) => c.url.includes('/check-runs/777'));
+        assert.ok(patch, 'the verdict check run must be PATCHed with the annotation');
+        assert.equal(patch.method, 'PATCH');
+        const body = JSON.parse(patch.body);
+        assert.match(body.output.summary, /merge-arm: workflow_files_no_merge_token/);
+        assert.match(body.output.summary, /owner merge/i);
+        assert.equal(body.output.title, `PASS — ${SHA.slice(0, 8)}`);
+      },
+    );
+  });
+});
+
+test('8eb3b4c7: annotateCheck without a published check run is an honest no-op, never a crash or a phantom write', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch([], async (calls) => {
+      const out = await annotateCheck({ published: false, reason: 'token_cannot_create_check_runs' }, PR_OBJ, WF_RESULT, 'x');
+      assert.equal(out.published, false);
+      assert.equal(out.reason, 'check_not_published');
+      assert.equal(calls.length, 0);
+    });
   });
 });

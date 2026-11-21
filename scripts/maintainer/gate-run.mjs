@@ -24,8 +24,17 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { autoMergeAction, evaluate, jobExitCode, mayMutate, summarise } from '../../.github/maintainer/gate.mjs';
-import { api, getCheckRuns, getComments, getFiles, getPr, repoRef } from './gh.mjs';
+import {
+  autoMergeAction,
+  classifyMergeFailure,
+  evaluate,
+  jobExitCode,
+  mayMutate,
+  mergeArmAnnotation,
+  mergeTokenPlan,
+  summarise,
+} from '../../.github/maintainer/gate.mjs';
+import { api, getCheckRuns, getComments, getFiles, getPr, mergeToken, repoRef } from './gh.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../..');
@@ -382,6 +391,20 @@ export async function enableAutoMerge(pr, result, policy) {
   const action = autoMergeAction(result);
   if (action === 'skip') return { skipped: 'legacy_pr' };
   if (action === 'disable') return disableAutoMerge(pr);
+  // WHICH token may merge this pull request (ticket 8eb3b4c7). A workflow-file PR
+  // can never be merged by the run's GITHUB_TOKEN — GitHub refuses App installation
+  // tokens for workflow-file merges ("…without `workflows` permission", observed
+  // verbatim on gate run 44868773028 / PR #145) and the native arm never takes on
+  // that class — so the arm is SKIPPED and the sha-pinned PUT runs with the arm-only
+  // MAINTAINER_MERGE_TOKEN when that secret is configured. At a PASS every required
+  // check is green by definition, so the arm's deferred-merge value is nil; the PUT
+  // is synchronous and reports GitHub's own refusal message — the deterministic
+  // path. Ordinary PRs keep the restricted run token everywhere.
+  const plan = mergeTokenPlan(result, { hasMergeToken: Boolean(mergeToken()) });
+  if (plan.klass === 'workflow_files') {
+    const fallback = await mergeAtHead(pr, result, policy, { plan });
+    return { enabled: false, skipped_arm: 'workflow_files_class', plan, fallback_merge: fallback };
+  }
   const query = `mutation($id:ID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:SQUASH}){pullRequest{number autoMergeRequest{enabledAt}}}}`;
   let status;
   let body;
@@ -407,17 +430,26 @@ export async function enableAutoMerge(pr, result, policy) {
   // moved head), re-checks mayMutate and eligible_for_auto_merge, and reports
   // merged:false with GitHub's own message when the PR is not actually mergeable —
   // so the fallback is safe to attempt on every not-enabled arm outcome.
-  const fallback = await mergeAtHead(pr, result, policy);
+  const fallback = await mergeAtHead(pr, result, policy, { plan });
   return { ...arm, fallback_merge: fallback };
 }
 
-async function mergeAtHead(pr, result, policy) {
+async function mergeAtHead(pr, result, policy, { plan } = {}) {
   const { owner, repo } = repoRef();
   // Same rule as every other write path: a LEGACY pull request is never mutated by this
   // pipeline, and merging is the most destructive write of all.
   if (!mayMutate(result)) return { merged: false, skipped: 'legacy_pr' };
   if (!result.eligible_for_auto_merge) return { merged: false, reason: 'gate_blocked' };
+  // Arm-only token routing (ticket 8eb3b4c7): the plan decides which token this PUT
+  // carries. workflow_files + a configured secret => the MAINTAINER_MERGE_TOKEN (the
+  // run's App token is refused for workflow-file merges); everything else => the
+  // restricted GITHUB_TOKEN, exactly as before this change.
+  const resolved = plan || mergeTokenPlan(result, { hasMergeToken: Boolean(mergeToken()) });
+  const useMergeToken = resolved.put === 'merge_token';
   // `sha` makes GitHub refuse the merge if the head moved since we evaluated it.
+  // 403 joins the allowed statuses ONLY to be classified below: the workflow-file
+  // class is EXPECTED to answer it (ticket 8eb3b4c7), and every OTHER 403 re-throws —
+  // the pre-8eb3b4c7 loud handling, preserved for shapes this gate does not know.
   const { status, body } = await api(`/repos/${owner}/${repo}/pulls/${pr.number}/merge`, {
     method: 'PUT',
     body: {
@@ -425,9 +457,66 @@ async function mergeAtHead(pr, result, policy) {
       merge_method: policy.merge_method || 'squash',
       commit_title: `${pr.title} (#${pr.number})`,
     },
-    allowStatus: [200, 405, 409, 422],
+    allowStatus: [200, 405, 409, 422, 403],
+    authToken: useMergeToken ? mergeToken() : undefined,
   });
-  return { merged: Boolean(body && body.merged), status, message: body && body.message };
+  const classification = classifyMergeFailure(status, body && body.message, {
+    workflowFiles: resolved.files,
+    hasMergeToken: useMergeToken,
+  });
+  if (status === 403 && !classification) {
+    // Unknown 403: fail the run loudly (exit 2 via main()'s catch), never a quiet
+    // merged:false — the same behaviour this path had before ticket 8eb3b4c7.
+    throw new Error(
+      `PUT /repos/${owner}/${repo}/pulls/${pr.number}/merge -> 403: ${String((body && body.message) || '').slice(0, 400)}`,
+    );
+  }
+  return {
+    merged: Boolean(body && body.merged),
+    status,
+    message: body && body.message,
+    classification,
+    workflow_class: resolved.klass === 'workflow_files',
+    merge_token_used: useMergeToken,
+  };
+}
+
+/**
+ * Append the merge-arm annotation to the verdict check run's summary (ticket 8eb3b4c7).
+ *
+ * The verdict and its check run are already published when the merge arm runs, so a
+ * workflow-file PR the gate cannot merge must carry its explanation ON the check run
+ * itself — a green check next to a failed job log was exactly the indistinguishable
+ * shape the ticket reported. Best-effort by design: a failed PATCH is reported in
+ * the run's stdout evidence and never fails the run (the verdict was delivered).
+ */
+export async function annotateCheck(checkRunId, pr, result, annotationText) {
+  const { owner, repo } = repoRef();
+  // A LEGACY pull request is never mutated by this pipeline — not even by an
+  // annotation on a check run the gate never published for it.
+  if (!mayMutate(result)) return { published: false, reason: 'legacy_pr' };
+  if (!checkRunId || !checkRunId.published || !checkRunId.id) {
+    return { published: false, reason: 'check_not_published' };
+  }
+  try {
+    await api(`/repos/${owner}/${repo}/check-runs/${checkRunId.id}`, {
+      method: 'PATCH',
+      body: {
+        output: {
+          title:
+            result.decision === 'pass' ? `PASS — ${pr.head.sha.slice(0, 8)}` : `BLOCK — ${result.reasons.length} reason(s)`,
+          summary: `${summarise(result)}\n\n${annotationText}`.slice(0, 60000),
+        },
+      },
+    });
+    return { published: true, id: checkRunId.id };
+  } catch (err) {
+    return {
+      published: false,
+      reason: 'annotation_patch_failed',
+      detail: String((err && err.message) || err).slice(0, 400),
+    };
+  }
 }
 
 async function main() {
@@ -478,6 +567,14 @@ async function main() {
     evidence.merge = await mergeAtHead(pr, result, policy);
   }
 
+  // The merge arm runs AFTER the verdict was published; a workflow-file PR the gate
+  // could not merge carries its explanation on the check run itself (ticket 8eb3b4c7).
+  const mergeOutcome = evidence.merge || (evidence.auto_merge && evidence.auto_merge.fallback_merge) || null;
+  const annotation = mergeArmAnnotation(mergeOutcome);
+  if (annotation) {
+    evidence.merge_arm_annotation = await annotateCheck(checkId, pr, result, annotation);
+  }
+
   console.log(JSON.stringify(evidence, null, 2));
   // The verdict was DELIVERED (check run published, or a documented skip): the job
   // itself is green. A non-zero exit here would paint a failing job check on the PR
@@ -485,7 +582,7 @@ async function main() {
   // on the default-branch sha), pinning every PR at UNSTABLE — the PR #48/#50
   // auto-merge refusal. The BLOCK is enforced by the attestation check run, the
   // maintainer:blocked label and the disarm, not by this exit code.
-  process.exit(jobExitCode({ decision: result.decision, checkRunId: checkId, autoMerge: evidence.auto_merge }));
+  process.exit(jobExitCode({ decision: result.decision, checkRunId: checkId, autoMerge: evidence.auto_merge, merge: evidence.merge }));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
