@@ -70,9 +70,17 @@ async function main() {
 
   let decision;
   let files = [];
+  let filesTruncated = false;
   if (kind === 'pr') {
     const fileInfo = await getFiles(n);
     files = fileInfo.files;
+    // PARTIAL LIST ⇒ PARTIAL CLASSIFICATION (deepseek-flash review minor,
+    // 2026-11-22): pagination caps the file list, so an "ordinary" verdict
+    // drawn from a truncated list is not trusted to LIFT a prior security
+    // parking (labelTransition refuses it). Parking/adding is unaffected, and
+    // the gate's own changed_files_truncated guard blocks such PRs from
+    // merging regardless.
+    filesTruncated = Boolean(fileInfo.truncated);
     decision = classifyPullRequest(item, files, policy);
   } else {
     decision = triageIssue(item, policy);
@@ -107,7 +115,7 @@ async function main() {
 
   const existing = (item.labels || []).map((l) => (typeof l === 'string' ? l : l.name));
   const priorDecisions = prior.map((c) => parsePriorDecision(c.body)).filter(Boolean);
-  const transition = labelTransition({ kind, decision, existingLabels: existing, priorIntakeDecisions: priorDecisions, policy });
+  const transition = labelTransition({ kind, decision, existingLabels: existing, priorIntakeDecisions: priorDecisions, policy, filesTruncated });
 
   const add = transition.add;
   if (add.length > 0) {

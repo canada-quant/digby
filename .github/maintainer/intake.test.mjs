@@ -158,6 +158,34 @@ test('REGRESSION B1: labelTransition lifts ONLY the security label, never mainta
   assert.equal(t.note, 'lifted_text_only_false_positive');
 });
 
+test('REGRESSION (deepseek-flash review minor, 2026-11-22): a TRUNCATED file list never lifts a text-only security parking', () => {
+  // getFiles() caps pagination; a partial list can understate security
+  // relevance, so the one action that trusts an "ordinary" classification —
+  // the lift — is refused on partial data. Fail-first: without the
+  // filesTruncated guard this lifts exactly like the fixture above.
+  const t = labelTransition({
+    kind: 'pr',
+    decision: { route: 'lane', labels: [POLICY.triaged_label] },
+    existingLabels: [POLICY.security_label],
+    priorIntakeDecisions: [{ priority: 'P0', route: 'security', reasons: ['security_hint', 'security_path_named'] }],
+    policy: POLICY,
+    filesTruncated: true,
+  });
+  assert.deepEqual(t.remove, [], 'a truncated file list is partial evidence — the security label stays');
+  assert.equal(t.note, 'files_truncated_lift_refused_partial_classification');
+
+  const control = labelTransition({
+    kind: 'pr',
+    decision: { route: 'lane', labels: [POLICY.triaged_label] },
+    existingLabels: [POLICY.security_label],
+    priorIntakeDecisions: [{ priority: 'P0', route: 'security', reasons: ['security_hint', 'security_path_named'] }],
+    policy: POLICY,
+    filesTruncated: false,
+  });
+  assert.deepEqual(control.remove, [POLICY.security_label], 'a COMPLETE file list still lifts a text-only false positive');
+  assert.equal(control.note, 'lifted_text_only_false_positive');
+});
+
 test('labelTransition parses the LEGACY prose comment shape (pre-split comments lift too)', () => {
   const legacyComment = [
     '<!-- digby-maintainer-intake:abc -->',

@@ -190,6 +190,54 @@ async function withRepoEnv(fn) {
   }
 }
 
+test('REGRESSION (deepseek-flash review 2026-11-22): getCompare reads the LIVE compare shape merge_base_commit.sha — a top-level merge_base_sha does not exist', async () => {
+  // The blocker this pins: the first version of getCompare read
+  // body.merge_base_sha — a field GitHub's compare API never returns — so the
+  // merge base was null for EVERY PR and require_current_base blocked
+  // everything (proven live on PR #154: behind_by 0, merge base == main head,
+  // yet base_not_current). This stub carries ONLY the real shape and expects
+  // the gate to read it; reverting the read to the invented field makes
+  // merge_base null and THIS test fails.
+  const { buildVerdict } = await import('../../scripts/maintainer/gate-run.mjs');
+  const real = globalThis.fetch;
+  const prBody = {
+    number: 200,
+    state: 'open',
+    draft: false,
+    user: { login: 'pasta-paul' },
+    head: { sha: HEAD, ref: 'feature/x' },
+    base: { sha: OLD_MERGE_BASE, ref: 'main' },
+    changed_files: 1,
+  };
+  const checks = { total_count: 0, check_runs: [] };
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/git/ref/heads/main')) {
+      return new Response(JSON.stringify({ ref: 'refs/heads/main', object: { sha: MAIN_HEAD } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (u.includes('/compare/')) {
+      // The REAL GitHub response shape: merge base at merge_base_commit.sha;
+      // no top-level merge_base_sha key exists at all.
+      return new Response(JSON.stringify({ status: 'ahead', merge_base_commit: { sha: MAIN_HEAD }, ahead_by: 9, behind_by: 0 }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (u.includes('/pulls/200') && !u.includes('/files')) return new Response(JSON.stringify(prBody), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (u.includes('/commits/') && u.includes('/check-runs')) return new Response(JSON.stringify(checks), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (u.includes('/issues/200/comments')) return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (u.includes('/pulls/200/files')) return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
+    throw new Error(`unstubbed fetch: ${u}`);
+  };
+  try {
+    await withRepoEnv(async () => {
+      const built = await buildVerdict(200, { policy: policy({ require_current_base: true }) });
+      assert.equal(built.base.merge_base, MAIN_HEAD, 'the merge base must be read from merge_base_commit.sha — the only place the live API carries it');
+      assert.equal(built.base.behind_by, 0, 'a head containing all of main reads behind_by 0 through the REAL API shape (current is evaluate()-internal; the reasons assertion below is the contract)');
+      assert.ok(!built.result.reasons.includes('base_not_current'), `a current base must not carry base_not_current: ${JSON.stringify(built.result.reasons)}`);
+    });
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
 test('buildVerdict (gate-run) fails LOUD when the main-head read fails with the flag on', async () => {
   const { buildVerdict } = await import('../../scripts/maintainer/gate-run.mjs');
   const real = globalThis.fetch;
@@ -249,7 +297,11 @@ test('buildVerdict (gate-run) supplies base currency to evaluate and BLOCKS a st
       return new Response(JSON.stringify({ ref: 'refs/heads/main', object: { sha: MAIN_HEAD } }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     if (u.includes('/compare/')) {
-      return new Response(JSON.stringify({ status: 'behind', merge_base_sha: OLD_MERGE_BASE, ahead_by: 2, behind_by: 3 }), { status: 200, headers: { 'content-type': 'application/json' } });
+      // REAL GitHub compare shape (deepseek-flash review, 2026-11-22): the
+      // merge base rides at merge_base_commit.sha; there is no top-level
+      // merge_base_sha field. Fabricating one here is what kept the suite
+      // green over a dead gate.
+      return new Response(JSON.stringify({ status: 'behind', merge_base_commit: { sha: OLD_MERGE_BASE }, ahead_by: 2, behind_by: 3 }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     if (u.includes('/pulls/200') && !u.includes('/files')) return new Response(JSON.stringify(prBody), { status: 200, headers: { 'content-type': 'application/json' } });
     if (u.includes('/commits/') && u.includes('/check-runs')) return new Response(JSON.stringify(checks), { status: 200, headers: { 'content-type': 'application/json' } });

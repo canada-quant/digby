@@ -160,17 +160,32 @@ export async function getMainHeadSha(branch = 'main') {
 
 /**
  * compare(base...head): how the PR head relates to the CURRENT main head.
- * `merge_base_sha === main head` is the exact condition "the head contains all
- * of main" — i.e. a squash of this head onto main reproduces the head's own
- * tree, so the green checks ON THE HEAD tested precisely the content that will
- * land (see gate.mjs § base currency).
+ * `merge_base_commit.sha === main head` is the exact condition "the head
+ * contains all of main" — i.e. a squash of this head onto main reproduces the
+ * head's own tree, so the green checks ON THE HEAD tested precisely the
+ * content that will land (see gate.mjs § base currency).
+ *
+ * FIELD NAME (deepseek-flash review blocker, 2026-11-22): GitHub's REST
+ * compare endpoint has NO top-level `merge_base_sha` — the merge base rides
+ * at `merge_base_commit.sha` (verified live on PR #154: the top-level keys
+ * are ahead_by, base_commit, behind_by, commits, diff_url, files, html_url,
+ * merge_base_commit, patch_url, permalink_url, status, total_commits, url;
+ * the repo's own pre-existing revert.mjs already read this shape). Reading an
+ * invented field returned null for EVERY PR, which with
+ * require_current_base:true blocked every pull request with base_not_current
+ * — fail-closed in direction, but the autonomous merge path was dead. The
+ * suite was blind because the fixtures fabricated the invented field; they
+ * now pin the REAL shape. The returned key keeps the `merge_base_sha` name
+ * (the internal contract gate-run.mjs reads); only the API-body source
+ * changed. A missing merge_base_commit still yields null => the gate fails
+ * closed on base currency rather than guessing.
  */
 export async function getCompare(baseSha, headSha) {
   const { owner, repo } = repoRef();
   const { body } = await api(`/repos/${owner}/${repo}/compare/${baseSha}...${headSha}`);
   return {
     status: body && body.status,
-    merge_base_sha: (body && body.merge_base_sha) || null,
+    merge_base_sha: (body && body.merge_base_commit && body.merge_base_commit.sha) || null,
     ahead_by: body && typeof body.ahead_by === 'number' ? body.ahead_by : null,
     behind_by: body && typeof body.behind_by === 'number' ? body.behind_by : null,
   };

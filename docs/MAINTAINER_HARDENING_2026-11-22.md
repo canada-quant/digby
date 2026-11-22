@@ -111,10 +111,10 @@ stale "exits 1" claim found by the round-2 adversarial review).
 
 ## Verification
 
-- Full maintainer pin suite (`node --test .github/maintainer/`): **198 pass, 0
+- Full maintainer pin suite (`node --test .github/maintainer/`): **200 pass, 0
   fail** at this PR's head (was 141 at base; 193 at `091ad82` when this record
-  was first written, 197 at merge head `9d27d71` — each pinned regression adds
-  cases, so the count is a floor, not a ceiling).
+  was first written, 197 at merge head `9d27d71`, 198 at `84940cd` — each
+  pinned regression adds cases, so the count is a floor, not a ceiling).
 - New/changed pure logic is covered by 52 new fixtures across four new/extended
   test files; every fix-first claim above is pinned by a test that fails on the
   pre-change code.
@@ -162,3 +162,9 @@ rules, their refresh path is update-from-main → CI → attestation → approva
 - Air-gap gate and other workflows were NOT modified beyond what this record
   states; the airgap run 44993999831 failure on main head 9ca7ad8 predates this
   change and is untouched by it.
+
+## Post-review fix — the attestation review caught a real blocker (2026-11-22)
+
+The different-model review commissioned for the gate attestation (deepseek-flash, session `4d8c2e09` — a different vendor and model from the glm-5.3 implementer) found one **blocker** at `84940cd`: `getCompare()` read `body.merge_base_sha`, a field GitHub's REST compare endpoint never returns. The merge base rides at `merge_base_commit.sha` — the shape the repo's own pre-existing `revert.mjs:86` already used. With `require_current_base:true` the merge base was therefore null for EVERY pull request, and the gate blocked everything with `base_not_current` — proven live on PR #154 itself (behind_by 0, merge base == main head, yet `current:false`). Fail-closed in direction, but the autonomous merge path was dead. The suite was blind because the fixture fabricated the invented field.
+
+Fixed in this PR: `getCompare` reads the real shape (a missing `merge_base_commit` still yields null ⇒ fail-closed), the stale-base fixture uses the REAL API shape, and a regression test asserts a current base through the real shape — verified fail-first by mutation (reverting the read fails BOTH tests). The same review's minor — `intake-run` ignoring `getFiles()`'s truncated flag when classifying — is fixed too: a truncated file list can understate security relevance, so `labelTransition` now refuses to LIFT a prior text-only security parking on partial data (`files_truncated_lift_refused_partial_classification`); parking/adding is unchanged, and the gate's own `changed_files_truncated` guard still blocks such PRs from merging. Fail-first verified by mutation (guard removed ⇒ the new fixture fails).

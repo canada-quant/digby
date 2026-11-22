@@ -252,7 +252,7 @@ export function parsePriorDecision(commentBody) {
  *     (intake-run.mjs), so a forged marker comment by the PR author never
  *     counts as evidence (review B1).
  */
-export function labelTransition({ kind, decision, existingLabels = [], priorIntakeDecisions = [], policy = {} }) {
+export function labelTransition({ kind, decision, existingLabels = [], priorIntakeDecisions = [], policy = {}, filesTruncated = false }) {
   const existing = [...new Set(existingLabels)];
   const add = decision.labels.filter((l) => !existing.includes(l));
   const remove = [];
@@ -276,7 +276,18 @@ export function labelTransition({ kind, decision, existingLabels = [], priorInta
     return { add, remove, note };
   }
 
+  // PARTIAL FILE LIST ⇒ NO LIFT (deepseek-flash review minor, 2026-11-22):
+  // getFiles() caps pagination, and a truncated list can understate a PR's
+  // security relevance — an "ordinary" classification drawn from partial data
+  // is not evidence enough to remove a security label. The lift is the only
+  // action that trusts an ordinary classification; parking/adding is
+  // unaffected, and the gate separately blocks truncated-list PRs from
+  // merging (changed_files_truncated).
   if (policy.security_label && existing.includes(policy.security_label)) {
+    if (filesTruncated) {
+      note = 'files_truncated_lift_refused_partial_classification';
+      return { add, remove, note };
+    }
     remove.push(policy.security_label);
     note = 'lifted_text_only_false_positive';
   }
