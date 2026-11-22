@@ -47,6 +47,7 @@
   "license": "UNLICENSED",
   "private": true,
   "dependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@langchain/core": "^1.1.29",
     "@langchain/textsplitters": "^1.0.1",
     "@node-saml/node-saml": "^5.2.0",
@@ -73,6 +74,8 @@
     "pdf-lib": "^1.17.1",
     "pdf-parse": "^2.4.5",
     "pg": "^8.23.0",
+    "quickjs-emscripten": "0.32.0",
+    "quickjs-emscripten-core": "0.32.0",
     "redis": "^4.7.0",
     "swagger-ui-express": "^5.0.1",
     "winston": "^3.17.0",
