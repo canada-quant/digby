@@ -100,7 +100,22 @@ Transitions the lane must never shortcut:
 
 ## 3. Intake
 
-Intake is deterministic (`intake.mjs`), not a judgement call:
+Intake is deterministic (`intake.mjs`), not a judgement call — and it is **split by kind**
+(since 2026-11-22). Issues and pull requests are different objects: an issue is a
+report from the world whose only signal is text, so the conservative heuristics below
+govern it unchanged. A pull request is our own work with machine-readable metadata, so
+it is classified by `classifyPullRequest` from its **changed files** (the gate's own
+`classifyFiles`) plus **concrete vulnerability claims** — the bare word `security`, or
+naming `docker-compose*.yml`/`.github/workflows/**` in prose, no longer parks a PR P0.
+A PR routes `security` only on a concrete claim (CVE id, named injection/bypass/
+escalation class, leaked credential); a PR that merely *touches* security-sensitive
+paths is P1 lane work the **gate** holds to the security-review attestation
+requirements; a docs/tests-only PR is P3. Stale text-only parking is lifted
+idempotently — but only where this pipeline's own evidence comment proves it applied
+the label on purely text grounds (`labelTransition`); a human's label, or a prior
+concrete claim, is never lifted.
+
+**Issues** (priority table — unchanged, deliberately conservative):
 
 | Priority | Trigger |
 | --- | --- |
@@ -219,6 +234,17 @@ would be a claim rather than a fact. `require_distinct_identity` is available an
 currently `false`, because one account (the owner's) holds every write permission on
 this repository; the reviewer is distinguished by model and seat, and both are
 recorded in the payload for audit.
+
+**Honesty note (2026-11-22 hardening):** different model-name STRINGS are caller-
+supplied free text — they are recorded as evidence, and the placeholder/same-string
+checks still filter the lazy cases, but they do not *prove* a different reviewer ran,
+and must never be described as identity. For pull requests touching
+`security_sensitive_paths` the authenticity boundary is now the **identity-bound
+approval** (§4b): a check run authored by the `digby-maintainer-approver` GitHub App,
+bound to the exact head, the exact main head and the exact diff digest — posted via
+`scripts/maintainer/approve.mjs` from a protected environment or the owner machine,
+never with a credential this repository can read. `evidence.independence` reads
+`app-check` when one verified; `model-level` otherwise means exactly what it says.
 
 `attest.mjs` refuses to attest a head that is not the current head, so a racing push
 cannot be attested by mistake.
@@ -358,14 +384,20 @@ migration artifact, not a standing category.
 command below):
 
 - the four `ci.yml` checks **required**, with `strict` **off** (`false`).
-  **`strict:false` means nothing proves the head is current.** Do not read a currency
-  guarantee into the gate: `gate.mjs` contains no ahead/behind or mergeable-state logic
-  at all (`grep -nE 'behind|ahead|mergeable_state|compare' .github/maintainer/gate.mjs`
-  → no matches). Its only base test is `base_not_default_branch`, and `check_stale`
-  means "a check of this name exists on a *different* commit", not "the branch is behind
-  main". **Known gap:** a PR whose four checks ran against an older base can merge. The
-  fix is to turn `strict` on (safe, and recommended); until then this is an accepted,
-  documented gap — not a guarantee.
+  **`strict:false` means GitHub itself proves nothing about head currency — but the
+  gate does now (2026-11-22 hardening).** `policy.json → require_current_base: true`
+makes `evaluate()` block with `base_not_current` unless the merge-base of head and
+  main EQUALS the current main head (fetched fresh by `gate-run.mjs`, which fails the
+  run loudly when it cannot). With a current base, the sha-pinned squash reproduces
+  the head's own tree — the exact tree the green required checks tested — so the
+  merge result IS the tested tree, and postmerge's `tree(merge)===tree(head)` proof
+  holds by construction. A policy that demands the flag without the fact blocks with
+  `base_currency_unverified` rather than guessing.
+  **PLANNED admin step (owner, not the lane):** turning branch-protection `strict` ON
+  and/or enabling the merge queue would enforce the same guarantee at the GitHub
+  layer, defence-in-depth against any future caller that skips the gate. The
+  `merge_group` trigger is already present in `ci.yml` as the prerequisite. Until the
+  owner flips it, the GATE-level rule above is the enforced mechanism.
 - **no required approving review** (`required_pull_request_reviews: null`) — the
   independent-review requirement is enforced by the *gate* from a machine-verifiable
   attestation on the exact head, not by GitHub's review counter, which a same-account
@@ -608,15 +640,23 @@ and fails the leg — the comparison reads `tree.sha` from the real
 comparison is vacuously equal and must not return (MG-2b, pinned by the
 regression test).
 
-**Leg 2 — dogfood (opt-in).** If the repository variable `DOGFOOD_HEALTH_URL` is set,
+**Leg 2 — deployment health (REQUIRED since 2026-11-22).** If the repository variable `DOGFOOD_HEALTH_URL` is set,
 the workflow probes it and requires the reported `revision` to be the merge commit.
 `docs/SELF_HOST.md` § *Checking which revision an instance runs* documents `revision`
 as the value baked into the image, so a mismatch means the instance is running
 something other than what was merged — a silent failure this leg exists to catch.
+An optional `DOGFOOD_HEALTH_TOKEN` repository SECRET is sent as a Bearer, so the
+health surface can be authenticated instead of public-unauthenticated; use the
+deployment's EXISTING read-only health/revision surface — this repository creates
+no new public endpoint.
 
-If the variable is unset the leg reports `configured: false`, and the workflow's
-summary says so. **That is not a pass.** It is an honest "not configured", and it is
-visible in the artifact.
+If the variable is unset the leg reports `configured: false` and the OVERALL verdict
+is **`unverified`, exit 1** (`decideVerdict`, pinned by tests): fail-closed — an
+unconfigured health target must never print a successful overall verification.
+**`unverified` is NOT the rollback path.** The remediation is the bootstrap step the
+JSON names in `action_required`: set `DOGFOOD_HEALTH_URL` to the health/revision URL
+and re-run. Revert/follow-up stays reserved for `failed` — red/absent required checks,
+a revision mismatch, or `merge_tree_differs`.
 
 The dogfood target is the Self-Hosted lab instance managed by the established
 `examplegatewaynode` runbook (⚠ DANGLING REFERENCE 2026-11-12: the companion page

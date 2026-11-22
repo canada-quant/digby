@@ -1,0 +1,152 @@
+# Maintainer gate hardening — 2026-11-22
+
+> Implementation record for the maintainer-review hardening wave (owner-directed,
+> fleet scope). Four changes, four commits, one PR. The living runbook is
+> `docs/AUTONOMOUS_MAINTAINER.md` (updated in the same PR); this file records WHAT
+> changed, what is LIVE vs NOT live, the owner setup steps, and residual risks.
+
+## 1. Split issue triage from PR risk classification — LIVE with this PR
+
+**Defect (confirmed by direct read of `intake.mjs`):** `triageIssue` ran the same
+text heuristics on issues AND pull requests, so an ordinary PR whose body contained
+the word "security" — or merely NAMED `docker-compose*.yml` / `.github/workflows/**`
+in prose — was parked **P0 `security`** and stamped `maintainer:blocked`.
+
+**Fix:** `classifyPullRequest` (changed files via the gate's own `classifyFiles` +
+concrete vulnerability claims only) for PRs; `triageIssue` unchanged for issues
+(a report from the world keeps the conservative posture — pinned by tests).
+`labelTransition` lifts stale text-only parking idempotently, ONLY where this
+pipeline's own evidence comment proves it applied the label on text-only grounds.
+`maintainer-intake.yml` re-runs on `synchronize`/`reopened`/`edited`.
+
+**Tests:** `.github/maintainer/intake.test.mjs` — 17 fail-first fixtures: the noisy
+classes (bare "security", prose path names, "hardens security" source PRs) and the
+true positives on both kinds (auth-bypass/CVE/leaked-credential claims, issue
+bare-word P0 preserved).
+
+## 2. Base currency — the merge result must be the tested tree — LIVE with this PR
+
+**Defect (documented in §6 as an accepted gap):** branch protection has
+`strict:false` and the gate had no ahead/behind logic — green checks on an OLD
+head/base could merge onto a NEW main, having never tested the content that lands.
+
+**Fix (repo-side, enforceable now):** `policy.json → require_current_base: true`;
+`evaluate()` §2b blocks `base_not_current` unless merge-base(head, main) EQUALS the
+current main head; `gate-run.mjs` fetches the main head + compare fresh and FAILS
+LOUD (exit 2) when it cannot. With a current base, the sha-pinned squash reproduces
+the head's own tree — the exact tree the green checks tested — so the merge result
+IS the tested tree and postmerge's `tree(merge)===tree(head)` proof holds by
+construction. `summarise()` carries the remediation on the check run.
+
+**Tests:** `.github/maintainer/gate-base-currency.test.mjs` — 10 fixtures including
+`buildVerdict` fail-loud and stale-base BLOCK via a stubbed transport.
+`ci.yml` gained the `merge_group` trigger as the prerequisite for the admin step.
+
+**PLANNED ADMIN STEP (owner; the lane did NOT touch branch protection):** turn
+`strict` ON and/or enable the merge queue on `main` for GitHub-layer
+defence-in-depth.
+
+## 3. Identity-bound approval for security-sensitive changes — code LIVE, identity needs ONE owner setup
+
+**Defect (structural, one maintainer account):** the attestation's authenticity
+rested on `allowed_attestation_authors: ['pasta-paul']` — structurally the PR
+author — plus caller-supplied reviewer/author MODEL strings. Different strings do
+not prove a different reviewer ran.
+
+**Fix:** `evaluate()` §5b — PRs touching `security_sensitive_paths` now REQUIRE a
+check run authored by the `digby-maintainer-approver` GitHub App
+(`policy.json → approval`), bound to the exact head, the exact CURRENT main head
+(`base_sha` — previously "recorded, not enforced") and the exact diff digest
+(blob-sha bound). `scripts/maintainer/approve.mjs` posts it (stdlib RS256 App JWT;
+fails closed on missing credentials / moved head / truncated files / digest
+mismatch); `.github/workflows/maintainer-approve.yml` runs it in the protected
+environment `maintainer-approval`. The comment attestation stays as the
+structured-findings record; `evidence.independence` reads `app-check` only when an
+approval verified.
+
+**Tests:** `.github/maintainer/approval.test.mjs` — 18 fail-closed fixtures:
+author=self shape (the ACTIONS app's check run is the WRONG app), no credential /
+no check run, head moved, check run off-head, base moved, forged/edited digest,
+unparseable payload, incomplete file metadata, expired, ordinary PRs unaffected,
+RS256 JWT verification (incl. escaped PEM), `resolveApprovalToken` fail-closed.
+
+**OWNER SETUP (one-time, admin — no credentials were fabricated by the lane):**
+1. Create the GitHub App `digby-maintainer-approver` (Checks: read & write, this
+   repo only); install it; download the private key.
+2. Create the environment `maintainer-approval` with required reviewer = the owner;
+   add `MAINTAINER_APP_ID` + `MAINTAINER_APP_PRIVATE_KEY` as ENVIRONMENT secrets.
+   (Or run `approve.mjs` from the owner machine only.)
+3. Until then, security-sensitive PRs (including this one) simply cannot PASS the
+   gate — fail-closed by design; an owner merge remains available.
+
+## 4. Post-merge verification fails CLOSED without a health target — LIVE with this PR
+
+**Defect:** `ci.ok && dogfood.ok !== false ? 'verified' : 'failed'` — an unset
+`DOGFOOD_HEALTH_URL` answered `ok:null`, which is not `!== false`, so the
+unconfigured state PRINTED `"verified"` and exited 0 (contradicting §9's own "not a
+pass" language).
+
+**Fix:** `decideVerdict` (exported, unit-pinned): with
+`policy.postmerge.require_health_target: true`, unset health target + green ci ⇒
+verdict **`unverified`, exit 1**, with the ONE bootstrap step in `action_required`.
+`unverified` is explicitly NOT the rollback path — revert stays reserved for
+`failed` (red/absent checks, revision mismatch, tree mismatch). Optional
+`DOGFOOD_HEALTH_TOKEN` SECRET sent as a Bearer so the health surface can be
+authenticated; the intended surface is the deployment's EXISTING read-only
+health/revision endpoint (`{"revision":"<full sha>"}`) — this repository creates
+no new public endpoint.
+
+**Deliberate operational consequence:** until the owner sets `DOGFOOD_HEALTH_URL`,
+every post-merge run reports `unverified` and is RED. That is the intended forcing
+function for the bootstrap step: **set the `DOGFOOD_HEALTH_URL` repository variable
+to the lab deployment's health/revision URL** (and optionally the token secret).
+
+**Tests:** 7 new cases in `postmerge.test.mjs`; verified end-to-end beyond unit
+level — the real CLI against a stubbed transport with no `DOGFOOD_HEALTH_URL`
+exits 1 printing `verdict: "unverified"` + `action_required`.
+
+## Verification
+
+- Full maintainer pin suite (`node --test .github/maintainer/`): **193 pass, 0
+  fail** at head (was 141 at base).
+- New/changed pure logic is covered by 52 new fixtures across four new/extended
+  test files; every fix-first claim above is pinned by a test that fails on the
+  pre-change code.
+- Branch-protection and repo settings were NOT modified by this change (verified:
+  the diff touches no such call sites).
+
+## What is NOT live until the owner acts
+
+1. `strict` branch protection / merge queue (§2 admin step) — optional
+   defence-in-depth; the gate-level rule is already enforced.
+2. The `digby-maintainer-approver` App + protected environment (§3) — REQUIRED
+   before any security-sensitive PR (incl. this one) can pass the gate.
+3. `DOGFOOD_HEALTH_URL` variable (§4) — REQUIRED before any post-merge run reads
+   `verified`.
+
+## PRs #125 / #133 (read-only report, 2026-11-22 07:24Z)
+
+Both OPEN, non-draft, `mergeable`, `mergeStateStatus: BLOCKED` — **solely** on
+`maintainer · exact-head attestation = FAILURE`; the other ten checks are SUCCESS
+(`backend · typecheck + lint`, `evaluate`, `triage`, `security · npm audit`,
+`backend · jest`, `digby-mcp`, `digby-cli`, `maintainer · gate pin suite`,
+`frontend · typecheck + lint + test + build`, `secret scan (gitleaks)`).
+Last updated 2026-11-20T17:32Z. This change does NOT merge, rebase or touch them;
+their authors own the refreshes (lanes e196fd28 / ce589037 per the fleet
+supervisor). Note: under the new base-currency and (once configured) approval
+rules, their refresh path is update-from-main → CI → attestation → approval.
+
+## Residual risks (stated, not hidden)
+
+- The identity-bound approval is only as strong as the protected environment: if
+  the owner stores the App key as a PLAIN repository secret (not environment-
+  scoped), a lane workflow on main could read it and self-approve. The workflow
+  and runbook say so explicitly.
+- `base_not_current` closes the tested-tree gap for GATE merges; a human merge via
+  the GitHub UI still relies on branch protection (hence the §2 admin step).
+- The unconfigured-health RED state will look like a regression on every merge
+  until `DOGFOOD_HEALTH_URL` is set — `unverified` + `action_required` exist so
+  the run output itself explains it.
+- Air-gap gate and other workflows were NOT modified beyond what this record
+  states; the airgap run 44993999831 failure on main head 9ca7ad8 predates this
+  change and is untouched by it.
