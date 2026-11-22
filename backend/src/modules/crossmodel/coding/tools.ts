@@ -674,6 +674,8 @@ const OUTPUT_CAP = 60_000; // chars returned to the model per tool result
 const CMD_TIMEOUT_MS = 300_000; // foreground command window (auto mode self-promotes to the background rail at this point — nothing is killed)
 
 // ── Tool schemas (OpenAI function-calling format) ───────────────────────────────
+// The script runner (owner gap audit #3b) — see script-runner.ts.
+import { RUN_SCRIPT_SCHEMA, runScript, scriptRunnerDisabled } from './script-runner';
 // Base coding tools; the exported CODING_TOOL_SCHEMA = this + PLATFORM_TOOL_SCHEMA
 // (see the bottom of the schema block).
 // ── Session browser tool (ticket ea3ad8a8) ───────────────────────────────────
@@ -1321,7 +1323,9 @@ const BASE_CODING_TOOL_SCHEMA = [
 // Appended so the coding orchestrator gets them; the chat profile opts in via
 // CHAT_ORCH_TOOLS in agent.ts. Dispatch: executeCodingTool routes them to
 // executePlatformTool (platform.service.ts owns authz + audit).
-export const CODING_TOOL_SCHEMA = [...BASE_CODING_TOOL_SCHEMA, ...PLATFORM_TOOL_SCHEMA];
+// The script runner (owner gap audit #3b) rides the coding toolset — a
+// sandboxed pipeline that calls the run's real tools in ONE turn.
+export const CODING_TOOL_SCHEMA = [...BASE_CODING_TOOL_SCHEMA, ...PLATFORM_TOOL_SCHEMA, RUN_SCRIPT_SCHEMA];
 
 /** Parse "owner/repo" from a GitHub https URL. */
 function parseOwnerRepo(repoUrl: string): { owner: string; repo: string } | null {
@@ -3407,6 +3411,16 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         // MUTATING (gated above) and writes through apply_patch's write phase.
         return cap(await executeLspTool(lspToolHost(ctx), name, args));
 
+      case 'run_script': {
+        // Owner gap audit #3b: a sandboxed pipeline that calls the run's REAL
+        // tools in one turn (zero context cost per step). The sandbox exposes
+        // ONLY digby.tools.call; every guard (permissions, receipts, metrics)
+        // fires exactly as a direct call would.
+        if (scriptRunnerDisabled()) return 'run_script is disabled on this instance (SCRIPT_RUNNER_DISABLED).';
+        const r = await runScript(ctx, String(args?.script ?? ''), { timeoutMs: Number(args?.timeoutMs) || undefined });
+        const head = r.ok ? '' : `[run_script ${r.note ?? 'failed'}] `;
+        return `${head}${r.result}${r.ok ? '' : '\n[the script made ' + r.toolCalls + ' tool call(s) before stopping]'}`;
+      }
       case 'run_command': {
         const command = String(args.command || '');
         if (!command.trim()) return 'No command provided.';

@@ -113,7 +113,7 @@ export interface BackgroundTaskSpec {
   task: string;
   title: string;
   todoId?: number;
-  opts?: { model?: string };
+  opts?: { model?: string; isolate?: boolean };
 }
 
 /** The handle line(s) a background call returns to the model — at once. */
