@@ -653,7 +653,12 @@ const TTS_CHUNK_CONCURRENCY = 4;
 export async function synthesizeSpeechProgressively(
   text: string,
   voice: string | undefined,
-  opts: { dashscopeKey: string; /** Ghost chat: the first leg only, self-hosted only, no fallback. */ ghost?: boolean },
+  opts: {
+    dashscopeKey: string;
+    /** Ghost chat: the first leg only, self-hosted only, no fallback. */ ghost?: boolean;
+    /** SUP-7 telephony: ask the override leg for WAV (PCM the phone path can transcode) instead of mp3. The built-in leg is WAV already. */
+    format?: 'mp3' | 'wav';
+  },
   onChunk: (part: { index: number; audio: Buffer; mimeType: string }, total: number) => Promise<void> | void,
 ): Promise<{ delivered: number; model: string; voice: string; mimeType: string }> {
   const input = text.slice(0, 4096);
@@ -667,7 +672,7 @@ export async function synthesizeSpeechProgressively(
         model: override.model,
         input,
         voice: (voice || '').trim() || 'alloy',
-        response_format: 'mp3',
+        response_format: opts.format === 'wav' ? 'wav' : 'mp3',
       }, {
         headers: { ...(override.apiKey ? { 'Authorization': `Bearer ${override.apiKey}` } : {}), 'Content-Type': 'application/json' },
         responseType: 'arraybuffer',
@@ -724,12 +729,12 @@ export async function synthesizeSpeechProgressively(
   return { delivered: chunks.length, model: DASHSCOPE_TTS_MODEL, voice: dsVoice, mimeType: 'audio/wav' };
 }
 
-export async function textToSpeech(text: string, voice?: string, opts?: { ghost?: boolean }): Promise<SpeechAudio> {
+export async function textToSpeech(text: string, voice?: string, opts?: { ghost?: boolean; format?: 'mp3' | 'wav' }): Promise<SpeechAudio> {
   const parts: (Buffer | undefined)[] = [];
   const { model, voice: usedVoice, mimeType } = await synthesizeSpeechProgressively(
     text,
     voice,
-    { dashscopeKey: process.env.DASHSCOPE_API_KEY || '', ...(opts?.ghost ? { ghost: true } : {}) },
+    { dashscopeKey: process.env.DASHSCOPE_API_KEY || '', ...(opts?.ghost ? { ghost: true } : {}), ...(opts?.format ? { format: opts.format } : {}) },
     (part) => { parts[part.index] = part.audio; },
   );
   const filled = parts.filter((p): p is Buffer => !!p);

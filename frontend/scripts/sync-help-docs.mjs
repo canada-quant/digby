@@ -128,6 +128,15 @@ const ALLOWLIST = [
     category: 'Platform & Integrations',
     description: 'Everything Digby connects to: the searchable catalogue and its statuses, the vetted one-click MCP servers, local servers, air-gap mode, requesting a connector, and computer control for apps without one.',
   },
+  // Roadmap AGT-8: permission-aware sync of Microsoft 365 / Google Drive work
+  // files. Linked from docs/SELF_HOST.md (Integrations) and from the
+  // "Sync my files" / Work sources surfaces.
+  {
+    source: 'docs/WORK_SYNC.md',
+    slug: 'work-sync',
+    category: 'Platform & Integrations',
+    description: 'Sync your OneDrive, SharePoint and Google Drive files so Digby can answer from them — with each file’s sharing kept and checked on every search: scopes and consent, who can see what, revocation timing, limits and air-gap mode.',
+  },
   {
     source: 'docs/AUTOMATION_BRIDGE.md',
     slug: 'automation-bridge',
@@ -218,12 +227,26 @@ const ALLOWLIST = [
     category: 'Using Digby',
     description: 'Send an agent to a Google Meet, Zoom or Teams meeting (or let it join from your calendar): it announces itself, takes notes from the live captions, answers questions in the meeting chat, leaves on "Digby leave", and posts a summary with action items — plus what it needs, platform caveats and sovereign notes.',
   },
+  // SUP-7: phone calls and texts — agents' and people's Digby numbers (Twilio / Telnyx).
+  {
+    source: 'docs/TELEPHONY.md',
+    slug: 'telephony',
+    category: 'Using Digby',
+    description: 'Give an agent a Canadian phone number: it answers your texts and calls and those of people you allow, says it is an AI and that calls are transcribed, takes voicemail, and calls or texts someone only after you approve — with STOP handling, quiet hours, caps and the provider setup.',
+  },
   // CHAT-15: the Notes workspace — notes Digby edits in place, attached to chats.
   {
     source: 'docs/NOTES.md',
     slug: 'notes',
     category: 'Using Digby',
     description: 'Keep markdown notes that Digby can read and edit in place: attach a note to a chat, review every edit in its history and undo it, and what scheduled runs, ghost chats and shared chats can and cannot do with your notes.',
+  },
+  // SUP-8: the mobile app (agents, inbox, notifications, widgets, Shortcuts, self-host).
+  {
+    source: 'docs/MOBILE.md',
+    slug: 'mobile',
+    category: 'Using Digby',
+    description: 'Digby on iOS and Android: your agents, the inbox with approvals behind Face ID or a passcode, per-agent notifications with quiet hours and previews off by default, home-screen widgets, Shortcuts and Siri, and pointing the app at a self-hosted Digby.',
   },
   {
     source: 'docs/SHARED_CHATS.md',

@@ -154,6 +154,40 @@ jobs:
       - name: Docker image build (deploy shape)
         run: docker build -t digby-mcp:ci .
 
+  mcp-connectors:
+    # The six MCP connectors in one process (docs/MCP_GATEWAY.md). Builds each
+    # connector with its own lockfile, then runs the host's tests, which drive
+    # every real connector through it. own-images.yml builds the image itself.
+    name: mcp-connectors · build + tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            mcp-connectors/package-lock.json
+            github-mcp/package-lock.json
+            google-mcp/package-lock.json
+            slack-mcp/package-lock.json
+            asana-mcp/package-lock.json
+            discord-mcp/package-lock.json
+            x-mcp/package-lock.json
+      - name: Build the connectors and the host
+        run: |
+          set -euo pipefail
+          for d in github-mcp google-mcp slack-mcp asana-mcp discord-mcp x-mcp mcp-connectors; do
+            (cd "$d" && npm ci --no-audit --no-fund && npm run build)
+          done
+      - name: x-mcp tests
+        working-directory: x-mcp
+        run: npm test
+      - name: Host tests (routing, dependency parity, every real connector end to end)
+        working-directory: mcp-connectors
+        run: npm test
+
   digby-cli:
     # The `digby` terminal client (packages/digby-cli, ENG-12) had no job here,
     # so its first compile against the PINNED toolchain would have been a user's
@@ -198,9 +232,12 @@ jobs:
     # to main) so that a workflow/permissions regression is visible on the PR
     # itself before merge, not only when the gate next self-tests on main.
     # Same invocation as the gate's "Gate self-test" step. NOTE: this check is
-    # ADVISORY until it is added to the branch-protection required contexts —
-    # a red pin suite alone does not block a merge; it is meant to be seen
-    # (and gated on) by the review that reads the PR.
+    # ADVISORY (it is not in the branch-protection required contexts — those
+    # are the four ci.yml checks plus `maintainer · exact-head attestation`,
+    # required since 2026-11-20). A red pin suite alone does not block a merge;
+    # it is meant to be seen (and gated on) by the review that reads the PR.
+    # A red suite ALSO makes every gate run fail its self-test step before it
+    # can publish a verdict — keep it green.
     name: maintainer · gate pin suite
     runs-on: ubuntu-latest
     timeout-minutes: 5

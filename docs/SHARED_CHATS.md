@@ -43,7 +43,9 @@ anyone else, change roles, or create a public link. They can **Leave** the conve
 
 - **Ghost chats** are private. They cannot be shared, and turning ghost mode on for a shared chat locks its
   members out.
-- **Chats that belong to an agent** (see [Agents](AGENTS.md)) stay owner-only for now.
+- **Chats that belong to an agent** (see [Agents](AGENTS.md)) stay owner-only for now. That includes your own
+  conversation with a team agent; to share an agent, publish it to your team instead (see
+  [Team agents](AGENTS.md#team-agents)).
 - **Supervisor chats** and **coding sessions** cannot be shared.
 - **Digby Kids** accounts cannot invite people, and cannot be invited.
 
@@ -71,6 +73,7 @@ your approval rules.
 | Search the web and read pages, PDFs and videos | Use your connected apps (email, calendar, drive, Microsoft 365, Slack…), unless you allow it (below) |
 | Read the files attached **in this conversation** | Read your Files page, your knowledge base or your other chats |
 | Read the [notes](NOTES.md) you attached to this conversation | Create, change or detach a note, or read your other notes |
+| Search the **participant's own** synced [work files](WORK_SYNC.md) — only files their own Microsoft / Google account can open, from work sources an admin connected | Search your work files, or anyone's personal synced files |
 | Plan and answer | Use your memory, or the participant's |
 | | Run code, use the browser or your computer, or start coding sessions |
 

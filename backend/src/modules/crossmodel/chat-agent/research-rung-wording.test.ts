@@ -66,7 +66,8 @@ describe('research rung — the wording matches the inline run (docs-drift-1)', 
   });
 
   it('the escalation runs on the same request: the controller rewrites mode and falls through (no queue, no worker)', () => {
-    const controller = read(path.resolve(REPO_ROOT, 'backend/src/modules/crossmodel/crossmodel.controller.ts'));
+    // SEC-10 (2026-11-20): streamQuery moved (a pure move) to crossmodel-controller.stream-query.ts.
+    const controller = read(path.resolve(REPO_ROOT, 'backend/src/modules/crossmodel/crossmodel-controller.stream-query.ts'));
     // unify-routing (same audit wave): the controller derives the run MODE from the ONE escalation resolver's preset.
     expect(controller).toContain('mode = escalationPlan(rung, 0).preset;');
     expect(controller).toContain('escalation = { ofMessageId: row.id, rung };');
@@ -75,7 +76,9 @@ describe('research rung — the wording matches the inline run (docs-drift-1)', 
   });
 
   it('engineer comments describe the inline run, not a detached one', () => {
-    const service = read(path.resolve(__dirname, 'chat-agent.service.ts'));
+    // SEC-10 (2026-11-20): chat-agent.service.ts was split into sibling modules (pure moves) — read them all.
+    const service = ['chat-turn-helpers.ts', 'chat-queue-drain.ts', 'chat-agent-run-args.ts', 'chat-doctrine.ts', 'chat-agent.service.ts']
+      .map((f) => read(path.resolve(__dirname, f))).join('\n');
     expect(service).not.toMatch(/the council, run detached/);
     expect(service).toMatch(/run INLINE on this same stream/);
     const budget = read(path.resolve(__dirname, '../platform/depth-budget.ts'));
@@ -94,6 +97,8 @@ describe('research rung — the wording matches the inline run (docs-drift-1)', 
     // help copy (a council that a cap can end is a different promise) in the same change.
     expect(filesMentioning('maxBackgroundMs')).toEqual([
       'backend/src/modules/crossmodel/chat-agent/chat-agent.service.ts',
+      // SEC-10 (2026-11-20): councilProfile's doc comment (the rung deadline honours the bound) moved here with it.
+      'backend/src/modules/crossmodel/chat-agent/chat-doctrine.ts',
       'backend/src/modules/crossmodel/chat-agent/compute-policy-wiring.ts',
       'backend/src/modules/crossmodel/chat-agent/late-crosscheck.ts',
       'backend/src/modules/crossmodel/platform/compute-policy-gate.ts',

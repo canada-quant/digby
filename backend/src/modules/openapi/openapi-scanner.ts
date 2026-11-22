@@ -5,10 +5,17 @@
  * Deliberately regex/paren-matcher based ("AST-light"), not a TS AST walk: the
  * modules follow consistent patterns —
  *
- *   app.ts:            app.use('<prefix>', <routerIdent>) mounts, in order; a
- *                      bare app.use('<prefix>', authenticate) line is the
- *                      single app-level guard — routes mounted AFTER it whose
- *                      full path lies at or beneath that prefix inherit
+ *   app.ts:            app.use('<prefix>', ...handlers) / mountApi(app,
+ *                      '<sub>', ...handlers) mounts, in order. Every handler
+ *                      argument is classified: an imported Router is scanned;
+ *                      anything else is middleware, and middleware that
+ *                      PRECEDES a router in the same mount runs before every
+ *                      route of that router, so it is recorded on each of its
+ *                      operations (mountApi(app, '/scim/v2', scimRateLimit,
+ *                      scimRoutes) → scimRateLimit on every SCIM operation).
+ *                      A mount carrying a bare `authenticate` is the single
+ *                      app-level guard — routes mounted AFTER it whose full
+ *                      path lies at or beneath that prefix inherit
  *                      `authenticate`, whatever sub-prefix their router is
  *                      mounted at (Express mount-path semantics).
  *   *.routes.ts:       const router = Router() (or export const xRoutes =
@@ -38,9 +45,11 @@
  *     handler is not the `auth` middleware) (authenticate → user JWT via
  *     Bearer/cm_access cookie, optionalAuthenticate → anonymous allowed,
  *     authenticatePlatform → JWT or dgt_ agent token, authenticateAgent →
- *     bridge agent token) + one path heuristic: POST …/webhooks/{chatId}/fire
+ *     bridge agent token, authenticateScim → per-org scim_ provisioning
+ *     token) + one path heuristic: POST …/webhooks/{chatId}/fire
  *     self-authenticates with the per-chat dgw_ token inside the controller
- *     (no middleware to see).
+ *     (no middleware to see). Mount-level middleware the scanner has no
+ *     meaning for (rate limiters) is named in the description.
  *
  * Deterministic: no timestamps, paths in mount order — regenerating without a
  * route change is a no-op diff. Known blind spots: routes registered outside
@@ -63,7 +72,7 @@ export interface ScannedOperation {
   /** Extra prose folded into the operation description (comment body + notes). */
   description?: string;
   tags: string[];
-  /** Effective middleware names seen on the route (inherited + router + route). */
+  /** Effective middleware names seen on the route (guard + app.ts mount + inherited + router + route). */
   middleware: string[];
   /** OpenAPI security requirement alternatives; [] = explicitly public. */
   security: Array<Record<string, string[]>>;
@@ -79,12 +88,14 @@ const KNOWN_MIDDLEWARE = [
   'authenticatePlatform',
   'optionalAuthenticate',
   'authenticateAgent',
+  'authenticateScim',
   'authenticate',
   'rejectAgentToken',
   'rejectChild',
   'adminOnly',
   'auth',
 ] as const;
+const KNOWN_MIDDLEWARE_SET: ReadonlySet<string> = new Set(KNOWN_MIDDLEWARE);
 
 // ── Small source-scanning helpers ────────────────────────────────────────────
 
@@ -307,8 +318,25 @@ function middlewareIn(argsText: string): string[] {
   const scopeRe = /\brequireScope\(\s*'([^']+)'/g;
   let sm: RegExpExecArray | null;
   while ((sm = scopeRe.exec(mwText))) found.add(`requireScope:${sm[1]}`);
+  const scimScopeRe = /\brequireScimScope\(\s*'([^']+)'/g;
+  while ((sm = scimScopeRe.exec(mwText))) found.add(`requireScimScope:${sm[1]}`);
   if (/\bauthorize\(\s*'ADMIN'/.test(mwText)) found.add('adminOnly');
   return [...found];
+}
+
+/**
+ * Names for one NON-router handler argument of an app.ts mount. A bare
+ * identifier is recorded under its own name (scimRateLimit), normalized when
+ * it is known middleware (auth → authenticate); an expression contributes the
+ * known middleware it names (requireScope('x')), else its callee
+ * (rateLimit({…}) → rateLimit). Inline functions contribute nothing.
+ */
+function mountMiddlewareNames(argText: string): string[] {
+  if (/^\w+$/.test(argText)) return argText === 'auth' ? ['authenticate'] : [argText];
+  const known = middlewareIn(argText);
+  if (known.length) return known;
+  const callee = argText.match(/^([A-Za-z_$][\w$]*)\s*\(/);
+  return callee && callee[1] !== 'function' ? [callee[1]] : [];
 }
 
 /** First string-literal argument of a call's argument text, if any. */
@@ -356,7 +384,7 @@ const HANDLER_NOISE = new Set([
   'query', 'body', 'params', 'headers', 'cookies', 'service', 'import',
   // middleware / wrapper helpers that appear in the argument list
   ...KNOWN_MIDDLEWARE,
-  'validate', 'handle', 'h', 'requireScope', 'authorize', 'uploadMiddleware',
+  'validate', 'handle', 'h', 'requireScope', 'requireScimScope', 'authorize', 'uploadMiddleware',
 ]);
 
 /**
@@ -535,6 +563,12 @@ function inferSecurity(
     // the provider's SIGNATURE inside the controller (no middleware to observe).
     notes.push('Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window; SUP-3 Teams: the Bot Framework bearer JWT checked against the Bot Framework OpenID keys); one uniform 401 on any failure; 503 while the channel is unconfigured.');
     security = [{ providerSignature: [] }];
+  } else if (has('authenticateScim')) {
+    // SCIM 2.0 (scim-auth.ts): mounted in the OPEN section, ahead of the
+    // single guard, so a user session is neither required nor accepted — the
+    // per-ORG scim_ token is the only credential, and it names the tenant.
+    notes.push('SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant\'s resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.');
+    security = [{ scimToken: [] }];
   } else if (has('authenticatePlatform')) {
     notes.push('Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).');
     security = [{ bearerAuth: [] }, { cookieAuth: [] }, { agentToken: [] }];
@@ -555,6 +589,16 @@ function inferSecurity(
   if (has('rejectAgentToken')) notes.push('User JWT only — scoped agent tokens are rejected.');
   for (const mw of middleware) {
     if (mw.startsWith('requireScope:')) notes.push(`Agent-token scope required: \`${mw.slice('requireScope:'.length)}\`.`);
+    if (mw.startsWith('requireScimScope:')) {
+      notes.push(`SCIM token scope required: \`${mw.slice('requireScimScope:'.length)}\` (403 when the token lacks it).`);
+    }
+  }
+  // Names outside the known vocabulary can only come from app.ts mount
+  // arguments (middlewareIn returns known names and scope tags only), so they
+  // are exactly the mount-level middleware ahead of this route's router.
+  const mountLevel = middleware.filter((mw) => !KNOWN_MIDDLEWARE_SET.has(mw) && !mw.includes(':'));
+  if (mountLevel.length) {
+    notes.push(`Mount-level middleware (app.ts, runs before every route of this router): ${mountLevel.map((mw) => `\`${mw}\``).join(', ')}.`);
   }
   // Admin surface convention: /admin/* routes behind the guard are gated in
   // their controllers (role check), not by middleware the scanner can see.
@@ -590,6 +634,38 @@ function findRouterVars(codeView: string): RouterVar[] {
     out.push({ name: m[1], exported: defRe.test(codeView) ? 'default' : m[1] });
   }
   return out;
+}
+
+/**
+ * The Router bound to `exported` in a route file (falling back to its default
+ * export), or null when the file has none — e.g. an imported middleware or
+ * rate limiter. Shared by the app.ts mount classifier and scanRouteFile so
+ * both agree on what is a router.
+ */
+function resolveRouterVar(codeView: string, exported: string): RouterVar | null {
+  const routers = findRouterVars(codeView);
+  return routers.find((r) => r.exported === exported) ?? routers.find((r) => r.exported === 'default') ?? null;
+}
+
+function isRouterImport(imp: ImportEntry): boolean {
+  if (!fs.existsSync(imp.file)) return false;
+  return resolveRouterVar(blankComments(fs.readFileSync(imp.file, 'utf8')), imp.exported) !== null;
+}
+
+/**
+ * Top-level arguments of a call's argument text (commas inside brackets or
+ * strings don't split), trimmed; empty trailing arguments dropped.
+ */
+function splitTopLevelArgs(argsText: string): string[] {
+  const out: string[] = [];
+  let from = 0;
+  while (from < argsText.length) {
+    const end = scanExpressionEnd(argsText, from);
+    out.push(argsText.slice(from, end).trim());
+    if (end >= argsText.length || argsText[end] !== ',') break;
+    from = end + 1;
+  }
+  return out.filter(Boolean);
 }
 
 interface ScanCtx {
@@ -637,8 +713,7 @@ function scanRouteFile(
   const src = fs.readFileSync(file, 'utf8');
   const codeView = blankComments(src);
   const imports = parseImports(codeView, file);
-  const routers = findRouterVars(codeView);
-  const router = routers.find((r) => r.exported === exported) ?? routers.find((r) => r.exported === 'default');
+  const router = resolveRouterVar(codeView, exported);
   if (!router) return;
   const tag = tagForFile(file, ctx.backendRoot);
   const source = path.relative(ctx.backendRoot, file);
@@ -746,30 +821,52 @@ export function scanBackendRoutes(backendRoot: string): ScannedOperation[] {
   // (/api/crossmodel): the alias serves byte-identical routes, so emitting both
   // would duplicate every entry in the spec for no information. That also keeps
   // this scanner's output identical to the committed openapi.json.
+  //
+  // A mount may carry SEVERAL handlers — mountApi(app, '/scim/v2',
+  // scimRateLimit, scimRoutes). Reading only the first one once took the rate
+  // limiter for the router and silently dropped the whole SCIM API, so every
+  // handler argument is classified: an imported Router is scanned, anything
+  // else is middleware for the routers that follow it in the same mount.
   const documentedPrefix = '/api/crossmodel';
   const guards: string[] = [];
-  for (const line of codeView.split('\n')) {
-    const mountApiM = line.match(/\bmountApi\(\s*app\s*,\s*'([^']*)'\s*,\s*(\w+)/);
-    const useM = line.match(/\bapp\.use\(\s*'([^']+)'\s*,\s*(\w+)/);
-    if (mountApiM || useM) {
-      const prefix = mountApiM ? `${documentedPrefix}${mountApiM[1]}` : useM![1];
-      const firstArg = mountApiM ? mountApiM[2] : useM![2];
-      if (firstArg === 'authenticate') {
-        guards.push(prefix);
-        continue;
+  const callRe = /\b(mountApi|app\.use|app\.(?:get|post|put|patch|delete))\s*\(/g;
+  let cm: RegExpExecArray | null;
+  while ((cm = callRe.exec(codeView))) {
+    const openIdx = cm.index + cm[0].length - 1;
+    const args = splitTopLevelArgs(extractParenBlock(codeView, openIdx).text);
+    const literal = (a: string | undefined) => a?.match(/^'([^']*)'$/)?.[1] ?? null;
+    if (cm[1] === 'mountApi' || cm[1] === 'app.use') {
+      // mountApi(app, '<sub>', ...handlers) | app.use('<prefix>', ...handlers)
+      const isMountApi = cm[1] === 'mountApi';
+      if (isMountApi && args[0] !== 'app') continue;
+      const pathArg = literal(isMountApi ? args[1] : args[0]);
+      if (pathArg === null || (!isMountApi && pathArg === '')) continue; // app.use(mw) — not a path mount
+      const prefix = isMountApi ? `${documentedPrefix}${pathArg}` : pathArg;
+      const handlers = args.slice(isMountApi ? 2 : 1);
+      const mountMw: string[] = [];
+      for (const h of handlers) {
+        const imp = /^\w+$/.test(h) ? imports.get(h) : undefined;
+        if (imp && isRouterImport(imp)) {
+          // Snapshot: only guards mounted BEFORE this router run ahead of it,
+          // and only the handlers BEFORE it in this mount run ahead of its
+          // routes (a handler after it only sees requests the router did not
+          // answer).
+          scanRouteFile(ctx, imp.file, imp.exported, prefix, [...mountMw], [...guards]);
+        } else {
+          mountMw.push(...mountMiddlewareNames(h));
+        }
       }
-      const imp = imports.get(firstArg);
-      if (imp) {
-        // Snapshot: only guards mounted BEFORE this router run ahead of it.
-        scanRouteFile(ctx, imp.file, imp.exported, prefix, [], [...guards]);
-      }
+      // A bare `authenticate` in a mount runs for every request at or beneath
+      // its path from here on: the single app-level guard. Pushed AFTER this
+      // mount's own routers, which already carry it via mountMw.
+      if (handlers.includes('authenticate')) guards.push(prefix);
       continue;
     }
     // Direct routes on the app (app.get('/health', ...) etc.) — public.
-    const routeM = line.match(/\bapp\.(get|post|put|patch|delete)\(\s*'([^']+)'/);
-    if (routeM) {
-      const method = routeM[1] as HttpMethod;
-      const { path: oasPath, params } = toOpenApiPath(routeM[2]);
+    const routePath = literal(args[0]);
+    if (routePath !== null && routePath !== '') {
+      const method = cm[1].slice('app.'.length) as HttpMethod;
+      const { path: oasPath, params } = toOpenApiPath(routePath);
       const key = `${method} ${oasPath}`;
       if (ctx.seen.has(key)) continue;
       ctx.seen.add(key);
@@ -861,6 +958,11 @@ export function buildOpenApiSpec(version: string, backendRoot: string): Record<s
           type: 'http',
           scheme: 'bearer',
           description: 'Per-chat inbound webhook token (`dgw_…`), minted per chat by its owner.',
+        },
+        scimToken: {
+          type: 'http',
+          scheme: 'bearer',
+          description: 'SCIM 2.0 provisioning token (`scim_…`): a per-organization bearer credential an identity provider presents to /scim/v2/*, minted, rotated and revoked by a workspace OWNER under /orgs/{orgId}/scim/tokens. Names its tenant and carries `users:read` / `users:write` / `groups:read` / `groups:write` scopes; it is not a user session and is not accepted anywhere else.',
         },
         providerSignature: {
           type: 'apiKey',

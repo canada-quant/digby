@@ -426,7 +426,8 @@ describe('5. doctrine pins — the dormant-by-design rule landed where the fleet
 
   it("both stale-firing cancel-class guards treat 'parked:dormant' as a drop (a queued firing of a parked row never executes)", () => {
     expect(read('./run-executor.ts')).toContain("'parked:dormant'");
-    expect(read('../chat-agent/chat-agent.service.ts')).toContain("'parked:dormant'");
+    // SEC-10 (2026-11-20): drainChatQueue moved (a pure move) from chat-agent.service.ts to chat-queue-drain.ts.
+    expect(read('../chat-agent/chat-queue-drain.ts')).toContain("'parked:dormant'");
   });
 
   it('the fleet + project liveness renders carry the dormant-by-design state (the old DEAF-or-re-arm doctrine is gone)', () => {

@@ -1,7 +1,15 @@
 // Shared GitHub REST helpers for the maintainer pipeline.
 //
-// No dependency: Node 20 ships global fetch. Every call is authenticated with the
-// EPHEMERAL GITHUB_TOKEN of the run — the pipeline stores no repository secret.
+// No dependency: Node 20 ships global fetch. Every call defaults to the EPHEMERAL
+// GITHUB_TOKEN of the run. The ONE deliberate exception (ticket 8eb3b4c7) is the
+// merge arm: `mergeToken()` exposes the OPTIONAL `MAINTAINER_MERGE_TOKEN`
+// repository secret — a workflow-scoped PAT that can merge pull requests whose
+// diff touches `.github/workflows/**`, the one class GitHub refuses to the run's
+// own App installation token (403 "…without `workflows` permission", observed on
+// gate run 44868773028 / PR #145). It is passed EXPLICITLY and ONLY by
+// gate-run.mjs's mergeAtHead (`authToken`); evaluation, labels, check runs and
+// every read never see it. Secret absent (the default, and the kill switch):
+// mergeToken() is empty and every call uses the run token, exactly as before.
 
 const API = 'https://api.github.com';
 
@@ -11,6 +19,15 @@ export function token() {
   return t;
 }
 
+/**
+ * The OPTIONAL arm-only merge token (ticket 8eb3b4c7): empty when the
+ * MAINTAINER_MERGE_TOKEN repository secret is absent. Callers must never use it
+ * for anything but a MERGE-class call (see the module comment).
+ */
+export function mergeToken() {
+  return String(process.env.MAINTAINER_MERGE_TOKEN || '').trim();
+}
+
 export function repoRef() {
   const slug = process.env.GITHUB_REPOSITORY;
   if (!slug || !slug.includes('/')) throw new Error('set GITHUB_REPOSITORY=owner/repo');
@@ -18,11 +35,11 @@ export function repoRef() {
   return { owner, repo, slug };
 }
 
-export async function api(path, { method = 'GET', body, accept, allowStatus = [] } = {}) {
+export async function api(path, { method = 'GET', body, accept, allowStatus = [], authToken } = {}) {
   const res = await fetch(path.startsWith('http') ? path : API + path, {
     method,
     headers: {
-      Authorization: `Bearer ${token()}`,
+      Authorization: `Bearer ${authToken || token()}`,
       Accept: accept || 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
       'User-Agent': 'digby-maintainer',

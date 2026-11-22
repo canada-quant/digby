@@ -2,6 +2,8 @@
  * Digby Lite boot plan — the pure parts: secret generation / reuse rules and
  * the environment each in-container process gets (roadmap SEC-5).
  */
+import { readFileSync } from 'fs';
+import path from 'path';
 import {
   buildLiteEnv, databaseUrl, generateSecret, isLoopbackUrl, liteDefaultPaths, litePort, litePublicUrl, LITE_SECRETS,
   parseSecretsFile, resolveLiteSecrets, serializeSecretsFile, type LiteSecretName,
@@ -138,6 +140,18 @@ describe('buildLiteEnv', () => {
       secrets: SECRETS, paths,
     });
     expect(plan.backend).toMatchObject({ MODEL_PROFILE: 'hosted', COOKIE_SECURE: 'true', REDIS_URL: 'redis://my-redis:6379', CHAT_CODE_INTERPRETER_DISABLED: '0', SELFHOST_ADMIN_FIRST_SIGNUP: '0', SOVEREIGN_BASE_URL: 'http://ollama:11434/v1', OPENAI_API_KEY: 'sk-test' });
+  });
+
+  it('air-gap mode (AGT-7) reaches the backend, which also runs the cron tier; the frontend does not need it', () => {
+    // Lite has no air-gap notion of its own: DIGBY_AIRGAP rides the operator-env passthrough to the one
+    // backend process (web + in-process worker), exactly as compose hands it to backend and worker.
+    const plan = buildLiteEnv({ env: { DIGBY_AIRGAP: '1' }, secrets: SECRETS, paths });
+    expect(plan.backend.DIGBY_AIRGAP).toBe('1');
+    expect(plan.frontend.DIGBY_AIRGAP).toBeUndefined();
+    expect(buildLiteEnv({ env: {}, secrets: SECRETS, paths }).backend.DIGBY_AIRGAP).toBeUndefined();
+    // docker-compose.lite.yml is an allowlist: it must forward the flag for `DIGBY_AIRGAP=1 docker compose up` to work.
+    const compose = readFileSync(path.resolve(__dirname, '..', '..', '..', 'docker-compose.lite.yml'), 'utf8');
+    expect(compose).toContain('- DIGBY_AIRGAP=${DIGBY_AIRGAP:-}');
   });
 
   it('the single-container layout is not overridable: database, bind address, Docker, deploy, coding slots', () => {

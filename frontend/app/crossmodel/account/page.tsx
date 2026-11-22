@@ -23,12 +23,14 @@ import { PromptsTab } from './PromptsTab';
 import { SkillsTab } from './SkillsTab';
 import { ApprovalsTab } from './ApprovalsTab';
 import { SavedLoginsTab } from './SavedLoginsTab';
+import { PhoneTab } from './PhoneTab';
+import { telephonyApi } from '@/lib/api/telephony';
 import { LanguageSection } from './LanguageSection';
 import { useT } from '@/lib/i18n/client';
 import type { MessageKey } from '@/lib/i18n/translate';
-import { MessageSquarePlus, Plug, Shield, Baby, Code2, KeyRound, SquareSlash, Puzzle, ShieldCheck, KeySquare } from 'lucide-react';
+import { MessageSquarePlus, Plug, Shield, Baby, Code2, KeyRound, SquareSlash, Puzzle, ShieldCheck, KeySquare, Phone } from 'lucide-react';
 
-type Tab = 'profile' | 'memory' | 'prompts' | 'skills' | 'approvals' | 'logins' | 'appearance' | 'coding' | 'developer' | 'feedback' | 'integrations' | 'admin' | 'kids';
+type Tab = 'profile' | 'memory' | 'prompts' | 'skills' | 'approvals' | 'logins' | 'phone' | 'appearance' | 'coding' | 'developer' | 'feedback' | 'integrations' | 'admin' | 'kids';
 
 interface TabDef {
   id: Tab;
@@ -48,6 +50,8 @@ const TABS: TabDef[] = [
   { id: 'approvals',    label: 'tabApprovals',    icon: ShieldCheck       },
   // AGT-4 — sign-ins the browser agent may reuse (saved from the private sign-in form; deep link: ?tab=logins).
   { id: 'logins',       label: 'tabLogins',       icon: KeySquare         },
+  // SUP-7 — verify your phone, your own Digby number (deep link: ?tab=phone). Hidden on an air-gapped Digby.
+  { id: 'phone',        label: 'tabPhone',        icon: Phone             },
   { id: 'appearance',   label: 'tabAppearance',   icon: Palette           },
   // The Advanced tab (the retired depth-picker's last home, one read-only line
   // since roster 2026-10-06 B-3) was REMOVED 2026-10-27 — ticket c99b404a:
@@ -86,6 +90,8 @@ export default function AccountPage() {
     return 'profile';
   });
   const [loading, setLoading] = useState(true);
+  // SUP-7: an air-gapped Digby has no phone features — the Phone tab is hidden there.
+  const [phoneHidden, setPhoneHidden] = useState(false);
   const { prefs, update } = usePreferences();
 
   const isAdmin = user?.role === 'ADMIN' || user?.email?.toLowerCase() === 'example-user@example.com';
@@ -96,13 +102,19 @@ export default function AccountPage() {
   // integrations (all inert or off-limits for a child: the kid chat path
   // bypasses feeds/RAG/integrations entirely — the feeds tab itself was
   // retired 2026-10-20, ticket 43c24152).
-  const baseTabs = user?.isChild
+  const accountTabs = user?.isChild
     ? TABS.filter((t) => !['kids', 'integrations', 'developer'].includes(t.id))
     : TABS;
+  // SUP-7: no Phone tab for a child account or on an air-gapped Digby.
+  const baseTabs = accountTabs.filter((t) => t.id !== 'phone' || (!phoneHidden && !user?.isChild));
   const visibleTabs: TabDef[] = isAdmin
     ? [baseTabs[0], { id: 'admin' as Tab, label: 'tabAdmin' as const, icon: Shield }, ...baseTabs.slice(1)]
     : baseTabs;
   const tabBarTabs = visibleTabs.map((tab) => ({ ...tab, label: t(tab.label) }));
+
+  useEffect(() => {
+    telephonyApi.me().then((m) => setPhoneHidden(m.state === 'airgap')).catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     authApi.getCurrentUser()
@@ -162,6 +174,7 @@ export default function AccountPage() {
         {activeTab === 'skills'       && <SkillsTab />}
         {activeTab === 'approvals'    && <ApprovalsTab />}
         {activeTab === 'logins'       && <SavedLoginsTab />}
+        {activeTab === 'phone' && !phoneHidden && <PhoneTab />}
         {activeTab === 'coding'       && <CodingTab isAdmin={isAdmin} />}
         {activeTab === 'developer'    && <AgentTokensTab />}
         {activeTab === 'feedback'     && <FeedbackTab />}

@@ -59,16 +59,17 @@ function workflowPermissions() {
   return entries;
 }
 
-test('REGRESSION: the gate workflow grants contents: write so it can arm auto-merge', () => {
+test('REGRESSION: the gate workflow grants contents: write so it can disarm standing arms and land the merge PUT', () => {
   const perms = workflowPermissions();
   assert.equal(
     perms.contents,
     'write',
-    'maintainer-gate.yml must grant contents: write — enablePullRequestAutoMerge and '
-      + 'disablePullRequestAutoMerge are merge-class GraphQL mutations and a '
-      + 'contents: read GITHUB_TOKEN answers them 403 "Resource not accessible '
-      + 'by integration" (observed live on gate runs 43167467546 [enable, on a '
-      + 'passing eligible head] and 43168554157 [disarm, on a blocked head])',
+    'maintainer-gate.yml must grant contents: write — disablePullRequestAutoMerge '
+      + '(the standing-arm disarm) and the sha-pinned merge PUT are merge-class '
+      + 'operations and a contents: read GITHUB_TOKEN answers them 403 "Resource '
+      + 'not accessible by integration" (observed live on gate run 43168554157 '
+      + '[disarm, on a blocked head]; the enable mutation failed the same way on '
+      + 'run 43167467546 before d25b3e87 removed it)',
   );
 });
 
@@ -133,4 +134,87 @@ test('the gate JOB is not named gate (a job id becomes a check-run that pins eve
   assert.ok(jobIds.length > 0, "expected to parse at least one job id");
   assert.ok(!jobIds.includes("gate"), `no job may be named gate - it collides with the merge gates own check-run name (found: ${jobIds.join(", ")})`);
   assert.ok(jobIds.includes("evaluate"), `expected the gate job id to be evaluate (found: ${jobIds.join(", ")})`);
+});
+
+// REGRESSION (ticket 8eb3b4c7): the OPTIONAL arm-only merge token must be wired to
+// the evaluate step — and nowhere else.
+//
+// WHY THIS PIN. The gate's GITHUB_TOKEN is an App installation token, which GitHub
+// refuses for merges that modify workflow files ("without workflows permission",
+// observed verbatim on gate run 44868773028 / PR #145); the fix routes ONLY the
+// sha-pinned merge PUT through the MAINTAINER_MERGE_TOKEN secret. Two jobs: the
+// secret is MAPPED in the evaluate step's env (deleting the env line fails this —
+// verified by mutation while writing this test), and the `secrets.` mapping appears
+// NOWHERE else in the workflow, so no other step can grow a reference the
+// merge-arm-only design does not cover. Prose mentions in comments are allowed —
+// only a second MAPPING is a leak.
+test('REGRESSION (8eb3b4c7): the OPTIONAL arm-only merge token is mapped in the evaluate step and nowhere else', () => {
+  const text = readFileSync(WORKFLOW, 'utf8');
+  const mappings = text.match(/\$\{\{ secrets\.MAINTAINER_MERGE_TOKEN \}\}/g) || [];
+  assert.equal(
+    mappings.length,
+    1,
+    `secrets.MAINTAINER_MERGE_TOKEN must be mapped exactly once (the evaluate step env) — found ${mappings.length}`,
+  );
+  const stepStart = text.indexOf('- name: Evaluate and publish the verdict');
+  assert.ok(stepStart !== -1, 'evaluate step not found');
+  const nextStep = text.indexOf('\n      - name: ', stepStart + 1);
+  const step = text.slice(stepStart, nextStep === -1 ? text.length : nextStep);
+  assert.match(
+    step,
+    /^\s+MAINTAINER_MERGE_TOKEN: \$\{\{ secrets\.MAINTAINER_MERGE_TOKEN \}\}$/m,
+    'the evaluate step env must map MAINTAINER_MERGE_TOKEN to the repository secret',
+  );
+  assert.match(step, /^\s+GITHUB_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}$/m, 'the restricted GITHUB_TOKEN mapping must remain');
+});
+
+// REGRESSION (MG-2, 8eb3b4c7 follow-up): the gate must keep `actions: write` so it
+// can dispatch maintainer-postmerge after a merge IT landed. A GITHUB_TOKEN-authored
+// merge commit fires no push events (PR #149's merge commit 8fe6a263 carried zero
+// push-triggered suites; PR #147's bot-landed native-auto-merge commit carried zero
+// ci.yml runs too — its nine check runs were the gate's own evaluate runs), so
+// without the dispatch — which the actions:write permission enables — a gate-landed
+// merge runs no post-merge verification at all.
+test('REGRESSION (MG-2): the gate workflow grants actions: write so it can dispatch the post-merge verification', () => {
+  const perms = workflowPermissions();
+  assert.equal(perms.actions, 'write', 'the gate must be able to workflow_dispatch maintainer-postmerge for a merge it landed');
+});
+
+// REGRESSION (MG-2 blocker fix, adversarial review of PR #150, 2026-11-21): the
+// dispatched post-merge verification must be able to PASS for a gate-landed
+// merge. A GITHUB_TOKEN-authored merge commit carries NO check runs (it fires no
+// push events), so verifying the required checks on the merge commit alone can
+// never succeed — observed live on PR #149's merge 8fe6a263, where the real
+// postmerge.mjs answered verdict:"failed", exit 1, `absent:` ×4. The gate's
+// dispatch now carries the ATTESTED PR HEAD, and postmerge verifies on it when
+// tree(merge) === tree(head) — the squash of a head current with base.
+//
+// FAIL-FIRST (verified by mutation while writing this test): removing the `head`
+// input declaration, or the HEAD_SHA env mapping, makes this test fail.
+const POSTMERGE_WORKFLOW = join(HERE, '..', 'workflows', 'maintainer-postmerge.yml');
+
+test('REGRESSION (MG-2 fix): maintainer-postmerge.yml carries the attested PR head through to postmerge.mjs', () => {
+  const text = readFileSync(POSTMERGE_WORKFLOW, 'utf8');
+  assert.match(
+    text,
+    /^      head:\n        description: Attested PR head sha/m,
+    'the workflow_dispatch inputs must declare `head`',
+  );
+  assert.match(
+    text,
+    /HEAD_SHA: \$\{\{ github\.event\.inputs\.head \|\| '' \}\}/,
+    'the verify step must export the head sha to postmerge.mjs as HEAD_SHA',
+  );
+  assert.match(text, /MERGE_SHA: \$\{\{ github\.event\.inputs\.sha \|\| github\.sha \}\}/, 'the merge sha input wiring must remain');
+});
+
+// REGRESSION (adversarial review of PR #150, note): the concurrency group and
+// the artifact name are keyed on the sha being VERIFIED, not on github.sha — a
+// dispatch's github.sha is the branch head it ran on, which can diverge from
+// the merge commit under verification, and the §10 audit trail names the
+// artifact `postmerge-<verified sha>`.
+test('REGRESSION: postmerge concurrency and artifact key on the VERIFIED sha, not github.sha', () => {
+  const text = readFileSync(POSTMERGE_WORKFLOW, 'utf8');
+  assert.match(text, /group: maintainer-postmerge-\$\{\{ github\.event\.inputs\.sha \|\| github\.sha \}\}/);
+  assert.match(text, /name: postmerge-\$\{\{ github\.event\.inputs\.sha \|\| github\.sha \}\}/);
 });

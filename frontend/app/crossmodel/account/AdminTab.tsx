@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { relativeTime, absoluteDate } from '@/lib/relative-time';
 import { ScrollableTabBar } from '@/components/ui/scrollable-tab-bar';
+import { useT } from '@/lib/i18n/client';
 import JobsSection from './JobsSection';
 import { ModelEndpointsSection } from './ModelEndpointsSection';
 import { ModelRolesSection } from './ModelRolesSection';
@@ -26,6 +27,7 @@ import { CloudLinkSection } from './CloudLinkSection';
 import { SupervisorsSection } from './SupervisorsSection';
 import { CodingRolesSection } from './CodingRolesSection';
 import { PluginsSection } from './PluginsSection';
+import { SkillRegistrySection } from './SkillRegistrySection';
 import { WorkspacesSection } from './WorkspacesSection';
 import { WebSearchSection } from './WebSearchSection';
 import { SetupSection } from './SetupSection';
@@ -48,6 +50,8 @@ import { DelegationTasksSection } from './DelegationTasksSection';
 import { ObservabilitySection } from './ObservabilitySection';
 // ENG-17: training trajectories — the instance switch, defaults, PII redaction, exports (local disk only).
 import { TrainingDataSection } from './TrainingDataSection';
+import { TelephonyAdminSection } from './TelephonyAdminSection';
+import { WorkSourcesSection } from './WorkSourcesSection';
 import {
   Server,
   Settings,
@@ -74,15 +78,20 @@ import {
   Wrench,
   Palette,
   Building2,
+  Phone,
   UserX,
   UserCheck,
   KeyRound,
+  FolderSync,
 } from 'lucide-react';
 
-type AdminSection = 'overview' | 'setup' | 'jobs' | 'users' | 'traffic' | 'feedback' | 'costs' | 'settings' | 'endpoints' | 'cloud' | 'instances' | 'branding' | 'org-branding' | 'licence';
+type AdminSection = 'overview' | 'setup' | 'jobs' | 'users' | 'traffic' | 'feedback' | 'costs' | 'settings' | 'endpoints' | 'cloud' | 'instances' | 'branding' | 'org-branding' | 'licence' | 'phone' | 'work-sources';
 
 export function AdminTab() {
+  const tWorkSync = useT('workSync');
   const [section, setSection] = useState<AdminSection>('overview');
+  // SUP-7: the Phone section's label comes from the `telephony` catalog.
+  const tPhone = useT('telephony');
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [usage, setUsage] = useState<DeepResearchUsageEntry[]>([]);
   const [usageDate, setUsageDate] = useState('');
@@ -322,7 +331,11 @@ export function AdminTab() {
     // open to OWNER/ADMIN/BILLING (the payer must see seats and support), and
     // install/uninstall are OWNER-only server-side.
     { id: 'licence', label: 'Licence', icon: ShieldCheck },
+    // SUP-7: phone calls and texts — the provider, numbers and their assignment, caps, the metadata-only log.
+    { id: 'phone', label: tPhone('adminSection'), icon: Phone },
     { id: 'cloud', label: 'Cloud link', icon: Cloud },
+    // AGT-8: org work sources — SharePoint libraries / Google shared drives synced with their sharing.
+    { id: 'work-sources', label: tWorkSync('adminTabLabel'), icon: FolderSync },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
@@ -1088,12 +1101,14 @@ export function AdminTab() {
 
       {/* CLOUD LINK (Digby Edge — this instance paired TO a cloud, edge side) */}
       {section === 'cloud' && <CloudLinkSection />}
+      {section === 'work-sources' && <WorkSourcesSection />}
 
       {/* BRANDING PACKS (Phase 2 Cloud, todo 61dc8aaf) — seasonal/holiday skins
           an admin puts on and takes off at runtime; no rebuild, no fork. */}
       {section === 'branding' && <BrandingPacksSection />}
       {section === 'org-branding' && <OrgBrandingSection />}
       {section === 'licence' && <LicenceSection />}
+      {section === 'phone' && <TelephonyAdminSection />}
 
       {/* SETUP (self-host setup hardening 2026-10-20): what this instance has configured + how to fix each gap */}
       {section === 'setup' && <SetupSection />}
@@ -1116,6 +1131,9 @@ export function AdminTab() {
 
           {/* Plugins — the instance plugins in the server's plugin directory: hooks + tools, enable / disable (ENG-9) */}
           <PluginsSection />
+
+          {/* Skill registry — publish signed skills, import signed bundles (no network), the trusted keys, scan findings with override, revoke (ENG-20) */}
+          <SkillRegistrySection />
 
           {/* Workspaces — where coding runs execute: Docker / SSH / Kubernetes / remote runner targets, network-off, sandbox runtime (ENG-11, SEC-9) */}
           <WorkspacesSection />

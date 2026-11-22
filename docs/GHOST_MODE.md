@@ -82,6 +82,9 @@ conversation ever routes through a model the admin did not designate.
 - Reads the [notes](NOTES.md) you attached to the conversation, like any chat,
   but never saves a note on its own: when Digby wants to create or change a
   note, you get a confirm card, and the note is written only when you confirm.
+- Searches your synced [work files](WORK_SYNC.md) only when the instance's
+  **Embeddings** seat is a self-hosted endpoint (your question would otherwise
+  go to a hosted embedding model); otherwise Digby says it cannot here.
 
 **Does not:**
 

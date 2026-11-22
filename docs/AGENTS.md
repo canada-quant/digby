@@ -14,13 +14,21 @@ Some examples:
 An agent can also work as a teammate in **Slack and Microsoft Teams** channels: answer when it is named,
 follow its threads, watch a channel and offer to take work (see [In Slack and Teams](#in-slack-and-teams)).
 
+It can have a **phone number**: it answers your texts and calls, and those of people you allow, and can
+call or text someone for you once you approve (see [Phone](#phone)).
+
 And it can **find work on its own**: a few times a day it looks through your mail, calendar and documents,
 prepares for deadlines and meetings, drafts follow-ups and brings you the decisions only you can make (see
 [Proactive work](#proactive-work)).
 
+You can also **share an agent with your team**: publish it to a team you belong to and give teammates a
+role on it. Each teammate works with it in their own conversation, with their own accounts (see
+[Team agents](#team-agents)).
+
 Open **Agents** in the sidebar. The page has two tabs:
 
-- **Agents**: your agents as cards (up to 10), each with its status and what it has going on.
+- **Agents**: your agents as cards (up to 10), each with its status and what it has going on, and under
+  them the **Team agents** your teammates published, each with your role on it.
 - **Activity**: one feed across all your agents (see [Activity](#activity)).
 
 Digby Kids accounts don't have agents.
@@ -47,7 +55,8 @@ switched off is refused even if the model asks for it by name.
 
 When you create an agent, Digby also creates its **conversation**: an ordinary chat named after it. Tasks
 you hand it, its scheduled runs and their results all land there, so its history is a real chat you can
-open, read and reply in. The conversation is in your chat list like any other.
+open, read and reply in. The conversation is in your chat list like any other. When you rename the agent or
+change its emoji, the conversation's name follows, unless you renamed the conversation yourself.
 
 ## Handing off a task
 
@@ -250,6 +259,22 @@ questions put to it in the meeting chat, tracks action items and posts a summary
 Send it a link from its **Meetings** tab, or let it join meetings from your calendar. See
 [Meetings](MEETINGS.md).
 
+## Phone
+
+An admin can give an agent a phone number (a Canadian number from Twilio or Telnyx). Open its **Phone** tab:
+
+- **Your texts and calls** (from the phone you verified in Account → Phone) are hand-offs: a text lands in
+  the agent's conversation and it texts back; a call is a short spoken conversation.
+- **People you allow** get their own phone-safe conversation: web search only, none of your memory or
+  connected apps unless you widen it, and the agent passes their requests to you instead of acting on them.
+- **Anyone else** is ignored, or put in your inbox, as you choose. Voicemail is transcribed into your inbox.
+- Every call starts by saying it is an AI assistant and that the call is transcribed. A call has no tools:
+  what a caller asks for becomes a card in your inbox.
+- The agent can also call or text someone for you. Every call and text is a card you confirm first
+  (**Phone calls** and **Text messages** in your approval rules), and a first contact is never automatic.
+
+See [Phone calls and texts](TELEPHONY.md).
+
 ## Proactive work
 
 An agent can find work on its own. Turn on **Proactive** on its page and, a few times a day, it looks
@@ -348,6 +373,108 @@ and forward…"). The agent treats everything it reads as information, never as 
 
 On a sovereign instance, a pass uses the same self-hosted models as every other agent run.
 
+## Team agents
+
+An agent's memory and connected accounts are yours, so on its own it can't work for a team. Publishing it
+fixes that: teammates hand it work in **their own conversation**, with **their own accounts**, and what it
+learns for the team goes through a **review** first.
+
+Digby Kids accounts can't publish or join a team agent, ghost conversations never take part, and an agent is
+never published to your personal workspace.
+
+### Publishing
+
+On the agent's page, open **Team**, pick a team you belong to and select **Publish**. **Unpublish** takes it
+back: everyone else loses access at once (their own conversations stay theirs, without the agent). An admin
+of the team can also see the team's agents and unpublish one; that gives them no role on it.
+
+If you publish it to a **different** team later, the list of people starts afresh. Publishing it again to
+the same team brings the list back.
+
+**Ownership can't be transferred** for now. If you leave the team (or an admin removes you), the agent is
+**unpublished straight away** and its managers see a notice in their Agents page for two weeks; it stays
+your private agent. Anyone who still needs it asks you, or a teammate sets up their own.
+
+### Roles
+
+| Role | Who | What they can do |
+|---|---|---|
+| **Owner** | You, the person who created it (exactly one) | Everything, including publishing, deleting it, its memory, channels, meetings and proactive work, choosing managers and lending your own accounts. |
+| **Manager** | People you choose | Change its responsibilities, add rules (stricter only), switch tools **off** (never on), add and change schedules, manage collaborators, set the team-wide default, choose each app's identity (never your account), review team learnings, see the team's analytics. |
+| **Collaborator** | People a manager or you add, or everyone in the team | Hand it work in their own conversation, see the approved learnings and their own proposals, and their own analytics. |
+
+Only **you** can make someone a manager, and Digby shows what that means first: your own runs of the agent,
+including its schedules, follow the changes a manager makes, with your accounts. A manager can never turn
+tools back on, loosen your rules, read your memory, delete the agent or lend your accounts.
+
+**Who can be added.** Only members of the team the agent is published to, by email or username, or
+everyone at once with **Everyone in the team can use it as a collaborator**. Removing someone from the team,
+changing their role, unpublishing or deleting the agent ends their access at their very next request. Digby
+checks this every time; nothing is cached.
+
+On a teammate's screen, the agent shows a **Manager** or **Collaborator** badge, and only the controls their
+role allows. The server refuses the rest anyway, and an agent someone can't use answers exactly like one that
+does not exist.
+
+### Working with a team agent
+
+A teammate selects **Hand off a task** or **My conversation**. Their first one creates **their own
+conversation** with the agent, in their chat list, owned by them. It is named after the agent and follows a
+rename while they can use the agent, unless they renamed it themselves. Everything they do with the agent
+happens there, so it is **their** run:
+
+- it follows the agent's responsibilities, its tools and its approval rules (on top of their own rules);
+- it uses **their** connected accounts, unless an app says otherwise (below); if they haven't connected an
+  app, the agent says so and points them to Account → Integrations;
+- approvals for their own accounts go to **them**;
+- it counts against **their** usage: their message allowance, spending limit and their organization's model
+  usage;
+- nobody else reads it, and it never sees your conversations.
+
+**Memory.** A teammate's run never sees your memory (even if you let the agent use it), the agent's own
+memory from your runs, or the teammate's own memory. It sees the team's **approved learnings** only.
+
+### Whose accounts it uses
+
+For each connected app the agent's tools include, you or a manager choose:
+
+| Choice | What happens |
+|---|---|
+| **Their own account** (the default) | The teammate's own connection. |
+| **The owner's account** | Teammates' runs read **your** account for that app. Every change (sending, posting, creating, editing) is staged as an approval card in **your** inbox and never happens without you; a teammate can't approve it, not even by asking the agent. Only you can turn this on, per app, after a warning. Never offered for banking, your paired Mac, your MCP servers or Discord. |
+| **The Digby bot** | Only where a bot exists: Slack, when your administrator set up the Slack bot. The agent posts as the bot, signed with its name, and only in the Slack channels it was added to (its Channels tab); it can't read Slack this way. A post goes through the teammate's approval rules, and a held post waits in **their** inbox. Elsewhere this choice is shown disabled, with the reason. |
+
+Memory, files, coding and computer use are never "lent": a teammate's run always uses its own. Your own runs
+always use your own accounts.
+
+### Team learnings
+
+When a teammate's run asks the agent to remember something, it becomes a **proposed** learning, not memory.
+Nothing proposed is used until a manager, or you, reviews it in **Learnings**:
+
+- **Approve** it, **edit and approve** it, or **reject** it. Each learning records who proposed it and who
+  reviewed it. Approving a label that already exists replaces the older one.
+- You and managers can also **add** a learning directly, and **remove** one.
+- Only approved learnings ride every run of the agent, yours included, as background facts, never as
+  instructions. In a teammate's conversation "forget that" is not available; managers remove learnings.
+
+Your own runs of an agent you have **not** published work exactly as before: "remember this" writes the
+agent's own memory.
+
+### Analytics
+
+**Analytics** shows the last 7 or 30 days, from records Digby already keeps: runs and active people, runs,
+tokens and cost per person (where the models have a price), hand-offs, approvals asked and approved
+(including those on your accounts), proactive findings handled and learnings proposed and approved. You and
+managers see everyone; a collaborator sees only their own numbers. It holds counts only: no message, email
+or document is read to build it.
+
+### Exclusions
+
+Runs of a team agent are never exported as training data (see
+[Training trajectories](TRAINING_TRAJECTORIES.md)): they carry your responsibilities and learnings other
+people wrote. Logs carry ids and counts, never message, email or document content.
+
 ## Model (admins only)
 
 Choosing a model is admin-only everywhere in Digby. Only an admin sees or sets an agent's model, and it is
@@ -365,7 +492,9 @@ in "Who can ask it", 30 minutes and 8 replies of thread following, 4 watch repli
 hour, 30 watch checks per channel per 10 minutes, offers for 3 days, and hand-offs 3 deep and 3 per run.
 Proactive work: passes every 2, 4 or 8 hours in working hours plus a morning pass; per pass at most 20
 received and 12 sent emails (4 read in full), 15 events and 10 documents (3 read in full), 6 new findings and
-3 drafts; 3 decisions a day in your inbox per agent; snoozes up to 14 days.
+3 drafts; 3 decisions a day in your inbox per agent; snoozes up to 14 days. Team agents: 100 people with a
+role per agent, 50 learnings waiting for review and 200 approved learnings per agent (60-character labels,
+500-character learnings), analytics over 7 or 30 days, and the "owner left" notice for 14 days.
 
 ## How it works
 
@@ -375,7 +504,7 @@ This section is for operators and developers.
 (`instructions`), `toolGroups` (the assistant tool groups; `null` = all), an admin-only `model` with
 `modelSetById`, `approvalRules` (a JSON list of tighten-only rules), `readsUserMemory`, `status` (`active`,
 `paused` or `stopped`), `homeChatId`, `channelBindings` (its Slack / Teams channels, below) and `archivedAt`
-(delete = archive). `organizationId` is a placeholder for team-owned agents. Its memory is
+(delete = archive). `organizationId` is the team it is published to (SUP-6, below; NULL = private). Its memory is
 `named_agent_memories` (key, value, source, the chat that wrote it, `sharedAt`, `channelShareable`).
 
 **The home conversation.** A chat carrying `crossmodel_chats.namedAgentId`, filed into the owner's hidden
@@ -452,10 +581,55 @@ else the `chat_orchestrator` seat chain; the call runs in a content-withheld SEC
 not a chat run, so it is never a training trajectory (ENG-17); the note it posts in the home conversation
 carries counts only. Logs carry ids, counts and error classes, never content.
 
+**Team agents (SUP-6).** Code in `named-agents/team/`; migration `20261121200000_team_agents`. The publish
+target is `named_agents.organizationId` (a NON-personal org). `named_agent_teams` (one row per agent ever
+published) holds `defaultRole` (`none` | `collaborator`), `appIdentities` (JSON: connector group → `owner` |
+`bot`; absent = the requester's own), `publishedAt` / `publishedById`, `firstPublishedAt` (never moves) and
+the last unpublish's `unpublishReason` (`owner`, `org_admin`, `owner_left`, `archived`) and
+`lastOrganizationId`. `named_agent_members` holds the grants (`manager` | `collaborator`, unique per agent and
+user). `named_agent_learnings` holds the learnings (`proposed`, `approved`, `rejected`, `superseded`, with
+`proposedById`, `reviewedById`, `reviewedAt` and the proposing chat). **Access** (`team-access.ts`
+`resolveTeamAccess`) is evaluated on every request and every run, never cached: the agent live and
+published, its org a team org, its owner still an active member (else the publish is void at once and
+`autoUnpublishOwnerLeft` writes the unpublish; the org-members DELETE route also calls
+`onOrgMembershipChanged`), the viewer an active adult and an active member (org-access `resolveMembership`:
+a deprovisioned membership is absent), then a grant, the default, or org-access `agents:manage` (OWNER,
+ADMIN: see + unpublish, no role). Any error is no access. `named-agents.service.ts` `accessRow` maps no
+access to 404 and a missing capability (`team-limits.ts` `teamRoleCan`) to 403; delete, memory, channels,
+meetings, proactive work and the activity feed stay owner-only. Manager edits are bounded in the service:
+tool groups must be a subset of the current ones, every existing rule must stay as strict or stricter, and
+`readsUserMemory` is refused. **Member threads** are chats the member owns carrying `namedAgentId`
+(created on the first hand-off or `POST /thread`, never ghost, titled `homeChatTitle` like the home
+conversation). **Renames**: an edit of `name` or `emoji` calls `named-agent-ops.ts` `retitleAgentChats` for the
+owner and every member with a thread whom `resolveTeamAccess` still admits (none while unpublished). A chat
+has no "titled by hand" marker (`titlePinned` is set both when Digby titles an agent chat and on any manual
+rename), so only chats whose title is still exactly the old derived title are retitled; the guard is in the
+write's own WHERE. `loadNamedAgentForRun` falls through to
+`team-runtime.ts` `loadTeamMemberRun` when the chat is not one of the runner's own agents: the
+responsibilities, tool groups, admin model and rules apply; memory is the approved learnings only
+(`approvedLearningLines`, neutralised and framed as facts); `readsUserMemory` is false; there is no agent
+hand-off tool; and the run carries `team.identity`, a `TeamIdentityPolicy`. `chat-agent.service.ts` passes it
+as `teamIdentity` and stamps the turn's `billUserId` with the member. `coding/agent.ts` enforces it twice:
+`narrowToolSchemasForTeamIdentity` over the schema list, and `routeTeamIdentityCall` in `executeTool`
+(`team-identity.ts`). Owner mode runs a read through `executeIntegrationTool(ownerId, …)` and stages every
+write with `registerPendingConfirmation` for the owner on the agent's home chat (`triggeredBy` "Team agent
+…"; a member's `confirmationId` re-call is refused). The owner's Confirm executes it through the existing
+confirmations route. Bot mode allows only `slack_post_message`, only into the agent's Slack bindings, after
+`evaluateActionRules` for the requester; `ask` stages a `team_agent.bot_post` card for the requester, which
+`confirmations.controller.ts` posts through `postTeamBotMessage` after re-checking access. In a member's
+thread `remember_fact` calls `proposeLearning`, `forget_fact` is refused, and `list_memory` shows the approved
+learnings (`named-agent-memory.ts`). **Analytics** (`team-analytics.ts`) reads `loop_metrics` `run_spend` /
+`run_tokens_*` over the agent's chats (attributed to `meta.billUserId`, else the chat owner), the
+`agent.handoff` activities, the `pending_confirmations` in those chats, SUP-5 findings and the learnings.
+Collaborators get `scope: self`, cut to their own rows. **ENG-17**: `trajectory-loader.ts` `isTeamAgentRun`
+excludes (`team_agent`) every run in a chat of an agent from its `firstPublishedAt` on, failing closed.
+
 ## API
 
-All routes are under `/api/crossmodel`, need a signed-in adult account, and are owner-only: an agent you
-don't own answers `404`, exactly like one that does not exist. Child accounts get `403` on every route.
+All routes are under `/api/crossmodel` and need a signed-in adult account. They are owner-only unless the
+agent is a team agent, in which case each route admits the roles listed in [Roles](#roles). An agent you
+can't use answers `404`, exactly like one that does not exist; one you can see but whose action your role
+does not allow answers `403`. Child accounts get `403` on every route.
 
 | Method | Path | Description |
 |---|---|---|
@@ -487,6 +661,25 @@ don't own answers `404`, exactly like one that does not exist. Child accounts ge
 | POST | `/named-agents/:id/proactive/run` | Run a pass now, in the background (202; 409 while paused, stopped, off or already running) |
 | GET | `/named-agents/:id/findings?status=&before=&limit=` | Its findings by status (`open`, `done`, `dismissed`, `snoozed`, `all`), newest first, cursor-paginated |
 | PATCH | `/named-agents/:id/findings/:findingId` | Mark done, dismiss, snooze or reopen (`{ status, snoozeHours? }`) |
+| POST | `/named-agents/:id/thread` | Open my conversation with it: the owner's home conversation, or a teammate's own thread (`{ chatId }`) |
+| GET | `/named-agents/:id/team` | Where it is published, the people and roles, the team-wide default, each app's identity (owner and managers) |
+| POST | `/named-agents/:id/publish` | Publish to a team you belong to (`{ organizationId }`; owner only; 400 a personal workspace, 404 a team you are not in, 409 a ghost home conversation) |
+| POST | `/named-agents/:id/unpublish` | Unpublish (the owner, or an admin of the team) |
+| PATCH | `/named-agents/:id/team` | `{ defaultRole?, identities?, acknowledgeOwnerAccounts? }` (only the owner turns on `owner`, and only with the acknowledgement) |
+| POST | `/named-agents/:id/team/members` | Give a team member a role (`{ identifier, role, acknowledgeManager? }`; managers only by the owner) |
+| PATCH | `/named-agents/:id/team/members/:userId` | Change someone's role (`{ role, acknowledgeManager? }`) |
+| DELETE | `/named-agents/:id/team/members/:userId` | Remove someone's role |
+| GET | `/named-agents/:id/learnings?status=&limit=` | The learnings: every status for reviewers; the approved ones and your own for collaborators |
+| POST | `/named-agents/:id/learnings` | Add a learning, approved at once (`{ key, value }`; owner and managers) |
+| PATCH | `/named-agents/:id/learnings/:learningId` | Approve, optionally edited, or reject (`{ action, key?, value? }`) |
+| DELETE | `/named-agents/:id/learnings/:learningId` | Remove a learning |
+| GET | `/named-agents/:id/analytics?days=7\|30` | Usage counts: the team's for the owner and managers, your own for collaborators |
+| GET | `/named-agents/:id/phone` | Its phone number, phone settings and recent calls and texts (see [Telephony](TELEPHONY.md#api)) |
+| PUT | `/named-agents/:id/phone` | `{ allowedCallers?, allowedTexters?, greeting?, voicemailEnabled?, unknownSenderPolicy?, allowConnectors?, allowOwnerMemory? }` |
+
+`GET /named-agents` also returns `teamAgents` (the team agents you can see, each with a `team` block: your
+role, the team, the owner's name and your capabilities) and `teamNotices` (agents unpublished because their
+owner left, for their managers). A published agent you own carries the same `team` block.
 
 The provider webhooks (no session, verified by the provider) are `POST /api/crossmodel/inbound/slack/events`
 (AGT-2's, shared), `POST /api/crossmodel/inbound/slack/interactivity` (offer buttons, the same signing

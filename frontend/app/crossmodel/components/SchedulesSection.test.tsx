@@ -245,11 +245,17 @@ describe('clock-drift chip (ticket 903249e5)', () => {
 });
 
 describe('Schedules tab mounts (source pins — c1 idiom)', () => {
-  const VIEW = readSrc('./CodeSessionView.tsx');
-  const PAGE = readSrc('../page.tsx');
+  // SEC-10 (2026-11-20): CodeSessionView.tsx's module-level types, caches and Overview panel moved (pure moves) to
+  // sibling modules — the view source is those modules plus CodeSessionView.tsx, in their original order.
+  const VIEW = ['./code-session-types.ts', './code-session-snapshots.ts', './CodeSessionOverviewPanel.tsx', './CodeSessionView.tsx'].map((f) => readSrc(f)).join('\n');
+  // SEC-10 (2026-11-20): page.tsx's module-level helpers moved (pure moves) to sibling modules — the page source
+  // is those modules plus page.tsx, in their original order.
+  const PAGE = ['../sidebar-tree.tsx', '../chat-list-retention.ts', '../page-helpers.ts', '../page.tsx'].map((f) => readSrc(f)).join('\n');
 
   it('CodeSessionView coding registry maps schedules → <SchedulesSection chatId={chatId}>', () => {
-    expect(VIEW).toContain("import SchedulesSection, { ScheduleCountLine } from './SchedulesSection';");
+    // SEC-10 (2026-11-20): ScheduleCountLine's import moved with OverviewPanel (CodeSessionOverviewPanel.tsx).
+    expect(VIEW).toContain("import SchedulesSection from './SchedulesSection';");
+    expect(VIEW).toContain("import { ScheduleCountLine } from './SchedulesSection';");
     expect(VIEW).toContain("case 'schedules': return { id: sid, label: WORKSPACE_SECTION_LABELS[sid], icon: <CalendarClock className=\"size-3.5\" />, node: <SchedulesSection chatId={chatId} /> };");
   });
 

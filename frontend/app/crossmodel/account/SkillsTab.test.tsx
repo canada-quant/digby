@@ -5,25 +5,32 @@
  * create, import a SKILL.md (with the ignored-keys note), edit (the body is
  * fetched on open) / rename, delete behind a confirm, client-side bounds and
  * duplicate checks, the server's 409 on the name field, the 50 cap, an honest
- * load error, and that a skill's text is shown as text.
+ * load error, and that a skill's text is shown as text. i18n follow-up: the
+ * section's loading state, focus order (a form takes focus and gives it back,
+ * a delete confirm focuses Cancel), and an fr-CA render.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
-import { act, createElement } from 'react';
+import { act, createElement, type ReactElement } from 'react';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
 const api = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), create: vi.fn(), importSkillMd: vi.fn(), update: vi.fn(), remove: vi.fn() }));
 vi.mock('@/lib/api/skills', async (orig) => {
   const real = await orig<typeof import('@/lib/api/skills')>();
-  return { ...real, skillsApi: api };
+  // ENG-20: the Suggested badge reads the suggestion list at mount — an empty one here.
+  return { ...real, skillsApi: api, skillSuggestionsApi: { ...real.skillSuggestionsApi, list: async () => ({ pending: [], recent: [], limit: 20 }) } };
 });
 const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), message: vi.fn() }));
 vi.mock('sonner', () => ({ toast: mockToast }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }), useServerInsertedHTML: vi.fn() }));
 
 import { SkillsTab, validateSkillDraft } from './SkillsTab';
 import { enCA } from '@/lib/i18n/catalogs/en-CA';
+import { LocaleProvider } from '@/lib/i18n/client';
+import { localeMessages } from '@/lib/i18n/messages';
+import type { AnyLocale } from '@/lib/i18n/config';
 
 const S = (name: string, description: string) => ({
   id: `00000000-0000-4000-8000-${name.padStart(12, '0').slice(-12)}`, name, description, createdAt: '', updatedAt: '',
@@ -37,11 +44,12 @@ let root: Root;
 async function flush() {
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 }
-async function mount() {
+async function mount(locale?: AnyLocale) {
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
-  await act(async () => { root.render(createElement(SkillsTab)); });
+  const el: ReactElement = createElement(SkillsTab);
+  await act(async () => { root.render(locale ? createElement(LocaleProvider, { locale, messages: localeMessages(locale) }, el) : el); });
   await flush();
 }
 
@@ -244,5 +252,90 @@ describe('validateSkillDraft + placement', () => {
     expect(PAGE).toContain("{ id: 'skills',       label: 'tabSkills',       icon: Puzzle            }");
     expect(enCA.account.tabSkills).toBe('Skills');
     expect(PAGE).toContain("{activeTab === 'skills'       && <SkillsTab />}");
+  });
+});
+
+describe('states and focus order (i18n follow-up)', () => {
+  it('while My skills loads, the header and the section tabs are already there, with a status spinner', async () => {
+    api.list.mockReturnValue(new Promise(() => {}));
+    await mount();
+    expect(host.querySelector('h2')!.textContent).toBe('Skills');
+    expect(host.querySelector('[role="tablist"]')).not.toBeNull();
+    expect($('[role="status"]')!.getAttribute('aria-label')).toBe('Loading your skills');
+    expect($('#skills-panel-mine')!.getAttribute('aria-busy')).toBe('true');
+    expect($('[data-skills-empty]')).toBeNull();
+  });
+
+  it('a form takes focus on its first field and gives it back to the button that opened it', async () => {
+    api.get.mockResolvedValue({ ...REVIEW, body: 'Check tests.' });
+    await mount();
+    await click(button('New skill'));
+    let form = $('[data-skill-form="new"]')!;
+    expect(document.activeElement).toBe(field(form, 'Name'));
+    await click(Array.from(form.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Cancel'));
+    expect(document.activeElement).toBe(button('New skill'));
+    await click(button('Edit review'));
+    form = $('[data-skill-form="edit"]')!;
+    expect(document.activeElement).toBe(field(form, 'Name'));
+    await click(Array.from(form.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Cancel'));
+    expect(document.activeElement).toBe(button('Edit review'));
+  });
+
+  it('a delete confirm focuses Cancel; Cancel and Escape give focus back to the delete button', async () => {
+    await mount();
+    await click(button('Delete review'));
+    expect(button('Delete review')!.getAttribute('aria-expanded')).toBe('true');
+    const confirm = $('[role="group"]')!;
+    expect(confirm.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement!.textContent).toBe('Cancel');
+    await click(document.activeElement);
+    expect($('[role="group"]')).toBeNull();
+    expect(document.activeElement).toBe(button('Delete review'));
+    await click(button('Delete review'));
+    await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    await flush();
+    expect($('[role="group"]')).toBeNull();
+    expect(document.activeElement).toBe(button('Delete review'));
+    expect(api.remove).not.toHaveBeenCalled();
+  });
+});
+
+describe('fr-CA', () => {
+  const NBSP = ' ';
+
+  it('renders My skills, the add form with its errors, the import form and the delete confirm in French', async () => {
+    await mount('fr-CA');
+    expect(host.querySelector('h2')!.textContent).toBe('Compétences');
+    expect(host.textContent).toContain('celle du dépôt l’emporte');
+    expect(host.textContent).toContain('.digby/skills');
+    expect(host.textContent).toContain('2 sur 50 compétences');
+    expect(host.querySelector('ul')!.getAttribute('aria-label')).toBe('Vos compétences');
+    expect(button('Modifier review')!.getAttribute('title')).toBe('Modifier');
+
+    await click(button('Nouvelle compétence'));
+    const form = $('[data-skill-form="new"]')!;
+    expect(form.getAttribute('aria-label')).toBe('Nouvelle compétence');
+    expect(field(form, 'Nom').placeholder).toBe('notes-de-version');
+    expect(form.textContent).toContain('0,0 / 64 Ko');
+    await submit(form);
+    expect(api.create).not.toHaveBeenCalled();
+    expect(form.textContent).toContain('Utilisez de 1 à 64 lettres minuscules');
+    expect(form.textContent).toContain('Ajoutez une description d’une ligne');
+    expect(form.textContent).toContain('Ajoutez les instructions que Digby doit suivre.');
+    await click(Array.from(form.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Annuler'));
+
+    await click(button('Importer un SKILL.md'));
+    const imp = $('[data-skill-import]')!;
+    expect(imp.getAttribute('aria-label')).toBe('Importer un SKILL.md');
+    expect(field(imp, 'SKILL.md').placeholder).toContain('name: notes-de-version\ndescription: Rédiger les notes de version');
+    expect(imp.textContent).toContain('Les autres clés, comme allowed-tools, sont ignorées.');
+    await submit(imp);
+    expect(imp.textContent).toContain('Collez le contenu d’un SKILL.md ou choisissez le fichier.');
+    await click(Array.from(imp.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Annuler'));
+
+    await click(button('Supprimer review'));
+    expect($('[role="group"]')!.getAttribute('aria-label')).toBe('Confirmer la suppression de review');
+    expect($('[role="group"]')!.textContent).toContain(`Supprimer review${NBSP}? Cette action est irréversible.`);
+    expect(host.textContent).not.toMatch(/New skill|of 50 skills|Delete review|can't be undone/);
   });
 });

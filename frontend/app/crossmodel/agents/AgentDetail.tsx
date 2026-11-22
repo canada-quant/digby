@@ -6,6 +6,13 @@
  * activity, its schedules, its memory, its Slack / Teams channels (SUP-3),
  * its meetings (SUP-4) and its settings. Pause, Stop and Delete
  * each confirm first and say exactly what happens.
+ *
+ * SUP-6 (team agents): the owner also gets a Team tab (publish, people, each
+ * app's identity) and, once published, Learnings and Analytics. A manager or
+ * collaborator sees only what their role allows — their own conversation,
+ * the team tabs their role opens, and no owner-only controls (the server
+ * refuses those anyway); an admin of the team sees the agent and may
+ * unpublish it.
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -13,7 +20,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import {
-  Activity, Brain, CalendarClock, CircleStop, Hash, Loader2, MessageSquareText, Pause, Pencil, Play, Send, Settings2, ShieldCheck, Trash2, Video,
+  Activity, BarChart3, Brain, CalendarClock, CircleStop, Hash, Lightbulb, Loader2, MessageSquareText, Pause, Pencil, Play, Send, Settings2, ShieldCheck, Trash2, Users, Video,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -27,22 +34,27 @@ import {
 } from '@/components/ui/alert-dialog';
 import { LoadErrorState } from '@/components/ui/load-error-state';
 import { ScrollableTabBar, type ScrollableTab } from '@/components/ui/scrollable-tab-bar';
-import { namedAgentErrorMessage, namedAgentsApi, type NamedAgent, type NamedAgentMeta } from '@/lib/api/named-agents';
+import { agentCan, namedAgentErrorMessage, namedAgentsApi, ownsAgent, type NamedAgent, type NamedAgentMeta } from '@/lib/api/named-agents';
 import { chatHref, relativeFrom } from '@/lib/named-agents';
 import { useT } from '@/lib/i18n/client';
 import { ActivityFeed } from './ActivityFeed';
 import { AgentAvatar, BTN_DANGER, BTN_GHOST, BTN_PRIMARY, StatusPill } from './AgentBits';
 import { AgentChannels } from './AgentChannels';
 import { AgentProactive, withProactiveTab } from './AgentProactive';
+import { AgentPhone, withPhoneTab } from './AgentPhone';
 import { AgentForm } from './AgentForm';
 import { AgentMeetings } from './AgentMeetings';
 import { AgentMemory } from './AgentMemory';
 import { AgentSchedules } from './AgentSchedules';
 import { HandoffDialog } from './HandoffDialog';
+import { AgentTeam } from './AgentTeam';
+import { AgentLearnings } from './AgentLearnings';
+import { AgentAnalytics } from './AgentAnalytics';
+import { TeamBadge } from './TeamBadge';
 
-export type AgentDetailTab = 'activity' | 'schedules' | 'memory' | 'channels' | 'meetings' | 'settings';
+export type AgentDetailTab = 'activity' | 'schedules' | 'memory' | 'channels' | 'meetings' | 'settings' | 'team' | 'learnings' | 'analytics';
 
-type Confirm = null | 'pause' | 'stop' | 'delete';
+type Confirm = null | 'pause' | 'stop' | 'delete' | 'unpublish';
 
 const CONFIRM_COPY: Record<Exclude<Confirm, null>, { title: (n: string) => string; body: (n: string) => string; action: string; danger: boolean }> = {
   pause: {
@@ -63,6 +75,8 @@ const CONFIRM_COPY: Record<Exclude<Confirm, null>, { title: (n: string) => strin
     action: 'Delete',
     danger: true,
   },
+  // SUP-6: the copy is the teamAgents catalog's (set in the component).
+  unpublish: { title: () => '', body: () => '', action: '', danger: true },
 };
 
 const TABS: ScrollableTab<AgentDetailTab>[] = [
@@ -127,7 +141,10 @@ export function AgentDetail({ agentId }: { agentId: string }) {
   const [agent, setAgent] = useState<NamedAgent | null>(null);
   const [error, setError] = useState<'missing' | 'failed' | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<AgentDetailTab | 'proactive'>('activity');
+  const [tab, setTab] = useState<AgentDetailTab | 'proactive' | 'phone'>('activity');
+  const [opening, setOpening] = useState(false);
+  // SUP-6: team-agent strings.
+  const tTeam = useT('teamAgents');
   const [meta, setMeta] = useState<NamedAgentMeta | null>(null);
   const [metaError, setMetaError] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -139,10 +156,38 @@ export function AgentDetail({ agentId }: { agentId: string }) {
   const tMeetings = useT('meetings');
   // SUP-5: the Proactive tab, before Settings (its label from the `agents` catalog).
   const tAgents = useT('agents');
-  const tabs = useMemo(
-    () => withProactiveTab(TABS.map((x) => (x.id === 'meetings' ? { ...x, label: tMeetings('tab') } : x)), tAgents('proactiveTab')),
-    [tMeetings, tAgents],
-  );
+  // SUP-7: the Phone tab's label comes from the `telephony` catalog.
+  const tPhone = useT('telephony');
+  const tabs = useMemo(() => {
+    const owner = !agent || ownsAgent(agent);
+    const published = !!agent?.team?.published;
+    // SUP-6: Team (publishing and people), then — once published — Learnings and Analytics.
+    const teamTabs: ScrollableTab<AgentDetailTab>[] = agent ? [
+      ...(agentCan(agent, 'members') ? [{ id: 'team' as const, label: tTeam('tab'), icon: Users }] : []),
+      ...(published && agentCan(agent, 'handoff') ? [
+        { id: 'learnings' as const, label: tTeam('learningsTab'), icon: Lightbulb },
+        { id: 'analytics' as const, label: tTeam('analyticsTab'), icon: BarChart3 },
+      ] : []),
+    ] : [];
+    if (owner) {
+      // SUP-7: the Phone tab (owner only), before Settings.
+      const own = withPhoneTab(withProactiveTab(TABS.map((x) => (x.id === 'meetings' ? { ...x, label: tMeetings('tab') } : x)), tAgents('proactiveTab')), tPhone('tab'));
+      const at = own.findIndex((x) => x.id === 'settings');
+      own.splice(at < 0 ? own.length : at, 0, ...teamTabs);
+      return own;
+    }
+    // A teammate: only what their role opens (never the owner's activity, memory, channels, meetings or proactive work).
+    const settings = TABS.find((x) => x.id === 'settings')!;
+    return [
+      ...(agent && agentCan(agent, 'schedules') ? [TABS.find((x) => x.id === 'schedules')!] : []),
+      ...teamTabs,
+      settings,
+    ] as ScrollableTab<AgentDetailTab | 'proactive' | 'phone'>[];
+  }, [agent, tMeetings, tAgents, tTeam, tPhone]);
+  // A tab the viewer's role does not open falls back to the first one they have.
+  useEffect(() => {
+    if (agent && tabs.length && !tabs.some((x) => x.id === tab)) setTab(tabs[0].id);
+  }, [agent, tabs, tab]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -164,10 +209,16 @@ export function AgentDetail({ agentId }: { agentId: string }) {
   }, []);
   useEffect(() => { loadMeta(); }, [loadMeta]);
 
-  const run = async (action: 'pause' | 'resume' | 'stop' | 'delete') => {
+  const run = async (action: 'pause' | 'resume' | 'stop' | 'delete' | 'unpublish') => {
     if (!agent) return;
-    setActing(action);
+    setActing(action === 'unpublish' ? 'delete' : action);
     try {
+      if (action === 'unpublish') {
+        await namedAgentsApi.unpublish(agent.id);
+        toast.message(tTeam('unpublishedToast'));
+        router.push('/agents');
+        return;
+      }
       if (action === 'delete') {
         await namedAgentsApi.remove(agent.id);
         toast.message(`Deleted ${agent.name}. Its conversation is archived in your history.`);
@@ -224,6 +275,7 @@ export function AgentDetail({ agentId }: { agentId: string }) {
         <AgentForm
           meta={meta}
           initial={agent}
+          teamManager={!ownsAgent(agent)}
           onCancel={() => setEditing(false)}
           onSaved={(saved) => { setAgent(saved); setEditing(false); toast.success(`Saved ${saved.name}`); }}
         />
@@ -232,7 +284,24 @@ export function AgentDetail({ agentId }: { agentId: string }) {
   }
 
   const active = agent.status === 'active';
-  const copy = confirm ? CONFIRM_COPY[confirm] : null;
+  const owner = ownsAgent(agent);
+  // SUP-6: never render a tab the viewer's role does not open (not even for the first frame).
+  const shown = tabs.some((x) => x.id === tab) ? tab : (tabs[0]?.id ?? 'settings');
+  const team = agent.team;
+  const copy = confirm === 'unpublish'
+    ? { title: () => tTeam('unpublishTitle', { name: agent.name }), body: () => tTeam('unpublishBody'), action: tTeam('unpublish'), danger: true }
+    : confirm ? CONFIRM_COPY[confirm] : null;
+  const openConversation = async () => {
+    setOpening(true);
+    try {
+      const { chatId } = await namedAgentsApi.openThread(agent.id);
+      router.push(chatHref(chatId));
+    } catch (err) {
+      toast.error(namedAgentErrorMessage(err, tTeam('openFailed')));
+    } finally {
+      setOpening(false);
+    }
+  };
 
   return (
     <div data-agent-detail={agent.id} data-agent-status={agent.status}>
@@ -243,7 +312,13 @@ export function AgentDetail({ agentId }: { agentId: string }) {
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="truncate text-[18px] font-semibold text-ink">{agent.name}</h2>
               <StatusPill status={agent.status} running={agent.running} note={agent.statusNote} />
+              {team && (team.published || !owner) && <TeamBadge team={team} />}
             </div>
+            {team && !owner && (
+              <p className="mt-0.5 text-[12px] text-ink-3" data-team-line>
+                {team.role ? tTeam('teamLine', { org: team.organization?.name ?? '', owner: team.ownerName ?? '' }) : tTeam('teamLineAdmin', { org: team.organization?.name ?? '', owner: team.ownerName ?? '' })}
+              </p>
+            )}
             {agent.description && <p className="mt-0.5 text-[13px] text-ink-2">{agent.description}</p>}
             <p className="mt-1 text-[11.5px] text-ink-3" data-status-note>
               {agent.statusNote}
@@ -252,10 +327,12 @@ export function AgentDetail({ agentId }: { agentId: string }) {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Agent controls">
-          <button type="button" onClick={() => setHandoffOpen(true)} disabled={!active} className={BTN_PRIMARY} title={active ? undefined : 'Resume the agent to hand off work'}>
-            <Send className="size-3.5" aria-hidden="true" /> Hand off a task
-          </button>
-          {active ? (
+          {agentCan(agent, 'handoff') && (
+            <button type="button" onClick={() => setHandoffOpen(true)} disabled={!active} className={BTN_PRIMARY} title={active ? undefined : 'Resume the agent to hand off work'}>
+              <Send className="size-3.5" aria-hidden="true" /> Hand off a task
+            </button>
+          )}
+          {agentCan(agent, 'lifecycle') && (active ? (
             <button type="button" onClick={() => setConfirm('pause')} disabled={!!acting} className={BTN_GHOST}>
               <Pause className="size-3.5" aria-hidden="true" /> Pause
             </button>
@@ -263,37 +340,60 @@ export function AgentDetail({ agentId }: { agentId: string }) {
             <button type="button" onClick={() => void run('resume')} disabled={!!acting} className={BTN_GHOST}>
               {acting === 'resume' ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <Play className="size-3.5" aria-hidden="true" />} Resume
             </button>
-          )}
-          {agent.status !== 'stopped' && (
+          ))}
+          {agentCan(agent, 'lifecycle') && agent.status !== 'stopped' && (
             <button type="button" onClick={() => setConfirm('stop')} disabled={!!acting} className={BTN_DANGER}>
               <CircleStop className="size-3.5" aria-hidden="true" /> Stop
             </button>
           )}
-          <button type="button" onClick={() => setEditing(true)} disabled={!!acting} className={BTN_GHOST}>
-            <Pencil className="size-3.5" aria-hidden="true" /> Edit
-          </button>
-          {agent.homeChatId && (
+          {agentCan(agent, 'edit') && (
+            <button type="button" onClick={() => setEditing(true)} disabled={!!acting} className={BTN_GHOST}>
+              <Pencil className="size-3.5" aria-hidden="true" /> Edit
+            </button>
+          )}
+          {owner && agent.homeChatId && (
             <Link href={chatHref(agent.homeChatId)} className={BTN_GHOST}>
               <MessageSquareText className="size-3.5" aria-hidden="true" /> Conversation
             </Link>
           )}
-          <button type="button" onClick={() => setConfirm('delete')} disabled={!!acting} className={BTN_DANGER} aria-label={`Delete ${agent.name}`}>
-            <Trash2 className="size-3.5" aria-hidden="true" />
-          </button>
+          {/* SUP-6: a teammate's conversation is their OWN thread with the agent (created on first use). */}
+          {!owner && agentCan(agent, 'handoff') && (agent.homeChatId ? (
+            <Link href={chatHref(agent.homeChatId)} className={BTN_GHOST} data-my-thread>
+              <MessageSquareText className="size-3.5" aria-hidden="true" /> {tTeam('myConversation')}
+            </Link>
+          ) : (
+            <button type="button" onClick={() => void openConversation()} disabled={opening} className={BTN_GHOST} data-open-my-thread>
+              {opening ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <MessageSquareText className="size-3.5" aria-hidden="true" />} {tTeam('myConversation')}
+            </button>
+          ))}
+          {!owner && team?.orgAdmin && agentCan(agent, 'unpublish') && (
+            <button type="button" onClick={() => setConfirm('unpublish')} disabled={!!acting} className={BTN_DANGER}>
+              {tTeam('unpublish')}
+            </button>
+          )}
+          {owner && (
+            <button type="button" onClick={() => setConfirm('delete')} disabled={!!acting} className={BTN_DANGER} aria-label={`Delete ${agent.name}`}>
+              <Trash2 className="size-3.5" aria-hidden="true" />
+            </button>
+          )}
         </div>
       </header>
 
       <div className="mt-5 border-b border-line">
-        <ScrollableTabBar ariaLabel={`${agent.name} sections`} value={tab} onChange={setTab} tabs={tabs} />
+        <ScrollableTabBar ariaLabel={`${agent.name} sections`} value={shown} onChange={setTab} tabs={tabs} />
       </div>
       <div className="pt-4">
-        {tab === 'activity' && <ActivityFeed key={feedKey} agentId={agent.id} emptyBody={`When ${agent.name} starts work — a task you hand it or a scheduled run — it shows up here.`} />}
-        {tab === 'schedules' && <AgentSchedules agent={agent} onChange={(schedules) => setAgent((a) => (a ? { ...a, schedules, scheduleCount: schedules.filter((s) => s.enabled).length } : a))} />}
-        {tab === 'memory' && <AgentMemory agent={agent} />}
-        {tab === 'channels' && <AgentChannels agent={agent} />}
-        {tab === 'meetings' && <AgentMeetings agent={agent} />}
-        {tab === 'proactive' && <AgentProactive agent={agent} />}
-        {tab === 'settings' && <SettingsSummary agent={agent} meta={meta} />}
+        {shown === 'activity' && <ActivityFeed key={feedKey} agentId={agent.id} emptyBody={`When ${agent.name} starts work — a task you hand it or a scheduled run — it shows up here.`} />}
+        {shown === 'schedules' && <AgentSchedules agent={agent} onChange={(schedules) => setAgent((a) => (a ? { ...a, schedules, scheduleCount: schedules.filter((s) => s.enabled).length } : a))} />}
+        {shown === 'memory' && <AgentMemory agent={agent} />}
+        {shown === 'channels' && <AgentChannels agent={agent} />}
+        {shown === 'meetings' && <AgentMeetings agent={agent} />}
+        {shown === 'proactive' && <AgentProactive agent={agent} />}
+        {shown === 'phone' && <AgentPhone agent={agent} />}
+        {shown === 'settings' && <SettingsSummary agent={agent} meta={meta} />}
+        {shown === 'team' && <AgentTeam agent={agent} onPublishedChange={() => void load()} />}
+        {shown === 'learnings' && <AgentLearnings agent={agent} />}
+        {shown === 'analytics' && <AgentAnalytics agent={agent} />}
       </div>
 
       <HandoffDialog

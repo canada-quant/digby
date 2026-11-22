@@ -177,6 +177,19 @@ jest.mock('./skills/user-skills.controller', () => {
   const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
   return { __esModule: true, listSkills: ok, createSkill: ok, importSkill: ok, getSkill: ok, updateSkill: ok, deleteSkill: ok };
 });
+// Skill registry + suggestions + registry admin (ENG-20): the real router, zod
+// schemas and rejectChild run; the USER handlers answer 200 (the services are
+// covered by skills/skill-registry.*.test.ts); the ADMIN handlers are the real
+// ones, whose admin check answers 403 before anything is read.
+jest.mock('./skills/skill-registry.controller', () => {
+  const actual = jest.requireActual('./skills/skill-registry.controller');
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return {
+    __esModule: true, ...actual,
+    listRegistry: ok, getRegistrySkill: ok, installSkill: ok, updateInstall: ok, uninstallSkill: ok,
+    listSkillSuggestions: ok, getSkillSuggestion: ok, updateSkillSuggestion: ok, acceptSkillSuggestion: ok, rejectSkillSuggestion: ok, deleteSkillSuggestion: ok,
+  };
+});
 // Approval rules (SUP-1): same shape — the real router, zod schemas and
 // rejectChild run; the handlers answer 200 (the service is covered by
 // action-rules/action-rules.routes.test.ts).
@@ -209,6 +222,17 @@ jest.mock('./named-agents/named-agents.controller', () => {
     updateMemory: ok, channels: ok, addChannel: ok, updateChannel: ok, removeChannel: ok,
     // SUP-5: proactive work + findings
     proactive: ok, updateProactive: ok, runProactive: ok, findings: ok, updateFinding: ok,
+    // SUP-8: the mobile widgets' counts-only summary
+    widgetSummary: ok,
+  };
+});
+// SUP-6 team agents: the same shape (their handlers live in named-agents/team/team.controller.ts).
+jest.mock('./named-agents/team/team.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return {
+    __esModule: true,
+    openThread: ok, team: ok, publish: ok, unpublish: ok, updateTeam: ok, addMember: ok, updateMember: ok, removeMember: ok,
+    learnings: ok, createLearning: ok, reviewLearning: ok, removeLearning: ok, analytics: ok,
   };
 });
 
@@ -220,9 +244,35 @@ jest.mock('./meetings/meetings.controller', () => {
   return { __esModule: true, meta: ok, admin: ok, list: ok, start: ok, upcoming: ok, getSettings: ok, putSettings: ok, get: ok, leave: ok };
 });
 
+// Telephony (SUP-7): the signed-in routes — the real router, zod schemas and
+// rejectChild run; the handlers answer 200 (the service, tenancy and the admin
+// checks are covered by telephony/telephony.routes.test.ts) — and the OPEN
+// provider webhooks, whose handlers verify the provider signature inside
+// (telephony/telephony-webhooks.test.ts drives those over HTTP).
+jest.mock('./telephony/telephony.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return {
+    __esModule: true,
+    me: ok, startVerify: ok, confirmVerify: ok, removePhone: ok, updateMyLine: ok, myActivity: ok, call: ok, agentPhone: ok, updateAgentPhone: ok,
+    adminOverview: ok, adminSettings: ok, adminAddNumber: ok, adminUpdateNumber: ok, adminRemoveNumber: ok, adminLogs: ok,
+  };
+});
+jest.mock('./telephony/telephony-webhooks', () => ({
+  __esModule: true,
+  telephonyWebhook: () => (_req: any, res: any) => res.status(200).json({ ok: true }),
+}));
+
 // Notes (CHAT-15): same shape — the real router, zod schemas and rejectChild
 // run; the handlers answer 200 (owner-only tenancy, member reads, revisions,
 // conflicts and attach are covered by notes/notes.routes.chat15.test.ts).
+// Work sync (AGT-8): same shape — the real router, zod schemas and rejectChild
+// run; the handlers answer 200 (own-source tenancy, admin-only, air-gap and the
+// purge paths are covered by work-sync/work-sync.routes.agt8.test.ts).
+jest.mock('./work-sync/work-sync.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return { __esModule: true, status: ok, enable: ok, update: ok, remove: ok, resync: ok, adminList: ok, adminTargets: ok, adminCreate: ok, adminUpdate: ok, adminRecrawl: ok, adminRemove: ok };
+});
+
 jest.mock('./notes/notes.controller', () => {
   const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
   return { __esModule: true, list: ok, create: ok, get: ok, update: ok, remove: ok, revisions: ok, revision: ok, restore: ok, undo: ok, chatNotes: ok, chatNote: ok, attach: ok, detach: ok };
@@ -247,6 +297,13 @@ jest.mock('./push/push.service', () => ({
   registerPushToken: jest.fn().mockResolvedValue(undefined),
   unregisterPushToken: jest.fn().mockResolvedValue(undefined),
   pushTransportsConfigured: jest.fn(() => ({ expo: true, apns: false, fcm: false })),
+}));
+// Mobile push preferences (SUP-8): same router, real routes + middleware, stubbed storage.
+jest.mock('./push/mobile-push', () => ({
+  __esModule: true,
+  ...jest.requireActual('./push/mobile-push'),
+  loadMobilePushPrefs: jest.fn().mockResolvedValue({}),
+  saveMobilePushPrefs: jest.fn().mockResolvedValue({}),
 }));
 // Browser Web Push (AGT-1): the /push/web/* routes share the push router —
 // real routes + middleware, stubbed service layer.
@@ -319,11 +376,15 @@ import workspaceTargetRoutes from './coding/workspace/workspace-targets.routes';
 import { webhookAuthedRoutes } from './webhook.routes';
 import promptTemplateRoutes from './prompts/prompt-templates.routes';
 import userSkillRoutes from './skills/user-skills.routes';
+import skillRegistryRoutes from './skills/skill-registry.routes';
 import actionRuleRoutes from './action-rules/action-rules.routes';
 import assistantRoutes from './assistants/assistants.routes';
 import namedAgentRoutes from './named-agents/named-agents.routes';
 import meetingRoutes from './meetings/meetings.routes';
 import noteRoutes from './notes/notes.routes';
+import telephonyRoutes from './telephony/telephony.routes';
+import telephonyWebhookRoutes from './telephony/telephony-webhooks.routes';
+import workSyncRoutes from './work-sync/work-sync.routes';
 import { sharedChatsRoutes, sharedChatsOpenRoutes } from './shared-chats/shared-chats.routes';
 import { pushRoutes } from './push/push.routes';
 import { reportsRoutes } from './reports/reports.routes';
@@ -343,6 +404,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel', generatedFilesPublicRoutes); // query-token download twin — pre-guard
   app.use('/api/crossmodel', crossmodelOpenRoutes);
   app.use('/api/crossmodel', sharedChatsOpenRoutes); // CHAT-14 live room (SSE, ?token=) — open posture, handler self-checks (mirrors app.ts)
+  app.use('/api/crossmodel', telephonyWebhookRoutes); // SUP-7 telephony provider webhooks — open posture, signature-verified in the handler (mirrors app.ts)
   app.use('/api/crossmodel/platform', platformRoutes); // P3 — self-authenticates (user JWT or scoped dgt_ token)
   app.use('/api/crossmodel', authenticate); // ── the single guard ──
   // CHAT-11 assistants — post-guard and BEFORE every blanket-rejectChild router (app.ts mounts it right after
@@ -357,10 +419,13 @@ function buildApp(): Express {
   app.use('/api/crossmodel', generatedFilesRoutes); // list/delete + Bearer download — post-guard
   app.use('/api/crossmodel', promptTemplateRoutes); // CHAT-9 saved prompts — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', userSkillRoutes); // ENG-6 user skills — post-guard, per-route rejectChild (mirrors app.ts)
+  app.use('/api/crossmodel', skillRegistryRoutes); // ENG-20 skill registry / suggestions / registry admin — post-guard, per-route rejectChild, admin-gated per handler (mirrors app.ts)
   app.use('/api/crossmodel', actionRuleRoutes); // SUP-1 approval rules — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', namedAgentRoutes); // SUP-2 named agents — post-guard, owner-only, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', meetingRoutes); // SUP-4 meetings — post-guard, owner-only, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', noteRoutes); // CHAT-15 notes — post-guard, owner-only (members read a shared chat's attached notes), per-route rejectChild (mirrors app.ts)
+  app.use('/api/crossmodel', telephonyRoutes); // SUP-7 telephony — post-guard, owner / admin-gated, per-route rejectChild (mirrors app.ts)
+  app.use('/api/crossmodel', workSyncRoutes); // AGT-8 work sync — post-guard, own sources / admin-only org sources, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', sharedChatsRoutes); // CHAT-14 shared conversations — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', canvasRoutes);
   app.use('/api/crossmodel', codingRoutes);
@@ -633,7 +698,23 @@ describe('app-level authenticate guard — authed posture preserved', () => {
     ['PUT', `/api/crossmodel/named-agents/${AGENT_ID}/proactive`, { enabled: true, sources: { mail: true } }],
     ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/proactive/run`],
     ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/findings?status=open&limit=20`],
+    // SUP-8
+    ['GET', '/api/crossmodel/named-agents/widget-summary'],
     ['PATCH', `/api/crossmodel/named-agents/${AGENT_ID}/findings/${AGENT_MEMORY_ID}`, { status: 'done' }],
+    // SUP-6 — team agents (publish, roles, per-app identity, learnings, analytics): the same posture (Digby Kids cannot publish or join).
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/thread`],
+    ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/team`],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/publish`, { organizationId: AGENT_SCHEDULE_ID }],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/unpublish`],
+    ['PATCH', `/api/crossmodel/named-agents/${AGENT_ID}/team`, { defaultRole: 'collaborator', identities: { connector_google: 'user' } }],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/team/members`, { identifier: 'ana@example.com', role: 'collaborator' }],
+    ['PATCH', `/api/crossmodel/named-agents/${AGENT_ID}/team/members/${AGENT_MEMORY_ID}`, { role: 'manager', acknowledgeManager: true }],
+    ['DELETE', `/api/crossmodel/named-agents/${AGENT_ID}/team/members/${AGENT_MEMORY_ID}`],
+    ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/learnings?status=proposed&limit=20`],
+    ['POST', `/api/crossmodel/named-agents/${AGENT_ID}/learnings`, { key: 'tone', value: 'brief' }],
+    ['PATCH', `/api/crossmodel/named-agents/${AGENT_ID}/learnings/${AGENT_MEMORY_ID}`, { action: 'approve' }],
+    ['DELETE', `/api/crossmodel/named-agents/${AGENT_ID}/learnings/${AGENT_MEMORY_ID}`],
+    ['GET', `/api/crossmodel/named-agents/${AGENT_ID}/analytics?days=30`],
   ];
 
   it('named agents (SUP-2): 401 without a token on every route (guests have none)', async () => {
@@ -750,6 +831,42 @@ describe('app-level authenticate guard — authed posture preserved', () => {
     ['POST', `/api/crossmodel/chats/${NOTE_CHAT_ID}/notes`, { noteId: NOTE_ID }],
     ['DELETE', `/api/crossmodel/chats/${NOTE_CHAT_ID}/notes/${NOTE_ID}`],
   ];
+
+  // Work sync (AGT-8): behind the single guard, adult-only on EVERY route.
+  const WS_ID = '123e4567-e89b-12d3-a456-42661417400d';
+  const WORK_SYNC_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/work-sync/status'],
+    ['POST', '/api/crossmodel/work-sync/personal', { provider: 'microsoft' }],
+    ['PATCH', `/api/crossmodel/work-sync/personal/${WS_ID}`, { paused: true }],
+    ['POST', `/api/crossmodel/work-sync/personal/${WS_ID}/resync`],
+    ['DELETE', `/api/crossmodel/work-sync/personal/${WS_ID}`],
+    ['GET', '/api/crossmodel/work-sync/admin/sources'],
+    ['GET', '/api/crossmodel/work-sync/admin/targets?provider=microsoft&q=finance'],
+    ['POST', '/api/crossmodel/work-sync/admin/sources', { provider: 'google', target: { sharedDriveId: '0AbCdEf' } }],
+    ['PATCH', `/api/crossmodel/work-sync/admin/sources/${WS_ID}`, { permissionMode: 'direct_only' }],
+    ['POST', `/api/crossmodel/work-sync/admin/sources/${WS_ID}/recrawl`],
+    ['DELETE', `/api/crossmodel/work-sync/admin/sources/${WS_ID}`],
+  ];
+
+  it('work sync (AGT-8): 401 without a token on every route', async () => {
+    for (const [method, path, body] of WORK_SYNC_ROUTES) {
+      expect((await promptFetch(method, path, body)).status).toBe(401);
+    }
+  });
+
+  it('work sync (AGT-8): a child token is 403d on every route', async () => {
+    for (const [method, path, body] of WORK_SYNC_ROUTES) {
+      const res = await promptFetch(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('work sync (AGT-8): an adult token reaches every handler', async () => {
+    for (const [method, path, body] of WORK_SYNC_ROUTES) {
+      expect([method, path, (await promptFetch(method, path, body, 'good-token')).status]).toEqual([method, path, 200]);
+    }
+  });
 
   it('notes (CHAT-15): 401 without a token on every route (guests have none)', async () => {
     for (const [method, path, body] of NOTE_ROUTES) {
@@ -1050,6 +1167,78 @@ describe('inbound channels — posture (AGT-2)', () => {
   });
 });
 
+describe('telephony — posture (SUP-7)', () => {
+  // Provider webhooks: unauthenticated by SESSION (Twilio and Telnyx carry no
+  // JWT) — each handler verifies the provider SIGNATURE over the raw body.
+  const WEBHOOKS: Array<[string, string]> = [
+    ['POST', '/api/crossmodel/telephony/webhooks/twilio/sms'],
+    ['POST', '/api/crossmodel/telephony/webhooks/twilio/voice'],
+    ['POST', '/api/crossmodel/telephony/webhooks/twilio/status'],
+    ['POST', '/api/crossmodel/telephony/webhooks/twilio/recording'],
+    ['POST', '/api/crossmodel/telephony/webhooks/twilio/sms-status'],
+    ['POST', '/api/crossmodel/telephony/webhooks/telnyx'],
+  ];
+  it('lets an anonymous provider reach every webhook handler (signature-verified inside — never a guard 401)', async () => {
+    for (const [method, path] of WEBHOOKS) {
+      const res = await fetch(`${base}${path}`, { method, headers: { 'content-type': 'application/json' }, body: '{}' });
+      expect([path, res.status]).toEqual([path, 200]);
+    }
+    expect(mockedVerify).not.toHaveBeenCalled();
+  });
+
+  const TEL_AGENT = '123e4567-e89b-12d3-a456-426614174010';
+  const TEL_ID = '123e4567-e89b-12d3-a456-426614174011';
+  const USER_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/telephony/me'],
+    ['POST', '/api/crossmodel/telephony/me/phone/verify', { phone: '+15145550123' }],
+    ['POST', '/api/crossmodel/telephony/me/phone/confirm', { code: '123456' }],
+    ['DELETE', '/api/crossmodel/telephony/me/phone'],
+    ['PUT', '/api/crossmodel/telephony/me/line', { greeting: 'Hello' }],
+    ['GET', '/api/crossmodel/telephony/me/activity'],
+    ['GET', `/api/crossmodel/telephony/calls/${TEL_ID}`],
+    ['GET', `/api/crossmodel/named-agents/${TEL_AGENT}/phone`],
+    ['PUT', `/api/crossmodel/named-agents/${TEL_AGENT}/phone`, { voicemailEnabled: false }],
+    ['GET', '/api/crossmodel/telephony/admin'],
+    ['PUT', '/api/crossmodel/telephony/admin/settings', { userMonthlySms: 100 }],
+    ['POST', '/api/crossmodel/telephony/admin/numbers', { e164: '+15145550100' }],
+    ['PATCH', `/api/crossmodel/telephony/admin/numbers/${TEL_ID}`, { label: 'Front desk' }],
+    ['DELETE', `/api/crossmodel/telephony/admin/numbers/${TEL_ID}`],
+    ['GET', '/api/crossmodel/telephony/admin/log?kind=calls'],
+  ];
+  const tfetch = (method: string, path: string, body?: unknown, token?: string) => fetch(`${base}${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  it('401s every signed-in route without a token', async () => {
+    for (const [method, path, body] of USER_ROUTES) expect([path, (await tfetch(method, path, body)).status]).toEqual([path, 401]);
+  });
+  it('403s a child token on every signed-in route (Digby Kids never gets a phone)', async () => {
+    for (const [method, path, body] of USER_ROUTES) {
+      const res = await tfetch(method, path, body, 'child-token');
+      expect([path, res.status]).toEqual([path, 403]);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+  it('an adult token reaches every signed-in handler', async () => {
+    for (const [method, path, body] of USER_ROUTES) expect([path, (await tfetch(method, path, body, 'good-token')).status]).toEqual([path, 200]);
+  });
+  it('app.ts reads the webhooks RAW before express.json, rate-limits them per IP, mounts them open and the rest behind the guard', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const appSource: string = fs.readFileSync(path.resolve(__dirname, '../../app.ts'), 'utf8');
+    const raw = appSource.indexOf("mountApi(app, '/telephony/webhooks', telephonyRawBody);");
+    expect(raw).toBeGreaterThan(-1);
+    expect(raw).toBeLessThan(appSource.indexOf("app.use(express.json({ limit: '75mb' }));"));
+    expect(appSource).toContain("store: new RedisRateLimitStore('rl:telephony:')");
+    expect(appSource).toContain("mountApi(app, '', telephonyWebhookRateLimit);");
+    const guard = appSource.indexOf("mountApi(app, '', authenticate);");
+    expect(appSource.indexOf("mountApi(app, '', telephonyWebhookRoutes);")).toBeGreaterThan(-1);
+    expect(appSource.indexOf("mountApi(app, '', telephonyWebhookRoutes);")).toBeLessThan(guard);
+    expect(appSource.indexOf("mountApi(app, '', telephonyRoutes);")).toBeGreaterThan(guard);
+  });
+});
+
 describe('mobile Bearer-on-SSE (M0 — roadmap §3.2 item 1)', () => {
   // The mobile client streams with expo/fetch, which CAN set request headers
   // (unlike EventSource) — so every SSE/adjacent open route must accept
@@ -1155,6 +1344,42 @@ describe('mobile push registration — posture (M1, roadmap §3.2 item 2)', () =
     });
     // Reached the handler (mocked DB layer) — NOT a guard 401.
     expect(res.status).toBe(200);
+  });
+});
+
+describe('mobile push preferences — posture (SUP-8)', () => {
+  // GET/PUT /push/mobile/prefs live on the same authed push router: behind the
+  // single guard, rejectChild; the caller's own row only (push/mobile-push.test.ts).
+  it.each([['GET'], ['PUT']])('401s a no-token %s /push/mobile/prefs', async (method) => {
+    const res = await fetch(`${base}/api/crossmodel/push/mobile/prefs`, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      ...(method === 'GET' ? {} : { body: '{}' }),
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it('403s a child token (rejectChild — Digby Kids never push)', async () => {
+    const res = await fetch(`${base}/api/crossmodel/push/mobile/prefs`, { headers: { authorization: 'Bearer child-token' } });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+  });
+
+  it('routes an authenticated GET / PUT through to the handler; PUT validates the body', async () => {
+    expect((await fetch(`${base}/api/crossmodel/push/mobile/prefs`, { headers: { ...bearer } })).status).toBe(200);
+    const put = (body: unknown) => fetch(`${base}/api/crossmodel/push/mobile/prefs`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', ...bearer },
+      body: JSON.stringify(body),
+    });
+    const { saveMobilePushPrefs } = jest.requireMock('./push/mobile-push');
+    saveMobilePushPrefs.mockClear();
+    expect((await put({ showPreviews: true, quietHours: { startHour: 22, endHour: 7 }, categories: { findings: false } })).status).toBe(200);
+    expect(saveMobilePushPrefs).toHaveBeenCalledTimes(1);
+    // The zod schema refuses an out-of-range hour and an unknown category before the handler runs.
+    expect((await put({ quietHours: { startHour: 25, endHour: 7 } })).status).not.toBe(200);
+    expect((await put({ categories: { approve_from_lock_screen: true } })).status).not.toBe(200);
+    expect(saveMobilePushPrefs).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1293,6 +1518,7 @@ describe('app.ts ordering contract — static tripwire', () => {
       "mountApi(app, '', visitorAdminRoutes)",
       "mountApi(app, '', promptTemplateRoutes)",
       "mountApi(app, '', userSkillRoutes)",
+      "mountApi(app, '', skillRegistryRoutes)",
       "mountApi(app, '', namedAgentRoutes)",
     ]) {
       expect(mountIndex(authed)).toBeGreaterThan(guard);
@@ -1407,6 +1633,61 @@ describe('workspace targets (ENG-11 / SEC-9) — posture', () => {
       expect(res.status).toBe(403);
       expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
     }
+  });
+
+  it('an authed NON-admin reaches the admin handlers, which 403 — never a router hole', async () => {
+    for (const [method, path, body] of ADMIN_ROUTES) {
+      const res = await send(method, path, body, 'good-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: 'Forbidden: admin access required' });
+    }
+  });
+});
+
+describe('skill registry, suggestions and registry admin (ENG-20) — posture', () => {
+  const ID = '123e4567-e89b-12d3-a456-426614174009';
+  const USER_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/skill-registry'],
+    ['GET', `/api/crossmodel/skill-registry/${ID}`],
+    ['POST', `/api/crossmodel/skill-registry/${ID}/install`, {}],
+    ['PATCH', `/api/crossmodel/skill-registry/${ID}/install`, {}],
+    ['DELETE', `/api/crossmodel/skill-registry/${ID}/install`],
+    ['GET', '/api/crossmodel/skill-suggestions'],
+    ['GET', `/api/crossmodel/skill-suggestions/${ID}`],
+    ['PATCH', `/api/crossmodel/skill-suggestions/${ID}`, { description: 'Better.' }],
+    ['POST', `/api/crossmodel/skill-suggestions/${ID}/accept`, {}],
+    ['POST', `/api/crossmodel/skill-suggestions/${ID}/reject`],
+    ['DELETE', `/api/crossmodel/skill-suggestions/${ID}`],
+  ];
+  const ADMIN_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/admin/skill-registry'],
+    ['POST', '/api/crossmodel/admin/skill-registry/scan', { name: 'a', description: 'd', body: 'b' }],
+    ['POST', '/api/crossmodel/admin/skill-registry/publish', { name: 'a', description: 'd', body: 'b' }],
+    ['POST', '/api/crossmodel/admin/skill-registry/import', { bundle: '{}' }],
+    ['GET', '/api/crossmodel/admin/skill-registry/export'],
+    ['GET', `/api/crossmodel/admin/skill-registry/versions/${ID}`],
+    ['POST', `/api/crossmodel/admin/skill-registry/versions/${ID}/revoke`, { reason: 'Outdated' }],
+  ];
+  const send = (method: string, path: string, body: unknown, token?: string) => fetch(`${base}${path}`, {
+    method,
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  it('401s every route without a token (behind the single guard)', async () => {
+    for (const [method, path, body] of [...USER_ROUTES, ...ADMIN_ROUTES]) expect([path, (await send(method, path, body)).status]).toEqual([path, 401]);
+  });
+
+  it('403s a child token on every route (rejectChild)', async () => {
+    for (const [method, path, body] of [...USER_ROUTES, ...ADMIN_ROUTES]) {
+      const res = await send(method, path, body, 'child-token');
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    }
+  });
+
+  it('an adult reaches every user handler', async () => {
+    for (const [method, path, body] of USER_ROUTES) expect([path, (await send(method, path, body, 'good-token')).status]).toEqual([path, 200]);
   });
 
   it('an authed NON-admin reaches the admin handlers, which 403 — never a router hole', async () => {

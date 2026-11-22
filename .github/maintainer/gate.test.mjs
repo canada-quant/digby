@@ -16,11 +16,17 @@ import {
   jobExitCode,
   checkVerdictFor,
   classifyFiles,
+  classifyMergeFailure,
   digestOf,
   evaluate,
   globToRegExp,
   matchesAnyPath,
   mayMutate,
+  mergeArmAnnotation,
+  mergeTokenPlan,
+  nativeAutoMergeAnnotation,
+  nativeRefusalBlocksMerge,
+  nativeRefusalUnconfirmed,
   parseAttestations,
   sha256,
   summarise,
@@ -577,7 +583,9 @@ test('nextAction: a red required check sends the item to repair, not merge', () 
 // instruction — GitHub merges when the required checks go green without re-consulting
 // the gate. The gate used to merely decline to re-arm on a BLOCK, so an auto-merge armed
 // by an earlier PASS survived a later blocked commit and would have merged it on the four
-// ci.yml checks alone (the attestation is not a required context). Every non-pass verdict
+// ci.yml checks alone (at the time — 2026-11-11 — the attestation was not a required
+// context; it has been required on `main` since 2026-11-20, which is now the primary
+// barrier and makes this ACTIVE disarm defence-in-depth). Every non-pass verdict
 // must map to an ACTIVE 'disable'. This test fails if anyone reintroduces "do nothing".
 test('REGRESSION: every non-pass verdict ACTIVELY disarms native auto-merge', () => {
   assert.equal(autoMergeAction({ eligible_for_auto_merge: true }), 'enable');
@@ -709,4 +717,575 @@ test('REGRESSION: main()\'s publish path uses jobExitCode, never decision alone'
   assert.match(jsonExit, /decision === 'pass' \? 0 : 1/, 'the --json branch (no writes) keeps the verdict exit code');
   assert.match(publishExit, /jobExitCode\(/, 'the publish path must exit via jobExitCode()');
   assert.ok(!/decision === 'pass' \? 0 : 1/.test(publishExit), 'the publish path must not exit on the verdict alone');
+});
+
+// REGRESSION (ticket 8eb3b4c7, review finding M2): the helpers were pinned in
+// isolation but main()'s WIRING of them was not — a refactor that dropped the
+// annotateCheck call or the merge: argument into jobExitCode failed nothing. This
+// reads main()'s own source, like the pin above.
+test('REGRESSION (8eb3b4c7): main() annotates the merge-arm outcome and threads it into the exit code', () => {
+  const src = readFileSync(new URL('../../scripts/maintainer/gate-run.mjs', import.meta.url), 'utf8');
+  const mainStart = src.indexOf('async function main()');
+  assert.ok(mainStart !== -1, 'main() not found');
+  const entryAt = src.indexOf('if (import.meta.url', mainStart);
+  assert.ok(entryAt !== -1, 'module-entry wrapper not found');
+  const body = src.slice(mainStart, entryAt);
+  // Strip comments so prose cannot satisfy the pin.
+  const stripped = body.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+  // The merge outcome must cover BOTH modes: --merge evidence and the
+  // --enable-auto-merge fallback.
+  assert.match(
+    stripped,
+    /mergeOutcome = evidence\.merge \|\| \(evidence\.auto_merge && evidence\.auto_merge\.fallback_merge\)/,
+    'the merge outcome must be derived from both modes evidence',
+  );
+  assert.match(
+    stripped,
+    /mergeArmAnnotation\(mergeOutcome\)/,
+    'the annotation text must come from mergeArmAnnotation',
+  );
+  assert.match(
+    stripped,
+    /nativeAutoMergeAnnotation\(evidence\.auto_merge\)/,
+    'the native-refusal annotation must be wired from the auto-merge evidence (ticket 0bae72e6)',
+  );
+  // Review finding 4: pinning the CALL was too weak — dropping nativeAnnotation
+  // from the composed join passed the pin. Pin the composition itself.
+  assert.match(
+    stripped,
+    /const annotation = \[mergeAnnotation, nativeAnnotation\]\.filter\(Boolean\)\.join\('\\n\\n'\)/,
+    'the composed annotation must INCLUDE the native-refusal annotation, not merely call it',
+  );
+  // Review finding 1: the BLOCK is the required-check republish, wired to the
+  // one predicate the exit code uses.
+  assert.match(
+    stripped,
+    /nativeRefusalBlocksMerge\(evidence\.auto_merge, mergeOutcome\)/,
+    'the required-check failure republish must be wired to the blocking predicate',
+  );
+  assert.match(
+    stripped,
+    /failVerdictCheck\(\s*checkId,/,
+    'the republish must call failVerdictCheck with the published check-run id',
+  );
+  assert.match(
+    stripped,
+    /if \(annotation\) \{\s*\n\s*evidence\.merge_arm_annotation = await annotateCheck\(/,
+    'a non-null annotation must be published onto the verdict check run',
+  );
+  assert.match(
+    stripped,
+    /jobExitCode\(\{[^}]*merge: evidence\.merge/,
+    'the publish-path exit must thread the --merge outcome into jobExitCode',
+  );
+});
+
+// ---------------------------------------------------------------------------
+// The workflow-file merge class (ticket 8eb3b4c7).
+//
+// Observed live (gate run 44868773028, PR #145, 2026-11-21T05:00:40Z): a PASS on a
+// PR whose diff touches .github/workflows/** — the native arm never took (zero
+// auto_merge events) and the sha-pinned PUT answered 403 "refusing to allow a GitHub
+// App to create or update workflow `.github/workflows/ci.yml` without workflows
+// permission", which THREW (exit 2) and left a green gate check next to a failed
+// run nobody could tell apart from a real failure. These pin the fix: an arm-only
+// OPTIONAL merge token for exactly that class, a classified + annotated degradation,
+// and exit codes that keep every other shape exactly as it was.
+// FAIL-FIRST: reverting mergeTokenPlan/classifyMergeFailure/mergeArmAnnotation and
+// the jobExitCode pass-side block fails every test in this section.
+// ---------------------------------------------------------------------------
+
+test('8eb3b4c7 classifyFiles: workflow files are flagged as the merge-token class from policy.merge_token_paths', () => {
+  const withPaths = classifyFiles(
+    [{ filename: '.github/workflows/ci.yml' }, { filename: 'docs/a.md' }],
+    { ...POLICY, merge_token_paths: ['.github/workflows/**'] },
+  );
+  assert.deepEqual(withPaths.mergeTokenFiles, ['.github/workflows/ci.yml']);
+  // An older policy without the key (or any policy change removing it) must not
+  // crash or silently classify everything — it is the ordinary class.
+  const withoutPaths = classifyFiles([{ filename: '.github/workflows/ci.yml' }], POLICY);
+  assert.deepEqual(withoutPaths.mergeTokenFiles, []);
+});
+
+test('8eb3b4c7 mergeTokenPlan: an ORDINARY PR keeps the restricted run token for arm and PUT — even when a merge token is configured', () => {
+  const result = { evidence: { head_sha: 'a'.repeat(40), merge_token_paths_touched: [] } };
+  assert.deepEqual(mergeTokenPlan(result, { hasMergeToken: true }), {
+    klass: 'ordinary',
+    arm: 'github_token',
+    put: 'github_token',
+    files: [],
+  });
+  assert.deepEqual(mergeTokenPlan(result, { hasMergeToken: false }), {
+    klass: 'ordinary',
+    arm: 'github_token',
+    put: 'github_token',
+    files: [],
+  });
+});
+
+test('8eb3b4c7 mergeTokenPlan: a workflow-file PR SKIPS the native arm; the PUT uses the merge token only when the secret is configured', () => {
+  const result = { evidence: { head_sha: 'a'.repeat(40), merge_token_paths_touched: ['.github/workflows/ci.yml'] } };
+  assert.deepEqual(mergeTokenPlan(result, { hasMergeToken: true }), {
+    klass: 'workflow_files',
+    arm: 'skip',
+    put: 'merge_token',
+    files: ['.github/workflows/ci.yml'],
+  });
+  assert.deepEqual(mergeTokenPlan(result, { hasMergeToken: false }), {
+    klass: 'workflow_files',
+    arm: 'skip',
+    put: 'github_token',
+    files: ['.github/workflows/ci.yml'],
+  });
+});
+
+test('8eb3b4c7 mergeTokenPlan: a result computed before this change (no merge_token_paths_touched) is the ordinary class — never a crash', () => {
+  assert.equal(mergeTokenPlan({ evidence: { head_sha: 'a'.repeat(40) } }, { hasMergeToken: true }).klass, 'ordinary');
+  assert.equal(mergeTokenPlan(null, {}).klass, 'ordinary');
+});
+
+test('8eb3b4c7 classifyMergeFailure: REPLAY of the verbatim observed 403 (gate run 44868773028 / PR #145) classifies; every other shape does not', () => {
+  const observed =
+    'refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission';
+  assert.equal(
+    classifyMergeFailure(403, observed, { workflowFiles: ['.github/workflows/ci.yml'], hasMergeToken: false }),
+    'workflow_files_no_merge_token',
+  );
+  assert.equal(
+    classifyMergeFailure(403, observed, { workflowFiles: ['.github/workflows/ci.yml'], hasMergeToken: true }),
+    'workflow_files_merge_token_refused',
+  );
+  // The PAT-shaped refusal ("without `workflow` scope") classifies too.
+  assert.equal(
+    classifyMergeFailure(403, 'refusing to allow a Personal Access Token to create or update workflow `x.yml` without `workflow` scope', {
+      workflowFiles: ['.github/workflows/x.yml'],
+      hasMergeToken: true,
+    }),
+    'workflow_files_merge_token_refused',
+  );
+  // NOT this class: no workflow files, another status, or an unrelated 403.
+  assert.equal(classifyMergeFailure(403, observed, { workflowFiles: [], hasMergeToken: false }), null);
+  assert.equal(classifyMergeFailure(409, observed, { workflowFiles: ['.github/workflows/ci.yml'], hasMergeToken: false }), null);
+  assert.equal(
+    classifyMergeFailure(403, 'Resource not accessible by integration', {
+      workflowFiles: ['.github/workflows/ci.yml'],
+      hasMergeToken: false,
+    }),
+    null,
+  );
+});
+
+test('8eb3b4c7 mergeArmAnnotation: machine-greppable markers, and ONLY the merge-arm states annotate', () => {
+  assert.equal(mergeArmAnnotation(null), null);
+  assert.equal(mergeArmAnnotation({ merged: true, classification: null }), null);
+  assert.equal(mergeArmAnnotation({ merged: false, reason: 'gate_blocked' }), null);
+  assert.equal(mergeArmAnnotation({ merged: false, skipped: 'legacy_pr' }), null);
+  assert.equal(
+    mergeArmAnnotation({ merged: false, status: 409, message: 'head moved', merge_token_used: false }),
+    null,
+    'an ordinary-class merged:false keeps the pre-8eb3b4c7 quiet shape',
+  );
+  const noToken = mergeArmAnnotation({
+    merged: false,
+    status: 403,
+    classification: 'workflow_files_no_merge_token',
+    merge_token_used: false,
+  });
+  assert.match(noToken, /merge-arm: workflow_files_no_merge_token/);
+  assert.match(noToken, /owner merge/i);
+  const refused = mergeArmAnnotation({
+    merged: false,
+    status: 403,
+    message: 'without `workflow` scope',
+    classification: 'workflow_files_merge_token_refused',
+    merge_token_used: true,
+  });
+  assert.match(refused, /merge-arm: workflow_files_merge_token_refused/);
+  assert.match(refused, /workflow` scope/);
+  const generic = mergeArmAnnotation({ merged: false, status: 405, message: 'Pull Request is not mergeable', merge_token_used: true });
+  assert.match(generic, /merge-arm: workflow_files_merge_failed/);
+});
+
+test('8eb3b4c7 jobExitCode: the DOCUMENTED degradation (workflow-file PR, no merge token) exits 0 — verdict delivered, annotated on the check run', () => {
+  const checkRunId = { published: true, id: 1 };
+  const degraded = {
+    merged: false,
+    status: 403,
+    classification: 'workflow_files_no_merge_token',
+    merge_token_used: false,
+    workflow_class: true,
+  };
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      autoMerge: { enabled: false, skipped_arm: 'workflow_files_class', fallback_merge: degraded },
+    }),
+    0,
+  );
+  assert.equal(jobExitCode({ decision: 'pass', checkRunId, merge: degraded }), 0);
+});
+
+test('8eb3b4c7 jobExitCode: a CONFIGURED merge token that fails to land the PR stays LOUD (exit 1)', () => {
+  const checkRunId = { published: true, id: 1 };
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      autoMerge: {
+        enabled: false,
+        fallback_merge: { merged: false, status: 403, classification: 'workflow_files_merge_token_refused', merge_token_used: true },
+      },
+    }),
+    1,
+  );
+  assert.equal(
+    jobExitCode({ decision: 'pass', checkRunId, merge: { merged: false, status: 405, message: 'not mergeable', merge_token_used: true } }),
+    1,
+  );
+});
+
+test('8eb3b4c7 jobExitCode: an ordinary PR whose PUT did not merge keeps the pre-fix exit 0', () => {
+  const checkRunId = { published: true, id: 1 };
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      autoMerge: {
+        enabled: false,
+        reason: 'clean status',
+        fallback_merge: { merged: false, status: 409, message: 'head moved', merge_token_used: false, classification: null },
+      },
+    }),
+    0,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// The 8eb3b4c7 follow-up pins (MN-1, MN-3/MN-4) — the policy pin and the
+// workflow-class non-403 refusal.
+// ---------------------------------------------------------------------------
+
+// MN-1 (mutation M6 survivor): nothing pinned policy.json ITSELF — an edit to
+// the merge_token_paths globs in the real policy would silently re-scope which
+// pull requests the gate treats as the workflow-file class (and which it will
+// merge with the arm-only token). This reads the REAL policy file, not a fixture.
+test('MN-1 (8eb3b4c7 follow-up): policy.json pins merge_token_paths to exactly the workflow-file class', () => {
+  const policy = JSON.parse(readFileSync(new URL('./policy.json', import.meta.url), 'utf8'));
+  assert.deepEqual(policy.merge_token_paths, ['.github/workflows/**']);
+  // The class must stay inside BOTH the security-sensitive and the never-waivable
+  // globs: a merge-token path outside them would demand an escalated merge token
+  // for paths the gate reviews LESS.
+  assert.ok(
+    (policy.security_sensitive_paths || []).includes('.github/workflows/**'),
+    'merge_token_paths must remain a subset of security_sensitive_paths',
+  );
+  assert.ok(
+    (policy.never_waivable_paths || []).includes('.github/workflows/**'),
+    'merge_token_paths must remain a subset of never_waivable_paths',
+  );
+});
+
+// MN-3/MN-4 (PROMOTED from follow-ups): a NON-403 refusal (405/409/422 — merge
+// conflict, head moved, validation) on the workflow-file class with the run
+// token must STILL annotate the published verdict check run. Before this branch
+// the check run stayed green and silent while only the job log explained the
+// un-merged PR — the indistinguishable shape the ticket exists to remove.
+// FAIL-FIRST: removing the `outcome.workflow_class` branch of mergeArmAnnotation
+// (and the matching jobExitCode line) fails both tests below.
+test('MN-3 (8eb3b4c7 follow-up): a NON-403 refusal on the workflow-file class still annotates; the ordinary class stays quiet', () => {
+  for (const [status, message] of [
+    [405, 'Pull Request is not mergeable'],
+    [409, 'head sha does not match'],
+    [422, 'Validation Failed'],
+  ]) {
+    const text = mergeArmAnnotation({
+      merged: false,
+      status,
+      message,
+      classification: null,
+      workflow_class: true,
+      merge_token_used: false,
+    });
+    assert.ok(text, `status ${status} must annotate on the workflow-file class`);
+    assert.match(text, /merge-arm: workflow_files_merge_refused/);
+    assert.match(text, /owner merge/i);
+  }
+  // The ordinary class keeps the pre-8eb3b4c7 quiet shape (no annotation).
+  assert.equal(
+    mergeArmAnnotation({ merged: false, status: 409, message: 'head moved', merge_token_used: false, classification: null }),
+    null,
+  );
+  // The 403 classifications still win over the generic branch.
+  assert.match(
+    mergeArmAnnotation({
+      merged: false,
+      status: 403,
+      classification: 'workflow_files_no_merge_token',
+      workflow_class: true,
+      merge_token_used: false,
+    }),
+    /merge-arm: workflow_files_no_merge_token/,
+  );
+});
+
+test('MN-4 (8eb3b4c7 follow-up): jobExitCode keeps the annotated non-403 workflow-class refusal green (exit 0)', () => {
+  const checkRunId = { published: true, id: 1 };
+  const refused = {
+    merged: false,
+    status: 409,
+    message: 'head sha does not match',
+    classification: null,
+    workflow_class: true,
+    merge_token_used: false,
+  };
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      autoMerge: { enabled: false, skipped_arm: 'workflow_files_class', fallback_merge: refused },
+    }),
+    0,
+  );
+  assert.equal(jobExitCode({ decision: 'pass', checkRunId, merge: refused }), 0);
+  // An ordinary-class refusal is unchanged: 0 through the default path.
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      merge: { merged: false, status: 409, message: 'head moved', merge_token_used: false, classification: null },
+    }),
+    0,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// The native/bot auto-merge refusal on the workflow-file class (ticket
+// 0bae72e6) — pure-logic pins. The behavioural replay lives in gate-arm.test.mjs;
+// these pin the helpers themselves: the single predicate behind the loud exit and
+// the annotation marker, the annotation's distinct markers and quiet shape, and
+// jobExitCode's pass-side rule. FAIL-FIRST: deleting nativeRefusalUnconfirmed /
+// nativeAutoMergeAnnotation and the jobExitCode pass-side block fails every test
+// in this section.
+// ---------------------------------------------------------------------------
+
+test('0bae72e6 nativeRefusalUnconfirmed: loud exactly for armed-and-not-disarmed and unreadable; quiet for the rest', () => {
+  // quiet: nothing refused (no arm object, or the ordinary-class shape)
+  assert.equal(nativeRefusalUnconfirmed(null), false);
+  assert.equal(nativeRefusalUnconfirmed({ enabled: true }), false);
+  assert.equal(nativeRefusalUnconfirmed({ native_auto_merge: 'skipped' }), false);
+  // quiet: refused and confirmed NOT armed
+  assert.equal(nativeRefusalUnconfirmed({ native_auto_merge: 'refused', was_armed: false }), false);
+  // quiet: armed AND successfully disarmed
+  assert.equal(
+    nativeRefusalUnconfirmed({
+      native_auto_merge: 'refused',
+      was_armed: true,
+      disarm: { disarmed: true, failed: false, enabled: false },
+    }),
+    false,
+  );
+  // loud: armed, disarm failed (every failure shape)
+  assert.equal(
+    nativeRefusalUnconfirmed({ native_auto_merge: 'refused', was_armed: true, disarm: { disarmed: false, failed: true } }),
+    true,
+  );
+  assert.equal(
+    nativeRefusalUnconfirmed({ native_auto_merge: 'refused', was_armed: true, disarm: { enabled: true, disarmed: false } }),
+    true,
+  );
+  assert.equal(nativeRefusalUnconfirmed({ native_auto_merge: 'refused', was_armed: true, disarm: null }), true);
+  // loud: unreadable (null) or missing (undefined) live state — never assume no arm
+  assert.equal(nativeRefusalUnconfirmed({ native_auto_merge: 'refused', was_armed: null, disarm: { failed: true } }), true);
+  assert.equal(nativeRefusalUnconfirmed({ native_auto_merge: 'refused' }), true);
+});
+
+test('0bae72e6 nativeAutoMergeAnnotation: distinct markers, and ONLY the refusal states annotate', () => {
+  // quiet shapes annotate nothing
+  assert.equal(nativeAutoMergeAnnotation(null), null);
+  assert.equal(nativeAutoMergeAnnotation({ enabled: true }), null);
+  assert.equal(nativeAutoMergeAnnotation({ native_auto_merge: 'refused', was_armed: false }), null);
+  // a disarmed standing arm: the HANDLED marker
+  const disabled = nativeAutoMergeAnnotation({
+    native_auto_merge: 'refused',
+    was_armed: true,
+    disarm: { disarmed: true, failed: false, enabled: false },
+    plan: { klass: 'workflow_files' },
+  });
+  assert.match(disabled, /merge-arm: workflow_files_native_auto_merge_disabled/);
+  assert.doesNotMatch(disabled, /refusal_failed/);
+  assert.match(disabled, /disabled it/i);
+  assert.match(disabled, /no post-merge verification/i);
+  // a surviving arm: the LOUD marker and BLOCKING prose (review finding 1: the
+  // required attestation check is republished as a failure — a red exit alone
+  // cannot stop an armed auto-merge, the `evaluate` job check is not required)
+  const failed = nativeAutoMergeAnnotation({
+    native_auto_merge: 'refused',
+    was_armed: true,
+    disarm: { disarmed: false, failed: true, reason: 'disarm call failed (network)' },
+    plan: { klass: 'workflow_files' },
+  });
+  assert.match(failed, /merge-arm: workflow_files_native_auto_merge_refusal_failed/);
+  assert.match(failed, /This merge is BLOCKED/);
+  assert.match(failed, /REQUIRED attestation check as a failure/);
+  assert.match(failed, /disarm call failed/);
+  assert.doesNotMatch(failed, /red on purpose/);
+  // an unreadable state: the same loud marker, never assuming no arm
+  const unreadable = nativeAutoMergeAnnotation({
+    native_auto_merge: 'refused',
+    was_armed: null,
+    disarm: { failed: true, reason: 'auto-merge state unreadable: bad credentials' },
+    plan: { klass: 'workflow_files' },
+  });
+  assert.match(unreadable, /merge-arm: workflow_files_native_auto_merge_refusal_failed/);
+  assert.match(unreadable, /could not be read/i);
+  assert.match(unreadable, /This merge is BLOCKED/);
+  // review finding 5: on a MERGED pull request the same marker carries
+  // audit-trail prose only — never a blocking or red-run claim (jobExitCode
+  // answers 0 there)
+  const mergedFailed = nativeAutoMergeAnnotation({
+    native_auto_merge: 'refused',
+    was_armed: true,
+    disarm: { failed: true, reason: 'disarm call failed (network)' },
+    fallback_merge: { merged: true, merge_sha: 'd'.repeat(40) },
+    plan: { klass: 'workflow_files' },
+  });
+  assert.match(mergedFailed, /merge-arm: workflow_files_native_auto_merge_refusal_failed/);
+  assert.match(mergedFailed, /cannot auto-merge/);
+  assert.match(mergedFailed, /audit trail/);
+  assert.doesNotMatch(mergedFailed, /BLOCKED/);
+  assert.doesNotMatch(mergedFailed, /red on purpose/);
+});
+
+test('d25b3e87 nativeAutoMergeAnnotation: the ordinary class carries its OWN class-prefixed markers and prose', () => {
+  // The refusal shape enableAutoMerge returns for the ordinary class since
+  // d25b3e87 carries plan.klass 'ordinary' (a shape with no plan reads as
+  // ordinary too — the pre-d25b3e87 shapes carried no plan at all).
+  const disabled = nativeAutoMergeAnnotation({
+    native_auto_merge: 'refused',
+    was_armed: true,
+    disarm: { disarmed: true, failed: false, enabled: false },
+    plan: { klass: 'ordinary' },
+  });
+  assert.match(disabled, /merge-arm: ordinary_native_auto_merge_disabled/);
+  assert.doesNotMatch(disabled, /workflow_files/);
+  assert.match(disabled, /ordinary PR/);
+  assert.match(disabled, /ticket d25b3e87/);
+  assert.match(disabled, /no post-merge verification/i);
+  assert.doesNotMatch(disabled, /refusal_failed/);
+  const failed = nativeAutoMergeAnnotation({
+    native_auto_merge: 'refused',
+    was_armed: null,
+    disarm: { failed: true, reason: 'auto-merge state unreadable: bad credentials' },
+  });
+  assert.match(failed, /merge-arm: ordinary_native_auto_merge_refusal_failed/);
+  assert.match(failed, /ordinary PR/);
+  assert.match(failed, /This merge is BLOCKED/);
+  assert.match(failed, /could not be read/i);
+  const mergedQuiet = nativeAutoMergeAnnotation({
+    native_auto_merge: 'refused',
+    was_armed: false,
+    plan: { klass: 'ordinary' },
+  });
+  assert.equal(mergedQuiet, null, 'a quiet was_armed:false annotates nothing on the ordinary class too');
+});
+
+test('0bae72e6 review finding 1: nativeRefusalBlocksMerge — the ONE predicate behind the exit code and the required-check republish', () => {
+  // quiet: nothing refused / the ordinary-class shape / confirmed not armed /
+  // armed but successfully disarmed
+  assert.equal(nativeRefusalBlocksMerge(null, null), false);
+  assert.equal(nativeRefusalBlocksMerge({ enabled: true }, null), false);
+  assert.equal(nativeRefusalBlocksMerge({ native_auto_merge: 'refused', was_armed: false }, { merged: false }), false);
+  assert.equal(
+    nativeRefusalBlocksMerge(
+      { native_auto_merge: 'refused', was_armed: true, disarm: { disarmed: true, failed: false, enabled: false } },
+      { merged: false },
+    ),
+    false,
+  );
+  // blocking: unconfirmed AND the PUT did not merge — via the merge argument OR
+  // the autoMerge evidence's own fallback_merge
+  assert.equal(nativeRefusalBlocksMerge({ native_auto_merge: 'refused', was_armed: true, disarm: { failed: true } }, { merged: false }), true);
+  assert.equal(
+    nativeRefusalBlocksMerge({ native_auto_merge: 'refused', was_armed: true, disarm: { failed: true }, fallback_merge: { merged: false } }, null),
+    true,
+  );
+  assert.equal(nativeRefusalBlocksMerge({ native_auto_merge: 'refused', was_armed: null }, { merged: false }), true);
+  // quiet: unconfirmed BUT the PUT merged — a merged PR cannot auto-merge
+  assert.equal(
+    nativeRefusalBlocksMerge({ native_auto_merge: 'refused', was_armed: true, disarm: { failed: true }, fallback_merge: { merged: true } }, null),
+    false,
+  );
+  assert.equal(nativeRefusalBlocksMerge({ native_auto_merge: 'refused', was_armed: null }, { merged: true }), false);
+});
+
+test('0bae72e6 jobExitCode: a workflow-class PASS stays GREEN only when the native refusal is confirmed or the PUT merged', () => {
+  const checkRunId = { published: true, id: 1 };
+  // quiet: not armed at all, PUT not merged (the documented no-token degradation)
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      autoMerge: {
+        native_auto_merge: 'refused',
+        was_armed: false,
+        fallback_merge: { merged: false, classification: 'workflow_files_no_merge_token' },
+      },
+    }),
+    0,
+  );
+  // quiet: armed and disarmed, PUT not merged
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      autoMerge: {
+        native_auto_merge: 'refused',
+        was_armed: true,
+        disarm: { disarmed: true, failed: false, enabled: false },
+        fallback_merge: { merged: false },
+      },
+    }),
+    0,
+  );
+  // loud: armed, disarm failed, PUT did not merge — the unverified bot-merge danger
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      autoMerge: {
+        native_auto_merge: 'refused',
+        was_armed: true,
+        disarm: { failed: true, enabled: true },
+        fallback_merge: { merged: false, classification: 'workflow_files_no_merge_token' },
+      },
+    }),
+    1,
+  );
+  // loud: state unreadable, PUT did not merge
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      autoMerge: { native_auto_merge: 'refused', was_armed: null, fallback_merge: { merged: false } },
+    }),
+    1,
+  );
+  // quiet: the disarm failed BUT the gate's PUT already landed the PR — a merged
+  // PR cannot auto-merge
+  assert.equal(
+    jobExitCode({
+      decision: 'pass',
+      checkRunId,
+      autoMerge: {
+        native_auto_merge: 'refused',
+        was_armed: true,
+        disarm: { failed: true },
+        fallback_merge: { merged: true, merge_sha: 'a'.repeat(40) },
+      },
+    }),
+    0,
+  );
+  // the ordinary class is untouched: an armed ordinary arm on a PASS stays exit 0
+  assert.equal(jobExitCode({ decision: 'pass', checkRunId, autoMerge: { enabled: true } }), 0);
 });

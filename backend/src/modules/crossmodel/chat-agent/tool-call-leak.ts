@@ -61,6 +61,8 @@ const CHAT_ORCH_BASE_TOOLS = [
   'run_python',
   // CHAT-15: the note tools.
   'list_notes', 'read_note', 'create_note', 'edit_note',
+  // AGT-8: the synced work-files search.
+  'search_work_files',
 ];
 // + the lead's call_in (roster 2026-10-06 D-2, chat-agent/call-in.ts) — a leaked call_in line ran nothing.
 const COUNCIL_TOOLS = ['dispatch_colleagues', 'send_note', 'spawn_self', 'call_in'];

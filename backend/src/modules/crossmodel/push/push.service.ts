@@ -131,6 +131,12 @@ export interface PushMessage {
   chatId?: string;
   /** Data payload key/value pairs (kept primitive — providers restrict values). */
   data?: Record<string, string>;
+  /** SUP-8: the app's notification category (its action buttons: Open / Review / Snooze — never Approve). */
+  categoryId?: string;
+  /** SUP-8: Android notification channel (default 'runs'). */
+  channelId?: string;
+  /** SUP-8: wake the app in the background too (iOS content-available) so it refreshes its widgets. */
+  contentAvailable?: boolean;
 }
 
 /** Normalize the token per provider (Expo tokens arrive with the full form). */
@@ -154,8 +160,10 @@ async function sendViaExpo(msg: PushMessage, tokens: string[], accessToken?: str
           title: msg.title,
           body: msg.body,
           sound: 'default',
-          channelId: 'runs',
+          channelId: msg.channelId ?? 'runs',
           priority: 'high',
+          ...(msg.categoryId ? { categoryId: msg.categoryId } : {}),
+          ...(msg.contentAvailable ? { _contentAvailable: true } : {}),
           data: { ...(msg.data ?? {}), ...(msg.chatId ? { chatId: msg.chatId } : {}), digbyPush: '1' },
         }))
       ),
@@ -205,7 +213,10 @@ async function sendViaApns(msg: PushMessage, tokens: string[], apns: NonNullable
         aps: {
           alert: { title: msg.title, body: msg.body },
           sound: 'default',
+          ...(msg.categoryId ? { category: msg.categoryId } : {}),
+          ...(msg.contentAvailable ? { 'content-available': 1 } : {}),
         },
+        ...(msg.data ?? {}),
         ...(msg.chatId ? { chatId: msg.chatId } : {}),
         digbyPush: '1',
       }),
@@ -263,8 +274,8 @@ async function sendViaFcm(msg: PushMessage, tokens: string[], serviceAccountJson
         message: {
           token,
           notification: { title: msg.title, body: msg.body },
-          android: { priority: 'high' },
-          data: { ...(msg.data ?? {}), ...(msg.chatId ? { chatId: msg.chatId } : {}), digbyPush: '1' },
+          android: { priority: 'high', notification: { channel_id: msg.channelId ?? 'runs' } },
+          data: { ...(msg.data ?? {}), ...(msg.categoryId ? { categoryId: msg.categoryId } : {}), ...(msg.chatId ? { chatId: msg.chatId } : {}), digbyPush: '1' },
         },
       }),
     });
@@ -283,12 +294,35 @@ export function pushTransportsConfigured(): { expo: boolean; apns: boolean; fcm:
 
 /**
  * Push to every registered device of a user. Fire-and-forget safe: NEVER
- * throws (callers run it off the request path). Splits by provider and uses
- * the best configured transport per token; a token with no configured
- * transport is skipped silently (the Expo transport is the default and needs
- * no credentials).
+ * throws (callers run it off the request path).
+ *
+ * SUP-8: the run-finished wake signal (data.kind 'run_completed', sent by
+ * chat-agent.service.ts) goes through the user's mobile push preferences
+ * first — push/mobile-push.ts classifies it (a finished hand-off in an agent's
+ * conversation, or an ordinary run), applies the per-agent switches and quiet
+ * hours, and rebuilds the payload. Every other message is delivered as given.
  */
 export async function pushToUserDevices(userId: string, msg: PushMessage): Promise<void> {
+  if (msg?.data?.kind === 'run_completed') {
+    try {
+      const { notifyMobilePush } = await import('./mobile-push');
+      // The caller's fixed copy says "task" for a turn continuation.
+      await notifyMobilePush(userId, { kind: 'run_finished', chatId: msg.chatId ?? null, continuation: /\btask\b/i.test(msg.body ?? '') });
+      return;
+    } catch {
+      // Preferences unavailable — fall through to the plain wake signal (fail-open, as before SUP-8).
+    }
+  }
+  await deliverToUserDevices(userId, msg);
+}
+
+/**
+ * The raw send: split by provider and use the best configured transport per
+ * token; a token with no configured transport is skipped silently (the Expo
+ * transport is the default and needs no credentials). Never throws. Callers
+ * other than mobile-push.ts use pushToUserDevices.
+ */
+export async function deliverToUserDevices(userId: string, msg: PushMessage): Promise<void> {
   try {
     const rows = await prisma.pushToken.findMany({ where: { userId }, select: { token: true, provider: true } });
     if (rows.length === 0) return;

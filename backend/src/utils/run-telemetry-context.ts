@@ -98,6 +98,8 @@ export interface TracePrivacy {
   ghost: boolean;
   /** A Digby Kids account: prompt / completion content never leaves. */
   kid: boolean;
+  /** AGT-8: the work read synced work files — prompt / completion content never leaves from here on. Optional (absent = false). */
+  workContent?: boolean;
   /** The acting user (hashed before export unless OTEL_EXPORT_USER_IDS=true). */
   userId: string | null;
 }
@@ -113,6 +115,8 @@ export interface TraceScope {
   /** Sticky: set by bindTracePrivacy, which also marks every ancestor. */
   ghost?: boolean;
   kid?: boolean;
+  /** AGT-8: sticky like `kid` — set when a tool returned synced work-file content. */
+  workContent?: boolean;
   userId?: string | null;
   /** Lazily resolved facts — the HTTP scope reads req.user once auth has run. A throw is ignored. */
   resolve?: () => Partial<TracePrivacy> | undefined;
@@ -139,7 +143,7 @@ export function currentTraceScope(): TraceScope | undefined {
  * safe direction). `userId` fills the innermost scope only when it has none.
  * No-op outside a scope. Never throws.
  */
-export function bindTracePrivacy(p: { ghost?: boolean; kid?: boolean; userId?: string | null }): void {
+export function bindTracePrivacy(p: { ghost?: boolean; kid?: boolean; workContent?: boolean; userId?: string | null }): void {
   try {
     const s = traceStore.getStore();
     if (!s) return;
@@ -147,6 +151,7 @@ export function bindTracePrivacy(p: { ghost?: boolean; kid?: boolean; userId?: s
     for (let cur: TraceScope | undefined = s; cur; cur = cur.parent) {
       if (p.ghost === true) cur.ghost = true;
       if (p.kid === true) cur.kid = true;
+      if (p.workContent === true) cur.workContent = true;
     }
   } catch { /* privacy binding never breaks the work it describes */ }
 }
@@ -181,6 +186,7 @@ export function resolveTracePrivacy(scope: TraceScope | undefined = traceStore.g
     try { lazy = cur.resolve?.(); } catch { lazy = undefined; }
     if (cur.ghost === true || lazy?.ghost === true) out.ghost = true;
     if (cur.kid === true || lazy?.kid === true) out.kid = true;
+    if (cur.workContent === true || lazy?.workContent === true) out.workContent = true;
     if (!out.userId) {
       const id = cur.userId || lazy?.userId;
       if (typeof id === 'string' && id) out.userId = id;

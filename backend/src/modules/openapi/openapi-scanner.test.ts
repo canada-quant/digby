@@ -160,6 +160,222 @@ describe('openapi-scanner — guard inheritance + per-route middleware (fixture 
   });
 });
 
+/**
+ * Regression (2026-11): app.ts mounts SCIM as
+ * `mountApi(app, '/scim/v2', scimRateLimit, scimRoutes)`. The scanner read
+ * only the FIRST handler after the path as the router — here the rate
+ * limiter, which resolves to no route file — so scimRoutes was never scanned
+ * and the whole SCIM v2 API was missing from openapi.json.
+ */
+describe('openapi-scanner — multi-argument mounts (fixture app)', () => {
+  let root: string;
+  let ops: Map<string, ScannedOperation>;
+  const SCIM = [{ scimToken: [] }];
+
+  beforeAll(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'openapi-scanner-multi-'));
+    writeFixture(root, {
+      'src/app.ts': [
+        "import rateLimit from 'express-rate-limit';",
+        "import { authenticate } from './middleware/auth';",
+        "import { mountApi } from './api-prefixes';",
+        "import { importedLimiter } from './middleware/limiter';",
+        "import { scimRoutes } from './modules/demo/scim.routes';",
+        "import { limitedRoutes } from './modules/demo/limited.routes';",
+        "import { inlineRoutes } from './modules/demo/inline.routes';",
+        "import { childRoutes } from './modules/demo/child.routes';",
+        "import { trailingRoutes } from './modules/demo/trailing.routes';",
+        "import { pairARoutes } from './modules/demo/pair-a.routes';",
+        "import { pairBRoutes } from './modules/demo/pair-b.routes';",
+        "import { gatedRoutes } from './modules/demo/gated.routes';",
+        "import { gatedExtraRoutes } from './modules/demo/gated-extra.routes';",
+        "import { siblingRoutes } from './modules/demo/sibling.routes';",
+        "import authedRoutes from './modules/demo/authed.routes';",
+        '',
+        'const scimRateLimit = rateLimit({',
+        '  windowMs: 60 * 1000,',
+        '  max: 600,',
+        "  message: { detail: 'Too many provisioning requests', status: '429' },",
+        '});',
+        'const aLimiter = rateLimit({ windowMs: 1000, max: 1 });',
+        'const bLimiter = rateLimit({ windowMs: 1000, max: 1 });',
+        "mountApi(app, '', aLimiter, bLimiter); // middleware-only multi-argument mount: no router, no guard",
+        "mountApi(app, '/scim/v2', scimRateLimit, scimRoutes); // the app.ts shape",
+        "mountApi(app, '/limited', importedLimiter, limitedRoutes); // IMPORTED middleware is still middleware",
+        'mountApi(',
+        '  app,',
+        "  '/inline',",
+        '  rateLimit({ windowMs: 1000, max: 5 }), // multi-line call, inline expression',
+        '  inlineRoutes,',
+        ');',
+        "mountApi(app, '/child', rejectChild, childRoutes); // known middleware ahead of a router",
+        "mountApi(app, '/trailing', trailingRoutes, trailingLimiter); // AFTER the router: never runs ahead of its routes",
+        "mountApi(app, '/pair', pairLimiter, pairARoutes, pairOnlyB, pairBRoutes); // each router gets only what precedes it",
+        "mountApi(app, '/gated', authenticate, gatedRoutes); // a mount-level authenticate guards its own router …",
+        "mountApi(app, '/gated/extra', gatedExtraRoutes); // … and later mounts beneath its path",
+        "mountApi(app, '/sibling', siblingRoutes); // … but not a sibling path",
+        "mountApi(app, '', authenticate); // ── THE single guard ──",
+        "mountApi(app, '', authedRoutes);",
+      ].join('\n'),
+      'src/middleware/limiter.ts': [
+        "import rateLimit from 'express-rate-limit';",
+        'export const importedLimiter = rateLimit({ windowMs: 1000, max: 5 });',
+      ].join('\n'),
+      // Mirrors scim.routes.ts: router-level body parser + per-route
+      // authenticateScim / requireScimScope, inline handlers.
+      'src/modules/demo/scim.routes.ts': [
+        "import { Router, json } from 'express';",
+        "import { authenticateScim, requireScimScope } from './scim-auth';",
+        'export const scimRoutes = Router();',
+        "scimRoutes.use(json({ type: ['application/scim+json', 'application/json'] }));",
+        '// GET /ServiceProviderConfig — Capability discovery.',
+        "scimRoutes.get('/ServiceProviderConfig', authenticateScim, (_req, res) => res.json({}));",
+        '// GET /Users — List users.',
+        "scimRoutes.get('/Users', authenticateScim, requireScimScope('users:read'), async (req, res) => res.json([]));",
+        '// PATCH /Users/:id — Patch a user.',
+        "scimRoutes.patch('/Users/:id', authenticateScim, requireScimScope('users:write'), async (req, res) => res.json({}));",
+      ].join('\n'),
+      'src/modules/demo/limited.routes.ts': [
+        "import { Router } from 'express';",
+        'export const limitedRoutes = Router();',
+        "limitedRoutes.get('/ping', (req, res) => res.json({}));",
+      ].join('\n'),
+      'src/modules/demo/inline.routes.ts': [
+        "import { Router } from 'express';",
+        'export const inlineRoutes = Router();',
+        "inlineRoutes.get('/ping', (req, res) => res.json({}));",
+      ].join('\n'),
+      'src/modules/demo/child.routes.ts': [
+        "import { Router } from 'express';",
+        'export const childRoutes = Router();',
+        "childRoutes.get('/ping', (req, res) => res.json({}));",
+      ].join('\n'),
+      'src/modules/demo/trailing.routes.ts': [
+        "import { Router } from 'express';",
+        'export const trailingRoutes = Router();',
+        "trailingRoutes.get('/ping', (req, res) => res.json({}));",
+      ].join('\n'),
+      'src/modules/demo/pair-a.routes.ts': [
+        "import { Router } from 'express';",
+        'export const pairARoutes = Router();',
+        "pairARoutes.get('/a', (req, res) => res.json({}));",
+      ].join('\n'),
+      'src/modules/demo/pair-b.routes.ts': [
+        "import { Router } from 'express';",
+        'export const pairBRoutes = Router();',
+        "pairBRoutes.get('/b', (req, res) => res.json({}));",
+      ].join('\n'),
+      'src/modules/demo/gated.routes.ts': [
+        "import { Router } from 'express';",
+        'export const gatedRoutes = Router();',
+        "gatedRoutes.get('/ping', (req, res) => res.json({}));",
+      ].join('\n'),
+      'src/modules/demo/gated-extra.routes.ts': [
+        "import { Router } from 'express';",
+        'export const gatedExtraRoutes = Router();',
+        "gatedExtraRoutes.get('/ping', (req, res) => res.json({}));",
+      ].join('\n'),
+      'src/modules/demo/sibling.routes.ts': [
+        "import { Router } from 'express';",
+        'export const siblingRoutes = Router();',
+        "siblingRoutes.get('/ping', (req, res) => res.json({}));",
+      ].join('\n'),
+      'src/modules/demo/authed.routes.ts': [
+        "import { Router } from 'express';",
+        'const router = Router();',
+        "router.get('/chats', controller.listChats);",
+        'export default router;',
+      ].join('\n'),
+    });
+    ops = byKey(scanBackendRoutes(root));
+  });
+
+  afterAll(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('scans the router that follows middleware in a mount (mountApi(app, path, limiter, router))', () => {
+    expect([...ops.keys()].filter((k) => k.includes('/scim/v2/')).sort()).toEqual([
+      'GET /api/crossmodel/scim/v2/ServiceProviderConfig',
+      'GET /api/crossmodel/scim/v2/Users',
+      'PATCH /api/crossmodel/scim/v2/Users/{id}',
+    ]);
+  });
+
+  it('records the leading mount middleware on every operation of that router, ahead of route middleware', () => {
+    expect(ops.get('GET /api/crossmodel/scim/v2/ServiceProviderConfig')?.middleware).toEqual([
+      'scimRateLimit',
+      'authenticateScim',
+    ]);
+    expect(ops.get('GET /api/crossmodel/scim/v2/Users')?.middleware).toEqual([
+      'scimRateLimit',
+      'authenticateScim',
+      'requireScimScope:users:read',
+    ]);
+    for (const key of [...ops.keys()].filter((k) => k.includes('/scim/v2/'))) {
+      expect(ops.get(key)?.description).toContain(
+        'Mount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.'
+      );
+    }
+  });
+
+  it('documents SCIM routes with the SCIM bearer scheme, not the session guard (mounted before it)', () => {
+    for (const key of [...ops.keys()].filter((k) => k.includes('/scim/v2/'))) {
+      expect({ key, security: ops.get(key)?.security }).toEqual({ key, security: SCIM });
+      expect(ops.get(key)?.middleware).not.toContain('authenticate');
+    }
+    expect(ops.get('GET /api/crossmodel/scim/v2/Users')?.description).toContain(
+      'SCIM token scope required: `users:read`'
+    );
+    expect(ops.get('PATCH /api/crossmodel/scim/v2/Users/{id}')?.description).toContain(
+      'SCIM token scope required: `users:write`'
+    );
+    expect(ops.get('GET /api/crossmodel/scim/v2/ServiceProviderConfig')?.description).not.toContain('scope required');
+  });
+
+  it('keeps the route summary from the leading comment, not the mount middleware', () => {
+    expect(ops.get('GET /api/crossmodel/scim/v2/Users')?.summary).toBe('List users.');
+  });
+
+  it('treats an IMPORTED non-router handler as middleware, not as a router', () => {
+    expect(ops.get('GET /api/crossmodel/limited/ping')?.middleware).toEqual(['importedLimiter']);
+    expect(ops.get('GET /api/crossmodel/limited/ping')?.security).toEqual([]);
+  });
+
+  it('parses a mount call that spans lines, naming an inline middleware expression by its callee', () => {
+    expect(ops.get('GET /api/crossmodel/inline/ping')?.middleware).toEqual(['rateLimit']);
+  });
+
+  it('applies known middleware passed at the mount (rejectChild) like router-level middleware', () => {
+    const op = ops.get('GET /api/crossmodel/child/ping');
+    expect(op?.middleware).toEqual(['rejectChild']);
+    expect(op?.description).toContain('Child sub-accounts are rejected (Digby Kids).');
+    expect(op?.description).not.toContain('Mount-level middleware');
+  });
+
+  it('does not apply middleware that FOLLOWS the router in the mount', () => {
+    expect(ops.get('GET /api/crossmodel/trailing/ping')?.middleware).toEqual([]);
+    expect(ops.get('GET /api/crossmodel/trailing/ping')?.description).toBeUndefined();
+  });
+
+  it('gives each of several routers in one mount only the handlers that precede it', () => {
+    expect(ops.get('GET /api/crossmodel/pair/a')?.middleware).toEqual(['pairLimiter']);
+    expect(ops.get('GET /api/crossmodel/pair/b')?.middleware).toEqual(['pairLimiter', 'pairOnlyB']);
+  });
+
+  it('treats a mount-level authenticate as a guard for its router and for later mounts beneath its path', () => {
+    expect(ops.get('GET /api/crossmodel/gated/ping')?.security).toEqual(AUTHED);
+    expect(ops.get('GET /api/crossmodel/gated/extra/ping')?.security).toEqual(AUTHED);
+    expect(ops.get('GET /api/crossmodel/sibling/ping')?.security).toEqual([]);
+    expect(ops.get('GET /api/crossmodel/gated/ping')?.middleware.filter((m) => m === 'authenticate')).toHaveLength(1);
+  });
+
+  it('leaves the single guard and the routers after it unchanged', () => {
+    expect(ops.get('GET /api/crossmodel/chats')?.security).toEqual(AUTHED);
+    expect(ops.get('GET /api/crossmodel/chats')?.middleware).toEqual(['authenticate']);
+  });
+});
+
 describe('openapi-scanner — the real app.ts mount graph', () => {
   const backendRoot = path.resolve(__dirname, '..', '..', '..');
   const ops = byKey(scanBackendRoutes(backendRoot));
@@ -218,5 +434,40 @@ describe('openapi-scanner — the real app.ts mount graph', () => {
     'POST /api/crossmodel/imessage/agent/inbound',
   ])('documents %s as bridge-agent-token authenticated', (key) => {
     expect(ops.get(key)?.security).toEqual([{ agentToken: [] }]);
+  });
+
+  // mountApi(app, '/scim/v2', scimRateLimit, scimRoutes) sits BEFORE the single
+  // guard: the per-org scim_ token (authenticateScim) is the only credential.
+  const SCIM_OPERATIONS: Array<[string, string | null]> = [
+    ['GET /api/crossmodel/scim/v2/ServiceProviderConfig', null],
+    ['GET /api/crossmodel/scim/v2/Users', 'users:read'],
+    ['POST /api/crossmodel/scim/v2/Users', 'users:write'],
+    ['GET /api/crossmodel/scim/v2/Users/{id}', 'users:read'],
+    ['PUT /api/crossmodel/scim/v2/Users/{id}', 'users:write'],
+    ['PATCH /api/crossmodel/scim/v2/Users/{id}', 'users:write'],
+    ['DELETE /api/crossmodel/scim/v2/Users/{id}', 'users:write'],
+    ['GET /api/crossmodel/scim/v2/Groups', 'groups:read'],
+    ['POST /api/crossmodel/scim/v2/Groups', 'groups:write'],
+    ['GET /api/crossmodel/scim/v2/Groups/{id}', 'groups:read'],
+    ['PUT /api/crossmodel/scim/v2/Groups/{id}', 'groups:write'],
+    ['PATCH /api/crossmodel/scim/v2/Groups/{id}', 'groups:write'],
+    ['DELETE /api/crossmodel/scim/v2/Groups/{id}', 'groups:write'],
+  ];
+
+  it('documents exactly the SCIM v2 operations scim.routes.ts defines', () => {
+    expect([...ops.keys()].filter((k) => k.includes('/scim/v2/')).sort()).toEqual(
+      SCIM_OPERATIONS.map(([k]) => k).sort()
+    );
+  });
+
+  it.each(SCIM_OPERATIONS)('documents %s as SCIM-token authenticated (scope %s), rate-limited at the mount', (key, scope) => {
+    const op = ops.get(key);
+    expect(op?.security).toEqual([{ scimToken: [] }]);
+    expect(op?.middleware).toEqual([
+      'scimRateLimit',
+      'authenticateScim',
+      ...(scope ? [`requireScimScope:${scope}`] : []),
+    ]);
+    expect(op?.description).toContain('`scimRateLimit`');
   });
 });

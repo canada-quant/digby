@@ -52,9 +52,38 @@ export async function createAgentHomeChat(ownerId: string, agent: { id: string; 
   return chat.id;
 }
 
-/** Keep the home conversation's title in step with a renamed agent. */
-export async function renameAgentChat(ownerId: string, chatId: string, agent: { name: string; emoji?: string | null }): Promise<void> {
-  await prisma.crossModelChat.updateMany({ where: { id: chatId, userId: ownerId }, data: { title: homeChatTitle(agent), titlePinned: true } }).catch(() => undefined);
+/**
+ * Keep an agent's AUTO-TITLED conversations in step with a rename (name or
+ * emoji): the owner's home conversation and, SUP-6, the members' own threads
+ * — for the people in `userIds` only (the service passes the owner and the
+ * members who can still use the agent).
+ *
+ * A chat carries no "titled by hand" marker: titlePinned is set when Digby
+ * titles an agent chat (so auto-titling never renames it) AND on any manual
+ * rename. So a chat follows only while its title is still exactly the old
+ * derived title; anything else is a title someone set by hand and is kept.
+ * The guard is part of the write's own WHERE. Returns how many chats were
+ * retitled; never throws (a rename never fails over a title).
+ */
+export async function retitleAgentChats(opts: {
+  agentId: string;
+  userIds: readonly string[];
+  previous: { name: string; emoji?: string | null };
+  next: { name: string; emoji?: string | null };
+}): Promise<number> {
+  const from = homeChatTitle(opts.previous);
+  const to = homeChatTitle(opts.next);
+  if (from === to || opts.userIds.length === 0) return 0;
+  try {
+    const { count } = await prisma.crossModelChat.updateMany({
+      where: { namedAgentId: opts.agentId, userId: { in: [...opts.userIds] }, title: from },
+      data: { title: to, titlePinned: true },
+    });
+    return count;
+  } catch (err: any) {
+    logger.warn(`named-agents: could not retitle the chats of agent ${opts.agentId} (${err?.code ?? err?.name ?? 'error'})`);
+    return 0;
+  }
 }
 
 /** Archive (or restore) a home conversation through the platform's own archive path. */

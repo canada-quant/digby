@@ -22,6 +22,25 @@ describe('backend build config', () => {
     expect(cfg.exclude).toEqual(expect.arrayContaining(['src/**/*.test.ts', 'src/**/*.spec.ts', 'node_modules']));
   });
 
+  // #138: the Lite image runs the same `npm run build`, but its Dockerfile copies an
+  // allowlist (and its .dockerignore lets only that list through). #124 moved the build
+  // to tsconfig.build.json without adding it there, so the Lite build failed with
+  // TS5058 until this pin and the copy landed together.
+  it('every image that runs the backend build ships tsconfig.build.json into the build stage', () => {
+    const repo = path.join(root, '..');
+    const lite = fs.readFileSync(path.join(repo, 'docker/images/lite/Dockerfile'), 'utf8');
+    const liteIgnore = fs.readFileSync(path.join(repo, 'docker/images/lite/Dockerfile.dockerignore'), 'utf8');
+    expect(lite).toMatch(/npm run build/);
+    expect(lite).toMatch(/^COPY [^\n]*backend\/tsconfig\.build\.json[^\n]* \.\/$/m);
+    expect(liteIgnore.split('\n')).toContain('!backend/tsconfig.build.json');
+    // The main backend image builds from backend/ with a denylist .dockerignore; it must
+    // not exclude the build config.
+    const backendIgnore = path.join(root, '.dockerignore');
+    if (fs.existsSync(backendIgnore)) {
+      expect(fs.readFileSync(backendIgnore, 'utf8').split('\n').map((l) => l.trim())).not.toContain('tsconfig.build.json');
+    }
+  });
+
   it('the typecheck config still includes the tests', () => {
     const cfg = JSON.parse(read('tsconfig.json'));
     expect(cfg.include).toEqual(['src/**/*']);

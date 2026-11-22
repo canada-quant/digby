@@ -19,19 +19,26 @@
  * (CONNECTOR_PICK_EVENT): a remote template pre-fills the form, a LOCAL
  * template shows its pinned command line + fields (LocalServerFields — admins
  * only), a bridge opens the automation-bridge dialog ("Add automation bridge"
- * here too). New strings use the `connectors` catalog.
+ * here too).
+ *
+ * i18n: every string is in the `connectors` catalog (en-CA and fr-CA); the
+ * health / probe wording of lib/mcp-servers.ts takes the same translator.
+ * What a server or template sends (its name, description, auth note, error
+ * text) is shown as it came. The section has loading / error / empty states,
+ * icon buttons carry labels, and the dialog hands focus back to the control
+ * that opened it.
  *
  * The section hides itself when the backend answers 404 (USER_MCP_DISABLED=1).
  * Pure helpers live in lib/mcp-servers.ts; the presentational pieces below are
  * exported for the static-markup tests.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
   AlertCircle, CheckCircle2, ChevronDown, ChevronRight, ExternalLink, Loader2, Pencil, Plug, Plus, RefreshCw, ShieldAlert, Trash2, Workflow, Zap,
 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
@@ -54,10 +61,16 @@ import {
 
 const errText = (err: any, fallback: string): string => err?.response?.data?.error || err?.response?.data?.message || fallback;
 
+/** A segmented choice (transport, sign-in): one radio group, the selected option filled. */
+const CHOICE = 'h-7 px-2.5 rounded-md border text-[11px]';
+const CHOICE_ON = 'bg-primary text-primary-foreground border-primary';
+const CHOICE_OFF = 'bg-muted/40 hover:bg-muted';
+
 // ── Presentational pieces (exported for tests) ──────────────────────────────
 
 export function McpHealthBadge({ status, enabled }: { status: McpServer['health']['status']; enabled: boolean }) {
-  const b = healthBadge(status, enabled);
+  const tc = useT('connectors');
+  const b = healthBadge(status, enabled, tc);
   return (
     <Badge
       data-mcp-health={b.tone}
@@ -68,34 +81,36 @@ export function McpHealthBadge({ status, enabled }: { status: McpServer['health'
         b.tone === 'bad' && 'border-destructive/40 text-destructive',
         b.tone === 'muted' && 'text-muted-foreground')}
     >
-      {b.tone === 'ok' ? <CheckCircle2 className="size-2.5" /> : b.tone === 'bad' || b.tone === 'warn' ? <AlertCircle className="size-2.5" /> : null}
+      {b.tone === 'ok' ? <CheckCircle2 className="size-2.5" aria-hidden="true" /> : b.tone === 'bad' || b.tone === 'warn' ? <AlertCircle className="size-2.5" aria-hidden="true" /> : null}
       {b.label}
     </Badge>
   );
 }
 
 export function McpProbeLine({ probe }: { probe: McpProbe }) {
+  const tc = useT('connectors');
   return (
     <p data-mcp-probe={probe.ok ? 'ok' : 'fail'} className={cn('text-[11px] leading-relaxed break-words', probe.ok ? 'text-success-strong' : 'text-destructive')}>
-      {probe.ok ? '✓ ' : '✕ '}{probeSummary(probe)}
+      <span aria-hidden="true">{probe.ok ? '✓ ' : '✕ '}</span>{probeSummary(probe, tc)}
     </p>
   );
 }
 
 export function McpTemplateGrid({ templates, onPick }: { templates: McpServerTemplate[]; onPick: (t: McpServerTemplate) => void }) {
+  const tc = useT('connectors');
   if (!templates.length) return null;
   return (
     <div data-mcp-templates className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-      {templates.map((t) => (
+      {templates.map((tpl) => (
         <button
-          key={t.id}
+          key={tpl.id}
           type="button"
-          onClick={() => onPick(t)}
-          title={t.description}
+          onClick={() => onPick(tpl)}
+          title={tpl.description}
           className="flex flex-col items-start gap-0.5 rounded-lg border border-dashed border-muted-foreground/25 px-2.5 py-2 text-left hover:bg-muted/50 transition-colors min-w-0"
         >
-          <span className="text-[11px] font-medium truncate w-full">{t.name}</span>
-          <span className={cn('text-[11px]', t.auth.kind === 'oauth' ? 'text-warn-ink' : 'text-ink-3')}>{templateAuthLabel(t)}</span>
+          <span className="text-[11px] font-medium truncate w-full">{tpl.name}</span>
+          <span className={cn('text-[11px] break-words', tpl.auth.kind === 'oauth' ? 'text-warn-ink' : 'text-ink-3')}>{templateAuthLabel(tpl, tc)}</span>
         </button>
       ))}
     </div>
@@ -119,10 +134,14 @@ export interface McpServerCardProps {
 
 export function McpServerCard(p: McpServerCardProps) {
   const tc = useT('connectors');
+  const toolsId = useId();
   const s = p.server;
   const enabledTools = s.tools.filter((t) => t.enabled).length;
+  const toolLabel = (t: McpServer['tools'][number]) => (t.readOnly
+    ? (t.readOnlySource === 'name' ? tc('mcpReadOnlyByName') : t.readOnlySource === 'declared' ? tc('readOnlyDeclared') : tc('mcpReadOnly'))
+    : t.destructive ? tc('mcpDestructive') : tc('mcpChangesData'));
   return (
-    <div data-mcp-server={s.slug} className={cn('rounded-xl border p-3 space-y-2', !s.enabled && 'opacity-70')}>
+    <div data-mcp-server={s.slug} className={cn('min-w-0 rounded-xl border p-3 space-y-2', !s.enabled && 'opacity-70')}>
       <div className="flex items-start justify-between gap-2 min-w-0">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 flex-wrap">
@@ -130,27 +149,31 @@ export function McpServerCard(p: McpServerCardProps) {
             <McpHealthBadge status={s.health.status} enabled={s.enabled} />
             {s.kind === 'local' && <Badge variant="outline" data-mcp-kind="local" className="text-[10px] h-5 px-1.5">{tc('kindLocal')}</Badge>}
             {s.kind === 'bridge' && <Badge variant="outline" data-mcp-kind="bridge" className="text-[10px] h-5 px-1.5">{tc('kindBridge')}</Badge>}
-            {s.hasAuth && <Badge variant="outline" className="text-[10px] h-5 px-1.5">token {s.authPreview ?? 'set'}</Badge>}
+            {s.hasAuth && <Badge variant="outline" className="text-[10px] h-5 px-1.5">{s.authPreview ? tc('mcpTokenBadge', { preview: s.authPreview }) : tc('mcpTokenBadgeSet')}</Badge>}
           </div>
           <p className="text-[10px] text-muted-foreground font-mono truncate" title={s.url || s.bridge?.baseUrl || ''}>{s.bridge?.baseUrl || s.url || [s.command, ...(s.args ?? [])].filter(Boolean).join(' ')}</p>
         </div>
         <div className="flex items-center gap-1 flex-shrink-0">
-          <Button variant="ghost" size="sm" className="size-7 p-0" title="Test connection" disabled={p.busy} onClick={p.onTest}>
-            {p.busy ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+          <Button variant="ghost" size="sm" className="size-8 p-0 sm:size-7" title={tc('mcpTestConnection')} aria-label={tc('mcpTestAria', { name: s.name })} disabled={p.busy} onClick={p.onTest}>
+            {p.busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="size-3.5" aria-hidden="true" />}
           </Button>
-          <Button variant="ghost" size="sm" className="size-7 p-0" title="Edit" onClick={p.onEdit}><Pencil className="size-3.5" /></Button>
+          <Button variant="ghost" size="sm" className="size-8 p-0 sm:size-7" title={tc('mcpEdit')} aria-label={tc('mcpEditAria', { name: s.name })} onClick={p.onEdit}>
+            <Pencil className="size-3.5" aria-hidden="true" />
+          </Button>
           <AlertDialog>
             <AlertDialogTrigger asChild>
-              <Button variant="ghost" size="sm" className="size-7 p-0 text-destructive hover:text-destructive" title="Remove"><Trash2 className="size-3.5" /></Button>
+              <Button variant="ghost" size="sm" className="size-8 p-0 sm:size-7 text-destructive hover:text-destructive" title={tc('mcpRemove')} aria-label={tc('mcpRemoveAria', { name: s.name })}>
+                <Trash2 className="size-3.5" aria-hidden="true" />
+              </Button>
             </AlertDialogTrigger>
             <AlertDialogContent>
               <AlertDialogHeader>
-                <AlertDialogTitle>Remove {s.name}?</AlertDialogTitle>
-                <AlertDialogDescription>Digby forgets this server, its token and its tools. Chats lose the {s.tools.length} mcp_{s.slug}_* tools from the next turn.</AlertDialogDescription>
+                <AlertDialogTitle>{tc('mcpRemoveTitle', { name: s.name })}</AlertDialogTitle>
+                <AlertDialogDescription>{tc('mcpRemoveBody', { count: s.tools.length, pattern: `mcp_${s.slug}_*` })}</AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction onClick={p.onDelete}>Remove</AlertDialogAction>
+                <AlertDialogCancel>{tc('mcpCancel')}</AlertDialogCancel>
+                <AlertDialogAction className={buttonVariants({ variant: 'destructive' })} onClick={p.onDelete}>{tc('mcpRemove')}</AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>
@@ -158,43 +181,47 @@ export function McpServerCard(p: McpServerCardProps) {
       </div>
 
       <p data-mcp-health-line className={cn('text-[11px] break-words', s.health.status === 'unhealthy' && s.enabled ? 'text-destructive' : 'text-muted-foreground')}>
-        {healthLine(s, p.now)}
+        {healthLine(s, p.now, tc)}
       </p>
       {s.authUnreadable && (
-        <p className="text-[11px] text-destructive flex items-center gap-1"><ShieldAlert className="size-3" /> The stored token can no longer be read — edit the server and paste it again.</p>
+        <p className="text-[11px] text-destructive flex items-start gap-1"><ShieldAlert className="size-3 mt-0.5 shrink-0" aria-hidden="true" /> {tc('mcpTokenUnreadable')}</p>
       )}
       {p.probe && <McpProbeLine probe={p.probe} />}
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5">
         <label className="flex items-center gap-1.5 text-[11px]">
-          <Switch checked={s.enabled} onCheckedChange={(v) => p.onToggleEnabled?.(v)} aria-label="Offer this server's tools to Digby" />
-          Offer to Digby
+          <Switch checked={s.enabled} onCheckedChange={(v) => p.onToggleEnabled?.(v)} aria-label={tc('mcpOfferAria')} />
+          {tc('mcpOffer')}
         </label>
-        <label className="flex items-center gap-1.5 text-[11px]" title="Off: scheduled / supervisor runs only see this server's read-only tools.">
-          <Switch checked={s.machineWrites} onCheckedChange={(v) => p.onToggleMachineWrites?.(v)} aria-label="Allow changes on scheduled runs" />
-          Allow changes on scheduled runs
+        <label className="flex items-center gap-1.5 text-[11px]" title={tc('mcpMachineWritesHint')}>
+          <Switch checked={s.machineWrites} onCheckedChange={(v) => p.onToggleMachineWrites?.(v)} aria-label={tc('mcpMachineWrites')} />
+          {tc('mcpMachineWrites')}
         </label>
       </div>
 
       {s.tools.length > 0 && (
         <div>
-          <button type="button" className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground" onClick={p.onToggleExpanded}>
-            {p.expanded ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-            {enabledTools} of {s.tools.length} tools on{s.health.toolsTruncated ? ' (list truncated)' : ''}
+          <button
+            type="button"
+            className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground text-left"
+            aria-expanded={!!p.expanded}
+            aria-controls={p.expanded ? toolsId : undefined}
+            onClick={p.onToggleExpanded}
+          >
+            {p.expanded ? <ChevronDown className="size-3 shrink-0" aria-hidden="true" /> : <ChevronRight className="size-3 shrink-0" aria-hidden="true" />}
+            {tc('mcpToolsOn', { enabled: enabledTools, count: s.tools.length })}{s.health.toolsTruncated ? ` ${tc('mcpListTruncated')}` : ''}
           </button>
           {p.expanded && (
-            <ul data-mcp-tools className="mt-1.5 space-y-1 max-h-64 overflow-y-auto pr-1">
+            <ul id={toolsId} data-mcp-tools className="mt-1.5 space-y-1 max-h-64 overflow-y-auto pr-1">
               {s.tools.map((t) => (
                 <li key={t.name} className="flex items-start gap-2 rounded-md bg-muted/30 px-2 py-1.5 min-w-0">
-                  <Switch className="mt-0.5" checked={t.enabled} onCheckedChange={(v) => p.onToggleTool?.(t.name, v)} aria-label={`Use ${t.name}`} />
+                  <Switch className="mt-0.5" checked={t.enabled} onCheckedChange={(v) => p.onToggleTool?.(t.name, v)} aria-label={tc('mcpUseToolAria', { tool: t.name })} />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1 flex-wrap">
                       <code className="text-[10px] font-mono break-all">{t.exposedName || t.name}</code>
-                      <span className={cn('text-[11px]', t.readOnly ? 'text-ink-3' : t.destructive ? 'text-destructive' : 'text-warn-ink')}>
-                        {t.readOnly ? (t.readOnlySource === 'name' ? 'read-only (by name)' : t.readOnlySource === 'declared' ? tc('readOnlyDeclared') : 'read-only') : t.destructive ? 'destructive' : 'changes data'}
-                      </span>
+                      <span className={cn('text-[11px]', t.readOnly ? 'text-ink-3' : t.destructive ? 'text-destructive' : 'text-warn-ink')}>{toolLabel(t)}</span>
                     </div>
-                    {t.description && <p className="text-[10px] text-muted-foreground line-clamp-2">{t.description}</p>}
+                    {t.description && <p className="text-[10px] text-muted-foreground line-clamp-2 break-words">{t.description}</p>}
                   </div>
                 </li>
               ))}
@@ -219,6 +246,7 @@ function McpServerDialog({
   onSaved: (server: McpServer, probe: McpProbe | null) => void;
 }) {
   const tc = useT('connectors');
+  const ids = useId();
   const [draft, setDraft] = useState<McpServerDraft>(initial);
   // AGT-7: a LOCAL template (stdio) — its placeholders, settings and secret.
   const isLocal = !editing && template?.kind === 'local' && !!template.local;
@@ -227,24 +255,28 @@ function McpServerDialog({
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [probe, setProbe] = useState<McpProbe | null>(null);
+  // Focus order: the dialog opens from a button (Add server, a card's Edit, a
+  // quick-start template, the catalogue) and hands focus back to it on close —
+  // Radix only does that for a DialogTrigger, which this dialog has none of.
+  const [opener] = useState<HTMLElement | null>(() => (typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null)));
   useEffect(() => { setDraft(initial); setProbe(null); setClearToken(false); setLocal(EMPTY_LOCAL); }, [initial, open]);
   const set = (patch: Partial<McpServerDraft>) => { setDraft((d) => ({ ...d, ...patch })); setProbe(null); };
   const missingLocal = isLocal ? missingLocalField(template!, local) : null;
-  const problem = isLocal ? (missingLocal ? tc('localFieldRequired', { field: missingLocal }) : null) : validateDraft(draft, { requireName: !editing, editing: !!editing });
+  const problem = isLocal ? (missingLocal ? tc('localFieldRequired', { field: missingLocal }) : null) : validateDraft(draft, { requireName: !editing, editing: !!editing }, tc);
 
   const test = async () => {
     if (problem) { toast.error(problem); return; }
     if (isLocal) {
       setTesting(true);
-      try { const { name: _n, ...body } = localInput(template!, draft.name, local); setProbe(await mcpServersApi.testDraft(body)); } catch (err) { toast.error(errText(err, 'Test failed')); } finally { setTesting(false); }
+      try { const { name: _n, ...body } = localInput(template!, draft.name, local); setProbe(await mcpServersApi.testDraft(body)); } catch (err) { toast.error(errText(err, tc('mcpTestFailed'))); } finally { setTesting(false); }
       return;
     }
-    if (editing && !draft.url.trim()) { setTesting(true); try { const r = await mcpServersApi.test(editing.id); setProbe(r.probe); } catch (err) { toast.error(errText(err, 'Test failed')); } finally { setTesting(false); } return; }
+    if (editing && !draft.url.trim()) { setTesting(true); try { const r = await mcpServersApi.test(editing.id); setProbe(r.probe); } catch (err) { toast.error(errText(err, tc('mcpTestFailed'))); } finally { setTesting(false); } return; }
     setTesting(true);
     try {
       const { url, transport, authHeader, authValue } = inputFromDraft(draft);
       setProbe(await mcpServersApi.testDraft({ url, transport, ...(authHeader ? { authHeader, authValue } : {}) }));
-    } catch (err) { toast.error(errText(err, 'Test failed')); } finally { setTesting(false); }
+    } catch (err) { toast.error(errText(err, tc('mcpTestFailed'))); } finally { setTesting(false); }
   };
 
   const save = async () => {
@@ -255,65 +287,82 @@ function McpServerDialog({
         ? await mcpServersApi.update(editing.id, patchFromDraft(draft, editing, { clearToken }))
         : isLocal ? await mcpServersApi.create(localInput(template!, draft.name, local)) : await mcpServersApi.create(inputFromDraft(draft));
       onSaved(out.server, out.probe);
-    } catch (err) { toast.error(errText(err, 'Could not save the server')); } finally { setSaving(false); }
+    } catch (err) { toast.error(errText(err, tc('mcpSaveFailed'))); } finally { setSaving(false); }
   };
 
   const authModes: Array<{ id: McpAuthMode; label: string }> = [
-    { id: 'none', label: 'No token' }, { id: 'bearer', label: 'Bearer token' }, { id: 'header', label: 'Custom header' },
+    { id: 'none', label: tc('mcpAuthModeNone') }, { id: 'bearer', label: tc('mcpAuthModeBearer') }, { id: 'header', label: tc('mcpAuthModeHeader') },
   ];
   const transports: Array<{ id: McpTransportPref; label: string }> = [
-    { id: 'auto', label: 'Auto' }, { id: 'streamable_http', label: 'Streamable HTTP' }, { id: 'sse', label: 'SSE (legacy)' },
+    { id: 'auto', label: tc('mcpTransportAuto') }, { id: 'streamable_http', label: tc('mcpTransportStreamable') }, { id: 'sse', label: tc('mcpTransportSse') },
   ];
+  const title = editing ? tc('mcpDialogEdit', { name: editing.name }) : template && template.id !== 'custom' ? tc('mcpDialogAddTemplate', { name: template.name }) : tc('mcpDialogAdd');
+  const extraTools = probe?.ok ? probe.tools.length - 12 : 0;
+  const toolList = probe?.ok ? probe.tools.slice(0, 12).map((t) => t.name).join(', ') : '';
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+      <DialogContent
+        className="sm:max-w-lg max-h-[90vh] overflow-y-auto"
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          const back = opener && opener !== document.body && opener.isConnected ? opener : document.querySelector<HTMLElement>('[data-mcp-add]');
+          back?.focus();
+        }}
+      >
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2"><Plug className="size-4" />{editing ? `Edit ${editing.name}` : template && template.id !== 'custom' ? `Add ${template.name}` : 'Add an MCP server'}</DialogTitle>
+          <DialogTitle className="flex items-center gap-2 min-w-0 pr-8"><Plug className="size-4 shrink-0" aria-hidden="true" /><span className="min-w-0 break-words">{title}</span></DialogTitle>
           <DialogDescription>
-            {template?.description ?? 'Any remote MCP server that speaks Streamable HTTP or SSE.'}
+            {template?.description ?? tc('mcpDialogIntro')}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3 py-1">
+        <div className="space-y-3 py-1 min-w-0">
           {template?.auth.note && (
-            <p className={cn('text-[11px] rounded-md px-2.5 py-2', template.auth.kind === 'oauth' ? 'border border-warn/40 bg-warn/6 dark:bg-warn/8 text-warn-ink' : 'bg-hover text-ink-2')}>
+            <p className={cn('text-[11px] rounded-md px-2.5 py-2 break-words', template.auth.kind === 'oauth' ? 'border border-warn/40 bg-warn/6 dark:bg-warn/8 text-warn-ink' : 'bg-hover text-ink-2')}>
               {template.auth.note}
             </p>
           )}
           <div className="space-y-1">
-            <label className="text-[11px] font-medium">Name</label>
-            <Input className="h-8 text-xs" value={draft.name} placeholder={editing?.name ?? 'e.g. Linear'} onChange={(e) => set({ name: e.target.value })} />
+            <label htmlFor={`${ids}-name`} className="text-[11px] font-medium">{tc('mcpName')}</label>
+            <Input id={`${ids}-name`} className="h-8 text-xs" value={draft.name} placeholder={editing?.name ?? tc('mcpNamePlaceholder')} onChange={(e) => set({ name: e.target.value })} />
           </div>
           {isLocal ? <LocalServerFields template={template!} values={local} onChange={(v) => { setLocal(v); setProbe(null); }} /> : <>
           <div className="space-y-1">
-            <label className="text-[11px] font-medium">Server URL</label>
-            <Input className="h-8 text-xs font-mono" value={draft.url} placeholder={editing ? `${editing.url} (unchanged)` : template?.urlHint ?? 'https://…/mcp'} onChange={(e) => set({ url: e.target.value })} />
-            {template?.urlHint && !editing && <p className="text-[10px] text-muted-foreground">{template.urlHint}</p>}
+            <label htmlFor={`${ids}-url`} className="text-[11px] font-medium">{tc('mcpUrl')}</label>
+            <Input
+              id={`${ids}-url`}
+              className="h-8 text-xs font-mono"
+              value={draft.url}
+              placeholder={editing ? tc('mcpUrlUnchanged', { url: editing.url }) : template?.urlHint ?? tc('mcpUrlPlaceholder')}
+              aria-describedby={template?.urlHint && !editing ? `${ids}-url-hint` : undefined}
+              onChange={(e) => set({ url: e.target.value })}
+            />
+            {template?.urlHint && !editing && <p id={`${ids}-url-hint`} className="text-[10px] text-muted-foreground break-words">{template.urlHint}</p>}
           </div>
           <div className="space-y-1">
-            <label className="text-[11px] font-medium">Transport</label>
-            <div className="flex flex-wrap gap-1">
+            <p id={`${ids}-transport`} className="text-[11px] font-medium">{tc('mcpTransport')}</p>
+            <div role="radiogroup" aria-labelledby={`${ids}-transport`} className="flex flex-wrap gap-1">
               {transports.map((t) => (
-                <button key={t.id} type="button" onClick={() => set({ transport: t.id })}
-                  className={cn('h-7 px-2.5 rounded-md border text-[11px]', draft.transport === t.id ? 'bg-primary text-primary-foreground border-primary' : 'bg-muted/40 hover:bg-muted')}>
+                <button key={t.id} type="button" role="radio" aria-checked={draft.transport === t.id} onClick={() => set({ transport: t.id })}
+                  className={cn(CHOICE, draft.transport === t.id ? CHOICE_ON : CHOICE_OFF)}>
                   {t.label}
                 </button>
               ))}
             </div>
           </div>
           <div className="space-y-1">
-            <label className="text-[11px] font-medium">Sign-in</label>
-            <div className="flex flex-wrap gap-1">
+            <p id={`${ids}-auth`} className="text-[11px] font-medium">{tc('mcpSignIn')}</p>
+            <div role="radiogroup" aria-labelledby={`${ids}-auth`} className="flex flex-wrap gap-1">
               {authModes.map((m) => (
-                <button key={m.id} type="button" onClick={() => set({ authMode: m.id })}
-                  className={cn('h-7 px-2.5 rounded-md border text-[11px]', draft.authMode === m.id ? 'bg-primary text-primary-foreground border-primary' : 'bg-muted/40 hover:bg-muted')}>
+                <button key={m.id} type="button" role="radio" aria-checked={draft.authMode === m.id} onClick={() => set({ authMode: m.id })}
+                  className={cn(CHOICE, draft.authMode === m.id ? CHOICE_ON : CHOICE_OFF)}>
                   {m.label}
                 </button>
               ))}
             </div>
             {draft.authMode === 'header' && (
-              <Input className="h-8 text-xs font-mono" value={draft.headerName} placeholder="x-api-key" onChange={(e) => set({ headerName: e.target.value })} />
+              <Input className="h-8 text-xs font-mono" value={draft.headerName} placeholder={tc('mcpHeaderPlaceholder')} aria-label={tc('mcpHeaderName')} onChange={(e) => set({ headerName: e.target.value })} />
             )}
             {draft.authMode !== 'none' && (
               <Input
@@ -321,41 +370,43 @@ function McpServerDialog({
                 type="password"
                 autoComplete="off"
                 value={draft.token}
-                placeholder={editing?.hasAuth ? `${editing.authPreview ?? '••••'} — leave blank to keep` : template?.auth.tokenLabel ?? 'Token'}
+                aria-label={template?.auth.tokenLabel ?? tc('mcpToken')}
+                aria-describedby={`${ids}-encrypted`}
+                placeholder={editing?.hasAuth ? tc('mcpTokenKeep', { preview: editing.authPreview ?? '••••' }) : template?.auth.tokenLabel ?? tc('mcpToken')}
                 onChange={(e) => set({ token: e.target.value })}
               />
             )}
             {template?.auth.tokenHelpUrl && draft.authMode !== 'none' && (
               <a href={template.auth.tokenHelpUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground">
-                Where do I get one? <ExternalLink className="size-2.5" />
+                {tc('mcpWhereToken')} <ExternalLink className="size-2.5" aria-hidden="true" /><span className="sr-only">{tc('mcpOpensNewTab')}</span>
               </a>
             )}
             {editing?.hasAuth && (
               <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                <input type="checkbox" checked={clearToken} onChange={(e) => setClearToken(e.target.checked)} /> Remove the stored token
+                <input type="checkbox" className="accent-brand-accent" checked={clearToken} onChange={(e) => setClearToken(e.target.checked)} /> {tc('mcpClearToken')}
               </label>
             )}
-            <p className="text-[10px] text-muted-foreground">Encrypted at rest; never shown again or sent anywhere but this server.</p>
+            <p id={`${ids}-encrypted`} className="text-[10px] text-muted-foreground">{tc('mcpEncrypted')}</p>
           </div>
           </>}
           {probe && <McpProbeLine probe={probe} />}
           {probe?.ok && probe.tools.length > 0 && (
-            <p className="text-[10px] text-muted-foreground break-words">Tools: {probe.tools.slice(0, 12).map((t) => t.name).join(', ')}{probe.tools.length > 12 ? ` +${probe.tools.length - 12} more` : ''}</p>
+            <p className="text-[10px] text-muted-foreground break-words">{extraTools > 0 ? tc('mcpProbeToolsMore', { list: toolList, count: extraTools }) : tc('mcpProbeTools', { list: toolList })}</p>
           )}
           {template && (
-            <a href={template.docsUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground">
-              {template.name} MCP docs (URL verified {template.verifiedAt}) <ExternalLink className="size-2.5" />
+            <a href={template.docsUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground break-words">
+              {tc('mcpTemplateDocs', { name: template.name, date: template.verifiedAt })} <ExternalLink className="size-2.5 shrink-0" aria-hidden="true" /><span className="sr-only">{tc('mcpOpensNewTab')}</span>
             </a>
           )}
         </div>
 
         <div className="flex flex-col-reverse sm:flex-row gap-2">
-          <Button variant="outline" className="sm:flex-1" onClick={onClose}>Cancel</Button>
+          <Button variant="outline" className="sm:flex-1" onClick={onClose}>{tc('mcpCancel')}</Button>
           <Button variant="outline" className="sm:flex-1 gap-1.5" onClick={test} disabled={testing || saving}>
-            {testing ? <Loader2 className="size-3.5 animate-spin" /> : <Zap className="size-3.5" />} Test connection
+            {testing ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <Zap className="size-3.5" aria-hidden="true" />} {tc('mcpTestConnection')}
           </Button>
           <Button className="sm:flex-1 gap-1.5" onClick={save} disabled={saving || testing || !!problem}>
-            {saving ? <Loader2 className="size-3.5 animate-spin" /> : <CheckCircle2 className="size-3.5" />} {editing ? 'Save' : 'Add server'}
+            {saving ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <CheckCircle2 className="size-3.5" aria-hidden="true" />} {editing ? tc('mcpSave') : tc('mcpAddServer')}
           </Button>
         </div>
       </DialogContent>
@@ -377,6 +428,14 @@ export default function McpServersSection() {
   const [probes, setProbes] = useState<Record<string, McpProbe | null>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [dialog, setDialog] = useState<{ editing: McpServer | null; template: McpServerTemplate | null; draft: McpServerDraft } | null>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
+  /** A removed server's card (and the button that had focus) is gone: focus moves to Add server. */
+  const focusAddAfterRender = useRef(false);
+  useEffect(() => {
+    if (!focusAddAfterRender.current) return;
+    focusAddAfterRender.current = false;
+    addRef.current?.focus();
+  });
 
   const load = useCallback(async () => {
     try {
@@ -416,7 +475,7 @@ export default function McpServersSection() {
       replace(out.server);
       if (out.probe) setProbes((p) => ({ ...p, [s.id]: out.probe }));
       if (ok) toast.success(ok);
-    } catch (err) { toast.error(errText(err, 'Could not update the server')); } finally { setBusy((b) => ({ ...b, [s.id]: false })); }
+    } catch (err) { toast.error(errText(err, tc('mcpUpdateFailed'))); } finally { setBusy((b) => ({ ...b, [s.id]: false })); }
   };
 
   const test = async (s: McpServer) => {
@@ -425,52 +484,57 @@ export default function McpServersSection() {
       const out = await mcpServersApi.test(s.id);
       replace(out.server);
       setProbes((p) => ({ ...p, [s.id]: out.probe }));
-    } catch (err) { toast.error(errText(err, 'Test failed')); } finally { setBusy((b) => ({ ...b, [s.id]: false })); }
+    } catch (err) { toast.error(errText(err, tc('mcpTestFailed'))); } finally { setBusy((b) => ({ ...b, [s.id]: false })); }
   };
 
   const remove = async (s: McpServer) => {
     try {
       await mcpServersApi.remove(s.id);
+      focusAddAfterRender.current = true;
       setServers((list) => (list ?? []).filter((x) => x.id !== s.id));
-      toast.success(`${s.name} removed`);
-    } catch (err) { toast.error(errText(err, 'Could not remove the server')); }
+      toast.success(tc('mcpRemovedToast', { name: s.name }));
+    } catch (err) { toast.error(errText(err, tc('mcpRemoveFailed'))); }
   };
 
   if (hidden) return null;
   const list = servers ?? [];
+  const pattern = <code className="text-[10px]">{tc('mcpToolPattern')}</code>;
 
   return (
     <>
     <Separator />
-    <div className="space-y-3" data-mcp-section>
-      <div className="flex items-center justify-between gap-2">
+    <div className="space-y-3 min-w-0" data-mcp-section>
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <Plug className="size-5 text-brand-accent flex-shrink-0" />
-          <span className="text-sm font-semibold">MCP servers</span>
-          {list.length > 0 && <Badge variant="outline" className="text-[10px] h-4 px-1.5">{list.length} added</Badge>}
+          <Plug className="size-5 text-brand-accent flex-shrink-0" aria-hidden="true" />
+          <h3 className="text-sm font-semibold">{tc('mcpTitle')}</h3>
+          {list.length > 0 && <Badge variant="outline" className="text-[10px] h-4 px-1.5">{tc('mcpAddedCount', { count: list.length })}</Badge>}
         </div>
-        <div className="flex items-center gap-1.5 flex-shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5">
           {bridges.some((b) => b.supported) && (
             <Button size="sm" variant="outline" className="h-7 text-xs gap-1.5" data-add-bridge onClick={() => setBridgeDialog({})}>
-              <Workflow className="size-3.5" /> {tc('addBridge')}
+              <Workflow className="size-3.5" aria-hidden="true" /> {tc('addBridge')}
             </Button>
           )}
-          <Button size="sm" variant="outline" className="h-7 text-xs gap-1.5" onClick={() => setDialog({ editing: null, template: null, draft: { ...EMPTY_DRAFT } })}>
-            <Plus className="size-3.5" /> Add server
+          <Button ref={addRef} size="sm" variant="outline" className="h-7 text-xs gap-1.5" data-mcp-add onClick={() => setDialog({ editing: null, template: null, draft: { ...EMPTY_DRAFT } })}>
+            <Plus className="size-3.5" aria-hidden="true" /> {tc('mcpAddServer')}
           </Button>
         </div>
       </div>
-      <p className="text-[11px] text-muted-foreground leading-relaxed">
-        Connect any remote MCP server — Digby tests it, lists its tools and uses them in your chats and coding sessions
-        (as <code className="text-[10px]">mcp_&lt;server&gt;_&lt;tool&gt;</code>). It re-checks each server every 30 minutes,
-        stops offering one that keeps failing and brings it back by itself when it answers again. Scheduled runs only use
-        read-only tools unless you allow changes.
-      </p>
+      <p className="text-[11px] text-muted-foreground leading-relaxed">{tc.rich('mcpIntro', { pattern })}</p>
 
       {loadFailed && (
-        <p className="text-[11px] text-destructive flex items-center gap-1"><AlertCircle className="size-3" /> Couldn&apos;t load your MCP servers. <button className="underline" onClick={() => void load()}>Retry</button></p>
+        <div data-mcp-load-error role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 flex flex-wrap items-center gap-2 text-[11px] text-destructive">
+          <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" /> {tc('mcpLoadError')}
+          <button type="button" className="underline" onClick={() => void load()}>{tc('retry')}</button>
+        </div>
       )}
-      {servers === null && !loadFailed && <p className="text-[11px] text-muted-foreground flex items-center gap-1"><Loader2 className="size-3 animate-spin" /> Loading…</p>}
+      {servers === null && !loadFailed && (
+        <p data-mcp-loading role="status" className="text-[11px] text-muted-foreground flex items-center gap-1"><Loader2 className="size-3 animate-spin" aria-hidden="true" /> {tc('mcpLoading')}</p>
+      )}
+      {servers !== null && !loadFailed && list.length === 0 && (
+        <p data-mcp-empty className="rounded-xl border border-dashed p-3 text-[11px] text-muted-foreground">{tc('mcpEmpty')}</p>
+      )}
 
       {list.length > 0 && (
         <div className="space-y-2">
@@ -489,7 +553,7 @@ export default function McpServersSection() {
                 draft: { ...EMPTY_DRAFT, name: s.name, url: '', transport: s.transport, authMode: s.hasAuth ? (s.authHeader.toLowerCase() === 'authorization' ? 'bearer' : 'header') : 'none', headerName: s.authHeader || 'Authorization', templateId: s.templateId },
               })}
               onDelete={() => void remove(s)}
-              onToggleEnabled={(v) => void patch(s, { enabled: v }, v ? `${s.name} is offered to Digby again` : `${s.name} paused`)}
+              onToggleEnabled={(v) => void patch(s, { enabled: v }, v ? tc('mcpResumedToast', { name: s.name }) : tc('mcpPausedToast', { name: s.name }))}
               onToggleMachineWrites={(v) => void patch(s, { machineWrites: v })}
               onToggleTool={(tool, on) => void patch(s, { disabledTools: on ? s.tools.filter((t) => !t.enabled && t.name !== tool).map((t) => t.name) : [...s.tools.filter((t) => !t.enabled).map((t) => t.name), tool] })}
             />
@@ -499,9 +563,9 @@ export default function McpServersSection() {
 
       {templates.length > 0 && (
         <div className="rounded-xl border p-3 space-y-2">
-          <p className="text-[11px] font-medium">Quick start</p>
+          <p className="text-[11px] font-medium">{tc('mcpQuickStart')}</p>
           <McpTemplateGrid templates={templates.filter((t) => !t.kind || t.kind === 'remote')} onPick={(t) => setDialog({ editing: null, template: t, draft: draftFromTemplate(t) })} />
-          <p className="text-[10px] text-muted-foreground">Remote servers only; every URL is from the vendor&apos;s own docs. OAuth-only servers (Notion, Sentry, …) need sign-in support that is coming next.</p>
+          <p className="text-[10px] text-muted-foreground">{tc('mcpQuickStartNote')}</p>
         </div>
       )}
 
@@ -532,8 +596,9 @@ export default function McpServersSection() {
             setProbes((p) => ({ ...p, [server.id]: probe }));
             setExpanded((e) => ({ ...e, [server.id]: true }));
             setDialog(null);
-            if (probe && !probe.ok) toast.warning(`${server.name} saved, but the connection test failed — see the card.`);
-            else toast.success(dialog.editing ? `${server.name} updated` : `${server.name} added${probe?.ok ? ` — ${probe.toolCount} tools ready` : ''}`);
+            if (probe && !probe.ok) toast.warning(tc('mcpSavedTestFailedToast', { name: server.name }));
+            else if (dialog.editing) toast.success(tc('mcpUpdatedToast', { name: server.name }));
+            else toast.success(probe?.ok ? tc('mcpAddedToolsToast', { name: server.name, count: probe.toolCount }) : tc('mcpAddedToast', { name: server.name }));
           }}
         />
       )}

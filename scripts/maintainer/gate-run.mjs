@@ -9,8 +9,15 @@
 //   (default)      evaluate + publish the check run + reconcile labels
 //   --json         print the verdict as JSON (no writes; safe for local runs)
 //   --enable-auto-merge
-//                  after a PASS, turn on native auto-merge for the PR
+//                  after a PASS, LAND the merge: refuse native auto-merge (read and
+//                  disarm any standing arm, whoever armed it) and PUT the sha-pinned
+//                  merge — main() then dispatches maintainer-postmerge on the merge
+//                  sha. The flag name is historical: before ticket d25b3e87 it armed
+//                  native auto-merge instead (0bae72e6 had already refused that
+//                  path on the workflow-file class; d25b3e87 refused it everywhere).
 //   --merge        after a PASS, merge at the EXACT head sha (API refuses a moved head)
+//                  — operator mode that bypasses the arm machinery (the live-state
+//                  read/disarm and its refusal evidence); this workflow never passes it
 //
 // Exit codes — they differ by mode, because in the WORKFLOW the job's own exit
 //   code is itself a published check run on the PR head (see jobExitCode in
@@ -24,8 +31,19 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { autoMergeAction, evaluate, jobExitCode, mayMutate, summarise } from '../../.github/maintainer/gate.mjs';
-import { api, getCheckRuns, getComments, getFiles, getPr, repoRef } from './gh.mjs';
+import {
+  autoMergeAction,
+  classifyMergeFailure,
+  evaluate,
+  jobExitCode,
+  mayMutate,
+  mergeArmAnnotation,
+  mergeTokenPlan,
+  nativeAutoMergeAnnotation,
+  nativeRefusalBlocksMerge,
+  summarise,
+} from '../../.github/maintainer/gate.mjs';
+import { api, getCheckRuns, getComments, getFiles, getPr, mergeToken, repoRef } from './gh.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../..');
@@ -251,11 +269,13 @@ async function reconcileLabels(pr, result, policy) {
  *
  * WHY THIS EXISTS. GitHub's native auto-merge is a standing instruction to the
  * merge queue: once armed, it merges the branch as soon as the REQUIRED checks go
- * green — it does not re-consult this gate. So an auto-merge armed by an earlier
- * PASS survives a later commit that the gate BLOCKS, and with the attestation not
- * in `required_status_checks` (see docs/AUTONOMOUS_MAINTAINER.md §6) the four
- * `ci.yml` checks going green would merge a head this gate rejected. Every
- * non-pass verdict must therefore actively DISARM, not merely decline to arm.
+ * green — it does not re-consult this gate. The attestation check has been a
+ * REQUIRED context on `main` since 2026-11-20 (see docs/AUTONOMOUS_MAINTAINER.md
+ * §6), so a blocked head can no longer fire an armed auto-merge through the
+ * checks alone — but the disarm stays as defence-in-depth: the required-context
+ * list is one repo-settings change away from being narrowed, and native
+ * auto-merge never re-consults the gate on its own. Every non-pass verdict must
+ * therefore actively DISARM, not merely decline to arm.
  */
 /** Read the PR's live auto-merge state. Used to CONFIRM a disarm actually happened. */
 async function readAutoMergeArmed(prNumber) {
@@ -302,10 +322,13 @@ async function disableAutoMerge(pr) {
 
   // A GraphQL error here is usually "auto-merge is not enabled" — the desired end state.
   // But NOT every error means that: bad credentials, rate limiting or a 5xx would leave a
-  // previously-armed auto-merge ARMED, and since this check is not a required context the
-  // armed auto-merge would still merge the blocked head on the four ci.yml checks alone —
-  // exactly the defect this function exists to prevent. So an error is never assumed
-  // benign: re-read the live state and report what it ACTUALLY is.
+  // previously-armed auto-merge ARMED. Since 2026-11-20 the attestation check is a
+  // REQUIRED branch-protection context on `main`, so an armed auto-merge can no longer
+  // merge a blocked head on the four ci.yml checks alone (docs/AUTONOMOUS_MAINTAINER.md
+  // §6) — but this ACTIVE disarm remains the defence-in-depth for the day that
+  // required-context list is narrowed again, and the armed state must be reported
+  // accurately either way. So an error is never assumed benign: re-read the live state
+  // and report what it ACTUALLY is.
   if (errs) {
     const now = await readAutoMergeArmed(pr.number);
     if (now.ok) {
@@ -320,13 +343,36 @@ async function disableAutoMerge(pr) {
   // Success must be CONFIRMED from the mutation's own payload, not inferred from a 200:
   // the returned autoMergeRequest is null when the disarm took effect.
   const prPayload = body && body.data && body.data.disablePullRequestAutoMerge && body.data.disablePullRequestAutoMerge.pullRequest;
-  if (prPayload && prPayload.autoMergeRequest) {
+  if (!prPayload) {
+    // 0bae72e6 review finding 7: a payload-less 200 is NOT a confirmed disarm.
+    // The rule this block enforces — success must be CONFIRMED from the
+    // mutation's own payload, not inferred from a 200 — must hold for the
+    // missing-payload shape too: the pass-side quiet path of the native-refusal
+    // fix leans on this confirmation, and an unconfirmed disarm reported quiet
+    // is a surviving arm reported safe.
+    return {
+      enabled: null,
+      disarmed: false,
+      failed: true,
+      reason: 'disarm mutation returned no payload — state unconfirmed',
+      status,
+    };
+  }
+  if (prPayload.autoMergeRequest) {
     return { enabled: true, disarmed: false, failed: true, status, reason: 'mutation returned but autoMergeRequest still set' };
   }
   return { enabled: false, disarmed: true, status };
 }
 
-async function enableAutoMerge(pr, result, policy) {
+// confirmArm — the enablePullRequestAutoMerge confirmation helper — was REMOVED by
+// ticket d25b3e87: the gate no longer arms native auto-merge on any class, so there
+// is no arm outcome left to confirm. Its run-874/run-870 history (an arm that
+// succeeded despite GraphQL errors; an arm refused "in clean status" once every
+// required check was already green) is what proved the arm's deferred-merge value
+// was nil — the observation the universal refusal now stands on. disableAutoMerge
+// keeps its own payload/live-state confirmation; that path is still live.
+
+export async function enableAutoMerge(pr, result, policy) {
   // Every write path consults mayMutate() first: a LEGACY pull request predates the gate
   // and its own wave rule governs it, so the pipeline must not write to it at all — not
   // even to disarm an auto-merge a human armed (which would touch PRs 13/15-20).
@@ -336,23 +382,72 @@ async function enableAutoMerge(pr, result, policy) {
   const action = autoMergeAction(result);
   if (action === 'skip') return { skipped: 'legacy_pr' };
   if (action === 'disable') return disableAutoMerge(pr);
-  const query = `mutation($id:ID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:SQUASH}){pullRequest{number autoMergeRequest{enabledAt}}}}`;
-  const { status, body } = await api('/graphql', {
-    method: 'POST',
-    body: { query, variables: { id: pr.node_id } },
-    allowStatus: [200, 400, 422],
-  });
-  if (body && body.errors) return { enabled: false, reason: body.errors.map((e) => e.message).join('; ') };
-  return { enabled: status === 200, status };
+  // WHICH token may merge this pull request (ticket 8eb3b4c7). A workflow-file PR
+  // can never be merged by the run's GITHUB_TOKEN — GitHub refuses App installation
+  // tokens for workflow-file merges ("…without `workflows` permission", observed
+  // verbatim on gate run 44868773028 / PR #145) — so the sha-pinned PUT runs with
+  // the arm-only MAINTAINER_MERGE_TOKEN when that secret is configured; without that
+  // secret those PRs get a PASS annotated on the check run
+  // (`merge-arm: workflow_files_no_merge_token`) and an owner merge lands them.
+  // Ordinary PRs keep the restricted run token everywhere — least privilege.
+  const plan = mergeTokenPlan(result, { hasMergeToken: Boolean(mergeToken()) });
+  // Ticket d25b3e87: native auto-merge is REFUSED on EVERY class. The workflow-file
+  // class has been refused since ticket 0bae72e6; this extends the refusal to the
+  // ordinary class, where the gate itself was the one arming it (PR #147: armed by
+  // gate run 874, bot-landed, zero post-merge runs — docs §9). A bot-landed
+  // auto-merge fires neither a push event (GitHub suppresses them for App-authored
+  // commits) nor the gate's own dispatch, so it lands with NO post-merge
+  // verification; at a PASS every required check is green by definition, so the
+  // arm's deferred-merge value is nil, and the synchronous sha-pinned PUT — which
+  // main() follows with a maintainer-postmerge dispatch on the merge sha — is the
+  // deterministic path. A standing auto-merge — armed by an earlier revision of
+  // this gate (exactly the transition this change creates), a bot, or any other
+  // writer — bot-lands the merge the same way, so the live state is read and
+  // whatever is armed is actively DISARMED before the PUT; jobExitCode keeps the
+  // run RED when a surviving arm cannot be ruled out and the PUT did not land the
+  // PR, nativeAutoMergeAnnotation puts the explanation on the check run, and an
+  // unconfirmed refusal BLOCKS via the required check. The `auto_merge_enabled`
+  // trigger re-evaluates an arm placed while the gate is idle.
+  const standing = await readAutoMergeArmed(pr.number);
+  let disarm = null;
+  if (!standing.ok) {
+    disarm = {
+      enabled: null,
+      disarmed: false,
+      failed: true,
+      reason: `auto-merge state unreadable: ${standing.reason}`,
+    };
+  } else if (standing.armed) {
+    disarm = await disableAutoMerge(pr);
+  }
+  const fallback = await mergeAtHead(pr, result, policy, { plan });
+  return {
+    enabled: false,
+    skipped_arm: plan.klass === 'workflow_files' ? 'workflow_files_class' : 'ordinary_class',
+    native_auto_merge: 'refused',
+    was_armed: standing.ok ? standing.armed : null,
+    disarm,
+    plan,
+    fallback_merge: fallback,
+  };
 }
 
-async function mergeAtHead(pr, result, policy) {
+async function mergeAtHead(pr, result, policy, { plan } = {}) {
   const { owner, repo } = repoRef();
   // Same rule as every other write path: a LEGACY pull request is never mutated by this
   // pipeline, and merging is the most destructive write of all.
   if (!mayMutate(result)) return { merged: false, skipped: 'legacy_pr' };
   if (!result.eligible_for_auto_merge) return { merged: false, reason: 'gate_blocked' };
+  // Arm-only token routing (ticket 8eb3b4c7): the plan decides which token this PUT
+  // carries. workflow_files + a configured secret => the MAINTAINER_MERGE_TOKEN (the
+  // run's App token is refused for workflow-file merges); everything else => the
+  // restricted GITHUB_TOKEN, exactly as before this change.
+  const resolved = plan || mergeTokenPlan(result, { hasMergeToken: Boolean(mergeToken()) });
+  const useMergeToken = resolved.put === 'merge_token';
   // `sha` makes GitHub refuse the merge if the head moved since we evaluated it.
+  // 403 joins the allowed statuses ONLY to be classified below: the workflow-file
+  // class is EXPECTED to answer it (ticket 8eb3b4c7), and every OTHER 403 re-throws —
+  // the pre-8eb3b4c7 loud handling, preserved for shapes this gate does not know.
   const { status, body } = await api(`/repos/${owner}/${repo}/pulls/${pr.number}/merge`, {
     method: 'PUT',
     body: {
@@ -360,9 +455,178 @@ async function mergeAtHead(pr, result, policy) {
       merge_method: policy.merge_method || 'squash',
       commit_title: `${pr.title} (#${pr.number})`,
     },
-    allowStatus: [200, 405, 409, 422],
+    allowStatus: [200, 405, 409, 422, 403],
+    authToken: useMergeToken ? mergeToken() : undefined,
   });
-  return { merged: Boolean(body && body.merged), status, message: body && body.message };
+  const classification = classifyMergeFailure(status, body && body.message, {
+    workflowFiles: resolved.files,
+    hasMergeToken: useMergeToken,
+  });
+  if (status === 403 && !classification) {
+    // Unknown 403: fail the run loudly (exit 2 via main()'s catch), never a quiet
+    // merged:false — the same behaviour this path had before ticket 8eb3b4c7.
+    throw new Error(
+      `PUT /repos/${owner}/${repo}/pulls/${pr.number}/merge -> 403: ${String((body && body.message) || '').slice(0, 400)}`,
+    );
+  }
+  return {
+    merged: Boolean(body && body.merged),
+    status,
+    message: body && body.message,
+    // The merge commit GitHub created (present on the 200 answer) — the gate
+    // dispatches post-merge verification pinned to THIS sha (dispatchPostmerge).
+    merge_sha: (body && body.sha) || null,
+    classification,
+    workflow_class: resolved.klass === 'workflow_files',
+    merge_token_used: useMergeToken,
+  };
+}
+
+/**
+ * Append the merge-arm annotation to the verdict check run's summary (ticket 8eb3b4c7).
+ *
+ * The verdict and its check run are already published when the merge arm runs, so a
+ * workflow-file PR the gate cannot merge must carry its explanation ON the check run
+ * itself — a green check next to a failed job log was exactly the indistinguishable
+ * shape the ticket reported. Best-effort by design: a failed PATCH is reported in
+ * the run's stdout evidence and never fails the run (the verdict was delivered).
+ */
+export async function annotateCheck(checkRunId, pr, result, annotationText) {
+  const { owner, repo } = repoRef();
+  // A LEGACY pull request is never mutated by this pipeline — not even by an
+  // annotation on a check run the gate never published for it.
+  if (!mayMutate(result)) return { published: false, reason: 'legacy_pr' };
+  if (!checkRunId || !checkRunId.published || !checkRunId.id) {
+    return { published: false, reason: 'check_not_published' };
+  }
+  try {
+    await api(`/repos/${owner}/${repo}/check-runs/${checkRunId.id}`, {
+      method: 'PATCH',
+      body: {
+        output: {
+          title:
+            result.decision === 'pass' ? `PASS — ${pr.head.sha.slice(0, 8)}` : `BLOCK — ${result.reasons.length} reason(s)`,
+          summary: `${summarise(result)}\n\n${annotationText}`.slice(0, 60000),
+        },
+      },
+    });
+    return { published: true, id: checkRunId.id };
+  } catch (err) {
+    return {
+      published: false,
+      reason: 'annotation_patch_failed',
+      detail: String((err && err.message) || err).slice(0, 400),
+    };
+  }
+}
+
+/**
+ * Republish the verdict check run as a FAILURE (ticket 0bae72e6, review finding 1).
+ *
+ * WHY THIS EXISTS. The `evaluate` JOB check is not a required branch-protection
+ * context — and on workflow_run re-triggers its job check lands on the
+ * default-branch sha, not the PR head — so a red job exit cannot stop an armed
+ * native auto-merge: GitHub merges once every REQUIRED context is green, and
+ * this gate's own attestation check is the required one. While a native-path
+ * refusal cannot be confirmed and the sha-pinned PUT did not land the pull
+ * request, the required check must therefore be RED — that is the only thing
+ * that blocks the bot-landed merge. publishCheck updates the same slot (newest
+ * first), so the next gate run that confirms no arm stands republishes the PASS
+ * and the head unblocks. Best-effort by the same rule as annotateCheck: the
+ * verdict was already delivered when this runs, so a failed PATCH is REPORTED,
+ * never thrown (the job exit code stays red regardless).
+ */
+export async function failVerdictCheck(checkRunId, pr, result, annotationText) {
+  const { owner, repo } = repoRef();
+  // A LEGACY pull request is never mutated by this pipeline — including the
+  // verdict check run the gate published (or skipped) for it.
+  if (!mayMutate(result)) return { failed: false, reason: 'legacy_pr' };
+  if (!checkRunId || checkRunId.published !== true || !checkRunId.id) {
+    return { failed: false, reason: 'check_not_published' };
+  }
+  try {
+    const { body } = await api(`/repos/${owner}/${repo}/check-runs/${checkRunId.id}`, {
+      method: 'PATCH',
+      body: {
+        status: 'completed',
+        conclusion: 'failure',
+        output: {
+          title: `PASS withheld — native auto-merge refusal unconfirmed (${pr.head.sha.slice(0, 8)})`,
+          summary: `${summarise(result)}\n\n${annotationText}`.slice(0, 60000),
+        },
+      },
+    });
+    return { failed: true, id: body.id };
+  } catch (err) {
+    return {
+      failed: false,
+      reason: 'verdict_check_failure_patch_failed',
+      detail: String((err && err.message) || err).slice(0, 400),
+      note: 'the job exit code stays red; the required check could not be republished as a failure — the standing arm must be removed manually before merging.',
+    };
+  }
+}
+
+/**
+ * Dispatch the post-merge verification workflow for a merge the GATE itself landed
+ * (MG-2, 8eb3b4c7 follow-up).
+ *
+ * WHY THIS EXISTS (observed live, 2026-11-21): a merge commit authored by the run's
+ * GITHUB_TOKEN (an App installation identity) fires NO push events — GitHub
+ * suppresses them for App-authored commits. PR #149's gate-landed merge commit
+ * 8fe6a263 carries ZERO push-triggered suites, and PR #147's native-auto-merge
+ * commit (same day, same class — also bot-landed) carried zero `ci.yml` runs
+ * and zero post-merge runs; the nine check runs on that sha were the gate's own
+ * evaluate runs, not push-triggered suites (adversarial review of PR #150,
+ * 2026-11-21). `maintainer-postmerge.yml` triggers on `push: [main]`, so a
+ * gate-landed merge would otherwise run NO post-merge verification at all. The
+ * gate closes that gap itself: workflow_dispatch, pinned to the exact merge sha
+ * and carrying the ATTESTED PR head — the App-token merge commit has no check
+ * runs of its own, so the verification falls back to the head's (postmerge.mjs).
+ *
+ * Best-effort by design — the merge already landed and the verdict was delivered,
+ * so a refused dispatch is REPORTED in the run's evidence, never a failed run.
+ */
+export async function dispatchPostmerge(mergeSha, pr, result, policy) {
+  // Same rule as every other write path: a LEGACY pull request is never mutated by
+  // this pipeline — and dispatching verification for a PR it must not touch is a
+  // write in its own right (the workflow posts a summary and an artifact).
+  if (!mayMutate(result)) return { dispatched: false, reason: 'legacy_pr' };
+  if (!mergeSha) return { dispatched: false, reason: 'no_merge_sha' };
+  try {
+    // repoRef() INSIDE the try (adversarial review of PR #150): the merge already
+    // landed and the verdict was delivered, so even a bad environment must be
+    // REPORTED here, never thrown.
+    const { owner, repo } = repoRef();
+    const { status } = await api(`/repos/${owner}/${repo}/actions/workflows/maintainer-postmerge.yml/dispatches`, {
+      method: 'POST',
+      body: {
+        ref: (policy && policy.default_branch) || 'main',
+        // `sha` pins the verification to the exact merge commit; `head` is the
+        // ATTESTED PR head. The App-token merge commit carries no check runs of
+        // its own (no push events), so postmerge verifies the required checks on
+        // the head when tree(merge) === tree(head) — the squash of a head that
+        // is current with base (see postmerge.mjs).
+        inputs: { sha: mergeSha, head: pr.head.sha },
+      },
+    });
+    // 204 is GitHub's workflow_dispatch answer; 200 is tolerated so a future API
+    // change reads as the success it is, not a phantom refusal.
+    return {
+      dispatched: status === 204 || status === 200,
+      status,
+      workflow: 'maintainer-postmerge.yml',
+      sha: mergeSha,
+      head: pr.head.sha,
+    };
+  } catch (err) {
+    return {
+      dispatched: false,
+      reason: 'dispatch_failed',
+      detail: String((err && err.message) || err).slice(0, 400),
+      sha: mergeSha,
+    };
+  }
 }
 
 async function main() {
@@ -413,6 +677,45 @@ async function main() {
     evidence.merge = await mergeAtHead(pr, result, policy);
   }
 
+  // The merge arm runs AFTER the verdict was published; a workflow-file PR the gate
+  // could not merge carries its explanation on the check run itself (ticket
+  // 8eb3b4c7), and a native auto-merge the gate REFUSED and disarmed on that class
+  // carries its own distinct marker (ticket 0bae72e6). Both annotate the SAME
+  // verdict check run, best-effort, in one PATCH.
+  const mergeOutcome = evidence.merge || (evidence.auto_merge && evidence.auto_merge.fallback_merge) || null;
+  const mergeAnnotation = mergeArmAnnotation(mergeOutcome);
+  const nativeAnnotation = nativeAutoMergeAnnotation(evidence.auto_merge);
+  const annotation = [mergeAnnotation, nativeAnnotation].filter(Boolean).join('\n\n');
+  if (annotation) {
+    evidence.merge_arm_annotation = await annotateCheck(checkId, pr, result, annotation);
+  }
+
+  // Review finding 1 (adversarial review of this PR, ticket 0bae72e6): an
+  // unconfirmed native-path refusal must BLOCK, not just alarm. The evaluate
+  // JOB check is not a required context — and on workflow_run re-triggers it
+  // lands on the default-branch sha, not the PR head — so a red exit alone
+  // cannot stop an armed auto-merge: GitHub merges once every REQUIRED context
+  // is green, and this gate's attestation check is the required one. Republish
+  // it as a failure while a surviving arm cannot be ruled out and the PUT did
+  // not land the PR; publishCheck updates the same slot, so the next run that
+  // confirms no arm stands republishes the PASS.
+  if (nativeRefusalBlocksMerge(evidence.auto_merge, mergeOutcome)) {
+    evidence.verdict_check_failure = await failVerdictCheck(
+      checkId,
+      pr,
+      result,
+      annotation || 'unconfirmed native auto-merge refusal (ticket 0bae72e6)',
+    );
+  }
+
+  // MG-2: a merge the GATE landed fires no push events (GitHub suppresses them for
+  // App-authored commits — PR #149's merge commit carried zero post-merge suites),
+  // so the gate dispatches the post-merge verification itself, pinned to the merge
+  // sha and carrying the attested PR head (the merge commit has no check runs).
+  if (mergeOutcome && mergeOutcome.merged) {
+    evidence.postmerge_dispatch = await dispatchPostmerge(mergeOutcome.merge_sha, pr, result, policy);
+  }
+
   console.log(JSON.stringify(evidence, null, 2));
   // The verdict was DELIVERED (check run published, or a documented skip): the job
   // itself is green. A non-zero exit here would paint a failing job check on the PR
@@ -420,7 +723,7 @@ async function main() {
   // on the default-branch sha), pinning every PR at UNSTABLE — the PR #48/#50
   // auto-merge refusal. The BLOCK is enforced by the attestation check run, the
   // maintainer:blocked label and the disarm, not by this exit code.
-  process.exit(jobExitCode({ decision: result.decision, checkRunId: checkId, autoMerge: evidence.auto_merge }));
+  process.exit(jobExitCode({ decision: result.decision, checkRunId: checkId, autoMerge: evidence.auto_merge, merge: evidence.merge }));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

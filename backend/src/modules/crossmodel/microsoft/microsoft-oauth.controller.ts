@@ -2,7 +2,7 @@
  * Microsoft 365 OAuth controller (AGT-3) — Microsoft identity platform v2.0,
  * authorization code flow with PKCE (S256). No MSAL: plain `fetch`.
  *
- *   GET    /api/crossmodel/microsoft/auth        start (browser redirect; ?token= auth; ?features=mail,calendar,…)
+ *   GET    /api/crossmodel/microsoft/auth        start (browser redirect; ?token= auth; ?features=mail,calendar,…; ?sync=personal|org adds AGT-8's read-only work-sync scopes)
  *   GET    /api/crossmodel/microsoft/callback    the identity platform's redirect (public)
  *   GET    /api/crossmodel/microsoft/status      configured / connected / account / granted scopes / per-feature state
  *   PATCH  /api/crossmodel/microsoft/features    turn ONE feature group on or off for the caller's connection
@@ -39,6 +39,17 @@ import {
   microsoftFeatureView, parseMicrosoftFeatureList, parseMicrosoftScopeString, scopesForFeatures, canonicalMicrosoftScope,
 } from './microsoft-scopes';
 import { graphRequest } from './graph-client';
+import { microsoftSyncScopesFor } from '../work-sync/work-sync-scopes';
+
+/**
+ * AGT-8: `?sync=personal|org` adds work sync's read-only scopes to THIS consent
+ * (incremental — requested only when the user turns "Sync my files" on, or an
+ * admin connects an org source). The UI passes the features already on, so
+ * the consent never narrows or silently widens the connection.
+ */
+function syncScopesFromQuery(q: unknown): string[] {
+  return q === 'personal' || q === 'org' ? microsoftSyncScopesFor(q) : [];
+}
 
 const STATE_TTL_S = 600;
 const STATE_KEY = (state: string) => `ms_oauth_state:${state}`;
@@ -48,6 +59,8 @@ interface OAuthStateData {
   userId: string;
   codeVerifier: string;
   features: MicrosoftFeature[];
+  /** AGT-8: allowlisted work-sync scopes added to this consent (work-sync-scopes.ts) — [] otherwise. */
+  extraScopes?: string[];
 }
 
 export function generateCodeVerifier(): string {
@@ -79,7 +92,9 @@ async function consumeState(state: string): Promise<OAuthStateData | null> {
   try {
     const p = JSON.parse(raw) as Partial<OAuthStateData>;
     if (!p.userId || !p.codeVerifier) return null;
-    return { userId: p.userId, codeVerifier: p.codeVerifier, features: parseMicrosoftFeatureList((p.features ?? []).join(',')) };
+    const allowed = new Set([...microsoftSyncScopesFor('personal'), ...microsoftSyncScopesFor('org')]);
+    const extraScopes = Array.isArray(p.extraScopes) ? p.extraScopes.filter((x): x is string => typeof x === 'string' && allowed.has(x)) : [];
+    return { userId: p.userId, codeVerifier: p.codeVerifier, features: parseMicrosoftFeatureList((p.features ?? []).join(',')), extraScopes };
   } catch {
     return null;
   }
@@ -119,25 +134,27 @@ export class MicrosoftOAuthController {
         return;
       }
       const admin = adminMicrosoftFeatures();
-      const asked = typeof req.query.features === 'string' ? parseMicrosoftFeatureList(req.query.features) : admin;
+      const extraScopes = syncScopesFromQuery(req.query.sync);
+      // A work-sync consent with no features listed asks for the base + sync scopes only — never every feature.
+      const asked = typeof req.query.features === 'string' ? parseMicrosoftFeatureList(req.query.features) : extraScopes.length ? [] : admin;
       const features = asked.filter((f) => admin.includes(f));
 
       const state = randomBytes(32).toString('hex');
       const codeVerifier = generateCodeVerifier();
-      await storeState(state, { userId: req.user.id, codeVerifier, features });
+      await storeState(state, { userId: req.user.id, codeVerifier, features, extraScopes });
 
       const params = new URLSearchParams({
         client_id: microsoftClientId(),
         response_type: 'code',
         redirect_uri: microsoftRedirectUri(),
         response_mode: 'query',
-        scope: scopesForFeatures(features).join(' '),
+        scope: [...new Set([...scopesForFeatures(features), ...extraScopes])].join(' '),
         state,
         code_challenge: codeChallengeFromVerifier(codeVerifier),
         code_challenge_method: 'S256',
         prompt: 'select_account',
       });
-      logger.info(`Microsoft OAuth: starting flow for userId=${req.user.id} features=${features.join(',') || '(base only)'}`);
+      logger.info(`Microsoft OAuth: starting flow for userId=${req.user.id} features=${features.join(',') || '(base only)'}${extraScopes.length ? ` +work-sync(${extraScopes.length})` : ''}`);
       res.redirect(`${microsoftAuthorizeUrl(microsoftTenant()!)}?${params}`);
     } catch (error: any) {
       logger.error(`Microsoft OAuth startAuth error: ${error?.message || error}`);
@@ -169,6 +186,7 @@ export class MicrosoftOAuthController {
       const stateData = await consumeState(state);
       if (!stateData) { fail('invalid_state'); return; }
       const { userId, codeVerifier, features } = stateData;
+      const extraScopes = stateData.extraScopes ?? [];
 
       const form = new URLSearchParams({
         client_id: microsoftClientId(),
@@ -176,7 +194,7 @@ export class MicrosoftOAuthController {
         code,
         redirect_uri: microsoftRedirectUri(),
         code_verifier: codeVerifier,
-        scope: scopesForFeatures(features).join(' '),
+        scope: [...new Set([...scopesForFeatures(features), ...extraScopes])].join(' '),
       });
       const secret = microsoftClientSecret();
       if (secret) form.set('client_secret', secret);
@@ -237,7 +255,7 @@ export class MicrosoftOAuthController {
       await prisma.microsoftOAuthToken.upsert({ where: { userId }, create: { userId, ...data }, update: data });
       await invalidateIntegrationStatusCache(userId);
       logger.info(`Microsoft OAuth: connected userId=${userId} scopes=${scopes.length}`);
-      res.redirect(integrationsUrl('microsoft=connected'));
+      res.redirect(integrationsUrl(extraScopes.length ? 'microsoft=connected&workSync=1' : 'microsoft=connected'));
     } catch (error: any) {
       logger.error(`Microsoft OAuth callback error: ${error?.message || error}`);
       if (error instanceof EncryptionKeyError) {
@@ -326,6 +344,8 @@ export class MicrosoftOAuthController {
       const userId = req.user!.id;
       const result = await prisma.microsoftOAuthToken.deleteMany({ where: { userId } });
       await invalidateIntegrationStatusCache(userId);
+      // AGT-8: the personal sync source goes with the connection (its synced copies are purged).
+      if (result.count) await import('../work-sync/work-sync.service').then((m) => m.purgeForDisconnect(userId, 'microsoft')).catch(() => {});
       logger.info(`Microsoft OAuth: disconnected userId=${userId} (${result.count} row)`);
       res.json({
         success: true,

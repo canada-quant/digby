@@ -67,7 +67,7 @@ COPY backend/prisma ./prisma
 RUN --mount=type=secret,id=extra_ca,required=false --mount=type=cache,id=npm-lite-backend,target=/root/.npm set -eux; \
     if [ -s /run/secrets/extra_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/extra_ca; fi; \
     npm ci --no-audit --no-fund
-COPY backend/tsconfig.json backend/prisma.config.ts backend/openapi.json ./
+COPY backend/tsconfig.json backend/tsconfig.build.json backend/prisma.config.ts backend/openapi.json ./
 COPY backend/src ./src
 ENV NODE_OPTIONS="--max-old-space-size=4096"
 RUN set -eux; npx prisma generate; npm run build; test -f dist/lite/supervisor.js

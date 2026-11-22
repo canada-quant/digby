@@ -58,10 +58,12 @@ describe('scrubText e-mail masking stays linear (ENG-17 CI timeout)', () => {
 
   it('does not go quadratic on long runs with no @ (was ~200 ms per 20 KB, unbounded)', () => {
     for (const big of ['a'.repeat(200_000), 'a.'.repeat(100_000), `${'b'.repeat(150_000)}@`]) {
-      const t0 = Date.now();
+      // CPU time, not wall time, so a CPU-starved CI runner can't fail a linear scan
+      // (see skill-scan.test.ts). The old pattern burned ~22 CPU-seconds on 200 KB.
+      const cpu0 = process.cpuUsage();
       scrubText(big);
-      // The old pattern needed seconds here; the bounded one is linear. Generous for a loaded CI box.
-      expect(Date.now() - t0).toBeLessThan(1500);
+      const { user, system } = process.cpuUsage(cpu0);
+      expect((user + system) / 1000).toBeLessThan(1500);
     }
   });
 });

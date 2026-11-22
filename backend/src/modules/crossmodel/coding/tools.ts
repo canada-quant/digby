@@ -503,6 +503,14 @@ export interface ToolContext {
    * worker, on top of the schema filter. Undefined/null = no narrowing.
    */
   sharedToolPolicy?: import('../shared-chats/shared-tools').SharedToolPolicy | null;
+  /**
+   * SUP-6: a team member's per-app identity policy (named-agents/team/
+   * team-identity.ts). Routed at EXECUTION (agent.ts executeTool) for the lead
+   * and every worker. Undefined/null = not a team member's run.
+   */
+  teamIdentity?: import('../named-agents/team/team-identity').TeamIdentityPolicy | null;
+  /** AGT-8: who the run's answer is for when not `userId` (a CHAT-14 participant) — search_work_files reads with THIS user's principals. */
+  requesterUserId?: string | null;
   /** Diagnostics-after-edit sink (edit-diagnostics.ts): edit_file / write_file
    *  note the path; the run's tracker schedules the background pass. */
   diagnostics?: EditDiagnosticsSink;

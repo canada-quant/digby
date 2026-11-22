@@ -76,6 +76,15 @@ describe('assessDetectorChange — pure', () => {
     expect(assessDetectorChange(fileDiff('backend/src/modules/crossmodel/coding/run-evidence-guard.ts', ['x'])).detectors).toEqual(['evidence-guard']);
     expect(assessDetectorChange(fileDiff('backend/src/modules/crossmodel/chat-agent/handback-detector.ts', ['x'])).detectors).toEqual(['handback-detector']);
   });
+  it('SEC-10: every module the evidence guard was split into is the evidence-guard detector (and its tests are not)', () => {
+    const fs = require('fs') as typeof import('fs');
+    const parts = fs.readdirSync(__dirname).filter((f: string) => /^run-evidence-.+\.ts$/.test(f) && !f.endsWith('.test.ts'));
+    expect(parts.length).toBeGreaterThan(5);
+    for (const f of parts) {
+      expect(assessDetectorChange(fileDiff(`backend/src/modules/crossmodel/coding/${f}`, ['x'])).detectors).toEqual(['evidence-guard']);
+    }
+    expect(assessDetectorChange(fileDiff('backend/src/modules/crossmodel/coding/run-evidence-guard.claims.test.ts', ['x'])).detectors).toEqual([]);
+  });
   it('a recall-replay test carrying the marker satisfies the rule', () => {
     expect(assessDetectorChange(RELAXATION_5BFFA38C + RECALL_TEST)).toMatchObject({ missingReplay: false, replayFiles: ['backend/src/modules/crossmodel/platform/action-verifier.recall.test.ts'] });
   });

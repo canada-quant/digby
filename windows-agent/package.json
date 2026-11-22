@@ -2,6 +2,7 @@
   "name": "digby-windows-agent",
   "version": "0.9.2",
   "description": "Digby Windows agent — browser + computer use on the user's own PC, over the same outbound long-poll channel as the macOS agent (roadmap W0).",
+  "license": "MIT",
   "private": true,
   "bin": {
     "digby-win-agent": "dist/index.js"

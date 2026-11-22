@@ -2,7 +2,7 @@
   "expo": {
     "name": "Digby",
     "slug": "digby",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "scheme": "digby",
     "icon": "./assets/icon.png",
     "orientation": "portrait",
@@ -10,21 +10,34 @@
     "platforms": ["ios", "android"],
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "ai.digby.mobile"
+      "bundleIdentifier": "ai.digby.mobile",
+      "buildNumber": "1",
+      "entitlements": {
+        "com.apple.security.application-groups": ["group.ai.digby.mobile"]
+      },
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "ai.digby.mobile",
+      "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#FFFFFF"
-      }
+      },
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ]
     },
     "plugins": [
       "expo-router",
       [
         "expo-notifications",
         {
-          "color": "#7C3AED"
+          "color": "#7C3AED",
+          "enableBackgroundRemoteNotifications": true
         }
       ],
       [
@@ -35,7 +48,45 @@
           "resizeMode": "contain",
           "backgroundColor": "#1A1A2E"
         }
-      ]
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Digby uses Face ID to confirm it’s you before you approve an action."
+        }
+      ],
+      "expo-background-task",
+      [
+        "expo-localization",
+        {
+          "supportedLocales": {
+            "ios": ["en", "fr"],
+            "android": ["en", "fr"]
+          }
+        }
+      ],
+      "@bacons/apple-targets",
+      [
+        "react-native-android-widget",
+        {
+          "widgets": [
+            {
+              "name": "AgentWidget",
+              "label": "Digby agent",
+              "description": "An agent's status, open findings and approvals at a glance",
+              "minWidth": "180dp",
+              "minHeight": "110dp",
+              "targetCellWidth": 3,
+              "targetCellHeight": 2,
+              "resizeMode": "horizontal|vertical",
+              "widgetFeatures": "reconfigurable",
+              "updatePeriodMillis": 1800000
+            }
+          ]
+        }
+      ],
+      "./plugins/with-digby-app-intents",
+      "./plugins/with-android-shortcuts"
     ],
     "experiments": {
       "typedRoutes": true

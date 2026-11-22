@@ -76,6 +76,7 @@ import IMessageCard from './IMessageCard';
 import McpServersSection from './McpServersSection';
 import ConnectorCatalogSection from './ConnectorCatalogSection';
 import MicrosoftCard from './MicrosoftCard';
+import WorkSyncPanel from './WorkSyncPanel';
 import InboundChannelsSection from './InboundChannelsSection';
 
 // ── Google icon (inline SVG — no external image dep) ─────────────────────────
@@ -1343,6 +1344,9 @@ export function IntegrationsTab() {
                 onRename={handleRename}
               />
             ))}
+
+            {/* AGT-8: "Sync my files" — the personal Google Drive sync (own status fetch; hidden in air-gap mode). */}
+            <WorkSyncPanel provider="google" />
 
             {/* Usage tip */}
             <div className="rounded-lg bg-hover dark:bg-hover/20 border border-line px-3 py-2.5">

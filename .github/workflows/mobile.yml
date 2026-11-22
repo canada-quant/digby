@@ -1,0 +1,61 @@
+name: Mobile
+
+# SUP-8: the Expo app (apps/mobile) and the shared typed client (packages/api)
+# — typecheck, the plain-Node unit tests for apps/mobile/lib, and a dry
+# evaluation of the Expo config (every config plugin: the iOS widget + App
+# Intents targets, the Android widget and launcher shortcuts).
+#
+# NOT a required check (it is not in .github/maintainer/policy.json
+# required_checks). Native builds and signing happen on EAS, behind the
+# owner-console gates in apps/mobile/README.md — never here. No secrets.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/**'
+      - 'packages/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/mobile.yml'
+  pull_request:
+    paths:
+      - 'apps/**'
+      - 'packages/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/mobile.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: mobile-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  mobile:
+    name: mobile · typecheck + tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install (root npm workspaces)
+        run: npm ci --no-audit --no-fund
+      - name: packages/api · typecheck
+        working-directory: packages/api
+        run: npx tsc --noEmit
+      - name: apps/mobile · typecheck
+        working-directory: apps/mobile
+        run: npx tsc --noEmit
+      - name: apps/mobile · unit tests (node --test)
+        working-directory: apps/mobile
+        run: npm test
+      - name: apps/mobile · Expo config + plugins evaluate
+        working-directory: apps/mobile
+        run: npx expo config --type public > /dev/null

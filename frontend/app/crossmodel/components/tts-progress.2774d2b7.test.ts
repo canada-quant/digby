@@ -35,8 +35,9 @@ const SPEECH_SRC = readFileSync(
   fileURLToPath(new URL('../../../../backend/src/modules/crossmodel/speech.ts', import.meta.url)),
   'utf8',
 );
+// SEC-10 (2026-11-20): textToSpeechStream moved (a pure move) to crossmodel-controller.media.ts.
 const CONTROLLER_SRC = readFileSync(
-  fileURLToPath(new URL('../../../../backend/src/modules/crossmodel/crossmodel.controller.ts', import.meta.url)),
+  fileURLToPath(new URL('../../../../backend/src/modules/crossmodel/crossmodel-controller.media.ts', import.meta.url)),
   'utf8',
 );
 const TRANSCRIPT_SRC = readFileSync(

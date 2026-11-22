@@ -140,8 +140,8 @@ reported by `/api/health` equals the running image's
 instance runs*).
 
 Start it yourself from **Actions → Install smoke → Run workflow**, choosing
-`from_tag` (the upgrade baseline — an older release, default `1.0.2`) and
-`to_tag` (the release under test, default `1.0.3`). The two must be **different
+`from_tag` (the upgrade baseline — an older release, default `1.0.3`) and
+`to_tag` (the release under test, default `1.1.0`). The two must be **different
 releases**: the run asserts the revision actually changed, so a pair that
 resolves to the same build is rejected as not-an-upgrade. It also fires weekly
 against that pair. A green run is the evidence that a release is installable —
@@ -182,13 +182,15 @@ DIGBY_IMAGE_TAG=1.0.2 \
 
 **Releases.** `canada-quant/digby` publishes a git tag and a GitHub release per
 version, and `publish-images.yml` builds every image from that exact tagged
-commit. **`v1.0.3`** is the current release; its images are published as
-`1.0.3`, `latest` and `sha-<commit>`, so you can pin by version or by source
+commit. **`v1.1.0`** is the current release; its images are published as
+`1.1.0`, `latest` and `sha-<commit>`, so you can pin by version or by source
 commit and get byte-identical images.
 
-`v1.0.2` was cut at public commit `ee9b91a21a67`. Its images (`1.0.2` and
-`sha-ee9b91a2…`) remain published and pullable, but that release predates the
-install-smoke fix — prefer `1.0.3` for new installs.
+`v1.0.3` was cut at public commit `9f6f48d9dc53` and `v1.0.2` at `ee9b91a21a67`.
+Their images remain published and pullable, but they predate everything in
+1.1.0 (the sovereign profile, named and team agents, the Digby-built images and
+the rest of the 1.1.0 release notes) — prefer `1.1.0` for new installs, and
+upgrade existing ones with the documented `pull` + `up -d`.
 
 `v1.0.0` was **withdrawn**. Its source archive predates a public-tree fix and
 carried material that should not have shipped — no credentials, but not part of
@@ -604,7 +606,6 @@ they are relative, omitted, or request-derived, so nothing claims our origin.)
 |---|---|---|
 | `SELFHOST_PUBLIC_URL` | **the one key most operators need.** The public origin for OAuth callbacks, share links, webhook URLs, the frontend's canonical/OG/sitemap/JSON-LD, and the host the model is told it is running at | `http://localhost:8080` in the compose file |
 | `NEXT_PUBLIC_SITE_URL` | overrides the frontend's public origin when it differs from the API origin (e.g. a CDN in front). **Baked at BUILD time** — rebuild the frontend after changing it | `SELFHOST_PUBLIC_URL` |
-| `DIGBY_GIT_AUTHOR_NAME` / `DIGBY_GIT_AUTHOR_EMAIL` | who agent-made commits in coding workspaces are attributed to. Unset = the shipped Digby identity | `Digby` / `digby@digby.ai` |
 | `ADMIN_DELETE_PROTECTED_EMAILS` | accounts an admin may never delete or deactivate. **On a self-host this defaults to EMPTY** — the shipped default protects a production smoke account that does not exist on your box | production: `claudebot@digby.ai`; self-host: empty |
 | `DIGBY_OPERATOR_CONTACT_EMAIL` | the address `/privacy`, `/terms` and the schema.org contact node tell readers to write to. `/privacy` and `/terms` are dynamic routes and read it at REQUEST time — no rebuild needed for them, footer and JSON-LD included; the `/learn` index renders per request too, so its JSON-LD follows the runtime value. The marketing-site footer on the statically-generated marketing pages, the Organization JSON-LD those pages and the prerendered `/learn/<slug>` guides emit, and the prerendered login page's footer are baked at BUILD time. The in-app footer links render from the branding snapshot the server resolves once (a client bundle cannot read the env var) — at build on a prerendered route, at server start on a dynamic one; rebuild (or restart, for the dynamic case) to change them. **On a self-host, unset means no contact address is shown at all** rather than pointing your users at ours | production: `digby@digby.ai`; self-host: unset (no mailto) |
 
@@ -1440,6 +1441,13 @@ n8n or Node-RED, and computer control for apps with no connector:
 On an instance with no internet, set `DIGBY_AIRGAP=1` to hide and refuse
 connectors that need egress.
 
+On **Kubernetes**, the Helm chart (1.5.0) sets it from `airgap.enabled: true`
+in `charts/digby/values.yaml`, on the backend and the worker. The chart's
+default-deny egress `NetworkPolicy` already keeps the pods off the internet, so
+turn it on unless you open egress yourself: Digby then hides what cannot work
+instead of letting it time out. With it off the chart renders nothing, so a
+`DIGBY_AIRGAP=1` kept in the backend's env Secret still applies.
+
 Until a provider is configured its card on Account → Integrations reads
 **Not set up on this instance** (admins see the env names, the callback URL to
 register and a link here; users see who to ask), the chat's integration status
@@ -1479,6 +1487,26 @@ then set `MS_GRAPH_CLIENT_ID` (plus `MS_GRAPH_CLIENT_SECRET` and, for a
 single-tenant app, `MS_GRAPH_TENANT`). Its tokens are encrypted with
 `GOOGLE_TOKEN_ENCRYPTION_KEY`. Scopes, admin consent and per-feature switches:
 [MICROSOFT_365.md](MICROSOFT_365.md).
+
+**Work files (permission-aware sync).** Once Microsoft 365 or Google is set
+up, people can turn on **Sync my files** and an admin can connect SharePoint
+libraries and Google shared drives under **Account → Admin → Work sources**.
+There is nothing extra to configure: no new environment variable, no extra
+container. The sync runs in the existing worker (`work-sync` job, every 5
+minutes) and stores text, embeddings and each file's access list in Postgres
+(migration `20261121230000_work_sync`). It embeds with the instance's
+**Embeddings** seat — put that seat on a self-hosted endpoint to keep file text
+on your network. Two notes for operators:
+
+- If your Entra ID tenant requires admin consent for `Files.Read.All` /
+  `Sites.Read.All`, grant it once for the app before an admin connects a
+  SharePoint library. Google group-aware permissions need a Workspace admin to
+  allow `admin.directory.group.readonly`; without it, files shared with a
+  Google Group are not visible to its members (they fail closed).
+- With `DIGBY_AIRGAP=1` work sync is off and hidden.
+
+Scopes, the permission model, revocation timing and limits:
+[WORK_SYNC.md](WORK_SYNC.md).
 
 **Slack user-token scopes** (set on your Slack app under *OAuth & Permissions →
 User Token Scopes* — Digby requests them via `user_scope` at connect time; the
@@ -1575,6 +1603,20 @@ service aliases the container as `discord-mcp`). The bot token lives ONLY
 in the `discord-mcp` container; the
 backend never sees it.
 
+## Phone calls and texts (optional)
+
+Agents (and people's own Digby) can have Canadian phone numbers from **Twilio** or **Telnyx**: they answer
+texts and calls from their owner and the people the owner allows, and can call or text someone once the
+owner approves each one. It is off until you set `TELEPHONY_PROVIDER` (`twilio` or `telnyx`) and the
+provider's credentials in `.env` (or point `TWILIO_AUTH_TOKEN_FILE` / `TELNYX_API_KEY_FILE` at a mounted
+secret file), then add the numbers you own there in **Account → Admin → Phone**. Texts need an address the
+provider can reach; calls need this Digby on a public **https** address (`TELEPHONY_PUBLIC_URL`, default
+`SELFHOST_PUBLIC_URL`), because the live call audio is a `wss://` WebSocket. The bundled Caddy entrypoint
+already forwards the webhooks and the WebSocket (`/api/*`, upgrades included); a proxy of your own must pass
+WebSocket upgrades on `/api/crossmodel/telephony/media/` and keep them open for up to 10 minutes. An
+air-gapped install (`DIGBY_AIRGAP=1`) has no phone features. The provider setup, the webhook URLs, the
+consent and CRTC notes, costs and caps are in [TELEPHONY.md](TELEPHONY.md).
+
 ## Plugins (optional)
 
 Instance plugins add hooks around the agent's tool and model calls, and extra tools, without
@@ -1583,6 +1625,108 @@ next to the compose file (it is mounted read-only into the backend and worker at
 `DIGBY_PLUGINS_DIR=/app/plugins` in `.env`, recreate the stack, and enable each plugin in
 Account → Admin → Settings → Plugins. A plugin starts disabled, and enabling it pins its files.
 See [PLUGINS.md](PLUGINS.md) for the format, the hook rules and the trust model.
+
+## Skill registry (optional)
+
+Admins can publish **signed skills** that everyone on the instance can install (Account → Skills →
+Registry), and exchange them with other Digby instances as signed bundles — with no network fetch, so it
+works air-gapped. It is managed in **Account → Admin → Settings → Skill registry**. Every variable below is
+optional; with none set, the registry still lists nothing and users' own skills work as before.
+
+**Keys live in the deployment, never in the database.** A trusted-key list in the database would let
+anyone with database write access re-sign a row they changed; keeping the keys in configuration means a
+row edited in the database is refused when it is installed or loaded ("tampered").
+
+| Variable | What it is |
+|---|---|
+| `DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE` | Path to this instance's ed25519 **private** key (PKCS#8 PEM), mounted as a secret. Enables publishing. |
+| `DIGBY_SKILL_REGISTRY_SIGNING_KEY` | The same key inline (`\n`-escaped PEM is accepted). Prefer the file. |
+| `DIGBY_SKILL_REGISTRY_TRUSTED_KEYS` | Public keys of other publishers whose bundles you accept: comma-separated `label=key` entries, the key as 64 hex characters or base64 of the raw 32 bytes. |
+| `DIGBY_SKILL_REGISTRY_TRUSTED_KEYS_FILE` | A file of trusted public keys: PEM blocks, each with an optional `# label` line above it, and/or the one-line forms. |
+
+- **No signing key** ⇒ publishing is disabled, and the admin page says how to enable it.
+- **No trusted key** ⇒ imports are refused and no registry skill loads. The instance's own public key
+  (derived from its signing key) is always trusted for its own versions.
+- **Rotating the signing key**: add the old public key to the trusted keys first, or every version signed
+  with it stops loading ("untrusted key").
+
+Generate a key pair with OpenSSL, keep the private half on the server only, and share the public half
+with instances that should accept your bundles:
+
+```bash
+openssl genpkey -algorithm ed25519 -out skill-registry.pem
+chmod 600 skill-registry.pem
+openssl pkey -in skill-registry.pem -pubout            # the public key (PEM) to share
+```
+
+Mount it into **both** the backend and the worker (the worker verifies skills when the agent loads them),
+for example in a `docker-compose.override.yml`:
+
+```yaml
+services:
+  backend:
+    volumes: ["./secrets/skill-registry.pem:/run/secrets/skill-registry.pem:ro"]
+  worker:
+    volumes: ["./secrets/skill-registry.pem:/run/secrets/skill-registry.pem:ro"]
+```
+
+and set `DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE=/run/secrets/skill-registry.pem` in `.env`, then recreate
+the stack.
+
+On **Kubernetes**, the Helm chart (1.5.0) has a `skillRegistry` block in `charts/digby/values.yaml`. The
+signing key comes from a Secret key, never a plain value (a `signingKey` value fails the render). The chart
+mounts it read-only into the backend and the worker at `/etc/digby/skill-registry/signing-key.pem` and
+points `DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE` at it. The trusted keys are public, so they are a value: a
+string in the `DIGBY_SKILL_REGISTRY_TRUSTED_KEYS` format, or a list of entries.
+
+```bash
+kubectl -n digby create secret generic digby-skill-registry \
+  --from-file=skill-registry-signing-key=skill-registry.pem
+```
+
+```yaml
+skillRegistry:
+  signingKeyRef: { name: digby-skill-registry, key: skill-registry-signing-key }
+  trustedKeys:
+    - "Partner Digby=<base64 public key>"
+```
+
+Each one renders only when set, so the same variables can stay in the backend's env Secret instead. Don't
+also put `DIGBY_SKILL_REGISTRY_SIGNING_KEY` in that Secret: the inline key wins over the file.
+
+**What is signed.** Each published version is immutable. Its ed25519 signature covers a canonical,
+length-prefixed encoding of exactly six fields — name, version, description, instructions, author and
+creation time — so a change to any of them breaks it. Versions are `MAJOR.MINOR.PATCH` and only go up; to
+withdraw one, **Revoke** it (it can no longer be installed, and installs pinned to it stop loading).
+
+**Bundles.** **Export bundle** downloads a JSON file of every unrevoked, verified version:
+
+```json
+{
+  "format": "digby-skill-bundle",
+  "formatVersion": 1,
+  "issuer": "Digby (ed25519:0123456789abcdef)",
+  "exportedAt": "2026-11-20T10:00:00.000Z",
+  "keys": [{ "keyId": "ed25519:0123456789abcdef", "publicKey": "<base64 raw key>" }],
+  "skills": [
+    { "name": "release-notes", "version": "1.2.0", "description": "…", "body": "…",
+      "author": "Ada Admin", "createdAt": "2026-11-20T09:58:12.345Z",
+      "keyId": "ed25519:0123456789abcdef", "signature": "<base64>" }
+  ]
+}
+```
+
+On the receiving instance, add the publisher's public key to the trusted keys (compare it with the
+publisher out of band — the `keys` list in a bundle is for display only and is never trusted on its own),
+then **Import a signed bundle**: **Check bundle** shows what would happen to each skill, and **Import**
+writes the ones that verify. A skill already present with the same signature is skipped; the same name
+and version with different content is refused. At most 100 skills per bundle. Nothing is fetched.
+
+**Scanning.** Every publish, import, user save and suggestion is scanned for credentials (which block)
+and for risky instructions — sending data out, disabling approvals or safety, running downloaded code,
+encoded payloads, prompt-injection markers, invisible characters (which warn; text-direction controls
+block). To publish or import over warnings an admin gives an **override reason**, which is kept with the
+version's scan record. A block cannot be overridden: fix the skill, or ask the publisher for a new version.
 
 ## Observability: OpenTelemetry and Langfuse (optional)
 

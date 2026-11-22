@@ -42,6 +42,64 @@ instalments, seven READMEs and seven upgrade paths, and the public docs should
 never present them that way. (They are still built and published as images so
 that a compose file can pull them — see "Images" below.)
 
+## One process for the six connectors: `mcp-connectors/`
+
+The six connector packages are the same stack: a small Express server on the
+MCP SDK. **None of them holds a provider credential of its own.** The user's
+token arrives with each request (`X-GitHub-Token`, `X-Google-Token`, …), and
+Discord's bot token is the only server-side secret. So six containers bought six
+images, six ports and six idle Node runtimes, with no real isolation in return.
+Measured locally with all six enabled: **one host process ≈ 216 MB RSS against
+588 MB for six standalone processes**, before counting the second process (the
+auth proxy) inside the standalone Google image.
+
+`mcp-connectors/` runs them in one process:
+
+| Request | Goes to |
+|---|---|
+| `/<name>/mcp`, `/<name>/health` | that connector, prefix stripped (`name`: `github`, `google`, `slack`, `asana`, `discord`, `x`) |
+| `/health` | the host: `{"ok":true,"connectors":[…]}` |
+| Host `<name>-mcp` or `<name>-mcp-prod`, path `/mcp` or `/health` | that connector. The old service names stay network aliases, so an existing `*_MCP_URL` keeps working. |
+
+- **Which connectors run:** `MCP_CONNECTORS=github,slack` (or `all`). When it's
+  unset, a connector runs when its `*_MCP_API_KEY` is set. An unknown name stops
+  startup. A disabled connector's code is never loaded, and its routes answer
+  `404 connector_disabled` with the setting to change.
+- **Auth is unchanged:** each connector still checks its own `*_MCP_API_KEY`.
+  Google's never did (its standalone image runs `auth-proxy.ts` in front), so
+  the host applies the same check to Google, fail closed: `X-API-Key` or
+  `Authorization: Bearer`, and no start without `GOOGLE_MCP_API_KEY`.
+- **How it's built:** each connector's routes live in `<name>-mcp/src/app.ts`
+  as an exported Express router. `<name>-mcp/src/server.ts` is now a thin
+  standalone entry, so each per-connector image behaves exactly as before.
+  `mcp-connectors/Dockerfile` (built from the repository root) compiles each
+  package with its own lockfile and ships one production `node_modules`.
+  `mcp-connectors/src/deps.test.ts` keeps that in step with every connector's
+  dependency ranges.
+- **Tests:**
+  - `mcp-connectors/src/*.test.ts`: routing, legacy hostnames, Google's key
+    check, and every real connector's `tools/list` through the host (CI job
+    `mcp-connectors · build + tests`);
+  - `mcp-connectors/smoke.sh`: the same against the built image
+    (`own-images.yml`).
+
+**Switching over happens in two stages,** because the published and air-gap
+compose files can only name images that a release has already published (the
+air-gap lock records their digests):
+
+1. **This change:** the code, the image, its CI, and the
+   `publish-images.yml` entry. The next release publishes
+   `digby-mcp-connectors`. Compose and the chart still run the six services.
+2. **With that release:**
+   - `docker-compose.selfhost.yml` (and so the published and air-gap renders)
+     and the Helm chart switch to the one service;
+   - the air-gap lock is regenerated;
+   - the chart's connector wiring is fixed. Today its Services target ports
+     8811–8816 while the images listen on 8000, and the backend is never given
+     a `*_MCP_URL`.
+   - The six per-connector images retire once the hosted deploy, which reaches
+     each connector on its own host port, has moved.
+
 ## DNS / ingress (measured 2026-11-06T20:27Z)
 
 `mcp.digby.ai` is a CNAME onto the shared app ALB:

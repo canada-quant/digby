@@ -27,23 +27,18 @@
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { randomUUID } from 'crypto';
-import { storedModeToPreset } from '../types';
 import { runCodingAgent, runChatWorker } from '../coding/agent';
 import { notifyWebPushLazy } from '../push/web-push-notify';
 import { shouldPushRunFinished } from './run-finished-push';
 import { finishRunAgreementMeta, FINISH_RUN_AGREEMENT_METRIC } from '../coding/finish-run';
 import { toolLaneHintFromPlan } from '../coding/tool-diet';
-import { githubFileReadToolDisabled } from '../coding/integration-tool-schema';
-import { microsoftGraphToolsEnabled } from '../coding/integration-tool-schema'; // AGT-3: the Microsoft 365 line in userAppsBlock
 import { dispatchOnlyTurnTools } from './dispatch-turn';
 import { bindTelemetryRunSession, bindTracePrivacy, chatRunTelemetryIdDisabled, currentTelemetryRunId, currentTraceScope, runWithTelemetryRun } from '../../../utils/run-telemetry-context';
 import { traceRun } from '../../../utils/telemetry/telemetry';
-import { unbackedDispatchClaimIds, inventedReceiptIds, unbackedClaimNotice, unbackedFreshnessClaim, unbackedFreshnessNotice, unbackedFreshnessRetryDisabled, unbackedActionClaims, unbackedActionNotice, unbackedActionRetryDisabled, filterHonestReferences, residualUnbackedClaims, rewriteUnbackedClaims, unbackedClaimRewriteDisabled, noActionToolNote, noActionToolNoteDisabled, stripNoActionToolNote, actedSinceTurn, NO_ACTION_TOOL_NOTE, unbackedMachineWakeDisabled, toolNounCitedIds, inventedToolNounIds, unbackedCredentialClaims, citedOwnReceiptIds, citedChatLinkIds, groundFollowThroughCitations, followThroughIdGroundingDisabled, inventedReceiptSpans, receiptTripleGroundingDisabled, receiptTripleEnforceDisabled, receiptToolMismatches, tripleAggregateLogLevel, artifactAttributionMismatches } from './unbacked-claim';
+import { unbackedDispatchClaimIds, inventedReceiptIds, unbackedClaimNotice, unbackedFreshnessClaim, unbackedFreshnessNotice, unbackedFreshnessRetryDisabled, unbackedActionClaims, unbackedActionNotice, unbackedActionRetryDisabled, filterHonestReferences, residualUnbackedClaims, rewriteUnbackedClaims, unbackedClaimRewriteDisabled, noActionToolNote, noActionToolNoteDisabled, stripNoActionToolNote, actedSinceTurn, NO_ACTION_TOOL_NOTE, unbackedMachineWakeDisabled, toolNounCitedIds, inventedToolNounIds, unbackedCredentialClaims, citedOwnReceiptIds, groundFollowThroughCitations, followThroughIdGroundingDisabled, inventedReceiptSpans, receiptTripleGroundingDisabled, receiptTripleEnforceDisabled, receiptToolMismatches, tripleAggregateLogLevel, artifactAttributionMismatches } from './unbacked-claim';
 // BRIEFING-UNVERIFIED-FILTER (supervisor SOTA round 3, 2026-10-20): the action-class footnote + owner-briefing
 // filter for the claims the integrity check could not verify on a supervisor machine wake (pure leaf).
-import { actionClassAnnotateDisabled, briefingUnverifiedFilterDisabled, collectUnverifiedClaims, placeUnverifiedFootnote, renderUnverifiedClaimsFootnote, runMadeNoToolCall, stripUnverifiedFootnote, zeroToolDispatchQuotes, type ClaimIdRef, type UnverifiedClaim } from '../platform/unverified-claims';
-// Read receipts are observations, never evidence of an act (the footnote lane's act-evidence probe).
-import { PLATFORM_OBSERVE_TOOLS } from '../coding/evidence-tools';
+import { actionClassAnnotateDisabled, briefingUnverifiedFilterDisabled, collectUnverifiedClaims, placeUnverifiedFootnote, renderUnverifiedClaimsFootnote, runMadeNoToolCall, stripUnverifiedFootnote, zeroToolDispatchQuotes, type UnverifiedClaim } from '../platform/unverified-claims';
 import { ownerStatusProxyDisabled, loadOwnerStatusLedgerView, detectOwnerStatusProxyMismatches } from './owner-status';
 import { chatProfile, quickChatProfile, supervisorProfile, projectSupervisorProfile, CROSS_CHECK_SOFT_MS, CROSS_CHECK_HARD_MS, CROSS_CHECK_GATE_MS, CROSS_CHECK_LATE_WAIT_MS, CROSS_CHECK_RECONCILE_MS, CROSS_CHECK_LATE_RECONCILE_MS, CROSS_CHECK_LATE_RECONCILE_MACHINE_MS } from '../coding/agent-profiles';
 import { buildChatQueryContext, persistAndEmitCanvases } from './chat-context';
@@ -77,7 +72,6 @@ import { isStaleChatTitle } from './title-placeholder';
 import { modelSupportsVisionForRun, resolveRoleModelForRun, resolveRoleFallbackForRun, roleOverrideForRun, seatUnservableReason, SeatUnservableError, EMPTY_ASSISTANT_PLACEHOLDER } from '../coding/coding-model';
 import { EMPTY_RUN_FALLBACK_NOTE, isHarnessErrorNote } from '../coding/harness-error-notes';
 import { WAKE_NOOP_NOTE_RE } from '../fleet/supervisor-reply-row';
-import type { ChatImage } from '../coding/chat-images';
 import { ChatAgentSSEAdapter, hostOf, LegacySend, isNonCitationHost } from './sse-adapter';
 import { STATUS } from './status-voice';
 import { withholdFromClient } from '../coding/reasoning-wire';
@@ -90,40 +84,41 @@ import { describeImageWithVision, resolveVisionDescribeModel } from '../image-de
 // forget row per chat run so post-launch grounding rates are chartable.
 import { recordLoopMetric, LOOP_METRIC_KINDS, MetricStamp } from '../platform/loop-metrics.service';
 import { noteChatRunStarted } from '../platform/delegation-tasks'; // build 2026-10-08 D-1 (SHADOW ledger)
-import { MODEL_BENCH_ACCOUNT_EMAIL } from '../platform/model-bench-scorecard';
 import { applyHarnessReceipts, harnessReceiptsMeta, harnessReceiptsView, stripModelActionsBlock, stripModelActionsBlockFromParts, stripTrailingHarnessAppendix, stripTrailingNoopCloseLine, stripTrailingNoopCloseLineFromParts, stripForgedHarnessChrome, stripForgedHarnessChromeFromParts, supervisorHarnessReceiptsDisabled, supervisorOwnerTurnReceiptsDisabled, wakeNoteRetryCloseClause, type HarnessReceiptsView } from '../platform/harness-receipts';
-// Session titles (2026-09-27): a human-pinned title is never repaired — the
-// where-clause of both CAS title writes carries titlePinned:false.
-const titlePinGuard = (): { titlePinned?: false } => ({ titlePinned: false });
-
-// P1.1 (owner handoff 2026-10-05): memoized bench-account probe for synthetic ux_ttft stamping.
-// The model-bench pipeline drives chat runs as MODEL_BENCH_ACCOUNT_EMAIL; those rows are
-// synthetic evidence, never prod latency (platform/model-evidence.ts loadFresh excludes them).
-// Fail-open to not-synthetic: a lookup failure must never corrupt the stamp, only leave a
-// row unflagged (the reader's by-account SQL arm still catches pre-flag rows). try/catch,
-// not a chained .catch — a missing/partial prisma client (test mocks with no `user` model)
-// throws SYNCHRONOUSLY on the property access, before a chained .catch can attach.
-let benchAccountUserIdMemo: string | null | undefined;
-const isBenchAccountUser = async (userId: string | null | undefined): Promise<boolean> => {
-  if (!userId) return false;
-  if (benchAccountUserIdMemo === undefined) {
-    try {
-      const benchUser = await prisma.user.findUnique({
-        where: { email: MODEL_BENCH_ACCOUNT_EMAIL },
-        select: { id: true },
-      });
-      benchAccountUserIdMemo = benchUser?.id ?? null;
-    } catch {
-      benchAccountUserIdMemo = null;
-    }
-  }
-  return benchAccountUserIdMemo === userId;
-};
+// SEC-10 (2026-11-20): the module-level helpers, the doctrines, the run-args type and the busy-chat queue drain /
+// preemption were split out of this file into sibling modules (pure moves): chat-turn-helpers.ts, chat-doctrine.ts,
+// chat-agent-run-args.ts and chat-queue-drain.ts. This file keeps the turn (runChatAgentTurn) and the detached-run
+// launcher (startDetachedChatRun) and stays the public entry: everything it exported is re-exported here.
+import {
+  titlePinGuard, isBenchAccountUser, inlineVerdictMeta, COMPUTE_POLICY_PURPOSE, MACHINE_WAKE_EMPTY_NOTE,
+  READ_ONLY_TOOL_RE, ORCHESTRATOR_MODEL, VISION_ORCHESTRATOR_MODEL, CROSS_CHECKERS, countPlatformToolCalls,
+  platformToolNamesCalled, CROSS_CHECK_SIMPLE_WAIT_MS, CROSS_CHECK_SIMPLE_CARD_GRACE_MS, DRAFTS_AGREE_ACT_P,
+  GUEST_TITLE_COMPLETE_WAIT_MS, reconcileWithCrossCheck, SEAT_LABELS, SEAT_CARD_KEYS, SEAT_MODEL_LABELS,
+  summarizeToolEvidence, isGuardChromeText, countHumanVisibleMessages, slimChatModelCards,
+  unverifiedActEvidenceProbe,
+} from './chat-turn-helpers';
+import type { CouncilSeat } from './chat-turn-helpers';
+export {
+  MACHINE_WAKE_EMPTY_NOTE, READ_ONLY_TOOL_RE, countPlatformToolCalls, platformToolNamesCalled,
+  DRAFTS_AGREE_ACT_P, GUEST_TITLE_COMPLETE_WAIT_MS, SEAT_LABELS, SEAT_CARD_KEYS, SEAT_MODEL_LABELS,
+  toolResultPhrase, summarizeToolEvidence, slimChatModelCards, unverifiedActEvidenceProbe,
+} from './chat-turn-helpers';
+import {
+  chatDoctrine, COUNCIL_MODELS, COUNCIL_LEAD_BACKSTOP_MS, MAX_CLONES_PER_COLLEAGUE, CLONE_PARENT_MARGIN_MS,
+  CLONE_MIN_DEADLINE_MS, MAX_DISPATCH_ROUNDS, councilLeadDoctrine, councilColleagueDoctrine, councilBackstopMs,
+  councilProfile,
+} from './chat-doctrine';
+import type { PlatformDoctrineArgs } from './chat-doctrine';
+export { chatDoctrine, councilBackstopMs } from './chat-doctrine';
+export type { PlatformDoctrineArgs } from './chat-doctrine';
+import type { ChatAgentRunArgs } from './chat-agent-run-args';
+export type { ChatAgentRunArgs } from './chat-agent-run-args';
+import { drainChatQueue } from './chat-queue-drain';
+export { drainChatQueue, preemptMachineRunForUserMessage, nudgeQueueDrainSoon } from './chat-queue-drain';
 // WI-D (2026-09-25): one shared spend ledger per turn — the lead, the Double
 // Checker, council colleagues and the reconcile pass all record into it, and
 // the turn writes ONE run_spend when the last of them releases it.
 import { createTurnUsageLedger } from './turn-spend';
-import type { UsageAccumulator } from '../coding/cost';
 // WI-O #4c (2026-09-25): a plain chat's stored lead-model pick (crossmodel_chats.leadModel).
 import { chatLeadOverrideForRun, chatLeadRunRefusal } from './chat-lead-model';
 import { ghostModeDisabled, ghostSingleModelPlan, ghostTurnStamp, recentGhostTurns } from './ghost-runtime';
@@ -133,42 +128,39 @@ import { resolveGhostEndpointForRun, type ResolvedGhostEndpoint } from '../model
 // CHAT-14: live shared conversations — who started the run, its tool policy, the room hints.
 import { resolveSharedTurnForRun, type SharedTurn } from '../shared-chats/shared-turn';
 import type { SharedToolPolicy } from '../shared-chats/shared-tools';
+import type { TeamIdentityPolicy } from '../named-agents/team/team-identity';
 import { chatFileToolsFor } from '../shared-chats/chat-file-tools';
 import { notifyChatRoomActivity } from '../shared-chats/chat-room';
 import { frontLoadRunOutcome } from '../platform/run-outcome-line';
-import { endLiveRun, isRunActive, tryStartLiveRun, cancelRun, setRunEventTap, setRunMeta, bindLiveRun, type BoundLiveRun } from '../coding/live-runs';
+import { endLiveRun, tryStartLiveRun, cancelRun, setRunEventTap, setRunMeta, bindLiveRun, type BoundLiveRun } from '../coding/live-runs';
 import { wrapInjectWithRetireNudge } from './retire-nudge';
 import { scheduledNotifyBackstopDisabled, scheduleMandatesTrailingNotify, modelAlreadyNotified, isQuietRunReply, buildScheduledNotifyMessage, parseNotifyOutcome } from './trailing-notify-backstop'; // ticket 8aa5688f
 import { resolveTerminalStepOutcome } from './terminal-step-brief'; // ticket 0973bdd7
 import { chatSessionRunKey, markGuestSessionRunLive, clearGuestSessionRunLive } from './guest-session-run';
 import { isRetiring, retiringSinceIso } from '../coding/retiring';
 import { clearRunEventMirror, chatRunMirrorTap, guestMirrorId } from './run-event-mirror';
-import { applyChatRerunTruncation, type ChatRerun } from './chat-rerun'; // CHAT-2 regenerate / edit-and-resend
+import { applyChatRerunTruncation } from './chat-rerun'; // CHAT-2 regenerate / edit-and-resend
 import { guestStreamAttachDisabled } from './stream-drops';
-import {
-  claimChatLiveRun, refreshChatLiveRun, releaseChatLiveRun,
-  takeChatRunStopRequest, isChatBusy, LIVE_RUN_HEARTBEAT_MS,
-  isChatRunMachineTriggered, requestChatRunStop, clearChatRunStopRequest,
-} from './chat-busy';
-import { peekOldest, deletePending, readPendingOrigin, consumePendingUploads, latestOwnerRowsAfter, buildSupersededSteerNote, enqueueChatMessage, createMessagesConsumingPending, consumeDrainedPendingRows, noteDrainAttempt, tripDrainCooldown, isDrainCoolingDown, MAX_DRAIN_ATTEMPTS } from './message-queue.service';
+import { claimChatLiveRun, refreshChatLiveRun, releaseChatLiveRun, takeChatRunStopRequest, LIVE_RUN_HEARTBEAT_MS } from './chat-busy';
+import { enqueueChatMessage, createMessagesConsumingPending, consumeDrainedPendingRows } from './message-queue.service';
 // Turn continuation + the task-card contract (cohesive-chat wave 2026-09-28).
 import {
-  classifyRunEnd, rewriteClosingText, armTurnContinuation, nextContinuationRound, planStepCounts, planUnfinishedCount,
-  planTouchedSince, receiptCounts, turnContinuationDisabled, continuationMaxRounds, closingText,
-  isContinuationPrompt, recoverContinuationFromPrompt, parseContinuationRound,
-  CONTINUATION_RESULT_KIND, CONTINUATION_TASK_TITLE, CONTINUATION_LINE, CONTINUATION_CAP_LINE, CONTINUATION_FAILED_LINE,
-  CONTINUATION_STOPPED_LINE, CONTINUATION_SUPERSEDED_LINE,
-  type ContinuationRun, type RunEndVerdict,
+  classifyRunEnd, rewriteClosingText, armTurnContinuation, nextContinuationRound, planStepCounts,
+  planUnfinishedCount, planTouchedSince, receiptCounts, turnContinuationDisabled, continuationMaxRounds,
+  closingText, CONTINUATION_RESULT_KIND, CONTINUATION_TASK_TITLE, CONTINUATION_LINE, CONTINUATION_CAP_LINE,
+  CONTINUATION_FAILED_LINE, CONTINUATION_STOPPED_LINE, CONTINUATION_SUPERSEDED_LINE, type ContinuationRun,
+  type RunEndVerdict,
 } from './turn-continuation';
 // Review fixes 4 + 5 (same wave): a lost origin stash is recovered from the row
 // (never run as a machine wake) and a user message supersedes a queued round.
-import { continuationSupersededByUser, settleContinuationCard, settleLostContinuation, type ContinuationSupersession } from './continuation-recovery';
+import { continuationSupersededByUser, type ContinuationSupersession } from './continuation-recovery';
 // build 2026-10-08 A1: answer-first on OWNER turns in supervisor chats (soft deadline + follow-through continuation).
 import {
-  resolveOwnerAnswerFirst, createAnswerFirstObserver, answerFirstDoctrineLine, parseFollowThrough, followThroughContinuationLine,
-  ownerAnswerFirstVerdict, mutatingCallSignatures, duplicateSignatures, answerFirstContinuationNote, ownerAnswerFirstMetricMeta,
-  markChatRunPreempted, takeChatRunPreempted, setFollowThroughHold, followThroughHoldMs, isAnswerFirstFollowThrough, followThroughQuietZeroDisabled,
-  OWNER_ANSWER_FIRST_METRIC, OWNER_ANSWER_FIRST_META_KEY, ANSWER_FIRST_MAX_RESUMES, ANSWER_FIRST_PREEMPT_HOLD_MS, ANSWER_FIRST_RESUME_NOTE,
+  resolveOwnerAnswerFirst, createAnswerFirstObserver, answerFirstDoctrineLine, parseFollowThrough,
+  followThroughContinuationLine, ownerAnswerFirstVerdict, mutatingCallSignatures, duplicateSignatures,
+  answerFirstContinuationNote, ownerAnswerFirstMetricMeta, takeChatRunPreempted, setFollowThroughHold,
+  isAnswerFirstFollowThrough, followThroughQuietZeroDisabled, OWNER_ANSWER_FIRST_METRIC,
+  OWNER_ANSWER_FIRST_META_KEY, ANSWER_FIRST_MAX_RESUMES, ANSWER_FIRST_PREEMPT_HOLD_MS, ANSWER_FIRST_RESUME_NOTE,
   type AnswerFirstObserver, type FollowThrough, type OwnerAnswerFirstResolution,
 } from './owner-answer-first';
 import {
@@ -193,7 +185,7 @@ import { humanTurnProviderExtra, effortProviderExtra, leadEffortArm } from './hu
 import { readMachineCaps } from './machine-caps';
 // N9 (2026-09-25): type-only — the machine-wake effort gate itself is a dynamic import (decision-gate's static graph reaches config/env).
 import type { WakeEffortGate } from '../platform/wake-effort';
-import { renderResumeBriefNote, type DeployResumeBrief } from './deploy-resume-brief';
+import { renderResumeBriefNote } from './deploy-resume-brief';
 import { quickLaneBrief } from './quick-lane-note';
 // Self-host setup hardening (2026-10-20): the Quick lane brief must not order a search on an instance with none.
 import { webSearchMissingOnInstance } from '../platform/instance-setup';
@@ -216,10 +208,10 @@ import { findFalseCapabilityNegations, capabilityNegationNudge } from './capabil
 import { crossCheckDraftIntegrityBanner, findPhantomDraftIds } from './cross-check-draft-integrity';
 // Fleet-supervisor durable state (2026-08-22 rebuild) — a LEAF module (prisma +
 // logger only), safe to static-import onto the run-start path.
-import { getSupervisorState, formatStateForWake, appendDirective, closeAskOnReply, buildFleetAttentionBlock, buildFleetLivenessBlock, buildProjectScheduleBlock, buildInflightPreemptBlock, markPreemptedInflight } from '../platform/supervisor-state.service';
+import { getSupervisorState, formatStateForWake, appendDirective, closeAskOnReply, buildFleetAttentionBlock, buildFleetLivenessBlock, buildProjectScheduleBlock, buildInflightPreemptBlock } from '../platform/supervisor-state.service';
 import { loadKpisForSupervisorChat } from '../platform/kpi-register.service';
 import { kpiReplyFooter } from '../platform/kpi-of-record';
-import { runBoundedColleague, normalizeCouncilSeat, fitColleagueDeadline, fittedDispatchCeiling, researchRungColleagueFitDisabled, councilPresetColleagueFitDisabled, COUNCIL_DISPATCH_CEILING_MS, researchNoWallClock, isLateCouncilFinding, councilStallMs, councilDispatchStallMs, councilReasoningOnlyMs, councilLateStragglerWaitMs, createSeatProgress, noteSeatProgress, seatIdleMs, COUNCIL_TOOL_IN_FLIGHT_GRACE_MS, type CouncilProgressEvent } from './council-dispatch';
+import { runBoundedColleague, normalizeCouncilSeat, fitColleagueDeadline, fittedDispatchCeiling, researchRungColleagueFitDisabled, councilPresetColleagueFitDisabled, COUNCIL_DISPATCH_CEILING_MS, researchNoWallClock, isLateCouncilFinding, councilDispatchStallMs, councilReasoningOnlyMs, councilLateStragglerWaitMs, createSeatProgress, noteSeatProgress, seatIdleMs, COUNCIL_TOOL_IN_FLIGHT_GRACE_MS, type CouncilProgressEvent } from './council-dispatch';
 import { decideTurnPlan, turnPlanDisabled, turnPlanMetadata, turnPlanCanaryIncludes, TURN_PLAN_PRIOR_TURNS, TURN_PLAN_TIMEOUT_MS, TURN_PLAN_PURPOSE, type TurnPlan } from '../platform/turn-plan';
 import { turnPlanFromMetadata, turnPlanSupervisorSkipDisabled, ranRosterOf, TURN_PLAN_HYGIENE_KIND } from './turn-plan-labels';
 import { skipRetiredHumanAsk } from '../platform/human-turn-retirement';
@@ -236,14 +228,10 @@ import { routeMessageHeuristic, detectCodeIntent } from '../platform/auto-router
 // Capability doctrine (2026-09-08 agentic expansion): the platform playbook,
 // proactive-offer and follow-up-chip blocks every orchestrator doctrine carries,
 // plus the action-chip counter for the 'chat_platform_usage' metric. PURE LEAF.
-import { platformPlaybookBlock, proactiveOffersBlock, followUpsInstruction, countActionChips } from './capability-doctrine';
+import { countActionChips } from './capability-doctrine';
 import { followupBackstopDisabled, generateBackstopFollowUps } from './followups-backstop';
-// Platform tool NAMES from the dependency-free leaf — NEVER platform-tools.ts
-// (its static graph reaches config/env and would kill the jest worker of every
-// suite that imports this service): the set 'chat_platform_usage' counts against.
-import { PLATFORM_TOOL_NAMES } from '../platform/platform-tool-names';
 // WI-C (2026-09-25): type-only — the outcome label itself is a dynamic import at finalize.
-import { decide, decisionMode, type DecideResult, type DecisionStash, type DecisionPurpose, type DecisionMode } from '../platform/decision-gate';
+import { decide, decisionMode, type DecideResult, type DecisionStash, type DecisionMode } from '../platform/decision-gate';
 // N4 (2026-09-25): the Level 2 checker-site router — purpose checker_route
 // asked beside the isSimpleQuestion regex (shadow), labelled from the turn's facts.
 import {
@@ -257,8 +245,9 @@ import {
 // The gate module (platform/compute-policy-gate) is Module A's; every call here
 // fails open to the preset plan.
 import {
-  decideComputePlan, decideDraftsAgree, decideRevisionMaterial, presetPlan, normalizeDepthPreset, stakesWaitMs, computePolicyTimeoutMs,
-  computePolicyDisabled, recordComputePolicyTelemetry, draftsAgreeThreshold, DRAFTS_AGREE_DEFAULT_THRESHOLD, type DepthPlan, type RevisionMaterialVerdict, type ComputeSegment,
+  decideComputePlan, decideDraftsAgree, decideRevisionMaterial, presetPlan, normalizeDepthPreset, stakesWaitMs,
+  computePolicyTimeoutMs, computePolicyDisabled, recordComputePolicyTelemetry, draftsAgreeThreshold,
+  type DepthPlan, type RevisionMaterialVerdict, type ComputeSegment,
 } from '../platform/compute-policy-gate';
 import { depthBudgetFor, backgroundBoundMs, depthBudgetBackgroundBoundDisabled, type DepthBudget } from '../platform/depth-budget';
 // Supervisor OFF switch (owner 2026-09-26): the plain-chat machine-run backstop
@@ -266,17 +255,15 @@ import { depthBudgetFor, backgroundBoundMs, depthBudgetBackgroundBoundDisabled, 
 // chat start no run (the message stays queued; a human turn is never refused).
 import { supervisorWakeSkipById } from '../platform/supervisor-switch';
 import {
-  answerFirstDisabled, digDeeperDisabled, injectorWaitMs, blockingCheckerGateMs, finalizeDraftWaitMs, shouldSpawnChecker, keyedProgress, depthChipFor, nextRungForPlan,
-  depthMetadataFor, escalationPlan, escalationUserNote, parallelCrossCheckNote, PLAN_LABEL_ATTACH_MS, compactDecisionStash,
-  researchRungBudgetDisabled, researchRungDeadlineMs,
-  DEEPER_FINDINGS_KIND, DEEPER_FINDINGS_TITLE,
-  computePolicyMachineDisabled, machinePresetPlan, applyMachineRails, machineGateSpawnsChecker,
-  computePolicyMachineActEnabled, shadowMachineAct, stampEscalation,
-  type CheckStatePayload, type NextRung, type DepthChip,
-  computePolicyEnforcementStamp,
-  supervisorCheckerSkipDisabled, withoutSupervisorChecker,
-  checkerSameModelAsLead, checkerSameModelGuardDisabled,
-  isTrivialAnswer,} from './compute-policy-wiring';
+  answerFirstDisabled, digDeeperDisabled, injectorWaitMs, blockingCheckerGateMs, finalizeDraftWaitMs,
+  shouldSpawnChecker, keyedProgress, depthChipFor, nextRungForPlan, depthMetadataFor, escalationPlan,
+  escalationUserNote, parallelCrossCheckNote, PLAN_LABEL_ATTACH_MS, researchRungBudgetDisabled,
+  researchRungDeadlineMs, DEEPER_FINDINGS_KIND, DEEPER_FINDINGS_TITLE, computePolicyMachineDisabled,
+  machinePresetPlan, applyMachineRails, machineGateSpawnsChecker, computePolicyMachineActEnabled,
+  shadowMachineAct, stampEscalation, type CheckStatePayload, type DepthChip, computePolicyEnforcementStamp,
+  supervisorCheckerSkipDisabled, withoutSupervisorChecker, checkerSameModelAsLead, checkerSameModelGuardDisabled,
+  isTrivialAnswer,
+} from './compute-policy-wiring';
 import { labelDraftsAgree, labelComputePolicyFacts, draftsAgreeLabelMaterial, draftsAgreeMeta, type ComputePolicyTurnFacts } from './compute-policy-labels';
 import { pickAvoidingFamily, checkerFamilyGuardDisabled } from '../platform/model-pick';
 import { actingSpec, resolveRolePicks, resolveRolePicksBounded, type RolePickRequest, type RolePickResult } from '../platform/role-pick';
@@ -300,67 +287,6 @@ import { laneDepthFor, applyLaneDepth, laneCheckerModelFor, laneDepthRowMeta, la
 // 2026-10-20: the A-2 checker drop's follow-up hysteresis (the Quick guard's session rule) — see prefetchedSessionLane.
 import { QUICK_LANE_FOLLOW_UP_CEILING } from '../platform/quick-lane-guards';
 import type { Lane } from '../platform/turn-plan';
-
-/**
- * cp/labels (2026-09-26): the INLINE reconcile's revision_material verdict as
- * persisted on metadata.check.verdict — the same shape late-crosscheck's
- * revisionVerdictMeta writes (material / source / decisionId + the gate's
- * compact stash), so a later thumbs / Dig-deeper tap can label the decision
- * from the row alone. Pure; {} when no inline verdict was taken.
- */
-function inlineVerdictMeta(v: RevisionMaterialVerdict | null): { verdict?: Record<string, unknown> } {
-  if (!v) return {};
-  const decision = v.stash ? compactDecisionStash(v.stash) : null;
-  return { verdict: { material: v.material, source: v.source, ...(typeof v.contradicts === 'boolean' ? { contradicts: v.contradicts } : {}), ...(v.decisionId ? { decisionId: v.decisionId } : {}), ...(decision ? { decision } : {}) } };
-}
-// The compute_policy decision purpose: Module A (branch cp/gate) registers
-// 'compute_policy' in the DecisionPurpose union + the modes registry; until that
-// merge the cast is the seam — decisionMode() resolves any purpose name through
-// store → env (DECISION_GATE_MODE_COMPUTE_POLICY) → the default ('shadow';
-// 'off' under NODE_ENV=test), so the harness never awaits a non-act ask.
-const COMPUTE_POLICY_PURPOSE = 'compute_policy' as DecisionPurpose;
-
-/**
- * Rollout watch 2026-09-14: a machine wake whose model turn came back empty
- * (reasoning-only / provider empty completion — the sanitizer's "[no content]"
- * placeholder) used to persist as a literal "[no content]" bubble. It now
- * closes with the doctrine's no-op marker so the noop classifier counts it,
- * the action verifier sees no claims, and the owner reads a sentence.
- */
-export const MACHINE_WAKE_EMPTY_NOTE =
-  'WAKE: no-op — the model returned no text on this wake (empty completion); nothing was changed.';
-/** Tools whose receipts are reads, never actions — the empty-wake note may claim "nothing changed" only when every ok receipt is one of these. */
-// Ticket 66007a6e: web_pipe|youtube_pipe joined the alternation because the
-// web-probe receipt class now mints (collector-only) ok receipts for web
-// tools — without this rider a web_pipe ok receipt would flip the machine-wake
-// "acted" count below and mislabel a probe-only wake as an action wake.
-// scrape_/search_engine already matched; youtube_pipe is reachable on chat
-// surfaces too (agent.ts CHAT_ORCH_TOOLS includes it) and rides along for
-// consistency.
-export const READ_ONLY_TOOL_RE = /^(get_|list_|search_|read_|describe_|fetch_|check_|view_|goal_get|todo_list|memory_|web_search|search_engine|scrape_|web_pipe|youtube_pipe)/i;
-
-// 2026-08-01 lineup (owner directive): Kimi K3 orchestrates EVERY level —
-// L1 Quick, L2 main+synthesis, L3 council lead.
-// These constants are the BUILT-IN DEFAULTS of the named seats — each run
-// resolves its actual lineup through the instance's model-roles config
-// (model-roles.service via resolveRoleModelForRun; fail-open to these), so a
-// Digby Edge admin can point every seat at a custom '<label>:<modelId>'
-// endpoint (built-in seats 401 on Edge where the cloud provider keys are absent).
-// L1 Quick runs the SAME orchestrator seat (owner, 2026-08-01: glm-5.2 → kimi-k3).
-const ORCHESTRATOR_MODEL = 'kimi-k3';             // every level: L1 direct, L2 main+synthesis, L3 council lead
-// Image attachments: when the picked orchestrator can't see images, the run
-// upgrades to a vision-capable model (kimi-k3 — verified 2026-07, PR #65).
-const VISION_ORCHESTRATOR_MODEL = 'kimi-k3';
-// L2's ONE independent cross-checker. Owner 2026-09-03 full-peer redesign:
-// DeepSeek V4 Pro (the alias serves the 0813 GA snapshot) runs a genuine
-// autonomous tool loop — full maxSteps, its own web + retrieval tools,
-// reasoning_effort 'max' + thinking enabled — instead of the one-shot
-// SERP-grounded drafter. Was GLM-5.2 one-shot (owner 2026-08-01).
-// 2026-09-10: DeepSeek V4.1 Flash (`deepseek-flash`) — the vendor retired V4 Pro
-// (routed to V4.1 Flash from 2026-09-14); owner asked for the checker on the
-// newest DeepSeek. The admin `double_checker` seat (instance-wide; owner rename
-// 2026-09-15 — ONE secondary model for Level 2 AND the Level 3 council) overrides.
-const CROSS_CHECKERS = ['deepseek-flash'];
 // Web tools whose calls count as grounding for the 'chat_search_usage' loop
 // metric and the answer card's webSearchUsed flag.
 const WEB_GROUNDING_TOOLS = new Set(['search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe']);
@@ -370,188 +296,6 @@ export function countWebToolCalls(parts: unknown): number {
     ? parts.filter((p: any) => p?.type === 'tool_call' && WEB_GROUNDING_TOOLS.has(String(p?.name))).length
     : 0;
 }
-// Platform-usage telemetry (2026-09-08 agentic expansion): which of a run's
-// tool calls were PLATFORM tools (account / fleet / organizational — the set the
-// capability playbook teaches), for the 'chat_platform_usage' loop metric.
-// Reads the leaf's live list, so tools registered later are counted for free.
-const PLATFORM_TOOL_NAME_SET = new Set<string>(PLATFORM_TOOL_NAMES);
-/** Count of platform-tool calls in a run's parts (pure; bad input → 0). */
-export function countPlatformToolCalls(parts: unknown): number {
-  return Array.isArray(parts)
-    ? parts.filter((p: any) => p?.type === 'tool_call' && PLATFORM_TOOL_NAME_SET.has(String(p?.name))).length
-    : 0;
-}
-/** Distinct platform tool names called in a run's parts — first-seen order, capped (default 12; pure). */
-export function platformToolNamesCalled(parts: unknown, max = 12): string[] {
-  if (!Array.isArray(parts)) return [];
-  const out: string[] = [];
-  for (const p of parts as any[]) {
-    const name = p?.type === 'tool_call' ? String(p?.name) : '';
-    if (name && PLATFORM_TOOL_NAME_SET.has(name) && !out.includes(name)) {
-      out.push(name);
-      if (out.length >= max) break;
-    }
-  }
-  return out;
-}
-
-// ── Latency budget constants (ticket 62761c89, 2026-08-25) ─────────────────
-// Router-classified SIMPLE questions (the auto router would send them to L1):
-// the orchestrator stops waiting on the cross-checker draft after this and
-// answers without it (deep/council questions keep the CROSS_CHECK_* caps).
-// 75s ≈ one thinking one-shot's realistic envelope for a simple lookup.
-const CROSS_CHECK_SIMPLE_WAIT_MS = 75_000;
-// …and on the step-0 fast path a simple question skips the 60s late-wait +
-// reconcile entirely, keeping only this short grace so a fast checker's
-// More-info card still fills.
-const CROSS_CHECK_SIMPLE_CARD_GRACE_MS = 2_000;
-// Compute policy (2026-09-26, design §4 D1): a drafts_agree answer at or above
-// the purpose's acting bar, in ACT, skips the reconcile pass ("Checked ✓").
-// The bar is draftsAgreeThreshold() at the call site (DECISION_GATE_THRESHOLD_
-// DRAFTS_AGREE, default this constant) — the SAME value decideDraftsAgree's
-// `agree` and decision-gate inActBand use, so the acted set and the E12 act
-// band stay identical (drafts_agree label semantics, 2026-09-26).
-export const DRAFTS_AGREE_ACT_P = DRAFTS_AGREE_DEFAULT_THRESHOLD;
-/** Guest title (2026-09-26): how long 'complete' waits for a still-running
- *  up-front title chain on a guest's FIRST turn — the echo on 'complete' is the
- *  guest client's only second chance (no title endpoint for sessions). */
-export const GUEST_TITLE_COMPLETE_WAIT_MS = 4_000;
-
-/**
- * L2 step-0 reconcile pass (2026-08-18, ticket 9e6950d1): when the orchestrator
- * answers with NO tool round, injectSystem (which only delivers from step ≥ 1 —
- * the deliberate research-overlap window) never hands it the cross-check drafts,
- * and the answer would ship UNRECONCILED (~10/day in prod). One bounded one-shot
- * pass with the SAME orchestrator model — question + its draft + the checker
- * block → the final reconciled answer. Returns '' on any failure so the caller
- * falls back to the original draft.
- */
-async function reconcileWithCrossCheck(opts: {
-  model: string; question: string; draft: string; block: string;
-  sessionId: string; projectId: string; userId: string; userTurnAt: Date | undefined;
-  /** A plain user-space chat (userSpaceChatIsolated) — rides into the worker so a tool round it is granted (leaked-tool-call
-   *  retry) cannot read the space's project memory through search_memory. */
-  projectMemoryIsolated?: boolean;
-  isCancelled?: () => boolean;
-  /** Bound for the one-shot pass (default CROSS_CHECK_RECONCILE_MS — the inline, user-waiting case; the late path passes CROSS_CHECK_LATE_RECONCILE_MS). */
-  timeoutMs?: number;
-  /** Telemetry label — where the pass runs. */
-  path?: 'inline' | 'late';
-  /** WI-D: the turn's shared spend ledger — the reconcile pass's tokens land on the turn's run_spend row. */
-  usage?: UsageAccumulator;
-}): Promise<string> {
-  const reconcileBoundMs = opts.timeoutMs ?? CROSS_CHECK_RECONCILE_MS;
-  const reconcileT0 = Date.now();
-  // One crosscheck_reconcile row per pass (autonomy loop #4): 11 "reconcile
-  // pass returned empty" lines in 4 h had no timing and no cause — timeout
-  // vs a genuinely empty completion is what decides the fix.
-  const recordReconcile = (outcome: 'ok' | 'empty' | 'timeout' | 'error') => {
-    try {
-      recordLoopMetric({
-        kind: LOOP_METRIC_KINDS.CROSSCHECK_RECONCILE, sessionId: opts.sessionId,
-        value: Date.now() - reconcileT0,
-        meta: { path: opts.path ?? 'inline', outcome, boundMs: reconcileBoundMs, draftChars: opts.draft.length, blockChars: opts.block.length },
-      });
-    } catch { /* telemetry never breaks the pass */ }
-  };
-  const reconcileDoctrine = 'You are finalizing an answer. Below are the user\'s QUESTION, your earlier DRAFT ANSWER, and an independent model\'s CROSS-CHECK DRAFT answering the same question. Reconcile them into the FINAL answer: adopt what the cross-check got right, correct what it got wrong, and where they genuinely disagree go with the stronger evidence and note the disagreement honestly. Preserve your draft\'s structure, format, and depth unless the cross-check materially changes it. Output ONLY the final answer to the question — no meta-commentary about the reconciliation process. ' +
-    // Owner 2026-09-18 ("what happened to the follow-ups?"): the reconciled
-    // text IS the user's final message, so it must carry the same end-of-answer
-    // chrome the draft did — this doctrine never asked for it, so a step-0 L2
-    // answer shipped its offer SENTENCE but no chips (and could drop a canvas).
-    'Your DRAFT may end with a [FOLLOWUPS]…[/FOLLOWUPS] block and may contain [CANVAS …]…[/CANVAS] blocks: KEEP them in the final answer — the [FOLLOWUPS] block stays the very last thing, verbatim unless the reconciliation changed the answer (then update the chips to fit), and every [CANVAS] block stays intact. Never drop or paraphrase these blocks.';
-  const result = await Promise.race([
-    runChatWorker({
-      worktree: '', sessionId: opts.sessionId, projectId: opts.projectId, userId: opts.userId,
-      ...(opts.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}),
-      permissionMode: 'auto', model: opts.model, projectName: 'chat', branch: 'chat',
-      userTurnAt: opts.userTurnAt,
-      history: [],
-      userMessage: `QUESTION:\n${opts.question}\n\nYOUR DRAFT ANSWER:\n${opts.draft}\n\n${opts.block}\n\nWrite the final reconciled answer now.`,
-      // One-shot reconciler (maxSteps 1 → the loop omits tools on the last
-      // step): same proven shape as the one-shot checker drafters above.
-      profile: { ...chatProfile('thinking', false), maxSteps: 1, runDeadlineMs: reconcileBoundMs },
-      doctrineOverride: reconcileDoctrine,
-      noWebTools: true,
-      emit: () => {},
-      isCancelled: opts.isCancelled,
-      usage: opts.usage,
-      // Seat honesty (prod 2026-09-25, run rmuhe55kkcd97v7): this is the LEAD
-      // model borrowing the cross_checker worker shape for one step — meter it
-      // under its own seat 'reconcile', not as the Double Checker (run_spend
-      // meta.seats read glm-5.3:[lead,cross_checker]). The worker ROLE below is
-      // unchanged: its prompt/toolset are what the one-shot needs.
-      usageRole: 'reconcile',
-    }, 'cross_checker'),
-    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('cross-check reconcile deadline')), reconcileBoundMs + 15_000).unref()),
-  ]).catch((err: any) => {
-    recordReconcile(/reconcile deadline/.test(String(err?.message ?? '')) ? 'timeout' : 'error');
-    throw err;
-  });
-  const text = (result.finalText || '').trim();
-  recordReconcile(text ? 'ok' : 'empty');
-  return text;
-}
-/**
- * Seat vocabulary (owner 2026-09-15): status lines, model cards and the admin
- * Model-roles page share ONE set of names — "Digby" (lead), "Double Checker"
- * (the one secondary model: Level 2 parallel answer + Level 3 council) and
- * "Triple Checker" (Level 3 council). Labels follow the SEAT, never the vendor
- * — any model can occupy any seat. Cards are keyed by seat too, so two seats
- * on the same vendor never collide. Mirrors frontend model-display SEAT_LABELS.
- */
-export const SEAT_LABELS = { lead: 'Digby', double: 'Double Checker', triple: 'Triple Checker' } as const;
-export const SEAT_CARD_KEYS = { lead: 'digby', double: 'double_checker', triple: 'triple_checker' } as const;
-/** modelLabels payload (card key → seat label) for the complete event / persisted metadata. */
-export const SEAT_MODEL_LABELS: Record<string, string> = {
-  [SEAT_CARD_KEYS.lead]: SEAT_LABELS.lead,
-  [SEAT_CARD_KEYS.double]: SEAT_LABELS.double,
-  [SEAT_CARD_KEYS.triple]: SEAT_LABELS.triple,
-};
-type CouncilSeat = 'double_checker' | 'triple_checker';
-/** Human status phrase for a sub-agent's tool RESULT (owner 2026-09-15: the
- *  line used to read "is analyzing the search engine result (8070 B)…" — a
- *  raw tool id plus developer telemetry). */
-export function toolResultPhrase(toolName: string): string {
-  const n = String(toolName || '');
-  if (n === 'search_engine' || n === 'web_pipe') return 'is reading the search results';
-  if (n === 'search_memory') return 'is checking what it already knows';
-  if (n.startsWith('scrape') || n === 'browser_task') return 'is reading the page';
-  if (/search/i.test(n)) return 'is reading what it found';
-  return 'is reviewing what came back';
-}
-const COUNCIL_SEAT_LABEL: Record<CouncilSeat, string> = { double_checker: SEAT_LABELS.double, triple_checker: SEAT_LABELS.triple };
-
-/**
- * Compact digest of a run's tool work for the seat-fallback harness notice
- * (2026-09-11): CALL/RESULT lines with names and truncated args/results, so the
- * model finishing the turn treats them as evidence already gathered and does
- * not redo side effects. Bounded; pure; exported for tests.
- */
-export function summarizeToolEvidence(parts: any[] | undefined, opts?: { maxLines?: number; maxChars?: number }): string {
-  const maxLines = opts?.maxLines ?? 24;
-  const maxChars = opts?.maxChars ?? 300;
-  const out: string[] = [];
-  for (const p of parts ?? []) {
-    if (!p || (p.type !== 'tool_call' && p.type !== 'tool_result')) continue;
-    const body = p.type === 'tool_call' ? JSON.stringify(p.args ?? {}) : String(p.result ?? '');
-    out.push(`- ${p.type === 'tool_call' ? 'CALL' : 'RESULT'} ${p.name ?? '?'}: ${body.replace(/\s+/g, ' ').slice(0, maxChars)}`);
-    if (out.length >= maxLines) { out.push('- … (more tool work omitted)'); break; }
-  }
-  return out.join('\n');
-}
-
-/**
- * Harness-authored guard chrome (the action-guard notice unshifted into parts,
- * or an evidence-guard wrapper): persists byte-identical — guard-chrome-redact
- * detects these by banner prefix and its contract says storage never drifts.
- * Prefix literals mirror guard-chrome-redact.ts (not exported there; this file
- * may not widen that module's surface).
- */
-const isGuardChromeText = (t: string): boolean => {
-  const lead = t.trimStart();
-  return lead.startsWith('[ACTION VERIFIER —') || lead.startsWith('[HARNESS EVIDENCE GUARD —');
-};
 
 /** Live-run key for a chat's agent run (namespaced away from coding session ids). */
 export function chatRunKey(chatId: string): string {
@@ -1204,1311 +948,6 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
 /** Upper bound on the finalize's awaited hooks-first wake start (loop #17) — the sweep is DB work + a detached start. */
 const HOOKS_FIRST_AWAIT_MS = 20_000;
 
-/** Modes a queued message may carry into a fresh run (anything else → L1). */
-const QUEUED_RUN_MODES = new Set(['single_thinking', 'thinking', 'deep_research', 'deep_research_all']);
-
-/**
- * Busy-chat queue drain — start the OLDEST pending message as a normal
- * detached run when the chat is idle. ONE message per drain: the newly
- * started run's own finally re-invokes this, unrolling the queue FIFO.
- *
- * Never throws (the finally call site catches; defensive for direct callers).
- * 'user' SSE arrivals run as a normal user message; 'agent' tool sends drain
- * with their stashed fleet origin (messageOrigin 'agent' + sourceChatId) and
- * re-stamp the sender's hook wake-depth onto this chat (loop bound — see
- * hooks.service). The drained run is deliberately UNANCHORED (no userTurnAt):
- * the sender typed their message DURING another run — possibly before that
- * run surfaced a confirmation prompt — so it must not launder into a
- * user-anchored turn for pending-confirmation purposes
- * (platform/pending-confirmations.ts).
- *
- * Deletion happens only AFTER a successful start: losing the start race
- * (another drain/first-run won the key between the idle check and
- * tryStartLiveRun) leaves the row in place for the winner's finally to
- * retry — peek → start → delete is the safe order. Cross-process races are
- * closed by startDetachedChatRun's atomic Redis claim (chat-busy), so a
- * drain on instance A can never double-start against a run on instance B.
- */
-type PendingSendOriginLike = Awaited<ReturnType<typeof readPendingOrigin>>;
-
-/**
- * REPORT-UP ACK-ONLY DRAIN (OPT-IN — tt-rd audit 2026-09-27, finding
- * upward-chatter-2; platform/report-up.ts). Deterministic + cheap: when every
- * queued row of the batch is an AGENT send whose SOURCE is a project
- * supervisor, the TARGET is the Fleet Supervisor, no user row waits behind the
- * batch, and no body carries an ask or a goal state change, persist the bodies
- * as one agent-origin user row plus the harness ack row, delete the pending
- * rows, record `report_up_ack_only`, and answer true — no model turn starts.
- * Default OFF (REPORT_UP_ACK_ONLY_DRAIN=1 enables; unsetting it is the kill
- * switch). Any error / any unmet condition answers false — the drain proceeds
- * exactly as before. The ack row's origin is NOT a supervisor-note origin, so
- * the watchdog's stuck-note backstop and follow-through never score it.
- */
-async function ackOnlyReportUpDrain(input: {
-  chatId: string;
-  userId: string;
-  batchRows: Array<{ id: string; content: string; userId?: string; createdAt?: Date }>;
-  batchOrigins: Array<PendingSendOriginLike | null>;
-}): Promise<boolean> {
-  try {
-    const ru: any = await import('../platform/report-up').catch(() => null);
-    if (!ru || typeof ru.reportUpAckOnlyDrainEnabled !== 'function' || !ru.reportUpAckOnlyDrainEnabled()) return false;
-    const { chatId, userId, batchRows, batchOrigins } = input;
-    if (!batchRows.length || batchRows.length !== batchOrigins.length) return false;
-    const sourceIds: string[] = [];
-    for (const o of batchOrigins) {
-      if (!o || o.kind !== 'agent' || !o.sourceChatId) return false;
-      sourceIds.push(o.sourceChatId);
-    }
-    const bodies = batchRows.map((r) => String(r.content ?? ''));
-    if (!ru.batchIsStatusOnly(bodies)) return false;
-    const target = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { isSupervisor: true } });
-    if (target?.isSupervisor !== true) return false;
-    const distinctSources = [...new Set(sourceIds)];
-    const sources = await prisma.crossModelChat.findMany({ where: { id: { in: distinctSources }, userId }, select: { id: true, isProjectSupervisor: true } });
-    if (sources.length !== distinctSources.length || sources.some((c) => c.isProjectSupervisor !== true)) return false;
-    // Humans preempt machine traffic — a waiting user row means the chat is about to run anyway.
-    const usersWaiting = await prisma.pendingChatMessage.count({ where: { chatId, source: 'user' } });
-    if (usersWaiting > 0) return false;
-    const chars = bodies.reduce((n, b) => n + b.length, 0);
-    const content = `[${batchRows.length} status-only report-up(s) from project supervisor(s) ${distinctSources.map((id) => id.slice(0, 8)).join(', ')} — acked by the harness, no turn started]\n\n${bodies.map((b) => b.trim()).join('\n\n— — —\n\n')}`;
-    await prisma.crossModelMessage.create({
-      data: { chatId, role: 'user', content, metadata: { origin: 'agent', sourceChatId: distinctSources[0], ackOnly: true, batch: batchRows.length } },
-    });
-    await prisma.crossModelMessage.create({
-      data: { chatId, role: 'assistant', content: ru.REPORT_UP_ACK_NOTE, metadata: { origin: ru.REPORT_UP_ACK_ORIGIN, kind: 'report_up_ack', sources: distinctSources.map((id) => id.slice(0, 8)), batch: batchRows.length } },
-    });
-    await prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
-    for (const row of batchRows) {
-      await deletePending(row.id).catch((err: any) => logger.error(`chat-agent: acked row ${row.id} for ${chatId} failed to delete (message may re-run): ${err?.message ?? err}`, { source: 'chat-agent' }));
-    }
-    recordLoopMetric({ kind: 'report_up_ack_only', sessionId: chatId, value: batchRows.length, meta: { chatId, sources: distinctSources.map((id) => id.slice(0, 8)), chars } });
-    logger.info(`chat-agent: acked ${batchRows.length} status-only report-up(s) for ${chatId.slice(0, 8)} without a turn (REPORT_UP_ACK_ONLY_DRAIN)`, { source: 'chat-agent' });
-    return true;
-  } catch (err: any) {
-    logger.warn(`chat-agent: ack-only drain check failed (draining normally): ${err?.message ?? err}`, { source: 'chat-agent' });
-    return false;
-  }
-}
-
-export async function drainChatQueue(chatId: string, userId: string): Promise<boolean> {
-  try {
-    if (await isChatBusy(chatId)) return false; // a run owns the chat — ITS finally drains
-    // SUP-2: a paused / stopped named agent's queue is HELD (untouched, no
-    // delivery attempt spent) until it resumes — resume nudges this drain.
-    if (await import('../named-agents/named-agent-runtime').then((m) => m.namedAgentRunBlocked(chatId)).catch(() => null)) return false;
-    let pending = await peekOldest(chatId);
-    if (!pending) return false;
-    // MERGE-1 kill-window fix (2026-11-05): consume-at-persist means a persist
-    // that keeps failing leaves its row queued for redelivery — correct for a
-    // transient fault, but the finished run's own finally would re-drain it
-    // immediately, turning recovery into a tight retry loop. The bound is
-    // enforced at the RUN-START point below (see RUN-START BOUND), not here:
-    // counting a drain ENTRY would also charge the drop paths (superseded /
-    // cancel-class / ack-only), which make real progress by terminating a row
-    // — bounding those would strand a row that should be dropped.
-    // Fleet origin + wake-depth stashed at enqueue (message-queue.service): a
-    // queued AGENT send must drain MARKED (metadata.origin — otherwise it
-    // renders as an interactive human turn in the fleet views) and must carry
-    // the sender's hook depth onto this chat, or the MAX_HOOK_DEPTH ladder
-    // resets to 0 through every busy-chat hop. Read-only here — deletePending
-    // below clears the stash with the row.
-    let origin = await readPendingOrigin(pending.id);
-    // Cancel-wins for queued ONCE-schedule firings (ticket 3405e332): a
-    // one-shot firing enqueued behind a busy run must NOT deliver after its
-    // schedule was cancelled or deleted — the drain-time mirror of
-    // run-executor's claim-time stale-firing guard. DROP only on certainty:
-    // row gone, or a cancel-class lastStatus ('cancelled'/'skipped:cancelled').
-    // A consumed firing (enabled:false lastStatus 'started'), an expired row,
-    // an enabled row, a lost stash (no scheduleId) and a read ERROR all
-    // deliver — uncertainty never drops a real firing. Bounded (5 drops):
-    // each dropped row re-peeks; a non-schedule row ends the loop untouched;
-    // an exhausted bound leaves the rest queued for the next drain.
-    let dropBoundHit = false;
-    for (let drops = 0; pending && (pending.source === 'schedule' || origin?.kind === 'schedule'); ) {
-      const schedId = origin?.kind === 'schedule' ? origin.scheduleId : undefined;
-      let drop = false;
-      if (schedId) {
-        const sched = await prisma.chatSchedule
-          .findUnique({ where: { id: schedId }, select: { lastStatus: true } })
-          .catch(() => undefined);
-        // 'parked:dormant' (ticket b1d435fd goal-gate) is cancel-class: the
-        // auto-park is the durable stop for a dormant project's heartbeat.
-        drop = sched === null || (sched != null && (sched.lastStatus === 'cancelled' || sched.lastStatus === 'skipped:cancelled' || sched.lastStatus === 'parked:dormant'));
-      }
-      if (!drop) break;
-      if (++drops > 5) { dropBoundHit = true; break; }
-      logger.info(`chat-agent: dropping queued schedule firing ${pending.id} for ${chatId} — schedule ${schedId} was cancelled/deleted after queueing`, { source: 'chat-agent' });
-      await deletePending(pending.id).catch(() => {});
-      pending = await peekOldest(chatId);
-      origin = pending ? await readPendingOrigin(pending.id) : null;
-    }
-    if (!pending || dropBoundHit) return false;
-    // TURN CONTINUATION rows (cohesive-chat wave 2026-09-28; review fixes 4 + 5).
-    // The stash is best-effort Redis: a continuation row whose stash is gone
-    // must still drain as a CONTINUATION — rebuilt from the marker the prompt
-    // carries — never as a machine wake of a plain user chat (wake preamble,
-    // origin-stamped reply, a card left "running"). A marker with no fields
-    // (pre-fix rows) settles the newest running card as failed and drops the
-    // row. A user message typed since the task started (a transcript row newer
-    // than the stash, or a user row waiting in this queue) supersedes the
-    // round: the row is dropped and the card reads waiting_user with the
-    // superseded line — the user's own turn owns the ask now.
-    let continuation: ContinuationRun | null = null;
-    if (pending.source === 'schedule' && isContinuationPrompt(pending.content)) {
-      continuation = origin?.kind === 'schedule' && origin.continuation
-        ? origin.continuation
-        : recoverContinuationFromPrompt(pending.content, { startedAt: new Date(pending.createdAt) });
-      if (!continuation) {
-        await deletePending(pending.id).catch(() => {});
-        const settledTaskId = await settleLostContinuation(chatId);
-        recordLoopMetric({ kind: LOOP_METRIC_KINDS.TURN_CONTINUATION, sessionId: chatId, meta: { chatId, taskId: settledTaskId, round: parseContinuationRound(pending.content)?.round ?? null, reason: 'unknown', outcome: 'stash_lost' } });
-        logger.warn(`chat-agent: continuation row ${pending.id} for ${chatId.slice(0, 8)} lost its stash and carries no recoverable marker — dropped, card settled (${settledTaskId ? settledTaskId.slice(0, 8) : 'none found'})`, { source: 'chat-agent' });
-        return drainChatQueue(chatId, userId);
-      }
-      // build 2026-10-08 A1: an answer-first follow-through (a supervisor chat's) is never DROPPED for a newer owner
-      // message — it runs after it; a round an owner message preempted waits out the hold so that turn starts first.
-      if (continuation.answerFirst) {
-        const holdMs = await followThroughHoldMs(chatId);
-        if (holdMs > 0) {
-          nudgeQueueDrainSoon(chatId, userId, [holdMs + 1_000]);
-          logger.info(`chat-agent: answer-first follow-through for ${chatId.slice(0, 8)} held ${Math.round(holdMs / 1000)}s — the preempting owner turn starts first`, { source: 'chat-agent' });
-          return false;
-        }
-      }
-      if (!continuation.answerFirst) {
-        const superseded = await continuationSupersededByUser(chatId, new Date(continuation.startedAt)).catch(() => null);
-        if (superseded) {
-          await deletePending(pending.id).catch(() => {});
-          await settleContinuationCard(chatId, continuation, 'waiting_user', CONTINUATION_SUPERSEDED_LINE);
-          recordLoopMetric({ kind: LOOP_METRIC_KINDS.TURN_CONTINUATION, sessionId: chatId, meta: { chatId, taskId: continuation.taskId, round: continuation.round, reason: continuation.reason, outcome: 'superseded', supersededBy: superseded.kind } });
-          logger.info(`chat-agent: continuation round ${continuation.round} for ${chatId.slice(0, 8)} superseded by a newer user message (${superseded.kind}) — dropped`, { source: 'chat-agent' });
-          return drainChatQueue(chatId, userId);
-        }
-      }
-    }
-    // Hook-starvation YIELD (autonomy loop #11, 2026-09-20): a MACHINE row
-    // (agent / webhook / schedule) never jumps a starving hook backlog. The
-    // finalize's hooks-first check never reaches this function when hooks
-    // starve, but the enqueue nudge and the orphan sweeper call it directly —
-    // and did start queued agent steers on an idle chat while its hook rows
-    // waited 27+ min. Kick the hook digest instead; ITS finalize drains this
-    // queue next. User rows keep priority (humans preempt machine traffic).
-    // hooks.service is optional here (partial mocks) — no helper, no yield.
-    // A continuation round is the human's own ask being finished — it keeps a
-    // user row's priority over machine traffic and never yields.
-    if (pending.source !== 'user' && !continuation) {
-      const hooksMod: any = await import('../platform/hooks.service').catch(() => null);
-      // Loop #15: state this row's own wait so a long-queued machine row is
-      // not held behind a hook backlog younger than itself (fairness).
-      const queueHead = { ageMs: Math.max(0, Date.now() - new Date(pending.createdAt).getTime()), source: pending.source };
-      const starving = typeof hooksMod?.hookBacklogStarving === 'function'
-        ? await Promise.resolve(hooksMod.hookBacklogStarving(chatId, undefined, queueHead)).catch(() => false)
-        : false;
-      if (starving) {
-        try { hooksMod?.drainHookEventsForTarget?.(chatId); } catch { /* the kick is best-effort */ }
-        logger.info(`chat-agent: queue drain for ${chatId.slice(0, 8)} yields to a starving hook backlog — hook digest kicked; the queued ${pending.source} message runs after that wake`, { source: 'chat-agent' });
-        recordLoopMetric({ kind: LOOP_METRIC_KINDS.HOOK_STARVATION_YIELD, sessionId: chatId, meta: { entrant: 'queue_drain', source: pending.source } });
-        return false;
-      }
-    }
-    // Coalesced report-up digest (owner 2026-09-14): when the oldest row is an
-    // AGENT send with no staged uploads, every consecutive upload-free agent
-    // row queued behind it rides the SAME turn — the Fleet Supervisor was
-    // spending a full kimi run per one-paragraph lane report-up (24 of its 50
-    // turns in 3 h). Each row keeps its own [AGENT-SENT MESSAGE …] provenance
-    // header (or gets a minimal one from its stash); the turn carries the
-    // FIRST row's origin and the MAX stashed depth. User rows never batch.
-    let batchRows: typeof pending[] = [pending];
-    let batchOrigins: Array<PendingSendOriginLike | null> = [origin];
-    const pendingUploads = Array.isArray(pending.uploadIds) ? (pending.uploadIds as unknown[]).filter((x) => typeof x === 'string' && (x as string).length > 0) : [];
-    if (pending.source === 'agent' && !pendingUploads.length) {
-      const { peekOldestAgentBatch } = await import('./message-queue.service');
-      const batch = await peekOldestAgentBatch(chatId).catch(() => [] as typeof pending[]);
-      if (batch.length > 1 && batch[0]?.id === pending.id) {
-        batchRows = batch;
-        batchOrigins = await Promise.all(batch.map((r, i) => (i === 0 ? Promise.resolve(origin) : readPendingOrigin(r.id))));
-        origin = batchOrigins.find((o) => o?.kind === 'agent') ?? origin;
-      }
-    }
-    // Supersession marker (ticket c6db9c72, 2026-09-16): a queued agent steer
-    // can be DELIVERED long after its source chat moved on — the owner may
-    // have ruled there after the steer was queued, and a receiver ruling on
-    // the cold copy inverts the owner's call (the fleet incident: spark's
-    // stand-down steer delivered at 23:01Z with the owner's 22:42Z ruling
-    // unread in the source chat → an inverted single-executor ruling + ~18
-    // min of stalled work). Check each distinct source chat for owner-authored
-    // rows NEWER than the row's enqueue time and annotate the delivered copy —
-    // advisory, never a drop. USER/webhook rows and stash-less rows are never
-    // checked; a lookup hiccup delivers unannotated (marker is best-effort).
-    let supersededNotes: Array<string | null> = batchRows.map(() => null);
-    try {
-      const newestOwner = await latestOwnerRowsAfter(
-        batchRows.map((r, i) => ({
-          sourceChatId: batchOrigins[i]?.kind === 'agent' ? batchOrigins[i]?.sourceChatId : undefined,
-          since: r.createdAt,
-        })),
-      );
-      supersededNotes = batchRows.map((r, i) => {
-        const src = batchOrigins[i]?.kind === 'agent' ? batchOrigins[i]?.sourceChatId : undefined;
-        const ownerAt = src ? newestOwner.get(src) : null;
-        return src && ownerAt && ownerAt > r.createdAt
-          ? buildSupersededSteerNote(src, ownerAt, r.createdAt)
-          : null;
-      });
-    } catch { /* the marker is advisory — delivery must never fail on it */ }
-    // REPORT-UP ACK-ONLY DRAIN (OPT-IN, tt-rd audit 2026-09-27 finding
-    // upward-chatter-2; platform/report-up.ts): when EVERY batched row is an
-    // agent send from a PROJECT SUPERVISOR into the FLEET SUPERVISOR, none
-    // carries an ask or a goal state change, and no user row waits behind the
-    // batch, the harness ACKS the batch (transcript rows + telemetry) instead
-    // of starting a full Fleet Supervisor reasoning turn. Default OFF —
-    // REPORT_UP_ACK_ONLY_DRAIN=1 enables after a week of `report_up`
-    // telemetry; unsetting it is the kill switch. Fail-open to the normal drain.
-    if (pending.source === 'agent' && await ackOnlyReportUpDrain({ chatId, userId, batchRows, batchOrigins })) {
-      return drainChatQueue(chatId, userId); // the next queued row (if any) drains on this same chain
-    }
-    // DECISION GATE — DRAIN TRIAGE (N6, 2026-09-25; platform/drain-triage.ts).
-    // A queued AGENT batch is put to the decision seat over a code-computed
-    // state (row count / senders / ages / question-or-request / sender-awaits-
-    // reply / failure cues / superseded markers / open directives / user rows
-    // waiting) BEFORE the detached turn. SHADOW (default): nothing changes —
-    // the stash rides ChatAgentRunArgs.decision and the run's finalize labels
-    // it from what the drained turn did. ACT (designed, not enabled): a
-    // confidently quiet batch is PARKED for one bounded defer window (Redis
-    // marker = the hook triagedAt/retryAt idiom; the orphan sweeper re-drains
-    // it; never re-triaged; never when a USER row waits behind it). User /
-    // webhook / schedule rows never enter the gate. Fails open to the drain.
-    let drainStash: DecisionStash | null = null;
-    // DECISION GATE — SUPERVISOR TURN PRE-TRIAGE (agent-decisions 2026-09-27;
-    // platform/supervisor-turn-noop.ts, drain origin): the queued AGENT batch is
-    // judged over the TARGET's own record (7-day no-op / action rates,
-    // consecutive no-ops, last action, last notes, board counts) with the batch
-    // bodies as the pending inputs. SHADOW (default): nothing changes — the
-    // stash rides the run beside drain_triage's. ACT (designed, admitted by the
-    // readiness ruler only): a confidently quiet batch with no new input / no
-    // alarm / no user row waiting is PARKED (Redis marker; the orphan sweeper
-    // re-drains it after the defer window; the heartbeat floor bounds the
-    // consecutive parks). Fails open to the drain. Once supervisor_turn_noop is
-    // in ACT it REPLACES drain_triage at this site (one act consumer per batch);
-    // while shadow both ask and both stashes ride the turn (DecisionStash.also).
-    // Fixer 2026-09-27: the two asks run CONCURRENTLY under the drain triage's
-    // wall clock (turn-noop facts 1.5 s + decide 4 s inside snapshot 3 s + decide
-    // 4 s) — the shadow ask adds no serial latency before an agent batch drains,
-    // and its Redis / facts reads run only when the purpose is consulted at all.
-    let turnNoopStash: DecisionStash | null = null;
-    if (pending.source === 'agent') {
-      const tn = await import('../platform/supervisor-turn-noop').catch(() => null);
-      let turnNoopGoverns = false;
-      let askTurnNoop = false;
-      try {
-        turnNoopGoverns = tn ? tn.supervisorTurnNoopActive() : false;
-        askTurnNoop = tn ? tn.supervisorTurnNoopConsulted() : false;
-      } catch { turnNoopGoverns = false; askTurnNoop = false; }
-      const tnAsk = tn && askTurnNoop ? tn : null;
-      const drainAsk = turnNoopGoverns
-        ? Promise.resolve(null)
-        : import('../platform/drain-triage')
-            .then((dt) => dt.preTriageDrainBatch({ chatId, rows: batchRows, origins: batchOrigins, supersededNotes }))
-            .catch(() => null); // fail open — the drain proceeds exactly as before
-      const turnAsk = tnAsk
-        ? (async () => {
-            const inputs = await Promise.all(batchRows.map(async (r, i) => {
-              const text = String(r.content ?? '');
-              return {
-                id: r.id, eventType: 'agent_message', sourceChatId: batchOrigins[i]?.kind === 'agent' ? batchOrigins[i]?.sourceChatId : undefined,
-                text, depth: batchOrigins[i]?.depth, createdAt: r.createdAt,
-                alarm: await tnAsk.pendingInputIsAlarm('agent_message', null, text),
-              };
-            }));
-            return tnAsk.preTriageSupervisorTurn({ origin: 'drain', chatId, pending: inputs });
-          })().catch(() => null) // fail open
-        : Promise.resolve(null);
-      const [drainTriage, turnTriage] = await Promise.all([drainAsk, turnAsk]);
-      if (drainTriage?.parked) {
-        logger.info(`chat-agent: drain triage parked ${batchRows.length} queued agent row(s) for ${chatId.slice(0, 8)} (${drainTriage.parked.disposition} ${drainTriage.parked.p}) until ${new Date(drainTriage.parked.until).toISOString()} — they drain on their own after the park`, { source: 'chat-agent' });
-        // The concurrent turn-noop ask (shadow) never started a turn — close it unlabelled so it still pairs.
-        try { tn?.closeUnstartedTurnNoop(turnTriage?.stash ?? null, chatId, 'drain_triage parked'); } catch { /* telemetry never blocks a drain */ }
-        return false;
-      }
-      drainStash = drainTriage?.stash ?? null;
-      if (turnTriage?.parked) {
-        logger.info(`chat-agent: supervisor turn pre-triage still holds ${batchRows.length} queued agent row(s) for ${chatId.slice(0, 8)} until ${new Date(turnTriage.parked.until).toISOString()}`, { source: 'chat-agent' });
-        return false;
-      }
-      if (turnTriage?.skip) {
-        logger.info(`chat-agent: supervisor turn pre-triage parked ${batchRows.length} queued agent row(s) for ${chatId.slice(0, 8)} (will_act ${turnTriage.skip.p.toFixed(2)}, skip ${turnTriage.skip.consecutive}) — they drain on their own after the park`, { source: 'chat-agent' });
-        return false;
-      }
-      turnNoopStash = turnTriage?.stash ?? null;
-      if (turnNoopStash && tn) drainStash = tn.withSiblingStash(drainStash, turnNoopStash);
-    }
-    // MATERIAL-CHANGE GATE (audit 2026-10-08 W6-2; platform/supervisor-wake-ledger.ts):
-    // a queued AGENT batch for a SUPERVISOR chat whose every message is a
-    // near-duplicate lane report (or a status-only PS → Fleet report-up) and
-    // nothing material moved since the last completed wake is ACKED — the
-    // bodies persist as one agent-origin row + a harness ack row (the next
-    // wake's diff lists them), no turn starts. Fail-open; uploads never gate.
-    // Kill switch SUPERVISOR_MATERIAL_GATE_DISABLED=1.
-    if (pending.source === 'agent' && !pendingUploads.length) {
-      const wl = await import('../platform/supervisor-wake-ledger').catch(() => null);
-      if (wl && typeof wl.materialGateForDrain === 'function') {
-        const srcIds = batchOrigins.map((o) => (o?.kind === 'agent' ? o.sourceChatId : undefined));
-        const mg = await wl.materialGateForDrain({ chatId, rows: batchRows, sourceChatIds: srcIds }).catch(() => null);
-        if (mg) wl.recordMaterialGateAgreement(mg, [drainStash]);
-        // SUP-WAKE-TIERS (2026-10-20): skipReason 'progress_self_driving' = a progress-only batch from lanes still driving themselves.
-        if (mg?.skip && await wl.ackMaterialGateDrain({ chatId, rows: batchRows, sourceChatIds: srcIds, verdict: mg.verdict, ...(mg.skipReason ? { skipReason: mg.skipReason } : {}) })) {
-          void wl.closeStashesForGateSkip([drainStash], chatId, 'drain');
-          logger.info(`chat-agent: material gate acked ${batchRows.length} queued agent row(s) for supervisor ${chatId.slice(0, 8)} — ${mg.skipReason === 'progress_self_driving' ? 'progress only, the reporting lanes are driving themselves (SUP-WAKE-TIERS 2026-10-20)' : 'no material change since its last wake (audit 2026-10-08 W6)'}`, { source: 'chat-agent' });
-          return drainChatQueue(chatId, userId);
-        }
-      }
-    }
-    // Queued attachments (ac65d51e): the enqueue persisted staged upload ids
-    // (and stretched their Redis TTL). Resolve them EXACTLY like an immediate
-    // send (fleet supervisor path): images → userImages, doc/PDF text →
-    // documentText, filename+type → attachmentMeta on the user row. An expired
-    // blob annotates the message honestly — never a silent drop.
-    let message = pending.content;
-    if (batchRows.length > 1) {
-      const AGENT_HDR = '[AGENT-SENT MESSAGE';
-      // audit 2026-10-16 item 3 fix C (todo 21c11618): two IDENTICAL bodies
-      // inside one coalesced envelope (Schooltime's 02:13Z report-up arrived
-      // twice in ONE "[N agent messages arrived…]" batch; a busy-batch showed
-      // the same message twice) — collapse byte-identical bodies into ONE with
-      // an ×N marker so the woken supervisor reads one ask, not N copies of it.
-      // Window = the batch itself (bounded by coalescing); kill switch
-      // CHAT_AGENT_BATCH_DEDUPE_DISABLED=1. Fail-open: any error keeps every body.
-      const dedupeOn = process.env.CHAT_AGENT_BATCH_DEDUPE_DISABLED !== '1';
-      const bodyList: Array<{ body: string; note: string; src?: string; count: number }> = [];
-      for (let i = 0; i < batchRows.length; i++) {
-        const body = String(batchRows[i].content ?? '').trim();
-        const note = supersededNotes[i] ? `${supersededNotes[i]}\n` : '';
-        const src = batchOrigins[i]?.sourceChatId;
-        const prev = dedupeOn ? bodyList.find((b) => b.body === body && b.src === src) : undefined;
-        if (prev) {
-          prev.count += 1;
-          continue;
-        }
-        bodyList.push({ body, note, src, count: 1 });
-      }
-      const dedupedRows = bodyList.reduce((a, b) => a + b.count, 0) - bodyList.length;
-      if (dedupedRows > 0) {
-        logger.info(`chat-agent: coalesced batch for ${chatId.slice(0, 8)} collapsed ${dedupedRows} identical body(ies) (audit 2026-10-16 21c11618 fix C)`, { source: 'chat-agent' });
-        try {
-          const { recordLoopMetric } = await import('../platform/loop-metrics.service');
-          recordLoopMetric({ kind: 'chat_agent_batch_dedupe', sessionId: chatId, value: dedupedRows, meta: { batchRows: batchRows.length, kept: bodyList.length } });
-        } catch { /* telemetry never blocks the batch */ }
-      }
-      const bodies = bodyList.map((b) => {
-        const dupTag = b.count > 1 ? `[same message delivered ${b.count}× — one copy shown]\n` : '';
-        const body = b.body;
-        if (body.startsWith(AGENT_HDR)) return `${b.note}${dupTag}${body}`;
-        return `${b.note}${dupTag}${b.src ? `[queued agent message from chat ${String(b.src).slice(0, 8)} — another Digby agent, NOT the owner]\n` : ''}${body}`;
-      });
-      message = `[${batchRows.length} agent messages arrived while this chat was busy — coalesced into ONE turn. Act on asks and state changes; a status-only report from a project supervisor needs no answer — do not narrate it. Owner directives in this transcript govern over all of them.]\n\n${bodies.join('\n\n— — —\n\n')}`;
-    } else if (supersededNotes[0]) {
-      // A single queued agent row carries the same staleness risk (it waited
-      // in the queue too) — annotate it identically, without the digest wrapper.
-      message = `${supersededNotes[0]}\n${message}`;
-    }
-    let userImages: ChatAgentRunArgs['userImages'];
-    let documentText: string | undefined;
-    let attachmentMeta: ChatAgentRunArgs['attachmentMeta'];
-    const queuedUploadIds = Array.isArray(pending.uploadIds)
-      ? (pending.uploadIds as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 0)
-      : [];
-    if (queuedUploadIds.length) {
-      const { loadAttachment, combineAttachments } = await import('../upload.controller');
-      const { mapAttachmentForAgent } = await import('./chat-gate');
-      const loaded = await Promise.all(queuedUploadIds.map(async (id) => ({ id, a: await loadAttachment(id) })));
-      const resolvedPairs = loaded.filter((l): l is { id: string; a: NonNullable<(typeof loaded)[number]['a']> } => l.a !== null);
-      const resolved = resolvedPairs.map((l) => l.a);
-      const expired = loaded.length - resolved.length;
-      // Persistent chat files (2026-08-25): durable copy of every resolved
-      // staged upload. Usually a no-op (the original send persisted at its own
-      // consumption — the unique (uploadId, chatId) key dedupes); this is the
-      // safety net for queued rows whose blobs survived to drain. Authored by
-      // pending.userId (the actual uploader — the drain runs under the
-      // finishing run's userId). Fire-and-forget: never blocks the drain.
-      if (resolved.length) {
-        void import('../chat-files.service')
-          .then((m) => m.persistChatUploads({
-            chatId,
-            userId: pending.userId || userId,
-            loaded: resolvedPairs.map((l) => ({ id: l.id, attachment: l.a })),
-          }))
-          .catch(() => {});
-      }
-      if (resolved.length) {
-        // Chips carry the staged uploadId (ticket c6e8edda): getChatById
-        // resolves it against the durable ChatFile row at read time so the
-        // transcript can render image chips INLINE (fileId → authed byte route).
-        attachmentMeta = resolvedPairs.map((l) => ({ filename: l.a.filename, type: l.a.type, uploadId: l.id }));
-        const mapped = mapAttachmentForAgent(combineAttachments(resolved));
-        if (mapped.userImages?.length) userImages = mapped.userImages;
-        if (mapped.documentText) documentText = mapped.documentText;
-      }
-      if (expired > 0) {
-        message = `${message ? `${message}\n\n` : ''}[${expired} attachment(s) expired before this queued message ran — please re-send ${expired === 1 ? 'it' : 'them'}.]`;
-      }
-      if (!message.trim() && (userImages?.length || documentText)) {
-        message = '[Sent with attachment(s) while the chat was busy]';
-      }
-    }
-    // RUN-START BOUND (MERGE-1 kill-window fix, 2026-11-05 rework). The only
-    // cycle this bounds is the no-progress one: a run STARTED, its persist
-    // failed, the row stayed queued, and the finished run's finally re-drains
-    // it. Counting here — not at drain entry — is what keeps the DROP paths
-    // free: a superseded / cancel-class / ack-only row terminates WITHOUT
-    // starting a run, so it never consumes budget and can always be dropped.
-    // Past MAX_DRAIN_ATTEMPTS the row is left QUEUED under an ESCALATING
-    // cooldown (the periodic sweep retries it; nothing is ever dropped).
-    //
-    // LOUDNESS (ticket a9f1f326, 2026-11-10): both lines below used to fire at
-    // warn on EVERY cycle, which is what the hourly log-signal sweep filed —
-    // ONE poisoned row (cmw9qxzf5000101mee7cvseo3, chat 1519e0ee) produced 64
-    // warn rows in 24 h. The condition is real and must stay visible, but it is
-    // LEVEL-triggered: announce the FIRST trip once (warn), then record the
-    // steady state at info so a row that can never be delivered stops looking
-    // like a recurring incident while remaining fully queryable and diagnosable.
-    // tripDrainCooldown now escalates the window (60 s → 2 m → … → 30 m cap),
-    // so even the info steady-state line decays to ~1 per 30 min.
-    if (isDrainCoolingDown(pending.id)) {
-      logger.info(`chat-agent: queue row ${pending.id} for ${chatId} is cooling down after exhausting its immediate-delivery budget — left queued for the next sweep`, { source: 'chat-agent' });
-      return false;
-    }
-    const deliverAttempts = await noteDrainAttempt(pending.id);
-    if (deliverAttempts > MAX_DRAIN_ATTEMPTS) {
-      const trip = await tripDrainCooldown(pending.id);
-      const line = `chat-agent: queue row ${pending.id} for ${chatId} exceeded ${MAX_DRAIN_ATTEMPTS} immediate deliveries — cooling down for ${Math.round(trip.cooldownMs / 1000)}s instead of re-arming, left queued for the next sweep (consecutive trip ${trip.trips})`;
-      if (trip.announce) logger.warn(line, { source: 'chat-agent' });
-      else logger.info(line, { source: 'chat-agent' });
-      return false;
-    }
-    const key = await startDetachedChatRun({
-      userId,
-      chatId,
-      message,
-      // A queued row carries the level its send RESOLVED (platform.service routes
-      // 'auto' before enqueueing); a defensive stored 'auto' here is the L2
-      // preset fallback (types.ts storedModeToPreset, 2026-09-26).
-      mode: (QUEUED_RUN_MODES.has(pending.mode || '') ? pending.mode! : storedModeToPreset(pending.mode)) as ChatAgentRunArgs['mode'],
-      ...(userImages?.length ? { userImages } : {}),
-      ...(documentText ? { documentText } : {}),
-      ...(attachmentMeta?.length ? { attachmentMeta } : {}),
-      // A drained WEBHOOK send is still a machine wake: pin titling exactly as
-      // the immediate-start path does (platform.service) — the stash kind wins,
-      // the row's source column is the fallback when the stash expired. A
-      // drained SCHEDULE firing (3405e332) gets the same machine-wake frame it
-      // would have had on the direct fire path (schedule.service.ts passes
-      // machineWake:true) — otherwise a queued one-shot would run as an
-      // interactive human turn.
-      // A queued TURN CONTINUATION (cohesive-chat wave 2026-09-28) is a
-      // machine run of the same chat WITHOUT the wake frame: no freshness
-      // preamble / supervisor state, the stash rides as args.continuation
-      // (resolved above — from the Redis stash, else rebuilt from the marker).
-      ...((origin?.kind ?? pending.source) === 'webhook' || ((origin?.kind ?? pending.source) === 'schedule' && !continuation) ? { machineWake: true } : {}),
-      ...(continuation ? { continuation } : {}),
-      // Origin preservation (audit p10): the stash (agent sends) also carries
-      // sourceChatId + wake-depth; the pending row's source column carries the
-      // KIND even when the stash is absent, so a drained send keeps the same
-      // provenance it would have had if the chat had been idle on arrival.
-      messageOrigin: (origin ? origin.kind : pending.source === 'agent' ? 'agent' : pending.source === 'webhook' ? 'webhook' : pending.source === 'schedule' ? 'schedule' : 'user') as 'agent' | 'webhook' | 'schedule' | 'user',
-      ...(origin?.sourceChatId ? { originSourceChatId: origin.sourceChatId } : {}),
-      // Owner-armed queue-drain parity (ticket 6ef770a1): a queued ONE-SHOT
-      // firing of an owner-armed schedule (promptSetBy 'user', stashed at
-      // enqueue as PendingSendOrigin.ownerArmed) keeps the EXPANDED render
-      // it would have had on the direct fire path — otherwise the same
-      // digest would render collapsed merely because the chat was busy.
-      // Stash-less (Redis hiccup) degrades to unmarked, never blocks.
-      ...(origin?.kind === 'schedule' && origin.ownerArmed ? { scheduleOwnerArmed: true } : {}),
-      // One-shot chain provenance (finding B1): a drained queued firing keeps
-      // the schedule id it was enqueued with, so its own-chat re-arms still
-      // stamp their chain link exactly like the direct fire path.
-      ...(origin?.kind === 'schedule' && origin.scheduleId ? { firedByScheduleId: origin.scheduleId } : {}),
-      // Author attribution (f89d1213): the drain runs under the FINISHING
-      // run's userId, but the row remembers who actually enqueued — thread it
-      // so a teammate's queued message never persists stamped as the drainer.
-      ...(pending.userId ? { authorUserId: pending.userId } : {}),
-      // N6: the drain_triage shadow stash rides to this run's finalize label.
-      ...(drainStash ? { decision: drainStash } : {}),
-      // MERGE-1 cutover kill-window fix (2026-11-05): the queued rows this turn
-      // CARRIES ride to the run, which consumes them in the same transaction as
-      // its transcript row. Never deleted here — see the block below.
-      drainedPendingIds: batchRows.map((r) => r.id),
-    });
-    if (!key) {
-      // lost the start race — the winner's finally retries this row (and re-asks); close this ask unlabelled so it still pairs.
-      // NOTE (2026-11-05): a lost start race deliberately KEEPS its attempt.
-      // Refunding it was tried and reverted — a refund makes the bound
-      // unreachable (charge 1, refund, charge 1 …), which reproduces the very
-      // hot no-progress retry this bound exists to stop. Charging a rare lost
-      // race one slot is the safe side of that trade.
-      if (turnNoopStash) { const tn = await import('../platform/supervisor-turn-noop').catch(() => null); tn?.closeUnstartedTurnNoop(turnNoopStash, chatId, 'lost start race'); }
-      return false;
-    }
-    // Release the enqueue's TTL pin — the started run owns the resolved
-    // content now; a lingering 24h blob is pure memory pressure (review M2).
-    if (queuedUploadIds.length) await consumePendingUploads(queuedUploadIds);
-    const maxDepth = Math.max(0, ...batchOrigins.map((o) => Number(o?.depth ?? 0) || 0));
-    if (maxDepth > 0) {
-      // Depth propagation through the queued hop (hooks.service ladder). The
-      // stamp lands long before the just-started run's finalize reads it. A
-      // coalesced batch stamps the DEEPEST sender's depth.
-      await import('../platform/hooks.service')
-        .then((m) => m.stampHookDepth(chatId, maxDepth))
-        .catch(() => {});
-    }
-    // MERGE-1 cutover kill-window fix (2026-11-05): the drained rows are NOT
-    // deleted here any more — see `drainedPendingIds` on startDetachedChatRun
-    // above. The run consumes them in the SAME transaction that persists its
-    // transcript row, which is the only ordering where a cutover kill can
-    // neither duplicate the message nor lose it.
-    logger.info(`chat-agent: drained ${batchRows.length > 1 ? `${batchRows.length} coalesced agent messages` : `queued message ${pending.id} (source=${pending.source})`} into a new run for ${chatId}`, { source: 'chat-agent' });
-    return true;
-  } catch (err: any) {
-    logger.warn(`chat-agent: queue drain failed for ${chatId}: ${err?.message ?? err}`, { source: 'chat-agent' });
-    return false;
-  }
-}
-
-// ── F1: user messages preempt REPLAYABLE machine runs (owner incident 2026-09-04,
-// supervisor chat c0e22e36 — the owner's question sat 12 minutes behind machine
-// traffic while the UI said "Idle") ─────────────────────────────────────────────
-
-/** Bounded wait for the preempted run's graceful teardown before the caller
- *  falls back to queue-with-priority (F2 is the delivery guarantee). */
-const PREEMPT_WAIT_MS = 5_000;
-const PREEMPT_POLL_MS = 250;
-
-/**
- * Request cancellation of the chat's ACTIVE run IFF it is machine-triggered
- * (machineWake / schedule / hook / agent / webhook — the Redis claim carries
- * the marker), then wait a bounded ~5s for the slot to free.
- *
- * PLAIN-CHAT LANE ONLY, by construction:
- *   - the machine marker lives on the plain-chat liveness claim — coding runs
- *     never claim it, so they can never test machine-triggered here;
- *   - the local cancel targets ONLY the `chat:<id>` run key (never the bare
- *     coding session key);
- *   - the cross-process stop flag is polled ONLY by the plain-chat run
- *     heartbeat (startDetachedChatRun) — the coding lane's Redis cancel is a
- *     different channel entirely.
- * A USER-triggered run is NEVER cancelled: the gate is the explicit `:machine`
- * claim marker, and every degraded read (Redis hiccup, absent key) answers
- * false — fail-safe toward not preempting.
- *
- * Cancellation is BEST-EFFORT (the loop applies it between steps; a run that
- * is mid-finalize completes its persistence untouched) — the caller must treat
- * `freed:false` as "queue with priority" (F2), never as an error. Machine work
- * is replayable by design: its schedule/hook re-fires, and the orphan sweeper
- * re-fires dead machine turns (bb2eca92), so a cancelled wake is never lost
- * product state.
- *
- * Returns { preempted, freed }: preempted = a machine run was found and its
- * cancellation requested; freed = the chat went idle within the bounded wait
- * (the caller may start the user's run immediately).
- */
-export async function preemptMachineRunForUserMessage(
-  chatId: string,
-  opts: { waitMs?: number } = {},
-): Promise<{ preempted: boolean; freed: boolean }> {
-  try {
-    if (!(await isChatRunMachineTriggered(chatId))) return { preempted: false, freed: false };
-    // Ticket a5b36dc6 — the IN-FLIGHT checkpoint stamps HERE, at the single
-    // choke point every preempt route shares (REST sendChatMessage AND the
-    // SSE stream controller): the interrupted run's side-effecting calls may
-    // never settle (journal rows stay pending/unknown — the effects may still
-    // land), and without the marker the next turn answers "from earlier
-    // context" and retracts claims. Supervisor-class chats only (the state
-    // service checks); never throws; kill switch
-    // SUPERVISOR_INFLIGHT_PREEMPT_DISABLED=1. BOUNDED (250 ms) rather than
-    // fire-and-forget so the user's own run — the turn most likely to ask
-    // "did my thing go out?" — starts only after the marker write has either
-    // landed or definitively not (a slow write must not delay the preempt;
-    // a missed stamp still renders on later wakes within the 2 h window).
-    let stampTimer: NodeJS.Timeout | undefined;
-    await Promise.race([
-      markPreemptedInflight(chatId).finally(() => { if (stampTimer !== undefined) clearTimeout(stampTimer); }),
-      new Promise<void>((r) => { stampTimer = setTimeout(r, 250); }),
-    ]).catch(() => { /* fail-open — the preempt proceeds regardless */ });
-    // build 2026-10-08 A1: an answer-first follow-through round cancelled HERE re-queues after the owner's turn (a Stop never marks).
-    await markChatRunPreempted(chatId);
-    const key = chatRunKey(chatId);
-    const local = isRunActive(key);
-    if (local) {
-      // Same-process: apply the stop endpoint's exact local semantics — cancel
-      // the loop AND release any parked ask_user wait so teardown is prompt.
-      cancelRun(key);
-      const { resolvePendingForSession } = await import('../coding/question-registry');
-      resolvePendingForSession(chatId);
-    }
-    // Cross-process: the owning instance's run heartbeat polls this flag (it
-    // cancels + releases parked waits there). Harmless when the run was local
-    // (the next claim clears any leftover).
-    await requestChatRunStop(chatId);
-    // Withdraw-if-raced: if the machine run ended between the marker read and
-    // the stop write, the flag would target the NEXT run — which may be the
-    // user's own drained message. Still machine-marked (or re-marked by
-    // another machine drain — also a legitimate preemption target) → keep it.
-    if (!(await isChatRunMachineTriggered(chatId))) {
-      await clearChatRunStopRequest(chatId);
-    }
-    recordLoopMetric({
-      kind: LOOP_METRIC_KINDS.CHAT_PREEMPTION,
-      sessionId: chatId,
-      // No model context here (the preempted run belongs to another turn) —
-      // stamp what IS known: the lane, and that a USER message preempted.
-      stamp: { profile: 'chat', triggerKind: 'user' },
-      meta: { local },
-    });
-    // Preempted-wake redelivery (spark B21): the machine run being cancelled
-    // consumed hook events ('delivered') that it will never act on — requeue
-    // them ONCE so the wake re-lands after the user's turn (schedule firings
-    // need no analogue: the cadence re-fires on its own). Fire-and-forget;
-    // the once-guard lives in the payload (preemptRequeued).
-    void import('../platform/hooks.service')
-      .then((m) => m.requeuePreemptedHookEvents(chatId))
-      .catch(() => {});
-    logger.info(`chat-agent: user message preempting machine run in ${chatId} (local=${local})`, { source: 'chat-agent' });
-    const deadline = Date.now() + (opts.waitMs ?? PREEMPT_WAIT_MS);
-    while (Date.now() < deadline) {
-      if (!(await isChatBusy(chatId))) return { preempted: true, freed: true };
-      await new Promise((r) => setTimeout(r, PREEMPT_POLL_MS));
-    }
-    return { preempted: true, freed: !(await isChatBusy(chatId)) };
-  } catch (err: any) {
-    logger.warn(`chat-agent: preemption attempt failed for ${chatId} (queue-with-priority covers delivery): ${err?.message ?? err}`, { source: 'chat-agent' });
-    return { preempted: false, freed: false };
-  }
-}
-
-/**
- * F2(b) enqueue-side immediate-drain nudge: fire-and-forget drain attempts
- * shortly after a message is queued. Closes the enqueue-vs-finalize race the
- * 2026-09-04 incident exposed — the owner's message was enqueued moments after
- * a machine run's finally had ALREADY drained (the busy check saw the dying
- * run), so nothing delivered it until the sweep's 5-min-grace tick. Each
- * attempt is drainChatQueue itself: cross-instance-safe (its own isChatBusy
- * check + startDetachedChatRun's atomic Redis claim — the same guarantees the
- * sweep relies on) and a harmless no-op when the chat is busy or the queue is
- * empty. The run-finalize drain stays the primary path; the 60s sweep stays
- * the backstop.
- */
-export function nudgeQueueDrainSoon(chatId: string, userId: string, delaysMs: number[] = [1_500, 8_000]): void {
-  for (const delay of delaysMs) {
-    const t = setTimeout(() => {
-      void drainChatQueue(chatId, userId).catch(() => {});
-    }, delay);
-    t.unref?.();
-  }
-}
-
-/** metadata.origin values that mark MACHINE traffic (wakes + agent sends) —
- *  mirrors fleet.service's MACHINE_ORIGINS ('machine' is a legacy stamp). */
-const MACHINE_ROW_ORIGINS = ['schedule', 'hook', 'agent', 'machine', 'webhook'];
-
-/**
- * How many of a chat's persisted messages are HUMAN-VISIBLE conversation
- * (machine-origin rows excluded). Powers the titling windows (audit p10): raw
- * history length overstates human turns once machine wakes have run, closing
- * both title windows before the human's first real message.
- */
-async function countHumanVisibleMessages(chatId: string, excludeMessageId?: string): Promise<number> {
-  // Orphan-recovery re-fire (ticket 68bc5aec): excludeMessageId drops the
-  // recovered turn's own (already-persisted) user row from BOTH counts so the
-  // titling windows see exactly the prior-turn count the original send saw.
-  const exclude = excludeMessageId ? { id: { not: excludeMessageId } } : {};
-  const [total, machine] = await Promise.all([
-    prisma.crossModelMessage.count({ where: { chatId, ...exclude } }),
-    prisma.crossModelMessage.count({
-      where: { chatId, ...exclude, OR: MACHINE_ROW_ORIGINS.map(origin => ({ metadata: { path: ['origin'], equals: origin } })) },
-    }),
-  ]);
-  return Math.max(0, total - machine);
-}
-
-export interface ChatAgentRunArgs {
-  /** Ghost mode (owner 2026-10-22): per-send ghost opt-in — the GUEST toggle
-   *  (guests have no chat row). For a chat with a row the stored flag wins. */
-  ghost?: boolean,
-  /**
-   * Decision-outcome label (WI-C, 2026-09-25): the shadow decision-gate stash
-   * (wake_triage for a hook wake, delta_material for a delta-gate firing,
-   * drain_triage for a drained agent-message batch — N6, 2026-09-25) this
-   * machine run's finalize labels from what the run did — set ONLY by
-   * fireScheduleTarget and drainChatQueue; never by the interactive path.
-   */
-  decision?: DecisionStash | null;
-  /** null for anonymous users — prisma writes + memory are guarded on presence. */
-  userId: string | null;
-  /** null for anonymous users (and as a fallback when chat auto-create failed). */
-  chatId: string | null;
-  /** Anonymous session id (cm_session cookie) — context + history when userId is null. */
-  sessionId?: string | null;
-  message: string;
-  mode: 'single_thinking' | 'thinking' | 'deep_research' | 'deep_research_all';
-  /** Pre-fetched integration data (integration-context.ts) → system prompt. */
-  additionalContext?: string;
-  /** Paired + online Mac bridge agent — runs the post-answer iMessage draft classifier. */
-  imessagePairedAgentId?: string | null;
-  /** Validated image attachments for the CURRENT user turn (forces a vision orchestrator). */
-  userImages?: ChatImage[];
-  /** Extracted document/PDF text block appended to the agent's user message. */
-  documentText?: string;
-  /**
-   * Attachment summary for the persisted user row's metadata.attachments
-   * (filename + type + the staged uploadId — never base64) so transcripts can
-   * render the file chips after a reload. The uploadId (ticket c6e8edda) is
-   * the join key to the durable ChatFile row persisted at consumption:
-   * getChatById resolves chips → fileId at read time so image chips render
-   * inline. Set by callers that resolved uploads (the SSE stream path, the
-   * fleet supervisor send, the busy-queue drain); chips from older rows have
-   * no uploadId and keep rendering as plain filename chips.
-   */
-  attachmentMeta?: Array<{ filename: string; type: string; uploadId?: string }>;
-  /**
-   * Set ONLY for runs triggered by a REAL user message (UI stream, REST
-   * send, or a user-confirmed send_chat_message): the request-arrival time.
-   * The run's confirmation anchor (platform/pending-confirmations.ts) is the
-   * persisted user row's createdAt, falling back to this value. Machine
-   * triggers (schedule firings) MUST leave it undefined — those runs can
-   * register pending confirmations but can never confirm them.
-   */
-  userTurnAt?: Date;
-  /**
-   * Fleet origin marking (Management): who/what this run's message is from.
-   *   - 'user'     — a real human turn (REST send, UI stream, fleet queue drain).
-   *   - 'schedule' — a ChatSchedule firing (machine wake).
-   *   - 'hook'     — an event-hook wake delivery (hooks.service outbox — NOT a
-   *                  schedule; audit p10: hook wakes used to be mis-stamped
-   *                  'schedule', sending overnight-run investigations to the
-   *                  wrong subsystem).
-   *   - 'agent'    — another chat's agent (in-loop send_chat_message tool).
-   * Persisted as metadata.origin (+ metadata.sourceChatId for 'agent') on BOTH
-   * the user row and the assistant reply, so the fleet views can tell machine
-   * noise apart from the interactive thread. Undefined = legacy/unmarked.
-   */
-  messageOrigin?: 'user' | 'schedule' | 'hook' | 'agent' | 'webhook';
-  /** For messageOrigin 'agent': the SENDING chat's id (the run's own session). */
-  originSourceChatId?: string;
-  /**
-   * Owner-dispatch (2026-10-01): set ONLY by platform sendChatMessage for an
-   * owner-dispatch-eligible agent send that STARTS this run (never the queue
-   * drain). With messageOrigin 'agent' + userTurnAt the run is NOT
-   * machine-triggered (machineOriginRun / isOwnerDispatchRun); the persisted
-   * rows keep metadata.origin 'agent'.
-   */
-  ownerDispatch?: boolean;
-  /**
-   * Owner-armed schedule firing (ticket 6ef770a1): set ONLY when
-   * messageOrigin 'schedule' AND the firing schedule row's promptSetBy ===
-   * 'user' — the owner armed the digest from a real user turn
-   * (schedule_message), so the fired content is DELIVERED CONTENT, not
-   * internal wake noise. Persists metadata.scheduleOwnerArmed:true on the
-   * user row, which the frontend machine-turn grouping reads off the group's
-   * ANCHOR row to render the whole machine turn EXPANDED with a "requested"
-   * marker. ALSO stamps metadata.kind 'owner_digest' (OWNER_DIGEST_KIND) on
-   * the run's ASSISTANT row (ticket 77c3a7e9) so the digest ANSWER renders as
-   * a normal visible assistant bubble, not accordion chrome. Legacy NULL
-   * promptSetBy and machine/system rows never set it — they render collapsed
-   * exactly as today. The busy-queue drain re-threads it from the Redis
-   * origin stash (PendingSendOrigin.ownerArmed).
-   */
-  scheduleOwnerArmed?: boolean;
-  /**
-   * One-shot CHAIN provenance (finding B1, 2026-09-27): the coding_schedules
-   * row whose firing started this run — set by fireScheduleTarget (origin
-   * 'schedule') and the busy-queue drain (PendingSendOrigin.scheduleId);
-   * threaded into the agent loop's ToolContext so the run's own-chat `once`
-   * re-arms stamp chainedFromScheduleId (schedule-once-chain.ts).
-   */
-  firedByScheduleId?: string;
-  /**
-   * Child→parent result-hook wake (ticket 56d6b204): set ONLY when
-   * messageOrigin 'hook' AND the delivering hook is the auto-wired
-   * sub-session result path (isChildResultTemplate — hooks.service
-   * deliverHookGroup). The spawn that requested this session is waiting on
-   * its verdict, so the wake turn is DELIVERED CONTENT, not internal wake
-   * noise. Persists metadata.childResult:true on the user row, which the
-   * frontend machine-turn grouping reads off the group's ANCHOR row to render
-   * the whole machine turn EXPANDED with a "results" marker — the 2026-09-25
-   * incident (chat 6e36c834): the sub-session's completed DB-audit work was
-   * folded behind a collapsed machine accordion the owner never opened.
-   * Guarded at the compose on origin 'hook' exactly like the schedule guard
-   * above: a stray flag on any other origin must never stamp.
-   */
-  childResult?: boolean;
-  /**
-   * Owner-ask wake (fixer 2026-09-27, finding upward-chatter-1): set ONLY by
-   * hooks.service (via fireScheduleTarget) when messageOrigin 'hook' AND the
-   * delivered rows carry payload.kind 'owner_ask_unanswered' — the [OWNER ASK
-   * UNANSWERED] re-wake (platform/owner-asks.ts) or the [FOLLOW-THROUGH] nudge
-   * (fleet/follow-through.service.ts). The owner crossmodel_messages row ids
-   * those wakes were raised for. Effects at finalize: a REAL reply (not an
-   * envelope, not a 'WAKE: no-op' close) closes each ask via closeAskOnReply
-   * (source 'machine_wake') and stamps metadata.ownerAskReply:true on the
-   * reply row (fleet/supervisor-reply-row accepts it as the supervisor's
-   * answer); the wake user row is stamped ownerAskReply:true at persist so the
-   * frontend grouping mounts the turn EXPANDED (the answer must not fold behind
-   * the machine accordion). Guarded on origin 'hook' exactly like childResult.
-   */
-  ownerAskMessageIds?: string[];
-  /**
-   * Shared-project author attribution (ticket f89d1213): the account that
-   * actually WROTE this message, when it differs from the run's identity.
-   * The busy-queue drain runs under the FINISHING run's userId (memory/
-   * integrations scope stays untouched), but the pending row remembers who
-   * enqueued — the drain threads that here so the persisted user row's
-   * metadata.authorId names the real sender. Defaults to userId. Only
-   * human-origin rows (messageOrigin absent or 'user') are stamped.
-   */
-  authorUserId?: string;
-  /**
-   * MERGE-1 cutover kill-window fix (2026-11-05) — the `pending_chat_messages`
-   * rows whose CONTENT this run carries. drainChatQueue no longer deletes them
-   * right after the claim; it threads their ids here so the run's own user-row
-   * persist consumes them in ONE transaction with the transcript write
-   * (message-queue.service createMessagesConsumingPending). That closes both
-   * halves of the handover window: a kill before the commit leaves the row
-   * queued for redelivery (no loss), a kill after it leaves both effects
-   * exactly once (no duplication). Absent = not a queue drain.
-   */
-  drainedPendingIds?: string[];
-  send: LegacySend;
-  isCancelled?: () => boolean;
-  /**
-   * P4 Auto router: when the message arrived as mode='auto', the heuristic
-   * router's decision. Emitted as a 'routing' SSE event right after 'init'
-   * and persisted into the assistant message metadata so the transcript can
-   * show which level Auto picked. `mode` above is already the RESOLVED level.
-   */
-  routing?: {
-    level: string; reason: string; suggestCode: boolean;
-    /** Patience plan 1a (2026-09-25): code-selected reason, judge, allowance clamp, the client's requested mode / modeSource. */
-    reasonKey?: string; source?: string; clamped?: string; requestedMode?: string; modeSource?: string; confidence?: number; backend?: string;
-  };
-  /**
-   * Patience plan 1a (2026-09-25): how this turn's level was chosen —
-   * 'auto_heuristic' | 'auto_decision' (an Auto send), 'user_picked' |
-   * 'user_default' | 'user_explicit' (an explicit level, by the client's
-   * modeSource), 'machine'. Persisted as metadata.routingSource on the
-   * assistant row and stamped (with `mode`) on the turn's run_spend /
-   * chat_search_usage rows so cost per level reads without joins.
-   */
-  routingSource?: string;
-  /** The human channel a CHATLESS send came from (audit 2026-09-26 routing-unify-6): 'telegram' stamps the compute_policy segment — never derived from the sessionId prefix. */
-  channel?: 'telegram';
-  /**
-   * Machine-triggered run (schedule firing / hook wake via fireScheduleTarget —
-   * never user messages, never queue drains). Effects (postmortem 2026-08-11,
-   * docs/ONE_SESSION_PLATFORM.md Part 2-P1):
-   *  1. the freshness preamble is prepended to the prompt (machine-wake.ts);
-   *  2. the L2 cross-checker is skipped (a checker draft on an event digest is
-   *     pure noise — the supervisor litigated it in every note; and since
-   *     owner 2026-09-03 the peer checker is a full agentic run, so skipping
-   *     it on wakes is also a hard cost gate);
-   *  3. history slice deepens 8 → 24 (machine runs aren't latency-bound).
-   *  (The old forced B1 SERP skip is moot — the forced search was removed for
-   *  ALL lanes on 2026-09-03; every run keeps its on-demand web tools.)
-   */
-  machineWake?: boolean;
-  /**
-   * DEPLOY-INTERRUPT SOFT CHECKPOINT (mishap ticket 5ba5f03e): set ONLY by the
-   * orphan-recovery re-fire paths when the previous attempt of THIS turn died
-   * to a deploy mid-run. The SIGTERM ritual's receipt-backed harvest of what
-   * the dead attempt ALREADY executed — rendered into the context (the
-   * additionalContext seam) so the re-fired turn CONTINUES the work instead of
-   * repeating completed side effects (the from-scratch re-run double-sent
-   * messages / double-wrote lane ledgers). Absent on every normal send.
-   */
-  resumeBrief?: DeployResumeBrief;
-  /**
-   * ORPHAN-RECOVERY machine re-fire (ticket bb2eca92): the PRE-PREAMBLE
-   * message of a machineWake run, captured by startDetachedChatRun right
-   * before it prepends machineWakePreamble, and persisted as
-   * metadata.machineMessage on the user row. The orphan sweeper re-fires a
-   * dead machineWake turn from THIS clean copy with machineWake:true — a
-   * fresh preamble + supervisor state block + clock get re-baked here, so
-   * nothing doubles and no machine traffic runs down the interactive path.
-   * Never set by callers; startDetachedChatRun stamps it internally.
-   */
-  machineWakeOriginalMessage?: string;
-  /**
-   * audit 2026-10-08 W6-1: when this supervisor MACHINE wake's prompt carries
-   * the [SINCE YOUR LAST WAKE] ledger diff, the ISO time it was read. Set ONLY
-   * by startDetachedChatRun. It (a) trims the wake's transcript history to its
-   * last few own notes + owner-typed rows (the diff replaces the 24-message
-   * replay) and (b) becomes the supervisor's next high-water mark at finalize.
-   */
-  wakeLedgerAt?: string;
-  /**
-   * ORPHAN-RECOVERY re-fire (ticket 68bc5aec): set ONLY by the chat-orphan
-   * sweeper (chat-agent/orphan-recovery.ts) when re-firing a user row whose
-   * original run DIED mid-flight (deploy/restart) after persisting the row.
-   * The value is that row's id. Effects — every message-driven side effect in
-   * this function was audited for this path (2026-08-28):
-   *  1. HISTORY LOAD: buildChatQueryContext excludes this message id (threaded
-   *     to context.service loadChatContext + getEnrichedContext) — the row is
-   *     ALREADY persisted, so loading it would show the model the current
-   *     question twice (the 2026-07-14 "models saw it twice" regression the
-   *     load-before-persist ordering fixed).
-   *  2. USER-ROW PERSIST: SKIPPED — the row exists; re-creating it would
-   *     double the transcript. The recovery caller threads the row's ORIGINAL
-   *     createdAt as userTurnAt, so the confirmation anchor matches the send
-   *     the user actually made (pendings live ~14 min and the sweep grace is
-   *     30 min, so in practice any pre-orphan pending has expired — the anchor
-   *     is for parity, not liveness).
-   *  3. TITLING: the titling count (countHumanVisibleMessages) excludes the
-   *     orphan row too, so the up-front/repair gates see EXACTLY the prior-turn
-   *     count the original send saw — a turn-1 orphan re-fires the up-front
-   *     title chain; its CAS staleness guard stands down if the dead run's own
-   *     title chain already landed.
-   *  4. SUPERVISOR DIRECTIVE CAPTURE: SKIPPED — appendDirective runs right
-   *     after the persist in the original run, so the dead run already captured
-   *     it (the row's presence proves the persist — and therefore the capture
-   *     — happened); appendDirective is NOT idempotent (fresh uuid per call),
-   *     so re-capturing would duplicate the directive.
-   *  5. CHAT updatedAt BUMP: kept — mirrors the original persist-time bump;
-   *     the assistant-persist bumps it again at finalize as usual.
-   *  6. MEMORY EXTRACTION (updateContextAsync, finalize): UNCHANGED — it runs
-   *     after the assistant persist in program order, so a run that died
-   *     before persisting its answer never reached it; no double extraction.
-   *  7. SSE/queue/gates (routing event, cross-checkers, action guard /
-   *     verifier, iMessage classifier, hook emissions, the finally's queue
-   *     drain): UNCHANGED — all derive from the answer produced THIS run.
-   *  8. ATTACHMENTS: NOT RECOVERABLE (honest degradation) — the original
-   *     send's resolved userImages/documentText lived only in the dead
-   *     process's memory (staged blobs expire in ~15 min; the sweep grace is
-   *     30), so the recovery re-fires the TEXT content only. The persisted
-   *     row's metadata.attachments chips remain on the transcript row.
-   *  9. METADATA RECOVERY MARKER: the sweeper's {recovery:{firedAt,by}} stamp
-   *     on the row survives untouched — this run never rewrites the user row.
-   */
-  recoveryForMessageId?: string;
-  /**
-   * CHAT-2 RERUN (regenerate / edit-and-resend — chat-agent/chat-rerun.ts):
-   * set ONLY by streamQuery from a token the message-actions routes minted
-   * (the composer's own stream entry point, so every send policy already ran).
-   * startDetachedChatRun applies the transcript change UNDER the run claim
-   * (applyChatRerunTruncation: the kept user row's later rows deleted, an
-   * edit's new text written onto it) and returns null — nothing changed —
-   * when the transcript moved since the token was minted. On success the run
-   * continues with recoveryForMessageId = rerun.userMessageId: the kept row is
-   * never re-persisted and is excluded from the history load (items 1-5 of the
-   * recovery contract above apply unchanged).
-   */
-  rerun?: ChatRerun;
-  /**
-   * DIG DEEPER escalation (compute policy, 2026-09-26): this run is the NEXT
-   * rung on an earlier assistant message of the same chat — `ofMessageId` is
-   * that row, `rung` 'verify' (a Level-2-class re-verify with the Double
-   * Checker) or 'research' (the council, run INLINE on this same stream —
-   * the ordinary deep_research path, because the controller rewrote `mode`;
-   * `council:'background'` on the plan is a label no harness path detaches
-   * on (only the chip suppressor, the budget flag and telemetry read it), so
-   * the run survives a client disconnect, a deploy drain REQUEUES it as an
-   * escalation (shutdown-interrupt.ts; only a hard box restart kills it); its
-   * result posts as a NEW "Deeper findings" message +
-   * notify_user when Telegram is linked).
-   * Effects: NO user row is persisted (the question is the original one), the
-   * chat is never re-titled, the plan is `escalationPlan(rung)` (source
-   * 'escalation'), the assistant row carries metadata.kind 'deeper_findings'
-   * + escalationOf, and the ORIGINAL row's metadata.depth.escalations gains
-   * the rung so the next tap runs the rung after it (or none).
-   */
-  escalation?: { ofMessageId: string; rung: NextRung };
-  /**
-   * TURN CONTINUATION (cohesive-chat wave 2026-09-28; turn-continuation.ts):
-   * this run is round N of the harness finishing a HUMAN ask that the
-   * previous run handed back mid-task. Set ONLY by drainChatQueue from the
-   * queued row's PendingSendOrigin.continuation (messageOrigin 'schedule',
-   * never machineWake — no wake preamble, no supervisor state). Effects: NO
-   * user row is persisted (the prompt is the harness's), the assistant row
-   * carries metadata.kind 'continuation_result' + metadata.continuation and
-   * NO machine origin (it renders as a normal bubble — the result the user
-   * was promised), and the finalize flips the task card on `ofMessageId`
-   * (done / failed / waiting_user) or arms the next round under the cap.
-   */
-  continuation?: ContinuationRun;
-  /**
-   * Roster 2026-10-06 A-3 (platform/lane-depth.ts routeResearchLane): the turn plan the CONTROLLER already asked for
-   * this send (a research-routing canary / act sender) — the run reuses it instead of asking turn_plan twice. Set only
-   * on human, non-escalation sends; absent / null ⇒ the run asks as before.
-   */
-  turnPlanPrefetched?: TurnPlan | null;
-}
-
-/**
- * Connected-apps + email/iMessage composition doctrine — appended to the chat
- * doctrines ONLY for authenticated runs (anonymous users have no connected
- * integrations, so telling the model about them would invite refused answers).
- * The tool set mirrors INTEGRATION_TOOL_SCHEMA (coding-integrations.ts); the
- * send paths: gmail_send_email (2026-09-23) and the #26 connector writes
- * (imessage_send / slack_post_message / x_post, 2026-09-24; Discord sends
- * added 2026-10-05) are agent tools gated on a human-attended turn; the UI's
- * confirmation cards remain.
- */
-function userAppsBlock(): string {
-  return `
-## Your connected apps
-You have CALLABLE TOOLS for the user's connected apps — use them whenever the request touches their own data:
-- Gmail: gmail_search / gmail_get_message / gmail_get_attachment
-- Google Calendar: calendar_list_events
-- Google Drive / Docs / Sheets: drive_search / drive_get_doc / sheets_get_data
-- Slack: slack_search / slack_list_channels / slack_get_channel_history
-- Discord: discord_list_guilds / discord_list_channels / discord_channel_history / discord_list_dms
-- Asana: asana_search / asana_list_tasks / asana_list_projects
-- GitHub: github_search_code${githubFileReadToolDisabled() ? "" : " / github_get_file_contents (read a file on the default branch — the direct check before saying code does not exist)"} / github_list_issues / github_get_issue / github_list_prs
-- X (Twitter): x_search / x_get_user_profile / x_get_trends — these read PUBLIC X data and work whether or not the user connected their own X account. If a result says "X READ DEGRADED", X's anti-bot blocked the read — that is a platform-side failure, NEVER a sign the user's X is disconnected; fall back to search_engine with a site:x.com query and say so honestly (ticket f609ec35)
-- Xero: xero_get_organisation / xero_get_contacts / xero_get_invoices
-- Banking (Plaid): plaid_get_accounts / plaid_get_balances / plaid_get_transactions
-- iMessage: imessage_list_chats / imessage_get_messages${microsoftGraphToolsEnabled() ? '\n- Microsoft 365: outlook_search_mail / outlook_read_mail (Outlook mail) · outlook_list_events / outlook_get_event (Outlook calendar) · teams_list_teams / teams_list_channels / teams_channel_messages / teams_list_chats / teams_chat_messages · onedrive_search_files / onedrive_read_file · sharepoint_search_files / sharepoint_read_file. Writes: outlook_send_mail / outlook_reply / teams_post_channel_message / teams_send_chat_message ONLY on a turn where the user asked for THAT send (never from a scheduled run); outlook_create_draft / outlook_create_event / outlook_update_event / onedrive_upload_file are ordinary edits. A missing_scopes / feature_off answer means the user turns that feature on in Account → Integrations → Microsoft 365.' : ''}
-- WRITES on those apps (2026-09-24, Discord 2026-10-05): imessage_send {to handle, text} · slack_post_message {channel, text} · x_post {text} · discord_send_message {channelId, text} · discord_send_dm {userId, text} — each ONLY on a turn where the user asked for THAT send/post with THAT text (never from a scheduled run; confirm the exact text in your reply); asana_create_task / asana_update_task are ordinary edits. A reason 'missing_scopes' / 'not_connected' means the user reconnects the app in Account → Integrations — say so, never retry.
-CALL these tools whenever the request touches the user's email, files, calendar, messages, tasks, repos, posts, accounting, or banking. Any pre-fetched app data in the context is a head start, NOT the complete picture — fetch more whenever you need it. If a tool reports the app isn't connected, say so and point the user to Account → Integrations. Never claim you lack access to a connected app.
-
-## API keys & credentials (Account → Coding)
-The user's stored coding credentials (Cloudflare, AWS, Namecheap, Brev, custom…) are listed BY NAME in the [YOUR INTEGRATION STATUS] block — e.g. "CLOUDFLARE_API_TOKEN". Values are write-only: you cannot read one back, and you must NEVER ask the user to re-paste a key that is listed there. To USE a stored key, hand the work to a coding session (start_coding_session) — its shell has every listed key as an environment variable already set, so a lane can run e.g. wrangler/aws/curl against the provider as the user. If the key the work needs is NOT in the list, then and only then ask for it — and on a turn where the user pastes it, store_secret saves it without it ever being echoed.
-
-## Writing & sending email
-When the user asks you to write, compose, or send an email, compose it properly:
-- Recipient: figure out who it goes to — use gmail_search to find the person's address or the thread to reply to instead of guessing; ask the user only if it's genuinely ambiguous.
-- Subject: clear and specific.
-- Body: an appropriate greeting, a concise well-structured body in the user's tone, and a sign-off.
-Then output the draft EXACTLY as:
-[SEND_EMAIL to="recipient@example.com" subject="Subject"]
-body
-[/SEND_EMAIL]
-followed by ONE short sentence ("Here's the draft — tap Send to deliver it, or Edit to make changes.").
-Rules: the block contains ONLY the email body — never commentary inside it; NEVER say "I can't send emails" — the user confirms with a Send/Edit/Cancel card in the UI.
-
-## Texts & iMessages
-When the user's context says a Mac is paired, compose texts/iMessages plainly when asked — a confirm-and-send card appears automatically; never say you can't send texts.`;
-}
-
-/**
- * Per-run inputs of the capability playbook (capability-doctrine.ts), shared by
- * chatDoctrine and councilLeadDoctrine (2026-09-08): the run's chat id (= the
- * orchestrator's sessionId), a REAL chat title or null, the owning project or
- * null (the 'chat' sentinel normalized away by the caller), the supervisor
- * flag, and whether a signed-in user is on the run (anonymous runs get the
- * no-account-tools variants).
- */
-export interface PlatformDoctrineArgs {
-  chatId: string;
-  chatTitle: string | null;
-  projectId: string | null;
-  isSupervisor: boolean;
-  hasUser: boolean;
-  /**
-   * Machine-triggered run (schedule firing / hook wake / webhook / agent
-   * origin — the same expression the loop metrics segment on). The playbook
-   * stays (notify_user must be findable), but the offers block and the
-   * action-chip follow-up line switch to their no-offers variants (review
-   * 2026-09-08: a recurring wake ended every firing offering to set up the
-   * schedule that produced it).
-   */
-  machine: boolean;
-}
-
-export function chatDoctrine(args: PlatformDoctrineArgs & {
-  mode: 'single_thinking' | 'thinking' | 'deep_research' | 'deep_research_all';
-  systemContext: string;
-  crossCheckBlock: string;
-  deadlineNote: string;
-  /** false on an instance with no search backend (self-host setup hardening, 2026-10-20) — the web bullets are replaced; default true keeps the text byte-identical. */
-  webSearchConfigured?: boolean;
-}): string {
-  const noWeb = args.webSearchConfigured === false;
-  return `You are Digby, the AI assistant at digby.ai — answering ONE user question conversationally.
-
-## How to answer
-${noWeb
-    ? `- This instance has NO live web search (not set up here): answer from your own knowledge, the user's files and connected accounts — and when the question needs current facts, say in one sentence what you could not verify. Your final message is the answer the user reads; do not narrate ("let me check…").`
-    : `- Research FIRST (web tools below), answer LAST: your final message is the answer the user reads. Do not narrate ("let me check…") — either call a tool or write the answer.
-- Search discipline: use your web tools whenever the question is time-sensitive, involves anything after your training cutoff, is disputable, or you are not fully certain of the answer — answering purely from memory is reserved for stable, indisputable facts. When you searched, ground your claims in the results and weave in source specifics.`}
-- When the request names an artifact (a summary, a deck, a draft), deliver it — and when the goal behind the request is clear and a bigger outcome is one step away, say so in one line and offer it ("this deck exists to get a decision on X — I can also draft the decision memo with options"). Never withhold the asked-for artifact; altitude is an offer, never a substitution.
-- You act in AUTO mode: never ask for confirmation on routine, goal-aligned actions. ask_user pauses for the user's reply inline (they answer, you continue in the same turn) — use it for: (1) CLARIFY — the request leaves out something that materially changes the result and has no sensible default (a logo with no brand name, "the weather" with no place you know, a cover letter with no job): ask ONE question bundling everything you need, before spending tools on a guess; (2) CREATIVE DIRECTION — taste decides the result (a logo, a name, a design, a story, a tone) and the user has not said what they like: offer 2-4 concrete directions as options ("Label — one-line description"; multiSelect:true when they may combine), unless a short draft is the faster way to learn their taste — then draft it and offer variants; (3) a genuinely human-worthy decision (irreversible/risky, spends money, changes account/security posture, deletes data). Never ask what research, memory or this conversation already answers, never ask twice in one turn, and never fill a missing subject with an unrelated fact from memory.
-- Work the user asked for in THIS message runs directly with no card (start_coding_session, and schedule_message / update_schedule / cancel_schedule on THIS chat) — the tool result says it started. External-effect account tools (send_chat_message, set_chat_autonomy, create_share_link, and schedules on OTHER chats) are confirmation-gated: the first call returns needsConfirmation with a confirmationId — show the summary and ask the user to confirm; you CANNOT confirm in the same turn. When the user confirms in a NEW message, re-call the tool with just that confirmationId — the staged arguments execute exactly as summarized (a [System note] in the conversation history carries the id across turns). A staged confirmation STAYS PENDING until the user answers or dismisses its card (sidebar or Management page) — it does NOT expire on a short timer, so never tell the user it will die in minutes; if a re-call reports it unknown/stale, re-register by calling WITHOUT confirmationId and ask again.
-- When you are blocked on a decision only the owner can make and no user turn is coming soon, call flag_owner_question — it persists in the owner's Management → Inbox (Needs owner) until they answer or dismiss it, and their answer appears in this chat's transcript.
-- file_feedback tickets are ONLY for issues in Digby itself (this product) — NEVER for the user's own projects/apps: a problem reported in a project chat is presumptively project work (fix it via the project's workspace — attach_workspace / start_coding_session), and when you cannot tell which app the user means, ask. A genuine Digby filing from a project chat requires about='digby_platform' plus digbyEvidence.
-${noWeb ? '' : `- To pull SEVERAL pages at once, call web_pipe({query or urls, focus?}) — ONE deterministic call: search→scrape in parallel→embed to session memory→digest with retrieval hints. Fastest path; use it instead of scraping page-by-page. delegate({role:'web_researcher', ...}) when the research itself needs judgment mid-fetch (following links, choosing sources, multi-hop questions) — the researcher has web_pipe too and reasons about when to use it.
-`}${noWeb ? '- Be direct and complete. Format with markdown.' : '- Be direct and complete. Format with markdown. Never claim you lack access to public web content.'}
-- Report tool outcomes truthfully: never narrate a web search, fetch or scrape as having run or failed unless a tool result for it is in this conversation this turn — if you did not call a web tool, say you are answering from memory and simply run the search when fresh material would help; a fabricated tool failure is worse than an honest unsearched answer. The same rule covers every consequential and staging action: never say you have staged/sent/delivered/attached/dispatched/scheduled/filed something unless the tool result confirming it is in this conversation this turn — a staging claim ("I've staged a message", "the files are on their way as attachments") is an action claim too: run the stage_upload (and the send it feeds), then report what the result actually said, or say plainly that you have not done it yet and do it next.
-- Media & files (ticket 6e15a4c8): when the question touches the user's own photos, media, or files — or the answer would clearly benefit from them — include the directly relevant items PROACTIVELY: embed images inline with markdown (![name](/api/crossmodel/files/<id>/inline) — the THIS CHAT'S UPLOADS block in your context and the list_files tool give you the exact per-image URLs) and link other files with their download URLs. Relevance-gated: include only what genuinely helps the answer — never dump the whole list.
-- For substantial STANDALONE artifacts the user will edit or reuse (code files, documents, diagrams) emit them as [CANVAS:type=<code|html|mermaid|document|table>,title=<title>]...[/CANVAS] blocks — but the direct answer to the user's question (lists, plans, tables, steps) ALWAYS stays in your chat message text; never send requested content to a canvas only (chat users can't always see the panel).
-- Charts render INLINE: when the user asks for a graph/chart/plot/visualisation of numbers — or the data clearly trends and a picture beats prose — FENCE A CHART SPEC and it draws as a real chart in your answer: \`\`\`chart then {"type":<bar|line|area|scatter|pie|donut>,"title":"…","xLabel":"…","yLabel":"…","data":[{"label":"1997","value":1}]} then \`\`\`. Multi-series: add "series":[{"name":"2025","data":[…]}]. NEVER hand back a table and call it a graph — that is the exact failure the renderer exists to fix; a table is the fallback when the numbers are not chartable, not the deliverable.
-- Diagrams render INLINE too — a \`\`\`mermaid fenced block draws as a diagram in your answer: flowchart/graph, sequence, class, state, entity-relationship, gantt, timeline, quadrant, radar, sankey, mindmap, journey. Use a DIAGRAM when the SHAPE of the thing matters more than the numbers (a process, an architecture, a structure, a sequence of events); use a chart fence for numeric data and a table when the reader will compare values one by one. Never tell the user to paste diagram code anywhere else — it renders here.
-${followUpsInstruction({ hasUser: args.hasUser, machine: args.machine })}
-${args.deadlineNote}
-${args.hasUser ? userAppsBlock() : ''}
-
-${platformPlaybookBlock(args)}
-
-${proactiveOffersBlock({ hasUser: args.hasUser, machine: args.machine })}
-
-${args.crossCheckBlock}
-
-${args.systemContext}`;
-}
-
-
-// ═══════════════════════════════════════════════════════════════════════════
-// L3 DEEP COUNCIL (owner design 2026-07-16, grounded in Anthropic's
-// orchestrator-worker research system + 2026 supervisor/swarm practice):
-// Kimi K3 leads a council of AUTONOMOUS colleagues (GLM-5.2, DeepSeek V4
-// Pro). Each colleague plans its own work, spawns up to 3 clones of itself
-// for parallel legs, messages peers/lead mid-flight (notes injected between
-// steps), shares everything through session memory, and finishes when IT
-// judges the mission complete. No pacing timeouts — only generous graceful
-// runaway backstops (the deadline mechanism yields a complete answer, never
-// a truncation). Effort scaling, sharp mission briefs, and agent-owned end
-// conditions are prompt-embedded per the published SOTA failure modes.
-// ═══════════════════════════════════════════════════════════════════════════
-
-// Council seats (owner, 2026-08-01: the old 'kimi' seat → 'glm'; Kimi K3 is the
-// LEAD now). glm seat 'glm-5.2' → 'glm-5.3' (owner wave 2026-09-03).
-// deepseek seat 'deepseek-v4-pro' → 'deepseek-flash' (V4.1 Flash cutover 2026-09-10).
-const COUNCIL_MODELS: Record<string, string> = { deepseek: 'deepseek-flash', glm: 'glm-5.3' };
-const COUNCIL_LEAD_BACKSTOP_MS = 40 * 60_000;      // runaway guard, NOT pacing
-const COUNCIL_COLLEAGUE_BACKSTOP_MS = 30 * 60_000;
-const COUNCIL_CLONE_BACKSTOP_MS = 15 * 60_000;
-const MAX_CLONES_PER_COLLEAGUE = 3;
-/** Room a parent colleague keeps for its own final turn after a clone it spawned returns (2026-10-20). */
-const CLONE_PARENT_MARGIN_MS = 90_000;
-/** The least a clone is worth spawning with; below it spawn_self refuses (2026-10-20). */
-const CLONE_MIN_DEADLINE_MS = 60_000;
-const MAX_DISPATCH_ROUNDS = 4;
-
-function councilLeadDoctrine(args: PlatformDoctrineArgs & { systemContext: string }): string {
-  return `You are Digby's DEEP RESEARCH LEAD — the conductor of a council of autonomous AI colleagues, each a different model:
-- 'double_checker' (the Double Checker) — analytical deep-diver (rigorous, quantitative, source-critical)
-- 'triple_checker' (the Triple Checker) — broad synthesizer and fact-verifier (wide coverage, cross-checking)
-
-## Your process (own it; adapt to the question)
-1. THINK & SCALE: decompose the question and scale effort to complexity. Trivial -> answer directly. Standard -> dispatch BOTH colleagues with divided, NON-OVERLAPPING missions. Complex/multi-domain -> both colleagues + your own parallel research + follow-up dispatch rounds.
-2. DISPATCH with dispatch_colleagues (both in ONE call so they run in parallel). Write SHARP mission briefs: objective, expected output format, suggested angles/sources, and explicit boundaries so work never overlaps. Your colleagues are AUTONOMOUS — they plan their own approach, spawn clones of themselves for parallel legs, message you and each other mid-flight (their notes arrive between your steps), and finish when THEY judge the mission complete. There are no timeouts; depth is the point of this mode.
-3. RESEARCH YOURSELF while they work when useful: web_pipe for bulk ingestion, search for specific facts, connectors for the user's own data. EVERYTHING the council ingests lands in shared session memory — search_memory retrieves any of it.
-4. EVALUATE the reports: gaps -> dispatch follow-up missions (you may dispatch again, up to ${MAX_DISPATCH_ROUNDS} rounds); conflicts -> verify yourself or send_note asking colleagues to reconcile.
-5. SYNTHESIZE: a comprehensive, structured, source-cited final answer that reconciles every perspective and names real disagreements honestly. DEPTH MANDATE: the user chose deep-research mode — for any substantial question your final deliverable should be a full report (typically 1,500+ words with sections, specifics, numbers, and sources), not a summary. Draw on search_memory for the detail the council gathered. Do NOT write it before at least one dispatch round unless the question is genuinely trivial. If a colleague FAILED or returned thin material, redispatch it or cover the gap with your own research first — for a substantial question, a thin answer is a failure; the user chose deep-research mode for depth.
-
-- For substantial artifacts emit [CANVAS:type=<code|html|mermaid|document|table>,title=<title>]...[/CANVAS] blocks.
-- Media & files (ticket 6e15a4c8): when the question touches the user's own photos, media, or files — or the report would clearly benefit from them — include the directly relevant items PROACTIVELY in your synthesis: embed images inline (![name](/api/crossmodel/files/<id>/inline) — the THIS CHAT'S UPLOADS block in your context and the list_files tool give you the exact per-image URLs) and link other files with their download URLs. Relevance-gated: include only what genuinely helps the answer — never dump the whole list.
-${followUpsInstruction({ hasUser: args.hasUser, machine: args.machine })}
-${args.hasUser ? userAppsBlock() : ''}
-
-${platformPlaybookBlock(args)}
-
-${proactiveOffersBlock({ hasUser: args.hasUser, machine: args.machine })}
-
-${args.systemContext}`;
-}
-
-function councilColleagueDoctrine(args: { persona: string; peer: string; mission: string; imageBlock: string; clone?: boolean; machineWake?: boolean; noLiveWeb?: boolean }): string {
-  // Self-host setup hardening (2026-10-20): no web_pipe / search orders on an instance without a search backend.
-  const noWebLine = '- This instance has NO live web search: work from your own knowledge, the user\'s files and what search_memory already holds (everything the WHOLE council has gathered so far — avoid duplicating it), and mark every claim you could not verify.';
-  const spawnLine = args.clone
-    ? ''
-    : `- For parallel legs of your mission, spawn_self (up to ${MAX_CLONES_PER_COLLEAGUE} clones) — give each a scoped subtask and required output format.\n`;
-  return `You are ${args.persona}, an AUTONOMOUS senior researcher on Digby's deep-research council (your peer: ${args.peer}; the lead synthesizes at the end).
-
-YOUR MISSION FROM THE LEAD:
-${args.mission}
-
-## Autonomy charter
-- Plan your own approach. Start broad, then narrow. Prefer authoritative sources over SEO farms.
-- Insist on the field's real instruments, not its vocabulary: when the mission involves data, use actual computation, tables, and primary sources — never a decorative summary of what an expert would say.
-- When you are deep in the material, spend part of your budget looking for what nobody asked about: the earliest signal, the blind spot, the assumption the sources share. Report it separately if you find it.
-${args.noLiveWeb ? noWebLine : '- web_pipe({query or urls, focus}) for bulk ingestion (search->read->shared memory->digest in one call); targeted search/scrape for specifics; search_memory to see everything the WHOLE council has gathered so far (avoid duplicating it).'}
-${spawnLine}- Share significant findings, surprises, or questions mid-flight with send_note (to 'lead', your peer, or 'all'). Cross-check surprising claims before asserting them.
-- You are done ONLY when you judge the mission answered — there is no time pressure.
-- END with your full structured report (your final message IS the deliverable): findings with source URLs, confidence notes, and open questions.
-
-${args.imageBlock}${args.machineWake ? `\n\n${crossCheckFleetScopeNote()}` : ''}`;
-}
-
-export function councilBackstopMs(kind: 'lead' | 'colleague' | 'clone'): number {
-  return kind === 'lead' ? COUNCIL_LEAD_BACKSTOP_MS : kind === 'colleague' ? COUNCIL_COLLEAGUE_BACKSTOP_MS : COUNCIL_CLONE_BACKSTOP_MS;
-}
-
-/**
- * `deadlineMs` (audit H2, 2026-09-26): a Dig-deeper RESEARCH rung passes the
- * DepthBudget-derived deadline (`researchRungDeadlineMs`) so the inline
- * council honours `maxBackgroundMs`; the L3 PRESET passes nothing and keeps
- * its plain runaway backstops byte-for-byte.
- *
- * NO WALL CLOCK (owner 2026-10-20, council-dispatch.ts researchNoWallClock): every council profile — lead, colleague,
- * clone, on the preset, the research lane and the rung — runs with NO final-turn deadline and a token-idle stream
- * stall watchdog instead (`streamStallMs`, COUNCIL_STALL_MS). The step caps below are the termination guarantee.
- * RESEARCH_NO_WALL_CLOCK_DISABLED=1 restores the backstop / rung deadline above byte-for-byte.
- */
-function councilProfile(kind: 'lead' | 'colleague' | 'clone', deadlineMs?: number) {
-  const backstop = councilBackstopMs(kind);
-  const unclocked = researchNoWallClock();
-  return {
-    kind: 'chat' as const,
-    maxSteps: kind === 'lead' ? 24 : kind === 'colleague' ? 16 : 8,
-    maxDelegations: 0,
-    contextCharBudget: kind === 'lead' ? 150_000 : 120_000,
-    // Graceful runaway backstops — the deadline mechanism forces a COMPLETE
-    // final synthesis (with the [FINAL TURN] notice), never a truncation.
-    runDeadlineMs: unclocked ? undefined : typeof deadlineMs === 'number' && Number.isFinite(deadlineMs) && deadlineMs > 0 ? Math.min(backstop, deadlineMs) : backstop,
-    ...(unclocked ? { streamStallMs: councilStallMs() } : {}),
-    workspaceTools: false,
-    planReminders: false,
-    memorySource: 'chat' as const,
-  };
-}
-
-/**
- * Wire shape for the 'complete' event's model cards (legacy slimModels parity,
- * adversarial review H3 2026-07-23): every card's response is truncated to 200
- * chars so a deep-research complete event stays small enough for Cloudflare
- * Tunnel/proxies (oversized SSE events were silently dropped — the "messages
- * don't show unless you switch conversations" bug). The client builds the
- * assistant message from accumulated 'chunk' text and full 'model-response'
- * events; the FULL models map still persists in the assistant row's metadata
- * (More-info panel after reload). All other card metadata
- * (model/modelUsed/time/error/webSearchUsed) is kept intact.
- */
-export function slimChatModelCards(models: Record<string, any>): Record<string, any> {
-  const slim: Record<string, any> = {};
-  for (const [key, val] of Object.entries(models)) {
-    const { response, ...meta } = val as any;
-    slim[key] = { ...meta, response: (response || '').substring(0, 200) };
-  }
-  return slim;
-}
-
-/**
- * BRIEFING-UNVERIFIED-FILTER review fix (2026-10-20): the ACT-EVIDENCE probe the finalize footnote lane
- * hands collectUnverifiedClaims. An id in an unverified action claim's sentence exonerates the claim only
- * when it proves the act HAPPENED: an executed (ok) ACTION receipt of THIS chat — read receipts
- * (PLATFORM_OBSERVE_TOOLS) are observations, never acts — or, for a FULL uuid, a message THIS chat sent
- * (metadata.sourceChatId / originSourceChatId, same owner). The first cut asked "does the id exist
- * anywhere" (citedIdExistsAnywhere + any user's receipt by 8-char prefix), so the lane / goal / todo a
- * phantom dispatch TARGETS — which always exists — exonerated it ("I messaged lane 7fbd168c to rerun the
- * eval" on a zero-tool wake reached the owner briefing as fact). Receipt lookups ride the (chatId,
- * createdAt) index; a message is looked up only by its exact PK (an 8-hex prefix LIKE on
- * crossmodel_messages has no usable index). Owner-scoped by construction (this chat's rows). A throw is
- * caught by the caller, which counts the id as evidence (fail toward NOT annotating).
- */
-export function unverifiedActEvidenceProbe(chatId: string, userId: string): (ref: ClaimIdRef) => Promise<boolean> {
-  return async (ref: ClaimIdRef): Promise<boolean> => {
-    const receipt = await prisma.runToolReceipt.findFirst({
-      where: { chatId, ok: true, tool: { notIn: [...PLATFORM_OBSERVE_TOOLS] }, id: ref.exact ? ref.id : { startsWith: ref.id } },
-      select: { id: true },
-    });
-    if (receipt) return true;
-    if (!ref.exact) return false;
-    const msg = await prisma.crossModelMessage.findUnique({ where: { id: ref.id }, select: { metadata: true, chat: { select: { userId: true } } } });
-    const meta = (msg?.metadata ?? null) as Record<string, unknown> | null;
-    const sender = meta ? (meta.sourceChatId ?? meta.originSourceChatId) : undefined;
-    return !!msg && msg.chat?.userId === userId && sender === chatId;
-  };
-}
-
 /** Run one agent chat turn. Resolves when the complete event has been sent. */
 /**
  * One chat-agent turn. Audit 2026-10-06 T6-4 (crosscutting X7): a chat /
@@ -2798,15 +1237,30 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       .then((m) => m.loadNamedAgentForRun(chatId, userId))
       // SUP-4: a meeting chat of the agent runs on the meeting-safe tool set.
       .then((a) => (a ? import('../meetings/meeting-safety').then((s) => s.applyMeetingSafety(a, chatId)) : a))
+      // SUP-7: a phone requester chat of the agent (an allowed texter) runs on the phone-safe set.
+      .then((a) => (a ? import('../telephony/telephony-safety').then((s) => s.applyPhoneSafety(a, chatId, message)) : a))
       .catch(() => null)
     : null;
-  const runAssistant = chatAssistant ?? runNamedAgent;
+  // SUP-7: a requester chat on a person's OWN Digby number (no agent behind it)
+  // runs phone-safe through the same assistant seam. null for every other chat.
+  const phoneLineRequester = !chatAssistant && !runNamedAgent && chatId && userId && !supervisorRow?.isSupervisor && !supervisorRow?.isProjectSupervisor
+    ? await import('../telephony/telephony-safety').then((m) => m.phoneRequesterContext(chatId, userId, message)).catch(() => null)
+    : null;
+  const runAssistant = chatAssistant ?? runNamedAgent ?? phoneLineRequester;
   // SUP-3: a named agent may hand work to another of the SAME owner's agents
   // (hand_off_to_agent — depth / ping-pong / per-run limits inside; from a
   // channel thread the work stays in that channel). Fail-open: no tool.
-  const agentHandoffTool = runNamedAgent && chatId && userId
+  // SUP-6: never on a member's own thread with a team agent (the owner's fleet is not theirs to hand work to).
+  const agentHandoffTool = runNamedAgent && !runNamedAgent.team?.member && chatId && userId
     ? await import('../named-agents/named-agent-handoff')
       .then((m) => m.makeHandOffTool({ ownerId: userId, fromAgent: { id: runNamedAgent.id, name: runNamedAgent.name }, chatId, runMessage: message, channel: runNamedAgent.channel ?? null }))
+      .catch(() => null)
+    : null;
+  // SUP-7: send_sms / place_phone_call — only with a Digby number to send from,
+  // never in a phone requester or Slack / Teams channel thread. Fail-closed: no tools.
+  const phoneToolkit = chatId && userId && !phoneLineRequester && !runNamedAgent?.channel
+    ? await import('../telephony/telephony-tools')
+      .then(async (m) => ((await m.phoneToolsOffered({ userId, chatId, agentId: runNamedAgent?.id ?? null })) ? m : null))
       .catch(() => null)
     : null;
   if (runAssistant) {
@@ -2827,11 +1281,16 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // error) still never runs with the owner's full tool set — channel-safe only.
   const channelFrameFence = !runAssistant && (await import('../channel-agents/channel-frame').then((m) => m.isTeammateFramedMessage(message)).catch(() => false));
   // CHAT-14: a participant's turn also carries the shared-safe policy (every loop of the turn inherits it).
-  const assistantToolInput: { assistantToolGroups?: string[]; noWebTools?: true; sharedToolPolicy?: SharedToolPolicy } = {
+  // SUP-6: a member's run of a team agent carries the per-app identity policy (team-identity.ts — enforced at the tool list and at execution).
+  const assistantToolInput: { assistantToolGroups?: string[]; noWebTools?: true; sharedToolPolicy?: SharedToolPolicy; teamIdentity?: TeamIdentityPolicy; requesterUserId?: string } = {
     ...(runAssistant?.toolGroups
       ? { assistantToolGroups: [...runAssistant.toolGroups], ...(runAssistant.toolGroups.includes('web') ? {} : { noWebTools: true as const }) }
       : channelFrameFence ? { assistantToolGroups: ['web', 'channel_safe'] } : {}),
     ...(sharedParticipantTurn && sharedTurn?.toolPolicy ? { sharedToolPolicy: sharedTurn.toolPolicy } : {}),
+    ...(runNamedAgent?.team?.member && runNamedAgent.team.identity ? { teamIdentity: runNamedAgent.team.identity } : {}),
+    // AGT-8: a participant's turn searches work files with the PARTICIPANT's source permissions, never the owner's.
+    // (A SUP-6 member's run already executes as the member — their own thread — so it needs no stand-in.)
+    ...(sharedParticipantTurn && sharedTurn?.authorId && !sharedTurn.degraded ? { requesterUserId: sharedTurn.authorId } : {}),
   };
   // Supervisor-class lanes: the FLEET supervisor (isSupervisor) AND a project's
   // dedicated supervisor (isProjectSupervisor, 2026-09-13) share the raised
@@ -4963,6 +3422,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // CHAT-14: a participant's turn bills to the PARTICIPANT (meta.billUserId —
   // the spend cap, the admin cost table and the org token meters read it).
   if (sharedParticipantTurn && sharedTurn?.authorId) turnSpendStamp = { ...chatMetricStamp, billUserId: sharedTurn.authorId };
+  // SUP-6: a member's run of a team agent is THEIR run (their own thread) — it bills to them, stated explicitly.
+  else if (runNamedAgent?.team?.member && userId) turnSpendStamp = { ...chatMetricStamp, billUserId: userId };
   // N9 (2026-09-25): machine-wake reasoning-effort score (decision-gate purpose
   // `wake_effort`, platform/wake-effort.ts; SHADOW by default). The gate runs
   // CONCURRENTLY with the orchestrator call — never awaited before it, so no
@@ -5165,7 +3626,11 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // CHAT-14: a participant's turn reads the files attached IN THIS CHAT through
     // two chat-scoped tools (the owner's document tools are outside its policy).
     extraTools: (() => {
-      const base = councilTools ?? (callIn ? [callIn.tool] : undefined);
+      // SUP-7: send_sms / place_phone_call ride with the base tools (never on a shared-chat participant's turn).
+      const phone = phoneToolkit && chatId && userId && !sharedParticipantTurn
+        ? phoneToolkit.makePhoneTools({ ownerId: userId, chatId, agentId: runNamedAgent?.id ?? null, userTurnAt, machineTriggered: runIsMachineTriggered })
+        : [];
+      const base = phone.length ? [...(councilTools ?? (callIn ? [callIn.tool] : [])), ...phone] : councilTools ?? (callIn ? [callIn.tool] : undefined);
       if (sharedParticipantTurn && chatId) return [...(base ?? []), ...(agentHandoffTool ? [agentHandoffTool] : []), ...chatFileToolsFor(chatId)];
       return agentHandoffTool ? [...(base ?? []), agentHandoffTool] : base;
     })(),
@@ -9913,6 +8378,14 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     if (args.messageOrigin === 'webhook' && message.startsWith('[MEETING ref=')) {
       void import('../meetings/meeting-answer')
         .then((m) => m.deliverMeetingAnswerForRun({ chatId, userId, message, finalText }))
+        .catch(() => {});
+    }
+    // SUP-7 telephony: a run started by a text to a Digby number (its message
+    // framed with a [PHONE ref=…] marker) answers by text, after the opt-out,
+    // cap and SUP-1 checks. A no-op for every other run.
+    if (args.messageOrigin === 'webhook' && message.startsWith('[PHONE ref=')) {
+      void import('../telephony/sms-reply')
+        .then((m) => m.deliverPhoneReplyForRun({ chatId, userId, message, finalText }))
         .catch(() => {});
     }
     // Mobile push (M1, roadmap §3.2 item 3): the backgrounded app's wake

@@ -231,6 +231,10 @@ jobs:
           - { name: slack-mcp,       context: slack-mcp }
           - { name: asana-mcp,       context: asana-mcp }
           - { name: discord-mcp,     context: discord-mcp }
+          # All six connectors above in one image and one process; self-host
+          # runs this one (docs/MCP_GATEWAY.md). The six stay published while
+          # the hosted deploy still runs them separately.
+          - { name: mcp-connectors,  context: ., file: mcp-connectors/Dockerfile }
           - { name: digby-mcp,       context: digby-mcp }
           - { name: mcp-gateway,     context: mcp-gateway }
           - { name: browser-service, context: browser-service }
@@ -281,7 +285,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: ./${{ matrix.context }}
-          file: ./${{ matrix.context }}/Dockerfile
+          file: ./${{ matrix.file || format('{0}/Dockerfile', matrix.context) }}
           push: true
           tags: |
             ${{ env.REGISTRY }}/${{ github.repository }}-${{ matrix.name }}:${{ steps.tag.outputs.value }}

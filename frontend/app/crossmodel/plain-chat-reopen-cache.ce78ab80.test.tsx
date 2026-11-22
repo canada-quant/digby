@@ -28,7 +28,9 @@ import { fileURLToPath } from 'url';
 const readSrc = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
-const VIEW = readSrc('./components/CodeSessionView.tsx');
+// SEC-10 (2026-11-20): CodeSessionView.tsx's module-level types, caches and Overview panel moved (pure moves) to
+// sibling modules — the view source is those modules plus CodeSessionView.tsx, in their original order.
+const VIEW = ['./components/code-session-types.ts', './components/code-session-snapshots.ts', './components/CodeSessionOverviewPanel.tsx', './components/CodeSessionView.tsx'].map((f) => readSrc(f)).join('\n');
 
 /** Slice helper for region-anchored pins (fails loudly when an anchor drifts). */
 function region(src: string, from: string, to: string): string {
