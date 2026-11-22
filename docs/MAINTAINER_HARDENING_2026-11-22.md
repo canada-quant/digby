@@ -88,7 +88,8 @@ pass" language).
 
 **Fix:** `decideVerdict` (exported, unit-pinned): with
 `policy.postmerge.require_health_target: true`, unset health target + green ci ⇒
-verdict **`unverified`, exit 1**, with the ONE bootstrap step in `action_required`.
+verdict **`unverified`, exit 3** (distinct from `failed`'s exit 1), with the ONE
+bootstrap step in `action_required`.
 `unverified` is explicitly NOT the rollback path — revert stays reserved for
 `failed` (red/absent checks, revision mismatch, tree mismatch). Optional
 `DOGFOOD_HEALTH_TOKEN` SECRET sent as a Bearer so the health surface can be

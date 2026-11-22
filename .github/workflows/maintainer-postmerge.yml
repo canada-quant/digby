@@ -42,7 +42,7 @@ name: Maintainer · post-merge verification
 #   dogfood — REQUIRED since 2026-11-22 (policy.postmerge.require_health_target).
 #             If the repository defines the variable `DOGFOOD_HEALTH_URL`, this
 #             probes it and requires the reported `revision` to be the merge
-#             commit. UNSET => the overall verdict is `unverified`, exit 1 —
+#             commit. UNSET => the overall verdict is `unverified`, exit 3 —
 #             fail-closed: the run is red and the JSON carries the one
 #             bootstrap step (set the variable) in `action_required`. It is NOT
 #             the revert path (that stays for real content failures). Until the

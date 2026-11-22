@@ -651,7 +651,7 @@ deployment's EXISTING read-only health/revision surface — this repository crea
 no new public endpoint.
 
 If the variable is unset the leg reports `configured: false` and the OVERALL verdict
-is **`unverified`, exit 1** (`decideVerdict`, pinned by tests): fail-closed — an
+is **`unverified`, exit 3** (`decideVerdict`, pinned by tests; a DISTINCT exit
 unconfigured health target must never print a successful overall verification.
 **`unverified` is NOT the rollback path.** The remediation is the bootstrap step the
 JSON names in `action_required`: set `DOGFOOD_HEALTH_URL` to the health/revision URL
