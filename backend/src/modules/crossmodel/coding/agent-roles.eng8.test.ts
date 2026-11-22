@@ -100,6 +100,7 @@ jest.mock('./plan.service', () => ({
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import { execFileSync } from 'child_process';
 import { runCodingAgent } from './agent';
 import type { AgentRunInput } from './agent';
 import type { AgentProfile } from './agent-profiles';
@@ -307,5 +308,71 @@ describe('model seats', () => {
     const { MODEL_ROLES } = jest.requireActual('../model-endpoints/model-roles.service') as typeof import('../model-endpoints/model-roles.service');
     const keys = new Set(MODEL_ROLES.map((r) => r.key));
     for (const k of WORKER_MODEL_ROLES) expect(keys.has(k)).toBe(true);
+  });
+});
+
+describe('WORKER WORKTREE ISOLATION wiring (owner gap audit #10 / PR #133)', () => {
+  it('the delegate_parallel task schema advertises isolate (the parallel guard reads it — an unwired flag would let writers run in the SHARED worktree)', async () => {
+    mockRunModelTurn.mockResolvedValueOnce(finalTurn('done'));
+    await runCodingAgent(makeInput());
+    const tools = mockRunModelTurn.mock.calls[0][2] as any[];
+    const parallel = tools.find((t) => t.function?.name === 'delegate_parallel');
+    expect(parallel).toBeDefined();
+    expect(parallel!.function.parameters.properties.tasks.items.properties.isolate).toBeDefined();
+  });
+
+  it('a WRITER with isolate:true in delegate_parallel is not refused for writing in parallel — and when isolation cannot be created it FAILS CLOSED instead of silently using the shared worktree', async () => {
+    // The eng8 worktree fixture is a plain temp dir, NOT a git repo, so isolated
+    // worktree creation fails: the honest outcome is the NOT-STARTED note —
+    // never the writer-in-parallel refusal (isolation was requested and
+    // accepted) and never a silent shared-worktree run.
+    mockRunModelTurn
+      .mockResolvedValueOnce(orchTurn([call('delegate_parallel', { tasks: [{ role: 'coder', task: 'write a file', isolate: true }] })]))
+      .mockResolvedValueOnce(finalTurn('ok'));
+    await runCodingAgent(makeInput());
+    const res = lastToolResult(mockRunModelTurn.mock.calls[1]);
+    expect(res).not.toContain('cannot run in parallel');
+    expect(res).toContain('ISOLATED WORKER NOT STARTED');
+    expect(mockRunModelTurn).toHaveBeenCalledTimes(2); // no worker turn — nothing ran
+  });
+
+  it('an isolated writer runs in its OWN worktree when creation succeeds, and the merge-back is reported to the orchestrator', async () => {
+    const repo = await fs.mkdtemp(path.join(os.tmpdir(), 'iso-eng8-'));
+    try {
+      const g = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8' });
+      g('init', '-q'); g('config', 'user.email', 't@t'); g('config', 'user.name', 't');
+      await fs.writeFile(path.join(repo, 'base.txt'), 'base\n');
+      g('add', '-A'); g('commit', '-q', '-m', 'base');
+      mockRunModelTurn
+        .mockResolvedValueOnce(orchTurn([call('delegate', { role: 'coder', task: 'add a file', isolate: true })]))
+        .mockResolvedValueOnce(finalTurn(DONE))
+        .mockResolvedValueOnce(finalTurn('All done.'));
+      const input = makeInput({ worktree: repo });
+      await runCodingAgent(input);
+      // the worker RAN (orchestrator tool turn + worker turn + final) and the
+      // orchestrator was told where it ran and what merged back.
+      expect(mockRunModelTurn).toHaveBeenCalledTimes(3);
+      const res = lastToolResult(mockRunModelTurn.mock.calls[2]);
+      expect(res).toContain('[ISOLATED WORKER]');
+      const emitted = (input.emit as jest.Mock).mock.calls.filter((c: any[]) => c[0] === 'progress').map((c: any[]) => String((c[1] as any)?.message ?? ''));
+      expect(emitted.some((m: string) => m.includes('ISOLATED worktree'))).toBe(true);
+    } finally {
+      await fs.rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('WORKER_ISOLATION_DISABLED refuses a parallel writer again (the kill switch restores the legacy guard — it must not reopen the concurrent-writes hole)', async () => {
+    process.env.WORKER_ISOLATION_DISABLED = '1';
+    try {
+      mockRunModelTurn
+        .mockResolvedValueOnce(orchTurn([call('delegate_parallel', { tasks: [{ role: 'coder', task: 'x', isolate: true }] })]))
+        .mockResolvedValueOnce(finalTurn('ok'));
+      await runCodingAgent(makeInput());
+      const res = lastToolResult(mockRunModelTurn.mock.calls[1]);
+      expect(res).toContain('cannot run in parallel');
+      expect(mockRunModelTurn).toHaveBeenCalledTimes(2); // no worker ran
+    } finally {
+      delete process.env.WORKER_ISOLATION_DISABLED;
+    }
   });
 });

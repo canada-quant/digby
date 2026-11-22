@@ -511,7 +511,7 @@ function buildDelegateSchemas(roles: readonly ActiveRole[]) {
           title: { type: 'string', description: 'Short label for the sub-task (shown in the UI).' },
           todo_id: { type: 'number', description: 'Optional plan step id this task fulfils (marked done/blocked on return).' },
           model: { type: 'string', enum: ['premium', 'helper'], description: 'Optional model tier for this worker: "helper" = fast low-cost model, "premium" = the full orchestrator model. Omit to use the role default.' },
-          isolate: { type: 'boolean', description: 'Run this writer in its OWN worktree branched from the current state, and merge its changes back on completion. Use when the work is independent of yours and of other workers — it can then run in parallel or in the background safely. Conflicts are reported, never silent.' },
+          isolate: { type: 'boolean', description: 'Run this writer in its OWN worktree branched from the session worktree\'s HEAD (committed state — your uncommitted edits are NOT visible to it; commit first if the work builds on them), and merge its changes back on completion. Use when the work is independent of yours and of other workers — it can then run in parallel or in the background safely. If isolation is unavailable the worker is NOT started (fail-closed). Conflicts are reported, never silent.' },
         },
         required: ['role', 'task'],
       },
@@ -522,7 +522,7 @@ function buildDelegateSchemas(roles: readonly ActiveRole[]) {
     type: 'function' as const,
     function: {
       name: 'delegate_parallel',
-      description: `Delegate several INDEPENDENT read-only investigations to run CONCURRENTLY (orchestrator only, up to ${MAX_PARALLEL_WORKERS}). Only non-writing roles are allowed (planner, architect, explorer, web_researcher, verifier, reviewer) — never coder/editor (concurrent writes corrupt the worktree; delegate those one at a time). Returns all workers' summaries together.`,
+      description: `Delegate several INDEPENDENT sub-tasks to run CONCURRENTLY (orchestrator only, up to ${MAX_PARALLEL_WORKERS}). Read-only roles always qualify; a WRITER role (coder/editor) qualifies ONLY with isolate: true — it runs in its own worktree branched from the session HEAD and its changes merge back (concurrent writes to the shared worktree corrupt it). Returns all workers' summaries together.`,
       parameters: {
         type: 'object',
         properties: {
@@ -537,6 +537,7 @@ function buildDelegateSchemas(roles: readonly ActiveRole[]) {
                 title: { type: 'string' },
                 todo_id: { type: 'number' },
                 model: { type: 'string', enum: ['premium', 'helper'] },
+                isolate: { type: 'boolean', description: 'Writer roles only: run this worker in its OWN worktree branched from the session HEAD, merged back on completion. Required for a writer to run in parallel; if isolation is unavailable the worker is NOT started (fail-closed).' },
               },
               required: ['role', 'task'],
             },
@@ -1806,18 +1807,34 @@ async function runToolUntraced(
     if (!ctx.delegate) return 'Delegation is not available here.';
     const tasks = Array.isArray(args.tasks) ? args.tasks.slice(0, MAX_PARALLEL_WORKERS) : [];
     if (!tasks.length) return 'No tasks provided.';
+    // Task-level `isolate` is the schema'd shape; `opts.isolate` is accepted too
+    // (robustness) — both must reach the worker (owner gap audit #10: an
+    // unwired flag would wave a writer through the guard and then run it in the
+    // SHARED worktree, the exact corruption isolation exists to prevent).
+    const wantsIsolate = (t: any) => t?.isolate === true || t?.opts?.isolate === true;
+    const taskOpts = (t: any) => ({
+      ...(t.model === 'premium' || t.model === 'helper' ? { model: String(t.model) } : {}),
+      ...(wantsIsolate(t) ? { isolate: true } : {}),
+    });
     for (const t of tasks) {
       if (!isCodingRole(t?.role)) return `Unknown role "${t?.role}". Valid: ${activeRoleNames().join(', ')}.`;
       // An ISOLATED writer is safe in parallel (its own worktree, merged back);
-      // a shared-worktree writer still is not (owner gap audit #10).
-      if (isWriterRole(t.role) && t.opts?.isolate !== true) return `Role "${t.role}" writes to the shared worktree — it cannot run in parallel. Either pass isolate: true (its own worktree, merged back), or use delegate() for coder/editor one at a time.`;
+      // a shared-worktree writer still is not (owner gap audit #10). Under the
+      // kill switch isolation cannot happen, so the legacy refusal applies to
+      // writers again — the switch must never REOPEN the concurrent-writes
+      // hole this guard exists to close.
+      if (isWriterRole(t.role) && (!wantsIsolate(t) || workerIsolationDisabled())) {
+        return workerIsolationDisabled()
+          ? `Role "${t.role}" writes to the shared worktree — it cannot run in parallel${wantsIsolate(t) ? ' while WORKER_ISOLATION_DISABLED is set (isolation is off, so concurrent writes would corrupt the worktree)' : ''}. Use delegate() for coder/editor one at a time.`
+          : `Role "${t.role}" writes to the shared worktree — it cannot run in parallel. Either pass isolate: true (its own worktree, merged back), or use delegate() for coder/editor one at a time.`;
+      }
     }
     let foregroundNote = '';
     if (wantsBackground && ctx.delegateBackground) {
       const bg = await ctx.delegateBackground(tasks.map((t: any) => ({
         role: String(t.role), task: String(t.task || ''), title: String(t.title || t.role),
         todoId: t.todo_id != null && !Number.isNaN(Number(t.todo_id)) ? Number(t.todo_id) : undefined,
-        opts: t.model === 'premium' || t.model === 'helper' ? { model: String(t.model) } : undefined,
+        opts: taskOpts(t),
       })), 'delegate_parallel');
       if (bg.handled) return bg.text;
       foregroundNote = bg.text;
@@ -1825,7 +1842,7 @@ async function runToolUntraced(
     const results = await Promise.all(tasks.map((t: any) =>
       ctx.delegate!(t.role, String(t.task || ''), String(t.title || t.role),
         t.todo_id != null && !Number.isNaN(Number(t.todo_id)) ? Number(t.todo_id) : undefined,
-        t.model === 'premium' || t.model === 'helper' ? { model: String(t.model) } : undefined)
+        taskOpts(t))
         .then(r => `### ${t.title || t.role} (${t.role})\n${r}`)
         .catch((e: any) => `### ${t.title || t.role} (${t.role})\n[failed: ${e?.message || e}]`),
     ));
@@ -2908,13 +2925,24 @@ async function agentLoopBody(
         const dEmit = env ? (ev: string, data: any) => env.emitRaw((opts.eventPrefix || '') + ev, data) : emit;
         const workerEnvInput = env ? { isCancelled: env.isCancelled, emit: env.emitRaw, usage: env.usage } : {};
         // WORKER WORKTREE ISOLATION (owner gap audit #10): an isolated writer
-        // worker gets its OWN worktree branched from the session's current
-        // state, runs there (the existing worktree jail does the isolation),
+        // worker gets its OWN worktree branched from the session worktree's
+        // HEAD, runs there (the existing worktree jail does the isolation),
         // and its changes merge back on completion — so writer workers can run
         // concurrently without corrupting the session worktree.
-        const iso = dOpts?.isolate && !workerIsolationDisabled() && input.worktree && def.permissions.writesWorktree
-          ? await createIsolatedWorkerWorktree(input.worktree, role).catch(() => null)
+        // FAIL-CLOSED: isolation that was requested but is UNAVAILABLE (the
+        // kill switch, or worktree creation failed) must NEVER fall back to
+        // running the worker in the SHARED worktree — a caller that asked for
+        // isolation may be running this worker CONCURRENTLY (delegate_parallel /
+        // background). The worker is not started; the orchestrator is told why
+        // and can retry serially without isolate.
+        const isoRequested = dOpts?.isolate === true && !!input.worktree && def.permissions.writesWorktree === true;
+        const iso = isoRequested && !workerIsolationDisabled()
+          ? await createIsolatedWorkerWorktree(input.worktree, role).then(r => r, () => null)
           : null;
+        if (isoRequested && !iso) {
+          const why = workerIsolationDisabled() ? 'WORKER_ISOLATION_DISABLED is set' : 'creating the isolated worktree failed';
+          return `[ISOLATED WORKER NOT STARTED] isolate was requested but isolation is unavailable (${why}); the worker did NOT run in the shared worktree — a concurrent writer there would corrupt it. Retry without isolate:true (a plain delegate runs serially and safely in the shared worktree), or clear the blocker and retry.`;
+        }
         if (iso) dEmit('progress', { message: `worker runs in an ISOLATED worktree (${iso.branch}) — its changes merge back on completion`, stage: 'isolation' });
         const workerWorktree = iso?.worktree ?? input.worktree;
         dEmit('subagent_start', { title, role, model: workerModel, ...(routedBySeat ? { seat: seatKey } : {}), ...(env ? { background: true, handle: env.handle } : {}) });
@@ -3050,11 +3078,13 @@ async function agentLoopBody(
           : '';
         let workerOut = ws.summary + memoryPointer + seatNote;
         // WORKER WORKTREE ISOLATION (owner gap audit #10): merge the worker's
-        // changes back into the session worktree, then drop the temp worktree.
+        // changes back into the session worktree, then drop the temp worktree
+        // (cleanup NEVER destroys uncommitted work — it reports a kept
+        // worktree instead).
         if (iso) {
           const merge = await iso.mergeBack().catch((e: any) => ({ merged: false, note: `merge-back failed: ${e?.message ?? e}` }));
-          await iso.cleanup();
-          workerOut += `\n\n[ISOLATED WORKER] ${merge.note}`;
+          const cu = await iso.cleanup().catch((e: any) => `cleanup failed: ${e?.message ?? e}`);
+          workerOut += `\n\n[ISOLATED WORKER] ${merge.note}${cu ? `\n${cu}` : ''}`;
         }
         return workerOut;
       },
