@@ -10,8 +10,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { triageIssue } from '../../.github/maintainer/intake.mjs';
-import { api, paginate, repoRef } from './gh.mjs';
+import { triageIssue, classifyPullRequest, labelTransition, parsePriorDecision } from '../../.github/maintainer/intake.mjs';
+import { api, paginate, getFiles, repoRef } from './gh.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../..');
@@ -38,15 +38,17 @@ function readEvent() {
   }
 }
 
-function fingerprint(item, decision) {
+function fingerprint(item, kind, decision) {
   return createHash('sha256')
     .update(
       JSON.stringify({
         title: item.title,
         state: item.state,
+        kind,
         labels: (item.labels || []).map((l) => (typeof l === 'string' ? l : l.name)).sort(),
         priority: decision.priority,
         route: decision.route,
+        reasons: decision.reasons,
       }),
     )
     .digest('hex')
@@ -59,20 +61,45 @@ async function main() {
   const n = itemNumber();
   const { body: item } = await api(`/repos/${owner}/${repo}/issues/${n}`);
 
-  const decision = triageIssue(item, policy);
-  const fp = fingerprint(item, decision);
-  const comments = await paginate(`/repos/${owner}/${repo}/issues/${n}/comments`);
-  const prior = comments.filter((c) => String(c.body || '').includes(`<!-- ${MARKER}:${fp} -->`));
+  // A pull request IS an issue to this API, and the issue object says so:
+  // `pull_request` is present only for PRs. That is authoritative — more reliable
+  // than ITEM_KIND, which a workflow_dispatch caller can typo. The split matters:
+  // issues classify by TEXT (a report from the world), pull requests by CHANGED
+  // FILES + concrete vulnerability claims (our own work, machine-readable).
+  const kind = item.pull_request ? 'pr' : 'issue';
 
-  if (prior.length > 0) {
-    console.log(JSON.stringify({ item: n, skipped: 'already_triaged_for_this_fingerprint', fingerprint: fp, decision }, null, 2));
+  let decision;
+  let files = [];
+  if (kind === 'pr') {
+    const fileInfo = await getFiles(n);
+    files = fileInfo.files;
+    decision = classifyPullRequest(item, files, policy);
+  } else {
+    decision = triageIssue(item, policy);
+  }
+
+  const fp = fingerprint(item, kind, decision);
+  const comments = await paginate(`/repos/${owner}/${repo}/issues/${n}/comments`);
+  const prior = comments.filter((c) => String(c.body || '').includes(`<!-- ${MARKER}`));
+
+  if (prior.some((c) => String(c.body || '').includes(`<!-- ${MARKER}:${fp} -->`))) {
+    console.log(JSON.stringify({ item: n, kind, skipped: 'already_triaged_for_this_fingerprint', fingerprint: fp, decision }, null, 2));
     return;
   }
 
   const existing = (item.labels || []).map((l) => (typeof l === 'string' ? l : l.name));
-  const add = decision.labels.filter((l) => !existing.includes(l));
+  const priorDecisions = prior.map((c) => parsePriorDecision(c.body)).filter(Boolean);
+  const transition = labelTransition({ kind, decision, existingLabels: existing, priorIntakeDecisions: priorDecisions, policy });
+
+  const add = transition.add;
   if (add.length > 0) {
     await api(`/repos/${owner}/${repo}/issues/${n}/labels`, { method: 'POST', body: { labels: add } });
+  }
+  // Idempotent reclassification: lift ONLY labels this pipeline itself applied on
+  // purely text-only grounds (labelTransition refuses everything else — a human's
+  // security label, or a prior concrete vulnerability claim, is never lifted).
+  for (const name of transition.remove) {
+    await api(`/repos/${owner}/${repo}/issues/${n}/labels/${encodeURIComponent(name)}`, { method: 'DELETE' });
   }
   if (decision.priority === 'P0' || decision.route === 'security') {
     await api(`/repos/${owner}/${repo}/issues/${n}/labels`, {
@@ -85,23 +112,31 @@ async function main() {
     `<!-- ${MARKER}:${fp} -->`,
     `### Maintainer triage — **${decision.priority}** · route \`${decision.route}\``,
     '',
-    'Decided by `.github/maintainer/policy.json` (deterministic, no author-identity trust).',
+    `Decided by \`.github/maintainer/policy.json\` (deterministic, no author-identity trust) — ${kind === 'pr' ? 'classified from the CHANGED FILES + concrete vulnerability claims (pull requests are never parked on text keywords alone)' : 'classified from the report text (issue reports keep the conservative text heuristics)'}.`,
+    '',
+    '```json',
+    JSON.stringify({ kind, priority: decision.priority, route: decision.route, reasons: decision.reasons, security_sensitive_files: decision.security_sensitive_files || [] }, null, 2),
+    '```',
     '',
     `- reasons: ${decision.reasons.length ? decision.reasons.map((r) => `\`${r}\``).join(', ') : '—'}`,
     `- reproduction present: ${decision.has_repro ? 'yes' : 'no'}`,
     `- labels applied: ${add.length ? add.map((l) => `\`${l}\``).join(', ') : '—'}`,
+    transition.remove.length > 0 ? `- labels REMOVED (this pipeline's own stale text-only security parking, lifted idempotently): ${transition.remove.map((l) => `\`${l}\``).join(', ')}` : '',
+    transition.note ? `- note: \`${transition.note}\`` : '',
     '',
     decision.route === 'security'
       ? '**Security-sensitive.** Do not discuss implementation here. Follow `SECURITY.md`; this item is parked for the private channel.'
       : 'Next step is picked up by the maintainer lane and recorded on this item — see `docs/AUTONOMOUS_MAINTAINER.md`.',
     '',
     `_fingerprint \`${fp}\` — a re-run with an unchanged item is a no-op._`,
-  ].join('\n');
+  ]
+    .filter((line) => line !== '')
+    .join('\n');
 
   const { body: posted } = await api(`/repos/${owner}/${repo}/issues/${n}/comments`, { method: 'POST', body: { body } });
 
   console.log(
-    JSON.stringify({ item: n, fingerprint: fp, decision, labels_added: add, comment_id: posted && posted.id }, null, 2),
+    JSON.stringify({ item: n, kind, fingerprint: fp, decision, labels_added: add, labels_removed: transition.remove, comment_id: posted && posted.id }, null, 2),
   );
 }
 
