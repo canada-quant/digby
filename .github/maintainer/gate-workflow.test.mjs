@@ -218,3 +218,54 @@ test('REGRESSION: postmerge concurrency and artifact key on the VERIFIED sha, no
   assert.match(text, /group: maintainer-postmerge-\$\{\{ github\.event\.inputs\.sha \|\| github\.sha \}\}/);
   assert.match(text, /name: postmerge-\$\{\{ github\.event\.inputs\.sha \|\| github\.sha \}\}/);
 });
+
+// REGRESSION (adversarial review of PR #154, finding M2 — re-derived at the
+// round-2 refreshed head 9d27d71): `maintainer-approve.yml` must keep
+// `pull-requests: read`. approve.mjs reads the PR and its files with the run's
+// GITHUB_TOKEN (getPr → GET /pulls/{n}, getFiles → GET /pulls/{n}/files); with
+// ANY permissions block present, every scope not named in it is `none`, so a
+// future "least-privilege cleanup" that drops the scope 403s the documented
+// approval path — exactly the defect M2 was (the workflow shipped without it).
+// The App's OWN identity never flows through this token (it comes from the
+// environment-scoped secret), so `read` is the full requirement here.
+//
+// Like the maintainer-gate.yml pins above, this reads the REAL workflow file
+// (not a fixture) and fails only on REMOVAL — adding a scope never fights it.
+// FAIL-FIRST (verified by mutation while writing this test): deleting the
+// `pull-requests: read` line makes this test fail; deleting the whole
+// permissions block makes the parser throw.
+const APPROVE_WORKFLOW = join(HERE, '..', 'workflows', 'maintainer-approve.yml');
+
+function approveWorkflowPermissions() {
+  const lines = readFileSync(APPROVE_WORKFLOW, 'utf8').split('\n');
+  const start = lines.findIndex((l) => /^permissions:\s*$/.test(l));
+  if (start === -1) {
+    throw new Error('no top-level permissions: block found in maintainer-approve.yml');
+  }
+  const entries = {};
+  for (const line of lines.slice(start + 1)) {
+    // The block ends at the first non-indented line (comment lines inside the
+    // block are skipped rather than parsed — this block documents itself).
+    if (line && !/^\s/.test(line)) break;
+    const kv = line.trim().match(/^([\w-]+):\s*(\w+)$/);
+    if (kv) entries[kv[1]] = kv[2];
+  }
+  return entries;
+}
+
+test('REGRESSION (M2): maintainer-approve.yml keeps pull-requests: read so approve.mjs can read the PR', () => {
+  const perms = approveWorkflowPermissions();
+  assert.equal(
+    perms['pull-requests'],
+    'read',
+    'maintainer-approve.yml must grant pull-requests: read — approve.mjs reads the PR and its files '
+      + 'with the run GITHUB_TOKEN, and with a permissions block present every unnamed scope is none, '
+      + 'so omitting it 403s the documented approval path (adversarial review M2 on PR #154). '
+      + 'The App\'s own identity comes from the environment-scoped secret, not this token.',
+  );
+  assert.equal(
+    perms.contents,
+    'read',
+    'the run token needs contents: read for the pinned default-branch checkout',
+  );
+});

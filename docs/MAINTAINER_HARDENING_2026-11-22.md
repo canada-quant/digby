@@ -104,12 +104,17 @@ to the lab deployment's health/revision URL** (and optionally the token secret).
 
 **Tests:** 7 new cases in `postmerge.test.mjs`; verified end-to-end beyond unit
 level — the real CLI against a stubbed transport with no `DOGFOOD_HEALTH_URL`
-exits 1 printing `verdict: "unverified"` + `action_required`.
+exits 3 printing `verdict: "unverified"` + `action_required` (exit 3 is the
+unverified verdict's code — `postmerge.mjs` header and `postmerge.test.mjs` pin
+0 = verified, 1 = failed, 2 = error, 3 = unverified; corrected 2026-11-22 from a
+stale "exits 1" claim found by the round-2 adversarial review).
 
 ## Verification
 
-- Full maintainer pin suite (`node --test .github/maintainer/`): **193 pass, 0
-  fail** at head (was 141 at base).
+- Full maintainer pin suite (`node --test .github/maintainer/`): **198 pass, 0
+  fail** at this PR's head (was 141 at base; 193 at `091ad82` when this record
+  was first written, 197 at merge head `9d27d71` — each pinned regression adds
+  cases, so the count is a floor, not a ceiling).
 - New/changed pure logic is covered by 52 new fixtures across four new/extended
   test files; every fix-first claim above is pinned by a test that fails on the
   pre-change code.
