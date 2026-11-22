@@ -128,7 +128,8 @@ export function classifyFiles(files = [], policy = {}) {
 }
 
 /** Extract fenced attestation payloads from PR comments, in comment order. */
-export function parseAttestations(comments = [], marker = 'digby-maintainer-attestation') {  const re = new RegExp(
+export function parseAttestations(comments = [], marker = 'digby-maintainer-attestation') {
+  const re = new RegExp(
     '<!--\\s*' + marker + ':begin\\s*-->([\\s\\S]*?)<!--\\s*' + marker + ':end\\s*-->',
     'g',
   );
@@ -216,10 +217,11 @@ export function parseApprovals(checks = [], name = 'maintainer · identity-bound
  *
  *   identity — the check run was authored by the GitHub App named in
  *     policy.approval.app_slug. Only that App's installation token can create
- *     such a check run: the run's `app` is server-set by GitHub and cannot be
- *     forged by a comment, a PAT (which cannot create check runs at all) or the
- *     run token of an ordinary workflow (a different App). The App's private
- *     key never enters this repository — it lives in a PROTECTED environment
+ *     such a check run: the run's `app` is server-set by GitHub from the token
+ *     that created it. A run created any other way — the run token of an
+ *     ordinary workflow (the github-actions App, a different slug), or a token
+ *     whose run carries no app at all — fails the identity check. The App's
+ *     private key never enters this repository — it lives in a PROTECTED environment
  *     (or only on the owner's machine), so the authoring lane cannot mint its
  *     token. THIS is the authenticity boundary the free-text attestation
  *     cannot provide.
@@ -241,13 +243,24 @@ export function validateApproval({ run, payload, parse_error }, ctx) {
   const problems = [];
 
   const appSlug = run && run.app && run.app.slug ? String(run.app.slug) : null;
+  // Fail CLOSED on an unconfigured policy (adversarial review M3, 2026-11-22):
+  // policy.json is DATA — an approval policy without app_slug must never mean
+  // "any app is trusted", and the base binding below must never silently
+  // degrade to best-effort when the caller has no main head.
+  if (!a.app_slug) problems.push('approval_app_slug_unconfigured');
   if (!appSlug) problems.push('approval_not_app_authored');
-  else if (a.app_slug && appSlug !== a.app_slug) problems.push('approval_wrong_app:' + appSlug);
+  else if (appSlug !== a.app_slug) problems.push('approval_wrong_app:' + appSlug);
 
   if (!run || run.status !== 'completed' || run.conclusion !== 'success') {
     problems.push('approval_not_success:' + ((run && (run.conclusion || run.status)) || 'missing'));
   }
   if (run && run.head_sha !== pr.head.sha) problems.push('approval_check_not_on_head');
+  // Context-level binding (does not depend on the payload): without the
+  // current main head there is nothing to compare base_sha against — an
+  // approval of an unknown base is an approval of an unknown merge result
+  // (review M3). Checked BEFORE the payload parse so a missing payload cannot
+  // mask an unbound base.
+  if (!mainHead) problems.push('approval_base_unbound');
 
   if (parse_error || !payload) {
     problems.push(parse_error ? 'approval_payload_unparseable:' + parse_error.slice(0, 80) : 'approval_payload_missing');
@@ -257,7 +270,7 @@ export function validateApproval({ run, payload, parse_error }, ctx) {
   if (payload.schema_version !== (a.schema_version || 1)) problems.push('approval_schema_version_mismatch');
   if (payload.pr !== pr.number) problems.push('approval_wrong_pr');
   if (payload.head_sha !== pr.head.sha) problems.push('approval_head_moved');
-  if (mainHead && payload.base_sha !== mainHead) problems.push('approval_base_moved');
+  if (payload.base_sha !== mainHead) problems.push('approval_base_moved');
   if (digest && payload.files_digest !== digest) problems.push('approval_files_digest_mismatch');
   if (payload.verdict !== 'pass') problems.push('approval_verdict_not_pass');
 

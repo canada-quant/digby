@@ -144,6 +144,12 @@ rules, their refresh path is update-from-main → CI → attestation → approva
   and runbook say so explicitly.
 - `base_not_current` closes the tested-tree gap for GATE merges; a human merge via
   the GitHub UI still relies on branch protection (hence the §2 admin step).
+- A narrow TOCTOU window remains (adversarial review m7): the main head is read
+  seconds before the sha-pinned PUT, so a base move inside that window can
+  still land an untested tree. The head race is closed (`sha` makes GitHub
+  refuse a moved head); the base race is backstopped post-hoc by postmerge's
+  `merge_tree_differs` fail-closed check, and fully closed by the strict /
+  merge-queue admin step.
 - The unconfigured-health RED state will look like a regression on every merge
   until `DOGFOOD_HEALTH_URL` is set — `unverified` + `action_required` exist so
   the run output itself explains it.

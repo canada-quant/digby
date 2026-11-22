@@ -282,6 +282,22 @@ test('buildApprovalPayload binds pr/head/base/digest/verdict', () => {
   });
 });
 
+test('FAIL-CLOSED M3: an approval policy WITHOUT app_slug rejects EVERY app (never "any app is trusted")', () => {
+  const bad = validateApproval(
+    { run: approvalCheck({ run: { app: { id: 1, slug: POLICY.approval.app_slug } } }), payload: null, parse_error: null },
+    { pr: pr(), policy: { approval: { ...POLICY.approval, app_slug: undefined } }, nowMs: Date.now(), mainHead: MAIN_HEAD, filesDigest: DIGEST },
+  );
+  assert.ok(bad.includes('approval_app_slug_unconfigured'), JSON.stringify(bad));
+});
+
+test('FAIL-CLOSED M3: no main head => the base binding is UNBOUND, not skipped', () => {
+  const bad = validateApproval(
+    { run: approvalCheck(), payload: null, parse_error: null },
+    { pr: pr(), policy: POLICY, nowMs: Date.now(), mainHead: null, filesDigest: DIGEST },
+  );
+  assert.ok(bad.includes('approval_base_unbound'), JSON.stringify(bad));
+});
+
 test('resolveApprovalToken fails CLOSED with no credential envs (the pre-setup state)', async () => {
   const { resolveApprovalToken } = await import('../../scripts/maintainer/approve.mjs');
   const saved = { A: process.env.MAINTAINER_APP_ID, B: process.env.MAINTAINER_APP_PRIVATE_KEY, C: process.env.MAINTAINER_APPROVAL_TOKEN };

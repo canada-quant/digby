@@ -258,11 +258,11 @@ const CI_OK = { ok: true, problems: [] };
 const CI_BAD = { ok: false, problems: ['red:backend · jest=failure'] };
 const REQUIRE = { postmerge: { require_health_target: true } };
 
- test('REGRESSION unconfigured health target + green CI: NOT verified — verdict unverified, exit 1, action_required names the bootstrap step', () => {
+ test('REGRESSION unconfigured health target + green CI: NOT verified — verdict unverified, exit 3 (distinct from failed/1), action_required names the bootstrap step', () => {
   const d = decideVerdict({ ci: CI_OK, dogfood: UNCONFIGURED, policy: REQUIRE });
   assert.notEqual(d.verdict, 'verified');
   assert.equal(d.verdict, 'unverified');
-  assert.equal(d.exitCode, 1, 'the run must be RED while the health target is unconfigured');
+  assert.equal(d.exitCode, 3, 'unverified carries its OWN exit code — a consumer keyed on the job status must not confuse configure-the-variable with revert-the-merge');
   assert.match(d.action_required, /DOGFOOD_HEALTH_URL/);
   assert.match(d.action_required, /revision/);
 });

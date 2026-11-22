@@ -39,7 +39,13 @@ on:
         type: string
 
 permissions:
+  # pull-requests: read is REQUIRED for approve.mjs's PR/files reads (getPr →
+  # GET /pulls/{n}); with any permissions block present every other scope is
+  # none, so omitting it 403s the documented approval path (adversarial review
+  # M2, 2026-11-22). The App's OWN identity comes from the environment-scoped
+  # secret, not from this token — this token is read-only.
   contents: read
+  pull-requests: read
 
 jobs:
   approve:

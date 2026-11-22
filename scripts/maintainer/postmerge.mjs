@@ -22,8 +22,11 @@
 //           lab instance and its health URL, which are environment-specific and
 //           deliberately NOT hard-coded in a public repository.
 //
-// Exit codes: 0 verified · 1 failed · 2 error. On 1 the lane opens a revert /
-// follow-up (see runbook § Post-merge failure) — never a force-push.
+// Exit codes: 0 verified · 1 failed (content) · 2 error · 3 unverified
+// (health target not configured — the bootstrap step in `action_required`, NOT
+// the rollback path). On 1 the lane opens a revert / follow-up (see runbook §
+// Post-merge failure) — never a force-push; on 3 it configures the health
+// target and re-runs.
 
 import { dirname, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
@@ -244,14 +247,17 @@ async function verifyDogfood(expectedSha) {
  * exited 0, contradicting the runbook's own "unset is honest, not a pass"
  * language. Now, with policy.postmerge.require_health_target:
  *
- *   - unset health target + green ci => verdict `unverified`, exit 1 — NOT a
- *     content failure and NEVER the runbook's revert path; the one remediation
- *     is the bootstrap step named in `action_required` (set the variable).
+ *   - unset health target + green ci => verdict `unverified`, exit 3 — a
+ *     DISTINCT exit code from 1 (adversarial review m4: a consumer keyed on
+ *     the job's exit status must tell "configure the variable" apart from
+ *     "revert the merge"). NOT a content failure and NEVER the runbook's
+ *     revert path; the one remediation is the bootstrap step named in
+ *     `action_required` (set the variable).
  *   - unset health target + red ci  => `failed`, exit 1 (a real failure).
  *   - configured => `verified` only when BOTH legs hold: ci.ok AND
  *     dogfood.ok === true (the `!== false` shape is gone for good).
  *
- * @returns {{verdict:'verified'|'unverified'|'failed', exitCode:0|1,
+ * @returns {{verdict:'verified'|'unverified'|'failed', exitCode:0|1|3,
  *            action_required?:string}}
  */
 export function decideVerdict({ ci, dogfood, policy }) {
@@ -260,7 +266,7 @@ export function decideVerdict({ ci, dogfood, policy }) {
     const action_required =
       'set the DOGFOOD_HEALTH_URL repository VARIABLE to the read-only health/revision URL of the deployment (it must answer JSON {"revision":"<full sha>"} for the revision it actually serves; use the deployment\'s existing health surface — do NOT create a new public unauthenticated endpoint; an authenticated endpoint may put its bearer in the DOGFOOD_HEALTH_TOKEN secret), then re-run this workflow';
     if (requireHealth) {
-      return { verdict: ci.ok ? 'unverified' : 'failed', exitCode: 1, action_required };
+      return { verdict: ci.ok ? 'unverified' : 'failed', exitCode: ci.ok ? 3 : 1, action_required };
     }
     return { verdict: ci.ok ? 'verified' : 'failed', exitCode: ci.ok ? 0 : 1, action_required };
   }

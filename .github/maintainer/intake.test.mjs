@@ -146,7 +146,7 @@ test('ISSUE unchanged: a concrete vulnerability report with a repro routes secur
 // parking, never a human's label and never a concrete claim's.
 // ---------------------------------------------------------------------------
 
-test('labelTransition lifts a stale text-only security parking on a PR', () => {
+test('REGRESSION B1: labelTransition lifts ONLY the security label, never maintainer:blocked (the gate owns that one)', () => {
   const t = labelTransition({
     kind: 'pr',
     decision: { route: 'lane', labels: [POLICY.triaged_label] },
@@ -154,7 +154,7 @@ test('labelTransition lifts a stale text-only security parking on a PR', () => {
     priorIntakeDecisions: [{ priority: 'P0', route: 'security', reasons: ['security_hint', 'security_path_named'] }],
     policy: POLICY,
   });
-  assert.deepEqual(t.remove.sort(), [POLICY.blocked_label, POLICY.security_label].sort());
+  assert.deepEqual(t.remove, [POLICY.security_label], 'intake evidence may lift only its own security parking, never the gate\'s blocked state');
   assert.equal(t.note, 'lifted_text_only_false_positive');
 });
 
@@ -177,7 +177,34 @@ test('labelTransition parses the LEGACY prose comment shape (pre-split comments 
     priorIntakeDecisions: [prior],
     policy: POLICY,
   });
-  assert.equal(t.remove.length, 2, 'a legacy text-only parking is liftable');
+  assert.deepEqual(t.remove, [POLICY.security_label], 'a legacy text-only parking lifts the security label only');
+});
+
+test('REGRESSION B1 ratchet: a LATER text-only-looking decision cannot bury an earlier CONCRETE-claim security routing', () => {
+  const t = labelTransition({
+    kind: 'pr',
+    decision: { route: 'lane', labels: [] },
+    existingLabels: [POLICY.security_label, POLICY.blocked_label],
+    priorIntakeDecisions: [
+      { priority: 'P0', route: 'security', reasons: ['security_hint', 'security_claim'] },
+      { priority: 'P0', route: 'security', reasons: ['security_hint'] },
+    ],
+    policy: POLICY,
+  });
+  assert.deepEqual(t.remove, [], 'ANY prior concrete security reason keeps the labels forever');
+  assert.equal(t.note, 'prior_security_routing_had_concrete_reasons_labels_kept');
+});
+
+test('REGRESSION B1 fail-closed: a security-routing prior with NO parseable reasons is not liftable', () => {
+  const t = labelTransition({
+    kind: 'pr',
+    decision: { route: 'lane', labels: [] },
+    existingLabels: [POLICY.security_label],
+    priorIntakeDecisions: [{ priority: 'P0', route: 'security', reasons: [] }],
+    policy: POLICY,
+  });
+  assert.deepEqual(t.remove, []);
+  assert.equal(t.note, 'prior_security_routing_had_concrete_reasons_labels_kept');
 });
 
 test('labelTransition NEVER lifts a parking whose prior reasons include a concrete claim', () => {
@@ -222,7 +249,7 @@ test('labelTransition is idempotent: after the labels are gone there is nothing 
     priorIntakeDecisions: [{ priority: 'P0', route: 'security', reasons: ['security_hint'] }],
     policy: POLICY,
   });
-  assert.equal(t1.remove.length, 2);
+  assert.equal(t1.remove.length, 1, 'only the security label lifts');
   // Second firing: labels already lifted; the new prior decision is the
   // non-security one, so there is no security parking left to undo.
   const t2 = labelTransition({

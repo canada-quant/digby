@@ -79,8 +79,26 @@ async function main() {
   }
 
   const fp = fingerprint(item, kind, decision);
-  const comments = await paginate(`/repos/${owner}/${repo}/issues/${n}/comments`);
-  const prior = comments.filter((c) => String(c.body || '').includes(`<!-- ${MARKER}`));
+  const allComments = await paginate(`/repos/${owner}/${repo}/issues/${n}/comments`);
+  // PRIOR EVIDENCE IS AUTHENTICATED (adversarial review B1, 2026-11-22): the
+  // marker string is public, so ANY comment containing it would otherwise
+  // count as "this pipeline's prior decision" — and a PR author could forge a
+  // text-only-looking decision to have a real security parking lifted. Only
+  // comments authored by the pipeline's own identities count: the Actions bot
+  // (how this workflow posts) and the accounts trusted to author maintainer
+  // evidence (policy.attestation.allowed_attestation_authors — the same trust
+  // set the gate already uses for attestations). Everything else is ignored
+  // for TRANSITIONS (a human's marker-shaped comment may still be evidence for
+  // humans, never for label removal).
+  const ownIdentities = new Set([
+    'github-actions[bot]',
+    ...((policy.attestation && policy.attestation.allowed_attestation_authors) || []).map((x) => String(x).toLowerCase()),
+  ]);
+  const isOwn = (c) => {
+    const login = c && c.user && c.user.login ? String(c.user.login).toLowerCase() : null;
+    return login !== null && ownIdentities.has(login);
+  };
+  const prior = allComments.filter((c) => isOwn(c) && String(c.body || '').includes(`<!-- ${MARKER}`));
 
   if (prior.some((c) => String(c.body || '').includes(`<!-- ${MARKER}:${fp} -->`))) {
     console.log(JSON.stringify({ item: n, kind, skipped: 'already_triaged_for_this_fingerprint', fingerprint: fp, decision }, null, 2));

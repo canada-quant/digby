@@ -235,13 +235,22 @@ export function parsePriorDecision(commentBody) {
  *
  *   - ISSUES never have labels lifted: their classification is still text-based,
  *     so the same text yields the same decision — there is no "stale" state.
- *   - A PR's security parking is lifted ONLY when the latest prior INTAKE
- *     decision (our own comment evidence, not the label alone) routed it
- *     `security` for purely text-only reasons (`security_hint` /
- *     `security_path_named`) AND the file-based classification now says it is
- *     not security. A prior decision with a CONCRETE claim keeps its labels
- *     forever, and a label with no intake evidence behind it (a human's) is
- *     untouchable.
+ *   - A PR's security parking is lifted ONLY when EVERY prior INTAKE decision
+ *     that routed it `security` did so for purely text-only reasons
+ *     (`security_hint` / `security_path_named`) AND the file-based
+ *     classification now says it is not security. ANY prior security decision
+ *     with a CONCRETE reason (or with no parseable reasons at all — fail
+ *     closed) keeps its labels forever. This ratchet is ALL-priors, not
+ *     latest-only: an attacker cannot bury a concrete-claim decision under a
+ *     later text-only-looking one (adversarial review B1, 2026-11-22).
+ *   - Only `security_label` is ever lifted here — `maintainer:blocked` is the
+ *     GATE's parking state too (gate-run applies it for ANY block), so intake
+ *     evidence alone must never remove it (review m5). The runner does not
+ *     even pass blocked_label to this transition.
+ *   - Authenticity of the prior decisions is the RUNNER's job: it only feeds
+ *     this function comments authored by the pipeline's own identities
+ *     (intake-run.mjs), so a forged marker comment by the PR author never
+ *     counts as evidence (review B1).
  */
 export function labelTransition({ kind, decision, existingLabels = [], priorIntakeDecisions = [], policy = {} }) {
   const existing = [...new Set(existingLabels)];
@@ -252,20 +261,25 @@ export function labelTransition({ kind, decision, existingLabels = [], priorInta
   if (kind !== 'pr') return { add, remove, note };
   if (decision.route === 'security') return { add, remove, note };
 
-  const prior = [...priorIntakeDecisions].filter(Boolean);
-  const latest = prior[prior.length - 1] || null;
-  if (!latest || latest.route !== 'security') return { add, remove, note };
+  const securityRoutings = [...priorIntakeDecisions].filter(Boolean).filter((d) => d.route === 'security');
+  if (securityRoutings.length === 0) return { add, remove, note };
 
-  const textOnlyReasons = latest.reasons.every((r) => r === 'security_hint' || r === 'security_path_named');
-  if (!textOnlyReasons || latest.reasons.length === 0) {
+  // EVERY security routing must be provably text-only (reasons present AND all
+  // in the text-only set). Unknown, missing, or concrete reasons anywhere in
+  // the history ⇒ not liftable, ever.
+  const TEXT_ONLY = new Set(['security_hint', 'security_path_named']);
+  const allTextOnly = securityRoutings.every(
+    (d) => Array.isArray(d.reasons) && d.reasons.length > 0 && d.reasons.every((r) => TEXT_ONLY.has(r)),
+  );
+  if (!allTextOnly) {
     note = 'prior_security_routing_had_concrete_reasons_labels_kept';
     return { add, remove, note };
   }
 
-  for (const name of [policy.security_label, policy.blocked_label]) {
-    if (name && existing.includes(name)) remove.push(name);
+  if (policy.security_label && existing.includes(policy.security_label)) {
+    remove.push(policy.security_label);
+    note = 'lifted_text_only_false_positive';
   }
-  if (remove.length > 0) note = 'lifted_text_only_false_positive';
   return { add, remove, note };
 }
 
