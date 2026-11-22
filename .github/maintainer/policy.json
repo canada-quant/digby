@@ -3,6 +3,9 @@
   "default_branch": "main",
   "merge_method": "squash",
   "require_current_base": true,
+  "postmerge": {
+    "require_health_target": true
+  },
   "approval": {
     "check_name": "maintainer \u00b7 identity-bound approval",
     "schema_version": 1,
