@@ -24,7 +24,7 @@ exact commit, and they cannot be satisfied by who you are.
 | Policy | `.github/maintainer/policy.json` | One machine-readable file: required checks, security-sensitive paths, priorities, attestation rules. Changing the rules is a reviewable diff. |
 | Gate logic | `.github/maintainer/gate.mjs` | Pure decision function. No network, no checkout. Deterministic: same inputs ⇒ same verdict. |
 | Intake logic | `.github/maintainer/intake.mjs` | Pure triage: priority, labels, route, and the next action for the lane. |
-| Gate self-test | `.github/maintainer/*.test.mjs` | `node --test` — 110 behavioural tests pinning how the gate *fails*: 67 gate-logic tests in `gate.test.mjs` (incl. 9 `jobExitCode` cases and 10 for the workflow-file merge class, ticket 8eb3b4c7), 15 arm-confirmation/merge-fallback tests in `gate-arm.test.mjs`, 16 PR-resolution tests in `gate-run.test.mjs`, 5 workflow pins in `gate-workflow.test.mjs`, 7 bypass-replay pins in `gate-required-attestation.test.mjs` (2026-11-20; extended to the writer dimension the same day). The gate must be green to be trusted. (Counts drift as pins are added — the durable fact is the suite runs in CI and every defect class named here has a fail-first test.) |
+| Gate self-test | `.github/maintainer/*.test.mjs` | `node --test` — 147 behavioural tests pinning how the gate *fails*: 67 gate-logic tests in `gate.test.mjs` (incl. 9 `jobExitCode` cases and 10 for the workflow-file merge class, ticket 8eb3b4c7), 15 arm-confirmation/merge-fallback tests in `gate-arm.test.mjs`, 16 PR-resolution tests in `gate-run.test.mjs`, 6 fresh-per-cycle verdict-publication pins in `gate-check-publication.test.mjs` (2026-11-22, PR #154's suite-shadow 405), 5 workflow pins in `gate-workflow.test.mjs`, 7 bypass-replay pins in `gate-required-attestation.test.mjs` (2026-11-20; extended to the writer dimension the same day). The gate must be green to be trusted. (Counts drift as pins are added — the durable fact is the suite runs in CI and every defect class named here has a fail-first test.) |
 | Gate workflow | `.github/workflows/maintainer-gate.yml` | Runs the gate on every PR event, on every PR comment, and on `workflow_run` completion of `ci.yml`; publishes the `maintainer · exact-head attestation` check (a branch-protection REQUIRED context on `main` since 2026-11-20 — see §6). The job id is `evaluate`, NOT `gate`: a job id becomes a check-run name on the evaluated head, and a non-required failing job check pins the PR at UNSTABLE (name-agnostic) — so the job's own exit code is delivery-coded (see `jobExitCode` in `gate.mjs`), not verdict-coded. |
 | Intake workflow | `.github/workflows/maintainer-intake.yml` | Triages a new issue/PR once, deterministically, with an evidence comment. |
 | Post-merge workflow | `.github/workflows/maintainer-postmerge.yml` | Verifies the *merge result*: required checks on the merge commit, and (opt-in) the dogfood revision. |
@@ -673,8 +673,14 @@ Everything needed to reconstruct a decision is retained, and all of it is public
 | Who changed the rules? | Git history of `.github/maintainer/policy.json` — and it is a security-sensitive path |
 | Who changed protection? | The organisation audit log (`protected_branch.*` events) |
 
-The check run is the primary artifact because it is **immutable per head** and
-**visible from the PR**: it cannot be edited after the fact the way a comment can.
+The check run is the primary artifact because it is **published fresh per evaluation
+cycle** (2026-11-22, PR #154) and **visible from the PR**: each cycle's verdict is a
+NEW run — the gate never rewrites an earlier cycle's verdict run, because a check
+run's check-suite association is fixed at creation and a PATCH would leave the
+verdict shadowed in a stale suite (branch protection then reads the required
+context as "expected" and refuses the merge) — and the only edits a run ever
+receives are the gate's own in-cycle annotation and fail-closed republish. The
+verdict the PR shows is the newest run, exactly as with a re-run CI job.
 
 ---
 
