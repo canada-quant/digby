@@ -61,8 +61,8 @@
  *     capped too (SCRIPT_TOOL_RESULT_CAP).
  *   - one script at a time (runs serialize; the worker executes a single
  *     script end-to-end), and at most MAX_ABANDONED_CONTEXTS leaked contexts
- *     per worker — past that the worker refuses honestly instead of leaking
- *     more.
+ *     per worker — past that the worker is terminated and respawned (the run
+ *     retried once) — the lane self-heals instead of leaking more.
  *
  * Kill switch SCRIPT_RUNNER_DISABLED=1 — the executor refuses every call.
  */

@@ -164,7 +164,7 @@ describe('run_script — the guards', () => {
     expect(r.ok).toBe(false);
     expect(r.note).toContain('awaiting a promise that will never settle');
     expect(r.latencyMs).toBeLessThan(8_000);
-  });
+  }, 60_000);
   it('F2: a script timeoutMs can only LOWER the operator ceiling (SCRIPT_TIMEOUT_MS)', async () => {
     process.env.SCRIPT_TIMEOUT_MS = '2000';
     const t0 = Date.now();
@@ -175,7 +175,7 @@ describe('run_script — the guards', () => {
     expect(r.latencyMs).toBeLessThan(8_000);
     expect(Date.now() - t0).toBeLessThan(9_000);
     delete process.env.SCRIPT_TIMEOUT_MS;
-  });
+  }, 60_000);
   it('the wall-clock budget stops a SYNCHRONOUS infinite loop (event-loop DoS)', async () => {
     const r = await runScript(CTX, `await digby.tools.call("read_file", {path: "x"}); for (;;) {} return "unreachable";`, { timeoutMs: 1_500 });
     // node:vm's timeout never covered continuations resumed from the job
@@ -198,16 +198,19 @@ describe('run_script — the guards', () => {
     const after = await runScript(CTX, `return "alive:" + (1 + 1);`);
     expect(after.ok).toBe(true);
     expect(after.result).toBe('alive:2');
-  });
+  }, 60_000);
   it('the memory cap stops an allocation loop with an honest error (host unaffected)', async () => {
-    const r = await runScript(CTX, `let s = []; for (;;) { s.push("x".repeat(65536)); } return "unreachable";`, { timeoutMs: 20_000, memoryLimitBytes: 4 * 1024 * 1024 });
+    // 2MB cap + 60s wall budget: on a slow shared CI runner the OOM under GC
+    // pressure takes several times the local time — the wall clock must never
+    // win this race (a CI failure at 4MB/20s showed exactly that).
+    const r = await runScript(CTX, `let s = []; for (;;) { s.push("x".repeat(65536)); } return "unreachable";`, { timeoutMs: 60_000, memoryLimitBytes: 2 * 1024 * 1024 });
     expect(r.ok).toBe(false);
     expect(r.note).toMatch(/out of memory|memory/i);
     // and the host process is still alive — prove it with a follow-up script
     const after = await runScript(CTX, `return "alive:" + (1 + 1);`);
     expect(after.ok).toBe(true);
     expect(after.result).toBe('alive:2');
-  });
+  }, 120_000);
   it('F1: the abandoned-context cap SELF-HEALS (worker respawned, run retried)', async () => {
     // 20 never-settling scripts blow past the 16-context cap; every run after
     // the cap must still succeed via terminate-and-respawn, not refuse.
@@ -217,7 +220,7 @@ describe('run_script — the guards', () => {
     const after = await runScript(CTX, `return "healed:" + (1 + 1);`);
     expect(after.ok).toBe(true);
     expect(after.result).toBe('healed:2');
-  });
+  }, 120_000);
   it('F3: an error note leaving the sandbox is capped', async () => {
     const r = await runScript(CTX, `throw new Error("${'A'.repeat(15_000)}");`);
     expect(r.ok).toBe(false);
