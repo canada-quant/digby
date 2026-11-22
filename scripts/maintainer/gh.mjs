@@ -117,6 +117,13 @@ export async function getCheckRuns(sha) {
     started_at: r.started_at,
     completed_at: r.completed_at,
     details_url: r.details_url,
+    // WHO authored the check run — the identity the identity-bound approval is
+    // validated against (gate.mjs parseApprovals): only a token of the App whose
+    // slug policy.approval.app_slug names can produce a check run with that app.
+    app: r.app ? { id: r.app.id, slug: r.app.slug } : null,
+    // output is where approve.mjs carries the bound payload (fenced JSON in
+    // output.summary). Kept verbatim; gate.mjs parses it.
+    output: r.output ? { title: r.output.title, summary: r.output.summary } : null,
   }));
 }
 

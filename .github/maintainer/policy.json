@@ -3,6 +3,14 @@
   "default_branch": "main",
   "merge_method": "squash",
   "require_current_base": true,
+  "approval": {
+    "check_name": "maintainer \u00b7 identity-bound approval",
+    "schema_version": 1,
+    "app_slug": "digby-maintainer-approver",
+    "required_for_security_sensitive": true,
+    "max_age_hours": 72,
+    "setup": "owner creates the GitHub App (Checks: write on this repo only), keeps its private key OUT of this repository (protected environment 'maintainer-approval' secrets or the owner's machine only) — see docs/AUTONOMOUS_MAINTAINER.md \u00a75 and scripts/maintainer/approve.mjs"
+  },
   "delete_branch_on_merge": true,
   "self_check_name": "maintainer \u00b7 exact-head attestation",
   "auto_merge_label": "maintainer:merge-ready",

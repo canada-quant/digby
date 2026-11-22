@@ -128,8 +128,7 @@ export function classifyFiles(files = [], policy = {}) {
 }
 
 /** Extract fenced attestation payloads from PR comments, in comment order. */
-export function parseAttestations(comments = [], marker = 'digby-maintainer-attestation') {
-  const re = new RegExp(
+export function parseAttestations(comments = [], marker = 'digby-maintainer-attestation') {  const re = new RegExp(
     '<!--\\s*' + marker + ':begin\\s*-->([\\s\\S]*?)<!--\\s*' + marker + ':end\\s*-->',
     'g',
   );
@@ -165,6 +164,109 @@ export function parseAttestations(comments = [], marker = 'digby-maintainer-atte
 
 function str(value) {
   return typeof value === 'string' && value.trim() !== '';
+}
+
+/**
+ * Content digest of the PR's changed files, for the identity-bound approval's
+ * exact-diff binding: sha256 over the canonical [{filename, blob sha, status}]
+ * list, sorted by filename. The blob sha is GitHub's own content hash of the
+ * file at the head — two different contents cannot share it — so a payload
+ * carrying this digest is bound to the exact diff it approved. approve.mjs
+ * computes the same digest from the same files API, so both sides agree without
+ * sharing any secret.
+ */
+export function filesDigest(files = []) {
+  const entries = files
+    .map((f) => (typeof f === 'string' ? { filename: f, sha: null, status: null } : { filename: f.filename, sha: f.sha || null, status: f.status || null }))
+    .map((e) => ({ filename: String(e.filename), sha: e.sha, status: e.status }))
+    .sort((a, b) => (a.filename < b.filename ? -1 : a.filename > b.filename ? 1 : 0));
+  return { digest: sha256(canonicalJson(entries)), entries };
+}
+
+/**
+ * Identity-bound approval check runs on this head (checks arrive pre-filtered
+ * to the head by the caller). Each carries a fenced JSON payload in
+ * output.summary posted by approve.mjs.
+ */
+export function parseApprovals(checks = [], name = 'maintainer · identity-bound approval') {
+  const found = [];
+  for (const run of checks || []) {
+    if (!run || run.name !== name) continue;
+    const body = String((run.output && run.output.summary) || '');
+    const fence = body.match(/```json\s*\n(\{[\s\S]*?\})\n```/);
+    let payload = null;
+    let parse_error = null;
+    if (fence) {
+      try {
+        payload = JSON.parse(fence[1]);
+      } catch (err) {
+        parse_error = String((err && err.message) || err);
+      }
+    } else {
+      parse_error = 'no_json_fence_in_summary';
+    }
+    found.push({ run, payload, parse_error });
+  }
+  return found;
+}
+
+/**
+ * Fail-closed validation of one identity-bound approval against the gate
+ * context. An approval is VALID only when EVERY binding holds:
+ *
+ *   identity — the check run was authored by the GitHub App named in
+ *     policy.approval.app_slug. Only that App's installation token can create
+ *     such a check run: the run's `app` is server-set by GitHub and cannot be
+ *     forged by a comment, a PAT (which cannot create check runs at all) or the
+ *     run token of an ordinary workflow (a different App). The App's private
+ *     key never enters this repository — it lives in a PROTECTED environment
+ *     (or only on the owner's machine), so the authoring lane cannot mint its
+ *     token. THIS is the authenticity boundary the free-text attestation
+ *     cannot provide.
+ *   exact head — payload.head_sha === pr.head.sha AND the check run itself is
+ *     on that head (a moved head invalidates the approval).
+ *   exact base — payload.base_sha === the current main head (when known): an
+ *     approval of yesterday's prospective merge result is not an approval of
+ *     today's.
+ *   exact diff — payload.files_digest === filesDigest(files).digest (the
+ *     payload described different content: forged, edited, or the files list
+ *     is incomplete).
+ *   recency/verdict — within policy.approval.max_age_hours and verdict 'pass'.
+ *
+ * @returns {string[]} problems — empty means the approval is valid.
+ */
+export function validateApproval({ run, payload, parse_error }, ctx) {
+  const { pr, policy, nowMs, mainHead = null, filesDigest: digest } = ctx;
+  const a = (policy && policy.approval) || {};
+  const problems = [];
+
+  const appSlug = run && run.app && run.app.slug ? String(run.app.slug) : null;
+  if (!appSlug) problems.push('approval_not_app_authored');
+  else if (a.app_slug && appSlug !== a.app_slug) problems.push('approval_wrong_app:' + appSlug);
+
+  if (!run || run.status !== 'completed' || run.conclusion !== 'success') {
+    problems.push('approval_not_success:' + ((run && (run.conclusion || run.status)) || 'missing'));
+  }
+  if (run && run.head_sha !== pr.head.sha) problems.push('approval_check_not_on_head');
+
+  if (parse_error || !payload) {
+    problems.push(parse_error ? 'approval_payload_unparseable:' + parse_error.slice(0, 80) : 'approval_payload_missing');
+    return problems;
+  }
+
+  if (payload.schema_version !== (a.schema_version || 1)) problems.push('approval_schema_version_mismatch');
+  if (payload.pr !== pr.number) problems.push('approval_wrong_pr');
+  if (payload.head_sha !== pr.head.sha) problems.push('approval_head_moved');
+  if (mainHead && payload.base_sha !== mainHead) problems.push('approval_base_moved');
+  if (digest && payload.files_digest !== digest) problems.push('approval_files_digest_mismatch');
+  if (payload.verdict !== 'pass') problems.push('approval_verdict_not_pass');
+
+  const at = Date.parse(payload.generated_at || '');
+  if (!Number.isFinite(at)) problems.push('approval_generated_at_invalid');
+  else if (nowMs - at > (a.max_age_hours || 72) * 3600 * 1000) problems.push('approval_expired');
+  else if (at - nowMs > 15 * 60 * 1000) problems.push('approval_generated_at_in_future');
+
+  return problems;
 }
 
 /** Newest-first by created_at, with comment id as a stable tiebreak. */
@@ -499,6 +601,57 @@ export function evaluate({
       };
     }
     evidence.independence = (a.require_distinct_identity ? 'identity' : 'model') + '-level';
+  }
+
+  // 5b. IDENTITY-BOUND APPROVAL for security-sensitive changes (2026-11-22
+  //     hardening). The comment attestation's honesty note above is the limit of
+  //     what it can prove: with ONE maintainer account, the attestation author is
+  //     structurally the PR author, and reviewer/author MODEL strings are
+  //     caller-supplied free text — different strings do not prove a different
+  //     reviewer ran. What DOES bind identity on GitHub is a CHECK RUN authored
+  //     by a dedicated GitHub App (see validateApproval): only that App's token
+  //     can create it, and its private key is deliberately out of this
+  //     repository's reach. For PRs touching security-sensitive paths such an
+  //     approval — bound to the exact head, the exact base and the exact diff —
+  //     is now REQUIRED; the comment attestation stays as the structured-findings
+  //     record but is no longer the authenticity boundary for this class.
+  const approvalPolicy = policy.approval || null;
+  if (approvalPolicy && approvalPolicy.required_for_security_sensitive === true && cls.securitySensitive.length > 0) {
+    const digestInfo = filesDigest(files);
+    // Incomplete file metadata (no blob shas) cannot verify the diff binding:
+    // fail closed rather than approve an unbound payload.
+    const metadataComplete = digestInfo.entries.every((e) => e.sha);
+    const candidates = parseApprovals(checks, approvalPolicy.check_name || 'maintainer · identity-bound approval');
+    const validated = candidates.map((c) => ({
+      check_run_id: c.run && c.run.id,
+      app: c.run && c.run.app ? c.run.app.slug : null,
+      problems: metadataComplete
+        ? validateApproval(c, { pr, policy, nowMs, mainHead, filesDigest: digestInfo.digest })
+        : [...validateApproval(c, { pr, policy, nowMs, mainHead, filesDigest: null }), 'approval_files_metadata_incomplete'],
+    }));
+    const valid = validated.filter((v) => v.problems.length === 0);
+    evidence.identity_bound_approval = {
+      required: true,
+      files_digest: digestInfo.digest,
+      files_metadata_complete: metadataComplete,
+      candidates: validated,
+      verified: valid.length > 0,
+    };
+    if (valid.length === 0) {
+      const newest = validated[validated.length - 1];
+      if (validated.length === 0) {
+        reasons.push('identity_bound_approval_missing');
+        notes.push('identity_bound_approval:run_scripts/maintainer/approve.mjs_or_dispatch_maintainer-approve');
+      } else {
+        reasons.push('identity_bound_approval_invalid');
+        reasons.push(...newest.problems);
+      }
+    } else {
+      notes.push('identity_bound_approval_verified');
+      // A verified App approval — not a model-name string — is what independence
+      // means on this class now.
+      evidence.independence = 'app-check';
+    }
   }
 
   const unique = [...new Set(reasons)];
