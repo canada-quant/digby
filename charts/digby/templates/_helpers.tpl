@@ -139,6 +139,200 @@ the self-host isolation guards are disarmed and /api/health drops `revision`.
 {{- end }}
 
 {{/*
+digby.teamsBotEnv — agents in Microsoft Teams channels (SUP-3,
+docs/TEAMS_BOT.md), backend AND worker like compose. Same render-only-when-set
+rule as observability: the app id and tenant id are identifiers and may be
+values here; the app secret is a credential, so it comes from a Secret key
+(appSecretRef) or from the env Secret, never a plain value.
+*/}}
+{{- define "digby.teamsBotEnv" -}}
+{{- $b := (.Values.teams | default dict).bot | default dict -}}
+{{- with $b.appId }}
+- name: TEAMS_BOT_APP_ID
+  value: {{ . | quote }}
+{{- end }}
+{{- with $b.appSecretRef }}
+{{- if .name }}
+- name: TEAMS_BOT_APP_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name }}
+      key: {{ .key | default "teams-bot-app-secret" }}
+{{- end }}
+{{- end }}
+{{- with $b.tenantId }}
+- name: TEAMS_BOT_TENANT_ID
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
+digby.meetingsEnv — agents in meetings (SUP-4, docs/MEETINGS.md), backend AND
+worker like compose (the worker runs the calendar auto-join and the transcript
+retention sweep). Render-only-when-set. transcriptRetentionDays: empty = the
+backend default (90); 0 is a real value (keep transcripts), so it is tested
+for emptiness rather than truthiness, and anything but a whole number fails
+the render.
+*/}}
+{{- define "digby.meetingsEnv" -}}
+{{- $m := .Values.meetings | default dict -}}
+{{- if $m.disabled }}
+- name: MEETINGS_DISABLED
+  value: "1"
+{{- end }}
+{{- if $m.audioFallbackEnabled }}
+- name: MEETINGS_AUDIO_FALLBACK_ENABLED
+  value: "1"
+{{- end }}
+{{- $days := $m.transcriptRetentionDays -}}
+{{- if and (not (kindIs "invalid" $days)) (ne (toString $days) "") }}
+{{- if not (regexMatch "^[0-9]+$" (toString $days)) }}
+{{- fail "meetings.transcriptRetentionDays must be a whole number of days (0 = keep transcripts; empty = the default, 90)" }}
+{{- end }}
+- name: MEETINGS_TRANSCRIPT_RETENTION_DAYS
+  value: {{ toString $days | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
+digby.telephonyEnv — phone calls and texts (SUP-7, docs/TELEPHONY.md), backend
+AND worker like compose (the worker runs the voicemail retries and the
+transcript retention). Render-only-when-set, like the blocks above: identifiers
+(the provider, the Twilio account SID, the Telnyx public key, connection and
+messaging profile ids, the public URL) may be values here; the Twilio auth token
+and the Telnyx API key are credentials, so they come from a Secret key
+(authTokenRef / apiKeyRef) or from the env Secret, never a plain value.
+transcriptRetentionDays: empty = the backend default (90); 0 keeps them; anything
+but a whole number fails the render.
+*/}}
+{{- define "digby.telephonyEnv" -}}
+{{- $t := .Values.telephony | default dict -}}
+{{- $tw := $t.twilio | default dict -}}
+{{- $tx := $t.telnyx | default dict -}}
+{{- with $t.provider }}
+{{- if not (has . (list "twilio" "telnyx")) }}
+{{- fail "telephony.provider must be twilio or telnyx (empty = off)" }}
+{{- end }}
+- name: TELEPHONY_PROVIDER
+  value: {{ . | quote }}
+{{- end }}
+{{- with $t.publicUrl }}
+- name: TELEPHONY_PUBLIC_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- $days := $t.transcriptRetentionDays -}}
+{{- if and (not (kindIs "invalid" $days)) (ne (toString $days) "") }}
+{{- if not (regexMatch "^[0-9]+$" (toString $days)) }}
+{{- fail "telephony.transcriptRetentionDays must be a whole number of days (0 = keep transcripts; empty = the default, 90)" }}
+{{- end }}
+- name: TELEPHONY_TRANSCRIPT_RETENTION_DAYS
+  value: {{ toString $days | quote }}
+{{- end }}
+{{- with $tw.accountSid }}
+- name: TWILIO_ACCOUNT_SID
+  value: {{ . | quote }}
+{{- end }}
+{{- with $tw.authTokenRef }}
+{{- if .name }}
+- name: TWILIO_AUTH_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name }}
+      key: {{ .key | default "twilio-auth-token" }}
+{{- end }}
+{{- end }}
+{{- with $tx.apiKeyRef }}
+{{- if .name }}
+- name: TELNYX_API_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name }}
+      key: {{ .key | default "telnyx-api-key" }}
+{{- end }}
+{{- end }}
+{{- with $tx.publicKey }}
+- name: TELNYX_PUBLIC_KEY
+  value: {{ . | quote }}
+{{- end }}
+{{- with $tx.connectionId }}
+- name: TELNYX_CONNECTION_ID
+  value: {{ . | quote }}
+{{- end }}
+{{- with $tx.messagingProfileId }}
+- name: TELNYX_MESSAGING_PROFILE_ID
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
+digby.airgapEnv — air-gap mode (AGT-7, docs/CONNECTORS.md), backend AND worker
+like compose (the worker runs the cloud work sync, which air-gap mode turns
+off). DIGBY_AIRGAP=1 tells Digby this instance has no route to the internet:
+connector templates that call a vendor's cloud or download a package when they
+start are hidden and refused, and work sync and phone features are off.
+Render-only-when-set: with airgap.enabled off nothing is rendered, so a
+DIGBY_AIRGAP=1 kept in the env Secret still applies (an explicit EMPTY entry
+would override it, the observability rule).
+*/}}
+{{- define "digby.airgapEnv" -}}
+{{- if (.Values.airgap | default dict).enabled }}
+- name: DIGBY_AIRGAP
+  value: "1"
+{{- end }}
+{{- end }}
+
+{{/*
+digby.skillRegistrySigningKeySecret — the Secret holding the skill registry's
+signing key (skillRegistry.signingKeyRef.name), or "" when none is set. Shared
+by digby.skillRegistryEnv and the volume the backend template mounts, so the
+env entry and the mount are always rendered together.
+*/}}
+{{- define "digby.skillRegistrySigningKeySecret" -}}
+{{- $s := .Values.skillRegistry | default dict -}}
+{{- (($s.signingKeyRef | default dict).name | default "") -}}
+{{- end }}
+
+{{/*
+digby.skillRegistryEnv — the signed skill registry (ENG-20, docs/SELF_HOST.md
+"Skill registry"), backend AND worker like compose (the worker verifies a
+registry skill when an agent loads it). Render-only-when-set, like the blocks
+above.
+
+The SIGNING key is an ed25519 private key, so it comes from a Secret key
+(signingKeyRef), never a plain value: a value would sit in the Helm release
+record, readable with `helm get values`. It is MOUNTED as a file at
+/etc/digby/skill-registry/signing-key.pem and DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE
+points at it (the form SELF_HOST.md prefers; registry-keys.ts re-reads the file,
+so an updated Secret reaches the pods without a restart). The inline
+DIGBY_SKILL_REGISTRY_SIGNING_KEY is never rendered, and a `signingKey` value
+fails the render instead of being silently ignored.
+
+The TRUSTED keys are other publishers' PUBLIC keys, so they may be a value
+here, like the Telnyx public key: a string of comma- or newline-separated
+`label=key` entries or PEM blocks, or a list of them (joined with newlines).
+*/}}
+{{- define "digby.skillRegistryEnv" -}}
+{{- $s := .Values.skillRegistry | default dict -}}
+{{- if $s.signingKey }}
+{{- fail "skillRegistry.signingKey is not supported: the signing key is a private key, so it comes from a Secret key (skillRegistry.signingKeyRef), never a plain value" }}
+{{- end }}
+{{- if include "digby.skillRegistrySigningKeySecret" . }}
+- name: DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE
+  value: /etc/digby/skill-registry/signing-key.pem
+{{- end }}
+{{- $tk := $s.trustedKeys -}}
+{{- if kindIs "slice" $tk }}
+{{- $tk = join "\n" $tk }}
+{{- else if not (or (kindIs "invalid" $tk) (kindIs "string" $tk)) }}
+{{- fail "skillRegistry.trustedKeys must be a string or a list of strings (label=key entries or PEM public keys)" }}
+{{- end }}
+{{- with $tk }}
+- name: DIGBY_SKILL_REGISTRY_TRUSTED_KEYS
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
 digby.observabilityEnv — SEC-6 exporter wiring (docs/OBSERVABILITY.md). Every
 entry renders only when its value is set: an explicit `env:` entry beats
 `envFrom:`, so rendering an EMPTY value would silently switch off an exporter

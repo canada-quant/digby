@@ -4,10 +4,13 @@ The bench harness runs **Digby's real coding agent** on public benchmark tasks a
 **private** baseline: the pass rate, and the **false-success rate**, meaning how often the agent
 reported a task as done when the benchmark's own verifier says it failed.
 
-**Status:** the adapters, runner and report have been checked against offline fixtures only.
-**No baseline has been recorded yet.** Recording one needs live model endpoints and is a single
-command on your instance (see [Record the baseline](#record-the-glm-53--kimi-k3-baseline)). Results stay
-on your instance; nothing in the harness publishes them.
+**Status:** the runner and report have been checked against offline fixtures. The adapters also
+load the real downloads: on 2026-11-20, `bench validate` found Terminal-Bench 2.0 (commit `2fd12b8`)
+**89 of 89 tasks runnable** and SWE-bench Verified **500 of 500 instances runnable**.
+**No baseline has been recorded yet.** Recording one needs live model endpoints. Start with
+[the pilot](#run-the-pilot-one-command), then
+[record the baseline](#record-the-glm-53--kimi-k3-baseline). Results stay on your instance;
+nothing in the harness publishes them.
 
 Code: `backend/src/modules/crossmodel/evals/bench/`. Tests: `npx jest src/modules/crossmodel/evals/bench`.
 
@@ -90,6 +93,40 @@ python -c "from datasets import load_dataset; load_dataset('princeton-nlp/SWE-be
 Instance images (`swebench/sweb.eval.x86_64.<id>`) are pulled on demand. They are large: the
 SWE-bench harness README asks for at least 120 GB of free disk, 16 GB of RAM and 8 cores. Use
 `--limit` for a first pass.
+
+## Run the pilot (one command)
+
+`scripts/bench/pilot.sh` runs the steps on this page end to end, from your self-host directory
+(the one with the compose file and `.env`), on the host:
+
+```bash
+scripts/bench/pilot.sh --dry-run    # print every step, change nothing
+scripts/bench/pilot.sh              # Terminal-Bench 2.0: 5 tasks per model, $10 cap
+scripts/bench/pilot.sh --suite both --swe-harness --limit 5 --max-usd 20
+```
+
+What it does:
+
+1. **Preflight:** checks Docker Compose, the compose file (`docker-compose.selfhost.published.yml`,
+   else `docker-compose.selfhost.yml`; or `--compose-file`), and free disk.
+2. **Picks models:** by default, the ones whose key is set in `.env`: `ZAI_API_KEY` → `glm-5.3`
+   and `MOONSHOT_API_KEY` → `kimi-k3`. It never prints a key. `--model` overrides, for example
+   `--model gw:kimi-k3`.
+3. **Downloads** whatever is missing under `./bench`:
+   - Terminal-Bench 2.0 by `git clone` (`--tb2-ref <sha>` pins a commit);
+   - SWE-bench Verified as JSONL, via `datasets` in a private venv (`bench/.venv`).
+4. **Starts the stack:** `postgres`, `redis` and `docker-socket-proxy`, then runs `migrate`.
+5. **Validates** each download offline inside the worker image.
+6. **Runs** `npm run bench` inside the worker. Every run carries `--limit` (default 5) and
+   `--max-usd` (default 10, per suite run, all models together). The pilot refuses to run
+   without a cap.
+7. **Scores SWE-bench** (`--swe-harness` only): runs the official harness on the host and ingests
+   the verdicts. Without it, you get predictions only.
+8. **Prints** where `report.md` and `summary.json` are: `bench/out/tb2-pilot/` and
+   `bench/out/swe-pilot/`.
+
+Re-running the same command resumes it. Read `summary.json` for the cost and wall time per task,
+then scale `--limit` and `--max-usd` up, or move on to the full baseline below.
 
 ## Record the GLM-5.3 / Kimi K3 baseline
 

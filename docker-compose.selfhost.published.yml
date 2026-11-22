@@ -457,9 +457,21 @@ services:
       # hosts / plain http by default (SSRF fence). A LAN-only instance may allow them.
       - USER_MCP_ALLOW_PRIVATE_HOSTS=${USER_MCP_ALLOW_PRIVATE_HOSTS:-}
       - USER_MCP_ALLOW_HTTP=${USER_MCP_ALLOW_HTTP:-}
+      # Air-gap mode (AGT-7, docs/CONNECTORS.md): DIGBY_AIRGAP=1 tells Digby this box has
+      # no internet — connector templates that call a vendor cloud or download a package
+      # at runtime (npx) are hidden and refused; the automation bridge keeps working.
+      - DIGBY_AIRGAP=${DIGBY_AIRGAP:-}
       # Instance plugins (docs/PLUGINS.md): unset = off. Set /app/plugins to read
       # ./plugins (mounted read-only below); each plugin is enabled in Admin → Settings → Plugins.
       - DIGBY_PLUGINS_DIR=${DIGBY_PLUGINS_DIR:-}
+      # Skill registry (docs/SELF_HOST.md "Skill registry"): all optional. The ed25519
+      # SIGNING key (inline PEM, or a path to a mounted secret) enables publishing; the
+      # TRUSTED public keys (inline, or a file) let you import signed bundles from
+      # another Digby. No key = publishing off; no trusted key = imports refused.
+      - DIGBY_SKILL_REGISTRY_SIGNING_KEY=${DIGBY_SKILL_REGISTRY_SIGNING_KEY:-}
+      - DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE=${DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE:-}
+      - DIGBY_SKILL_REGISTRY_TRUSTED_KEYS=${DIGBY_SKILL_REGISTRY_TRUSTED_KEYS:-}
+      - DIGBY_SKILL_REGISTRY_TRUSTED_KEYS_FILE=${DIGBY_SKILL_REGISTRY_TRUSTED_KEYS_FILE:-}
       # First admin: the account registered (or next signed in) with this email
       # becomes ADMIN on THIS instance — no psql needed (Account → Admin → Setup).
       # Promotion is FAIL-CLOSED by default: with the email unset, nobody is
@@ -496,6 +508,17 @@ services:
       - TEAMS_BOT_APP_ID=${TEAMS_BOT_APP_ID:-}
       - TEAMS_BOT_APP_SECRET=${TEAMS_BOT_APP_SECRET:-}
       - TEAMS_BOT_TENANT_ID=${TEAMS_BOT_TENANT_ID:-}
+      # Phone calls and texts (SUP-7, docs/TELEPHONY.md) — off until TELEPHONY_PROVIDER (twilio | telnyx) and its credentials are set.
+      # A credential can also come from a mounted secret file: TWILIO_AUTH_TOKEN_FILE / TELNYX_API_KEY_FILE.
+      - TELEPHONY_PROVIDER=${TELEPHONY_PROVIDER:-}
+      - TELEPHONY_PUBLIC_URL=${TELEPHONY_PUBLIC_URL:-}
+      - TELEPHONY_TRANSCRIPT_RETENTION_DAYS=${TELEPHONY_TRANSCRIPT_RETENTION_DAYS:-}
+      - TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID:-}
+      - TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN:-}
+      - TELNYX_API_KEY=${TELNYX_API_KEY:-}
+      - TELNYX_PUBLIC_KEY=${TELNYX_PUBLIC_KEY:-}
+      - TELNYX_CONNECTION_ID=${TELNYX_CONNECTION_ID:-}
+      - TELNYX_MESSAGING_PROFILE_ID=${TELNYX_MESSAGING_PROFILE_ID:-}
       # Email as Digby (ticket 54f237bf) — send_email_as_digby SMTP (all optional; unset = not configured)
       - DIGBY_SMTP_HOST=${DIGBY_SMTP_HOST:-smtp.gmail.com}
       - DIGBY_SMTP_PORT=${DIGBY_SMTP_PORT:-587}
@@ -816,9 +839,21 @@ services:
       # hosts / plain http by default (SSRF fence). A LAN-only instance may allow them.
       - USER_MCP_ALLOW_PRIVATE_HOSTS=${USER_MCP_ALLOW_PRIVATE_HOSTS:-}
       - USER_MCP_ALLOW_HTTP=${USER_MCP_ALLOW_HTTP:-}
+      # Air-gap mode (AGT-7, docs/CONNECTORS.md): DIGBY_AIRGAP=1 tells Digby this box has
+      # no internet — connector templates that call a vendor cloud or download a package
+      # at runtime (npx) are hidden and refused; the automation bridge keeps working.
+      - DIGBY_AIRGAP=${DIGBY_AIRGAP:-}
       # Instance plugins (docs/PLUGINS.md): unset = off. Set /app/plugins to read
       # ./plugins (mounted read-only below); each plugin is enabled in Admin → Settings → Plugins.
       - DIGBY_PLUGINS_DIR=${DIGBY_PLUGINS_DIR:-}
+      # Skill registry (docs/SELF_HOST.md "Skill registry"): all optional. The ed25519
+      # SIGNING key (inline PEM, or a path to a mounted secret) enables publishing; the
+      # TRUSTED public keys (inline, or a file) let you import signed bundles from
+      # another Digby. No key = publishing off; no trusted key = imports refused.
+      - DIGBY_SKILL_REGISTRY_SIGNING_KEY=${DIGBY_SKILL_REGISTRY_SIGNING_KEY:-}
+      - DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE=${DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE:-}
+      - DIGBY_SKILL_REGISTRY_TRUSTED_KEYS=${DIGBY_SKILL_REGISTRY_TRUSTED_KEYS:-}
+      - DIGBY_SKILL_REGISTRY_TRUSTED_KEYS_FILE=${DIGBY_SKILL_REGISTRY_TRUSTED_KEYS_FILE:-}
       # First admin: the account registered (or next signed in) with this email
       # becomes ADMIN on THIS instance — no psql needed (Account → Admin → Setup).
       # Promotion is FAIL-CLOSED by default: with the email unset, nobody is
@@ -855,6 +890,17 @@ services:
       - TEAMS_BOT_APP_ID=${TEAMS_BOT_APP_ID:-}
       - TEAMS_BOT_APP_SECRET=${TEAMS_BOT_APP_SECRET:-}
       - TEAMS_BOT_TENANT_ID=${TEAMS_BOT_TENANT_ID:-}
+      # Phone calls and texts (SUP-7, docs/TELEPHONY.md) — off until TELEPHONY_PROVIDER (twilio | telnyx) and its credentials are set.
+      # A credential can also come from a mounted secret file: TWILIO_AUTH_TOKEN_FILE / TELNYX_API_KEY_FILE.
+      - TELEPHONY_PROVIDER=${TELEPHONY_PROVIDER:-}
+      - TELEPHONY_PUBLIC_URL=${TELEPHONY_PUBLIC_URL:-}
+      - TELEPHONY_TRANSCRIPT_RETENTION_DAYS=${TELEPHONY_TRANSCRIPT_RETENTION_DAYS:-}
+      - TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID:-}
+      - TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN:-}
+      - TELNYX_API_KEY=${TELNYX_API_KEY:-}
+      - TELNYX_PUBLIC_KEY=${TELNYX_PUBLIC_KEY:-}
+      - TELNYX_CONNECTION_ID=${TELNYX_CONNECTION_ID:-}
+      - TELNYX_MESSAGING_PROFILE_ID=${TELNYX_MESSAGING_PROFILE_ID:-}
       # Email as Digby (ticket 54f237bf) — send_email_as_digby SMTP (all optional; unset = not configured)
       - DIGBY_SMTP_HOST=${DIGBY_SMTP_HOST:-smtp.gmail.com}
       - DIGBY_SMTP_PORT=${DIGBY_SMTP_PORT:-587}

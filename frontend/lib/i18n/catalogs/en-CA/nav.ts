@@ -15,6 +15,8 @@ const nav = {
   searchTitle: 'Search all chats and messages (⌘K)',
   assistants: 'Assistants',
   assistantsTitle: 'Assistants — build, share and browse',
+  notes: 'Notes',
+  notesTitle: 'Notes — write things down; Digby can edit them in place',
   settings: 'Settings',
 
   // Pending queues (decisions / needs input)

@@ -6,5 +6,9 @@ expo-env.d.ts
 *.tsbuildinfo
 
 # Native folders (prebuild output — a dev-client workflow would generate these)
-ios/
-android/
+/ios
+/android
+
+# SUP-8: @bacons/apple-targets regenerates these colour/image sets from
+# targets/*/expo-target.config.js on every prebuild.
+targets/*/Assets.xcassets/

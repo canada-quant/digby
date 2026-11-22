@@ -111,6 +111,28 @@ describe('push.service (M1)', () => {
     expect(fetchSpy).not.toHaveBeenCalled(); // neither transport configured
   });
 
+  it('SUP-8: forwards categoryId / channel / content-available to Expo', async () => {
+    (prisma.pushToken.findMany as jest.Mock).mockResolvedValue([{ token: 'abc', provider: 'expo' }]);
+    const calls: any[] = [];
+    global.fetch = (async (_url: any, init: any) => {
+      calls.push(JSON.parse(init.body));
+      return { ok: true, status: 200, json: async () => ({ data: [{ status: 'ok' }] }) } as any;
+    }) as any;
+    await pushToUserDevices('u1', { title: 'Approval needed', body: 'b', categoryId: 'digby.approval', channelId: 'approvals', contentAvailable: true, data: { kind: 'approval' } });
+    expect(calls[0][0]).toMatchObject({ categoryId: 'digby.approval', channelId: 'approvals', _contentAvailable: true });
+  });
+
+  it('SUP-8: the run-finished wake signal goes through the mobile preferences', async () => {
+    const mobile = jest.requireActual('./mobile-push');
+    const spy = jest.spyOn(mobile, 'notifyMobilePush').mockResolvedValue({ sent: false, reason: 'muted' });
+    const fetchSpy = jest.fn();
+    global.fetch = fetchSpy as any;
+    await pushToUserDevices('u1', { title: 'Digby', body: 'Your task finished — tap to open.', chatId: 'c1', data: { kind: 'run_completed' } });
+    expect(spy).toHaveBeenCalledWith('u1', { kind: 'run_finished', chatId: 'c1', continuation: true });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
   it('never throws when a transport fetch fails (fire-and-forget contract)', async () => {
     (prisma.pushToken.findMany as jest.Mock).mockResolvedValue([{ token: 'abc', provider: 'expo' }]);
     global.fetch = (async () => { throw new Error('network down'); }) as any;

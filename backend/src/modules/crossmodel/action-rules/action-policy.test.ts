@@ -242,3 +242,37 @@ describe('instance policy (admin floors)', () => {
     expect(r).toMatchObject({ decision: 'allow', source: 'builtin' });
   });
 });
+
+describe('saved_logins — Allow is the one rule that reaches an unattended run', () => {
+  const s = (over: Partial<ResolveInput> = {}) => base({ category: 'saved_logins', tool: 'browser.saved_login_reuse', builtin: 'ask', rules: [rule('category', 'saved_logins', 'allow')], ...over });
+
+  it('an Allow rule lowers the card on a person\'s turn AND on a machine-triggered run', () => {
+    for (const machineTriggered of [false, true]) {
+      expect(resolveActionDecision(s({ machineTriggered }))).toMatchObject({ decision: 'allow', source: 'user_rule' });
+    }
+    expect(allowBlockedReason({ category: 'saved_logins', machineTriggered: true })).toBeNull();
+  });
+
+  it('the instance floor, the instance switch and a kid account still win on every run kind', () => {
+    for (const machineTriggered of [false, true]) {
+      expect(resolveActionDecision(s({ machineTriggered, instance: { floors: { saved_logins: 'ask' } } }))).toMatchObject({ decision: 'ask', source: 'instance' });
+      expect(resolveActionDecision(s({ machineTriggered, instance: { floors: { saved_logins: 'handoff' } } }))).toMatchObject({ decision: 'handoff', source: 'instance' });
+      expect(resolveActionDecision(s({ machineTriggered, instance: { allowRules: false } }))).toMatchObject({ decision: 'ask', source: 'builtin' });
+      expect(resolveActionDecision(s({ machineTriggered, isChild: true }))).toMatchObject({ decision: 'ask', source: 'builtin' });
+    }
+  });
+
+  it('a custom (or agent) rule still tightens an Allow back to a card', () => {
+    const c = rule('custom', 'ask before signing in to my bank', 'ask');
+    const r = resolveActionDecision(s({ machineTriggered: true, rules: [rule('category', 'saved_logins', 'allow'), c], customHits: [{ rule: c, why: 'matched' }] }));
+    expect(r).toMatchObject({ decision: 'ask', source: 'custom_rule' });
+  });
+
+  it('every other category keeps the machine-run clamp (the exception is not general)', () => {
+    for (const category of ACTION_CATEGORY_IDS) {
+      if (category === 'saved_logins' || NEVER_AUTO_APPROVABLE_CATEGORIES.has(category)) continue;
+      const r = resolveActionDecision(base({ category, tool: `t_${category}`, builtin: 'ask', rules: [rule('category', category, 'allow')], machineTriggered: true }));
+      expect({ category, decision: r.decision }).toEqual({ category, decision: 'ask' });
+    }
+  });
+});

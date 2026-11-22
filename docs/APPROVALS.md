@@ -31,16 +31,29 @@ Pick Default again to remove your rule.
 | Direct messages (iMessage, Slack DMs, Discord DMs, Teams chats) | Sends when you ask in chat. Scheduled runs never send. |
 | Posting to channels and public feeds (Slack channels, Discord channels, Teams channels, X) | Posts when you ask in chat, after a content check. Scheduled runs never post. |
 | Calendar changes (Google Calendar, Outlook) | Creates or changes the event when you ask, and in scheduled runs. |
-| Documents and files (Google files, Gmail and Outlook drafts, OneDrive uploads) | Writes when you ask, and in scheduled runs. |
+| Documents and files (Google files, Gmail and Outlook drafts, OneDrive uploads, Digby editing your [notes](NOTES.md)) | Writes when you ask, and in scheduled runs. |
 | Tasks (Asana) | Creates or updates the task when you ask, and in scheduled runs. |
 | Messages to your other chats | Asks with a confirm card, except a chat's own sessions and chats you granted autonomy. |
 | Schedules | Runs at once for this chat when you ask; anything else asks. |
 | Coding sessions | Starts at once when you ask in chat; a scheduled run asks. |
+| Signing in with saved logins (the browser reusing a login you saved for a site) | Asks with a card before each sign-in, unless you chose "Always for this site". Scheduled and automatic runs always ask. |
 | Your MCP servers | Follows the session's permission mode: Auto runs them, Ask asks you, Plan blocks them. |
+| Plugin tools (tools from plugins your admin installed that change data) | Follows the session's permission mode. Scheduled and automatic runs are not offered them. Plugin tools that only read are not affected. |
+| Phone calls (calls Digby places from your Digby number, see [Phone calls and texts](TELEPHONY.md)) | Asks with a card before every call. A first call to a number is never automatic. |
+| Text messages (texts Digby sends, and replies to people who text your Digby number) | Asks with a card before every new text. A first text to a number is never automatic. Replies to someone who texted your Digby number are sent unless your rule says Ask. |
 | Sharing publicly | Always asks. |
 | Access and account security | Always asks. |
 | Deleting data | Always asks, even in Auto mode. |
 | Payments and purchases | Follows the session's permission mode. |
+
+Flows from the automation bridge (your own n8n or Node-RED,
+[AUTOMATION_BRIDGE.md](AUTOMATION_BRIDGE.md)) count as **Your MCP servers**,
+unless the flow says `[read-only]` in its description.
+
+When Digby uses your computer or the browser for an app with no connector
+([CONNECTORS.md](CONNECTORS.md)), approval cards cannot see the clicks. So
+before it sends, posts, pays, deletes, shares or changes access that way, it
+asks you in chat first. It names the categories you set to Ask or Hand off.
 
 ## What a rule can never do
 
@@ -52,13 +65,39 @@ never go further than that:
   setting can add it.
 - **Allow covers only your own turns.** A scheduled run, a hook, or a message
   from another chat keeps the default. Ask and Hand off apply to every run,
-  scheduled ones included.
+  scheduled ones included. The one exception is **Signing in with saved
+  logins**: an unattended run never signs in with a saved login unless you set
+  that category to Allow, so Allow there also covers scheduled and automatic
+  runs. "Always for this site" never reaches them.
 - **Your admin's policy wins.** An admin can require at least Ask (or Hand
   off) for a category, or turn Allow off for the whole instance. The
   Approvals tab shows it when they have.
 - **A coding session's Ask and Plan modes still apply.** Allow does not skip
   an approval the session's permission mode asks for.
+- **A first call or text to a number is never automatic.** Even with an Allow
+  rule for Phone calls or Text messages, Digby asks before contacting a number
+  you have never successfully called or texted. Emergency, N11, premium and
+  short numbers are refused outright, and calls and texts only go out in the
+  daytime hours (see [Phone calls and texts](TELEPHONY.md#calling-and-texting-someone-for-you)).
 - **Kid accounts** have no Approvals tab, and rules never apply to them.
+
+## Signing in with saved logins
+
+When Digby's browser meets a sign-in page for a site you saved a login for
+(see [the browser agent](BROWSER_AGENT.md)), this category decides first:
+
+- **Default**: the "Sign in to example.com as j•••@…?" card, unless you chose
+  "Always for this site" for that login on one of your own turns.
+- **Ask**: the card every time, even for a site you chose "Always for this
+  site" for. The card says which rule asked and does not offer "Always".
+- **Hand off**: Digby never types a saved login. It offers you the browser
+  (**Take over** on the live view) so you sign in yourself, and waits.
+- **Allow**: Digby signs in with the saved login without a card, on your turns
+  and in scheduled runs.
+
+The password is never shown to Digby's model in any of these. Allow is offered
+but is not the default. An admin who wants a card every time sets a floor for
+`saved_logins`.
 
 ## Your own rules
 

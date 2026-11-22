@@ -18,6 +18,57 @@ export function isGhostChatRow(row: { ghostMode?: boolean | null } | null | unde
 }
 
 /**
+ * The PER-TURN ghost stamp (ENG-17 follow-up). Every transcript row a run
+ * writes while its chat is in ghost mode carries `metadata.ghost = true`, so
+ * the turns written in a ghost period stay identifiable after the chat is
+ * switched back to normal (the chat row's flag only says what the chat is
+ * NOW). Readers that must never see ghost content — the training-data export
+ * (training/trajectory-loader.ts) and the SEC-6 telemetry content gate — test
+ * the rows with isGhostStampedRow. Stamped on the chat's STORED flag, even
+ * under the ghost kill switch: the person still chose a private chat.
+ */
+export function ghostTurnStamp(ghost: boolean): { ghost?: true } {
+  return ghost ? { ghost: true } : {};
+}
+
+/** Was this row written while its chat was in ghost mode? Pure. */
+export function isGhostStampedRow(metadata: unknown): boolean {
+  return !!metadata && typeof metadata === 'object' && !Array.isArray(metadata) && (metadata as Record<string, unknown>).ghost === true;
+}
+
+/** The transcript window a run's prompt is built from (context.service HISTORY_FETCH_LIMIT; pinned equal by test). */
+export const GHOST_STAMP_WINDOW = 80;
+
+/** The Prisma subset recentGhostTurns reads (structural: this leaf imports no client). */
+export interface GhostStampClient {
+  crossModelMessage: {
+    findMany(args: any): Promise<Array<{ id: string }>>;
+    count(args: any): Promise<number>;
+  };
+}
+
+/**
+ * SEC-6 × the stamp: does this chat's RECENT transcript — the window a run's
+ * prompt is built from — hold a turn written while it was in ghost mode? A chat
+ * switched back to normal would otherwise send that content to a telemetry
+ * exporter inside the next turns' prompts. Two bounded reads: the newest ids
+ * (the chatId+createdAt index), then a count of stamped rows among them.
+ */
+export async function recentGhostTurns(client: GhostStampClient, chatId: string, window: number = GHOST_STAMP_WINDOW): Promise<boolean> {
+  const recent = await client.crossModelMessage.findMany({
+    where: { chatId },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: window,
+    select: { id: true },
+  });
+  if (!recent.length) return false;
+  const stamped = await client.crossModelMessage.count({
+    where: { id: { in: recent.map((r) => r.id) }, metadata: { path: ['ghost'], equals: true } },
+  });
+  return stamped > 0;
+}
+
+/**
  * GHOST = ONE LEAD INFERENCE (owner ruling 2026-11-03, superseding the
  * 2026-10-22 routing rule).
  *

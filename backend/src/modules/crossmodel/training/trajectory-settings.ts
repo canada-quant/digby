@@ -116,7 +116,14 @@ export type ExclusionReason =
   | 'instance_off' | 'kid' | 'deleted' | 'deactivated' | 'opted_out' | 'not_opted_in'
   | 'ghost' | 'author_excluded' | 'benchmark_canary' | 'no_steps' | 'filtered'
   // SUP-4: a meeting chat carries what other people in the meeting said (they never consented).
-  | 'meeting';
+  | 'meeting'
+  // SUP-6: a team agent's run carries other people's content — the owner's
+  // responsibilities and team learnings other members proposed and managers
+  // approved — so every run of a team agent's chats (from its first publish on)
+  // is out, whoever's thread it is.
+  | 'team_agent'
+  // AGT-8: the run searched synced work files (other people's documents under their org's sharing rules).
+  | 'work_files';
 
 export interface UserConsentFacts {
   isChild: boolean;

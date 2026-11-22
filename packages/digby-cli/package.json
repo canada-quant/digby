@@ -2,7 +2,7 @@
   "name": "@digby/cli",
   "version": "0.1.0",
   "description": "Digby Code from your terminal — stream coding sessions, approve inline, and work on your local checkout.",
-  "license": "AGPL-3.0-or-later",
+  "license": "MIT",
   "type": "commonjs",
   "bin": {
     "digby": "dist/cli.js"

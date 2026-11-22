@@ -117,12 +117,16 @@ model User {
   chatFiles            ChatFile[]
   promptTemplates      PromptTemplate[] // CHAT-9 saved prompts (/commands) — Cascade: they go with the account
   userSkills           UserSkill[] // ENG-6 user-scope SKILL.md skills (Account → Skills) — Cascade: they go with the account
+  skillSuggestions     SkillSuggestion[] // ENG-20 skills Digby proposed from its own runs (Account → Skills → Suggested) — Cascade
+  registrySkillInstalls RegistrySkillInstall[] // ENG-20 registry skills the user installed, pinned to a version — Cascade
   assistants           Assistant[] // CHAT-11 assistants the user built — Cascade: they go with the account (chats that used one keep running as plain chats)
   assistantShares      AssistantShare[] @relation("AssistantShareUser") // CHAT-11 assistants shared with this user — Cascade
   actionRules          ActionRule[] // SUP-1 the user's own approval rules (Account → Approvals) — Cascade: they go with the account
   namedAgents          NamedAgent[] // SUP-2 the user's named agents ("Agents") — Cascade: they go with the account
   savedLogins          SavedLogin[] // AGT-4 browser-agent saved logins (encrypted) — Cascade: they go with the account
   chatMemberships      ChatMember[] @relation("ChatMemberUser") // CHAT-14 shared conversations this user was invited to — Cascade
+  notes                Note[] // CHAT-15 the user's notes (the Notes workspace) — Cascade: they go with the account
+  workSyncSources      WorkSyncSource[] // AGT-8 work-file sync sources this user owns (personal) or connected (org, admin) — Cascade: synced items, ACLs and chunks go with the account
   // ── Fleet supervisor ──
   chatAutonomies       ChatAutonomy[]
   eventHooks           EventHook[]
@@ -134,6 +138,7 @@ model User {
   generatedFiles       GeneratedFile[]
   pushTokens           PushToken[]
   webPushSubscriptions WebPushSubscription[] // AGT-1 browser push (Cascade: account deletion drops them)
+  mobilePushPrefs      MobilePushPrefs? // SUP-8 mobile push preferences (Cascade: account deletion drops them)
   contentReports       ContentReport[] // moderation queue entries (SetNull — trail survives account deletion)
   modelEndpoints       ModelEndpoint[]
   connectedInstances   ConnectedInstance[]
@@ -935,6 +940,33 @@ model WebPushSubscription {
   @@map("web_push_subscriptions")
 }
 
+/// SUP-8 — the mobile app's push preferences, one row per user (no row = the
+/// defaults: every category on, no quiet hours, previews off). Server-side, so
+/// the BACKEND filters what it sends (push/mobile-push.ts decideMobilePush) —
+/// a muted category never leaves the instance.
+model MobilePushPrefs {
+  userId         String   @id
+  /// Show the agent's name and a short preview on the lock screen. Default OFF:
+  /// a push then carries a fixed title and counts only.
+  showPreviews   Boolean  @default(false)
+  /// Account-wide switches: { findings, decisions, approvals, handoffs, runs } (booleans; absent = on).
+  categories     Json?
+  /// Per-agent overrides keyed by agent id: { [agentId]: { findings?, decisions?, approvals?, handoffs? } }.
+  /// Bounded and pruned to the caller's own agents on every write (push/mobile-push.ts).
+  agentPrefs     Json?
+  /// Quiet hours, local whole hours 0–23 (start == end or NULL = off), read in timeZone.
+  quietStartHour Int?
+  quietEndHour   Int?
+  /// The device's IANA time zone (reported by the app); NULL = UTC.
+  timeZone       String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("mobile_push_prefs")
+}
+
 /// The instance's Web Push VAPID key pair (AGT-1). ONE row (id 'default'),
 /// generated on first use so a self-host install needs zero configuration.
 /// The private key is stored ENCRYPTED (credentials.service encryptValue —
@@ -1121,6 +1153,7 @@ model CrossModelChat {
   namedAgentHome NamedAgent?       @relation("NamedAgentHomeChat") // SUP-2: the agent whose home conversation this is
   members       ChatMember[]       @relation("ChatMembers") // CHAT-14: people the owner invited into this live conversation — Cascade
   shareSettings ChatShareSettings? // CHAT-14: the owner's per-chat sharing settings — Cascade
+  noteAttachments NoteChatAttachment[] // CHAT-15: notes attached to this chat (the link cascades with the chat; the note never does)
 
   @@index([userId])
   @@index([mode])
@@ -1659,9 +1692,154 @@ model UserSkill {
   updatedAt   DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// ENG-20: the scan of the last save (secrets + abuse heuristics). No column on this table.
+  scan SkillScan?
 
   @@unique([userId, name])
   @@map("user_skills")
+}
+
+/// ENG-20 — one INSTANCE skill in the signed skill registry (one row per name).
+/// Admins publish versions (signed with the registry key, which lives in env or
+/// a mounted secret — never here) or import them from a signed bundle; users
+/// browse and install one into their library, pinned to a version. Bounds and
+/// rules: crossmodel/skills/skill-registry.service.ts.
+model RegistrySkill {
+  id          String   @id @default(uuid())
+  /// The skill name (the SKILL.md name pattern). Unique on the instance.
+  name        String   @unique
+  /// Who published the first version (soft reference: an admin may be deleted).
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  versions RegistrySkillVersion[]
+  installs RegistrySkillInstall[]
+
+  @@map("registry_skills")
+}
+
+/// ENG-20 — one IMMUTABLE, SIGNED version of a registry skill. The ed25519
+/// signature covers a canonical encoding of (name, version, description, body,
+/// author, createdAt) — crossmodel/skills/registry-signing.ts. The app never
+/// updates these columns; a row whose signature no longer verifies against a
+/// trusted key is refused at install and at load ("tampered"). Revocation is a
+/// separate, unsigned state an admin sets.
+model RegistrySkillVersion {
+  id              String    @id @default(uuid())
+  registrySkillId String
+  name            String
+  /// MAJOR.MINOR.PATCH
+  version         String
+  description     String
+  body            String    @db.Text
+  /// The publisher as signed (a display name / instance label).
+  author          String
+  /// The signed creation time (part of the signature — set by the publisher).
+  createdAt       DateTime
+  /// base64 ed25519 signature over the canonical encoding.
+  signature       String
+  /// Fingerprint of the signing public key (registry-signing.ts keyIdFor).
+  keyId           String
+  /// published (signed here) | imported (from a signed bundle)
+  source          String    @default("published")
+  /// For an imported version: the bundle's issuer label (display only).
+  importedFrom    String?
+  publishedById   String?
+  revokedAt       DateTime?
+  revokedReason   String?
+  revokedById     String?
+  insertedAt      DateTime  @default(now())
+
+  skill    RegistrySkill          @relation(fields: [registrySkillId], references: [id], onDelete: Cascade)
+  installs RegistrySkillInstall[]
+  scan     SkillScan?
+
+  @@unique([registrySkillId, version])
+  @@map("registry_skill_versions")
+}
+
+/// ENG-20 — a user's install of a registry skill, PINNED to one version. An
+/// update notice shows when a newer verified version exists; updating moves the
+/// pin. The agent loads the pinned version's body, verified at load.
+model RegistrySkillInstall {
+  id              String   @id @default(uuid())
+  userId          String
+  registrySkillId String
+  versionId       String
+  installedAt     DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user    User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  skill   RegistrySkill        @relation(fields: [registrySkillId], references: [id], onDelete: Cascade)
+  version RegistrySkillVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, registrySkillId])
+  @@index([registrySkillId])
+  @@index([versionId])
+  @@map("registry_skill_installs")
+}
+
+/// ENG-20 — a skill Digby PROPOSED from one of its own runs (the propose_skill
+/// tool). Never live: it waits in Account → Skills → Suggested until the owner
+/// accepts it (it becomes a user skill) or rejects it. sourceChatId and
+/// namedAgentId are soft references (a deleted chat or agent keeps the row).
+model SkillSuggestion {
+  id              String    @id @default(uuid())
+  userId          String
+  name            String
+  description     String
+  body            String    @db.Text
+  /// Why Digby proposed it (shown to the owner).
+  rationale       String    @default("")
+  /// user_request (the owner asked) | reusable (Digby judged a finished multi-step task reusable)
+  trigger         String
+  sourceChatId    String?
+  namedAgentId    String?
+  /// The named agent's name when it proposed (kept if the agent is renamed or archived).
+  agentName       String?
+  /// pending | accepted | rejected
+  status          String    @default("pending")
+  acceptedSkillId String?
+  decidedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scan SkillScan?
+
+  @@index([userId, status, createdAt])
+  @@map("skill_suggestions")
+}
+
+/// ENG-20 — the scan record of one skill text (secrets + abuse heuristics,
+/// crossmodel/skills/skill-scan.ts): one per registry version (kept for the
+/// version's life), and the latest one per user skill / suggestion. Findings
+/// carry rule ids, line refs and MASKED excerpts — never a secret's value.
+model SkillScan {
+  id                String    @id @default(uuid())
+  /// registry_version | user_skill | suggestion
+  subjectType       String
+  registryVersionId String?   @unique
+  userSkillId       String?   @unique
+  suggestionId      String?   @unique
+  /// clean | warn | block
+  verdict           String
+  /// [{ rule, category, severity, line, column, message, excerpt }]
+  findings          Json
+  scannerVersion    String
+  contentSha256     String
+  /// An admin published / imported over warnings (never over a block).
+  overriddenById    String?
+  overrideReason    String?
+  overriddenAt      DateTime?
+  createdAt         DateTime  @default(now())
+
+  registryVersion RegistrySkillVersion? @relation(fields: [registryVersionId], references: [id], onDelete: Cascade)
+  userSkill       UserSkill?            @relation(fields: [userSkillId], references: [id], onDelete: Cascade)
+  suggestion      SkillSuggestion?      @relation(fields: [suggestionId], references: [id], onDelete: Cascade)
+
+  @@map("skill_scans")
 }
 
 /// SUP-1 — the user's own APPROVAL RULES (Account → Approvals).
@@ -1858,7 +2036,11 @@ model NamedAgent {
   /// ownerExternalId, createdAt, updatedAt} (channel-agents/channel-binding.ts).
   /// One live agent per (provider, workspace, channel) in watch mode.
   channelBindings Json?
-  /// SUP-6 (future): the team (organization) that owns the agent. Soft ref. Inert today.
+  /// SUP-6: the team (a NON-personal organization) the owner published the
+  /// agent to. NULL = private to its owner (the SUP-2 behaviour). Soft ref:
+  /// access is re-evaluated at every read against CURRENT memberships
+  /// (named-agents/team/team-access.ts), so a removed member, a role change
+  /// or the owner leaving the org cuts access at once.
   organizationId  String?
   /// Delete = archive: the row, its conversation and memories are kept.
   archivedAt      DateTime?
@@ -1872,9 +2054,95 @@ model NamedAgent {
   /// SUP-4: the meetings it joined and its meeting settings (own tables, linked by agent id).
   meetings        Meeting[]
   meetingSettings NamedAgentMeetingSettings?
+  /// SUP-5: the proactive capability (one row, opt-in) and what it found.
+  proactive NamedAgentProactive?
+  findings  NamedAgentFinding[]
+  /// SUP-6: team publishing settings, the people granted a role, and the
+  /// reviewed team learnings (own tables, linked by agent id).
+  team      NamedAgentTeam?
+  members   NamedAgentMember[]
+  learnings NamedAgentLearning[]
 
   @@index([ownerId, archivedAt])
+  @@index([organizationId, archivedAt])
   @@map("named_agents")
+}
+
+/// SUP-6 — a named agent's TEAM settings: one row per agent that was ever
+/// published. The publish target itself is named_agents.organizationId; this
+/// row holds the org-wide default role, the per-app identity choices
+/// (`appIdentities`: { "<connector group>": "user" | "owner" | "bot" }), who
+/// published it and when (`firstPublishedAt` never moves: the ENG-17 export
+/// excludes every run of the agent's chats from then on), and why it was last
+/// unpublished (`owner_left` feeds the managers' notice).
+model NamedAgentTeam {
+  agentId            String    @id
+  ownerId            String
+  /// none | collaborator — what every member of the org gets without a grant.
+  defaultRole        String    @default("none")
+  appIdentities      Json?
+  publishedAt        DateTime?
+  publishedById      String?
+  firstPublishedAt   DateTime?
+  unpublishedAt      DateTime?
+  /// owner | org_admin | owner_left | archived
+  unpublishReason    String?
+  lastOrganizationId String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  agent NamedAgent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([lastOrganizationId, unpublishedAt])
+  @@map("named_agent_teams")
+}
+
+/// SUP-6 — one person granted a role on a team agent (manager | collaborator).
+/// The owner is never a row (named_agents.ownerId is). A grant only counts
+/// while the person is an ACTIVE member of the agent's organization —
+/// evaluated at read time, never cached. userId / addedById are soft refs.
+model NamedAgentMember {
+  id        String   @id @default(uuid())
+  agentId   String
+  userId    String
+  /// manager | collaborator
+  role      String
+  addedById String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  agent NamedAgent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@unique([agentId, userId])
+  @@index([userId])
+  @@map("named_agent_members")
+}
+
+/// SUP-6 — a reviewed TEAM LEARNING. A member's run that calls remember_fact
+/// in a team agent PROPOSES one (status proposed, never in any prompt); a
+/// manager or the owner approves it (optionally edited), rejects it, or adds
+/// one directly. Only `approved` learnings ride every member's runs, framed as
+/// agent memory (background facts), never as instructions. proposedById /
+/// reviewedById record who proposed and who approved; chatId is the proposing
+/// run's chat (soft refs).
+model NamedAgentLearning {
+  id           String    @id @default(uuid())
+  agentId      String
+  key          String
+  value        String
+  /// proposed | approved | rejected | superseded
+  status       String    @default("proposed")
+  proposedById String?
+  chatId       String?
+  reviewedById String?
+  reviewedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  agent NamedAgent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([agentId, status, createdAt])
+  @@map("named_agent_learnings")
 }
 
 /// SUP-2 — one fact a named agent remembers (its OWN memory scope). Written by
@@ -2019,6 +2287,76 @@ model NamedAgentMeetingSettings {
 
   @@index([ownerId])
   @@map("named_agent_meeting_settings")
+}
+
+/// SUP-5 — an agent's PROACTIVE capability: opt-in passes over the owner's
+/// connected mail, calendar and documents (named-agents/proactive/). One row
+/// per agent; absent = never set up (off). The cadence rides ONE managed
+/// coding_schedules row on the agent's home conversation (`scheduleId`, a soft
+/// reference — the schedule row cascades with its chat).
+model NamedAgentProactive {
+  agentId        String    @id
+  ownerId        String
+  enabled        Boolean   @default(false)
+  /// {sources: {mail, calendar, documents}, cadenceHours, morningPass,
+  /// workStartHour, workEndHour, weekdaysOnly, quietStartHour, quietEndHour}
+  /// (proactive-limits.ts normalizeProactiveSettings). NULL = the defaults.
+  settings       Json?
+  scheduleId     String?
+  /// The pass in progress (a lease: a second pass refuses while it is fresh).
+  passStartedAt  DateTime?
+  lastPassAt     DateTime?
+  /// ok | skipped:<reason> | error:<reason>
+  lastPassStatus String?
+  /// Counts only — never content: {read: {mail, events, docs}, found, new, drafted, escalated}.
+  lastPassStats  Json?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  agent NamedAgent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId])
+  @@index([scheduleId])
+  @@map("named_agent_proactive")
+}
+
+/// SUP-5 — one thing a proactive pass found: a deadline, a meeting to prepare,
+/// an open loop or a decision the owner has to make. `key` is stable across
+/// passes (`<source>:<sourceId>:<kind>`), so the same item is never reported
+/// twice; a dismissed finding stays dismissed. Short summaries and source ids
+/// only — never a mail or document body.
+model NamedAgentFinding {
+  id           String    @id @default(uuid())
+  agentId      String
+  ownerId      String
+  key          String
+  /// deadline | meeting | open_loop | decision
+  kind         String
+  /// open | done | dismissed | snoozed
+  status       String    @default("open")
+  snoozedUntil DateTime?
+  /// gmail | outlook | google_calendar | outlook_calendar | google_drive | onedrive
+  source       String
+  sourceId     String
+  title        String
+  summary      String    @default("")
+  dueAt        DateTime?
+  /// What the agent prepared or did (bounded): {prep?, checklist?, draft?, escalation?}.
+  action       Json?
+  /// When the decision went to the owner's inbox (the daily escalation cap counts these).
+  escalatedAt  DateTime?
+  seenCount    Int       @default(1)
+  lastSeenAt   DateTime  @default(now())
+  resolvedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  agent NamedAgent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@unique([agentId, key])
+  @@index([agentId, status, createdAt])
+  @@index([ownerId, escalatedAt])
+  @@map("named_agent_findings")
 }
 
 /// Per-user preferences — model set selection (Frontier vs Open Source), etc.
@@ -4072,4 +4410,479 @@ model SecurityDenylist {
   @@index([expiresAt])
   @@index([revokedAt])
   @@map("security_denylists")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CHAT-15 — Notes: the user's own markdown notes (the Notes workspace).
+//
+// A NEW model, not a kind of CanvasDocument: a canvas is filed under ONE chat
+// (chatId NOT NULL, ON DELETE CASCADE with the chat), while a note belongs to
+// its OWNER, outlives every chat, and is attached to any number of chats. The
+// assistant edits a note in place with patch hunks (edit_note); every change
+// is a NoteRevision, so any edit — the assistant's above all — can be undone.
+// Digby Kids accounts have no notes (no files-like surface: the Files page and
+// the canvas routes refuse child tokens too). Bounds live in the API
+// (notes/note-limits.ts), not in CHECK constraints.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// One note. `version` is the current revision number (optimistic concurrency:
+/// a save names the version it edited; a stale save gets a 409).
+model Note {
+  id               String    @id @default(uuid())
+  userId           String    // the owner — every read and write is scoped by it
+  title            String
+  body             String    @db.Text // markdown
+  folder           String?   // optional single folder label (free text, trimmed)
+  tags             String[]  @default([])
+  pinned           Boolean   @default(false)
+  archivedAt       DateTime? // NULL = live; archived notes leave the default list and every chat's context
+  version          Int       @default(1)
+  /// Who made it: 'user' (the Notes page) or 'assistant' (create_note in a chat).
+  createdVia       String    @default("user")
+  /// Soft refs (no FK, they survive the chat / agent): the chat whose run made
+  /// it, and the named agent (SUP-2) whose run made it — the machine-run edit scope.
+  createdInChatId  String?
+  createdByAgentId String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user        User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  revisions   NoteRevision[]
+  attachments NoteChatAttachment[]
+
+  @@index([userId, archivedAt, updatedAt])
+  @@index([userId, createdByAgentId])
+  @@map("notes")
+}
+
+/// A note's history: the full title + body AFTER each change (the newest
+/// NOTE_LIMITS.revisionsKept are kept). source: 'create' | 'user' | 'assistant'
+/// | 'restore'. A run of quick saves by the person coalesces into ONE 'user'
+/// revision (autosave); every assistant edit and every restore is its own.
+model NoteRevision {
+  id        String   @id @default(uuid())
+  noteId    String
+  version   Int
+  title     String
+  body      String   @db.Text
+  source    String
+  /// Soft ref: the chat whose run made an assistant edit (NULL for the person's own edits).
+  chatId    String?
+  /// One line: "2 changes, +3 −1", "Restored version 4", "Created".
+  summary   String?
+  createdAt DateTime @default(now())
+
+  note Note @relation(fields: [noteId], references: [id], onDelete: Cascade)
+
+  @@unique([noteId, version])
+  @@map("note_revisions")
+}
+
+/// A note attached to a chat: its body rides that chat's context (bounded and
+/// framed as the user's own note), and machine runs of that chat may edit it.
+/// Cascades with either side — detaching never touches the note itself.
+model NoteChatAttachment {
+  id        String   @id @default(uuid())
+  noteId    String
+  chatId    String
+  userId    String   // who attached it (the chat's owner)
+  createdAt DateTime @default(now())
+
+  note Note           @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  chat CrossModelChat @relation(fields: [chatId], references: [id], onDelete: Cascade)
+
+  @@unique([noteId, chatId])
+  @@index([chatId])
+  @@map("note_chat_attachments")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SUP-7 — TELEPHONY: phone calls and text messages through a provider with
+// Canadian numbers (Twilio or Telnyx). Every table is new; owner / agent ids
+// are soft references (no relation on users or named_agents), so the schema
+// change is additive only. Docs: docs/TELEPHONY.md.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// SUP-7 — a number that already exists in the provider account, registered by
+/// an admin (by E.164) and assigned to a named agent or to a person's own
+/// Digby. One number per agent (assignedAgentId unique); the service keeps one
+/// per person's own line.
+model TelephonyNumber {
+  id               String    @id @default(uuid())
+  e164             String    @unique
+  /// twilio | telnyx (a SIP-trunk adapter would add its own id)
+  provider         String
+  /// The provider's own id for the number (Twilio PN… sid, Telnyx phone number id).
+  providerNumberId String?
+  label            String    @default("")
+  /// agent | user | null (unassigned)
+  assignedKind     String?
+  assignedAgentId  String?   @unique
+  /// The line's owner: the agent's owner, or the person whose own Digby it is.
+  assignedUserId   String?
+  assignedById     String?
+  assignedAt       DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([assignedUserId])
+  @@map("telephony_numbers")
+}
+
+/// SUP-7 — who may call or text a line and what it says. `lineKey` is
+/// `agent:<agentId>` or `user:<userId>`.
+model TelephonyLineSettings {
+  lineKey             String   @id
+  ownerId             String
+  agentId             String?
+  /// E.164 numbers that get a requester turn (the SUP-3 posture).
+  allowedCallers      String[] @default([])
+  allowedTexters      String[] @default([])
+  greeting            String   @default("")
+  voicemailEnabled    Boolean  @default(true)
+  /// ignore | inbox — a text or call from a number nobody listed.
+  unknownSenderPolicy String   @default("ignore")
+  /// Widen a requester turn: the owner's connected apps / general memory.
+  allowConnectors     Boolean  @default(false)
+  allowOwnerMemory    Boolean  @default(false)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([ownerId])
+  @@map("telephony_line_settings")
+}
+
+/// SUP-7 — a person's own phone, verified with a code sent by SMS. A text or
+/// call from it is the owner (caller ID can be spoofed, so it never approves anything).
+model TelephonyVerifiedPhone {
+  userId     String   @id
+  e164       String   @unique
+  verifiedAt DateTime
+
+  @@map("telephony_verified_phones")
+}
+
+/// SUP-7 — a verification in progress (the code is stored hashed, never plain).
+model TelephonyPhoneVerification {
+  userId    String   @id
+  e164      String
+  codeHash  String
+  attempts  Int      @default(0)
+  sends     Int      @default(1)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("telephony_phone_verifications")
+}
+
+/// SUP-7 — a number that texted STOP (carrier compliance). Every send to it is
+/// blocked until it texts START.
+model TelephonyOptOut {
+  e164      String   @id
+  keyword   String
+  /// keyword | admin
+  source    String   @default("keyword")
+  numberId  String?
+  createdAt DateTime @default(now())
+
+  @@map("telephony_opt_outs")
+}
+
+/// SUP-7 — one call, inbound or outbound. Metadata only; the words are in
+/// telephony_transcript_lines (retention sweep). Audio is never stored.
+model TelephonyCall {
+  id                 String    @id @default(uuid())
+  numberId           String?
+  provider           String
+  providerCallId     String?   @unique
+  /// inbound | outbound
+  direction          String
+  ownerId            String
+  agentId            String?
+  orgId              String?
+  chatId             String?
+  remoteE164         String
+  /// owner | allowed | unknown | recipient
+  callerKind         String
+  /// ringing | in_progress | completed | voicemail | declined | failed | no_answer | busy | canceled
+  status             String    @default("ringing")
+  /// agent | voicemail | declined
+  mode               String    @default("agent")
+  endReason          String?
+  turns              Int       @default(0)
+  durationSec        Int       @default(0)
+  costEstimateMicros Int       @default(0)
+  confirmationId     String?
+  /// Outbound: the approved message the call opens with (cleared with the transcript).
+  openingText        String?   @db.Text
+  /// pending | transcribed | failed (voicemail only)
+  voicemailState     String?
+  /// The provider's recording id / URL (never the audio).
+  voicemailRef       String?
+  voicemailAttempts  Int       @default(0)
+  answeredAt         DateTime?
+  endedAt            DateTime?
+  transcriptPurgedAt DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  lines TelephonyTranscriptLine[]
+
+  @@index([ownerId, createdAt])
+  @@index([agentId, createdAt])
+  @@index([orgId, createdAt])
+  @@index([remoteE164])
+  @@index([voicemailState])
+  @@map("telephony_calls")
+}
+
+/// SUP-7 — one line of a call transcript (caller, agent or system).
+/// TELEPHONY_TRANSCRIPT_RETENTION_DAYS (the call row stays).
+model TelephonyTranscriptLine {
+  id        String   @id @default(uuid())
+  callId    String
+  seq       Int
+  /// caller | agent | system
+  speaker   String
+  text      String   @db.Text
+  spokenAt  DateTime
+  createdAt DateTime @default(now())
+
+  call TelephonyCall @relation(fields: [callId], references: [id], onDelete: Cascade)
+
+  @@unique([callId, seq])
+  @@map("telephony_transcript_lines")
+}
+
+/// SUP-7 — one text message, inbound or outbound. `body` is cleared by the
+/// retention sweep (bodyPurgedAt); the row (metadata) stays.
+model TelephonyMessage {
+  id                 String    @id @default(uuid())
+  numberId           String?
+  provider           String
+  /// The provider's message id (dedupe for inbound; the send result for outbound).
+  providerMessageId  String?   @unique
+  /// inbound | outbound
+  direction          String
+  ownerId            String?
+  agentId            String?
+  orgId              String?
+  chatId             String?
+  remoteE164         String
+  /// owner | allowed | unknown | recipient | system
+  senderKind         String?
+  /// received | ignored | noted | queued | replied | sent | blocked | failed | opt_out | opt_in | help | unrouted
+  status             String
+  body               String?   @db.Text
+  segments           Int       @default(1)
+  costEstimateMicros Int       @default(0)
+  keyword            String?
+  confirmationId     String?
+  /// Outbound replies: the inbound message they answer.
+  replyToId          String?
+  error              String?
+  bodyPurgedAt       DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([ownerId, createdAt])
+  @@index([agentId, createdAt])
+  @@index([orgId, createdAt])
+  @@index([remoteE164, direction])
+  @@map("telephony_messages")
+}
+
+/// SUP-7 — the chat a line keeps for one remote number: `owner` (the owner's
+/// own texts on a person's line; an agent line uses the agent's home chat) or
+/// `requester` (an allowed texter / caller — the chat runs phone-safe).
+model TelephonyThread {
+  id         String   @id @default(uuid())
+  lineKey    String
+  remoteE164 String
+  /// owner | requester
+  kind       String
+  ownerId    String
+  agentId    String?
+  chatId     String
+  lastAt     DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@unique([lineKey, remoteE164, kind])
+  @@index([chatId])
+  @@map("telephony_threads")
+}
+
+/// SUP-7 — the instance's telephony limits (one row, id 'instance'): monthly
+/// caps per person and per organisation, the country allowlist beyond NANP and
+/// price overrides for the cost estimates. Absent = the defaults.
+model TelephonySettings {
+  id                   String   @id @default("instance")
+  userMonthlyMinutes   Int      @default(300)
+  userMonthlySms       Int      @default(500)
+  /// null = no organisation cap
+  orgMonthlyMinutes    Int?
+  orgMonthlySms        Int?
+  /// Country calling codes beyond NANP (+1) that outbound may reach, e.g. ["44", "33"].
+  countryAllowlist     String[] @default([])
+  pricePerMinuteMicros Int?
+  pricePerSmsMicros    Int?
+  updatedById          String?
+  updatedAt            DateTime @updatedAt
+
+  @@map("telephony_settings")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// AGT-8 — PERMISSION-AWARE WORK SYNC (docs/WORK_SYNC.md). Microsoft 365
+// (OneDrive / SharePoint libraries via driveItem delta) and Google Workspace
+// (Drive via changes.list) files, synced incrementally and indexed WITH their
+// source permissions. Two kinds of source:
+//   - personal: a user syncs their own drive with their delegated token; only
+//     that user ever retrieves it (retrieval checks kind + ownerUserId).
+//   - org: an instance admin connects a shared drive / SharePoint library;
+//     a member retrieves ONLY the items whose ACL snapshot names one of the
+//     member's OWN resolved source principals (their Microsoft / Google
+//     identity, their groups, their tenant / domain).
+// Synced chunks live in their OWN table, never in project_chunks: no existing
+// knowledge-base retrieval path (which knows nothing about source ACLs) can
+// ever surface a synced file. The ACL filter runs inside the retrieval SQL,
+// before ranking and LIMIT (work-sync/retrieval.ts).
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// One synced source and its resumable cursor.
+model WorkSyncSource {
+  id                  String    @id @default(uuid())
+  /// 'personal' | 'org'
+  kind                String
+  /// 'microsoft' | 'google'
+  provider            String
+  /// personal: the syncing user. org: the admin whose delegated token syncs the source.
+  ownerUserId         String
+  /// org sources: the audience org (soft ref — a missing org fails closed: nobody retrieves). NULL = every member of this instance.
+  organizationId      String?
+  /// google: which connected Google account (GoogleOAuthToken.label) syncs.
+  googleLabel         String?
+  name                String
+  /// What is synced: { driveId?, siteId?, sharedDriveId?, webUrl? } (provider-specific ids only — never content).
+  target              Json      @default("{}")
+  includePaths        String[]  @default([])
+  excludePaths        String[]  @default([])
+  maxFileBytes        Int       @default(26214400)
+  maxItems            Int       @default(2000)
+  /// org sources: 'standard' | 'exclude_links' | 'direct_only' (work-sync/acl.ts).
+  permissionMode      String    @default("standard")
+  /// 'active' | 'paused' | 'needs_consent' | 'error'
+  status              String    @default("active")
+  /// 'crawl' (initial / re-crawl enumeration) | 'delta' (incremental)
+  phase               String    @default("crawl")
+  /// Opaque provider cursor: the Graph nextLink / deltaLink, or the Drive page token(s). Never logged.
+  cursor              String?   @db.Text
+  /// Bumped by every full crawl; items not seen in the finished crawl are swept.
+  generation          Int       @default(0)
+  /// Honour 429 / 503 Retry-After (and failure backoff): no run before this.
+  backoffUntil        DateTime?
+  consecutiveFailures Int       @default(0)
+  /// The source identity's Microsoft tenant id / Google Workspace domain (anyone-with-link scoping).
+  tenantKey           String?
+  lastSyncAt          DateTime?
+  lastSuccessAt       DateTime?
+  lastAclSweepAt      DateTime?
+  /// A fixed-vocabulary code (work-sync/errors.ts) — never a provider message, a file name or content.
+  lastError           String?
+  lastErrorAt         DateTime?
+  itemCount           Int       @default(0)
+  skippedCount        Int       @default(0)
+  chunkCount          Int       @default(0)
+  /// Grants the snapshot could not resolve (e.g. SharePoint site groups) — they grant nothing (fail closed).
+  unresolvedGrants    Int       @default(0)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  owner User           @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+  items WorkSyncItem[]
+
+  @@index([ownerUserId, kind])
+  @@index([kind, status])
+  @@map("work_sync_sources")
+}
+
+/// One synced file (or folder — kept only to resolve include / exclude paths) and its state.
+model WorkSyncItem {
+  id                 String    @id @default(uuid())
+  sourceId           String
+  /// driveItem id / Drive file id.
+  externalId         String
+  parentExternalId   String?
+  isFolder           Boolean   @default(false)
+  name               String
+  mimeType           String
+  webUrl             String?
+  path               String?
+  sizeBytes          Int       @default(0)
+  modifiedAt         DateTime?
+  /// Content fingerprint (quickXorHash / sha1 / md5 / version) — unchanged content is never re-downloaded.
+  contentHash        String?
+  /// 'pending' | 'indexed' | 'skipped' | 'error'
+  status             String    @default("pending")
+  skipReason         String?
+  needsContent       Boolean   @default(true)
+  /// TRUE from the moment a delta reports the item until its ACL is re-read: org retrieval HIDES it meanwhile (fail closed).
+  aclStale           Boolean   @default(true)
+  /// The ACL is queued for a re-read (full re-crawl, periodic sweep) — the item keeps serving its last snapshot meanwhile.
+  needsAcl           Boolean   @default(true)
+  aclCheckedAt       DateTime?
+  /// Grants of this item's snapshot that could not be resolved (they grant nothing).
+  aclUnresolved      Int       @default(0)
+  /// Failed content attempts since the content last changed (a poison file stops retrying at 3).
+  attempts           Int       @default(0)
+  chunkCount         Int       @default(0)
+  lastSeenGeneration Int       @default(0)
+  indexedAt          DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  source     WorkSyncSource          @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  principals WorkSyncItemPrincipal[]
+  chunks     WorkSyncChunk[]
+
+  @@unique([sourceId, externalId])
+  @@index([sourceId, status])
+  @@index([sourceId, aclCheckedAt])
+  @@index([sourceId, parentExternalId])
+  @@map("work_sync_items")
+}
+
+/// The item's ACL snapshot: one row per principal that may read it
+/// (work-sync/acl.ts: ms:user:<oid> · ms:email:<e> · ms:group:<id> · ms:tenant:<tid>
+///  · gw:email:<e> · gw:group:<e> · gw:domain:<d>).
+model WorkSyncItemPrincipal {
+  itemId    String
+  principal String
+  role      String?
+
+  item WorkSyncItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@id([itemId, principal])
+  @@index([principal, itemId])
+  @@map("work_sync_item_principals")
+}
+
+/// Chunked + embedded text of a synced file. No HNSW index on purpose: retrieval
+/// ranks ONLY the requester's visible rows (exact KNN after the ACL filter).
+model WorkSyncChunk {
+  id         String                       @id @default(uuid())
+  itemId     String
+  sourceId   String
+  content    String                       @db.Text
+  embedding  Unsupported("vector(1536)")?
+  chunkIndex Int
+  tokenCount Int                          @default(0)
+  metadata   Json?
+
+  item WorkSyncItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([itemId])
+  @@index([sourceId])
+  @@map("work_sync_chunks")
 }

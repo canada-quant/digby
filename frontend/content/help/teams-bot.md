@@ -46,6 +46,24 @@ Self-hosting passes these to the backend and the worker through `docker-compose.
 can be sent from either process). Restart. Until both the app id and the secret are set, the endpoint
 answers `503` and no one can add an agent to a Teams channel.
 
+On Kubernetes, the Helm chart has a `teams.bot` block in `charts/digby/values.yaml` (chart 1.3.0). The
+secret comes from a Secret key, never a plain value:
+
+```yaml
+teams:
+  bot:
+    appId: <the Microsoft App ID>
+    appSecretRef: { name: digby-teams-bot, key: teams-bot-app-secret }
+    tenantId: <single-tenant only>
+```
+
+```bash
+kubectl create secret generic digby-teams-bot --from-literal=teams-bot-app-secret='<the client secret>'
+```
+
+The chart sets them on the backend and the worker, and only the ones you fill in, so they can also stay in
+the backend's env Secret.
+
 With `TEAMS_BOT_TENANT_ID` set, Digby takes its reply token from your tenant
 (`login.microsoftonline.com/<tenant>`) and ignores Teams traffic from any other tenant. Without it, the token
 comes from `login.microsoftonline.com/botframework.com`.

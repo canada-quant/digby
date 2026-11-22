@@ -400,9 +400,11 @@ describe('chat-agent.service.ts wiring (source pins)', () => {
   const svc = readFileSync(join(__dirname, 'chat-agent.service.ts'), 'utf8');
 
   it('council profiles drop the final-turn deadline and carry the stream stall watchdog under no-wall-clock', () => {
-    expect(svc).toContain('runDeadlineMs: unclocked ? undefined :');
-    expect(svc).toContain('...(unclocked ? { streamStallMs: councilStallMs() } : {}),');
-    expect(svc).toContain('maxSteps: kind === \'lead\' ? 24 : kind === \'colleague\' ? 16 : 8,'); // the step caps stay
+    // SEC-10 (2026-11-20): councilProfile moved (a pure move) from chat-agent.service.ts to chat-doctrine.ts.
+    const doctrine = readFileSync(join(__dirname, 'chat-doctrine.ts'), 'utf8');
+    expect(doctrine).toContain('runDeadlineMs: unclocked ? undefined :');
+    expect(doctrine).toContain('...(unclocked ? { streamStallMs: councilStallMs() } : {}),');
+    expect(doctrine).toContain('maxSteps: kind === \'lead\' ? 24 : kind === \'colleague\' ? 16 : 8,'); // the step caps stay
   });
 
   it('no rung rail, no colleague fit, no per-attempt fit, no council deadline under no-wall-clock', () => {

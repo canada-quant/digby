@@ -62,23 +62,21 @@ import {
   FileUp,
   Bot,
   Workflow,
+  NotebookPen,
 } from 'lucide-react';
 import { authApi } from '@/lib/auth';
-import { chatHasUnreadReply } from '@/lib/chat-attention';
 import { isDefinitiveAuthFailure } from '@/lib/api-client';
 import { childrenApi } from '@/lib/api/children';
 import { useRouter } from 'next/navigation';
 import { cn } from '@/lib/utils';
 import { useBranding } from '@/app/branding/BrandingProvider';
-import { useFormat, useT, type ClientTranslator } from '@/lib/i18n/client';
-import type { MessageKey } from '@/lib/i18n/translate';
+import { useFormat, useT } from '@/lib/i18n/client';
 import { BrandSpinner } from '@/components/ui/custom/BrandSpinner';
 import AppRail, { useRailOpen, RAIL_BREAKPOINT_PX } from '@/components/ui/custom/app-rail';
 import { useResizable } from '@/lib/use-resizable';
 import { usePolling, isAbortError } from '@/lib/use-polling';
 // Sidebar live refresh (ticket d6b2eef5): delta merge + watermark helpers.
 import { CHAT_LIST_LIVE_ACTIVE_MS, CHAT_LIST_LIVE_IDLE_MS, CHAT_LIST_LIVE_LIMIT, mergeChatRows, newestUpdatedAt, unknownRunningIds } from '@/lib/chat-list-live';
-import { createRetainedCache, CHAT_LIST_CACHE_MAX, CHAT_LIST_CACHE_TTL_MS } from '@/lib/chat-view-cache';
 import { clearAllDrafts, chatDraftKey, HOME_DRAFT_KEY, setDraftOwner, syncDraftOwnerFromAuth } from '@/lib/draft-store';
 import { forgetBrowserPushLocally } from '@/lib/web-push';
 import { useChatListEvents } from '@/lib/chat-events';
@@ -180,141 +178,22 @@ import {
   sidebarCollisionDetection,
   type SidebarDragItem,
 } from './components/sidebar-dnd';
-
-/** Server-enforced folder nesting cap (backend MAX_FOLDER_DEPTH). */
-const MAX_FOLDER_DEPTH = 5;
-
-/** localStorage key for the sidebar folder tree's expanded/collapsed state. */
-const EXPANDED_FOLDERS_KEY = 'crossmodel.expandedFolders';
-/** How many of a folder's most-recent chats the sidebar shows before a "Show more" toggle. */
-const FOLDER_CHAT_PREVIEW_COUNT = 5;
-/** One nesting level of the folder tree: a 10px step + a 1px guide line + 6px
- *  gap (17px per level, linear). Rows inside carry no margin of their own —
- *  the container IS the indent (owner 2026-10-20 readability fix). */
-const NEST_LEVEL_CLASS = 'ml-2.5 border-l border-line pl-1.5';
-
-/** Attention dots: per-device last-viewed markers (localStorage). */
-const CHAT_VIEWED_KEY = (id: string) => `crossmodel.chatViewedAt.${id}`;
-
-function chatViewedAtMs(id: string): number {
-  try {
-    const raw = typeof window !== 'undefined' ? localStorage.getItem(CHAT_VIEWED_KEY(id)) : null;
-    const t = raw ? Date.parse(raw) : 0;
-    return Number.isFinite(t) ? t : 0;
-  } catch { return 0; }
-}
-
-function writeChatViewed(id: string) {
-  try { localStorage.setItem(CHAT_VIEWED_KEY(id), new Date().toISOString()); } catch { /* private mode */ }
-}
-
-/**
- * Unread = the latest message is the ASSISTANT's reply to a HUMAN turn and
- * newer than this device's last view of the chat. Keyed to lastMessageAt —
- * never updatedAt, which also bumps on renames/folder moves and must not flag
- * unread. Chats never opened on this device start clean (no dot storm on
- * first load). Owner 2026-09-16: machine-to-machine traffic (hook / schedule /
- * agent wakes, watchdog notes, status cards) never lights the dot — see
- * lib/chat-attention.ts.
- */
-function chatHasUnread(chat: CrossModelChat): boolean {
-  return chatHasUnreadReply(chat, chatViewedAtMs(chat.id));
-}
-
-/**
- * Composer message cap (ticket 4b7a32b1) — mirrors the supervisor composer's
- * gate (ticket eb7a3919 / SupervisorChatTab MAX_SUPERVISOR_MESSAGE_CHARS).
- * Oversized sends used to fail opaquely (a truncating fallback silently clipped
- * the message to 1,500 chars, or the register/URL path rejected it); now the
- * composer refuses up front with the length named, and a live character counter
- * appears once the draft nears the cap.
- * 2026-09-12 (ticket df145eb3): 8,000 → 100,000 — HUMAN-typed messages may
- * carry very large pasted context; the backend stream/register + sendChatMessage
- * paths impose no human-path length cap (platformSendMessageSchema has allowed
- * 100,000 all along) and express.json's 75mb body limit is nowhere near. The
- * machine-origin limits (schedule_self prompt 8,000, webhook 20,000) are
- * separate and unchanged.
- */
-const MAX_CHAT_MESSAGE_CHARS = 100_000;
-/** Show the live character counter from this length on. */
-const NEAR_LIMIT_CHAT_CHARS = MAX_CHAT_MESSAGE_CHARS - 10_000;
-
-
-/**
- * Sidebar attention indicator (in place of the spinner):
- * warn pulse = run blocked on YOUR input (approval/ask_user question),
- * ink-3 spinner = running, ok dot = unread reply waiting (Digby Frontier
- * neutral tokens, 2026-10-06 — no violet in chat chrome).
- */
-function ChatAttentionIndicator({ chat, generating, isOpen }: { chat: CrossModelChat; generating: boolean; isOpen: boolean }) {
-  const t = useT('nav');
-  if (chat.awaitingInput) {
-    return (
-      <span
-        title={chat.awaitingKind === 'question' ? t('waitingForAnswer') : t('waitingForApproval')}
-        className="size-2 rounded-full bg-warn animate-pulse flex-shrink-0"
-      />
-    );
-  }
-  if (generating || chat.running) {
-    return <Loader2 className="size-3 animate-spin text-ink-3 flex-shrink-0" />;
-  }
-  if (!isOpen && chatHasUnread(chat)) {
-    return <span title={t('newResponse')} className="size-2 rounded-full bg-ok flex-shrink-0" />;
-  }
-  return null;
-}
-
-/** Tree node: a folder with its child folders attached (chats render separately). */
-type FolderNode = Project & { children: FolderNode[]; treeDepth: number };
-
-/** Aggregated status of a folder subtree (direct chats + all descendant folders'). */
-type FolderStatus = 'awaiting' | 'running' | 'unread';
-
-/**
- * Roll a folder subtree's chat statuses up into ONE indicator with the same
- * priority as ChatAttentionIndicator (awaiting > running > unread). Restores
- * the folder-row indicators lost when subfolders landed: a TOP-LEVEL folder
- * must surface activity happening anywhere inside it, including in nested
- * subfolders — otherwise a running/waiting/finished session is invisible
- * while the folder is collapsed.
- */
-function folderAggregateStatus(
-  node: FolderNode,
-  chats: CrossModelChat[],
-  generatingIds: Set<string>,
-  openChatId: string | null,
-): FolderStatus | null {
-  let awaiting = false;
-  let running = false;
-  let unread = false;
-  const walk = (n: FolderNode) => {
-    for (const c of chats) {
-      if (c.projectId !== n.id) continue;
-      if (c.awaitingInput) awaiting = true;
-      else if (generatingIds.has(c.id) || c.running) running = true;
-      else if (c.id !== openChatId && chatHasUnread(c)) unread = true;
-    }
-    n.children.forEach(walk);
-  };
-  walk(node);
-  return awaiting ? 'awaiting' : running ? 'running' : unread ? 'unread' : null;
-}
-
-/** Folder-row counterpart of ChatAttentionIndicator (shown when the folder is collapsed). */
-function FolderAttentionIndicator({ status }: { status: FolderStatus | null }) {
-  const t = useT('nav');
-  if (status === 'awaiting') {
-    return <span title={t('folderWaiting')} className="size-2 rounded-full bg-warn animate-pulse flex-shrink-0" />;
-  }
-  if (status === 'running') {
-    return <Loader2 className="size-3 animate-spin text-ink-3 flex-shrink-0" />;
-  }
-  if (status === 'unread') {
-    return <span title={t('folderNewResponse')} className="size-2 rounded-full bg-ok flex-shrink-0" />;
-  }
-  return null;
-}
+// SEC-10 (2026-11-20): the page's module-level helpers were split into sibling modules (pure moves):
+// sidebar-tree.tsx (folder tree constants + attention dots), chat-list-retention.ts (the retained rail
+// page and fleet-hidden ids — module state, one instance) and page-helpers.ts (composer cap, starters,
+// recency keys, the Apple-calendar notice).
+import {
+  MAX_FOLDER_DEPTH, EXPANDED_FOLDERS_KEY, FOLDER_CHAT_PREVIEW_COUNT, NEST_LEVEL_CLASS, writeChatViewed,
+  ChatAttentionIndicator, folderAggregateStatus, FolderAttentionIndicator,
+} from './sidebar-tree';
+import type { FolderNode } from './sidebar-tree';
+import {
+  chatListCache, patchRetainedChat, retainApiChatRow, retainedFleetHiddenChatIds, rememberFleetHidden,
+} from './chat-list-retention';
+import {
+  MAX_CHAT_MESSAGE_CHARS, NEAR_LIMIT_CHAT_CHARS, PANEL_AUTOCOLLAPSE_BELOW_PX, GUEST_STARTERS, RECENCY_KEYS,
+  appleCalendarNotice,
+} from './page-helpers';
 
 
 // ─── Depth (roster 2026-10-06 B-3; the Advanced tab removed outright 2026-10-27 — ticket c99b404a) ──
@@ -354,168 +233,6 @@ const ImportProjectDialog = dynamic(() => import('./components/ImportProjectDial
 const ImportChatsDialog = dynamic(() => import('./components/ImportChatsDialog'));
 const AutonomyDialog = dynamic(() => import('./components/AutonomyDialog'));
 const DeepSearchDialog = dynamic(() => import('./components/DeepSearchDialog'));
-
-const PANEL_AUTOCOLLAPSE_BELOW_PX = 1280;
-
-/**
- * Sidebar chat-list retention (ticket b5734922 — owner 2026-11-04: "every
- * navigation away from chats and back causes a long wait... why are chats not
- * cached?"). /account, /files and /management are sibling routes, so a round
- * trip UNMOUNTS this page and every reload is a cold load: the rail paints
- * "Loading chats…" skeletons until `listChats` settles.
- *
- * Module scope survives that unmount (it is the only thing that does), so the
- * last list seeds the rail's first paint and `fetchChatList` re-fetches on top
- * as it always did. `railSeeded` is the ONE new gate: while it is true the
- * retained rows render and the hydration gate is not consulted, which is what
- * turns the return visit from "skeleton → list" into "list → list (fresh)".
- *
- * CORRECTNESS: the seed is replaced wholesale by the fresh list on every
- * load (`setChats(chatsArr)` in fetchChatList), so a chat deleted on another
- * device, a rename, or a framework-spawned session all reconcile on the same
- * round trip. The retained rows can delay the truth by that round trip and can
- * never overwrite it. Memory-only (see lib/chat-view-cache.ts) so a deploy
- * never serves pre-deploy rows into a post-deploy bundle.
- */
-const chatListCache = createRetainedCache<CrossModelChat[]>({
-  ttlMs: CHAT_LIST_CACHE_TTL_MS,
-  max: CHAT_LIST_CACHE_MAX,
-});
-
-/**
- * Keep the retained sidebar page in step with a LOCAL row change — called from
- * every path that patches `chats` in place (delete, archive, restore-Undo,
- * rename, move-to-project) and from every path that APPENDS a row (create,
- * spawn, load-more).
- *
- * WHY a patch and not a drop (review finding 1, 2026-11-04): `archiveChat` does
- * not remove a row, it sets `archivedAt`; a rename sets `title`; a move sets
- * `projectId`. Dropping those rows would be wrong (the chat still exists) and
- * doing nothing would let the PRE-change shape first-paint on the next return
- * visit — the owner's 2026-10-27 "a deleted chat still sits there" class
- * reached through the cache. `patch === null` means "this row is gone".
- *
- * A no-op when the id is not on the retained page: the retained page is only
- * ever a first paint, and a row it never held cannot go stale in it.
- */
-function patchRetainedChat(chatId: string, patch: Partial<CrossModelChat> | null): void {
-  const retained = chatListCache.read('first-page');
-  if (!retained) return;
-  if (patch === null) {
-    const next = retained.value.filter((c) => c.id !== chatId);
-    if (next.length === retained.value.length) return; // not in the retained page
-    // Re-stamp at the ORIGINAL time: a delete must not extend the life of the
-    // rows it leaves behind (review finding, 2026-11-04).
-    if (next.length) chatListCache.write('first-page', next, retained.at);
-    else chatListCache.purge('first-page');
-    return;
-  }
-  const next = retained.value.map((c) => (c.id === chatId ? { ...c, ...patch } : c));
-  chatListCache.write('first-page', next, retained.at);
-}
-
-/** Retain the CURRENT list after a local append (create / spawn / load-more).
- *  Without this the next return visit first-paints a list missing the chat the
- *  user just created — with `railReady` true there is no skeleton, and
- *  `hasMoreChats` starts false so "Load more" is not even offered until the
- *  refetch lands (review finding 1, 2026-11-04). */
-function retainApiChatRow(chat: CrossModelChat | null | undefined): void {
-  if (!chat?.id) return;
-  const retained = chatListCache.read('first-page');
-  if (!retained) return;
-  if (retained.value.some((c) => c.id === chat.id)) return; // already known
-  chatListCache.write('first-page', [chat, ...retained.value].slice(0, 30));
-}
-
-/**
- * The fleet-hidden chat ids, mirrored at module scope.
- *
- * WHY (review finding, 2026-11-04): `fleetHidden` is React state that starts as
- * an empty Set and only fills after `fleetApi.getSupervisor()` resolves
- * (page.tsx, the fleet-hidden effect). `visibleChats` filters with it — so a
- * retained first paint would show an admin the fleet chats in the CHATS rail
- * until that probe lands, and indefinitely if the probe fails. The coding
- * snapshot never had this problem because it is transcript-shaped; the rail is
- * not. Mirroring the set at module scope lets the SEED filter with the last
- * known answer instead of an empty one.
- */
-let retainedFleetHiddenChatIds: ReadonlySet<string> = new Set();
-
-function rememberFleetHidden(chatIds: ReadonlySet<string>): void {
-  retainedFleetHiddenChatIds = chatIds;
-}
-
-/** Starter prompts under the guest home composer (2026-10-16 site review) — a
- *  tap prefills the composer; signed-in users get personalised ones instead. */
-// SEC-8: the starter copy lives in the home catalog.
-const GUEST_STARTERS: readonly MessageKey<'home'>[] = [
-  'guestStarterTrip',
-  'guestStarterTenant',
-  'guestStarterNews',
-  'guestStarterEmail',
-];
-
-/** Sidebar recency section → its dates-catalog label (lib/chat-recency RECENCY_LABELS is the en-CA copy). */
-const RECENCY_KEYS = {
-  today: 'recencyToday',
-  yesterday: 'recencyYesterday',
-  week: 'recencyWeek',
-  month: 'recencyMonth',
-  older: 'recencyOlder',
-} as const satisfies Record<string, MessageKey<'dates'>>;
-
-// ─── Types ────────────────────────────────────────────────────────────────────
-
-// (C3 deletion pass, §5b: the local formatMessageTime moved to
-// @/lib/format-message-time — the legacy transcript now imports the shared
-// copy. MODEL_ROLES / inferModelSet / ModelCard died with the admin-only
-// More-info model-response panel: it required a signed-in admin, and
-// signed-in chats no longer render on this page's legacy transcript.)
-
-// ─── Main Page ────────────────────────────────────────────────────────────────
-
-/**
- * One honest sentence for the macOS Calendar half of the Today card
- * (2026-11-06). The owner's report — "calendar sync isn't working or showing in
- * my digby calendar on new chats or context" — was made worse by a card that
- * showed a Mac read failure as an ordinary free day. So this function exists to
- * be blunt: it names the Mac, says what state it is in, and never turns a
- * never-granted Mac into "Nothing on your calendar today".
- *
- * The consent clause repeats ONLY what the agent observed; it can never claim a
- * dialog appeared, because the agent's request is asynchronous and its outcome
- * is not observable from here.
- */
-function appleCalendarNotice(apple: CalendarAppleHalf, t: ClientTranslator<'home'>, intl?: string): string {
-  const device = apple.device || t('yourMac');
-  const at = apple.consent ? new Date(apple.consent.at) : null;
-  const when = at && !Number.isNaN(at.getTime())
-    ? at.toLocaleString(intl, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-    : '';
-  switch (apple.state) {
-    case 'calendar-never-requested':
-      return apple.consent?.state === 'dialog-open'
-        ? t('appleWaitingForPermission', { device })
-        : apple.consent?.state === 'bridge-failed'
-          ? t('applePromptFailed', { device })
-          : t('appleNotGranted', { device });
-    case 'calendar-denied':
-      return t('appleDenied', { device });
-    case 'no-calendar-account':
-      // 58394975: never assert "signed out" from a zero calendar count — the
-      // agent cannot see EKEventStore.sources, so an iCloud account with
-      // Calendars toggled off and a Mac with no account look identical here.
-      return t('appleNoCalendars', { device });
-    case 'calendar-unreachable':
-      return t('appleUnreachable', { device });
-    case 'unsupported':
-      return t('appleUnsupported', { device });
-    case 'no-agent':
-      return t('appleNoAgent');
-    default:
-      return when ? t('appleLastChecked', { when }) : '';
-  }
-}
 
 export default function CrossModelPage() {
   // Shared branding core (todo d2d32b57): one snapshot resolved on the server
@@ -3006,7 +2723,6 @@ export default function CrossModelPage() {
   }, [handleSendMessage, newsTrigger]);
 
 
-
   // (C3 deletion pass, §5b: the idle-chat liveness watch — runs started
   // elsewhere surfacing into an open LEGACY chat — is gone. Every stored chat
   // opens in the unified view, which owns attach/reconcile for itself.)
@@ -4098,6 +3814,16 @@ export default function CrossModelPage() {
                     label="Agents"
                     onClick={() => router.push('/agents')}
                     title="Agents — named teammates for ongoing work"
+                  />
+                )}
+                {/* CHAT-15 — Notes: markdown notes Digby can edit in place (/notes). Adults only
+                    (Kids has no files-like surface; every notes route refuses child accounts). */}
+                {!isKid && (
+                  <RailActionRow
+                    icon={<NotebookPen className="size-[17px]" strokeWidth={1.75} />}
+                    label={tNav('notes')}
+                    onClick={() => router.push('/notes')}
+                    title={tNav('notesTitle')}
                   />
                 )}
 

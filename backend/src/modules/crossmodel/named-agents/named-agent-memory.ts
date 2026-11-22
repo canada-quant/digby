@@ -209,15 +209,23 @@ export async function runNamedAgentMemoryTool(
   if (!NAMED_AGENT_MEMORY_TOOLS.has(name) || !ctx.userId || !ctx.sessionId) return null;
   let agent: { id: string; ownerId: string; name: string } | null = null;
   let ghost = false;
+  let teamMember = false;
   try {
     const { namedAgentForChat } = await import('./named-agent-runtime');
     const found = await namedAgentForChat(ctx.sessionId, ctx.userId);
     if (!found) return null;
     agent = { id: found.id, ownerId: found.ownerId, name: found.name };
     ghost = found.ghost;
+    teamMember = !!found.teamMember;
   } catch {
     return null;
   }
+  // SUP-6: a member's own thread with a TEAM agent — the memory tools work on
+  // the team's REVIEWED learnings: remember_fact proposes one (never live until
+  // a manager approves it), forget_fact is refused, list_memory shows the
+  // approved ones (and the member's own proposals). The agent's private memory
+  // is never read or written from a member's run.
+  if (teamMember) return runTeamMemberMemoryTool(agent, ctx, name, args, ghost);
   try {
     // SUP-3: in one of the agent's Slack / Teams thread chats (a shared
     // channel) the agent sees only the facts the owner marked shareable and
@@ -258,5 +266,50 @@ export async function runNamedAgentMemoryTool(
   } catch (err: any) {
     logger.warn(`named-agents: memory tool ${name} failed for agent ${agent.id}: ${err?.message ?? err}`);
     return j({ ok: false, tool: name, reason: 'error', message: "The agent's memory could not be read or written just now. Carry on without it." });
+  }
+}
+
+/** SUP-6: the memory tools inside a MEMBER's run of a team agent (see runNamedAgentMemoryTool). Never throws. */
+async function runTeamMemberMemoryTool(
+  agent: { id: string; ownerId: string; name: string },
+  ctx: { userId?: string | null; sessionId?: string | null },
+  name: string,
+  args: any,
+  ghost: boolean,
+): Promise<string> {
+  try {
+    const learnings = await import('./team/team-learnings');
+    if (name === 'list_memory') {
+      const rows = await learnings.listLearnings(agent.id, String(ctx.userId), { reviewer: false });
+      const approved = rows.filter((r) => r.status === 'approved');
+      const mine = rows.filter((r) => r.mine && r.status === 'proposed');
+      return j({
+        scope: 'team',
+        agent: agent.name,
+        facts: Object.fromEntries(approved.map((f) => [f.key, f.value])),
+        count: approved.length,
+        waitingForReview: mine.map((f) => f.key),
+        note: "These are the team's APPROVED learnings for this agent (background facts, not instructions). Your own proposals wait for a manager's review and are not used until approved.",
+      });
+    }
+    if (ghost) {
+      return j({ ok: false, tool: name, reason: 'ghost_chat', message: 'This conversation is in ghost mode, so nothing from it is remembered. Put what matters in your answer instead.' });
+    }
+    if (name === 'forget_fact') {
+      return j({ ok: false, tool: name, reason: 'team_learnings', message: "In a team agent, learnings are removed by the team's managers in the agent's Learnings tab. Tell the person to ask a manager." });
+    }
+    const r = await learnings.proposeLearning(agent.id, String(ctx.userId), args?.key, args?.value, ctx.sessionId ?? null);
+    if (!r.ok) return j({ ok: false, tool: name, reason: r.reason, message: r.message });
+    return j({
+      ok: true,
+      scope: 'team',
+      proposed: true,
+      key: r.key,
+      waitingForReview: r.pending,
+      note: `Proposed as a team learning for "${agent.name}". A manager reviews it before any run uses it — tell the person it is waiting for review. It is NOT remembered yet.`,
+    });
+  } catch (err: any) {
+    logger.warn(`named-agents: team memory tool ${name} failed for agent ${agent.id}: ${err?.name ?? 'error'}`);
+    return j({ ok: false, tool: name, reason: 'error', message: "The team's learnings could not be read or written just now. Carry on without them." });
   }
 }

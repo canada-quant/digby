@@ -22,6 +22,7 @@ import redisClient from '../../../config/redis';
 import { encrypt, decrypt, EncryptionKeyError } from './crypto';
 import { sendGmailEmail } from './google-mcp';
 import { GOOGLE_ALL_SCOPES, missingGoogleWriteScopes } from './google-scopes';
+import { googleSyncScopesFor } from '../work-sync/work-sync-scopes';
 import { invalidateIntegrationStatusCache } from '../langgraph/integration-status-cache';
 import logger from '../../../utils/logger';
 
@@ -127,14 +128,20 @@ export class GoogleOAuthController {
       const state = randomBytes(32).toString('hex');
       await storeOAuthState(state, userId, label);
 
+      // AGT-8 work sync: ?workSync=personal|org asks for its read-only Drive scope (already in the
+      // standard list) and ?workSync=directory ALSO the optional Directory group scope an org source's
+      // admin grants for group-aware permissions — incrementally (include_granted_scopes), only on that click.
+      const ws = req.query.workSync;
+      const extra = ws === 'directory' ? googleSyncScopesFor('org', { directory: true }) : ws === 'personal' || ws === 'org' ? googleSyncScopesFor(ws) : [];
       const params = new URLSearchParams({
         client_id:     clientId,
         redirect_uri:  redirectUri,
         response_type: 'code',
-        scope:         SCOPES,
+        scope:         extra.length ? [...new Set([...GOOGLE_ALL_SCOPES, ...extra])].join(' ') : SCOPES,
         access_type:   'offline',
         prompt:        'consent',  // always show consent to ensure refresh_token is returned
         state,
+        ...(extra.length ? { include_granted_scopes: 'true' } : {}),
       });
 
       const consentUrl = `${GOOGLE_AUTH_URL}?${params}`;
@@ -417,6 +424,8 @@ export class GoogleOAuthController {
 
         await (prisma as any).googleOAuthToken.delete({ where: { id: row.id } });
         await invalidateIntegrationStatusCache(userId);
+        // AGT-8: that account's personal sync source goes with it (its synced copies are purged).
+        await import('../work-sync/work-sync.service').then((m) => m.purgeForDisconnect(userId, 'google', label)).catch(() => {});
         logger.info(`Google OAuth: disconnected userId=${userId}, label=${label}`);
         return res.json({ success: true, message: `Google account "${label}" disconnected` });
       }
@@ -439,6 +448,7 @@ export class GoogleOAuthController {
 
       await (prisma as any).googleOAuthToken.deleteMany({ where: { userId } });
       await invalidateIntegrationStatusCache(userId);
+      await import('../work-sync/work-sync.service').then((m) => m.purgeForDisconnect(userId, 'google')).catch(() => {});
       logger.info(`Google OAuth: disconnected all accounts for userId=${userId}`);
       res.json({ success: true, message: 'All Google accounts disconnected' });
     } catch (error) {

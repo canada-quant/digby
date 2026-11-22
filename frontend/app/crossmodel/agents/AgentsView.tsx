@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { Loader2, Plus, Workflow } from 'lucide-react';
+import { Info, Loader2, Plus, Users, Workflow } from 'lucide-react';
 import { LoadErrorState } from '@/components/ui/load-error-state';
 import {
   namedAgentErrorMessage,
@@ -18,12 +18,15 @@ import {
   type NamedAgent,
   type NamedAgentMeta,
   type NamedAgentSummary,
+  type TeamAgentNotice,
 } from '@/lib/api/named-agents';
 import { chatHref } from '@/lib/named-agents';
+import { useT } from '@/lib/i18n/client';
 import { AgentCard, AgentCardSkeleton } from './AgentCard';
 import { AgentForm } from './AgentForm';
 import { BTN_PRIMARY, EmptyState } from './AgentBits';
 import { HandoffDialog, type HandoffTarget } from './HandoffDialog';
+import { TeamBadge } from './TeamBadge';
 
 const GRID = 'grid gap-3 sm:grid-cols-2 xl:grid-cols-3';
 
@@ -43,6 +46,10 @@ export function AgentsView({ onEditingChange }: AgentsViewProps) {
   const [metaError, setMetaError] = useState(false);
   const [busy, setBusy] = useState<{ id: string; action: 'pause' | 'resume' } | null>(null);
   const [handoff, setHandoff] = useState<HandoffTarget | null>(null);
+  // SUP-6: the team agents I can see (not mine), and managers' notices.
+  const [teamAgents, setTeamAgents] = useState<NamedAgentSummary[]>([]);
+  const [notices, setNotices] = useState<TeamAgentNotice[]>([]);
+  const tTeam = useT('teamAgents');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -51,6 +58,8 @@ export function AgentsView({ onEditingChange }: AgentsViewProps) {
       const r = await namedAgentsApi.list();
       setAgents(r.agents);
       setLimit(r.limit);
+      setTeamAgents(r.teamAgents ?? []);
+      setNotices(r.teamNotices ?? []);
     } catch {
       setError(true);
     } finally {
@@ -81,6 +90,7 @@ export function AgentsView({ onEditingChange }: AgentsViewProps) {
     try {
       const next = action === 'pause' ? await namedAgentsApi.pause(a.id) : await namedAgentsApi.resume(a.id);
       setAgents((l) => (l ? l.map((x) => (x.id === a.id ? { ...x, ...next } : x)) : l));
+      setTeamAgents((l) => l.map((x) => (x.id === a.id ? { ...x, ...next } : x)));
       toast.message(action === 'pause' ? `Paused ${a.name}. A run already in progress will finish.` : `${a.name} is working again.`);
     } catch (err) {
       toast.error(namedAgentErrorMessage(err, action === 'pause' ? 'Could not pause the agent.' : 'Could not resume the agent.'));
@@ -139,9 +149,43 @@ export function AgentsView({ onEditingChange }: AgentsViewProps) {
               onHandoff={(x) => setHandoff({ id: x.id, name: x.name })}
               onPause={(x) => void setStatus(x, 'pause')}
               onResume={(x) => void setStatus(x, 'resume')}
+              badge={a.team?.published ? <TeamBadge team={a.team} /> : undefined}
             />
           ))}
         </ul>
+      )}
+
+      {/* SUP-6: team agents — published by teammates, with my role on each. */}
+      {notices.length > 0 && (
+        <ul className="mt-6 space-y-1.5" aria-label={tTeam('noticesLabel')} data-team-notices>
+          {notices.map((n) => (
+            <li key={n.agentId} className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12px] text-warn-ink">
+              <Info className="mt-px size-3.5 flex-shrink-0" aria-hidden="true" />
+              <span>{tTeam('noticeOwnerLeft', { name: n.agentName })}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {teamAgents.length > 0 && (
+        <section className="mt-6" aria-labelledby="team-agents-title" data-team-agents>
+          <h2 id="team-agents-title" className="mb-1 flex items-center gap-1.5 text-[13px] font-semibold text-ink">
+            <Users className="size-3.5" aria-hidden="true" /> {tTeam('teamAgentsHeading')}
+          </h2>
+          <p className="mb-3 text-[12px] text-ink-3">{tTeam('teamAgentsIntro')}</p>
+          <ul className={GRID} aria-label={tTeam('teamAgentsHeading')}>
+            {teamAgents.map((a) => (
+              <AgentCard
+                key={a.id}
+                agent={a}
+                busy={busy?.id === a.id ? busy.action : null}
+                onHandoff={(x) => setHandoff({ id: x.id, name: x.name })}
+                onPause={(x) => void setStatus(x, 'pause')}
+                onResume={(x) => void setStatus(x, 'resume')}
+                badge={a.team ? <TeamBadge team={a.team} /> : undefined}
+              />
+            ))}
+          </ul>
+        </section>
       )}
 
       <HandoffDialog
@@ -150,6 +194,7 @@ export function AgentsView({ onEditingChange }: AgentsViewProps) {
         onOpenChange={(o) => { if (!o) setHandoff(null); }}
         onHandedOff={(a, r) => {
           setAgents((l) => (l ? l.map((x) => (x.id === a.id ? { ...x, lastHandoffAt: new Date().toISOString(), running: r.delivery === 'started' || x.running } : x)) : l));
+          setTeamAgents((l) => l.map((x) => (x.id === a.id ? { ...x, lastHandoffAt: new Date().toISOString() } : x)));
           toast.success(r.delivery === 'started' ? `${a.name} is on it.` : `Queued for ${a.name} — it starts when the current run finishes.`, {
             action: { label: 'Open conversation', onClick: () => router.push(chatHref(r.chatId)) },
           });

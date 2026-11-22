@@ -63,3 +63,7 @@ npm publish --access public  # after bumping version in package.json and src/ver
 ```
 
 There is no publish workflow yet. The tarball contains `dist/` and this README only.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE). The Digby server this talks to is AGPL-3.0-or-later or commercial; see the repository's [`LICENSE-COMMERCIAL.md`](../../LICENSE-COMMERCIAL.md).

@@ -220,6 +220,12 @@ export interface BrowserAgentInput {
    *  a machine-triggered run becomes camera-only when the owner appears
    *  active on the device (OWNER_PRESENCE_GATE_DISABLED=1 kills it). */
   machineTriggered?: boolean;
+  /** SUP-1 — no real person's turn is behind this run (action-gate isMachineRun,
+   *  or a delegate of an unattended parent). Read by the saved-login reuse only:
+   *  such a run never signs in with a saved login without its card unless the
+   *  owner's Allow rule says so. Absent = a person's turn (the browser_agent
+   *  mode, and every legacy caller). */
+  unattended?: boolean;
   /** cu-diag fix #6 — who is driving (recorded next to the device use-lock so
    *  a contending session's refusal can name the holder). Computer handoff only. */
   holder?: { chatId?: string | null; lane?: string | null };

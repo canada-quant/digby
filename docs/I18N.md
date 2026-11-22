@@ -59,7 +59,7 @@ There is no i18n library. The layer is small and lives in `frontend/lib/i18n/`:
 | --- | --- |
 | `config.ts` | The locale list (`LOCALES`), `DEFAULT_LOCALE`, the cookie name, the language names, and `intlLocale()` (the tag passed to `Intl`). |
 | `negotiate.ts` | `negotiateLocale({ saved, cookie, acceptLanguage })`, a pure function. |
-| `catalogs/en-CA/*.ts` | The source catalog, one module per surface (namespace): `common`, `dates`, `auth`, `account`, `composer`, `chat`, `nav`, `home`. |
+| `catalogs/en-CA/*.ts` | The source catalog, one module per surface (namespace): `common`, `dates`, `auth`, `account`, `composer`, `chat`, `nav`, `home`, `agents`, `teamAgents`. |
 | `catalogs/fr-CA/*.ts` | The French catalog, typed against the source. A missing or extra key is a type error. |
 | `translate.ts` | The translator core: interpolation and plurals. |
 | `client.tsx` | `<LocaleProvider>` plus the `useT`, `useFormat` and `useLocale` hooks (`'use client'`). |
@@ -219,6 +219,23 @@ word.
 - Sign in, sign up, directory (LDAP) sign-in and email verification.
 - Account: the page chrome and every tab name, Profile, Appearance, Language,
   Change password (security) and Browser notifications.
+- Agents: the Proactive tab (its label, settings, findings and their actions),
+  and the managed-schedule note in an agent's Schedules tab.
+- Phone (SUP-7): Account → Phone (verify your number, your own Digby number),
+  an agent's Phone tab (settings, calls and texts) and the Phone section of
+  Admin (`telephony` catalog).
+- Notes: the Notes page (list, editor, history, attach to a chat), the
+  composer's "attach a note" picker, the attached-notes chips and the card for
+  one of Digby's note edits.
+- Integrations: the connector catalogue (search, categories, statuses,
+  "Request a connector", the computer-control setting, the admin's "Most
+  requested" list), the automation-bridge dialog, and the MCP servers section
+  (server cards with their health and test lines, the add and edit dialog with
+  its local-server fields, the quick-start templates) (namespace
+  `connectors`). The rest of the Integrations tab is still English.
+- Skills: the whole Account → Skills tab (My skills with its add, edit and
+  import forms, Suggested, Registry, scan results) and the admin skill
+  registry (namespace `skills`).
 - Shared building blocks: dialog close, password show and hide, the load-error
   state, the back button, and the shared-chat page title.
 - Relative and absolute dates, message times and numbers on those screens.
@@ -237,10 +254,10 @@ catalogs when it is converted. Add a converted file to
   help centre (`/help`) and its documents, the 404 and error pages, the root
   layout's "Skip to content" link, the PWA install prompt and the update
   notification.
-- **Account tabs** other than Profile and Appearance: Memory, Prompts, Skills,
-  Approvals, Saved logins, Coding, Developer, Feedback, Integrations, Kids and
-  Admin.
-- **Other app areas:** Management, Assistants, Agents, Files, project and folder
+- **Account tabs** other than Profile, Appearance and Skills: Memory, Prompts,
+  Approvals, Saved logins, Coding, Developer, Feedback, Integrations (apart
+  from the parts listed above), Kids and Admin (apart from the skill registry).
+- **Other app areas:** Management, Assistants, Agents (all but the Proactive and Phone tabs), Files, project and folder
   settings, Instances, the AI Profile interview (`/profile`), and the body of
   shared chat and project pages.
 - **Inside a chat:** Digby Code session chrome, the side panel (Settings,

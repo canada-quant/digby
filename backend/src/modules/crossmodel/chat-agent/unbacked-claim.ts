@@ -1443,6 +1443,8 @@ const EXTRA_WRITE_TOOLS: ReadonlySet<string> = new Set([
   'browser_task', 'computer_task', 'generate_image', 'generate_video', 'dispatch_colleagues',
   // CHAT-10: run_python saves the files it writes (a chart, a converted xlsx) as generated files.
   'run_python',
+  // CHAT-15: "I saved it as a note" / "I updated your note" are backed by these.
+  'create_note', 'edit_note',
 ]);
 const PLATFORM_MUTATING_SET: ReadonlySet<string> = new Set(PLATFORM_MUTATING_TOOLS);
 /** The verb tail of a user-MCP tool name that means "this is a READ". The server slug and the

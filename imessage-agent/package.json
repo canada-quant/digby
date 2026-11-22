@@ -2,6 +2,7 @@
   "name": "digby-imessage-agent",
   "version": "0.9.25",
   "description": "Digby macOS iMessage bridge agent — reads & sends iMessages locally and relays to Digby over an outbound long-poll link.",
+  "license": "MIT",
   "private": true,
   "bin": {
     "digby-agent": "dist/index.js"

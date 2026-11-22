@@ -110,6 +110,9 @@ describe('capability table — pinned exhaustively', () => {
       // changes what the tenant looks like to people already inside it.
       'branding:read',
       'branding:manage',
+      // SUP-6 team agents: seeing the org's team agents and unpublishing one
+      // only ever removes access, so ADMIN shares it (tracks org:update).
+      'agents:manage',
     ],
     ADMIN: [
       'org:read',
@@ -129,6 +132,8 @@ describe('capability table — pinned exhaustively', () => {
       // already holds the tenant's identity — see `branding:manage`.
       'branding:read',
       'branding:manage',
+      // SUP-6: an admin may unpublish the org's team agents (it gains no role on them).
+      'agents:manage',
     ],
     BILLING: ['org:read', 'billing:read', 'billing:update', 'licence:read'],
     MEMBER: ['org:read'],
@@ -155,6 +160,7 @@ describe('capability table — pinned exhaustively', () => {
         'licence:manage',
         'branding:read',
         'branding:manage',
+        'agents:manage',
       ].sort(),
     );
   });

@@ -296,6 +296,35 @@ observability:
   #     ports: [{ port: 4318, protocol: TCP }]
   collectors: []
 
+# ── Agents in Microsoft Teams channels (SUP-3, docs/TEAMS_BOT.md) ────────────
+# Off until the app id and the app secret are set. Like observability above,
+# each env var is rendered (on backend and worker) only when set here, so the
+# same keys may live in the env Secret instead.
+teams:
+  bot:
+    # TEAMS_BOT_APP_ID — the Azure Bot registration's Microsoft App ID.
+    appId: ""
+    # TEAMS_BOT_APP_SECRET from a Secret key, never a value here: it is the
+    # bot's client secret.
+    appSecretRef:
+      name: ""
+      key: teams-bot-app-secret
+    # TEAMS_BOT_TENANT_ID — a single-tenant bot's tenant id. Empty = multi-tenant.
+    tenantId: ""
+
+# ── Agents in meetings (SUP-4, docs/MEETINGS.md) ────────────────────────────
+# Rendered (on backend and worker) only when set, like the blocks above.
+meetings:
+  # MEETINGS_DISABLED=1 — withdraws the feature: sending an agent to a meeting
+  # answers 503 and calendar auto-join stops.
+  disabled: false
+  # MEETINGS_AUDIO_FALLBACK_ENABLED=1 — lets an agent record the meeting's audio
+  # for speech-to-text when captions can't be turned on. Off by default.
+  audioFallbackEnabled: false
+  # MEETINGS_TRANSCRIPT_RETENTION_DAYS — days transcript lines are kept (the
+  # summary stays). Empty = the default, 90. 0 = keep them.
+  transcriptRetentionDays: ""
+
 # ── LDAP / Active Directory sign-in (docs/LDAP.md) ──────────────────────────
 # Off unless `url` is set. Like observability above, each env var is rendered
 # only when set here, so the same keys may live in the env Secret instead.
@@ -328,6 +357,80 @@ ldap:
   caSecretRef:
     name: ""
     key: ca.crt
+
+# ── Phone calls and texts (SUP-7, docs/TELEPHONY.md) ────────────────────────
+# Off unless `provider` is set. Rendered (on backend and worker) only when set,
+# like the blocks above, so the same keys may live in the env Secret instead.
+# The default-deny egress NetworkPolicy below also blocks the carrier's API
+# (api.twilio.com / api.telnyx.com): allow that egress yourself, and expose the
+# webhook and media paths on a public https address.
+telephony:
+  # TELEPHONY_PROVIDER — twilio | telnyx. Empty = off (the UI says so).
+  provider: ""
+  # TELEPHONY_PUBLIC_URL — the public https origin the provider calls
+  # (webhooks + the wss media stream). Empty = SELFHOST_PUBLIC_URL.
+  publicUrl: ""
+  # TELEPHONY_TRANSCRIPT_RETENTION_DAYS — days call transcripts and text
+  # bodies are kept (the call / text records stay). Empty = 90. 0 = keep.
+  transcriptRetentionDays: ""
+  twilio:
+    # TWILIO_ACCOUNT_SID — the account (AC…), an identifier.
+    accountSid: ""
+    # TWILIO_AUTH_TOKEN from a Secret key, never a value here: it signs and
+    # authenticates everything.
+    authTokenRef:
+      name: ""
+      key: twilio-auth-token
+  telnyx:
+    # TELNYX_API_KEY from a Secret key, never a value here.
+    apiKeyRef:
+      name: ""
+      key: telnyx-api-key
+    # TELNYX_PUBLIC_KEY — the base64 Ed25519 webhook public key (public).
+    publicKey: ""
+    # TELNYX_CONNECTION_ID — the Call Control application (voice).
+    connectionId: ""
+    # TELNYX_MESSAGING_PROFILE_ID — optional, for sends.
+    messagingProfileId: ""
+
+# ── Skill registry (ENG-20, docs/SELF_HOST.md "Skill registry") ──────────────
+# Admins publish signed skills everyone can install and import signed bundles
+# from another Digby, with no network fetch. All optional. Rendered (on backend
+# and worker: the worker verifies a registry skill when an agent loads it) only
+# when set, like the blocks above, so the same keys may live in the env Secret
+# instead.
+skillRegistry:
+  # The ed25519 SIGNING key (PKCS#8 PEM) from a Secret key, never a value here:
+  # it is a private key. Mounted read-only at
+  # /etc/digby/skill-registry/signing-key.pem, with
+  # DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE pointing at it. Empty name =
+  # publishing is off (Admin → Settings → Skill registry says so).
+  #   openssl genpkey -algorithm ed25519 -out skill-registry.pem
+  #   kubectl create secret generic digby-skill-registry \
+  #     --from-file=skill-registry-signing-key=skill-registry.pem
+  signingKeyRef:
+    name: ""
+    key: skill-registry-signing-key
+  # DIGBY_SKILL_REGISTRY_TRUSTED_KEYS — PUBLIC keys of other publishers whose
+  # bundles you accept, so a value is fine: a string of comma- or newline-
+  # separated `label=key` entries (the key as 64 hex characters or base64 of
+  # the raw 32 bytes) or PEM public keys, or a list of them. Empty = imports
+  # are refused (this Digby's own key is always trusted for its own versions).
+  #   trustedKeys:
+  #     - "Partner Digby=<base64 public key>"
+  trustedKeys: ""
+
+# ── Air-gap mode (AGT-7, docs/CONNECTORS.md) ────────────────────────────────
+# DIGBY_AIRGAP=1 on backend and worker: this instance has no route to the
+# internet. Connector templates that call a vendor's cloud, and local MCP
+# servers that download their package when they start (npx, uvx, …), are
+# hidden and refused; work sync and phone features are off. The default-deny
+# egress policy below already keeps the pods off the internet, so turn this on
+# unless you open egress yourself: Digby then hides what cannot work instead of
+# letting it time out. Off renders nothing, so DIGBY_AIRGAP may stay in the env
+# Secret instead.
+airgap:
+  enabled: false
 
 # ── Network policy ──────────────────────────────────────────────────────────
 # The k8s twin of the CI gate's `--internal` docker network, and what makes the

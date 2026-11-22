@@ -608,6 +608,21 @@ Digby is **dual-licensed**:
   changes, or obtain warranty/indemnity/support — see
   [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md).
 
+**The client packages and device agents are MIT** (roadmap SEC-11), so you can
+integrate them into anything without the AGPL's copyleft. Each directory carries
+its own `LICENSE`:
+
+| Directory | What it is |
+|---|---|
+| `packages/api` | `@digby/api`, the typed API client |
+| `packages/digby-cli` | `@digby/cli`, the Digby Code CLI |
+| `apps/mobile` | the iOS and Android app |
+| `macos-app`, `windows-shell` | the desktop apps |
+| `windows-agent`, `imessage-agent` | the device agents |
+
+Everything else, including the server (`backend/`, `frontend/`, the MCP servers
+and the images), stays AGPL-3.0-or-later or commercial, as above.
+
 Self-hosting Digby for yourself or your own organisation normally requires
 nothing beyond keeping the copyright notices intact. The AGPL's §13 network
 obligation attaches to **modifications you distribute or operate for others**.

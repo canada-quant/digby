@@ -68,6 +68,13 @@
 	reverse_proxy @relayTunnel relay:4100
 	reverse_proxy @relayProxy relay:4100
 	reverse_proxy @relayMessages relay:4100
+	# SUP-7 telephony (docs/TELEPHONY.md): the provider webhooks
+	# (/api/{crossmodel,digby}/telephony/webhooks/*) and the live-call media
+	# WebSocket (/api/{crossmodel,digby}/telephony/media/{twilio,telnyx}) ride
+	# the /api/* catch-all below. Caddy's reverse_proxy passes WebSocket
+	# upgrades through as is and sets no idle timeout on them, so a call (up
+	# to 10 minutes) needs no extra matcher here. Calls need a TLS site block
+	# (Twilio and Telnyx only stream to wss://).
 	reverse_proxy /api/* backend:4000
 	reverse_proxy frontend:3000
 }

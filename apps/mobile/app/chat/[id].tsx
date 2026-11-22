@@ -42,23 +42,27 @@ import {
 } from '@digby/api';
 import { REPORT_REASONS } from '@digby/api';
 import type { SseEvent, StreamHandle, ReportReason } from '@digby/api';
+import { translate, useT } from '../../lib/i18n';
+import { useTheme } from '../../lib/theme';
+import { takePendingSend } from '../../lib/pending-send';
 
 /** Support contact (guideline 1.2/1.4 — reviewer-reachable contact surface). */
 const SUPPORT_EMAIL = 'digby@digby.ai';
 
-/** Human labels for the report reasons (REPORT_REASONS order). */
-const REASON_LABELS: Record<ReportReason, string> = {
-  hate_speech: 'Hate speech',
-  harassment: 'Harassment or bullying',
-  sexual_content: 'Sexual content',
-  violence: 'Violence',
-  self_harm: 'Self-harm',
-  dangerous_acts: 'Dangerous acts',
-  misinformation: 'Misinformation',
-  illegal: 'Illegal content',
-  spam: 'Spam or misleading',
-  other: 'Something else',
-};
+/** Human labels for the report reasons (REPORT_REASONS order), in the app language. */
+const REASON_KEYS = {
+  hate_speech: 'reasonHate',
+  harassment: 'reasonHarassment',
+  sexual_content: 'reasonSexual',
+  violence: 'reasonViolence',
+  self_harm: 'reasonSelfHarm',
+  dangerous_acts: 'reasonDangerous',
+  misinformation: 'reasonMisinformation',
+  illegal: 'reasonIllegal',
+  spam: 'reasonSpam',
+  other: 'reasonOther',
+} as const satisfies Record<ReportReason, string>;
+const reasonLabel = (r: ReportReason) => translate('chat', REASON_KEYS[r]);
 
 /** One rendered row: a persisted message, or the in-flight live turn. */
 interface ChatRow {
@@ -82,13 +86,17 @@ interface PendingImage {
 
 export default function ChatDetail() {
   const { crossChats, api } = useAuth();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, draft: draftParam } = useLocalSearchParams<{ id: string; draft?: string }>();
   const navigation = useNavigation();
+  const t = useT('chat');
+  const tc = useT('common');
+  const { colors } = useTheme();
 
   const [rows, setRows] = useState<ChatRow[] | null>(null);
-  const [title, setTitle] = useState<string>('Chat');
+  const [title, setTitle] = useState<string>(t('title'));
   const [error, setError] = useState<string | undefined>();
-  const [draft, setDraft] = useState('');
+  // digby://new-chat?text= pre-fills the composer; the USER sends it.
+  const [draft, setDraft] = useState(typeof draftParam === 'string' ? draftParam.slice(0, 8000) : '');
   const [pending, setPending] = useState<PendingImage[]>([]);
   const [sending, setSending] = useState(false);
   const [liveProgress, setLiveProgress] = useState<string | undefined>();
@@ -128,8 +136,7 @@ export default function ChatDetail() {
           }))
         );
       } catch (err) {
-        if (!cancelled)
-          setError(err instanceof Error ? err.message : 'Could not load chat.');
+        if (!cancelled) setError(t('loadFailed'));
       }
     })();
     return () => {
@@ -213,7 +220,7 @@ export default function ChatDetail() {
       setLiveProgress(undefined);
       chatRunActiveRef.current = false;
       freezeLiveRow();
-      Alert.alert('Stream error', e.data?.message || 'The run failed.');
+      Alert.alert(translate('common', 'errorTitle'), e.data?.message || translate('chat', 'streamError'));
     } else if (ev.type === 'complete') {
       setLiveProgress(undefined);
       chatRunActiveRef.current = false;
@@ -243,8 +250,8 @@ export default function ChatDetail() {
     });
   }, []);
 
-  const send = useCallback(async () => {
-    const message = draft.trim();
+  const send = useCallback(async (override?: string) => {
+    const message = (override ?? draft).trim();
     if ((!message && pending.length === 0) || sending) return;
     setSending(true);
     setError(undefined);
@@ -267,10 +274,7 @@ export default function ChatDetail() {
         uploadIds = uploaded;
       } catch (err) {
         setSending(false);
-        Alert.alert(
-          'Upload failed',
-          err instanceof ApiError ? err.message : 'Could not upload the image.'
-        );
+        Alert.alert(tc('errorTitle'), err instanceof ApiError ? err.message : t('uploadFailed'));
         return;
       }
     }
@@ -287,7 +291,7 @@ export default function ChatDetail() {
     ]);
     setDraft('');
     setPending([]);
-    setLiveProgress('Digby is on it…'); // status voice (2026-10-04) — the server's lines follow (backend chat-agent/status-voice.ts)
+    setLiveProgress(t('thinking')); // status voice (2026-10-04) — the server's lines follow (backend chat-agent/status-voice.ts)
 
     // 3. Send + stream (Bearer on both legs; chat-title→id handled server-side).
     try {
@@ -310,7 +314,7 @@ export default function ChatDetail() {
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'The message could not be sent.';
+            : t('sendFailed');
       setRows((prev) => [...(prev ?? []), { key: `e-${Date.now()}`, role: 'assistant', text: `⚠︎ ${msg}` }]);
     } finally {
       freezeLiveRow();
@@ -318,7 +322,18 @@ export default function ChatDetail() {
       setLiveProgress(undefined);
       streamRef.current = null;
     }
-  }, [draft, pending, sending, id, onEvent, freezeLiveRow, streamClient]);
+  }, [draft, pending, sending, id, onEvent, freezeLiveRow, streamClient, t, tc]);
+
+  // "Ask Digby" (iOS Shortcut, verified in app/intent/[id].tsx): send the
+  // handed-over text once the transcript has loaded — an in-memory hand-over,
+  // never a URL parameter.
+  const autoSent = useRef(false);
+  useEffect(() => {
+    if (autoSent.current || rows === null) return;
+    autoSent.current = true;
+    const text = takePendingSend(String(id));
+    if (text) void send(text);
+  }, [rows, id, send]);
 
   // ── Report content (M2-prep — guidelines 1.2/1.4) ──────────────────────────
   // Long-press any transcript message → Alert with the reason vocabulary →
@@ -327,28 +342,28 @@ export default function ChatDetail() {
   const reportMessage = useCallback(
     (row: ChatRow) => {
       if (!row.messageId) {
-        Alert.alert('Report content', 'This message cannot be reported yet.');
+        Alert.alert(t('reportTitle'), t('reportUnavailable'));
         return;
       }
       Alert.alert(
-        'Report content',
-        'Why are you reporting this message?',
+        t('reportTitle'),
+        t('reportWhy'),
         [
-          { text: 'Cancel', style: 'cancel' },
+          { text: tc('cancel'), style: 'cancel' },
           ...REPORT_REASONS.slice(0, 4).map((reason) => ({
-            text: REASON_LABELS[reason],
+            text: reasonLabel(reason),
             onPress: () => void fileReport(row, reason),
           })),
           {
-            text: 'More…',
+            text: t('reportMore'),
             onPress: () =>
               Alert.alert(
-                'Report content',
-                'Why are you reporting this message?',
+                t('reportTitle'),
+                t('reportWhy'),
                 [
-                  { text: 'Cancel', style: 'cancel' },
+                  { text: tc('cancel'), style: 'cancel' },
                   ...REPORT_REASONS.slice(4).map((r) => ({
-                    text: REASON_LABELS[r],
+                    text: reasonLabel(r),
                     onPress: () => void fileReport(row, r),
                   })),
                 ]
@@ -371,45 +386,42 @@ export default function ChatDetail() {
         reason,
         surface: 'mobile',
       });
-      Alert.alert('Reported', 'Thank you. Our team will review this content.');
+      Alert.alert(t('reportedTitle'), t('reported'));
     } catch (err) {
-      Alert.alert(
-        'Report failed',
-        err instanceof ApiError ? err.message : 'Could not file the report. Please try again.'
-      );
+      Alert.alert(tc('errorTitle'), err instanceof ApiError ? err.message : t('reportFailed'));
     }
   };
 
   const contactSupport = useCallback(() => {
     void Linking.openURL(
-      `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('Digby content concern')}`
+      `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(t('reportTitle'))}`
     ).catch(() => {
-      Alert.alert('Contact support', `Email us at ${SUPPORT_EMAIL}`);
+      Alert.alert(t('contactSupport'), t('emailUs', { email: SUPPORT_EMAIL }));
     });
-  }, []);
+  }, [t]);
 
   /** The report/contact entry point (guideline 1.2/1.4). */
   const openMenu = useCallback(() => {
     Alert.alert(
-      'Chat options',
+      t('options'),
       undefined,
       [
         {
-          text: 'Contact support',
+          text: t('contactSupport'),
           onPress: () => void contactSupport(),
         },
         {
-          text: 'Report latest reply',
+          text: t('reportLatest'),
           onPress: () => {
             const lastAssistant = [...(rows ?? [])].reverse().find((r) => r.role === 'assistant');
             if (lastAssistant) reportMessage(lastAssistant);
           },
         },
-        { text: 'Cancel', style: 'cancel' },
+        { text: tc('cancel'), style: 'cancel' },
       ],
       { cancelable: true }
     );
-  }, [rows, reportMessage, contactSupport]);
+  }, [rows, reportMessage, contactSupport, t, tc]);
 
   // Header menu (guidelines 1.2/1.4): report/contact surface is reachable
   // without a long-press too — a ⋯ entry opens the report+contact sheet.
@@ -417,17 +429,17 @@ export default function ChatDetail() {
   useEffect(() => {
     navigation.setOptions({
       headerRight: () => (
-        <Pressable onPress={openMenu} accessibilityLabel="Chat options" accessibilityRole="button" hitSlop={8}>
-          <Text style={styles.menuDot}>⋯</Text>
+        <Pressable onPress={openMenu} accessibilityLabel={t('options')} accessibilityRole="button" hitSlop={8} style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}>
+          <Text style={[styles.menuDot, { color: colors.onHeader }]}>⋯</Text>
         </Pressable>
       ),
     });
-  }, [navigation, openMenu]);
+  }, [navigation, openMenu, t, colors.onHeader]);
 
   const pickImage = useCallback(async () => {    try {
       const perm = await ExpoImagePicker.requestMediaLibraryPermissionsAsync();
       if (!perm.granted) {
-        Alert.alert('Permission needed', 'Allow photo access to attach images.');
+        Alert.alert(t('attach'), t('photoPermission'));
         return;
       }
       const result = await ExpoImagePicker.launchImageLibraryAsync({
@@ -449,26 +461,26 @@ export default function ChatDetail() {
         },
       ]);
     } catch {
-      Alert.alert('Pick failed', 'Could not pick an image.');
+      Alert.alert(tc('errorTitle'), t('pickFailed'));
     }
-  }, []);
+  }, [t, tc]);
 
   const data = rows ?? [];
 
   return (
     <KeyboardAvoidingView
-      style={styles.container}
+      style={[styles.container, { backgroundColor: colors.bg }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       keyboardVerticalOffset={Platform.OS === 'ios' ? 88 : 0}
     >
       {error && rows === null ? (
         <View style={styles.empty}>
-          <Text style={styles.emptyTitle}>Something went wrong</Text>
-          <Text style={styles.emptyBody}>{error}</Text>
+          <Text style={[styles.emptyTitle, { color: colors.text }]} accessibilityRole="header">{tc('errorTitle')}</Text>
+          <Text style={[styles.emptyBody, { color: colors.textMuted }]}>{error}</Text>
         </View>
       ) : rows === null ? (
         <View style={styles.empty}>
-          <ActivityIndicator size="large" color="#7C3AED" />
+          <ActivityIndicator size="large" color={colors.accent} accessibilityLabel={tc('loading')} />
         </View>
       ) : (
         <FlatList
@@ -482,12 +494,12 @@ export default function ChatDetail() {
             <Pressable
               onLongPress={() => reportMessage(item)}
               delayLongPress={350}
-              accessibilityLabel={`${item.role === 'user' ? 'Your message' : 'Digby reply'} — long-press to report`}
+              accessibilityLabel={item.role === 'user' ? t('yourMessageA11y') : t('replyA11y')}
             >
               <View
                 style={[
                   styles.bubble,
-                  item.role === 'user' ? styles.bubbleUser : styles.bubbleOther,
+                  item.role === 'user' ? [styles.bubbleUser, { backgroundColor: colors.accent }] : [styles.bubbleOther, { backgroundColor: colors.surfaceAlt }],
                 ]}
               >
                 {item.images?.length ? (
@@ -502,10 +514,10 @@ export default function ChatDetail() {
                     markdown={item.text}
                     streamingAnimation
                     streamingConfig={{ tableMode: 'progressive', codeBlockMode: 'progressive' }}
-                    containerStyle={styles.markdownAssistant}
+                    containerStyle={{ ...styles.markdownAssistant, color: colors.text }}
                   />
                 ) : (
-                  <Text style={styles.messageUser}>{item.text}</Text>
+                  <Text style={[styles.messageUser, { color: colors.onAccent }]}>{item.text}</Text>
                 )}
               </View>
             </Pressable>
@@ -513,8 +525,8 @@ export default function ChatDetail() {
           ListFooterComponent={
             liveProgress ? (
               <View style={styles.progressRow}>
-                <ActivityIndicator size="small" color="#7C3AED" />
-                <Text style={styles.progressText}>{liveProgress}</Text>
+                <ActivityIndicator size="small" color={colors.accent} />
+                <Text style={[styles.progressText, { color: colors.accent }]} accessibilityLiveRegion="polite">{liveProgress}</Text>
               </View>
             ) : null
           }
@@ -523,7 +535,7 @@ export default function ChatDetail() {
       )}
 
       {/* Composer */}
-      <View style={styles.composer}>
+      <View style={[styles.composer, { backgroundColor: colors.surface, borderTopColor: colors.border }]}>
         {pending.length > 0 ? (
           <View style={styles.pendingRow}>
             {pending.map((p, i) => (
@@ -531,6 +543,9 @@ export default function ChatDetail() {
                 <Image source={{ uri: p.localUri }} style={styles.thumb} />
                 <Pressable
                   style={styles.pendingRemove}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('removeAttachment')}
+                  hitSlop={12}
                   onPress={() =>
                     setPending((prev) => prev.filter((_, j) => j !== i))
                   }
@@ -542,27 +557,31 @@ export default function ChatDetail() {
           </View>
         ) : null}
         <View style={styles.composerRow}>
-          <Pressable style={styles.attachBtn} onPress={pickImage} disabled={sending}>
-            <Text style={styles.attachBtnText}>＋</Text>
+          <Pressable style={[styles.attachBtn, { backgroundColor: colors.surfaceAlt }]} onPress={pickImage} disabled={sending} accessibilityRole="button" accessibilityLabel={t('attach')}>
+            <Text style={[styles.attachBtnText, { color: colors.text }]}>＋</Text>
           </Pressable>
           <TextInput
-            style={styles.input}
-            placeholder="Message Digby…"
-            placeholderTextColor="#94A3B8"
+            style={[styles.input, { backgroundColor: colors.surfaceAlt, color: colors.text }]}
+            placeholder={t('composerPlaceholder')}
+            accessibilityLabel={t('composerPlaceholder')}
+            placeholderTextColor={colors.textFaint}
             value={draft}
             onChangeText={setDraft}
             multiline
             editable={!sending}
           />
           <Pressable
-            style={[styles.sendBtn, sending && styles.sendBtnDisabled]}
-            onPress={send}
+            style={[styles.sendBtn, { backgroundColor: colors.accent }, sending && styles.sendBtnDisabled]}
+            onPress={() => void send()}
             disabled={sending || (!draft.trim() && pending.length === 0)}
+            accessibilityRole="button"
+            accessibilityLabel={t('sendA11y')}
+            accessibilityState={{ disabled: sending || (!draft.trim() && pending.length === 0), busy: sending }}
           >
             {sending ? (
               <ActivityIndicator size="small" color="#fff" />
             ) : (
-              <Text style={styles.sendBtnText}>↑</Text>
+              <Text style={[styles.sendBtnText, { color: colors.onAccent }]}>↑</Text>
             )}
           </Pressable>
         </View>
@@ -648,6 +667,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sendBtnDisabled: { backgroundColor: '#C4B5FD' },
+  sendBtnDisabled: { opacity: 0.5 },
   sendBtnText: { color: '#fff', fontSize: 18, lineHeight: 22 },
 });

@@ -59,6 +59,10 @@ const CHAT_ORCH_BASE_TOOLS = [
   'generate_image', 'generate_video',
   // CHAT-10: the chat code interpreter.
   'run_python',
+  // CHAT-15: the note tools.
+  'list_notes', 'read_note', 'create_note', 'edit_note',
+  // AGT-8: the synced work-files search.
+  'search_work_files',
 ];
 // + the lead's call_in (roster 2026-10-06 D-2, chat-agent/call-in.ts) — a leaked call_in line ran nothing.
 const COUNCIL_TOOLS = ['dispatch_colleagues', 'send_note', 'spawn_self', 'call_in'];
@@ -69,7 +73,8 @@ export const CHAT_LEAK_TOOL_NAMES: ReadonlySet<string> = new Set(
 
 // Document writes and connector WRITES — each a side effect a replay repeats
 // AND a result that only acknowledges the write (shared by both sets below).
-const DOCUMENT_WRITE_TOOLS = ['create_document', 'update_document', 'fill_pdf_form'] as const;
+// CHAT-15: create_note / edit_note too — a replay would make a second note, or apply an append twice.
+const DOCUMENT_WRITE_TOOLS = ['create_document', 'update_document', 'fill_pdf_form', 'create_note', 'edit_note'] as const;
 const CONNECTOR_WRITE_TOOLS = [
   // connector WRITES (Google 2026-09-23; #26 set 2026-09-24) — a replayed send/post fires twice.
   'gmail_send_email', 'gmail_create_draft', 'calendar_create_event', 'docs_create_document', 'docs_append_text', 'sheets_create_spreadsheet', 'sheets_write_values', 'sheets_append_rows', 'drive_upload_file', 'drive_create_folder', 'slides_create_presentation',

@@ -38,7 +38,9 @@ const readSrc = (rel: string): string => readFileSync(fileURLToPath(new URL(rel,
 const SECTION = readSrc('./ModelEndpointsSection.tsx');
 const ROLES = readSrc('./ModelRolesSection.tsx');
 const CODING_TAB = readSrc('./CodingTab.tsx');
-const SESSION_VIEW = readSrc('../components/CodeSessionView.tsx');
+// SEC-10 (2026-11-20): CodeSessionView.tsx's module-level types, caches and Overview panel moved (pure moves) to
+// sibling modules — the view source is those modules plus CodeSessionView.tsx, in their original order.
+const SESSION_VIEW = ['../components/code-session-types.ts', '../components/code-session-snapshots.ts', '../components/CodeSessionOverviewPanel.tsx', '../components/CodeSessionView.tsx'].map((f) => readSrc(f)).join('\n');
 const API = readSrc('../../../lib/api/model-endpoints.ts');
 const DIALOG = readSrc('../../../components/ui/dialog.tsx');
 

@@ -13,6 +13,12 @@ import { AuthRequest } from '../../../middleware/auth';
 
 const svc = () => import('./user-mcp.service');
 
+/** AGT-7: only an instance admin may add or change a LOCAL (stdio) server. */
+async function viewerOf(req: AuthRequest): Promise<{ admin: boolean }> {
+  const { isAdminViewer } = await import('../view/view-mode'); // lazy: the router mounts import-light
+  return { admin: isAdminViewer(req.user ?? null) };
+}
+
 function userIdOf(req: AuthRequest, res: Response): string | null {
   const id = req.user?.id || req.user?.userId;
   if (!id) { res.status(401).json({ error: 'Unauthorized' }); return null; }
@@ -29,13 +35,16 @@ class UserMcpController {
     } catch (error) { next(error); }
   }
 
-  /** GET /mcp-servers/templates — the quick-start catalog. */
+  /** GET /mcp-servers/templates — the quick-start catalog (AGT-7: air-gap mode drops every template that needs egress) + the automation-bridge providers. */
   async templates(_req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const { userMcpDisabled } = await import('./user-mcp-tools');
       if (userMcpDisabled()) { res.status(404).json({ error: 'MCP servers are switched off on this instance.' }); return; }
-      const { MCP_SERVER_TEMPLATES } = await import('./user-mcp-templates');
-      res.json({ success: true, data: { templates: MCP_SERVER_TEMPLATES } });
+      const { templatesForInstance } = await import('./user-mcp-templates');
+      const { AUTOMATION_PROVIDERS } = await import('./automation-bridge');
+      const { airgapMode } = await import('../connectors/airgap');
+      const airgap = airgapMode();
+      res.json({ success: true, data: { templates: templatesForInstance({ airgap }), bridges: AUTOMATION_PROVIDERS, airgap } });
     } catch (error) { next(error); }
   }
 
@@ -44,7 +53,7 @@ class UserMcpController {
     const userId = userIdOf(req, res); if (!userId) return;
     try {
       const { createServer } = await svc();
-      res.status(201).json({ success: true, data: await createServer(userId, req.body) });
+      res.status(201).json({ success: true, data: await createServer(userId, req.body, await viewerOf(req)) });
     } catch (error) { next(error); }
   }
 
@@ -53,7 +62,7 @@ class UserMcpController {
     const userId = userIdOf(req, res); if (!userId) return;
     try {
       const { testDraft } = await svc();
-      res.json({ success: true, data: { probe: await testDraft(userId, req.body) } });
+      res.json({ success: true, data: { probe: await testDraft(userId, req.body, await viewerOf(req)) } });
     } catch (error) { next(error); }
   }
 
@@ -62,7 +71,7 @@ class UserMcpController {
     const userId = userIdOf(req, res); if (!userId) return;
     try {
       const { updateServer } = await svc();
-      const out = await updateServer(userId, String(req.params.id), req.body);
+      const out = await updateServer(userId, String(req.params.id), req.body, await viewerOf(req));
       if (!out) { res.status(404).json({ error: 'MCP server not found' }); return; }
       res.json({ success: true, data: out });
     } catch (error) { next(error); }

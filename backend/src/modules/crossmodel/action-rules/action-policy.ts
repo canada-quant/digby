@@ -27,7 +27,11 @@
  *                             floor for the category;
  *                           - a real person's turn started the run (machine-
  *                             triggered runs — schedules, hooks, agent wakes —
- *                             keep the built-in rule);
+ *                             keep the built-in rule), unless the category
+ *                             opts in (`allowOnMachineRuns`: only signing in
+ *                             with a saved login, where the owner's explicit
+ *                             Allow is the one way an unattended run may use
+ *                             one);
  *                           - the coding session's permission mode is Auto
  *                             (Ask and Plan are never loosened).
  *   5. custom rules       every custom rule that applies raises the decision
@@ -122,7 +126,7 @@ export function allowBlockedReason(input: {
   if (input.instance?.allowRules === false) return 'your admin has turned off Allow rules on this instance';
   if (input.instance?.floors?.[input.category]) return `your admin requires at least ${DECISION_LABEL[input.instance.floors[input.category]!]} here`;
   if (input.isChild) return 'rules do not apply to child accounts';
-  if (input.machineTriggered) return 'Allow covers only your own turns — scheduled and automatic runs keep the built-in rule';
+  if (input.machineTriggered && !categoryDef(input.category).allowOnMachineRuns) return 'Allow covers only your own turns — scheduled and automatic runs keep the built-in rule';
   if (input.permissionMode && input.permissionMode !== 'auto') return `the session's ${input.permissionMode === 'plan' ? 'Plan' : 'Ask'} mode still applies`;
   return null;
 }

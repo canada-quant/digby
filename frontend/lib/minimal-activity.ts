@@ -9,7 +9,7 @@ import type { MessagePart } from './api/coding';
 
 export type ActivityKind =
   | 'terminal' | 'edit' | 'read' | 'web' | 'browser' | 'computer' | 'github' | 'message' | 'routine'
-  | 'session' | 'memory' | 'image' | 'video' | 'email' | 'calendar' | 'drive' | 'app' | 'python' | 'other';
+  | 'session' | 'memory' | 'image' | 'video' | 'email' | 'calendar' | 'drive' | 'app' | 'python' | 'notes' | 'other';
 
 export interface ActivityRow {
   kind: 'activity';
@@ -60,6 +60,8 @@ const SILENT = new Set(['update_plan', 'todo_write', 'think', 'load_tools', 'lis
 const RULES: Array<[ActivityKind, RegExp]> = [
   // CHAT-10: the chat code interpreter — its own row ("Python · Ran Python"), never "Terminal" or "Tools".
   ['python', /^run_python$/],
+  // CHAT-15: the note tools — their own row ("Notes · Used your notes"), never "Files" (read_note) or "Edited a file".
+  ['notes', /^(list_notes|read_note|create_note|edit_note)$/],
   ['routine', /schedule|routine|cron/],
   ['message', /send_chat_message|send_to_instance|notify_user|send_email|message_chat|reply_to|imessage_send|slack_post|x_post/],
   ['email', /gmail|email|inbox|mail_/],
@@ -89,7 +91,7 @@ export function activityKindOf(toolName: string | undefined): ActivityKind {
 const TITLES: Record<ActivityKind, string> = {
   terminal: 'Terminal', edit: 'Files', read: 'Files', web: 'Web', browser: 'Browser', computer: 'Your Mac',
   github: 'GitHub', message: 'Messages', routine: 'Routine', session: 'Session', memory: 'Memory', image: 'Image', video: 'Video',
-  email: 'Email', calendar: 'Calendar', drive: 'Drive', app: 'Apps', python: 'Python', other: 'Tools',
+  email: 'Email', calendar: 'Calendar', drive: 'Drive', app: 'Apps', python: 'Python', notes: 'Notes', other: 'Tools',
 };
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -141,6 +143,7 @@ function summaryFor(kind: ActivityKind, n: number, labels: string[], firstTool =
     case 'drive': return n === 1 ? 'Checked Drive' : `Looked at ${n} files in Drive`;
     case 'app': return `Checked ${appName(firstTool)}`;
     case 'python': return n === 1 ? 'Ran Python' : `Ran Python ${n} times`;
+    case 'notes': return n === 1 ? 'Used your notes' : `Used your notes ${n} times`;
     default: return `Used ${plural(n, 'tool', 'tools')}`;
   }
 }

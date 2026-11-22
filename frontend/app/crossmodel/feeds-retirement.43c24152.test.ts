@@ -23,7 +23,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, readdirSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 
@@ -42,7 +42,10 @@ const AGENT = read('backend/src/modules/crossmodel/coding/agent.ts');
 const PROVIDER_LIMITS = read('backend/src/modules/crossmodel/coding/provider-limits.ts');
 const DOCTRINE = read('backend/src/modules/crossmodel/chat-agent/capability-doctrine.ts');
 const ROUTES = read('backend/src/modules/crossmodel/crossmodel.routes.ts');
-const CONTROLLER = read('backend/src/modules/crossmodel/crossmodel.controller.ts');
+// SEC-10 (2026-11-20): the controller's handlers moved (pure moves) to the sibling crossmodel-controller.<area>.ts
+// handler-group files — the controller source is the entry plus every one of them.
+const CONTROLLER = ['crossmodel.controller.ts', ...readdirSync(join(repoRoot, 'backend/src/modules/crossmodel')).filter((f) => /^crossmodel-controller\..+\.ts$/.test(f) && !f.endsWith('.test.ts'))]
+  .map((f) => read(`backend/src/modules/crossmodel/${f}`)).join('\n');
 const WORKER = read('backend/src/worker.ts');
 const SCHEMA = read('backend/prisma/schema.prisma');
 const ACCOUNT_PAGE = read('frontend/app/crossmodel/account/page.tsx');

@@ -1,0 +1,33 @@
+{
+  "name": "mcp-connectors",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Every Digby MCP connector (GitHub, Google, Slack, Asana, Discord, X) in one process; enable each with MCP_CONNECTORS or its *_MCP_API_KEY",
+  "type": "module",
+  "main": "dist/server.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "test": "tsx --test src/*.test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@octokit/rest": "^21.0.0",
+    "@slack/web-api": "^7.17.0",
+    "axios": "^1.20.0",
+    "express": "^4.21.2",
+    "googleapis": "^146.0.0",
+    "marked": "^14.1.4",
+    "zod": "^4.6.7"
+  },
+  "overrides": {
+    "@hono/node-server": "^2.1.6",
+    "axios": "^1.20.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.2",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.9.3"
+  }
+}

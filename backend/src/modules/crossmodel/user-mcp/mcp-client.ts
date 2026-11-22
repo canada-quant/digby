@@ -36,7 +36,8 @@ import http from 'http';
 import https from 'https';
 import { assertUserMcpUrl, guardedLookup, McpUrlError } from './url-guard';
 
-export type McpTransport = 'streamable_http' | 'sse' | 'stdio';
+/** 'rest' (AGT-7): an automation bridge spoken over the tool's own REST API (automation-bridge.ts) — not MCP on the wire, same connection surface. */
+export type McpTransport = 'streamable_http' | 'sse' | 'stdio' | 'rest';
 export type McpTransportPref = McpTransport | 'auto';
 export type McpErrorClass = 'auth' | 'not_found' | 'timeout' | 'network' | 'protocol' | 'http' | 'blocked_url' | 'too_large' | 'rpc';
 
@@ -72,6 +73,12 @@ export interface McpServerTarget {
    *  with an args ARRAY — never a shell string — so no injection surface. */
   command?: string;
   args?: string[];
+  /** STDIO (AGT-7): the server's OWN environment — its non-secret settings and
+   *  its decrypted secret. The child gets ONLY these plus a short allowlist of
+   *  process basics (stdioChildEnv) — never the backend's own secrets. */
+  env?: Record<string, string>;
+  /** AGT-7: an automation bridge spoken over REST (Node-RED) — automation-bridge.ts. */
+  rest?: { provider: string; baseUrl: string; headers: Record<string, string>; prefix?: string | null };
 }
 
 export interface McpToolAnnotations {
@@ -150,7 +157,7 @@ function netErrorToMcp(err: any): McpClientError {
 }
 
 /** One HTTP request; resolves on response headers. The caller owns `res` (must consume or destroy it). */
-function sendRequest(url: URL, init: { method: 'GET' | 'POST' | 'DELETE'; headers: Record<string, string>; body?: string; deadline: number }): Promise<RawResponse> {
+function sendRequest(url: URL, init: { method: 'GET' | 'POST' | 'DELETE' | 'PUT' | 'PATCH'; headers: Record<string, string>; body?: string; deadline: number }): Promise<RawResponse> {
   return new Promise<RawResponse>((resolve, reject) => {
     const remaining = init.deadline - Date.now();
     if (remaining <= 0) { reject(new McpClientError('timeout', 'the server did not answer in time')); return; }
@@ -212,6 +219,29 @@ function readBody(res: http.IncomingMessage, deadline: number, maxBytes = MCP_MA
     res.on('error', (e) => finish(netErrorToMcp(e)));
     res.on('aborted', () => finish(new McpClientError('network', 'the server aborted its answer')));
   });
+}
+
+/**
+ * AGT-7: one plain HTTP request under the SAME trust boundary as an MCP
+ * session — url-guard on the URL, the DNS answer re-checked at connect time,
+ * no redirects followed, a deadline and a body cap, header values never in an
+ * error. The automation bridge's REST adapters use it; nothing else should
+ * reach a user-supplied URL another way.
+ */
+export async function guardedHttpRequest(rawUrl: string, init: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; headers?: Record<string, string>; json?: unknown; timeoutMs: number; maxBytes?: number }): Promise<{ status: number; contentType: string; text: string }> {
+  let url: URL;
+  try { url = assertUserMcpUrl(rawUrl); } catch (err) { throw netErrorToMcp(err); }
+  const deadline = Date.now() + Math.max(500, init.timeoutMs);
+  const headers: Record<string, string> = { accept: 'application/json, text/plain;q=0.9, */*;q=0.5', ...safeExtraHeaders(init.headers) };
+  let body: string | undefined;
+  if (init.json !== undefined) { body = JSON.stringify(init.json); headers['content-type'] = 'application/json'; }
+  const raw = await sendRequest(url, { method: init.method ?? (body !== undefined ? 'POST' : 'GET'), headers, body, deadline });
+  if (raw.status >= 300 && raw.status < 400) {
+    raw.res.destroy();
+    throw new McpClientError('http', `the server answered with a redirect (HTTP ${raw.status}) — Digby does not follow redirects; use the final URL`, raw.status);
+  }
+  const text = await readBody(raw.res, deadline, init.maxBytes ?? MCP_MAX_BODY_BYTES);
+  return { status: raw.status, contentType: String(raw.headers['content-type'] ?? ''), text };
 }
 
 export interface SseEvent { event: string; data: string; id?: string }
@@ -554,6 +584,37 @@ class LegacySseSession {
  * unchanged. Server→client requests (ping, sampling…) are answered exactly
  * like the HTTP sessions: ping with {}, everything else -32601.
  */
+/**
+ * What a local MCP server's process may see of the backend's environment
+ * (AGT-7). Before this the child inherited EVERYTHING — JWT_SECRET, the
+ * database URL, every vendor key — and a third-party package could read them.
+ * Now: the basics to start a program and reach a registry through the
+ * operator's proxy, plus the server's own settings. Loader-hijack names are
+ * refused even from the server's own env.
+ */
+const STDIO_BASE_ENV = [
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LANGUAGE', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TMPDIR', 'TEMP', 'TMP',
+  'SystemRoot', 'SYSTEMROOT', 'ComSpec', 'PATHEXT', 'WINDIR', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'ProgramData', 'ProgramFiles',
+  'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
+  'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy',
+  'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+  'npm_config_cache', 'NPM_CONFIG_CACHE', 'npm_config_registry', 'NPM_CONFIG_REGISTRY', 'npm_config_userconfig', 'NPM_CONFIG_USERCONFIG',
+] as const;
+const STDIO_FORBIDDEN_ENV = /^(?:LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|DYLD_.*|NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONSTARTUP|BASH_ENV|ENV|PERL5OPT|RUBYOPT)$/i;
+
+export function stdioChildEnv(own: Record<string, string> = {}, base: Record<string, string | undefined> = process.env): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of STDIO_BASE_ENV) {
+    const v = base[k];
+    if (typeof v === 'string' && v) out[k] = v;
+  }
+  for (const [k, v] of Object.entries(own ?? {})) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k) || STDIO_FORBIDDEN_ENV.test(k)) continue;
+    out[k] = String(v ?? '');
+  }
+  return out;
+}
+
 class StdioSession {
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
@@ -564,14 +625,17 @@ class StdioSession {
   /** Set by the handshake: the server's declared protocol version (echoed back per the spec). */
   protocolVersion: string | null = null;
 
-  constructor(private readonly command: string, private readonly args: string[]) {}
+  constructor(private readonly command: string, private readonly args: string[], private readonly env: Record<string, string> = {}) {}
 
   /** Spawn + the initialize handshake. `deadline` bounds the whole startup. */
   async open(deadline: number): Promise<void> {
     const { spawn } = await import('child_process');
     let child: import('child_process').ChildProcessWithoutNullStreams;
     try {
-      child = spawn(this.command, this.args, { stdio: ['pipe', 'pipe', 'pipe'] });
+      // AGT-7: the child no longer inherits the backend's environment (JWT
+      // secrets, database URL, vendor keys) — only the basics a program needs
+      // to start plus the server's own env (stdioChildEnv).
+      child = spawn(this.command, this.args, { stdio: ['pipe', 'pipe', 'pipe'], env: stdioChildEnv(this.env) });
     } catch (err: any) {
       throw new McpClientError('network', `failed to start "${this.command}": ${err?.message ?? err}`);
     }
@@ -724,6 +788,12 @@ function shouldFallBackToSse(err: unknown): boolean {
  * initialize handshake. `timeoutMs` bounds the whole handshake.
  */
 export async function connectMcp(target: McpServerTarget, opts: { timeoutMs: number }): Promise<McpConnection> {
+  // AGT-7: an automation bridge spoken over the tool's REST API (Node-RED)
+  // presents the same connection surface — flows as tools.
+  if (target.rest) {
+    const { connectRestBridge } = await import('./automation-bridge');
+    return connectRestBridge(target.rest, opts);
+  }
   // STDIO (owner gap audit #12): a LOCAL server — spawn the command, handshake
   // over stdio. No URL, no transport fallback, no url-guard (the user typed the
   // command; it runs with an args ARRAY, never a shell).
@@ -732,7 +802,7 @@ export async function connectMcp(target: McpServerTarget, opts: { timeoutMs: num
     if (!command) throw new McpClientError('protocol', 'a stdio server needs a command to run');
     const args = Array.isArray(target.args) ? target.args.map(String) : [];
     const deadline = Date.now() + Math.max(500, opts.timeoutMs);
-    const session = new StdioSession(command, args);
+    const session = new StdioSession(command, args, target.env ?? {});
     await session.open(deadline);
     const info = await handshake(session, 'stdio', deadline);
     return makeConnection(session, info, null as unknown as URL, {});

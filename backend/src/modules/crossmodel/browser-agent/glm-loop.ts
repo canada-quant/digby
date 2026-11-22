@@ -619,6 +619,18 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
   const credentialCtx = (): CredentialRunContext => ({
     runId, userId, chatId: runChatId, driver, driverKind: selection.kind, sendEvent, knownValues,
     currentUrl: () => lastUrl, ensureRegistered, onUserWait: extendDeadline, emitLiveFrame,
+    // SUP-1 (saved logins): the run's provenance, and the takeover a Hand off rule hands the sign-in to.
+    ...(input.unattended === true ? { unattended: true } : {}),
+    ...(takeoverCapableNow() ? {
+      offerSignInTakeover: async () => {
+        await ensureRegistered().catch(() => {});
+        const waitStart = Date.now();
+        const t = await offerTakeoverAndWait(takeoverCtx(), 'sign_in', TAKEOVER_OFFER_MS);
+        extendDeadline(Date.now() - waitStart);
+        if (t?.url) lastUrl = t.url;
+        return t ? { note: t.note, ...(t.url ? { url: t.url } : {}) } : null;
+      },
+    } : {}),
   });
 
   try {

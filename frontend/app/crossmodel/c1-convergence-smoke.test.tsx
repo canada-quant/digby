@@ -46,9 +46,13 @@ import { enCA } from '@/lib/i18n/catalogs/en-CA';
 const readSrc = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
-const VIEW = readSrc('./components/CodeSessionView.tsx'); // the converged view
+// SEC-10 (2026-11-20): CodeSessionView.tsx's module-level types, caches and Overview panel moved (pure moves) to
+// sibling modules — the view source is those modules plus CodeSessionView.tsx, in their original order.
+const VIEW = ['./components/code-session-types.ts', './components/code-session-snapshots.ts', './components/CodeSessionOverviewPanel.tsx', './components/CodeSessionView.tsx'].map((f) => readSrc(f)).join('\n'); // the converged view
 const TRANSCRIPT = readSrc('./components/code-transcript.tsx');
-const PAGE = readSrc('./page.tsx'); // mounts CodeSessionView for plain chats
+// SEC-10 (2026-11-20): page.tsx's module-level helpers moved (pure moves) to sibling modules — the page source
+// is those modules plus page.tsx, in their original order.
+const PAGE = ['./sidebar-tree.tsx', './chat-list-retention.ts', './page-helpers.ts', './page.tsx'].map((f) => readSrc(f)).join('\n'); // mounts CodeSessionView for plain chats
 const PLAIN_SESSION = readSrc('./plain-session.ts'); // the plain-mode bridge
 const CODING_API = readSrc('../../lib/api/coding.ts');
 const FILES_SECTION_SRC = readSrc('./components/ChatFilesSection.tsx');

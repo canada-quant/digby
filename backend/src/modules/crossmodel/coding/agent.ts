@@ -79,6 +79,12 @@ import {
 import { assistantAllowsTool, narrowToolSchemasForAssistant } from '../assistants/assistant-tools';
 // CHAT-14: the shared-safe tool policy of a run a participant started in a shared chat (pure leaf).
 import { sharedPolicyAllowsTool, sharedPolicyKeepsGroup, sharedToolRefusal, type SharedToolPolicy } from '../shared-chats/shared-tools';
+// CHAT-15: the note tools' schemas (pure leaf); the executor is imported lazily at dispatch.
+import { NOTE_TOOL_NAMES, NOTE_TOOL_SCHEMAS, isNoteToolName } from '../notes/note-tool-schemas';
+// SUP-6: a team member's per-app identity policy (tool list + execution routing; executors imported lazily).
+import { narrowToolSchemasForTeamIdentity, routeTeamIdentityCall, teamIdentityAllowsTool, type TeamIdentityPolicy } from '../named-agents/team/team-identity';
+// AGT-8: search_work_files' schema (pure leaf); the executor is imported lazily at dispatch.
+import { WORK_FILES_TOOL_NAMES, WORK_FILES_TOOL_SCHEMAS, isWorkFilesToolName } from '../work-sync/work-files-tool-schema';
 // build 2026-10-08 A2 (tool diet): the guest subset + progressive disclosure on human chat turns.
 import {
   TOOL_DIET_METRIC, guestToolSubsetDisabled, guestToolSubset, isGuestSession, chatToolGroupsDisabled, toolDietConfig,
@@ -343,6 +349,16 @@ export const CHAT_ORCH_TOOLS = new Set(['search_engine', 'scrape_as_markdown', '
   // CHAT_CODE_INTERPRETER_DISABLED unset); workers never get it (ROLE_TOOLS
   // untouched) and coding lanes have run_command instead (CODING_EXCLUDED_TOOLS).
   'run_python',
+  // Notes (CHAT-15): list / read / create / edit the user's notes. Filtered per
+  // run below (notesToolsOffered: a signed-in adult's chat lead); the write
+  // gating (machine-run scope, ghost confirm, approval rules) lives in
+  // notes/note-tools.ts. Chat-only (CODING_EXCLUDED_TOOLS); workers never get them.
+  ...NOTE_TOOL_NAMES,
+  // Work files (AGT-8): search_work_files — the user's synced Microsoft 365 /
+  // Google Drive files, filtered by the requester's source permissions inside
+  // the query. Filtered per run below (workFilesToolOffered: a signed-in
+  // adult's chat lead, a source in reach, not air-gapped). Chat-only.
+  ...WORK_FILES_TOOL_NAMES,
   ...INTEGRATION_TOOL_NAMES, ...CHAT_PROFILE_PLATFORM_TOOLS]);
 // fetch_image (e8ef6b04) is CHAT-ONLY — the inverse of VIEW_IMAGE_TOOL's
 // coding-only filter (tool-groups.ts): chat peers get no image parts, so the
@@ -355,7 +371,10 @@ export const CHAT_ORCH_TOOLS = new Set(['search_engine', 'scrape_as_markdown', '
 // run_python (CHAT-10) is chat-only the same way: a coding lane already runs
 // code in its session container (run_command), and the chat sandbox is keyed by
 // the CHAT — the coding roster (and its 128-tool arithmetic) stays unchanged.
-const CODING_EXCLUDED_TOOLS = new Set(['fetch_image', 'run_python']);
+// The note tools (CHAT-15) are chat-only the same way: notes are attached to
+// chats, and the coding roster's 128-tool arithmetic stays unchanged.
+// search_work_files (AGT-8) is chat-only the same way (the coding roster's arithmetic stays unchanged).
+const CODING_EXCLUDED_TOOLS = new Set(['fetch_image', 'run_python', ...NOTE_TOOL_NAMES, ...WORK_FILES_TOOL_NAMES]);
 /** CHAT-11: does the run's assistant keep this tool group? (No assistant narrowing ⇒ yes.) */
 function assistantGroupKept(input: { assistantToolGroups?: readonly string[] | null; sharedToolPolicy?: SharedToolPolicy | null }, group: string): boolean {
   // CHAT-14: a shared-chat participant turn never LOADS a group its policy cannot call.
@@ -736,6 +755,25 @@ export interface AgentRunInput {
    * Undefined/null = not a participant turn (byte-identical).
    */
   sharedToolPolicy?: SharedToolPolicy | null;
+  /**
+   * SUP-6 (named-agents/team/team-identity.ts): a member's run of a TEAM agent —
+   * whose account each connected app uses (the requester's own by default;
+   * the owner's, or a bot, where a manager / the owner chose it). Applied like
+   * the assistant narrowing — over the schema list and again at execution,
+   * where an owner-account call runs as the owner (a write always stages the
+   * OWNER's approval card) and a bot-mode call posts through the bot.
+   * Inherited by every worker. Undefined/null = not a team member's run.
+   */
+  teamIdentity?: TeamIdentityPolicy | null;
+  /**
+   * AGT-8: who this run's answer is FOR when that is not `userId` — the
+   * participant on a CHAT-14 shared-chat turn (the run executes as the chat
+   * owner). A SUP-6 member's run already executes as the member (their own
+   * thread), so it needs none. Tools that read permissioned data
+   * (search_work_files) use THIS user's source principals, never the owner's.
+   * Undefined = the run's own user (byte-identical).
+   */
+  requesterUserId?: string | null;
   /** build 2026-10-08 A2b (coding/tool-diet.ts): the turn plan's lane + needs_live_web for a HUMAN chat turn — a
    *  getter over the plan chat-agent ALREADY computed (zero extra decision calls; null = no classified plan yet).
    *  Read at run start (the lane-aware starting tool set) and again at run end (the shadow row). */
@@ -1196,7 +1234,7 @@ export const CAPABILITY_REJECTION_RE =
 export function runToolSchemasForProbe(opts: { kind: 'chat' | 'coding'; supervisorTools?: boolean; allowSubagents?: boolean }): any[] {
   const allSchemas = [...CODING_TOOL_SCHEMA,
     ...TOOL_DEFINITIONS.filter(t => t.function.name !== 'web_pipe' && t.function.name !== 'youtube_pipe'),
-    ...INTEGRATION_TOOL_SCHEMA];
+    ...INTEGRATION_TOOL_SCHEMA, ...NOTE_TOOL_SCHEMAS, ...WORK_FILES_TOOL_SCHEMAS];
   let tools: any[] = opts.kind === 'coding'
     ? [...allSchemas.filter(t => !CODING_EXCLUDED_TOOLS.has(t.function.name)), ...delegateToolSchemas(), LOAD_TOOL_GROUP_SCHEMA]
     : [...allSchemas.filter(t => CHAT_ORCH_TOOLS.has(t.function.name)),
@@ -1724,6 +1762,12 @@ async function runToolUntraced(
   if (ctx.sharedToolPolicy && !sharedPolicyAllowsTool(tc.name, ctx.sharedToolPolicy)) {
     return sharedToolRefusal(tc.name, ctx.sharedToolPolicy);
   }
+  // SUP-6: a team member's run routes each app by its identity (owner account /
+  // bot); null = the requester's own connection, the normal path below.
+  if (ctx.teamIdentity) {
+    const routed = await routeTeamIdentityCall(ctx.teamIdentity, tc.name, args, { sessionId: ctx.sessionId, userTurnAt: ctx.userTurnAt, machineTriggered: ctx.machineTriggered });
+    if (routed !== null) return routed;
+  }
 
   // Background delegation (coding/background-delegation.ts): `background:true`
   // hands the SAME validated task(s) to ctx.delegateBackground, which returns
@@ -1828,6 +1872,27 @@ async function runToolUntraced(
       if (refusal !== null) return refusal;
     }
     return ctx.plugins.execute(tc.name, args);
+  }
+  // Notes (CHAT-15): the executor owns the gating (signed-in adult, machine-run
+  // scope, ghost confirm, the approval rules for edit_note, and — behind
+  // CHAT-14's shared-safe allowlist above, which already leaves these tools
+  // out — a second wall: a participant's turn never writes a note).
+  if (isNoteToolName(tc.name)) {
+    const { executeNoteTool } = await import('../notes/note-tools');
+    return executeNoteTool({
+      userId: ctx.userId, sessionId: ctx.sessionId, userTurnAt: ctx.userTurnAt, machineTriggered: ctx.machineTriggered,
+      permissionMode: ctx.permissionMode, runId: ctx.runId ?? null, sharedToolPolicy: ctx.sharedToolPolicy ?? null,
+    }, tc.name, args);
+  }
+  // Work files (AGT-8): read-only; the executor resolves WHO the search is for
+  // (the run's user, a shared-chat participant, a team agent's requester —
+  // never an owner standing in for them) and applies the posture.
+  if (isWorkFilesToolName(tc.name)) {
+    const { executeWorkFilesTool } = await import('../work-sync/work-files-tool');
+    return executeWorkFilesTool({
+      userId: ctx.userId, sessionId: ctx.sessionId, requesterUserId: ctx.requesterUserId ?? null,
+      sharedToolPolicy: ctx.sharedToolPolicy ?? null, teamIdentity: ctx.teamIdentity ?? null, machineTriggered: ctx.machineTriggered, userTurnAt: ctx.userTurnAt,
+    }, tc.name, args);
   }
   if (isIntegrationTool(tc.name)) {
     // SUP-1: a WRITE (send / post / create / edit) passes the user's approval
@@ -2226,7 +2291,7 @@ async function agentLoopBody(
   // (and never delegate — depth-1).
   const allSchemas = [...CODING_TOOL_SCHEMA,
     ...TOOL_DEFINITIONS.filter(t => t.function.name !== 'web_pipe' && t.function.name !== 'youtube_pipe'), // both pipes already in CODING_TOOL_SCHEMA
-    ...INTEGRATION_TOOL_SCHEMA];
+    ...INTEGRATION_TOOL_SCHEMA, ...NOTE_TOOL_SCHEMAS, ...WORK_FILES_TOOL_SCHEMAS];
   let tools = roleDef
     ? allSchemas.filter(t => roleDef.tools.includes(t.function.name))
     : profile.kind === 'coding'
@@ -2325,7 +2390,20 @@ async function agentLoopBody(
   if (!opts.role && !input.sessionId.startsWith('anon-') && input.userId && assistantGroupKept(input, 'skills')) {
     try {
       const { loadRunSkills } = await import('../skills/run-skills');
-      runSkills = await loadRunSkills({ userId: input.userId, worktree: profile.workspaceTools ? input.worktree : null });
+      runSkills = await loadRunSkills({
+        userId: input.userId,
+        worktree: profile.workspaceTools ? input.worktree : null,
+        // ENG-20: propose_skill only on an ATTENDED run — a live user turn, no
+        // machine trigger / owner dispatch / unattended worker, not a shared-chat
+        // participant (ghost chats and Digby Kids are refused inside loadRunSkills).
+        proposal: input.userTurnAt && input.machineTriggered !== true && input.ownerDispatch !== true && input.workerUnattended !== true && !input.sharedToolPolicy
+          ? {
+            sessionId: input.sessionId,
+            userTurnText: typeof input.userTurnText === 'string' ? input.userTurnText : input.userMessage,
+            toolCallNames: () => messages.flatMap((m: any) => (m?.role === 'assistant' && Array.isArray(m.tool_calls) ? m.tool_calls.map((tc: any) => String(tc?.function?.name ?? '')) : [])),
+          }
+          : null,
+      });
     } catch (err: any) {
       logger.warn(`coding agent: skills unavailable this run (non-fatal): ${err?.message || err}`);
       runSkills = null;
@@ -2336,7 +2414,7 @@ async function agentLoopBody(
       if (fresh.length) tools = [...tools, ...fresh];
       if (messages[0]?.role === 'system' && typeof messages[0].content === 'string') messages[0].content += runSkills.index;
       for (const line of runSkills.statusLines) emit('progress', { message: line, stage: 'skills' });
-      logger.info(`coding agent: ${runSkills.count} skill(s) in the index (${runSkills.repoCount} repository, ${runSkills.userCount} user${runSkills.shadowed.length ? `, ${runSkills.shadowed.length} user skill(s) hidden by a repository skill` : ''})`);
+      logger.info(`coding agent: ${runSkills.count} skill(s) in the index (${runSkills.repoCount} repository, ${runSkills.userCount} user, ${runSkills.registryCount} registry${runSkills.shadowed.length ? `, ${runSkills.shadowed.length} skill(s) hidden by a repository skill` : ''}${runSkills.proposalsOffered ? '; propose_skill offered' : ''})`);
     }
   }
   // ── INSTANCE PLUGINS (ENG-9, plugins/run-plugins.ts): what the instance
@@ -2366,6 +2444,29 @@ async function agentLoopBody(
     }
     for (const line of runPlugins?.statusLines ?? []) emit('progress', { message: line, stage: 'plugins' });
   }
+  // Notes (CHAT-15): a signed-in adult's chat lead only — never a guest, a
+  // Digby Kids account or a worker (the executor refuses each by name too).
+  // Fail closed: any error in the check drops the tools. (After the plugin
+  // load: each reads the account on its own, and the plugin read goes first.)
+  if (tools.some(t => isNoteToolName(t.function.name))) {
+    let offered = false;
+    try {
+      const { notesToolsOffered } = await import('../notes/note-tools');
+      offered = await notesToolsOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null });
+    } catch { offered = false; }
+    if (!offered) tools = tools.filter(t => !isNoteToolName(t.function.name));
+  }
+  // Work files (AGT-8): a signed-in adult's chat lead with a sync source in
+  // reach, never in air-gap mode (the executor refuses each by name too).
+  // Fail closed: any error in the check drops the tool.
+  if (tools.some(t => isWorkFilesToolName(t.function.name))) {
+    let offered = false;
+    try {
+      const { workFilesToolOffered } = await import('../work-sync/work-files-tool');
+      offered = await workFilesToolOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null });
+    } catch { offered = false; }
+    if (!offered) tools = tools.filter(t => !isWorkFilesToolName(t.function.name));
+  }
   // ── CHAT-11 ASSISTANT NARROWING (assistants/assistant-tools.ts): a chat run
   //    with an assistant keeps only the assistant's tool groups plus the
   //    always-on base. Applied LAST — after the profile / role / guest diet /
@@ -2386,6 +2487,15 @@ async function agentLoopBody(
     const extraNames = new Set((input.extraTools ?? []).map((t) => String(t?.schema?.function?.name ?? '')));
     tools = tools.filter((t) => extraNames.has(String(t?.function?.name ?? '')) || sharedPolicyAllowsTool(t?.function?.name, policy));
     logger.info(`coding agent [${agentLabel}]: shared-chat participant turn — ${tools.length} of ${before} tools (${policy.widened ? 'widened to the owner\'s connected apps' : 'shared-safe'})`);
+  }
+  // ── SUP-6 TEAM IDENTITY (named-agents/team/team-identity.ts): a member's run
+  //    of a team agent sees only the tools its per-app identity allows (a bot
+  //    app keeps the bot's tools; an owner-account app keeps the tools that can
+  //    run as the owner). Only removes; executeTool routes the same policy. ──
+  if (input.teamIdentity) {
+    const before = tools.length;
+    tools = narrowToolSchemasForTeamIdentity(tools, input.teamIdentity);
+    if (tools.length !== before) logger.info(`coding agent [${agentLabel}]: team identity — ${tools.length} of ${before} tools`);
   }
   const pluginHooks = runPlugins?.hooks ?? null;
   // What a hook is told about the run (a fresh object per call; `step` and the seat move).
@@ -2510,6 +2620,8 @@ async function agentLoopBody(
   toolCache.setRunContext?.({
     machineTriggered: input.machineTriggered === true,
     lane: `${opts.role ? `${opts.role} worker` : (profile.kind === 'coding' ? 'coding session' : 'chat')} ${input.sessionId}`,
+    // SUP-1 (saved logins in browser_task): the SAME machine-run test the approval rules use, plus a delegate of an unattended parent.
+    unattended: isMachineRun({ userTurnAt: input.userTurnAt, machineTriggered: input.machineTriggered }) || input.workerUnattended === true,
   });
   const alwaysAllow = new Set<string>();
 
@@ -3222,12 +3334,16 @@ async function agentLoopBody(
     allowedTools: roleDef
       ? new Set((input.noWebTools
           ? roleDef.tools.filter(n => !['search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe'].includes(n))
-          : roleDef.tools).filter(n => assistantAllowsTool(n, input.assistantToolGroups) && sharedPolicyAllowsTool(n, input.sharedToolPolicy)))
+          : roleDef.tools).filter(n => assistantAllowsTool(n, input.assistantToolGroups) && sharedPolicyAllowsTool(n, input.sharedToolPolicy) && teamIdentityAllowsTool(n, input.teamIdentity)))
       : undefined,
     // CHAT-11: the assistant's narrowing, enforced at execution (executeTool).
     ...(input.assistantToolGroups ? { assistantToolGroups: input.assistantToolGroups } : {}),
     // CHAT-14: the shared-chat participant policy, enforced at execution (executeTool).
     ...(input.sharedToolPolicy ? { sharedToolPolicy: input.sharedToolPolicy } : {}),
+    // SUP-6: the team member's per-app identity, routed at execution (executeTool).
+    ...(input.teamIdentity ? { teamIdentity: input.teamIdentity } : {}),
+    // AGT-8: who the answer is for (search_work_files uses this user's source principals).
+    ...(input.requesterUserId ? { requesterUserId: input.requesterUserId } : {}),
     // Run-plane identity for file_feedback context (chat pipeline vs coding
     // harness; the worker role for subagents).
     agentSurface: profile.kind === 'coding' ? 'coding' : 'chat',

@@ -36,6 +36,8 @@ import {
   setMemoryChannelShareable,
   updateChannelBinding,
 } from '../channel-agents/channel-bindings.service';
+import { actOnFinding, getProactive, listFindings, runProactiveNow, updateProactive as saveProactive } from './proactive/proactive.service';
+import { buildWidgetSummary } from './named-agent-widget';
 
 const viewerOf = (req: AuthRequest): NamedAgentViewer => ({
   id: req.user!.id,
@@ -71,6 +73,12 @@ export const activity = handle(async (req, res) => {
   const scope = await feedScope(viewerOf(req), agentId ?? null);
   const busy = await busyChatIds([...scope.chatToAgent.keys()]);
   res.json({ success: true, data: await buildActivityPage(scope, { limit, before: before ?? null, busyChatIds: busy }) });
+});
+
+/** GET /named-agents/widget-summary — SUP-8: counts only, for the mobile widgets; private; revalidated by ETag (an unchanged summary is a 304). */
+export const widgetSummary = handle(async (req, res) => {
+  res.set('Cache-Control', 'private, no-cache');
+  res.json({ success: true, data: await buildWidgetSummary(viewerOf(req)) });
 });
 
 /** POST /named-agents — 201 with the new agent. */
@@ -175,4 +183,32 @@ export const updateChannel = handle(async (req, res) => {
 /** DELETE /named-agents/:id/channels/:bindingId */
 export const removeChannel = handle(async (req, res) => {
   res.json({ success: true, data: await removeChannelBinding(viewerOf(req), id(req), bindingId(req)) });
+});
+
+// ── SUP-5 proactive work ──
+
+/** GET /named-agents/:id/proactive */
+export const proactive = handle(async (req, res) => {
+  res.json({ success: true, data: await getProactive(viewerOf(req), id(req)) });
+});
+
+/** PUT /named-agents/:id/proactive — { enabled?, sources?, cadenceHours?, morningPass?, weekdaysOnly?, work / quiet hours }. */
+export const updateProactive = handle(async (req, res) => {
+  res.json({ success: true, data: await saveProactive(viewerOf(req), id(req), req.body) });
+});
+
+/** POST /named-agents/:id/proactive/run — 202: the pass runs in the background. */
+export const runProactive = handle(async (req, res) => {
+  res.status(202).json({ success: true, data: await runProactiveNow(viewerOf(req), id(req)) });
+});
+
+/** GET /named-agents/:id/findings — status, before, limit. */
+export const findings = handle(async (req, res) => {
+  const { status, before, limit } = req.query as { status?: any; before?: string; limit?: number };
+  res.json({ success: true, data: await listFindings(viewerOf(req), id(req), { status, before: before ?? null, limit }) });
+});
+
+/** PATCH /named-agents/:id/findings/:findingId — { status, snoozeHours? }. */
+export const updateFinding = handle(async (req, res) => {
+  res.json({ success: true, data: await actOnFinding(viewerOf(req), id(req), String(req.params.findingId), req.body) });
 });

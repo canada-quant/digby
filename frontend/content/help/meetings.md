@@ -206,6 +206,11 @@ service; point `BROWSER_SERVICE_URL` at one you run elsewhere.
 | `MEETINGS_TRANSCRIPT_RETENTION_DAYS` | `90` | Days transcript lines are kept. `0` keeps them. |
 | `BROWSER_MEETINGS_MAX` | `4` | Meetings the browser service is in at once. Each holds one browser context for its whole length. |
 
+On Kubernetes, the Helm chart (1.3.0) maps a `meetings` block in `charts/digby/values.yaml` to the first
+three: `disabled: true`, `audioFallbackEnabled: true` and `transcriptRetentionDays` (empty for the
+default, `0` to keep). It sets them on the backend and the worker, and only the ones you set, so they can
+also stay in the backend's env Secret.
+
 **Announcement.** On an agent's Meetings tab, admins see **Announce in the meeting chat on join**. It
 applies to every agent on the instance and is on by default.
 

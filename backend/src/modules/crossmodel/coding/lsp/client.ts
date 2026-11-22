@@ -45,6 +45,9 @@ export interface LspProcessLike {
 }
 
 export type LspErrorKind = 'timeout' | 'exited' | 'response' | 'closed' | 'busy';
+/** How long a broken stdin waits for the process 'exit' event to name the failure. */
+export const STDIN_EXIT_GRACE_MS = 250;
+
 export class LspError extends Error {
   constructor(message: string, readonly kind: LspErrorKind, readonly code?: number) {
     super(message);
@@ -102,15 +105,17 @@ export class LspClient {
   private exitListeners: Array<(info: { code: number | null; signal: string | null }) => void> = [];
   private exitInfo: { code: number | null; signal: string | null } | null = null;
   private closedReason: string | null = null;
+  private stdinFailTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly proc: LspProcessLike, private readonly opts: LspClientOptions) {
     proc.stdout?.on('data', (chunk: Buffer) => this.onData(chunk));
     proc.stderr?.on('data', (chunk: Buffer) => this.onStderr(chunk));
-    proc.stdin?.on('error', (err: Error) => this.fail(`stdin closed (${(err as any)?.code || err.message})`));
+    proc.stdin?.on('error', (err: Error) => this.failOnStdin(String((err as any)?.code || err.message)));
     proc.on('error', (err: Error) => this.fail(`process error (${(err as any)?.code || err.message})`));
     proc.on('exit', (code, signal) => {
       const info = { code, signal: signal ?? null };
       this.exitInfo = info;
+      this.clearStdinFailTimer();
       this.fail(`exited${code !== null ? ` with code ${code}` : ''}${signal ? ` on ${signal}` : ''}`);
       for (const cb of this.exitListeners.splice(0)) { try { cb(info); } catch { /* listener errors never escape */ } }
     });
@@ -191,10 +196,31 @@ export class LspClient {
 
   private write(message: unknown): void {
     try {
-      this.proc.stdin?.write(encodeMessage(message), (err) => { if (err) this.fail(`stdin closed (${(err as any)?.code || err.message})`); });
+      this.proc.stdin?.write(encodeMessage(message), (err) => { if (err) this.failOnStdin(String((err as any)?.code || err.message)); });
     } catch (err: any) {
-      this.fail(`stdin closed (${err?.code || err?.message || err})`);
+      this.failOnStdin(String(err?.code || err?.message || err));
     }
+  }
+
+  /**
+   * A crashing server usually breaks the pipe (EPIPE on our next write) a beat
+   * BEFORE Node delivers its 'exit' event. Failing at once rejected every
+   * pending request with "stdin closed (EPIPE)" and lost the exit code and the
+   * stderr tail that explain the crash; which reason won depended on event
+   * order (it flaked in CI). So give 'exit' a short grace to name the reason;
+   * only if no exit arrives does the pipe error stand.
+   */
+  private failOnStdin(detail: string): void {
+    if (this.closedReason || this.stdinFailTimer) return;
+    this.stdinFailTimer = setTimeout(() => {
+      this.stdinFailTimer = null;
+      this.fail(`stdin closed (${detail})`);
+    }, STDIN_EXIT_GRACE_MS);
+    this.stdinFailTimer.unref?.();
+  }
+
+  private clearStdinFailTimer(): void {
+    if (this.stdinFailTimer) { clearTimeout(this.stdinFailTimer); this.stdinFailTimer = null; }
   }
 
   private onStderr(chunk: Buffer): void {
@@ -286,6 +312,7 @@ export class LspClient {
 
   private fail(reason: string): void {
     if (this.closedReason) return;
+    this.clearStdinFailTimer();
     this.closedReason = reason;
     const tail = this.stderrTail(300);
     const err = new LspError(`${this.opts.name} language server ${reason}${tail ? ` — stderr: ${tail.replace(/\s+/g, ' ')}` : ''}`, 'exited');

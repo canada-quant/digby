@@ -141,7 +141,7 @@ jest.mock('./chat-agent/queue-controls', () => ({
   listUserQueue: jest.fn(),
 }));
 
-import { readFileSync } from 'fs';
+import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import controller from './crossmodel.controller';
 import {
@@ -259,8 +259,11 @@ describe('9ea25082 — the controller keeps its "no `this` in a handler" invaria
   }
 
   it('no `this.` survives in crossmodel.controller.ts', () => {
-    const src = readFileSync(join(__dirname, 'crossmodel.controller.ts'), 'utf8');
-    const offenders = codeOnly(src).filter((l) => /\bthis\s*\./.test(l));
+    // SEC-10 (2026-11-20): the handlers were split (pure moves) into the sibling crossmodel-controller.<area>.ts
+    // handler-group files, mixed onto the controller — the scan covers the entry and every one of them.
+    const files = ['crossmodel.controller.ts', ...readdirSync(__dirname).filter((f) => /^crossmodel-controller\..+\.ts$/.test(f) && !f.endsWith('.test.ts'))];
+    expect(files.length).toBeGreaterThan(5);
+    const offenders = files.flatMap((f) => codeOnly(readFileSync(join(__dirname, f), 'utf8')).filter((l) => /\bthis\s*\./.test(l)).map((l) => `${f}: ${l}`));
     // A single `this.` here means a route-wired handler can throw on a bare
     // Express call — the exact 9ea25082 regression. Keep the list empty.
     expect(offenders).toEqual([]);
@@ -284,7 +287,8 @@ describe('9ea25082 — the controller keeps its "no `this` in a handler" invaria
   });
 
   it('the controller imports the halves instead of reaching through `this`', () => {
-    const src = readFileSync(join(__dirname, 'crossmodel.controller.ts'), 'utf8');
+    // SEC-10 (2026-11-20): getCalendarEventsForHome moved (a pure move) to crossmodel-controller.home.ts.
+    const src = readFileSync(join(__dirname, 'crossmodel-controller.home.ts'), 'utf8');
     expect(src).toContain(
       "import { buildGoogleHomeCalendar, buildAppleHomeCalendar } from './calendar/home-calendar';",
     );

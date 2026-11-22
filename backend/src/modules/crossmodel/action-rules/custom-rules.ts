@@ -52,6 +52,9 @@ const CATEGORY_WORDS: Array<{ re: RegExp; cats: ActionCategory[] }> = [
   { re: /\b(send|sends|sending|sent)\b/i, cats: ['email_send', 'messages', 'public_post'] },
   { re: /\b(drafts?)\b/i, cats: ['email_send', 'messages', 'public_post'] },
   { re: /\b(messages?|messaging|texts?|texting|sms|imessages?|dms?|direct messages?)\b/i, cats: ['messages'] },
+  // SUP-7: texts and calls from a Digby number.
+  { re: /\b(texts?|texting|sms|text messages?)\b/i, cats: ['sms_send'] },
+  { re: /\b(phone calls?|calls?|calling|phones?|dial|dialing|ring)\b/i, cats: ['phone_call'] },
   { re: /\b(slack|discord)\b/i, cats: ['messages', 'public_post'] },
   { re: /\b(post|posts|posting|tweet|tweets|tweeting|twitter|x\.com|publish|publishing|publicly)\b/i, cats: ['public_post'] },
   { re: /\b(calendar|meetings?|invites?|invitations?|events?|appointments?)\b/i, cats: ['calendar'] },
@@ -61,6 +64,8 @@ const CATEGORY_WORDS: Array<{ re: RegExp; cats: ActionCategory[] }> = [
   { re: /\b(schedules?|scheduling|scheduled|recurring|reminders?)\b/i, cats: ['schedules'] },
   { re: /\b(coding sessions?|coding|repos?|repositor(?:y|ies)|workspaces?)\b/i, cats: ['coding_work'] },
   { re: /\b(mcp)\b/i, cats: ['mcp_write'] },
+  { re: /\b(plugins?)\b/i, cats: ['plugin_tools'] },
+  { re: /\b(saved logins?|logins?|log(?:ging)?[ -]in|sign(?:ing)?[ -]in|sign-ins?|credentials?|passwords?)\b/i, cats: ['saved_logins'] },
   { re: /\b(share|shares|sharing|share links?|public links?)\b/i, cats: ['public_share'] },
   { re: /\b(delete|deletes|deleting|remove|removing|erase|erasing)\b/i, cats: ['delete'] },
   { re: /\b(pay|pays|paying|payments?|purchases?|purchasing|buy|buying|orders?|checkout|money|spend|spending|refunds?|transfers?)\b/i, cats: ['payments'] },
@@ -162,6 +167,18 @@ export function describeAction(tool: string, args: any): ActionDescriptor | null
       break;
     case 'x_post':
       text = S(a.text) || undefined;
+      break;
+    case 'browser.saved_login_reuse':
+      // AGT-4: the site is the target. Never the username, never a secret.
+      if (S(a.host)) targets.push(S(a.host).trim().toLowerCase());
+      subject = S(a.host) || undefined;
+      break;
+    case 'send_sms':
+    case 'sms_reply':
+    case 'place_phone_call':
+      // SUP-7: the one recipient (E.164) is the target; the text / what the call says is the text.
+      if (S(a.to)) targets.push(S(a.to).replace(/[^\d+]/g, ''));
+      text = S(a.text ?? a.message) || undefined;
       break;
     case 'meeting_chat_post':
       // SUP-4: the meeting (its redacted link) is the target; the answer is the text.

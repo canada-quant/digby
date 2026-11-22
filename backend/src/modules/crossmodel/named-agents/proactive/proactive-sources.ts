@@ -1,0 +1,516 @@
+/**
+ * SUP-5 proactive agents — WHAT a pass may read, and the bounded reads.
+ *
+ * AVAILABILITY. A source (mail, calendar, documents) is offered only when one
+ * of its providers is CONNECTED for the owner AND the agent's tool groups keep
+ * that connector (an agent narrowed away from Google never scans Gmail — the
+ * same tighten-only rule as its runs). Google: a connected account. Microsoft
+ * 365: the instance is configured and the feature (mail / calendar / files)
+ * is admin-allowed, granted and not switched off by the owner.
+ *
+ * BOUNDED READS. Every read is capped and time-windowed (PROACTIVE_LIMITS):
+ * received mail since the last pass (at most 72 h back, 20 messages), sent
+ * mail over 14 days (12), up to 4 full bodies (1,500 characters each, unread
+ * first); events in the next 48 h (15); documents changed in the last 7 days
+ * (10) and up to 3 document texts (3,000 characters each). The readers go
+ * through the connectors' own read paths (google-mcp.ts — the Google MCP
+ * container; Microsoft Graph via graph-client.ts with the AGT-3 per-tool
+ * resolution), never the agent's tool executor.
+ *
+ * Nothing here logs content: failures log the provider and the operation only.
+ *
+ * The text parsers read the google-mcp container's own list formats
+ * (google-mcp/src/tools/gmail.ts, calendar.ts, drive.ts). They are pure.
+ */
+
+import { createHash } from 'crypto';
+import logger from '../../../../utils/logger';
+import { normalizeAssistantToolGroups } from '../../assistants/assistant-tools';
+import { PROACTIVE_LIMITS, PROACTIVE_SOURCES, type ProactiveProvider, type ProactiveSource } from './proactive-limits';
+
+// ── Items ────────────────────────────────────────────────────────────────────
+
+export interface MailItem {
+  type: 'mail';
+  ref: string;
+  provider: ProactiveProvider;
+  source: 'gmail' | 'outlook';
+  /** The provider's message id (the reply / draft handle). */
+  messageId: string;
+  /** Stable per conversation: Outlook's conversationId, else a hash of the subject + participants. */
+  threadKey: string;
+  folder: 'inbox' | 'sent';
+  subject: string;
+  /** Display form, e.g. "Dana Lee <dana@x.com>". */
+  from: string;
+  fromAddress: string | null;
+  toAddresses: string[];
+  date: Date | null;
+  snippet: string;
+  unread: boolean;
+  /** The connected account it came from (Google label), for the draft. */
+  account?: string;
+  link?: string;
+  body?: string;
+}
+
+export interface EventItem {
+  type: 'event';
+  ref: string;
+  provider: ProactiveProvider;
+  source: 'google_calendar' | 'outlook_calendar';
+  eventId: string;
+  title: string;
+  start: Date | null;
+  startText: string;
+  end: string;
+  attendees: string[];
+  organizer: string;
+  location: string;
+  note: string;
+  link?: string;
+}
+
+export interface DocItem {
+  type: 'doc';
+  ref: string;
+  provider: ProactiveProvider;
+  source: 'google_drive' | 'onedrive';
+  fileId: string;
+  name: string;
+  kind: string;
+  modified: Date | null;
+  owner: string;
+  link?: string;
+  /** Text can be read (a Google Doc; a docx / pdf / text file on OneDrive). */
+  readable: boolean;
+  text?: string;
+}
+
+export type ScanItem = MailItem | EventItem | DocItem;
+
+export type SourceAvailability = Record<ProactiveSource, ProactiveProvider[]>;
+
+// ── Availability ─────────────────────────────────────────────────────────────
+
+const MS_TOOL_FOR: Record<ProactiveSource, string> = { mail: 'outlook_search_mail', calendar: 'outlook_list_events', documents: 'onedrive_search_files' };
+const MS_FEATURE_FOR: Record<ProactiveSource, 'mail' | 'calendar' | 'files'> = { mail: 'mail', calendar: 'calendar', documents: 'files' };
+
+/** Which providers each source can read for this owner and agent. Never throws (a failed probe = not available). */
+export async function sourceAvailability(ownerId: string, agentToolGroups: unknown): Promise<SourceAvailability> {
+  const out: SourceAvailability = { mail: [], calendar: [], documents: [] };
+  const groups = normalizeAssistantToolGroups(agentToolGroups);
+  const allows = (g: string) => groups === null || (groups as string[]).includes(g);
+  const [google, microsoft] = await Promise.all([
+    allows('connector_google')
+      ? import('../../google/token-manager').then((m) => m.hasGoogleConnected(ownerId)).catch(() => false)
+      : Promise.resolve(false),
+    allows('connector_microsoft') ? microsoftFeatures(ownerId) : Promise.resolve(null),
+  ]);
+  for (const s of PROACTIVE_SOURCES) {
+    if (google) out[s].push('google');
+    if (microsoft?.has(MS_FEATURE_FOR[s])) out[s].push('microsoft');
+  }
+  return out;
+}
+
+async function microsoftFeatures(ownerId: string): Promise<Set<string> | null> {
+  try {
+    const [{ microsoftGraphConfigured }, { getMicrosoftConnection }, { microsoftFeatureView }] = await Promise.all([
+      import('../../microsoft/microsoft-config'),
+      import('../../microsoft/token-manager'),
+      import('../../microsoft/microsoft-scopes'),
+    ]);
+    if (!microsoftGraphConfigured()) return null;
+    const row = await getMicrosoftConnection(ownerId);
+    if (!row) return null;
+    return new Set(microsoftFeatureView(row.scopes ?? [], row.disabledFeatures ?? []).filter((f) => f.enabled).map((f) => f.id));
+  } catch {
+    return null;
+  }
+}
+
+// ── Pure helpers ─────────────────────────────────────────────────────────────
+
+const ONE_LINE = (s: unknown, max: number) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const EMAIL_IN = /[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+
+/** Every email address in a header value, lower-cased. Pure. */
+export function addressesIn(value: unknown): string[] {
+  return [...new Set((String(value ?? '').match(EMAIL_IN) ?? []).map((a) => a.toLowerCase()))];
+}
+
+function parseDate(s: unknown): Date | null {
+  const t = Date.parse(String(s ?? '').trim());
+  return Number.isNaN(t) ? null : new Date(t);
+}
+
+const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 24);
+
+/** A subject with its reply / forward prefixes removed, lower-cased. Pure. */
+export function normalizedSubject(subject: unknown): string {
+  let s = String(subject ?? '').trim();
+  for (let i = 0; i < 5; i += 1) {
+    const next = s.replace(/^(re|fw|fwd|tr|réf|aw)\s*:\s*/i, '');
+    if (next === s) break;
+    s = next;
+  }
+  return s.toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** Gmail has no thread id in its listing: the conversation is (subject, the other participants). Pure. */
+export function gmailThreadKey(subject: string, participants: string[]): string {
+  return `t_${hash(`${normalizedSubject(subject)}|${[...new Set(participants.map((p) => p.toLowerCase()))].sort().join(',')}`)}`;
+}
+
+/** A Google event has no id in its listing: its key is (title, start). Pure. */
+export function googleEventKey(title: string, startText: string): string {
+  return `e_${hash(`${title.trim().toLowerCase()}|${startText.trim()}`)}`;
+}
+
+/** Split a fan-out answer into its `--- Label (email) ---` account sections (one unlabelled section when single). Pure. */
+function accountSections(text: string): Array<{ account: string | undefined; body: string }> {
+  const parts = String(text ?? '').split(/^--- (.+?) ---$/m);
+  if (parts.length === 1) return [{ account: undefined, body: parts[0] }];
+  const out: Array<{ account: string | undefined; body: string }> = [];
+  for (let i = 1; i < parts.length; i += 2) {
+    const label = parts[i].replace(/\s*\([^)]*@[^)]*\)\s*$/, '').trim();
+    out.push({ account: label || undefined, body: parts[i + 1] ?? '' });
+  }
+  return out;
+}
+
+/**
+ * Parse the google-mcp `gmail_list_messages` text (gmail.ts) into mail items
+ * (refs assigned later). Pure.
+ */
+export function parseGmailList(text: string, folder: 'inbox' | 'sent', ownerAddresses: string[] = []): Omit<MailItem, 'ref'>[] {
+  const owners = new Set(ownerAddresses.map((a) => a.toLowerCase()));
+  const out: Omit<MailItem, 'ref'>[] = [];
+  for (const section of accountSections(text)) {
+    const blocks = section.body.split(/\n(?=\d+\. )/);
+    for (const block of blocks) {
+      const head = /^\s*\d+\.\s+(🔵\s*)?\*\*(.*?)\*\*\s*$/m.exec(block);
+      const id = /^\s*ID:\s*(\S+)/m.exec(block)?.[1];
+      if (!head || !id) continue;
+      const from = /^\s*From:\s*(.*)$/m.exec(block)?.[1] ?? '';
+      const to = /^\s*To:\s*(.*)$/m.exec(block)?.[1] ?? '';
+      const date = /^\s*Date:\s*(.*)$/m.exec(block)?.[1] ?? '';
+      const preview = (/^\s*Preview:\s*([\s\S]*?)(?:\n\s*📎|$)/m.exec(block)?.[1] ?? '').replace(/…\s*$/, '');
+      const fromAddress = addressesIn(from)[0] ?? null;
+      const toAddresses = addressesIn(to);
+      const subject = ONE_LINE(head[2], 300);
+      const participants = [...(fromAddress ? [fromAddress] : []), ...toAddresses].filter((a) => !owners.has(a));
+      out.push({
+        type: 'mail', provider: 'google', source: 'gmail', messageId: id,
+        threadKey: gmailThreadKey(subject, participants),
+        folder, subject, from: ONE_LINE(from, 200), fromAddress, toAddresses, date: parseDate(date),
+        snippet: ONE_LINE(preview, 300), unread: !!head[1], ...(section.account ? { account: section.account } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+/** Parse the google-mcp `calendar_list_events` text (calendar.ts, displayTimezone UTC). Pure. */
+export function parseGoogleEvents(text: string): Omit<EventItem, 'ref'>[] {
+  const out: Omit<EventItem, 'ref'>[] = [];
+  for (const section of accountSections(text)) {
+    for (const block of section.body.split(/\n(?=📅 )/)) {
+      const head = /^\s*📅\s+\*\*(.*?)\*\*\s*$/m.exec(block);
+      if (!head) continue;
+      const startText = (/^\s*Start:\s*(.*)$/m.exec(block)?.[1] ?? '').trim();
+      const title = ONE_LINE(head[1], 300);
+      out.push({
+        type: 'event', provider: 'google', source: 'google_calendar',
+        eventId: googleEventKey(title, startText), title, start: parseDate(startText), startText: ONE_LINE(startText, 80),
+        end: ONE_LINE(/^\s*End:\s*(.*)$/m.exec(block)?.[1], 80),
+        attendees: ONE_LINE(/^\s*Attendees:\s*(.*)$/m.exec(block)?.[1], 400).split(/,\s*/).filter(Boolean).slice(0, 10),
+        organizer: ONE_LINE(/^\s*Organizer:\s*(.*)$/m.exec(block)?.[1], 200),
+        location: ONE_LINE(/^\s*📍\s*(.*)$/m.exec(block)?.[1], 200),
+        note: ONE_LINE(/^\s*Note:\s*(.*)$/m.exec(block)?.[1], 200),
+      });
+    }
+  }
+  return out;
+}
+
+/** Parse the google-mcp `drive_list_files` text (drive.ts). Pure. */
+export function parseDriveList(text: string): Omit<DocItem, 'ref'>[] {
+  const out: Omit<DocItem, 'ref'>[] = [];
+  for (const section of accountSections(text)) {
+    for (const block of section.body.split(/\n\n+/)) {
+      const head = /^\s*(\S+\s+[A-Za-z]+)\s+\*\*(.*?)\*\*\s*$/m.exec(block);
+      const id = /^\s*ID:\s*(\S+)/m.exec(block)?.[1];
+      if (!head || !id) continue;
+      const kind = head[1].replace(/^\S+\s+/, '');
+      out.push({
+        type: 'doc', provider: 'google', source: 'google_drive', fileId: id, name: ONE_LINE(head[2], 300), kind,
+        modified: parseDate(/^\s*Modified:\s*(.*)$/m.exec(block)?.[1]),
+        owner: ONE_LINE(/^\s*Owner:\s*(.*)$/m.exec(block)?.[1], 120),
+        ...(/^\s*Link:\s*(\S+)/m.exec(block)?.[1] ? { link: /^\s*Link:\s*(\S+)/m.exec(block)![1] } : {}),
+        readable: kind === 'Doc',
+      });
+    }
+  }
+  return out;
+}
+
+/** A Graph message → a mail item. Pure. */
+export function graphMessageToItem(m: any, folder: 'inbox' | 'sent'): Omit<MailItem, 'ref'> | null {
+  if (!m || typeof m.id !== 'string') return null;
+  const fromAddress = typeof m.from?.emailAddress?.address === 'string' ? m.from.emailAddress.address.toLowerCase() : null;
+  const name = m.from?.emailAddress?.name;
+  const toAddresses = (Array.isArray(m.toRecipients) ? m.toRecipients : [])
+    .map((r: any) => String(r?.emailAddress?.address ?? '').toLowerCase()).filter((a: string) => a.includes('@'));
+  return {
+    type: 'mail', provider: 'microsoft', source: 'outlook', messageId: m.id,
+    threadKey: typeof m.conversationId === 'string' && m.conversationId ? `c_${hash(m.conversationId)}` : gmailThreadKey(String(m.subject ?? ''), [...(fromAddress ? [fromAddress] : []), ...toAddresses]),
+    folder, subject: ONE_LINE(m.subject || '(no subject)', 300),
+    from: fromAddress ? ONE_LINE(name && name !== fromAddress ? `${name} <${fromAddress}>` : fromAddress, 200) : '',
+    fromAddress, toAddresses, date: parseDate(m.receivedDateTime ?? m.sentDateTime),
+    snippet: ONE_LINE(m.bodyPreview, 300), unread: m.isRead === false,
+    ...(typeof m.webLink === 'string' ? { link: m.webLink } : {}),
+  };
+}
+
+/** A Graph event → an event item. Pure. */
+export function graphEventToItem(e: any): Omit<EventItem, 'ref'> | null {
+  if (!e || typeof e.id !== 'string' || e.isCancelled === true) return null;
+  const startRaw = String(e.start?.dateTime ?? '');
+  const start = parseDate(startRaw && !/Z$|[+-]\d\d:?\d\d$/.test(startRaw) ? `${startRaw}Z` : startRaw);
+  const person = (x: any) => ONE_LINE(x?.emailAddress?.name || x?.emailAddress?.address, 120);
+  return {
+    type: 'event', provider: 'microsoft', source: 'outlook_calendar', eventId: e.id, title: ONE_LINE(e.subject || '(no title)', 300),
+    start, startText: start ? start.toISOString() : ONE_LINE(startRaw, 80), end: ONE_LINE(e.end?.dateTime, 80),
+    attendees: (Array.isArray(e.attendees) ? e.attendees : []).map(person).filter(Boolean).slice(0, 10),
+    organizer: person(e.organizer), location: ONE_LINE(e.location?.displayName, 200), note: ONE_LINE(e.bodyPreview, 200),
+    ...(typeof e.webLink === 'string' ? { link: e.webLink } : {}),
+  };
+}
+
+const MS_READABLE = /\.(docx|pdf|txt|md|pptx|xlsx)$/i;
+
+/** A Graph driveItem → a document item. Pure. */
+export function graphDriveItemToItem(it: any): Omit<DocItem, 'ref'> | null {
+  if (!it || typeof it.id !== 'string' || it.folder) return null;
+  const name = ONE_LINE(it.name, 300);
+  return {
+    type: 'doc', provider: 'microsoft', source: 'onedrive', fileId: it.id, name, kind: ONE_LINE(it.file?.mimeType || 'file', 80),
+    modified: parseDate(it.lastModifiedDateTime), owner: ONE_LINE(it.lastModifiedBy?.user?.displayName ?? it.createdBy?.user?.displayName, 120),
+    ...(typeof it.webUrl === 'string' ? { link: it.webUrl } : {}),
+    readable: MS_READABLE.test(name),
+  };
+}
+
+// ── The readers (injectable) ─────────────────────────────────────────────────
+
+export interface ReadWindow {
+  /** Received mail on or after. */
+  inboxSince: Date;
+  sentSince: Date;
+  eventsFrom: Date;
+  eventsTo: Date;
+  docsSince: Date;
+  /** The owner's own addresses (so "the other participants" can be told apart). */
+  ownerAddresses: string[];
+}
+
+export interface ScanReaders {
+  mail(ownerId: string, provider: ProactiveProvider, folder: 'inbox' | 'sent', w: ReadWindow, max: number): Promise<Omit<MailItem, 'ref'>[]>;
+  mailBody(ownerId: string, item: MailItem): Promise<string>;
+  events(ownerId: string, provider: ProactiveProvider, w: ReadWindow, max: number): Promise<Omit<EventItem, 'ref'>[]>;
+  docs(ownerId: string, provider: ProactiveProvider, w: ReadWindow, max: number): Promise<Omit<DocItem, 'ref'>[]>;
+  docText(ownerId: string, item: DocItem): Promise<string>;
+}
+
+class ReadFailed extends Error {}
+
+/** A connector answer that is a one-line failure, not a listing. */
+function looksLikeFailure(text: string): boolean {
+  const t = text.trim();
+  return !!t && !/\bID:\s|📅|Found \d+ |Showing \d|No messages|No files|No events/i.test(t);
+}
+
+async function msToken(ownerId: string, source: ProactiveSource): Promise<string> {
+  const { resolveMicrosoftForTool } = await import('../../microsoft/microsoft-graph');
+  const r = await resolveMicrosoftForTool(ownerId, MS_TOOL_FOR[source]);
+  if (!r.ok) throw new ReadFailed(r.reason);
+  return r.token;
+}
+
+const epoch = (d: Date) => Math.floor(d.getTime() / 1000);
+
+/** The production readers: the Google MCP connector and Microsoft Graph. */
+export const defaultScanReaders: ScanReaders = {
+  async mail(ownerId, provider, folder, w, max) {
+    if (provider === 'google') {
+      const { getGmailMessages } = await import('../../google/google-mcp');
+      const since = folder === 'inbox' ? w.inboxSince : w.sentSince;
+      const text = await getGmailMessages(ownerId, `in:${folder} after:${epoch(since)}`, max);
+      const items = parseGmailList(text, folder, w.ownerAddresses);
+      if (!items.length && looksLikeFailure(text)) throw new ReadFailed('gmail list');
+      return items.slice(0, max);
+    }
+    const token = await msToken(ownerId, 'mail');
+    const { graphPaged } = await import('../../microsoft/graph-client');
+    const inbox = folder === 'inbox';
+    const field = inbox ? 'receivedDateTime' : 'sentDateTime';
+    const page = await graphPaged<any>(token, `/me/mailFolders/${inbox ? 'inbox' : 'sentitems'}/messages`, {
+      operation: 'proactive mail list',
+      query: {
+        $select: `id,subject,from,toRecipients,${field},bodyPreview,isRead,webLink,conversationId`,
+        $filter: `${field} ge ${(inbox ? w.inboxSince : w.sentSince).toISOString()}`,
+        $orderby: `${field} desc`,
+        $top: max,
+      },
+      maxItems: max,
+      maxPages: 1,
+    });
+    return page.items.map((m) => graphMessageToItem(m, folder)).filter((x): x is Omit<MailItem, 'ref'> => !!x);
+  },
+
+  async mailBody(ownerId, item) {
+    if (item.provider === 'google') {
+      const { getGmailMessage } = await import('../../google/google-mcp');
+      const text = await getGmailMessage(ownerId, item.messageId, item.account);
+      return text.replace(/^\[Gmail Message\]\n?/, '');
+    }
+    const token = await msToken(ownerId, 'mail');
+    const { graphRequest } = await import('../../microsoft/graph-client');
+    const m: any = await graphRequest(token, `/me/messages/${encodeURIComponent(item.messageId)}`, {
+      operation: 'proactive mail read', query: { $select: 'body' }, headers: { Prefer: 'outlook.body-content-type="text"' },
+    });
+    return String(m?.body?.content ?? '');
+  },
+
+  async events(ownerId, provider, w, max) {
+    if (provider === 'google') {
+      const { getCalendarEvents } = await import('../../google/google-mcp');
+      const text = await getCalendarEvents(ownerId, w.eventsFrom.toISOString(), w.eventsTo.toISOString(), max, 'UTC');
+      const items = parseGoogleEvents(text);
+      if (!items.length && looksLikeFailure(text)) throw new ReadFailed('calendar list');
+      return items.slice(0, max);
+    }
+    const token = await msToken(ownerId, 'calendar');
+    const { graphPaged } = await import('../../microsoft/graph-client');
+    const page = await graphPaged<any>(token, '/me/calendarView', {
+      operation: 'proactive calendar list',
+      query: {
+        startDateTime: w.eventsFrom.toISOString(), endDateTime: w.eventsTo.toISOString(),
+        $select: 'id,subject,start,end,location,organizer,attendees,isCancelled,webLink,bodyPreview', $orderby: 'start/dateTime', $top: max,
+      },
+      headers: { Prefer: 'outlook.timezone="UTC"' },
+      maxItems: max,
+      maxPages: 1,
+    });
+    return page.items.map(graphEventToItem).filter((x): x is Omit<EventItem, 'ref'> => !!x);
+  },
+
+  async docs(ownerId, provider, w, max) {
+    if (provider === 'google') {
+      const { listDriveFiles } = await import('../../google/google-mcp');
+      const text = await listDriveFiles(ownerId, '');
+      const items = parseDriveList(text).filter((d) => !d.modified || d.modified.getTime() >= w.docsSince.getTime() - 86_400_000);
+      if (!items.length && looksLikeFailure(text)) throw new ReadFailed('drive list');
+      return items.slice(0, max);
+    }
+    const token = await msToken(ownerId, 'documents');
+    const { graphPaged } = await import('../../microsoft/graph-client');
+    const page = await graphPaged<any>(token, '/me/drive/recent', {
+      operation: 'proactive files list',
+      query: { $top: max },
+      maxItems: max,
+      maxPages: 1,
+    });
+    return page.items.map(graphDriveItemToItem)
+      .filter((x): x is Omit<DocItem, 'ref'> => !!x && (!x.modified || x.modified.getTime() >= w.docsSince.getTime()));
+  },
+
+  async docText(ownerId, item) {
+    if (item.provider === 'google') {
+      const { getDocContent } = await import('../../google/google-mcp');
+      return (await getDocContent(ownerId, item.fileId)).replace(/^\[Google Doc Content\]\n?/, '');
+    }
+    const { readOneDriveFile } = await import('../../microsoft/microsoft-graph');
+    return readOneDriveFile(ownerId, { itemId: item.fileId });
+  },
+};
+
+// ── Gathering one pass's items ───────────────────────────────────────────────
+
+export interface GatherPlan {
+  /** Per source, the providers to read (enabled ∩ available). */
+  providers: SourceAvailability;
+  window: ReadWindow;
+}
+
+export interface GatherResult {
+  items: ScanItem[];
+  read: { mail: number; events: number; docs: number; bodies: number };
+  /** "<provider>:<operation>" for each read that failed (no content). */
+  errors: string[];
+}
+
+const sortNewest = <T extends { date?: Date | null; modified?: Date | null }>(a: T, b: T) =>
+  ((b.date ?? b.modified)?.getTime() ?? 0) - ((a.date ?? a.modified)?.getTime() ?? 0);
+
+/**
+ * Read one pass's items under the bounds, assign the refs the model will cite
+ * (M1…, E1…, D1…), then read the few bodies / document texts allowed.
+ * A failed read is skipped (recorded in `errors`), never fatal.
+ */
+export async function gatherScanItems(ownerId: string, plan: GatherPlan, readers: ScanReaders = defaultScanReaders): Promise<GatherResult> {
+  const L = PROACTIVE_LIMITS;
+  const errors: string[] = [];
+  const guard = async <T>(label: string, fn: () => Promise<T[]>): Promise<T[]> => {
+    try {
+      return await fn();
+    } catch (err: any) {
+      errors.push(label);
+      logger.warn(`proactive: read failed (${label}): ${err instanceof ReadFailed ? err.message : (err?.name ?? 'error')}`);
+      return [];
+    }
+  };
+
+  const mailRaw: Omit<MailItem, 'ref'>[] = [];
+  const eventRaw: Omit<EventItem, 'ref'>[] = [];
+  const docRaw: Omit<DocItem, 'ref'>[] = [];
+  const reads: Promise<void>[] = [];
+  for (const p of plan.providers.mail) {
+    reads.push(guard(`${p}:mail_inbox`, () => readers.mail(ownerId, p, 'inbox', plan.window, L.inboxMax)).then((x) => { mailRaw.push(...x.slice(0, L.inboxMax)); }));
+    reads.push(guard(`${p}:mail_sent`, () => readers.mail(ownerId, p, 'sent', plan.window, L.sentMax)).then((x) => { mailRaw.push(...x.slice(0, L.sentMax)); }));
+  }
+  for (const p of plan.providers.calendar) reads.push(guard(`${p}:events`, () => readers.events(ownerId, p, plan.window, L.eventsMax)).then((x) => { eventRaw.push(...x.slice(0, L.eventsMax)); }));
+  for (const p of plan.providers.documents) reads.push(guard(`${p}:docs`, () => readers.docs(ownerId, p, plan.window, L.docsMax)).then((x) => { docRaw.push(...x.slice(0, L.docsMax)); }));
+  await Promise.all(reads);
+
+  // Window + dedupe (a message can surface in two folders / accounts), newest first, capped overall.
+  const seenMail = new Set<string>();
+  const mail = mailRaw
+    .filter((m) => !m.date || m.date.getTime() >= (m.folder === 'inbox' ? plan.window.inboxSince : plan.window.sentSince).getTime())
+    .sort(sortNewest)
+    .filter((m) => { const k = `${m.source}:${m.messageId}`; if (seenMail.has(k)) return false; seenMail.add(k); return true; })
+    .slice(0, L.inboxMax + L.sentMax)
+    .map((m, i): MailItem => ({ ...m, ref: `M${i + 1}` }));
+  const events = eventRaw
+    .filter((e) => !e.start || (e.start.getTime() >= plan.window.eventsFrom.getTime() - 3_600_000 && e.start.getTime() <= plan.window.eventsTo.getTime()))
+    .sort((a, b) => (a.start?.getTime() ?? Infinity) - (b.start?.getTime() ?? Infinity))
+    .slice(0, L.eventsMax)
+    .map((e, i): EventItem => ({ ...e, ref: `E${i + 1}` }));
+  const docs = docRaw.sort(sortNewest).slice(0, L.docsMax).map((d, i): DocItem => ({ ...d, ref: `D${i + 1}` }));
+
+  // Bodies: received mail first (unread before read, newest first), then document texts.
+  let bodies = 0;
+  const bodyCandidates = mail.filter((m) => m.folder === 'inbox').sort((a, b) => Number(b.unread) - Number(a.unread)).slice(0, L.mailBodiesMax);
+  await Promise.all(bodyCandidates.map(async (m) => {
+    const [text] = await guard(`${m.provider}:mail_body`, async () => [await readers.mailBody(ownerId, m)]);
+    if (typeof text === 'string' && text.trim()) { m.body = text.slice(0, L.mailBodyChars); bodies += 1; }
+  }));
+  await Promise.all(docs.filter((d) => d.readable).slice(0, L.docBodiesMax).map(async (d) => {
+    const [text] = await guard(`${d.provider}:doc_text`, async () => [await readers.docText(ownerId, d)]);
+    if (typeof text === 'string' && text.trim()) { d.text = text.slice(0, L.docBodyChars); bodies += 1; }
+  }));
+
+  return { items: [...mail, ...events, ...docs], read: { mail: mail.length, events: events.length, docs: docs.length, bodies }, errors };
+}

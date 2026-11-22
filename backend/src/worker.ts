@@ -410,6 +410,14 @@ const CRON_JOBS: ReadonlyArray<{ id: string; intervalSec: number }> = [
   // meeting pumps (a live meeting whose lease lapsed) and the hourly transcript retention. DB + outbound
   // HTTPS only — NOT volume-bound. Kill switch MEETINGS_DISABLED=1 (auto-join; live meetings still end cleanly).
   { id: 'meetings', intervalSec: 60 },
+  // telephony (SUP-7): voicemail transcription retries (recordings the speech stack could not take yet; deleted at
+  // the provider once transcribed) and the hourly transcript / text-body retention. DB + outbound HTTPS only —
+  // NOT volume-bound. Off ('off') while TELEPHONY_PROVIDER is unset; retention still clears old words.
+  { id: 'telephony', intervalSec: 300 },
+  // work-sync (AGT-8): permission-aware Microsoft 365 / Google Drive sync — each due source's bounded delta run
+  // (resumable cursor, Retry-After backoff), queued ACL re-reads and the periodic ACL sweep. DB + outbound HTTPS
+  // only — NOT volume-bound. Off in air-gap mode (DIGBY_AIRGAP=1, read inside).
+  { id: 'work-sync', intervalSec: 300 },
 ];
 
 /**
@@ -674,11 +682,21 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       const { runMeetingsCronOnce } = await import('./modules/crossmodel/meetings/meetings.cron');
       return runMeetingsCronOnce();
     },
+    telephony: async () => {
+      // SUP-7: never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus.
+      const { runTelephonyCronOnce } = await import('./modules/crossmodel/telephony/telephony.cron');
+      return runTelephonyCronOnce();
+    },
     'merge-intents': async () => {
       // MERGE-INTENT-AWAIT (2026-10-20): both kill switches are read inside the pass (each half stands down alone).
       const { runHarnessWaitsOnce } = await import('./modules/crossmodel/coding/merge-intent.service');
       // Never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus.
       return runHarnessWaitsOnce();
+    },
+    'work-sync': async () => {
+      // AGT-8: never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus ('off (air-gap)' in air-gap mode).
+      const { runWorkSyncCronOnce } = await import('./modules/crossmodel/work-sync/work-sync.service');
+      return runWorkSyncCronOnce();
     },
     'training-capture': async () => {
       const { runTrainingCaptureOnce } = await import('./modules/crossmodel/training/trajectory-export');

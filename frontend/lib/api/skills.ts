@@ -10,7 +10,12 @@
  *
  * Every route is scoped to the signed-in user server-side; child accounts get
  * 403. Errors: 400 (bounds / an invalid SKILL.md / the 50-skill cap), 404 (not
- * yours or gone), 409 (you already have a skill with that name).
+ * yours or gone), 409 (you already have a skill with that name), 422 (ENG-20:
+ * the scan found a blocking problem — the body carries the findings).
+ *
+ * ENG-20 adds the signed skill registry (browse / install / update), the
+ * skills Digby proposed (review), and the registry admin (publish / import /
+ * export / revoke).
  */
 
 import apiClient from '../api-client';
@@ -23,11 +28,15 @@ export interface UserSkillSummary {
   description: string;
   createdAt: string;
   updatedAt: string;
+  /** ENG-20: the last save's scan (verdict + counts); null before its first scan. */
+  scan?: ScanBadgeInfo | null;
 }
 
 export interface UserSkill extends UserSkillSummary {
   /** The Markdown instructions the agent loads on demand. */
   body: string;
+  /** ENG-20: the full scan of the last save (findings with line refs). */
+  scan?: ScanSummary | null;
 }
 
 export interface UserSkillInput {
@@ -100,4 +109,199 @@ export function skillApiErrorMessage(err: unknown, fallback: string): string {
   }
   if (typeof data?.error === 'string' && data.error) return data.error;
   return fallback;
+}
+
+// ── ENG-20: scans, the signed registry, suggestions, the registry admin ─────
+
+export type ScanVerdict = 'clean' | 'warn' | 'block';
+export type ScanSeverity = 'block' | 'warn';
+export type ScanCategory = 'secret' | 'exfiltration' | 'safety_bypass' | 'remote_code' | 'obfuscation' | 'prompt_injection' | 'hidden_unicode';
+
+export interface ScanFinding {
+  rule: string;
+  category: ScanCategory;
+  severity: ScanSeverity;
+  field: 'name' | 'description' | 'body';
+  line: number;
+  column: number;
+  /** English sentence from the server (the UI shows its own copy per category). */
+  message: string;
+  /** Masked: a secret is never sent back, only its first characters and length. */
+  excerpt: string;
+}
+
+export interface ScanBadgeInfo {
+  verdict: ScanVerdict;
+  counts: { block: number; warn: number };
+}
+
+export interface ScanSummary extends ScanBadgeInfo {
+  findings: ScanFinding[];
+  truncated: boolean;
+  scannerVersion: string;
+  scannedAt: string | null;
+  override: { byId: string | null; reason: string; at: string | null } | null;
+}
+
+/** A 422 from a save the scan refused: { error, code, needsOverride, scan }. Null for any other error. */
+export function scanErrorOf(err: unknown): { message: string; needsOverride: boolean; scan: ScanSummary } | null {
+  const res = (err as { response?: { status?: number; data?: { error?: string; needsOverride?: boolean; scan?: ScanSummary } } })?.response;
+  if (res?.status !== 422 || !res.data?.scan) return null;
+  return { message: res.data.error ?? '', needsOverride: res.data.needsOverride === true, scan: res.data.scan };
+}
+
+export type SignatureStatus = 'verified' | 'tampered' | 'untrusted_key' | 'malformed';
+export type VersionState = 'ok' | 'tampered' | 'untrusted_key' | 'malformed' | 'revoked' | 'blocked';
+
+export interface RegistryVersion {
+  id: string;
+  version: string;
+  description: string;
+  author: string;
+  createdAt: string | null;
+  keyId: string;
+  source: 'published' | 'imported' | string;
+  importedFrom: string | null;
+  signature: SignatureStatus;
+  state: VersionState;
+  revoked: { at: string | null; reason: string | null } | null;
+  scan: ScanSummary | null;
+  installs?: number;
+}
+
+export interface RegistryInstall {
+  versionId: string;
+  version: string;
+  state: VersionState;
+  stateMessage: string;
+  installedAt: string | null;
+  updateAvailable: { versionId: string; version: string } | null;
+}
+
+export interface RegistrySkillItem {
+  id: string;
+  name: string;
+  description: string;
+  latest: {
+    id: string; version: string; author: string; createdAt: string | null; source: string; importedFrom: string | null;
+    signature: SignatureStatus; state: VersionState; keyId: string; scan: ScanBadgeInfo | null;
+  } | null;
+  installed: RegistryInstall | null;
+}
+
+export interface RegistrySkillDetail extends RegistrySkillItem {
+  body: string;
+  scan: ScanSummary | null;
+  versions: RegistryVersion[];
+}
+
+export interface RegistryList {
+  skills: RegistrySkillItem[];
+  installed: number;
+  limit: number;
+}
+
+export type SuggestionStatus = 'pending' | 'accepted' | 'rejected';
+
+export interface SkillSuggestionSummary {
+  id: string;
+  name: string;
+  description: string;
+  rationale: string;
+  trigger: 'user_request' | 'reusable';
+  status: SuggestionStatus;
+  sourceChatId: string | null;
+  agent: { id: string | null; name: string } | null;
+  acceptedSkillId: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  scan: ScanBadgeInfo | null;
+}
+
+export interface SkillSuggestion extends Omit<SkillSuggestionSummary, 'scan'> {
+  body: string;
+  scan: ScanSummary | null;
+}
+
+export interface SuggestionList {
+  pending: SkillSuggestionSummary[];
+  recent: SkillSuggestionSummary[];
+  limit: number;
+}
+
+export const skillRegistryApi = {
+  list: async (): Promise<RegistryList> => (await apiClient.get('/crossmodel/skill-registry')).data.data,
+  get: async (id: string): Promise<RegistrySkillDetail> => (await apiClient.get(`/crossmodel/skill-registry/${encodeURIComponent(id)}`)).data.data,
+  install: async (id: string, versionId?: string): Promise<RegistrySkillItem> =>
+    (await apiClient.post(`/crossmodel/skill-registry/${encodeURIComponent(id)}/install`, versionId ? { versionId } : {})).data.data,
+  update: async (id: string, versionId?: string): Promise<RegistrySkillItem> =>
+    (await apiClient.patch(`/crossmodel/skill-registry/${encodeURIComponent(id)}/install`, versionId ? { versionId } : {})).data.data,
+  uninstall: async (id: string): Promise<void> => { await apiClient.delete(`/crossmodel/skill-registry/${encodeURIComponent(id)}/install`); },
+};
+
+export const skillSuggestionsApi = {
+  list: async (): Promise<SuggestionList> => (await apiClient.get('/crossmodel/skill-suggestions')).data.data,
+  get: async (id: string): Promise<SkillSuggestion> => (await apiClient.get(`/crossmodel/skill-suggestions/${encodeURIComponent(id)}`)).data.data,
+  update: async (id: string, patch: Partial<UserSkillInput>): Promise<SkillSuggestion> =>
+    (await apiClient.patch(`/crossmodel/skill-suggestions/${encodeURIComponent(id)}`, patch)).data.data,
+  accept: async (id: string, patch: Partial<UserSkillInput> = {}): Promise<{ suggestion: SkillSuggestion; skill: UserSkill }> =>
+    (await apiClient.post(`/crossmodel/skill-suggestions/${encodeURIComponent(id)}/accept`, patch)).data.data,
+  reject: async (id: string): Promise<SkillSuggestion> => (await apiClient.post(`/crossmodel/skill-suggestions/${encodeURIComponent(id)}/reject`)).data.data,
+  remove: async (id: string): Promise<void> => { await apiClient.delete(`/crossmodel/skill-suggestions/${encodeURIComponent(id)}`); },
+};
+
+export interface TrustedKey {
+  keyId: string;
+  label: string;
+  source: 'signing' | 'env' | 'file';
+  publicKey: string;
+}
+
+export interface RegistryAdminView {
+  publishing: { enabled: boolean; reason: string | null };
+  keys: { signingKeyId: string | null; trusted: TrustedKey[]; problems: string[]; importsEnabled: boolean };
+  skills: Array<{ id: string; name: string; latestVersion: string | null; versions: RegistryVersion[] }>;
+}
+
+export interface ImportEntryResult {
+  index: number;
+  name: string | null;
+  version: string | null;
+  keyId: string | null;
+  status: 'imported' | 'ready' | 'present' | 'refused';
+  reason: string | null;
+  signature: SignatureStatus | null;
+  scan: ScanSummary | null;
+  needsOverride: boolean;
+}
+
+export interface ImportResult {
+  dryRun: boolean;
+  issuer: string | null;
+  results: ImportEntryResult[];
+  counts: { imported: number; ready: number; present: number; refused: number };
+}
+
+export interface PublishInput extends Partial<UserSkillInput> {
+  content?: string;
+  version?: string;
+  override?: { reason: string } | null;
+}
+
+export const skillRegistryAdminApi = {
+  get: async (): Promise<RegistryAdminView> => (await apiClient.get('/crossmodel/admin/skill-registry')).data.data,
+  scan: async (input: { name: string; description: string; body: string } | { content: string }): Promise<ScanSummary> =>
+    (await apiClient.post('/crossmodel/admin/skill-registry/scan', input)).data.data,
+  publish: async (input: PublishInput): Promise<RegistryVersion & { name: string }> =>
+    (await apiClient.post('/crossmodel/admin/skill-registry/publish', input)).data.data,
+  importBundle: async (bundle: string, opts: { dryRun?: boolean; override?: { reason: string } | null } = {}): Promise<ImportResult> =>
+    (await apiClient.post('/crossmodel/admin/skill-registry/import', { bundle, ...(opts.dryRun ? { dryRun: true } : {}), ...(opts.override ? { override: opts.override } : {}) })).data.data,
+  exportBundle: async (): Promise<unknown> => (await apiClient.get('/crossmodel/admin/skill-registry/export')).data,
+  revoke: async (versionId: string, reason: string): Promise<RegistryVersion> =>
+    (await apiClient.post(`/crossmodel/admin/skill-registry/versions/${encodeURIComponent(versionId)}/revoke`, { reason })).data.data,
+};
+
+/** Where to open the chat a suggestion came from. */
+export function suggestionChatHref(chatId: string): string {
+  return `/?chatId=${encodeURIComponent(chatId)}`;
 }

@@ -159,7 +159,7 @@ export function validateNamedAgentDraft(d: NamedAgentDraft, opts: { creating: bo
 }
 
 /** The request body for a draft. `model` is only ever sent by an admin. */
-export function draftToInput(d: NamedAgentDraft, opts: { isAdmin: boolean }): NamedAgentInput {
+export function draftToInput(d: NamedAgentDraft, opts: { isAdmin: boolean; omitOwnerFields?: boolean }): NamedAgentInput {
   return {
     name: d.name.trim(),
     description: d.description.trim(),
@@ -168,7 +168,8 @@ export function draftToInput(d: NamedAgentDraft, opts: { isAdmin: boolean }): Na
     instructions: d.instructions,
     toolGroups: d.toolGroups,
     approvalRules: d.rules.map((r) => ({ ...(r.id ? { id: r.id } : {}), scope: r.scope, match: r.match.trim(), decision: r.decision, note: r.note?.trim() || null })),
-    readsUserMemory: d.readsUserMemory,
+    // SUP-6: a team agent's manager never sends the owner's memory switch.
+    ...(opts.omitOwnerFields ? {} : { readsUserMemory: d.readsUserMemory }),
     ...(opts.isAdmin ? { model: d.model.trim() || null } : {}),
   };
 }
@@ -332,4 +333,14 @@ export function bindingPlace(b: Pick<ChannelBinding, 'provider' | 'channelId' | 
 /** Has the owner widened this binding past the channel-safe default? */
 export function bindingWidened(b: Pick<ChannelBinding, 'access'>): boolean {
   return b.access.connectors || b.access.ownerMemory || b.access.coding;
+}
+
+// ── SUP-5: proactive work ──
+
+/** The managed proactive schedule's prompt starts with this marker (backend proactive-limits.ts PROACTIVE_PASS_MARKER). */
+export const PROACTIVE_PASS_MARKER = '[PROACTIVE PASS]';
+
+/** Is this the schedule that paces the agent's proactive work (managed from its Proactive tab)? */
+export function isProactiveSchedulePrompt(prompt: string | null | undefined): boolean {
+  return typeof prompt === 'string' && prompt.trimStart().startsWith(PROACTIVE_PASS_MARKER);
 }

@@ -16,13 +16,22 @@
  * instance while the run lives on another). A plain Confirm from the sidebar
  * rail means "Allow once" (confirmations.controller); Cancel means "Don't use".
  *
- * STANDING APPROVALS ("Always for this site") are, for now, the consumed rows
+ * STANDING APPROVALS ("Always for this site") are the consumed rows
  * themselves: `hasStandingApproval` looks for one bound to the saved login's id,
  * so deleting the login (or "Ask every time" in Account → Saved logins) ends it.
- * SUP-1 (user approval rules) is being built on this same machinery; when it
- * lands, `hasStandingApproval` / `recordAlways` are the two seams to point at
- * its rule store, keyed by the same category id and the saved login's origin.
  * Nothing in pending-confirmations.ts was changed for this.
+ *
+ * SUP-1 APPROVAL RULES COME FIRST (credential-flow.ts savedLoginReuseDecision).
+ * The approval category is `saved_logins` (action-rules/action-categories.ts;
+ * this id is its tool, SAVED_LOGIN_REUSE_TOOL), built-in `ask`. A rule, an
+ * admin floor or an agent rule decides before any standing approval is read:
+ *   allow    → sign in without a card (also on scheduled / automatic runs);
+ *   ask      → a card every time, even where "Always for this site" exists;
+ *   handoff  → never use the saved login; the person signs in themselves
+ *              through the in-app takeover.
+ * With no rule, a person's turn keeps today's behaviour (a standing approval
+ * skips the card) and an unattended run always gets the card: a per-site
+ * "Always" never reaches a run nobody is watching.
  */
 
 import { maskUsername } from './credential-scrub';
@@ -120,7 +129,11 @@ export async function revokeStandingApprovals(userId: string, savedLoginId: stri
   return n;
 }
 
-/** Stage the confirm card. The args never carry the username in full or any secret. */
+/**
+ * Stage the confirm card. The args never carry the username in full or any
+ * secret. `triggeredBy` = the SUP-1 rule that made it ask (shown on the card);
+ * `machine` = an unattended run staged it (informational, like every card).
+ */
 export async function stageSavedLoginConfirmation(input: {
   userId: string;
   chatId: string;
@@ -128,6 +141,8 @@ export async function stageSavedLoginConfirmation(input: {
   savedLoginId: string;
   origin: string;
   username: string;
+  triggeredBy?: string;
+  machine?: boolean;
 }): Promise<{ confirmationId: string; summary: string }> {
   const summary = savedLoginSummary(input.origin, input.username);
   const { registerPendingConfirmation } = await pending();
@@ -143,7 +158,8 @@ export async function stageSavedLoginConfirmation(input: {
       maskedUsername: maskUsername(input.username),
     },
     summary,
-    origin: 'user',
+    origin: input.machine === true ? 'machine' : 'user',
+    ...(input.triggeredBy ? { triggeredBy: input.triggeredBy } : {}),
   });
   return { confirmationId: r.confirmationId, summary };
 }

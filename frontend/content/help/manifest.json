@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-20T04:04:11.348Z",
+  "generatedAt": "2026-11-20T17:56:26.728Z",
   "docs": [
     {
       "slug": "self-host",
@@ -201,8 +201,18 @@
         },
         {
           "depth": 2,
+          "text": "Phone calls and texts (optional)",
+          "id": "phone-calls-and-texts-optional"
+        },
+        {
+          "depth": 2,
           "text": "Plugins (optional)",
           "id": "plugins-optional"
+        },
+        {
+          "depth": 2,
+          "text": "Skill registry (optional)",
+          "id": "skill-registry-optional"
         },
         {
           "depth": 2,
@@ -673,6 +683,11 @@
           "depth": 2,
           "text": "Notes / known limitations",
           "id": "notes--known-limitations"
+        },
+        {
+          "depth": 2,
+          "text": "License",
+          "id": "license"
         }
       ]
     },
@@ -728,6 +743,11 @@
           "depth": 2,
           "text": "Customizing",
           "id": "customizing"
+        },
+        {
+          "depth": 2,
+          "text": "License",
+          "id": "license"
         }
       ]
     },
@@ -986,6 +1006,11 @@
         },
         {
           "depth": 3,
+          "text": "Skill registry and suggested skills",
+          "id": "skill-registry-and-suggested-skills"
+        },
+        {
+          "depth": 3,
           "text": "Assistants",
           "id": "assistants"
         },
@@ -1123,6 +1148,156 @@
           "depth": 2,
           "text": "Limits in this version",
           "id": "limits-in-this-version"
+        }
+      ]
+    },
+    {
+      "slug": "connectors",
+      "title": "Connectors: what Digby can connect to",
+      "description": "Everything Digby connects to: the searchable catalogue and its statuses, the vetted one-click MCP servers, local servers, air-gap mode, requesting a connector, and computer control for apps without one.",
+      "category": "Platform & Integrations",
+      "source": "docs/CONNECTORS.md",
+      "filename": "connectors.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Finding a connector",
+          "id": "finding-a-connector"
+        },
+        {
+          "depth": 3,
+          "text": "Request a connector",
+          "id": "request-a-connector"
+        },
+        {
+          "depth": 2,
+          "text": "One-click MCP servers",
+          "id": "one-click-mcp-servers"
+        },
+        {
+          "depth": 3,
+          "text": "Local servers",
+          "id": "local-servers"
+        },
+        {
+          "depth": 3,
+          "text": "Proposed (not added)",
+          "id": "proposed-not-added"
+        },
+        {
+          "depth": 2,
+          "text": "Air-gap mode",
+          "id": "air-gap-mode"
+        },
+        {
+          "depth": 2,
+          "text": "Apps without a connector: computer control",
+          "id": "apps-without-a-connector-computer-control"
+        },
+        {
+          "depth": 2,
+          "text": "For developers",
+          "id": "for-developers"
+        }
+      ]
+    },
+    {
+      "slug": "work-sync",
+      "title": "Work files: permission-aware sync for Microsoft 365 and Google Drive",
+      "description": "Sync your OneDrive, SharePoint and Google Drive files so Digby can answer from them — with each file’s sharing kept and checked on every search: scopes and consent, who can see what, revocation timing, limits and air-gap mode.",
+      "category": "Platform & Integrations",
+      "source": "docs/WORK_SYNC.md",
+      "filename": "work-sync.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Turning on \"Sync my files\"",
+          "id": "turning-on-sync-my-files"
+        },
+        {
+          "depth": 2,
+          "text": "Work sources (admins)",
+          "id": "work-sources-admins"
+        },
+        {
+          "depth": 2,
+          "text": "Scopes and consent",
+          "id": "scopes-and-consent"
+        },
+        {
+          "depth": 2,
+          "text": "Who can see what (the permission model)",
+          "id": "who-can-see-what-the-permission-model"
+        },
+        {
+          "depth": 2,
+          "text": "Revocation timing",
+          "id": "revocation-timing"
+        },
+        {
+          "depth": 2,
+          "text": "Limits",
+          "id": "limits"
+        },
+        {
+          "depth": 2,
+          "text": "What is stored, and where it goes",
+          "id": "what-is-stored-and-where-it-goes"
+        },
+        {
+          "depth": 2,
+          "text": "Air-gap mode",
+          "id": "air-gap-mode"
+        },
+        {
+          "depth": 2,
+          "text": "What Digby calls (for reviewers)",
+          "id": "what-digby-calls-for-reviewers"
+        }
+      ]
+    },
+    {
+      "slug": "automation-bridge",
+      "title": "Automation bridge: your own n8n or Node-RED as Digby tools",
+      "description": "Bridge Digby to the n8n or Node-RED you already run: each flow becomes a tool, arguments are validated, read-only is declared, and every call follows your approval rules.",
+      "category": "Platform & Integrations",
+      "source": "docs/AUTOMATION_BRIDGE.md",
+      "filename": "automation-bridge.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Set it up",
+          "id": "set-it-up"
+        },
+        {
+          "depth": 3,
+          "text": "n8n",
+          "id": "n8n"
+        },
+        {
+          "depth": 3,
+          "text": "Node-RED",
+          "id": "node-red"
+        },
+        {
+          "depth": 2,
+          "text": "Read-only flows",
+          "id": "read-only-flows"
+        },
+        {
+          "depth": 2,
+          "text": "Network rules",
+          "id": "network-rules"
+        },
+        {
+          "depth": 2,
+          "text": "Health",
+          "id": "health"
+        },
+        {
+          "depth": 2,
+          "text": "For developers",
+          "id": "for-developers"
         }
       ]
     },
@@ -1583,6 +1758,21 @@
           "depth": 2,
           "text": "Skills",
           "id": "skills"
+        },
+        {
+          "depth": 3,
+          "text": "Skills Digby suggests",
+          "id": "skills-digby-suggests"
+        },
+        {
+          "depth": 3,
+          "text": "The skill registry",
+          "id": "the-skill-registry"
+        },
+        {
+          "depth": 3,
+          "text": "Scanning",
+          "id": "scanning"
         }
       ]
     },
@@ -1648,6 +1838,11 @@
           "depth": 2,
           "text": "What a rule can never do",
           "id": "what-a-rule-can-never-do"
+        },
+        {
+          "depth": 2,
+          "text": "Signing in with saved logins",
+          "id": "signing-in-with-saved-logins"
         },
         {
           "depth": 2,
@@ -1841,6 +2036,86 @@
         },
         {
           "depth": 2,
+          "text": "Phone",
+          "id": "phone"
+        },
+        {
+          "depth": 2,
+          "text": "Proactive work",
+          "id": "proactive-work"
+        },
+        {
+          "depth": 3,
+          "text": "Turning it on",
+          "id": "turning-it-on"
+        },
+        {
+          "depth": 3,
+          "text": "What it reads",
+          "id": "what-it-reads"
+        },
+        {
+          "depth": 3,
+          "text": "Drafts, never sends",
+          "id": "drafts-never-sends"
+        },
+        {
+          "depth": 3,
+          "text": "Findings",
+          "id": "findings"
+        },
+        {
+          "depth": 3,
+          "text": "Keeping it quiet",
+          "id": "keeping-it-quiet"
+        },
+        {
+          "depth": 3,
+          "text": "Safety",
+          "id": "safety"
+        },
+        {
+          "depth": 2,
+          "text": "Team agents",
+          "id": "team-agents"
+        },
+        {
+          "depth": 3,
+          "text": "Publishing",
+          "id": "publishing"
+        },
+        {
+          "depth": 3,
+          "text": "Roles",
+          "id": "roles"
+        },
+        {
+          "depth": 3,
+          "text": "Working with a team agent",
+          "id": "working-with-a-team-agent"
+        },
+        {
+          "depth": 3,
+          "text": "Whose accounts it uses",
+          "id": "whose-accounts-it-uses"
+        },
+        {
+          "depth": 3,
+          "text": "Team learnings",
+          "id": "team-learnings"
+        },
+        {
+          "depth": 3,
+          "text": "Analytics",
+          "id": "analytics"
+        },
+        {
+          "depth": 3,
+          "text": "Exclusions",
+          "id": "exclusions"
+        },
+        {
+          "depth": 2,
           "text": "Model (admins only)",
           "id": "model-admins-only"
         },
@@ -1933,6 +2208,261 @@
           "depth": 2,
           "text": "API",
           "id": "api"
+        }
+      ]
+    },
+    {
+      "slug": "telephony",
+      "title": "Phone calls and texts",
+      "description": "Give an agent a Canadian phone number: it answers your texts and calls and those of people you allow, says it is an AI and that calls are transcribed, takes voicemail, and calls or texts someone only after you approve — with STOP handling, quiet hours, caps and the provider setup.",
+      "category": "Using Digby",
+      "source": "docs/TELEPHONY.md",
+      "filename": "telephony.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "What it does",
+          "id": "what-it-does"
+        },
+        {
+          "depth": 2,
+          "text": "Your phone (Account → Phone)",
+          "id": "your-phone-account--phone"
+        },
+        {
+          "depth": 2,
+          "text": "An agent's phone",
+          "id": "an-agents-phone"
+        },
+        {
+          "depth": 2,
+          "text": "Text messages",
+          "id": "text-messages"
+        },
+        {
+          "depth": 2,
+          "text": "Calls",
+          "id": "calls"
+        },
+        {
+          "depth": 2,
+          "text": "Calling and texting someone for you",
+          "id": "calling-and-texting-someone-for-you"
+        },
+        {
+          "depth": 2,
+          "text": "Consent and the CRTC rules",
+          "id": "consent-and-the-crtc-rules"
+        },
+        {
+          "depth": 2,
+          "text": "Costs and limits",
+          "id": "costs-and-limits"
+        },
+        {
+          "depth": 2,
+          "text": "Privacy",
+          "id": "privacy"
+        },
+        {
+          "depth": 2,
+          "text": "For administrators",
+          "id": "for-administrators"
+        },
+        {
+          "depth": 3,
+          "text": "What you need",
+          "id": "what-you-need"
+        },
+        {
+          "depth": 3,
+          "text": "Twilio",
+          "id": "twilio"
+        },
+        {
+          "depth": 3,
+          "text": "Telnyx",
+          "id": "telnyx"
+        },
+        {
+          "depth": 3,
+          "text": "Environment",
+          "id": "environment"
+        },
+        {
+          "depth": 3,
+          "text": "Admin → Phone",
+          "id": "admin--phone"
+        },
+        {
+          "depth": 3,
+          "text": "Adding a SIP trunk later",
+          "id": "adding-a-sip-trunk-later"
+        },
+        {
+          "depth": 3,
+          "text": "Troubleshooting",
+          "id": "troubleshooting"
+        },
+        {
+          "depth": 2,
+          "text": "How it works",
+          "id": "how-it-works"
+        },
+        {
+          "depth": 2,
+          "text": "What was verified, and what was not",
+          "id": "what-was-verified-and-what-was-not"
+        },
+        {
+          "depth": 2,
+          "text": "API",
+          "id": "api"
+        }
+      ]
+    },
+    {
+      "slug": "notes",
+      "title": "Notes",
+      "description": "Keep markdown notes that Digby can read and edit in place: attach a note to a chat, review every edit in its history and undo it, and what scheduled runs, ghost chats and shared chats can and cannot do with your notes.",
+      "category": "Using Digby",
+      "source": "docs/NOTES.md",
+      "filename": "notes.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "The Notes page",
+          "id": "the-notes-page"
+        },
+        {
+          "depth": 3,
+          "text": "When a note changes somewhere else",
+          "id": "when-a-note-changes-somewhere-else"
+        },
+        {
+          "depth": 2,
+          "text": "History and undo",
+          "id": "history-and-undo"
+        },
+        {
+          "depth": 2,
+          "text": "Notes in a chat",
+          "id": "notes-in-a-chat"
+        },
+        {
+          "depth": 3,
+          "text": "Attach a note to a chat",
+          "id": "attach-a-note-to-a-chat"
+        },
+        {
+          "depth": 3,
+          "text": "Ask Digby to keep notes",
+          "id": "ask-digby-to-keep-notes"
+        },
+        {
+          "depth": 3,
+          "text": "Who can change your notes",
+          "id": "who-can-change-your-notes"
+        },
+        {
+          "depth": 3,
+          "text": "Notes and training data",
+          "id": "notes-and-training-data"
+        },
+        {
+          "depth": 2,
+          "text": "Limits",
+          "id": "limits"
+        },
+        {
+          "depth": 2,
+          "text": "How it works",
+          "id": "how-it-works"
+        },
+        {
+          "depth": 2,
+          "text": "API",
+          "id": "api"
+        }
+      ]
+    },
+    {
+      "slug": "mobile",
+      "title": "Digby on your phone (iOS and Android)",
+      "description": "Digby on iOS and Android: your agents, the inbox with approvals behind Face ID or a passcode, per-agent notifications with quiet hours and previews off by default, home-screen widgets, Shortcuts and Siri, and pointing the app at a self-hosted Digby.",
+      "category": "Using Digby",
+      "source": "docs/MOBILE.md",
+      "filename": "mobile.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Sign in",
+          "id": "sign-in"
+        },
+        {
+          "depth": 3,
+          "text": "Use your own (self-hosted) Digby",
+          "id": "use-your-own-self-hosted-digby"
+        },
+        {
+          "depth": 2,
+          "text": "The four tabs",
+          "id": "the-four-tabs"
+        },
+        {
+          "depth": 3,
+          "text": "Agents",
+          "id": "agents"
+        },
+        {
+          "depth": 3,
+          "text": "Inbox",
+          "id": "inbox"
+        },
+        {
+          "depth": 3,
+          "text": "Chats",
+          "id": "chats"
+        },
+        {
+          "depth": 3,
+          "text": "Settings",
+          "id": "settings"
+        },
+        {
+          "depth": 2,
+          "text": "Notifications",
+          "id": "notifications"
+        },
+        {
+          "depth": 2,
+          "text": "Home-screen widgets",
+          "id": "home-screen-widgets"
+        },
+        {
+          "depth": 2,
+          "text": "Shortcuts and Siri (iPhone)",
+          "id": "shortcuts-and-siri-iphone"
+        },
+        {
+          "depth": 2,
+          "text": "Android shortcuts",
+          "id": "android-shortcuts"
+        },
+        {
+          "depth": 2,
+          "text": "Language and appearance",
+          "id": "language-and-appearance"
+        },
+        {
+          "depth": 2,
+          "text": "Privacy at a glance",
+          "id": "privacy-at-a-glance"
+        },
+        {
+          "depth": 2,
+          "text": "Troubleshooting",
+          "id": "troubleshooting"
         }
       ]
     },

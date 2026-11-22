@@ -21,6 +21,13 @@
  * USER_MCP_ALLOW_PRIVATE_HOSTS=1 lifts the address / hostname rules (edge
  * instances whose MCP servers live on the LAN; the jest suites).
  *
+ * AGT-7: the CLOUD METADATA endpoints (169.254.0.0/16 link-local, which holds
+ * 169.254.169.254 and the ECS 169.254.170.2; AWS's fd00:ec2::254; Alibaba's
+ * 100.100.100.200; metadata.google.internal / instance-data names) are refused
+ * ALWAYS — even with USER_MCP_ALLOW_PRIVATE_HOSTS=1. A LAN server (an n8n box
+ * on 192.168.x) is a reason to lift the private-range rule; nothing is a reason
+ * to let a user-supplied URL read the host's instance credentials.
+ *
  * Pure: imports only node:dns. No env reads outside the two switch helpers.
  */
 
@@ -60,6 +67,32 @@ export function isBlockedMcpAddress(ip: string): boolean {
   return false;
 }
 
+/**
+ * Cloud instance-metadata addresses — refused even when private hosts are
+ * allowed (AGT-7). The whole IPv4 link-local /16 counts: providers park their
+ * metadata and credential services there (169.254.169.254, 169.254.170.2).
+ */
+export function isCloudMetadataAddress(ip: string): boolean {
+  const raw = String(ip || '').trim().replace(/^\[|\]$/g, '').toLowerCase();
+  const v4 = raw.match(/^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b, c, d] = v4.slice(1).map(Number);
+    if (a === 169 && b === 254) return true;
+    if (a === 100 && b === 100 && c === 100 && d === 200) return true; // Alibaba Cloud metadata
+    return false;
+  }
+  if (!raw.includes(':')) return false;
+  if (raw === 'fd00:ec2::254') return true; // AWS IMDS over IPv6
+  if (/^fe80::a9fe:a9fe$/.test(raw)) return true; // 169.254.169.254 as a link-local v6 alias
+  return false;
+}
+
+export function isCloudMetadataHostname(host: string): boolean {
+  const h = String(host || '').toLowerCase().replace(/\.$/, '');
+  return h === 'metadata.google.internal' || h === 'metadata' || h === 'metadata.azure.internal'
+    || h === 'instance-data' || h.startsWith('instance-data.') || h === 'metadata.packet.net';
+}
+
 export function isBlockedMcpHostname(host: string): boolean {
   const h = String(host || '').toLowerCase().replace(/\.$/, '');
   if (!h) return true;
@@ -89,8 +122,12 @@ export function assertUserMcpUrl(raw: string): URL {
       : `Unsupported URL scheme "${url.protocol}" — use https://.`);
   }
   if (url.username || url.password) throw new McpUrlError('Put credentials in the auth header field, not in the URL (user:pass@host is refused).');
-  if (userMcpAllowPrivateHosts()) return url;
   const bare = url.hostname.replace(/^\[|\]$/g, '');
+  // AGT-7: cloud metadata is refused even when private hosts are allowed.
+  if (isCloudMetadataAddress(bare) || isCloudMetadataHostname(bare)) {
+    throw new McpUrlError(`${bare} is a cloud metadata address (private / internal) — Digby never connects to it, whatever the instance allows.`);
+  }
+  if (userMcpAllowPrivateHosts()) return url;
   const isIpLiteral = /^\d{1,3}(\.\d{1,3}){3}$/.test(bare) || bare.includes(':');
   if (isIpLiteral) {
     if (isBlockedMcpAddress(bare)) throw new McpUrlError(`${bare} is a private / internal address — Digby only connects to public MCP servers.`);
@@ -113,6 +150,11 @@ export function guardedLookup(hostname: string, options: any, callback: LookupCa
     if (err) { callback(err); return; }
     const list = (Array.isArray(addresses) ? addresses : []) as dns.LookupAddress[];
     if (!list.length) { callback(Object.assign(new Error(`${hostname} did not resolve`), { code: 'ENOTFOUND' })); return; }
+    // AGT-7: a name that resolves to a cloud metadata address is refused ALWAYS.
+    if (list.some((a) => isCloudMetadataAddress(a.address))) {
+      callback(Object.assign(new Error(`${hostname} resolves to a cloud metadata address — refused`), { code: 'EMCPBLOCKED' }));
+      return;
+    }
     if (!userMcpAllowPrivateHosts()) {
       const bad = list.find((a) => isBlockedMcpAddress(a.address));
       if (bad) {

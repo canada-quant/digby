@@ -50,6 +50,9 @@
       "name": "coding"
     },
     {
+      "name": "connectors"
+    },
+    {
       "name": "crossmodel"
     },
     {
@@ -90,6 +93,9 @@
     },
     {
       "name": "named-agents"
+    },
+    {
+      "name": "notes"
     },
     {
       "name": "observability"
@@ -134,6 +140,9 @@
       "name": "telegram"
     },
     {
+      "name": "telephony"
+    },
+    {
       "name": "training"
     },
     {
@@ -144,6 +153,9 @@
     },
     {
       "name": "visitors"
+    },
+    {
+      "name": "work-sync"
     },
     {
       "name": "workspace"
@@ -3985,6 +3997,90 @@
         ]
       }
     },
+    "/api/crossmodel/telephony/webhooks/twilio/sms": {
+      "post": {
+        "summary": "Twilio: an inbound text to one of this Digby's numbers (X-Twilio-Signature)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/crossmodel/telephony/webhooks/twilio/voice": {
+      "post": {
+        "summary": "Twilio: an incoming call; answers TwiML (live agent, voicemail or decline) (X-Twilio-Signature)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/crossmodel/telephony/webhooks/twilio/status": {
+      "post": {
+        "summary": "Twilio: call status callbacks, and the end of a voicemail recording (X-Twilio-Signature)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/crossmodel/telephony/webhooks/twilio/recording": {
+      "post": {
+        "summary": "Twilio: a voicemail recording is ready to transcribe (X-Twilio-Signature)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/crossmodel/telephony/webhooks/twilio/sms-status": {
+      "post": {
+        "summary": "Twilio: delivery status of a text Digby sent (X-Twilio-Signature)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/crossmodel/telephony/webhooks/telnyx": {
+      "post": {
+        "summary": "Telnyx: every messaging and Call Control event (Ed25519 signature + timestamp)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
     "/api/crossmodel/orgs/{orgId}/sso/start": {
       "get": {
         "summary": "redirect the browser to the tenant's IdP.",
@@ -4053,6 +4149,356 @@
         "parameters": [
           {
             "name": "orgId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/scim/v2/ServiceProviderConfig": {
+      "get": {
+        "summary": "Capability discovery (RFC 7643 §5); any live SCIM token, no scope required.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`."
+      }
+    },
+    "/api/crossmodel/scim/v2/Users": {
+      "get": {
+        "summary": "List the workspace's members as SCIM Users (startIndex/count paging, at most 500 a page; only `userName eq \"…\"` filters).",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `users:read` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`."
+      },
+      "post": {
+        "summary": "Provision a member, creating the account when the email is new; the role is clamped to MEMBER/BILLING and an already-provisioned user answers 409 with the existing resource.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "An active create is subject to the enterprise seat cap.\nSCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `users:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`."
+      }
+    },
+    "/api/crossmodel/scim/v2/Users/{id}": {
+      "get": {
+        "summary": "Read one member as a SCIM User; another workspace's user answers 404, like a nonexistent one.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `users:read` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "summary": "Replace a member's name, externalId and active state (an omitted `active` leaves it unchanged; reactivation is subject to the seat cap).",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `users:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Patch a member (RFC 7644 §3.5.2): active, name.givenName, name.familyName or externalId; any other path answers 400.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `users:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Deprovision a member: DEACTIVATE, never hard-delete.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "RFC 7644 lets a server choose how to satisfy a delete. Deleting the User row\nwould destroy a person's account (their chats, their own org) because an IdP\nremoved them from a tenant — catastrophic and irreversible. Deleting the\nmembership row would lose the deprovision state a subsequent GET must report\nand make `active:true` impossible. So DELETE means exactly what `active:false`\nmeans: access removed, records intact.\nSCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `users:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/scim/v2/Groups": {
+      "get": {
+        "summary": "List the workspace's SCIM groups (startIndex/count paging; only `displayName eq \"…\"` filters).",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `groups:read` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`."
+      },
+      "post": {
+        "summary": "Create a SCIM group (409 when the displayName is already taken in this workspace).",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `groups:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`."
+      }
+    },
+    "/api/crossmodel/scim/v2/Groups/{id}": {
+      "get": {
+        "summary": "Read one SCIM group; another workspace's group answers 404, like a nonexistent one.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `groups:read` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "summary": "Replace a SCIM group's displayName, externalId and members.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `groups:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Patch a SCIM group's displayName or members (add / remove / replace); any other path answers 400.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `groups:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Delete a SCIM group; member accounts and memberships are untouched.",
+        "tags": [
+          "org"
+        ],
+        "security": [
+          {
+            "scimToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SCIM 2.0 provisioning: authenticated by a per-organization `scim_…` bearer token (minted under /orgs/{orgId}/scim/tokens), not a user session. The tenant comes from the token — no SCIM route takes an org parameter, so another tenant's resource ids answer 404. Unknown, revoked and expired tokens all answer the same 401; errors use the RFC 7644 §3.12 body.\nSCIM token scope required: `groups:write` (403 when the token lacks it).\nMount-level middleware (app.ts, runs before every route of this router): `scimRateLimit`.",
+        "parameters": [
+          {
+            "name": "id",
             "in": "path",
             "required": true,
             "schema": {
@@ -6033,6 +6479,127 @@
             }
           }
         ]
+      }
+    },
+    "/api/crossmodel/connectors/catalog": {
+      "get": {
+        "summary": "The caller's connector catalogue (built-ins, one-click MCP templates, automation bridges, apps without a connector) with a status per entry",
+        "tags": [
+          "connectors"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/connectors/demand": {
+      "post": {
+        "summary": "Record a catalogue search with no result or a \"Request a connector\" click (only the app name is kept, aggregated, on this instance)",
+        "tags": [
+          "connectors"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "get": {
+        "summary": "Admin only — the ranked list of the most requested connectors",
+        "tags": [
+          "connectors"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/connectors/preferences": {
+      "get": {
+        "summary": "The caller's computer-control fallback for apps without a connector (off / ask / allow)",
+        "tags": [
+          "connectors"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "put": {
+        "summary": "Change the computer-control fallback setting",
+        "tags": [
+          "connectors"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
     "/api/crossmodel/transcribe": {
@@ -11471,6 +12038,558 @@
         ]
       }
     },
+    "/api/crossmodel/skill-registry": {
+      "get": {
+        "summary": "Browse the instance's signed skills, with your installs, their state and update notices",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/skill-registry/{id}": {
+      "get": {
+        "summary": "One registry skill: its versions, signature status, scan and instructions",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/skill-registry/{id}/install": {
+      "post": {
+        "summary": "Install a registry skill (the latest verified version, or versionId), pinned to that version",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Move your install's pin (default: the latest verified version)",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Uninstall a registry skill",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/skill-suggestions": {
+      "get": {
+        "summary": "Skills Digby proposed from your chats, waiting for review (plus the recently reviewed)",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/skill-suggestions/{id}": {
+      "get": {
+        "summary": "One suggestion, with its instructions, source chat and scan",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Edit a pending suggestion before you accept it",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Delete a suggestion",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/skill-suggestions/{id}/accept": {
+      "post": {
+        "summary": "Accept a suggestion (optionally edited): it becomes one of your skills",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/skill-suggestions/{id}/reject": {
+      "post": {
+        "summary": "Reject a suggestion",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/admin/skill-registry": {
+      "get": {
+        "summary": "The registry for admins: publishing status, the trusted keys, every version's signature, scan and installs",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/admin/skill-registry/scan": {
+      "post": {
+        "summary": "Scan a skill without saving it (secrets and abuse heuristics, with line references)",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/admin/skill-registry/publish": {
+      "post": {
+        "summary": "Publish a new signed version (warnings need an override reason; a block refuses)",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/admin/skill-registry/import": {
+      "post": {
+        "summary": "Import a signed skill bundle (verified against the trusted keys; no network)",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/admin/skill-registry/export": {
+      "get": {
+        "summary": "Download the registry as a signed bundle another Digby can import",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/admin/skill-registry/versions/{id}": {
+      "get": {
+        "summary": "One version with its instructions and scan findings",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/admin/skill-registry/versions/{id}/revoke": {
+      "post": {
+        "summary": "Revoke a version: it can no longer be installed or loaded",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/crossmodel/action-rules": {
       "get": {
         "summary": "List the caller's approval rules and every action category (built-in behaviour, options, admin floor)",
@@ -11696,6 +12815,31 @@
     "/api/crossmodel/named-agents/activity": {
       "get": {
         "summary": "The activity feed across all my agents (filter by agentId; paginated by cursor)",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/named-agents/widget-summary": {
+      "get": {
+        "summary": "Counts only, for the mobile home-screen widgets: each agent's status, open findings, pending approvals and last activity (private; ETag-revalidated, so an unchanged summary is a 304)",
         "tags": [
           "named-agents"
         ],
@@ -12425,6 +13569,666 @@
         ]
       }
     },
+    "/api/crossmodel/named-agents/{id}/proactive": {
+      "get": {
+        "summary": "The agent's proactive setting, the sources it can read, the next and the last pass",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "summary": "Turn proactive work on or off and choose its sources, cadence, working and quiet hours (connected sources only)",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/proactive/run": {
+      "post": {
+        "summary": "Run a proactive pass now, in the background (409 when paused, stopped, off or already running)",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/findings": {
+      "get": {
+        "summary": "What the agent's proactive passes found (filter by status; paginated by cursor)",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/findings/{findingId}": {
+      "patch": {
+        "summary": "Mark a finding done, dismiss it, snooze it or reopen it",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "findingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/thread": {
+      "post": {
+        "summary": "Open my conversation with the agent (the owner's home, or a team member's own thread; created on first use)",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/team": {
+      "get": {
+        "summary": "The agent's team: where it is published, who has a role, the team-wide default and each app's identity",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Change the team-wide default role and each app's identity (only the owner can lend their own account)",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/publish": {
+      "post": {
+        "summary": "Publish the agent to a team you belong to (owner only; never a personal workspace)",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/unpublish": {
+      "post": {
+        "summary": "Unpublish a team agent (its owner, or an admin of its team); access ends at once",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/team/members": {
+      "post": {
+        "summary": "Give a member of the team a role on the agent (managers only by the owner)",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/team/members/{userId}": {
+      "patch": {
+        "summary": "Change someone's role on the agent",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Remove someone's role on the agent",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/learnings": {
+      "get": {
+        "summary": "The team learnings: the review queue for managers, the approved ones and your own proposals for collaborators",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "Add a team learning directly (managers and the owner; approved at once)",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/learnings/{learningId}": {
+      "patch": {
+        "summary": "Approve (optionally edited) or reject a proposed team learning",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "learningId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Remove a team learning",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "learningId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/analytics": {
+      "get": {
+        "summary": "Usage over 7 or 30 days: the team's for managers and the owner, your own for collaborators (counts only)",
+        "tags": [
+          "named-agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/crossmodel/meetings/meta": {
       "get": {
         "summary": "Meetings availability and form metadata (platforms, limits, announce setting; admin flag)",
@@ -12707,6 +14511,1213 @@
         "parameters": [
           {
             "name": "meetingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/notes": {
+      "get": {
+        "summary": "My notes (search ?q=, filter ?folder= / ?tag= / ?pinned= / ?archived=), with the folder and tag lists",
+        "tags": [
+          "notes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "post": {
+        "summary": "Create a note ({ title?, body?, folder?, tags?, pinned? })",
+        "tags": [
+          "notes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/notes/{noteId}": {
+      "get": {
+        "summary": "One of my notes with its markdown body and the chats it is attached to",
+        "tags": [
+          "notes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "summary": "Save a note (title / body with expectedVersion — a stale save is a 409 with the current note) or change its folder, tags, pin or archive",
+        "tags": [
+          "notes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Delete a note and its history",
+        "tags": [
+          "notes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/notes/{noteId}/revisions": {
+      "get": {
+        "summary": "A note's revision history (newest first)",
+        "tags": [
+          "notes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/notes/{noteId}/revisions/{revisionId}": {
+      "get": {
+        "summary": "One revision with the version before it (for the diff)",
+        "tags": [
+          "notes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revisionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/notes/{noteId}/revisions/{revisionId}/restore": {
+      "post": {
+        "summary": "Restore a revision (as a new revision, so it can be undone too)",
+        "tags": [
+          "notes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revisionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/notes/{noteId}/undo": {
+      "post": {
+        "summary": "Undo one of Digby's edits while it is still the latest change ({ version })",
+        "tags": [
+          "notes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/chats/{id}/notes": {
+      "get": {
+        "summary": "The notes attached to one of my chats (a member of a shared chat sees them read-only)",
+        "tags": [
+          "notes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "Attach one of my notes to one of my chats ({ noteId })",
+        "tags": [
+          "notes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/chats/{id}/notes/{noteId}": {
+      "get": {
+        "summary": "One note attached to a chat I own or am a member of (read-only for members)",
+        "tags": [
+          "notes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Detach a note from a chat (the note itself is kept)",
+        "tags": [
+          "notes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/telephony/me": {
+      "get": {
+        "summary": "Whether phone calls and texts are available here, my verified phone, my own Digby number and its settings, this month's usage",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/telephony/me/phone/verify": {
+      "post": {
+        "summary": "Text a 6-digit code to my phone ({ phone })",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/telephony/me/phone/confirm": {
+      "post": {
+        "summary": "Confirm my phone with the code ({ code })",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/telephony/me/phone": {
+      "delete": {
+        "summary": "Remove my verified phone",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/telephony/me/line": {
+      "put": {
+        "summary": "My own Digby number's settings (allowed callers and texters, greeting, voicemail, unknown senders)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/telephony/me/activity": {
+      "get": {
+        "summary": "Calls and texts on my own Digby number (transcripts until the retention period ends)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/telephony/calls/{callId}": {
+      "get": {
+        "summary": "One of my calls with its transcript",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "callId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/named-agents/{id}/phone": {
+      "get": {
+        "summary": "One of my agents' phone number, phone settings and recent calls and texts",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "summary": "Change one of my agents' phone settings",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/telephony/admin": {
+      "get": {
+        "summary": "Admin: provider status (never a secret), webhook URLs, numbers and their assignment, caps and the country allowlist",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/telephony/admin/settings": {
+      "put": {
+        "summary": "Admin: monthly caps per person and per organisation, the country allowlist, price overrides",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/telephony/admin/numbers": {
+      "post": {
+        "summary": "Admin: register a number that already exists in the provider account ({ e164, label? })",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/telephony/admin/numbers/{numberId}": {
+      "patch": {
+        "summary": "Admin: label a number or assign it to an agent or a person ({ label?, assign? })",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller).",
+        "parameters": [
+          {
+            "name": "numberId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Admin: unregister a number (it stays in the provider account)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller).",
+        "parameters": [
+          {
+            "name": "numberId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/telephony/admin/log": {
+      "get": {
+        "summary": "Admin: the call and text log, metadata only (masked numbers, no words)",
+        "tags": [
+          "telephony"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/work-sync/status": {
+      "get": {
+        "summary": "My \"Sync my files\" state per provider: the source (status, last sync, counts, error code), the scopes it needs and why, air-gap",
+        "tags": [
+          "work-sync"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/work-sync/personal": {
+      "post": {
+        "summary": "Turn \"Sync my files\" on for Microsoft 365 or a Google account ({ provider, label? }); answers needsConsent + the missing scopes when the connection lacks one",
+        "tags": [
+          "work-sync"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/work-sync/personal/{id}": {
+      "patch": {
+        "summary": "Pause or resume my sync ({ paused })",
+        "tags": [
+          "work-sync"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Turn sync off and delete everything Digby synced from that source",
+        "tags": [
+          "work-sync"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/work-sync/personal/{id}/resync": {
+      "post": {
+        "summary": "Re-crawl my synced files from scratch (unchanged files are not downloaded again)",
+        "tags": [
+          "work-sync"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/work-sync/admin/sources": {
+      "get": {
+        "summary": "Admin: the org work sources with their sync health, the admin's connections and the scopes org sync needs",
+        "tags": [
+          "work-sync"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      },
+      "post": {
+        "summary": "Admin: connect an org source (a SharePoint library or a Google shared drive) with include / exclude rules and the permission-check mode",
+        "tags": [
+          "work-sync"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/work-sync/admin/targets": {
+      "get": {
+        "summary": "Admin: SharePoint sites (?q=) and a site's libraries (?siteId=), or Google shared drives, to connect",
+        "tags": [
+          "work-sync"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/work-sync/admin/sources/{id}": {
+      "patch": {
+        "summary": "Admin: change an org source's rules, permission-check mode, caps or audience, or pause / resume it",
+        "tags": [
+          "work-sync"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Admin: disconnect an org source and delete everything synced from it",
+        "tags": [
+          "work-sync"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/work-sync/admin/sources/{id}/recrawl": {
+      "post": {
+        "summary": "Admin: full re-crawl of an org source (every file re-listed, every permission re-read)",
+        "tags": [
+          "work-sync"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller).",
+        "parameters": [
+          {
+            "name": "id",
             "in": "path",
             "required": true,
             "schema": {
@@ -16919,6 +19930,54 @@
         ]
       }
     },
+    "/api/crossmodel/push/mobile/prefs": {
+      "get": {
+        "summary": "The caller's mobile notification settings: per-agent categories, quiet hours, previews (defaults when never saved).",
+        "tags": [
+          "push"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "put": {
+        "summary": "Change the caller's mobile notification settings (agent overrides are kept for the caller's own agents only).",
+        "tags": [
+          "push"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
     "/api/crossmodel/push/status": {
       "get": {
         "summary": "Push transports configured",
@@ -19327,6 +22386,11 @@
         "type": "http",
         "scheme": "bearer",
         "description": "Per-chat inbound webhook token (`dgw_…`), minted per chat by its owner."
+      },
+      "scimToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "SCIM 2.0 provisioning token (`scim_…`): a per-organization bearer credential an identity provider presents to /scim/v2/*, minted, rotated and revoked by a workspace OWNER under /orgs/{orgId}/scim/tokens. Names its tenant and carries `users:read` / `users:write` / `groups:read` / `groups:write` scopes; it is not a user session and is not accepted anywhere else."
       },
       "providerSignature": {
         "type": "apiKey",

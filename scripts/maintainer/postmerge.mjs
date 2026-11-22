@@ -6,6 +6,17 @@
 //   ci    — the REQUIRED checks all concluded `success` on the merge commit (or
 //           on main's current head if the merge commit is not the head). A green
 //           PR that lands onto a red main is not a successful merge.
+//           When the gate DISPATCHES this workflow (MG-2) it also passes the
+//           ATTESTED PR head (`--head` / HEAD_SHA): a merge commit landed by the
+//           run's GITHUB_TOKEN fires no push events, so it carries NO check runs
+//           at all — if that merge commit's tree IS the head's tree (the squash
+//           of a head current with base), the required checks are verified on
+//           the head instead: the identical tree is the exact content those
+//           pull_request-triggered checks tested green (they do not exercise
+//           push/workflow_dispatch/pull_request_target-triggered workflows —
+//           tree equality proves content identity, not that every trigger path
+//           ran). A tree mismatch never reads as a pass (`merge_tree_differs`
+//           — fail-closed).
 //   dogfood — the Self-Hosted dogfood deployment reports the SAME revision it was
 //           asked to run. This is opt-in and OFF by default: it needs a deployed
 //           lab instance and its health URL, which are environment-specific and
@@ -73,11 +84,10 @@ async function awaitChecks(sha, requiredChecks, { timeoutMs = 30 * 60 * 1000, po
     const pending = [];
     const per = {};
     for (const name of requiredChecks) {
-      const { verdict, ok, run } = checkVerdictFor(name, checks, sha);
+      const { verdict, run } = checkVerdictFor(name, checks, sha);
       per[name] = verdict;
       const notSettled = run && run.status !== 'completed';
       if (notSettled || verdict === 'missing') pending.push(name);
-      void ok;
     }
     last = { checks, per, pending };
     if (pending.length === 0) return { ...last, settled: true, waitedMs: Date.now() - started };
@@ -88,8 +98,8 @@ async function awaitChecks(sha, requiredChecks, { timeoutMs = 30 * 60 * 1000, po
   }
 }
 
-async function verifyMainChecks(sha, requiredChecks) {
-  const { checks, per, pending, settled } = await awaitChecks(sha, requiredChecks);
+async function verifyRequiredChecks(sha, requiredChecks, { timeoutMs, pollMs } = {}) {
+  const { checks, per, pending, settled } = await awaitChecks(sha, requiredChecks, { timeoutMs, pollMs });
   const problems = [];
   if (!settled) problems.push(`checks_did_not_settle:${pending.join('|')}`);
   for (const name of requiredChecks) {
@@ -101,6 +111,102 @@ async function verifyMainChecks(sha, requiredChecks) {
     else if (!ok) problems.push(`unsettled:${name}=${verdict}`);
   }
   return { ok: problems.length === 0, per, problems };
+}
+
+/**
+ * The tree sha out of a `GET /git/commits/{sha}` response, read defensively.
+ *
+ * WHY THIS EXISTS (MG-2b, round-2 review of PR #150, 2026-11-21): the REAL
+ * envelope carries `tree` as an OBJECT — `{"sha":"7aaa4d8f…","url":"…"}`,
+ * observed live on api.github.com for 8fe6a263 and 5386e890 — but the guard
+ * compared `String(body.tree)`, which collapses every object to
+ * "[object Object]": tree equality was vacuously true for ANY two readable
+ * commits, `merge_tree_differs` was unreachable, and a genuinely mismatched
+ * head (trees 7aaa4d8f… vs f40167fd…) verified `exit 0` against the wrong
+ * head's green checks. Read `.sha` explicitly. An object without `.sha`, or a
+ * missing `tree`, reads as null and can never equal a real tree sha
+ * (fail-closed); a bare-string `tree` (legacy/stub shape) still reads as
+ * itself.
+ */
+const treeOf = (res) => {
+  const t = res && res.body && res.body.tree;
+  if (!t) return null;
+  return typeof t === 'object' ? (t.sha ? String(t.sha) : null) : String(t);
+};
+
+async function treeShas(mergeSha, headSha) {
+  const { owner, repo } = repoRef();
+  const [merge, head] = await Promise.all([
+    api(`/repos/${owner}/${repo}/git/commits/${mergeSha}`),
+    api(`/repos/${owner}/${repo}/git/commits/${headSha}`),
+  ]);
+  const mergeTree = treeOf(merge);
+  const headTree = treeOf(head);
+  return { mergeTree, headTree, equal: Boolean(mergeTree) && mergeTree === headTree };
+}
+
+/**
+ * MG-2 follow-up (adversarial review of PR #150, 2026-11-21 — the review's
+ * BLOCKER): the dispatched post-merge verification could never pass for a merge
+ * the gate itself landed.
+ *
+ * A merge commit authored by the run's GITHUB_TOKEN (an App installation
+ * identity) fires NO push events, so no workflow ever reports on it: every
+ * required check reads `missing` there — observed live on PR #149's gate-landed
+ * merge 8fe6a263, whose only check run was an unrelated scheduled
+ * `suite`/`skipped` Nightly run. The pre-fix leg waited the full 30 minutes,
+ * then failed with `absent:` for all four required checks — a guaranteed red
+ * run (and, per the runbook, a prescribed revert) for every GOOD gate merge.
+ *
+ * The gate now dispatches with the ATTESTED PR head (`head` input). When that
+ * head is present:
+ *   - tree(merge) === tree(head)  → verify the required checks ON THE HEAD. For
+ *     the policy's `squash` merges of a head that is current with base, tree
+ *     equality proves the landed content is EXACTLY the content the head's CI
+ *     tested green — the pull_request-triggered required checks (and the gate
+ *     only merges heads whose required checks were green). Workflows triggered
+ *     only on push/workflow_dispatch/pull_request_target are not exercised by
+ *     those checks: tree equality proves content identity, not that every
+ *     trigger path ran. The merge commit's own check-run list is recorded as
+ *     evidence, never as a gate: an App-token merge carries none by
+ *     construction, and a PAT-landed merge's duplicate run of an identical tree
+ *     must not turn a verified merge into a flake-driven revert.
+ *   - tree(merge) !== tree(head)  → the landed content is NOT the attested
+ *     content (the base moved under the merge, or a non-squash method): record
+ *     `merge_tree_differs` and verify the merge commit itself — fail-closed.
+ * Without a head (a plain push trigger) the leg is unchanged.
+ */
+export async function verifyMainChecks(sha, requiredChecks, { headSha, timeoutMs, pollMs } = {}) {
+  if (!headSha) {
+    const direct = await verifyRequiredChecks(sha, requiredChecks, { timeoutMs, pollMs });
+    return { ...direct, checks_source: 'merge_commit' };
+  }
+  const trees = await treeShas(sha, headSha);
+  if (trees.equal) {
+    const onHead = await verifyRequiredChecks(headSha, requiredChecks, { timeoutMs, pollMs });
+    let mergeCommitChecks = null;
+    try {
+      // Evidence only: what the merge commit itself carries (nothing, for an
+      // App-token merge; a duplicate suite for a PAT-landed one).
+      mergeCommitChecks = (await getCheckRuns(sha)).map((r) => `${r.name}:${r.conclusion || r.status}`);
+    } catch {
+      mergeCommitChecks = ['unreadable'];
+    }
+    return {
+      ...onHead,
+      checks_source: 'head',
+      merge_commit_tree_matches_head: true,
+      merge_commit_checks: mergeCommitChecks,
+    };
+  }
+  const onMerge = await verifyRequiredChecks(sha, requiredChecks, { timeoutMs, pollMs });
+  return {
+    ...onMerge,
+    checks_source: 'merge_commit',
+    merge_tree_differs: { merge_tree: trees.mergeTree, head_tree: trees.headTree },
+    problems: [...onMerge.problems, 'merge_tree_differs'],
+    ok: false,
+  };
 }
 
 async function verifyDogfood(expectedSha) {
@@ -117,6 +223,16 @@ async function main() {
   const { owner, repo } = repoRef();
   const sha = arg('sha', process.env.MERGE_SHA);
   const prNumber = arg('pr', process.env.PR_NUMBER);
+  // The ATTESTED PR head, passed by the gate's dispatch (MG-2): a GITHUB_TOKEN
+  // merge commit carries no check runs of its own, so the required checks are
+  // verified on this head when tree(merge) === tree(head).
+  const head = arg('head', process.env.HEAD_SHA);
+  // Optional bounds for manual/local verification runs. The dispatched workflow
+  // relies on the defaults (a 30-minute settle window); a lane probing a
+  // tree-mismatch fail-closed against a real App-token merge — whose required
+  // checks will never settle — should not have to wait the full window.
+  const timeoutMs = Number(arg('timeout-ms', '')) || undefined;
+  const pollMs = Number(arg('poll-ms', '')) || undefined;
 
   let target = sha;
   if (!target) {
@@ -124,7 +240,7 @@ async function main() {
     target = ref.object.sha;
   }
 
-  const ci = await verifyMainChecks(target, policy.required_checks || []);
+  const ci = await verifyMainChecks(target, policy.required_checks || [], { headSha: head, timeoutMs, pollMs });
   const dogfood = await verifyDogfood(target);
 
   const verdict = ci.ok && dogfood.ok !== false ? 'verified' : 'failed';
@@ -134,6 +250,7 @@ async function main() {
         repository: `${owner}/${repo}`,
         pr: prNumber ? Number(prNumber) : null,
         verified_sha: target,
+        attested_head: head || null,
         verdict,
         ci,
         dogfood,

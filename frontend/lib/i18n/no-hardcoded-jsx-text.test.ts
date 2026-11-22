@@ -37,6 +37,37 @@ export const CONVERTED_FILES = [
   'app/crossmodel/components/ChatTransferMenu.tsx',
   'app/crossmodel/agents/AgentMeetings.tsx', // SUP-4
   'app/crossmodel/agents/MeetingView.tsx', // SUP-4
+  'app/crossmodel/agents/AgentProactive.tsx',
+  'app/crossmodel/agents/AgentPhone.tsx', // SUP-7
+  'app/crossmodel/account/PhoneTab.tsx', // SUP-7
+  'app/crossmodel/account/TelephonyAdminSection.tsx', // SUP-7
+  'app/crossmodel/phone/LineSettingsForm.tsx', // SUP-7
+  'app/crossmodel/phone/PhoneActivityList.tsx', // SUP-7
+  'app/crossmodel/notes/page.tsx', // CHAT-15
+  'app/crossmodel/notes/NotesView.tsx', // CHAT-15
+  'app/crossmodel/notes/NoteEditor.tsx', // CHAT-15
+  'app/crossmodel/notes/NoteHistory.tsx', // CHAT-15
+  'app/crossmodel/notes/AttachToChatDialog.tsx', // CHAT-15
+  'app/crossmodel/components/notes/AttachNoteButton.tsx', // CHAT-15
+  'app/crossmodel/components/notes/AttachedNotesBar.tsx', // CHAT-15
+  'app/crossmodel/components/notes/NoteEditCard.tsx', // CHAT-15
+  'app/crossmodel/components/notes/NotePreviewDialog.tsx', // CHAT-15
+  'app/crossmodel/account/ConnectorCatalogSection.tsx', // AGT-7
+  'app/crossmodel/account/AutomationBridgeDialog.tsx', // AGT-7
+  'app/crossmodel/account/LocalServerFields.tsx', // AGT-7
+  // SUP-6 team agents
+  'app/crossmodel/agents/AgentTeam.tsx',
+  'app/crossmodel/agents/AgentLearnings.tsx',
+  'app/crossmodel/agents/AgentAnalytics.tsx',
+  'app/crossmodel/agents/TeamBadge.tsx',
+  'app/crossmodel/account/skills/SkillScan.tsx', // ENG-20
+  'app/crossmodel/account/skills/SkillSuggestions.tsx', // ENG-20
+  'app/crossmodel/account/skills/SkillRegistryBrowser.tsx', // ENG-20
+  'app/crossmodel/account/SkillRegistrySection.tsx', // ENG-20
+  'app/crossmodel/account/SkillsTab.tsx', // ENG-6 / ENG-20 follow-up
+  'app/crossmodel/account/McpServersSection.tsx', // AGT-7 follow-up
+  'app/crossmodel/account/WorkSyncPanel.tsx', // AGT-8
+  'app/crossmodel/account/WorkSourcesSection.tsx', // AGT-8
   'components/i18n/LanguageSwitch.tsx',
   'components/ui/dialog.tsx',
   'components/ui/password-toggle.tsx',

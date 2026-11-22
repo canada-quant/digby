@@ -28,6 +28,11 @@ In plain English, if you:
 Running Digby unmodified as a service is permitted under the AGPL. The
 obligations attach to **modifications you distribute or operate for others**.
 
+**MIT exceptions.** The client packages and device agents are licensed under the
+MIT License, not the AGPL: `packages/api`, `packages/digby-cli`, `apps/mobile`,
+`macos-app`, `windows-shell`, `windows-agent` and `imessage-agent`. Each carries
+its own `LICENSE`. You need no commercial licence to embed or redistribute them.
+
 ## 2. The commercial licence (what the AGPL does not allow)
 
 A **commercial licence** is available for organisations that need to do

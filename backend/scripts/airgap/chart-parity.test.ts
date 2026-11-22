@@ -39,6 +39,29 @@
  *         set, and the collector egress rule is opt-in and never an ipBlock
  *     C18 charts/digby/ci/kind-values.yaml renders, and its secrets are fake
  *     C19 ldap values map to the LDAP_* env names the backend reads
+ *     C20 TRAINING_DATA_DIR is where the training-data claim is mounted
+ *
+ *   Chart 1.3.0 — the SUP-3 / SUP-4 env compose forwards, values-driven:
+ *     C21 teams.bot values map to TEAMS_BOT_*, the app secret only ever from a
+ *         Secret key; rendered on backend + worker, only when set
+ *     C22 meetings values map to MEETINGS_*; rendered on backend + worker,
+ *         only when set; transcriptRetentionDays 0 is kept, a non-number fails
+ *
+ *   Chart 1.4.0 — the SUP-7 telephony env compose forwards, values-driven:
+ *     C23 telephony values map to TELEPHONY_* / TWILIO_* / TELNYX_*; the Twilio
+ *         auth token and the Telnyx API key only ever from a Secret key;
+ *         rendered on backend + worker, only when set; a bad provider or a
+ *         non-number retention fails the render
+ *
+ *   Chart 1.5.0 — the AGT-7 / ENG-20 env compose forwards, values-driven:
+ *     C24 airgap.enabled maps to DIGBY_AIRGAP=1 (a value airgap.ts accepts);
+ *         rendered on backend + worker, only when on
+ *     C25 skillRegistry values map to DIGBY_SKILL_REGISTRY_*: the signing key
+ *         only ever from a Secret key, MOUNTED as a file that
+ *         DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE points at (the inline key is
+ *         never rendered, a plain `signingKey` value fails the render); the
+ *         trusted public keys from a string or a list; backend + worker, only
+ *         when set
  *
  *   C3/C4/C9 and the helm halves of C10-C19 shell out to `helm` and SKIP when it
  *   is absent — the same pattern the repo uses for optional tooling. A skip is
@@ -418,6 +441,214 @@ describe('charts/digby 1.1.0 — what the first live-cluster run found', () => {
     const compose = read(path.join(REPO_ROOT, 'docker-compose.selfhost.yml'));
     expect(compose).toContain('TRAINING_DATA_DIR=/app/training-data');
     expect(compose).toContain('digby_training_data:/app/training-data');
+  });
+
+  /** The env names one helper renders (its define up to the next define). */
+  const helperNames = (define: string): string[] => {
+    const h = read(HELPER);
+    const start = h.indexOf(`define "${define}"`);
+    expect(start).toBeGreaterThan(0);
+    const next = h.indexOf('{{- define "', start + 10);
+    const block = h.slice(start, next === -1 ? undefined : next);
+    return [...block.matchAll(/- name:\s*([A-Z_]+)/g)].map((x) => x[1]);
+  };
+  const composeForwards = (name: string): number => {
+    const compose = read(path.join(REPO_ROOT, 'docker-compose.selfhost.yml'));
+    return compose.split(`- ${name}=\${${name}:-}`).length - 1;
+  };
+
+  it('C21 teams.bot values map to exactly the SUP-3 env names; the app secret only ever from a Secret', () => {
+    const names = ['TEAMS_BOT_APP_ID', 'TEAMS_BOT_APP_SECRET', 'TEAMS_BOT_TENANT_ID'];
+    expect(helperNames('digby.teamsBotEnv').sort()).toEqual([...names].sort());
+    const cfg = read(path.join(BACKEND_DIR, 'src', 'modules', 'crossmodel', 'channel-agents', 'channel-config.ts'));
+    const doc = read(path.join(REPO_ROOT, 'docs', 'TEAMS_BOT.md'));
+    for (const n of names) {
+      expect(cfg).toContain(`env.${n}`);
+      expect(doc).toContain(n);
+      expect({ n, forwards: composeForwards(n) }).toEqual({ n, forwards: 2 }); // compose: backend + worker
+    }
+    const h = read(HELPER);
+    expect(h).toMatch(/name: TEAMS_BOT_APP_SECRET\s*\n\s*valueFrom:\s*\n\s*secretKeyRef:/);
+    expect(h).not.toMatch(/name: TEAMS_BOT_APP_SECRET\s*\n\s*value:/);
+    const v = read(VALUES);
+    const block = v.slice(v.indexOf('\nteams:'), v.indexOf('\nmeetings:'));
+    for (const key of ['bot:', 'appId: ""', 'appSecretRef:', 'key: teams-bot-app-secret', 'tenantId: ""']) expect(block).toContain(key);
+    expect(block).not.toMatch(/^\s+appSecret:/m);
+    // backend + worker, never the relay.
+    const b = tpl('backend.yaml');
+    expect(b.split('include "digby.teamsBotEnv"').length - 1).toBe(2);
+    expect(b.slice(b.indexOf('---- relay ----'), b.indexOf('---- worker ----'))).not.toContain('teamsBotEnv');
+  });
+
+  it('C22 meetings values map to exactly the SUP-4 env names', () => {
+    const names = ['MEETINGS_DISABLED', 'MEETINGS_AUDIO_FALLBACK_ENABLED', 'MEETINGS_TRANSCRIPT_RETENTION_DAYS'];
+    expect(helperNames('digby.meetingsEnv').sort()).toEqual([...names].sort());
+    const limits = read(path.join(BACKEND_DIR, 'src', 'modules', 'crossmodel', 'meetings', 'meeting-limits.ts'));
+    const doc = read(path.join(REPO_ROOT, 'docs', 'MEETINGS.md'));
+    for (const n of names) {
+      expect(limits).toContain(`env.${n}`);
+      expect(doc).toContain(n);
+      expect({ n, forwards: composeForwards(n) }).toEqual({ n, forwards: 2 }); // compose: backend + worker
+    }
+    // The backend reads 1|true|yes; the chart writes "1".
+    expect(limits).toMatch(/\^\(1\|true\|yes\)\$/);
+    const v = read(VALUES);
+    const block = v.slice(v.indexOf('\nmeetings:'), v.indexOf('\nldap:'));
+    for (const key of ['disabled: false', 'audioFallbackEnabled: false', 'transcriptRetentionDays: ""']) expect(block).toContain(key);
+    const b = tpl('backend.yaml');
+    expect(b.split('include "digby.meetingsEnv"').length - 1).toBe(2);
+    expect(b.slice(b.indexOf('---- relay ----'), b.indexOf('---- worker ----'))).not.toContain('meetingsEnv');
+  });
+
+  maybe('C21b/C22b Teams and meetings env render only when set, on backend and worker; retention 0 is kept, a non-number fails', () => {
+    const def = render();
+    expect(def).not.toMatch(/TEAMS_BOT_|MEETINGS_/);
+
+    const on = render({
+      teams: { bot: { appId: '00000000-1111-4222-8333-444444444444', tenantId: 'contoso.example', appSecretRef: { name: 'teams-bot' } } },
+      meetings: { disabled: true, audioFallbackEnabled: true, transcriptRetentionDays: 0 },
+    });
+    for (const name of ['-backend', '-worker']) {
+      const d = findDoc(on, 'Deployment', name)!;
+      expect(d).toMatch(/name:\s*TEAMS_BOT_APP_ID\s*\n\s*value:\s*"00000000-1111-4222-8333-444444444444"/);
+      expect(d).toMatch(/name:\s*TEAMS_BOT_APP_SECRET\s*\n\s*valueFrom:\s*\n\s*secretKeyRef:\s*\n\s*name:\s*teams-bot\s*\n\s*key:\s*teams-bot-app-secret\s*\n/);
+      expect(d).toMatch(/name:\s*TEAMS_BOT_TENANT_ID\s*\n\s*value:\s*"contoso\.example"/);
+      expect(d).toMatch(/name:\s*MEETINGS_DISABLED\s*\n\s*value:\s*"1"/);
+      expect(d).toMatch(/name:\s*MEETINGS_AUDIO_FALLBACK_ENABLED\s*\n\s*value:\s*"1"/);
+      expect(d).toMatch(/name:\s*MEETINGS_TRANSCRIPT_RETENTION_DAYS\s*\n\s*value:\s*"0"/);
+    }
+    expect(findDoc(on, 'Deployment', '-relay')!).not.toMatch(/TEAMS_BOT_|MEETINGS_/);
+
+    const some = render({ teams: { bot: { appId: 'abc' } }, meetings: { transcriptRetentionDays: 30 } });
+    const be = findDoc(some, 'Deployment', '-backend')!;
+    expect(be).toMatch(/name:\s*MEETINGS_TRANSCRIPT_RETENTION_DAYS\s*\n\s*value:\s*"30"/);
+    expect(be).not.toMatch(/TEAMS_BOT_APP_SECRET|TEAMS_BOT_TENANT_ID|MEETINGS_DISABLED|MEETINGS_AUDIO_FALLBACK_ENABLED/);
+
+    expect(renderError({ meetings: { transcriptRetentionDays: 'forever' } })).toContain('meetings.transcriptRetentionDays must be a whole number');
+  });
+
+  it('C23 telephony values map to exactly the SUP-7 env names; credentials only ever from a Secret', () => {
+    const names = [
+      'TELEPHONY_PROVIDER', 'TELEPHONY_PUBLIC_URL', 'TELEPHONY_TRANSCRIPT_RETENTION_DAYS', 'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN',
+      'TELNYX_API_KEY', 'TELNYX_PUBLIC_KEY', 'TELNYX_CONNECTION_ID', 'TELNYX_MESSAGING_PROFILE_ID',
+    ];
+    expect(helperNames('digby.telephonyEnv').sort()).toEqual([...names].sort());
+    const cfg = read(path.join(BACKEND_DIR, 'src', 'modules', 'crossmodel', 'telephony', 'telephony-config.ts'));
+    const doc = read(path.join(REPO_ROOT, 'docs', 'TELEPHONY.md'));
+    for (const n of names) {
+      expect({ n, inConfig: cfg.includes(n) }).toEqual({ n, inConfig: true });
+      expect({ n, inDoc: doc.includes(n) }).toEqual({ n, inDoc: true });
+      expect({ n, forwards: composeForwards(n) }).toEqual({ n, forwards: 2 }); // compose: backend + worker
+    }
+    const h = read(HELPER);
+    for (const secret of ['TWILIO_AUTH_TOKEN', 'TELNYX_API_KEY']) {
+      expect(h).toMatch(new RegExp(`name: ${secret}\\s*\\n\\s*valueFrom:\\s*\\n\\s*secretKeyRef:`));
+      expect(h).not.toMatch(new RegExp(`name: ${secret}\\s*\\n\\s*value:`));
+    }
+    const v = read(VALUES);
+    const block = v.slice(v.indexOf('\ntelephony:'), v.indexOf('\nskillRegistry:'));
+    for (const key of ['provider: ""', 'publicUrl: ""', 'transcriptRetentionDays: ""', 'accountSid: ""', 'authTokenRef:', 'key: twilio-auth-token', 'apiKeyRef:', 'key: telnyx-api-key', 'publicKey: ""', 'connectionId: ""']) {
+      expect(block).toContain(key);
+    }
+    expect(block).not.toMatch(/^\s+(authToken|apiKey):/m);
+    const b = tpl('backend.yaml');
+    expect(b.split('include "digby.telephonyEnv"').length - 1).toBe(2);
+    expect(b.slice(b.indexOf('---- relay ----'), b.indexOf('---- worker ----'))).not.toContain('telephonyEnv');
+  });
+
+  maybe('C23b telephony env renders only when set, on backend and worker; a bad provider or retention fails', () => {
+    expect(render()).not.toMatch(/TELEPHONY_|TWILIO_|TELNYX_/);
+    const on = render({ telephony: { provider: 'twilio', publicUrl: 'https://digby.example.test', transcriptRetentionDays: 0, twilio: { accountSid: 'AC00000000000000000000000000000000', authTokenRef: { name: 'twilio' } } } });
+    for (const name of ['-backend', '-worker']) {
+      const d = findDoc(on, 'Deployment', name)!;
+      expect(d).toMatch(/name:\s*TELEPHONY_PROVIDER\s*\n\s*value:\s*"twilio"/);
+      expect(d).toMatch(/name:\s*TELEPHONY_TRANSCRIPT_RETENTION_DAYS\s*\n\s*value:\s*"0"/);
+      expect(d).toMatch(/name:\s*TWILIO_AUTH_TOKEN\s*\n\s*valueFrom:\s*\n\s*secretKeyRef:\s*\n\s*name:\s*twilio\s*\n\s*key:\s*twilio-auth-token\s*\n/);
+    }
+    expect(findDoc(on, 'Deployment', '-relay')!).not.toMatch(/TELEPHONY_|TWILIO_/);
+    expect(renderError({ telephony: { provider: 'carrier-pigeon' } })).toContain('telephony.provider must be twilio or telnyx');
+    expect(renderError({ telephony: { transcriptRetentionDays: 'forever' } })).toContain('telephony.transcriptRetentionDays must be a whole number');
+  });
+
+  it('C24 airgap.enabled maps to DIGBY_AIRGAP=1, a value the backend reads', () => {
+    expect(helperNames('digby.airgapEnv')).toEqual(['DIGBY_AIRGAP']);
+    expect(read(HELPER)).toMatch(/name: DIGBY_AIRGAP\s*\n\s*value: "1"/);
+    // connectors/airgap.ts is the one runtime flag, and "1" is a value it accepts.
+    const flag = read(path.join(BACKEND_DIR, 'src', 'modules', 'crossmodel', 'connectors', 'airgap.ts'));
+    expect(flag).toContain('env.DIGBY_AIRGAP');
+    expect(flag).toContain("v === '1'");
+    expect(composeForwards('DIGBY_AIRGAP')).toBe(2); // compose: backend + worker
+    expect(read(path.join(REPO_ROOT, 'docs', 'SELF_HOST.md'))).toContain('airgap.enabled');
+    const v = read(VALUES);
+    const block = v.slice(v.indexOf('\nairgap:'), v.indexOf('\nnetworkPolicy:'));
+    expect(block).toMatch(/^airgap:\s*\n\s+enabled: false\s*$/m);
+    const b = tpl('backend.yaml');
+    expect(b.split('include "digby.airgapEnv"').length - 1).toBe(2);
+    expect(b.slice(b.indexOf('---- relay ----'), b.indexOf('---- worker ----'))).not.toContain('airgapEnv');
+  });
+
+  it('C25 skillRegistry values map to the ENG-20 env names; the signing key only ever from a mounted Secret', () => {
+    const names = ['DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE', 'DIGBY_SKILL_REGISTRY_TRUSTED_KEYS'];
+    expect(helperNames('digby.skillRegistryEnv').sort()).toEqual([...names].sort());
+    const keys = read(path.join(BACKEND_DIR, 'src', 'modules', 'crossmodel', 'skills', 'registry-keys.ts'));
+    const doc = read(path.join(REPO_ROOT, 'docs', 'SELF_HOST.md'));
+    for (const n of names) {
+      expect({ n, inKeys: keys.includes(`'${n}'`) }).toEqual({ n, inKeys: true });
+      expect({ n, inDoc: doc.includes(n) }).toEqual({ n, inDoc: true });
+      expect({ n, forwards: composeForwards(n) }).toEqual({ n, forwards: 2 }); // compose: backend + worker
+    }
+    expect(doc).toContain('skillRegistry');
+    // The chart never renders the inline private key: the file form only.
+    const h = read(HELPER);
+    expect(h).not.toMatch(/- name: DIGBY_SKILL_REGISTRY_SIGNING_KEY\s*\n/);
+    expect(h).toContain('skillRegistry.signingKey is not supported');
+    // The _FILE path is where backend.yaml mounts the Secret's key, on backend + worker.
+    const file = h.match(/name: DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE\s*\n\s*value:\s*(\S+)/)?.[1] ?? '';
+    expect(file).toBe('/etc/digby/skill-registry/signing-key.pem');
+    const b = tpl('backend.yaml');
+    expect(b.split('{ name: skill-registry-signing-key, mountPath: /etc/digby/skill-registry, readOnly: true }').length - 1).toBe(2);
+    expect(b.split('path: signing-key.pem').length - 1).toBe(2);
+    expect(b.split('include "digby.skillRegistryEnv"').length - 1).toBe(2);
+    expect(b.slice(b.indexOf('---- relay ----'), b.indexOf('---- worker ----'))).not.toMatch(/skillRegistry|skill-registry/);
+    const v = read(VALUES);
+    const block = v.slice(v.indexOf('\nskillRegistry:'), v.indexOf('\nairgap:'));
+    for (const key of ['signingKeyRef:', 'name: ""', 'key: skill-registry-signing-key', 'trustedKeys: ""']) expect(block).toContain(key);
+    expect(block).not.toMatch(/^\s+signingKey:/m);
+  });
+
+  maybe('C24b/C25b air-gap and skill-registry env render only when set, on backend and worker; a plain signing key fails', () => {
+    expect(render()).not.toMatch(/DIGBY_AIRGAP|DIGBY_SKILL_REGISTRY_|skill-registry/);
+
+    const on = render({
+      airgap: { enabled: true },
+      skillRegistry: {
+        signingKeyRef: { name: 'skill-reg' },
+        trustedKeys: [`Partner Digby=${'0'.repeat(64)}`, `Lab=${'A'.repeat(43)}=`],
+      },
+    });
+    for (const name of ['-backend', '-worker']) {
+      const d = findDoc(on, 'Deployment', name)!;
+      expect(d).toMatch(/name:\s*DIGBY_AIRGAP\s*\n\s*value:\s*"1"/);
+      expect(d).toMatch(/name:\s*DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE\s*\n\s*value:\s*\/etc\/digby\/skill-registry\/signing-key\.pem\s*\n/);
+      // A list is joined with newlines (YAML "\n" in a double-quoted scalar).
+      expect(d).toMatch(/name:\s*DIGBY_SKILL_REGISTRY_TRUSTED_KEYS\s*\n\s*value:\s*"Partner Digby=0{64}\\nLab=A{43}="/);
+      expect(d).toContain('{ name: skill-registry-signing-key, mountPath: /etc/digby/skill-registry, readOnly: true }');
+      expect(d).toMatch(/- name:\s*skill-registry-signing-key\s*\n\s*secret:\s*\n\s*secretName:\s*skill-reg\s*\n\s*items:\s*\n\s*- key:\s*skill-registry-signing-key\s*\n\s*path:\s*signing-key\.pem/);
+      expect(d).not.toMatch(/name:\s*DIGBY_SKILL_REGISTRY_SIGNING_KEY\s*\n/);
+    }
+    expect(findDoc(on, 'Deployment', '-relay')!).not.toMatch(/DIGBY_AIRGAP|DIGBY_SKILL_REGISTRY_|skill-registry/);
+
+    // Trusted keys alone (a string): no signing key, no mount, no air-gap flag.
+    const some = render({ skillRegistry: { trustedKeys: `Partner Digby=${'A'.repeat(43)}=` } });
+    const be = findDoc(some, 'Deployment', '-backend')!;
+    expect(be).toMatch(/name:\s*DIGBY_SKILL_REGISTRY_TRUSTED_KEYS\s*\n\s*value:\s*"Partner Digby=A{43}="/);
+    expect(be).not.toMatch(/SIGNING_KEY_FILE|skill-registry-signing-key|DIGBY_AIRGAP/);
+    // A custom key name in the Secret is used as given; the file name stays.
+    const custom = render({ skillRegistry: { signingKeyRef: { name: 'reg', key: 'ed25519.pem' } } });
+    expect(findDoc(custom, 'Deployment', '-worker')!).toMatch(/secretName:\s*reg\s*\n\s*items:\s*\n\s*- key:\s*ed25519\.pem\s*\n\s*path:\s*signing-key\.pem/);
+
+    expect(renderError({ skillRegistry: { signingKey: '-----BEGIN PRIVATE KEY-----' } })).toContain('skillRegistry.signingKey is not supported');
+    expect(renderError({ skillRegistry: { trustedKeys: { partner: 'x' } } })).toContain('skillRegistry.trustedKeys must be a string or a list');
   });
 
   it('C17 observability values map to exactly the SEC-6 env names', () => {

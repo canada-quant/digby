@@ -14,15 +14,14 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { useT } from '@/lib/i18n/client';
 import {
-  codingApi, CodingProject, CodingSession, CodingMessage, MessagePart, PermissionMode,
-  CodingPlan, PlanStep, TodoStatus, PREVIEW_CROSS_ORIGIN, ChatImage, modelSupportsVision,
+  codingApi, CodingProject, CodingSession, CodingMessage, MessagePart, PermissionMode, CodingPlan, PlanStep,
+  TodoStatus, ChatImage, modelSupportsVision,
 } from '@/lib/api/coding';
-import { crossModelApi, canvasApi, projectsApi, getWorktreeFile, downloadWorktreeFile, type PendingConfirmation, type MessageRerunToken } from '@/lib/api/crossmodel';
+import { crossModelApi, canvasApi, getWorktreeFile, downloadWorktreeFile, type PendingConfirmation, type MessageRerunToken } from '@/lib/api/crossmodel';
 import { messageActionsFor, truncateAfterMessage, messageActionError, type MessageActionScope } from '@/lib/message-actions';
 import OwnerQuestionCard from './OwnerQuestionCard';
-import { pendingQuestionFromEvent, composeMultiSelectAnswer, type PendingQuestion } from '@/lib/ask-user-question';
+import { pendingQuestionFromEvent, composeMultiSelectAnswer } from '@/lib/ask-user-question';
 import { isPlaceholderChatTitle } from '@/lib/chat-title';
-import { modelEndpointsApi, isChatCapableModel } from '@/lib/api/model-endpoints';
 import { DigbyLoader } from '@/components/ui/custom/DigbyLoader';
 import { useBranding } from '@/app/branding/BrandingProvider';
 import { ensureFreshAuthCookie } from '@/lib/api-client';
@@ -31,8 +30,7 @@ import { decideTranscriptPin, followTarget, NEAR_BOTTOM_PX, turnAnchorIndex } fr
 import { LoadErrorState } from '@/components/ui/load-error-state';
 import { routeSend, classifySteerFailure } from '@/lib/composer-guard';
 import { drainAction, isProvisionQueueId, loadProvisionQueue, makeQueued, mergeIntoInitial, mergeQueued, saveProvisionQueue, PROVISION_QUEUE_CAPTION, type ProvisionQueued } from '@/lib/provision-queue';
-import { partitionQueuedEchoes, reconcileQueuedEchoes, reconcilePendingEchoes, isPlainQueueEchoId } from '@/lib/queued-echoes';
-import { createSnapshotStore } from '@/lib/plain-transcript-snapshot';
+import { partitionQueuedEchoes, reconcilePendingEchoes, isPlainQueueEchoId } from '@/lib/queued-echoes';
 import { GUEST_QUEUE_CAPTION, guestDrainAction, isGuestQueueId, makeGuestQueued, mergeGuestQueued, stageChatlessBehindLive, type GuestQueuedSend } from '@/lib/guest-send-queue';
 import { interleaveSteers } from '@/lib/steer-interleave';
 import { moveItem, queueFromError, queueRefusalMessage, refusalCodeFromError, withPositions, queuedCaption, type QueuedItem } from '@/lib/queue-controls';
@@ -41,13 +39,11 @@ import { queuedBubbleActions, pendingRowIdFor, queuedSlotFor, PENDING_ROW_PREFIX
 import { dedupById } from '@/lib/transcript-dedup';
 import { draftOwnerUserId, onDraftOwnerChange, writeDraft } from '@/lib/draft-store';
 import { errorToastSignature, shouldToastError } from '@/lib/error-toast-dedup';
-import { displayModelId } from '@/lib/model-alias';
 import { usePreferences, TEXT_SIZE_MAP } from '@/lib/preferences';
-import { buildPlainStreamUrl, buildPlainTokenStreamUrl, buildPlainAttachUrl, buildPlainMeta, canvasEventToText, fetchPlainRunActive, isPlainTeammateMessage, makeLegacyNormalizer, mapPlainMessages, mapPlainPendingMessages, markCheckInterrupted, plainRevisionPending, pollPlainRevision, settleRestoredRows, stripLiveTags, PlainAttachmentRef } from '../plain-session';
+import { buildPlainStreamUrl, buildPlainTokenStreamUrl, buildPlainAttachUrl, buildPlainMeta, canvasEventToText, fetchPlainRunActive, isPlainTeammateMessage, makeLegacyNormalizer, mapPlainMessages, mapPlainPendingMessages, markCheckInterrupted, plainRevisionPending, pollPlainRevision, settleRestoredRows, stripLiveTags } from '../plain-session';
 import { fetchGuestSessionState, guestResumeLiveState, guestResumeNeeded, guestResumeRowPick, resumeGuestSession } from '../guest-resume';
-import { applyEscalationRefusal, chipAnchorId, composerRunAffordance, escalationRefusalPlan, guestHydratedRow, pendingRowsToPoll, settleRowsInterrupted, type InFlightEscalation, type LiveRunSource } from '../depth-ux-seams';
-import type { PlainModeSource } from '@/lib/depth-ux';
-import { ESCALATE_LABEL, countSpentEscalations, escalationChipFor, pillFromMeta, reduceCheckState, type CheckState, type DepthQuotaView } from '@/lib/depth-ux';
+import { applyEscalationRefusal, chipAnchorId, composerRunAffordance, escalationRefusalPlan, guestHydratedRow, pendingRowsToPoll, settleRowsInterrupted, type InFlightEscalation } from '../depth-ux-seams';
+import { ESCALATE_LABEL, countSpentEscalations, escalationChipFor, pillFromMeta, reduceCheckState } from '@/lib/depth-ux';
 import { DepthChipRow, DepthPill, HowDigbyAnswered, MinimalRevisionNote, TransparencyPill } from './DepthPill';
 import { buildHowRows } from '@/lib/answer-transparency';
 import { attachCanvasesToMessages } from '@/lib/canvas-attach';
@@ -61,6 +57,20 @@ import { trimTrailingTextParts, appendGuardMarkerParts, upsertTaskPartParts } fr
 import { TaskCardActionsContext, TaskResultSection, type TaskCardActions } from './TaskCard';
 import { TASK_EVENT_TYPE, applyTaskToMessages, findSessionResult, messagesHaveTask, mergeChildSessionIntoTask, parseTaskEvent, pendingTasksOf, tasksOfMessage } from '@/lib/task-card';
 import { imagePartFromFrame, videoPartFromFrame } from '@/lib/image-frame-part';
+// SEC-10 (2026-11-20): the module-level types, the transcript snapshot / stream-seq caches and the Overview
+// panel were split into sibling modules (pure moves): code-session-types.ts, code-session-snapshots.ts (module
+// state, one instance) and CodeSessionOverviewPanel.tsx. This file keeps the component and re-exports what it
+// exported.
+import type { RunUsage, SessionUsage, LiveRun, PlainSessionProps } from './code-session-types';
+export type { PlainSessionProps } from './code-session-types';
+import {
+  CROSSMODEL_MSG_ID_RE, noteStreamSeq, storedStreamSeq, clearStreamSeq, readSessionSnapshot,
+  writeSessionSnapshot, purgeSessionSnapshot, plainTranscriptSnapshots, rememberPlainTranscript,
+  refreshPlainSnapshotMessages, bridgeCodingMeta, mergeLatestTranscriptPage, mergeLatestPlainPage,
+} from './code-session-snapshots';
+export { purgeSessionSnapshot } from './code-session-snapshots';
+import { OverviewPanel } from './CodeSessionOverviewPanel';
+export { OverviewPanel } from './CodeSessionOverviewPanel';
 
 /** Progress stages that bypass the status-line throttle — harness verdicts a viewer must see (2026-09-08). */
 const URGENT_PROGRESS_STAGES: ReadonlySet<string> = new Set(['zero-tool-gate', 'evidence-guard', 'leak', 'deadline', 'loop', 'resume', 'steer', 'event-log-degraded', 'truncated']);
@@ -69,7 +79,7 @@ import {
   parseEmailDraft, extractEmailFromParts, PlainEmailCard, PlainSourcesRow, PlainFollowUps, PlainModelCard, PlainMessageActions, UserMessageCopyButton, UserMessageVaultButton,
   UserMessageActions, UserMessageEditor,
 } from './code-transcript';
-import { ElapsedTimer, LiveRunStatus, StreamingDot, ThinkingBlock, appendThinkingStep, liveHasText } from './LiveRunStatus';
+import { LiveRunStatus, StreamingDot, ThinkingBlock, appendThinkingStep, liveHasText } from './LiveRunStatus';
 import { StreamingWordsContext } from '@/lib/stream-words-context';
 import WorkspacePanel, { openWorkspaceSection, type WorkspaceSection } from './WorkspacePanel';
 import { workspaceSectionIds, WORKSPACE_SECTION_LABELS } from '@/lib/workspace-sections';
@@ -85,14 +95,16 @@ import FilesPane from './FilesPane';
 import CodingFilesTabs from './CodingFilesTabs';
 import { WORKTREE_CANVAS_PREFIX } from './WorktreeTree';
 import { WorktreeOpenContext } from '@/lib/worktree-open-context';
-import SchedulesSection, { ScheduleCountLine } from './SchedulesSection';
-import { SessionProjectPulse } from './ProjectPulse';
+import SchedulesSection from './SchedulesSection';
 import { ResizeHandle } from '@/components/ui/custom/resize-handle';
 import { useResizable } from '@/lib/use-resizable';
 import { usePolling } from '@/lib/use-polling';
 import ChatComposer, { COMPOSER_ATTACH_BTN, COMPOSER_TOOL_BTN, SEND_BTN } from './ChatComposer';
 import GhostComposerToggle from './GhostComposerToggle';
 import ChatModelPicker from './ChatModelPicker';
+// CHAT-15: attach notes to this chat (the composer picker + the attached-notes bar).
+import { AttachNoteButton } from './notes/AttachNoteButton';
+import { AttachedNotesBar } from './notes/AttachedNotesBar';
 import { AttachmentChips, uploadChatFiles, type AttachmentInfo } from './attachments';
 import MachineWakeBlock from './MachineWakeBlock';
 import MachineTurnGroup from './MachineTurnGroup';
@@ -128,16 +140,11 @@ import { completePartsOmitted } from '@/lib/complete-event';
 import { codingActionRowFor } from '@/lib/coding-feedback';
 import { useMinimalView, isMinimalHidden, minimalNoteLabel, groupMinimalNotes } from '@/lib/view-mode';
 import { MinimalNoteLine } from './MinimalNoteLine';
-import { ProjectWorkspaceTargetPicker } from './WorkspaceTargetPicker';
 
 import {
-  Plus, Loader2, GitBranch, FolderGit2, ChevronDown, ShieldCheck, X, Check,
-  ListChecks, CheckCheck, Play, Target, Pencil, Trash2,
-  Circle, CircleDot, CheckCircle2, Ban, Lock, Eye, RefreshCw, ExternalLink, Gauge, Users, HelpCircle,
-  CalendarClock, FileText, Mic, MicOff, Brain, Globe, ArrowUp, LayoutDashboard, Network,
+  Plus, Loader2, FolderGit2, ChevronDown, ShieldCheck, X, Check, CheckCheck, Users, HelpCircle, CalendarClock,
+  FileText, Mic, MicOff, Brain, Globe, ArrowUp, LayoutDashboard, Network,
 } from 'lucide-react';
-
-interface PendingApproval { approvalId: string; tool: string; args: any; }
 
 /** Format a remaining-ms countdown: "1h 04m" above an hour, else "47:12". */
 function fmtQuestionCountdown(ms: number): string {
@@ -163,70 +170,8 @@ function worktreeLanguageForPath(path: string): string | null {
   };
   return map[ext] ?? null;
 }
-interface LiveWorker { role: string; title: string; done: boolean; }
-interface ProcRow { handle: string; name: string; command: string; status: 'running' | 'exited'; exitCode: string | null; port?: number; startedAt?: number; }
-interface LiveLoop { kind: string; round: number; max: number; detail?: string; }
-interface AgentUsageRow { agent: string; role?: string; model: string; inTokens: number; outTokens: number; costUsd: number; turns: number; estimated: boolean; }
-interface RunUsage { runId?: string; totalInTokens: number; totalOutTokens: number; totalCostUsd: number; turns: number; estimated: boolean; agents: AgentUsageRow[]; }
-/** Durable whole-session totals — computed and persisted server-side. */
-interface SessionUsage { inTokens: number; outTokens: number; costUsd: number; turns: number; runs: number; estimated: boolean; agents: AgentUsageRow[]; }
-interface LiveContext { chars: number; budget: number; compactions: number; usage?: RunUsage; }
-interface VerifyStage { key: string; passed: boolean; }
-interface LiveVerify { stages: VerifyStage[]; running: boolean; passed?: boolean; failedStage?: string | null; }
-interface LiveRun {
-  parts: MessagePart[];
-  pendingApproval: PendingApproval | null;
-  pendingQuestion?: PendingQuestion | null;
-  running: boolean;
-  /** What backs `running` (depth-ux-seams.ts LiveRunSource): unset/'stream' =
-   *  a live SSE stream is attached in this tab; 'poll' = a polled resume
-   *  (guest-resume.ts) — nothing attached here, so the composer shows no
-   *  Stop / queue chrome (owner 2026-09-27). Only guestResumeLiveState() sets it. */
-  source?: LiveRunSource;
-  stopping?: boolean;
-  workers?: LiveWorker[];
-  context?: LiveContext;
-  status?: string;
-  /** Digby Frontier thinking steps: the distinct progress lines this turn has
-   *  shown, oldest first (capped) — the "Thinking" step list before the first
-   *  token. Reset with `status`. */
-  steps?: string[];
-  verify?: LiveVerify;
-  /** Background processes/monitors — OUTLIVE runs (a dev server keeps serving). */
-  processes?: ProcRow[];
-  loop?: LiveLoop;
-  /** Depth UX (2026-09-26): the harness's last `check_state` for the streaming
-   *  turn — the pill under the live bubble; folded into the appended
-   *  message's plainMeta.check at complete (the normalizer carries it).
-   *  Cleared at every run start / full-replay attach / complete reset so the
-   *  PREVIOUS turn's pill never renders under the next streaming answer. */
-  check?: CheckState;
-}
 
 const MAX_LIVE_PARTS = 400;
-
-// 0c158104: per-chat SSE resume cursors. Every coding-stream frame carries a
-// composite `<runId>:<seq>` SSE id; remembering the last one rendered lets a
-// re-attach (refocus, reconnect) ask the server for ONLY the events past it
-// (after_seq) instead of re-fetching the whole run log. MEMORY-ONLY on
-// purpose: a full page reload or chat switch zeroes the live parts, and a
-// cursor resume there would rebuild just the TAIL of the in-flight turn —
-// those paths must keep the full replay (the transcript's only source).
-const streamSeqMemory = new Map<string, string>();
-// Ticket 017f090b (review F1): only persisted crossModelMessage row ids are valid
-// feedback messageIds — fresh/streamed rows carry a-${Date.now()} / tmp- / m-${i}-
-// placeholder ids that the feedback schema (z.string().uuid()) would 400 on.
-const CROSSMODEL_MSG_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function noteStreamSeq(chatId: string, cursor: string): void {
-  streamSeqMemory.set(chatId, cursor);
-}
-function storedStreamSeq(chatId: string): string | undefined {
-  return streamSeqMemory.get(chatId);
-}
-function clearStreamSeq(chatId: string): void {
-  streamSeqMemory.delete(chatId);
-}
 
 /** Transcript page size for the coding session GET (server paging, 2026-08-31 —
  *  the coding transcript used to load in FULL on every open/resync). */
@@ -235,604 +180,7 @@ const CODING_PAGE = 50;
  *  earlier" stops here so a deep scroll-back can't wedge live-run re-renders. */
 const MAX_VISIBLE = 200;
 
-// 2026-08-31 session-open perf: module-level snapshot of the last viewed state
-// per coding chat. A remount (chat switch — key={chatId} wipes ALL component
-// state) renders the snapshot instantly and revalidates in the background
-// instead of spinlocking on the transcript GET. MEMORY-ONLY (same lifetime
-// argument as streamSeqMemory) and bounded to the last few chats.
-interface SessionViewSnapshot {
-  at: number;
-  session: CodingSession & { project?: CodingProject };
-  project: CodingProject | null;
-  messages: CodingMessage[];
-  paging: { hasMore: boolean; cursor: string | null };
-  sessionUsage: SessionUsage | null;
-}
-const SESSION_SNAPSHOT_TTL_MS = 15 * 60 * 1000;
-const SESSION_SNAPSHOT_MAX = 5;
-const sessionSnapshots = new Map<string, SessionViewSnapshot>();
-function readSessionSnapshot(chatId: string): SessionViewSnapshot | null {
-  const snap = sessionSnapshots.get(chatId);
-  if (!snap) return null;
-  if (Date.now() - snap.at > SESSION_SNAPSHOT_TTL_MS) { sessionSnapshots.delete(chatId); return null; }
-  return snap;
-}
-function writeSessionSnapshot(chatId: string, snap: Omit<SessionViewSnapshot, 'at'>): void {
-  sessionSnapshots.delete(chatId); // re-insert at the tail = most-recently-written
-  sessionSnapshots.set(chatId, { ...snap, at: Date.now() });
-  while (sessionSnapshots.size > SESSION_SNAPSHOT_MAX) {
-    const oldest = sessionSnapshots.keys().next().value;
-    if (oldest === undefined) break;
-    sessionSnapshots.delete(oldest);
-  }
-}
-
-/** Drop a chat's cached transcript snapshot (owner 2026-10-27 stale-delete UI
- *  report). The module-level cache survives CodeSessionView's key={chatId}
- *  remount, so without an explicit purge a deleted chat re-opens (deep link,
- *  dashboard row click) from its cached transcript — the deleted session
- *  "still sits" in the view until the first GET 404s. Called by the PAGE on
- *  delete/archive/SSE-notice, so it is exported (default-importable). */
-export function purgeSessionSnapshot(chatId: string): void {
-  sessionSnapshots.delete(chatId);
-  // Ticket ce78ab80: the PLAIN transcript cache shares this purge — every
-  // delete/archive/terminal-404 path that drops a coding snapshot must drop a
-  // plain one, or a deleted plain chat re-opens from its cached transcript.
-  plainTranscriptSnapshots.drop(chatId);
-}
-
-// Ticket ce78ab80 (owner report 2026-11-04: "everytime i navigate away from
-// chats and then back i have to wait so long for chats to load? arent they in
-// cache or anything ?"): the PLAIN half of the snapshot above. Plain chats had
-// NO cache — the load effect zeroed the transcript and then waited on a
-// blocking getChat(50), so every re-open was an empty screen plus a full round
-// trip, while coding sessions painted instantly. Same lifetime rules as the
-// coding snapshot (MEMORY-ONLY, TTL'd, bounded) and the same revalidate-behind
-// discipline; the store itself is lib/plain-transcript-snapshot.ts so its TTL
-// and eviction are unit-tested instead of pinned as source text.
-const plainTranscriptSnapshots = createSnapshotStore<CodingMessage>();
-
-/** Write a plain chat's snapshot from a transcript the SERVER just confirmed.
- *  Every call site passes the rows it is committing right now — never a prior
- *  snapshot — so the cache can only ever hold content the server has served. */
-function rememberPlainTranscript(
-  chatId: string,
-  messages: CodingMessage[],
-  paging: { hasMore: boolean; cursor: string | null },
-  pendingIds: Iterable<string>,
-  supervisorChat: boolean,
-): void {
-  plainTranscriptSnapshots.write(chatId, {
-    messages,
-    paging,
-    pendingIds: Array.from(pendingIds),
-    supervisorChat,
-  });
-}
-
-/** Refresh the ROWS of an existing plain snapshot after a server-confirmed
- *  transcript change (review MAJOR-2 on ticket ce78ab80): a completed turn is
- *  appended to the live view and persisted by the server, so a re-open inside
- *  the TTL would otherwise paint the transcript WITHOUT the answer that just
- *  arrived — "my reply is missing" for a moment, the mirror of the bug the
- *  snapshot exists to fix. Paging/queue/supervisor fields are preserved (they
- *  did not change); a chat with no snapshot stays uncached (nothing to keep
- *  fresh, and the next open is an honest cold load). */
-function refreshPlainSnapshotMessages(chatId: string, messages: CodingMessage[]): void {
-  const snap = plainTranscriptSnapshots.read(chatId);
-  if (!snap) return;
-  rememberPlainTranscript(chatId, messages, snap.paging, snap.pendingIds, snap.supervisorChat);
-}
-
-// Local-only echo rows (optimistic sends/steers, the just-completed assistant
-// append) carry client-minted ids — never server row ids. A transcript refetch
-// now MERGES the newest page into the loaded history (older prepended pages
-// must survive) instead of replacing it, so these are stripped before merging:
-// the persisted row arrives in the page and an un-stripped echo would linger
-// as a duplicate forever.
-const LOCAL_ECHO_ID_RE = /^(tmp-|steer-|a-\d+$|m-\d+-)/;
-
-/** Union the freshest server page into the loaded transcript by row id (page
- *  wins — the in-flight assistant row's parts/content refresh), dropping
- *  local-only echoes, chronological by (createdAt, id). */
-/**
- * Coding transcript rows arrive with their server `metadata` (2026-09-15 —
- * provenance stamps on machine-run finals, harness status cards). The plain
- * path maps CrossModelMessage.metadata → plainMeta in mapPlainMessages; this
- * is the coding-side twin so classifySystemRow / classifyAssistantCard /
- * groupMachineRows read ONE field on both surfaces. A row that already has
- * plainMeta (local echoes, plain rows) is left alone.
- */
-function bridgeCodingMeta(rows: CodingMessage[]): CodingMessage[] {
-  return rows.map((m) => (!m.plainMeta && m.metadata && typeof m.metadata === 'object' ? { ...m, plainMeta: m.metadata } : m));
-}
-
-// Owner report 2026-09-16 ("I don't visually see my queued messages in coding
-// sessions like I used to"): the merge used to drop EVERY local echo, so a
-// mid-run re-attach (tab switch, network blip, deploy flip) erased the queued
-// bubble while the server's eager steer row landed ABOVE the live block.
-// reconcileQueuedEchoes re-keys a pending echo to its server twin instead
-// (lib/queued-echoes.ts) — the caller re-keys pendingSteerIds via idMap.
-function mergeLatestTranscriptPage(prev: CodingMessage[], page: CodingMessage[], pendingIds: ReadonlySet<string>): { messages: CodingMessage[]; idMap: Map<string, string> } {
-  return reconcileQueuedEchoes(prev, page, pendingIds, { isLocalEcho: (id) => LOCAL_ECHO_ID_RE.test(id) });
-}
-// Plain twin of the merge above (owner report 2026-09-18, "when I send a
-// message and it queues it disappears but shows the toast, then later on
-// reappears"): a plain busy-queue message lives in the server's
-// pending_chat_messages until the drain RUNS it — it is NOT in the chat's
-// message list — so reloadPlain's wholesale replace dropped the `tmp-*` echo
-// on every transcript reload while the run was live (window focus resync,
-// re-attach, stop) and the bubble came back only when the drained turn's
-// user row landed. The merge keeps a pending echo without a twin; the twin
-// may be arbitrarily NEWER (persisted at drain time), never older.
-function mergeLatestPlainPage(prev: CodingMessage[], page: CodingMessage[], pendingIds: ReadonlySet<string>): { messages: CodingMessage[]; idMap: Map<string, string> } {
-  return reconcileQueuedEchoes(prev, page, pendingIds, {
-    isLocalEcho: (id) => LOCAL_ECHO_ID_RE.test(id),
-    windowBeforeMs: 60_000,
-    windowAfterMs: Number.POSITIVE_INFINITY,
-    // Ticket c0b2b0c8: `pending-<rowId>` rows come from the GET's
-    // pendingMessages (the server-side queue). The fresh page is the source
-    // of truth for which queue entries still exist — a prev pending row the
-    // page no longer lists has been drained into a persisted row, and
-    // keeping it would duplicate that row. (Coding path never passes this:
-    // its steers are persisted eagerly, not queued.)
-    dropPrevAbsent: (id) => id.startsWith('pending-'),
-  });
-}
-
 const MSG_WINDOW = 20;
-const MODE_LABEL: Record<PermissionMode, string> = { auto: 'Auto', plan: 'Plan', ask: 'Ask' };
-
-const fmtTok = (n: number) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(Math.round(n));
-const fmtUsd = (n: number) => n >= 1 ? `$${n.toFixed(2)}` : `$${n.toFixed(3)}`;
-// ElapsedTimer (the isolated 1 s clock) lives in ./LiveRunStatus with the live
-// bubble's status row since 2026-09-27 — imported above.
-
-// ── Overview section (project info · context · goal · todos · preview) ───────
-const TODO_ICON: Record<TodoStatus, typeof Circle> = {
-  pending: Circle, in_progress: CircleDot, completed: CheckCircle2, blocked: Ban,
-};
-const TODO_ICON_COLOR: Record<TodoStatus, string> = {
-  pending: 'text-muted-foreground', in_progress: 'text-ink-2', completed: 'text-success-accent', blocked: 'text-warn-ink',
-};
-const NEXT_STATUS: Record<TodoStatus, TodoStatus> = {
-  pending: 'in_progress', in_progress: 'completed', completed: 'pending', blocked: 'pending',
-};
-
-function ProviderBadge({ provider }: { provider: string }) {
-  const label = provider === 'github' ? 'GitHub' : provider === 'blank' ? 'Blank' : provider === 'git' ? 'Git URL' : provider;
-  return <span className="text-[12px] border border-border rounded px-1.5 py-0.5 text-ink-3">{label}</span>;
-}
-
-/** ENG-12: the session works on the user's local checkout through the Digby CLI (tools run on their machine). */
-function ClientBadge({ root }: { root: string }) {
-  return (
-    <span
-      className="text-[12px] font-mono border border-line rounded px-1.5 py-0.5 bg-hover text-ink-2"
-      title={`Runs on a local checkout (${root}) through the Digby CLI — start it from that terminal: digby code --local`}
-      data-testid="client-badge"
-    >
-      client
-    </span>
-  );
-}
-
-/** Project-level coding AGENT picker (owner ask 2026-09-04): writes the
- *  folder's codingModel setting via the projects API. The override wins over
- *  the session's stamped model on the NEXT run (run-executor swap), so
- *  changing it here re-points EXISTING sessions in this folder too. Options:
- *  built-ins + [coding]-flagged registry endpoint models (the registry list
- *  is ADMIN-only — a 403 just keeps the built-in list). Editors+; a viewer's
- *  save 404s server-side and toasts. */
-const AGENT_PICKER_BUILT_INS = ['glm-5.3', 'deepseek-flash', 'kimi-k3'];
-function ProjectAgentPicker({ projectId, sessionModel }: { projectId: string; sessionModel: string }) {
-  const [value, setValue] = useState<string | null>(null); // null = loading → static fallback
-  const [registry, setRegistry] = useState<Array<{ id: string; name: string }>>([]);
-  const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    setValue(null);
-    projectsApi.get(projectId)
-      // Display-normalize a stored LEGACY pick (glm-5.2, deepseek-v4-pro…) so it
-      // selects its current option instead of falling to "Default"; writes are
-      // unchanged (the run path aliases the stored id forward itself).
-      .then(d => { if (alive) setValue(displayModelId((d as any).codingModel || '')); })
-      .catch(() => { if (alive) setValue(''); });
-    modelEndpointsApi.list()
-      .then(eps => {
-        if (!alive) return;
-        setRegistry(eps.filter(e => e.enabled).flatMap(e =>
-          // 2026-09-27: every CHAT-capable model (kind: chat), not only the legacy [coding] flag.
-          e.models.filter(m => isChatCapableModel(m)).map(m => ({ id: `${e.label}:${m.id}`, name: `${e.label} · ${m.displayName || m.id}` }))));
-      })
-      .catch(() => { /* non-admin (403) or offline — built-ins only */ });
-    return () => { alive = false; };
-  }, [projectId]);
-  const save = async (next: string) => {
-    const prev = value;
-    setValue(next);
-    setSaving(true);
-    try {
-      await projectsApi.update(projectId, { codingModel: next });
-      toast.success(next ? 'Folder coding agent updated — applies from the next run' : 'Folder coding agent reset to the default');
-    } catch (err: any) {
-      setValue(prev);
-      toast.error(err?.response?.data?.error || 'Failed to update the coding agent');
-    } finally {
-      setSaving(false);
-    }
-  };
-  if (value === null) return <dd className="truncate">{sessionModel}</dd>;
-  return (
-    <dd className="min-w-0">
-      <select
-        value={value}
-        onChange={e => save(e.target.value)}
-        disabled={saving}
-        aria-label="Folder coding agent"
-        title="The coding agent for this folder — the override applies to every session here from its next run."
-        className="w-full max-w-[170px] h-6 rounded border border-border bg-transparent px-1 text-xs truncate"
-      >
-        <option value="">Default ({sessionModel})</option>
-        <optgroup label="Built-in models">
-          {AGENT_PICKER_BUILT_INS.map(id => <option key={id} value={id}>{id}</option>)}
-        </optgroup>
-        {registry.length > 0 && (
-          <optgroup label="Custom endpoints">
-            {registry.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
-          </optgroup>
-        )}
-      </select>
-    </dd>
-  );
-}
-
-const STATUS_DOT: Record<string, string> = {
-  ready: 'bg-success-accent', running: 'bg-send', provisioning: 'bg-warn', error: 'bg-destructive', archived: 'bg-muted-foreground',
-};
-
-// ── Schedules (rm9): the rows moved to the workspace panel's Schedules TAB
-// (SchedulesSection.tsx — both session kinds, cancel/pause without asking).
-// Overview keeps only ScheduleCountLine, a one-line "N schedules → Schedules
-// tab" pointer, so there is exactly ONE source of truth for schedule rows.
-
-export function OverviewPanel({
-  project, session, plan, running, context, sessionUsage, lastAdded, processes, loop,
-  previewHint, previewDefaultPort, showSchedulesLink = true,
-  onAddTodo, onCycleTodo, onDeleteTodo, onSaveGoal,
-}: {
-  project: CodingProject | null;
-  session: CodingSession;
-  plan: CodingPlan | null;
-  running: boolean;
-  context?: LiveContext;
-  sessionUsage?: SessionUsage | null;
-  lastAdded?: number;
-  processes?: ProcRow[];
-  loop?: LiveLoop;
-  /** Live "the agent just brought a dev server up on this port" signal. */
-  previewHint?: { port: number; ts: number } | null;
-  /** Persisted port from an earlier run (seeds the input; doesn't auto-load). */
-  previewDefaultPort?: number | null;
-  /** rm9: the "N schedules → Schedules tab" pointer — false when the mount has
-      no Schedules tab to point at (kid accounts: the registry withholds it). */
-  showSchedulesLink?: boolean;
-  onAddTodo: (text: string) => void;
-  onCycleTodo: (step: PlanStep) => void;
-  onDeleteTodo: (step: PlanStep) => void;
-  onSaveGoal: (goal: string) => void;
-}) {
-  // Minimal view (2026-10-16): no model, context / token / cost figures, loops or background processes.
-  const minimal = useMinimalView();
-  const [editingGoal, setEditingGoal] = useState(false);
-  const [goalDraft, setGoalDraft] = useState('');
-  const [newTodo, setNewTodo] = useState('');
-  const [previewPort, setPreviewPort] = useState('3000');
-  const [loadedPort, setLoadedPort] = useState<number | null>(null); // snapshot at Load — iframe src must not track keystrokes
-  const [previewOn, setPreviewOn] = useState(false);
-  const [previewNonce, setPreviewNonce] = useState(1);
-
-  // Seed the port from a persisted agent-configured value (no auto-load).
-  useEffect(() => {
-    if (previewDefaultPort) setPreviewPort(String(previewDefaultPort));
-  }, [previewDefaultPort]);
-  // A LIVE preview_ready configures AND loads the preview — the user does nothing.
-  useEffect(() => {
-    if (!previewHint) return;
-    setPreviewPort(String(previewHint.port));
-    setLoadedPort(previewHint.port);
-    setPreviewOn(true);
-    setPreviewNonce(n => n + 1);
-  }, [previewHint]);
-  const steps = plan?.steps ?? [];
-  const done = steps.filter(s => s.status === 'completed').length;
-  const pct = steps.length ? Math.round((done / steps.length) * 100) : 0;
-  const locked = running;
-
-  const startEditGoal = () => { setGoalDraft(plan?.goal || ''); setEditingGoal(true); };
-  const saveGoal = () => { onSaveGoal(goalDraft.trim()); setEditingGoal(false); };
-  const submitTodo = () => { const t = newTodo.trim(); if (t) { onAddTodo(t); setNewTodo(''); } };
-
-  return (
-    <div className="flex flex-col h-full min-h-0">
-      {/* No own header/close row — WorkspacePanel's tab strip + X own the
-          panel chrome for every section (one close affordance per panel). */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-4 text-sm">
-        {/* Project pulse (owner scoping principle 2026-09-07): moved here from
-            the removed global Fleet tab — the panel pertains to THIS session,
-            so the pulse follows the session's OWN project. Dashboard project
-            titles + the project page keep their pulse blocks (owner-approved
-            global surfaces). */}
-        {session.projectId && (
-          <section className="space-y-2">
-            <h3 className="text-[12px] font-medium text-ink-3">Project pulse</h3>
-            <SessionProjectPulse projectId={session.projectId} className="rounded-lg border border-border bg-muted/30 p-2.5" />
-          </section>
-        )}
-        <section className="space-y-2">
-          <h3 className="text-[12px] font-medium text-ink-3">Folder</h3>
-          <div className="rounded-lg border border-border bg-muted/30 p-2.5 space-y-1.5">
-            <div className="flex items-center gap-1.5 font-medium">
-              <FolderGit2 className="size-4 text-brand-accent shrink-0" />
-              <span className="truncate flex-1">{project?.name || 'Folder'}</span>
-              {session.clientWorkspace ? <ClientBadge root={session.clientWorkspace.root} /> : project && <ProviderBadge provider={project.provider} />}
-            </div>
-            <dl className="text-xs space-y-1 text-muted-foreground">
-              <div className="flex items-center gap-1.5"><GitBranch className="size-3 shrink-0" /><span className="font-mono truncate">{session.branch}</span></div>
-              {session.clientWorkspace && <div className="flex justify-between gap-2"><dt>Checkout</dt><dd className="font-mono truncate" title={session.clientWorkspace.root}>{session.clientWorkspace.root}</dd></div>}
-              <div className="flex justify-between gap-2"><dt>Base</dt><dd className="font-mono truncate">{session.baseBranch}</dd></div>
-              {/* displayModelId: sessions stamped before a model cutover store the LEGACY id (e.g. glm-5.2) — show the current one. */}
-              {!minimal && <div className="flex justify-between gap-2 items-center"><dt>Agent</dt><ProjectAgentPicker projectId={session.projectId} sessionModel={displayModelId(session.model)} /></div>}
-              {/* ENG-11 / SEC-9: the folder's run target + network, with the network-off badge */}
-              {!minimal && <ProjectWorkspaceTargetPicker projectId={session.projectId} />}
-              <div className="flex justify-between gap-2"><dt>Mode</dt><dd>{MODE_LABEL[session.permissionMode]}</dd></div>
-              <div className="flex justify-between gap-2 items-center"><dt>Status</dt>
-                <dd className="flex items-center gap-1.5"><span className={cn('size-2 rounded-full', STATUS_DOT[session.status] || 'bg-muted-foreground')} />{session.status}</dd>
-              </div>
-            </dl>
-          </div>
-        </section>
-
-        {!minimal && <section className="space-y-2">
-          <h3 className="text-[12px] font-medium text-ink-3">Context</h3>
-          <div className="rounded-lg border border-border bg-muted/30 p-2.5 space-y-2">
-            {context ? (() => {
-              const cpct = Math.min(100, Math.round((context.chars / Math.max(1, context.budget)) * 100));
-              const barColor = cpct >= 90 ? 'bg-destructive' : cpct >= 70 ? 'bg-warn' : 'bg-success-accent';
-              return (
-                <>
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="flex items-center gap-1.5 text-muted-foreground"><Gauge className="size-3.5" /> Window used</span>
-                    <span className="font-mono">{cpct}%</span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-muted overflow-hidden">
-                    <div className={cn('h-full rounded-full transition-all', barColor)} style={{ width: `${cpct}%` }} />
-                  </div>
-                  {context.compactions > 0 && (
-                    <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                      <RefreshCw className="size-3 shrink-0" /> Auto-compacted {context.compactions}× this run
-                    </div>
-                  )}
-                </>
-              );
-            })() : (
-              <p className="text-[11px] text-muted-foreground leading-snug">
-                The transcript is auto-compacted to stay within the model’s context window. Live usage shows here while the agent runs.
-              </p>
-            )}
-            {(context?.usage || (sessionUsage && (sessionUsage.inTokens > 0 || sessionUsage.outTokens > 0))) && (() => {
-              const u = context?.usage;
-              const s = sessionUsage;
-              const est = (u?.estimated || s?.estimated) ?? false;
-              // Per-agent breakdown: the DURABLE whole-session rows (every
-              // subagent, every run) — fall back to the live run's rows before
-              // the first commit lands.
-              const agents = (s?.agents?.length ? s.agents : u?.agents) || [];
-              return (
-                <div className="pt-2 border-t border-border/60 space-y-1.5">
-                  {u && running && (
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-muted-foreground">This run</span>
-                      <span className="font-mono">
-                        {fmtTok(u.totalInTokens)} in · {fmtTok(u.totalOutTokens)} out
-                        {lastAdded ? <span className="text-success-accent"> +{fmtTok(lastAdded)}</span> : null}
-                      </span>
-                    </div>
-                  )}
-                  {s && (s.inTokens > 0 || s.outTokens > 0) && (
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-muted-foreground">Session total{s.runs > 1 ? ` (${s.runs} runs)` : ''}</span>
-                      <span className="font-mono">{fmtTok(s.inTokens)} in · {fmtTok(s.outTokens)} out · ~{fmtUsd(s.costUsd)}</span>
-                    </div>
-                  )}
-                  {agents.length > 0 && (
-                    <div className="space-y-0.5 pt-1">
-                      {agents.map(a => (
-                        <div key={`${a.agent}-${a.model}`} className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                          <span className="truncate flex items-center gap-1">
-                            <Users className="size-3 shrink-0 opacity-60" />
-                            <span className="truncate">{a.agent}</span>
-                            <span className="opacity-60 shrink-0">· {a.model}</span>
-                          </span>
-                          <span className="font-mono shrink-0">{fmtTok(a.inTokens + a.outTokens)} · ~{fmtUsd(a.costUsd)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  <p className="text-[10px] text-muted-foreground/70 leading-snug">Rough estimate at published list prices{est ? ' (some turns estimated from length)' : ''}.</p>
-                </div>
-              );
-            })()}
-          </div>
-        </section>}
-
-        {!minimal && (processes?.length || loop) && (
-          <section className="space-y-2">
-            <h3 className="text-[12px] font-medium text-ink-3 flex items-center gap-1.5"><Play className="size-3.5 text-brand-accent" /> Running</h3>
-            <div className="rounded-lg border border-border bg-muted/30 p-2.5 space-y-1.5">
-              {loop && (
-                <div className="flex items-center gap-1.5 text-[11px]">
-                  <RefreshCw className="size-3 text-ink-2 shrink-0" />
-                  <span className="font-medium">{loop.kind === 'goal-continue' ? 'Auto-continue' : 'Auto-verify'} loop</span>
-                  <span className="text-muted-foreground">round {loop.round}/{loop.max}{loop.detail ? ` · ${loop.detail}` : ''}</span>
-                </div>
-              )}
-              {(processes || []).map(p => (
-                <div key={p.handle} className="flex items-center gap-2 text-xs">
-                  <span className={cn('size-2 rounded-full shrink-0', p.status === 'running' ? 'bg-success-accent animate-pulse' : 'bg-muted-foreground')} />
-                  <span className="font-mono truncate flex-1" title={p.command}>{p.name}</span>
-                  {p.port && <span className="text-[10px] font-mono border border-border rounded px-1 text-muted-foreground shrink-0">:{p.port}</span>}
-                  <span className="text-[10px] text-muted-foreground font-mono shrink-0">
-                    {p.status === 'running'
-                      ? (p.startedAt ? <ElapsedTimer since={p.startedAt} /> : 'running')
-                      : `exit ${p.exitCode ?? '?'}`}
-                  </span>
-                </div>
-              ))}
-              {!processes?.length && loop && <p className="text-[10px] text-muted-foreground/70 m-0">No background processes.</p>}
-            </div>
-          </section>
-        )}
-
-        {locked && (
-          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground rounded-md bg-muted/40 border border-border px-2 py-1.5">
-            <Lock className="size-3 shrink-0" /> Agent is running — the plan is read-only until it finishes.
-          </div>
-        )}
-
-        <section className="space-y-2">
-          <div className="flex items-center gap-1.5">
-            <h3 className="text-[12px] font-medium text-ink-3 flex items-center gap-1.5"><Target className="size-3.5 text-brand-accent" /> Goal</h3>
-            {!editingGoal && !locked && (
-              <button onClick={startEditGoal} className="ml-auto p-1 rounded hover:bg-muted text-muted-foreground" title="Edit goal"><Pencil className="size-3" /></button>
-            )}
-          </div>
-          {editingGoal ? (
-            <div className="space-y-1.5">
-              <textarea
-                value={goalDraft} onChange={e => setGoalDraft(e.target.value)} autoFocus rows={3}
-                placeholder="What should Digby accomplish in this session?"
-                className="w-full rounded-lg border border-border bg-transparent px-2.5 py-2 text-xs outline-none resize-none focus:border-brand-ring"
-              />
-              <div className="flex gap-2">
-                <button onClick={saveGoal} className="text-xs bg-brand text-brand-foreground rounded-md px-2.5 py-1 flex items-center gap-1"><Check className="size-3" /> Save</button>
-                <button onClick={() => setEditingGoal(false)} className="text-xs rounded-md px-2.5 py-1 hover:bg-muted text-muted-foreground">Cancel</button>
-              </div>
-            </div>
-          ) : plan?.goal ? (
-            <p className="text-xs leading-relaxed rounded-lg border border-brand-pale/40 bg-brand-soft/40 dark:bg-brand-dim/10 px-2.5 py-2">{plan.goal}</p>
-          ) : (
-            <button onClick={locked ? undefined : startEditGoal} disabled={locked}
-              className="w-full text-left text-xs text-muted-foreground rounded-lg border border-dashed border-border px-2.5 py-2 hover:bg-muted/40 disabled:opacity-60">
-              No goal set. {locked ? '' : 'Click to set one, or let Digby plan it.'}
-            </button>
-          )}
-          {plan?.acceptanceCriteria?.length ? (
-            <ul className="space-y-1 mt-1">
-              {plan.acceptanceCriteria.map((c, i) => (
-                <li key={i} className="flex items-start gap-1.5 text-xs text-muted-foreground">
-                  <Check className="size-3 mt-0.5 shrink-0 text-success-accent/70" /><span>{c}</span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </section>
-
-        <section className="space-y-2">
-          <div className="flex items-center gap-1.5">
-            <h3 className="text-[12px] font-medium text-ink-3 flex items-center gap-1.5"><ListChecks className="size-3.5 text-brand-accent" /> Todos</h3>
-            {steps.length > 0 && <span className="ml-auto text-[10px] text-muted-foreground">{done}/{steps.length} done</span>}
-          </div>
-          {steps.length > 0 && (
-            <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
-              <div className="h-full bg-success-accent transition-all" style={{ width: `${pct}%` }} />
-            </div>
-          )}
-          <ul className="space-y-0.5">
-            {steps.map((s) => {
-              const Icon = TODO_ICON[s.status];
-              return (
-                <li key={s.id} className="group flex items-start gap-1.5 rounded-md px-1.5 py-1 hover:bg-muted/50">
-                  <button
-                    onClick={() => !locked && onCycleTodo(s)} disabled={locked}
-                    className="mt-0.5 shrink-0 disabled:cursor-default" title={locked ? s.status : `Mark ${NEXT_STATUS[s.status].replace('_', ' ')}`}>
-                    <Icon className={cn('size-3.5', TODO_ICON_COLOR[s.status])} />
-                  </button>
-                  <span className={cn('flex-1 text-xs leading-snug', s.status === 'completed' && 'line-through text-muted-foreground line-clamp-2')} title={s.status === 'completed' ? `${s.text}${s.note ? ` — ${s.note}` : ''}` : undefined}>
-                    {s.text}{s.note ? <span className="text-muted-foreground"> — {s.note}</span> : null}
-                  </span>
-                  {!locked && (
-                    <button onClick={() => onDeleteTodo(s)} className="opacity-100 md:opacity-0 md:group-hover:opacity-100 text-muted-foreground hover:text-destructive shrink-0" title="Delete todo">
-                      <Trash2 className="size-3" />
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-            {steps.length === 0 && (
-              <li className="text-xs text-muted-foreground px-1.5 py-1">No todos yet. Add one below, or ask Digby to plan the work.</li>
-            )}
-          </ul>
-          {!locked && (
-            <div className="flex items-center gap-1.5 rounded-lg border border-border px-2 py-1.5">
-              <Plus className="size-3.5 text-muted-foreground shrink-0" />
-              <input
-                value={newTodo} onChange={e => setNewTodo(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); submitTodo(); } }}
-                placeholder="Add a todo…"
-                className="flex-1 bg-transparent outline-none text-xs" />
-              {newTodo.trim() && (
-                <button onClick={submitTodo} className="text-xs text-brand-text font-medium shrink-0">Add</button>
-              )}
-            </div>
-          )}
-        </section>
-
-        {showSchedulesLink && <ScheduleCountLine chatId={session.id} />}
-
-        <section className="space-y-2">
-          <h3 className="text-[12px] font-medium text-ink-3 flex items-center gap-1.5"><Eye className="size-3.5 text-brand-accent" /> Preview</h3>
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-muted-foreground">localhost:</span>
-            <input
-              value={previewPort} onChange={e => setPreviewPort(e.target.value.replace(/[^0-9]/g, ''))}
-              inputMode="numeric" placeholder="3000"
-              className="w-16 rounded border border-border bg-transparent px-1.5 py-0.5 text-xs outline-none focus:border-brand-ring" />
-            <button
-              onClick={() => { setLoadedPort(Number(previewPort)); setPreviewOn(true); setPreviewNonce(n => n + 1); }}
-              disabled={!previewPort}
-              className="text-xs bg-brand text-brand-foreground rounded-md px-2 py-0.5 disabled:opacity-40">
-              {previewOn ? 'Reload' : 'Load'}
-            </button>
-            {previewOn && loadedPort != null && (
-              <>
-                <button onClick={() => setPreviewNonce(n => n + 1)} title="Reload preview" className="p-1 rounded hover:bg-muted text-muted-foreground"><RefreshCw className="size-3" /></button>
-                <a href={codingApi.previewUrl(session.id, loadedPort, previewNonce)} target="_blank" rel="noreferrer" title="Open in a new tab" className="p-1 rounded hover:bg-muted text-muted-foreground"><ExternalLink className="size-3" /></a>
-                <button onClick={() => setPreviewOn(false)} title="Close preview" className="p-1 rounded hover:bg-muted text-muted-foreground"><X className="size-3" /></button>
-              </>
-            )}
-          </div>
-          {/* src derives from the SNAPSHOTTED port — binding it to the live
-              input navigated the iframe (white flash) on every keystroke. */}
-          {previewOn && loadedPort != null && (
-            <iframe
-              key={previewNonce}
-              src={codingApi.previewUrl(session.id, loadedPort, previewNonce)}
-              className="w-full rounded-lg border border-border bg-white"
-              style={{ height: '55vh' }}
-              sandbox={PREVIEW_CROSS_ORIGIN
-                ? 'allow-scripts allow-forms allow-popups allow-same-origin'
-                : 'allow-scripts allow-forms allow-popups'}
-              title="App preview" />
-          )}
-          {previewOn && (
-            <p className="text-[10px] text-muted-foreground/70 leading-snug">Best-effort: SSR / plain-HTML apps render well; some SPA dev servers may not fully load — open in a new tab for the real thing.</p>
-          )}
-        </section>
-      </div>
-    </div>
-  );
-}
 
 // ── The session view ──────────────────────────────────────────────────────────
 
@@ -851,163 +199,6 @@ const CODE_ATTACH_DOC_MIMES = new Set([
   'application/vnd.ms-excel',                                                 // XLS (legacy)
 ]);
 const CODE_ATTACH_DOC_EXTS = new Set(['pdf', 'docx', 'xlsx', 'xls', 'wav', 'mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'flac', 'webm']);
-
-/** One-Session Platform P2 (chat 2922e8f6): plain-chat mode — when set, the view
-    renders a NON-coding chat (no ChatCodingState satellite): transcript loads via
-    crossModelApi.getChat, sends ride the legacy chat SSE (normalized into the
-    coding event vocabulary by plain-session.ts), and coding-only chrome
-    (branch/publish, vision paperclip, Overview section) is hidden. The
-    workspace panel mounts IN-VIEW for plain too (C3 blocker 2) with the
-    page-owned sections passed via panelSections. */
-export interface PlainSessionProps {
-  /** Pipeline mode (fast/thinking/auto/…) from the page's patience state. */
-  mode: string;
-  /** Patience plan 1a label window (2026-09-26): how the page's `mode` was
-      chosen — 'picked' | 'default' | 'restored' (lib/depth-ux.ts PlainModeSource). Forwarded
-      verbatim on every plain send (both the live send and the busy-queue
-      passthrough); undefined (Auto, kids) sends nothing. */
-  modeSource?: PlainModeSource;
-  webSearch: boolean;
-  /** The page knows a run is already live for this chat at mount — attach immediately. */
-  attachOnLoad?: boolean;
-  /** Plain ask_user answers go through the page's endpoint, not codingApi. */
-  onAnswerQuestion?: (questionId: string, answer: string) => void;
-  /** Canvas events are a page-level feature (canvas panel) — forwarded. */
-  onCanvas?: (data: any) => void;
-  /** Digby Frontier: the chat's canvases (page-owned) — each renders as an
-   *  inline card under the answer that produced it (lib/canvas-attach.ts). */
-  canvases?: CanvasItem[];
-  /** Open one canvas in the side panel (the inline card's click). */
-  onOpenCanvas?: (id: string) => void;
-  /**
-   * iMessage confirm-before-send card (page-level dialog) — forwarded. The
-   * plain bridge dropped 'imessage-draft' since the 2026-07-23 cutover, so the
-   * page's dialog never opened; E5 (2026-09-25) re-wires it and the payload
-   * now carries `decisionId` for the send-intent gate's outcome label.
-   */
-  onImessageDraft?: (data: any) => void;
-  /** Admin gate for the More-info panel (per-model responses are admin-only). */
-  isAdmin?: boolean;
-  /** Self-host setup hardening (2026-10-20): false on an instance with no search backend —
-      the transparency pill then says the search was not possible instead of "searched the web". */
-  webSearchConfigured?: boolean;
-  /** Shared-project author attribution (58ffcf86 → C2 port, ticket 71b1fec6):
-      the signed-in viewer's user id — a stored user row stamped with a
-      DIFFERENT metadata.authorId renders as a teammate message (tinted bubble
-      + "From: <name>" footnote). Undefined → every row renders as the
-      viewer's own, exactly as before. */
-  viewerId?: string | null;
-  /** Plain attachments (P2 increment 2): the upload endpoint + bar state live in
-      the PAGE (legacy machinery) — the view renders the page's bar into the
-      composer's topContent slot, routes paperclip/drop/paste gestures to
-      onAttachFiles, and at send time snapshots+clears the bar via
-      takeAttachments (the legacy send() semantics). hasAttachments keeps the
-      send button enabled for an attachment-only message. */
-  hasAttachments?: boolean;
-  takeAttachments?: () => PlainAttachmentRef[];
-  /** Re-stage attachments a FAILED send already snapshotted (audit 2026-11-10
-      #3): takeAttachments empties the page's bar before the URL build, so a
-      throw has to put the chips back — otherwise the retry is text-only. */
-  restoreAttachments?: (atts: PlainAttachmentRef[]) => void;
-  attachmentsBar?: React.ReactNode;
-  onAttachFiles?: (files: File[]) => void;
-  /** bg-ES handoff: the view opened its own SSE for this chat — the page must
-      close any page-level EventSource it still holds for it (agent attach pipe
-      or a backgrounded foreground stream), so exactly one consumer remains. */
-  onStreamClaim?: (chatId: string) => void;
-  /** C3 (ticket 71b1fec6): ANONYMOUS GUEST mode — the owner's limited-guest
-      directive ("very limited features and push cta to sign up for that
-      access"). Guests always mount chatId-less (chatId null): no transcript
-      GET, no attach, no panel sections, no attachments, patience levels 1–3
-      (default Ensemble — owner 2026-09-23), and canvas
-      events are folded into the answer as text (content preservation) instead
-      of opening a panel. Sign-up CTAs live in the guest sidebar card (the
-      top-of-transcript GuestBanner was removed — owner 2026-09-23) and in the
-      answer itself when a request needs an account. The signed-in
-      createChat-failure FALLBACK shares the chatId-less transport but keeps guest:false (full features, no CTAs). */
-  guest?: boolean;
-  /** Guest sessions (ticket 63bb607f): the guest's NAMED server-side context
-      key (a client-minted UUID). Threaded into the chatId-less stream URL so
-      every turn of this conversation rides the same 24h Redis cm_session:<id>
-      context — reopening a stored guest session keeps its server-side memory.
-      Guest-only; undefined for authed/fallback mounts. */
-  guestSessionId?: string;
-  /** Guest location getter ("City, Country" from browser geolocation, or
-      undefined when denied/unknown — the server then falls back to an
-      approximate IP lookup). Read at send time so a permission granted
-      mid-conversation applies to the next turn. Guest-only. */
-  guestLocation?: () => string | undefined;
-  /** Ghost mode (2026-10-22): the OPEN conversation's flag. Guests: the
-      page-owned mirror of the browser-local per-session store (plain-state,
-      so a flip mid-conversation reaches the NEXT send without remounting),
-      threaded as ghost=true on EVERY chatId-less send of the session (the
-      signed-in createChat-failure fallback carries the home toggle's ARMED
-      posture the same way). Signed-in, own plain chats: the chat row's
-      ghostMode — the composer toggle's pressed state. It also rides that
-      chat's send, where the server IGNORES it: a chat with a row runs on the
-      row's STORED flag (chat-agent ghostRun), never a per-send opt-in. */
-  ghost?: boolean;
-  /** Flip the OPEN conversation's ghost posture — the ONE composer toggle.
-      Guests: persists the browser-local per-session flag. Signed-in, own
-      plain chats: writes the chat row (PUT /chats/:id; the page patches the
-      sidebar row so the header badge and the side-panel switch flip with
-      it). Undefined hides the composer toggle (kids, coding sessions,
-      supervisor lanes, other people's chats, a posture not yet known, and —
-      signed-in only — NEXT_PUBLIC_GHOST_COMPOSER_TOGGLE_DISABLED=1). */
-  onToggleGhost?: () => void;
-  /** A signed-in flip is in flight — the toggle dims (never disabled: a
-      disabled button swallows its tooltip) and the page ignores a second
-      click. */
-  ghostSaving?: boolean;
-  /** CHAT-3: the chat whose per-chat model the composer's picker edits — the
-      page passes the signed-in viewer's OWN plain chat (the same eligibility
-      rule as the ghost controls: never guests, kids, coding sessions,
-      supervisor chats or someone else's chat). The view renders the picker
-      only when this equals the mounted chatId and its own transcript read
-      says the chat is not a supervisor chat. Undefined hides it. */
-  leadModelChatId?: string | null;
-  /** CHAT-2 message actions: the signed-in viewer's OWN plain chat (the page
-      passes the same ghostEligibleChatId it passes as leadModelChatId — never
-      guests, kids, coding sessions, supervisor chats or someone else's chat).
-      Regenerate and Edit and resend render only when this equals the mounted
-      chatId (the server is owner-only too). Branch from here needs only a
-      signed-in, non-kid viewer of a non-ghost plain chat. */
-  ownChatId?: string | null;
-  /** Guest sessions (ticket 63bb607f): a REOPENED conversation's browser-local
-      transcript — the chatless load branch seeds messages from it instead of
-      starting empty. Undefined for a fresh guest chat (starts empty, as
-      before). */
-  initialTranscript?: CodingMessage[];
-  /** Guest sessions (ticket 63bb607f): fired with the updated transcript after
-      the user echo and after each complete-append, so the page can mirror it
-      into the browser-local guest-session store. Provided for guest mounts;
-      read via the messages ref at event time (never a stale closure). */
-  onTranscriptChange?: (messages: CodingMessage[]) => void;
-  /** C3 blocker 2 (ticket 71b1fec6, design D1): the page-owned Workspace panel
-      sections for this plain chat — built by the PAGE through the
-      workspace-sections registry (kind:'plain', isKid) because the nodes
-      (CanvasPanel/ChatFilesSection/SchedulesSection) close over page state. The view
-      mounts them in its in-flow panel (the ONE panel implementation); the
-      page-level panel mounts now render only when no unified view is active.
-      The open state is NOT here — it is the top-level controlled panelOpen
-      prop, shared with coding sessions. */
-  panelSections?: WorkspaceSection[];
-  /** Depth UX (2026-09-26): the daily deep-research quota — shown on the
-      research-rung "Dig deeper" chip (the badge re-keyed from the retired
-      Level-3 picker state) and blocks the tap when exhausted. */
-  deepResearchQuota?: DepthQuotaView | null;
-  /** Depth UX: false hides the Dig-deeper chip entirely (kids; a page-level
-      switch). Default true — the server's DIG_DEEPER_DISABLED still governs
-      what a tap does. */
-  digDeeperEnabled?: boolean;
-  /** Guest sessions (2026-09-26): the SERVER-generated title for a chatId-less
-      run — fired from the 'chat-title' frame and the `autoTitle` echo on
-      complete so the page can retitle the browser-local record (the rail used
-      to keep the raw first message forever). Guest-only. */
-  onGuestTitle?: (guestSessionId: string, title: string) => void;
-  /** Depth UX (audit 2026-09-26): a Dig-deeper tap / council send settled (complete, error or refusal) — the page re-reads the daily deep-research quota so the research chip greys in-session. */
-  onDepthRunSettled?: () => void;
-}
 
 /** The supervisor dashboard section (if any) leads the side panel. */
 function withLeadSection(lead: WorkspaceSection | null, rest: WorkspaceSection[]): WorkspaceSection[] {
@@ -5628,7 +4819,10 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 else handleIncomingFiles(e.dataTransfer.files);
               },
             }}
-            topContent={plain ? (plain.attachmentsBar ?? undefined) : pendingImages.length > 0 || pendingUploads.length > 0 || imageNote ? (
+            topContent={plain ? (
+              // CHAT-15: the notes attached to this chat ride above the upload chips (signed-in adults' own chats).
+              plain.guest || isKid || !chatId ? (plain.attachmentsBar ?? undefined) : <><AttachedNotesBar chatId={chatId} refreshSignal={live.running} />{plain.attachmentsBar}</>
+            ) : pendingImages.length > 0 || pendingUploads.length > 0 || imageNote ? (
               <>
                 {pendingImages.length > 0 && (
                   <div className="flex flex-wrap gap-2 pb-2">
@@ -5706,6 +4900,10 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                   server offers no choice. */}
               {plain && !plain.guest && chatId && plain.leadModelChatId === chatId && plainLoaded && !supervisorChat && (
               <ChatModelPicker chatId={chatId} ghost={plain.ghost} />
+              )}
+              {/* CHAT-15 — attach a note: the owner's own plain chat, a signed-in adult (never a guest, a kid or a member). */}
+              {plain && !plain.guest && !isKid && !memberViewOnly && chatId && plain.ownChatId === chatId && (
+              <AttachNoteButton chatId={chatId} ghost={!!plain.ghost} />
               )}
             </>)}
             hiddenFileInput={plain ? (

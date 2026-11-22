@@ -14,6 +14,13 @@ import nav from './nav';
 import home from './home';
 import meetings from './meetings';
 import sharing from './sharing';
+import agents from './agents';
+import telephony from './telephony';
+import notes from './notes';
+import connectors from './connectors';
+import teamAgents from './teamAgents';
+import skills from './skills';
+import workSync from './workSync';
 
 export const enCA = {
   common,
@@ -26,6 +33,13 @@ export const enCA = {
   home,
   meetings,
   sharing,
+  agents,
+  notes,
+  connectors,
+  teamAgents,
+  skills,
+  telephony,
+  workSync,
 };
 
 export type Catalog = typeof enCA;

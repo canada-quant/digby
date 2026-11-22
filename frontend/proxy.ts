@@ -35,6 +35,7 @@ export const APP_SUB_PATHS = [
   'files',
   'instances',
   'management',
+  'notes',
   'profile',
   'projects',
   'shared',

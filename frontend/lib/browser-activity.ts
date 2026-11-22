@@ -98,6 +98,8 @@ export interface BrowserSavedLoginConfirm {
   origin: string;
   host: string;
   summary: string;
+  /** SUP-1: the approval rule that made Digby ask (then "Always for this site" would not apply). */
+  rule?: string;
 }
 
 export const EMPTY_BROWSER_ACTIVITY: BrowserActivityState = {
@@ -164,7 +166,7 @@ function reduceRunControlFrame(state: BrowserActivityState, action: string, data
       return {
         ...state,
         run: runAfter(state, data),
-        savedLoginConfirm: { runId, confirmationId: c.confirmationId, origin: str(c.origin) || '', host: str(c.host) || '', summary: c.summary },
+        savedLoginConfirm: { runId, confirmationId: c.confirmationId, origin: str(c.origin) || '', host: str(c.host) || '', summary: c.summary, ...(str(c.rule) ? { rule: c.rule } : {}) },
       };
     }
     case 'saved_login_confirm_resolved': {
