@@ -296,11 +296,20 @@ dispatch — before a worker runs or budget is charged — with the re-route
 (coder/editor, or keep the analysis role and the orchestrator writes the file
 itself); the refusal also covers `delegate_parallel` legs.
 
-- **`delegate({role, task, title?, todo_id?})`** — runs one worker; `todo_id` links
-  it to a plan step, marked completed/blocked with the worker's summary as its note
-  on return (emits `plan_update`).
-- **`delegate_parallel({tasks:[…]})`** — runs up to 6 **read-only** workers
-  concurrently (writers rejected — concurrent worktree writes corrupt state).
+- **`delegate({role, task, title?, todo_id?, model?, isolate?})`** — runs one worker;
+  `todo_id` links it to a plan step, marked completed/blocked with the worker's
+  summary as its note on return (emits `plan_update`). `isolate: true` runs a
+  writer role in its OWN worktree branched from the session HEAD (committed state
+  only) and merges its changes back on completion — fail-closed: if isolation is
+  unavailable (`WORKER_ISOLATION_DISABLED` set, or worktree creation failed) the
+  worker is never started in the shared worktree.
+- **`delegate_parallel({tasks:[{role, task, title?, todo_id?, model?, isolate?}]})`** —
+  runs up to 6 workers concurrently. Read-only roles always qualify; a writer role
+  (coder/editor) qualifies **only with `isolate: true`** (its own worktree, merged
+  back serialized) — a writer in the shared worktree is rejected because
+  concurrent worktree writes corrupt state, and it is rejected again under
+  `WORKER_ISOLATION_DISABLED` (the switch must never reopen the concurrent-writes
+  hole).
 - **Budgets**: per-run delegation budget `CODING_PROFILE.maxDelegations = 100`
   (the old `MAX_DELEGATIONS = 20` const was removed — the profile budget is the
   only enforcement); per-role step budgets (each definition's `limits.maxSteps`).
@@ -373,7 +382,10 @@ built-ins, plus a fixed ceiling:
   `search_engine` needs `web: "full"`, `update_plan` needs `editPlan`, and so on;
 - a chat-lane role may not write or run commands, and an override cannot move a
   built-in into or out of the chat lane;
-- `writesWorktree` roles never run in `delegate_parallel` or in the background;
+- `writesWorktree` roles never run in `delegate_parallel` or in the background
+  **in the shared worktree** — admitted only with `isolate: true` (own worktree,
+  merged back; never while `WORKER_ISOLATION_DISABLED` is set, which fails closed
+  by not starting the worker);
 - the session's permission mode (ask / auto) still applies to every worker call.
 
 A row saved under an older, looser rule is ignored at run time and listed under
