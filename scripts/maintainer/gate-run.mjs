@@ -222,15 +222,25 @@ export async function publishCheck(pr, result, policy) {
     // 10:30Z run while CI re-runs opened newer suites, and the sha-pinned
     // merge PUT answered 405 `Required status check "maintainer · exact-head
     // attestation" is expected.` twice (gate runs 45054974044 / 45056137742)
-    // — a PASS no landing path could act on. A POST publishes the verdict
-    // into the CURRENT cycle's suite (the creating workflow run's own when
-    // its head matches, else the suite GitHub opens for the app + head),
-    // exactly how a re-run CI job publishes itself. checkVerdictFor still
-    // reads newest-first, so the run just published is the run the gate
-    // re-reads; runs accumulate across cycles like any re-run CI job instead
-    // of rewriting history, and annotateCheck / failVerdictCheck PATCH only
-    // THIS cycle's run id (in-cycle updates of the cycle's own run, never
-    // cross-cycle rewrites).
+    // — a PASS no landing path could act on. A POST publishes a FRESH run
+    // per evaluation cycle instead. HONEST SCOPE OF THE GUARANTEE
+    // (2026-11-22 independent review of this change): GitHub, not this
+    // code, assigns the created run to its check suite — and on this repo
+    // it assigns the EARLIEST existing suite for the head sha (observed
+    // 13/13 recent heads; this PR's own opening cycle POSTed its verdict
+    // into the CI suite, not the gate run's own, and the API offers no way
+    // to name a target suite — community discussion #24616). What the POST
+    // guarantees is therefore the fresh-run semantics, not a chosen suite:
+    // checkVerdictFor still reads newest-first, so the run just published
+    // is the run the gate re-reads; runs accumulate across cycles like any
+    // re-run CI job instead of rewriting history, and annotateCheck /
+    // failVerdictCheck PATCH only THIS cycle's run id (in-cycle updates of
+    // the cycle's own run, never cross-cycle rewrites). Whether a fresh
+    // run in the EARLIEST suite also lifts a shadowed
+    // `Required status check … is expected` merge refusal on a head whose
+    // later suites shadow that earliest one (PR #154's shape) is
+    // server-side behaviour no unit test can pin — verified live on #154
+    // immediately after this merges, never assumed here.
     const { body: created } = await api(`/repos/${owner}/${repo}/check-runs`, { method: 'POST', body });
     return { published: true, id: created.id };
   } catch (err) {
