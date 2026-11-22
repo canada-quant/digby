@@ -131,8 +131,40 @@ export async function getFiles(n) {
   const pr = await getPr(n);
   const files = await paginate(`/repos/${owner}/${repo}/pulls/${n}/files`);
   return {
-    files: files.map((f) => ({ filename: f.filename, status: f.status, additions: f.additions, deletions: f.deletions })),
+    files: files.map((f) => ({ filename: f.filename, status: f.status, sha: f.sha, additions: f.additions, deletions: f.deletions })),
     declaredCount: typeof pr.changed_files === 'number' ? pr.changed_files : null,
     truncated: typeof pr.changed_files === 'number' ? pr.changed_files > files.length : false,
+  };
+}
+
+/**
+ * The current head sha of the DEFAULT branch — the fact every base-currency
+ * check is measured against (policy.require_current_base, 2026-11-22
+ * hardening). Never guessed: a missing/unreadable ref THROWS so the caller
+ * fails loudly rather than evaluating a gate that cannot prove the base.
+ */
+export async function getMainHeadSha(branch = 'main') {
+  const { owner, repo } = repoRef();
+  const { body } = await api(`/repos/${owner}/${repo}/git/ref/heads/${branch}`, { allowStatus: [404] });
+  const sha = body && body.object && body.object.sha;
+  if (!sha) throw new Error(`default branch '${branch}' unreadable — cannot verify base currency (ref/heads/${branch})`);
+  return sha;
+}
+
+/**
+ * compare(base...head): how the PR head relates to the CURRENT main head.
+ * `merge_base_sha === main head` is the exact condition "the head contains all
+ * of main" — i.e. a squash of this head onto main reproduces the head's own
+ * tree, so the green checks ON THE HEAD tested precisely the content that will
+ * land (see gate.mjs § base currency).
+ */
+export async function getCompare(baseSha, headSha) {
+  const { owner, repo } = repoRef();
+  const { body } = await api(`/repos/${owner}/${repo}/compare/${baseSha}...${headSha}`);
+  return {
+    status: body && body.status,
+    merge_base_sha: (body && body.merge_base_sha) || null,
+    ahead_by: body && typeof body.ahead_by === 'number' ? body.ahead_by : null,
+    behind_by: body && typeof body.behind_by === 'number' ? body.behind_by : null,
   };
 }

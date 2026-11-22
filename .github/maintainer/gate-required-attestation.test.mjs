@@ -165,8 +165,25 @@ const FILES = [
   { filename: 'docs/AUTONOMOUS_MAINTAINER.md' },
 ];
 
+// 2026-11-22: policy.json now sets require_current_base:true, and gate-run
+// always supplies the live main head. This file's scope is the ATTESTATION
+// dimension, so the helper models a CURRENT base (merge-base === main head)
+// exactly as the runner does; the base-currency dimension is owned by
+// gate-base-currency.test.mjs.
+const MAIN_HEAD = 'f'.repeat(40);
+
 function evaluateWith(comments, overrides = {}) {
-  return evaluate({ pr: pr(overrides), checks: greenCi(), comments, files: FILES, policy: POLICY, now: NOW });
+  return evaluate({
+    pr: pr(overrides),
+    checks: greenCi(),
+    comments,
+    files: FILES,
+    policy: POLICY,
+    now: NOW,
+    mainHead: MAIN_HEAD,
+    mergeBase: MAIN_HEAD,
+    behindBy: 0,
+  });
 }
 
 // ------------------------------------------------------------------ replay

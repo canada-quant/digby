@@ -2,6 +2,7 @@
   "schema_version": 1,
   "default_branch": "main",
   "merge_method": "squash",
+  "require_current_base": true,
   "delete_branch_on_merge": true,
   "self_check_name": "maintainer \u00b7 exact-head attestation",
   "auto_merge_label": "maintainer:merge-ready",

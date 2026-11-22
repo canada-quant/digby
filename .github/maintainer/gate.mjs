@@ -313,7 +313,17 @@ function checkVerdict(checks, pr, requiredChecks) {
  * @returns {{decision:'pass'|'block', reasons:string[], notes:string[],
  *            evidence:object, eligible_for_auto_merge:boolean}}
  */
-export function evaluate({ pr, checks = [], comments = [], files = [], policy, now = new Date().toISOString() }) {
+export function evaluate({
+  pr,
+  checks = [],
+  comments = [],
+  files = [],
+  policy,
+  now = new Date().toISOString(),
+  mainHead = null,
+  mergeBase = null,
+  behindBy = null,
+}) {
   if (!pr || !pr.head || !pr.head.sha) throw new Error('evaluate: pr.head.sha is required');
   if (!policy) throw new Error('evaluate: policy is required');
 
@@ -367,6 +377,43 @@ export function evaluate({ pr, checks = [], comments = [], files = [], policy, n
   if (pr.base && pr.base.ref !== policy.default_branch) reasons.push('base_not_default_branch:' + pr.base.ref);
   if (cls.securitySensitive.length > 0) notes.push('security_sensitive_paths_touched');
   if (cls.mergeTokenFiles.length > 0) notes.push('merge_token_paths_touched');
+
+  // 2b. BASE CURRENCY (2026-11-22 hardening — the documented strict:false gap in
+  //     docs/AUTONOMOUS_MAINTAINER.md §6 "Branch protection"). Before this, the
+  //     gate proved the four required checks were green ON THE HEAD but never
+  //     proved anything about WHERE MAIN WAS: a PR based on last week's main,
+  //     tested against last week's main, could merge onto today's main having
+  //     never run a single test of the content that actually lands.
+  //
+  //     The enforceable repo-side rule, compatible with the exact-head
+  //     sha-pinned squash: the merge-base of head and main must EQUAL the current
+  //     main head. Then the head already contains all of main, so the squash
+  //     result's tree IS the head's own tree — the very tree the green required
+  //     checks tested — and postmerge.mjs's tree(merge)===tree(head) proof holds
+  //     by construction instead of by luck. Anything else (behind, diverged) is
+  //     `base_not_current`: update the branch, let CI re-run on the new head,
+  //     re-attest. mainHead is OPTIONAL here only because evaluate() is a pure
+  //     function that cannot fetch; the ONE networked caller (gate-run.mjs
+  //     buildVerdict) supplies it or FAILS LOUD (exit 2) — and a policy that sets
+  //     require_current_base:true without being given mainHead blocks rather
+  //     than guessing (`base_currency_unverified`).
+  const requireCurrentBase = policy.require_current_base === true;
+  if (mainHead) {
+    const current = mergeBase === mainHead;
+    evidence.base = { main_head: mainHead, merge_base: mergeBase, behind_by: behindBy, current };
+    if (!current) {
+      if (requireCurrentBase) {
+        reasons.push('base_not_current');
+        notes.push('base_not_current:update_branch_rerun_ci_retest');
+      } else {
+        notes.push('base_not_current_not_enforced');
+      }
+    }
+  } else if (requireCurrentBase) {
+    reasons.push('base_currency_unverified');
+  } else {
+    notes.push('base_currency_not_evaluated');
+  }
 
   // 3. Truncation guard: the changed-file list is paginated, and a partial list
   //    would silently drop a security-sensitive file — and with it the security
@@ -825,6 +872,20 @@ export function summarise(result) {
     lines.push('');
     lines.push('Blocking reasons:');
     for (const r of result.reasons) lines.push(`- \`${r}\``);
+    // Self-explaining remediation for the base-currency reasons — a lane (or an
+    // owner) reading the check run must not need the source to act.
+    if (result.reasons.includes('base_not_current')) {
+      lines.push('');
+      lines.push(
+        '`base_not_current`: the pull request no longer contains the whole of `main` (main moved, or the branches diverged). The green checks above tested the HEAD tree, not the tree a squash would land onto today. **Update the branch from main, let CI re-run on the new head, and re-attest** — then this gate re-evaluates. Branch-protection `strict` + a merge queue would enforce the same at the GitHub layer (owner/admin step, see docs/AUTONOMOUS_MAINTAINER.md §6).',
+      );
+    }
+    if (result.reasons.includes('base_currency_unverified')) {
+      lines.push('');
+      lines.push(
+        '`base_currency_unverified`: `policy.json` demands a current base but this evaluation was not given the current `main` head, so currency cannot be proven. The gate runner must fetch it (or fail the run) — never merge on an unproven base.',
+      );
+    }
   }
   if (result.notes.length > 0) {
     lines.push('');
