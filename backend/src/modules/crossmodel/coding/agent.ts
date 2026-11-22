@@ -511,7 +511,9 @@ function buildDelegateSchemas(roles: readonly ActiveRole[]) {
           title: { type: 'string', description: 'Short label for the sub-task (shown in the UI).' },
           todo_id: { type: 'number', description: 'Optional plan step id this task fulfils (marked done/blocked on return).' },
           model: { type: 'string', enum: ['premium', 'helper'], description: 'Optional model tier for this worker: "helper" = fast low-cost model, "premium" = the full orchestrator model. Omit to use the role default.' },
-          isolate: { type: 'boolean', description: 'Run this writer in its OWN worktree branched from the session worktree\'s HEAD (committed state — your uncommitted edits are NOT visible to it; commit first if the work builds on them), and merge its changes back on completion. Use when the work is independent of yours and of other workers — it can then run in parallel or in the background safely. If isolation is unavailable the worker is NOT started (fail-closed). Conflicts are reported, never silent.' },
+          // Why fail-closed and the HEAD-only branch point matter: see the
+          // comment above prepareDelegation and worker-isolation.ts's module doc.
+          isolate: { type: 'boolean', description: 'Run this writer in its OWN worktree branched from the session worktree\'s HEAD (committed state — your uncommitted edits are NOT visible to it; commit first if the work builds on them), merged back on completion. If isolation is unavailable the worker is NOT started (fail-closed). Conflicts are reported, never silent.' },
         },
         required: ['role', 'task'],
       },
@@ -522,7 +524,9 @@ function buildDelegateSchemas(roles: readonly ActiveRole[]) {
     type: 'function' as const,
     function: {
       name: 'delegate_parallel',
-      description: `Delegate several INDEPENDENT sub-tasks to run CONCURRENTLY (orchestrator only, up to ${MAX_PARALLEL_WORKERS}). Read-only roles always qualify; a WRITER role (coder/editor) qualifies ONLY with isolate: true — it runs in its own worktree branched from the session HEAD and its changes merge back (concurrent writes to the shared worktree corrupt it). Returns all workers' summaries together.`,
+      // "read-only" stays in the description verbatim — the 68a36304 dispatch
+      // gate pins it (read-only roles are the ungated parallel class).
+      description: `Delegate several INDEPENDENT sub-tasks to run CONCURRENTLY (orchestrator only, up to ${MAX_PARALLEL_WORKERS}). read-only roles always qualify; a WRITER role (coder/editor) qualifies ONLY with isolate: true — it runs in its own worktree branched from the session HEAD and its changes merge back (concurrent writes to the shared worktree corrupt it). Returns all workers' summaries together.`,
       parameters: {
         type: 'object',
         properties: {
