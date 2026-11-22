@@ -159,11 +159,22 @@ describe('run_script — the guards', () => {
     expect(r.result).toContain('refused: run_script cannot be called from inside a script');
     expect(mockExecuteCodingTool.mock.calls.every((c: any[]) => c[1] !== 'run_script')).toBe(true);
   });
-  it('the wall-clock budget stops an infinite await', async () => {
+  it('a never-settling await (no pending tool calls) is stopped with an honest label', async () => {
     const r = await runScript(CTX, `await new Promise(() => {}); return "unreachable";`, { timeoutMs: 1_500 });
+    expect(r.ok).toBe(false);
+    expect(r.note).toContain('awaiting a promise that will never settle');
+    expect(r.latencyMs).toBeLessThan(8_000);
+  });
+  it('F2: a script timeoutMs can only LOWER the operator ceiling (SCRIPT_TIMEOUT_MS)', async () => {
+    process.env.SCRIPT_TIMEOUT_MS = '2000';
+    const t0 = Date.now();
+    const r = await runScript(CTX, `let x = 0; for (;;) { x++; } return "unreachable";`, { timeoutMs: 10_000 });
+    // operator ceiling 2s must win over the requested 10s
     expect(r.ok).toBe(false);
     expect(r.note).toContain('wall-clock budget');
     expect(r.latencyMs).toBeLessThan(8_000);
+    expect(Date.now() - t0).toBeLessThan(9_000);
+    delete process.env.SCRIPT_TIMEOUT_MS;
   });
   it('the wall-clock budget stops a SYNCHRONOUS infinite loop (event-loop DoS)', async () => {
     const r = await runScript(CTX, `await digby.tools.call("read_file", {path: "x"}); for (;;) {} return "unreachable";`, { timeoutMs: 1_500 });
@@ -196,6 +207,21 @@ describe('run_script — the guards', () => {
     const after = await runScript(CTX, `return "alive:" + (1 + 1);`);
     expect(after.ok).toBe(true);
     expect(after.result).toBe('alive:2');
+  });
+  it('F1: the abandoned-context cap SELF-HEALS (worker respawned, run retried)', async () => {
+    // 20 never-settling scripts blow past the 16-context cap; every run after
+    // the cap must still succeed via terminate-and-respawn, not refuse.
+    for (let i = 0; i < 20; i++) {
+      await runScript(CTX, `await new Promise(() => {}); return "unreachable";`, { timeoutMs: 60_000 });
+    }
+    const after = await runScript(CTX, `return "healed:" + (1 + 1);`);
+    expect(after.ok).toBe(true);
+    expect(after.result).toBe('healed:2');
+  });
+  it('F3: an error note leaving the sandbox is capped', async () => {
+    const r = await runScript(CTX, `throw new Error("${'A'.repeat(15_000)}");`);
+    expect(r.ok).toBe(false);
+    expect((r.note ?? '').length).toBeLessThan(8_300);
   });
   it('the output cap truncates with the marker', async () => {
     const r = await runScript(CTX, `return "x".repeat(9000);`);

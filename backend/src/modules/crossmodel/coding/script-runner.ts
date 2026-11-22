@@ -40,10 +40,13 @@
  *      would. The sandbox cannot escalate, only ask.
  *
  * GUARDS (all enforced, none optional):
- *   - wall clock: SCRIPT_TIMEOUT_MS sets the default budget (default 60 s; a
- *     script may ask for LESS via its timeoutMs argument, never more; hard max
- *     300 s). Enforced twice: by the interpreter's interrupt handler inside the
- *     worker, and by a main-thread race that hard-terminates a wedged worker.
+ *   - wall clock: SCRIPT_TIMEOUT_MS sets the CEILING budget (default 60 s; a
+ *     script's own timeoutMs argument can only LOWER it, never raise it; hard
+ *     max 300 s). Enforced twice: by the interpreter's interrupt handler inside
+ *     the worker, and by a main-thread race that hard-terminates a wedged
+ *     worker. A worker past the abandoned-context cap is terminated and
+ *     respawned (the run retried once), so the lane self-heals instead of
+ *     dying until process restart.
  *   - tool-call budget: SCRIPT_MAX_TOOL_CALLS (default 25, clamped 1..1000).
  *     A malformed value falls back to the DEFAULT — never to NaN, which would
  *     make every comparison false and silently disable the guard.
@@ -125,7 +128,7 @@ export const RUN_SCRIPT_SCHEMA = {
       type: 'object',
       properties: {
         script: { type: 'string', description: 'The JS pipeline. Async/await allowed at top level. Must RETURN a string (the result you want back). Example: `const a = await digby.tools.call("read_file", {path: "src/a.ts"}); const b = await digby.tools.call("read_file", {path: "src/b.ts"}); return "A:\\n" + a + "\\nB:\\n" + b;`' },
-        timeoutMs: { type: 'number', description: 'Wall-clock budget in ms (default 60000, max 300000).' },
+        timeoutMs: { type: 'number', description: 'Wall-clock budget in ms — can only LOWER the instance default (SCRIPT_TIMEOUT_MS, default 60000); hard max 300000.' },
       },
       required: ['script'],
     },
@@ -160,7 +163,7 @@ interface SandboxRunMessage {
 }
 interface SandboxCallMessage { type: 'call'; id: number; callId: number; name: string; argsJson: string }
 interface SandboxResultMessage { type: 'result'; id: number; callId: number; ok: boolean; payload: string }
-interface SandboxDoneMessage { type: 'done'; id: number; ok: boolean; value: string; toolCalls: number }
+interface SandboxDoneMessage { type: 'done'; id: number; ok: boolean; value: string; toolCalls: number; abandonedCap?: boolean }
 type ToWorker = SandboxRunMessage | SandboxResultMessage;
 type FromWorker = SandboxCallMessage | SandboxDoneMessage;
 
@@ -202,8 +205,8 @@ async function runScript(msg) {
   let rt;
   try { rt = await ensureRuntime(memoryLimitBytes); }
   catch (err) { return { ok: false, value: 'the script sandbox failed to start: ' + String((err && err.message) || err), toolCalls: 0 }; }
-  if (abandonedContexts > ${MAX_ABANDONED_CONTEXTS}) {
-    return { ok: false, value: 'the script runner has too many abandoned sandboxes in this worker (' + abandonedContexts + ')', toolCalls: 0 };
+  if (abandonedContexts >= ${MAX_ABANDONED_CONTEXTS}) {
+    return { ok: false, value: 'the script sandbox worker reached its abandoned-context cap (' + abandonedContexts + ') and was respawned', toolCalls: 0, abandonedCap: true };
   }
   pendingById.clear(); // callIds are per-run; never let a stale result answer a new call
   const deadline = Date.now() + timeoutMs;
@@ -278,16 +281,25 @@ async function runScript(msg) {
         }
       }
     }
-    if (!settled) { abandoned = true; settled = { kind: 'err', value: wallNote }; }
+    if (!settled) {
+      abandoned = true;
+      // F5 (review): if the deadline has NOT passed, this is the pump guard —
+      // the script is awaiting a VM promise nothing will ever resolve (there
+      // are no pending tool calls). Label it what it is, not a wall-clock hit.
+      settled = Date.now() < deadline
+        ? { kind: 'err', value: 'the script is awaiting a promise that will never settle (no pending tool calls) and was stopped' }
+        : { kind: 'err', value: wallNote };
+    }
     // A script's own try/catch can swallow the interrupt InternalError and
     // settle with it — map that back to the honest wall-clock note.
     if (settled && settled.kind === 'err' && /interrupt/i.test(settled.value)) { abandoned = true; settled = { kind: 'err', value: wallNote }; }
-    return { ok: settled.kind === 'ok', value: settled.value, toolCalls };
+    const value = settled.kind === 'ok' ? settled.value : settled.value.slice(0, ${SCRIPT_MAX_RESULT_CHARS});
+    return { ok: settled.kind === 'ok', value, toolCalls };
   } catch (err) {
     const m = String((err && err.message) || err);
     const isInterrupt = /interrupt/i.test(m);
     if (isInterrupt) abandoned = true;
-    return { ok: false, value: isInterrupt ? wallNote : m, toolCalls };
+    return { ok: false, value: isInterrupt ? wallNote : m.slice(0, ${SCRIPT_MAX_RESULT_CHARS}), toolCalls };
   } finally {
     sandboxDeadline = 0;
     if (abandoned) abandonedContexts += 1;
@@ -311,6 +323,8 @@ interface SandboxWorker {
   call: ((m: ToWorker) => void) | null;
   onCall: ((m: SandboxCallMessage) => void) | null;
   onDone: ((m: SandboxDoneMessage) => void) | null;
+  /** F6 (review): fires when the worker exits or errors while a run is in flight. */
+  onExit: (() => void) | null;
   dead: boolean;
 }
 
@@ -318,7 +332,7 @@ let sandbox: SandboxWorker | null = null;
 
 /** (Re)spawn the worker. The caller wires onCall/onDone BEFORE awaiting ready. */
 function spawnWorker(): SandboxWorker {
-  const sw: SandboxWorker = { worker: null as any, ready: null as any, call: null, onCall: null, onDone: null, dead: false };
+  const sw: SandboxWorker = { worker: null as any, ready: null as any, call: null, onCall: null, onDone: null, onExit: null, dead: false };
   const worker = new Worker(WORKER_SOURCE, {
     eval: true,
     workerData: { paths: sandboxPaths() },
@@ -336,8 +350,8 @@ function spawnWorker(): SandboxWorker {
     if (m.type === 'call') sw.onCall?.(m);
     else if (m.type === 'done') sw.onDone?.(m);
   });
-  worker.on('error', () => { sw.dead = true; });
-  worker.on('exit', () => { sw.dead = true; });
+  worker.on('error', () => { sw.dead = true; sw.onExit?.(); });
+  worker.on('exit', () => { sw.dead = true; sw.onExit?.(); });
   sw.call = (m: ToWorker) => worker.postMessage(m);
   return sw;
 }
@@ -387,7 +401,10 @@ export async function runScript(
     return { ok: false, result: '', toolCalls: 0, latencyMs: 0, note: `the script is ${src.length} chars — max ${SCRIPT_MAX_SOURCE_CHARS}. Write a tighter pipeline (or do it in steps).` };
   }
   const budget = scriptMaxToolCalls();
-  const timeoutMs = Math.min(Math.max(SCRIPT_TIMEOUT_MIN_MS, Number(opts?.timeoutMs) || scriptTimeoutMs()), SCRIPT_TIMEOUT_MAX_MS);
+  // F2 (review): a script's own timeoutMs may only LOWER the operator's
+  // SCRIPT_TIMEOUT_MS — never raise it. The operator value is the ceiling.
+  const operatorBudgetMs = scriptTimeoutMs();
+  const timeoutMs = Math.min(Math.max(SCRIPT_TIMEOUT_MIN_MS, Number(opts?.timeoutMs) || operatorBudgetMs), operatorBudgetMs);
   const memoryLimitBytes = Math.max(1024 * 1024, Number(opts?.memoryLimitBytes) || SCRIPT_SANDBOX_MEMORY_BYTES);
   return serialize(() => runExclusive(ctx, src, { budget, timeoutMs, memoryLimitBytes, t0 }));
 }
@@ -395,7 +412,7 @@ export async function runScript(
 async function runExclusive(
   ctx: ToolContext,
   src: string,
-  cfg: { budget: number; timeoutMs: number; memoryLimitBytes: number; t0: number },
+  cfg: { budget: number; timeoutMs: number; memoryLimitBytes: number; t0: number; retried?: boolean },
 ): Promise<ScriptRunResult> {
   const { budget, timeoutMs, memoryLimitBytes, t0 } = cfg;
   let sw: SandboxWorker;
@@ -407,6 +424,10 @@ async function runExclusive(
 
   const id = Date.now() + Math.floor(Math.random() * 1e6);
   let lastError: string | null = null;
+  // F7/F4 (review): the run's OWN counters observed on the main thread — no
+  // guessing the budget, and knowing whether a tool call was still in flight.
+  let toolCallsObserved = 0;
+  let inFlightToolCalls = 0;
   // A holder (not a bare let): TS control-flow analysis does not track
   // assignments made inside the onDone callback, and would narrow a bare
   // `let done = null` to `null` forever.
@@ -418,18 +439,22 @@ async function runExclusive(
   });
 
   sw.onCall = (m) => {
+    toolCallsObserved += 1;
+    inFlightToolCalls += 1;
     // The tool bridge: the run's REAL executor, on THIS thread.
     let parsed: any = {};
     if (m.argsJson && m.argsJson !== '{}') {
       try {
         parsed = JSON.parse(m.argsJson);
       } catch {
+        inFlightToolCalls -= 1;
         sw.call?.({ type: 'result', id: m.id, callId: m.callId, ok: false, payload: `digby.tools.call("${m.name}") args must be an object or JSON — got unparseable input` });
         return;
       }
     }
     executeCodingTool(ctx, m.name, parsed)
       .then((out: unknown) => {
+        inFlightToolCalls -= 1;
         let payload = typeof out === 'string' ? out : JSON.stringify(out);
         if (payload.length > SCRIPT_TOOL_RESULT_CAP) {
           payload = payload.slice(0, SCRIPT_TOOL_RESULT_CAP) + '\n[tool result truncated for the sandbox]';
@@ -437,6 +462,7 @@ async function runExclusive(
         sw.call?.({ type: 'result', id: m.id, callId: m.callId, ok: true, payload });
       })
       .catch((err: any) => {
+        inFlightToolCalls -= 1;
         lastError = `${m.name}: ${err?.message ?? err}`;
         sw.call?.({ type: 'result', id: m.id, callId: m.callId, ok: false, payload: `tool "${m.name}" failed: ${err?.message ?? err}` });
       });
@@ -448,10 +474,26 @@ async function runExclusive(
     };
   });
 
-  sw.call?.({ type: 'run', id, src, budget, timeoutMs, memoryLimitBytes });
-  const outcome = await Promise.race([donePromise.then(() => 'done' as const), wallClock]);
+  // F6 (review): a worker that crashes mid-run must fail FAST with the true
+  // reason, not wait out the wall clock wearing a timeout label.
+  const crashed = new Promise<void>((resolve) => { sw.onExit = () => { if (!box.done) resolve(); }; });
 
+  sw.call?.({ type: 'run', id, src, budget, timeoutMs, memoryLimitBytes });
+  const outcome = await Promise.race([
+    donePromise.then(() => ('done' as const)),
+    wallClock.then(() => ('timeout' as const)),
+    crashed.then(() => ('crashed' as const)),
+  ]);
+
+  sw.onExit = null;
   const done = box.done;
+  const inflightNote = inFlightToolCalls > 0 ? ' (a dispatched tool call may still be completing)' : '';
+
+  if (outcome === 'crashed') {
+    sandbox = null; // the next run respawns
+    return { ok: false, result: '', toolCalls: toolCallsObserved, latencyMs: Date.now() - t0, note: `the script sandbox worker exited unexpectedly before finishing — the run was stopped${inflightNote}` };
+  }
+
   if (outcome !== 'done' || !done) {
     // The worker is wedged (a swallowing loop, or a hung host promise) —
     // hard-terminate it; the next run respawns on demand.
@@ -460,17 +502,28 @@ async function runExclusive(
     sw.dead = true;
     await Promise.race([worker.terminate(), new Promise((r) => setTimeout(r, 2_000))]);
     return {
-      ok: false, result: '', toolCalls: budget,
+      ok: false, result: '', toolCalls: toolCallsObserved,
       latencyMs: Date.now() - t0,
-      note: `the script exceeded its ${Math.round(timeoutMs / 1000)}s wall-clock budget and was stopped${lastError ? ` (last tool error: ${lastError})` : ''}`,
+      note: `the script exceeded its ${Math.round(timeoutMs / 1000)}s wall-clock budget and was stopped${inflightNote}${lastError ? ` (last tool error: ${lastError})` : ''}`,
     };
   }
 
   sw.onCall = null;
   sw.onDone = null;
+
+  // F1 (review): the abandoned-context cap SELF-HEALS — terminate the saturated
+  // worker and retry the run once on a fresh one (a fresh worker starts at 0).
+  if (done.abandonedCap) {
+    sandbox = null;
+    try { await sw.worker.terminate(); } catch { /* already gone */ }
+    if (!cfg.retried) return runExclusive(ctx, src, { ...cfg, retried: true });
+    return { ok: false, result: '', toolCalls: 0, latencyMs: Date.now() - t0, note: done.value };
+  }
+
   const latencyMs = Date.now() - t0;
   if (!done.ok) {
-    return { ok: false, result: '', toolCalls: done.toolCalls, latencyMs, note: `${done.value}${lastError ? ` (last tool error: ${lastError})` : ''}` };
+    const note = done.value.length > SCRIPT_MAX_RESULT_CHARS ? done.value.slice(0, SCRIPT_MAX_RESULT_CHARS) + ' [truncated]' : done.value;
+    return { ok: false, result: '', toolCalls: done.toolCalls, latencyMs, note: `${note}${lastError ? ` (last tool error: ${lastError})` : ''}` };
   }
   let result = done.value ?? '';
   if (result.length > SCRIPT_MAX_RESULT_CHARS) {
