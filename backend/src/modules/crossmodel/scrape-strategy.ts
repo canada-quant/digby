@@ -118,16 +118,29 @@ const SEED_OBSERVED_AT: Record<string, string> = {
 /** The live refusal map (host -> until-ms). Store-backed, cache-TTL'd. */
 let _cache: { at: number; value: Record<string, number> } | null = null;
 /**
+ * The module's clock — Date.now() in production. Overridable in tests via
+ * __setClockForTests so the SEED's TTL pins never depend on the real wall
+ * clock: the reuters seed legitimately aged out at 2026-11-15T16:30:29Z +
+ * REFUSAL_TTL_MS (2026-11-22T16:30:29Z) and the suite went red on the first
+ * CI run that crossed it (PR #155, run 45046659547) — a time bomb, not a
+ * defect. Production behavior is byte-identical: nowMs() === Date.now().
+ */
+let _nowMs: () => number = Date.now;
+function nowMs(): number { return _nowMs(); }
+function liveSeedMap(): Record<string, number> {
+  return Object.fromEntries(
+    Object.entries(SEED_OBSERVED_AT)
+      .map(([h, at]) => [h, seedUntil(at)] as const)
+      .filter(([, until]) => until > nowMs()),
+  );
+}
+/**
  * A SYNC mirror of the refusal map — classifyUnfetchableTarget (the scrape
  * pre-flight) cannot await the store. Hydrated by refusals()/bindInstanceStore
  * and updated by notePolicyRefusal; eventual consistency by design (the
  * runtime memo in brightdata-direct covers the same-process repeat).
  */
-let _syncMap: Record<string, number> = Object.fromEntries(
-  Object.entries(SEED_OBSERVED_AT)
-    .map(([h, at]) => [h, seedUntil(at)] as const)
-    .filter(([, until]) => until > Date.now()),
-);
+let _syncMap: Record<string, number> = liveSeedMap();
 
 function hostOf(url: string): string {
   try { return new URL(url).hostname.toLowerCase(); } catch { return ''; }
@@ -175,7 +188,7 @@ function seedUntil(atIso: string): number {
 
 
 async function loadRefusals(): Promise<Record<string, number>> {
-  const now = Date.now();
+  const now = nowMs();
   const base: Record<string, number> = {};
   for (const [h, at] of Object.entries(SEED_OBSERVED_AT)) {
     const until = seedUntil(at);
@@ -197,9 +210,9 @@ async function loadRefusals(): Promise<Record<string, number>> {
 }
 
 async function refusals(): Promise<Record<string, number>> {
-  if (_cache && Date.now() - _cache.at < CACHE_TTL_MS) return _cache.value;
+  if (_cache && nowMs() - _cache.at < CACHE_TTL_MS) return _cache.value;
   const value = await loadRefusals();
-  _cache = { at: Date.now(), value };
+  _cache = { at: nowMs(), value };
   _syncMap = { ...value };
   return value;
 }
@@ -209,11 +222,22 @@ export function refusedUntilSync(url: string): string | null {
   const h = hostOf(url);
   if (!h) return null;
   const until = _syncMap[h];
-  return until && until > Date.now() ? new Date(until).toISOString() : null;
+  return until && until > nowMs() ? new Date(until).toISOString() : null;
 }
 
 /** Drop the cache (tests + after a save). */
 export function __clearScrapeStrategyCache(): void { _cache = null; }
+
+/**
+ * Test seam: freeze/restore the module clock (also rebuilds the seed sync map
+ * under the active clock). null restores the real clock — production callers
+ * never touch this; the runtime paths all read nowMs().
+ */
+export function __setClockForTests(now: (() => number) | null): void {
+  _nowMs = now ?? Date.now;
+  _cache = null;
+  _syncMap = liveSeedMap();
+}
 
 /**
  * Is this URL's host currently observed-refused (policy)? Returns the
@@ -224,7 +248,7 @@ export async function refusedUntil(url: string): Promise<string | null> {
   if (!h) return null;
   const map = await refusals();
   const until = map[h];
-  return until && until > Date.now() ? new Date(until).toISOString() : null;
+  return until && until > nowMs() ? new Date(until).toISOString() : null;
 }
 
 /**
@@ -235,7 +259,7 @@ export async function refusedUntil(url: string): Promise<string | null> {
 export function notePolicyRefusal(host: string): void {
   const h = String(host || '').toLowerCase().trim();
   if (!h) return;
-  const until = Date.now() + REFUSAL_TTL_MS;
+  const until = nowMs() + REFUSAL_TTL_MS;
   if (_cache) _cache.value[h] = until;
   _syncMap[h] = until;
   void (async () => {

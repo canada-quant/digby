@@ -254,6 +254,33 @@ async function runScript(msg) {
       '} catch (e) { globalThis.__settle(\\'err\\', String((e && e.message) || e)); }\\n})()';
     c.unwrapResult(c.evalCode(wrapped)).dispose();
     let guard = 0;
+    // 2026-11-22 CI flake (canada-quant/digby run 45012725096, 5 consecutive
+    // red backend·jest check-runs): the never-settling-await label depended on
+    // this pump finishing its 1,000,000-round idle spin BEFORE the wall-clock
+    // deadline. Every round costs a real executePendingJobs FFI call, so on a
+    // loaded CI runner the 1M rounds can exceed the whole budget — the loop
+    // then exits through the deadline condition and a script that never ran a
+    // single instruction past its first await was mislabeled as a wall-clock
+    // overrun. Two honest corrections, no guard weakened:
+    //   1. EARLY parked detection: after a round's jobs ran, a pump with NO
+    //      pending tool calls and an EMPTY VM job queue (QTS_IsJobPending,
+    //      read shape-safely through hasPendingJob()) cannot advance the
+    //      script by any mechanism — no host promise outstanding, no VM jobs
+    //      queued, the interpreter not executing. A few consecutive rounds
+    //      like that prove the script is parked on a promise that will never
+    //      settle: stop THEN, in microseconds, instead of after a machine-
+    //      speed-dependent spin count.
+    //   2. Deadline-exit distinction: if the deadline is reached while the
+    //      script is PARKED (idle, nothing in flight), the label is still the
+    //      honest never-settle one — the budget was not consumed by the
+    //      script's work. A deadline hit while the interpreter was executing
+    //      or jobs/tool calls were still in flight keeps the wall-clock note:
+    //      genuine overruns stay fail-closed.
+    // (executePendingJobs's RETURN value is deliberately not used: it is a
+    // DisposableResult wrapper object at the pinned quickjs-emscripten-core
+    // version, not a plain count — hasPendingJob() is the boolean truth.)
+    let lastRoundIdle = false; // the most recent completed round found NOTHING that could advance the script
+    let idleRounds = 0;
     while (!settled && Date.now() < deadline && guard++ < 1000000) {
       if (pending.length > 0) {
         // Ask the main thread to run every outstanding call, then wait for
@@ -272,6 +299,8 @@ async function runScript(msg) {
           parentPort.postMessage({ type: 'call', id: msg.id, callId: call.callId, name: call.name, argsJson: call.argsJson });
         }
         await Promise.all(waits);
+        idleRounds = 0; // a dispatched call came back — the script may advance
+        lastRoundIdle = false;
       }
       if (!settled) {
         try { rt.executePendingJobs(); }
@@ -280,13 +309,28 @@ async function runScript(msg) {
           if (!settled) { if (/interrupt/i.test(m)) { abandoned = true; settled = { kind: 'err', value: wallNote }; } else settled = { kind: 'err', value: m }; }
         }
       }
+      // after the round's jobs ran: can ANYTHING still advance the script?
+      lastRoundIdle = !settled
+        && pending.length === 0
+        && typeof rt.hasPendingJob === 'function'
+        && !rt.hasPendingJob();
+      if (lastRoundIdle) {
+        idleRounds += 1;
+        if (idleRounds >= 3) break; // provably parked — stop now, with the honest label
+      } else {
+        idleRounds = 0;
+      }
     }
     if (!settled) {
       abandoned = true;
       // F5 (review): if the deadline has NOT passed, this is the pump guard —
       // the script is awaiting a VM promise nothing will ever resolve (there
       // are no pending tool calls). Label it what it is, not a wall-clock hit.
-      settled = Date.now() < deadline
+      // The same holds when the deadline passed while the script was PARKED
+      // (no tool calls in flight, the job queue empty): the wall clock fired
+      // on an idle script, not on its work. Only a deadline hit with something
+      // still in flight or advancing is a real overrun.
+      settled = (Date.now() < deadline || lastRoundIdle)
         ? { kind: 'err', value: 'the script is awaiting a promise that will never settle (no pending tool calls) and was stopped' }
         : { kind: 'err', value: wallNote };
     }
