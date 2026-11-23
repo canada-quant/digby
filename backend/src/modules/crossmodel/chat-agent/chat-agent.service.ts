@@ -72,7 +72,7 @@ import { isStaleChatTitle } from './title-placeholder';
 import { modelSupportsVisionForRun, resolveRoleModelForRun, resolveRoleFallbackForRun, roleOverrideForRun, seatUnservableReason, SeatUnservableError, EMPTY_ASSISTANT_PLACEHOLDER } from '../coding/coding-model';
 import { EMPTY_RUN_FALLBACK_NOTE, isHarnessErrorNote } from '../coding/harness-error-notes';
 import { persistPreFinalizeAbortRow } from './pre-finalize-abort';
-import { CHAT_TURN_WALL_CLOCK_MS, attemptDeadline, turnWallClockApplies } from './turn-wall-clock';
+import { CHAT_TURN_WALL_CLOCK_MS, TurnWallClockSpentError, attemptDeadline, turnLeadBudgetMs, turnWallClockApplies } from './turn-wall-clock';
 import { WAKE_NOOP_NOTE_RE } from '../fleet/supervisor-reply-row';
 import { ChatAgentSSEAdapter, hostOf, LegacySend, isNonCitationHost } from './sse-adapter';
 import { STATUS } from './status-voice';
@@ -134,7 +134,7 @@ import type { TeamIdentityPolicy } from '../named-agents/team/team-identity';
 import { chatFileToolsFor } from '../shared-chats/chat-file-tools';
 import { notifyChatRoomActivity } from '../shared-chats/chat-room';
 import { frontLoadRunOutcome } from '../platform/run-outcome-line';
-import { endLiveRun, tryStartLiveRun, cancelRun, setRunEventTap, setRunMeta, bindLiveRun, runStartedAt, type BoundLiveRun } from '../coding/live-runs';
+import { endLiveRun, tryStartLiveRun, cancelRun, setRunEventTap, setRunMeta, bindLiveRun, runStartedAt, isRunShutdownInterrupted, type BoundLiveRun } from '../coding/live-runs';
 import { wrapInjectWithRetireNudge } from './retire-nudge';
 import { scheduledNotifyBackstopDisabled, scheduleMandatesTrailingNotify, modelAlreadyNotified, isQuietRunReply, buildScheduledNotifyMessage, parseNotifyOutcome } from './trailing-notify-backstop'; // ticket 8aa5688f
 import { resolveTerminalStepOutcome } from './terminal-step-brief'; // ticket 0973bdd7
@@ -800,8 +800,14 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
             chatId: abortedChatId,
             startedAtMs: runStartedAt(key),
             detail: userFacingDetail,
-            origin: args.messageOrigin ?? (args.machineWake ? 'machineWake' : null),
+            // The run's real origin, as the turn's own rows stamp it (never a
+            // synthetic value — readers of metadata.origin know only these).
+            origin: args.messageOrigin ?? null,
             continuation: !!args.continuation,
+            // A turn the deploy SIGTERM ritual requeued is answered on the
+            // incoming colour — a throw while this process goes away is the
+            // shutdown, not the turn failing (shutdown-interrupt.ts marks it).
+            requeued: isRunShutdownInterrupted(key),
           },
           {
             countAssistantRowsSince: (cid, since) => prisma.crossModelMessage.count({ where: { chatId: cid, role: 'assistant', createdAt: { gte: since } } }),
@@ -3503,10 +3509,17 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // roster 2026-10-06 D-2: this turn's call_in tool (one call per turn, a bounded window inside the lead's own run
   // budget, other-family models from the Auto pools — the seats when the pools cannot be read; never throws). The
   // closure outlives an empty-answer / leak retry of the lead, so a replay sees the first report, never a second run.
+  // The TURN-LEVEL wall clock (turn-wall-clock.ts; wired at runOrchestratorAttempt below):
+  // 0 = off (supervisors, a research council).
+  const turnWallClockCapMs = turnWallClockApplies({ isCouncil: !!isCouncil, isSupervisorChat: !!isSupervisorChat })
+    ? CHAT_TURN_WALL_CLOCK_MS
+    : 0;
   const callIn = callInOffered.offered ? createCallInTool({
     roles: callInOffered.roles,
     leadModel: () => orchestratorModel,
-    leadBudget: () => ({ startedAt: orchestratorT0, deadlineMs: profile.runDeadlineMs ?? 240_000 }),
+    // Measured from the turn's start and clamped to the turn cap, so a call_in
+    // window can never outlast the turn's remaining time.
+    leadBudget: () => ({ startedAt: orchestratorT0, deadlineMs: turnLeadBudgetMs(profile.runDeadlineMs, turnWallClockCapMs, 240_000) }),
     candidates: async () => {
       const seats = { pools: { checker: [seatDoubleChecker], colleague: [seatDoubleChecker, seatTripleChecker] }, catalog: new Map() };
       const live = (async () => {
@@ -3556,15 +3569,15 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // the normal case (the cap sits above every chat profile's deadline), so first-token
   // latency, effort, checker and council are unchanged — only the retry tail is capped.
   // Supervisors (measured 45-min surveys) and a research council (no wall clock by design)
-  // are deliberately out of scope.
-  const turnWallClockCapMs = turnWallClockApplies({ isCouncil: !!isCouncil, isSupervisorChat: !!isSupervisorChat })
-    ? CHAT_TURN_WALL_CLOCK_MS
-    : 0;
+  // are deliberately out of scope (turnWallClockCapMs, defined above with the call_in budget).
   /** 1-based index of the lead attempt about to run (1 = the normal first attempt). */
   let leadAttemptCount = 0;
-  const attemptProfile = () => {
+  /** The turn's ONE grace attempt (granted when a rung starts under the 60 s floor) is spent. */
+  let turnGraceUsed = false;
+  const attemptProfile = (): typeof profile => {
     leadAttemptCount += 1;
-    const d = attemptDeadline(profile.runDeadlineMs, Date.now() - orchestratorT0, turnWallClockCapMs);
+    const d = attemptDeadline(profile.runDeadlineMs, Date.now() - orchestratorT0, turnWallClockCapMs, { graceUsed: turnGraceUsed });
+    if (d.grace) turnGraceUsed = true;
     if (!d.clamped) return profile;
     // ONE row per attempt the TURN clock bound (not the profile's own) — the measurement
     // that shows the ladder is bounded. Best-effort; telemetry never breaks a turn.
@@ -3582,12 +3595,24 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
           profileDeadlineMs: profile.runDeadlineMs,
           turnCapMs: turnWallClockCapMs,
           exhausted: d.exhausted,
+          ...(d.grace ? { grace: true } : {}),
+          ...(d.refused ? { refused: true } : {}),
         },
       });
     } catch { /* telemetry is never load-bearing */ }
+    if (d.refused) {
+      // The turn's budget AND its one grace attempt are spent: this rung starts NO model
+      // call. It ends the way a spent budget ends inside the loop — the wrap-up line, then
+      // the turn finalizes with the answer it already has. Every retry rung already treats
+      // a failed attempt as "keep the current answer" (its .catch → null), so the refusal
+      // rides that path; it never reaches the detached run's catch (the first attempt,
+      // the only uncaught call site, can never be refused — the grace is unspent there).
+      send('progress', { message: STATUS.recover.wrapUp, stage: 'deadline' });
+      throw new TurnWallClockSpentError();
+    }
     return { ...profile, runDeadlineMs: d.deadlineMs };
   };
-  const runOrchestratorAttempt = (harnessNotice?: string) => runCodingAgent({
+  const runOrchestratorAttempt = (harnessNotice?: string, attemptProf: typeof profile = profile) => runCodingAgent({
     worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId, ...assistantToolInput,
     permissionMode: 'auto', model: orchestratorModel, projectName: 'chat', branch: 'chat',
     // 2026-09-27: the SEAT this turn runs on — the in-loop lead-seat fallback
@@ -3688,7 +3713,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // wake with the struck claims named and the citation contract restated.
     userMessage: [args.escalation ? escalationUserNote(args.escalation.rung) : '', queryMessage, imageDropNotice, harnessNotice].filter(Boolean).join('\n\n'),
     userImages: orchestratorImages,
-    profile: attemptProfile(),
+    profile: attemptProf,
     doctrineOverride: doctrine,
     // WI-G (2026-09-25): on a RETIRING colour a machine wake is told ONCE, at
     // its next tool round, that the server is torn down in ~N s and to write
@@ -3754,7 +3779,9 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // from turnToolParts because the live-state grounding haystack is scope-gated.
   const turnWriteCallParts: Array<{ type?: string; name?: string; args?: unknown }> = [];
   const runOrchestrator = async (harnessNotice?: string) => {
-    const attempt = await runOrchestratorAttempt(harnessNotice);
+    // The turn clock is consulted BEFORE the attempt is built: a refused rung throws here
+    // (TurnWallClockSpentError) with no model call and nothing constructed.
+    const attempt = await runOrchestratorAttempt(harnessNotice, attemptProfile());
     for (const p of (attempt?.parts || []) as any[]) {
       if (p?.type === 'tool_call') turnToolCallParts.push({ type: 'tool_call', name: String(p.name ?? '') });
       if (p?.type === 'tool_call') turnWriteCallParts.push({ type: 'tool_call', name: String(p.name ?? ''), args: p.args });

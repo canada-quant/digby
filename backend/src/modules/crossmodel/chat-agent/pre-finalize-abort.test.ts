@@ -12,7 +12,7 @@
  * (a throw from a post-finalize step is the dominant real case — a duplicate
  * assistant row would corrupt the transcript and the reload path).
  */
-import { persistPreFinalizeAbortRow, type PreFinalizeAbortDeps } from './pre-finalize-abort';
+import { persistPreFinalizeAbortRow, PRE_FINALIZE_ABORT_LOOKBACK_MS, type PreFinalizeAbortDeps } from './pre-finalize-abort';
 import { isHarnessErrorNote, EMPTY_RUN_FALLBACK_NOTE, RUN_ABORTED_NOTE, runAbortedNote } from '../coding/harness-error-notes';
 
 function deps(existingRows: number): PreFinalizeAbortDeps & { created: any[]; counted: Array<{ chatId: string; since: Date }> } {
@@ -64,14 +64,40 @@ describe('persistPreFinalizeAbortRow — durable pre-finalize failure note', () 
     expect(d.counted[0].since.getTime()).toBe(1_700_000_123_456);
   });
 
-  it('an unknown run start (registry already cleared) still guards, against "now" not the epoch', async () => {
+  it('an unknown run start (registry already cleared) guards against a BOUNDED look-back, not "now" and not the epoch', async () => {
     const d = deps(0);
     const before = Date.now();
     await persistPreFinalizeAbortRow({ chatId: 'chat-2', startedAtMs: null }, d);
-    // Guarding from the epoch would count the chat's ENTIRE history and always
-    // skip — the abort row would never be written for exactly the runs whose
-    // registry entry is gone.
-    expect(d.counted[0].since.getTime()).toBeGreaterThanOrEqual(before - 5);
+    const after = Date.now();
+    // "now" counts zero rows by construction (a duplicate after a post-finalize
+    // throw); the epoch counts the chat's ENTIRE history (never written). One
+    // turn's wall-clock budget is the window a turn's own rows live in.
+    expect(PRE_FINALIZE_ABORT_LOOKBACK_MS).toBe(15 * 60_000);
+    const since = d.counted[0].since.getTime();
+    expect(since).toBeGreaterThanOrEqual(before - PRE_FINALIZE_ABORT_LOOKBACK_MS - 5);
+    expect(since).toBeLessThanOrEqual(after - PRE_FINALIZE_ABORT_LOOKBACK_MS + 5);
+  });
+
+  it('with an unknown run start, a reply this turn already wrote (minutes ago) still suppresses a duplicate', async () => {
+    // A store with ONE assistant row written 5 minutes ago by this run's finalize.
+    const rowAt = Date.now() - 5 * 60_000;
+    const created: any[] = [];
+    const store: PreFinalizeAbortDeps = {
+      countAssistantRowsSince: async (_c, since) => (rowAt >= since.getTime() ? 1 : 0),
+      createAbortRow: async (a) => { created.push(a); return { id: 'x' }; },
+    };
+    await expect(persistPreFinalizeAbortRow({ chatId: 'chat-2b', startedAtMs: null }, store)).resolves.toBe('skipped-existing');
+    expect(created).toHaveLength(0);
+    // …while a row older than one turn's budget never suppresses it.
+    const old: PreFinalizeAbortDeps = { ...store, countAssistantRowsSince: async (_c, since) => (Date.now() - 20 * 60_000 >= since.getTime() ? 1 : 0) };
+    await expect(persistPreFinalizeAbortRow({ chatId: 'chat-2c', startedAtMs: null }, old)).resolves.toBe('written');
+  });
+
+  it('a run the deploy ritual requeued stands down: no read, no row', async () => {
+    const d = deps(0);
+    await expect(persistPreFinalizeAbortRow({ chatId: 'chat-r', startedAtMs: Date.now(), requeued: true }, d)).resolves.toBe('skipped-requeued');
+    expect(d.counted).toHaveLength(0);
+    expect(d.created).toHaveLength(0);
   });
 
   it('a continuation round stands down: its own path writes a richer failure row', async () => {

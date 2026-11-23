@@ -233,7 +233,7 @@ jest.mock('../platform/board-digest.service', () => ({
 
 import { startDetachedChatRun } from './chat-agent.service';
 import { runCodingAgent } from '../coding/agent';
-import { isRunActive } from '../coding/live-runs';
+import { isRunActive, markRunShutdownInterrupted } from '../coding/live-runs';
 import { SeatUnservableError } from '../coding/coding-model';
 import { isHarnessErrorNote, RUN_ABORTED_NOTE } from '../coding/harness-error-notes';
 import logger from '../../../utils/logger';
@@ -333,6 +333,35 @@ describe('pre-finalize abort — the detached-run call site', () => {
     const rows = assistantRows('chat-abort-5');
     expect(rows).toHaveLength(1);
     expect(rows[0].metadata?.origin).toBe('agent');
+  });
+
+  it('a machine wake with no message origin stamps NO synthetic origin (only the values row readers know)', async () => {
+    (runCodingAgent as jest.Mock).mockImplementation(async () => { throw new Error('boom'); });
+    await runToEnd('chat-abort-9', { messageOrigin: undefined, machineWake: true });
+
+    const rows = assistantRows('chat-abort-9');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].metadata?.harnessNote).toBe('run_aborted');
+    expect('origin' in (rows[0].metadata ?? {})).toBe(false);
+  });
+
+  it('a schedule wake stamps its real origin', async () => {
+    (runCodingAgent as jest.Mock).mockImplementation(async () => { throw new Error('boom'); });
+    await runToEnd('chat-abort-11', { messageOrigin: 'schedule', machineWake: true });
+    expect(assistantRows('chat-abort-11')[0]?.metadata?.origin).toBe('schedule');
+  });
+
+  it('a run the deploy SIGTERM ritual requeued writes NO abort row when it throws on the way down', async () => {
+    (runCodingAgent as jest.Mock).mockImplementation(async () => {
+      // The ritual marked this run (its turn is requeued for the incoming
+      // colour), then the process going away makes the run throw.
+      markRunShutdownInterrupted('chat:chat-abort-10');
+      throw new Error('The client is closed');
+    });
+    await runToEnd('chat-abort-10');
+
+    expect(assistantRows('chat-abort-10')).toHaveLength(0);
+    expect(abortMetricRows()).toEqual([expect.objectContaining({ meta: expect.objectContaining({ outcome: 'skipped-requeued' }) })]);
   });
 
   it('a ghost chat\'s abort row carries the ghost stamp like every other row of a ghost turn', async () => {

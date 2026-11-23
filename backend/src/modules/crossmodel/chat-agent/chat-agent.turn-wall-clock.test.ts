@@ -8,8 +8,8 @@
  *  - the first attempt keeps its own profile deadline (the normal path is
  *    unchanged);
  *  - later attempts get only what is left of the turn, so the budget handed
- *    out across the whole ladder cannot exceed the turn cap plus one short
- *    grace turn per rung that starts with the clock already spent;
+ *    out across the whole ladder cannot exceed the turn cap plus ONE short
+ *    grace turn; a rung after the grace starts no model call at all;
  *  - a clamped attempt records one chat_turn_wall_clock row;
  *  - the turn still ends through its normal finalize (an answer row, no
  *    abort row);
@@ -296,8 +296,9 @@ describe('turn wall clock — the retry ladder shares ONE budget', () => {
     await runTurn('chat-clock-1');
 
     const ds = deadlines();
-    // The ladder really ran: first attempt + empty retry + leak retries.
-    expect(ds.length).toBeGreaterThanOrEqual(4);
+    // The ladder ran: first attempt + empty retry + the one grace leak retry; the
+    // second leak retry was REFUSED (no model call) — see the next test.
+    expect(ds.length).toBeGreaterThanOrEqual(3);
     const own = ds[0];
     expect(own).toBeGreaterThan(0);
     expect(own).toBeLessThanOrEqual(CHAT_TURN_WALL_CLOCK_MS);
@@ -321,18 +322,36 @@ describe('turn wall clock — the retry ladder shares ONE budget', () => {
         expect(startedAt + d).toBeLessThanOrEqual(CHAT_TURN_WALL_CLOCK_MS + REAL_TIME_SLACK_MS);
       }
     });
-    // …and so, over the whole ladder: the turn cap plus one grace turn per spent rung.
+    // …and so, over the whole ladder: the turn cap plus ONE grace turn.
+    expect(graceRungs).toBeLessThanOrEqual(1);
     const total = ds.reduce((a, b) => a + b, 0);
-    expect(total).toBeLessThanOrEqual(CHAT_TURN_WALL_CLOCK_MS + graceRungs * EXHAUSTED_ATTEMPT_DEADLINE_MS + REAL_TIME_SLACK_MS);
+    expect(total).toBeLessThanOrEqual(CHAT_TURN_WALL_CLOCK_MS + EXHAUSTED_ATTEMPT_DEADLINE_MS + REAL_TIME_SLACK_MS);
     // At least one rung was cut by the turn clock — the fix engaged.
     expect(ds.some((d) => d < own)).toBe(true);
+  });
+
+  it('after the turn\'s ONE grace attempt, a further rung starts NO model call (refused, recorded, wrap-up line)', async () => {
+    await runTurn('chat-clock-grace');
+
+    const ds = deadlines();
+    // first attempt (480 s) + empty retry (the 420 s left) + ONE grace leak retry (60 s);
+    // the second leak retry would have been a second 60 s grace — it is refused instead.
+    expect(ds).toHaveLength(3);
+    // (the real milliseconds the harness spends between attempts come off the remainder)
+    expect(ds[1]).toBeLessThanOrEqual(CHAT_TURN_WALL_CLOCK_MS - ds[0]);
+    expect(ds[1]).toBeGreaterThan(CHAT_TURN_WALL_CLOCK_MS - ds[0] - REAL_TIME_SLACK_MS);
+    expect(ds[2]).toBe(EXHAUSTED_ATTEMPT_DEADLINE_MS);
+    const refused = wallClockRows().filter((r: any) => r.meta.refused === true);
+    expect(refused).toHaveLength(1);
+    expect(refused[0].meta.attempt).toBe(4);
+    expect(wallClockRows().filter((r: any) => r.meta.grace === true)).toHaveLength(1);
   });
 
   it('a clamped attempt records one chat_turn_wall_clock row; the first attempt records none', async () => {
     await runTurn('chat-clock-2');
 
     const ds = deadlines();
-    const rows = wallClockRows();
+    const rows = wallClockRows().filter((r: any) => r.meta.refused !== true);
     const clampedCount = ds.filter((d) => d < ds[0]).length;
     expect(rows.length).toBe(clampedCount);
     expect(rows.length).toBeGreaterThan(0);

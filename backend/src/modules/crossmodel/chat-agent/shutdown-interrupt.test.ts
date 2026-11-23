@@ -43,11 +43,13 @@ jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPr
 
 const mockListActiveRunIds = jest.fn((): string[] => []);
 const mockGetRunMeta = jest.fn((_k: string): any => ({}));
+const mockMarkShutdownInterrupted = jest.fn((_k: string) => {});
 jest.mock('../coding/live-runs', () => ({
   __esModule: true,
   listActiveRunIds: () => mockListActiveRunIds(),
   getRunMeta: (k: string) => mockGetRunMeta(k),
   runStartedAt: () => null,
+  markRunShutdownInterrupted: (k: string) => mockMarkShutdownInterrupted(k),
 }));
 
 const mockRecordLoopMetric = jest.fn();
@@ -182,6 +184,37 @@ describe('interruptActiveChatRunsForShutdown', () => {
   });
 });
 
+describe('a requeued run is MARKED shutdown-interrupted (no pre-finalize abort row over a turn the new colour answers)', () => {
+  it('latest-is-user and repeated-interrupt runs are marked; answered and anonymous runs are not', async () => {
+    mockListActiveRunIds.mockReturnValue(['chat:c-user', 'chat:c-int', 'chat:c-done', 'chat:session:s1']);
+    mockPrisma.crossModelMessage.findFirst.mockImplementation(async ({ where }: any) => (
+      where?.chatId === 'c-user' ? USER_ROW : where?.chatId === 'c-int' ? INTERRUPT_ROW : ANSWER_ROW
+    ));
+    await interruptActiveChatRunsForShutdown('deploy');
+    expect(mockMarkShutdownInterrupted.mock.calls.map((c) => c[0]).sort()).toEqual(['chat:c-int', 'chat:c-user']);
+  });
+
+  it('a failed RPUSH on the plain shape is still marked (the Rule-C backstop re-fires it over the interrupt row)', async () => {
+    mockListActiveRunIds.mockReturnValue(['chat:c1']);
+    mockPrisma.crossModelMessage.findFirst.mockResolvedValue(USER_ROW);
+    mockRedis.rPush.mockRejectedValueOnce(new Error('redis down'));
+    await interruptActiveChatRunsForShutdown('deploy');
+    expect(mockMarkShutdownInterrupted).toHaveBeenCalledWith('chat:c1');
+  });
+
+  it('a continuation round is marked only when its requeue entry was pushed', async () => {
+    const stash = { taskId: 't-9', ofMessageId: 'm-orig', round: 1, maxRounds: 3, reason: 'deadline', startedAt: new Date().toISOString() };
+    mockGetRunMeta.mockReturnValue({ chatId: 'c1', continuation: { stash, prompt: 'p', mode: 'thinking' } });
+    mockListActiveRunIds.mockReturnValue(['chat:c1']);
+    mockRedis.rPush.mockRejectedValueOnce(new Error('redis down'));
+    await interruptActiveChatRunsForShutdown('deploy');
+    expect(mockMarkShutdownInterrupted).not.toHaveBeenCalled();
+    await interruptActiveChatRunsForShutdown('deploy');
+    expect(mockMarkShutdownInterrupted).toHaveBeenCalledWith('chat:c1');
+    mockGetRunMeta.mockReturnValue({});
+  });
+});
+
 describe('isDeployInterruptMeta', () => {
   it('accepts the ritual’s row shape, rejects everything else', () => {
     expect(isDeployInterruptMeta(INTERRUPT_ROW.metadata)).toBe(true);
@@ -215,6 +248,15 @@ describe('audit 2026-09-26 (routing-unify-4 / sse-ui-restore-1 / tests-gaps-1): 
     expect(upd.data.metadata.depth.escalations).toEqual([expect.objectContaining({ rung: 'research', status: 'interrupted' })]);
     const metric = mockRecordLoopMetric.mock.calls[0][0];
     expect(metric.meta).toMatchObject({ reason: 'deploy', chatId: 'c1', escalationRung: 'research', escalationOf: ORIG_ID });
+  });
+  it('the requeued escalation rung is MARKED shutdown-interrupted; a failed RPUSH leaves it unmarked', async () => {
+    mockListActiveRunIds.mockReturnValue(['chat:c1']);
+    await interruptActiveChatRunsForShutdown('deploy');
+    expect(mockMarkShutdownInterrupted).toHaveBeenCalledWith('chat:c1');
+    mockMarkShutdownInterrupted.mockClear();
+    mockRedis.rPush.mockRejectedValueOnce(new Error('redis down'));
+    await interruptActiveChatRunsForShutdown('deploy');
+    expect(mockMarkShutdownInterrupted).not.toHaveBeenCalled();
   });
 });
 

@@ -16,6 +16,7 @@
  */
 import {
   attemptDeadline,
+  turnLeadBudgetMs,
   turnWallClockApplies,
   CHAT_TURN_WALL_CLOCK_MS,
   EXHAUSTED_ATTEMPT_DEADLINE_MS,
@@ -46,7 +47,7 @@ describe('attemptDeadline — the first attempt is untouched, the tail is bounde
     // path moves. The turn cap (900 s) sits ABOVE every chat profile's deadline,
     // so the first attempt is never shortened.
     const d = attemptDeadline(THINKING, 0, CHAT_TURN_WALL_CLOCK_MS);
-    expect(d).toEqual({ deadlineMs: THINKING, clamped: false, exhausted: false });
+    expect(d).toEqual({ deadlineMs: THINKING, clamped: false, exhausted: false, grace: false, refused: false });
   });
 
   it('a turn that has burned most of its clock gets only the remainder (this is the fix)', () => {
@@ -63,7 +64,7 @@ describe('attemptDeadline — the first attempt is untouched, the tail is bounde
     // and could finalize with nothing; the exhausted rung instead gets a short real
     // turn, at the end of which the loop forces its existing tools-off FINAL TURN.
     const d = attemptDeadline(THINKING, CHAT_TURN_WALL_CLOCK_MS + 1, CHAT_TURN_WALL_CLOCK_MS);
-    expect(d).toMatchObject({ clamped: true, exhausted: true });
+    expect(d).toMatchObject({ clamped: true, exhausted: true, grace: true, refused: false });
     expect(d.deadlineMs).toBe(EXHAUSTED_ATTEMPT_DEADLINE_MS);
     expect(d.deadlineMs).toBeGreaterThan(0);
     // And it can never EXTEND a profile that is already tighter than the exhausted bound.
@@ -72,7 +73,7 @@ describe('attemptDeadline — the first attempt is untouched, the tail is bounde
 
   it('a disabled cap (0) reproduces the per-attempt behaviour exactly', () => {
     for (const elapsed of [0, 100_000, 5_000_000]) {
-      expect(attemptDeadline(THINKING, elapsed, 0)).toEqual({ deadlineMs: THINKING, clamped: false, exhausted: false });
+      expect(attemptDeadline(THINKING, elapsed, 0)).toEqual({ deadlineMs: THINKING, clamped: false, exhausted: false, grace: false, refused: false });
     }
   });
 
@@ -84,35 +85,82 @@ describe('attemptDeadline — the first attempt is untouched, the tail is bounde
 
   it('a profile with NO deadline (coding / council) keeps its contract untouched', () => {
     const d = attemptDeadline(undefined, 0, CHAT_TURN_WALL_CLOCK_MS);
-    expect(d).toEqual({ deadlineMs: Number.POSITIVE_INFINITY, clamped: false, exhausted: false });
+    expect(d).toEqual({ deadlineMs: Number.POSITIVE_INFINITY, clamped: false, exhausted: false, grace: false, refused: false });
   });
 
-  it('THE LADDER CAN NO LONGER STACK FULL BUDGETS: six rungs stay under 35 minutes', () => {
+  it('THE LADDER CAN NO LONGER STACK FULL BUDGETS: any number of rungs stays under the cap + ONE grace', () => {
     // Replay the ladder: each attempt asks for its deadline, then "runs" it. Before the
     // fix this summed to 6 × 480 s = 48 min of BUDGET for one question. With the turn
-    // clock the BUDGET SUM is the cap plus at most one short grace turn per rung that
-    // starts exhausted — the grace is deliberate (a late empty / leak rung can still
-    // RECOVER and deliver an answer instead of nothing) and it can never restore the
-    // unbounded shape.
+    // clock the BUDGET SUM is the cap plus ONE short grace turn for the whole turn —
+    // the grace is deliberate (a late empty / leak rung can still RECOVER and deliver
+    // an answer instead of nothing); every rung after it is refused (no model call).
     //
     // SCOPE, honestly: this pins the BUDGET SUM, not the wall clock of one wedged
     // attempt — `runDeadlineMs` is only observed at a step boundary and reasoning
     // counts as liveness for the stall watchdog, so a single in-flight turn can still
     // stream past its deadline. That residual is a separate latency path; this module
     // removes the multiplication, and the test proves exactly that.
-    const rungs = 6;
+    const rungs = 9; // first attempt, empty retry, seat fallback, 2 leak retries, 4 claim / state / rule / guard retries
     let elapsed = 0;
     let deadlineSum = 0;
+    let graceUsed = false;
+    let graces = 0;
+    let refused = 0;
     for (let rung = 0; rung < rungs; rung++) {
-      const d = attemptDeadline(THINKING, elapsed, CHAT_TURN_WALL_CLOCK_MS);
+      const d = attemptDeadline(THINKING, elapsed, CHAT_TURN_WALL_CLOCK_MS, { graceUsed });
+      if (d.grace) { graceUsed = true; graces += 1; }
+      if (d.refused) { refused += 1; continue; } // no model call
       deadlineSum += d.deadlineMs;
       elapsed += d.deadlineMs;
     }
-    expect(deadlineSum).toBeLessThanOrEqual(CHAT_TURN_WALL_CLOCK_MS + rungs * EXHAUSTED_ATTEMPT_DEADLINE_MS);
-    expect(deadlineSum).toBeLessThan(35 * 60_000);
+    expect(graces).toBe(1);
+    expect(refused).toBeGreaterThan(0);
+    expect(deadlineSum).toBeLessThanOrEqual(CHAT_TURN_WALL_CLOCK_MS + EXHAUSTED_ATTEMPT_DEADLINE_MS);
     // The contrast that motivates the whole change: unbounded per-attempt deadlines stack.
-    expect(rungs * THINKING).toBe(2_880_000); // 48 min — the per-attempt worst-case BUDGET
+    expect(6 * THINKING).toBe(2_880_000); // 48 min for six rungs — the per-attempt worst-case BUDGET
     expect(deadlineSum).toBeLessThan(rungs * THINKING);
+  });
+});
+
+describe('attemptDeadline — the 60 s floor is monotonic and granted ONCE per turn', () => {
+  const THINKING = chatProfile('thinking', false).runDeadlineMs!;
+
+  it('1 s left gets the same 60 s grace as 0 s left — never a 1 s sliver', () => {
+    const oneSecondLeft = attemptDeadline(THINKING, CHAT_TURN_WALL_CLOCK_MS - 1_000, CHAT_TURN_WALL_CLOCK_MS);
+    const spent = attemptDeadline(THINKING, CHAT_TURN_WALL_CLOCK_MS, CHAT_TURN_WALL_CLOCK_MS);
+    expect(oneSecondLeft.deadlineMs).toBe(EXHAUSTED_ATTEMPT_DEADLINE_MS);
+    expect(spent.deadlineMs).toBe(EXHAUSTED_ATTEMPT_DEADLINE_MS);
+    expect(oneSecondLeft.grace && spent.grace).toBe(true);
+  });
+
+  it('the deadline never decreases as the time left grows (monotonic)', () => {
+    let prev = -1;
+    for (let left = 0; left <= CHAT_TURN_WALL_CLOCK_MS; left += 1_000) {
+      const d = attemptDeadline(THINKING, CHAT_TURN_WALL_CLOCK_MS - left, CHAT_TURN_WALL_CLOCK_MS).deadlineMs;
+      expect(d).toBeGreaterThanOrEqual(prev);
+      prev = d;
+    }
+  });
+
+  it('after the one grace attempt, a further rung under the floor is REFUSED (no model call)', () => {
+    for (const left of [59_000, 1_000, 0, -500_000]) {
+      const d = attemptDeadline(THINKING, CHAT_TURN_WALL_CLOCK_MS - left, CHAT_TURN_WALL_CLOCK_MS, { graceUsed: true });
+      expect(d).toMatchObject({ refused: true, grace: false, deadlineMs: 0 });
+    }
+    // With time above the floor left, a used grace changes nothing.
+    expect(attemptDeadline(THINKING, CHAT_TURN_WALL_CLOCK_MS - 120_000, CHAT_TURN_WALL_CLOCK_MS, { graceUsed: true }))
+      .toMatchObject({ refused: false, deadlineMs: 120_000 });
+  });
+});
+
+describe('turnLeadBudgetMs — what call_in may plan against', () => {
+  it('never exceeds the turn cap, so deadline − elapsed is never more than the turn has left', () => {
+    expect(turnLeadBudgetMs(2_700_000, CHAT_TURN_WALL_CLOCK_MS, 240_000)).toBe(CHAT_TURN_WALL_CLOCK_MS);
+    expect(turnLeadBudgetMs(480_000, CHAT_TURN_WALL_CLOCK_MS, 240_000)).toBe(480_000);
+    expect(turnLeadBudgetMs(undefined, CHAT_TURN_WALL_CLOCK_MS, 240_000)).toBe(240_000);
+  });
+  it('a disabled cap (supervisor / council) reports the profile unchanged', () => {
+    expect(turnLeadBudgetMs(2_700_000, 0, 240_000)).toBe(2_700_000);
   });
 });
 
