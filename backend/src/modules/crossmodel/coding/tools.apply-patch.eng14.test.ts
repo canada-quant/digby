@@ -325,6 +325,28 @@ describe('apply_patch — edit_file\'s path safety, plus binary and size refusal
     expect(await fs.readFile(path.join(OUTSIDE, 'creds.env'), 'utf8')).toBe('secret\n');
   });
 
+  it('a DANGLING symlink (target outside, missing) is reported as not found and nothing is created outside', async () => {
+    // apply_patch only edits EXISTING regular files: stat follows the link, so
+    // a dangling one reads as a missing file — the write side never sees it.
+    await fs.symlink(path.join(OUTSIDE, 'pwned.txt'), path.join(WT, 'dangle.ts'));
+    const out = await executeCodingTool(mkCtx(), 'apply_patch', one('dangle.ts'));
+    expect(out).toContain('- dangle.ts: file not found');
+    await expect(fs.access(path.join(OUTSIDE, 'pwned.txt'))).rejects.toThrow();
+  });
+
+  it('TOCTOU: a target swapped for a symlink to an outside file between validation and write is not written through', async () => {
+    await fs.writeFile(path.join(OUTSIDE, 'creds.env'), 'SECRET=1\n');
+    const beforeWrite = jest.fn(async (rel: string) => {
+      if (rel !== 'README.md') return;
+      await fs.rm(path.join(WT, 'README.md'));
+      await fs.symlink(path.join(OUTSIDE, 'creds.env'), path.join(WT, 'README.md'));
+    });
+    const out = await executeCodingTool(mkCtx({ checkpoints: { beforeWrite } as any }), 'apply_patch', TWO_FILE_PATCH);
+    expect(out).toMatch(/^Tool apply_patch failed: writing README\.md failed \(ELOOP\)/);
+    expect(await fs.readFile(path.join(OUTSIDE, 'creds.env'), 'utf8')).toBe('SECRET=1\n');
+    expect(await read('src/a.ts')).toBe(A); // the file already written was restored
+  });
+
   it('a path that resolves to the worktree root gets edit_file\'s missing-argument refusal', async () => {
     const out = await executeCodingTool(mkCtx(), 'apply_patch', one('.'));
     expect(out).toMatch(/^Tool apply_patch failed: no file path was given/);

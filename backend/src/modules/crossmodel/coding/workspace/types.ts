@@ -103,6 +103,8 @@ export interface WorkspaceFileStat { isFile: boolean; isDirectory: boolean; size
  *  the caller has already confined to the worktree (tools.ts resolveInside / resolveRealInside). */
 export interface WorkspaceFiles {
   readText(abs: string): Promise<string>;
+  /** Must refuse to follow a symlink at the final path segment (O_NOFOLLOW): the caller checked the path, and a link
+   *  planted after that check must not redirect the bytes (host-files.ts NO_FOLLOW_WRITE_FLAG). */
   writeText(abs: string, content: string): Promise<void>;
   mkdirp(abs: string): Promise<void>;
   stat(abs: string): Promise<WorkspaceFileStat>;

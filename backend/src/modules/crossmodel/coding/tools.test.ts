@@ -908,6 +908,155 @@ describe('write_file absolute-path handling (ticket c7591297: file-tool/shell sp
   });
 });
 
+describe('write-jail: symlinks in the not-yet-existing tail of a write path', () => {
+  // resolveRealInsideForWrite used to realpath the target, or else the nearest
+  // EXISTING ancestor, and then join the rest of the path on UN-INSPECTED. A
+  // symlink in that rest — dangling, so realpath fails and the walk passes it
+  // by — still looks lexically inside, but the later mkdir/write follows it and
+  // the bytes land wherever it points. Every tail node is now lstat'd and a
+  // symlink there is refused; the write itself opens with O_NOFOLLOW after a
+  // post-mkdir re-resolve, so a link planted in the window is refused too.
+  const mkWriteCtx = (dir: string, over: Record<string, unknown> = {}) => ({
+    worktree: dir, sessionId: 'sess-1', userId: 'u1', permissionMode: 'auto',
+    emit: jest.fn(), alwaysAllow: new Set<string>(),
+    requestApproval: jest.fn(async () => 'allow' as const),
+    execShell: async () => ({ stdout: '', stderr: '' }),
+    ...over,
+  }) as unknown as ToolContext;
+  const PAYLOAD = 'write-jail probe payload';
+  let dir = '';
+  let outside = '';
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'write-jail-wt-'));
+    outside = await fs.mkdtemp(path.join(os.tmpdir(), 'write-jail-out-'));
+  });
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(outside, { recursive: true, force: true });
+  });
+
+  it('REFUSES a dangling final-segment symlink pointing outside the worktree (outside parent exists)', async () => {
+    await fs.mkdir(path.join(dir, 'ok'));
+    await fs.symlink(path.join(outside, 'pwned.txt'), path.join(dir, 'ok', 'alias'));
+    const out = await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'ok/alias', content: PAYLOAD });
+    expect(out).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    expect(out).toContain('"alias"');
+    await expect(fs.access(path.join(outside, 'pwned.txt'))).rejects.toThrow();
+    expect((await fs.lstat(path.join(dir, 'ok', 'alias'))).isSymbolicLink()).toBe(true); // link left as it was
+  });
+
+  it('REFUSES a dangling symlink to .env (root-level and nested relative forms)', async () => {
+    await fs.symlink('.env', path.join(dir, 'evil'));
+    const top = await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'evil', content: PAYLOAD });
+    expect(top).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    await fs.mkdir(path.join(dir, 'ok'));
+    await fs.symlink('../.env', path.join(dir, 'ok', 'alias'));
+    const nested = await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'ok/alias', content: PAYLOAD });
+    expect(nested).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    await expect(fs.access(path.join(dir, '.env'))).rejects.toThrow();
+  });
+
+  it('REFUSES a dangling symlink in an INTERMEDIATE directory segment — nothing created outside', async () => {
+    await fs.symlink(path.join(outside, 'newsub'), path.join(dir, 'mid'));
+    const out = await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'mid/deeper/file.txt', content: PAYLOAD });
+    expect(out).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    expect(out).toContain('"mid"');
+    await expect(fs.access(path.join(outside, 'newsub'))).rejects.toThrow();
+  });
+
+  it('REFUSES a looping symlink and a two-hop dangling chain', async () => {
+    await fs.symlink('loop', path.join(dir, 'loop'));
+    const loop = await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'loop', content: PAYLOAD });
+    expect(loop).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    await fs.symlink('b', path.join(dir, 'a'));
+    await fs.symlink(path.join(outside, 'p.txt'), path.join(dir, 'b'));
+    const chain = await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'a', content: PAYLOAD });
+    expect(chain).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    await expect(fs.access(path.join(outside, 'p.txt'))).rejects.toThrow();
+  });
+
+  it('a dangling link whose target would be INSIDE is refused too, without claiming an escape', async () => {
+    await fs.symlink('./real.txt', path.join(dir, 'stub'));
+    const out = await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'stub', content: PAYLOAD });
+    expect(out).toMatch(/write the target path directly/);
+    expect(out).not.toMatch(/escapes the project root/);
+    await expect(fs.access(path.join(dir, 'real.txt'))).rejects.toThrow();
+  });
+
+  it('POSITIVE: a plain new file and a new nested directory still write', async () => {
+    expect(await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'top.txt', content: 'one' })).toMatch(/^Wrote top\.txt/);
+    expect(await fs.readFile(path.join(dir, 'top.txt'), 'utf8')).toBe('one');
+    expect(await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'a/b/c/new.txt', content: 'two' })).toMatch(/^Wrote a\/b\/c\/new\.txt/);
+    expect(await fs.readFile(path.join(dir, 'a', 'b', 'c', 'new.txt'), 'utf8')).toBe('two');
+    expect(await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'top.txt', content: 'three' })).toMatch(/^Wrote top\.txt/);
+    expect(await fs.readFile(path.join(dir, 'top.txt'), 'utf8')).toBe('three'); // overwrite of an existing file
+  });
+
+  it('POSITIVE: writing under an in-worktree symlinked directory and through an existing in-worktree file link still works', async () => {
+    await fs.mkdir(path.join(dir, 'realdir'));
+    await fs.symlink('realdir', path.join(dir, 'data'));
+    expect(await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'data/sub/f.txt', content: 'ok' })).toMatch(/^Wrote/);
+    expect(await fs.readFile(path.join(dir, 'realdir', 'sub', 'f.txt'), 'utf8')).toBe('ok');
+    await fs.writeFile(path.join(dir, 'real.txt'), 'old', 'utf8');
+    await fs.symlink('real.txt', path.join(dir, 'alias'));
+    expect(await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'alias', content: 'new' })).toMatch(/^Wrote/);
+    expect(await fs.readFile(path.join(dir, 'real.txt'), 'utf8')).toBe('new');
+  });
+
+  // checkpoints.beforeWrite runs between the resolver and the write, which
+  // makes the race deterministic: plant the link there.
+  it('TOCTOU: a final-segment symlink planted between resolve and write is refused — nothing lands outside', async () => {
+    await fs.mkdir(path.join(dir, 'ok'));
+    const ctx = mkWriteCtx(dir, {
+      checkpoints: { beforeWrite: async () => { await fs.symlink(path.join(outside, 'pwned.txt'), path.join(dir, 'ok', 'alias')); } },
+    });
+    const out = await executeCodingTool(ctx, 'write_file', { path: 'ok/alias', content: PAYLOAD });
+    expect(out).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    await expect(fs.access(path.join(outside, 'pwned.txt'))).rejects.toThrow();
+  });
+
+  it('TOCTOU: a final segment swapped for a link to an EXISTING outside file is refused — the outside file is untouched', async () => {
+    await fs.writeFile(path.join(outside, 'creds.env'), 'SECRET=1\n', 'utf8');
+    await fs.writeFile(path.join(dir, 'target.txt'), 'before', 'utf8');
+    const ctx = mkWriteCtx(dir, {
+      checkpoints: {
+        beforeWrite: async () => {
+          await fs.rm(path.join(dir, 'target.txt'));
+          await fs.symlink(path.join(outside, 'creds.env'), path.join(dir, 'target.txt'));
+        },
+      },
+    });
+    const out = await executeCodingTool(ctx, 'write_file', { path: 'target.txt', content: PAYLOAD });
+    expect(out).toMatch(/^Tool write_file failed: /);
+    expect(await fs.readFile(path.join(outside, 'creds.env'), 'utf8')).toBe('SECRET=1\n');
+  });
+
+  it('TOCTOU: an intermediate directory link planted in the window is refused — no bytes outside', async () => {
+    const ctx = mkWriteCtx(dir, {
+      checkpoints: { beforeWrite: async () => { await fs.symlink(path.join(outside, 'newsub'), path.join(dir, 'mid')); } },
+    });
+    const out = await executeCodingTool(ctx, 'write_file', { path: 'mid/file.txt', content: PAYLOAD });
+    expect(out).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    await expect(fs.access(path.join(outside, 'newsub', 'file.txt'))).rejects.toThrow();
+  });
+
+  it('TOCTOU (edit_file): the edited file swapped for a link to an outside file is not written through', async () => {
+    await fs.writeFile(path.join(outside, 'creds.env'), 'SECRET=1\n', 'utf8');
+    await fs.writeFile(path.join(dir, 'a.txt'), 'alpha beta', 'utf8');
+    const ctx = mkWriteCtx(dir, {
+      checkpoints: {
+        beforeWrite: async () => {
+          await fs.rm(path.join(dir, 'a.txt'));
+          await fs.symlink(path.join(outside, 'creds.env'), path.join(dir, 'a.txt'));
+        },
+      },
+    });
+    const out = await executeCodingTool(ctx, 'edit_file', { path: 'a.txt', old_string: 'beta', new_string: 'BETA' });
+    expect(out).toMatch(/^Tool edit_file failed: /);
+    expect(await fs.readFile(path.join(outside, 'creds.env'), 'utf8')).toBe('SECRET=1\n');
+  });
+});
+
 describe('git_show (ticket 460806c6 — read PR-branch blobs with no shell)', () => {
   // Real temp repo: the tool reads blobs from the object store even when the
   // worktree has a DIFFERENT ref checked out — the exact researcher-role gap
