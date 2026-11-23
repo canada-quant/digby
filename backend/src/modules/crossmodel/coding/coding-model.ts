@@ -543,6 +543,44 @@ export function isReasoningContentRejection(detail: string): boolean {
   const d = String(detail ?? '');
   return REASONING_CONTENT_REJECTION_RE.test(d) && !REASONING_CONTENT_REQUIRED_RE.test(d);
 }
+
+// ── Thinking-mode reasoning PASSBACK demand ──────────────────────────────────
+// The OPPOSITE polarity from isReasoningContentRejection: a thinking-mode
+// backend that DEMANDS the reasoning bytes be passed back — "The
+// `reasoning_content` in the thinking mode must be passed back to the API."
+// The trigger is an agentic tool-continuation request (messages ending with a
+// tool result) with thinking ENABLED whose assistant tool_calls turns carry no
+// non-empty reasoning_content. The coding loop produces exactly that shape
+// after a mid-run seat failover: the earlier seat's turns were stored without
+// reasoning bytes (it was not a reasoning-replay family), so nothing can be
+// echoed and every resend of the same request fails the same way — the
+// backoff/shrink ladder can never fix it, and continuations that inherit the
+// transcript die too. The documented alternative when the bytes cannot be
+// provided is to run the request thinking-OFF: one corrective retry, latched
+// per (url, model) like the system-first / cache / replay-strip rungs.
+const REASONING_PASSBACK_DEMAND_RE = /reasoning[_ -]?content[^\n]{0,120}must be passed back|must be passed back[^\n]{0,60}reasoning[_ -]?content/i;
+/** True when a 400 detail DEMANDS the thinking-mode reasoning_content be passed back (never the extra-field rejection above). */
+export function isReasoningPassbackDemand(detail: string): boolean {
+  const d = String(detail ?? '');
+  return REASONING_PASSBACK_DEMAND_RE.test(d) && !REASONING_CONTENT_REJECTION_RE.test(d);
+}
+/** Families with NO thinking-off mode (thinking 'disabled' is itself a 400 there) never take the retry. */
+export function reasoningPassbackRetryExcluded(p: Pick<ProviderConfig, 'model'>): boolean {
+  const fam = contextFamilyFor(p.model);
+  return fam === 'glm-5.3' || fam === 'glm-5.3-flash';
+}
+const thinkingOffRetryLatched = new Set<string>();
+const thinkingOffLatchKey = (p: Pick<ProviderConfig, 'url' | 'model'>) => `${String(p.url ?? '').toLowerCase()}::${p.model}`;
+export function latchThinkingOffRetry(p: Pick<ProviderConfig, 'url' | 'model'>): void { thinkingOffRetryLatched.add(thinkingOffLatchKey(p)); }
+export function thinkingOffRetryLatchedFor(p: Pick<ProviderConfig, 'url' | 'model'>): boolean { return thinkingOffRetryLatched.has(thinkingOffLatchKey(p)); }
+export function __resetThinkingOffRetryLatchForTests(): void { thinkingOffRetryLatched.clear(); }
+/** Does any assistant tool_calls message in this history lack non-empty reasoning_content? (the shape the passback validator flags) */
+export function hasReasoninglessToolcallTurn(messages: any[]): boolean {
+  return (Array.isArray(messages) ? messages : []).some((m: any) => m && typeof m === 'object' && m.role === 'assistant'
+    && Array.isArray(m.tool_calls) && m.tool_calls.length > 0
+    && !(typeof m.reasoning_content === 'string' && m.reasoning_content.length > 0));
+}
+
 /** The request messages with every reasoning_content field dropped (a copy; input untouched). */
 export function stripReasoningContent(messages: any[]): any[] {
   return (Array.isArray(messages) ? messages : []).map((m) => {
@@ -1855,6 +1893,16 @@ async function runModelTurnUntraced(
     let budgetOverride: number | undefined;
     let stripReasoning = false; // build 2026-10-08 Q-2: the gateway rejected the replayed reasoning_content
     let systemFirstRetried = false; // ticket 68167bbf: ONE shape-changing retry for a system-order 400
+    // One thinking-OFF corrective retry when the backend DEMANDS the
+    // reasoning_content passback (see the rung below). Pre-applied from a latch
+    // learned on an earlier turn of this process, so every later turn whose
+    // shape would 400 anyway pays zero rejections.
+    let thinkingOff = false;
+    let thinkingOffRetried = false;
+    if (!reasoningPassbackRetryExcluded(provider) && thinkingOffRetryLatchedFor(provider) && hasReasoninglessToolcallTurn(wire)) {
+      thinkingOff = true;
+      if (wire.some((m: any) => m && typeof m === 'object' && 'reasoning_content' in m)) stripReasoning = true;
+    }
     const capKey = outputCapKey(payload);
     const bodyNow = (): any => {
       const b: any = { ...(useCache && cacheApp ? cacheApp.payload : payload) };
@@ -1864,6 +1912,11 @@ async function runModelTurnUntraced(
       }
       if (budgetOverride) b[capKey] = budgetOverride;
       if (stripReasoning && Array.isArray(b.messages)) b.messages = stripReasoningContent(b.messages);
+      // The passback-demand retry runs the turn thinking-OFF (buildTurnPayload's hygiene stays untouched).
+      if (thinkingOff) {
+        b.thinking = { type: 'disabled' };
+        delete b.reasoning_effort;
+      }
       return b;
     };
     for (;;) {
@@ -1935,6 +1988,37 @@ async function runModelTurnUntraced(
           logger.warn(`runModelTurn: ${provider.model} (${provider.label}) rejected the replayed reasoning_content (HTTP 400) — retrying once without it; reasoning replay latched OFF for this model (KIMI_REASONING_REPLAY_FAMILY_DISABLED=1 stops the replay everywhere).`, { source: 'run-model-turn' });
           void import('../platform/loop-metrics.service')
             .then((lm) => lm.recordLoopMetric({ kind: 'reasoning_replay', meta: { outcome: 'rejected_latched', model: provider.model, label: provider.label, ...(provider.spec ? { spec: provider.spec } : {}) } }))
+            .catch(() => { /* telemetry never breaks a turn */ });
+          continue;
+        }
+        // ── Thinking-mode PASSBACK demand: the OPPOSITE polarity from the
+        //    strip above. A thinking-mode backend rejects an agentic
+        //    tool-continuation whose assistant tool_calls turns carry no
+        //    reasoning_content ("… must be passed back to the API"). After a
+        //    mid-run seat failover the earlier seat's reasoning bytes were
+        //    never stored, so no backoff or shrink can fix the request — every
+        //    retry would resend the same shape. The identical request is
+        //    accepted with thinking disabled, the documented alternative when
+        //    the bytes cannot be echoed. One corrective retry: thinking OFF,
+        //    reasoning_effort dropped, any stale reasoning_content stripped (a
+        //    mixed history would still fail the validator), latched per
+        //    (url, model). Families with no thinking-off mode are excluded.
+        if (!thinkingOffRetried
+          && !reasoningPassbackRetryExcluded(provider)
+          && isReasoningPassbackDemand(detail)
+          && (bodyNow().thinking?.type === 'enabled')
+          && hasReasoninglessToolcallTurn(bodyNow().messages ?? [])) {
+          thinkingOffRetried = true;
+          latchThinkingOffRetry(provider);
+          thinkingOff = true;
+          stripReasoning = true;
+          logHandled(`runModelTurn: ${provider.model} (${provider.label}) demands the thinking-mode reasoning_content be passed back (HTTP 400) but the transcript carries no reasoning bytes for its tool-call turns (a mid-run seat failover) — retrying once with thinking disabled and latching it for this endpoint+model.`, { source: 'run-model-turn' });
+          void import('../platform/loop-metrics.service')
+            .then((lm) => lm.recordLoopMetric({
+              kind: lm.LOOP_METRIC_KINDS.PROVIDER_REJECTED,
+              value: 0, unit: 'requests',
+              meta: { lane: 'reasoning_passback_thinking_off', outcome: 'repaired', model: provider.model, label: provider.label, ...(provider.spec ? { spec: provider.spec } : {}) },
+            }))
             .catch(() => { /* telemetry never breaks a turn */ });
           continue;
         }
