@@ -93,18 +93,33 @@ const stopForUpgrade = block('Function DigbyStopForUpgrade', 'FunctionEnd');
 const abortFn = block('Function DigbyAbortIfBlocked', 'FunctionEnd');
 const unStopFn = block('Function un.DigbyStopProcesses', 'FunctionEnd');
 
-/** Decode one -EncodedCommand payload (base64 of UTF-16LE) back to PowerShell. */
-function decodePayload(define) {
-  const match = NSI.match(
-    new RegExp('!define\\s+' + define + '\\s+"([A-Za-z0-9+/=]+)"'),
+/**
+ * Reconstruct one temp-.ps1 payload from the FileWrite lines that write it
+ * (the payloads ride the temp-.ps1 transport — the b64
+ * -EncodedCommand defines are GONE, so the source is read back out of the
+ * installer's own FileWrite lines, un-escaping NSIS `$$` → `$` and `$\"` →
+ * `"`). Asserts the FileOpen/FileClose pair exists, so a payload that was
+ * deleted (or renamed) fails here instead of decoding to empty.
+ */
+function reconstructPayload(section, ps1Name) {
+  const openAt = section.indexOf(`FileOpen $0 "$TEMP\\${ps1Name}" w`);
+  assert.ok(openAt > -1, `expected a FileOpen for $TEMP\\${ps1Name}`);
+  const closeAt = section.indexOf('FileClose $0', openAt);
+  assert.ok(closeAt > openAt, `expected FileClose for ${ps1Name}`);
+  const writes = [
+    ...section.slice(openAt, closeAt).matchAll(/FileWrite \$0 "(.*)\$\\r\$\\n"/g),
+  ];
+  assert.ok(writes.length > 0, `expected FileWrite lines for ${ps1Name}`);
+  return (
+    writes
+      .map((m) => m[1].replace(/\$\$|\$\\"/g, (esc) => (esc === '$$' ? '$' : '"')))
+      .join('\n') + '\n'
   );
-  assert.ok(match, `digby.nsi must define ${define}`);
-  return Buffer.from(match[1], 'base64').toString('utf16le');
 }
 
-/** The agent-daemon kill payload, decoded back to readable PowerShell. */
+/** The agent-daemon kill payload, reconstructed to readable PowerShell. */
 function decodeAgentKillScript() {
-  return decodePayload('DIGBY_KILL_AGENT_PS_B64');
+  return reconstructPayload(stopMacro, 'digby-kill-agent.ps1');
 }
 
 // ── 1. An UPGRADE stops the running app before it extracts ──────────────────
@@ -163,7 +178,10 @@ test('system binaries are called by ABSOLUTE path, never through the CWD', () =>
   // The stop runs before SetOutPath, so the CWD is wherever the installer was
   // launched from (usually a user-writable Downloads folder). CreateProcess
   // searches the CWD before System32, so a bare name can run a planted file.
-  const calls = NSI_CODE.split('\n').filter((line) => /nsExec::ExecToLog/.test(line));
+  // (ExecToLog AND ExecToStack — the PowerShell payloads moved
+  // to ExecToStack so the exit code can be popped; the $SYSDIR rule is the
+  // same for both forms.)
+  const calls = NSI_CODE.split('\n').filter((line) => /nsExec::ExecTo(?:Log|Stack)/.test(line));
   assert.ok(calls.length > 0, 'expected nsExec calls');
   for (const name of ['taskkill', 'powershell']) {
     const matching = calls.filter((line) => line.includes(`${name}.exe`));
@@ -237,12 +255,22 @@ test('the agent daemon is selected by PATH under the install dir', () => {
   assert.match(
     stopMacro,
     /SetEnvironmentVariable\(t "DIGBY_AGENT_DIR", t "\$INSTDIR\\agent"\)/,
-    'DIGBY_AGENT_DIR must be set to $INSTDIR\\agent before the encoded command runs',
+    'DIGBY_AGENT_DIR must be set to $INSTDIR\\agent before the payload runs',
+  );
+  // The kill rides the temp-.ps1 transport — the old b64
+  // -EncodedCommand command was ~1.07K chars, silently truncated at
+  // NSIS_MAX_STRLEN (1024) on stock builds, and the exit code was never
+  // checked (the transport itself is pinned by
+  // win-installer-transport.test.mjs).
+  assert.match(
+    stopMacro,
+    /nsExec::ExecToStack '"\$SYSDIR\\WindowsPowerShell\\v1\.0\\powershell\.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "\$TEMP\\digby-kill-agent\.ps1"'/,
+    'the payload must run from a temp .ps1 file, never an inline -EncodedCommand',
   );
   assert.match(
     stopMacro,
-    /-EncodedCommand \$\{DIGBY_KILL_AGENT_PS_B64\}/,
-    'the payload must be passed as -EncodedCommand (no temp file to clean up)',
+    /Delete "\$TEMP\\digby-kill-agent\.ps1"/,
+    'the temp script must be cleaned up after the run',
   );
   assert.match(stopMacro, /-WindowStyle Hidden/, 'the kill must never flash a console window');
 });
@@ -492,17 +520,20 @@ test('the upgrade records what was running BEFORE it stops anything', () => {
   );
   assert.match(
     block('Function DigbyCaptureRunning', 'FunctionEnd'),
-    /DIGBY_CAPTURE_PS_B64/,
-    'the capture must use the encoded payload',
+    /-File "\$TEMP\\digby-capture\.ps1"/,
+    'the capture must use the temp-.ps1 payload transport',
   );
 });
 
 test('the capture payload really records the shell and the agent daemon (N-A)', () => {
-  // Pinning the DEFINE NAME alone is not enough: a payload replaced with a no-op
-  // would still satisfy it, and the upgrade would silently stop restarting what
-  // it killed — i.e. the device stays offline after an upgrade, which is exactly
-  // this ticket's symptom. Decode it and pin the behaviour.
-  const ps = decodePayload('DIGBY_CAPTURE_PS_B64');
+  // Pinning the payload SOURCE alone is not enough: a payload replaced with a
+  // no-op would still satisfy it, and the upgrade would silently stop restarting
+  // what it killed — i.e. the device stays offline after an upgrade, which is
+  // exactly this ticket's symptom. Reconstruct it and pin the behaviour.
+  const ps = reconstructPayload(
+    block('Function DigbyCaptureRunning', 'FunctionEnd'),
+    'digby-capture.ps1',
+  );
 
   assert.match(
     ps,
@@ -537,23 +568,27 @@ test('the capture payload really records the shell and the agent daemon (N-A)', 
 
 test('the capture and the restore agree on the marker contract', () => {
   // The restore reads exactly the markers the capture writes; a rename on one
-  // side would silently disable the restart.
-  const cap = decodePayload('DIGBY_CAPTURE_PS_B64');
-  const res = decodePayload('DIGBY_RESTORE_PS_B64');
+  // side would silently disable the restart. The
+  // restore is NSIS-native (ExecShell) — no payload to reconstruct — so the
+  // contract is pinned marker-path to marker-path.
+  const cap = reconstructPayload(
+    block('Function DigbyCaptureRunning', 'FunctionEnd'),
+    'digby-capture.ps1',
+  );
+  const res = block('Function DigbyRestoreRunning', 'FunctionEnd');
   for (const marker of ['shell', 'agent']) {
     assert.ok(
       cap.includes(`'${marker}'`),
       `the capture must write the '${marker}' marker`,
     );
     assert.ok(
-      res.includes(`'${marker}'`),
+      res.includes(`IfFileExists "$PLUGINSDIR\\digby-running\\${marker}"`),
       `the restore must read the '${marker}' marker the capture writes`,
     );
   }
-  assert.match(res, /DIGBY_MARKER/, 'the restore must read the same marker dir');
   assert.match(
     res,
-    /Test-Path/,
+    /IfFileExists/,
     'the restore must only start what has a marker (a fresh install starts nothing)',
   );
 });
@@ -571,18 +606,25 @@ test('a successful install restarts exactly what it stopped', () => {
     'the restore must NOT sit in SecCore — a later section can still fail',
   );
 
-  const ps = Buffer.from(
-    (NSI.match(/!define\s+DIGBY_RESTORE_PS_B64\s+"([A-Za-z0-9+/=]+)"/) ?? [])[1] ?? '',
-    'base64',
-  ).toString('utf16le');
-  assert.match(ps, /Join-Path \$d 'Digby\.Shell\.exe'/, 'the shell must be restarted');
-  assert.match(ps, /launch-agent\.bat/, 'the agent daemon must be restarted');
+  // The relaunch is NSIS-native ExecShell: an nsExec
+  // payload must never spawn the relaunch — the relaunched daemon outlives
+  // the PowerShell child and holds its console/output pipe, so nsExec (and
+  // with it the whole silent installer) never returns.
+  const res = block('Function DigbyRestoreRunning', 'FunctionEnd');
+  const resCode = res.split('\n').filter((l) => !/^\s*;/.test(l)).join('\n');
+  assert.match(res, /ExecShell "open" '"\$INSTDIR\\Digby\.Shell\.exe"'/, 'the shell must be restarted');
+  assert.match(res, /launch-agent\.bat/, 'the agent daemon must be restarted');
   assert.match(
-    ps,
-    /-WindowStyle Hidden/,
+    res,
+    /SW_HIDE/,
     'the daemon must restart hidden — an upgrade must not pop a console',
   );
-  assert.match(ps, /Test-Path/, 'a missing binary must not be launched');
+  assert.match(res, /IfFileExists/, 'a missing binary must not be launched');
+  assert.doesNotMatch(
+    resCode,
+    /nsExec::|powershell|Start-Process/i,
+    'the relaunch must never run inside an nsExec-spawned child (it would hang the installer)',
+  );
 });
 
 test('the captured markers are cleaned up (no leftovers in $PLUGINSDIR)', () => {

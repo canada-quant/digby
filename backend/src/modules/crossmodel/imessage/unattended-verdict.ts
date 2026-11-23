@@ -196,6 +196,28 @@ export interface UnattendedVerdict {
  *  who added the directory to their `PATH` cannot run `sudo digby-agent …`). */
 export const MAC_AGENT_CLI_PATH = '$HOME/Library/Application Support/Digby/bin/digby-agent';
 
+/** Where the Windows agent's CLI actually lives — the Windows mirror of the
+ *  story above.
+ *
+ *  Older Windows installers (windows-shell/installer/digby.nsi) installed the
+ *  agent bundle and the Run key but created NO command shim and touched no
+ *  PATH, so a bare `digby-win-agent` answered "is not recognized as the name
+ *  of a cmdlet" on a stock install. Installers built from the current
+ *  digby.nsi write agent\digby-win-agent.cmd and append the agent directory to the per-user
+ *  PATH, so the bare name resolves in any NEW shell — but a PC still running
+ *  an older installer needs the DIRECT invocation, and reason strings must
+ *  name something that runs on EVERY install, not just the newest one.
+ *
+ *  So the Windows reason strings name the absolute bundled-runtime form:
+ *  node.exe running dist\index.js, both under the default per-user install
+ *  dir (digby.nsi `InstallDir $LOCALAPPDATA\Programs\Digby`; a custom dir is
+ *  recorded in HKCU\Software\Digby\InstallDir). `$env:LOCALAPPDATA` is left
+ *  unexpanded on purpose — it expands in the user's PowerShell, which is the
+ *  shell this guidance targets (the `&` call operator is PowerShell, not
+ *  cmd.exe). */
+export const WIN_AGENT_NODE_EXE = '$env:LOCALAPPDATA\\Programs\\Digby\\agent\\node.exe';
+export const WIN_AGENT_CLI_JS = '$env:LOCALAPPDATA\\Programs\\Digby\\agent\\dist\\index.js';
+
 /** The exact on-device command per platform — the ONE working enable path, so
  *  the reason strings name something the owner can actually run instead of
  *  "the preset". Kept in step with the card's `unattendedEnableCmd`.
@@ -203,10 +225,17 @@ export const MAC_AGENT_CLI_PATH = '$HOME/Library/Application Support/Digby/bin/d
  *  macOS prints the shim's ABSOLUTE path (ticket 36d1c99f): the bare name is
  *  not on `PATH` on a stock install, and a printed remedy that fails with
  *  `command not found` is worse than no remedy — it reads as a missing feature
- *  and sends the owner to support instead of to a working command. */
+ *  and sends the owner to support instead of to a working command.
+ *
+ *  Windows prints the ABSOLUTE bundled-runtime invocation for the same reason:
+ *  on older installers the bare `digby-win-agent` does not resolve at all.
+ *  The current installer's shim + per-user PATH make the short form work too, but
+ *  the absolute form works on every default-dir install old and new, so it is
+ *  the one printed. Kept in step with the card's `unattendedEnableCmd`
+ *  (frontend) and docs/UNATTENDED_DEVICES.md. */
 export function unattendedEnableCmd(platform: string | null | undefined): string {
   return platform === 'windows'
-    ? 'digby-win-agent unattended enable'
+    ? `& "${WIN_AGENT_NODE_EXE}" "${WIN_AGENT_CLI_JS}" unattended enable`
     : `"${MAC_AGENT_CLI_PATH}" unattended enable`;
 }
 

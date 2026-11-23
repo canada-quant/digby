@@ -162,7 +162,14 @@ describe('RemoteControlSection — honest action surface (no unusable path)', ()
       prelogin: { status: 'unavailable', blockedNow: false, reason: 'no helper' },
       remoteAccess: { state: 'off', enabled: false, tunnelOnly: false, ready: false, reason: 'off — the default' },
     });
-    expect(html).toContain('digby-win-agent remote-access enable');
+    // The Windows remote-access remedy is the ABSOLUTE bundled-runtime
+    // invocation — the bare `digby-win-agent` only resolves on installs whose
+    // installer wrote the CLI shim + per-user PATH entry, so printing it alone
+    // would repeat the "command not found" defect fixed on macOS.
+    expect(html).toContain('Programs\\Digby\\agent\\node.exe');
+    expect(html).toContain('Programs\\Digby\\agent\\dist\\index.js');
+    expect(html).toContain('remote-access enable');
+    expect(html).not.toMatch(/(^|[">\s])digby-win-agent remote-access/);
   });
 
   it('does NOT offer the enable command while BLOCKED — it is already enabled', () => {

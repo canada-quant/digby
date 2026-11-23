@@ -269,12 +269,27 @@ CI layout). Without NSIS it warns, runs textual sanity checks
 (balanced Section/SectionEnd, key directives present) and exits 0.
 
 The installer's **"Digby Agent (browser + computer use)"** section
-(default ON, `SecAgent`) copies that bundle to `$INSTDIR\agent\` and writes
+(default ON, `SecAgent`) copies that bundle to `$INSTDIR\agent\`, writes
 its OWN per-user autostart (`HKCU\…\Run\DigbyAgent` →
 `launch-agent.bat`) — deliberately SEPARATE from the shell's opt-in
-autostart (independent lifecycles). The uninstaller terminates the agent
-processes, removes both Run keys and the agent dir; user data
+autostart (independent lifecycles) — writes `agent\digby-win-agent.cmd`
+(the CLI shim matching the `bin` entry in `windows-agent/package.json`) and
+appends `$INSTDIR\agent` to the per-user `PATH` (`HKCU\Environment`,
+idempotent, broadcast included), so `digby-win-agent <command>` resolves in
+any NEW shell. The uninstaller terminates the agent processes, removes both
+Run keys, the agent dir and the PATH entry; user data
 (`%LOCALAPPDATA%\Digby`, including `agent.log`) is kept per the W2 policy.
+
+Every PowerShell step the installer runs (the PATH add/remove and the
+upgrade's agent kill and running-state capture) is written line-by-line to a
+temp `.ps1` and run with `powershell -ExecutionPolicy Bypass -File`, never as
+an inline `-EncodedCommand`: makensis silently truncates instruction strings
+at `NSIS_MAX_STRLEN` (1024 characters on stock builds), which cut the old
+encoded payloads mid-script with nothing in the log. Each step's exit code and
+output land in `%LOCALAPPDATA%\Digby\` (`agent-path-{install,uninstall}.log`,
+`upgrade-{kill,capture,restore}.log`). The post-upgrade relaunch uses NSIS's
+own `ExecShell`, because a process started from inside an `nsExec` child would
+keep the installer from exiting.
 
 ## What's next (W4+, other lanes)
 
