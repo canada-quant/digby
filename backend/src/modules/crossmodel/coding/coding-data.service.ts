@@ -28,6 +28,7 @@ import { pgSafeDeep } from '../memory/text-utils';
 import { storeDeleteChatScoped, type StoreDeleteClient } from '../memory/context-store';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import { notePermissionMode } from './live-permission-mode';
+import { cancelActiveRunsBeforeChatDelete } from './run-delete-guard';
 
 // ── Legacy response shapes (frozen — the /coding/* API contract) ─────────────
 
@@ -175,6 +176,11 @@ export async function deleteCodingProjectData(projectId: string): Promise<void> 
     select: { id: true, path: true },
   });
   const states = await prisma.chatCodingState.findMany({ where: { projectId }, select: { id: true } });
+  // Executors may still be RUNNING claimed runs for these chats: the satellite
+  // deleteMany in the transaction below cascades agent_runs away under them
+  // while they keep calling tools. Ask them to stop FIRST, before the
+  // transaction opens (bounded, best-effort — never blocks the delete).
+  await cancelActiveRunsBeforeChatDelete(states.map((s) => s.id)).catch(() => {});
   await prisma.$transaction(async (tx) => {
     if (project) {
       await relocateFolderChildren(tx, { folder: project, reparent: null });
@@ -631,6 +637,10 @@ export async function healOrphanedRunningSession(chatId: string): Promise<Orphan
 
 /** Delete one coding chat (chat + satellite; messages cascade via both FKs). */
 export async function deleteCodingChatData(id: string): Promise<void> {
+  // An executor may still be RUNNING a claimed run for this chat: the
+  // satellite delete below cascades agent_runs away under it while it keeps
+  // calling tools. Ask it to stop FIRST (bounded, best-effort).
+  await cancelActiveRunsBeforeChatDelete([id]).catch(() => {});
   await prisma.$transaction([
     prisma.chatCodingState.delete({ where: { id } }),
     prisma.crossModelChat.delete({ where: { id } }),
