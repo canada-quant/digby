@@ -401,9 +401,12 @@ export function isBareAffirmative(answer: string, options?: GateOption[] | null)
 export function isNonResolvingLabel(label: string): boolean {
   const raw = normalizeOwnerReply(label);
   if (REFUSAL_EMOJI_RE.test(raw)) return true;
-  if (NON_RESOLVING_LABEL_RE.test(raw)) return true;
+  // Good-news negations ("no blockers, proceed", "no issues") are stripped
+  // before the anchored check too, so their leading "no" is not a refusal.
+  const meaningful = stripBenignNegations(raw).replace(/^[\s,;:—–-]+/, '');
+  if (NON_RESOLVING_LABEL_RE.test(meaningful)) return true;
   if (hasFailureSignal(raw)) return true;
-  return REFUSAL_WORD_ANYWHERE_RE.test(stripBenignNegations(raw));
+  return REFUSAL_WORD_ANYWHERE_RE.test(meaningful);
 }
 
 /**
@@ -512,6 +515,11 @@ export function classifyGateResolution(input: {
   //    caller before reaching here. A reply that opens with a yes-word (or
   //    dismisses) must not qualify that yes away.
   if ((isExplicitAffirmative(answer) || DISMISSAL_RE.test(answer)) && qualifiesItsYes(answer)) return 'non_affirmative_ambiguous';
+  //    A refusal is not a decision to proceed either ("Don't", "Do not",
+  //    "nah", "cancel", "never"): the same word list that makes an option
+  //    label non-resolving. The caller's hold arm catches "no" / "not yet" /
+  //    "stop" first; this catches the refusals it does not know.
+  if (isNonResolvingLabel(answer)) return 'non_affirmative_ambiguous';
   return 'affirmative_free_text';
 }
 

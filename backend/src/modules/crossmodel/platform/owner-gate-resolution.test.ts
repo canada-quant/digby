@@ -154,10 +154,19 @@ describe('free text on a card WITHOUT options: a yes is checked for negation / c
     },
   );
 
-  it.each(['yes', 'approved', 'go ahead', 'ca-central-1', 'yes, use the staging bucket', 'ok, no problem — ship it', 'Done — error-free'])(
+  it.each(['yes', 'approved', 'go ahead', 'ca-central-1', 'yes, use the staging bucket', 'ok, no problem — ship it', 'Done — error-free', 'Use staging', 'the blue one', 'Postgres 16'])(
     '%p still releases (the classic decision path)',
     (answer) => {
       expect(classifyGateResolution({ answer, options: null })).toBe('affirmative_free_text');
+    },
+  );
+
+  // Bare refusals the caller's hold arm does not recognise are not decisions to
+  // proceed — the same words that make an option label non-resolving.
+  it.each(['Don’t', "don't", 'Do not', 'nah', 'negative', 'cancel', 'never', '❌'])(
+    '%p is a refusal, not a decision',
+    (answer) => {
+      expect(classifyGateResolution({ answer, options: null })).not.toMatch(/^affirmative/);
     },
   );
 });
