@@ -44,6 +44,26 @@ jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: je
 jest.mock('./browser-agent', () => ({ __esModule: true, runBrowserAgentSession: jest.fn() }));
 jest.mock('./computer-agent', () => ({ __esModule: true, runComputerAgentSession: jest.fn() }));
 jest.mock('../../config/redis', () => ({ __esModule: true, default: { connect: jest.fn(), isAlive: () => true }, getRedis: jest.fn(() => ({})) }));
+// fetch_image goes through the shared `safe-fetch` leaf's STREAMING guarded
+// fetch (socket-pinned lookup, per-hop redirect guard, mid-stream byte cap), not
+// global fetch. The CONTRACT this file pins is unchanged (happy path / SSRF
+// refusal / size cap / schema / no double-fire), so only the transport mock
+// moves: axios + node:dns replace globalThis.fetch.
+jest.mock('axios', () => ({
+  __esModule: true,
+  default: { get: jest.fn() },
+}));
+const mockLookupAll = jest.fn();
+jest.mock('node:dns', () => ({
+  __esModule: true,
+  promises: { lookup: (...a: any[]) => mockLookupAll(...a) },
+  lookup: (host: any, opts: any, cb: any) => {
+    Promise.resolve(mockLookupAll(host, opts)).then(
+      (v: any) => cb(null, v),
+      (e: any) => cb(e),
+    );
+  },
+}));
 
 import { ToolCache, TOOL_DEFINITIONS, sniffImageMedia } from './tool-executor';
 // CHAT_LEAK_TOOL_NAMES is the LEAF mirror of coding/agent.ts's CHAT_ORCH_TOOLS
@@ -60,11 +80,19 @@ const JPEG_BYTES = Buffer.concat([
   Buffer.alloc(32, 3),
 ]);
 
+// The transport is axios + node:dns (see the mocks above), so the helper builds
+// a STREAMED axios response. The read is the same bytes-end-to-end contract.
+import { Readable } from 'node:stream';
+import axios from 'axios';
+const mockGet = axios.get as unknown as jest.Mock;
+
 function mockFetchOnce(body: Buffer | string | null, status = 200, contentType?: string) {
-  const headers = new Headers();
-  if (contentType) headers.set('content-type', contentType);
-  const resp = new Response(body, { status, headers });
-  jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(resp as any);
+  const buf = body === null ? Buffer.alloc(0) : Buffer.isBuffer(body) ? body : Buffer.from(body);
+  mockGet.mockResolvedValueOnce({
+    status,
+    headers: { 'content-type': contentType || '' },
+    data: Readable.from(buf.length ? [buf] : []),
+  });
 }
 
 async function runFetchImage(args: Record<string, unknown>) {
@@ -75,6 +103,14 @@ async function runFetchImage(args: Record<string, unknown>) {
 }
 
 afterEach(() => { jest.restoreAllMocks(); });
+
+// Every case below is a PUBLIC target unless it says otherwise, so the default
+// resolver answer is a public address; mockFetchOnce() supplies the transport.
+beforeEach(() => {
+  mockGet.mockReset();
+  mockLookupAll.mockReset();
+  mockLookupAll.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+});
 
 describe('fetch_image — happy path', () => {
   it('fetches a public PNG, sniffs mediaType, attaches source "fetched", names it, remembers pageUrl', async () => {

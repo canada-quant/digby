@@ -35,6 +35,10 @@
 
 import axios from 'axios';
 import logger from '../../utils/logger';
+// Shared guarded-fetch leaf: the resolved target of a SERP wrapper is judged by
+// the SAME policy every other outbound fetch uses. A pure leaf (node builtins +
+// axios only) — no import cycle.
+import { safeFetchBlockedReason } from './safe-fetch';
 
 const DEFAULT_TIMEOUT_MS = 5000;
 const DEFAULT_CONCURRENCY = 6;
@@ -77,6 +81,31 @@ function classifyWrapper(u: URL): WrapperKind | null {
   if (BING_HOST_RE.test(host) && path === '/ck/a' && u.searchParams.has('u')) return 'bing-ck';
   if (DDG_HOST_RE.test(host) && path === '/l' && u.searchParams.has('uddg')) return 'ddg-l';
   return null;
+}
+
+/**
+ * Why a wrapper's RESOLVED target must not be handed downstream, or null when
+ * it is a public http(s) target.
+ *
+ * The wrapper HOST is anchored to google/bing/duckduckgo — an attacker controls
+ * only the payload (`q=` / `uddg=` / `u=` / the 302 `Location`), so judging the
+ * resolved target is the only meaningful check. Without it,
+ * `https://www.google.com/url?q=http://169.254.169.254/latest/meta-data/`
+ * decodes straight to the cloud metadata service, is cached for hours and is
+ * copied into every consumer's SERP JSON (tool results, web_pipe sources, RAG
+ * refs, citations).
+ *
+ * The rule is the shared `safeFetchBlockedReason` (scheme, credentials, IP
+ * literals incl. `::1`, `localhost`/`.local`/`.internal` names, non-80/443
+ * ports), so it can never drift from the policy a real fetch uses. The RESOLVE
+ * half (a public name pointing at a private address) is enforced wherever this
+ * backend actually opens a socket to the URL (safe-fetch's resolve check and
+ * per-socket `guardedLookup`); a provider-side scrape never touches our
+ * network. Only the name-shape half belongs on this path, which must stay
+ * synchronous and zero-latency for the no-network local decode.
+ */
+function serpTargetBlockedReason(target: URL): string | null {
+  return safeFetchBlockedReason(target.href);
 }
 
 /**
@@ -129,6 +158,7 @@ export function decodeSerpRedirectLocally(url: string): string | null {
   }
   const target = parseHttpUrl(candidate);
   if (!target || classifyWrapper(target) !== null) return null; // opaque token, junk, or wrapper-in-wrapper
+  if (serpTargetBlockedReason(target)) return null; // never hand a non-public target downstream
   return target.href;
 }
 
@@ -205,6 +235,7 @@ async function followOneHop(url: string, timeoutMs: number): Promise<string | nu
     }
     if (target.protocol !== 'http:' && target.protocol !== 'https:') return null;
     if (classifyWrapper(target) !== null) return null; // redirect to another wrapper — not a real page
+    if (serpTargetBlockedReason(target)) return null;  // never follow a hop into a non-public target
     return target.href;
   } catch {
     return null;
