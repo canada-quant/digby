@@ -55,6 +55,42 @@ apiClient.interceptors.request.use(
 // recent apiClient call guarantees a fresh cookie. Track the last one here.
 let lastAuthedSuccessAt = 0;
 
+// ── Single-flight refresh ───────────────────────────────────────────────────
+// ONE in-flight refresh for the whole tab, shared by every concurrent 401.
+// The interceptor used to POST /api/auth/refresh per request: when the access
+// token expires several pollers 401 in the same tick, and because the server
+// ROTATES the refresh token on every refresh, the losers of that race present
+// an already-consumed token → 401 → markSessionDead() + localStorage.removeItem
+// AFTER the winner's setItem — latching a live session dead until reload. Same
+// promise-guard shape as packages/api/src/client.ts refresh(): concurrent
+// callers await the same in-flight round-trip; the window closes on settle so
+// a later 401 starts a fresh flight (presenting the rotated cookie).
+let refreshInFlight: Promise<string> | null = null;
+
+async function singleFlightRefresh(): Promise<string> {
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    const { data } = await axios.post(
+      '/api/auth/refresh',
+      {},
+      // BOUNDED (2026-10-09 hang fix): this raw axios call bypassed the
+      // instance timeout above — a hung refresh left the ORIGINAL request
+      // (and every await behind it) pending forever. 15s is plenty for a
+      // token round-trip; on timeout the rejection lands in the catch below
+      // exactly like a refused refresh.
+      { withCredentials: true, timeout: 15_000 }
+    );
+    const token = data.data.accessToken as string;
+    localStorage.setItem('accessToken', token);
+    return token;
+  })();
+  try {
+    return await refreshInFlight;
+  } finally {
+    refreshInFlight = null;
+  }
+}
+
 // Response interceptor to handle token refresh
 apiClient.interceptors.response.use(
   (response) => {
@@ -86,19 +122,8 @@ apiClient.interceptors.response.use(
       originalRequest._retry = true;
 
       try {
-        const { data } = await axios.post(
-          '/api/auth/refresh',
-          {},
-          // BOUNDED (2026-10-09 hang fix): this raw axios call bypassed the
-          // instance timeout above — a hung refresh left the ORIGINAL request
-          // (and every await behind it) pending forever. 15s is plenty for a
-          // token round-trip; on timeout the rejection lands in the catch below
-          // exactly like a refused refresh.
-          { withCredentials: true, timeout: 15_000 }
-        );
-
-        localStorage.setItem('accessToken', data.data.accessToken);
-        originalRequest.headers.Authorization = `Bearer ${data.data.accessToken}`;
+        const freshToken = await singleFlightRefresh();
+        originalRequest.headers.Authorization = `Bearer ${freshToken}`;
 
         return apiClient(originalRequest);
       } catch (refreshError) {
