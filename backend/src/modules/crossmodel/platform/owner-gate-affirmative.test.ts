@@ -443,10 +443,44 @@ describe('owner gate — closed card: only a bare yes or a resolving option open
     expect(out.notAffirmativeTodos).toBe(1);
     expect(todoRows[0].status).toBe('blocked');
   });
+
+  // Second review round: a typeset label / answer and the plain approvals.
+  it.each([
+    ['a typeset "Don’t install" label tapped', 'Don’t install', 'dont', 'Don’t install'],
+    ['the same label picked by number', '3', null, 'Don’t install'],
+    ['an iOS-typed failure report', 'It didn’t install', null, 'Don’t install'],
+    ['a refusal label tapped', 'Uninstall', 'remove', 'Uninstall'],
+  ])('%s keeps the gate shut', async (_what, answer, chosenOption, thirdLabel) => {
+    const opts = [{ id: 'installed', label: 'Installed' }, { id: 'not_yet', label: 'Not yet' }, { id: chosenOption ?? 'dont', label: thirdLabel }];
+    questionRows.push(answeredCard({ options: opts, answer, chosenOption }));
+    todoRows.push(gatedTodo());
+    const out = await call({ answer, chosenOption });
+    expect(out.todos).toBe(0);
+    expect(out.notAffirmativeTodos).toBe(1);
+    expect(todoRows[0].status).toBe('blocked');
+  });
+
+  it.each(['Yes, go ahead and install it', 'sounds good', 'LGTM', '\u{1F44D}', 'yes, no problem'])('the plain approval %p opens it', async (answer) => {
+    questionRows.push(answeredCard({ options: OPTIONS, answer }));
+    todoRows.push(gatedTodo());
+    const out = await call({ answer });
+    expect(out.todos).toBe(1);
+    expect(todoRows[0].status).toBe('pending');
+  });
 });
 
 // ══ 4. Hold / asked-back precedence preserved ═══════════════════════════════
 describe('owner gate — the hold and asked-back arms keep their precedence', () => {
+  it('a typeset hold ("Don’t start yet") on a card with NO options routes to the hold arm, never a release', async () => {
+    const answer = 'Don’t start yet';
+    questionRows.push(answeredCard({ options: null, answer }));
+    todoRows.push(gatedTodo());
+    const out = await call({ answer });
+    expect(out.heldTodos).toBe(1);
+    expect(todoRows[0].status).toBe('blocked');
+    expect(todoRows[0].blockKind).toBe('owner');
+  });
+
   it('a HOLD answer still routes to the owner-hold arm (blocked, blockKind owner, hold wake)', async () => {
     questionRows.push(answeredCard({ options: OPTIONS, answer: 'Not yet — hold the store wave' }));
     todoRows.push(gatedTodo());
