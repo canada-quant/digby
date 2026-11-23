@@ -13,6 +13,7 @@ import {
   DEFAULT_PUBLIC_BASE_URL,
   gitIdentity,
   gitIdentityArgs,
+  isDeclaredProdInstance,
   isSelfHosted,
   publicBaseUrl,
   publicHost,
@@ -48,6 +49,21 @@ describe('publicBaseUrl', () => {
   it('an invalid value falls through to the next candidate', () => {
     expect(publicBaseUrl({ FRONTEND_URL: 'nonsense', SELFHOST_PUBLIC_URL: 'https://good.example' }))
       .toBe('https://good.example');
+  });
+
+  it('a BARE host (no scheme) is read as https://<host>, never silently localhost', () => {
+    expect(publicBaseUrl({ FRONTEND_URL: 'ai.acme.example' })).toBe('https://ai.acme.example');
+    expect(publicBaseUrl({ FRONTEND_URL: 'ai.acme.example:8443/app/' })).toBe('https://ai.acme.example:8443/app');
+    expect(publicBaseUrl({ FRONTEND_URL: 'ai.acme.example,http://localhost:8247' })).toBe('https://ai.acme.example');
+    expect(publicBaseUrl({ SELFHOST_PUBLIC_URL: 'ai.acme.example' })).toBe('https://ai.acme.example');
+    expect(publicBaseUrl({ FRONTEND_URL: '192.168.1.9:8080' })).toBe('https://192.168.1.9:8080');
+    expect(gitIdentity({ FRONTEND_URL: 'ai.acme.example' }).email).toBe('noreply@ai.acme.example');
+  });
+
+  it('a bare value that is not a host still falls through (no scheme-shaped or spaced input becomes a link)', () => {
+    for (const v of ['nonsense', 'javascript:alert(1)', 'ai.acme.example evil', 'mailto:x@y.example', '-bad.example']) {
+      expect([v, publicBaseUrl({ FRONTEND_URL: v })]).toEqual([v, DEFAULT_PUBLIC_BASE_URL]);
+    }
   });
 
   it('falls back on an over-long value instead of building a broken link', () => {
@@ -104,5 +120,18 @@ describe('isSelfHosted — mirrors instance-targets', () => {
 
   it('anything else is non-production', () => {
     for (const v of ['selfhost', 'edge', 'staging']) expect(isSelfHosted({ DIGBY_INSTANCE: v })).toBe(true);
+  });
+});
+
+describe('isDeclaredProdInstance — only an EXPLICIT prod declaration', () => {
+  it('unset or empty is NOT a declaration (unlike isSelfHosted / isProdInstance)', () => {
+    expect(isDeclaredProdInstance({})).toBe(false);
+    expect(isDeclaredProdInstance({ DIGBY_INSTANCE: '' })).toBe(false);
+    expect(isSelfHosted({})).toBe(false); // the global rule is unchanged: unset still counts as production there
+  });
+
+  it("'prod' (any case / surrounding space) is; every other kind is not", () => {
+    for (const v of ['prod', 'PROD', ' prod ']) expect(isDeclaredProdInstance({ DIGBY_INSTANCE: v })).toBe(true);
+    for (const v of ['selfhost', 'edge', 'production', 'staging']) expect(isDeclaredProdInstance({ DIGBY_INSTANCE: v })).toBe(false);
   });
 });

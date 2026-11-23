@@ -234,17 +234,58 @@ describe('view mode resolution', () => {
   });
   it('the verification account may ask for the full view per request; nobody else can', async () => {
     delete process.env.MINIMAL_VIEW_DISABLED;
+    // The shipped default applies only on an instance that DECLARES itself production.
+    const prevKind = process.env.DIGBY_INSTANCE;
+    process.env.DIGBY_INSTANCE = 'prod';
+    try {
+      const bot = { id: 'b', role: 'USER', email: 'claudebot@digby.ai' };
+      expect(await resolveViewModeForRequest({ user: bot, headers: {} })).toBe('minimal');
+      expect(await resolveViewModeForRequest({ user: bot, headers: { 'x-digby-view': 'full' } })).toBe('full');
+      expect(await resolveViewModeForRequest({ user: bot, headers: {}, query: { view: 'full' } })).toBe('full');
+      const user = { id: 'u', role: 'USER', email: 'someone@example.com' };
+      expect(await resolveViewModeForRequest({ user, headers: { 'x-digby-view': 'full' }, query: { view: 'full' } })).toBe('minimal');
+      expect(await resolveViewModeForRequest({ headers: { 'x-digby-view': 'full' } })).toBe('minimal');
+      const prev = process.env.VIEW_MODE_DEBUG_EMAILS;
+      process.env.VIEW_MODE_DEBUG_EMAILS = '';
+      try { expect(await resolveViewModeForRequest({ user: bot, headers: { 'x-digby-view': 'full' } })).toBe('minimal'); }
+      finally { if (prev === undefined) delete process.env.VIEW_MODE_DEBUG_EMAILS; else process.env.VIEW_MODE_DEBUG_EMAILS = prev; }
+    } finally {
+      if (prevKind !== undefined) process.env.DIGBY_INSTANCE = prevKind; else delete process.env.DIGBY_INSTANCE;
+    }
+  });
+
+  it('the shipped default allowlist applies ONLY when DIGBY_INSTANCE is explicitly prod; an explicit list works everywhere', async () => {
+    delete process.env.MINIMAL_VIEW_DISABLED;
     const bot = { id: 'b', role: 'USER', email: 'claudebot@digby.ai' };
-    expect(await resolveViewModeForRequest({ user: bot, headers: {} })).toBe('minimal');
-    expect(await resolveViewModeForRequest({ user: bot, headers: { 'x-digby-view': 'full' } })).toBe('full');
-    expect(await resolveViewModeForRequest({ user: bot, headers: {}, query: { view: 'full' } })).toBe('full');
-    const user = { id: 'u', role: 'USER', email: 'someone@example.com' };
-    expect(await resolveViewModeForRequest({ user, headers: { 'x-digby-view': 'full' }, query: { view: 'full' } })).toBe('minimal');
-    expect(await resolveViewModeForRequest({ headers: { 'x-digby-view': 'full' } })).toBe('minimal');
+    const qa = { id: 'q', role: 'USER', email: 'qa@acme.example' };
+    const ask = { 'x-digby-view': 'full' };
+    const prevKind = process.env.DIGBY_INSTANCE;
     const prev = process.env.VIEW_MODE_DEBUG_EMAILS;
-    process.env.VIEW_MODE_DEBUG_EMAILS = '';
-    try { expect(await resolveViewModeForRequest({ user: bot, headers: { 'x-digby-view': 'full' } })).toBe('minimal'); }
-    finally { if (prev === undefined) delete process.env.VIEW_MODE_DEBUG_EMAILS; else process.env.VIEW_MODE_DEBUG_EMAILS = prev; }
+    try {
+      delete process.env.VIEW_MODE_DEBUG_EMAILS;
+      // UNSET DIGBY_INSTANCE (a from-source / custom deployment): no default.
+      delete process.env.DIGBY_INSTANCE;
+      expect(viewModeDebugEmails().size).toBe(0);
+      expect(await resolveViewModeForRequest({ user: bot, headers: ask })).toBe('minimal');
+      // selfhost: no default.
+      process.env.DIGBY_INSTANCE = 'selfhost';
+      expect(viewModeDebugEmails().size).toBe(0);
+      expect(await resolveViewModeForRequest({ user: bot, headers: ask })).toBe('minimal');
+      // Explicit prod: the default.
+      process.env.DIGBY_INSTANCE = ' PROD ';
+      expect([...viewModeDebugEmails()]).toEqual(['claudebot@digby.ai']);
+      expect(await resolveViewModeForRequest({ user: bot, headers: ask })).toBe('full');
+      // An explicit operator list grants on every instance kind (and replaces the default).
+      process.env.VIEW_MODE_DEBUG_EMAILS = 'qa@acme.example';
+      for (const kind of [undefined, 'selfhost', 'prod']) {
+        if (kind === undefined) delete process.env.DIGBY_INSTANCE; else process.env.DIGBY_INSTANCE = kind;
+        expect(await resolveViewModeForRequest({ user: qa, headers: ask })).toBe('full');
+        expect(await resolveViewModeForRequest({ user: bot, headers: ask })).toBe('minimal');
+      }
+    } finally {
+      if (prevKind !== undefined) process.env.DIGBY_INSTANCE = prevKind; else delete process.env.DIGBY_INSTANCE;
+      if (prev === undefined) delete process.env.VIEW_MODE_DEBUG_EMAILS; else process.env.VIEW_MODE_DEBUG_EMAILS = prev;
+    }
   });
 
   it('on a self-hosted instance the shipped verification address grants NOTHING; only an explicit operator list does', async () => {

@@ -21,7 +21,7 @@
  *    scheme-checked, and an out-of-contract value falls back rather than
  *    throwing at boot or emitting a broken link.
  */
-import { isProdInstance } from './instance-targets';
+import { isProdInstance, DIGBY_INSTANCE_ENV, PROD_INSTANCE } from './instance-targets';
 
 /** What every unset resolver returns: the self-host compose default origin. */
 export const DEFAULT_PUBLIC_BASE_URL = 'http://localhost:8080';
@@ -36,6 +36,14 @@ export type IdentityEnv = Record<string, string | undefined>;
 const URL_MAX = 300;
 /** Only http(s) — a `javascript:` or `data:` base must never reach a redirect. */
 const HTTP_URL = /^https?:\/\/[^\s]+$/i;
+/**
+ * A BARE host — `digby.example.com`, `digby.example.com:8443/app` — with no
+ * scheme. Letters / digits / dots / hyphens, a dot or `localhost`, an optional
+ * numeric port and an optional path. Nothing with a `scheme:` shape matches
+ * (`javascript:alert(1)` has a non-numeric "port"), so assuming https here can
+ * never turn markup into a link.
+ */
+const BARE_HOST = /^(?:localhost|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)(?::\d{1,5})?(?:\/[^\s]*)?$/i;
 
 const pick = (env: IdentityEnv, key: string): string => {
   const v = env[key];
@@ -50,7 +58,11 @@ const pick = (env: IdentityEnv, key: string): string => {
  * that sets FRONTEND_URL resolves exactly as before. `SELFHOST_PUBLIC_URL` is
  * the canonical self-host key (selfhost.env.example; the compose files feed it
  * INTO FRONTEND_URL), read second so an instance that sets only it still
- * resolves. An invalid value falls through to the next.
+ * resolves. A value written as a bare host (`digby.example.com`, no scheme)
+ * is read as `https://digby.example.com` — an operator who typed the host
+ * meant their public origin, and silently answering with localhost instead
+ * broke every OAuth redirect and share link on that instance. Any other
+ * invalid value falls through to the next.
  */
 export function publicBaseUrl(env: IdentityEnv = process.env): string {
   const candidates = [pick(env, 'FRONTEND_URL').split(',')[0].trim(), pick(env, 'SELFHOST_PUBLIC_URL')];
@@ -58,6 +70,7 @@ export function publicBaseUrl(env: IdentityEnv = process.env): string {
     if (!raw || raw.length > URL_MAX) continue;
     const stripped = raw.replace(/\/+$/, '');
     if (HTTP_URL.test(stripped)) return stripped;
+    if (BARE_HOST.test(stripped)) return `https://${stripped}`;
   }
   return DEFAULT_PUBLIC_BASE_URL;
 }
@@ -107,4 +120,16 @@ export function gitIdentityArgs(env: IdentityEnv = process.env): string[] {
 /** True when DIGBY_INSTANCE names anything other than production (instance-targets' rule). */
 export function isSelfHosted(env: IdentityEnv = process.env): boolean {
   return !isProdInstance(env as NodeJS.ProcessEnv);
+}
+
+/**
+ * True only when DIGBY_INSTANCE is EXPLICITLY the production value ('prod',
+ * case / whitespace tolerant). Deliberately stricter than isProdInstance,
+ * which also counts an UNSET DIGBY_INSTANCE as production (the backward-
+ * compatible default its callers rely on): a from-source or custom deployment
+ * that simply never set the variable must not inherit a production-only grant
+ * such as the shipped debug-view allowlist.
+ */
+export function isDeclaredProdInstance(env: IdentityEnv = process.env): boolean {
+  return String(env[DIGBY_INSTANCE_ENV] ?? '').trim().toLowerCase() === PROD_INSTANCE;
 }
