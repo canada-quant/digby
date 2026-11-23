@@ -175,7 +175,7 @@ import { getPlan, applyPlan, planToUpdate, renderPlanReminder, getLastSelfAuditP
 import { noProgressBrakeDisabled, noProgressBrakeThreshold, isProgressTool, noProgressNotice, NO_PROGRESS_RECHECK_EVERY, noProgressBrakeV2Disabled, noProgressEscalationNotice, isChangeTool, NO_PROGRESS_MAX_RUNGS } from './no-progress-brake';
 import { kickCodeIndexSync, buildCodeMatchesBlock } from './code-index.service';
 import { kickLearningsIndexSync, buildLearningsBlock, sliceLearningsForInjection, createFailureLearningNudger, looksLikeToolFailure } from './learnings-index.service';
-import { sliceRulesFilesForInjection } from './rules-slice';
+import { RULES_FILES_MAX, sliceRulesFilesForInjection } from './rules-slice';
 import { WorkerRole, workerRole, activeRoleNames, orchestratorRoleGuidance, isCodingRole, isWriterRole, type ActiveRole } from './roles';
 import { activeRoleRegistry } from './roles/role-registry';
 import { createIsolatedWorkerWorktree, workerIsolationDisabled } from './worker-isolation';
@@ -1312,10 +1312,16 @@ export async function buildAgentGuide(worktree: string, opts: { nudge?: boolean 
     const rulesDir = path.join(worktree, '.digby', 'rules');
     const files = (await fs.readdir(rulesDir)).filter(f => f.endsWith('.md')).sort();
     // Read first (a file that fails to read ends the list there, as before),
-    // then lay the set out under the rules channel's HARD total.
+    // then lay the set out under the rules channel's HARD total. Every file
+    // NOT read — past the RULES_FILES_MAX limit, or the unreadable one and
+    // everything after it — is named in ONE visible marker (its space reserved
+    // under the same total) instead of vanishing.
     const loaded: Array<{ file: string; body: string }> = [];
-    for (const f of files.slice(0, 6)) {
-      try { loaded.push({ file: f, body: await fs.readFile(path.join(rulesDir, f), 'utf8') }); } catch { break; }
+    const omitted: string[] = [];
+    let unreadable: string | null = null;
+    for (const [i, f] of files.entries()) {
+      if (unreadable !== null || i >= RULES_FILES_MAX) { omitted.push(f); continue; }
+      try { loaded.push({ file: f, body: await fs.readFile(path.join(rulesDir, f), 'utf8') }); } catch { unreadable = f; omitted.push(f); }
     }
     // Truncation HONESTY, the same standard the AGENTS.md block has. A bare
     // `body.slice(0, 6000)` cut a rules file with no marker and no read path,
@@ -1323,7 +1329,7 @@ export async function buildAgentGuide(worktree: string, opts: { nudge?: boolean 
     // prose. The slice keeps protected safety/retraction blocks whole and names
     // the overflow with a real read_file pointer instead — bounded by a hard
     // per-file ceiling and a hard total across these files. See rules-slice.ts.
-    blocks.push(...sliceRulesFilesForInjection(loaded));
+    blocks.push(...sliceRulesFilesForInjection(loaded, { omitted: { files: omitted, totalFiles: files.length, unreadable } }));
   } catch { /* none */ }
   // DOCS HEALTH: when the recorded commands/stack drifted from ground truth but
   // Digby couldn't auto-refresh (hand-written guide, edited scaffold, user-tuned

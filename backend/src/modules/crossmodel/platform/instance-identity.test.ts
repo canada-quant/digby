@@ -60,6 +60,36 @@ describe('publicBaseUrl', () => {
     expect(gitIdentity({ FRONTEND_URL: 'ai.acme.example' }).email).toBe('noreply@ai.acme.example');
   });
 
+  it('a loopback bare host is read as http (nothing terminates TLS there); a lookalike public name stays https', () => {
+    expect(publicBaseUrl({ FRONTEND_URL: 'localhost:8080' })).toBe('http://localhost:8080');
+    expect(publicBaseUrl({ FRONTEND_URL: 'localhost' })).toBe('http://localhost');
+    expect(publicBaseUrl({ FRONTEND_URL: 'LOCALHOST:3000/app/' })).toBe('http://LOCALHOST:3000/app');
+    expect(publicBaseUrl({ FRONTEND_URL: '127.0.0.1:8080' })).toBe('http://127.0.0.1:8080');
+    expect(publicBaseUrl({ FRONTEND_URL: '127.0.0.1' })).toBe('http://127.0.0.1');
+    expect(publicBaseUrl({ FRONTEND_URL: '[::1]:8080' })).toBe('http://[::1]:8080');
+    expect(publicBaseUrl({ FRONTEND_URL: '[::1]' })).toBe('http://[::1]');
+    expect(publicBaseUrl({ FRONTEND_URL: 'localhost.example.com' })).toBe('https://localhost.example.com');
+    expect(publicBaseUrl({ FRONTEND_URL: '127.0.0.1.example.com:8443' })).toBe('https://127.0.0.1.example.com:8443');
+    expect(publicHost({ FRONTEND_URL: '127.0.0.1:8080' })).toBe('127.0.0.1');
+  });
+
+  it('a bare host whose port is outside 1–65535 is not a host (falls through)', () => {
+    for (const v of ['ai.acme.example:0', 'ai.acme.example:65536', 'ai.acme.example:99999', 'localhost:0', '[::1]:70000']) {
+      expect([v, publicBaseUrl({ FRONTEND_URL: v })]).toEqual([v, DEFAULT_PUBLIC_BASE_URL]);
+    }
+    expect(publicBaseUrl({ FRONTEND_URL: 'ai.acme.example:1' })).toBe('https://ai.acme.example:1');
+    expect(publicBaseUrl({ FRONTEND_URL: 'ai.acme.example:65535' })).toBe('https://ai.acme.example:65535');
+    expect(publicBaseUrl({ FRONTEND_URL: 'ai.acme.example:99999', SELFHOST_PUBLIC_URL: 'ai.acme.example:8443' }))
+      .toBe('https://ai.acme.example:8443');
+  });
+
+  it('a bare host whose path carries a quote, an angle bracket or whitespace is not a host', () => {
+    for (const v of ['ai.acme.example/a"b', 'ai.acme.example/<script>', 'ai.acme.example/x>y', 'ai.acme.example/a b', 'localhost:8080/"x"', 'ai.acme.example/a\tb']) {
+      expect([v, publicBaseUrl({ FRONTEND_URL: v })]).toEqual([v, DEFAULT_PUBLIC_BASE_URL]);
+    }
+    expect(publicBaseUrl({ FRONTEND_URL: 'ai.acme.example/app/x-y_z.html' })).toBe('https://ai.acme.example/app/x-y_z.html');
+  });
+
   it('a bare value that is not a host still falls through (no scheme-shaped or spaced input becomes a link)', () => {
     for (const v of ['nonsense', 'javascript:alert(1)', 'ai.acme.example evil', 'mailto:x@y.example', '-bad.example']) {
       expect([v, publicBaseUrl({ FRONTEND_URL: v })]).toEqual([v, DEFAULT_PUBLIC_BASE_URL]);

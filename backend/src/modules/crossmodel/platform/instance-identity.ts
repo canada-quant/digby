@@ -38,12 +38,28 @@ const URL_MAX = 300;
 const HTTP_URL = /^https?:\/\/[^\s]+$/i;
 /**
  * A BARE host — `digby.example.com`, `digby.example.com:8443/app` — with no
- * scheme. Letters / digits / dots / hyphens, a dot or `localhost`, an optional
- * numeric port and an optional path. Nothing with a `scheme:` shape matches
- * (`javascript:alert(1)` has a non-numeric "port"), so assuming https here can
- * never turn markup into a link.
+ * scheme. Letters / digits / dots / hyphens with a dot, or a loopback name
+ * (`localhost`, `127.0.0.1`, `[::1]`), an optional numeric port and an
+ * optional path. Nothing with a `scheme:` shape matches (`javascript:alert(1)`
+ * has a non-numeric "port"), and the path may carry no whitespace, `"`, `<` or
+ * `>`, so reading the value as a URL can never turn markup into a link. The
+ * port range (1–65535) is checked in bareHostOrigin.
  */
-const BARE_HOST = /^(?:localhost|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)(?::\d{1,5})?(?:\/[^\s]*)?$/i;
+const BARE_HOST = /^(localhost|127\.0\.0\.1|\[::1\]|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)(?::(\d{1,5}))?(?:\/[^\s"<>]*)?$/i;
+/** Loopback bare hosts are served over plain http (nothing terminates TLS there). */
+const LOOPBACK_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])$/i;
+
+/** The origin for a bare-host value, or null when it is not one: https, except
+ *  a loopback host (http); a port outside 1–65535 is not a host. */
+function bareHostOrigin(value: string): string | null {
+  const m = BARE_HOST.exec(value);
+  if (!m) return null;
+  if (m[2] !== undefined) {
+    const port = Number(m[2]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  }
+  return `${LOOPBACK_HOST.test(m[1]) ? 'http' : 'https'}://${value}`;
+}
 
 const pick = (env: IdentityEnv, key: string): string => {
   const v = env[key];
@@ -61,8 +77,9 @@ const pick = (env: IdentityEnv, key: string): string => {
  * resolves. A value written as a bare host (`digby.example.com`, no scheme)
  * is read as `https://digby.example.com` — an operator who typed the host
  * meant their public origin, and silently answering with localhost instead
- * broke every OAuth redirect and share link on that instance. Any other
- * invalid value falls through to the next.
+ * broke every OAuth redirect and share link on that instance. A loopback bare
+ * host (`localhost:8080`, `127.0.0.1:8080`, `[::1]:8080`) is read as http.
+ * Any other invalid value falls through to the next.
  */
 export function publicBaseUrl(env: IdentityEnv = process.env): string {
   const candidates = [pick(env, 'FRONTEND_URL').split(',')[0].trim(), pick(env, 'SELFHOST_PUBLIC_URL')];
@@ -70,7 +87,8 @@ export function publicBaseUrl(env: IdentityEnv = process.env): string {
     if (!raw || raw.length > URL_MAX) continue;
     const stripped = raw.replace(/\/+$/, '');
     if (HTTP_URL.test(stripped)) return stripped;
-    if (BARE_HOST.test(stripped)) return `https://${stripped}`;
+    const bare = bareHostOrigin(stripped);
+    if (bare) return bare;
   }
   return DEFAULT_PUBLIC_BASE_URL;
 }

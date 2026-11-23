@@ -58,7 +58,7 @@ export const RULES_FILE_CEILING_CHARS = 4 * RULES_INJECT_CHARS;
 
 /**
  * HARD total across every rules file buildAgentGuide injects (it reads at most
- * six). Before the protected core the worst case was six files × the 6,000
+ * six — RULES_FILES_MAX — and names the rest in one marker). Before the protected core the worst case was six files × the 6,000
  * window = 36,000 chars; 48,000 keeps that worst case intact with headroom for
  * the file headers and one or two files running past their window on
  * protected content (two files at the full per-file ceiling fill it), while
@@ -517,6 +517,43 @@ function sliceToCeiling(md: string, file: string, budget: number, ceiling: numbe
   };
 }
 
+/** buildAgentGuide injects at most this many rules files (in sorted order). */
+export const RULES_FILES_MAX = 6;
+
+/** The omitted-files marker names at most this many files, then "+N more". */
+const OMITTED_FILES_NAMED_MAX = 8;
+
+/** Rules files buildAgentGuide did not inject at all. */
+export interface RulesFilesOmitted {
+  /** The files left out, in sorted order. */
+  files: string[];
+  /** How many `.md` rules files the directory holds in all. */
+  totalFiles: number;
+  /** The file whose read failed: it and every file after it are in `files`. */
+  unreadable?: string | null;
+  /** The file-count limit in force (default RULES_FILES_MAX). */
+  max?: number;
+}
+
+/**
+ * ONE visible marker for every rules file that was not injected at all — a
+ * seventh-or-later file (the file-count limit), or a file whose read failed
+ * and every file after it. Those used to vanish with no marker. File names are
+ * repo content, so each goes through markerSafeText; the pointer is the same
+ * read_file / list_dir pair the overflow markers carry.
+ */
+export function rulesFilesOmittedMarker(o: RulesFilesOmitted): string {
+  const n = o.files.length;
+  const max = o.max ?? RULES_FILES_MAX;
+  const named = o.files.slice(0, OMITTED_FILES_NAMED_MAX).map((f) => `"${markerSafeText(f)}"`).join(', ')
+    + (n > OMITTED_FILES_NAMED_MAX ? `, +${n - OMITTED_FILES_NAMED_MAX} more` : '');
+  const why: string[] = [];
+  if (o.unreadable) why.push(`"${markerSafeText(o.unreadable)}" could not be read, so it and every rules file after it were skipped`);
+  if (o.totalFiles > max) why.push(`only the first ${max} of ${o.totalFiles} rules files are injected`);
+  return `[RULES FILES NOT INLINED: ${n} file${n === 1 ? '' : 's'} (${named})${why.length ? ` — ${why.join('; ')}` : ''}. `
+    + `DO NOT delete content to fit: read each with read_file(".digby/rules/<name>") — list_dir(".digby/rules") lists them all (a name shown sanitized must be found there)]`;
+}
+
 /** The per-file header buildAgentGuide has always used for a rules file. */
 export function rulesFileHeader(file: string): string {
   return `=== .digby/rules/${file} ===\n`;
@@ -533,16 +570,19 @@ const GUIDE_BLOCK_SEPARATOR_CHARS = 2;
  * the order is never dropped silently — at worst it is named with its
  * read_file pointer. A set of files that already fits is returned exactly as
  * the per-file slices (and so, under the window, byte-for-byte as before).
+ * `omitted` names the files that were not read at all (rulesFilesOmittedMarker):
+ * that marker's space is RESERVED from the total first and it is appended last.
  */
 export function sliceRulesFilesForInjection(
   files: ReadonlyArray<{ file: string; body: string }>,
-  opts: { total?: number; ceiling?: number } = {},
+  opts: { total?: number; ceiling?: number; omitted?: RulesFilesOmitted | null } = {},
 ): string[] {
   const total = opts.total ?? RULES_TOTAL_CEILING_CHARS;
   const perFile = opts.ceiling ?? RULES_FILE_CEILING_CHARS;
   const floorFor = (f: { file: string; body: string }): number =>
     rulesFileHeader(f.file).length + GUIDE_BLOCK_SEPARATOR_CHARS + rulesNotInlinedMarker(f.file, f.body.length).length;
-  let left = total;
+  const omittedMarker = opts.omitted && opts.omitted.files.length ? rulesFilesOmittedMarker(opts.omitted) : '';
+  let left = total - (omittedMarker ? omittedMarker.length + GUIDE_BLOCK_SEPARATOR_CHARS : 0);
   const out: string[] = [];
   for (let i = 0; i < files.length; i++) {
     const { file, body } = files[i];
@@ -553,6 +593,7 @@ export function sliceRulesFilesForInjection(
     out.push(`${header}${text}`);
     left -= header.length + GUIDE_BLOCK_SEPARATOR_CHARS + text.length;
   }
+  if (omittedMarker) out.push(omittedMarker);
   return out;
 }
 
