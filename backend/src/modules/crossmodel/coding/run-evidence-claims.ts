@@ -6,7 +6,7 @@
  */
 
 import type { MessagePart } from './agent';
-import { isLocalReceiptTool } from './run-receipts';
+import { isLocalReceiptTool, RUN_COMMAND_OK_BANNER_RE, receiptInputHash, type ToolReceipt } from './run-receipts';
 import { NON_EVIDENCE_TOOLS, PLATFORM_OBSERVE_TOOLS, INFRA_PROBE_SUBJECT_RE, isDeployObservationClaimText, DEPLOY_HEALTH_OBSERVATION_TOOLS, DEPLOY_HEALTH_SURFACE_RE, deployObservationTierDisabled } from './evidence-tools';
 
 // ── Layer 1: claim extraction ───────────────────────────────────────────────
@@ -459,6 +459,82 @@ export function extractPrRepoEvidenceBindings(haystacks: string[]): Map<number, 
     for (const m of text.matchAll(apiRe)) note(m[1], m[2], m[3]);
     for (const m of text.matchAll(htmlRe)) note(m[1], m[2], m[3]);
     for (const m of text.matchAll(relRe)) note(m[1], m[2], m[3]);
+  }
+  return out;
+}
+
+/**
+ * WHICH tool-call INPUT texts may feed extractPrRepoEvidenceBindings. Feeding
+ * every tool_call part's args in opened two seams:
+ *   (b) a repo path planted in a FAILING command (`gh api repos/<bogus>/pulls/999`)
+ *       bound #999 to a repo that itself 404s — the claim went down the
+ *       external lane to 'unavailable' and a phantom escaped conviction;
+ *   (a) any arg of ANY tool (a delegate brief, a commit message, a PR body) is
+ *       model-authored text that names a repo without reading it.
+ * The gate keeps only inputs of GitHub-reading calls whose execution is
+ * PROVEN ok:
+ *   class gate — run_command (gh / curl / git read commands) and the github_*
+ *     tool family. Every other tool's args no longer bind; honest lanes keep
+ *     the RESULTS lane whenever the observed output carries the repo URL.
+ *   ok gate — (1) the call's OWN paired tool_result leads with the harness
+ *     `[command OK]` banner (agent.ts pushes the call part at dispatch and its
+ *     result part at completion, so the first same-named result part after
+ *     the call is that call's result; a late result with no pending call is
+ *     ignored), or (2) an ok receipt whose inputHash matches this exact call
+ *     (receiptInputHash — the identity the receipt mint computed). A FAILED
+ *     command, an UNPAIRED call and a result with no banner each prove nothing
+ *     and bind nothing: the number then falls through to the session-repo
+ *     lane, where a phantom still convicts.
+ */
+export function githubReadingOkCallInputs(parts: MessagePart[], receipts?: ToolReceipt[]): string[] {
+  const isGithubReadingInputTool = (name: string): boolean =>
+    name === 'run_command' || name.startsWith('github_');
+  // FIFO pairing of tool_call → tool_result by name (see above).
+  const pending = new Map<string, MessagePart[]>();
+  const pairedResult = new Map<MessagePart, string>();
+  for (const p of parts ?? []) {
+    if (!p || typeof p !== 'object') continue;
+    if (p.type === 'tool_call' && typeof p.name === 'string') {
+      const q = pending.get(p.name) ?? [];
+      q.push(p);
+      pending.set(p.name, q);
+    } else if (p.type === 'tool_result' && typeof p.name === 'string' && typeof p.result === 'string') {
+      const call = pending.get(p.name)?.shift();
+      if (call) pairedResult.set(call, p.result);
+    }
+  }
+  // ok receipts keyed by tool + inputHash — only ok executions vouch.
+  const okReceiptKeys = new Set<string>();
+  for (const r of receipts ?? []) {
+    if (r.ok && r.inputHash) okReceiptKeys.add(`${r.tool} ${r.inputHash}`);
+  }
+  const inputHashOf = (args: unknown): string | null => {
+    try {
+      let a = args;
+      if (typeof a === 'string') {
+        try { a = JSON.parse(a); } catch { /* hash the raw string as-is */ }
+      }
+      return receiptInputHash(a);
+    } catch { return null; }
+  };
+  const out: string[] = [];
+  for (const p of parts ?? []) {
+    if (!p || p.type !== 'tool_call' || p.args == null) continue;
+    const name = typeof p.name === 'string' ? p.name : '';
+    if (!isGithubReadingInputTool(name)) continue;
+    let argsText = '';
+    try { argsText = typeof p.args === 'string' ? p.args : JSON.stringify(p.args); } catch { argsText = ''; }
+    if (!argsText) continue;
+    let ok = false;
+    if (name === 'run_command') {
+      const res = pairedResult.get(p);
+      ok = typeof res === 'string' && RUN_COMMAND_OK_BANNER_RE.test(res);
+    }
+    if (!ok) {
+      const hash = inputHashOf(p.args);
+      if (hash && okReceiptKeys.has(`${name} ${hash}`)) ok = true;
+    }
+    if (ok) out.push(argsText);
   }
   return out;
 }

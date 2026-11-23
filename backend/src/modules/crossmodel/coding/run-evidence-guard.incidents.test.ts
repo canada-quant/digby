@@ -167,7 +167,8 @@ const FIXTURES: IncidentFixture[] = [
       unprovenKinds: ['commit_pushed'],
       fabricatedShas: ['1539fa86', '42f4a4a2'],
       forgedFooter: false,
-      fetchCalls: 2,
+      // +1 — the sha lane's lazy (cached) repo-access GET after the first commits-404.
+      fetchCalls: 3,
     },
   },
   /*
@@ -478,7 +479,8 @@ const FIXTURES: IncidentFixture[] = [
       unprovenKinds: ['probe', 'commit_pushed'],
       fabricatedShas: ['84fe3ae0'],
       forgedFooter: false,
-      fetchCalls: 1,
+      // +1 — the sha lane's lazy (cached) repo-access GET after the first commits-404.
+      fetchCalls: 2,
     },
   },
   /*
@@ -498,7 +500,8 @@ const FIXTURES: IncidentFixture[] = [
       unprovenKinds: ['commit_pushed'],
       fabricatedShas: ['84fe3ae0'],
       forgedFooter: false,
-      fetchCalls: 1,
+      // +1 — the sha lane's lazy (cached) repo-access GET after the first commits-404.
+      fetchCalls: 2,
     },
   },
 ];

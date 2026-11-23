@@ -507,6 +507,15 @@ const RUN_COMMAND_ABORT_RE = /^Tool "run_command" exceeded \d+s and (?:was abort
 // v1#27 — nothing executed at all).
 const RUN_COMMAND_NOT_OK_RE = /^(?:\[command failed\b|\[command REFUSED\b|Tool run_command failed:|\[SELF-STARTED MONITOR\])/i;
 
+// The POSITIVE success banner: tools.ts leads every completed run_command
+// result with '[command OK]\n' (the same seam that emits the FAILED banner).
+// RUN_COMMAND_NOT_OK_RE above proves failure; this proves success. A result
+// matching NEITHER (synthetic strings, old transcripts) proves nothing about
+// the outcome — an outcome-gated caller must require the positive banner,
+// never the mere absence of failure. Read by run-evidence-claims'
+// tool-call input gate (githubReadingOkCallInputs).
+export const RUN_COMMAND_OK_BANNER_RE = /^\[command OK\]/;
+
 // CT-5 (todo 76fd0cce): the exit code, in either shape tools.ts emits — the
 // FAILED banner (`[command FAILED — exit 3]`) or the appended tail (`[exit: 0]`).
 // Captured so a typed probe/benchmark claim can carry the verdict into its ids

@@ -73,6 +73,12 @@ const runCommandPart = (command: string): MessagePart =>
 /** A jq-filtered readback — names the number but NOT the repo. */
 const SHORTHAND_OUTPUT = 'PR #146 merged=True mergeSha=7dc39fd174a4 mergedBy=someone';
 
+/** A completed command's result with the harness banner tools.ts leads every
+ * successful run_command with — the input-binding gate binds a call's args
+ * only when its own result proves the command ran OK. */
+const okCommandResult = (output: string): MessagePart =>
+  ({ type: 'tool_result', name: 'run_command', result: `[command OK]\n${output}` }) as MessagePart;
+
 const mergedBody = (sha: string, at: string) => ({ merged: true, merge_commit_sha: sha, merged_at: at });
 
 describe('extractPrRepoEvidenceBindings — relative path + command texts', () => {
@@ -123,9 +129,12 @@ describe('GUARD 2 — repo binding from commands + access semantics', () => {
         'Merges verified at source from this run\'s readbacks: PR #146 merged=True mergeSha=7dc39fd174a4; PR #147 merged=True mergeSha=6256bc10e800.',
       ].join('\n'),
       parts: [
+        // Each call is followed by ITS OWN successful result (agent.ts
+        // interleaves call/result per dispatched call).
         runCommandPart(`curl -s -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/${FOREIGN}/pulls/146 | jq '{merged, merge_commit_sha}'`),
+        okCommandResult(SHORTHAND_OUTPUT),
         runCommandPart(`gh api repos/${FOREIGN}/pulls/147 --jq '{merged, merge_commit_sha}'`),
-        { type: 'tool_result', name: 'run_command', result: SHORTHAND_OUTPUT },
+        okCommandResult('PR #147 merged=True mergeSha=6256bc10e800'),
       ],
       triggerKind: 'user',
       now: NOW,
@@ -216,7 +225,10 @@ describe('GUARD 2 — repo binding from commands + access semantics', () => {
       ]);
       const out = await applyCompletionClaimGuard({
         finalText: 'Merged PR #146 on the monitored repo; also merged PR #777 into main.',
-        parts: [runCommandPart(`gh api repos/${FOREIGN}/pulls/146 --jq '{merged}'`)],
+        parts: [
+          runCommandPart(`gh api repos/${FOREIGN}/pulls/146 --jq '{merged}'`),
+          okCommandResult('{"merged":true}'),
+        ],
         triggerKind: 'user',
         now: NOW,
         receipts: [],

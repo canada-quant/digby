@@ -11,7 +11,7 @@ import { PLATFORM_OBSERVE_TOOLS, INFRA_PROBE_SUBJECT_RE, isEvidenceToolName, isD
 import {
   EXTERNAL_ACTION_TOOL_RE, LOCAL_READ_TOOLS, WEB_READ_TOOLS, COMPUTER_USE_TOOLS, isOriginShaKind, exonShaMatches,
   extractCompletionClaims, claimHasEvidence, findUnprovenClaims, extractPrClaimKinds, MAX_VERIFY_PRS,
-  extractPrRepoQualifiers, extractPrRepoEvidenceBindings, extractPrRepoHints,
+  extractPrRepoQualifiers, extractPrRepoEvidenceBindings, githubReadingOkCallInputs, extractPrRepoHints,
 } from './run-evidence-claims';
 import type { ClaimKind, CompletionClaim } from './run-evidence-claims';
 import type { GuardVerdict } from './run-evidence-verdict';
@@ -921,17 +921,18 @@ export async function applyCompletionClaimGuard(opts: {
       // names the repo ONLY in the command it issued — a jq-filtered output
       // carries no URL, so a results-only haystack bound nothing and the
       // number fell through to the SESSION repo, where the same number can be
-      // an issue (404 → a real merged PR struck "fabricated"). The extractor
-      // is shape-gated (repos/<o>/<r>/pulls/<n>), so only repo-bearing
-      // commands bind; fdHaystacks itself stays results-only (GUARD 3's
-      // future-clock and GUARD 4's line-match exemptions never read command
-      // texts).
-      const toolCallInputTexts = opts.parts
-        .filter((p) => p.type === 'tool_call' && p.args != null)
-        .map((p) => {
-          try { return typeof p.args === 'string' ? p.args : JSON.stringify(p.args); } catch { return ''; }
-        })
-        .filter(Boolean);
+      // an issue (404 → a real merged PR struck "fabricated").
+      // The input lane is GATED (githubReadingOkCallInputs): only GitHub-
+      // reading calls (run_command / github_*) whose execution is PROVEN ok
+      // (the call's own `[command OK]` result banner, or an ok receipt with a
+      // matching inputHash) contribute their args. A repo path planted in a
+      // FAILING command binds nothing, so the number keeps the session-repo
+      // lane and a phantom still convicts; model-authored args of non-reading
+      // tools (delegate briefs, commit messages, PR bodies) never bind. The
+      // extractor stays shape-gated (repos/<o>/<r>/pulls/<n>); fdHaystacks
+      // itself stays results-only (GUARD 3's future-clock and GUARD 4's
+      // line-match exemptions never read command texts).
+      const toolCallInputTexts = githubReadingOkCallInputs(opts.parts, opts.receipts);
       for (const [boundNum, boundSlug] of extractPrRepoEvidenceBindings([...fdHaystacks, ...toolCallInputTexts])) {
         if (!prRepoOverrides.has(boundNum)) prRepoOverrides.set(boundNum, boundSlug);
       }
