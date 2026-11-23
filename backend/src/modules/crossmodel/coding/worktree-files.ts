@@ -26,6 +26,11 @@
  *     bytes, backslash tricks, and .git/node_modules segments; then fs.realpath
  *     on BOTH the root and the target with an inside-root equality/prefix
  *     check, so a symlink anywhere in the chain can't escape the worktree.
+ *   - Secrets (secret-path-guard.ts): the .env family (templates excepted),
+ *     .digby/secrets/** and credential filenames / key extensions are refused
+ *     403 on every read and raw serve — request path AND realpath-resolved
+ *     path, disk and snapshot alike. The tree still LISTS them, marked
+ *     isSecret, so the view stays honest about what exists.
  *
  * Directory listing is readdir-based (git ls-tree alone can never surface
  * UNTRACKED or IGNORED files, which this endpoint must show with badges) and
@@ -51,6 +56,13 @@ import {
   WorktreeSnapshot,
 } from './worktree-snapshot.service';
 import { requestRemoteWorktreeFile, requestRemoteWorktreeRaw } from './worktree-remote-read';
+import {
+  SECRET_PATH_STATUS,
+  ignoredRefusalMessage,
+  isDeniedSecretPath,
+  isDigbyIgnored,
+  secretRefusalBody,
+} from './secret-path-guard';
 // The binary sniff lives in a pure leaf (ENG-14: apply_patch reuses it from
 // tools.ts, which must stay off this module's prisma/env import chain).
 // Re-exported so callers (worktree-remote-read, tests) are unchanged.
@@ -95,6 +107,10 @@ export interface WorktreeTreeEntry {
    *  file that is gone from disk (status 'D'). */
   mtime?: number;
   status?: 'M' | 'A' | 'D' | '?';
+  /** True for secrets paths (.env family, .digby/secrets, credential
+   *  filenames) — the entry still LISTS (the tree stays honest about what
+   *  exists) but every read/raw serve refuses it with 403. */
+  isSecret?: true;
 }
 
 /** git subprocess env, mirroring workspace.service's gitEnv hardening (no
@@ -478,12 +494,16 @@ export async function listWorktreeTreeCore(ctx: ResolvedWorktree, relParam: stri
         return { status: 400, body: { error: e?.message ?? 'Invalid path' } };
       }
       const level = snapshotLevel(ctx.snapshot!, rel, showIgnored);
+      // Secrets entries are MARKED, not hidden — the tree stays honest about
+      // what exists; every read/raw serve refuses them.
+      for (const e of level.entries) if (isDeniedSecretPath(e.path)) (e as WorktreeTreeEntry).isSecret = true;
       return { status: 200, body: { path: rel, entries: level.entries, ...(level.truncated ? { truncated: true } : {}), snapshot: snapshotMeta(ctx.snapshot!) } };
     }
     const { abs, rel } = await resolveSafeWorktreePath(ctx.root!, relParam);
     const st = await fs.stat(abs);
     if (!st.isDirectory()) return { status: 400, body: { error: 'Not a directory' } };
     const { entries, truncated } = await listDirLevel(ctx.root!, abs, rel, showIgnored);
+    for (const e of entries) if (isDeniedSecretPath(e.path)) e.isSecret = true;
     return { status: 200, body: { path: rel, entries, ...(truncated ? { truncated: true } : {}) } };
   } catch (err: any) {
     if (err instanceof WorktreeFilesError) return { status: err.statusCode, body: { error: err.message } };
@@ -497,6 +517,10 @@ export async function listWorktreeTreeCore(ctx: ResolvedWorktree, relParam: stri
 export async function readWorktreeFileCore(ctx: ResolvedWorktree, relParam: string): Promise<{ status: number; body: any }> {
   try {
     if (!relParam) return { status: 400, body: { error: 'path is required' } };
+    // Secrets deny on the REQUEST path, BEFORE any resolution/stat — a denied
+    // name is refused whether or not the file exists, so the refusal is never
+    // an existence oracle.
+    if (isDeniedSecretPath(relParam)) return { status: SECRET_PATH_STATUS, body: secretRefusalBody(String(relParam)) };
     // Ticket 1c767622: snapshot fallback — serve base64 content from the
     // shared snapshot when this box lacks the volume. Missing content in the
     // snapshot (over-budget / binary / too large) is an honest 404 with a
@@ -510,6 +534,11 @@ export async function readWorktreeFileCore(ctx: ResolvedWorktree, relParam: stri
         // 3 — this path used to fall through to a 500).
         return { status: 400, body: { error: e?.message ?? 'Invalid path' } };
       }
+      // The normalized snapshot path re-checked: the serve must not depend on
+      // normalizeSnapshotPath and isDeniedSecretPath normalizing the same way,
+      // and a snapshot that still carries a secret's bytes (published before
+      // the publisher skipped them) must not serve them.
+      if (isDeniedSecretPath(rel)) return { status: SECRET_PATH_STATUS, body: secretRefusalBody(rel) };
       const snap = ctx.snapshot!;
       const entry = snap.entries.find(e => e.path === rel && e.type === 'file');
       const b64 = entry ? snap.files?.[rel] : undefined;
@@ -532,6 +561,13 @@ export async function readWorktreeFileCore(ctx: ResolvedWorktree, relParam: stri
       return { status: 404, body: { error: 'This file isn\'t in the shared snapshot (over the content budget or binary) and the box that hosts the worktree didn\'t answer — try again in a moment.' } };
     }
     const { abs, rel } = await resolveSafeWorktreePath(ctx.root!, relParam);
+    // Resolved-form check: resolveSafeWorktreePath returns the REALPATH-
+    // resolved repo-relative path, so an in-worktree symlink `link -> .env`
+    // lands here as rel='.env' and is denied by WHAT IS SERVED, not by the
+    // name the caller typed. The .digbyignore SOFT layer is deliberately NOT
+    // applied here — this core also serves the owner's own Files tab; the soft
+    // layer lives in readWorktreeFileCrossSessionCore below.
+    if (isDeniedSecretPath(rel)) return { status: SECRET_PATH_STATUS, body: secretRefusalBody(rel) };
     const st = await fs.stat(abs);
     if (st.isDirectory()) return { status: 400, body: { error: 'Path is a directory — use the tree endpoint.' } };
     if (!st.isFile()) return { status: 400, body: { error: 'Not a regular file' } };
@@ -552,6 +588,30 @@ export async function readWorktreeFileCore(ctx: ResolvedWorktree, relParam: stri
     if (err instanceof WorktreeFilesError) return { status: err.statusCode, body: { error: err.message } };
     throw err;
   }
+}
+
+/**
+ * The CROSS-SESSION TOOL read surface — `read_session_file`
+ * (platform/coord-tools.ts), where the reader is a project member or another
+ * session, not the owner. readWorktreeFileCore plus the target worktree's
+ * .digbyignore SOFT layer (secret-path-guard.ts).
+ *
+ * Post-200 enforcement: the core has already applied the HARD set (request +
+ * realpath-resolved forms) and confirmed the file readable; this adds the soft
+ * layer ONLY when the worktree is on THIS box (check-ignore needs the repo on
+ * disk; a snapshot/live-served target keeps the hard set — fail-open). Checked
+ * against the RESOLVED path the core returns (r.body.path), so a symlink alias
+ * is judged by what was actually read. It can only ADD denials on top of the
+ * hard set, and the bytes stay server-side: the refusal replaces the payload.
+ */
+export async function readWorktreeFileCrossSessionCore(ctx: ResolvedWorktree, relParam: string): Promise<{ status: number; body: any }> {
+  const r = await readWorktreeFileCore(ctx, relParam);
+  if (r.status !== 200) return r;
+  const servedPath = String(r.body?.path || '');
+  if (ctx.disk && ctx.root && servedPath && (await isDigbyIgnored(ctx.root, servedPath))) {
+    return { status: SECRET_PATH_STATUS, body: { error: ignoredRefusalMessage(servedPath) } };
+  }
+  return r;
 }
 
 /**
@@ -635,6 +695,10 @@ export async function getWorktreeRaw(req: Request, res: Response) {
 export async function readWorktreeRawCore(ctx: ResolvedWorktree, relParam: string): Promise<{ status: number; body: any } | { status: 200; buf: Buffer; rel: string }> {
   try {
     if (!relParam) return { status: 400, body: { error: 'path is required' } };
+    // The raw DOWNLOAD path is a serve path too — a secrets file must not be
+    // downloadable as bytes (the inline viewer's deny alone would leave the
+    // download button as the bypass). Request path first: no existence oracle.
+    if (isDeniedSecretPath(relParam)) return { status: SECRET_PATH_STATUS, body: secretRefusalBody(String(relParam)) };
     if (!ctx.disk) {
       // Shared snapshot first (binary files are normally excluded at publish
       // by budget/sniff, but when the bytes ARE there they are exact).
@@ -644,6 +708,7 @@ export async function readWorktreeRawCore(ctx: ResolvedWorktree, relParam: strin
       } catch (e: any) {
         return { status: 400, body: { error: e?.message ?? 'Invalid path' } };
       }
+      if (isDeniedSecretPath(rel)) return { status: SECRET_PATH_STATUS, body: secretRefusalBody(rel) };
       const snap = ctx.snapshot!;
       const entry = snap.entries.find(e => e.path === rel && e.type === 'file');
       const b64 = entry ? snap.files?.[rel] : undefined;
@@ -667,6 +732,8 @@ export async function readWorktreeRawCore(ctx: ResolvedWorktree, relParam: strin
       return { status: 404, body: { error: 'This file isn\'t in the shared snapshot and the box that hosts the worktree didn\'t answer — try again in a moment.' } };
     }
     const { abs, rel } = await resolveSafeWorktreePath(ctx.root!, relParam);
+    // Resolved-form check (see readWorktreeFileCore).
+    if (isDeniedSecretPath(rel)) return { status: SECRET_PATH_STATUS, body: secretRefusalBody(rel) };
     const st = await fs.stat(abs);
     if (st.isDirectory()) return { status: 400, body: { error: 'Path is a directory — use the tree endpoint.' } };
     if (!st.isFile()) return { status: 400, body: { error: 'Not a regular file' } };

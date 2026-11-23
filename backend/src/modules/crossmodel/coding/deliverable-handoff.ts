@@ -126,6 +126,7 @@ import type { TaskArtifact, TaskEventPayload } from '../chat-agent/task-events';
 import { taskIdForSession } from '../chat-agent/task-ids';
 import type { LoadedUpload } from '../chat-files.service';
 import { sniffMime } from './chat-images';
+import { isSecretBasename } from './secret-path-guard';
 
 // ── Switches + caps ──────────────────────────────────────────────────────────
 
@@ -271,6 +272,10 @@ export function isDeliverablePath(rel: string): boolean {
   if (!ext || !DELIVERABLE_MIME_BY_EXT[ext]) return false;
   const lower = base.toLowerCase();
   if (DELIVERABLE_EXCLUDED_NAMES.has(lower) || SCAFFOLD_NAME_RE.test(base)) return false;
+  // A credential-named file (credentials.json, secrets.json, key material) is
+  // never a deliverable — the hand-off copies bytes into the parent chat, so
+  // the cross-session secret-name deny (secret-path-guard.ts) applies here too.
+  if (isSecretBasename(base)) return false;
   return true;
 }
 

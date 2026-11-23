@@ -27,9 +27,11 @@
  * SECURITY: ownership is enforced by the web handler BEFORE it asks
  * (resolveOwnedWorktree — the caller must own the session); the responder
  * re-applies the disk path's guards (resolveSafeWorktreePath realpath
- * containment, .git/node_modules bans, 256 KB cap, binary sniff) so a request
- * can never read outside that session's worktree. Requests carry only the
- * session id and a worktree-relative path — never an absolute path.
+ * containment, .git/node_modules bans, 256 KB cap, binary sniff, and the
+ * secret-path deny on both the request and the resolved path) so a request
+ * can never read outside that session's worktree, nor a secrets file in it.
+ * Requests carry only the session id and a worktree-relative path — never an
+ * absolute path.
  *
  * op 'devc' (2026-10-13 — Account → Coding → Dev container): the same channel
  * carries the dev-container operations the web boxes cannot run (no Docker on
@@ -44,6 +46,7 @@ import * as fs from 'fs/promises';
 import { randomUUID } from 'crypto';
 import logger from '../../../utils/logger';
 import { worktreePath } from './workspace.service';
+import { isDeniedSecretPath, SECRET_PATH_STATUS, secretRefusalMessage } from './secret-path-guard';
 
 /** The app's Redis client, loaded lazily: config/redis validates the whole
  *  env at import time, and this module is reached from request handlers that
@@ -64,7 +67,7 @@ export type RemoteReadReply =
   | { id: string; ok: true; path: string; content: string; diff?: { status: string; diffStat: string; error?: string; head?: string | null; upstream?: string | null; ahead?: number | null; behind?: number | null } }
   /** op 'raw' (ticket 19fbd876): the file's real BYTES as base64 — the download path skips every text guard. */
   | { id: string; ok: true; path: string; content: ''; b64: string }
-  | { id: string; ok: false; status: 400 | 404 | 413 | 415 | 500; error: string }
+  | { id: string; ok: false; status: 400 | 403 | 404 | 413 | 415 | 500; error: string }
   /** op 'devc' (2026-10-13): the dev-container handler's JSON result. */
   | { id: string; ok: true; path: ''; content: ''; devc: unknown };
 
@@ -296,7 +299,17 @@ export async function readForReply(root: string, req: RemoteReadRequest): Promis
     // Redis's pub/sub buffer limit); binary sniff and the 256 KB inline cap
     // deliberately do NOT apply (the download exists for binaries).
     try {
+      // Secrets deny on BOTH the request path (before any stat — never an
+      // existence oracle) and the resolved path, mirroring readWorktreeRawCore.
+      // The web box already denies; the responder must never be the bypass
+      // (a stale web box, or a request published by anything else, stops here).
+      if (isDeniedSecretPath(req.rel)) {
+        return { id, ok: false, status: SECRET_PATH_STATUS, error: secretRefusalMessage(req.rel) };
+      }
       const { abs, rel } = await wf.resolveSafeWorktreePath(root, req.rel);
+      if (isDeniedSecretPath(rel)) {
+        return { id, ok: false, status: SECRET_PATH_STATUS, error: secretRefusalMessage(rel) };
+      }
       const st = await fs.stat(abs);
       if (st.isDirectory()) return { id, ok: false, status: 400, error: 'Path is a directory — use the tree endpoint.' };
       if (!st.isFile()) return { id, ok: false, status: 400, error: 'Not a regular file' };
@@ -319,7 +332,15 @@ export async function readForReply(root: string, req: RemoteReadRequest): Promis
     }
   }
   try {
+    // Secrets deny on BOTH the request path and the resolved path, mirroring
+    // readWorktreeFileCore (see the raw branch above).
+    if (isDeniedSecretPath(req.rel)) {
+      return { id, ok: false, status: SECRET_PATH_STATUS, error: secretRefusalMessage(req.rel) };
+    }
     const { abs, rel } = await wf.resolveSafeWorktreePath(root, req.rel);
+    if (isDeniedSecretPath(rel)) {
+      return { id, ok: false, status: SECRET_PATH_STATUS, error: secretRefusalMessage(rel) };
+    }
     const st = await fs.stat(abs);
     if (st.isDirectory()) return { id, ok: false, status: 400, error: 'Path is a directory — use the tree endpoint.' };
     if (!st.isFile()) return { id, ok: false, status: 400, error: 'Not a regular file' };

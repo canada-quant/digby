@@ -185,6 +185,21 @@ describe('deliverable shapes (pure)', () => {
       expect(isDeliverablePath(p)).toBe(false);
     }
   });
+  it('refuses credential-named files even in a deliverable shape — the hand-off never copies a secret into the parent chat', () => {
+    for (const p of ['credentials.json', 'gcp/credentials.json', 'secrets.json', 'config/Secrets.JSON', 'export/CREDENTIALS.json']) {
+      expect(isDeliverablePath(p)).toBe(false);
+    }
+    // ordinary json deliverables still ship
+    expect(isDeliverablePath('export/result.json')).toBe(true);
+    expect(isDeliverablePath('secrets-report.json')).toBe(true);
+    const sel = selectDeliverables([
+      { rel: 'credentials.json', bytes: 10, mtimeMs: T0 + 1 },
+      { rel: 'export/secrets.json', bytes: 10, mtimeMs: T0 + 1 },
+      { rel: 'export/result.json', bytes: 10, mtimeMs: T0 + 1 },
+    ], { runStartedMs: T0, maxFiles: 12, maxBytes: 100 });
+    expect(sel.files.map((f) => f.rel)).toEqual(['export/result.json']);
+    expect(sel.candidates).toBe(1);
+  });
   it('selectDeliverables: mtime ≥ run start (minus slack), shape rules, per-file cap, newest kept under the file cap, path order', () => {
     const sel = selectDeliverables(DGX_LISTING, { runStartedMs: T0, maxFiles: 12, maxBytes: 25 * 1024 * 1024 });
     expect(sel.files.map((f) => f.rel)).toEqual(['deck/accelerator-dgx-b300-deck.pdf', 'deck/accelerator-dgx-b300-deck.pptx', 'deck/slides.html']);

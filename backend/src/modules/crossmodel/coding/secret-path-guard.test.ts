@@ -1,0 +1,118 @@
+/**
+ * Pure tests for the cross-session secret-path guard (secret-path-guard.ts):
+ * which repo-relative paths are never served from another session's worktree.
+ * The serve paths themselves are exercised in worktree-secret-reads.test.ts
+ * and platform/coord-tools.secret-paths.test.ts.
+ */
+
+import {
+  isDeniedSecretPath,
+  isSecretBasename,
+  secretRefusalMessage,
+  secretRefusalBody,
+  ignoredRefusalMessage,
+  SECRET_PATH_STATUS,
+} from './secret-path-guard';
+
+describe('isDeniedSecretPath / isSecretBasename', () => {
+  test('.env and the variant family are denied', () => {
+    expect(isDeniedSecretPath('.env')).toBe(true);
+    expect(isDeniedSecretPath('.env.local')).toBe(true);
+    expect(isDeniedSecretPath('.env.production')).toBe(true);
+    expect(isDeniedSecretPath('backend/.env')).toBe(true);
+    expect(isDeniedSecretPath('./.env')).toBe(true);
+    expect(isDeniedSecretPath('a/b/.env.local')).toBe(true);
+    expect(isDeniedSecretPath('.env.')).toBe(true); // degenerate, never a template
+  });
+
+  test('templates are the carve-out — readable', () => {
+    expect(isDeniedSecretPath('.env.example')).toBe(false);
+    expect(isDeniedSecretPath('.env.sample')).toBe(false);
+    expect(isDeniedSecretPath('.env.template')).toBe(false);
+    expect(isDeniedSecretPath('.env.default')).toBe(false);
+    expect(isDeniedSecretPath('.env.defaults')).toBe(false);
+    expect(isDeniedSecretPath('backend/.env.example')).toBe(false);
+  });
+
+  test('.digby/secrets is denied at any depth', () => {
+    expect(isDeniedSecretPath('.digby/secrets/x.env')).toBe(true);
+    expect(isDeniedSecretPath('.digby/secrets/anything.txt')).toBe(true);
+    expect(isDeniedSecretPath('sub/.digby/secrets/x.txt')).toBe(true);
+    expect(isDeniedSecretPath('deep/nest/.digby/secrets/k')).toBe(true);
+  });
+
+  test('credential filenames and key extensions are denied', () => {
+    expect(isDeniedSecretPath('id_rsa')).toBe(true);
+    expect(isDeniedSecretPath('ssh/id_ed25519')).toBe(true);
+    expect(isDeniedSecretPath('deploy/cert.pem')).toBe(true);
+    expect(isDeniedSecretPath('tls/server.key')).toBe(true);
+    expect(isDeniedSecretPath('certs/bundle.p12')).toBe(true);
+    expect(isDeniedSecretPath('certs/bundle.pfx')).toBe(true);
+    expect(isDeniedSecretPath('gcp/credentials.json')).toBe(true);
+    expect(isDeniedSecretPath('k8s/secrets.yaml')).toBe(true);
+    expect(isDeniedSecretPath('k8s/secrets.yml')).toBe(true);
+    expect(isDeniedSecretPath('secrets.json')).toBe(true);
+    expect(isDeniedSecretPath('.npmrc')).toBe(true);
+    expect(isDeniedSecretPath('home/.netrc')).toBe(true);
+    expect(isDeniedSecretPath('.pypirc')).toBe(true);
+    expect(isDeniedSecretPath('web/.htpasswd')).toBe(true);
+  });
+
+  test('CASE variants are denied (case-folding filesystems alias them)', () => {
+    expect(isDeniedSecretPath('.ENV')).toBe(true);
+    expect(isDeniedSecretPath('.Env.Local')).toBe(true);
+    expect(isDeniedSecretPath('.Digby/Secrets/x')).toBe(true);
+    expect(isDeniedSecretPath('backend/.ENV')).toBe(true);
+    expect(isDeniedSecretPath('Credentials.JSON')).toBe(true);
+    expect(isDeniedSecretPath('tls/SERVER.KEY')).toBe(true);
+  });
+
+  test('trailing-whitespace names (.env␠ / .env⇥) are denied', () => {
+    expect(isSecretBasename('.env ')).toBe(true);
+    expect(isSecretBasename('.env\t')).toBe(true);
+    expect(isSecretBasename('.ENV ')).toBe(true);
+    expect(isDeniedSecretPath('.env ')).toBe(true);
+    expect(isDeniedSecretPath('backend/.env\t')).toBe(true);
+    // the template carve-out survives a trailing space too
+    expect(isSecretBasename('.env.example ')).toBe(false);
+  });
+
+  test('ordinary paths are NOT denied (the readability floor)', () => {
+    expect(isDeniedSecretPath('README.md')).toBe(false);
+    expect(isDeniedSecretPath('src/index.ts')).toBe(false);
+    expect(isDeniedSecretPath('.gitignore')).toBe(false);
+    expect(isDeniedSecretPath('package.json')).toBe(false);
+    expect(isDeniedSecretPath('src/env.ts')).toBe(false);
+    expect(isDeniedSecretPath('docs/secrets.md')).toBe(false);
+    expect(isDeniedSecretPath('keys/README')).toBe(false);
+    expect(isDeniedSecretPath('src/keyboard.tsx')).toBe(false);
+    expect(isDeniedSecretPath('')).toBe(false);
+    expect(isDeniedSecretPath('.')).toBe(false);
+    // .digby itself (rules/notes) is NOT the secrets dir.
+    expect(isDeniedSecretPath('.digby/rules/00-current-state.md')).toBe(false);
+    expect(isDeniedSecretPath('.digby/secrets-notes.md')).toBe(false);
+    expect(isDeniedSecretPath('.digbyignore')).toBe(false);
+  });
+
+  test('isSecretBasename tolerates junk input', () => {
+    expect(isSecretBasename('')).toBe(false);
+    expect(isSecretBasename(undefined as unknown as string)).toBe(false);
+    expect(isSecretBasename('noext')).toBe(false);
+  });
+});
+
+describe('refusal shapes', () => {
+  test('403, and the message names the path and why — never its content', () => {
+    expect(SECRET_PATH_STATUS).toBe(403);
+    const m = secretRefusalMessage('backend/.env');
+    expect(m).toMatch(/^Secrets file refused: backend\/\.env is a secrets path/);
+    expect(m).toMatch(/\.env\.example/);
+    expect(secretRefusalBody('backend/.env')).toEqual({ error: m });
+  });
+
+  test('the soft-layer refusal names the ignore rules honestly', () => {
+    const m = ignoredRefusalMessage('deploy-key.asc');
+    expect(m).toMatch(/^Protected path refused: deploy-key\.asc is excluded by the target worktree's ignore rules/);
+    expect(m).toMatch(/\.digbyignore/);
+  });
+});
