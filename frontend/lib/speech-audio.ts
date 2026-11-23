@@ -343,8 +343,15 @@ export function chunkForDeviceVoice(text: string, maxLen = 220): string[] {
  * the language it does not speak at all (never the engine's default voice,
  * which may itself be a network voice). Returns false when synthesis did not
  * start, so the caller keeps its error toast instead of going silent.
+ *
+ * ASYNC because the voice list may still be loading: Chrome returns [] from
+ * getVoices() until `voiceschanged` fires, so the first automatic fallback in
+ * a page session would otherwise find no on-device voice and never speak
+ * (deviceVoiceList waits ≤ DEVICE_VOICES_WAIT_MS). A chain cancelled or
+ * superseded during that wait speaks nothing and never calls onDone (the
+ * generation fence below) and resolves false.
  */
-export function speakWithBrowserTts(text: string, onDone: () => void, lang?: string): boolean {
+export async function speakWithBrowserTts(text: string, onDone: () => void, lang?: string): Promise<boolean> {
   if (!browserTtsAvailable()) return false;
   try {
     const synth = window.speechSynthesis;
@@ -353,11 +360,13 @@ export function speakWithBrowserTts(text: string, onDone: () => void, lang?: str
     synth.cancel(); // one voice at a time
     const chunks = chunkForDeviceVoice(text.slice(0, 4000));
     if (chunks.length === 0) { onDone(); return true; }
-    const voice = pickDeviceVoice(synth.getVoices(), lang);
+    const alive = () => generation === deviceVoiceGeneration;
+    const voice = pickDeviceVoice(await deviceVoiceList(synth), lang);
+    // Stopped or superseded while the voice list loaded: speak nothing.
+    if (!alive()) return false;
     // No on-device voice: do not speak (the caller surfaces its failure
     // toast) — the engine's default could send the text off the device.
     if (!voice) return false;
-    const alive = () => generation === deviceVoiceGeneration;
     let done = false;
     const finish = () => {
       if (done || !alive()) return; // once-guard; a cancelled chain never completes
@@ -380,6 +389,36 @@ export function speakWithBrowserTts(text: string, onDone: () => void, lang?: str
   } catch {
     return false;
   }
+}
+
+/** How long the automatic device voice waits for an empty voice list to load. */
+export const DEVICE_VOICES_WAIT_MS = 1_000;
+
+/**
+ * The engine's voice list, waiting briefly when it is still EMPTY: Chrome
+ * (and others) populate getVoices() asynchronously and announce it with
+ * `voiceschanged`. Waits for that event or `waitMs`, whichever comes first,
+ * then reads the list again; the listener and the timer are always removed.
+ * An engine without addEventListener (or a non-empty list) answers at once.
+ */
+export function deviceVoiceList(synth: SpeechSynthesis, waitMs = DEVICE_VOICES_WAIT_MS): Promise<SpeechSynthesisVoice[]> {
+  const read = (): SpeechSynthesisVoice[] => {
+    try { return synth.getVoices() ?? []; } catch { return []; }
+  };
+  const now = read();
+  if (now.length > 0 || typeof synth.addEventListener !== 'function') return Promise.resolve(now);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { synth.removeEventListener('voiceschanged', finish); } catch { /* engine gone */ }
+      resolve(read());
+    };
+    const timer = setTimeout(finish, waitMs);
+    synth.addEventListener('voiceschanged', finish);
+  });
 }
 
 /** The ON-DEVICE voice for a locale (English when `lang` is absent): an exact

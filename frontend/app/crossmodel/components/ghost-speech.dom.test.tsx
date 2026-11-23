@@ -263,6 +263,34 @@ describe('Read aloud in a ghost chat', () => {
       );
     });
 
+    it('a signed-out read on an engine whose voice list loads LATE (Chrome) still falls back — it waits for voiceschanged', async () => {
+      // getVoices() is [] until the engine fires voiceschanged — the first
+      // automatic fallback of a page session used to find no voice and stay silent.
+      const synth = (window as any).speechSynthesis;
+      let voices: unknown[] = [];
+      const listeners = new Set<() => void>();
+      synth.getVoices = () => voices;
+      synth.addEventListener = (ev: string, fn: () => void) => { if (ev === 'voiceschanged') listeners.add(fn); };
+      synth.removeEventListener = (ev: string, fn: () => void) => { if (ev === 'voiceschanged') listeners.delete(fn); };
+      api.ttsStream.mockResolvedValue({ error: 'No token provided' });
+      await mount(row());
+      await click(readAloudBtn());
+      expect(speak.mock.calls.filter(([u]) => String(u?.text ?? '').trim() !== '')).toHaveLength(0); // still waiting
+      expect(listeners.size).toBe(1);
+      await act(async () => {
+        voices = [{ lang: 'en-US', localService: true }];
+        for (const fn of [...listeners]) fn();
+      });
+      await settle();
+      expect(speak.mock.calls.filter(([u]) => String(u?.text ?? '').trim() !== '').length).toBeGreaterThan(0);
+      expect(listeners.size).toBe(0);
+      expect(toasts.info).toHaveBeenCalledWith(
+        expect.stringMatching(/^Sign in to use Digby voices for read aloud[\s\S]*Using your device’s built-in voice instead\.$/),
+        expect.objectContaining({ action: expect.objectContaining({ label: 'Retry' }) }),
+      );
+      expect(toasts.error).not.toHaveBeenCalled();
+    });
+
     it('PRIVACY: with only network voices, a signed-out read never hands the answer to the speech engine — it says why', async () => {
       // Cloud voices (localService false) synthesize on the browser vendor's servers.
       (window as any).speechSynthesis.getVoices = () => [{ lang: 'en-US', localService: false }];

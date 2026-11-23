@@ -21,6 +21,8 @@ import {
   cancelBrowserTts,
   chunkForDeviceVoice,
   pickDeviceVoice,
+  deviceVoiceList,
+  DEVICE_VOICES_WAIT_MS,
 } from './speech-audio';
 import { createTranslator } from './i18n/translate';
 import { enCA } from './i18n/catalogs/en-CA';
@@ -52,10 +54,10 @@ describe('node / unsupported environment degrades honestly', () => {
     expect(() => clip.pause()).not.toThrow();
   });
 
-  it('no engine and no MediaRecorder: dictation and the device voice report unavailable', () => {
+  it('no engine and no MediaRecorder: dictation and the device voice report unavailable', async () => {
     expect(speechInputAvailable()).toBe(false);
     expect(browserTtsAvailable()).toBe(false);
-    expect(speakWithBrowserTts('hi', () => {})).toBe(false);
+    expect(await speakWithBrowserTts('hi', () => {})).toBe(false);
     expect(() => cancelBrowserTts()).not.toThrow();
   });
 });
@@ -482,10 +484,10 @@ describe('speakWithBrowserTts — chained chunks + the cancellation fence', () =
   }
   const long = Array.from({ length: 60 }, (_, i) => `word${i}`).join(' '); // >220 chars → 2+ chunks
 
-  it('a cancelled chain does NOT advance when the engine fires onend for the stopped utterance', () => {
+  it('a cancelled chain does NOT advance when the engine fires onend for the stopped utterance', async () => {
     const fx = installFakeSynth();
     const onDone = vi.fn();
-    expect(speakWithBrowserTts(long, onDone)).toBe(true);
+    expect(await speakWithBrowserTts(long, onDone)).toBe(true);
     expect(fx.spoken.length).toBe(1);
     cancelBrowserTts();
     fx.spoken[0].onend?.();
@@ -493,53 +495,153 @@ describe('speakWithBrowserTts — chained chunks + the cancellation fence', () =
     expect(onDone).not.toHaveBeenCalled();
   });
 
-  it('a live chain advances chunk by chunk and completes once (positive control)', () => {
+  it('a live chain advances chunk by chunk and completes once (positive control)', async () => {
     const fx = installFakeSynth();
     const onDone = vi.fn();
-    expect(speakWithBrowserTts(long, onDone)).toBe(true);
+    expect(await speakWithBrowserTts(long, onDone)).toBe(true);
     let i = 0;
     while (i < fx.spoken.length) { fx.spoken[i].onend?.(); i++; }
     expect(fx.spoken.length).toBeGreaterThan(1);
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 
-  it('a NEW attempt after cancel owns the fence: it speaks while the old chain stays dead', () => {
+  it('a NEW attempt after cancel owns the fence: it speaks while the old chain stays dead', async () => {
     const fx = installFakeSynth();
-    expect(speakWithBrowserTts(long, vi.fn())).toBe(true);
+    expect(await speakWithBrowserTts(long, vi.fn())).toBe(true);
     const firstChain = [...fx.spoken];
     cancelBrowserTts();
     fx.spoken.length = 0;
-    expect(speakWithBrowserTts(long, vi.fn())).toBe(true);
+    expect(await speakWithBrowserTts(long, vi.fn())).toBe(true);
     firstChain[0].onend?.();
     expect(fx.spoken.length).toBe(1);
   });
 
-  it('a French UI reads with a local French device voice when there is one', () => {
+  it('a French UI reads with a local French device voice when there is one', async () => {
     const fx = installFakeSynth([{ lang: 'en-US', localService: true }, { lang: 'fr-CA', localService: true }]);
-    expect(speakWithBrowserTts('Bonjour tout le monde', vi.fn(), 'fr-CA')).toBe(true);
+    expect(await speakWithBrowserTts('Bonjour tout le monde', vi.fn(), 'fr-CA')).toBe(true);
     expect(fx.spoken[0].voice).toEqual({ lang: 'fr-CA', localService: true });
     expect(fx.spoken[0].lang).toBe('fr-CA');
   });
 
-  it('PRIVACY: only network voices ⇒ nothing is spoken and it reports false (the caller toasts the failure)', () => {
+  it('PRIVACY: only network voices ⇒ nothing is spoken and it reports false (the caller toasts the failure)', async () => {
     const fx = installFakeSynth([{ lang: 'fr-CA', localService: false }, { lang: 'en-US', localService: false }]);
     const onDone = vi.fn();
-    expect(speakWithBrowserTts('Bonjour', onDone, 'fr-CA')).toBe(false);
-    expect(speakWithBrowserTts('Hello', onDone)).toBe(false);
+    expect(await speakWithBrowserTts('Bonjour', onDone, 'fr-CA')).toBe(false);
+    expect(await speakWithBrowserTts('Hello', onDone)).toBe(false);
     expect(fx.spoken).toHaveLength(0);
     expect(onDone).not.toHaveBeenCalled();
   });
 
-  it('no voice at all ⇒ nothing is spoken (never the engine default, which may be a network voice)', () => {
+  it('no voice at all ⇒ nothing is spoken (never the engine default, which may be a network voice)', async () => {
     const fx = installFakeSynth([]);
-    expect(speakWithBrowserTts('Bonjour', vi.fn(), 'fr-CA')).toBe(false);
+    expect(await speakWithBrowserTts('Bonjour', vi.fn(), 'fr-CA')).toBe(false);
     expect(fx.spoken).toHaveLength(0);
   });
 
-  it('empty text reports done at once', () => {
+  it('empty text reports done at once', async () => {
     installFakeSynth();
     const onDone = vi.fn();
-    expect(speakWithBrowserTts('   ', onDone)).toBe(true);
+    expect(await speakWithBrowserTts('   ', onDone)).toBe(true);
     expect(onDone).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('speakWithBrowserTts — the voice list loads late (Chrome: [] until voiceschanged)', () => {
+  type Utter = { text: string; voice?: unknown; onend: (() => void) | null; onerror: (() => void) | null };
+
+  /** An engine whose getVoices() is EMPTY until `load()` populates it and fires voiceschanged. */
+  function installLateVoicesSynth(eventual: { lang: string; localService?: boolean }[]) {
+    const spoken: Utter[] = [];
+    const listeners = new Set<() => void>();
+    let voices: { lang: string; localService?: boolean }[] = [];
+    class FakeUtterance {
+      text: string; rate = 1; lang = ''; voice: unknown = undefined;
+      onend: (() => void) | null = null; onerror: (() => void) | null = null;
+      constructor(text: string) { this.text = text; }
+    }
+    const synth = {
+      cancel: vi.fn(),
+      getVoices: () => voices,
+      speak: (u: Utter) => { spoken.push(u); },
+      addEventListener: vi.fn((ev: string, fn: () => void) => { if (ev === 'voiceschanged') listeners.add(fn); }),
+      removeEventListener: vi.fn((ev: string, fn: () => void) => { if (ev === 'voiceschanged') listeners.delete(fn); }),
+    };
+    g.window = { speechSynthesis: synth };
+    g.SpeechSynthesisUtterance = FakeUtterance;
+    const load = () => { voices = eventual; for (const fn of [...listeners]) fn(); };
+    return { spoken, synth, listeners, load };
+  }
+
+  it('waits for voiceschanged, then speaks with the on-device voice — and removes its listener', async () => {
+    const fx = installLateVoicesSynth([{ lang: 'en-US', localService: true }]);
+    const pending = speakWithBrowserTts('Hello there', vi.fn());
+    await Promise.resolve();
+    expect(fx.spoken).toHaveLength(0);          // nothing yet: the list is still empty
+    expect(fx.listeners.size).toBe(1);
+    fx.load();
+    expect(await pending).toBe(true);
+    expect(fx.spoken).toHaveLength(1);
+    expect(fx.spoken[0].voice).toEqual({ lang: 'en-US', localService: true });
+    expect(fx.listeners.size).toBe(0);
+    expect(fx.synth.removeEventListener).toHaveBeenCalledWith('voiceschanged', expect.any(Function));
+  });
+
+  it('the wait is bounded: no voiceschanged within the timeout ⇒ false, nothing spoken, listener removed', async () => {
+    vi.useFakeTimers();
+    try {
+      const fx = installLateVoicesSynth([{ lang: 'en-US', localService: true }]);
+      const onDone = vi.fn();
+      const pending = speakWithBrowserTts('Hello', onDone);
+      await vi.advanceTimersByTimeAsync(DEVICE_VOICES_WAIT_MS);
+      expect(await pending).toBe(false);
+      expect(DEVICE_VOICES_WAIT_MS).toBeLessThanOrEqual(1_000);
+      expect(fx.spoken).toHaveLength(0);
+      expect(onDone).not.toHaveBeenCalled();
+      expect(fx.listeners.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('PRIVACY holds after the wait: only network voices arrive ⇒ false, nothing spoken', async () => {
+    const fx = installLateVoicesSynth([{ lang: 'en-US', localService: false }]);
+    const pending = speakWithBrowserTts('Hello', vi.fn());
+    await Promise.resolve();
+    fx.load();
+    expect(await pending).toBe(false);
+    expect(fx.spoken).toHaveLength(0);
+  });
+
+  it('a chain cancelled DURING the wait never speaks and never completes, even when the voices then arrive', async () => {
+    const fx = installLateVoicesSynth([{ lang: 'en-US', localService: true }]);
+    const onDone = vi.fn();
+    const pending = speakWithBrowserTts('Hello', onDone);
+    await Promise.resolve();
+    cancelBrowserTts();
+    fx.load();
+    expect(await pending).toBe(false);
+    expect(fx.spoken).toHaveLength(0);
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it('a NEWER attempt during the wait owns the fence: only the newer one speaks', async () => {
+    const fx = installLateVoicesSynth([{ lang: 'en-US', localService: true }]);
+    const first = speakWithBrowserTts('first answer', vi.fn());
+    await Promise.resolve();
+    const second = speakWithBrowserTts('second answer', vi.fn());
+    await Promise.resolve();
+    fx.load();
+    expect(await first).toBe(false);
+    expect(await second).toBe(true);
+    expect(fx.spoken.map((u) => u.text)).toEqual(['second answer']);
+  });
+
+  it('deviceVoiceList answers at once when the list is already there (no wait, no listener)', async () => {
+    const fx = installLateVoicesSynth([{ lang: 'en-US', localService: true }]);
+    fx.load();
+    fx.synth.addEventListener.mockClear();
+    expect(await deviceVoiceList(fx.synth as unknown as SpeechSynthesis)).toEqual([{ lang: 'en-US', localService: true }]);
+    expect(fx.synth.addEventListener).not.toHaveBeenCalled();
   });
 });

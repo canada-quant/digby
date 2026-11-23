@@ -2484,7 +2484,7 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
       // Audible from here (CHAT-7: hands-free raises its speech threshold and
       // offers barge-in). Reported once play() resolves — a blocked autoplay
       // ends the session as a failure with no audio, not as "spoke".
-      void el.play().then(() => { if (!stopped) readAloudPlaying(stopAll); }).catch((err: unknown) => {
+      void el.play().then(() => { if (!stopped) readAloudPlaying(stopAll); }).catch(async (err: unknown) => {
         // Degrade rather than die: the device voice reads the answer when
         // server-audio playback itself failed — only when no clip ever played
         // (nothing was lost mid-answer), never for a ghost read (the browser's
@@ -2499,7 +2499,8 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
           // must stay stoppable by the button and cancellable by a Retry.
           stopPlainReadAloud = () => { cancelBrowserTts(); setSpeaking(false); stopPlainReadAloud = null; };
           chainDeviceVoiceEnd();
-          if (speakWithBrowserTts(cleanText, deviceVoiceDone, deviceVoiceLang)) readAloudPlaying(deviceVoiceToken);
+          // Awaited: the device voice may wait (≤ 1 s) for the voice list to load.
+          if (await speakWithBrowserTts(cleanText, deviceVoiceDone, deviceVoiceLang)) readAloudPlaying(deviceVoiceToken);
           else deviceVoiceDone();
         }
       });
@@ -2559,13 +2560,27 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
         // built-in voice. A signed-out visitor is the common case: the auth
         // guard refuses /tts/stream, and the device voice reads the answer.
         const specific = t(ttsStreamErrorKey(outcome.error));
-        if (degrade && speakWithBrowserTts(cleanText, deviceVoiceDone, deviceVoiceLang)) {
+        let deviceVoiceStarted = false;
+        if (degrade) {
           setSpeaking(true);
-          readAloudPlaying(deviceVoiceToken);
           // Re-arm the stop hook (stopAll() cleared it): the device voice
-          // must stay stoppable by the button and cancellable by a Retry.
+          // must stay stoppable by the button and cancellable by a Retry —
+          // armed BEFORE the await, since the device voice may wait (≤ 1 s)
+          // for the voice list to load.
           stopPlainReadAloud = () => { cancelBrowserTts(); setSpeaking(false); stopPlainReadAloud = null; };
           chainDeviceVoiceEnd();
+          const armedStop = stopPlainReadAloud;
+          deviceVoiceStarted = await speakWithBrowserTts(cleanText, deviceVoiceDone, deviceVoiceLang);
+          if (!deviceVoiceStarted) {
+            // Stopped (the button) or superseded (a Retry, another row's read)
+            // during that wait: the stop already ended this read — no toast.
+            if (stopPlainReadAloud !== armedStop) return;
+            stopPlainReadAloud = null;
+            setSpeaking(false);
+          }
+        }
+        if (deviceVoiceStarted) {
+          readAloudPlaying(deviceVoiceToken);
           toast.info(t('ttsUsingDeviceVoice', { reason: specific }), { action: retryReadAloudAction() });
         } else {
           if (degrade) readAloudEnded(deviceVoiceToken); // the device voice could not start — no audio at all

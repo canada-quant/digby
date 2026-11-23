@@ -133,7 +133,7 @@ describe('the speech layer itself carries no user-visible English', () => {
 
   it('PRIVACY: the automatic device voice is on-device only — no engine-default utterance', () => {
     expect(SPEECH_LAYER_SRC).toContain('const local = voices.filter((v) => v.localService === true);');
-    expect(SPEECH_LAYER_SRC).toMatch(/const voice = pickDeviceVoice\(synth\.getVoices\(\), lang\);[\s\S]{0,200}?if \(!voice\) return false;/);
+    expect(SPEECH_LAYER_SRC).toMatch(/const voice = pickDeviceVoice\(await deviceVoiceList\(synth\), lang\);[\s\S]{0,300}?if \(!alive\(\)\) return false;[\s\S]{0,300}?if \(!voice\) return false;/);
     expect(SPEECH_LAYER_SRC).not.toMatch(/\} else if \(lang\) \{\s*\n\s*utterance\.lang = lang;/);
   });
 
