@@ -497,6 +497,22 @@ describe('the truncation (applied under the run claim) — exact boundaries', ()
     expect(db.activity).toHaveLength(1);
   });
 
+  it('a rerun resets a PREVIOUS run\'s orphan-recovery stamp on the kept row (fresh budget for the new turn)', async () => {
+    db.messages.find((m) => m.id === U3)!.metadata = { authorId: OWNER, recovery: { attempts: 2, escalatedAt: '2026-11-01T00:00:00Z' } };
+    const rerun = await rerunFrom(await regenerate(A3b));
+    await applyChatRerunTruncation({ chatId: CHAT, userId: OWNER, rerun });
+    expect(db.messages.find((m) => m.id === U3)!.metadata).toEqual({ authorId: OWNER });
+  });
+
+  it('an edit resets the stamp too, keeping the rest of the row\'s metadata', async () => {
+    db.messages.find((m) => m.id === U2)!.metadata = { authorId: OWNER, recovery: { attempts: 3 } };
+    const rerun = await rerunFrom(await edit(U2, 'Add two days in Sintra'));
+    await applyChatRerunTruncation({ chatId: CHAT, userId: OWNER, rerun });
+    const meta = db.messages.find((m) => m.id === U2)!.metadata;
+    expect(meta.recovery).toBeUndefined();
+    expect(meta).toMatchObject({ authorId: OWNER, editedAt: expect.any(String) });
+  });
+
   it('a rerun strips the branch-copy marker from the kept row (its own run recovers normally)', async () => {
     db.messages.find((m) => m.id === U3)!.metadata = { branchedFrom: { chatId: OTHER_CHAT, messageId: id(99) } };
     const rerun = await rerunFrom(await regenerate(A3b));
