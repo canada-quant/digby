@@ -151,13 +151,18 @@ export const ACCOUNT_PURGE_TX_OPTIONS = Object.freeze({ maxWait: 10_000, timeout
  * mirror behind, ownerless, forever). Throws only if the transaction fails;
  * the post-commit passes are best-effort.
  *
- * Tickets (user_feature_requests) SURVIVE the purge: a ticket is the
- * framework's work record, not the filer's personal data. Their foreign key
- * is ON DELETE SET NULL, and the purge also detaches them itself, inside the
- * transaction, stamping a content-free `context.purgedFiler` tombstone (the
- * purge time only — never the deleted user's id) so a reader can tell a
- * deleted filer from an anonymous ticket.
+ * Tickets (user_feature_requests) SURVIVE the purge as ANONYMIZED records: the
+ * row (type, status, priority, timestamps, the operator's own adminNote) stays
+ * so a fix's history and links don't dangle, but everything the filer or an
+ * agent wrote about them is erased — the title becomes a fixed notice, the
+ * description is emptied and the context is replaced by a content-free
+ * `purgedFiler` tombstone (the purge time only, never the deleted user's id).
+ * Their foreign key is ON DELETE SET NULL; the purge detaches and erases them
+ * itself, inside the transaction, so nothing personal outlives the account.
  */
+/** The title a purged filer's tickets carry once their free text is erased. */
+export const PURGED_TICKET_TITLE = "Removed with the reporter's account";
+
 export async function purgeUserAccount(userId: string): Promise<void> {
   // FK-less cleanup BEFORE the cascade (inside the transaction). The
   // context store's namespace is ":"-joined — [userId, 'memory'] rows live
@@ -186,7 +191,7 @@ export async function purgeUserAccount(userId: string): Promise<void> {
     // concurrent context writer is never clobbered. Survival therefore does
     // not rest on the foreign key's ON DELETE rule alone.
     const tombstone = JSON.stringify({ purgedFiler: { purgedAt: new Date().toISOString() } });
-    await tx.$executeRaw`UPDATE "user_feature_requests" SET "context" = (CASE WHEN jsonb_typeof("context") = 'object' THEN "context" ELSE '{}'::jsonb END) || ${tombstone}::jsonb, "userId" = NULL WHERE "userId" = ${userId}`;
+    await tx.$executeRaw`UPDATE "user_feature_requests" SET "title" = ${PURGED_TICKET_TITLE}, "description" = '', "context" = ${tombstone}::jsonb, "userId" = NULL WHERE "userId" = ${userId}`;
     await tx.user.delete({ where: { id: userId } });
   }, ACCOUNT_PURGE_TX_OPTIONS);
 
@@ -633,11 +638,11 @@ export class AuthService {
    * + supervisor cold archive — 2026-10-23) and, after the commit, the
    * chat-scope memory mirror of the user's supervisor chats.
    *
-   * Tickets and reports (user_feature_requests.userId, ON DELETE SET NULL,
-   * detached by purgeUserAccount) and message feedback
-   * (message_feedback.userId) are SetNull-or-nullable by design — they
-   * SURVIVE the filer's deletion (a work or moderation trail must not vanish
-   * with the account that filed it).
+   * Tickets and reports (user_feature_requests.userId, ON DELETE SET NULL)
+   * survive as ANONYMIZED records: purgeUserAccount detaches them and erases
+   * their title, description and context, keeping only type, status,
+   * priority, timestamps and the operator's adminNote. Message feedback
+   * (message_feedback.userId) is SetNull-or-nullable by design.
    *
    * Access tokens are stateless JWTs (15-min TTL): hard-deleting the user
    * kills every refresh immediately; a live access token can survive up to

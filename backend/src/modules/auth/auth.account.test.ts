@@ -297,8 +297,12 @@ describe('purgeUserAccount — the account\'s tickets survive with a null userId
     expect(sql).toContain('"userId" = NULL');
     expect(sql).toMatch(/WHERE "userId" = \?$/);
     expect(values[values.length - 1]).toBe('u9');
-    // A guarded merge: a NULL or non-object context becomes {} and a concurrent writer's keys are kept.
-    expect(sql).toContain('jsonb_typeof("context") = \'object\'');
+    // The free text is erased in the same statement: the title becomes a fixed notice,
+    // the description is emptied and the context is REPLACED (never merged) by the tombstone.
+    expect(sql).toContain('"title" = ?');
+    expect(sql).toContain('"description" = \'\'');
+    expect(sql).toContain('"context" = ?::jsonb');
+    expect(sql).not.toContain('||');
     // Before the delete, so the rows are detached while userId still identifies them.
     expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(tx.user.delete.mock.invocationCallOrder[0]);
     expect((tx as Record<string, unknown>).userFeatureRequest).toBeUndefined();
@@ -318,6 +322,23 @@ describe('purgeUserAccount — the account\'s tickets survive with a null userId
     expect(Object.keys(tombstone.purgedFiler)).toEqual(['purgedAt']);
     expect(Number.isNaN(Date.parse(tombstone.purgedFiler.purgedAt))).toBe(false);
     expect(String(raw)).not.toContain('3f1c9a52');
+  });
+
+  it('erases the filer\'s free text — no title, description or context they wrote survives', async () => {
+    const { purgeUserAccount, PURGED_TICKET_TITLE } = jest.requireActual('./auth.service');
+    const { tx } = mockTransaction();
+
+    await purgeUserAccount('u9');
+
+    const { sql, values } = detachCall(tx);
+    expect(values).toContain(PURGED_TICKET_TITLE);
+    expect(PURGED_TICKET_TITLE).toBe("Removed with the reporter's account");
+    // Every bound value is the notice, the tombstone or the user id — nothing carried over from the row.
+    const others = values.filter((v) => v !== PURGED_TICKET_TITLE && v !== 'u9');
+    expect(others).toHaveLength(1);
+    expect(Object.keys(JSON.parse(String(others[0])))).toEqual(['purgedFiler']);
+    // The context is overwritten, not merged with what the filer or an agent stored.
+    expect(sql).not.toMatch(/"context"\s*\|\|/);
   });
 
   it('the self-service deletion takes the same path', async () => {
