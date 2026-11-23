@@ -13,9 +13,11 @@
  * the worktree. This leaf closes that hole on every serve path.
  *
  * TWO layers:
- *  - HARD deny (pure, below): the `.env` family (templates excepted),
- *    `.digby/secrets/**` at any depth, and a small set of well-known
- *    credential filenames / key extensions. Applied UNCONDITIONALLY on every
+ *  - HARD deny (pure, below): the `.env` family (`.env.<name>` and
+ *    `<name>.env`, templates excepted), `.digby/secrets/**` at any depth, a
+ *    small set of well-known credential filenames / key and secret-store
+ *    extensions, and credential files known by directory + name (`.aws/`,
+ *    `.docker/config.json`, `.kube/config`). Applied UNCONDITIONALLY on every
  *    serve surface — Files tab read, raw download, snapshot serve, snapshot
  *    publish, cross-box responder, cross-session tool reads. A repo cannot
  *    un-deny its own secrets by editing its ignore files.
@@ -23,7 +25,10 @@
  *    whose header says it "blocks reading real secret files … defense-in-depth
  *    on top of Digby's built-in secret deny"). Applied ONLY to the
  *    cross-session TOOL surface (read_session_file via coord-tools) and to the
- *    snapshot publisher, and only when the worktree is on this box — the
+ *    snapshot publisher, always on the box that HOSTS the worktree: on disk
+ *    when it is this box, else by the cross-box responder for a read flagged
+ *    `crossSession` (the requester refuses a live reply that does not attest
+ *    the check — fail-closed for old responders). The
  *    owner's own Files tab / download keeps the hard deny only, so a repo's
  *    discovery exclusions (dist/, *.lock) never hide the owner's own build
  *    artifacts from the UI whose download route exists to serve them.
@@ -68,6 +73,9 @@ const SECRET_BASENAMES = new Set<string>([
   '.npmrc', // _authToken
   '.netrc', // login passwords
   '.pypirc', // package-index upload token
+  '.git-credentials', // git credential-store plaintext tokens
+  '.envrc', // direnv — exported environment values
+  'kubeconfig', // cluster credentials (client certs / tokens)
   'credentials.json', // cloud SDK service-account shape
   'secrets.json',
   'secrets.yaml',
@@ -76,8 +84,42 @@ const SECRET_BASENAMES = new Set<string>([
   '.htpasswd',
 ]);
 
-/** Key/certificate extensions — a file with this extension is key material, never source. */
-const SECRET_EXTENSIONS = new Set<string>(['.pem', '.key', '.p12', '.pfx']);
+/**
+ * Key/certificate/state extensions — a file with this extension is key
+ * material or a store of secret values, never source: TLS / SSH keys, PuTTY
+ * keys (.ppk), Java keystores (.jks / .keystore), Terraform variable values
+ * (.tfvars) and state (.tfstate, which carries every resource attribute in
+ * plain text, passwords included).
+ */
+const SECRET_EXTENSIONS = new Set<string>(['.pem', '.key', '.p12', '.pfx', '.ppk', '.jks', '.keystore', '.tfvars', '.tfstate']);
+
+/** Multi-dot secret suffixes the single-extension test cannot see. Lowercase. */
+const SECRET_SUFFIXES: readonly string[] = ['.tfstate.backup', '.tfvars.json'];
+
+/**
+ * Credential files identified by their DIRECTORY + name (the name alone is
+ * ordinary — `config`, `config.json`, `credentials` — so only this pairing is
+ * denied): the AWS CLI store, the Docker client's auth store and the default
+ * kubectl config. Lowercase; matched at any depth.
+ */
+const SECRET_DIR_FILES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['.aws', new Set(['credentials', 'config'])],
+  ['.docker', new Set(['config.json'])],
+  ['.kube', new Set(['config'])],
+]);
+
+/**
+ * `<name>.env` (prod.env, app.env — a dotenv file by its other common naming)
+ * is denied like `.env.<name>`; a template named that way (example.env,
+ * app.example.env, sample.env …) stays readable, mirroring the `.env.example`
+ * carve-out.
+ */
+function isDotenvSuffixName(n: string): boolean {
+  if (!n.endsWith('.env') || n === '.env') return false;
+  const stem = n.slice(0, -'.env'.length);
+  const lastWord = stem.slice(stem.lastIndexOf('.') + 1);
+  return !ENV_TEMPLATE_SUFFIXES.has(lastWord);
+}
 
 /**
  * TRUE ⇒ `name` (a file basename, any case) is a secret by its own name.
@@ -99,6 +141,9 @@ export function isSecretBasename(name: string): boolean {
     if (!rest) return true; // '.env.' — degenerate, never a template
     return !ENV_TEMPLATE_SUFFIXES.has(rest);
   }
+  if (SECRET_BASENAMES.has(trimmed)) return true;
+  if (isDotenvSuffixName(trimmed)) return true;
+  if (SECRET_SUFFIXES.some((suf) => trimmed.endsWith(suf) && trimmed.length > suf.length)) return true;
   const ext = trimmed.slice(trimmed.lastIndexOf('.'));
   if (trimmed.includes('.') && SECRET_EXTENSIONS.has(ext)) return true;
   return false;
@@ -120,6 +165,10 @@ export function isDeniedSecretPath(rel: string): boolean {
   if (!segs.length) return false;
   for (let i = 0; i < segs.length - 1; i++) {
     if (segs[i].toLowerCase() === '.digby' && segs[i + 1].toLowerCase() === 'secrets') return true;
+  }
+  if (segs.length >= 2) {
+    const names = SECRET_DIR_FILES.get(segs[segs.length - 2].toLowerCase());
+    if (names && names.has(segs[segs.length - 1].toLowerCase().replace(/\s+$/, ''))) return true;
   }
   return isSecretBasename(segs[segs.length - 1]);
 }
@@ -144,6 +193,17 @@ export function secretRefusalBody(rel: string): { error: string } {
 /** The refusal for a path the SOFT layer (the target's .digbyignore) denies. */
 export function ignoredRefusalMessage(rel: string): string {
   return `Protected path refused: ${rel} is excluded by the target worktree's ignore rules (its .digbyignore, applied together with the repository's own ignore rules to untracked files) and is not served from another session's worktree. Read a template instead (.env.example) or ask the session's owner for the specific value you need.`;
+}
+
+/**
+ * The refusal for a cross-session read the box hosting the worktree served
+ * WITHOUT attesting that it applied the soft layer (a responder from before
+ * the cross-session flag existed). Fail-closed: the file may be one the
+ * target's .digbyignore excludes, so it is not served; a retry succeeds once
+ * that box runs a version that applies the check.
+ */
+export function unattestedSoftCheckMessage(rel: string): string {
+  return `Not served: ${rel} is served live by the box that hosts this worktree, and that box did not confirm it applied the worktree's ignore rules (.digbyignore) for a cross-session read. It is not shown from another session until it can be checked — try again shortly, or ask the session's owner.`;
 }
 
 // ── .digbyignore layering (soft; cross-session tool surface + snapshot publish) ──

@@ -62,6 +62,7 @@ import {
   isDeniedSecretPath,
   isDigbyIgnored,
   secretRefusalBody,
+  unattestedSoftCheckMessage,
 } from './secret-path-guard';
 // The binary sniff lives in a pure leaf (ENG-14: apply_patch reuses it from
 // tools.ts, which must stay off this module's prisma/env import chain).
@@ -514,7 +515,12 @@ export async function listWorktreeTreeCore(ctx: ResolvedWorktree, relParam: stri
 /** One file as { status, body } — shared by the HTTP handler and the
  *  read_session_file tool. Disk → snapshot → live cross-box read, exactly the
  *  Files-tab order; guards (size, binary, path jail) are identical. */
-export async function readWorktreeFileCore(ctx: ResolvedWorktree, relParam: string): Promise<{ status: number; body: any }> {
+export async function readWorktreeFileCore(
+  ctx: ResolvedWorktree,
+  relParam: string,
+  /** crossSession: the reader is not the owner — a live cross-box read must come back soft-checked (readWorktreeFileCrossSessionCore). */
+  opts: { crossSession?: boolean } = {},
+): Promise<{ status: number; body: any }> {
   try {
     if (!relParam) return { status: 400, body: { error: 'path is required' } };
     // Secrets deny on the REQUEST path, BEFORE any resolution/stat — a denied
@@ -552,9 +558,21 @@ export async function readWorktreeFileCore(ctx: ResolvedWorktree, relParam: stri
       // worktree over Redis (worktree-remote-read.ts); the worker there
       // applies the same guards this handler applies on disk. No answer
       // within the timeout ⇒ the honest 404 below, never a hang.
-      const remote = await requestRemoteWorktreeFile(ctx.chatId, rel);
+      //
+      // A CROSS-SESSION read asks the responder to apply the target's
+      // .digbyignore soft layer too (only the hosting box has the repo for
+      // `git check-ignore`). The snapshot publisher already withholds
+      // soft-denied bytes, so exactly those files fall through to here — a
+      // reply that does not attest the check ran (a responder from before
+      // the flag existed ignores it) is REFUSED, never served: fail-closed.
+      const remote = await requestRemoteWorktreeFile(ctx.chatId, rel, undefined, opts.crossSession ? { crossSession: true } : undefined);
       if (remote) {
-        if (remote.ok) return { status: 200, body: { path: remote.path, content: remote.content, truncated: false, live: true } };
+        if (remote.ok) {
+          if (opts.crossSession && !('softChecked' in remote && remote.softChecked === true)) {
+            return { status: 503, body: { error: unattestedSoftCheckMessage(rel) } };
+          }
+          return { status: 200, body: { path: remote.path, content: remote.content, truncated: false, live: true } };
+        }
         return { status: remote.status, body: { error: remote.error } };
       }
       if (!entry) return { status: 404, body: { error: 'Path not found in the worktree' } };
@@ -598,14 +616,19 @@ export async function readWorktreeFileCore(ctx: ResolvedWorktree, relParam: stri
  *
  * Post-200 enforcement: the core has already applied the HARD set (request +
  * realpath-resolved forms) and confirmed the file readable; this adds the soft
- * layer ONLY when the worktree is on THIS box (check-ignore needs the repo on
- * disk; a snapshot/live-served target keeps the hard set — fail-open). Checked
+ * layer when the worktree is on THIS box (check-ignore needs the repo on
+ * disk). Off this box: snapshot-served bytes were soft-checked by the
+ * publisher (it withholds soft-denied bytes), and a snapshot miss goes to the
+ * hosting box with `crossSession`, which applies the soft layer there; the
+ * core refuses a live reply that does not attest it (fail-closed). Checked
  * against the RESOLVED path the core returns (r.body.path), so a symlink alias
  * is judged by what was actually read. It can only ADD denials on top of the
  * hard set, and the bytes stay server-side: the refusal replaces the payload.
  */
 export async function readWorktreeFileCrossSessionCore(ctx: ResolvedWorktree, relParam: string): Promise<{ status: number; body: any }> {
-  const r = await readWorktreeFileCore(ctx, relParam);
+  // crossSession: when this box lacks the worktree, a snapshot MISS goes to
+  // the hosting box, which applies the soft layer itself (and must say so).
+  const r = await readWorktreeFileCore(ctx, relParam, { crossSession: true });
   if (r.status !== 200) return r;
   const servedPath = String(r.body?.path || '');
   if (ctx.disk && ctx.root && servedPath && (await isDigbyIgnored(ctx.root, servedPath))) {

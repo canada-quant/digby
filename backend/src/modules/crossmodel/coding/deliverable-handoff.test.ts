@@ -17,6 +17,9 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
+// readDeliverableFile lazily imports worktree-files (for resolveSafeWorktreePath),
+// whose static import chain reaches the DB layer — stub it at the boundary.
+jest.mock('./coding-data.service', () => ({ __esModule: true, getSessionForUser: jest.fn() }));
 
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -32,6 +35,7 @@ import {
   deliverableMaxFiles,
   describeHandoff,
   walkWorktree,
+  readDeliverableFile,
   runDeliverableHandoff,
   runDeliverableHandoffSafe,
   handoffHookNote,
@@ -354,6 +358,34 @@ describe('walkWorktree (real fs, bounded)', () => {
       expect(await walkWorktree(path.join(root, 'missing'))).toEqual([]);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('readDeliverableFile — judged on what would actually be read (real fs)', () => {
+  it('a deliverable-named symlink to a secret, or to a file outside the worktree, is never read; a regular file is', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dh-read-'));
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'dh-read-out-'));
+    try {
+      await fs.writeFile(path.join(root, '.env'), 'plain fixture value');
+      await fs.mkdir(path.join(root, 'deck'), { recursive: true });
+      await fs.writeFile(path.join(root, 'deck/slides.html'), HTML);
+      await fs.writeFile(path.join(outside, 'notes.md'), '# outside');
+      // Swapped in after the (symlink-free) walk listed these names.
+      await fs.symlink('.env', path.join(root, 'report.md'));
+      await fs.symlink(path.join(outside, 'notes.md'), path.join(root, 'summary.md'));
+      await fs.symlink('deck/slides.html', path.join(root, 'alias.html'));       // in-worktree, non-secret: still refused
+      await fs.symlink('deck', path.join(root, 'linkdir'));                       // symlinked parent dir
+      expect(await readDeliverableFile(root, 'report.md')).toBeNull();
+      expect(await readDeliverableFile(root, 'summary.md')).toBeNull();
+      expect(await readDeliverableFile(root, 'alias.html')).toBeNull();
+      expect(await readDeliverableFile(root, 'linkdir/slides.html')).toBeNull();
+      const buf = await readDeliverableFile(root, 'deck/slides.html');
+      expect(buf?.toString('utf8')).toBe(HTML.toString('utf8'));
+      expect(await readDeliverableFile(root, 'missing.pdf')).toBeNull();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+      await fs.rm(outside, { recursive: true, force: true });
     }
   });
 });

@@ -33,6 +33,16 @@
  * Requests carry only the session id and a worktree-relative path — never an
  * absolute path.
  *
+ * CROSS-SESSION reads (read_session_file — a project member or another
+ * session reading this worktree) carry `crossSession: true`. Only the box
+ * that hosts the worktree can evaluate its `.digbyignore` soft layer
+ * (secret-path-guard.ts — `git check-ignore` needs the repo on disk), so the
+ * responder applies it for such a request and stamps `softChecked: true` on
+ * the reply. The requester refuses (503) a cross-session read whose reply
+ * lacks that stamp — a responder from before the flag existed ignores it and
+ * would otherwise serve a soft-denied file (fail-closed; the owner's own
+ * Files tab never sets the flag and keeps the hard set only).
+ *
  * op 'devc' (2026-10-13 — Account → Coding → Dev container): the same channel
  * carries the dev-container operations the web boxes cannot run (no Docker on
  * A/B since 2026-09-24): {devc: {userId, action, args?}} instead of a session
@@ -46,7 +56,7 @@ import * as fs from 'fs/promises';
 import { randomUUID } from 'crypto';
 import logger from '../../../utils/logger';
 import { worktreePath } from './workspace.service';
-import { isDeniedSecretPath, SECRET_PATH_STATUS, secretRefusalMessage } from './secret-path-guard';
+import { isDeniedSecretPath, isDigbyIgnored, ignoredRefusalMessage, SECRET_PATH_STATUS, secretRefusalMessage } from './secret-path-guard';
 
 /** The app's Redis client, loaded lazily: config/redis validates the whole
  *  env at import time, and this module is reached from request handlers that
@@ -64,7 +74,12 @@ export const REMOTE_READ_MAX_INFLIGHT = 8;
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{5,79}$/;
 
 export type RemoteReadReply =
-  | { id: string; ok: true; path: string; content: string; diff?: { status: string; diffStat: string; error?: string; head?: string | null; upstream?: string | null; ahead?: number | null; behind?: number | null } }
+  | {
+      id: string; ok: true; path: string; content: string;
+      diff?: { status: string; diffStat: string; error?: string; head?: string | null; upstream?: string | null; ahead?: number | null; behind?: number | null };
+      /** Set only on a `crossSession` read: the responder applied the target's .digbyignore soft layer. */
+      softChecked?: true;
+    }
   /** op 'raw' (ticket 19fbd876): the file's real BYTES as base64 — the download path skips every text guard. */
   | { id: string; ok: true; path: string; content: ''; b64: string }
   | { id: string; ok: false; status: 400 | 403 | 404 | 413 | 415 | 500; error: string }
@@ -104,6 +119,14 @@ export interface RemoteReadRequest {
   op?: 'read' | 'diff' | 'raw' | 'devc';
   /** op 'devc' only (sessionId/rel are '' then). */
   devc?: DevcWireRequest;
+  /** op 'read' only: a cross-session read — the responder applies the .digbyignore soft layer and stamps softChecked. */
+  crossSession?: true;
+}
+
+/** Options for a file read. */
+export interface RemoteReadOptions {
+  /** The reader is not the session's owner (read_session_file): apply the target's .digbyignore too. */
+  crossSession?: boolean;
 }
 
 /** The slice of the node-redis client this module uses — injectable for tests. */
@@ -124,7 +147,7 @@ export interface PubSubClient {
 // ── Requester (web boxes) ─────────────────────────────────────────────────────
 
 export interface RemoteReader {
-  request: (sessionId: string, rel: string, timeoutMs?: number, op?: 'read' | 'diff' | 'raw' | 'devc', devc?: DevcWireRequest) => Promise<RemoteReadReply | null>;
+  request: (sessionId: string, rel: string, timeoutMs?: number, op?: 'read' | 'diff' | 'raw' | 'devc', devc?: DevcWireRequest, opts?: RemoteReadOptions) => Promise<RemoteReadReply | null>;
   close: () => Promise<void>;
 }
 
@@ -156,7 +179,7 @@ export function createRemoteReader(client: PubSubClient): RemoteReader {
   };
 
   return {
-    async request(sessionId, rel, timeoutMs = REMOTE_READ_TIMEOUT_MS, op = 'read', devc) {
+    async request(sessionId, rel, timeoutMs = REMOTE_READ_TIMEOUT_MS, op = 'read', devc, opts) {
       if (op === 'devc') {
         if (!isDevcWire(devc)) return null;
       } else if (!SESSION_ID_RE.test(sessionId) || typeof rel !== 'string') return null;
@@ -171,7 +194,11 @@ export function createRemoteReader(client: PubSubClient): RemoteReader {
       // 'diff' and 'raw' (ticket 19fbd876) are the two non-default ops.
       const req: RemoteReadRequest = op === 'devc'
         ? { id, sessionId: '', rel: '', replyTo: `${REMOTE_READ_REPLY_PREFIX}${id}`, op, devc }
-        : { id, sessionId, rel, replyTo: `${REMOTE_READ_REPLY_PREFIX}${id}`, ...(op !== 'read' ? { op } : {}) };
+        : {
+          id, sessionId, rel, replyTo: `${REMOTE_READ_REPLY_PREFIX}${id}`,
+          ...(op !== 'read' ? { op } : {}),
+          ...(op === 'read' && opts?.crossSession ? { crossSession: true as const } : {}),
+        };
       return new Promise<RemoteReadReply | null>((resolve) => {
         let done = false;
         const finish = (r: RemoteReadReply | null) => {
@@ -256,8 +283,13 @@ export async function requestRemoteDevContainer(devc: DevcWireRequest, timeoutMs
   return reply && reply.ok && 'devc' in reply ? reply.devc : null;
 }
 
-/** Process-wide requester on the app's Redis client (lazy — plain web requests never pay for it). */
-export async function requestRemoteWorktreeFile(sessionId: string, rel: string, timeoutMs = REMOTE_READ_TIMEOUT_MS): Promise<RemoteReadReply | null> {
+/**
+ * Process-wide requester on the app's Redis client (lazy — plain web requests
+ * never pay for it). `opts.crossSession` asks the responder to apply the
+ * target's .digbyignore soft layer (see the module header); the caller must
+ * refuse an ok reply that lacks `softChecked`.
+ */
+export async function requestRemoteWorktreeFile(sessionId: string, rel: string, timeoutMs = REMOTE_READ_TIMEOUT_MS, opts?: RemoteReadOptions): Promise<RemoteReadReply | null> {
   if (!defaultReader) {
     try {
       defaultReader = createRemoteReader(await appRedis());
@@ -266,7 +298,7 @@ export async function requestRemoteWorktreeFile(sessionId: string, rel: string, 
       return null;
     }
   }
-  return defaultReader.request(sessionId, rel, timeoutMs);
+  return defaultReader.request(sessionId, rel, timeoutMs, 'read', undefined, opts);
 }
 
 // ── Responder (the box that hosts worktrees) ──────────────────────────────────
@@ -357,6 +389,16 @@ export async function readForReply(root: string, req: RemoteReadRequest): Promis
     const content = buf.toString('utf8');
     if (content.includes('�')) {
       return { id, ok: false, status: 415, error: 'Binary file — only UTF-8 text files can be viewed inline.' };
+    }
+    if (req.crossSession === true) {
+      // The cross-session soft layer, judged on the RESOLVED path exactly like
+      // readWorktreeFileCrossSessionCore does on disk (post-200: only a file
+      // that would otherwise be served is refused). This box has the repo, so
+      // it is the only place the check can run for a split-box deployment.
+      if (await isDigbyIgnored(root, rel)) {
+        return { id, ok: false, status: SECRET_PATH_STATUS, error: ignoredRefusalMessage(rel) };
+      }
+      return { id, ok: true, path: rel, content, softChecked: true };
     }
     return { id, ok: true, path: rel, content };
   } catch (err: any) {

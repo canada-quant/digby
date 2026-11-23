@@ -77,6 +77,63 @@ describe('isDeniedSecretPath / isSecretBasename', () => {
     expect(isSecretBasename('.env.example ')).toBe(false);
   });
 
+  test('more dotenv shapes: .envrc and <name>.env are denied; <template>.env stays readable', () => {
+    expect(isDeniedSecretPath('.envrc')).toBe(true);
+    expect(isDeniedSecretPath('svc/.envrc')).toBe(true);
+    expect(isDeniedSecretPath('prod.env')).toBe(true);
+    expect(isDeniedSecretPath('deploy/app.env')).toBe(true);
+    expect(isDeniedSecretPath('Staging.ENV')).toBe(true);
+    expect(isDeniedSecretPath('example.env')).toBe(false);
+    expect(isDeniedSecretPath('config/app.example.env')).toBe(false);
+    expect(isDeniedSecretPath('sample.env')).toBe(false);
+    expect(isDeniedSecretPath('app.template.env')).toBe(false);
+    expect(isDeniedSecretPath('.env.example')).toBe(false); // unchanged
+  });
+
+  test('git / cloud / container / cluster credential stores are denied', () => {
+    expect(isDeniedSecretPath('.git-credentials')).toBe(true);
+    expect(isDeniedSecretPath('home/.git-credentials')).toBe(true);
+    expect(isDeniedSecretPath('.aws/credentials')).toBe(true);
+    expect(isDeniedSecretPath('.aws/config')).toBe(true);
+    expect(isDeniedSecretPath('home/user/.AWS/Credentials')).toBe(true);
+    expect(isDeniedSecretPath('.docker/config.json')).toBe(true);
+    expect(isDeniedSecretPath('ci/.docker/config.json')).toBe(true);
+    expect(isDeniedSecretPath('kubeconfig')).toBe(true);
+    expect(isDeniedSecretPath('ops/kubeconfig')).toBe(true);
+    expect(isDeniedSecretPath('.kube/config')).toBe(true);
+    expect(isDeniedSecretPath('home/.kube/config')).toBe(true);
+  });
+
+  test('Terraform values / state and keystores are denied', () => {
+    expect(isDeniedSecretPath('infra/terraform.tfvars')).toBe(true);
+    expect(isDeniedSecretPath('infra/prod.tfvars.json')).toBe(true);
+    expect(isDeniedSecretPath('terraform.tfstate')).toBe(true);
+    expect(isDeniedSecretPath('infra/terraform.tfstate.backup')).toBe(true);
+    expect(isDeniedSecretPath('keys/putty.ppk')).toBe(true);
+    expect(isDeniedSecretPath('android/release.jks')).toBe(true);
+    expect(isDeniedSecretPath('android/debug.keystore')).toBe(true);
+  });
+
+  test('the same NAMES outside those directories stay readable (no collision with source files)', () => {
+    expect(isDeniedSecretPath('config.json')).toBe(false);
+    expect(isDeniedSecretPath('src/config.json')).toBe(false);
+    expect(isDeniedSecretPath('docker/config.json')).toBe(false);
+    expect(isDeniedSecretPath('.docker/daemon.json')).toBe(false);
+    expect(isDeniedSecretPath('config')).toBe(false);
+    expect(isDeniedSecretPath('kube/config')).toBe(false);
+    expect(isDeniedSecretPath('.kube/cache/discovery.json')).toBe(false);
+    expect(isDeniedSecretPath('credentials')).toBe(false);
+    expect(isDeniedSecretPath('aws/credentials.md')).toBe(false);
+    expect(isDeniedSecretPath('.aws/config.ts')).toBe(false);
+    expect(isDeniedSecretPath('src/aws/config.ts')).toBe(false);
+    expect(isDeniedSecretPath('infra/main.tf')).toBe(false);
+    expect(isDeniedSecretPath('infra/variables.tf')).toBe(false);
+    expect(isDeniedSecretPath('src/envrc.ts')).toBe(false);
+    expect(isDeniedSecretPath('src/environment.ts')).toBe(false);
+    expect(isDeniedSecretPath('docs/kubeconfig.md')).toBe(false);
+    expect(isDeniedSecretPath('src/keystore.ts')).toBe(false);
+  });
+
   test('ordinary paths are NOT denied (the readability floor)', () => {
     expect(isDeniedSecretPath('README.md')).toBe(false);
     expect(isDeniedSecretPath('src/index.ts')).toBe(false);
