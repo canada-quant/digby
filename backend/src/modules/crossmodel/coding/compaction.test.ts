@@ -24,6 +24,7 @@ jest.mock('./coding-retrieval.service', () => ({
 
 import { messagesChars, compactMessages, clipOversizedMessages, shrinkLargestToolResults, TOOL_RESULT_SHRINK_FLOOR, KEEP_RECENT_MSGS, PER_MSG_CHAR_CAP, SYSTEM_MSG_CHAR_CAP, FIRST_USER_MSG_CHAR_CAP, modelErrorTerminalNote, isSyntheticHarnessMessage } from './compaction';
 import { utilityChat } from '../../../utils/utility-llm';
+import { isHarnessErrorNote } from './harness-error-notes';
 
 // build 2026-10-08 C-3: the compaction embedding offload is OFF by default. These suites pin the offload path
 // itself, so they run with the kill switch that restores it; 'C-3 offload stopped' below pins the new default.
@@ -540,6 +541,35 @@ describe('modelErrorTerminalNote', () => {
       expect(note).toContain('too large for the AI model');
       expect(note).toContain('fresh chat');
       expect(note).not.toContain('context budget');
+    });
+
+    // "Too large" only when the PROVIDER said size: the user note used to say
+    // "this conversation has grown too large … start a fresh chat" whenever OUR
+    // char count exceeded OUR compaction budget, whatever the provider had
+    // answered — a rate limit on a big fresh chat read as "too large".
+    test('a rate limit / 5xx on an over-budget request is NOT "too large"', () => {
+      const n429 = modelErrorTerminalNote({ ...base, transcriptChars: 450000, errorStatus: 429, audience: 'user', transient: true });
+      expect(n429).not.toContain('too large');
+      expect(n429).toContain('rate-limiting');
+      const n503 = modelErrorTerminalNote({ ...base, transcriptChars: 450000, errorStatus: 503, audience: 'user', transient: true });
+      expect(n503).not.toContain('too large');
+      expect(n503).toContain('HTTP 503');
+    });
+    test('a 400 that does not name size is not "too large", even over our budget', () => {
+      const note = modelErrorTerminalNote({ ...base, transcriptChars: 450000, errorStatus: 400, audience: 'user', sizeNamed: false });
+      expect(note).not.toContain('too large');
+    });
+    test('a size-named rejection on a FRESH chat never says "start a fresh chat"', () => {
+      const note = modelErrorTerminalNote({ ...base, errorStatus: 400, audience: 'user', sizeNamed: true, freshChat: true });
+      expect(note).toContain('larger than the AI model serving this chat can read at once');
+      expect(note).toContain('shorter message or a smaller attachment');
+      expect(note).not.toContain('fresh chat');
+      expect(isHarnessErrorNote(note)).toBe(true);
+    });
+    test('a size-named rejection on a long chat keeps the fresh-chat advice, even under our budget', () => {
+      const note = modelErrorTerminalNote({ ...base, errorStatus: 400, audience: 'user', sizeNamed: true, freshChat: false });
+      expect(note).toContain('too large for the AI model');
+      expect(note).toContain('fresh chat');
     });
 
     test('other statuses are honest and capped (no giant provider dumps)', () => {

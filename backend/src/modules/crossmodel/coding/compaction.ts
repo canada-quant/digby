@@ -217,11 +217,29 @@ export function modelErrorTerminalNote(opts: {
    *  3 backoff-and-retry attempts exhausted") was incomprehensible to the
    *  user — "what is failing here??" */
   audience?: 'operator' | 'user';
+  /** Did the PROVIDER name size (a 413, or a body naming the context length /
+   *  token limit)? The 'user' note used to say "this conversation has grown too
+   *  large" whenever OUR char count exceeded OUR compaction budget — a tuning
+   *  knob a fresh chat with a paste or an attachment already exceeds — whatever
+   *  the provider had actually answered, so a rate limit, a quota verdict or a
+   *  5xx on such a chat read as "too large, start a fresh chat". Callers that
+   *  know pass these; omitted ⇒ the previous over-budget reading. */
+  sizeNamed?: boolean;
+  /** The failure was the transient class (429 / 5xx / quota / transport) —
+   *  never "too large", whatever the transcript measures. */
+  transient?: boolean;
+  /** The request carried at most one user turn — "start a fresh chat" would be
+   *  advice to do what the user just did. */
+  freshChat?: boolean;
 }): string {
   const st = opts.errorStatus;
   if (opts.audience === 'user') {
-    const over = opts.transcriptChars > opts.contextBudget;
+    const overBudget = opts.transcriptChars > opts.contextBudget;
+    const over = opts.sizeNamed === true || (overBudget && opts.transient !== true && opts.sizeNamed !== false);
     const retries = `${opts.attempts} ${opts.attempts === 1 ? 'retry' : 'retries'}`;
+    if (over && opts.freshChat) {
+      return `Sorry — I couldn't get an answer out this time: this message, together with its attachments and the context loaded for it, is larger than the AI model serving this chat can read at once, and ${retries} with a trimmed request still didn't fit. Nothing is wrong with your account — a shorter message or a smaller attachment should go through.`;
+    }
     if (over) {
       return `Sorry — this conversation has grown too large for the AI model to handle, and ${retries} with a trimmed transcript still didn't fit. Starting a fresh chat usually fixes it.`;
     }

@@ -4130,12 +4130,15 @@ async function agentLoopBody(
   let toolGroups: ToolGroupSession | null = null;
   // The tool SCHEMAS are the largest part of a request that compaction never
   // measures (~200 on a chat turn, ~200k chars). Latched for the rest of the
-  // run when a seat whose window is KNOWN would be filled past
+  // run (a) when a seat whose window is KNOWN would be filled past
   // INPUT_PREFLIGHT_TOOL_GROUPS_RATIO by the whole request: progressive
   // disclosure (core + on-demand groups — the same mechanism a provider tool
   // cap drives) replaces the full list. No tool is lost: a by-name call still
   // auto-loads its group. TOOL_GROUPS_DISABLED=1 turns it off with the rest.
-  let toolGroupsForcedBySize: 'preflight' | null = null;
+  // Also latched when a provider NAMES size on a rejection: the transcript
+  // shrink cannot help a fresh chat (one user message), while the tool schemas
+  // can always go on demand, so the retry is genuinely smaller.
+  let toolGroupsForcedBySize: 'preflight' | 'rejection' | null = null;
   const toolSchemaTokens = new WeakMap<object, number>();
   let toolGroupsStatusLast = '';
   const toolGroupsStatus = () => {
@@ -5483,6 +5486,22 @@ async function agentLoopBody(
           && isInferredContextSource(provider.contextCharsSource) && !registryContextFamilyDisabled()
           ? null
           : invalidReqRaw;
+        // A context-too-long verdict gets ONE smaller retry on the SAME seat
+        // first — tool schemas on demand — before the seat is latched unusable
+        // and the run moved off it: the request being too big is a property of
+        // what WE sent, not of the seat.
+        if (invalidReq?.kind === 'context_too_long' && !toolGroupsForcedBySize && !toolGroups && !toolGroupsDisabled()) {
+          toolGroupsForcedBySize = 'rejection';
+          recordLoopMetric({
+            kind: LOOP_METRIC_KINDS.CONTEXT_BUDGET,
+            sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+            value: messagesChars(messages), unit: 'chars',
+            meta: { model: provider.model, source: provider.contextCharsSource ?? 'builtin', outcome: 'tool_groups_forced', trigger: 'rejection', status: invalidReq.status, messageChars: messagesChars(messages), tools: tools.length, profile: profile.kind, lane: 'invalid_request' },
+          });
+          emit('progress', { message: 'The model said the request was too large — retrying with tools loaded on demand', stage: 'compact' });
+          grantRetryStep();
+          continue; // same seat, same transcript, a much smaller tool list
+        }
         if (invalidReq) {
           const limitKey = toolLimitKey(provider.url, provider.model);
           const sentTools = lastStep ? 0 : toolsForModel.length;
@@ -5825,6 +5844,18 @@ async function agentLoopBody(
           }
           modelErrorRecoveries += 1;
           const rejectedChars = messagesChars(messages);
+          // The provider said SIZE — make the retry smaller where the bulk
+          // actually is. The transcript shrink below cannot help a fresh chat
+          // (one user message); the tool schemas can always go on demand.
+          if ((providerNamesSize || st === 413) && !toolGroupsForcedBySize && !toolGroups && !toolGroupsDisabled()) {
+            toolGroupsForcedBySize = 'rejection';
+            recordLoopMetric({
+              kind: LOOP_METRIC_KINDS.CONTEXT_BUDGET,
+              sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+              value: rejectedChars, unit: 'chars',
+              meta: { model: provider.model, source: provider.contextCharsSource ?? 'builtin', outcome: 'tool_groups_forced', trigger: 'rejection', status: st ?? null, messageChars: rejectedChars, tools: tools.length, profile: profile.kind },
+            });
+          }
           // audit 2026-10-06 T1-1: a FAMILY-inferred budget that the server
           // rejected by SIZE was a guess too big for this deployment — learn a
           // ceiling (85 % of what was rejected, ≥ the 160k default) so this and
@@ -5994,6 +6025,12 @@ async function agentLoopBody(
           providerError: turn.providerError,
           transcriptChars: messagesChars(messages),
           contextBudget,
+          // "Too large" only when the provider said so (or a non-transient
+          // rejection of an over-budget request) — never for a rate limit /
+          // quota / 5xx that merely happened on a big request.
+          sizeNamed: providerNamesSize || turn.errorStatus === 413 ? true : undefined,
+          transient: !!transient,
+          freshChat: messages.filter((m) => m?.role === 'user').length <= 1,
           // Count EVERY recovery the streak burned (ticket 4251dcb3 + review
           // N3): the lanes can interleave (spurious backoffs, then a
           // size-named final — or shrinks, then a 429) and counting only the
