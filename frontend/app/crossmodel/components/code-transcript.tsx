@@ -2499,9 +2499,13 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
           // must stay stoppable by the button and cancellable by a Retry.
           stopPlainReadAloud = () => { cancelBrowserTts(); setSpeaking(false); stopPlainReadAloud = null; };
           chainDeviceVoiceEnd();
+          const armedStop = stopPlainReadAloud;
           // Awaited: the device voice may wait (≤ 1 s) for the voice list to load.
           if (await speakWithBrowserTts(cleanText, deviceVoiceDone, deviceVoiceLang)) readAloudPlaying(deviceVoiceToken);
-          else deviceVoiceDone();
+          // Stopped (the button) or superseded (a Retry, another row's read)
+          // during that wait: the stop already ended this read, and a Retry's
+          // new read must not have its speaking state turned off here.
+          else if (stopPlainReadAloud === armedStop) deviceVoiceDone();
         }
       });
     };

@@ -137,6 +137,15 @@ describe('the speech layer itself carries no user-visible English', () => {
     expect(SPEECH_LAYER_SRC).not.toMatch(/\} else if \(lang\) \{\s*\n\s*utterance\.lang = lang;/);
   });
 
+  it('BOTH device-voice fallbacks leave a read alone when it was stopped or superseded during the voice-list wait', () => {
+    // A Stop or a same-row Retry inside the (≤ 1 s) wait replaces the stop hook;
+    // the old read must not then turn the new read's speaking state off.
+    expect(TRANSCRIPT_SRC.match(/const armedStop = stopPlainReadAloud;/g)?.length).toBe(2);
+    expect(TRANSCRIPT_SRC).toContain('else if (stopPlainReadAloud === armedStop) deviceVoiceDone();');
+    expect(TRANSCRIPT_SRC).toContain('if (stopPlainReadAloud !== armedStop) return;');
+    expect(TRANSCRIPT_SRC).not.toMatch(/\n\s*else deviceVoiceDone\(\);/);
+  });
+
   it('a cancelled device-voice chain is fenced before the engine is cancelled', () => {
     expect(SPEECH_LAYER_SRC).toContain('let deviceVoiceGeneration = 0;');
     expect(SPEECH_LAYER_SRC).toMatch(/const alive = \(\) => generation === deviceVoiceGeneration;/);
