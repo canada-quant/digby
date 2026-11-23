@@ -81,6 +81,8 @@ const route = (routes: Array<[string, { status: number; body?: any }]>) => {
 
 /** The flagged session's project repo (tt-rd workspace — the repo the guard verified against pre-fix). */
 const OPTS = { userId: 'u1', repoUrl: 'https://github.com/canada-quant/tt-rd', provider: 'github' };
+/** OPTS's repo as owner/name — the route the lazy session-repo accessibility GET hits. */
+const SESSION_REPO = new URL(OPTS.repoUrl).pathname.slice(1);
 const NOW = new Date('2026-09-11T02:17:00.000Z');
 
 let receiptSeq = 0;
@@ -197,7 +199,7 @@ describe('GUARD 2 external-repo lane — incident replay + anti-phantom pins (ti
       ['repos/canada-quant/tt-rd/pulls/999', { status: 404 }],
       // The session repo is READABLE — the lazy post-404 accessibility GET
       // answers 200 so the phantom conviction stands.
-      ['repos/canada-quant/tt-rd', { status: 200, body: { full_name: 'canada-quant/tt-rd' } }],
+      [`repos/${SESSION_REPO}`, { status: 200, body: { full_name: SESSION_REPO } }],
     ]);
     const out = await applyCompletionClaimGuard({
       finalText: 'Created PR #999 with the fix.',

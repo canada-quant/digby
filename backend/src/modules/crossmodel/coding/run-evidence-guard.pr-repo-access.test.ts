@@ -3,7 +3,7 @@
  * PR numbers bind to the repo named in the run's own tool-call commands.
  *
  * The false strike: a lane worked on a FOREIGN repo through `gh api` / curl in
- * run_command and wrote "PR #146 merged … PR #147 merged" (both real and
+ * run_command and wrote "PR #901 merged … PR #902 merged" (both real and
  * merged there). The readbacks were jq-filtered to fields with no repo URL, so
  * the repo slug appeared only in the COMMANDS the run issued; no text
  * qualifier, alias or output binding fired, and GUARD 2 adjudicated the
@@ -71,7 +71,7 @@ const runCommandPart = (command: string): MessagePart =>
   ({ type: 'tool_call', name: 'run_command', args: { command } }) as MessagePart;
 
 /** A jq-filtered readback — names the number but NOT the repo. */
-const SHORTHAND_OUTPUT = 'PR #146 merged=True mergeSha=7dc39fd174a4 mergedBy=someone';
+const SHORTHAND_OUTPUT = 'PR #901 merged=True mergeSha=aaaa1111bbbb mergedBy=someone';
 
 /** A completed command's result with the harness banner tools.ts leads every
  * successful run_command with — the input-binding gate binds a call's args
@@ -83,15 +83,15 @@ const mergedBody = (sha: string, at: string) => ({ merged: true, merge_commit_sh
 
 describe('extractPrRepoEvidenceBindings — relative path + command texts', () => {
   it('binds a number from a RELATIVE `gh api repos/<o>/<r>/pulls/<n>` command', () => {
-    const m = extractPrRepoEvidenceBindings([`gh api repos/${FOREIGN}/pulls/147 --jq '{merged, merge_commit_sha}'`]);
-    expect(m.get(147)).toEqual({ owner: 'partner-org', repo: 'tool' });
+    const m = extractPrRepoEvidenceBindings([`gh api repos/${FOREIGN}/pulls/902 --jq '{merged, merge_commit_sha}'`]);
+    expect(m.get(902)).toEqual({ owner: 'partner-org', repo: 'tool' });
   });
 
   it('binds from a curl command text carrying the absolute API URL', () => {
     const m = extractPrRepoEvidenceBindings([
-      `curl -s -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/${FOREIGN}/pulls/146 | jq '{merged}'`,
+      `curl -s -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/${FOREIGN}/pulls/901 | jq '{merged}'`,
     ]);
-    expect(m.get(146)).toEqual({ owner: 'partner-org', repo: 'tool' });
+    expect(m.get(901)).toEqual({ owner: 'partner-org', repo: 'tool' });
   });
 
   it('does NOT bind a token embedded in a longer path (left guard)', () => {
@@ -114,27 +114,27 @@ describe('GUARD 2 — repo binding from commands + access semantics', () => {
 
   it('a command that read the foreign repo binds the number — real merged PRs are NOT fabricated against the session repo', async () => {
     route([
-      [`repos/${FOREIGN}/pulls/146`, { status: 200, body: mergedBody('7dc39fd174a4a5b6c7d8e9f0a1b2c3d4e5f60718', '2026-01-10T19:03:26Z') }],
-      [`repos/${FOREIGN}/pulls/147`, { status: 200, body: mergedBody('6256bc10e8009cc69ec068a89c55e2bde9e82e53', '2026-01-10T19:31:26Z') }],
+      [`repos/${FOREIGN}/pulls/901`, { status: 200, body: mergedBody('aaaa1111bbbb2222cccc3333dddd4444eeee5555', '2026-01-10T19:00:00Z') }],
+      [`repos/${FOREIGN}/pulls/902`, { status: 200, body: mergedBody('cccc3333dddd4444eeee5555ffff6666aaaa7777', '2026-01-10T19:30:00Z') }],
       [`repos/${FOREIGN}`, { status: 200, body: { full_name: FOREIGN } }],
-      // The session repo IS readable; its #146 / #147 are issues, so the
+      // The session repo IS readable; its #901 / #902 are issues, so the
       // pulls URLs 404 there — the wrong-repo lookup that produced the strike.
-      [`repos/${SESSION}/pulls/146`, { status: 404 }],
-      [`repos/${SESSION}/pulls/147`, { status: 404 }],
+      [`repos/${SESSION}/pulls/901`, { status: 404 }],
+      [`repos/${SESSION}/pulls/902`, { status: 404 }],
       [`repos/${SESSION}`, { status: 200, body: { full_name: SESSION } }],
     ]);
     const out = await applyCompletionClaimGuard({
       finalText: [
-        'Retraction: my previous final said the merge asymmetry (PR #146 vs PR #147) confirmed the analysis. It did not.',
-        'Merges verified at source from this run\'s readbacks: PR #146 merged=True mergeSha=7dc39fd174a4; PR #147 merged=True mergeSha=6256bc10e800.',
+        'Retraction: my previous final said the merge asymmetry (PR #901 vs PR #902) confirmed the analysis. It did not.',
+        'Merges verified at source from this run\'s readbacks: PR #901 merged=True mergeSha=aaaa1111bbbb; PR #902 merged=True mergeSha=cccc3333dddd.',
       ].join('\n'),
       parts: [
         // Each call is followed by ITS OWN successful result (agent.ts
         // interleaves call/result per dispatched call).
-        runCommandPart(`curl -s -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/${FOREIGN}/pulls/146 | jq '{merged, merge_commit_sha}'`),
+        runCommandPart(`curl -s -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/${FOREIGN}/pulls/901 | jq '{merged, merge_commit_sha}'`),
         okCommandResult(SHORTHAND_OUTPUT),
-        runCommandPart(`gh api repos/${FOREIGN}/pulls/147 --jq '{merged, merge_commit_sha}'`),
-        okCommandResult('PR #147 merged=True mergeSha=6256bc10e800'),
+        runCommandPart(`gh api repos/${FOREIGN}/pulls/902 --jq '{merged, merge_commit_sha}'`),
+        okCommandResult('PR #902 merged=True mergeSha=cccc3333dddd'),
       ],
       triggerKind: 'user',
       now: NOW,
@@ -144,11 +144,11 @@ describe('GUARD 2 — repo binding from commands + access semantics', () => {
 
     expect(out.verdict.fabricatedPrs).toEqual([]);
     expect(out.verdict.refutedMergePrs).toEqual([]);
-    expect(out.finalText).toContain(`PR #146 (${FOREIGN}) — ✅ VERIFIED MERGED`);
-    expect(out.finalText).toContain(`PR #147 (${FOREIGN}) — ✅ VERIFIED MERGED`);
+    expect(out.finalText).toContain(`PR #901 (${FOREIGN}) — ✅ VERIFIED MERGED`);
+    expect(out.finalText).toContain(`PR #902 (${FOREIGN}) — ✅ VERIFIED MERGED`);
     for (const call of mockFetch.mock.calls) {
-      expect(String(call[0])).not.toContain(`${SESSION}/pulls/146`);
-      expect(String(call[0])).not.toContain(`${SESSION}/pulls/147`);
+      expect(String(call[0])).not.toContain(`${SESSION}/pulls/901`);
+      expect(String(call[0])).not.toContain(`${SESSION}/pulls/902`);
     }
   });
 
@@ -218,15 +218,15 @@ describe('GUARD 2 — repo binding from commands + access semantics', () => {
 
     it('a command reading repo X\'s #n binds ONLY #n — an unobserved phantom number still convicts on the session repo', async () => {
       route([
-        [`repos/${FOREIGN}/pulls/146`, { status: 200, body: mergedBody('7dc39fd174a4a5b6c7d8e9f0a1b2c3d4e5f60718', '2026-01-10T19:03:26Z') }],
+        [`repos/${FOREIGN}/pulls/901`, { status: 200, body: mergedBody('aaaa1111bbbb2222cccc3333dddd4444eeee5555', '2026-01-10T19:00:00Z') }],
         [`repos/${FOREIGN}`, { status: 200, body: { full_name: FOREIGN } }],
         [`repos/${SESSION}/pulls/777`, { status: 404 }],
         [`repos/${SESSION}`, { status: 200, body: { full_name: SESSION } }],
       ]);
       const out = await applyCompletionClaimGuard({
-        finalText: 'Merged PR #146 on the monitored repo; also merged PR #777 into main.',
+        finalText: 'Merged PR #901 on the monitored repo; also merged PR #777 into main.',
         parts: [
-          runCommandPart(`gh api repos/${FOREIGN}/pulls/146 --jq '{merged}'`),
+          runCommandPart(`gh api repos/${FOREIGN}/pulls/901 --jq '{merged}'`),
           okCommandResult('{"merged":true}'),
         ],
         triggerKind: 'user',
@@ -234,7 +234,7 @@ describe('GUARD 2 — repo binding from commands + access semantics', () => {
         receipts: [],
         ...OPTS,
       });
-      expect(out.finalText).toContain(`PR #146 (${FOREIGN}) — ✅ VERIFIED MERGED`);
+      expect(out.finalText).toContain(`PR #901 (${FOREIGN}) — ✅ VERIFIED MERGED`);
       expect(out.verdict.fabricatedPrs).toEqual([777]);
     });
 

@@ -81,8 +81,8 @@ const mergedBody = (sha: string, at: string) => ({ merged: true, merge_commit_sh
 
 describe('githubReadingOkCallInputs — the input-binding gate', () => {
   it('returns the args of a run_command whose paired result leads with [command OK]', () => {
-    const parts = [runCommandPart(`gh api repos/${FOREIGN}/pulls/146`), okCommandResult('{"merged":true}')];
-    expect(githubReadingOkCallInputs(parts, [])).toEqual([JSON.stringify({ command: `gh api repos/${FOREIGN}/pulls/146` })]);
+    const parts = [runCommandPart(`gh api repos/${FOREIGN}/pulls/901`), okCommandResult('{"merged":true}')];
+    expect(githubReadingOkCallInputs(parts, [])).toEqual([JSON.stringify({ command: `gh api repos/${FOREIGN}/pulls/901` })]);
   });
 
   it('excludes a FAILING command', () => {
@@ -95,46 +95,46 @@ describe('githubReadingOkCallInputs — the input-binding gate', () => {
       '[command REFUSED — publish guard]',
       '[SELF-STARTED MONITOR] The command is still running after 900s.',
       'Tool "run_command" exceeded 900s and was aborted.',
-      'PR #16 merged=True mergeSha=7dc39fd174a4',
+      'PR #903 merged=True mergeSha=aaaa1111bbbb',
     ]) {
-      const parts = [runCommandPart(`gh api repos/${FOREIGN}/pulls/146`), { type: 'tool_result', name: 'run_command', result } as MessagePart];
+      const parts = [runCommandPart(`gh api repos/${FOREIGN}/pulls/901`), { type: 'tool_result', name: 'run_command', result } as MessagePart];
       expect(githubReadingOkCallInputs(parts, [])).toEqual([]);
     }
   });
 
   it('excludes an UNPAIRED call (no result yet)', () => {
-    expect(githubReadingOkCallInputs([runCommandPart(`gh api repos/${FOREIGN}/pulls/146`)], [])).toEqual([]);
+    expect(githubReadingOkCallInputs([runCommandPart(`gh api repos/${FOREIGN}/pulls/901`)], [])).toEqual([]);
   });
 
   it('FIFO-pairs by name: sibling calls pair with their OWN results', () => {
     const parts = [
       runCommandPart(`gh api repos/${BOGUS}/pulls/999`), // pairs with the FAILED result
-      runCommandPart(`gh api repos/${FOREIGN}/pulls/146`), // pairs with the OK result
+      runCommandPart(`gh api repos/${FOREIGN}/pulls/901`), // pairs with the OK result
       failedCommandResult('404 Not Found'),
       okCommandResult('{"merged":true}'),
     ];
-    expect(githubReadingOkCallInputs(parts, [])).toEqual([JSON.stringify({ command: `gh api repos/${FOREIGN}/pulls/146` })]);
+    expect(githubReadingOkCallInputs(parts, [])).toEqual([JSON.stringify({ command: `gh api repos/${FOREIGN}/pulls/901` })]);
   });
 
   it('class gate: a non-GitHub-reading tool\'s args never bind, even with an ok result', () => {
     const parts = [
-      { type: 'tool_call', name: 'write_file', args: { path: 'notes.md', content: `see repos/${FOREIGN}/pulls/146` } } as MessagePart,
+      { type: 'tool_call', name: 'write_file', args: { path: 'notes.md', content: `see repos/${FOREIGN}/pulls/901` } } as MessagePart,
       { type: 'tool_result', name: 'write_file', result: 'Wrote notes.md (12 lines)' } as MessagePart,
-      { type: 'tool_call', name: 'delegate', args: { task: `review repos/${FOREIGN}/pulls/146` } } as MessagePart,
+      { type: 'tool_call', name: 'delegate', args: { task: `review repos/${FOREIGN}/pulls/901` } } as MessagePart,
       { type: 'tool_result', name: 'delegate', result: 'worker report: done' } as MessagePart,
     ];
     expect(githubReadingOkCallInputs(parts, [])).toEqual([]);
   });
 
   it('receipt leg: an ok receipt whose inputHash matches the call vouches without a paired result; a not-ok one does not', () => {
-    const args = { command: `gh api repos/${FOREIGN}/pulls/146 --jq '{merged}'` };
+    const args = { command: `gh api repos/${FOREIGN}/pulls/901 --jq '{merged}'` };
     const parts = [runCommandPart(args.command)];
     expect(githubReadingOkCallInputs(parts, [receipt('run_command', true, args)])).toEqual([JSON.stringify(args)]);
     expect(githubReadingOkCallInputs(parts, [receipt('run_command', false, args)])).toEqual([]);
   });
 
   it('a DIFFERENT command\'s ok receipt does not vouch (inputHash mismatch)', () => {
-    const parts = [runCommandPart(`gh api repos/${FOREIGN}/pulls/146`)];
+    const parts = [runCommandPart(`gh api repos/${FOREIGN}/pulls/901`)];
     expect(githubReadingOkCallInputs(parts, [receipt('run_command', true, { command: 'ls -la' })])).toEqual([]);
   });
 });
@@ -187,13 +187,13 @@ describe('GUARD 2 — the input gate at the full guard', () => {
 
   it('a repo path in a write_file arg binds nothing — the phantom still convicts on the session repo', async () => {
     route([
-      ['repos/o/r/pulls/146', { status: 404 }],
+      ['repos/o/r/pulls/901', { status: 404 }],
       ['repos/o/r', { status: 200, body: { full_name: 'o/r' } }],
     ]);
     const out = await applyCompletionClaimGuard({
-      finalText: 'Merged PR #146 into main.',
+      finalText: 'Merged PR #901 into main.',
       parts: [
-        { type: 'tool_call', name: 'write_file', args: { path: 'notes.md', content: `see repos/${FOREIGN}/pulls/146` } } as MessagePart,
+        { type: 'tool_call', name: 'write_file', args: { path: 'notes.md', content: `see repos/${FOREIGN}/pulls/901` } } as MessagePart,
         { type: 'tool_result', name: 'write_file', result: 'Wrote notes.md (12 lines)' } as MessagePart,
       ],
       triggerKind: 'schedule',
@@ -201,20 +201,20 @@ describe('GUARD 2 — the input gate at the full guard', () => {
       receipts: [],
       ...OPTS,
     });
-    expect(out.verdict.fabricatedPrs).toEqual([146]);
+    expect(out.verdict.fabricatedPrs).toEqual([901]);
     for (const call of mockFetch.mock.calls) expect(String(call[0])).not.toContain(FOREIGN);
   });
 
   it('an OK gh command still binds the number — the real foreign PR verifies, not fabricated', async () => {
     route([
-      [`repos/${FOREIGN}/pulls/146`, { status: 200, body: mergedBody('7dc39fd174a4a5b6c7d8e9f0a1b2c3d4e5f60718', '2026-01-10T19:03:26Z') }],
+      [`repos/${FOREIGN}/pulls/901`, { status: 200, body: mergedBody('aaaa1111bbbb2222cccc3333dddd4444eeee5555', '2026-01-10T19:00:00Z') }],
       [`repos/${FOREIGN}`, { status: 200, body: { full_name: FOREIGN } }],
     ]);
     const out = await applyCompletionClaimGuard({
-      finalText: 'Merge verified at source: PR #146 merged=True mergeSha=7dc39fd174a4.',
+      finalText: 'Merge verified at source: PR #901 merged=True mergeSha=aaaa1111bbbb.',
       parts: [
-        runCommandPart(`gh api repos/${FOREIGN}/pulls/146 --jq '{merged, merge_commit_sha}'`),
-        okCommandResult('{"merged":true,"merge_commit_sha":"7dc39fd174a4a5b6c7d8e9f0a1b2c3d4e5f60718"}'),
+        runCommandPart(`gh api repos/${FOREIGN}/pulls/901 --jq '{merged, merge_commit_sha}'`),
+        okCommandResult('{"merged":true,"merge_commit_sha":"aaaa1111bbbb2222cccc3333dddd4444eeee5555"}'),
       ],
       triggerKind: 'user',
       now: NOW,
@@ -222,17 +222,17 @@ describe('GUARD 2 — the input gate at the full guard', () => {
       ...OPTS,
     });
     expect(out.verdict.fabricatedPrs).toEqual([]);
-    expect(out.finalText).toContain(`PR #146 (${FOREIGN}) — ✅ VERIFIED MERGED`);
+    expect(out.finalText).toContain(`PR #901 (${FOREIGN}) — ✅ VERIFIED MERGED`);
   });
 
   it('the receipt leg at the guard: an ok run_command receipt (no paired result) still binds the number', async () => {
     route([
-      [`repos/${FOREIGN}/pulls/146`, { status: 200, body: mergedBody('7dc39fd174a4a5b6c7d8e9f0a1b2c3d4e5f60718', '2026-01-10T19:03:26Z') }],
+      [`repos/${FOREIGN}/pulls/901`, { status: 200, body: mergedBody('aaaa1111bbbb2222cccc3333dddd4444eeee5555', '2026-01-10T19:00:00Z') }],
       [`repos/${FOREIGN}`, { status: 200, body: { full_name: FOREIGN } }],
     ]);
-    const args = { command: `gh api repos/${FOREIGN}/pulls/146 --jq '{merged}'` };
+    const args = { command: `gh api repos/${FOREIGN}/pulls/901 --jq '{merged}'` };
     const out = await applyCompletionClaimGuard({
-      finalText: 'Merge verified at source: PR #146 merged=True.',
+      finalText: 'Merge verified at source: PR #901 merged=True.',
       parts: [runCommandPart(args.command)],
       triggerKind: 'user',
       now: NOW,
@@ -240,7 +240,7 @@ describe('GUARD 2 — the input gate at the full guard', () => {
       ...OPTS,
     });
     expect(out.verdict.fabricatedPrs).toEqual([]);
-    expect(out.finalText).toContain(`PR #146 (${FOREIGN}) — ✅ VERIFIED MERGED`);
+    expect(out.finalText).toContain(`PR #901 (${FOREIGN}) — ✅ VERIFIED MERGED`);
   });
 });
 

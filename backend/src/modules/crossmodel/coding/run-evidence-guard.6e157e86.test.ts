@@ -87,6 +87,8 @@ const route = (routes: Array<[string, { status: number; body?: any }]>) => {
 
 /** The flagged session's worktree origin (the repo the guard verified against pre-fix). */
 const OPTS = { userId: 'u1', repoUrl: 'https://github.com/canada-quant/spark-cluster', provider: 'github' };
+/** OPTS's repo as owner/name — the route the lazy session-repo accessibility GET hits. */
+const SESSION_REPO = new URL(OPTS.repoUrl).pathname.slice(1);
 /** Just after the third flagged run (13:22Z) — every cited stamp is safely past. */
 const NOW = new Date('2026-09-14T13:30:00.000Z');
 
@@ -216,7 +218,7 @@ describe('GUARD 2 evidence-anchored repo resolution — incident replay + contro
       ['repos/canada-quant/spark-cluster/pulls/3', { status: 200, body: { state: 'closed', merged: false } }],
       // The session repo is READABLE — the lazy accessibility GET after the
       // 404 answers 200, so the conviction is preserved.
-      ['repos/canada-quant/spark-cluster', { status: 200, body: { full_name: 'canada-quant/spark-cluster' } }],
+      [`repos/${SESSION_REPO}`, { status: 200, body: { full_name: SESSION_REPO } }],
     ]);
     const out = await applyCompletionClaimGuard({
       finalText: INCIDENT_FINAL,
@@ -253,7 +255,7 @@ describe('GUARD 2 evidence-anchored repo resolution — incident replay + contro
       ['repos/canada-quant/spark-cluster/pulls/16', { status: 404 }],
       // The session repo is READABLE — the lazy accessibility GET after the
       // 404 answers 200, so the conviction is preserved.
-      ['repos/canada-quant/spark-cluster', { status: 200, body: { full_name: 'canada-quant/spark-cluster' } }],
+      [`repos/${SESSION_REPO}`, { status: 200, body: { full_name: SESSION_REPO } }],
     ]);
     const out = await applyCompletionClaimGuard({
       // The claim EXPLICITLY names the session repo — it must be judged there,
@@ -268,7 +270,7 @@ describe('GUARD 2 evidence-anchored repo resolution — incident replay + contro
     });
     expect(out.verdict.fabricatedPrs).toEqual([16]);
     // Session-slug lane: the PR GET + the lazy repo GET after its 404, no
-    // glm53 fetch at all.
+    // monitored-repo fetch at all.
     expect(mockFetch).toHaveBeenCalledTimes(2);
     expect(String(mockFetch.mock.calls[0][0])).toContain('repos/canada-quant/spark-cluster/pulls/16');
   });
@@ -343,7 +345,7 @@ describe('GAP PIN vs the sibling alias fix 3aa41a40d (ticket 6e157e86)', () => {
       ['repos/canada-quant/spark-cluster/pulls/3', { status: 200, body: { state: 'closed', merged: false } }],
       // The session repo is READABLE — the lazy accessibility GET after the
       // 404 answers 200, so the conviction is preserved.
-      ['repos/canada-quant/spark-cluster', { status: 200, body: { full_name: 'canada-quant/spark-cluster' } }],
+      [`repos/${SESSION_REPO}`, { status: 200, body: { full_name: SESSION_REPO } }],
     ]);
     const out = await applyCompletionClaimGuard({
       finalText: INCIDENT_FINAL,

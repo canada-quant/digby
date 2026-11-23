@@ -336,9 +336,13 @@ export async function gcTerminalRunEventsByPkRange(cutoff: Date, passStart: numb
  *      HEAD_OF_LINE_GRACE_MS ago (a live executor cannot leave it that stale),
  *   3. the session's Redis run-lock is not held (no executor on any instance),
  *
- * the running row is finalized: 'interrupted' with its checkpoint kept (the
- * next claim resumes the work) or 'failed' when there is no resumable
- * checkpoint. Both are claimable, so the successor starts within one pass.
+ * the running row is finalized, and the session mutex stops blocking:
+ *   - a head WITH a resumable checkpoint becomes 'interrupted' — claimable, so
+ *     a claim resumes that work from its checkpoint;
+ *   - a head with NO resumable checkpoint is finalized 'failed' — terminal,
+ *     never claimed again — so the newer run waiting on the session starts
+ *     instead. That is deliberate: the stale request is not re-run from
+ *     scratch ahead of the newer one.
  *
  * Fail closed: a missing or unparseable lease, a lock read that throws, or an
  * UPDATE that matches 0 rows (a live claim re-stamped the lease between the

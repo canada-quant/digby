@@ -45,6 +45,8 @@ const route = (routes: Array<[string, { status: number; body?: any }]>) => {
   });
 };
 const SESSION = { userId: 'u1', repoUrl: 'https://github.com/canada-quant/spark-cluster', provider: 'github' };
+/** SESSION's repo as owner/name — the route the lazy session-repo accessibility GET hits. */
+const SESSION_REPO = new URL(SESSION.repoUrl).pathname.slice(1);
 const ALIASES = new Map([
   ['glm53', { owner: 'canada-quant', repo: 'glm53' }],
   ['canada-quant/glm53', { owner: 'canada-quant', repo: 'glm53' }],
@@ -113,7 +115,7 @@ describe('applyCompletionClaimGuard — THE INCIDENT REPLAY (lane 98723a76, 12:2
     ['repos/canada-quant/spark-cluster/pulls/14', { status: 404 }],
     // The session repo itself is READABLE — the lazy post-404 accessibility
     // GET answers 200 so the legacy-lane conviction stands.
-    ['repos/canada-quant/spark-cluster', { status: 200, body: { full_name: 'canada-quant/spark-cluster' } }],
+    [`repos/${SESSION_REPO}`, { status: 200, body: { full_name: SESSION_REPO } }],
   ];
   const glm53Routes: Array<[string, { status: number; body?: any }]> = [
     ['repos/canada-quant/glm53/pulls/16', { status: 200, body: { merged: true, merge_commit_sha: '81e68530540e', merged_at: '2026-09-14T13:03:45Z' } }],

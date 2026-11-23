@@ -68,7 +68,7 @@ function renderCall(args: unknown[]): string {
 }
 
 /** $queryRaw double routed by SQL text; records every query it saw. */
-function rawDb(opts: { oldest?: { id: string; sessionId: string; createdAt: Date } | null; recentClaim?: boolean; claimable?: number }) {
+function rawDb(opts: { oldest?: { id: string; sessionId: string; createdAt: Date; claimableSince?: Date } | null; recentClaim?: boolean; claimable?: number }) {
   const seen: string[] = [];
   const $queryRaw = jest.fn(async (...args: unknown[]) => {
     const text = renderCall(args);
@@ -169,6 +169,49 @@ describe('detectClaimStall — acquits every healthy state', () => {
     const { detectClaimStall } = await stallModule();
     const { db } = rawDb({ oldest: { id: 'r', sessionId: 's', createdAt: new Date('not a date') }, recentClaim: false, claimable: 1 });
     expect(await detectClaimStall({ now: NOW }, db)).toBeNull();
+  });
+});
+
+describe('detectClaimStall — measures the current WAIT, not the row\'s age', () => {
+  // A RE-claim of an interrupted / stale-running row writes no run_queue_wait
+  // row, so a long run a worker restart just interrupted (created hours ago)
+  // used to read as a stall on the next pass.
+  const interrupted = (createdAgoMs: number, claimableAgoMs: number) => ({
+    id: 'run-interrupted',
+    sessionId: 'sess-long',
+    createdAt: new Date(NOW.getTime() - createdAgoMs),
+    claimableSince: new Date(NOW.getTime() - claimableAgoMs),
+  });
+
+  it('a long run interrupted moments ago (created hours ago) is NOT a stall', async () => {
+    const { detectClaimStall } = await stallModule();
+    const { db } = rawDb({ oldest: interrupted(6 * 60 * MIN, 2 * MIN), recentClaim: false, claimable: 1 });
+    expect(await detectClaimStall({ now: NOW }, db)).toBeNull();
+  });
+
+  it('the same row still unclaimed past the ceiling IS a stall, aged from when its wait began', async () => {
+    const { detectClaimStall } = await stallModule();
+    const { db } = rawDb({ oldest: interrupted(6 * 60 * MIN, 20 * MIN), recentClaim: false, claimable: 1 });
+    expect(await detectClaimStall({ now: NOW }, db)).toEqual({
+      oldestRunId: 'run-interrupted', oldestSessionId: 'sess-long', oldestAgeMs: 20 * MIN, claimable: 1,
+    });
+  });
+
+  it('the oldest-row query selects AND orders by the claimable-since expression', async () => {
+    const { detectClaimStall, claimableSinceSql } = await stallModule();
+    const { db, seen } = rawDb({ oldest: backlog(60 * MIN), recentClaim: false, claimable: 2 });
+    await detectClaimStall({ now: NOW }, db);
+    const oldestQuery = seen.find((t) => t.includes('FROM "agent_runs"') && t.includes('LIMIT 1'))!;
+    expect(oldestQuery).toBeDefined();
+    expect(oldestQuery).toMatch(/AS "claimableSince"/);
+    expect(oldestQuery).toMatch(/ORDER BY \? ASC/); // the ordered expression is a fragment, not "createdAt"
+    expect(oldestQuery).not.toMatch(/ORDER BY "createdAt"/);
+    const expr = claimableSinceSql().sql as string;
+    // Queued rows: creation or a lapsed requeue backoff — never updatedAt.
+    expect(expr).toMatch(/WHEN status = 'queued'\s+THEN GREATEST\("createdAt", "leaseExpiresAt"\)/);
+    // Interrupted / stale running: the last transition (updatedAt) or the lapsed lease.
+    expect(expr).toMatch(/ELSE GREATEST\("createdAt", "updatedAt", "leaseExpiresAt"\)/);
+    expect(oldestQuery.split(expr).length - 1).toBe(2); // selected + ordered
   });
 });
 

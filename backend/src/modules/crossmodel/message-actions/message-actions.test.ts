@@ -83,7 +83,12 @@ const mockPrisma: any = {
   crossModelMessage: {
     findUnique: jest.fn(async ({ where, select }: any) => pick(db.messages.find((m) => m.id === where.id) ?? null, select)),
     findFirst: jest.fn(async ({ where, orderBy, select }: any) => pick(ordered(db.messages.filter((m) => matches(m, where)), orderBy)[0] ?? null, select)),
-    findMany: jest.fn(async ({ where, orderBy, select }: any) => ordered(db.messages.filter((m) => matches(m, where)), orderBy).map((r) => pick(r, select))),
+    // Honors `take` like Prisma. With no orderBy the rows come back in
+    // insertion order — standing in for Postgres' arbitrary order.
+    findMany: jest.fn(async ({ where, orderBy, select, take }: any) =>
+      ordered(db.messages.filter((m) => matches(m, where)), orderBy)
+        .slice(0, typeof take === 'number' ? take : undefined)
+        .map((r) => pick(r, select))),
     deleteMany: jest.fn(async ({ where }: any) => {
       const doomed = db.messages.filter((m) => matches(m, where));
       db.messages = db.messages.filter((m) => !doomed.includes(m));
@@ -317,6 +322,19 @@ describe('concurrency — refused while a turn runs or a message is queued', () 
     // A flag older than the checker's hard cap is stranded — it never blocks.
     db.messages.find((m) => m.id === LATE)!.createdAt = new Date(Date.now() - LATE_CHECK_GUARD_MS - 60_000);
     expect((await regenerate(LATE)).status).toBe(200);
+  });
+
+  it('the capped late-check scan reads the NEWEST rows — 50+ recent rows never hide the one still being checked', async () => {
+    // Older recent assistant rows first, the checked (newest) answer last: an
+    // unordered `take: 50` returned the first 50 and missed it.
+    for (let i = 0; i < 55; i++) {
+      db.messages.push({ id: id(100 + i), chatId: CHAT, role: 'assistant', content: `note ${i}`, metadata: null, parts: null, createdAt: new Date(Date.now() - 120_000 + i) });
+    }
+    db.messages.push({ id: id(200), chatId: CHAT, role: 'assistant', content: 'fresh answer', metadata: { pendingCrossCheck: true }, parts: null, createdAt: new Date(Date.now() - 30_000) });
+    const res = await edit(U2, 'x');
+    expect(res.status).toBe(409);
+    expect(res.json.error).toMatch(/double-checking/);
+    expect(registrations.size).toBe(0);
   });
 
   it('409 while a message is queued behind a run', async () => {

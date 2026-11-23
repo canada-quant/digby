@@ -83,6 +83,10 @@ export const LATE_CHECK_GUARD_MS = CROSS_CHECK_HARD_MS + 5 * 60_000;
 async function refuseWhileLateCheckPending(chatId: string, kept: { id: string; createdAt: Date }): Promise<void> {
   const recent: Array<{ metadata: unknown }> = await prisma.crossModelMessage.findMany({
     where: { chatId, role: 'assistant', createdAt: { gte: new Date(Date.now() - LATE_CHECK_GUARD_MS) }, ...strictlyAfter(kept) },
+    // Newest first: the row still being checked is the latest answer, so a
+    // capped scan must keep the NEWEST rows — unordered, `take` returns an
+    // arbitrary 50 and can drop exactly that one.
+    orderBy: NEWEST_FIRST,
     select: { metadata: true },
     take: 50,
   });

@@ -179,8 +179,8 @@ describe('provider GET /models listing as the window source', () => {
     expect(mockGet).toHaveBeenCalledTimes(3);
   });
   it('a LiteLLM /model/info answer still wins — /models is never asked', async () => {
-    mockGet.mockResolvedValueOnce({ data: BODY });
-    expect(await gatewayModelInfoWindow({ baseUrl: BASE, model: 'spark-qwen3.8-flash-next' })).toBe(131_072);
+    mockGet.mockResolvedValueOnce({ data: { data: [{ model_name: 'local-qwen-next', model_info: { max_input_tokens: 131_072 } }] } });
+    expect(await gatewayModelInfoWindow({ baseUrl: BASE, model: 'local-qwen-next' })).toBe(131_072);
     expect(mockGet).toHaveBeenCalledTimes(1);
   });
 });
