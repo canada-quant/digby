@@ -177,7 +177,7 @@ export async function buildVerdict(n, { policy = loadPolicy(), now = new Date().
   return { pr, checks, comments, files, result };
 }
 
-async function publishCheck(pr, result, policy) {
+export async function publishCheck(pr, result, policy) {
   const { owner, repo } = repoRef();
   const name = policy.self_check_name;
   // A LEGACY pull request is never mutated by this pipeline — including its check runs.
@@ -211,25 +211,38 @@ async function publishCheck(pr, result, policy) {
   // missing check stated plainly in the output. Silently swallowing it would be
   // worse — the caller would think a check had been published.
   try {
-    const existing = (await getCheckRuns(pr.head.sha)).filter(
-      (c) => c.name === name && c.head_sha === pr.head.sha,
-    );
-    // Newest slot first: sorting mirrors checkVerdictFor so a re-run updates the
-    // run the gate will actually read.
-    existing.sort((a, b) => {
-      const ta = Date.parse(a.completed_at || a.started_at || '') || 0;
-      const tb = Date.parse(b.completed_at || b.started_at || '') || 0;
-      return tb - ta;
-    });
-    if (existing.length === 0) {
-      const { body: created } = await api(`/repos/${owner}/${repo}/check-runs`, { method: 'POST', body });
-      return { published: true, id: created.id };
-    }
-    const { body: updated } = await api(`/repos/${owner}/${repo}/check-runs/${existing[0].id}`, {
-      method: 'PATCH',
-      body: { conclusion: body.conclusion, output: body.output, details_url: body.details_url, status: 'completed' },
-    });
-    return { published: true, id: updated.id };
+    // FRESH RUN PER EVALUATION CYCLE (2026-11-22, PR #154). This block used to
+    // PATCH the newest existing same-name run in place, mirroring
+    // checkVerdictFor's newest-first read. But a check run's CHECK-SUITE
+    // association is fixed at CREATION: a verdict PATCHed onto an earlier
+    // evaluation cycle's run stays in that earlier cycle's (now shadowed)
+    // suite, and branch protection resolves required contexts against the
+    // CURRENT suites for the head sha. PR #154 (head fc41dff, gate PASS, all
+    // five required contexts green) had every later verdict PATCHed onto its
+    // 10:30Z run while CI re-runs opened newer suites, and the sha-pinned
+    // merge PUT answered 405 `Required status check "maintainer · exact-head
+    // attestation" is expected.` twice (gate runs 45054974044 / 45056137742)
+    // — a PASS no landing path could act on. A POST publishes a FRESH run
+    // per evaluation cycle instead. HONEST SCOPE OF THE GUARANTEE
+    // (2026-11-22 independent review of this change): GitHub, not this
+    // code, assigns the created run to its check suite — and on this repo
+    // it assigns the EARLIEST existing suite for the head sha (observed
+    // 13/13 recent heads; this PR's own opening cycle POSTed its verdict
+    // into the CI suite, not the gate run's own, and the API offers no way
+    // to name a target suite — community discussion #24616). What the POST
+    // guarantees is therefore the fresh-run semantics, not a chosen suite:
+    // checkVerdictFor still reads newest-first, so the run just published
+    // is the run the gate re-reads; runs accumulate across cycles like any
+    // re-run CI job instead of rewriting history, and annotateCheck /
+    // failVerdictCheck PATCH only THIS cycle's run id (in-cycle updates of
+    // the cycle's own run, never cross-cycle rewrites). Whether a fresh
+    // run in the EARLIEST suite also lifts a shadowed
+    // `Required status check … is expected` merge refusal on a head whose
+    // later suites shadow that earliest one (PR #154's shape) is
+    // server-side behaviour no unit test can pin — verified live on #154
+    // immediately after this merges, never assumed here.
+    const { body: created } = await api(`/repos/${owner}/${repo}/check-runs`, { method: 'POST', body });
+    return { published: true, id: created.id };
   } catch (err) {
     const message = String((err && err.message) || err);
     const needsApp = /401|403/.test(message) || /GitHub App/i.test(message);
@@ -530,9 +543,10 @@ export async function annotateCheck(checkRunId, pr, result, annotationText) {
  * this gate's own attestation check is the required one. While a native-path
  * refusal cannot be confirmed and the sha-pinned PUT did not land the pull
  * request, the required check must therefore be RED — that is the only thing
- * that blocks the bot-landed merge. publishCheck updates the same slot (newest
- * first), so the next gate run that confirms no arm stands republishes the PASS
- * and the head unblocks. Best-effort by the same rule as annotateCheck: the
+ * that blocks the bot-landed merge. publishCheck POSTs a fresh verdict run per
+ * cycle, so the next gate run that confirms no arm stands republishes the PASS
+ * as the newest run and the head unblocks. Best-effort by the same rule as
+ * annotateCheck: the
  * verdict was already delivered when this runs, so a failed PATCH is REPORTED,
  * never thrown (the job exit code stays red regardless).
  */
@@ -680,8 +694,10 @@ async function main() {
   // The merge arm runs AFTER the verdict was published; a workflow-file PR the gate
   // could not merge carries its explanation on the check run itself (ticket
   // 8eb3b4c7), and a native auto-merge the gate REFUSED and disarmed on that class
-  // carries its own distinct marker (ticket 0bae72e6). Both annotate the SAME
-  // verdict check run, best-effort, in one PATCH.
+  // carries its own distinct marker (ticket 0bae72e6). Both annotate THIS cycle's
+  // verdict check run (the fresh run publishCheck just returned), best-effort, in
+  // one PATCH — an in-cycle update of the cycle's own run, never a cross-cycle
+  // rewrite.
   const mergeOutcome = evidence.merge || (evidence.auto_merge && evidence.auto_merge.fallback_merge) || null;
   const mergeAnnotation = mergeArmAnnotation(mergeOutcome);
   const nativeAnnotation = nativeAutoMergeAnnotation(evidence.auto_merge);
@@ -697,8 +713,8 @@ async function main() {
   // cannot stop an armed auto-merge: GitHub merges once every REQUIRED context
   // is green, and this gate's attestation check is the required one. Republish
   // it as a failure while a surviving arm cannot be ruled out and the PUT did
-  // not land the PR; publishCheck updates the same slot, so the next run that
-  // confirms no arm stands republishes the PASS.
+  // not land the PR; publishCheck POSTs a fresh run per cycle, so the next run
+  // that confirms no arm stands republishes the PASS as the newest run.
   if (nativeRefusalBlocksMerge(evidence.auto_merge, mergeOutcome)) {
     evidence.verdict_check_failure = await failVerdictCheck(
       checkId,
