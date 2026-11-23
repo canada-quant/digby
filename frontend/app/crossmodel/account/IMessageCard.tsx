@@ -1425,7 +1425,7 @@ export const MAC_AGENT_CLI_PATH = '$HOME/Library/Application Support/Digby/bin/d
  *  to PATH, so the bare name this card used to print answered "is not
  *  recognized". Installers built from the current
  *  windows-shell/installer/digby.nsi write
- *  agent\digby-win-agent.cmd and put the agent dir on the per-user PATH, so
+ *  agent\bin\digby-win-agent.cmd and put that shim-only dir on the per-user PATH, so
  *  the short `digby-win-agent …` resolves in any NEW shell — but the card must
  *  print the form that works on EVERY default-dir install old and new: the
  *  bundled node.exe running dist\index.js. `$env:LOCALAPPDATA` is left

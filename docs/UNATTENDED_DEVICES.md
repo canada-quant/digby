@@ -241,8 +241,8 @@ DIGBY_AGENT="$HOME/Library/Application Support/Digby/bin/digby-agent"   # or pla
 
 ```powershell
 # Installers built from the current windows-shell/installer/digby.nsi write
-# agent\digby-win-agent.cmd and add the agent folder to the per-user PATH — in any NEW
-# PowerShell after such an installer has run, the bare commands just work:
+# agent\bin\digby-win-agent.cmd and add ONLY that shim folder (agent\bin) to the per-user
+# PATH — in any NEW PowerShell after such an installer has run, the bare commands just work:
 digby-win-agent unattended status
 digby-win-agent unattended enable
 digby-win-agent unattended disable

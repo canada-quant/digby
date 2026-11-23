@@ -102,8 +102,8 @@ const unStopFn = block('Function un.DigbyStopProcesses', 'FunctionEnd');
  * deleted (or renamed) fails here instead of decoding to empty.
  */
 function reconstructPayload(section, ps1Name) {
-  const openAt = section.indexOf(`FileOpen $0 "$TEMP\\${ps1Name}" w`);
-  assert.ok(openAt > -1, `expected a FileOpen for $TEMP\\${ps1Name}`);
+  const openAt = section.indexOf(`FileOpen $0 "$PLUGINSDIR\\${ps1Name}" w`);
+  assert.ok(openAt > -1, `expected a FileOpen for $PLUGINSDIR\\${ps1Name}`);
   const closeAt = section.indexOf('FileClose $0', openAt);
   assert.ok(closeAt > openAt, `expected FileClose for ${ps1Name}`);
   const writes = [
@@ -264,12 +264,12 @@ test('the agent daemon is selected by PATH under the install dir', () => {
   // win-installer-transport.test.mjs).
   assert.match(
     stopMacro,
-    /nsExec::ExecToStack '"\$SYSDIR\\WindowsPowerShell\\v1\.0\\powershell\.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "\$TEMP\\digby-kill-agent\.ps1"'/,
+    /nsExec::ExecToStack '"\$SYSDIR\\WindowsPowerShell\\v1\.0\\powershell\.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "\$PLUGINSDIR\\digby-kill-agent\.ps1"'/,
     'the payload must run from a temp .ps1 file, never an inline -EncodedCommand',
   );
   assert.match(
     stopMacro,
-    /Delete "\$TEMP\\digby-kill-agent\.ps1"/,
+    /Delete "\$PLUGINSDIR\\digby-kill-agent\.ps1"/,
     'the temp script must be cleaned up after the run',
   );
   assert.match(stopMacro, /-WindowStyle Hidden/, 'the kill must never flash a console window');
@@ -520,7 +520,7 @@ test('the upgrade records what was running BEFORE it stops anything', () => {
   );
   assert.match(
     block('Function DigbyCaptureRunning', 'FunctionEnd'),
-    /-File "\$TEMP\\digby-capture\.ps1"/,
+    /-File "\$PLUGINSDIR\\digby-capture\.ps1"/,
     'the capture must use the temp-.ps1 payload transport',
   );
 });

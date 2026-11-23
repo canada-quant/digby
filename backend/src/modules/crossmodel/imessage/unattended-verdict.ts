@@ -203,7 +203,7 @@ export const MAC_AGENT_CLI_PATH = '$HOME/Library/Application Support/Digby/bin/d
  *  agent bundle and the Run key but created NO command shim and touched no
  *  PATH, so a bare `digby-win-agent` answered "is not recognized as the name
  *  of a cmdlet" on a stock install. Installers built from the current
- *  digby.nsi write agent\digby-win-agent.cmd and append the agent directory to the per-user
+ *  digby.nsi write agent\bin\digby-win-agent.cmd and append that shim-only directory to the per-user
  *  PATH, so the bare name resolves in any NEW shell — but a PC still running
  *  an older installer needs the DIRECT invocation, and reason strings must
  *  name something that runs on EVERY install, not just the newest one.

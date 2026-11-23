@@ -272,17 +272,25 @@ The installer's **"Digby Agent (browser + computer use)"** section
 (default ON, `SecAgent`) copies that bundle to `$INSTDIR\agent\`, writes
 its OWN per-user autostart (`HKCU\…\Run\DigbyAgent` →
 `launch-agent.bat`) — deliberately SEPARATE from the shell's opt-in
-autostart (independent lifecycles) — writes `agent\digby-win-agent.cmd`
-(the CLI shim matching the `bin` entry in `windows-agent/package.json`) and
-appends `$INSTDIR\agent` to the per-user `PATH` (`HKCU\Environment`,
+autostart (independent lifecycles) — writes `agent\bin\digby-win-agent.cmd`
+(the CLI shim matching the `bin` entry in `windows-agent/package.json`; it
+runs `..\node.exe ..\dist\index.js` with every argument and the exit code
+forwarded) and appends ONLY `$INSTDIR\agent\bin` — a directory holding
+nothing but the shim — to the per-user `PATH` (`HKCU\Environment`,
 idempotent, broadcast included), so `digby-win-agent <command>` resolves in
-any NEW shell. The uninstaller terminates the agent processes, removes both
-Run keys, the agent dir and the PATH entry; user data
+any NEW shell. `agent\` itself never goes on `PATH`: it holds the bundled
+`node.exe` (a bare `node` on a PC without Node would resolve to Digby's
+private runtime) and `launch-agent.bat`. An upgrade from an installer that
+did put `$INSTDIR\agent` on `PATH` removes that segment. The uninstaller
+terminates the agent processes, removes both Run keys, the agent dir and the
+PATH entries; user data
 (`%LOCALAPPDATA%\Digby`, including `agent.log`) is kept per the W2 policy.
 
 Every PowerShell step the installer runs (the PATH add/remove and the
 upgrade's agent kill and running-state capture) is written line-by-line to a
-temp `.ps1` and run with `powershell -ExecutionPolicy Bypass -File`, never as
+`.ps1` in the installer's own per-run plugins directory (`$PLUGINSDIR`, never a
+fixed name in `%TEMP%`; a script whose write failed is not run and its log
+says `exit=skipped`) and run with `powershell -ExecutionPolicy Bypass -File`, never as
 an inline `-EncodedCommand`: makensis silently truncates instruction strings
 at `NSIS_MAX_STRLEN` (1024 characters on stock builds), which cut the old
 encoded payloads mid-script with nothing in the log. Each step's exit code and

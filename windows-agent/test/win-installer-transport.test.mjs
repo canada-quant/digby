@@ -7,7 +7,7 @@
  * windows-latest, a 426-char command line ran fine; 1530+ arrived cut
  * mid-script and PowerShell answered only a parse error, which a silent /S
  * install swallowed. The PATH add/del payloads use a temp-.ps1 transport
- * (FileWrite the payload line-by-line to $TEMP, run with -File, Delete),
+ * (FileWrite the payload line-by-line to $PLUGINSDIR, run with -File, Delete),
  * pinned by win-cli-shim.test.mjs.
  *
  * The three upgrade payloads — the agent-daemon KILL (~1.07K command), the
@@ -101,8 +101,8 @@ const PAYLOADS = [
  * independently if the other is deleted.
  */
 function reconstructPayload(section, ps1Name) {
-  const openAt = section.indexOf(`FileOpen $0 "$TEMP\\${ps1Name}" w`);
-  assert.ok(openAt > -1, `expected a FileOpen for $TEMP\\${ps1Name}`);
+  const openAt = section.indexOf(`FileOpen $0 "$PLUGINSDIR\\${ps1Name}" w`);
+  assert.ok(openAt > -1, `expected a FileOpen for $PLUGINSDIR\\${ps1Name}`);
   const closeAt = section.indexOf('FileClose $0', openAt);
   assert.ok(closeAt > openAt, `expected FileClose for ${ps1Name}`);
   const writes = [
@@ -157,25 +157,26 @@ test('the over-budget b64 payload defines are gone entirely', () => {
 
 for (const [section, ps1Name, logName, label] of PAYLOADS) {
   test(`the ${label} payload rides the temp-.ps1 transport`, () => {
-    // Written line-by-line (every line far under NSIS_MAX_STRLEN)…
+    // Written line-by-line (every line far under NSIS_MAX_STRLEN) into
+    // $PLUGINSDIR — unique per run, deleted on exit — never a fixed $TEMP name…
     assert.match(
       section,
-      new RegExp(`FileOpen \\$0 "\\$TEMP\\\\${ps1Name.replace(/\./g, '\\.')}\" w`),
-      `the ${label} payload must be written to $TEMP\\${ps1Name}`,
+      new RegExp(`FileOpen \\$0 "\\$PLUGINSDIR\\\\${ps1Name.replace(/\./g, '\\.')}\" w`),
+      `the ${label} payload must be written to $PLUGINSDIR\\${ps1Name}`,
     );
     // …run with -File + -ExecutionPolicy Bypass (a stock Windows policy would
     // otherwise block .ps1 — the PATH payloads proved this form green in CI)…
     assert.match(
       section,
       new RegExp(
-        `nsExec::ExecToStack '\"\\$SYSDIR\\\\WindowsPowerShell\\\\v1\\.0\\\\powershell\\.exe\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"\\$TEMP\\\\${ps1Name.replace(/\./g, '\\.')}\"'`,
+        `nsExec::ExecToStack '\"\\$SYSDIR\\\\WindowsPowerShell\\\\v1\\.0\\\\powershell\\.exe\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"\\$PLUGINSDIR\\\\${ps1Name.replace(/\./g, '\\.')}\"'`,
       ),
       `the ${label} payload must run via powershell -File (never -EncodedCommand)`,
     );
     // …and cleaned up after the run.
     assert.match(
       section,
-      new RegExp(`Delete \"\\$TEMP\\\\${ps1Name.replace(/\./g, '\\.')}"`),
+      new RegExp(`Delete \"\\$PLUGINSDIR\\\\${ps1Name.replace(/\./g, '\\.')}"`),
       `the temp ${ps1Name} must be deleted after the run`,
     );
 
@@ -184,7 +185,7 @@ for (const [section, ps1Name, logName, label] of PAYLOADS) {
     // noise today and silently EXPANDS at compile time the day a payload edit
     // names a real NSIS variable ($TEMP, $0...). Only the CRLF terminator may
     // carry an escaped-`$` sequence.
-    const rawOpenAt = section.indexOf(`FileOpen $0 "$TEMP\\${ps1Name}" w`);
+    const rawOpenAt = section.indexOf(`FileOpen $0 "$PLUGINSDIR\\${ps1Name}" w`);
     const rawWrites = [
       ...section
         .slice(rawOpenAt, section.indexOf('FileClose $0', rawOpenAt))
@@ -201,6 +202,31 @@ for (const [section, ps1Name, logName, label] of PAYLOADS) {
         `a ${label} payload line uses a bare \`$\` (must be \`$$\`): ${m[0].trim()}`,
       );
     }
+  });
+
+  test(`the ${label} script is NEVER run when its write failed, and $PLUGINSDIR is initialised first`, () => {
+    // A FileOpen (or FileWrite) failure used to fall straight through to
+    // `powershell -File` on whatever sat at the fixed $TEMP path. The write's
+    // failure reason now lands in $1, the exec is gated on $1 == "", and the
+    // skipped run logs exit=skipped instead.
+    const code = section.split('\n').filter((l) => !/^\s*;/.test(l)).join('\n');
+    const initAt = code.indexOf('InitPluginsDir');
+    const firstUse = code.indexOf('$PLUGINSDIR');
+    assert.ok(initAt > -1 && initAt < firstUse, `${label}: InitPluginsDir must precede the first $PLUGINSDIR use`);
+    const openAt = code.indexOf(`FileOpen $0 "$PLUGINSDIR\\${ps1Name}" w`);
+    const tail = code.slice(openAt);
+    const reason = `StrCpy $1 "${ps1Name} could not be written"`;
+    // Both the open failure and a failed write/close set the reason.
+    assert.equal(tail.split(reason).length - 1, 2, `${label}: both the FileOpen and the FileWrite failure must set $1`);
+    const gateAt = tail.indexOf('${If} $1 == ""');
+    const execAt = tail.indexOf('nsExec::ExecToStack');
+    const elseAt = tail.indexOf('${Else}', execAt);
+    const endAt = tail.indexOf('${EndIf}', elseAt);
+    assert.ok(gateAt > -1 && gateAt < execAt && execAt < elseAt && elseAt < endAt, `${label}: the exec must sit inside the \${If} $1 == "" gate`);
+    assert.match(tail.slice(elseAt, endAt), /StrCpy \$0 "skipped"/, `${label}: a skipped run must log exit=skipped`);
+    assert.match(tail.slice(elseAt, endAt), /DetailPrint "\$1 /, `${label}: a skipped run must say why`);
+    // No fixed-name script in $TEMP anywhere in this step's CODE.
+    assert.doesNotMatch(code, /\$TEMP\\/, `${label}: no temp script may use a fixed $TEMP name`);
   });
 
   test(`the ${label} exit code is popped and logged`, () => {
@@ -245,7 +271,7 @@ test('the kill transport compiles in BOTH installer and uninstaller', () => {
   assert.ok(total >= 3, `the shared kill body must be expanded for both sides + the retry (saw ${total})`);
   assert.match(
     stopMacro,
-    /FileOpen \$0 \"\$TEMP\\digby-kill-agent\.ps1\" w/,
+    /FileOpen \$0 \"\$PLUGINSDIR\\digby-kill-agent\.ps1\" w/,
     'the kill temp-file body must live in the shared macro itself',
   );
 });
@@ -334,7 +360,7 @@ test('the restore runs NO PowerShell payload (it would hang the installer)', () 
   );
   assert.doesNotMatch(
     restoreFn,
-    /FileOpen \$0 "\$TEMP\\/,
+    /FileOpen \$0 "\$(TEMP|PLUGINSDIR)\\/,
     'the restore must not write a temp payload script',
   );
 });
@@ -364,6 +390,29 @@ test('the restore relaunches NSIS-side, guarded per marker, hidden for the daemo
     restoreFn,
     /RMDir \/r "\$PLUGINSDIR\\digby-running"/,
     'stale markers must be cleared so a later run cannot read them',
+  );
+});
+
+test('the restore checks each ExecShell error flag before recording a relaunch', () => {
+  // ExecShell sets the error flag when ShellExecuteEx fails. Logging
+  // relaunched=[agent] for a launch that failed told the acceptance harness
+  // (and the user) the daemon was back when it was not.
+  const code = restoreFn.split('\n').filter((line) => !/^\s*;/.test(line)).join('\n');
+  for (const target of ['\'"$INSTDIR\\Digby.Shell.exe"\'', '\'"$INSTDIR\\agent\\launch-agent.bat"\'']) {
+    const execAt = code.indexOf(`ExecShell "open" ${target}`);
+    assert.ok(execAt > -1, `expected the ExecShell for ${target}`);
+    const before = code.slice(0, execAt);
+    assert.match(before.slice(before.lastIndexOf('IfFileExists')), /ClearErrors\s*$/, `ClearErrors must come right before the ExecShell for ${target}`);
+    assert.match(code.slice(execAt), /^ExecShell[^\n]*\n\s*\$\{If\} \$\{Errors\}/, `the error flag must be checked right after the ExecShell for ${target}`);
+  }
+  // Failures go to $4, successes to $3 — never both.
+  assert.match(code, /StrCpy \$4 "none"/);
+  assert.match(code, /StrCpy \$4 "shell"/);
+  assert.match(code, /StrCpy \$4 "\$4 agent"/);
+  assert.match(
+    restoreFn,
+    /FileWrite \$2 "restore running Digby: relaunched=\[\$3\] failed=\[\$4\]/,
+    'the diag line must name failed launches separately (failed=[$4])',
   );
 });
 

@@ -32,12 +32,16 @@
   (printed at the end) to be confirmed on a real desktop, never claimed here.
 
   The CLI-shim acceptance runs on top: after ANY install of the new build
-  (upgrade OR clean), agent\digby-win-agent.cmd exists, the agent dir is a
-  whole segment of the per-user PATH, a NEW PowerShell (PATH recomputed from
-  the registry, as at logon) resolves Get-Command digby-win-agent, and
+  (upgrade OR clean), agent\bin\digby-win-agent.cmd exists, agent\bin (a
+  directory holding ONLY the shim) is a whole segment of the per-user PATH and
+  agent\ itself is NOT (it holds the bundled node.exe — on PATH it shadowed
+  `node` on PCs without Node), a NEW PowerShell (PATH recomputed from the
+  registry, as at logon) resolves Get-Command digby-win-agent, and
   `digby-win-agent unattended status` executes with exit 0 — and the
-  uninstaller removes both the shim and the PATH entry. The old 1.0.4 build is
-  asserted to ship NO shim (the defect's precondition).
+  uninstaller removes both the shim and the PATH entries. The old 1.0.4 build
+  is asserted to ship NO shim (the defect's precondition); before the upgrade
+  the harness seeds the legacy agent\ PATH segment an interim installer
+  wrote, and asserts the upgrade migrates it to agent\bin.
 
   The upgrade's kill/capture/restore payloads are made observable: a Digby process (the agent daemon) is started from the
   OLD install and left running across the upgrade (-LeaveRunning — the
@@ -291,7 +295,10 @@ function Assert-RuntimeVersion([string] $Label, [string] $Actual, [string] $Expe
 # ── The digby-win-agent CLI shim + per-user PATH ──────────────────────────────
 
 $AgentDir = Join-Path $InstallDir 'agent'
-$ShimPath = Join-Path $AgentDir 'digby-win-agent.cmd'
+# The shim lives in a SHIM-ONLY directory, and only that directory goes on
+# PATH: agent\ holds the bundled node.exe and launch-agent.bat.
+$CliDir   = Join-Path $AgentDir 'bin'
+$ShimPath = Join-Path $CliDir 'digby-win-agent.cmd'
 
 <# The per-user PATH as RAW segments — the same view the installer's payload
    uses (DoNotExpandEnvironmentNames, split on ';', empties dropped), so the
@@ -308,13 +315,40 @@ function Get-UserPathSegments {
 
 <# Whole-segment, case-insensitive membership — the same compare the installer
    payload performs, so the assertion cannot pass on a substring coincidence
-   (e.g. ...\Digby\agent-backup matching ...\Digby\agent). #>
-function Test-AgentDirOnPath {
-  $d = $AgentDir.TrimEnd('\')
+   (e.g. ...\Digby\agent-backup matching ...\Digby\agent, or ...\agent\bin
+   matching ...\agent). #>
+function Test-PathSegment([string] $Dir) {
+  $d = $Dir.TrimEnd('\')
   foreach ($seg in (Get-UserPathSegments)) {
     if ($seg.TrimEnd('\') -ieq $d) { return $true }
   }
   return $false
+}
+
+<# Seed the LEGACY agent\ segment (what an interim installer appended) so the
+   upgrade's migration is exercised — the 1.0.4 build adds no PATH entry at
+   all. Same raw read + kind preservation as the installer payload. #>
+function Add-LegacyAgentDirToPath {
+  $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+  if (-not $k) { return }
+  try {
+    $raw = $k.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $segs = @()
+    if ($raw) { $segs = @("$raw" -split ';' | Where-Object { $_ -ne '' }) }
+    if (-not (Test-PathSegment $AgentDir)) {
+      $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+      try { $kind = $k.GetValueKind('Path') } catch {}
+      $k.SetValue('Path', (@($segs + $AgentDir) -join ';'), $kind)
+    }
+  } finally { $k.Close() }
+}
+
+<# agent\bin is the ONE directory on PATH, so every file in it is a command:
+   it must hold the shim and nothing else (never node.exe, never the launcher). #>
+function Test-CliDirHoldsOnlyShim {
+  if (-not (Test-Path $CliDir)) { return $false }
+  $names = @(Get-ChildItem -Force -LiteralPath $CliDir | ForEach-Object { $_.Name })
+  return ($names.Count -eq 1 -and $names[0] -ieq 'digby-win-agent.cmd')
 }
 
 <# "A NEW PowerShell resolves Get-Command digby-win-agent" — the CLI
@@ -426,6 +460,11 @@ Assert-RuntimeVersion 'old build runtime version (what the app reported)' $a0Run
 # having to add one).
 Assert-False 'old 1.0.4 build ships no CLI shim (the defect)' (Test-Path $ShimPath) "$ShimPath present in the OLD build?!"
 
+# An interim installer put agent\ itself on PATH (exposing the bundled
+# node.exe). Seed that legacy segment so the upgrade below must MIGRATE it.
+Add-LegacyAgentDirToPath
+Assert-True 'legacy agent dir seeded on the per-user PATH before the upgrade' (Test-PathSegment $AgentDir) "could not seed $AgentDir on HKCU\Environment\Path"
+
 # ── Make the upgrade's capture/kill/restore REAL ──────────────────────────────
 # The upgrade payloads only do observable work when a Digby process is RUNNING
 # when the upgrade starts. The WebView2 shell may not stay up headless ("no new
@@ -519,8 +558,10 @@ Assert-RuntimeVersion 'upgraded runtime version' $a1Runtime                $Expe
 
 # The UPGRADE path must deliver the shim + PATH entry too: existing installs
 # get there by upgrading, not by a clean install.
-Assert-True 'upgrade wrote agent\digby-win-agent.cmd' (Test-Path $ShimPath) "$ShimPath missing after the upgrade install"
-Assert-True 'upgrade put the agent dir on the per-user PATH' (Test-AgentDirOnPath) "HKCU\Environment\Path lacks $AgentDir after the upgrade install"
+Assert-True 'upgrade wrote agent\bin\digby-win-agent.cmd' (Test-Path $ShimPath) "$ShimPath missing after the upgrade install"
+Assert-True 'upgrade put agent\bin on the per-user PATH' (Test-PathSegment $CliDir) "HKCU\Environment\Path lacks $CliDir after the upgrade install"
+Assert-False 'upgrade removed the legacy agent dir from the per-user PATH' (Test-PathSegment $AgentDir) "HKCU\Environment\Path still contains $AgentDir (the bundled node.exe stays on PATH)"
+Assert-True 'agent\bin holds ONLY the shim after the upgrade' (Test-CliDirHoldsOnlyShim) "$CliDir holds more than digby-win-agent.cmd"
 
 # The upgrade payloads' own diagnostics: kill, capture and
 # restore each ran to completion (exit=0 — not truncated, not parse-broken),
@@ -547,6 +588,8 @@ if (Test-Path (Join-Path $env:LOCALAPPDATA 'Digby\upgrade-restore.log')) {
 Write-Host ("  [installer diag] upgrade-restore.log: {0}" -f $(if ($restoreRaw) { $restoreRaw } else { '(not written)' }))
 Assert-True 'the upgrade RESTORED the running agent daemon (relaunched=[...] records agent)' ($restoreRaw -match 'relaunched=\[[^\]]*agent') `
   "upgrade-restore.log does not record the agent relaunch: '$restoreRaw'"
+Assert-True 'no relaunch FAILED (failed=[none])' ($restoreRaw -match 'failed=\[none\]') `
+  "upgrade-restore.log records a failed relaunch: '$restoreRaw'"
 # The kill must have STOPPED the old daemon: every pre-upgrade PID gone. A
 # green install with the OLD daemon still alive means the kill matched
 # nothing — which exit=0 alone cannot distinguish (every payload path exits 0).
@@ -581,7 +624,8 @@ Assert-False 'uninstall removed the HKCU key'      (Test-Path $UninstKey) "$Unin
 # it (a dangling PATH entry after uninstall is the classic complaint about
 # PATH-editing installers).
 Assert-False 'uninstall removed the CLI shim' (Test-Path $ShimPath) "$ShimPath still present after uninstall"
-Assert-False 'uninstall removed the per-user PATH entry' (Test-AgentDirOnPath) "HKCU\Environment\Path still contains $AgentDir after uninstall"
+Assert-False 'uninstall removed the per-user PATH entry' (Test-PathSegment $CliDir) "HKCU\Environment\Path still contains $CliDir after uninstall"
+Assert-False 'uninstall left no legacy agent dir on the per-user PATH' (Test-PathSegment $AgentDir) "HKCU\Environment\Path still contains $AgentDir after uninstall"
 
 Write-Head 'PATH B — clean install of the NEW build'
 Invoke-SilentInstall $NewInstallerPath
@@ -611,8 +655,10 @@ Assert-False 'clean install relaunched nothing (no node.exe under the agent dir)
 
 # ── The CLI acceptance, on a clean install ──────────────────────────────────────
 Write-Head 'CLI — the digby-win-agent shim + per-user PATH'
-Assert-True 'clean install wrote agent\digby-win-agent.cmd' (Test-Path $ShimPath) "$ShimPath missing after the clean install"
-Assert-True 'clean install put the agent dir on the per-user PATH' (Test-AgentDirOnPath) "HKCU\Environment\Path lacks $AgentDir after the clean install"
+Assert-True 'clean install wrote agent\bin\digby-win-agent.cmd' (Test-Path $ShimPath) "$ShimPath missing after the clean install"
+Assert-True 'clean install put agent\bin on the per-user PATH' (Test-PathSegment $CliDir) "HKCU\Environment\Path lacks $CliDir after the clean install"
+Assert-False 'clean install did NOT put the agent dir (node.exe) on the per-user PATH' (Test-PathSegment $AgentDir) "HKCU\Environment\Path contains $AgentDir — the bundled node.exe is exposed"
+Assert-True 'agent\bin holds ONLY the shim after the clean install' (Test-CliDirHoldsOnlyShim) "$CliDir holds more than digby-win-agent.cmd"
 
 # The installer's own PATH diagnostics: the PATH payloads
 # capture their exit code + PowerShell output into

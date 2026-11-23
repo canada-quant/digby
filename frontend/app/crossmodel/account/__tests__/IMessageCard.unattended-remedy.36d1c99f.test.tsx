@@ -118,8 +118,8 @@ describe('ticket 36d1c99f — the enable remedy can never be "command not found"
     // helper and launch-agent.bat plus the Run key — no shim, no PATH entry —
     // so the bare name answered "is not recognized" on a stock install: the
     // exact defect this suite guards against on macOS. Installers built from
-    // the current digby.nsi write agent\digby-win-agent.cmd and append the
-    // agent dir to the per-user PATH, but a PC still on an older installer
+    // the current digby.nsi write agent\bin\digby-win-agent.cmd and append
+    // that shim-only dir to the per-user PATH, but a PC still on an older installer
     // needs the direct invocation, so the printed form is the ABSOLUTE
     // bundled-node one that works on every default-dir install old and new.
     const cmd = unattendedEnableCmd('windows');
