@@ -510,8 +510,13 @@ const RUN_COMMAND_NOT_OK_RE = /^(?:\[command failed\b|\[command REFUSED\b|Tool r
 // CT-5 (todo 76fd0cce): the exit code, in either shape tools.ts emits — the
 // FAILED banner (`[command FAILED — exit 3]`) or the appended tail (`[exit: 0]`).
 // Captured so a typed probe/benchmark claim can carry the verdict into its ids
-// envelope instead of leaving it implicit in the prose.
-const RUN_COMMAND_EXIT_RE = /\[command FAILED — exit (\d+)\]|\[exit: (\d+)\]/;
+// envelope instead of leaving it implicit in the prose. Both are ANCHORED to
+// where tools.ts writes them — the banner leads the result, the tail marker is
+// its last line — so an `[exit: N]` printed by the command itself mid-output is
+// never read as the code (it could otherwise put exit 0 on a FAILED receipt).
+// An annotated or non-numeric tail ("124 — timed out", "error") yields no
+// code: the verdict (`ok`) comes from the banner either way.
+const RUN_COMMAND_EXIT_RE = /^\[command FAILED — exit (\d+)\]|(?:^|\n)\[exit: (\d+)\]\s*$/;
 
 // set_chat_autonomy (platform-tools.ts): two prose success shapes — "Autonomy
 // granted for chat <id>: …" / "Autonomy revoked for chat <id> — …". Validation

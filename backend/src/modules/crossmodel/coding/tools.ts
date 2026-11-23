@@ -41,6 +41,7 @@ import { prGateAutoVerifyDeadlineMs, withDeadline, classifyDocsOnly, listPrDiffF
 // every env-less suite that touches tools would fail to LOAD (29 suites did,
 // 2026-11-03). CI requires the suite to run with no .env.
 import { isExecTransportFailure } from './exec-transport';
+import { runCommandExitVerdict, backgroundExitVerdict, shellFailureReason, EXIT_MARKER_TAIL_STRIP_RE } from './exit-marker';
 import type { EditDiagnosticsSink } from './edit-diagnostics';
 import { loadRepoHooks, preCommandBlock, runPostEditHooks } from './repo-hooks';
 import { editFileMissDiagnostic, editFileMultiDiagnostic, clipEditFileHint } from './edit-file-hint';
@@ -3139,7 +3140,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         // INFRA and emphatically not a missing-file verdict.
         const errText = String(stderr || '').trim();
         if (!String(stdout || '').trim() && (execThrew || (errText && isExecTransportFailure(errText)))) {
-          const why = (errText.match(/\[exit:[^\]]*\]/)?.[0] || errText.split('\n').find(Boolean) || 'no output').slice(0, 300);
+          const why = shellFailureReason(errText, 'no output');
           // Never advise a fallback that is down for the same reason: when the
           // exec layer itself is gone, run_command rides the SAME execShell.
           const fallback = /exec failed|Isolated execution is (?:temporarily )?unavailable/i.test(errText)
@@ -3220,7 +3221,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
           // No sentinel ⇒ the pipeline never finished (timeout, infra failure,
           // exec throw). NEVER render this as "(no matches)" — that is the exact
           // false zero this ticket filed.
-          const why = (errOut.match(/\[exit:[^\]]*\]/)?.[0] || errOut.split('\n').find(Boolean) || 'no exit marker in output').slice(0, 300);
+          const why = shellFailureReason(errOut, 'no exit marker in output');
           // FAMILY tool-failure-streak (2026-11-03): a DEAD SHELL is not a bad
           // pattern. Eight auto-filed members carried this exact text for calls
           // whose pattern AND scope replay GREEN in the worktree — all six
@@ -3292,7 +3293,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         // leg must never say a bare "retry the SAME call".
         const infraOrNull = (stderr: string, leg: 'search' | 'apply'): string | null => {
           if (!isExecTransportFailure(stderr)) return null;
-          const why = (stderr.match(/\[exit:[^\]]*\]/)?.[0] || stderr.split('\n').find(Boolean) || 'no output from ast-grep').slice(0, 300);
+          const why = shellFailureReason(stderr, 'no output from ast-grep');
           const advice = leg === 'apply'
             ? 'Check the files with git_diff before re-running; the rewrite may have been applied in part.'
             : (/timed out/i.test(stderr)
@@ -3627,9 +3628,13 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
               // weak model narrating over the result missed the suffix. Lead
               // with an unmistakable status banner instead; keep the tail
               // suffix for the receipt parser's back-compat.
-              const failed = w.exitCode != null && w.exitCode !== '0';
-              const banner = failed ? `[command FAILED — exit ${w.exitCode}]\n` : '[command OK]\n';
-              const exitNote = failed ? `\n[exit: ${w.exitCode}]` : '';
+              // Only an exit code of exactly '0' is OK: a null/empty code (the
+              // exit file read before it was written, the process lost) is a
+              // lost verdict and reads FAILED, never success (exit-marker.ts).
+              const rail = backgroundExitVerdict(w.exitCode);
+              const failed = rail.failed;
+              const banner = failed ? `[command FAILED — exit ${rail.shown}]\n` : '[command OK]\n';
+              const exitNote = failed ? `\n[exit: ${rail.shown}]` : '';
               // publishWarn then the notice ride AFTER the banner; the exit
               // marker stays the LAST line (reviewer F2 — the documented
               // exit-marker-tail contract: learnings-index EXIT_MARKER_TAIL_RE
@@ -3656,11 +3661,17 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         // wrappers append [exit: N] on stderr — cap() tail-cuts at 60k, so the
         // verdict must LEAD or a long output buries it (and the exit marker).
         // The exit marker stays the LAST line here too (reviewer F2).
-        const exitMatch = (stderr || '').match(/\[exit: (\d+)\]/);
-        const failed = !!exitMatch && exitMatch[1] !== '0';
-        const out = [stdout, stderr.replace(/\[exit: \d+\]\s*$/, '')].filter(Boolean).join('\n').trim();
-        const exitTail = failed ? `\n[exit: ${exitMatch![1]}]` : (exitMatch ? `\n[exit: 0]` : '');
-        return cap(akPost((failed ? `[command FAILED — exit ${exitMatch![1]}]\n` : '[command OK]\n') + publishWarn + credNameMissNotice + (out || '(no output)') + exitTail));
+        // The verdict reads the marker at the END of stderr, where the backend
+        // stamps it after everything the command printed — never the first
+        // match, which a command could plant (`echo '[exit: 0]' >&2; false`)
+        // — and fails closed: a non-numeric or annotated marker ("124 — timed
+        // out", "error") is FAILED (exit-marker.ts runCommandExitVerdict).
+        const verdict = runCommandExitVerdict(stderr || '');
+        const out = [stdout, (stderr || '').replace(EXIT_MARKER_TAIL_STRIP_RE, '')].filter(Boolean).join('\n').trim();
+        // A FAILED verdict always ends on a non-zero tail marker (the
+        // learnings-index failure detector reads the tail).
+        const exitTail = verdict.marker != null ? `\n[exit: ${verdict.marker}]` : (verdict.failed ? '\n[exit: error]' : '');
+        return cap(akPost((verdict.failed ? `[command FAILED — exit ${verdict.exitCode ?? 'error'}]\n` : '[command OK]\n') + publishWarn + credNameMissNotice + (out || '(no output)') + exitTail));
       }
 
       case 'git_status': {

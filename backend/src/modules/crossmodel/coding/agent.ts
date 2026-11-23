@@ -2764,7 +2764,10 @@ async function agentLoopBody(
   const DIGBY_ENV = `${input.worktree}/.digby/session/env.sh`;
   const shellPrefix = `export DIGBY_ENV=${JSON.stringify(DIGBY_ENV)}; export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH"; [ -f "$DIGBY_ENV" ] && . "$DIGBY_ENV" 2>/dev/null; ` + ghProxyShellPrefix(credEnv); // build 2026-10-11 ISO-GH: '' unless the proxy env carries the gh kit
   const execShell = async (command: string, cwd?: string, timeoutMs = 300_000) => {
-    if (!profile.workspaceTools) return { stdout: '', stderr: 'Shell is not available in chat mode.' };
+    // Every never-ran return carries an explicit non-zero marker (126: not
+    // executable here) so run_command's verdict can never read it as a clean
+    // exit — an unmarked stderr is the exit-0 contract (exit-marker.ts).
+    if (!profile.workspaceTools) return { stdout: '', stderr: 'Shell is not available in chat mode.\n[exit: 126]' };
     // ENG-12: the HARNESS never runs its own shell commands on a user's local checkout — only
     // permission-gated tool calls reach it (ctx.execShell below → ctx.clientWorkspace).
     if (input.clientWorkspace) return { stdout: '', stderr: '[local checkout] harness shell commands do not run on the user\'s machine\n[exit: 126]' };
@@ -2797,8 +2800,8 @@ async function agentLoopBody(
       // unconfirmed host key, a network-off session on a target that cannot
       // enforce it…) names its cause; the generic text is unchanged.
       const why = ws.unavailableReason();
-      if (why) return { stdout: '', stderr: `Isolated execution is unavailable: ${why}. Shell/command tools are disabled — do not retry in a loop; report this and continue with non-shell work if possible. The worktree on disk is untouched.` };
-      return { stdout: '', stderr: 'Isolated execution is temporarily unavailable (the session container is not healthy and re-provisioning it failed). Shell/command tools are disabled — do not retry in a loop; report this and continue with non-shell work if possible. The worktree on disk is untouched and the next run re-provisions automatically.' };
+      if (why) return { stdout: '', stderr: `Isolated execution is unavailable: ${why}. Shell/command tools are disabled — do not retry in a loop; report this and continue with non-shell work if possible. The worktree on disk is untouched.\n[exit: 126]` };
+      return { stdout: '', stderr: 'Isolated execution is temporarily unavailable (the session container is not healthy and re-provisioning it failed). Shell/command tools are disabled — do not retry in a loop; report this and continue with non-shell work if possible. The worktree on disk is untouched and the next run re-provisions automatically.\n[exit: 126]' };
     }
     const wrapped = shellPrefix + ws.shellPrefix() + command;
     const r = await ws.exec(wrapped, { cwd: cwd || input.worktree, timeoutMs, env: credEnv });
