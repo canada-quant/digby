@@ -49,6 +49,13 @@ const chat: NamespaceTranslation<typeof en> = {
   feedbackFailed: 'Impossible d’envoyer vos commentaires',
   ttsFailed: 'La synthèse vocale a échoué. Veuillez réessayer.',
   ttsStoppedEarly: 'La lecture s’est arrêtée trop tôt — le service vocal a perdu une partie de la réponse.',
+  ttsPlaybackBlocked: 'Lecture bloquée par le navigateur — touchez de nouveau Lire à voix haute pour démarrer l’audio.',
+  ttsPlaybackFailed: 'Impossible de lire l’audio — touchez Lire à voix haute pour réessayer.',
+  ttsPlaybackUndecodable: 'Impossible de lire l’audio — l’extrait vocal n’a pas pu être décodé. Touchez Lire à voix haute pour réessayer.',
+  ttsSignInForVoices: 'Connectez-vous pour utiliser les voix de Digby avec la lecture à voix haute — ou touchez de nouveau Lire à voix haute pour utiliser la voix intégrée de votre appareil.',
+  ttsServiceUnavailable: 'Le service vocal est indisponible pour le moment — touchez de nouveau Lire à voix haute pour utiliser la voix intégrée de votre appareil.',
+  ttsUsingDeviceVoice: '{reason} Utilisation de la voix intégrée de votre appareil à la place.',
+  audioUnsupported: 'La lecture audio n’est pas prise en charge par ce navigateur.',
 };
 
 export default chat;
