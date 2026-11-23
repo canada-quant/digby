@@ -435,7 +435,10 @@ export function extractPrRepoHints(
  *   - Shorthand outputs ("PR16 closed | merged True") name no repo and bind
  *     NOTHING — bindings come only from repo-bearing URL shapes.
  * Scanned over the run's tool-output haystack (parts' tool_result texts +
- * toolTexts + priorToolTexts); first binding per number wins.
+ * toolTexts + priorToolTexts) plus the run's TOOL-CALL INPUT texts — a command
+ * the run issued that reads repo X's PR #n (`gh api repos/X/pulls/n`, a curl
+ * of the API URL) binds #n to X even when the filtered output names no repo;
+ * first binding per number wins.
  */
 export function extractPrRepoEvidenceBindings(haystacks: string[]): Map<number, { owner: string; repo: string }> {
   const out = new Map<number, { owner: string; repo: string }>();
@@ -445,10 +448,17 @@ export function extractPrRepoEvidenceBindings(haystacks: string[]): Map<number, 
   };
   const apiRe = new RegExp(String.raw`api\.github\.com\/repos\/(${SLUG_PART_SRC})\/(${SLUG_PART_SRC})\/pulls\/(\d{1,6})\b`, 'gi');
   const htmlRe = new RegExp(String.raw`github\.com\/(${SLUG_PART_SRC})\/(${SLUG_PART_SRC})\/pull\/(\d{1,6})\b`, 'gi');
+  // The RELATIVE API path — `gh api repos/<o>/<r>/pulls/<n>` and curl-style
+  // commands riding in TOOL-CALL INPUT texts (the caller adds those) pair
+  // number+repo exactly like the absolute forms. Left-guarded so a token
+  // embedded in a longer path (…/x/repos/o/r/pulls/n) does not half-match;
+  // the api.github.com absolute form stays apiRe's.
+  const relRe = new RegExp(String.raw`(?<![\w/.\-])repos\/(${SLUG_PART_SRC})\/(${SLUG_PART_SRC})\/pulls\/(\d{1,6})\b`, 'gi');
   for (const text of haystacks) {
     if (!text) continue;
     for (const m of text.matchAll(apiRe)) note(m[1], m[2], m[3]);
     for (const m of text.matchAll(htmlRe)) note(m[1], m[2], m[3]);
+    for (const m of text.matchAll(relRe)) note(m[1], m[2], m[3]);
   }
   return out;
 }

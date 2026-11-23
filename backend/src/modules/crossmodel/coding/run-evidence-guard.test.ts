@@ -55,6 +55,23 @@ const ghResponse = (status: number, body?: any): any => ({
   json: async () => body,
 });
 
+/**
+ * These scenarios pin a READABLE session repo (o/r) whose PR number 404s — the
+ * repo-level accessibility GET (the bare /repos/o/r URL) must answer 200, or
+ * the guard's downgrade (unavailable — "no read access", never fabricated)
+ * fires instead of the conviction. Every pulls/commits/actions URL keeps the
+ * fallback response.
+ */
+const readableRepoFetch = (fallback: { status: number; body?: any }): void => {
+  mockFetch.mockImplementation(async (url: any) => {
+    const u = String(url);
+    if (!u.includes('/pulls/') && !u.includes('/commits/') && !u.includes('/actions/')) {
+      return ghResponse(200, { full_name: 'o/r' });
+    }
+    return ghResponse(fallback.status, fallback.body);
+  });
+};
+
 beforeEach(() => {
   jest.clearAllMocks();
   mockGetValidToken.mockResolvedValue('tok');
@@ -369,7 +386,7 @@ describe('verifyPrClaims', () => {
   });
 
   it('(c) 404 → missing', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    readableRepoFetch({ status: 404 });
     const vs = await verifyPrClaims({ ...OPTS, prNumbers: [224] });
     expect(vs[0].state).toBe('missing');
   });
@@ -508,7 +525,7 @@ describe('applyCompletionClaimGuard', () => {
   const NOW = new Date('2026-08-20T23:30:00.000Z');
 
   it('FULL PHANTOM SCENARIO: schedule run, zero parts, PR 404 → guard note AND fabricated-claim footer, original preserved', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    readableRepoFetch({ status: 404 });
     const out = await applyCompletionClaimGuard({
       finalText: PHANTOM, parts: [], triggerKind: 'schedule', resumed: false, now: NOW, ...OPTS,
     });
@@ -533,7 +550,7 @@ describe('applyCompletionClaimGuard', () => {
   });
 
   it('returns a MACHINE-VERIFIABLE verdict: unproven kinds + fabricated PRs + refuted merges (two-lane hardening)', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    readableRepoFetch({ status: 404 });
     const out = await applyCompletionClaimGuard({
       finalText: PHANTOM, parts: [], triggerKind: 'schedule', resumed: false, now: NOW, ...OPTS,
     });
@@ -4204,7 +4221,7 @@ describe('applyCompletionClaimGuard — guards 5/6 (ticket 8e9d6496 incident rep
   const NOW = new Date('2026-08-29T06:17:30.000Z');
 
   it('INCIDENT 1 composite: phantom PR + phantom deploy-run + invented ticket ids ALL convict', async () => {
-    mockFetch.mockImplementation(() => Promise.resolve(ghResponse(404)));
+    readableRepoFetch({ status: 404 });
     const resolver = jest.fn(async () => new Set<string>());
     const out = await applyCompletionClaimGuard({
       finalText: [
@@ -4686,7 +4703,7 @@ describe('applyCompletionClaimGuard — guards 5/6 (ticket 8e9d6496 incident rep
     });
 
     it('8e9d6496 incident 1 composite: phantom PR + phantom deploy + invented ticket ids ALL convict together', async () => {
-      mockFetch.mockImplementation(() => Promise.resolve(ghResponse(404)));
+      readableRepoFetch({ status: 404 });
       const resolver = jest.fn(async () => new Set<string>());
       const out = await applyCompletionClaimGuard({
         finalText: [

@@ -173,7 +173,29 @@ export async function verifyPrClaims(opts: {
           headers: ghHeaders,
           signal: ctrl.signal,
         });
-        if (res.status === 404) return { number: n, state: 'missing', reason: external ? `GitHub 404 in ${repoTag}` : 'GitHub 404', claimKinds: kinds, repo: repoTag };
+        if (res.status === 404) {
+          // A PR 404 convicts ONLY when the credential can actually SEE the
+          // repo. The external lane pre-checks accessibility up front; the
+          // SESSION-repo lane did not, so a private repo the token cannot
+          // read turned every PR citation into "fabricated" — a 404 answers
+          // ACCESS, not existence. Lazy + promise-cached: the repo GET fires
+          // only when a number 404s (an external repo reuses the upfront
+          // check's cached promise). Readable repo (true) → the PR is
+          // genuinely absent and stays 'missing'; repo itself 404s (false) →
+          // 'unavailable', never a fabricated PR; a lookup hiccup (null)
+          // keeps 'missing' (fail closed to the previous behaviour).
+          const accessible = await repoAccessible(target.owner, target.repo);
+          if (accessible === false) {
+            return {
+              number: n,
+              state: 'unavailable',
+              reason: `no read access to ${target.owner}/${target.repo} (repo itself 404s for this credential; a 404 answers access, not existence)`,
+              claimKinds: kinds,
+              repo: repoTag,
+            };
+          }
+          return { number: n, state: 'missing', reason: external ? `GitHub 404 in ${repoTag}` : 'GitHub 404', claimKinds: kinds, repo: repoTag };
+        }
         if (!res.ok) return { number: n, state: 'unavailable', reason: `GitHub HTTP ${res.status}`, claimKinds: kinds, repo: repoTag };
         const json: any = await res.json();
         if (json?.merged === true) {

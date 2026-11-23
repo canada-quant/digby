@@ -915,7 +915,24 @@ export async function applyCompletionClaimGuard(opts: {
       //   4. Neither anchor nor hint → the legacy session-repo lane, so an
       //      unobserved phantom still convicts there.
       const prRepoOverrides = extractPrRepoQualifiers(finalText, opts.repoAliases);
-      for (const [boundNum, boundSlug] of extractPrRepoEvidenceBindings(fdHaystacks)) {
+      // The binding haystack also takes the run's TOOL-CALL INPUT texts
+      // (agent.ts stamps every dispatched call as {type:'tool_call', name,
+      // args}). A lane that read a foreign repo's PR through `gh api` / curl
+      // names the repo ONLY in the command it issued — a jq-filtered output
+      // carries no URL, so a results-only haystack bound nothing and the
+      // number fell through to the SESSION repo, where the same number can be
+      // an issue (404 → a real merged PR struck "fabricated"). The extractor
+      // is shape-gated (repos/<o>/<r>/pulls/<n>), so only repo-bearing
+      // commands bind; fdHaystacks itself stays results-only (GUARD 3's
+      // future-clock and GUARD 4's line-match exemptions never read command
+      // texts).
+      const toolCallInputTexts = opts.parts
+        .filter((p) => p.type === 'tool_call' && p.args != null)
+        .map((p) => {
+          try { return typeof p.args === 'string' ? p.args : JSON.stringify(p.args); } catch { return ''; }
+        })
+        .filter(Boolean);
+      for (const [boundNum, boundSlug] of extractPrRepoEvidenceBindings([...fdHaystacks, ...toolCallInputTexts])) {
         if (!prRepoOverrides.has(boundNum)) prRepoOverrides.set(boundNum, boundSlug);
       }
       const vs = await verifyPrClaims({

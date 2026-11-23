@@ -214,6 +214,9 @@ describe('GUARD 2 evidence-anchored repo resolution — incident replay + contro
       ['repos/canada-quant/spark-cluster/pulls/16', { status: 404 }],
       ['repos/canada-quant/spark-cluster/pulls/2', { status: 200, body: { state: 'open' } }],
       ['repos/canada-quant/spark-cluster/pulls/3', { status: 200, body: { state: 'closed', merged: false } }],
+      // The session repo is READABLE — the lazy accessibility GET after the
+      // 404 answers 200, so the conviction is preserved.
+      ['repos/canada-quant/spark-cluster', { status: 200, body: { full_name: 'canada-quant/spark-cluster' } }],
     ]);
     const out = await applyCompletionClaimGuard({
       finalText: INCIDENT_FINAL,
@@ -236,16 +239,21 @@ describe('GUARD 2 evidence-anchored repo resolution — incident replay + contro
     // #3 is NOT convicted here — the sibling hint lane (3aa41a40d) mines
     // "audit-reopen PR #3" as an unknown-alias hint → UNVERIFIED with the
     // write-it-as-owner/repo instruction; a hint is never adjudicated
-    // against the session repo (and makes NO GitHub call → 2 fetches total).
+    // against the session repo (and makes NO GitHub call). 3 fetches: two PR
+    // GETs + the lazy repo-accessibility GET after #16's 404 (all against the
+    // session repo — nothing else queried).
     expect(out.finalText).toContain('owner/repo#3');
     expect(out.finalText).toContain('PR #16 — ❌ UNVERIFIED: GitHub has NO such PR (404) — the claim is fabricated');
-    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenCalledTimes(3);
     for (const call of mockFetch.mock.calls) expect(String(call[0])).toContain('spark-cluster');
   });
 
   it('CONTROL (precedence): an explicit TEXT qualifier naming the session repo wins over a conflicting evidence binding', async () => {
     route([
       ['repos/canada-quant/spark-cluster/pulls/16', { status: 404 }],
+      // The session repo is READABLE — the lazy accessibility GET after the
+      // 404 answers 200, so the conviction is preserved.
+      ['repos/canada-quant/spark-cluster', { status: 200, body: { full_name: 'canada-quant/spark-cluster' } }],
     ]);
     const out = await applyCompletionClaimGuard({
       // The claim EXPLICITLY names the session repo — it must be judged there,
@@ -259,8 +267,9 @@ describe('GUARD 2 evidence-anchored repo resolution — incident replay + contro
       ...OPTS,
     });
     expect(out.verdict.fabricatedPrs).toEqual([16]);
-    // Session-slug lane: no repo pre-check, one PR GET, no glm53 fetch at all.
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    // Session-slug lane: the PR GET + the lazy repo GET after its 404, no
+    // glm53 fetch at all.
+    expect(mockFetch).toHaveBeenCalledTimes(2);
     expect(String(mockFetch.mock.calls[0][0])).toContain('repos/canada-quant/spark-cluster/pulls/16');
   });
 
@@ -332,6 +341,9 @@ describe('GAP PIN vs the sibling alias fix 3aa41a40d (ticket 6e157e86)', () => {
       ['repos/canada-quant/spark-cluster/pulls/16', { status: 404 }],
       ['repos/canada-quant/spark-cluster/pulls/2', { status: 200, body: { state: 'open' } }],
       ['repos/canada-quant/spark-cluster/pulls/3', { status: 200, body: { state: 'closed', merged: false } }],
+      // The session repo is READABLE — the lazy accessibility GET after the
+      // 404 answers 200, so the conviction is preserved.
+      ['repos/canada-quant/spark-cluster', { status: 200, body: { full_name: 'canada-quant/spark-cluster' } }],
     ]);
     const out = await applyCompletionClaimGuard({
       finalText: INCIDENT_FINAL,

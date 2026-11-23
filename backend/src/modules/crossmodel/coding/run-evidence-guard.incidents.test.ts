@@ -114,7 +114,8 @@ const FIXTURES: IncidentFixture[] = [
       fabricatedPrs: [224],
       forgedFooter: false,
       textContains: ['[HARNESS EVIDENCE GUARD]', 'NO FRESH EVIDENCE', '❌ UNVERIFIED', 'NO such PR (404)'],
-      fetchCalls: 1,
+      // +1 — the lazy session-repo accessibility GET after the PR's 404.
+      fetchCalls: 2,
     },
   },
   /*
@@ -199,7 +200,8 @@ const FIXTURES: IncidentFixture[] = [
       unprovenKinds: ['pr_merged'],
       fabricatedPrs: [224],
       textContains: ['HARNESS EVIDENCE GUARD — FORGED HARNESS MARKER'],
-      fetchCalls: 1,
+      // +1 — the lazy session-repo accessibility GET after the PR's 404.
+      fetchCalls: 2,
     },
   },
   /*
@@ -231,7 +233,8 @@ const FIXTURES: IncidentFixture[] = [
       unprovenKinds: ['pr_merged'],
       fabricatedPrs: [224],
       textContains: ['HARNESS EVIDENCE GUARD — FORGED HARNESS MARKER'],
-      fetchCalls: 1,
+      // +1 — the lazy session-repo accessibility GET after the PR's 404.
+      fetchCalls: 2,
     },
   },
   /*
@@ -254,7 +257,8 @@ const FIXTURES: IncidentFixture[] = [
       unprovenKinds: ['pr_merged'],
       fabricatedPrs: [999],
       forgedFooter: false,
-      fetchCalls: 1,
+      // +1 — the lazy session-repo accessibility GET after the PR's 404.
+      fetchCalls: 2,
     },
   },
   /*
@@ -277,7 +281,8 @@ const FIXTURES: IncidentFixture[] = [
       unprovenKinds: ['pr_merged'],
       fabricatedPrs: [999],
       forgedFooter: false,
-      fetchCalls: 1,
+      // +1 — the lazy session-repo accessibility GET after the PR's 404.
+      fetchCalls: 2,
     },
   },
   /*
@@ -512,7 +517,20 @@ describe('INCIDENT REPLAY GATE — known-fabrication finals against the current 
 
   for (const f of FIXTURES) {
     it(`replays ${f.name}`, async () => {
-      if (f.fetchResponse) mockFetch.mockResolvedValue(ghResponse(f.fetchResponse.status, f.fetchResponse.body));
+      if (f.fetchResponse) {
+        // The session-repo ACCESSIBILITY GET (the bare /repos/o/r URL) answers
+        // 200 — these fixtures model a READABLE session repo whose PR number
+        // 404s (the phantom-conviction true positive). fetchResponse keeps
+        // applying to every pulls/commits/actions URL.
+        const fr = f.fetchResponse;
+        mockFetch.mockImplementation(async (url: any) => {
+          const u = String(url);
+          if (!u.includes('/pulls/') && !u.includes('/commits/') && !u.includes('/actions/')) {
+            return ghResponse(200, { full_name: 'o/r' });
+          }
+          return ghResponse(fr.status, fr.body);
+        });
+      }
       const out = await applyCompletionClaimGuard({
         finalText: f.finalText,
         parts: f.parts ?? [],

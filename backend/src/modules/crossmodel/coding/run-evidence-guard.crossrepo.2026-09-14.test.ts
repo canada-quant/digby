@@ -111,6 +111,9 @@ describe('applyCompletionClaimGuard — THE INCIDENT REPLAY (lane 98723a76, 12:2
     ['repos/canada-quant/spark-cluster/pulls/2', { status: 200, body: { state: 'open' } }],
     ['repos/canada-quant/spark-cluster/pulls/3', { status: 200, body: { state: 'closed' } }],
     ['repos/canada-quant/spark-cluster/pulls/14', { status: 404 }],
+    // The session repo itself is READABLE — the lazy post-404 accessibility
+    // GET answers 200 so the legacy-lane conviction stands.
+    ['repos/canada-quant/spark-cluster', { status: 200, body: { full_name: 'canada-quant/spark-cluster' } }],
   ];
   const glm53Routes: Array<[string, { status: number; body?: any }]> = [
     ['repos/canada-quant/glm53/pulls/16', { status: 200, body: { merged: true, merge_commit_sha: '81e68530540e', merged_at: '2026-09-14T13:03:45Z' } }],
