@@ -97,7 +97,7 @@ describe('356d21bb — unblockOwnerGatedItems', () => {
   it('todo gated on the answered question → pending, all gate fields cleared together, progressNote cites the answer, assignee woken', async () => {
     todoRows.push(blockedTodo());
     const out = await call();
-    expect(out).toEqual({ todos: 1, goals: 0, heldTodos: 0, heldGoals: 0 });
+    expect(out).toEqual({ todos: 1, goals: 0, heldTodos: 0, heldGoals: 0, notAffirmativeTodos: 0, notAffirmativeGoals: 0 });
     const t = todoRows[0];
     expect(t.status).toBe('pending');
     expect(t.blockedReason).toBeNull();
@@ -117,7 +117,7 @@ describe('356d21bb — unblockOwnerGatedItems', () => {
   it('goal gated on the answered question → active, fields cleared, audited, NO wake', async () => {
     goalRows.push(blockedGoal());
     const out = await call();
-    expect(out).toEqual({ todos: 0, goals: 1, heldTodos: 0, heldGoals: 0 });
+    expect(out).toEqual({ todos: 0, goals: 1, heldTodos: 0, heldGoals: 0, notAffirmativeTodos: 0, notAffirmativeGoals: 0 });
     const g = goalRows[0];
     expect(g.status).toBe('active');
     expect(g.blockedReason).toBeNull();
@@ -135,7 +135,7 @@ describe('356d21bb — unblockOwnerGatedItems', () => {
     todoRows.push(blockedTodo({ id: 't3', status: 'in_progress' }));
     goalRows.push(blockedGoal({ id: 'g2', gateQuestionId: 'oq_other' }));
     const out = await call();
-    expect(out).toEqual({ todos: 0, goals: 0, heldTodos: 0, heldGoals: 0 });
+    expect(out).toEqual({ todos: 0, goals: 0, heldTodos: 0, heldGoals: 0, notAffirmativeTodos: 0, notAffirmativeGoals: 0 });
     expect(todoRows[0].status).toBe('blocked');
     expect(todoRows[1].status).toBe('in_progress');
     expect(goalRows[0].status).toBe('blocked');
@@ -146,7 +146,7 @@ describe('356d21bb — unblockOwnerGatedItems', () => {
     todoRows.push(blockedTodo());
     mockPrisma.projectTodo.updateMany.mockResolvedValueOnce({ count: 0 });
     const out = await call();
-    expect(out).toEqual({ todos: 0, goals: 0, heldTodos: 0, heldGoals: 0 });
+    expect(out).toEqual({ todos: 0, goals: 0, heldTodos: 0, heldGoals: 0, notAffirmativeTodos: 0, notAffirmativeGoals: 0 });
     expect(mockEnqueueDirectWake).not.toHaveBeenCalled();
     expect(mockPrisma.activity.create).not.toHaveBeenCalled();
   });
@@ -154,7 +154,7 @@ describe('356d21bb — unblockOwnerGatedItems', () => {
   it('an unassigned todo unblocks WITHOUT a wake (no assignee to notify)', async () => {
     todoRows.push(blockedTodo({ assigneeChatId: null }));
     const out = await call();
-    expect(out).toEqual({ todos: 1, goals: 0, heldTodos: 0, heldGoals: 0 });
+    expect(out).toEqual({ todos: 1, goals: 0, heldTodos: 0, heldGoals: 0, notAffirmativeTodos: 0, notAffirmativeGoals: 0 });
     expect(todoRows[0].status).toBe('pending');
     expect(mockEnqueueDirectWake).not.toHaveBeenCalled();
   });
@@ -162,13 +162,13 @@ describe('356d21bb — unblockOwnerGatedItems', () => {
   it('NEVER THROWS on a prisma failure — resolves with zero counts', async () => {
     mockPrisma.projectTodo.findMany.mockRejectedValueOnce(new Error('db down'));
     mockPrisma.projectGoal.findMany.mockRejectedValueOnce(new Error('db down'));
-    await expect(call()).resolves.toEqual({ todos: 0, goals: 0, heldTodos: 0, heldGoals: 0 });
+    await expect(call()).resolves.toEqual({ todos: 0, goals: 0, heldTodos: 0, heldGoals: 0, notAffirmativeTodos: 0, notAffirmativeGoals: 0 });
   });
 
   it('a blank question id is a no-op', async () => {
     await expect(unblockOwnerGatedItems({
       userId: 'u1', questionId: '  ', answer: 'x', source: 'test',
-    })).resolves.toEqual({ todos: 0, goals: 0, heldTodos: 0, heldGoals: 0 });
+    })).resolves.toEqual({ todos: 0, goals: 0, heldTodos: 0, heldGoals: 0, notAffirmativeTodos: 0, notAffirmativeGoals: 0 });
     expect(mockPrisma.projectTodo.findMany).not.toHaveBeenCalled();
   });
 });

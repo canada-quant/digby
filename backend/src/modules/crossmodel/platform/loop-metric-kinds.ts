@@ -1132,6 +1132,14 @@ export const LOOP_METRIC_KINDS = {
    *  meta = { questionId, source, answeredBy, answer } — questionId is the
    *  closed oq_ row (11-char prefix), answer clipped to 120 chars. */
   OWNER_GATE_HOLD: 'owner_gate_hold',
+  /** An answer to a gated goal/todo was NOT an affirmative resolution — a
+   *  failure/error report, a pick of an option that declared resolves:false
+   *  (or whose label is a refusal), or free text mapping to none of a
+   *  closed-choice card's options. The gate stays blocked as the team's own
+   *  gate instead of opening. One row per such answer,
+   *  meta = { questionId, source, answeredBy, answer, outcome, hadOptions } —
+   *  questionId is the closed oq_ row (11-char prefix), answer clipped to 120. */
+  OWNER_GATE_NOT_AFFIRMATIVE: 'owner_gate_not_affirmative',
   /** the per-project supervisor spawn circuit breaker TRIPPED (2026-09-14
    *  spawn guard + breaker — the deterministic anti-self-amplification trip
    *  for the supervisor fan-out lane in platform-tools start_coding_session):

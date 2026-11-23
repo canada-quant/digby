@@ -76,6 +76,11 @@ export interface OwnerGateSweepStats {
   unblockedGoals: number;
   heldTodos: number;
   heldGoals: number;
+  /** Answered gates whose answer was NOT a go-ahead — the row stayed blocked
+   *  (an error report / a non-resolving option / unmapped free text on a
+   *  closed-choice card). */
+  notAffirmativeTodos: number;
+  notAffirmativeGoals: number;
   dupesResolved: number;
   pendingsResolved: number;
   /** Todo 77c88942 item 2: credential-gated rows self-healed (receipt landed). */
@@ -95,7 +100,9 @@ export interface OwnerGateSweepStats {
  */
 export async function sweepOwnerGatesOnce(now: Date = new Date()): Promise<OwnerGateSweepStats> {
   const stats: OwnerGateSweepStats = {
-    unblockedTodos: 0, unblockedGoals: 0, heldTodos: 0, heldGoals: 0, dupesResolved: 0, pendingsResolved: 0,
+    unblockedTodos: 0, unblockedGoals: 0, heldTodos: 0, heldGoals: 0,
+    notAffirmativeTodos: 0, notAffirmativeGoals: 0,
+    dupesResolved: 0, pendingsResolved: 0,
     credentialGatesResolved: 0,
     credentialGatesDeclined: 0,
     scanned: { todos: 0, goals: 0, openRows: 0, answeredRows: 0, pendings: 0 },
@@ -135,6 +142,10 @@ export async function sweepOwnerGatesOnce(now: Date = new Date()): Promise<Owner
           stats.unblockedGoals += out.goals;
           stats.heldTodos += out.heldTodos ?? 0;
           stats.heldGoals += out.heldGoals ?? 0;
+          // The answer was consumed but is NOT a go-ahead — the gate stays
+          // closed. Counted so the class stays observable.
+          stats.notAffirmativeTodos += out.notAffirmativeTodos ?? 0;
+          stats.notAffirmativeGoals += out.notAffirmativeGoals ?? 0;
         } catch (err: any) {
           void logSweep('warn', `owner-gate-sweeper: unblock failed for ${questionId}: ${err?.message ?? err}`);
         }

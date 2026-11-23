@@ -71,6 +71,15 @@ import { recordLoopMetric, LOOP_METRIC_KINDS } from './loop-metrics.service';
 // Ticket fadc3563 (2026-10-04): pure hold-classifier leaf — same convention as
 // goal-done-suspect (no prisma, no model, statically importable).
 import { isHoldAnswer } from './owner-hold-answer';
+// Pure affirmative-resolution leaf: consuming an answer as a go-ahead requires
+// it to BE a resolution (a resolving option pick, or an explicit affirmative /
+// a decision on a card with no options). Same import discipline.
+import {
+  classifyGateResolution,
+  gateNonAffirmativeNote,
+  isAffirmativeResolution,
+  type GateResolutionOutcome,
+} from './owner-gate-resolution';
 import { ownerProvenanceStrictDisabled } from './owner-authority-switches';
 import { PROGRESS_NOTE_MAX, progressNoteMax, clipProgressNote } from './progress-note';
 import { isFullChatIdShape, nearMatchChatId, NEAR_MATCH_MAX_DISTANCE, NEAR_MATCH_PREFIX_CHARS } from './chat-id-near-match';
@@ -881,9 +890,11 @@ const todoWakeDebounceKey = (chatId: string) => `fleet:todowake:${chatId}`;
 
 async function wakeTodoAssignee(
   /** ownerHoldBy (OWNER-PROVENANCE-STRICT 2026-10-20): WHO answered the gate with the hold —
-   *  the 'owner_hold' header names that actor; absent = the owner (the pre-fix header). */
-  todo: { id: string; title: string; goalId: string; assigneeChatId?: string | null; ownerHoldNote?: string | null; ownerHoldBy?: 'owner' | 'supervisor' | 'default' },
-  trigger: 'assigned' | 'unblocked' | 'owner_asked_back' | 'owner_hold',
+   *  the 'owner_hold' header names that actor; absent = the owner (the pre-fix header).
+   *  gateNotAffirmativeNote: the answered gate's answer was NOT a go-ahead —
+   *  the wake says "still blocked", never "START it now". */
+  todo: { id: string; title: string; goalId: string; assigneeChatId?: string | null; ownerHoldNote?: string | null; ownerHoldBy?: 'owner' | 'supervisor' | 'default'; gateNotAffirmativeNote?: string | null },
+  trigger: 'assigned' | 'unblocked' | 'owner_asked_back' | 'owner_hold' | 'owner_not_affirmative',
   userId: string,
 ): Promise<void> {
   const chatId = todo.assigneeChatId;
@@ -915,7 +926,20 @@ async function wakeTodoAssignee(
     // CanLaw stall 2026-09-15: the owner replied to this todo's gate WITH A
     // QUESTION — the row stays blocked as the team's own gate; the lane must
     // answer first and decide, never "START now" off a non-decision.
-    const prompt = trigger === 'owner_asked_back'
+    const prompt = trigger === 'owner_not_affirmative'
+      // The gate was ANSWERED, but not with a go-ahead (an error report on a
+      // "did it work?" card, a non-resolving option, or free text outside a
+      // closed card's options). The row is NOT actionable: it stays blocked as
+      // the team's own gate (blockKind 'agent', the card consumed).
+      ? `[Fleet goal board — this todo's gate was ANSWERED, but the answer is NOT a go-ahead: do NOT start it]\n` +
+        `Todo: "${todo.title}"\nGoal: "${goal?.title ?? todo.goalId}"\n` +
+        `The answer to its gate: "${String(todo.gateNotAffirmativeNote ?? '').slice(0, 240)}"\n` +
+        `(Transition: owner-gated → STILL BLOCKED as the team's own gate (blockKind 'agent', the closed card unlinked); wake sent ${new Date().toISOString()}.)\n\n` +
+        'The reply to the card is not an affirmative resolution — it reports a failure, picks a non-resolving option, or maps to none of the card\'s options. ' +
+        'Do NOT execute, schedule or dispatch the gated work off this wake: its precondition is unproven. ' +
+        'Read the todo with todo_get FIRST — its blockedReason quotes the answer verbatim. Then: fix or establish the missing fact, and either re-file a question with flag_owner_question (pairing the new block with its oq_ id) or, if the work never needed the owner, clear the block yourself with todo_update and proceed. ' +
+        'A lane may not read this answer as permission, and must never describe it to the owner as their go-ahead.'
+      : trigger === 'owner_asked_back'
       ? `[Fleet goal board — the owner replied to this todo's gate WITH A QUESTION, not a decision]\n` +
         `Todo: "${todo.title}"\nGoal: "${goal?.title ?? todo.goalId}"\n` +
         `(Transition: owner-gated → blocked as the team's own gate (blockKind 'agent', the closed card unlinked); wake sent ${new Date().toISOString()}.)\n\n` +
@@ -1971,6 +1995,17 @@ export async function recomputeDependents(id: string, kind: 'goal' | 'todo', use
  * release; a reply that is entirely question-form takes the asked-back arm
  * counterQuestion wins over hold. (The kill switch was retired 2026-10-30;
  * hold classification is unconditional.)
+ *
+ * AFFIRMATIVE-RESOLUTION REQUIREMENT (owner-gate-resolution.ts): an answer that
+ * is neither a hold nor a counter-question still releases the gate only when
+ * it IS a resolution of the question asked — a resolving option pick, an
+ * explicit affirmative over a closed-choice card, or (on a card that declared
+ * no options) any decision. An error / failure report, a pick of a
+ * non-resolving option, or free text outside a closed card's options keeps
+ * the row BLOCKED as the team's own gate (blockKind 'agent', the consumed card
+ * unlinked, the reason quoting the answer), wakes the assignee
+ * 'owner_not_affirmative', audits todo/goal.owner_gate_not_affirmative and
+ * records loop_metrics 'owner_gate_not_affirmative'.
  */
 export async function unblockOwnerGatedItems(input: {
   userId: string;
@@ -1992,10 +2027,25 @@ export async function unblockOwnerGatedItems(input: {
    *  the closed card unlinked, the reason saying the owner asked back — and
    *  the assignee is woken to answer the owner first, then decide. */
   counterQuestion?: boolean;
+  /** The options the answered card DECLARED, when the caller already has them.
+   *  Omitted ⇒ the row is read back by id (the choke point owns the lookup so
+   *  every caller is covered without threading it). */
+  options?: Array<{ id: string; label: string; resolves?: boolean }> | null;
+  /** The option id the answer path recorded on the row. */
+  chosenOption?: string | null;
   /** Chats the caller already woke with this answer — never woken again here. */
   skipWakeChatIds?: string[];
-}): Promise<{ todos: number; goals: number; heldTodos: number; heldGoals: number }> {
-  const out = { todos: 0, goals: 0, heldTodos: 0, heldGoals: 0 };
+}): Promise<{
+  todos: number; goals: number; heldTodos: number; heldGoals: number;
+  /** Rows that STAYED blocked because the answer was not an affirmative
+   *  resolution (error report / non-resolving option / unmapped free text on
+   *  a closed-choice card). */
+  notAffirmativeTodos: number; notAffirmativeGoals: number;
+}> {
+  const out = {
+    todos: 0, goals: 0, heldTodos: 0, heldGoals: 0,
+    notAffirmativeTodos: 0, notAffirmativeGoals: 0,
+  };
   const questionId = String(input.questionId ?? '').trim();
   if (!questionId) return out;
   const userId = String(input.userId ?? '').trim() || 'system';
@@ -2014,6 +2064,61 @@ export async function unblockOwnerGatedItems(input: {
   // switch OWNER_PROVENANCE_STRICT_DISABLED=1 restores blockKind 'owner'.
   const nonOwnerHold = hold && (bySupervisor || byDefault) && !ownerProvenanceStrictDisabled();
   const holdBlockKind = nonOwnerHold ? 'agent' : 'owner';
+  // ── AFFIRMATIVE-RESOLUTION REQUIREMENT ───────────────────────────────────
+  // "The question HAS an answer" is not "the answer is a go-ahead": an error
+  // report on a "did the install work?" card used to flip the gated todo to
+  // pending with a note that quoted the error and still said "unblocked", and
+  // the wake ordered "START it now". An answer releases a gate only when it IS
+  // a resolution of the question that was asked:
+  //   · a resolving option PICK (an option never declared resolves:false),
+  //   · or, on a card that declared NO options, any non-hold/non-counter-
+  //     question answer (the classic noun-phrase release, unchanged),
+  //   · or an EXPLICIT affirmative on a closed-choice card ("yes, installed").
+  // A failure report never resolves, whatever the card shape.
+  // The card's own options are read back HERE (the ONE choke point) so no
+  // caller can forget to pass them; a read failure logs and falls back to the
+  // caller's array, then to the legacy release — a gate must never stay parked
+  // on an infrastructure hiccup (the stranded-answer class).
+  let gateOptions = Array.isArray(input.options) ? input.options : null;
+  let gateChosen = input.chosenOption ?? null;
+  if (!gateOptions) {
+    try {
+      const oq: any = (prisma as any).ownerQuestion;
+      const read = typeof oq?.findFirst === 'function' ? oq.findFirst
+        : typeof oq?.findUnique === 'function' ? oq.findUnique : null;
+      if (read) {
+        const gateRow: any = await Promise.resolve()
+          .then(() => read.call(oq, { where: { id: questionId }, select: { options: true, chosenOption: true } }))
+          .catch(() => null);
+        if (gateRow) {
+          gateOptions = Array.isArray(gateRow.options) ? gateRow.options : null;
+          gateChosen = gateChosen ?? (gateRow.chosenOption ?? null);
+        }
+      }
+    } catch (err: any) {
+      logger.warn(`goals: owner-gate card lookup failed (${questionId}): ${err?.message ?? err}`);
+    }
+  }
+  const resolution: GateResolutionOutcome = classifyGateResolution({
+    answer: String(input.answer ?? ''),
+    options: gateOptions,
+    chosenOption: gateChosen,
+    counterQuestion: askedBack,
+  });
+  // The asked-back and hold arms keep their own precedence (they answer "the
+  // owner said something that is not a plain yes") — anything else must be an
+  // affirmative resolution to release the gate.
+  const notAffirmative = !askedBack && !hold && !isAffirmativeResolution(resolution);
+  // A not-affirmative row must NOT be blockKind 'owner'. 'owner' means "an
+  // owner decision is pending / the owner ruled", and it is the first half of
+  // the owner-wait predicate the status surfaces use
+  // (`row.blockKind === 'owner' || OWNER_WAIT_CLAIM_RE.test(reason)`). With the
+  // card consumed (gateQuestionId null) there is no open oq_ to back that
+  // claim, so every surface would flag a phantom owner wait and wake the lane
+  // to re-file a gate the owner just answered. The owner HAS answered; the
+  // gate is now the TEAM's to settle (fix the missing fact, or self-clear), so
+  // 'agent' is the truthful kind — the same one the asked-back arm uses.
+  const notAffirmativeBlockKind = 'agent';
   const skipWake = new Set((input.skipWakeChatIds ?? []).filter(Boolean));
   // Transition telemetry (2026-10-20): the owner's own answer is a 'user' move; a supervisor / preset default is 'machine'.
   const gateAnswerActor: GoalActorKind = bySupervisor || byDefault ? 'machine' : 'user';
@@ -2032,6 +2137,17 @@ export async function unblockOwnerGatedItems(input: {
     : hold
       ? `${bySupervisor ? 'HOLD (supervisor ruling)' : byDefault ? 'HOLD (preset default)' : 'HOLD'} — ` +
         `"${String(input.answer ?? '').slice(0, 80)}" — work is HELD; lifts ${byDefault ? 'if the owner overrules it' : nonOwnerHold ? 'when the supervisor revises it or the owner overrules it' : 'only on newer owner words'} (${input.source}, fadc3563).`
+      : notAffirmative
+        // The card was answered and NOT with a go-ahead. The note never says
+        // "unblocked" for words the owner wrote for another reason.
+        ? gateNonAffirmativeNote({
+            outcome: resolution,
+            answer: String(input.answer ?? ''),
+            answeredBy: bySupervisor ? 'supervisor' : byDefault ? 'default' : 'owner',
+            question: input.question ?? null,
+            source: input.source,
+            max: progressNoteMax(),
+          })
       : `Owner answered the gate${input.question ? ` ("${String(input.question).slice(0, 80)}")` : ''}: ` +
         `"${String(input.answer ?? '').slice(0, 100)}" — unblocked (${input.source}, ticket 356d21bb).`
   ).slice(0, progressNoteMax());
@@ -2041,6 +2157,21 @@ export async function unblockOwnerGatedItems(input: {
         kind: LOOP_METRIC_KINDS.OWNER_GATE_HOLD,
         sessionId: undefined,
         meta: { questionId: questionId.slice(0, 11), source: input.source, answeredBy: input.answeredBy ?? 'owner', answer: String(input.answer ?? '').slice(0, 120), blockKind: holdBlockKind },
+      });
+    } catch { /* telemetry never breaks the gate path */ }
+  }
+  // One receipt per non-affirmative answer — the inverse of OWNER_GATE_HOLD,
+  // and the class this arm exists to keep measurable.
+  if (notAffirmative) {
+    try {
+      recordLoopMetric({
+        kind: LOOP_METRIC_KINDS.OWNER_GATE_NOT_AFFIRMATIVE,
+        sessionId: undefined,
+        meta: {
+          questionId: questionId.slice(0, 11), source: input.source,
+          answeredBy: input.answeredBy ?? 'owner', answer: String(input.answer ?? '').slice(0, 120),
+          outcome: resolution, hadOptions: !!(gateOptions && gateOptions.length),
+        },
       });
     } catch { /* telemetry never breaks the gate path */ }
   }
@@ -2066,16 +2197,27 @@ export async function unblockOwnerGatedItems(input: {
             // unbacked-claim wake correctly targets only agent/deps/external kinds),
             // the closed card unlinked so no surface re-lists it as a stale gate.
             ? { blockKind: holdBlockKind, gateQuestionId: null, blockedReason: note, progressNote: note }
-            : { status: 'pending', blockedReason: null, blockKind: null, gateQuestionId: null, blockedAt: null, progressNote: note },
+            // An answer that is NOT a go-ahead keeps the block — the card is
+            // consumed (unlinked) but the work stays blocked as the team's own
+            // gate, with the reason quoting the answer verbatim.
+            : notAffirmative
+              ? { blockKind: notAffirmativeBlockKind, gateQuestionId: null, blockedReason: note, progressNote: note }
+              : { status: 'pending', blockedReason: null, blockKind: null, gateQuestionId: null, blockedAt: null, progressNote: note },
       });
       if (!flip?.count) continue; // re-blocked/re-gated in the race — leave it
-      if (hold) out.heldTodos += 1; else out.todos += 1;
-      if (!askedBack && !hold) recordStatusTransition('todo', todo, 'blocked', 'pending', gateAnswerActor);
-      await audit(userId, askedBack ? 'todo.owner_gate_asked_back' : hold ? 'todo.owner_gate_hold' : 'todo.owner_gate_unblock', { todoId: todo.id, questionId, source: input.source });
+      if (hold) out.heldTodos += 1;
+      else if (notAffirmative) out.notAffirmativeTodos += 1;
+      else out.todos += 1;
+      if (!askedBack && !hold && !notAffirmative) recordStatusTransition('todo', todo, 'blocked', 'pending', gateAnswerActor);
+      await audit(userId, askedBack ? 'todo.owner_gate_asked_back' : hold ? 'todo.owner_gate_hold' : notAffirmative ? 'todo.owner_gate_not_affirmative' : 'todo.owner_gate_unblock', { todoId: todo.id, questionId, source: input.source, ...(notAffirmative ? { outcome: resolution } : {}) });
       if (todo.assigneeChatId && skipWake.has(String(todo.assigneeChatId))) continue; // already woken by the answer itself
       await wakeTodoAssignee(
-        { id: todo.id, title: todo.title, goalId: todo.goalId, assigneeChatId: todo.assigneeChatId, ...(hold ? { ownerHoldNote: note, ...(nonOwnerHold ? { ownerHoldBy: bySupervisor ? 'supervisor' as const : 'default' as const } : {}) } : {}) },
-        askedBack ? 'owner_asked_back' : hold ? 'owner_hold' : 'unblocked',
+        {
+          id: todo.id, title: todo.title, goalId: todo.goalId, assigneeChatId: todo.assigneeChatId,
+          ...(hold ? { ownerHoldNote: note, ...(nonOwnerHold ? { ownerHoldBy: bySupervisor ? 'supervisor' as const : 'default' as const } : {}) } : {}),
+          ...(notAffirmative ? { gateNotAffirmativeNote: note } : {}),
+        },
+        askedBack ? 'owner_asked_back' : hold ? 'owner_hold' : notAffirmative ? 'owner_not_affirmative' : 'unblocked',
         userId,
       );
     } catch (err: any) {
@@ -2102,12 +2244,17 @@ export async function unblockOwnerGatedItems(input: {
             // quoting the owner's words). No wake: goals have no assignee (the
             // hold is visible on the goal row + the digest/state surfaces).
             ? { blockKind: holdBlockKind, gateQuestionId: null, blockedReason: note, progressNote: note }
-            : { status: 'active', blockedReason: null, blockKind: null, gateQuestionId: null, blockedAt: null, progressNote: note },
+            // Not a go-ahead — the goal stays blocked (see the todo arm).
+            : notAffirmative
+              ? { blockKind: notAffirmativeBlockKind, gateQuestionId: null, blockedReason: note, progressNote: note }
+              : { status: 'active', blockedReason: null, blockKind: null, gateQuestionId: null, blockedAt: null, progressNote: note },
       });
       if (!flip?.count) continue;
-      if (hold) out.heldGoals += 1; else out.goals += 1;
-      if (!askedBack && !hold) recordStatusTransition('goal', goal, 'blocked', 'active', gateAnswerActor);
-      await audit(userId, askedBack ? 'goal.owner_gate_asked_back' : hold ? 'goal.owner_gate_hold' : 'goal.owner_gate_unblock', { goalId: goal.id, questionId, source: input.source });
+      if (hold) out.heldGoals += 1;
+      else if (notAffirmative) out.notAffirmativeGoals += 1;
+      else out.goals += 1;
+      if (!askedBack && !hold && !notAffirmative) recordStatusTransition('goal', goal, 'blocked', 'active', gateAnswerActor);
+      await audit(userId, askedBack ? 'goal.owner_gate_asked_back' : hold ? 'goal.owner_gate_hold' : notAffirmative ? 'goal.owner_gate_not_affirmative' : 'goal.owner_gate_unblock', { goalId: goal.id, questionId, source: input.source, ...(notAffirmative ? { outcome: resolution } : {}) });
     } catch (err: any) {
       logger.warn(`goals: owner-gate goal unblock failed (${goal.id}, ${questionId}): ${err?.message}`);
     }

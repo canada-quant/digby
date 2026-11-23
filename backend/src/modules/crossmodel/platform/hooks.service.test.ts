@@ -2224,6 +2224,25 @@ describe('todo_wake delivery-time revalidation (feedback 7d7268fb)', () => {
     expect(suppressionWrite('e-wake')).toBeUndefined();
   });
 
+  // The owner-GATE arms that leave the todo deliberately BLOCKED while waking
+  // the assignee ABOUT the answered gate: without the carve-out the
+  // stale-status revalidation consumed them with no run.
+  it.each(['owner_hold', 'owner_not_affirmative'])('a %s wake about a blocked todo delivers to the assignee', async (trigger) => {
+    setPendingRows([claimWakeRow({ payload: { eventType: TODO_WAKE_EVENT_TYPE, sourceChatId: 'c-tgt', sourceChatTitle: 'Lane', summary: "[Fleet goal board — this todo's gate was ANSWERED, but the answer is NOT a go-ahead: do NOT start it]", depth: 0, todoId: 'todo-1', goalId: 'g1', trigger } })]);
+    mockPrisma.projectTodo.findUnique.mockResolvedValue({ status: 'blocked', assigneeChatId: 'c-tgt' });
+    await sweepHookEvents();
+    expect(mockFireScheduleTarget).toHaveBeenCalledTimes(1);
+    expect(suppressionWrite('e-wake')).toBeUndefined();
+  });
+
+  it.each(['owner_hold', 'owner_not_affirmative'])('a %s wake is stale once the todo is no longer blocked', async (trigger) => {
+    setPendingRows([claimWakeRow({ payload: { eventType: TODO_WAKE_EVENT_TYPE, sourceChatId: 'c-tgt', sourceChatTitle: 'Lane', summary: '[Fleet goal board]', depth: 0, todoId: 'todo-1', goalId: 'g1', trigger } })]);
+    mockPrisma.projectTodo.findUnique.mockResolvedValue({ status: 'pending', assigneeChatId: 'c-tgt' });
+    await sweepHookEvents();
+    expect(mockFireScheduleTarget).not.toHaveBeenCalled();
+    expect(suppressionWrite('e-wake')?.data?.payload?.suppressedAtDelivery).toBe('status:pending');
+  });
+
   it('a vanished todo suppresses a corrective wake too', async () => {
     setPendingRows([claimWakeRow()]);
     mockPrisma.projectTodo.findUnique.mockResolvedValue(null);

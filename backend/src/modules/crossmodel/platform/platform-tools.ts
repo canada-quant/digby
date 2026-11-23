@@ -1417,6 +1417,7 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
                 id: { type: 'string', description: 'Short stable id (e.g. "go"); default opt_<n>.' },
                 label: { type: 'string', description: 'The choice as the owner reads it (≤200 chars).' },
                 consequence: { type: 'string', description: 'Optional one-line consequence (≤300 chars).' },
+                resolves: { type: 'boolean', description: 'Set FALSE when picking this option is NOT a go-ahead for the work the card gates (a "Not yet" / "Error" / "Defer" branch). Absent = picking it resolves the gate. Typed cards are fail-closed regardless: free text that maps to no option never resolves.' },
               },
               required: ['label'],
             },

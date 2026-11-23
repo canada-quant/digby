@@ -346,6 +346,9 @@ describe('LOOP_METRIC_KINDS', () => {
       // fadc3563 (2026-10-04): one row per held answer (a HOLD/negative owner
       // answer keeping a gated goal/todo blocked as the owner's hold).
       OWNER_GATE_HOLD: 'owner_gate_hold',
+      // One row per answered gate whose answer was NOT an affirmative
+      // resolution (failure report / non-resolving option / unmapped free text).
+      OWNER_GATE_NOT_AFFIRMATIVE: 'owner_gate_not_affirmative',
       // Self-re-arming governor refusal (finding B2, 2026-09-27).
       SCHEDULE_RENEW_REFUSED: 'schedule_renew_refused',
       // Arm-time duration fit (finding B3, 2026-09-27): one row per recurring

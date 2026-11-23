@@ -254,7 +254,7 @@ describe('fadc3563 — unblockOwnerGatedItems: a HOLD answer keeps the gate clos
     const out = await unblockOwnerGatedItems({
       userId: 'u1', questionId: 'oq_1', question: 'Proceed with the store wave?', answer: HOLD_ANSWER, source: 'owner inbox answer',
     });
-    expect(out).toEqual({ todos: 0, goals: 0, heldTodos: 1, heldGoals: 0 });
+    expect(out).toEqual({ todos: 0, goals: 0, heldTodos: 1, heldGoals: 0, notAffirmativeTodos: 0, notAffirmativeGoals: 0 });
     const t = todoRows[0];
     expect(t.status).toBe('blocked');            // THE defect: was 'pending'
     expect(t.blockKind).toBe('owner');           // the owner's hold — a lane must not lift it
@@ -288,7 +288,7 @@ describe('fadc3563 — unblockOwnerGatedItems: a HOLD answer keeps the gate clos
     const out = await unblockOwnerGatedItems({
       userId: 'u1', questionId: 'oq_1', question: 'Proceed with the store wave?', answer: HOLD_ANSWER, source: 'owner-gate sweeper',
     });
-    expect(out).toEqual({ todos: 0, goals: 0, heldTodos: 0, heldGoals: 1 });
+    expect(out).toEqual({ todos: 0, goals: 0, heldTodos: 0, heldGoals: 1, notAffirmativeTodos: 0, notAffirmativeGoals: 0 });
     const g = goalRows[0];
     expect(g.status).toBe('blocked');            // THE defect: was 'active'
     expect(g.blockKind).toBe('owner');
@@ -307,7 +307,7 @@ describe('fadc3563 — unblockOwnerGatedItems: a HOLD answer keeps the gate clos
     const out = await unblockOwnerGatedItems({
       userId: 'u1', questionId: 'oq_1', question: 'Proceed?', answer: 'not yet — can we hold it until Friday?', source: 'owner inbox answer', counterQuestion: true,
     });
-    expect(out).toEqual({ todos: 1, goals: 0, heldTodos: 0, heldGoals: 0 });
+    expect(out).toEqual({ todos: 1, goals: 0, heldTodos: 0, heldGoals: 0, notAffirmativeTodos: 0, notAffirmativeGoals: 0 });
     expect(todoRows[0].blockKind).toBe('agent');
     expect(mockEnqueueDirectWake.mock.calls[0][0].meta).toEqual(expect.objectContaining({ trigger: 'owner_asked_back' }));
   });
@@ -317,7 +317,7 @@ describe('fadc3563 — unblockOwnerGatedItems: a HOLD answer keeps the gate clos
     const out = await unblockOwnerGatedItems({
       userId: 'u1', questionId: 'oq_1', question: 'Proceed with the store wave?', answer: 'yes — go ahead with the ORG account', source: 'owner inbox answer',
     });
-    expect(out).toEqual({ todos: 1, goals: 0, heldTodos: 0, heldGoals: 0 });
+    expect(out).toEqual({ todos: 1, goals: 0, heldTodos: 0, heldGoals: 0, notAffirmativeTodos: 0, notAffirmativeGoals: 0 });
     expect(todoRows[0].status).toBe('pending');
     expect(todoRows[0].blockKind).toBeNull();
     expect(mockEnqueueDirectWake.mock.calls[0][0].meta).toEqual(expect.objectContaining({ trigger: 'unblocked' }));
@@ -350,7 +350,7 @@ describe('fadc3563 — unblockOwnerGatedItems: a HOLD answer keeps the gate clos
     const out = await unblockOwnerGatedItems({
       userId: 'u1', questionId: 'oq_1', question: 'Proceed?', answer: 'hold — not yet', source: 'preset default answer', answeredBy: 'default',
     });
-    expect(out).toEqual({ todos: 0, goals: 0, heldTodos: 1, heldGoals: 1 });
+    expect(out).toEqual({ todos: 0, goals: 0, heldTodos: 1, heldGoals: 1, notAffirmativeTodos: 0, notAffirmativeGoals: 0 });
     expect(todoRows[0].blockKind).toBe('agent');
     expect(goalRows[0].blockKind).toBe('agent');
     expect(todoRows[0].blockedReason).toContain('HOLD (preset default)');
