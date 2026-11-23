@@ -25,9 +25,19 @@
  *     path (the file is in the worktree, so the overflow is followable in one
  *     tool call instead of being deleted to make room).
  *   • When protected content alone exceeds the budget the slice yields to
- *     SAFETY, not to the cap: it keeps every protected block and says so in the
- *     marker. An over-cap prompt is a smaller failure than a lane that cannot
- *     see its own incident holds.
+ *     SAFETY, not to the window: it keeps every protected block and says so in
+ *     the marker. An over-window prompt is a smaller failure than a lane that
+ *     cannot see its own incident holds.
+ *   • …but only up to a HARD per-file ceiling (RULES_FILE_CEILING_CHARS). The
+ *     protected signals are deliberately broad ("never", "do not", the whole
+ *     preamble), so without a ceiling a 500,000-char file with no `## `
+ *     heading, or one huge protected block, was injected whole. Past the
+ *     ceiling, protected blocks are kept in file order until it is reached,
+ *     the next one is cut at its head, and everything left out is named in
+ *     the marker with the read_file pointer.
+ *   • The caller (buildAgentGuide) also enforces a hard TOTAL across every
+ *     rules file it injects (RULES_TOTAL_CEILING_CHARS) by passing each file
+ *     the ceiling that is still left.
  *
  * Pure leaf: no imports, no I/O, no clock. The caller owns the fs read.
  */
@@ -35,6 +45,32 @@
 /** The default per-file injection window, unchanged from the call site it
  *  replaces so this module cannot silently resize an existing prompt. */
 export const RULES_INJECT_CHARS = 6_000;
+
+/**
+ * HARD per-file ceiling on everything one rules file injects — protected
+ * content and the overflow marker included. 4× the window: room for a file
+ * whose safety content legitimately outgrew the window (the case the
+ * protected core exists for), while a pathological file — 500k chars with no
+ * heading, or one giant block that trips a protected signal — can no longer
+ * reach the prompt whole.
+ */
+export const RULES_FILE_CEILING_CHARS = 4 * RULES_INJECT_CHARS;
+
+/**
+ * HARD total across every rules file buildAgentGuide injects (it reads at most
+ * six). Before the protected core the worst case was six files × the 6,000
+ * window = 36,000 chars; 48,000 keeps that worst case intact with headroom for
+ * the file headers and one or two files running past their window on
+ * protected content (two files at the full per-file ceiling fill it), while
+ * the per-file ceilings alone would have allowed 6 × 24,000 = 144,000 — more
+ * than the whole rest of the system prompt. Files are filled in their sorted
+ * order, so the alphabetically-first files (by convention the current-state
+ * file) are the last to lose room.
+ */
+export const RULES_TOTAL_CEILING_CHARS = 48_000;
+
+/** A heading named in the overflow marker is clipped to this many chars. */
+export const RULES_MARKER_HEADING_MAX = 120;
 
 /**
  * Heading keywords that mark a block as PROTECTED. Deliberately broad: a
@@ -78,7 +114,8 @@ export interface RulesBlock {
 export interface RulesSliceResult {
   /** The text to inject (protected blocks + as many others as fit + marker). */
   text: string;
-  /** Headings (or '(preamble)') of every protected block — always in `text`. */
+  /** Headings (or '(preamble)') of every protected block — all of them are in
+   *  `text` unless `ceilingApplied` (then the marker names what was cut). */
   protectedBlocks: string[];
   /** Headings of blocks that did not fit and are named in the marker. */
   omittedBlocks: string[];
@@ -88,6 +125,9 @@ export interface RulesSliceResult {
   applied: boolean;
   /** True when protected blocks alone exceeded the budget (safety won). */
   protectedOverflow: boolean;
+  /** True when the HARD ceiling bound: non-protected blocks were all left out,
+   *  and protected content past the ceiling is reachable only via read_file. */
+  ceilingApplied: boolean;
 }
 
 const blockLabel = (b: RulesBlock): string => (b.heading ? b.heading.replace(/^#{2,6}\s*/, '') : '(preamble)');
@@ -133,43 +173,117 @@ export function inventoryRulesBlocks(md: string): RulesBlock[] {
   return blocks;
 }
 
+const fmt = (n: number): string => n.toLocaleString('en-US');
+
 /**
- * The overflow marker. It names the counts AND a call the model can actually
- * make: the rules file is in the worktree, so the omitted text is one
- * `read_file` away. That is the whole point — overflow must be RECOVERABLE, or
- * deleting it stays the rational choice.
+ * Make FILE-AUTHORED text safe to quote inside the harness's own bracketed
+ * marker. A rules file is repo content, so its headings (and its file name)
+ * must never be able to shape the marker: whitespace / control / line-separator
+ * runs collapse to one space (no multi-line heading), `[` / `]` become `(` / `)`
+ * (a heading can neither close the marker early nor open a forged
+ * `[SOMETHING: …]` line of its own), `"` becomes `'` (the list quotes each
+ * name), and the result is clipped.
  */
-export function rulesOverflowMarker(opts: {
+export function markerSafeText(raw: string, max = RULES_MARKER_HEADING_MAX): string {
+  const flat = String(raw ?? '')
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ')
+    .replace(/\[/g, '(')
+    .replace(/\]/g, ')')
+    .replace(/"/g, "'")
+    .trim();
+  return flat.length > max ? `${flat.slice(0, Math.max(0, max - 1))}…` : flat;
+}
+
+/** The read_file pointer for a rules file. A name the sanitizer had to change
+ *  cannot be passed verbatim, so the pointer says so and names list_dir. */
+function readPointer(file: string): string {
+  const shown = markerSafeText(file, 255);
+  const renamed = shown !== file;
+  return `read_file(".digby/rules/${shown}")${renamed ? ' (file name shown sanitized — list_dir(".digby/rules") to find it)' : ''}`;
+}
+
+export interface RulesOverflowMarkerOpts {
   file: string;
   omittedBlocks: string[];
   omittedChars: number;
   totalChars: number;
   protectedOverflow: boolean;
-}): string {
+  /** The window this file was sliced to (default RULES_INJECT_CHARS). */
+  window?: number;
+  /** Set only when the HARD ceiling bound: the ceiling the injection was held to. */
+  ceiling?: number;
+  /** Under the ceiling: the protected block cut at its head (inlinedChars may be 0). */
+  cut?: { heading: string; inlinedChars: number; totalChars: number } | null;
+}
+
+/**
+ * The overflow marker. It names the counts AND a call the model can actually
+ * make: the rules file is in the worktree, so the omitted text is one
+ * `read_file` away. That is the whole point — overflow must be RECOVERABLE, or
+ * deleting it stays the rational choice. Every file-authored string in it goes
+ * through markerSafeText.
+ */
+export function rulesOverflowMarker(opts: RulesOverflowMarkerOpts): string {
+  const window = opts.window ?? RULES_INJECT_CHARS;
   const n = opts.omittedBlocks.length;
-  const named = opts.omittedBlocks.slice(0, 8).map((h) => `"${h}"`).join(', ')
+  const named = opts.omittedBlocks.slice(0, 8).map((h) => `"${markerSafeText(h)}"`).join(', ')
     + (n > 8 ? `, +${n - 8} more` : '');
-  const why = opts.protectedOverflow
-    ? `PROTECTED blocks alone exceed the ${RULES_INJECT_CHARS.toLocaleString('en-US')}-char window — they are kept whole on purpose (safety outranks the cap)`
-    : `the window is ${RULES_INJECT_CHARS.toLocaleString('en-US')} chars`;
-  return `\n[RULES OVERFLOW: ${n} block${n === 1 ? '' : 's'} / ${opts.omittedChars.toLocaleString('en-US')} of ${opts.totalChars.toLocaleString('en-US')} chars not inlined (${named}) — ${why}. DO NOT delete content to fit: read the rest with read_file(".digby/rules/${opts.file}")]`;
+  let why: string;
+  if (opts.ceiling !== undefined && opts.cut) {
+    const cut = opts.cut;
+    why = `PROTECTED blocks alone exceed the ${fmt(opts.ceiling)}-char hard ceiling — they were kept in file order up to it, `
+      + `"${markerSafeText(cut.heading)}" was cut at its head (${fmt(cut.inlinedChars)} of ${fmt(cut.totalChars)} chars inlined) and nothing after it is inlined`;
+  } else if (opts.ceiling !== undefined) {
+    why = `PROTECTED blocks alone exceed the ${fmt(window)}-char window — they are kept whole on purpose (safety outranks the cap), and the ${fmt(opts.ceiling)}-char hard ceiling left no room for the rest`;
+  } else if (opts.protectedOverflow) {
+    why = `PROTECTED blocks alone exceed the ${fmt(window)}-char window — they are kept whole on purpose (safety outranks the cap)`;
+  } else {
+    why = `the window is ${fmt(window)} chars`;
+  }
+  return `\n[RULES OVERFLOW: ${n} block${n === 1 ? '' : 's'} / ${fmt(opts.omittedChars)} of ${fmt(opts.totalChars)} chars not inlined (${named}) — ${why}. DO NOT delete content to fit: read the rest with ${readPointer(opts.file)}]`;
+}
+
+/**
+ * The whole-file marker for a file that gets NO room at all (the rules total is
+ * spent). Its length depends only on the file name and size, so a caller can
+ * reserve it in advance (sliceRulesFilesForInjection does).
+ */
+export function rulesNotInlinedMarker(file: string, totalChars: number): string {
+  return `[RULES OVERFLOW: 0 of ${fmt(totalChars)} chars inlined — no room left under the rules injection ceiling. DO NOT delete content to fit: read it with ${readPointer(file)}]`;
 }
 
 /**
  * Slice ONE rules file for injection: every protected block whole, others in
- * file order until the budget is spent, remainder named in a visible marker.
+ * file order until the budget is spent, remainder named in a visible marker —
+ * and the whole injection (protected content and marker included) held to a
+ * HARD `ceiling` (default RULES_FILE_CEILING_CHARS).
  *
- * `budget` is measured in CHARACTERS (`String.length`), matching the
- * `body.slice(0, 6000)` it replaces. It is NOT bytes — a rules file that
- * carries `—`/`→`/`≠` is over-reported by `wc -c`, so a byte-based check
- * mis-sizes it. Callers must use character counts on both sides.
+ * `budget` and `ceiling` are measured in CHARACTERS (`String.length`),
+ * matching the `body.slice(0, 6000)` this replaces. They are NOT bytes — a
+ * rules file that carries `—`/`→`/`≠` is over-reported by `wc -c`, so a
+ * byte-based check mis-sizes it. Callers must use character counts on both
+ * sides.
+ *
+ * Guarantee: `text.length <= ceiling` whenever the ceiling can hold
+ * rulesNotInlinedMarker(file, md.length); below that the result IS that marker.
  */
 export function sliceRulesForInjection(
   md: string,
-  opts: { file?: string; budget?: number } = {},
+  opts: { file?: string; budget?: number; ceiling?: number } = {},
 ): RulesSliceResult {
-  const budget = Math.max(200, Math.floor(opts.budget ?? RULES_INJECT_CHARS));
   const file = opts.file ?? 'rules.md';
+  const ceiling = typeof opts.ceiling === 'number' && Number.isFinite(opts.ceiling)
+    ? Math.max(0, Math.floor(opts.ceiling))
+    : RULES_FILE_CEILING_CHARS;
+  const budget = Math.min(Math.max(200, Math.floor(opts.budget ?? RULES_INJECT_CHARS)), ceiling);
+  const windowed = sliceWithinWindow(md, budget, file);
+  if (windowed.text.length <= ceiling) return windowed;
+  return sliceToCeiling(md, file, budget, ceiling);
+}
+
+/** The window pass: protected blocks whole, others in file order. May exceed
+ *  the window (never silently) when protected content alone does. */
+function sliceWithinWindow(md: string, budget: number, file: string): RulesSliceResult {
   const blocks = inventoryRulesBlocks(md);
   const protectedBlocks = blocks.filter((b) => b.protected);
 
@@ -183,6 +297,7 @@ export function sliceRulesForInjection(
       omittedChars: 0,
       applied: false,
       protectedOverflow: false,
+      ceilingApplied: false,
     };
   }
 
@@ -194,6 +309,7 @@ export function sliceRulesForInjection(
     omittedChars: md.length,
     totalChars: md.length,
     protectedOverflow: false,
+    window: budget,
   }).length;
 
   const kept: RulesBlock[] = [];
@@ -202,7 +318,8 @@ export function sliceRulesForInjection(
   for (const b of blocks) {
     const cost = b.text.length + (kept.length ? 1 : 0); // + the joining newline
     if (b.protected) {
-      // Safety outranks the cap: a protected block is kept even when over.
+      // Safety outranks the window: a protected block is kept even when over
+      // (the hard ceiling is applied after this pass).
       kept.push(b);
       used += cost;
       continue;
@@ -231,6 +348,7 @@ export function sliceRulesForInjection(
         omittedChars: 0,
         totalChars: md.length,
         protectedOverflow: true,
+        window: budget,
       });
       return {
         text: `${md}${marker}`,
@@ -239,6 +357,7 @@ export function sliceRulesForInjection(
         omittedChars: 0,
         applied: true,
         protectedOverflow: true,
+        ceilingApplied: false,
       };
     }
     // Everything fit: byte-identical to the old slice.
@@ -249,6 +368,7 @@ export function sliceRulesForInjection(
       omittedChars: 0,
       applied: false,
       protectedOverflow: false,
+      ceilingApplied: false,
     };
   }
 
@@ -260,6 +380,7 @@ export function sliceRulesForInjection(
     omittedChars,
     totalChars: md.length,
     protectedOverflow,
+    window: budget,
   });
 
   // Reclaim marker space if the first pass was optimistic about the omitted
@@ -268,7 +389,7 @@ export function sliceRulesForInjection(
   while (text.length + marker.length > budget) {
     let dropAt = -1;
     for (let i = kept.length - 1; i >= 0; i--) if (!kept[i].protected) { dropAt = i; break; }
-    if (dropAt < 0) break; // only protected left — accept over-cap by design
+    if (dropAt < 0) break; // only protected left — accept over-window by design
     const [dropped] = kept.splice(dropAt, 1);
     omitted.push(dropped);
     // Recompute against the enlarged omission list.
@@ -280,6 +401,7 @@ export function sliceRulesForInjection(
       omittedChars: oc,
       totalChars: md.length,
       protectedOverflow,
+      window: budget,
     });
     if (text.length + m2.length <= budget) {
       return {
@@ -289,19 +411,149 @@ export function sliceRulesForInjection(
         omittedChars: oc,
         applied: true,
         protectedOverflow,
+        ceilingApplied: false,
       };
     }
   }
 
   const oc = omitted.reduce((n, b) => n + b.text.length, 0);
   return {
-    text: `${text}${rulesOverflowMarker({ file, omittedBlocks: omitted.map(blockLabel), omittedChars: oc, totalChars: md.length, protectedOverflow })}`,
+    text: `${text}${rulesOverflowMarker({ file, omittedBlocks: omitted.map(blockLabel), omittedChars: oc, totalChars: md.length, protectedOverflow, window: budget })}`,
     protectedBlocks: protectedBlocks.map(blockLabel),
     omittedBlocks: omitted.map(blockLabel),
     omittedChars: oc,
     applied: true,
     protectedOverflow,
+    ceilingApplied: false,
   };
+}
+
+/**
+ * The ceiling pass, reached only when the window pass came out over `ceiling`
+ * (protected content is what pushes it there). Non-protected blocks are all
+ * left out; protected blocks are kept in FILE ORDER until the ceiling, the
+ * first one that does not fit is cut at its head, and nothing after it is
+ * inlined. Every omitted block is named in the marker (the cut one first) and
+ * the read_file pointer reaches all of it.
+ */
+function sliceToCeiling(md: string, file: string, budget: number, ceiling: number): RulesSliceResult {
+  const blocks = inventoryRulesBlocks(md);
+  const protectedLabels = blocks.filter((b) => b.protected).map(blockLabel);
+  const protectedTotal = blocks.filter((b) => b.protected).reduce((n, b) => n + b.text.length, 0);
+  // Reserve the WORST-CASE marker — every named heading and the cut heading at
+  // the clip length, every count at the file's size — so the real marker can
+  // only be shorter and the result always lands at or under the ceiling.
+  const worst = 'x'.repeat(RULES_MARKER_HEADING_MAX);
+  const reserve = rulesOverflowMarker({
+    file,
+    omittedBlocks: Array.from({ length: Math.max(9, blocks.length) }, () => worst),
+    omittedChars: md.length,
+    totalChars: md.length,
+    protectedOverflow: true,
+    window: budget,
+    ceiling,
+    cut: { heading: worst, inlinedChars: md.length, totalChars: md.length },
+  }).length;
+
+  if (reserve >= ceiling) {
+    // Not even the marker fits next to any content: the file is named, never inlined.
+    return {
+      text: rulesNotInlinedMarker(file, md.length),
+      protectedBlocks: protectedLabels,
+      omittedBlocks: blocks.map(blockLabel),
+      omittedChars: md.length,
+      applied: true,
+      protectedOverflow: protectedTotal > budget,
+      ceilingApplied: true,
+    };
+  }
+
+  let room = ceiling - reserve;
+  const keptTexts: string[] = [];
+  const omitted: string[] = [];
+  let omittedChars = 0;
+  let cut: { heading: string; inlinedChars: number; totalChars: number } | null = null;
+  for (const b of blocks) {
+    if (!b.protected || cut) {
+      omitted.push(blockLabel(b));
+      omittedChars += b.text.length;
+      continue;
+    }
+    const sep = keptTexts.length ? 1 : 0;
+    if (b.text.length + sep <= room) {
+      keptTexts.push(b.text);
+      room -= b.text.length + sep;
+      continue;
+    }
+    // The first protected block that does not fit: its head fills what is left.
+    let take = Math.max(0, room - sep);
+    // Never split a surrogate pair at the cut.
+    if (take > 0 && /[\uD800-\uDBFF]/.test(b.text.charAt(take - 1))) take -= 1;
+    if (take > 0) keptTexts.push(b.text.slice(0, take));
+    room = 0;
+    cut = { heading: blockLabel(b), inlinedChars: take, totalChars: b.text.length };
+    omittedChars += b.text.length - take;
+  }
+  // The cut block leads the list, so the marker always names it.
+  const omittedBlocks = cut ? [cut.heading, ...omitted] : omitted;
+  const marker = rulesOverflowMarker({
+    file,
+    omittedBlocks,
+    omittedChars,
+    totalChars: md.length,
+    protectedOverflow: true,
+    window: budget,
+    ceiling,
+    cut,
+  });
+  return {
+    text: `${keptTexts.join('\n')}${marker}`,
+    protectedBlocks: protectedLabels,
+    omittedBlocks,
+    omittedChars,
+    applied: true,
+    protectedOverflow: protectedTotal > budget,
+    ceilingApplied: true,
+  };
+}
+
+/** The per-file header buildAgentGuide has always used for a rules file. */
+export function rulesFileHeader(file: string): string {
+  return `=== .digby/rules/${file} ===\n`;
+}
+
+/** buildAgentGuide joins its blocks with a blank line. */
+const GUIDE_BLOCK_SEPARATOR_CHARS = 2;
+
+/**
+ * Lay out every rules file buildAgentGuide injects under the HARD total
+ * (RULES_TOTAL_CEILING_CHARS), headers and separators included. Files are
+ * filled in the order given; each gets min(its per-file ceiling, what is left
+ * after reserving the whole-file marker of every LATER file), so a file late in
+ * the order is never dropped silently — at worst it is named with its
+ * read_file pointer. A set of files that already fits is returned exactly as
+ * the per-file slices (and so, under the window, byte-for-byte as before).
+ */
+export function sliceRulesFilesForInjection(
+  files: ReadonlyArray<{ file: string; body: string }>,
+  opts: { total?: number; ceiling?: number } = {},
+): string[] {
+  const total = opts.total ?? RULES_TOTAL_CEILING_CHARS;
+  const perFile = opts.ceiling ?? RULES_FILE_CEILING_CHARS;
+  const floorFor = (f: { file: string; body: string }): number =>
+    rulesFileHeader(f.file).length + GUIDE_BLOCK_SEPARATOR_CHARS + rulesNotInlinedMarker(f.file, f.body.length).length;
+  let left = total;
+  const out: string[] = [];
+  for (let i = 0; i < files.length; i++) {
+    const { file, body } = files[i];
+    const header = rulesFileHeader(file);
+    const laterReserve = files.slice(i + 1).reduce((n, f) => n + floorFor(f), 0);
+    const room = Math.min(perFile, left - header.length - GUIDE_BLOCK_SEPARATOR_CHARS - laterReserve);
+    const text = sliceRulesForInjection(body, { file, ceiling: room }).text;
+    out.push(`${header}${text}`);
+    left -= header.length + GUIDE_BLOCK_SEPARATOR_CHARS + text.length;
+  }
+  return out;
 }
 
 // ── Deletion-shape detector ─────────────────────────────────────────────────

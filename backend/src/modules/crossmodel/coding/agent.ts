@@ -175,7 +175,7 @@ import { getPlan, applyPlan, planToUpdate, renderPlanReminder, getLastSelfAuditP
 import { noProgressBrakeDisabled, noProgressBrakeThreshold, isProgressTool, noProgressNotice, NO_PROGRESS_RECHECK_EVERY, noProgressBrakeV2Disabled, noProgressEscalationNotice, isChangeTool, NO_PROGRESS_MAX_RUNGS } from './no-progress-brake';
 import { kickCodeIndexSync, buildCodeMatchesBlock } from './code-index.service';
 import { kickLearningsIndexSync, buildLearningsBlock, sliceLearningsForInjection, createFailureLearningNudger, looksLikeToolFailure } from './learnings-index.service';
-import { sliceRulesForInjection } from './rules-slice';
+import { sliceRulesFilesForInjection } from './rules-slice';
 import { WorkerRole, workerRole, activeRoleNames, orchestratorRoleGuidance, isCodingRole, isWriterRole, type ActiveRole } from './roles';
 import { activeRoleRegistry } from './roles/role-registry';
 import { createIsolatedWorkerWorktree, workerIsolationDisabled } from './worker-isolation';
@@ -1311,16 +1311,19 @@ export async function buildAgentGuide(worktree: string, opts: { nudge?: boolean 
   try {
     const rulesDir = path.join(worktree, '.digby', 'rules');
     const files = (await fs.readdir(rulesDir)).filter(f => f.endsWith('.md')).sort();
+    // Read first (a file that fails to read ends the list there, as before),
+    // then lay the set out under the rules channel's HARD total.
+    const loaded: Array<{ file: string; body: string }> = [];
     for (const f of files.slice(0, 6)) {
-      const body = await fs.readFile(path.join(rulesDir, f), 'utf8');
-      // Truncation HONESTY, the same standard the AGENTS.md block has. A bare
-      // `body.slice(0, 6000)` cut a rules file with no marker and no read path,
-      // so the only way to stay under the cap was to DELETE someone else's
-      // prose. sliceRulesForInjection keeps every protected safety/retraction
-      // block whole and names the overflow with a real read_file pointer
-      // instead. See rules-slice.ts.
-      blocks.push(`=== .digby/rules/${f} ===\n${sliceRulesForInjection(body, { file: f }).text}`);
+      try { loaded.push({ file: f, body: await fs.readFile(path.join(rulesDir, f), 'utf8') }); } catch { break; }
     }
+    // Truncation HONESTY, the same standard the AGENTS.md block has. A bare
+    // `body.slice(0, 6000)` cut a rules file with no marker and no read path,
+    // so the only way to stay under the cap was to DELETE someone else's
+    // prose. The slice keeps protected safety/retraction blocks whole and names
+    // the overflow with a real read_file pointer instead — bounded by a hard
+    // per-file ceiling and a hard total across these files. See rules-slice.ts.
+    blocks.push(...sliceRulesFilesForInjection(loaded));
   } catch { /* none */ }
   // DOCS HEALTH: when the recorded commands/stack drifted from ground truth but
   // Digby couldn't auto-refresh (hand-written guide, edited scaffold, user-tuned
