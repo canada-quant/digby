@@ -1029,6 +1029,11 @@ export const LOOP_METRIC_KINDS = {
    *  the wedge that kept a queued successor from ever being claimed.
    *  meta {outcome: interrupted|failed, leaseExpiredMs}. */
   RUN_STUCK_HEAD_RECONCILED: 'run_stuck_head_reconciled',
+  /** The reaper's claim-stall alert: a claimable agent_runs row older than the
+   *  ceiling with no run_queue_wait row (no claim) in the same window — a dead
+   *  claim consumer or a saturated fleet. value = oldest wait (ms);
+   *  meta {oldestRunId, claimable, ceilingMin}. */
+  RUN_CLAIM_STALL: 'run_claim_stall',
   // A worktree checkpoint snapshot joined one already in flight for the same session instead of starting a second git walk (loop #16).
   WORKTREE_SNAPSHOT_COALESCED: 'worktree_snapshot_coalesced',
   // Level 2 reconcile pass telemetry (autonomy loop #4): one row per pass —

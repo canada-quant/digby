@@ -54,6 +54,11 @@
  *       30 d ≫ its 15-min preempt-redelivery lookback. 30 d is also the action
  *       verifier's own hook_events trace window, so no consumer reads further
  *       back than what survives.
+ *   (k) CLAIM-STALL alert (observe only): a claimable agent_runs row older
+ *       than CLAIM_STALL_CEILING_MS with NO claim landed in that window means
+ *       every worker's claim loop is dead (or every slot is held by long
+ *       runs) while work waits — logged at error + one run_claim_stall metric
+ *       row per pass. Never changes claiming (run-claim-stall.ts).
  */
 
 import { Prisma } from '@prisma/client';
@@ -797,5 +802,37 @@ export async function runAgentRunReaper(): Promise<void> {
     await sweepSnapshotLockLitter();
   } catch (err: any) {
     logger.warn(`agent-run reaper: snapshot lock-litter sweep skipped: ${err?.message ?? err}`);
+  }
+
+  // (k) CLAIM-STALL alert: queued work that ages while nothing claims it
+  // leaves no error row anywhere (a claim that never runs cannot fail), so it
+  // is reported here. Observe only — never throws, never touches a row.
+  try {
+    const { detectClaimStall, CLAIM_STALL_CEILING_MS } = await import('./run-claim-stall');
+    const stall = await detectClaimStall();
+    if (stall) {
+      logger.error(
+        `agent-run reaper: CLAIM STALL — oldest claimable run ${stall.oldestRunId} has waited `
+        + `${Math.round(stall.oldestAgeMs / 60_000)} min while NO claim landed in ${Math.round(CLAIM_STALL_CEILING_MS / 60_000)} min `
+        + `(${stall.claimable} claimable row(s)). Either every coding worker's claim loop is down, or every worker slot is `
+        + 'held by long runs while queued work waits. Check that a worker with CODING_WORKER_CONCURRENCY > 0 is running '
+        + 'and heartbeating before touching the claim code.',
+      );
+      void import('../platform/loop-metrics.service')
+        .then((m) => m.recordLoopMetric({
+          kind: m.LOOP_METRIC_KINDS.RUN_CLAIM_STALL,
+          sessionId: stall.oldestSessionId ?? undefined,
+          value: stall.oldestAgeMs,
+          unit: 'ms',
+          meta: {
+            oldestRunId: stall.oldestRunId,
+            claimable: stall.claimable,
+            ceilingMin: Math.round(CLAIM_STALL_CEILING_MS / 60_000),
+          },
+        }))
+        .catch(() => {});
+    }
+  } catch (err: any) {
+    logger.warn(`agent-run reaper: claim-stall check failed (non-fatal): ${err?.message ?? err}`);
   }
 }

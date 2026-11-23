@@ -24,6 +24,14 @@ const mockPrisma: any = {
 // module (and its lazy config/redis import) out of this suite.
 jest.mock('./worktree-snapshot.service', () => ({ __esModule: true, sweepSnapshotHygiene: jest.fn(async () => null) }));
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
+// Rule (k), the claim-stall alert, issues its own $queryRaw reads at the end of
+// every pass; this suite pins the other rules' exact $queryRaw calls, so the
+// alert is stubbed here (run-claim-stall.test.ts covers it end to end).
+jest.mock('./run-claim-stall', () => ({
+  __esModule: true,
+  CLAIM_STALL_CEILING_MS: 15 * 60 * 1000,
+  detectClaimStall: jest.fn(async () => null),
+}));
 
 const mockSweep: jest.Mock = jest.fn(async () => 0);
 jest.mock('./coding-data.service', () => ({
