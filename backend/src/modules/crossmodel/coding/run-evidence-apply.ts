@@ -546,8 +546,20 @@ export async function applyCompletionClaimGuard(opts: {
           .flatMap((r) => [r.ids?.ticketId, r.ids?.goalId, r.ids?.todoId])
           .filter((x): x is string => typeof x === 'string')
           .map((x) => String(x).toLowerCase());
+        // A receipt's OWN id is observed-real too. A wrap-up line such as
+        // "the review of ticket <t> … (receipt `<uuid>`)" lifts the receipt
+        // uuid through shape (a); when that receipt was minted by an EARLIER
+        // run of this chat, the citing run has no receipts of its own and the
+        // ids-key lookup above sees nothing, so the feedback-store check would
+        // strike a real delivery receipt. The carried pool (recent chat
+        // receipts, already fetched for GUARD 1) is exactly the right scope:
+        // an id this chat provably executed.
+        const ownReceiptIds = [...(opts.receipts ?? []), ...(opts.carriedReceipts ?? [])]
+          .map((r) => (typeof r.id === 'string' ? r.id.toLowerCase() : ''))
+          .filter((x) => x.length >= 8);
         const toVerify = citedTicketIds.filter((id) =>
           !receiptTicketIds.some((rid) => rid.startsWith(id))
+          && !ownReceiptIds.some((rid) => rid.startsWith(id))
           && !fdHaystacks.some((h) => h.toLowerCase().includes(id)));
         if (toVerify.length) {
           // FENCE-classified ids (ticket dc636d0c): a typed claims-block
