@@ -514,6 +514,7 @@ describe('LOOP_METRIC_KINDS', () => {
       MACHINE_RUN_DURATION: 'machine_run_duration',
       MACHINE_RUN_WOULD_CUT: 'machine_run_would_cut',
       RUN_QUEUE_WAIT: 'run_queue_wait',
+      RUN_STUCK_HEAD_RECONCILED: 'run_stuck_head_reconciled',
       WORKTREE_SNAPSHOT_COALESCED: 'worktree_snapshot_coalesced',
       CROSSCHECK_RECONCILE: 'crosscheck_reconcile',
       REPO_HOOK: 'repo_hook',

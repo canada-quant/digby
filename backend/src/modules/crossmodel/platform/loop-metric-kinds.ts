@@ -1024,6 +1024,11 @@ export const LOOP_METRIC_KINDS = {
   MACHINE_RUN_WOULD_CUT: 'machine_run_would_cut',
   /** Queue wait of ONE claimed run (createdAt → first startedAt, ms) — every claim, machine AND user (the fair-queuing input; a user turn queued behind a long machine run is the latency the budget would relieve); meta {origin, preStatus}. */
   RUN_QUEUE_WAIT: 'run_queue_wait',
+  /** The reaper finalized a 'running' row whose lease had lapsed past the
+   *  head-of-line grace while its session held a waiting row and no run-lock —
+   *  the wedge that kept a queued successor from ever being claimed.
+   *  meta {outcome: interrupted|failed, leaseExpiredMs}. */
+  RUN_STUCK_HEAD_RECONCILED: 'run_stuck_head_reconciled',
   // A worktree checkpoint snapshot joined one already in flight for the same session instead of starting a second git walk (loop #16).
   WORKTREE_SNAPSHOT_COALESCED: 'worktree_snapshot_coalesced',
   // Level 2 reconcile pass telemetry (autonomy loop #4): one row per pass —

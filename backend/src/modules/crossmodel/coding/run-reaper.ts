@@ -8,6 +8,11 @@
  *       (queued/interrupted/running) and no Redis session lock → 'ready'.
  *       This is exactly sweepOrphanedRunningSessions (the Phase-2 boot sweep),
  *       now running continuously instead of once per web boot.
+ *   (a1) HEAD-OF-LINE reconciliation: a session with a waiting row
+ *       (queued/interrupted) behind a 'running' row whose lease lapsed more
+ *       than HEAD_OF_LINE_GRACE_MS ago, with no Redis session lock held →
+ *       that running row is finalized 'interrupted' (resumable checkpoint) or
+ *       'failed' (none), so the waiting row can be claimed.
  *   (b) 'interrupted' agent_runs older than 7 days → 'failed' ('resume window
  *       expired'). A run nobody resumed for a week will never be resumed;
  *       failing it drops the (large) checkpoint and lets rule (a) heal the
@@ -132,7 +137,7 @@ export function reaperCandidateRotationDisabled(): boolean {
 let childReapCursor: string | null = null;
 let finishedChildCursor: string | null = null;
 /** Test hook: both rotation cursors back to the start. */
-export function __resetReaperCursorsForTests(): void { childReapCursor = null; finishedChildCursor = null; __resetReaperAuditMemoForTests(); }
+export function __resetReaperCursorsForTests(): void { childReapCursor = null; finishedChildCursor = null; headOfLineCursor = null; __resetReaperAuditMemoForTests(); }
 /** The next cursor after a page: its last id when it filled the cap, else back to the start. Pure. */
 function nextReaperCursor(page: Array<{ id: string }>, cap: number): string | null {
   return page.length >= cap && page.length ? page[page.length - 1].id : null;
@@ -304,6 +309,144 @@ export async function gcTerminalRunEventsByPkRange(cutoff: Date, passStart: numb
   return { deleted, batches, scanned, more };
 }
 
+/**
+ * RULE (a1) — HEAD-OF-LINE RECONCILIATION.
+ *
+ * A run whose executor dies (the process is killed, the worker is replaced
+ * mid-run) leaves its agent_runs row at status='running'. Nothing moves that
+ * row on its own: it changes state only when a claim picks it up again or a
+ * stop finalizes it. Meanwhile claimNextRun's durable session mutex refuses to
+ * claim any OTHER row of the session while it holds a 'running' row with a
+ * live lease, and every busy surface used to read the bare status — so a
+ * queued successor could sit at status='queued', attempts=0, startedAt=null
+ * indefinitely while the lane reported running:true and accepted steers into a
+ * run that did not exist.
+ *
+ * The claim SQL cannot tell a wedged row from a live one on its own (a future
+ * lease IS the only proof of a live executor — the heartbeat pushes it out
+ * every 2.5 min), so this rule removes the block instead. When ALL hold:
+ *
+ *   1. the session has a waiting row ('queued' or 'interrupted'),
+ *   2. the session's 'running' row has a lease that lapsed more than
+ *      HEAD_OF_LINE_GRACE_MS ago (a live executor cannot leave it that stale),
+ *   3. the session's Redis run-lock is not held (no executor on any instance),
+ *
+ * the running row is finalized: 'interrupted' with its checkpoint kept (the
+ * next claim resumes the work) or 'failed' when there is no resumable
+ * checkpoint. Both are claimable, so the successor starts within one pass.
+ *
+ * Fail closed: a missing or unparseable lease, a lock read that throws, or an
+ * UPDATE that matches 0 rows (a live claim re-stamped the lease between the
+ * read and the write) leaves the row untouched. The row is never finalized
+ * 'cancelled' — that is a stop verdict, and a crashed attempt is adopted for
+ * resume instead, exactly like the boot-time orphan reconcile.
+ */
+export const HEAD_OF_LINE_GRACE_MS = 2 * 60 * 1000;
+/** Waiting sessions examined per pass — a backlog drains over passes. */
+export const HEAD_OF_LINE_SCAN_CAP = 50;
+/** Rotation cursor for the capped waiting-session page (same scheme as rules
+ *  (e)/(h)): a full page advances it to the last sessionId examined, a short
+ *  page resets it, so past the cap no wedged session can starve forever. */
+let headOfLineCursor: string | null = null;
+
+/**
+ * Finalize wedged 'running' rows that block a waiting successor. Returns the
+ * number of rows finalized. Never throws.
+ */
+export async function finalizeStuckHeadOfLineRuns(now: number = Date.now()): Promise<number> {
+  // (1) Sessions with work waiting. A lone 'running' row with nothing behind
+  // it is not this rule's business — the claim re-claims it after the lapse.
+  let waiting: Array<{ sessionId: string }>;
+  try {
+    waiting = await prisma.agentRun.findMany({
+      where: {
+        status: { in: ['queued', 'interrupted'] },
+        ...(headOfLineCursor ? { sessionId: { gt: headOfLineCursor } } : {}),
+      },
+      select: { sessionId: true },
+      distinct: ['sessionId'],
+      orderBy: { sessionId: 'asc' },
+      take: HEAD_OF_LINE_SCAN_CAP,
+    });
+  } catch (err: any) {
+    logger.warn(`agent-run reaper: head-of-line candidate read failed — skipping (fail-closed): ${err?.message ?? err}`);
+    return 0;
+  }
+  if (!Array.isArray(waiting) || !waiting.length) { headOfLineCursor = null; return 0; }
+  headOfLineCursor = waiting.length >= HEAD_OF_LINE_SCAN_CAP ? waiting[waiting.length - 1].sessionId ?? null : null;
+  const sessionIds = [...new Set(waiting.map((w) => w.sessionId).filter(Boolean))];
+  if (!sessionIds.length) return 0;
+
+  // (2) The wedged rows: 'running' with a lease lapsed past the grace window.
+  // Pre-filtered in SQL and re-checked in code before any write.
+  const leaseCutoff = new Date(now - HEAD_OF_LINE_GRACE_MS);
+  let heads: Array<{ id: string; sessionId: string; leaseExpiresAt: Date | string | null; checkpoint: unknown }>;
+  try {
+    heads = await prisma.agentRun.findMany({
+      where: { sessionId: { in: sessionIds }, status: 'running', leaseExpiresAt: { lt: leaseCutoff } },
+      select: { id: true, sessionId: true, leaseExpiresAt: true, checkpoint: true },
+    });
+  } catch (err: any) {
+    logger.warn(`agent-run reaper: head-of-line lease read failed — skipping (fail-closed): ${err?.message ?? err}`);
+    return 0;
+  }
+  if (!Array.isArray(heads) || !heads.length) return 0;
+
+  const { isSessionRunLockedStrict } = await import('./session-run-lock');
+  const { isResumableCheckpoint } = await import('./run-state');
+  let finalized = 0;
+  for (const head of heads) {
+    // Only a lease that is PRESENT and lapsed past the grace qualifies — the
+    // absence of a lease is not proof that the executor is gone.
+    const leaseAt = head.leaseExpiresAt ? new Date(head.leaseExpiresAt).getTime() : null;
+    if (leaseAt == null || !Number.isFinite(leaseAt) || leaseAt >= leaseCutoff.getTime()) continue;
+    // (3) No executor anywhere. A lock read error aborts the pass: a degraded
+    // read must never end a live run.
+    let locked: boolean;
+    try {
+      locked = await isSessionRunLockedStrict(head.sessionId);
+    } catch (err: any) {
+      logger.warn(`agent-run reaper: head-of-line run-lock check failed for ${head.sessionId} — aborting the sweep (fail-closed): ${err?.message ?? err}`);
+      return finalized;
+    }
+    if (locked) continue;
+    const resumable = isResumableCheckpoint(head.checkpoint);
+    const cause = `head-of-line lease lapse: attempt ${resumable ? 'adopted for resume' : 'failed'} — no live executor (no run-lock held, lease lapsed ${new Date(leaseAt).toISOString()})`;
+    try {
+      // Guarded on the same predicate: a claim that re-stamped the lease in
+      // the meantime makes this match 0 rows and the row is left alone.
+      const res = await prisma.agentRun.updateMany({
+        where: { id: head.id, status: 'running', leaseExpiresAt: { lt: leaseCutoff } },
+        data: resumable
+          ? { status: 'interrupted', error: cause.slice(0, 2000), leaseExpiresAt: null, workerId: null }
+          : {
+            status: 'failed',
+            error: cause.slice(0, 2000),
+            finishedAt: new Date(now),
+            checkpoint: Prisma.DbNull,
+            leaseExpiresAt: null,
+            workerId: null,
+          },
+      });
+      if (res.count) {
+        finalized += res.count;
+        logger.warn(`agent-run reaper: finalized wedged head-of-line run ${head.id} (session ${head.sessionId}) → ${resumable ? 'interrupted (resumable)' : 'failed'} so the run waiting behind it can start`);
+        void import('../platform/loop-metrics.service')
+          .then((m) => m.recordLoopMetric({
+            kind: m.LOOP_METRIC_KINDS.RUN_STUCK_HEAD_RECONCILED,
+            sessionId: head.sessionId,
+            runId: head.id,
+            meta: { outcome: resumable ? 'interrupted' : 'failed', leaseExpiredMs: now - leaseAt },
+          }))
+          .catch(() => {});
+      }
+    } catch (err: any) {
+      logger.warn(`agent-run reaper: finalize of wedged run ${head.id} failed (non-fatal): ${err?.message ?? err}`);
+    }
+  }
+  return finalized;
+}
+
 export async function runAgentRunReaper(): Promise<void> {
   // (b) FIRST: expiring an ancient interrupted run removes the claimable row
   // that would otherwise make rule (a) skip its session — same-pass healing.
@@ -333,6 +476,17 @@ export async function runAgentRunReaper(): Promise<void> {
     if (healed) logger.info(`agent-run reaper: healed ${healed} orphaned running session(s) → ready`);
   } catch (err: any) {
     logger.warn(`agent-run reaper: orphan sweep failed (non-fatal): ${err.message}`);
+  }
+
+  // (a1) a wedged head-of-line 'running' row (lease lapsed past grace, no
+  // run-lock, work waiting behind it) is finalized so the waiting row can be
+  // claimed. Rule (a) only heals sessions with NO claimable row, so the two
+  // rules never act on the same session.
+  try {
+    const unstuck = await finalizeStuckHeadOfLineRuns();
+    if (unstuck) logger.info(`agent-run reaper: reconciled ${unstuck} wedged head-of-line run(s) so their successors can start`);
+  } catch (err: any) {
+    logger.warn(`agent-run reaper: head-of-line reconciliation failed (non-fatal): ${err?.message ?? err}`);
   }
 
   // (a2) stuck provisioning sessions → ready (2026-08-27). provisionWorktree is

@@ -229,9 +229,15 @@ describe('rule (c) — terminal-run event GC (legacy join select, EVENT_GC_PK_RA
 describe('rule (c) — terminal-run event GC, PK-range walk (audit 2026-10-06 T8-8)', () => {
   const OLD = new Date(Date.now() - 40 * 24 * 3600 * 1000);
   const NEW = new Date(Date.now() - 2 * 24 * 3600 * 1000);
+  // Rule (a1)'s waiting-session page (the only agent_runs read carrying
+  // `distinct`) runs earlier in every pass; it answers empty here so the walk's
+  // own run lookups are the only reads these cases script.
+  const walkRunReads = () => mockPrisma.agentRun.findMany.mock.calls.filter((c: any[]) => !c[0]?.distinct);
+  let walkFindMany: jest.Mock;
   beforeEach(() => {
     mockPrisma.agentRun.updateMany.mockResolvedValue({ count: 0 });
-    mockPrisma.agentRun.findMany = jest.fn(async () => []);
+    walkFindMany = jest.fn(async () => []);
+    mockPrisma.agentRun.findMany = jest.fn(async (a: any) => (a?.distinct ? [] : walkFindMany(a)));
     mockPrisma.agentEvent.deleteMany.mockImplementation(async (a: any) => ({ count: a.where.id.in.length }));
   });
   afterEach(() => { delete mockPrisma.agentRun.findMany; });
@@ -243,7 +249,7 @@ describe('rule (c) — terminal-run event GC, PK-range walk (audit 2026-10-06 T8
       { id: 3n, runId: 'run-done', createdAt: OLD },
       { id: 4n, runId: 'run-new', createdAt: NEW },
     ]);
-    mockPrisma.agentRun.findMany.mockResolvedValueOnce([{ id: 'run-done' }]);
+    walkFindMany.mockResolvedValueOnce([{ id: 'run-done' }]);
 
     await runAgentRunReaper();
 
@@ -254,7 +260,7 @@ describe('rule (c) — terminal-run event GC, PK-range walk (audit 2026-10-06 T8
     expect(sql).toContain('ORDER BY e."id"');
     expect(mockPrisma.$queryRaw.mock.calls[0].some((v: any) => v === EVENT_GC_BATCH)).toBe(true);
     expect(mockPrisma.$queryRaw.mock.calls[0][1]).toBe(0n); // the walk starts at the head of the PK
-    const runQuery = mockPrisma.agentRun.findMany.mock.calls[0][0];
+    const runQuery = walkRunReads()[0][0];
     expect(runQuery.where.id.in.sort()).toEqual(['run-done', 'run-live']); // only OLD events' runs are checked
     expect(runQuery.where.status.in).toEqual(['completed', 'failed', 'cancelled']);
     expect(runQuery.where.finishedAt.lt).toBeInstanceOf(Date);
@@ -265,7 +271,7 @@ describe('rule (c) — terminal-run event GC, PK-range walk (audit 2026-10-06 T8
   it('steady state (head already newer than the cutoff): one range read, no run lookup, no delete', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([{ id: 900n, runId: 'r', createdAt: NEW }]);
     await runAgentRunReaper();
-    expect(mockPrisma.agentRun.findMany).not.toHaveBeenCalled();
+    expect(walkRunReads()).toHaveLength(0);
     expect(mockPrisma.agentEvent.deleteMany).not.toHaveBeenCalled();
   });
 
@@ -274,7 +280,7 @@ describe('rule (c) — terminal-run event GC, PK-range walk (audit 2026-10-06 T8
     mockPrisma.$queryRaw
       .mockResolvedValueOnce(full)
       .mockResolvedValueOnce([{ id: BigInt(EVENT_GC_BATCH + 1), runId: 'run-done', createdAt: OLD }]);
-    mockPrisma.agentRun.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'run-done' }]);
+    walkFindMany.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'run-done' }]);
     await runAgentRunReaper();
     expect(mockPrisma.$queryRaw.mock.calls[1][1]).toBe(BigInt(EVENT_GC_BATCH));
     expect(mockPrisma.agentEvent.deleteMany).toHaveBeenCalledTimes(1);
@@ -284,7 +290,7 @@ describe('rule (c) — terminal-run event GC, PK-range walk (audit 2026-10-06 T8
   it(`a pass scans at most EVENT_GC_PASS_MAX_ROWS (${EVENT_GC_PASS_MAX_ROWS}) rows against an endless old backlog`, async () => {
     const full = Array.from({ length: EVENT_GC_BATCH }, (_, i) => ({ id: BigInt(i + 1), runId: 'run-done', createdAt: OLD }));
     mockPrisma.$queryRaw.mockResolvedValue(full);
-    mockPrisma.agentRun.findMany.mockResolvedValue([{ id: 'run-done' }]);
+    walkFindMany.mockResolvedValue([{ id: 'run-done' }]);
     await runAgentRunReaper();
     expect(mockPrisma.$queryRaw).toHaveBeenCalledTimes(EVENT_GC_PASS_MAX_ROWS / EVENT_GC_BATCH);
   });

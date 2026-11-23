@@ -16,7 +16,8 @@
  *      startDetachedChatRun's claim (the ATOMIC cross-process start gate),
  *      TTL-refreshed by the run's heartbeat, DELed by its finally. A hard
  *      crash simply lets it expire (LIVE_RUN_TTL_SEC);
- *   3. the durable agent_runs table (status queued/running) — coding runs
+ *   3. the durable agent_runs table (a queued row past its not-before gate,
+ *      or a running row whose lease is still in the future) — coding runs
  *      execute in the WORKER process and never touch a web registry (the same
  *      union crossmodel.service.listChats already does).
  *
@@ -195,11 +196,32 @@ export async function takeChatRunStopRequest(chatId: string): Promise<boolean> {
   }
 }
 
-/** Durable coding-run check (worker tier): a queued/running agent_runs row. */
+/**
+ * The durable-leg predicate: which agent_runs rows prove a LIVE coding run.
+ *
+ * A bare `status IN ('queued','running')` read reported busy for a lane whose
+ * only 'running' row was an orphan — its executor gone, its lease lapsed, a
+ * successor queued behind it that nothing could claim. A row proves liveness
+ * only while (a) it is 'running' with a lease in the future (a live executor
+ * re-stamps it every 2.5 min, so a lapsed lease cannot belong to one), or (b)
+ * it is 'queued' and its not-before gate has passed (it is genuinely
+ * claimable). A 'running' row with a past lease is wedged, not busy — the
+ * reaper's head-of-line rule (coding/run-reaper.ts) ends it.
+ */
+function liveAgentRunWhere(now: Date = new Date()) {
+  return {
+    OR: [
+      { status: 'running', leaseExpiresAt: { gt: now } },
+      { status: 'queued', OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { lt: now } }] },
+    ],
+  };
+}
+
+/** Durable coding-run check (worker tier): a live agent_runs row (see liveAgentRunWhere). */
 async function hasActiveAgentRun(chatId: string): Promise<boolean> {
   try {
     const row = await (prisma as any).agentRun.findFirst({
-      where: { sessionId: chatId, status: { in: ['queued', 'running'] } },
+      where: { sessionId: chatId, ...liveAgentRunWhere() },
       select: { id: true },
     });
     return !!row;
@@ -233,7 +255,7 @@ export async function isChatBusyStrict(chatId: string): Promise<boolean> {
   const n = await redisClient.exists(LIVE_KEY(chatId));
   if (Number(n) > 0) return true;
   const row = await (prisma as any).agentRun.findFirst({
-    where: { sessionId: chatId, status: { in: ['queued', 'running'] } },
+    where: { sessionId: chatId, ...liveAgentRunWhere() },
     select: { id: true },
   });
   return !!row;
@@ -267,7 +289,7 @@ export async function getBusyChatIds(chatIds: string[]): Promise<Set<string>> {
   if (unresolved.length > 0) {
     try {
       const rows: Array<{ sessionId: string }> = await (prisma as any).agentRun.findMany({
-        where: { sessionId: { in: unresolved }, status: { in: ['queued', 'running'] } },
+        where: { sessionId: { in: unresolved }, ...liveAgentRunWhere() },
         select: { sessionId: true },
       });
       for (const r of rows) busy.add(r.sessionId);
