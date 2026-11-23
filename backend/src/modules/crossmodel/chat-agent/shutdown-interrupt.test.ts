@@ -16,7 +16,9 @@
  *   - anonymous (chat:session:) / ephemeral runs are telemetry-only (no
  *     durable transcript exists to requeue);
  *   - a failed RPUSH still writes the interrupt row (the Rule-C DB backstop
- *     owns that turn);
+ *     owns that turn); the run is marked shutdown-interrupted only once the
+ *     requeue entry or an interrupt row exists — with both lost it stays
+ *     unmarked, so its own pre-finalize abort row reports the cut;
  *   - zero active runs is a no-op (no flush, no prisma).
  *
  * prisma + redis + live-runs + loop-metrics are all mocked at the module
@@ -200,6 +202,44 @@ describe('a requeued run is MARKED shutdown-interrupted (no pre-finalize abort r
     mockRedis.rPush.mockRejectedValueOnce(new Error('redis down'));
     await interruptActiveChatRunsForShutdown('deploy');
     expect(mockMarkShutdownInterrupted).toHaveBeenCalledWith('chat:c1');
+  });
+
+  it('a failed RPUSH AND a failed interrupt-row write leave the run UNMARKED (nothing re-fires it, so its own abort row must report the cut)', async () => {
+    mockListActiveRunIds.mockReturnValue(['chat:c1']);
+    mockPrisma.crossModelMessage.findFirst.mockResolvedValue(USER_ROW);
+    mockRedis.rPush.mockRejectedValueOnce(new Error('redis down'));
+    mockPrisma.crossModelMessage.create.mockRejectedValueOnce(new Error('db down'));
+    await interruptActiveChatRunsForShutdown('deploy');
+    expect(mockMarkShutdownInterrupted).not.toHaveBeenCalled();
+    // The ritual still finishes for this run and flushes its telemetry.
+    expect(mockFlushLoopMetrics).toHaveBeenCalledTimes(1);
+  });
+
+  it('either durable re-fire path alone is enough to mark the run', async () => {
+    mockListActiveRunIds.mockReturnValue(['chat:c1']);
+    mockPrisma.crossModelMessage.findFirst.mockResolvedValue(USER_ROW);
+    // The requeue entry landed; only the row write failed.
+    mockPrisma.crossModelMessage.create.mockRejectedValueOnce(new Error('db down'));
+    await interruptActiveChatRunsForShutdown('deploy');
+    expect(mockMarkShutdownInterrupted).toHaveBeenCalledWith('chat:c1');
+    // A repeated interrupt: the deploy-interrupt row already exists, so a lost RPUSH is still backstopped.
+    mockMarkShutdownInterrupted.mockClear();
+    mockPrisma.crossModelMessage.findFirst.mockResolvedValue(INTERRUPT_ROW);
+    mockRedis.rPush.mockRejectedValueOnce(new Error('redis down'));
+    await interruptActiveChatRunsForShutdown('deploy');
+    expect(mockMarkShutdownInterrupted).toHaveBeenCalledWith('chat:c1');
+    expect(mockPrisma.crossModelMessage.create).toHaveBeenCalledTimes(1); // no second notice row
+  });
+
+  it('the mark lands only AFTER the requeue entry / row write were attempted', async () => {
+    mockListActiveRunIds.mockReturnValue(['chat:c1']);
+    mockPrisma.crossModelMessage.findFirst.mockResolvedValue(USER_ROW);
+    const order: string[] = [];
+    mockRedis.rPush.mockImplementationOnce(async () => { order.push('rpush'); return 1; });
+    mockPrisma.crossModelMessage.create.mockImplementationOnce(async () => { order.push('row'); return {}; });
+    mockMarkShutdownInterrupted.mockImplementationOnce(() => { order.push('mark'); });
+    await interruptActiveChatRunsForShutdown('deploy');
+    expect(order).toEqual(['rpush', 'row', 'mark']);
   });
 
   it('a continuation round is marked only when its requeue entry was pushed', async () => {
