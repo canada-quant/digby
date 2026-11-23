@@ -53,6 +53,7 @@ import {
   type PremiseValueStamp,
 } from './kpi-of-record';
 import { TARGET_PREMISE_KEY_RE, targetBound } from './goal-done-suspect';
+import { guardedFetch } from '../safe-fetch';
 
 const SOURCE = 'premise-register';
 
@@ -1138,11 +1139,38 @@ async function assertPublicHost(url: URL): Promise<void> {
 
 export interface FetchedBody { body: string; contentType: string }
 
+/**
+ * The transport `fetchPremiseSource` drives: `guardedFetch` (the shared
+ * safe-fetch leaf) in production, or an injected fetch-shaped fake in tests.
+ * Only the slice of a fetch Response the loop below reads.
+ */
+export type PremiseFetchImpl = (url: string, init: { redirect: 'manual'; signal: AbortSignal; headers: Record<string, string> }) => Promise<{
+  status: number;
+  ok: boolean;
+  headers: { get(name: string): string | null };
+  body: { getReader(): { read(): Promise<{ done: true; value?: undefined } | { done: false; value: Uint8Array }>; cancel(): Promise<void> } } | null;
+  text(): Promise<string>;
+}>;
+
+/** Release a response body the loop will not read (a redirect, an error status, an over-size declaration) so its socket is freed now. */
+async function discardBody(res: Awaited<ReturnType<PremiseFetchImpl>>): Promise<void> {
+  try { await res.body?.getReader().cancel(); } catch { /* already released */ }
+}
+
 /** https-only bounded fetch: DNS-checked hosts, ≤2 manual redirects (each re-checked), 10s, 1 MB.
  *  `extraHeaders` (delta gate, ticket 0b1dbe75 — probe auth) merge OVER the
  *  default headers: defaults first, the caller's win. Values are never echoed
- *  back (they may carry secrets). */
-export async function fetchPremiseSource(source: string, fetchImpl: typeof fetch = fetch, extraHeaders?: Record<string, string>): Promise<FetchedBody> {
+ *  back (they may carry secrets).
+ *
+ *  Transport: `guardedFetch` (safe-fetch.ts). `assertPublicHost` below is a
+ *  PRE-FLIGHT check; on its own it was a check-then-connect race — the global
+ *  `fetch` re-resolved the name when it connected, so a host that answered
+ *  public to the check and private to the connect (a DNS rebind) was fetched.
+ *  The guarded transport hands the socket only an address its own lookup
+ *  judged, never follows a redirect itself (this loop re-checks every hop),
+ *  and refuses an IP-literal host or a non-80/443 port like every other
+ *  guarded fetch. `fetchImpl` is the test seam (an injected fake). */
+export async function fetchPremiseSource(source: string, fetchImpl: PremiseFetchImpl = guardedFetch, extraHeaders?: Record<string, string>): Promise<FetchedBody> {
   let url = new URL(source);
   for (let hop = 0; hop <= PREMISE_FETCH_MAX_REDIRECTS; hop++) {
     await assertPublicHost(url);
@@ -1160,13 +1188,14 @@ export async function fetchPremiseSource(source: string, fetchImpl: typeof fetch
       });
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location');
+        await discardBody(res);
         if (!loc) throw new Error(`redirect ${res.status} without location`);
         url = new URL(loc, url);
         continue;
       }
-      if (!res.ok) throw new Error(`source returned HTTP ${res.status}`);
+      if (!res.ok) { await discardBody(res); throw new Error(`source returned HTTP ${res.status}`); }
       const len = Number(res.headers.get('content-length') ?? 0);
-      if (len > PREMISE_FETCH_MAX_BYTES) throw new Error('source body exceeds 1 MB');
+      if (len > PREMISE_FETCH_MAX_BYTES) { await discardBody(res); throw new Error('source body exceeds 1 MB'); }
       const reader = res.body?.getReader();
       let body = '';
       if (reader) {
@@ -1185,6 +1214,11 @@ export async function fetchPremiseSource(source: string, fetchImpl: typeof fetch
         if (body.length > PREMISE_FETCH_MAX_BYTES) throw new Error('source body exceeds 1 MB');
       }
       return { body, contentType: String(res.headers.get('content-type') ?? '') };
+    } catch (err: any) {
+      // Our own deadline surfaces as the transport's abort error ("canceled" /
+      // "This operation was aborted") — say what happened instead.
+      if (ctl.signal.aborted) throw new Error(`source fetch timed out after ${Math.round(PREMISE_FETCH_TIMEOUT_MS / 1000)}s`);
+      throw err;
     } finally {
       clearTimeout(timer);
     }
@@ -1361,7 +1395,7 @@ export function mergeStamps(current: GoalPremise[], stamps: Stamp[], now: Date):
 }
 
 export interface PremiseCheckDeps {
-  fetchImpl?: typeof fetch;
+  fetchImpl?: PremiseFetchImpl;
   enqueueDirectWake?: (opts: { targetChatId: string; prompt: string; meta?: Record<string, unknown> }) => Promise<unknown>;
   now?: Date;
   budgetMs?: number;

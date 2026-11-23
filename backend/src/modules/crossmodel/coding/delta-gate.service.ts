@@ -24,7 +24,7 @@
  *       'skipped:delta_unchanged'; runsCount/lastFiredAt untouched — the
  *       atomic claim already slid nextRunAt, so the cadence slides)
  *
- * Fetch safety rides premise-register's fetchPremiseSource (https only,
+ * Fetch safety rides premise-register's fetchPremiseSource (https only, socket-pinned,
  * DNS-checked public hosts, ≤2 re-checked redirects, 10 s, 1 MB); patterns run
  * under safeMatch's vm timeout after the registration-time nested-quantifier
  * ban. The whole evaluation is bounded (~25 s race) and NEVER throws. Header
@@ -34,6 +34,7 @@
 
 import {
   fetchPremiseSource,
+  type PremiseFetchImpl,
   readJsonPath,
   safeMatch,
   isUnsafePattern,
@@ -229,7 +230,7 @@ function extractProbeValue(body: string, probe: DeltaGateProbe): { value: string
   return { error: 'probe has no reader (jsonPath/pattern)' };
 }
 
-async function evaluateProbes(gate: DeltaGate, working: DeltaGate, nowIso: string, fetchImpl: typeof fetch): Promise<void> {
+async function evaluateProbes(gate: DeltaGate, working: DeltaGate, nowIso: string, fetchImpl: PremiseFetchImpl | undefined): Promise<void> {
   await Promise.all(working.probes.map(async (probe, i) => {
     probe.checkedAt = nowIso;
     try {
@@ -257,12 +258,14 @@ async function evaluateProbes(gate: DeltaGate, working: DeltaGate, nowIso: strin
  */
 export async function evaluateDeltaGate(
   gate: DeltaGate,
-  opts: { now: Date; lastFiredAt: Date | null; fetchImpl?: typeof fetch },
+  opts: { now: Date; lastFiredAt: Date | null; fetchImpl?: PremiseFetchImpl },
 ): Promise<DeltaGateVerdict> {
   try {
     const now = opts.now;
     const nowIso = now.toISOString();
-    const fetchImpl = opts.fetchImpl ?? fetch;
+    // undefined ⇒ fetchPremiseSource's guarded transport (safe-fetch.ts);
+    // only a test injects its own.
+    const fetchImpl = opts.fetchImpl;
     // The inner evaluation works on a deep copy — a timeout returns the
     // caller's gate untouched (markersChanged false), never a half-written one.
     const working: DeltaGate = JSON.parse(JSON.stringify(gate));

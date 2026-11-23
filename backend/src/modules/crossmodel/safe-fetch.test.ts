@@ -41,6 +41,7 @@ import {
   safeFetchResolveVerdict,
   safeFetchBuffer,
   safeFetchStream,
+  guardedFetch,
   isPrivateAddress,
   guardedLookup,
   guardedHttpAgent,
@@ -222,6 +223,27 @@ describe('safe-fetch — isPrivateAddress (numeric, every spelling)', () => {
     }
   });
 
+  it('IPv6 transition prefixes that can relay to an IPv4 host are refused outright (6to4, Teredo, local-use NAT64)', () => {
+    for (const ip of [
+      '2002:7f00:1::1',              // 6to4 wrapping 127.0.0.1
+      '2002:a9fe:a9fe::1',           // 6to4 wrapping 169.254.169.254
+      '2002:808:808::1',             // 6to4 wrapping a PUBLIC v4 — still refused (relay path)
+      '2002::',
+      '2001:0:4136:e378:8000:63bf:3fff:fdd2', // Teredo
+      '2001::1',
+      '2001:0000:abcd::1',
+      '64:ff9b:1::7f00:1',           // local-use NAT64 (RFC 8215) — operator-defined translation
+      '64:ff9b:1:abcd::1',
+    ]) {
+      expect(isPrivateAddress(ip)).toBe(true);
+    }
+    // Boundaries: other 2001::/16 space (documentation, public resolvers) and
+    // the well-known NAT64 of a public v4 stay public.
+    for (const ip of ['2001:db8::1', '2001:4860:4860::8888', '2001:1::1', '2003::1', '64:ff9b::808:808', '64:ff9b:2::1']) {
+      expect(isPrivateAddress(ip)).toBe(false);
+    }
+  });
+
   it('an unparseable address is REFUSED, never guessed public', () => {
     for (const ip of [':::', '1:2:3:4:5:6:7:8:9', 'gggg::1', '::ffff:', '999.1.1.1', 'example.com', '1.2.3']) {
       expect(isPrivateAddress(ip)).toBe(true);
@@ -396,6 +418,43 @@ describe('safe-fetch — safeFetchBuffer', () => {
     await safeFetchBuffer('https://example.com/doc.pdf', { timeoutMs: 1000, maxBytes: 4096 });
     expect(mockGet.mock.calls[0][1].maxRedirects).toBe(SAFE_FETCH_MAX_REDIRECTS);
     expect(SAFE_FETCH_MAX_REDIRECTS).toBe(3);
+  });
+});
+
+describe('safe-fetch — guardedFetch (fetch-shaped, caller-owned redirects)', () => {
+  it('refuses a non-public URL before the network; otherwise rides the guarded agents and never follows a redirect', async () => {
+    await expect(guardedFetch('https://10.0.0.7/a.json')).rejects.toThrow(new RegExp(escapeRe(REFUSED_TARGET_MARKER)));
+    await expect(guardedFetch('https://bench.example:8443/a.json')).rejects.toThrow(/non-standard port/);
+    expect(mockGet).not.toHaveBeenCalled();
+    const { Readable } = await import('node:stream');
+    mockGet.mockResolvedValue({ status: 302, headers: { location: 'https://next.example/b.json' }, data: Readable.from([]) });
+    const ctl = new AbortController();
+    const res = await guardedFetch('https://bench.example/a.json', { headers: { accept: 'application/json', authorization: 'x' }, signal: ctl.signal });
+    expect(res.status).toBe(302);
+    expect(res.ok).toBe(false);
+    expect(res.headers.get('Location')).toBe('https://next.example/b.json');
+    const opts = mockGet.mock.calls[0][1];
+    expect(opts.httpAgent).toBe(guardedHttpAgent);
+    expect(opts.httpsAgent).toBe(guardedHttpsAgent);
+    expect(opts.maxRedirects).toBe(0);
+    expect(opts.maxContentLength).toBe(-1);
+    expect(opts.signal).toBe(ctl.signal);
+    expect(opts.headers).toEqual({ accept: 'application/json', authorization: 'x' });
+  });
+
+  it('exposes the body as a reader the caller can cap and cancel', async () => {
+    const { Readable } = await import('node:stream');
+    const data = Readable.from([Buffer.from('{"v":'), Buffer.from('1}')]);
+    mockGet.mockResolvedValue({ status: 200, headers: { 'content-type': 'application/json' }, data });
+    const res = await guardedFetch('https://bench.example/a.json');
+    expect(res.ok).toBe(true);
+    expect(res.headers.get('content-type')).toBe('application/json');
+    const reader = res.body!.getReader();
+    const first = await reader.read();
+    expect(Buffer.from(first.value!).toString()).toBe('{"v":');
+    const destroy = jest.spyOn(data, 'destroy');
+    await reader.cancel();
+    expect(destroy).toHaveBeenCalled();
   });
 });
 

@@ -150,6 +150,13 @@ function ipv6GroupsNonPublic(g: number[]): boolean {
   if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) {
     return embedded(g[6], g[7]);                                     // 64:ff9b::/96     (NAT64)
   }
+  // Transition / translation prefixes that carry an IPv4 destination in a
+  // shape the embedded-IPv4 checks above do not decode (or that is
+  // operator-defined). Refused OUTRIGHT — a judged-public guess here could
+  // reach an internal IPv4 host through a relay or translator:
+  if (g[0] === 0x2002) return true;                                  // 2002::/16        (6to4)
+  if (g[0] === 0x2001 && g[1] === 0x0000) return true;               // 2001::/32        (Teredo)
+  if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 0x0001) return true; // 64:ff9b:1::/48 (local-use NAT64)
   if (headZero(6)) return embedded(g[6], g[7]);                      // ::a.b.c.d        (IPv4-compatible, deprecated)
   return false;
 }
@@ -333,6 +340,95 @@ function safeRedirectGuard(o: any): void {
 
 /** Options for `safeFetchStream` — same bounds as `safeFetchBuffer`. */
 export type SafeFetchStreamOptions = SafeFetchOptions;
+
+/** One read from a `guardedFetch` body (the fetch ReadableStream reader's result shape). */
+export type GuardedReadResult = { done: true; value?: undefined } | { done: false; value: Uint8Array };
+
+/** The slice of a fetch `Response` that `guardedFetch` provides. */
+export interface GuardedFetchResponse {
+  status: number;
+  ok: boolean;
+  headers: { get(name: string): string | null };
+  body: { getReader(): { read(): Promise<GuardedReadResult>; cancel(): Promise<void> } } | null;
+  text(): Promise<string>;
+}
+
+/**
+ * A minimal fetch-SHAPED GET over the guarded agents, for a caller that runs
+ * its OWN redirect loop and body cap (today: the premise source re-check). It
+ * NEVER follows a redirect — a 3xx comes back with its `Location` so the caller
+ * can re-check the next hop — and the body is a stream the caller reads (and
+ * caps) itself.
+ *
+ * What it adds over the global `fetch` the caller used before: the socket
+ * connects only to an address `guardedLookup` judged in that same lookup (no
+ * DNS-rebind window between a pre-flight check and the connect), and the URL
+ * passes the name-shape rule first (no IP literal, no internal name, no
+ * non-80/443 port). Throws `SafeFetchRefusedError` on a refused URL; a refused
+ * socket address surfaces as the transport's error carrying
+ * `REFUSED_TARGET_MARKER`. `init.signal` aborts the request and the body.
+ */
+export async function guardedFetch(
+  input: string | URL,
+  init: { headers?: Record<string, string>; signal?: AbortSignal } = {},
+): Promise<GuardedFetchResponse> {
+  const url = String(input ?? '').trim();
+  const shape = safeFetchBlockedReason(url);
+  if (shape) throw new SafeFetchRefusedError(shape);
+  const r = await axios.get(url, {
+    responseType: 'stream',
+    signal: init.signal,
+    // The caller owns the redirect loop (and re-checks every hop): with 0,
+    // axios uses the plain node transport, so the 3xx itself is returned.
+    maxRedirects: 0,
+    // The caller owns the byte cap (see safeFetchStream for why axios must not
+    // wrap the stream in its own limiter).
+    maxContentLength: -1,
+    validateStatus: () => true,
+    httpAgent: guardedHttpAgent,
+    httpsAgent: guardedHttpsAgent,
+    headers: { ...(init.headers ?? {}) },
+  });
+  const status = typeof r.status === 'number' ? r.status : 0;
+  const rawHeaders: Record<string, unknown> = (r.headers ?? {}) as any;
+  const stream: any = r.data;
+  const headerValue = (name: string): string | null => {
+    const v = rawHeaders[String(name).toLowerCase()];
+    if (v === undefined || v === null) return null;
+    return Array.isArray(v) ? v.join(', ') : String(v);
+  };
+  let iterator: AsyncIterator<any> | null = null;
+  const body = stream && typeof stream[Symbol.asyncIterator] === 'function'
+    ? {
+      getReader() {
+        iterator = iterator ?? stream[Symbol.asyncIterator]();
+        const it = iterator!;
+        return {
+          async read(): Promise<GuardedReadResult> {
+            const next = await it.next();
+            if (next.done) return { done: true };
+            const chunk = next.value;
+            return { done: false, value: chunk instanceof Uint8Array ? chunk : Buffer.from(chunk) };
+          },
+          async cancel() {
+            try { stream.destroy?.(); } catch { /* already gone */ }
+            try { await it.return?.(); } catch { /* already gone */ }
+          },
+        };
+      },
+    }
+    : null;
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    headers: { get: headerValue },
+    body,
+    async text() {
+      if (!stream || typeof stream.on !== 'function') return '';
+      return (await readCappedStream(stream, Number.MAX_SAFE_INTEGER)).toString('utf8');
+    },
+  };
+}
 
 /**
  * Read a Node stream into a Buffer, refusing the moment the running total
