@@ -1051,6 +1051,7 @@ const BASE_CODING_TOOL_SCHEMA = [
           pullNumber: { type: 'number', description: 'The PR number to merge.' },
           repo: { type: 'string', description: 'owner/name — defaults to this session’s project repo.' },
           mergeMethod: { type: 'string', enum: ['squash', 'merge', 'rebase'], description: 'Default squash.' },
+          attestation: { type: 'object', description: 'Optional — post the maintainer exact-head attestation comment BEFORE the gates evaluate. Required on repos whose maintainer gate refuses unattested heads (attestation_missing_for_head). Fields: verdict ("pass"/"fail"), headSha (exact head sha the review was performed on), reviewer {identity, model}, author {identity, model}, findings, tests {fail_first, command}, checks [{name, conclusion}].', properties: { verdict: { type: 'string', enum: ['pass', 'fail'], description: 'The review verdict.' }, headSha: { type: 'string', description: 'The exact head sha the review was performed on.' }, reviewer: { type: 'object', properties: { identity: { type: 'string', description: 'Who reviewed, e.g. "reviewer:<chat-id>".' }, model: { type: 'string', description: 'The reviewer model.' } }, required: ['identity', 'model'] }, author: { type: 'object', properties: { identity: { type: 'string', description: 'Who implemented, e.g. "lane:<id>".' }, model: { type: 'string', description: 'The author model.' } }, required: ['identity', 'model'] }, findings: { type: 'array', items: { type: 'string' }, description: 'Review findings.' }, tests: { type: 'object', properties: { fail_first: { type: 'boolean' }, command: { type: 'string' } }, description: 'How the change was tested.' }, checks: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, conclusion: { type: 'string' } } }, description: 'Check runs observed.' } } },
         },
         required: ['pullNumber'],
       },
@@ -3856,8 +3857,26 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         if (policy.policy === 'off') {
           return `Self-merge is OFF for this project (source: ${policy.source}${policy.why ? ` — ${policy.why}` : ''}). Ask the owner to merge PR #${pullNumber}, or to enable self-merge for the project.`;
         }
-        // Gate engine — fresh evidence.
+        // ── Maintainer attestation wiring (ticket a946e48f, wired 2026-11-23) ─
+        // postMaintainerAttestation existed since a946e48f but had NO production
+        // caller: the lane could not post the gate's attestation comment, so the
+        // gate kept refusing attestation_missing_for_head (observed live on PR #78,
+        // oq_6d1bf30c — the answer never binds because nothing posts the comment).
+        // When the caller passes attestation args, post the comment FIRST and let
+        // the gate's check run decide; only a posted attestation falls through to
+        // the normal merge flow.
         const api = sm.defaultGithubApi(token);
+        if (args.attestation != null) {
+          const att = await sm.postMaintainerAttestation(api, owner, repo, pullNumber, args.attestation);
+          if (!att.posted) {
+            return `Attestation not posted: ${att.reason}. Fix the attestation args (or omit them) and retry — the merge was NOT attempted.`;
+          }
+          if (!att.gateGreen) {
+            const reasons = (att.gateReasons || []).join('; ') || 'no reasons published yet';
+            return `Attestation comment posted on PR #${pullNumber} (head ${att.headSha?.slice(0, 12) ?? '?'}), but the maintainer gate has not gone green on it yet: ${reasons}. The gate re-runs on the comment — retry merge_pull_request once the gate's check run publishes a verdict.`;
+          }
+        }
+        // Gate engine — fresh evidence.
         const firstGateAt = new Date();
         let verdict = await sm.evaluateMergeGates({ api, owner, repo, pullNumber, sessionId: ctx.sessionId });
         // MERGE-INTENT-AWAIT review fix: an update-branch THIS call asked for
