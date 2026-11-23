@@ -391,9 +391,14 @@ of the team can also see the team's agents and unpublish one; that gives them no
 If you publish it to a **different** team later, the list of people starts afresh. Publishing it again to
 the same team brings the list back.
 
-**Ownership can't be transferred** for now. If you leave the team (or an admin removes you), the agent is
-**unpublished straight away** and its managers see a notice in their Agents page for two weeks; it stays
-your private agent. Anyone who still needs it asks you, or a teammate sets up their own.
+**Ownership can't be transferred** for now. If you leave the team (or an admin removes you, or your
+company's identity provider deprovisions you through SCIM), the agent is **unpublished straight away** and
+its managers see a notice in their Agents page for two weeks; it stays your private agent. Anyone who still
+needs it asks you, or a teammate sets up their own.
+
+If the team's workspace is **suspended**, its team agents are on hold: only their owners can use them, and
+nothing new can be published to it. Nothing is unpublished, so when the workspace is reinstated everyone's
+access comes back as it was.
 
 ### Roles
 
@@ -590,8 +595,10 @@ the last unpublish's `unpublishReason` (`owner`, `org_admin`, `owner_left`, `arc
 user). `named_agent_learnings` holds the learnings (`proposed`, `approved`, `rejected`, `superseded`, with
 `proposedById`, `reviewedById`, `reviewedAt` and the proposing chat). **Access** (`team-access.ts`
 `resolveTeamAccess`) is evaluated on every request and every run, never cached: the agent live and
-published, its org a team org, its owner still an active member (else the publish is void at once and
-`autoUnpublishOwnerLeft` writes the unpublish; the org-members DELETE route also calls
+published, its org a team org and not `suspended` (a suspended org holds its agents for everyone but the
+owner without unpublishing them, and `publishAgent` refuses it with 409), its owner still an active member
+(else the publish is void at once and `autoUnpublishOwnerLeft` writes the unpublish; the org-members DELETE
+route and every SCIM deprovision — PUT / PATCH `active:false` and DELETE, through `setActive` — also call
 `onOrgMembershipChanged`), the viewer an active adult and an active member (org-access `resolveMembership`:
 a deprovisioned membership is absent), then a grant, the default, or org-access `agents:manage` (OWNER,
 ADMIN: see + unpublish, no role). Any error is no access. `named-agents.service.ts` `accessRow` maps no

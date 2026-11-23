@@ -53,6 +53,14 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
+// The team-agents membership hook, observed at the module boundary. Its own
+// behaviour (unpublishing what the person owns) is pinned over the in-memory
+// store in named-agents/team/team-agents.routes.test.ts.
+const mockOnOrgMembershipChanged = jest.fn(async (..._a: unknown[]) => 0);
+jest.mock('../named-agents/team/team-access', () => ({
+  __esModule: true,
+  onOrgMembershipChanged: (...a: unknown[]) => mockOnOrgMembershipChanged(...a),
+}));
 
 import express, { type Express } from 'express';
 import type { Server } from 'http';
@@ -346,6 +354,62 @@ describe('deprovisioning removes ACCESS without deleting anyone', () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { active: boolean };
     expect(body.active).toBe(false);
+  });
+});
+
+// ── 3b. A deprovision ends team-agent access too ───────────────────────────
+
+describe('deprovisioning runs the team-agents membership hook', () => {
+  /** Every request shape an IdP uses to deprovision, all funnelled through setActive. */
+  const DEPROVISIONS: Array<[string, () => RequestInit]> = [
+    ['DELETE', () => ({ method: 'DELETE', headers: auth() })],
+    ['PUT active:false', () => ({ method: 'PUT', headers: auth(), body: JSON.stringify({ active: false }) })],
+    ['PATCH path=active', () => ({ method: 'PATCH', headers: auth(), body: JSON.stringify({ Operations: [{ op: 'replace', path: 'active', value: false }] }) })],
+    ['PATCH value={active:false}', () => ({ method: 'PATCH', headers: auth(), body: JSON.stringify({ Operations: [{ op: 'replace', value: { active: false } }] }) })],
+  ];
+
+  const deprovisionable = () => {
+    db.membership.findUnique.mockResolvedValue(membershipRow({ deactivatedAt: new Date() }) as any);
+    db.membership.count.mockResolvedValue(2);
+    db.membership.update.mockResolvedValue({});
+  };
+
+  it.each(DEPROVISIONS)('%s calls onOrgMembershipChanged(org, user) after the membership is deactivated', async (_label, init) => {
+    deprovisionable();
+    const res = await fetch(`${base}/scim/v2/Users/${USER_1}`, init());
+    expect(res.status).toBeLessThan(300);
+    expect(mockOnOrgMembershipChanged).toHaveBeenCalledTimes(1);
+    expect(mockOnOrgMembershipChanged).toHaveBeenCalledWith(ORG_A, USER_1);
+    // Ordered after the write, so the hook reads the membership as absent.
+    expect(db.membership.update.mock.invocationCallOrder[0]).toBeLessThan(mockOnOrgMembershipChanged.mock.invocationCallOrder[0]);
+  });
+
+  it('a REACTIVATION does not run the hook (nothing to unpublish)', async () => {
+    db.membership.findUnique.mockResolvedValue(membershipRow() as any);
+    db.membership.update.mockResolvedValue({});
+    const res = await fetch(`${base}/scim/v2/Users/${USER_1}`, {
+      method: 'PATCH',
+      headers: auth(),
+      body: JSON.stringify({ Operations: [{ op: 'replace', path: 'active', value: true }] }),
+    });
+    expect(res.status).toBe(200);
+    expect(mockOnOrgMembershipChanged).not.toHaveBeenCalled();
+  });
+
+  it('a refused deprovision (the last OWNER) does not run the hook', async () => {
+    db.membership.findUnique.mockResolvedValue({ userId: USER_1, role: 'OWNER', deactivatedAt: null });
+    db.membership.count.mockResolvedValue(1);
+    const res = await fetch(`${base}/scim/v2/Users/${USER_1}`, { method: 'DELETE', headers: auth() });
+    expect(res.status).toBe(409);
+    expect(mockOnOrgMembershipChanged).not.toHaveBeenCalled();
+  });
+
+  it('a failing hook never fails the SCIM call (best-effort)', async () => {
+    deprovisionable();
+    mockOnOrgMembershipChanged.mockRejectedValueOnce(new Error('team store down'));
+    const res = await fetch(`${base}/scim/v2/Users/${USER_1}`, { method: 'DELETE', headers: auth() });
+    expect(res.status).toBe(204);
+    expect(db.membership.update).toHaveBeenCalledTimes(1);
   });
 });
 
