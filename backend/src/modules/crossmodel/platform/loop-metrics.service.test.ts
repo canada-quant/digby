@@ -211,6 +211,11 @@ describe('LOOP_METRIC_KINDS', () => {
       // OPEN by design (a DB blip must never become an instance-wide lockout),
       // so this row is the only durable signal that bans are unenforced.
       SECURITY_DENYLIST_LOOKUP_FAILED: 'security_denylist_lookup_failed',
+      // Ordinary-chat pre-finalize abort: a detached chat run that threw before
+      // its finalize used to persist nothing — the transcript kept only the
+      // user's message. Recorded for BOTH outcomes so a written row has a
+      // denominator ('skipped-existing' = finalize already wrote).
+      PRE_FINALIZE_ABORT: 'pre_finalize_abort',
       // Truncated-thinking recovery (2026-09-11): an answer-less turn whose
       // budget went to reasoning was retried with a bigger budget.
       TURN_TRUNCATION_RECOVERY: 'turn_truncation_recovery',

@@ -1873,6 +1873,15 @@ export const LOOP_METRIC_KINDS = {
    *  loader, never about a person).
    *  Read it with get_fleet_telemetry view 'metrics' kind 'security_denylist_lookup_failed'. */
   SECURITY_DENYLIST_LOOKUP_FAILED: 'security_denylist_lookup_failed',
+  /** ORDINARY-CHAT pre-finalize abort (chat-agent/pre-finalize-abort.ts): ONE row per
+   *  `startDetachedChatRun` catch that reached the durable-failure-note step.
+   *  meta { chatId, outcome: 'written' | 'skipped-existing' | 'skipped-error', seatUnservable? }.
+   *  Why both outcomes are recorded: 'skipped-existing' is the healthy majority (a throw AFTER
+   *  finalize already persisted the reply, so no row may be written) — without it a written row
+   *  would have no denominator and the count could never be read as a rate. This is the
+   *  observability half of the fix: before it, a dead run left NO trace anywhere.
+   *  Read it with get_fleet_telemetry view 'metrics' kind 'pre_finalize_abort'. */
+  PRE_FINALIZE_ABORT: 'pre_finalize_abort',
 } as const;
 
 export type LoopMetricKind = (typeof LOOP_METRIC_KINDS)[keyof typeof LOOP_METRIC_KINDS];
