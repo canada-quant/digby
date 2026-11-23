@@ -5064,9 +5064,20 @@ async function agentLoopBody(
         },
         // Coding runs get the max stream window (owner max-out directive
         // 2026-07-22): a deep K3/GLM thinking turn can stream reasoning for
-        // many minutes. Chat profiles keep the interactive 290s — their
-        // runDeadlineMs latency contract is the binding constraint there.
-        profile.kind === 'coding' ? 600_000 : 290_000,
+        // many minutes. USER-triggered chat profiles keep the interactive
+        // 290s — their runDeadlineMs latency contract is the binding
+        // constraint there.
+        // That 290s window is a USER-latency contract, but it also capped
+        // MACHINE-triggered chat turns (supervisor sweeps, scheduled firings,
+        // hook wakes), where nobody waits on a first byte and a deep lead turn
+        // legitimately thinks for longer. The transient lane deliberately does
+        // NOT retry axios timeouts (turn-failure-classification.ts), so such a
+        // turn died at ~290s with the whole run. A machine-triggered run gets
+        // the coding window. This is the PRE-HEADER wait: once headers arrive,
+        // a profile carrying streamStallMs keeps its own token-idle cut. axios
+        // `timeout` on a streamed turn is a socket-inactivity timer, not a
+        // wall clock — the run's wall clock stays the profile's runDeadlineMs.
+        profile.kind === 'coding' || input.machineTriggered ? 600_000 : 290_000,
         input.isCancelled, // abort the in-flight stream the instant Stop is pressed (even mid-thinking)
         // Deep-research council profiles (no wall clock, 2026-10-20): a token-idle stall watchdog instead of the
         // byte-idle socket kill — a silent stream is cut with ESTALL and retried by the transient lane below (never the
