@@ -262,7 +262,8 @@ export function codingContextModelSizedDisabled(): boolean {
 export type CodingContextBudgetSource =
   | 'probed_window'   // a registry window Detect capabilities measured
   | 'declared_window' // a registry window the admin typed / imported
-  | 'gateway_window'  // the gateway's own LiteLLM /model/info window, read at run time
+  | 'gateway_window'  // the endpoint's own /model/info or GET /models window, read at run time
+  | 'vendor_window'   // the vendor's documented window for this model on this host
   | 'seat'            // no window in tokens: the seat's own char budget (built-in table / family / default guess)
   | 'profile';        // the seat carries no budget at all: the profile constant (90k)
 
@@ -272,7 +273,7 @@ export interface CodingSeatContext {
   /** The seat's REAL window in tokens, when one is measured / declared (ProviderConfig.contextWindowTokens). */
   windowTokens?: number | null;
   /** How that window is known (ProviderConfig.contextWindowSource). */
-  windowSource?: 'probed' | 'declared' | 'gateway' | null;
+  windowSource?: 'probed' | 'declared' | 'gateway' | 'vendor' | null;
   /** The output cap the seat sends (max_tokens / max_completion_tokens), when it names one. */
   outputTokens?: number | null;
   /** JSON chars of the tool schema the run offers the model (tool-diet schemaChars). */
@@ -316,7 +317,8 @@ export function codingContextCharBudget(profileBudget: number, seat: CodingSeatC
       : fit < share ? 'fit' : 'share';
   const source: CodingContextBudgetSource = seat?.windowSource === 'probed' ? 'probed_window'
     : seat?.windowSource === 'gateway' ? 'gateway_window'
-      : 'declared_window';
+      : seat?.windowSource === 'vendor' ? 'vendor_window'
+        : 'declared_window';
   return { chars, source, windowTokens: w, outputReserveTokens, toolReserveTokens, derivedChars, bound };
 }
 

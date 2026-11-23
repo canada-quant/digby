@@ -125,7 +125,9 @@ export interface ProviderConfig {
    *  conservative 160k). Rides the run's `context` event + `context_budget`
    *  loop_metrics row. Unset on built-ins and under the kill switch. audit
    *  2026-10-08 W2-3 adds 'model_info' (the gateway's LiteLLM /model/info
-   *  window) and 'gateway_family' (a verified non-built-in family). */
+   *  window — or the provider's own GET /models listing) and 'gateway_family'
+   *  (a verified non-built-in family); 'vendor_docs' is the vendor's documented
+   *  window for this model on this host (VENDOR_CONTEXT_WINDOWS). */
   contextCharsSource?: ContextCharsSource;
   /** ENG-4 (2026-11-19): the custom endpoint's REAL context window in TOKENS,
    *  when one is known — the registry entry's window (probed by Detect
@@ -137,8 +139,10 @@ export interface ProviderConfig {
    *  sizing (family / gateway_family / default). */
   contextWindowTokens?: number;
   /** How `contextWindowTokens` is known: 'probed' (Detect capabilities measured
-   *  it), 'declared' (the admin typed / imported it), 'gateway' (/model/info at run time). */
-  contextWindowSource?: 'probed' | 'declared' | 'gateway';
+   *  it), 'declared' (the admin typed / imported it), 'gateway' (the endpoint's
+   *  /model/info or GET /models answer at run time), 'vendor' (the vendor's
+   *  documented window for this model on this host — VENDOR_CONTEXT_WINDOWS). */
+  contextWindowSource?: 'probed' | 'declared' | 'gateway' | 'vendor';
 }
 
 /**
@@ -159,13 +163,13 @@ export function spendModelKey(p: Pick<ProviderConfig, 'model' | 'spec'>): string
  *  max_input_tokens, read at run time — coding/gateway-model-info.ts) and
  *  'gateway_family' (a non-built-in family with a verified window —
  *  GATEWAY_CONTEXT_FAMILIES). */
-export type ContextCharsSource = 'registry' | 'model_info' | 'family' | 'gateway_family' | 'default';
+export type ContextCharsSource = 'registry' | 'model_info' | 'family' | 'vendor_docs' | 'gateway_family' | 'default';
 
 /** audit 2026-10-08 W2-3: the INFERRED sizings — never a window the registry
  *  entry publishes — that the agent loop's size-rejection ceiling
  *  (learnContextCharCeiling) may correct downward. Pure. */
 export function isInferredContextSource(src: ContextCharsSource | string | undefined | null): boolean {
-  return src === 'family' || src === 'gateway_family' || src === 'model_info';
+  return src === 'family' || src === 'gateway_family' || src === 'model_info' || src === 'vendor_docs';
 }
 
 /** The predicate every custom-endpoint seam keys on (helper-completion's
@@ -449,6 +453,43 @@ export function registryContextGatewayFamilyDisabled(): boolean {
   const v = String(process.env.REGISTRY_CONTEXT_GATEWAY_FAMILY_DISABLED ?? '').trim().toLowerCase();
   return v === '1' || v === 'true' || v === 'on';
 }
+// ── Vendor-documented windows PER (PROVIDER HOST, MODEL ID) ──────────────────
+// A registry model with no stored window, no built-in family and no window the
+// endpoint publishes itself (/model/info, GET /models) used to sit on the 160k
+// unknown-window default. These rows are the windows the VENDOR documents for
+// an id ON THAT HOST — the same id can be a different window on a different
+// provider, which is why the key is the pair, never the id alone. Exact ids
+// only (never a prefix guess), and a host the table does not know is unknown.
+//   - api.z.ai — docs.z.ai/guides/llm/<model> "Context Length": glm-4.5 /
+//     glm-4.5-air 128K; glm-4.6, glm-4.7, glm-5, glm-5-turbo, glm-5.1 200K;
+//     glm-5.2 1M. (glm-5.3+ is sized by the built-in family rule above and
+//     never reaches this table.)
+// Tier order (registryContextBudget): a stored window > the built-in family >
+// the endpoint's live answer > THIS table > the gateway family table > the
+// default. Sized `window * 2` like a stored window (registryContextChars) and
+// carried as contextWindowTokens (source 'vendor'); an overshoot on some
+// deployment is corrected by the size-rejection ceiling (isInferredContextSource).
+// Kill switch: REGISTRY_CONTEXT_GATEWAY_FAMILY_DISABLED=1 (shared — both tables
+// are "verified windows for ids with no built-in").
+export interface VendorContextWindow { host: RegExp; id: RegExp; windowTokens: number }
+const VENDOR_CONTEXT_WINDOWS: ReadonlyArray<VendorContextWindow> = [
+  { host: /(?:^|\.)z\.ai$/i, id: /^glm-4\.5(?:-air)?$/i, windowTokens: 128_000 },
+  { host: /(?:^|\.)z\.ai$/i, id: /^glm-(?:4\.6|4\.7|5|5-turbo|5\.1)$/i, windowTokens: 200_000 },
+  { host: /(?:^|\.)z\.ai$/i, id: /^glm-5\.2$/i, windowTokens: 1_000_000 },
+];
+/** The host of an endpoint base / chat URL ('https://api.z.ai/api/paas/v4' → 'api.z.ai'), '' when unparseable. Pure. */
+export function endpointHostOf(url: string | undefined | null): string {
+  const m = /^[a-z][a-z0-9+.-]*:\/\/([^/?#:]+)/i.exec(String(url ?? '').trim());
+  return m ? m[1].toLowerCase() : '';
+}
+/** The vendor-documented window (tokens) for `modelId` served by `host`, or null. Pure. */
+export function vendorContextWindowFor(modelId: string | undefined | null, host: string | undefined | null): number | null {
+  const id = String(modelId ?? '').trim();
+  const h = String(host ?? '').trim().toLowerCase();
+  if (!id || !h) return null;
+  for (const row of VENDOR_CONTEXT_WINDOWS) if (row.host.test(h) && row.id.test(id)) return row.windowTokens;
+  return null;
+}
 /** The gateway family (non-built-in) a registry model id sizes like, or null. Pure. */
 export function gatewayContextFamilyFor(modelId: string | undefined | null): GatewayContextFamily | null {
   const id = String(modelId ?? '');
@@ -608,6 +649,9 @@ export function registryContextBudget(
   /** audit 2026-10-08 W2-3: the gateway's LiteLLM /model/info max_input_tokens
    *  for this model (gateway-model-info.ts), when the run path read one. */
   modelInfoTokens?: number | null,
+  /** The endpoint's host (endpointHostOf) — keys the vendor-docs table, whose
+   *  windows are per (provider, model). Omitted = that tier is skipped. */
+  host?: string | null,
 ): { chars: number; source?: ContextCharsSource } {
   const familyOff = registryContextFamilyDisabled();
   const published = typeof contextWindowTokens === 'number' && Number.isFinite(contextWindowTokens) && contextWindowTokens > 0;
@@ -626,6 +670,9 @@ export function registryContextBudget(
   if (typeof modelInfoTokens === 'number' && Number.isFinite(modelInfoTokens) && modelInfoTokens > 0) {
     return { chars: registryContextChars(modelInfoTokens), source: 'model_info' };
   }
+  // The vendor's documented window for this id ON THIS HOST beats the id-only gateway table.
+  const vendorTokens = registryContextGatewayFamilyDisabled() ? null : vendorContextWindowFor(modelId, host);
+  if (vendorTokens) return { chars: registryContextChars(vendorTokens), source: 'vendor_docs' };
   const gw = registryContextGatewayFamilyDisabled() ? null : gatewayContextFamilyFor(modelId);
   if (gw) return { chars: Math.min(REGISTRY_CONTEXT_CHARS_MAX, Math.max(REGISTRY_CONTEXT_CHARS, gw.chars)), source: 'gateway_family' };
   return { chars: REGISTRY_CONTEXT_CHARS, source: 'default' };
@@ -635,21 +682,29 @@ export function registryContextBudget(
  * ENG-4 (2026-11-19): the ProviderConfig window fields for a registry model —
  * `contextWindowTokens` + `contextWindowSource` — or nothing. A window the
  * entry PUBLISHES (Detect capabilities probed it → 'probed'; else the admin
- * declared it → 'declared') always counts; the gateway's /model/info window
- * counts only when it is what sized the seat (source 'model_info' → 'gateway').
- * Every inferred sizing (family / gateway_family / default) carries no window,
- * so a coding run there keeps the seat's char budget exactly. Pure.
+ * declared it → 'declared') always counts; the endpoint's /model/info or GET
+ * /models window counts only when it is what sized the seat (source
+ * 'model_info' → 'gateway'), and so does the vendor-documented window for this
+ * (host, model) (source 'vendor_docs' → 'vendor'). Every guessed sizing
+ * (family / gateway_family / default) carries no window, so a coding run there
+ * keeps the seat's char budget exactly. Pure.
  */
 export function registryContextWindowFields(
   reg: { contextWindow?: number | null; contextWindowSource?: 'probed' | 'declared' },
   source: ContextCharsSource | undefined,
   modelInfoTokens: number | null | undefined,
-): { contextWindowTokens?: number; contextWindowSource?: 'probed' | 'declared' | 'gateway' } {
+  modelId?: string | null,
+  host?: string | null,
+): { contextWindowTokens?: number; contextWindowSource?: 'probed' | 'declared' | 'gateway' | 'vendor' } {
   if (typeof reg.contextWindow === 'number' && Number.isFinite(reg.contextWindow) && reg.contextWindow > 0) {
     return { contextWindowTokens: Math.floor(reg.contextWindow), contextWindowSource: reg.contextWindowSource === 'probed' ? 'probed' : 'declared' };
   }
   if (source === 'model_info' && typeof modelInfoTokens === 'number' && Number.isFinite(modelInfoTokens) && modelInfoTokens > 0) {
     return { contextWindowTokens: Math.floor(modelInfoTokens), contextWindowSource: 'gateway' };
+  }
+  if (source === 'vendor_docs') {
+    const vendorTokens = vendorContextWindowFor(modelId, host);
+    if (vendorTokens) return { contextWindowTokens: vendorTokens, contextWindowSource: 'vendor' };
   }
   return {};
 }
@@ -766,7 +821,8 @@ async function resolveProviderForRunInner(model: string | undefined, userId?: st
         // — cached per endpoint, awaited ≤ 1.5 s, never throws), then the
         // gateway family table, then the default.
         const modelInfoTokens = await registryModelInfoTokens(reg);
-        const ctxBudget = registryContextBudget(reg.contextWindow, reg.model, modelInfoTokens);
+        const endpointHost = endpointHostOf((reg as { baseUrl?: string }).baseUrl || reg.url);
+        const ctxBudget = registryContextBudget(reg.contextWindow, reg.model, modelInfoTokens, endpointHost);
         // build 2026-10-08 Q-1: the endpoint entry's usdPerMTokIn/Out (when set) prices this spec in the run meter.
         noteRegistryPrice(model.trim(), { in: reg.usdPerMTokIn, out: reg.usdPerMTokOut });
         return {
@@ -804,7 +860,7 @@ async function resolveProviderForRunInner(model: string | undefined, userId?: st
           // to it (agent-profiles.codingContextCharBudget). Only a real window —
           // published on the entry, or the gateway's /model/info answer that sized
           // this seat; never an inferred family guess.
-          ...registryContextWindowFields(reg, ctxBudget.source, modelInfoTokens),
+          ...registryContextWindowFields(reg, ctxBudget.source, modelInfoTokens, reg.model, endpointHost),
           supportsVision: reg.supportsVision,
           // 2026-09-27 seat/provider limits (resolved by the registry:
           // model > endpoint > provider-class default).
