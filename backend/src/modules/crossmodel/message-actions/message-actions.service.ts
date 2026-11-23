@@ -24,6 +24,22 @@
  * refused — their turns do not run like a plain chat's (supervisor turns carry
  * directive capture, owner-ask ledgers and wake state; coding sessions run on
  * the worker harness), so the actions are hidden there in the UI as well.
+ *
+ * MACHINE TURNS: a Regenerate re-runs the nearest HUMAN question and deletes
+ * every row after it. Some assistant rows answer no user row of their own — a
+ * control note, an owner-inbox notice, a meeting or telephony note, a machine
+ * wake's reply (metadata.origin set) — so a Regenerate is refused whenever any
+ * row it would delete carries a machine origin: those rows are not this turn's
+ * to replace. Rows with no origin (or origin 'user') belong to the human turn
+ * and are replaced with it.
+ *
+ * LATE CHECK: the Double Checker can run BEHIND an answer
+ * (chat-agent/late-crosscheck.ts) after the run that wrote it has ended, so the
+ * chat reads idle while the checker may still rewrite that row or post an
+ * addendum for it. A rerun that would delete a row still marked
+ * `pendingCrossCheck` is refused (409) until the check lands — bounded by the
+ * checker's own hard cap, so a flag a crashed process stranded never blocks
+ * for good.
  */
 
 import { randomUUID } from 'crypto';
@@ -34,16 +50,44 @@ import crossModelService from '../crossmodel.service';
 import { ensureUserSpace } from '../platform/user-space.service';
 import { publishChatListEvent } from '../platform/chat-events';
 import { isChatBusy } from '../chat-agent/chat-busy';
+import { CROSS_CHECK_HARD_MS } from '../coding/agent-profiles';
 import {
   type ChatRerun,
   type ChatRerunKind,
   RERUN_CONTENT_MAX_CHARS,
   NEWEST_FIRST,
   strictlyBefore,
+  strictlyAfter,
   atOrBefore,
   isHumanUserRow,
   asRecord,
 } from '../chat-agent/chat-rerun';
+
+/**
+ * Regenerate scans the rows it would replace; a "turn" this long is not one
+ * human turn (it is refused rather than half-checked).
+ */
+const REGENERATE_SCAN_MAX = 200;
+
+/**
+ * How long a `pendingCrossCheck` row blocks a rerun: the late reconcile's own
+ * bound (CROSS_CHECK_HARD_MS) plus a margin. Older flags are treated as
+ * stranded and never block.
+ */
+export const LATE_CHECK_GUARD_MS = CROSS_CHECK_HARD_MS + 5 * 60_000;
+
+/**
+ * Refuse a rerun while a row it would delete is still being double-checked
+ * (module header, LATE CHECK). Reads only recent assistant rows after `kept`.
+ */
+async function refuseWhileLateCheckPending(chatId: string, kept: { id: string; createdAt: Date }): Promise<void> {
+  const recent: Array<{ metadata: unknown }> = await prisma.crossModelMessage.findMany({
+    where: { chatId, role: 'assistant', createdAt: { gte: new Date(Date.now() - LATE_CHECK_GUARD_MS) }, ...strictlyAfter(kept) },
+    select: { metadata: true },
+    take: 50,
+  });
+  if (recent.some((r) => asRecord(r.metadata).pendingCrossCheck === true)) throw new AppError(409, MESSAGE_ACTION_ERRORS.checking);
+}
 
 /** The longest chat title createChatSchema accepts. */
 const CHAT_TITLE_MAX = 200;
@@ -62,6 +106,8 @@ export const MESSAGE_ACTION_ERRORS = {
   notAssistant: 'Only a reply can be regenerated',
   notLatest: 'Only the latest reply can be regenerated — branch from here instead to try again from this point',
   noQuestion: 'This reply does not answer a message of yours, so it cannot be regenerated',
+  machineTurn: 'This reply came from an automated run, so it cannot be regenerated — branch from here instead',
+  checking: 'Digby is still double-checking this reply — try again when the check finishes',
   notUserMessage: 'Only your own messages can be edited',
   notOwnMessage: 'You can only edit messages you wrote',
   emptyEdit: 'The edited message is empty',
@@ -142,11 +188,23 @@ export async function prepareChatRerun(input: {
     const question = await prisma.crossModelMessage.findFirst({
       where: { chatId, role: 'user', ...strictlyBefore(target) },
       orderBy: NEWEST_FIRST,
-      select: { id: true, content: true, metadata: true },
+      // createdAt + id: the (createdAt, id) boundary of the scans below.
+      select: { id: true, content: true, metadata: true, createdAt: true },
     });
     if (!question || !isHumanUserRow(question.metadata) || !String(question.content ?? '').trim()) {
       throw new AppError(400, MESSAGE_ACTION_ERRORS.noQuestion);
     }
+    // Every row the rerun would delete must belong to the human turn — no
+    // machine-origin row (module header, MACHINE TURNS).
+    const replaced: Array<{ metadata: unknown }> = await prisma.crossModelMessage.findMany({
+      where: { chatId, ...strictlyAfter(question) },
+      select: { metadata: true },
+      take: REGENERATE_SCAN_MAX,
+    });
+    if (replaced.length >= REGENERATE_SCAN_MAX || replaced.some((r) => !isHumanUserRow(r.metadata))) {
+      throw new AppError(400, MESSAGE_ACTION_ERRORS.machineTurn);
+    }
+    await refuseWhileLateCheckPending(chatId, question);
     return {
       rerun: { kind: 'regenerate', userMessageId: question.id, expectLastMessageId: target.id },
       message: question.content,
@@ -162,6 +220,7 @@ export async function prepareChatRerun(input: {
   const text = String(input.content ?? '').trim();
   if (!text) throw new AppError(400, MESSAGE_ACTION_ERRORS.emptyEdit);
   if (text.length > RERUN_CONTENT_MAX_CHARS) throw new AppError(400, MESSAGE_ACTION_ERRORS.editTooLong);
+  await refuseWhileLateCheckPending(chatId, target);
   return {
     rerun: { kind: 'edit', userMessageId: target.id, expectLastMessageId: newest.id, content: text },
     message: text,

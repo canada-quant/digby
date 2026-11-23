@@ -11,8 +11,11 @@
  *  - ownership: a stranger gets 404 (no existence leak), a project member 403
  *    for regenerate / edit / branch (branch is owner-only, like export);
  *  - 409 while a turn runs or a message is queued — and nothing changes;
+ *  - 409 while a row the rerun would delete is still being double-checked
+ *    (metadata.pendingCrossCheck, bounded by the checker's hard cap);
  *  - regenerate is offered on the LATEST assistant reply only, re-runs for the
- *    nearest preceding HUMAN message, and refuses a reply to a machine wake;
+ *    nearest preceding HUMAN message, and refuses a reply to a machine wake or
+ *    a turn holding any machine-origin row;
  *  - edit is offered on the caller's own human messages only;
  *  - preparing a rerun mints an ordinary stream token (the composer's
  *    registration) carrying the rerun — and changes NO row;
@@ -49,6 +52,7 @@ function matches(row: any, where: any): boolean {
       if ('in' in c && !c.in.includes(row[k])) return false;
       if ('gt' in c && !(v > val(c.gt))) return false;
       if ('lt' in c && !(v < val(c.lt))) return false;
+      if ('gte' in c && !(v >= val(c.gte))) return false;
       if ('lte' in c && !(v <= val(c.lte))) return false;
     } else if (v !== val(cond)) return false;
   }
@@ -141,7 +145,7 @@ import { Server } from 'http';
 import { AddressInfo } from 'net';
 import { ZodError } from 'zod';
 import router from './message-actions.routes';
-import { branchTitle, strictlyIncreasingTimes } from './message-actions.service';
+import { branchTitle, strictlyIncreasingTimes, LATE_CHECK_GUARD_MS } from './message-actions.service';
 import { applyChatRerunTruncation, parseChatRerun, loadRerunImageAttachments, type ChatRerun } from '../chat-agent/chat-rerun';
 import { AppError } from '../../../middleware/app-error';
 
@@ -295,6 +299,26 @@ describe('concurrency — refused while a turn runs or a message is queued', () 
     expect(mockIsChatBusy).toHaveBeenCalledWith(CHAT);
   });
 
+  it('409 while a row it would delete is still being double-checked (late reconcile in flight) — bounded by age', async () => {
+    // The late Double Checker runs AFTER the run that wrote the answer ended:
+    // the chat reads idle, but the checker may still rewrite this row or post
+    // an addendum for it.
+    const LATE = id(60);
+    db.messages.push({ id: LATE, chatId: CHAT, role: 'assistant', content: 'fresh answer', metadata: { pendingCrossCheck: true }, parts: null, createdAt: new Date(Date.now() - 60_000) });
+    const regen = await regenerate(LATE);
+    expect(regen.status).toBe(409);
+    expect(regen.json.error).toMatch(/double-checking/);
+    expect((await edit(U2, 'x')).status).toBe(409); // the edit would delete it too
+    expect(registrations.size).toBe(0);
+    // An edit of a row AFTER the checked one deletes nothing still being checked.
+    db.messages.push({ id: id(61), chatId: CHAT, role: 'user', content: 'and lunch?', metadata: null, parts: null, createdAt: new Date(Date.now() - 30_000) });
+    expect((await edit(id(61), 'and dinner?')).status).toBe(200);
+    db.messages = db.messages.filter((m) => m.id !== id(61));
+    // A flag older than the checker's hard cap is stranded — it never blocks.
+    db.messages.find((m) => m.id === LATE)!.createdAt = new Date(Date.now() - LATE_CHECK_GUARD_MS - 60_000);
+    expect((await regenerate(LATE)).status).toBe(200);
+  });
+
   it('409 while a message is queued behind a run', async () => {
     db.pending.push({ chatId: CHAT });
     expect((await regenerate(A3b)).status).toBe(409);
@@ -342,6 +366,24 @@ describe('regenerate — the latest reply only', () => {
 
   it('a message from another chat is 404', async () => {
     expect((await regenerate(id(99))).status).toBe(404);
+  });
+
+  it('refuses when a row it would replace carries a MACHINE origin (an automated note is not this turn\'s to delete)', async () => {
+    db.messages.find((m) => m.id === A3a)!.metadata = { kind: 'control_note', origin: 'agent' };
+    const before = chatIds();
+    const res = await regenerate(A3b);
+    expect(res.status).toBe(400);
+    expect(res.json.error).toMatch(/automated run/);
+    expect(registrations.size).toBe(0);
+    expect(chatIds()).toEqual(before);
+    db.messages.find((m) => m.id === A3a)!.metadata = { origin: 'user' }; // an explicit human origin is fine
+    expect((await regenerate(A3b)).status).toBe(200);
+  });
+
+  it('the LATEST reply itself carrying a machine origin is refused too', async () => {
+    db.messages.find((m) => m.id === A3b)!.metadata = { origin: 'owner-inbox' };
+    expect((await regenerate(A3b)).status).toBe(400);
+    expect(registrations.size).toBe(0);
   });
 });
 
