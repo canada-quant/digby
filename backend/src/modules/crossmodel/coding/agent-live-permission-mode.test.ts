@@ -11,10 +11,15 @@
  * Pins:
  *  - NARROWING (auto → plan, auto → ask) governs the very next tool call — even
  *    the second call of the SAME model turn;
- *  - WIDENING (plan → auto) also lands at the next tool call (who may widen is
- *    decided where the column is written, not here);
+ *  - WIDENING (plan → auto, ask → auto, plan → ask) written mid-run does NOT
+ *    reach the run: its start mode is the ceiling, and the widening applies
+ *    from the next run (a run steered into widening its own session cannot act
+ *    on the wider mode in the same run);
+ *  - the end-of-round harness seams (goal-continue re-prompt, finish-time
+ *    auto-verify chain) read the same narrow-only mode as the tool gates;
  *  - a run on the user's LOCAL checkout is narrowed by a live change but never
- *    widened past the mode the user approved in the CLI.
+ *    widened past the mode the user approved in the CLI;
+ *  - a plain-chat run never consults the cache.
  */
 
 jest.mock('../../../utils/logger', () => ({
@@ -110,11 +115,12 @@ jest.mock('../platform/autonomy.service', () => ({
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
-import { runCodingAgent } from './agent';
+import { runCodingAgent, syncEffectivePermissionMode } from './agent';
 import type { AgentRunInput } from './agent';
 import type { AgentProfile } from './agent-profiles';
 import { updateSessionState } from './coding-data.service';
-import { clearPermissionModeCache } from './live-permission-mode';
+import { clearPermissionModeCache, notePermissionMode } from './live-permission-mode';
+import { getPlan } from './plan.service';
 
 const USER = 'aaaaaaaa-0000-4000-8000-000000000002';
 const SESSION = 'code-live-mode-1';
@@ -163,6 +169,7 @@ const useRealTools = () => {
 
 beforeEach(async () => {
   jest.clearAllMocks();
+  (getPlan as jest.Mock).mockImplementation(async () => null);
   _store.clear();
   clearPermissionModeCache();
   requests = [];
@@ -201,7 +208,7 @@ describe('live permission mode × the agent loop', () => {
     expect(toolResult('w2')).toMatch(/^AUTO-DENIED: write_file needs a human approval click/);
   });
 
-  it('WIDENING plan → auto lands at the next tool call too (matches the write path\'s authority, not a run-start copy)', async () => {
+  it('WIDENING plan → auto written mid-run does NOT unblock the next write of the same run', async () => {
     useRealTools();
     script(
       [turn(['w1', 'write_file', { path: 'a.txt', content: 'one' }]), turn(['w2', 'write_file', { path: 'b.txt', content: 'two' }])],
@@ -209,8 +216,45 @@ describe('live permission mode × the agent loop', () => {
     );
     await runCodingAgent(makeInput({ permissionMode: 'plan' }));
     expect(toolResult('w1')).toMatch(/^Blocked in PLAN mode: write_file makes changes/);
+    expect(toolResult('w2')).toMatch(/^Blocked in PLAN mode: write_file makes changes/);
     expect(await exists('a.txt')).toBe(false);
-    expect(await exists('b.txt')).toBe(true);
+    expect(await exists('b.txt')).toBe(false);
+    // The column holds the wider value: the NEXT run starts in auto.
+    expect(mockDb.chatCodingState.update).toHaveBeenCalledWith({ where: { id: SESSION }, data: { permissionMode: 'auto' } });
+  });
+
+  it('WIDENING ask → auto mid-run on an unattended run: the next write is still auto-denied', async () => {
+    useRealTools();
+    script(
+      [turn(['w1', 'write_file', { path: 'a.txt', content: 'one' }]), turn(['w2', 'write_file', { path: 'b.txt', content: 'two' }])],
+      { 1: () => ownerSets('auto') },
+    );
+    await runCodingAgent(makeInput({ permissionMode: 'ask', userTurnAt: undefined, machineTriggered: true }));
+    expect(toolResult('w1')).toMatch(/^AUTO-DENIED: write_file needs a human approval click/);
+    expect(toolResult('w2')).toMatch(/^AUTO-DENIED: write_file needs a human approval click/);
+    expect(await exists('b.txt')).toBe(false);
+  });
+
+  it('WIDENING plan → ask mid-run does not let the run execute project commands (verify stays blocked)', async () => {
+    useRealTools();
+    script(
+      [turn(['v1', 'verify', {}]), turn(['v2', 'verify', {}])],
+      { 1: () => ownerSets('ask') },
+    );
+    await runCodingAgent(makeInput({ permissionMode: 'plan' }));
+    expect(toolResult('v1')).toMatch(/^Blocked in PLAN mode: verify runs project commands/);
+    expect(toolResult('v2')).toMatch(/^Blocked in PLAN mode: verify runs project commands/);
+  });
+
+  it('narrowing then restoring mid-run returns to the start mode (auto → plan → auto), never past it', async () => {
+    const seen: string[] = [];
+    mockExecuteCodingTool.mockImplementation(async (ctx: any) => { seen.push(ctx.permissionMode); return 'ok'; });
+    script(
+      [turn(['r1', 'read_file', { path: 'a.txt' }]), turn(['r2', 'read_file', { path: 'b.txt' }]), turn(['r3', 'read_file', { path: 'c.txt' }])],
+      { 1: () => ownerSets('plan'), 2: () => ownerSets('auto') },
+    );
+    await runCodingAgent(makeInput({ permissionMode: 'auto' }));
+    expect(seen).toEqual(['auto', 'plan', 'auto']);
   });
 
   it('with no mode change the run keeps its snapshot (unseen session → fail-open to the run-start mode)', async () => {
@@ -241,5 +285,84 @@ describe('live permission mode × the agent loop', () => {
     );
     await runCodingAgent(makeInput({ permissionMode: 'ask', clientWorkspace }));
     expect(seen).toEqual(['ask', 'ask', 'plan']);
+  });
+});
+
+describe('live permission mode × the end-of-round harness seams', () => {
+  const autoVerifyEmits = (emit: jest.Mock) =>
+    emit.mock.calls.filter(([ev, d]: any[]) => (ev === 'verify_skipped' || ev === 'verify_start') && d?.auto === true);
+  const autoContinuePrompts = () =>
+    requests.flat().filter((m: any) => m?.role === 'user' && typeof m.content === 'string' && m.content.startsWith('[HARNESS AUTO-CONTINUE')).length;
+  const PLANNED: AgentProfile = { ...CODING, planReminders: true };
+  const openPlan = () => (getPlan as jest.Mock).mockImplementation(async () => ({
+    goal: 'g', acceptanceCriteria: [], steps: [{ id: '1', status: 'pending', text: 'finish the work' }],
+  }));
+
+  it('control: an auto run that stays auto reaches the finish-time auto-verify seam', async () => {
+    useRealTools();
+    script([turn(['w1', 'write_file', { path: 'a.txt', content: 'one' }]), textTurn('done.')]);
+    const input = makeInput({ permissionMode: 'auto' });
+    await runCodingAgent(input);
+    expect(autoVerifyEmits(input.emit as jest.Mock).length).toBeGreaterThan(0);
+  });
+
+  it('auto → plan mid-run: the finish-time auto-verify chain does not run (as for a run that started in plan)', async () => {
+    useRealTools();
+    script([turn(['w1', 'write_file', { path: 'a.txt', content: 'one' }]), textTurn('done.')], { 1: () => ownerSets('plan') });
+    const input = makeInput({ permissionMode: 'auto' });
+    await runCodingAgent(input);
+    expect(await exists('a.txt')).toBe(true);
+    expect(autoVerifyEmits(input.emit as jest.Mock)).toEqual([]);
+    const planRun = makeInput({ permissionMode: 'plan' });
+    script([textTurn('done.')]);
+    await runCodingAgent(planRun);
+    expect(autoVerifyEmits(planRun.emit as jest.Mock)).toEqual([]);
+  });
+
+  it('control: an auto run with unfinished plan steps is auto-continued', async () => {
+    useRealTools();
+    openPlan();
+    script([turn(['w1', 'write_file', { path: 'a.txt', content: 'one' }]), textTurn('done.')]);
+    await runCodingAgent(makeInput({ permissionMode: 'auto', profile: PLANNED }));
+    expect(autoContinuePrompts()).toBeGreaterThan(0);
+  });
+
+  it('auto → plan mid-run: unfinished plan steps get NO harness auto-continue re-prompt', async () => {
+    useRealTools();
+    openPlan();
+    script([turn(['w1', 'write_file', { path: 'a.txt', content: 'one' }]), textTurn('done.')], { 1: () => ownerSets('plan') });
+    await runCodingAgent(makeInput({ permissionMode: 'auto', profile: PLANNED }));
+    expect(autoContinuePrompts()).toBe(0);
+  });
+
+  it('auto → ask mid-run: no auto-continue and no auto-verify either', async () => {
+    useRealTools();
+    openPlan();
+    script([turn(['w1', 'write_file', { path: 'a.txt', content: 'one' }]), textTurn('done.')], { 1: () => ownerSets('ask') });
+    const input = makeInput({ permissionMode: 'auto', profile: PLANNED });
+    await runCodingAgent(input);
+    expect(autoContinuePrompts()).toBe(0);
+    expect(autoVerifyEmits(input.emit as jest.Mock)).toEqual([]);
+  });
+});
+
+describe('syncEffectivePermissionMode — scope', () => {
+  const ctxFor = (over: Record<string, unknown>): any => ({ sessionId: 'chat-x', permissionMode: 'auto', runStartPermissionMode: 'auto', ...over });
+
+  it('a plain-chat run never consults the cache (a stale entry under its chat id cannot narrow it)', () => {
+    notePermissionMode('chat-x', 'plan');
+    const ctx = ctxFor({ agentSurface: 'chat' });
+    expect(syncEffectivePermissionMode(ctx)).toBe('auto');
+    expect(ctx.permissionMode).toBe('auto');
+  });
+
+  it('a coding run narrows from the cache and keeps the result on ctx; a widening is capped at the start mode', () => {
+    notePermissionMode('chat-x', 'plan');
+    const ctx = ctxFor({ agentSurface: 'coding' });
+    expect(syncEffectivePermissionMode(ctx)).toBe('plan');
+    expect(ctx.permissionMode).toBe('plan');
+    notePermissionMode('chat-y', 'auto');
+    const started = ctxFor({ agentSurface: 'coding', sessionId: 'chat-y', permissionMode: 'ask', runStartPermissionMode: 'ask' });
+    expect(syncEffectivePermissionMode(started)).toBe('ask');
   });
 });

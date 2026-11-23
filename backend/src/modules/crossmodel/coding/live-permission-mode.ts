@@ -16,28 +16,51 @@
  * tool call, before the snapshot:
  *   - `notePermissionMode` is called by the one choke point that writes the
  *     column (`coding-data.service.updateSessionState`), right after the write
- *     commits, so a change made inside this process (the side-panel REST
+ *     commits, so a narrowing made inside this process (the side-panel REST
  *     route, `set_session_permission_mode`, a supervisor) governs the very next
  *     tool call;
  *   - `refreshPermissionMode` re-reads the column; the run executor's existing
- *     2 s poll calls it, so a change made in ANOTHER process (the web process
- *     writing while a worker process executes) lands within one poll tick;
+ *     2 s poll calls it, so a narrowing made in ANOTHER process (the web
+ *     process writing while a worker process executes) lands within one poll
+ *     tick;
  *   - `primePermissionMode` records the session row the executor just loaded
  *     at run start, so an older in-process write can never outrank it before
  *     the first poll tick.
  *
- * Both directions are honoured: a narrowing (auto → plan / ask) and a widening
- * (plan / ask → auto) each take effect at the next tool call. WHO may widen is
- * decided where the column is written (the session tool refuses an
- * unattended run widening another lane; the REST route is owner-only) — this
- * cache only ever hands the agent the value the session column holds. One
- * exception: a run on the user's LOCAL checkout (the Digby CLI) starts only in
- * the mode the user approved in the CLI, so a live change may narrow that run
- * but never widen it past the approval.
+ * NARROW-ONLY mid-run. Authority order: plan (read only — no changes, no
+ * project commands) < ask (project commands run; every change waits for a
+ * click) < auto. The mode that governs a tool call is the STRICTER of the
+ * run's start mode and the live value (`resolveLivePermissionMode`): a
+ * narrowing (auto → ask / plan, ask → plan) takes effect at the very next tool
+ * call; a widening (plan → ask, plan / ask → auto) is written to the column and
+ * governs from the session's NEXT run — exactly what every mode change did
+ * before this cache existed. Narrowing back toward the start mode (auto → plan
+ * → auto) restores the start mode, never more.
  *
- * Fail-open, always: `cachedPermissionMode` returns null when it knows
- * nothing, and the caller then keeps the run's snapshot. A failed read never
- * changes what a tool is allowed to do.
+ * Why widening is deliberately NOT applied live (a design that applies both
+ * directions live is possible and simpler): a mode write can come from a run
+ * itself (`set_session_permission_mode` on its own session, approved in ask
+ * mode or issued by another run of the same owner), and a run's model can be
+ * steered by content it reads. If a widening took effect mid-run, a run that
+ * was talked into widening its own session could act on the wider mode in the
+ * same run, before anyone reviewed the change. Keeping the run-start mode as a
+ * ceiling means no in-flight run ever holds more authority than it started
+ * with, while a person (or a supervisor) can still stop a run at once.
+ *
+ * A run on the user's LOCAL checkout (the Digby CLI) additionally starts only
+ * in the mode the user approved in the CLI, so that approval is a second
+ * ceiling the live value can never exceed.
+ *
+ * Fail-safe, always: `cachedPermissionMode` returns null when it knows
+ * nothing, and the caller then keeps the run's start mode. A stale or failed
+ * read can at worst DELAY a narrowing (the run keeps its start mode until the
+ * next poll); it can never make a tool call more permissive than the run's
+ * start mode.
+ *
+ * Plain chats are out of scope: only a coding-surface run consults this cache
+ * (agent.ts `syncEffectivePermissionMode`). A chat run gates on its user-turn
+ * anchor with a fixed 'auto' mode, and a chat whose stray coding satellite was
+ * stripped could otherwise inherit a never-expiring entry keyed by its id.
  */
 
 import type { PermissionMode } from './tools';
@@ -84,8 +107,9 @@ function put(sessionId: string, entry: Entry): void {
 
 /**
  * Record a mode this process just WROTE to the session column (the fast path —
- * no read needed, so the change is visible to the very next tool call).
- * Ignores junk values.
+ * no read needed, so a narrowing is visible to the very next tool call; a
+ * widening is recorded too, and `resolveLivePermissionMode` caps it at the
+ * run's start mode). Ignores junk values.
  */
 export function notePermissionMode(sessionId: string, mode: unknown): void {
   if (!sessionId || !isLivePermissionMode(mode)) return;
@@ -100,7 +124,10 @@ export function notePermissionMode(sessionId: string, mode: unknown): void {
 export function primePermissionMode(sessionId: string, mode: unknown, readStartedAt: number): void {
   if (!sessionId || !isLivePermissionMode(mode)) return;
   const existing = cache.get(sessionId);
-  if (existing && existing.at > readStartedAt) return;
+  // `>=`: a write noted in the same millisecond the read began may have
+  // committed after the read's snapshot — keep it (when it committed before,
+  // the read returned that same value, so keeping it changes nothing).
+  if (existing && existing.at >= readStartedAt) return;
   put(sessionId, { mode, at: readStartedAt, source: 'read' });
 }
 
@@ -121,9 +148,13 @@ export async function refreshPermissionMode(sessionId: string): Promise<Permissi
     const mode = (row as { permissionMode?: unknown } | null)?.permissionMode;
     if (!isLivePermissionMode(mode)) return null;
     // A write this process committed while the read was in flight is newer
-    // than what the read returned — keep it.
+    // than what the read returned — keep it. `>=` covers a write noted in the
+    // same millisecond the read began (a strict `>` let that read replace the
+    // newer write with the older column value until the next poll tick).
+    // Under the narrow-only rule that race could only have delayed a
+    // narrowing, never widened a run past its start mode.
     const existing = cache.get(sessionId);
-    if (existing && existing.source === 'write' && existing.at > startedAt) return existing.mode;
+    if (existing && existing.source === 'write' && existing.at >= startedAt) return existing.mode;
     put(sessionId, { mode, at: startedAt, source: 'read' });
     return mode;
   } catch {
@@ -143,8 +174,27 @@ export function cachedPermissionMode(sessionId: string): PermissionMode | null {
   return entry.mode;
 }
 
-/** Authority order: plan (no changes) < ask (changes need a click) < auto. */
+/**
+ * Authority order, as the gates treat each mode (tools.ts checkPermission):
+ * plan (no changes, no project commands) < ask (project commands such as
+ * `verify` run without a click; every change waits for one) < auto.
+ */
 const MODE_RANK: Record<PermissionMode, number> = { plan: 0, ask: 1, auto: 2 };
+
+/** Rank of a mode; an unknown value ranks below plan (anything is wider than it). */
+export function permissionModeRank(mode: unknown): number {
+  return isLivePermissionMode(mode) ? MODE_RANK[mode] : -1;
+}
+
+/**
+ * True when moving a session from `before` to `after` grants MORE authority —
+ * plan → ask counts (ask runs project commands plan refuses), as do plan / ask
+ * → auto. An unknown `before` is treated as narrower than every valid mode, so
+ * a change away from it always takes the widening path.
+ */
+export function isWideningPermissionChange(before: unknown, after: unknown): boolean {
+  return isLivePermissionMode(after) && permissionModeRank(after) > permissionModeRank(before);
+}
 
 /** The narrower of two modes. */
 export function narrowerPermissionMode(a: PermissionMode, b: PermissionMode): PermissionMode {
@@ -152,18 +202,21 @@ export function narrowerPermissionMode(a: PermissionMode, b: PermissionMode): Pe
 }
 
 /**
- * Resolve a mode: the live cache when it has one, else the caller's snapshot.
- * `ceiling`, when given, caps the result — a live change may narrow below it
- * but never widen past it (a local-checkout run is bound to the mode the user
- * approved in the CLI).
+ * The mode that governs an in-flight run's next tool call: the STRICTER of
+ * the run's start mode and the live value (narrow-only — a live widening is
+ * ignored until the next run starts). No live value ⇒ the start mode.
+ * `ceiling`, when given, caps the result as well (a local-checkout run is
+ * bound to the mode the user approved in the CLI).
  */
 export function resolveLivePermissionMode(
   sessionId: string,
-  fallback: PermissionMode,
+  runStartMode: PermissionMode,
   ceiling?: PermissionMode | null,
 ): PermissionMode {
-  const mode = cachedPermissionMode(sessionId) ?? fallback;
-  return ceiling && isLivePermissionMode(ceiling) ? narrowerPermissionMode(mode, ceiling) : mode;
+  const live = cachedPermissionMode(sessionId);
+  let mode = live ? narrowerPermissionMode(live, runStartMode) : runStartMode;
+  if (ceiling && isLivePermissionMode(ceiling)) mode = narrowerPermissionMode(mode, ceiling);
+  return mode;
 }
 
 /** Test seam — drop every cached entry. */

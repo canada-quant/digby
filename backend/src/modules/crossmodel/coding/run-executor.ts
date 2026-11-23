@@ -1465,8 +1465,9 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
     // Live permission mode: a mode change made by ANOTHER process (the web
     // side panel while this worker executes) cannot reach this process's
     // in-process publish, so re-read the column on the same tick; the agent
-    // loop resolves it before its next tool call. Fail-open: a failed read
-    // leaves the last known mode in place.
+    // loop resolves it (narrow-only — never wider than the run's start mode)
+    // before its next tool call. Fail-safe: a failed read leaves the last
+    // known mode in place.
     void refreshPermissionMode(id).catch(() => {});
   }, 2_000);
   cancelPoll.unref?.();

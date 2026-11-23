@@ -1463,32 +1463,53 @@ function runTool(ctx: ToolContext, tc: StreamedToolCall): Promise<string> {
   return traceToolCall(tc.name, () => runToolUntraced(ctx, tc));
 }
 
+/**
+ * The permission mode that governs this run RIGHT NOW, written onto `ctx` so
+ * every gate downstream of the caller sees it (live-permission-mode.ts).
+ *
+ * `ctx.permissionMode` started as the RUN-START snapshot (the run executor
+ * loaded the session once and every layer copied it down), so a session
+ * switched to plan / ask mid-run kept writing until the run ended. This is
+ * resolved once per tool call (runToolUntraced) and again at each harness
+ * seam that gates on the mode at the END of a round (goal-continue,
+ * self-audit / independent review, the finish-time auto-verify chain).
+ *
+ * NARROW-ONLY: the result is the stricter of the run's start mode and the
+ * session's live value — a widening written mid-run applies from the next
+ * run, never inside this one (see the module comment for why).
+ *
+ * Coding surface only: a plain-chat run (a fixed 'auto' gated by its user-turn
+ * anchor) never consults the cache, so a chat id with a stale entry (e.g. a
+ * supervisor chat whose coding satellite was stripped) cannot narrow it.
+ *
+ * Not inside tools.ts checkPermission: that gate is shared with callers that
+ * pass 'auto' on purpose (coding.controller's human "Push" / "Open PR"
+ * clicks), and a live read there would make an explicit click start honouring
+ * plan/ask. The agent loop is the only surface that holds a stale snapshot.
+ *
+ * A run on the user's local checkout started only because the CLI approved
+ * this session's mode (client-workspace.ts clientWorkspaceGate); that
+ * approval is a second ceiling.
+ *
+ * Mutated IN PLACE, never a shallow copy: `ctx` is a mutable carrier — other
+ * tools assign fields on it (the blank-project bootstrap sets repoUrl /
+ * provider) and later calls in the same run must observe those writes.
+ * Fail-safe: unknown session / failed read → the start mode stands.
+ */
+export function syncEffectivePermissionMode(ctx: ToolContext): PermissionMode {
+  if (ctx.agentSurface !== 'coding') return ctx.permissionMode;
+  const startMode = ctx.runStartPermissionMode ?? ctx.permissionMode;
+  const mode = resolveLivePermissionMode(ctx.sessionId, startMode, ctx.clientWorkspace?.binding.permissionAck);
+  if (mode !== ctx.permissionMode) ctx.permissionMode = mode;
+  return mode;
+}
+
 async function runToolUntraced(
   ctx: ToolContext,
   tc: StreamedToolCall,
 ): Promise<string> {
-  // Live permission mode. `ctx.permissionMode` is the RUN-START snapshot (the
-  // run executor loaded the session once and every layer copied it down), so a
-  // session switched to plan / ask mid-run kept writing until the run ended.
-  // Resolved HERE, once per tool call, so the session's current mode governs
-  // the very next call (live-permission-mode.ts).
-  //
-  // Not inside tools.ts checkPermission: that gate is shared with callers that
-  // pass 'auto' on purpose (coding.controller's human "Push" / "Open PR"
-  // clicks), and a live read there would make an explicit click start
-  // honouring plan/ask. The agent loop is the only surface that holds a stale
-  // session snapshot.
-  //
-  // A run on the user's local checkout started only because the CLI approved
-  // this session's mode (client-workspace.ts clientWorkspaceGate); a live
-  // change may narrow it but never widen it past that approval.
-  //
-  // Mutated IN PLACE, never a shallow copy: `ctx` is a mutable carrier — other
-  // tools assign fields on it (the blank-project bootstrap sets repoUrl /
-  // provider) and later calls in the same run must observe those writes.
-  // Fail-open: unknown session / failed read → the snapshot stands.
-  const liveMode = resolveLivePermissionMode(ctx.sessionId, ctx.permissionMode, ctx.clientWorkspace?.binding.permissionAck);
-  if (liveMode !== ctx.permissionMode) ctx.permissionMode = liveMode;
+  // Live permission mode (narrow-only) — resolved once per tool call.
+  syncEffectivePermissionMode(ctx);
   const parsedArgs = parseToolArguments(tc.arguments);
   let args: any;
   if (parsedArgs.ok) {
@@ -2551,11 +2572,14 @@ async function agentLoopBody(
     if (tools.length !== before) logger.info(`coding agent [${agentLabel}]: team identity — ${tools.length} of ${before} tools`);
   }
   const pluginHooks = runPlugins?.hooks ?? null;
-  // What a hook is told about the run (a fresh object per call; `step` and the seat move).
+  // What a hook is told about the run (a fresh object per call; `step`, the seat
+  // and the live permission mode move). Every call happens inside the loop,
+  // after `ctx` below exists; the mode is the narrow-only effective value the
+  // gates use, so a hook that gates on it agrees with them.
   const pluginHookBase = (step: number): HookContextBase => ({
     runId: input.runId ?? null, sessionId: input.sessionId, userId: input.userId ?? null,
     kind: profile.kind === 'coding' ? 'coding' : 'chat', role: opts.role ?? 'orchestrator',
-    model: provider.model, permissionMode: String(input.permissionMode), machineTriggered: input.machineTriggered === true, step,
+    model: provider.model, permissionMode: String(syncEffectivePermissionMode(ctx)), machineTriggered: input.machineTriggered === true, step,
   });
   // ── ENG-4 (2026-11-19): the coding budget reserves room for THIS run's tool
   //    schema — now that the list is assembled (role tools for a worker, the
@@ -3352,6 +3376,8 @@ async function agentLoopBody(
     ...(input.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}),
     userId: input.userId,
     permissionMode: input.permissionMode,
+    // The live-mode ceiling (syncEffectivePermissionMode): never mutated.
+    runStartPermissionMode: input.permissionMode,
     repoUrl: input.repoUrl,
     provider: input.provider,
     branch: input.branch,
@@ -4432,7 +4458,7 @@ async function agentLoopBody(
   // null on any failure ⇒ "unmeasured" ⇒ the reviewer runs as before.
   // Kill switch INDEPENDENT_REVIEW_DIFF_GATE_DISABLED=1 (no read at all).
   let runStartHead: string | null = null;
-  if (!resume && topLevel && profile.kind === 'coding' && profile.workspaceTools && input.permissionMode === 'auto' && !independentReviewDiffGateDisabled()) {
+  if (!resume && topLevel && profile.kind === 'coding' && profile.workspaceTools && syncEffectivePermissionMode(ctx) === 'auto' && !independentReviewDiffGateDisabled()) {
     try {
       const req0 = originalRequest(input.userMessage, input.history as any);
       if (req0?.source === 'message' && !isAssignedWorkRequest(input.userMessage) && typeof readRunStartHead === 'function') {
@@ -4505,7 +4531,7 @@ async function agentLoopBody(
   let checkpointNoticeThisRound = false;
   const goalContinueWillFollow = async (): Promise<boolean> => {
     if (!(topLevel && profile.workspaceTools && profile.planReminders && !done && !toolEndTurnRequest
-      && input.permissionMode === 'auto' && !input.isCancelled?.() && !modelErrored
+      && syncEffectivePermissionMode(ctx) === 'auto' && !input.isCancelled?.() && !modelErrored
       && autoContinueRounds < loopCfg.maxAutoContinueRounds)) return false;
     const planNow = await getPlan(input.sessionId).catch(() => null);
     if (!planNow || !planNow.steps.some((s) => s.status === 'pending' || s.status === 'in_progress')) return false;
@@ -8472,7 +8498,10 @@ async function agentLoopBody(
       // MERGE-INTENT-AWAIT: a run that registered a condition wake is waiting
       // on the harness — resuming it here would just poll again.
       && !toolEndTurnRequest
-      && input.permissionMode === 'auto' && !input.isCancelled?.() && !modelErrored
+      // Live mode (narrow-only): a session narrowed to plan / ask mid-run gets
+      // no harness re-prompt and no self-audit round — exactly what a run that
+      // started in plan / ask gets.
+      && syncEffectivePermissionMode(ctx) === 'auto' && !input.isCancelled?.() && !modelErrored
       && autoContinueRounds < loopCfg.maxAutoContinueRounds
     ) {
       const planNow = await getPlan(input.sessionId).catch(() => null);
@@ -8702,7 +8731,7 @@ async function agentLoopBody(
           const req = originalRequest(input.userMessage, input.history as any);
           if (req) auditExtra += `\n${originalRequestAuditBlock(req, { openChoices })}`;
           let elig = shouldRunIndependentReview({
-            request: req, topLevel, codingProfile: profile.kind === 'coding', autoMode: input.permissionMode === 'auto',
+            request: req, topLevel, codingProfile: profile.kind === 'coding', autoMode: syncEffectivePermissionMode(ctx) === 'auto',
             canDelegate: typeof ctx.delegate === 'function', blockedSteps: blockedSteps.length, workToolCalls,
           });
           // A3 (2026-10-04 coding quick wins — review-diff-gate.ts): an eligible
@@ -8803,7 +8832,9 @@ async function agentLoopBody(
     // masquerade a crashed run as a successful one (the bug this guards against).
     // A cancelled run must NOT run the (up to ~15-min) auto-verify chain and must
     // never print "✓ Auto-verify passed" — the user asked it to stop.
-    if (done || !profile.workspaceTools || input.isCancelled?.() || modelErrored || !topLevel || input.permissionMode !== 'auto' || hitBudget || autoVerifyIters >= loopCfg.maxAutoVerifyIterations) {
+    // Live mode (narrow-only): a session narrowed to plan / ask mid-run skips
+    // the chain (it runs the repo's configured commands) like a plan / ask run.
+    if (done || !profile.workspaceTools || input.isCancelled?.() || modelErrored || !topLevel || syncEffectivePermissionMode(ctx) !== 'auto' || hitBudget || autoVerifyIters >= loopCfg.maxAutoVerifyIterations) {
       done = true; break;
     }
     // Re-read .digby/config.json AT the seam (review fix, A4 follow-up): the

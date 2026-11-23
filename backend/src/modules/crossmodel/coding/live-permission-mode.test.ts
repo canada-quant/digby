@@ -1,6 +1,7 @@
 /**
- * Live permission mode — a coding session's permission mode governs the NEXT
- * TOOL CALL of a run already executing, not the run-start snapshot.
+ * Live permission mode — a NARROWING of a coding session's permission mode
+ * governs the NEXT TOOL CALL of a run already executing; a widening is capped
+ * at the run's start mode and applies from the next run.
  *
  * The hole: `permissionMode` was copied once into the run's ToolContext and
  * every gate read only that copy, while `set_session_permission_mode` answers
@@ -33,7 +34,7 @@ jest.mock('../../../config/database', () => ({
 import {
   notePermissionMode, primePermissionMode, cachedPermissionMode, refreshPermissionMode,
   resolveLivePermissionMode, clearPermissionModeCache, isLivePermissionMode, narrowerPermissionMode,
-  LIVE_PERMISSION_MODE_TTL_MS,
+  permissionModeRank, isWideningPermissionChange, LIVE_PERMISSION_MODE_TTL_MS,
 } from './live-permission-mode';
 
 const realNow = Date.now;
@@ -108,9 +109,49 @@ describe('live permission mode — cache semantics', () => {
     expect(resolveLivePermissionMode('sess-f', 'auto')).toBe('ask');
   });
 
-  it('WIDENING lands the same way (who may widen is decided where the column is written)', () => {
+  it('WIDENING never reaches an in-flight run: the run-start mode is the ceiling (it applies from the next run)', () => {
     notePermissionMode('sess-w', 'auto');
-    expect(resolveLivePermissionMode('sess-w', 'plan')).toBe('auto');
+    expect(resolveLivePermissionMode('sess-w', 'plan')).toBe('plan');
+    expect(resolveLivePermissionMode('sess-w', 'ask')).toBe('ask');
+    notePermissionMode('sess-w2', 'ask');                       // plan → ask is a widening too
+    expect(resolveLivePermissionMode('sess-w2', 'plan')).toBe('plan');
+    // The column still holds the wider value — the next run starts from it.
+    expect(cachedPermissionMode('sess-w')).toBe('auto');
+    expect(resolveLivePermissionMode('sess-w', 'auto')).toBe('auto');
+  });
+
+  it('narrowing then restoring returns to the start mode, never past it', () => {
+    notePermissionMode('sess-back', 'plan');
+    expect(resolveLivePermissionMode('sess-back', 'ask')).toBe('plan');
+    notePermissionMode('sess-back', 'auto');
+    expect(resolveLivePermissionMode('sess-back', 'ask')).toBe('ask');
+  });
+
+  it('a widening read by the cross-process poll is capped the same way', async () => {
+    mockCodingState.set('sess-wr', { permissionMode: 'auto' });
+    await refreshPermissionMode('sess-wr');
+    expect(resolveLivePermissionMode('sess-wr', 'plan')).toBe('plan');
+  });
+});
+
+describe('live permission mode — widening classification', () => {
+  it('orders plan < ask < auto; an unknown mode ranks below plan', () => {
+    expect(permissionModeRank('plan')).toBeLessThan(permissionModeRank('ask'));
+    expect(permissionModeRank('ask')).toBeLessThan(permissionModeRank('auto'));
+    expect(permissionModeRank('yolo')).toBeLessThan(permissionModeRank('plan'));
+  });
+
+  it('plan → ask, plan → auto and ask → auto widen; every other change narrows or is a no-op', () => {
+    expect(isWideningPermissionChange('plan', 'ask')).toBe(true);
+    expect(isWideningPermissionChange('plan', 'auto')).toBe(true);
+    expect(isWideningPermissionChange('ask', 'auto')).toBe(true);
+    expect(isWideningPermissionChange('auto', 'ask')).toBe(false);
+    expect(isWideningPermissionChange('auto', 'plan')).toBe(false);
+    expect(isWideningPermissionChange('ask', 'plan')).toBe(false);
+    expect(isWideningPermissionChange('ask', 'ask')).toBe(false);
+    // An unknown starting value takes the widening path (the stricter check); junk is never a target.
+    expect(isWideningPermissionChange('', 'plan')).toBe(true);
+    expect(isWideningPermissionChange('plan', 'yolo')).toBe(false);
   });
 });
 
@@ -130,6 +171,27 @@ describe('live permission mode — run-start prime and read/write ordering', () 
     notePermissionMode('sess-q', 'plan');       // the owner narrowed while the row was being loaded
     primePermissionMode('sess-q', 'auto', t0);  // the load began before that write
     expect(cachedPermissionMode('sess-q')).toBe('plan');
+  });
+
+  it('a write noted in the SAME millisecond a poll read began is kept (the read may predate its commit)', async () => {
+    mockCodingState.set('sess-tie', { permissionMode: 'auto' });
+    let release!: () => void;
+    mockReadGate = new Promise<void>((r) => { release = r; });
+    const t0 = realNow();
+    Date.now = () => t0;
+    const pending = refreshPermissionMode('sess-tie');
+    notePermissionMode('sess-tie', 'plan');     // same clock tick as the read's start
+    release();
+    await expect(pending).resolves.toBe('plan');
+    expect(cachedPermissionMode('sess-tie')).toBe('plan');
+  });
+
+  it('a write noted in the SAME millisecond the run-start read began is kept over the prime', () => {
+    const t0 = realNow();
+    Date.now = () => t0;
+    notePermissionMode('sess-tie2', 'plan');
+    primePermissionMode('sess-tie2', 'auto', t0);
+    expect(cachedPermissionMode('sess-tie2')).toBe('plan');
   });
 
   it('an in-process write that lands while a poll read is in flight is not overwritten by that read', async () => {
@@ -161,5 +223,7 @@ describe('live permission mode — local-checkout ceiling', () => {
     notePermissionMode('sess-cli', 'plan');
     expect(resolveLivePermissionMode('sess-cli', 'ask', 'ask')).toBe('plan');  // narrowing honoured
     expect(resolveLivePermissionMode('sess-none', 'auto', null)).toBe('auto'); // no ceiling, no change
+    // The CLI approval caps even a start mode wider than it.
+    expect(resolveLivePermissionMode('sess-none', 'auto', 'plan')).toBe('plan');
   });
 });

@@ -399,9 +399,10 @@ export async function updateSessionState(
   if (typeof data.permissionMode === 'string') {
     // Live permission mode: this is the one choke point every mode write passes
     // through (side-panel REST, set_session_permission_mode, a supervisor).
-    // Publishing the committed value here is what makes "applies from its next
-    // tool call" true for a run ALREADY executing in this process; the run
-    // executor's poll covers a write made in another process.
+    // Publishing the committed value here is what makes a NARROWING reach a
+    // run ALREADY executing in this process at its next tool call (a widening
+    // is capped at that run's start mode and applies from the next run); the
+    // run executor's poll covers a write made in another process.
     notePermissionMode(id, data.permissionMode);
     const { syncAutonomyWithAgentMode } = await import('../platform/autonomy.service');
     await syncAutonomyWithAgentMode({ chatId: id, permissionMode: data.permissionMode });

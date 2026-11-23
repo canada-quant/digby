@@ -288,6 +288,25 @@ describe('set_session_permission_mode', () => {
     expect(await run('set_session_permission_mode', { chatId: 'c-own', permissionMode: 'auto' }, makeCtx({ userTurnAt: new Date() }))).toMatchObject({ ok: true });
     expect(await run('set_session_permission_mode', { chatId: 'c-own', permissionMode: 'plan' })).toMatchObject({ ok: true, changed: false });
   });
+  it('plan → ask is a WIDENING (ask runs project commands plan refuses): a machine run is refused on a non-child lane', async () => {
+    sessions['c-own'].permissionMode = 'plan';
+    expect(await run('set_session_permission_mode', { chatId: 'c-own', permissionMode: 'ask' })).toMatchObject({ ok: false, reason: 'widening_refused' });
+    expect(codingData.updateSessionState).not.toHaveBeenCalled();
+    // A user-anchored turn may widen it, and is told it applies from the NEXT run.
+    const widened = await run('set_session_permission_mode', { chatId: 'c-own', permissionMode: 'ask' }, makeCtx({ userTurnAt: new Date() }));
+    expect(widened).toMatchObject({ ok: true, previous: 'plan', permissionMode: 'ask' });
+    expect(widened.message).toMatch(/plan → ask \(widened\); applies from its next run/);
+  });
+  it('a narrowing reports it reaches the next tool call; a widening never promises that', async () => {
+    sessions['c-own'].permissionMode = 'ask';
+    const narrowed = await run('set_session_permission_mode', { chatId: 'c-own', permissionMode: 'plan' });
+    expect(narrowed).toMatchObject({ ok: true, previous: 'ask', permissionMode: 'plan' });
+    expect(narrowed.message).toMatch(/ask → plan; applies from its next tool call/);
+    sessions['c-own'].permissionMode = 'ask';
+    const widened = await run('set_session_permission_mode', { chatId: 'c-own', permissionMode: 'auto' }, makeCtx({ userTurnAt: new Date() }));
+    expect(widened.message).not.toMatch(/next tool call/);
+    expect(widened.message).toMatch(/next run/);
+  });
 });
 
 describe('get_spend', () => {

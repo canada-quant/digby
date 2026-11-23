@@ -194,6 +194,13 @@ export interface ToolContext {
   runId?: string | null;
   userId: string;
   permissionMode: PermissionMode;
+  /**
+   * The mode this run STARTED in (agent.ts sets it once; never mutated). The
+   * agent loop narrows `permissionMode` from the session's live value before
+   * each tool call, but never past this ceiling — a widening written mid-run
+   * applies from the next run (live-permission-mode.ts).
+   */
+  runStartPermissionMode?: PermissionMode;
   /** Publishing context (git_push / open_pull_request). */
   repoUrl?: string;
   provider?: string;          // 'github' | 'git' | 'blank'
