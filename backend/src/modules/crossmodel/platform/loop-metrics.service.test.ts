@@ -216,6 +216,9 @@ describe('LOOP_METRIC_KINDS', () => {
       // user's message. Recorded for BOTH outcomes so a written row has a
       // denominator ('skipped-existing' = finalize already wrote).
       PRE_FINALIZE_ABORT: 'pre_finalize_abort',
+      // Turn-level wall clock: one clock per chat TURN, since runDeadlineMs is
+      // per ATTEMPT and several stacked retry rungs ran tens of minutes.
+      CHAT_TURN_WALL_CLOCK: 'chat_turn_wall_clock',
       // Truncated-thinking recovery (2026-09-11): an answer-less turn whose
       // budget went to reasoning was retried with a bigger budget.
       TURN_TRUNCATION_RECOVERY: 'turn_truncation_recovery',

@@ -1882,6 +1882,16 @@ export const LOOP_METRIC_KINDS = {
    *  observability half of the fix: before it, a dead run left NO trace anywhere.
    *  Read it with get_fleet_telemetry view 'metrics' kind 'pre_finalize_abort'. */
   PRE_FINALIZE_ABORT: 'pre_finalize_abort',
+  /** TURN-LEVEL WALL CLOCK (chat-agent/turn-wall-clock.ts + chat-agent.service.ts): ONE row per
+   *  lead attempt whose deadline the TURN clock bound rather than the profile's own — i.e. the
+   *  retry ladder (empty retry / seat fallback / leak retry / …) finally cost a rung its full
+   *  per-attempt budget. value = the deadline the attempt was given in ms;
+   *  meta { chatId?, attempt, elapsedMs, profileDeadlineMs, turnCapMs, exhausted }.
+   *  Why this exists: `runDeadlineMs` is per attempt and every rung used to restart its own
+   *  480 s, so several rungs stacked into tens of minutes for one question. Absence of this
+   *  kind means no turn reached its budget — the healthy steady state.
+   *  Read it with get_fleet_telemetry view 'metrics' kind 'chat_turn_wall_clock'. */
+  CHAT_TURN_WALL_CLOCK: 'chat_turn_wall_clock',
 } as const;
 
 export type LoopMetricKind = (typeof LOOP_METRIC_KINDS)[keyof typeof LOOP_METRIC_KINDS];

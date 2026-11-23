@@ -72,6 +72,7 @@ import { isStaleChatTitle } from './title-placeholder';
 import { modelSupportsVisionForRun, resolveRoleModelForRun, resolveRoleFallbackForRun, roleOverrideForRun, seatUnservableReason, SeatUnservableError, EMPTY_ASSISTANT_PLACEHOLDER } from '../coding/coding-model';
 import { EMPTY_RUN_FALLBACK_NOTE, isHarnessErrorNote } from '../coding/harness-error-notes';
 import { persistPreFinalizeAbortRow } from './pre-finalize-abort';
+import { CHAT_TURN_WALL_CLOCK_MS, attemptDeadline, turnWallClockApplies } from './turn-wall-clock';
 import { WAKE_NOOP_NOTE_RE } from '../fleet/supervisor-reply-row';
 import { ChatAgentSSEAdapter, hostOf, LegacySend, isNonCitationHost } from './sse-adapter';
 import { STATUS } from './status-voice';
@@ -3545,6 +3546,47 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   if (callInOffered.offered) {
     recordLoopMetric({ kind: LOOP_METRIC_KINDS.CALL_IN, sessionId: runSessionId, stamp: chatMetricStamp, meta: { phase: 'offer', roles: callInOffered.roles, mode: callInOffered.mode, canary: callInOffered.canary } });
   }
+  // ── TURN-LEVEL WALL CLOCK (turn-wall-clock.ts) ──────────────────────────────
+  // `profile.runDeadlineMs` is per ATTEMPT: the agent loop restarts its clock at every
+  // runCodingAgent call. This turn can run the lead several times (first attempt, empty
+  // retry, seat fallback, leak retries, the claim / state / rule / guard retries), so the
+  // thinking profile's 480 s was a PER-RUNG budget, not the turn's. One clock anchored at
+  // orchestratorT0 (where the turn actually starts) bounds the total: every attempt gets
+  // min(its profile deadline, what is left of the turn). The FIRST attempt is untouched in
+  // the normal case (the cap sits above every chat profile's deadline), so first-token
+  // latency, effort, checker and council are unchanged — only the retry tail is capped.
+  // Supervisors (measured 45-min surveys) and a research council (no wall clock by design)
+  // are deliberately out of scope.
+  const turnWallClockCapMs = turnWallClockApplies({ isCouncil: !!isCouncil, isSupervisorChat: !!isSupervisorChat })
+    ? CHAT_TURN_WALL_CLOCK_MS
+    : 0;
+  /** 1-based index of the lead attempt about to run (1 = the normal first attempt). */
+  let leadAttemptCount = 0;
+  const attemptProfile = () => {
+    leadAttemptCount += 1;
+    const d = attemptDeadline(profile.runDeadlineMs, Date.now() - orchestratorT0, turnWallClockCapMs);
+    if (!d.clamped) return profile;
+    // ONE row per attempt the TURN clock bound (not the profile's own) — the measurement
+    // that shows the ladder is bounded. Best-effort; telemetry never breaks a turn.
+    try {
+      recordLoopMetric({
+        kind: LOOP_METRIC_KINDS.CHAT_TURN_WALL_CLOCK,
+        sessionId: runSessionId,
+        stamp: chatMetricStamp,
+        value: d.deadlineMs,
+        unit: 'ms',
+        meta: {
+          ...(chatId ? { chatId } : {}),
+          attempt: leadAttemptCount,
+          elapsedMs: Date.now() - orchestratorT0,
+          profileDeadlineMs: profile.runDeadlineMs,
+          turnCapMs: turnWallClockCapMs,
+          exhausted: d.exhausted,
+        },
+      });
+    } catch { /* telemetry is never load-bearing */ }
+    return { ...profile, runDeadlineMs: d.deadlineMs };
+  };
   const runOrchestratorAttempt = (harnessNotice?: string) => runCodingAgent({
     worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId, ...assistantToolInput,
     permissionMode: 'auto', model: orchestratorModel, projectName: 'chat', branch: 'chat',
@@ -3646,7 +3688,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // wake with the struck claims named and the citation contract restated.
     userMessage: [args.escalation ? escalationUserNote(args.escalation.rung) : '', queryMessage, imageDropNotice, harnessNotice].filter(Boolean).join('\n\n'),
     userImages: orchestratorImages,
-    profile,
+    profile: attemptProfile(),
     doctrineOverride: doctrine,
     // WI-G (2026-09-25): on a RETIRING colour a machine wake is told ONCE, at
     // its next tool round, that the server is torn down in ~N s and to write
