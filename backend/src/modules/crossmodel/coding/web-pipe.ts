@@ -19,10 +19,6 @@
  */
 
 import axios from 'axios';
-import * as net from 'node:net';
-import * as dns from 'node:dns';
-import * as http from 'node:http';
-import * as https from 'node:https';
 import logger from '../../../utils/logger';
 import { callMcpTool, extractPdfTextFromUrl } from '../mcp-search';
 // Web-search not-configured signal (ticket 6f4d42f2): pure import-free leaf —
@@ -34,6 +30,18 @@ import { isProviderSourceUrl, serpProviderErrorDetail, serpBackendFailedSummary,
 import { storeFindings } from './coding-retrieval.service';
 import { runHelperSeatCompletion } from './helper-seat';
 import { answerKeyGuardEnabled, answerKeyDenyMatch, answerKeyCanaryMatch, answerKeyBlockedMessage, type AnswerKeyBlock } from './answer-key-guard';
+// Shared guarded-fetch leaf. The SSRF rules that used to be defined HERE live in
+// one place because the untrusted PDF path (`mcp-search.ts`
+// extractPdfTextFromUrl) needs the SAME policy and cannot import this module
+// without a cycle. Imported under `safeFetch*` aliases so the historical
+// `directFetch*` / `isPrivateAddress` names stay exported unchanged.
+import {
+  safeFetchBlockedReason,
+  isPrivateAddress as safeFetchAddressIsPrivate,
+  safeFetchResolveBlockedReason,
+  guardedHttpAgent,
+  guardedHttpsAgent,
+} from '../safe-fetch';
 // Pure leaf (not ../mcp-search, which test suites mock with a partial factory): is a
 // search backend configured on this instance at all? Read only AFTER a null result.
 import { webSearchStatus, WEB_PIPE_UNCONFIGURED_NOTE, webSearchProblemSuffix } from '../platform/instance-setup';
@@ -313,84 +321,37 @@ const CHALLENGE_HTML_RE = /(?:cf-browser-verification|cf-challenge|challenge-pla
 const HTML_TEXT_MAX_CHARS = 200_000;
 
 /** Why a plain direct fetch must NOT be made to this URL, or null when it is a
- *  public http(s) target. Pure. Mirrors the policy the scrape tier refuses on
+ *  public http(s) target. Pure.
+ *
+ *  Re-exported from the shared `safe-fetch` leaf under its historical name, so
+ *  this direct fetcher and the untrusted PDF path enforce ONE implementation
+ *  and cannot drift apart. Mirrors the policy the scrape tier refuses on
  *  (brightdata-direct classifyUnfetchableTarget) so a host the provider will not
  *  serve is not silently fetched by us either — but WITHOUT that module's
  *  provider-refusal memo, which records Bright Data's own policy decisions. */
-export function directFetchBlockedReason(raw: string): string | null {
-  let u: URL;
-  try { u = new URL(raw); } catch { return 'not a valid absolute URL'; }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return `unsupported scheme ${u.protocol}`;
-  if (u.username || u.password) return 'URL carries credentials';
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host) return 'no host';
-  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.localhost')) return `private hostname ${host}`;
-  // Every IP literal is refused — a hostname the provider can resolve is the only
-  // shape a cloud fetcher should reach (this also covers 127/8, 10/8, 192.168/16,
-  // 172.16/12, 169.254/16 link-local, ::1 and IPv6 literals).
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':')) return `IP-literal host ${host}`;
-  if (u.port && u.port !== '80' && u.port !== '443') return `non-standard port ${u.port}`;
-  return null;
-}
+export const directFetchBlockedReason = safeFetchBlockedReason;
 
-/** True when an IP address is NOT a public internet address. Pure.
+/** True when an IP address is NOT a public internet address. Pure. Re-exported
+ *  from the shared `safe-fetch` leaf.
  *
- *  REVIEW FINDING 2026-11-06: `directFetchBlockedReason` above is NAME-SHAPE
- *  only — it refuses IP literals and `.local`-ish names but never resolves, so
- *  any public hostname that points somewhere private passes it. Repro on the
- *  shipped code: `http://localtest.me/` → ::1, `http://10.0.0.1.nip.io/` →
- *  10.0.0.1, `http://foo.127.0.0.1.nip.io/` → 127.0.0.1 were ALL allowed. This
- *  classifier is the missing half: it judges the RESOLVED address, and it is
- *  applied both before the fetch and by the connection-level `lookup` guard
- *  below (which runs per socket, so every redirect hop is covered too). */
-export function isPrivateAddress(ip: string): boolean {
-  const addr = String(ip || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (!addr) return true;
-  if (net.isIPv4(addr)) {
-    const p = addr.split('.').map(Number);
-    if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
-    const [a, b] = p;
-    if (a === 0 || a === 10 || a === 127) return true;          // this-network / RFC1918 / loopback
-    if (a === 169 && b === 254) return true;                    // link-local (cloud metadata)
-    if (a === 172 && b >= 16 && b <= 31) return true;           // RFC1918
-    if (a === 192 && (b === 168 || b === 0)) return true;       // RFC1918 / IETF assignments
-    if (a === 100 && b >= 64 && b <= 127) return true;          // CGNAT 100.64/10
-    if (a === 198 && (b === 18 || b === 19)) return true;       // benchmarking
-    if (a >= 224) return true;                                  // multicast / reserved / broadcast
-    return false;
-  }
-  if (net.isIPv6(addr)) {
-    if (addr === '::' || addr === '::1') return true;
-    if (/^fe[89ab]/.test(addr)) return true;                    // link-local fe80::/10
-    if (/^f[cd]/.test(addr)) return true;                       // unique-local fc00::/7
-    const mapped = addr.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/); // IPv4-mapped
-    if (mapped) return isPrivateAddress(mapped[1]);
-    return false;
-  }
-  return true; // unparseable — refuse rather than guess
-}
+ *  `directFetchBlockedReason` above is NAME-SHAPE only — it refuses IP literals
+ *  and `.local`-ish names but never resolves, so a public hostname that points
+ *  somewhere private passes it (`localtest.me` → ::1, `10.0.0.1.nip.io` →
+ *  10.0.0.1). This classifier is the missing half: it judges the RESOLVED
+ *  address numerically (IPv4 octets / the eight IPv6 groups, so every spelling
+ *  of an IPv4-mapped address is caught), both before the fetch and inside the
+ *  connection-level lookup guard (which runs per socket, so every redirect hop
+ *  is covered too). */
+export const isPrivateAddress = safeFetchAddressIsPrivate;
 
 /** Resolve `raw`'s host and refuse when ANY answer is non-public. Not pure (DNS).
- *  A lookup failure is NOT a refusal (a host that does not resolve cannot be
- *  reached anyway; axios will fail honestly and the caller reports unreadable). */
-export async function directFetchResolveBlockedReason(raw: string): Promise<string | null> {
-  const shape = directFetchBlockedReason(raw);
-  if (shape) return shape;
-  let host: string;
-  try { host = new URL(raw).hostname.toLowerCase().replace(/^\[|\]$/g, ''); } catch { return 'not a valid absolute URL'; }
-  let answers: Array<{ address: string }>;
-  try {
-    answers = await dns.promises.lookup(host, { all: true });
-  } catch {
-    return null; // unresolvable: let the fetch fail honestly, do not invent a refusal
-  }
-  for (const a of answers) {
-    if (isPrivateAddress(String(a?.address || ''))) {
-      return `hostname ${host} resolves to the non-public address ${a?.address}`;
-    }
-  }
-  return null;
-}
+ *  Re-exported from the shared `safe-fetch` leaf. FAIL-CLOSED: only a name that
+ *  genuinely does not exist (`ENOTFOUND`/`ENODATA`) is fail-open — it cannot be
+ *  connected to, and the socket-level lookup still judges any answer it gets at
+ *  connect time. Every other lookup failure refuses, because the name may
+ *  resolve on the next attempt and a silent pass would make this check a
+ *  no-op. */
+export const directFetchResolveBlockedReason = safeFetchResolveBlockedReason;
 
 /** Decode the entity set that shows up in real page text. Bounded: a numeric
  *  entity is only decoded in the Unicode scalar range, so a hostile `&#99999999;`
@@ -471,30 +432,12 @@ interface DirectFetchResult { body: string; status?: number; contentType?: strin
 /** ONE bounded plain-HTTP GET. Public targets only (directFetchBlockedReason,
  *  re-applied to every redirect hop); no auth, no cookies. Returns null on
  *  failure, an HTTP error status, or an empty/PDF body. `diag` (optional
- *  out-param, ticket e72d9def) records the status for per-URL classification. */
-/** A DNS lookup that refuses to hand a non-public address to the socket.
- *  Attached to the agents below, so it runs for EVERY connection — including
- *  each redirect hop — which is what makes the guard hold against a
- *  hostname→private-IP rebind or a 30x to an internal host. */
-function guardedLookup(hostname: string, options: any, callback: any): void {
-  const wantAll = !!(options && typeof options === 'object' && options.all);
-  dns.lookup(hostname, { ...(typeof options === 'object' ? options : {}), all: true } as any, (err: any, addresses: any) => {
-    if (err) return callback(err);
-    const list: any[] = Array.isArray(addresses) ? addresses : [];
-    const bad = list.find((a) => isPrivateAddress(String(a?.address || '')));
-    if (bad) {
-      const e: any = new Error(`refused a non-public address (${bad.address}) for ${hostname}`);
-      e.code = 'ENONPUBLIC';
-      return callback(e);
-    }
-    if (wantAll) return callback(null, list);
-    return callback(null, list[0]?.address, list[0]?.family);
-  });
-}
-
-const guardedHttpAgent = new http.Agent({ lookup: guardedLookup as any });
-const guardedHttpsAgent = new https.Agent({ lookup: guardedLookup as any });
-
+ *  out-param, ticket e72d9def) records the status for per-URL classification.
+ *
+ *  The guarded agents used below come from the shared `safe-fetch` leaf. Their
+ *  lookup runs per SOCKET CONNECTION, including each redirect hop, and hands the
+ *  socket only an address it has judged — which is what makes the guard hold
+ *  against a hostname→private-IP rebind or a 30x to an internal host. */
 async function directFetchRaw(url: string, diag?: { status?: number }): Promise<DirectFetchResult | null> {
   // Name-shape refusal first (cheap, pure), then the RESOLVED-address refusal:
   // a public hostname that points at loopback/RFC1918/link-local is refused too
@@ -512,9 +455,15 @@ async function directFetchRaw(url: string, diag?: { status?: number }): Promise<
       maxContentLength: DIRECT_FETCH_MAX_BYTES,
       maxBodyLength: DIRECT_FETCH_MAX_BYTES,
       maxRedirects: MAX_REDIRECTS,
-      // Belt AND braces on every hop: the name test below refuses an obviously
-      // private target early with a clear reason, and the agents' guarded
-      // lookup refuses the actual SOCKET address even when the name looks fine.
+      // Two DIFFERENT checks per hop, and they are not the same test:
+      //   - `beforeRedirect` below is the NAME-SHAPE rule only (pure and
+      //     SYNCHRONOUS): it refuses an IP literal, `localhost`, a bad scheme or
+      //     a non-80/443 port. follow-redirects calls it synchronously, so an
+      //     async lookup there would be silently discarded — do NOT add one.
+      //   - the agents' guarded `lookup` judges the ADDRESS of every socket,
+      //     including each redirect hop. That is the half that holds against a
+      //     hostname→private-IP rebind or a public-looking name whose answer is
+      //     RFC1918 (`10.0.0.1.nip.io`).
       httpAgent: guardedHttpAgent,
       httpsAgent: guardedHttpsAgent,
       // Every hop is held to the same public-target rule: a redirect to

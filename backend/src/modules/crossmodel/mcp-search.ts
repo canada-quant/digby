@@ -39,6 +39,11 @@ import { extractPdfText } from './pdf-extract';
 import { serpProviderErrorDetail, SerpProviderErrorBodyError, type SerpCallOpts } from './serp-provider-guard';
 import { unwrapSerpJsonText } from './serp-redirects';
 import { isProdInstance } from './platform/instance-targets';
+// Shared guarded-fetch leaf: the untrusted PDF retrieval path must never be a
+// bare axios.get. A pure leaf (node builtins + axios only), so this module's
+// partial-mock contract stays intact and coding/web-pipe.ts shares the same
+// guards without an import cycle.
+import { safeFetchBuffer } from './safe-fetch';
 // MCP wire sessions (ticket 5f69fdc4): the gateway holds ONE stdio child —
 // hence ONE BrightData browser — per Mcp-Session-Id, so the client must carry
 // the id across calls or every tools/call lands on a fresh, blank browser.
@@ -580,6 +585,10 @@ function recordSerpResume(toolName: string, meta: Record<string, unknown>, ms: n
 // pdf-extract tiered extractor (pdf-parse → Gemini vision OCR) instead.
 const PDF_FETCH_MAX_BYTES = 20 * 1024 * 1024; // matches pdf-extract's OCR ceiling territory
 const PDF_FETCH_TIMEOUT_MS = 20_000;
+/** Redirect hops the PDF fetch will follow. The URL here is model/web supplied
+ *  (a scraped link or a `[PDF](…)` citation), so it is untrusted: every hop is
+ *  re-validated by the shared safe-fetch guards. */
+const PDF_FETCH_MAX_REDIRECTS = 3;
 const PDF_TEXT_CHAR_CAP = 80_000;             // sane cap — callers slice further downstream
 
 /** URL path says PDF (query/hash tolerated). Cheap pre-check only — the
@@ -620,21 +629,31 @@ export function safeDecodeUrlSegment(seg: string): string {
 }
 
 /**
- * Fetch a PDF's bytes directly (bounded) and extract readable text via the
- * shared tiered extractor. Returns null when the target is not actually a PDF
- * (caller falls through to a normal scrape), or when fetch/extraction fails —
- * never raw binary.
+ * Fetch a PDF's bytes directly (bounded, GUARDED) and extract readable text via
+ * the shared tiered extractor. Returns null when the target is not actually a
+ * PDF (caller falls through to a normal scrape), or when fetch/extraction fails
+ * — never raw binary.
+ *
+ * SECURITY. The URL is untrusted input (a scraped search result, or a
+ * `[PDF](…)` citation in a model's transcript), so this must never be a bare
+ * fetch: `http://169.254.169.254/latest/meta-data/`, a loopback admin port, a
+ * docker-compose service name, a public name that RESOLVES to RFC1918, or an
+ * innocent `https://` link that redirects to any of those would otherwise be
+ * fetched from inside the instance's own network. The shared `safe-fetch` leaf
+ * enforces the scheme / credential / private-hostname / IP-literal / port
+ * rules, judges the RESOLVED address, re-validates each redirect hop, and pins
+ * the socket to a guarded lookup (DNS-rebinding safe). A refusal throws, so the
+ * catch below still emits exactly ONE warn per target naming the reason.
  */
 export async function extractPdfTextFromUrl(url: string): Promise<string | null> {
   try {
-    const r = await axios.get(url, {
-      responseType: 'arraybuffer',
-      timeout: PDF_FETCH_TIMEOUT_MS,
-      maxContentLength: PDF_FETCH_MAX_BYTES,
-      maxBodyLength: PDF_FETCH_MAX_BYTES,
+    const r = await safeFetchBuffer(url, {
+      timeoutMs: PDF_FETCH_TIMEOUT_MS,
+      maxBytes: PDF_FETCH_MAX_BYTES,
+      maxRedirects: PDF_FETCH_MAX_REDIRECTS,
     });
-    const buf = Buffer.from(r.data);
-    const contentType = String(r.headers?.['content-type'] || '');
+    const buf = r.buffer;
+    const contentType = r.contentType;
     const isPdf = buf.subarray(0, 5).toString('latin1') === '%PDF-' || contentType.includes('application/pdf');
     if (!isPdf) return null; // not actually a PDF — let the normal scrape handle it
     const filename = safeDecodeUrlSegment(url.split('/').pop()?.split(/[?#]/)[0] || '') || 'document.pdf';

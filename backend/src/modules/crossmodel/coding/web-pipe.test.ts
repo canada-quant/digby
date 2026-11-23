@@ -1271,6 +1271,72 @@ describe('provider-independent HTML fallback (2026-11-05)', () => {
     expect(r.sources[0].note).toMatch(/unreadable/);
   });
 
+  // ── The direct fetch enforces the SHARED safe-fetch guard ─────────────────
+  // web_pipe used to carry its own copy of the guard whose IPv6 check was
+  // textual (only `::ffff:<dotted>` was recognised as IPv4-mapped; the hex
+  // spelling and the full form read as public; only `fe8x-febx`/`fc..fd`
+  // prefixes) and whose resolve step failed OPEN on every lookup error. It now
+  // uses the shared leaf: numeric classification, fail-closed except
+  // ENOTFOUND/ENODATA, and the shared guarded agents.
+  test('shared guard: every spelling of a private IPv6 answer is refused before any fetch', async () => {
+    mockMcp.mockResolvedValue(null);
+    for (const address of ['::ffff:7f00:1', '0:0:0:0:0:ffff:a9fe:a9fe', 'fec1::1', '64:ff9b::a9fe:a9fe', 'ff02::1']) {
+      mockGet.mockClear();
+      mockDnsLookup.mockResolvedValue([{ address, family: 6 }]);
+      expect(isPrivateAddress(address)).toBe(true);
+      expect(await directFetchResolveBlockedReason('https://example.com/')).toMatch(/resolves to the non-public address/);
+      const r = await runWebPipe(`sess-ssrf-v6-${address}`, { urls: ['https://example.com/'] }, undefined, { sameHostGapMs: 0 });
+      expect(mockGet).not.toHaveBeenCalled();
+      expect(r.ok).toBe(false);
+    }
+  });
+
+  test('shared guard: a transient DNS failure REFUSES the direct fetch (fail-closed)', async () => {
+    mockMcp.mockResolvedValue(null);
+    for (const code of ['EAI_AGAIN', 'ESERVFAIL', 'ETIMEOUT', '']) {
+      mockGet.mockClear();
+      const err: any = new Error('resolver trouble');
+      if (code) err.code = code;
+      mockDnsLookup.mockRejectedValue(err);
+      expect(await directFetchResolveBlockedReason('https://example.com/')).toMatch(/refusing rather than fetching an unverified host/);
+      const r = await runWebPipe(`sess-ssrf-dns-${code || 'none'}`, { urls: ['https://example.com/'] }, undefined, { sameHostGapMs: 0 });
+      expect(mockGet).not.toHaveBeenCalled();
+      expect(r.ok).toBe(false);
+    }
+  });
+
+  test('shared guard: a name that does NOT exist stays fail-open (the socket guard still judges at connect)', async () => {
+    mockMcp.mockResolvedValue(null);
+    mockDnsLookup.mockRejectedValue(Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }));
+    expect(await directFetchResolveBlockedReason('https://example.com/')).toBeNull();
+    await runWebPipe('sess-ssrf-nx', { urls: ['https://example.com/'] }, undefined, { sameHostGapMs: 0 });
+    expect(mockGet).toHaveBeenCalledTimes(1);
+  });
+
+  test('shared guard: the direct fetch rides the SHARED guarded agents and re-checks every hop', async () => {
+    mockMcp.mockResolvedValue(null);
+    mockGet.mockResolvedValue({ status: 200, data: `<html><body><p>${'real page prose. '.repeat(40)}</p></body></html>`, headers: { 'content-type': 'text/html' } });
+    await runWebPipe('sess-ssrf-agents', { urls: ['https://example.com/'] }, undefined, { sameHostGapMs: 0 });
+    expect(mockGet).toHaveBeenCalledTimes(1);
+    const opts = mockGet.mock.calls[0][1];
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const sf = require('../safe-fetch');
+    expect(opts.httpAgent).toBe(sf.guardedHttpAgent);
+    expect(opts.httpsAgent).toBe(sf.guardedHttpsAgent);
+    expect(opts.maxRedirects).toBe(3);
+    expect(() => opts.beforeRedirect({ href: 'http://[::ffff:7f00:1]/' })).toThrow(/non-public target/);
+    expect(() => opts.beforeRedirect({ href: 'http://169.254.169.254/latest/meta-data/' })).toThrow(/non-public target/);
+    expect(() => opts.beforeRedirect({ href: 'https://example.org/next' })).not.toThrow();
+  });
+
+  test('shared guard: web_pipe and the PDF path enforce ONE implementation', () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const sf = require('../safe-fetch');
+    expect(directFetchBlockedReason).toBe(sf.safeFetchBlockedReason);
+    expect(isPrivateAddress).toBe(sf.isPrivateAddress);
+    expect(directFetchResolveBlockedReason).toBe(sf.safeFetchResolveBlockedReason);
+  });
+
   test('JSON served with a JSON content type keeps the RAW-TEXT path (no HTML extraction)', async () => {
     mockMcp.mockResolvedValue(null);
     mockGet.mockResolvedValue({ status: 200, data: 'x'.repeat(400), headers: { 'content-type': 'application/json' } });

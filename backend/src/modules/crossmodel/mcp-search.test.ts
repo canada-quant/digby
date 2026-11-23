@@ -46,6 +46,21 @@ jest.mock('./platform/loop-metrics.service', () => ({
 // is also script-style and declares a global `mockPost`): TS2451.
 export {};
 
+// The PDF retrieval path is guarded by the shared safe-fetch leaf, which
+// RESOLVES the host before fetching. Pin the resolver so these tests stay
+// hermetic and instant (a real lookup tells us nothing about the guard). The
+// default answer is public; the guard tests below choose their own.
+const mockDnsLookupAll = jest.fn();
+jest.mock('node:dns', () => ({
+  __esModule: true,
+  promises: { lookup: (...a: any[]) => mockDnsLookupAll(...a) },
+  lookup: jest.fn(),
+}));
+beforeEach(() => {
+  mockDnsLookupAll.mockReset();
+  mockDnsLookupAll.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+});
+
 describe('callMcpTool — direct-tier empty-body routing (#85)', () => {
   beforeEach(() => {
     jest.resetModules();
@@ -710,5 +725,130 @@ describe('webHedgeWallMs — hard wall for a hedged call (ticket c58d3cdd)', () 
     const out = await callMcpTool('scrape_as_markdown', { url: 'https://www.reddit.com/r/MachineLearning/' });
     expect(out).toBe('DIRECT-READER');            // the reader's answer ships
     expect(mockPost).not.toHaveBeenCalled();      // NO gateway call was made
+  });
+});
+
+// ── The untrusted PDF fetch is GUARDED ────────────────────────────────────────
+// `extractPdfTextFromUrl` used to be a bare `axios.get(url)` (any scheme, any
+// host, redirects followed blindly); the URL is untrusted input (a scraped
+// result link, or a `[PDF](…)` citation in a model transcript). These are the
+// CALLER-side pins — the leaf's own contract is covered by safe-fetch.test.ts.
+// The point of every refusal case below is that axios is NEVER REACHED.
+describe('extractPdfTextFromUrl — guarded fetch (SSRF)', () => {
+  beforeEach(() => {
+    jest.resetModules();
+    mockPost.mockReset();
+    mockGet.mockReset();
+    mockTryDirect.mockReset();
+    mockExtractPdfText.mockReset();
+    mockDirectAvailable.mockReturnValue(true);
+    delete process.env.MCP_DIGBY_TOKEN;
+  });
+
+  function load() {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require('./mcp-search');
+  }
+
+  function loadLogger() {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require('../../utils/logger').default;
+  }
+
+  it('refuses the cloud metadata service WITHOUT touching the network', async () => {
+    const { extractPdfTextFromUrl } = load();
+    expect(await extractPdfTextFromUrl('http://169.254.169.254/latest/meta-data/iam/security-credentials/')).toBeNull();
+    expect(mockGet).not.toHaveBeenCalled();
+  });
+
+  it('refuses loopback, RFC1918, CGNAT, IPv6/IPv4-mapped literals, file: and credentialed URLs without touching the network', async () => {
+    const { extractPdfTextFromUrl } = load();
+    for (const url of [
+      'http://127.0.0.1:4001/admin/doc.pdf',
+      'http://192.168.1.9/doc.pdf',
+      'http://100.64.0.1:4001/v1/doc.pdf',
+      'http://0.0.0.0/doc.pdf',
+      'http://[::1]/doc.pdf',
+      'http://[::ffff:7f00:1]/doc.pdf',
+      'http://[fd00::1]/doc.pdf',
+      'http://localhost/doc.pdf',
+      'file:///etc/passwd',
+      'https://user:pw@example.com/doc.pdf',
+      'https://example.com:8443/doc.pdf',
+    ]) {
+      expect(await extractPdfTextFromUrl(url)).toBeNull();
+    }
+    expect(mockGet).not.toHaveBeenCalled();
+  });
+
+  it('refuses a PUBLIC name that RESOLVES to a private address (IPv4 or IPv6)', async () => {
+    const { extractPdfTextFromUrl } = load();
+    for (const address of ['127.0.0.1', '10.0.0.7', '169.254.169.254', '::ffff:7f00:1', 'fe80::1', 'fd00::5']) {
+      mockDnsLookupAll.mockResolvedValueOnce([{ address, family: address.includes(':') ? 6 : 4 }]);
+      expect(await extractPdfTextFromUrl('https://docs.example.com/report.pdf')).toBeNull();
+    }
+    expect(mockGet).not.toHaveBeenCalled();
+  });
+
+  it('a DNS outage is a refusal too (fail-closed), logged as operational — not as a non-public target', async () => {
+    const logger = loadLogger();
+    mockDnsLookupAll.mockRejectedValueOnce(Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' }));
+    const { extractPdfTextFromUrl } = load();
+    expect(await extractPdfTextFromUrl('https://docs.example.com/report.pdf')).toBeNull();
+    expect(mockGet).not.toHaveBeenCalled();
+    const pdfWarns = (logger.warn as jest.Mock).mock.calls.filter((c: any[]) => /PDF fetch\/extract failed/.test(String(c[0])));
+    expect(pdfWarns).toHaveLength(1);
+    expect(pdfWarns[0][0]).toContain('unresolved host (resolver unavailable)');
+    expect(pdfWarns[0][0]).not.toContain('refused non-public target');
+  });
+
+  it('the refusal is REPORTED through the one-warn-per-target shape, naming the reason', async () => {
+    const logger = loadLogger();
+    const { extractPdfTextFromUrl } = load();
+    expect(await extractPdfTextFromUrl('http://169.254.169.254/latest/meta-data/')).toBeNull();
+    const pdfWarns = (logger.warn as jest.Mock).mock.calls.filter((c: any[]) => /PDF fetch\/extract failed/.test(String(c[0])));
+    expect(pdfWarns).toHaveLength(1);
+    expect(pdfWarns[0][0]).toContain('http://169.254.169.254/latest/meta-data/');
+    expect(pdfWarns[0][0]).toContain('refused non-public target');
+    expect(pdfWarns[0][0]).toMatch(/IP-literal/);
+    expect(pdfWarns[0][1]).toEqual({ source: 'web-search' });
+  });
+
+  it('a PUBLIC pdf URL still fetches and extracts, through the guarded agents and a per-hop redirect guard', async () => {
+    mockGet.mockResolvedValue({ data: Buffer.from('%PDF-1.7\nbody'), headers: { 'content-type': 'application/pdf' }, status: 200 });
+    mockExtractPdfText.mockResolvedValue('guarded but working');
+    const { extractPdfTextFromUrl } = load();
+    expect(await extractPdfTextFromUrl('https://example.com/doc.pdf')).toBe('guarded but working');
+    expect(mockGet).toHaveBeenCalledTimes(1);
+    const opts = mockGet.mock.calls[0][1];
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const sf = require('./safe-fetch');
+    expect(opts.httpAgent).toBe(sf.guardedHttpAgent);
+    expect(opts.httpsAgent).toBe(sf.guardedHttpsAgent);
+    expect(opts.maxRedirects).toBe(3);
+    expect(opts.maxContentLength).toBe(20 * 1024 * 1024);
+    expect(opts.timeout).toBe(20_000);
+    expect(() => opts.beforeRedirect({ href: 'http://169.254.169.254/latest/meta-data/' })).toThrow(/non-public target/);
+    expect(() => opts.beforeRedirect({ href: 'https://cdn.example.com/doc.pdf' })).not.toThrow();
+  });
+
+  it('callMcpTool scrape_as_markdown on a metadata-address .pdf never fetches it directly', async () => {
+    // The scrape fallback goes to the remote scrape provider (mocked here),
+    // never to a socket this instance opens.
+    mockTryDirect.mockResolvedValue('# provider scrape');
+    const { callMcpTool } = load();
+    const out = await callMcpTool('scrape_as_markdown', { url: 'http://169.254.169.254/latest/creds.pdf' });
+    expect(out).toBe('# provider scrape');
+    expect(mockGet).not.toHaveBeenCalled();
+    expect(mockExtractPdfText).not.toHaveBeenCalled();
+  });
+
+  it('callMcpTool: a scrape body that is raw PDF bytes for a private target is NOT re-fetched directly', async () => {
+    mockDnsLookupAll.mockResolvedValue([{ address: '192.168.4.4', family: 4 }]);
+    mockTryDirect.mockResolvedValue('%PDF-1.4 binary...');
+    const { callMcpTool } = load();
+    const out = await callMcpTool('scrape_as_markdown', { url: 'https://intranet.example.com/download?id=7' });
+    expect(out).toBeNull();
+    expect(mockGet).not.toHaveBeenCalled();
   });
 });
