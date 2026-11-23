@@ -1,5 +1,7 @@
 /**
- * Microsoft 365 (AGT-3) — instance configuration from env. LEAF (no imports).
+ * Microsoft 365 (AGT-3) — instance configuration from env. Near-leaf: it
+ * imports only the pure instance-identity resolver, so its derived callback
+ * follows the same public-origin rule as the other OAuth controllers.
  *
  *   MS_GRAPH_CLIENT_ID      the Entra ID app registration's Application (client) ID.
  *                           Unset = the whole integration is OFF: no routes act, no
@@ -21,6 +23,8 @@
  * Tokens are encrypted with GOOGLE_TOKEN_ENCRYPTION_KEY through google/crypto.ts
  * — the same helper and key Xero and Plaid already use.
  */
+
+import { publicBaseUrl } from '../platform/instance-identity';
 
 export const GRAPH_BASE_URL = 'https://graph.microsoft.com/v1.0';
 export const GRAPH_ORIGIN = 'https://graph.microsoft.com';
@@ -64,9 +68,9 @@ export function microsoftTokenUrl(tenant: string): string {
   return `${MS_LOGIN_ORIGIN}/${encodeURIComponent(tenant)}/oauth2/v2.0/token`;
 }
 
-/** First FRONTEND_URL entry (the Google controller's rule, byte-for-byte). */
+/** This instance's public origin (the Google controller's rule: publicBaseUrl). */
 export function microsoftFrontendUrl(env: NodeJS.ProcessEnv = process.env): string {
-  return String(env.FRONTEND_URL || 'https://digby.ai').split(',')[0].trim();
+  return publicBaseUrl(env);
 }
 
 /** The registered callback: MS_GRAPH_REDIRECT_URI, else derived from this instance's public URL. */

@@ -20,6 +20,7 @@
 
 import { storeGet, storePut } from '../memory/context-store';
 import { isProdInstance } from '../platform/instance-targets';
+import { isSelfHosted } from '../platform/instance-identity';
 
 type RedisLike = { get(k: string): Promise<string | null>; set(k: string, v: string): Promise<unknown> };
 /** The shared Redis client, loaded lazily (config/redis validates the whole server env on import — callers that only
@@ -99,16 +100,22 @@ export async function resolveViewMode(user: ViewerLike | null | undefined): Prom
 }
 
 /**
- * The verification accounts (default the canonical prod test account) may ask for the FULL view per request —
- * header `X-Digby-View: full` or query `view=full` — so the synthetic suites (scripts/e2e/query-suite.py, the deploy
- * smoke) keep reading routing / tool / model facts. Without the ask they see exactly what a user sees, so the
- * minimal view is testable on the same account. Anyone else asking is ignored. Env VIEW_MODE_DEBUG_EMAILS
- * (comma list) replaces the default; an empty value disables the bypass.
+ * The verification accounts may ask for the FULL view per request — header `X-Digby-View: full` or query
+ * `view=full` — so the synthetic suites (scripts/e2e/query-suite.py, the deploy smoke) keep reading routing / tool /
+ * model facts. Without the ask they see exactly what a user sees, so the minimal view is testable on the same
+ * account. Anyone else asking is ignored. Env VIEW_MODE_DEBUG_EMAILS (comma list) replaces the default on any
+ * instance; an empty value disables the bypass.
+ *
+ * The shipped default names the production test account and applies ONLY on the production instance
+ * (instance-identity isSelfHosted — the same rule as isAdminViewer's owner fallback above). A self-hosted instance
+ * has open registration and no e-mail verification, so anyone could register that address there and read the
+ * admin-style full view of their own chats; on a non-production instance the default is therefore EMPTY and only
+ * an operator's explicit VIEW_MODE_DEBUG_EMAILS grants the bypass.
  */
 const DEFAULT_DEBUG_EMAILS = 'claudebot@digby.ai';
 
 export function viewModeDebugEmails(env: Record<string, string | undefined> = process.env): Set<string> {
-  const raw = env.VIEW_MODE_DEBUG_EMAILS ?? DEFAULT_DEBUG_EMAILS;
+  const raw = env.VIEW_MODE_DEBUG_EMAILS ?? (isSelfHosted(env) ? '' : DEFAULT_DEBUG_EMAILS);
   return new Set(raw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean));
 }
 

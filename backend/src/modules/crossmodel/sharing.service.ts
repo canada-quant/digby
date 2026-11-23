@@ -19,10 +19,11 @@
 
 import { randomBytes } from 'crypto';
 import prisma from '../../config/database';
+import { publicBaseUrl } from './platform/instance-identity';
 
 /** The public share page URL for a token — the same host rule the controller always used. */
 export function shareUrlForToken(shareToken: string): string {
-  const host = process.env.FRONTEND_URL?.split(',')[0] ?? 'http://example-local.test';
+  const host = publicBaseUrl();
   return `${host}/shared/chat/${shareToken}`;
 }
 

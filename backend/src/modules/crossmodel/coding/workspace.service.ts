@@ -29,6 +29,7 @@ import * as fs from 'fs/promises';
 import { constants as fsConstants, writeFileSync } from 'fs';
 import * as path from 'path';
 import logger from '../../../utils/logger';
+import { gitIdentity, gitIdentityArgs } from '../platform/instance-identity';
 import { withProjectLock } from './project-lock';
 import {
   redactGitError,
@@ -111,6 +112,17 @@ function ensureHarnessAddIgnoreFile(): void {
   } catch { /* degrade: git treats a missing excludesFile as empty */ }
 }
 
+/** The author/committer env pair for agent commits (both halves always set together). */
+function gitEnvIdentity(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const id = gitIdentity(env);
+  return {
+    GIT_AUTHOR_NAME: id.name,
+    GIT_AUTHOR_EMAIL: id.email,
+    GIT_COMMITTER_NAME: id.name,
+    GIT_COMMITTER_EMAIL: id.email,
+  };
+}
+
 // git subprocess env: strip provider API keys so a hostile repo hook can't exfil
 // them, and disable interactive/credential prompts so a private repo without a
 // token fails fast instead of hanging.
@@ -144,12 +156,11 @@ function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     // worktree's info/exclude may not have been topped up yet).
     GIT_CONFIG_KEY_1: 'core.excludesFile',
     GIT_CONFIG_VALUE_1: HARNESS_ADD_IGNORE_FILE,
-    // Deterministic identity for commits the agent makes. Avatar on GitHub is
-    // driven by this email via Gravatar (digby@digby.ai → the Digby icon).
-    GIT_AUTHOR_NAME: 'Digby',
-    GIT_AUTHOR_EMAIL: 'digby@digby.ai',
-    GIT_COMMITTER_NAME: 'Digby',
-    GIT_COMMITTER_EMAIL: 'digby@digby.ai',
+    // Deterministic identity for commits the agent makes, derived from THIS
+    // instance's public origin (platform/instance-identity) — a commit made on
+    // an operator's instance is never attributed to an address that is not
+    // theirs.
+    ...gitEnvIdentity(),
   };
   return { ...base, ...extra };
 }
@@ -610,8 +621,7 @@ export async function pruneUnreachableShallowResidue(mirror: string): Promise<vo
 const EMPTY_TREE_SHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'; // git's built-in empty tree
 async function seedEmptyMirrorBase(mirror: string, baseBranch: string): Promise<void> {
   const { stdout } = await git(
-    ['-c', 'user.name=Digby', '-c', 'user.email=digby@digby.ai',
-     'commit-tree', EMPTY_TREE_SHA, '-m', 'Initial commit (seeded by Digby — upstream repository was empty)'],
+    [...gitIdentityArgs(), 'commit-tree', EMPTY_TREE_SHA, '-m', 'Initial commit (seeded by Digby — upstream repository was empty)'],
     mirror,
   );
   await git(['update-ref', `refs/heads/${baseBranch}`, stdout.trim()], mirror);
@@ -917,8 +927,9 @@ export async function ensureWorktree(
  * (fa767dbf) to compensate. Repo-local; best-effort.
  */
 async function setWorktreeIdentity(wt: string): Promise<void> {
-  await git(['config', 'user.name', 'Digby'], wt).catch(() => {});
-  await git(['config', 'user.email', 'digby@digby.ai'], wt).catch(() => {});
+  const id = gitIdentity();
+  await git(['config', 'user.name', id.name], wt).catch(() => {});
+  await git(['config', 'user.email', id.email], wt).catch(() => {});
   await installWorktreeExcludes(wt);
 }
 

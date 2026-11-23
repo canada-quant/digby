@@ -53,6 +53,20 @@ describe('snapshotBeforeReap (real git)', () => {
     expect(log).toBe('wip: test');
   });
 
+  it('the WIP commit is authored as THIS instance (noreply@<public host>), never a vendor address', async () => {
+    const prev = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://ai.acme.example';
+    try {
+      const dir = repo();
+      fs.writeFileSync(path.join(dir, 'a.txt'), 'four\n');
+      expect(await snapshotBeforeReap(dir, 'wip: identity')).toBe('saved');
+      const who = execFileSync('git', ['log', '-1', '--format=%an <%ae>'], { cwd: dir }).toString().trim();
+      expect(who).toBe('Digby <noreply@ai.acme.example>');
+    } finally {
+      if (prev === undefined) delete process.env.FRONTEND_URL; else process.env.FRONTEND_URL = prev;
+    }
+  });
+
   it('a commit blocked by a failing pre-commit hook still lands (--no-verify)', async () => {
     const dir = repo();
     const hook = path.join(dir, '.git', 'hooks', 'pre-commit');

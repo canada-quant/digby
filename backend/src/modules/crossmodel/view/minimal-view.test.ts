@@ -1,6 +1,6 @@
 import { minimalMessages, minimalEvent, minimalParts, minimalText, minimalToolArgs, minimalChatDto, agentSenderTitle, classifyUserRow } from './minimal-view';
 import { filterSseChunk, wrapSseResponse } from './minimal-sse';
-import { resolveViewMode, resolveViewModeForRequest, isAdminViewer, __resetViewModeCacheForTests } from './view-mode';
+import { resolveViewMode, resolveViewModeForRequest, isAdminViewer, viewModeDebugEmails, __resetViewModeCacheForTests } from './view-mode';
 
 jest.mock('../memory/context-store', () => {
   const rows = new Map<string, any>();
@@ -245,6 +245,30 @@ describe('view mode resolution', () => {
     process.env.VIEW_MODE_DEBUG_EMAILS = '';
     try { expect(await resolveViewModeForRequest({ user: bot, headers: { 'x-digby-view': 'full' } })).toBe('minimal'); }
     finally { if (prev === undefined) delete process.env.VIEW_MODE_DEBUG_EMAILS; else process.env.VIEW_MODE_DEBUG_EMAILS = prev; }
+  });
+
+  it('on a self-hosted instance the shipped verification address grants NOTHING; only an explicit operator list does', async () => {
+    // Open registration + no e-mail verification: anyone can register the
+    // shipped address on a self-host, so its default bypass must not apply there.
+    delete process.env.MINIMAL_VIEW_DISABLED;
+    const prevKind = process.env.DIGBY_INSTANCE;
+    const prev = process.env.VIEW_MODE_DEBUG_EMAILS;
+    process.env.DIGBY_INSTANCE = 'selfhost';
+    delete process.env.VIEW_MODE_DEBUG_EMAILS;
+    try {
+      const bot = { id: 'b', role: 'USER', email: 'claudebot@digby.ai' };
+      expect(viewModeDebugEmails().size).toBe(0);
+      expect(await resolveViewModeForRequest({ user: bot, headers: { 'x-digby-view': 'full' } })).toBe('minimal');
+      expect(await resolveViewModeForRequest({ user: bot, headers: {}, query: { view: 'full' } })).toBe('minimal');
+      // The operator's own explicit list still works on their instance.
+      process.env.VIEW_MODE_DEBUG_EMAILS = 'qa@acme.example';
+      const qa = { id: 'q', role: 'USER', email: 'QA@acme.example' };
+      expect(await resolveViewModeForRequest({ user: qa, headers: { 'x-digby-view': 'full' } })).toBe('full');
+      expect(await resolveViewModeForRequest({ user: bot, headers: { 'x-digby-view': 'full' } })).toBe('minimal');
+    } finally {
+      if (prevKind !== undefined) process.env.DIGBY_INSTANCE = prevKind; else delete process.env.DIGBY_INSTANCE;
+      if (prev === undefined) delete process.env.VIEW_MODE_DEBUG_EMAILS; else process.env.VIEW_MODE_DEBUG_EMAILS = prev;
+    }
   });
 
   it('an admin with Debug mode off is minimal', async () => {

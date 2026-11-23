@@ -28,6 +28,7 @@ import logger from '../../../utils/logger';
 import { ensureSessionContainer, execInContainer, hostExecFallbackAllowed } from './container.service';
 import { worktreePath } from './workspace.service';
 import { cookieSecure } from '../../auth/auth-cookie';
+import { publicBaseUrl } from '../platform/instance-identity';
 
 const execFileAsync = promisify(execFile);
 const PREVIEW_TIMEOUT_MS = 25_000;
@@ -44,7 +45,7 @@ const PREVIEW_TIMEOUT_MS = 25_000;
  */
 const PREVIEW_HOST = (process.env.CODING_PREVIEW_HOST || '').trim();
 /** The app origin(s) allowed to frame a preview (frame-ancestors CSP). */
-const APP_ORIGIN = (process.env.FRONTEND_URL || 'https://digby.ai').split(',')[0].trim();
+const APP_ORIGIN = publicBaseUrl();
 
 /**
  * Ports the preview proxy must NEVER curl. In the in-process fallback (container
