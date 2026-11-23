@@ -72,12 +72,13 @@ import { recordLoopMetric, LOOP_METRIC_KINDS } from './loop-metrics.service';
 // goal-done-suspect (no prisma, no model, statically importable).
 import { isHoldAnswer } from './owner-hold-answer';
 // Pure affirmative-resolution leaf: consuming an answer as a go-ahead requires
-// it to BE a resolution (a resolving option pick, or an explicit affirmative /
+// it to BE a resolution (a resolving option pick, or a bare affirmative /
 // a decision on a card with no options). Same import discipline.
 import {
   classifyGateResolution,
   gateNonAffirmativeNote,
   isAffirmativeResolution,
+  parseGateOptions,
   type GateResolutionOutcome,
 } from './owner-gate-resolution';
 import { ownerProvenanceStrictDisabled } from './owner-authority-switches';
@@ -935,7 +936,7 @@ async function wakeTodoAssignee(
         `Todo: "${todo.title}"\nGoal: "${goal?.title ?? todo.goalId}"\n` +
         `The answer to its gate: "${String(todo.gateNotAffirmativeNote ?? '').slice(0, 240)}"\n` +
         `(Transition: owner-gated → STILL BLOCKED as the team's own gate (blockKind 'agent', the closed card unlinked); wake sent ${new Date().toISOString()}.)\n\n` +
-        'The reply to the card is not an affirmative resolution — it reports a failure, picks a non-resolving option, or maps to none of the card\'s options. ' +
+        'The reply to the card is not an affirmative resolution — it reports a failure, picks a non-resolving option, maps to none of the card\'s options, is not a plain yes, or the card could not be read back to check it. ' +
         'Do NOT execute, schedule or dispatch the gated work off this wake: its precondition is unproven. ' +
         'Read the todo with todo_get FIRST — its blockedReason quotes the answer verbatim. Then: fix or establish the missing fact, and either re-file a question with flag_owner_question (pairing the new block with its oq_ id) or, if the work never needed the owner, clear the block yourself with todo_update and proceed. ' +
         'A lane may not read this answer as permission, and must never describe it to the owner as their go-ahead.'
@@ -1998,10 +1999,11 @@ export async function recomputeDependents(id: string, kind: 'goal' | 'todo', use
  *
  * AFFIRMATIVE-RESOLUTION REQUIREMENT (owner-gate-resolution.ts): an answer that
  * is neither a hold nor a counter-question still releases the gate only when
- * it IS a resolution of the question asked — a resolving option pick, an
- * explicit affirmative over a closed-choice card, or (on a card that declared
- * no options) any decision. An error / failure report, a pick of a
- * non-resolving option, or free text outside a closed card's options keeps
+ * it IS a resolution of the question asked — a resolving option pick, a
+ * BARE affirmative over a closed-choice card, or (on a card that declared
+ * no options) any decision whose yes is not qualified away. An error /
+ * failure report, a pick of a non-resolving option, free text outside a
+ * closed card's options, or a card that cannot be read back keeps
  * the row BLOCKED as the team's own gate (blockKind 'agent', the consumed card
  * unlinked, the reason quoting the answer), wakes the assignee
  * 'owner_not_affirmative', audits todo/goal.owner_gate_not_affirmative and
@@ -2073,38 +2075,52 @@ export async function unblockOwnerGatedItems(input: {
   //   · a resolving option PICK (an option never declared resolves:false),
   //   · or, on a card that declared NO options, any non-hold/non-counter-
   //     question answer (the classic noun-phrase release, unchanged),
-  //   · or an EXPLICIT affirmative on a closed-choice card ("yes, installed").
+  //   · or a BARE affirmative on a closed-choice card ("yes, installed") —
+  //     never a qualified one ("sure, after you fix the bug").
   // A failure report never resolves, whatever the card shape.
   // The card's own options are read back HERE (the ONE choke point) so no
-  // caller can forget to pass them; a read failure logs and falls back to the
-  // caller's array, then to the legacy release — a gate must never stay parked
-  // on an infrastructure hiccup (the stranded-answer class).
-  let gateOptions = Array.isArray(input.options) ? input.options : null;
+  // caller can forget to pass them. The read FAILS CLOSED: a card that cannot
+  // be read back (the read rejects, no row, no reader) or whose options are
+  // malformed is NOT an option-less card — classifying it as one would let any
+  // free text ("the installer hung", "I got a 500") release a closed-choice
+  // gate. The answer then does not unblock: the row stays blocked as the
+  // team's own gate with a reason saying the card could not be read, and the
+  // lane decides. Only the hold / asked-back arms are evaluated without the
+  // card (their precedence does not depend on it).
+  let gateOptions: Array<{ id: string; label: string; resolves?: boolean }> | null = null;
   let gateChosen = input.chosenOption ?? null;
-  if (!gateOptions) {
+  let cardUnreadable: string | null = null;
+  if (input.options !== undefined && input.options !== null) {
+    const parsed = parseGateOptions(input.options);
+    if (parsed.ok) gateOptions = parsed.options;
+    else cardUnreadable = `caller-supplied ${parsed.reason}`;
+  } else if (!askedBack && !hold) {
     try {
       const oq: any = (prisma as any).ownerQuestion;
       const read = typeof oq?.findFirst === 'function' ? oq.findFirst
         : typeof oq?.findUnique === 'function' ? oq.findUnique : null;
-      if (read) {
-        const gateRow: any = await Promise.resolve()
-          .then(() => read.call(oq, { where: { id: questionId }, select: { options: true, chosenOption: true } }))
-          .catch(() => null);
-        if (gateRow) {
-          gateOptions = Array.isArray(gateRow.options) ? gateRow.options : null;
-          gateChosen = gateChosen ?? (gateRow.chosenOption ?? null);
-        }
-      }
+      if (!read) throw new Error('no owner-question reader');
+      const gateRow: any = await read.call(oq, { where: { id: questionId }, select: { options: true, chosenOption: true } });
+      if (!gateRow) throw new Error('card row not found');
+      const parsed = parseGateOptions(gateRow.options);
+      if (!parsed.ok) throw new Error(parsed.reason);
+      gateOptions = parsed.options;
+      gateChosen = gateChosen ?? (gateRow.chosenOption ?? null);
     } catch (err: any) {
-      logger.warn(`goals: owner-gate card lookup failed (${questionId}): ${err?.message ?? err}`);
+      cardUnreadable = String(err?.message ?? err);
     }
   }
-  const resolution: GateResolutionOutcome = classifyGateResolution({
-    answer: String(input.answer ?? ''),
-    options: gateOptions,
-    chosenOption: gateChosen,
-    counterQuestion: askedBack,
-  });
+  if (cardUnreadable) {
+    logger.warn(`goals: owner-gate card ${questionId} could not be read back (${cardUnreadable}) — the answer is NOT treated as a go-ahead; the gated rows stay blocked`);
+  }
+  const resolution: GateResolutionOutcome = cardUnreadable && !askedBack
+    ? 'non_affirmative_card_unreadable'
+    : classifyGateResolution({
+      answer: String(input.answer ?? ''),
+      options: gateOptions,
+      chosenOption: gateChosen,
+      counterQuestion: askedBack,
+    });
   // The asked-back and hold arms keep their own precedence (they answer "the
   // owner said something that is not a plain yes") — anything else must be an
   // affirmative resolution to release the gate.
@@ -2171,6 +2187,7 @@ export async function unblockOwnerGatedItems(input: {
           questionId: questionId.slice(0, 11), source: input.source,
           answeredBy: input.answeredBy ?? 'owner', answer: String(input.answer ?? '').slice(0, 120),
           outcome: resolution, hadOptions: !!(gateOptions && gateOptions.length),
+          ...(cardUnreadable ? { cardUnreadable: true } : {}),
         },
       });
     } catch { /* telemetry never breaks the gate path */ }

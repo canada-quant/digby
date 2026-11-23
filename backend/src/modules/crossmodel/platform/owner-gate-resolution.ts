@@ -27,26 +27,35 @@
  * resolution of the question that was asked.**
  *
  * THE CONTRACT:
- *   1. An option PICK resolves iff the option never declared `resolves:false`.
- *      A flagger that enumerates a decision space can say "this branch is not
- *      a go-ahead" (the console-action card's injected "Error" / "Defer"
- *      options are exactly that). Absent the flag = resolves, so every stored
- *      legacy card and every existing caller keeps its behaviour — except an
- *      option whose LABEL is itself a refusal/later ("Don't install", "Not
- *      yet", "Defer", "Skip"), which never resolves however it is selected.
+ *   1. An option PICK resolves iff the option never declared `resolves:false`
+ *      AND its label is not itself a non-go-ahead: no refusal / later / block
+ *      word ANYWHERE in it ("Don't install", "Not yet", "Defer", "Blocked on
+ *      IT", "It did not work") and no failure signal ("Install failed"). A
+ *      flagger that enumerates a decision space can say "this branch is not a
+ *      go-ahead" with the flag (the console-action card's injected "Error" /
+ *      "Defer" options are exactly that); a label that SAYS so never resolves
+ *      however it is selected — by tap, label or number.
  *   2. A CLOSED-CHOICE card (the flagger declared options) is fail-closed: a
  *      free-text answer that maps to no option does NOT resolve. The flagger
  *      enumerated the possible answers; anything outside the enumeration is
  *      new information (an error report, a counter-proposal, an aside), not a
- *      pick. The one carve-out is an explicit affirmative lead ("yes, it
- *      installed"), which humans type when they ignore the buttons.
+ *      pick. The one carve-out is a BARE affirmative ("yes", "approved", "go
+ *      ahead", "yes, it installed") — short, built only from yes-words, with
+ *      no negation, condition, question mark, dismissal or failure signal.
+ *      "sure, after you fix the bug", "go away", "ok so nothing happened" and
+ *      "done? I have not started" are not bare and stay blocked.
  *   3. A FAILURE REPORT never resolves — on any card shape, options or not.
- *      "Error", "install failed", "couldn't install", "doesn't work" are
- *      statements about the premise, never about the decision.
+ *      "Error", "install failed", "the installer hung", "it timed out", "I got
+ *      a 500" are statements about the premise, never about the decision.
  *   4. A card that declared NO options keeps the classic release: the answer
  *      is a decision unless it is a counter-question (asked-back arm) or a
  *      hold (hold arm) — both checked by the caller, which owns those arms.
- *      Rule 3 still applies.
+ *      Rule 3 still applies, and an answer that OPENS with a yes-word must
+ *      also be free of negation, condition, question mark and dismissal
+ *      before that yes counts ("ok so nothing happened" is not a decision).
+ *   5. The caller FAILS CLOSED when it cannot read the answered card back:
+ *      an unreadable card or malformed options is never classified as an
+ *      option-less card (that would release on any free text).
  *
  * Everything else is non-affirmative: the gated row stays BLOCKED (the card is
  * consumed and unlinked — it is closed, nothing may sit parked on it — but the
@@ -80,7 +89,13 @@ export type GateResolutionOutcome =
    *  explicit affirmative. */
   | 'non_affirmative_unmapped'
   /** The answer reports a failure/error — never a go-ahead, any card shape. */
-  | 'non_affirmative_failure';
+  | 'non_affirmative_failure'
+  /** The answer opens with a yes-word but is not a plain yes: it is negated,
+   *  conditional, qualified, dismissive or asked as a question. */
+  | 'non_affirmative_ambiguous'
+  /** The caller could not read the answered card back (or its options were
+   *  malformed), so whether the answer resolves it cannot be checked. */
+  | 'non_affirmative_card_unreadable';
 
 /** Outcomes that may release a gate. */
 export const AFFIRMATIVE_RESOLUTIONS: ReadonlyArray<GateResolutionOutcome> = [
@@ -113,6 +128,16 @@ export const NON_RESOLVING_LABEL_RE =
   /^\s*(?:no|nope|nah|not(?:\s+(?:yet|now|really|ready|done|installed))?|don'?t|do\s+not|didn'?t|did\s+not|never|skip|defer|deferred|later|wait|hold|stop|cancel|decline|error(?:ed)?|failed?|broken)\b/i;
 
 /**
+ * A refusal / later / block word ANYWHERE in an option label. The anchored
+ * NON_RESOLVING_LABEL_RE only saw a label that OPENS with one, so "It did not
+ * work", "Install failed" and "Blocked on IT" read as go-aheads by tap, label
+ * and number. Benign negations ("no errors", "no issues") are stripped before
+ * this runs — see isNonResolvingLabel.
+ */
+const REFUSAL_WORD_ANYWHERE_RE =
+  /\b(?:no|nope|nah|not|never|neither|nor|none|nothing|don'?t|do\s+not|didn'?t|did\s+not|doesn'?t|does\s+not|isn'?t|wasn'?t|won'?t|skip(?:ped)?|defer(?:red)?|later|wait(?:ing)?|hold|halt(?:ed)?|stop(?:ped)?|cancel(?:led|ed)?|decline[d]?|reject(?:ed)?|abort(?:ed)?|block(?:ed|er|ers)?|pending|unable|broken|error(?:s|ed)?|fail(?:s|ed|ure)?)\b/i;
+
+/**
  * A FAILURE predicate anywhere in the reply. Narrow on purpose: only
  * unambiguous failure words — a decision noun ("ca-central-1") must never
  * look like one, and an ordinary decision sentence must not be swallowed.
@@ -120,7 +145,7 @@ export const NON_RESOLVING_LABEL_RE =
  * errors") are skipped — see hasFailureSignal.
  */
 export const FAILURE_SIGNAL_RE =
-  /\b(?:error(?:s|ed)?|fail(?:s|ed|ure|ures)?|exception|crash(?:ed|es)?|denied|refused|missing|broken|not\s+install(?:ed)?|didn'?t\s+install|doesn'?t\s+work|didn'?t\s+work|not\s+working|doesn'?t\s+run|didn'?t\s+run|can'?t|cannot|can\s+not|couldn'?t|could\s+not|unable\s+to)\b/i;
+  /\b(?:error(?:s|ed)?|fail(?:s|ed|ure|ures)?|exception|crash(?:ed|es|ing)?|denied|refused|missing|broken|not\s+install(?:ed)?|didn'?t\s+install|(?:doesn'?t|didn'?t|couldn'?t|can'?t|won'?t|wouldn'?t)\s+work|(?:isn'?t|wasn'?t|not)\s+working|doesn'?t\s+run|didn'?t\s+run|can'?t|cannot|can\s+not|couldn'?t|could\s+not|unable\s+to|hang(?:s|ing)?|hung|stuck|fr[eo]ze|frozen|freez(?:es|ing)|timed?\s*-?\s*out|time-?outs?|error\s+code|exit(?:ed)?\s+(?:with\s+)?(?:code|status)(?!\s*0\b)|exited\s+with\s+[1-9]\d*|(?:http|status|code|returned|returns|returning|threw|throws|got\s+an?)\s*(?:an?\s+)?[45]\d\d)\b/i;
 
 /** Idioms where a failure-looking word is not a failure report ("cannot wait",
  *  "can't wait to see it") — stripped before the signal test. */
@@ -130,10 +155,16 @@ const BENIGN_FAILURE_IDIOM_RE = /\b(?:can'?t|cannot|can\s+not|couldn'?t|could\s+
  *  "0 errors", "without errors"). Only a literal ZERO counts as a count
  *  negation — "2 errors" is a failure report, not a negated one. */
 const NEGATED_FAILURE_RE =
-  /\b(?:no|zero|without|never\s+any|not\s+any|0)\s+(?:\w+\s+){0,2}?(?:errors?|failures?|exceptions?|crashes?|denials?)\b/i;
+  /\b(?:no|zero|without|never\s+any|not\s+any|0)\s+(?:\w+\s+){0,2}?(?:errors?|failures?|exceptions?|crashes?|denials?|timeouts?|hangs?)\b/i;
 
 /** "error-free" / "failure-free" — the hyphenated form of the same negation. */
-const FREE_OF_FAILURE_RE = /\b(?:error|failure|exception|crash|incident)s?-free\b/i;
+const FREE_OF_FAILURE_RE = /\b(?:error|failure|exception|crash|incident|timeout)s?-free\b/i;
+
+/** A negation that is itself good news ("no problem", "no issues", "no
+ *  blockers", "no changes needed") — stripped, like a negated failure, before
+ *  a reply or a label is scanned for negation / refusal words. */
+const BENIGN_NEGATION_RE =
+  /\b(?:no|zero|without|0)\s+(?:\w+\s+){0,1}?(?:problems?|issues?|blockers?|concerns?|objections?|worries|rush|hurry|sweat|doubts?|changes?|questions?)\b/gi;
 
 /** "no problem" / "no worries" — a benign lead, never a failure. */
 const BENIGN_NO_RE = /^\s*(?:no|nope|nah)[\s,;—-]*(?:problem|worries|concerns?|rush|hurry|objections?|sweat|doubts?|issues?)\b/i;
@@ -161,6 +192,97 @@ export function isExplicitAffirmative(answer: string): boolean {
   const raw = String(answer ?? '').trim();
   if (!raw) return false;
   return EXPLICIT_AFFIRMATIVE_LEAD_RE.test(raw);
+}
+
+/** Strip the good-news negations ("no errors", "error-free", "no issues"), so
+ *  only a negation that changes the meaning is left for the scans below. */
+function stripBenignNegations(text: string): string {
+  return String(text ?? '')
+    .replace(BENIGN_FAILURE_IDIOM_RE, ' ')
+    .replace(new RegExp(NEGATED_FAILURE_RE.source, 'gi'), ' ')
+    .replace(new RegExp(FREE_OF_FAILURE_RE.source, 'gi'), ' ')
+    .replace(BENIGN_NEGATION_RE, ' ');
+}
+
+/** A negation that changes what a yes means ("ok so NOTHING happened",
+ *  "done? I have NOT started", "yes, it DIDN'T"). */
+const NEGATION_RE = /\b(?:no|nope|nah|not|never|nothing|none|nobody|nowhere|neither|nor|without|cannot|\w+n't)\b/i;
+/** A condition / deferral on the yes ("sure, AFTER you fix the bug"). */
+const CONDITIONAL_RE = /\b(?:if|unless|until|till|once|after|when|whenever|provided|providing|assuming|as\s+soon\s+as)\b/i;
+/** A dismissal is never a decision ("go away", "never mind", "forget it"). */
+const DISMISSAL_RE = /\b(?:go\s+away|never\s*mind|forget\s+(?:it|about\s+it)|leave\s+me\s+alone|whatever)\b/i;
+
+/** At most this many words for a bare affirmative on a closed-choice card. */
+export const BARE_AFFIRMATIVE_MAX_WORDS = 4;
+/** The only words a BARE affirmative may contain: the yes-words themselves
+ *  plus a few connective / object words ("yes, it installed fine", "go for
+ *  it", "ok looks good"). Anything else ("go AWAY") is not a bare yes. */
+const BARE_AFFIRMATIVE_WORDS = new Set([
+  'yes', 'yeah', 'yep', 'yup', 'sure', 'ok', 'okay', 'done', 'complete', 'completed', 'finished', 'installed', 'saved',
+  'applied', 'succeeded', 'success', 'worked', 'works', 'proceed', 'proceeding', 'approved', 'confirmed', 'correct',
+  'go', 'ahead', 'green', 'passed', 'it', "it's", 'its', 'is', 'was', 'all', 'and', 'good', 'fine', 'great', 'perfect',
+  'please', 'thanks', 'thank', 'you', 'now', 'set', 'everything', 'that', 'this', 'ship', 'lgtm', 'successfully',
+  'already', 'for', 'do', 'looks', 'absolutely', 'definitely',
+]);
+
+/** Words of a reply, lowercased, punctuation dropped (apostrophes kept). */
+function replyWords(text: string): string[] {
+  return String(text ?? '').toLowerCase().replace(/[’‘]/g, "'").replace(/[^\p{L}\p{N}'\s]+/gu, ' ').split(/\s+/).filter(Boolean);
+}
+
+/** TRUE when a yes-led reply still says something other than yes. */
+function qualifiesItsYes(answer: string): boolean {
+  const raw = String(answer ?? '');
+  if (raw.includes('?')) return true;
+  if (DISMISSAL_RE.test(raw)) return true;
+  const meaningful = stripBenignNegations(raw);
+  return NEGATION_RE.test(meaningful) || CONDITIONAL_RE.test(meaningful);
+}
+
+/**
+ * TRUE for a BARE affirmative — the only free text that may resolve a
+ * closed-choice card: it opens with a yes-word, is at most
+ * BARE_AFFIRMATIVE_MAX_WORDS words built only from yes-words and connectives,
+ * and carries no question mark, negation, condition, dismissal or failure
+ * signal. Anything else is ambiguous, and ambiguous stays blocked.
+ */
+export function isBareAffirmative(answer: string): boolean {
+  const raw = String(answer ?? '').trim();
+  if (!raw || !isExplicitAffirmative(raw)) return false;
+  if (hasFailureSignal(raw) || qualifiesItsYes(raw)) return false;
+  const words = replyWords(raw);
+  return words.length > 0 && words.length <= BARE_AFFIRMATIVE_MAX_WORDS && words.every((w) => BARE_AFFIRMATIVE_WORDS.has(w));
+}
+
+/**
+ * TRUE when an option LABEL is itself a non-go-ahead branch: a refusal /
+ * later / block word anywhere in it, or a failure signal. Good-news negations
+ * ("Installed — no errors") are not refusals.
+ */
+export function isNonResolvingLabel(label: string): boolean {
+  const raw = String(label ?? '');
+  if (NON_RESOLVING_LABEL_RE.test(raw)) return true;
+  if (hasFailureSignal(raw)) return true;
+  return REFUSAL_WORD_ANYWHERE_RE.test(stripBenignNegations(raw));
+}
+
+/**
+ * Validate a card's stored options for classification. `null` / absent = the
+ * card declared no options (a legitimate free-text card). Anything else must
+ * be an array of objects with a string `id` and a non-empty string `label`;
+ * a malformed value is NOT an option-less card — the caller must fail closed.
+ */
+export function parseGateOptions(raw: unknown):
+  | { ok: true; options: GateOption[] | null }
+  | { ok: false; reason: string } {
+  if (raw === null || raw === undefined) return { ok: true, options: null };
+  if (!Array.isArray(raw)) return { ok: false, reason: `options is ${typeof raw}, not an array` };
+  for (const o of raw) {
+    if (!o || typeof o !== 'object' || typeof (o as any).id !== 'string' || typeof (o as any).label !== 'string' || !(o as any).label.trim()) {
+      return { ok: false, reason: 'options array holds a malformed entry' };
+    }
+  }
+  return { ok: true, options: raw as GateOption[] };
 }
 
 /**
@@ -212,20 +334,23 @@ export function classifyGateResolution(input: {
   const matched = (chosenId ? options.find((o) => o.id === chosenId) ?? null : null)
     ?? matchGateOption(options, answer);
   if (matched) {
-    return matched.resolves === false || NON_RESOLVING_LABEL_RE.test(String(matched.label ?? ''))
+    return matched.resolves === false || isNonResolvingLabel(String(matched.label ?? ''))
       ? 'non_affirmative_option'
       : 'affirmative_option';
   }
   // 2. A failure report is never a go-ahead, whatever the card shape.
   if (hasFailureSignal(answer)) return 'non_affirmative_failure';
   // 3. A closed-choice card is fail-closed: outside the enumeration is new
-  //    information, unless the owner plainly typed a yes.
+  //    information, unless the owner typed a BARE yes.
   if (options.length) {
-    return isExplicitAffirmative(answer) ? 'affirmative_free_text' : 'non_affirmative_unmapped';
+    if (isBareAffirmative(answer)) return 'affirmative_free_text';
+    return isExplicitAffirmative(answer) || DISMISSAL_RE.test(answer) ? 'non_affirmative_ambiguous' : 'non_affirmative_unmapped';
   }
   // 4. A card that declared no options keeps the classic release (noun-phrase
   //    decisions are decisions). Holds / counter-questions were handled by the
-  //    caller before reaching here.
+  //    caller before reaching here. A reply that opens with a yes-word (or
+  //    dismisses) must not qualify that yes away.
+  if ((isExplicitAffirmative(answer) || DISMISSAL_RE.test(answer)) && qualifiesItsYes(answer)) return 'non_affirmative_ambiguous';
   return 'affirmative_free_text';
 }
 
@@ -259,13 +384,19 @@ export function gateNonAffirmativeNote(input: {
     ? 'that branch is a non-resolving option'
     : input.outcome === 'non_affirmative_failure'
       ? 'it reports a failure of the gate\'s premise'
-      : 'it maps to none of the card\'s options';
+      : input.outcome === 'non_affirmative_ambiguous'
+        ? 'it opens with a yes-word but is not a plain yes (negated, conditional, qualified, dismissive or asked as a question)'
+        : input.outcome === 'non_affirmative_card_unreadable'
+          ? 'the answered card could not be read back, so the answer could not be checked against it'
+          : 'it maps to none of the card\'s options';
   // Re-filing the SAME question is the wrong instruction when the owner just
   // reported the premise broken — the missing FACT has to be established
   // first, and only then is a fresh question meaningful.
   const followUp = input.outcome === 'non_affirmative_failure'
     ? 'Fix or establish the missing fact first (the answer says the premise failed), then either re-file a question about the NEW state with flag_owner_question, or clear the block yourself with todo_update if the work never needed the owner.'
-    : 'Fix or unblock: if the work never needed the owner, clear the block yourself with todo_update; if it still does, re-file a question that offers the options this answer showed were missing, and pair the block with the new oq_ id.';
+    : input.outcome === 'non_affirmative_card_unreadable'
+      ? 'Fix or unblock: if the work never needed the owner, clear the block yourself with todo_update; if it still does, re-file the question with flag_owner_question and pair the block with the new oq_ id.'
+      : 'Fix or unblock: if the work never needed the owner, clear the block yourself with todo_update; if it still does, re-file a question that offers the options this answer showed were missing, and pair the block with the new oq_ id.';
   const note =
     `Gate NOT resolved by the ${who}${input.question ? ` ("${String(input.question).slice(0, 60)}")` : ''}: ` +
     `"${String(input.answer ?? '').slice(0, 100)}" — ${why}, so it is not a go-ahead. ` +

@@ -34,6 +34,9 @@ const table = (rows: any[]) => ({
 const mockPrisma: any = {
   projectTodo: table(todoRows),
   projectGoal: table(goalRows),
+  // The answered card (a free-text "Which region?" question — no options). The
+  // choke point reads it back and fails CLOSED when it cannot.
+  ownerQuestion: { findFirst: jest.fn(async ({ where }: any) => (where?.id === 'oq_1' ? { options: null, chosenOption: null } : null)) },
   activity: { create: jest.fn(async () => ({})) },
 };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));

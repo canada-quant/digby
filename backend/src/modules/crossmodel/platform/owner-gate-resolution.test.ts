@@ -4,7 +4,7 @@
  * Pins the contract the gate-unblock choke point relies on (see the module
  * header): option picks resolve unless the option declared resolves:false or
  * its label is itself a refusal; a closed-choice card is fail-closed against
- * unmapped free text (an explicit affirmative lead is the one carve-out); a
+ * unmapped free text (a BARE affirmative is the one carve-out); a
  * failure report never resolves; a card with no options keeps the classic
  * noun-phrase release. Also cross-checks matchGateOption against
  * owner-questions' matchAnswerToOption so the duplicated matcher cannot drift.
@@ -21,8 +21,11 @@ import {
   gateNonAffirmativeNote,
   hasFailureSignal,
   isAffirmativeResolution,
+  isBareAffirmative,
   isExplicitAffirmative,
+  isNonResolvingLabel,
   matchGateOption,
+  parseGateOptions,
   type GateOption,
 } from './owner-gate-resolution';
 import { OWNER_WAIT_CLAIM_RE, matchAnswerToOption } from './owner-questions';
@@ -43,7 +46,7 @@ describe('classifyGateResolution', () => {
 
   it('only the two affirmative outcomes release a gate', () => {
     expect([...AFFIRMATIVE_RESOLUTIONS].sort()).toEqual(['affirmative_free_text', 'affirmative_option']);
-    for (const o of ['counter_question', 'hold', 'non_affirmative_option', 'non_affirmative_unmapped', 'non_affirmative_failure'] as const) {
+    for (const o of ['counter_question', 'hold', 'non_affirmative_option', 'non_affirmative_unmapped', 'non_affirmative_failure', 'non_affirmative_ambiguous', 'non_affirmative_card_unreadable'] as const) {
       expect(isAffirmativeResolution(o)).toBe(false);
     }
   });
@@ -97,7 +100,115 @@ describe('classifyGateResolution', () => {
   });
 });
 
+describe('a matched option resolves only when its label is a plain go-ahead (refusal / failure ANYWHERE)', () => {
+  const opts: GateOption[] = [
+    { id: 'ok', label: 'Installed' },
+    { id: 'bad', label: 'Install failed' },
+    { id: 'nw', label: 'It did not work' },
+    { id: 'it', label: 'Blocked on IT' },
+  ];
+  it.each([
+    ['bad', 'Install failed', '2'],
+    ['nw', 'It did not work', '3'],
+    ['it', 'Blocked on IT', '4'],
+  ])('option %p never opens the gate — by tap, by label or by number', (id, label, num) => {
+    expect(classifyGateResolution({ answer: 'see card', options: opts, chosenOption: id })).toBe('non_affirmative_option');
+    expect(classifyGateResolution({ answer: label, options: opts })).toBe('non_affirmative_option');
+    expect(classifyGateResolution({ answer: num, options: opts })).toBe('non_affirmative_option');
+  });
+
+  it('a go-ahead label still resolves, including good-news negations', () => {
+    expect(classifyGateResolution({ answer: '1', options: opts })).toBe('affirmative_option');
+    for (const label of ['Installed — no errors', 'Done, no issues', 'Approve', 'Go ahead']) {
+      expect(isNonResolvingLabel(label)).toBe(false);
+      expect(classifyGateResolution({ answer: label, options: [{ id: 'x', label }] })).toBe('affirmative_option');
+    }
+  });
+});
+
+describe('free text on a CLOSED card resolves only as a BARE affirmative', () => {
+  it.each(['go away', 'done? I have not started', 'sure, after you fix the bug', 'ok so nothing happened'])(
+    '%p stays blocked',
+    (answer) => {
+      expect(isBareAffirmative(answer)).toBe(false);
+      expect(isAffirmativeResolution(classifyGateResolution({ answer, options: OPTIONS }))).toBe(false);
+    },
+  );
+
+  it.each(['yes', 'approved', 'go ahead', 'yes, installed', 'Installed', '1', 'ok — done'])('%p unblocks', (answer) => {
+    expect(isAffirmativeResolution(classifyGateResolution({ answer, options: OPTIONS }))).toBe(true);
+  });
+
+  it('a yes-led reply that is not bare is ambiguous, an unrelated one is unmapped', () => {
+    expect(classifyGateResolution({ answer: 'sure, after you fix the bug', options: OPTIONS })).toBe('non_affirmative_ambiguous');
+    expect(classifyGateResolution({ answer: 'yes I think it probably went through', options: OPTIONS })).toBe('non_affirmative_ambiguous');
+    expect(classifyGateResolution({ answer: 'let me think about it', options: OPTIONS })).toBe('non_affirmative_unmapped');
+  });
+});
+
+describe('free text on a card WITHOUT options: a yes is checked for negation / condition / question / dismissal', () => {
+  it.each(['go away', 'done? I have not started', 'sure, after you fix the bug', 'ok so nothing happened'])(
+    '%p is not a decision',
+    (answer) => {
+      expect(classifyGateResolution({ answer, options: null })).toBe('non_affirmative_ambiguous');
+    },
+  );
+
+  it.each(['yes', 'approved', 'go ahead', 'ca-central-1', 'yes, use the staging bucket', 'ok, no problem — ship it', 'Done — error-free'])(
+    '%p still releases (the classic decision path)',
+    (answer) => {
+      expect(classifyGateResolution({ answer, options: null })).toBe('affirmative_free_text');
+    },
+  );
+});
+
+describe('parseGateOptions — malformed options are never an option-less card', () => {
+  it('null / absent = no options; a well-formed array passes through', () => {
+    expect(parseGateOptions(null)).toEqual({ ok: true, options: null });
+    expect(parseGateOptions(undefined)).toEqual({ ok: true, options: null });
+    expect(parseGateOptions(OPTIONS)).toEqual({ ok: true, options: OPTIONS });
+  });
+  it.each([
+    ['a string', 'Installed, Not yet'],
+    ['an object', { installed: true }],
+    ['an entry with no id', [{ label: 'Installed' }]],
+    ['an entry with an empty label', [{ id: 'a', label: '  ' }]],
+    ['a non-object entry', ['Installed']],
+  ])('%s is malformed', (_what, raw) => {
+    expect(parseGateOptions(raw).ok).toBe(false);
+  });
+});
+
 describe('hasFailureSignal', () => {
+  it('detects hangs, timeouts, crashes, error / exit codes, HTTP errors and "does not work" forms', () => {
+    for (const a of [
+      'the installer hung',
+      'it timed out',
+      'it timed-out after a minute',
+      'got a timeout',
+      'I got a 500',
+      'HTTP 503 from the API',
+      'it returned 404',
+      'it is stuck on 40%',
+      'the app crashed',
+      'the screen froze',
+      'error code 0x80070005',
+      'exit code 1',
+      'exited with 2',
+      "it didn't work",
+      "it doesn't work",
+      "it couldn't work",
+      "it won't work",
+      "it isn't working",
+    ]) expect([a, hasFailureSignal(a)]).toEqual([a, true]);
+  });
+
+  it('a clean exit, a negated timeout or an unrelated number is not a failure', () => {
+    for (const a of ['exit code 0', 'no timeouts at all', 'a 500 GB disk is plenty', 'timeout-free', 'took 404 seconds, done']) {
+      expect([a, hasFailureSignal(a)]).toEqual([a, false]);
+    }
+  });
+
   it('detects failure phrasings', () => {
     for (const a of [
       ERROR_ANSWER,

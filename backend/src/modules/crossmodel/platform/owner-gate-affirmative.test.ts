@@ -106,6 +106,7 @@ jest.mock('../memory/context-store', () => ({
 }));
 
 import { unblockOwnerGatedItems } from './goals.service';
+import logger from '../../../utils/logger';
 import { OWNER_WAIT_CLAIM_RE, normalizeOwnerQuestionOptions } from './owner-questions';
 
 const QUESTION_ID = 'oq_00000000-0000-4000-8000-000000000001';
@@ -345,12 +346,102 @@ describe('owner gate — a card with no declared options keeps the classic relea
     expect(mockRecordLoopMetric).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'owner_gate_not_affirmative' }));
   });
 
-  it('a card row that cannot be read falls back to the classic release (never parked on a hiccup)', async () => {
-    mockPrisma.ownerQuestion.findFirst.mockRejectedValueOnce(new Error('db down'));
+});
+
+// ══ 3b. The card read-back FAILS CLOSED ═════════════════════════════════════
+describe('owner gate — a card that cannot be read back never releases the gate', () => {
+  const expectFailedClosed = (out: any) => {
+    expect(out.todos).toBe(0);
+    expect(out.notAffirmativeTodos).toBe(1);
+    expect(todoRows[0].status).toBe('blocked');
+    expect(todoRows[0].blockKind).toBe('agent');
+    expect(todoRows[0].blockedReason).toContain('could not be read back');
+    expect(String(mockEnqueueDirectWake.mock.calls[0][0].prompt)).not.toContain('START it now');
+    expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'owner_gate_not_affirmative',
+      meta: expect.objectContaining({ outcome: 'non_affirmative_card_unreadable', cardUnreadable: true }),
+    }));
+  };
+
+  it.each(['Use the staging bucket', 'the installer hung', 'it timed out', 'I got a 500'])(
+    'a REJECTED read keeps %p from releasing, and the warn actually fires',
+    async (answer) => {
+      (logger.warn as jest.Mock).mockClear();
+      mockPrisma.ownerQuestion.findFirst.mockRejectedValueOnce(new Error('db down'));
+      todoRows.push(gatedTodo());
+      expectFailedClosed(await call({ answer }));
+      const warned = (logger.warn as jest.Mock).mock.calls.map((c: any[]) => String(c[0]));
+      expect(warned.some((w) => w.includes('could not be read back') && w.includes('db down'))).toBe(true);
+    },
+  );
+
+  it('non-array options fail closed (never classified as an option-less card)', async () => {
+    questionRows.push(answeredCard({ options: 'Installed, Not yet', answer: 'sounds right' }));
     todoRows.push(gatedTodo());
-    const out = await call({ answer: 'Use the staging bucket' });
+    expectFailedClosed(await call({ answer: 'sounds right' }));
+  });
+
+  it('an options array with a malformed entry fails closed', async () => {
+    questionRows.push(answeredCard({ options: [{ label: 'Installed' }, 'Not yet'], answer: 'sounds right' }));
+    todoRows.push(gatedTodo());
+    expectFailedClosed(await call({ answer: 'sounds right' }));
+  });
+
+  it('a card row that is not found fails closed', async () => {
+    todoRows.push(gatedTodo());
+    expectFailedClosed(await call({ answer: 'Use the staging bucket' }));
+  });
+
+  it('the hold and asked-back arms keep their precedence over an unreadable card', async () => {
+    mockPrisma.ownerQuestion.findFirst.mockRejectedValue(new Error('db down'));
+    try {
+      todoRows.push(gatedTodo());
+      const held = await call({ answer: 'Not yet — hold the store wave' });
+      expect(held.heldTodos).toBe(1);
+      expect(todoRows[0].blockKind).toBe('owner');
+      todoRows.length = 0;
+      todoRows.push(gatedTodo());
+      const asked = await call({ answer: 'did the installer change?', counterQuestion: true });
+      expect(asked.notAffirmativeTodos).toBe(0);
+      expect(String(mockEnqueueDirectWake.mock.calls.at(-1)[0].prompt)).toContain('WITH A QUESTION');
+    } finally {
+      mockPrisma.ownerQuestion.findFirst.mockReset().mockImplementation(async ({ where, select }: any = {}) => {
+        const row = questionRows.find((r) => matchWhere(r, where));
+        return row ? pick(row, select) : null;
+      });
+    }
+  });
+});
+
+// ══ 3c. Loose yes-words and refusal labels on a closed card ═════════════════
+describe('owner gate — closed card: only a bare yes or a resolving option opens it', () => {
+  it.each(['go away', 'done? I have not started', 'sure, after you fix the bug', 'ok so nothing happened'])(
+    '%p keeps the gate shut',
+    async (answer) => {
+      questionRows.push(answeredCard({ options: OPTIONS, answer }));
+      todoRows.push(gatedTodo());
+      const out = await call({ answer });
+      expect(out.todos).toBe(0);
+      expect(out.notAffirmativeTodos).toBe(1);
+      expect(todoRows[0].status).toBe('blocked');
+    },
+  );
+
+  it.each(['yes', 'approved', 'go ahead', 'Installed', '1'])('%p opens it', async (answer) => {
+    questionRows.push(answeredCard({ options: OPTIONS, answer }));
+    todoRows.push(gatedTodo());
+    const out = await call({ answer });
     expect(out.todos).toBe(1);
     expect(todoRows[0].status).toBe('pending');
+  });
+
+  it('an option labelled "Blocked on IT" does not open the gate by number', async () => {
+    const opts = [{ id: 'done', label: 'Installed' }, { id: 'it', label: 'Blocked on IT' }];
+    questionRows.push(answeredCard({ options: opts, answer: '2' }));
+    todoRows.push(gatedTodo());
+    const out = await call({ answer: '2' });
+    expect(out.notAffirmativeTodos).toBe(1);
+    expect(todoRows[0].status).toBe('blocked');
   });
 });
 

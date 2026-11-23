@@ -314,6 +314,8 @@ describe('fadc3563 — unblockOwnerGatedItems: a HOLD answer keeps the gate clos
 
   it('the classic release survives: an affirmative answer still unblocks (START-now wake, owner_gate_unblock audit)', async () => {
     todoRows.push(holdTodo());
+    // The answered free-text card (the choke point reads it back; an unreadable card fails closed).
+    await mockQuestions.api.create({ data: { id: 'oq_1', userId: 'u1', question: 'Proceed with the store wave?', status: 'answered', answer: 'yes — go ahead with the ORG account', options: null } });
     const out = await unblockOwnerGatedItems({
       userId: 'u1', questionId: 'oq_1', question: 'Proceed with the store wave?', answer: 'yes — go ahead with the ORG account', source: 'owner inbox answer',
     });

@@ -2515,6 +2515,8 @@ describe("unblockOwnerGatedItems with counterQuestion — the row stays blocked 
 
   it('a REAL decision keeps the classic release: pending, cleared, START-now wake, owner_gate_unblock audit', async () => {
     db.goals.push(goalRow());
+    // The answered free-text card (read back by the choke point, which fails closed without it).
+    db.ownerQuestions.push({ id: 'oq_gate1', userId: OWNER, status: 'answered', options: null, chosenOption: null });
     db.todos.push(todoRow({ status: 'blocked', blockedReason: 'Awaiting owner', blockKind: 'owner', gateQuestionId: 'oq_gate1', assigneeChatId: 'c-lane' }));
     await unblockOwnerGatedItems({ userId: OWNER, questionId: 'oq_gate1', question: Q, answer: 'yes go — use the post-CPT base', source: 'owner inbox answer', counterQuestion: false });
     const t = todoById('t1')!;
