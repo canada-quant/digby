@@ -5,6 +5,14 @@ Semver. **Every change to a template or `values.yaml` must bump `version` in
 pins this: the top entry must name the version in `Chart.yaml`, so a template
 edit that forgets the bump fails the suite rather than shipping silently.
 
+## v1.5.2
+
+- Fixed: MCP connector pods now carry `NODE_ENV=production` and
+  `DIGBY_INSTANCE=selfhost` (the `digby.appEnv` helper the app pods already
+  use). Without them the X connector treated the pod as the hosted production
+  instance and, with no `BRIGHTDATA_MCP_URL` set, defaulted to Digby's hosted
+  gateway. It now fails fast with setup guidance instead.
+
 ## v1.5.1
 
 - Changed: `appVersion` → `1.1.0`, the Digby self-host release this chart is
