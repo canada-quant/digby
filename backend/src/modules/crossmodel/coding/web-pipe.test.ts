@@ -33,7 +33,7 @@ jest.mock('node:dns', () => ({
 jest.mock('../../../utils/logger', () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn() }));
 
 import { resolveRoleModel } from '../model-endpoints/model-roles.service';
-import { __resetThinkingOffLatchForTests } from './helper-completion';
+import { __resetThinkingOffLatchForTests, __resetEffortCapLatchesForTests } from './helper-completion';
 const mockResolveRoleModel = resolveRoleModel as jest.Mock;
 
 const mockMcp = callMcpTool as jest.Mock;
@@ -55,6 +55,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   clearSerpRedirectCache();
   __resetThinkingOffLatchForTests();
+  __resetEffortCapLatchesForTests();
   delete process.env.HELPER_SEAT_FALLBACK_DISABLED;
   mockResolveRoleModel.mockResolvedValue(''); // built-in seat unless a test overrides it
   process.env.DASHSCOPE_API_KEY = 'test-key';

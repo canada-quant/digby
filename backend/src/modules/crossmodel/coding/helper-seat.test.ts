@@ -45,7 +45,7 @@ import { leadSeatConnectionFailure, leadSeatHttpFailure, LEAD_BUILTIN_FALLBACK_O
   classifyHelperSeatFailure, runHelperSeatCompletion, workerSeatFailureReason,
   helperSeatAttributionLine, helperSeatFallbackDisabled,
 } from './helper-seat';
-import { HelperEmptyAnswerError, __resetThinkingOffLatchForTests } from './helper-completion';
+import { HelperEmptyAnswerError, __resetThinkingOffLatchForTests, __resetEffortCapLatchesForTests } from './helper-completion';
 import type { ProviderConfig } from './coding-model';
 
 const mockPost = (axios as any).post as jest.Mock;
@@ -67,6 +67,7 @@ const postedModels = () => mockPost.mock.calls.map((c) => c[1]?.model);
 beforeEach(() => {
   jest.clearAllMocks();
   __resetThinkingOffLatchForTests();
+  __resetEffortCapLatchesForTests();
   delete process.env.HELPER_SEAT_FALLBACK_DISABLED;
   process.env.DASHSCOPE_API_KEY = 'sk-dashscope';
   mockResolveRoleModel.mockResolvedValue('exampleorg:qwen3-4b'); // the owner's override
@@ -158,13 +159,28 @@ describe('runHelperSeatCompletion — the digest path', () => {
     expect(r.fallback).toMatchObject({ status: 'recovered', reason: code });
   });
 
-  it('an EMPTY answer from the custom seat (default-thinking model burned the budget) falls back — the digest is never blank', async () => {
+  it('an EMPTY answer from the custom seat (default-thinking model burned the budget) — the seat first retries ONCE at reasoning_effort "low" and recovers there when it can', async () => {
     mockPost
       .mockResolvedValueOnce({ data: { choices: [{ message: { content: '', reasoning_content: 'thinking…' }, finish_reason: 'length' }] } })
       .mockResolvedValueOnce(reply('real digest'));
     const r = await runHelperSeatCompletion(CALL);
     expect(r.text).toBe('real digest');
+    // The seat answered on its capped retry, so there is no built-in hop to attribute.
+    expect(r.fallback).toBeUndefined();
+    expect(postedModels()).toEqual(['qwen3-4b', 'qwen3-4b']);
+    expect(mockPost.mock.calls[1][1].reasoning_effort).toBe('low');
+  });
+
+  it('an empty answer whose LOW-EFFORT RETRY ALSO burns → the built-in fallback still fires — the digest is never blank', async () => {
+    const burned = { data: { choices: [{ message: { content: '', reasoning_content: 'thinking…' }, finish_reason: 'length' }] } };
+    mockPost
+      .mockResolvedValueOnce(burned)
+      .mockResolvedValueOnce(burned)
+      .mockResolvedValueOnce(reply('built-in digest'));
+    const r = await runHelperSeatCompletion(CALL);
+    expect(r.text).toBe('built-in digest');
     expect(r.fallback).toMatchObject({ status: 'recovered', reason: 'empty answer' });
+    expect(postedModels()).toEqual(['qwen3-4b', 'qwen3-4b', 'qwen3.6-27b']);
   });
 
   it.each([401, 403])('HTTP %i is a CONFIG error — thrown as-is, no built-in retry, no metric', async (status) => {

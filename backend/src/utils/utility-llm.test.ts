@@ -40,7 +40,7 @@ import {
 import { fileFeedbackTicket } from '../modules/crossmodel/feedback/feedback.service';
 // REAL helper-completion (only coding-model's resolveProviderForRun is stubbed
 // above): the reset hook clears its per-model thinking-off latch between tests.
-import { __resetThinkingOffLatchForTests, postNonStreamingCompletion } from '../modules/crossmodel/coding/helper-completion';
+import { __resetThinkingOffLatchForTests, __resetEffortCapLatchesForTests, postNonStreamingCompletion } from '../modules/crossmodel/coding/helper-completion';
 
 jest.mock('axios');
 // model-roles seam (utilityChat tries the 'utility' role override first, then
@@ -773,6 +773,7 @@ describe("utilityChat 'utility_fallback' leg (Nebius-B300 fallback, 2026-09-15)"
     __resetUtilityOutageCounterForTests();
     __resetDeepseekBillingLatchForTests();
     __resetThinkingOffLatchForTests();
+    __resetEffortCapLatchesForTests();
     __resetDeadFallbackWarnForTests();
     // No seats configured unless a test says so; the fallback spec resolves to
     // the Nebius B300 provider (leg-3 shape).
