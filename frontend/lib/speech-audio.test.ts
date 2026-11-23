@@ -13,6 +13,7 @@ import {
   createAudioClip,
   playbackFailureKey,
   ttsStreamErrorKey,
+  withoutDeviceVoiceOffer,
   speechInputErrorKey,
   speechInputAvailable,
   browserTtsAvailable,
@@ -125,6 +126,22 @@ describe('ttsStreamErrorKey — a signed-out refusal is a sign-in fact, not "try
   it('status codes match as whole tokens — a byte count "4021" is NOT a 402', () => {
     expect(ttsStreamErrorKey('streamed 4021 bytes for chunk 2 of 5')).toBe('ttsFailed');
     expect(ttsStreamErrorKey('request 14012 rejected by vendor')).toBe('ttsFailed');
+  });
+});
+
+describe('withoutDeviceVoiceOffer — no "use your device voice" offer when none will read', () => {
+  it('sign-in and outage causes drop the device-voice offer in BOTH locales; the generic stays', () => {
+    expect(withoutDeviceVoiceOffer(ttsStreamErrorKey('No token provided'))).toBe('ttsSignInNoDeviceVoice');
+    expect(withoutDeviceVoiceOffer(ttsStreamErrorKey('quota'))).toBe('ttsServiceUnavailableNoDeviceVoice');
+    expect(withoutDeviceVoiceOffer(ttsStreamErrorKey('x'))).toBe('ttsFailed');
+    for (const key of ['ttsSignInNoDeviceVoice', 'ttsServiceUnavailableNoDeviceVoice'] as const) {
+      expect(enCA.chat[key]).toBeTruthy();
+      expect(frCA.chat[key]).toBeTruthy();
+      expect(frCA.chat[key]).not.toBe(enCA.chat[key]);
+      expect(enCA.chat[key].toLowerCase()).not.toContain('built-in voice');
+      expect(frCA.chat[key].toLowerCase()).not.toContain('voix intégrée');
+    }
+    expect(tChat('ttsSignInNoDeviceVoice').toLowerCase()).toContain('sign in');
   });
 });
 
@@ -406,21 +423,35 @@ describe('chunkForDeviceVoice — mobile Safari truncates one long utterance', (
   });
 });
 
-describe('pickDeviceVoice — the device voice follows the UI language', () => {
-  const voices = [{ lang: 'en-US', name: 'A' }, { lang: 'fr-FR', name: 'B' }, { lang: 'fr-CA', name: 'C' }];
-  it('no language: the first English voice (the previous behaviour)', () => {
+describe('pickDeviceVoice — an ON-DEVICE voice in the UI language, or none', () => {
+  const voices = [
+    { lang: 'en-US', name: 'A', localService: true },
+    { lang: 'fr-FR', name: 'B', localService: true },
+    { lang: 'fr-CA', name: 'C', localService: true },
+  ];
+  it('no language: the first local English voice', () => {
     expect(pickDeviceVoice(voices)?.name).toBe('A');
   });
-  it('an exact tag wins, then the same language', () => {
+  it('an exact tag wins, then the same language family', () => {
     expect(pickDeviceVoice(voices, 'fr-CA')?.name).toBe('C');
     expect(pickDeviceVoice([voices[0], voices[1]], 'fr-CA')?.name).toBe('B');
   });
-  it('no voice in the language falls back to English; none at all is undefined', () => {
-    expect(pickDeviceVoice([voices[0]], 'fr-CA')?.name).toBe('A');
+  it('no local voice in the language is undefined — never a voice in another language; none at all is undefined', () => {
+    expect(pickDeviceVoice([voices[0]], 'fr-CA')).toBeUndefined();
     expect(pickDeviceVoice([], 'fr-CA')).toBeUndefined();
   });
   it('underscore tags from some engines still match', () => {
-    expect(pickDeviceVoice([{ lang: 'fr_CA', name: 'D' }], 'fr-CA')?.name).toBe('D');
+    expect(pickDeviceVoice([{ lang: 'fr_CA', name: 'D', localService: true }], 'fr-CA')?.name).toBe('D');
+  });
+  it('PRIVACY: a network voice (localService false or unknown) is never picked, even as the only match', () => {
+    const cloud = [
+      { lang: 'fr-CA', name: 'Cloud FR', localService: false },
+      { lang: 'en-US', name: 'Cloud EN' }, // localService unknown — not provably on-device
+    ];
+    expect(pickDeviceVoice(cloud, 'fr-CA')).toBeUndefined();
+    expect(pickDeviceVoice(cloud)).toBeUndefined();
+    // A local voice beats an earlier exact-tag network voice.
+    expect(pickDeviceVoice([cloud[0], { lang: 'fr-FR', name: 'Local FR', localService: true }], 'fr-CA')?.name).toBe('Local FR');
   });
 });
 
@@ -428,7 +459,7 @@ describe('speakWithBrowserTts — chained chunks + the cancellation fence', () =
   type FakeUtteranceT = { text: string; lang?: string; voice?: unknown; onend: (() => void) | null; onerror: (() => void) | null };
 
   /** Minimal engine: records utterances, never auto-ends — tests fire onend. */
-  function installFakeSynth(voices: { lang: string }[] = []) {
+  function installFakeSynth(voices: { lang: string; localService?: boolean }[] = [{ lang: 'en-US', localService: true }]) {
     const spoken: FakeUtteranceT[] = [];
     class FakeUtterance {
       text: string;
@@ -483,18 +514,26 @@ describe('speakWithBrowserTts — chained chunks + the cancellation fence', () =
     expect(fx.spoken.length).toBe(1);
   });
 
-  it('a French UI reads with a French device voice when there is one', () => {
-    const fx = installFakeSynth([{ lang: 'en-US' }, { lang: 'fr-CA' }]);
+  it('a French UI reads with a local French device voice when there is one', () => {
+    const fx = installFakeSynth([{ lang: 'en-US', localService: true }, { lang: 'fr-CA', localService: true }]);
     expect(speakWithBrowserTts('Bonjour tout le monde', vi.fn(), 'fr-CA')).toBe(true);
-    expect(fx.spoken[0].voice).toEqual({ lang: 'fr-CA' });
+    expect(fx.spoken[0].voice).toEqual({ lang: 'fr-CA', localService: true });
     expect(fx.spoken[0].lang).toBe('fr-CA');
   });
 
-  it('no matching voice still tags the utterance with the language (the engine picks)', () => {
+  it('PRIVACY: only network voices ⇒ nothing is spoken and it reports false (the caller toasts the failure)', () => {
+    const fx = installFakeSynth([{ lang: 'fr-CA', localService: false }, { lang: 'en-US', localService: false }]);
+    const onDone = vi.fn();
+    expect(speakWithBrowserTts('Bonjour', onDone, 'fr-CA')).toBe(false);
+    expect(speakWithBrowserTts('Hello', onDone)).toBe(false);
+    expect(fx.spoken).toHaveLength(0);
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it('no voice at all ⇒ nothing is spoken (never the engine default, which may be a network voice)', () => {
     const fx = installFakeSynth([]);
-    expect(speakWithBrowserTts('Bonjour', vi.fn(), 'fr-CA')).toBe(true);
-    expect(fx.spoken[0].voice).toBeUndefined();
-    expect(fx.spoken[0].lang).toBe('fr-CA');
+    expect(speakWithBrowserTts('Bonjour', vi.fn(), 'fr-CA')).toBe(false);
+    expect(fx.spoken).toHaveLength(0);
   });
 
   it('empty text reports done at once', () => {

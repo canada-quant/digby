@@ -59,7 +59,8 @@ describe('Read aloud plays inside the iOS gesture model', () => {
   it('a stream failure names its cause through the chat catalog, then offers the device voice', () => {
     expect(TRANSCRIPT_SRC).toContain('const specific = t(ttsStreamErrorKey(outcome.error));');
     expect(TRANSCRIPT_SRC).toContain("t('ttsUsingDeviceVoice', { reason: specific })");
-    expect(TRANSCRIPT_SRC).toContain('toast.error(specific, { action: retryReadAloudAction() });');
+    // With no device voice reading, the cause drops the device-voice offer.
+    expect(TRANSCRIPT_SRC).toContain('toast.error(t(withoutDeviceVoiceOffer(ttsStreamErrorKey(outcome.error))), { action: retryReadAloudAction() });');
     expect(withCatalogCopy(TRANSCRIPT_SRC, 'chat')).toContain('Using your device’s built-in voice instead.');
   });
 
@@ -128,6 +129,12 @@ describe('the speech layer itself carries no user-visible English', () => {
   it('the <audio> fallback assigns handlers plainly (a this-typed cast breaks the typecheck)', () => {
     expect(SPEECH_LAYER_SRC).toMatch(/set onended\(fn: \(\(\) => void\) \| null\) \{ el\.onended = fn; \}/);
     expect(SPEECH_LAYER_SRC).toMatch(/set onerror\(fn: \(\(\) => void\) \| null\) \{ el\.onerror = fn; \}/);
+  });
+
+  it('PRIVACY: the automatic device voice is on-device only — no engine-default utterance', () => {
+    expect(SPEECH_LAYER_SRC).toContain('const local = voices.filter((v) => v.localService === true);');
+    expect(SPEECH_LAYER_SRC).toMatch(/const voice = pickDeviceVoice\(synth\.getVoices\(\), lang\);[\s\S]{0,200}?if \(!voice\) return false;/);
+    expect(SPEECH_LAYER_SRC).not.toMatch(/\} else if \(lang\) \{\s*\n\s*utterance\.lang = lang;/);
   });
 
   it('a cancelled device-voice chain is fenced before the engine is cancelled', () => {

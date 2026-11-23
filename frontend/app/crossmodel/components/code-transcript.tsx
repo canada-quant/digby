@@ -31,7 +31,7 @@ import { formatMessageTime } from '@/lib/format-message-time';
 import { GHOST_READ_ALOUD_TOOLTIP } from '@/lib/ghost-mode';
 import { googleApi, voiceApi, feedbackApi, filesApi, type GoogleAccount, type FeedbackReason } from '@/lib/api/crossmodel';
 import {
-  unlockSpeechAudio, createAudioClip, playbackFailureKey, ttsStreamErrorKey,
+  unlockSpeechAudio, createAudioClip, playbackFailureKey, ttsStreamErrorKey, withoutDeviceVoiceOffer,
   speakWithBrowserTts, cancelBrowserTts, browserTtsAvailable, type SpeechClipHandle,
 } from '@/lib/speech-audio';
 import type { TextSizeClasses } from '@/lib/preferences';
@@ -2569,7 +2569,9 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
           toast.info(t('ttsUsingDeviceVoice', { reason: specific }), { action: retryReadAloudAction() });
         } else {
           if (degrade) readAloudEnded(deviceVoiceToken); // the device voice could not start — no audio at all
-          toast.error(specific, { action: retryReadAloudAction() });
+          // No device voice reads this (no on-device voice, a ghost read): name
+          // the cause WITHOUT offering the device voice a second tap won't get.
+          toast.error(t(withoutDeviceVoiceOffer(ttsStreamErrorKey(outcome.error))), { action: retryReadAloudAction() });
         }
         return;
       }

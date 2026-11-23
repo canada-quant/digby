@@ -55,6 +55,8 @@ const chat: NamespaceTranslation<typeof en> = {
   ttsSignInForVoices: 'Connectez-vous pour utiliser les voix de Digby avec la lecture à voix haute — ou touchez de nouveau Lire à voix haute pour utiliser la voix intégrée de votre appareil.',
   ttsServiceUnavailable: 'Le service vocal est indisponible pour le moment — touchez de nouveau Lire à voix haute pour utiliser la voix intégrée de votre appareil.',
   ttsUsingDeviceVoice: '{reason} Utilisation de la voix intégrée de votre appareil à la place.',
+  ttsSignInNoDeviceVoice: 'Connectez-vous pour utiliser les voix de Digby avec la lecture à voix haute.',
+  ttsServiceUnavailableNoDeviceVoice: 'Le service vocal est indisponible pour le moment — réessayez plus tard.',
   audioUnsupported: 'La lecture audio n’est pas prise en charge par ce navigateur.',
 };
 

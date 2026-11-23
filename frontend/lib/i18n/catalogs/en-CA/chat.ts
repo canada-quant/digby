@@ -54,6 +54,8 @@ const chat = {
   ttsSignInForVoices: 'Sign in to use Digby voices for read aloud — or tap Read aloud again to use your device’s built-in voice.',
   ttsServiceUnavailable: 'The speech service is unavailable right now — tap Read aloud again to use your device’s built-in voice.',
   ttsUsingDeviceVoice: '{reason} Using your device’s built-in voice instead.',
+  ttsSignInNoDeviceVoice: 'Sign in to use Digby voices for read aloud.',
+  ttsServiceUnavailableNoDeviceVoice: 'The speech service is unavailable right now — try again later.',
   audioUnsupported: 'Audio playback is not supported in this browser.',
 } as const;
 

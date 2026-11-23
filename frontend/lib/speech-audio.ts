@@ -35,7 +35,8 @@
  *  4. A device-voice fallback (speechSynthesis) for Read aloud when the
  *     server speech path failed before any audio played — it also covers a
  *     signed-out visitor, whose /tts/stream request is refused by the auth
- *     guard.
+ *     guard. It speaks ONLY with an on-device voice (localService): a
+ *     network voice would send the answer text to the browser vendor.
  */
 import type { MessageKey } from '@/lib/i18n/translate';
 
@@ -223,6 +224,8 @@ export function createAudioClip(mimeType: string, base64Audio: string): SpeechCl
 /** Read aloud messages (the `chat` catalog). */
 export type PlaybackFailureKey = Extract<MessageKey<'chat'>, 'ttsPlaybackBlocked' | 'ttsPlaybackFailed' | 'ttsPlaybackUndecodable'>;
 export type TtsStreamErrorKey = Extract<MessageKey<'chat'>, 'ttsSignInForVoices' | 'ttsServiceUnavailable' | 'ttsFailed'>;
+/** The same causes WITHOUT the device-voice offer (see withoutDeviceVoiceOffer). */
+export type TtsStreamNoDeviceVoiceKey = Extract<MessageKey<'chat'>, 'ttsSignInNoDeviceVoice' | 'ttsServiceUnavailableNoDeviceVoice' | 'ttsFailed'>;
 /** Dictation messages (the `composer` catalog). */
 export type SpeechInputErrorKey = Extract<MessageKey<'composer'>, 'voiceServiceNotAllowed' | 'voiceNoMicrophone' | 'voiceConnectionLost' | 'voiceRecognitionError'>;
 
@@ -246,6 +249,21 @@ export function ttsStreamErrorKey(message: string | undefined): TtsStreamErrorKe
   if (m.includes('no token') || m.includes('unauthorized') || /\b401\b/.test(m)) return 'ttsSignInForVoices';
   if (/\b402\b/.test(m) || m.includes('quota') || m.includes('rate limit') || m.includes('limit exceeded')) return 'ttsServiceUnavailable';
   return 'ttsFailed';
+}
+
+/** The stream-error message for when the device voice will NOT read the
+ *  answer (no on-device voice, a ghost read, synthesis refused to start):
+ *  the same cause, minus the "tap again to use your device's built-in voice"
+ *  offer — tapping again would fail the same way. */
+export function withoutDeviceVoiceOffer(key: TtsStreamErrorKey): TtsStreamNoDeviceVoiceKey {
+  switch (key) {
+    case 'ttsSignInForVoices':
+      return 'ttsSignInNoDeviceVoice';
+    case 'ttsServiceUnavailable':
+      return 'ttsServiceUnavailableNoDeviceVoice';
+    default:
+      return key;
+  }
 }
 
 /** Map a SpeechRecognition engine error code to a `composer` catalog key.
@@ -314,11 +332,17 @@ export function chunkForDeviceVoice(text: string, maxLen = 220): string[] {
 /**
  * Speak with the browser's built-in voice when the server speech path failed
  * BEFORE any audio played (auth, quota, an outage — and the signed-out case).
- * Free, client-side, works offline. Speaks in ≤220-character chunks chained
- * on utterance end; onDone fires once, when the LAST chunk ends. `lang` (a
- * BCP 47 tag such as 'fr-CA') picks a matching voice when the device has one
- * — English otherwise. Returns false when synthesis could not start, so the
- * caller keeps its error toast instead of going silent.
+ * Speaks in ≤220-character chunks chained on utterance end; onDone fires
+ * once, when the LAST chunk ends. `lang` (a BCP 47 tag such as 'fr-CA') picks
+ * the voice language — English when absent.
+ *
+ * PRIVACY: this fallback is automatic (nobody chose it), so it only speaks
+ * with an ON-DEVICE voice (`SpeechSynthesisVoice.localService === true`, see
+ * pickDeviceVoice). A browser's network voices synthesize on the vendor's
+ * servers — the answer text would leave the device. With no local voice in
+ * the language it does not speak at all (never the engine's default voice,
+ * which may itself be a network voice). Returns false when synthesis did not
+ * start, so the caller keeps its error toast instead of going silent.
  */
 export function speakWithBrowserTts(text: string, onDone: () => void, lang?: string): boolean {
   if (!browserTtsAvailable()) return false;
@@ -330,6 +354,9 @@ export function speakWithBrowserTts(text: string, onDone: () => void, lang?: str
     const chunks = chunkForDeviceVoice(text.slice(0, 4000));
     if (chunks.length === 0) { onDone(); return true; }
     const voice = pickDeviceVoice(synth.getVoices(), lang);
+    // No on-device voice: do not speak (the caller surfaces its failure
+    // toast) — the engine's default could send the text off the device.
+    if (!voice) return false;
     const alive = () => generation === deviceVoiceGeneration;
     let done = false;
     const finish = () => {
@@ -342,12 +369,8 @@ export function speakWithBrowserTts(text: string, onDone: () => void, lang?: str
       if (i >= chunks.length) { finish(); return; }
       const utterance = new SpeechSynthesisUtterance(chunks[i]);
       utterance.rate = 1;
-      if (voice) {
-        utterance.voice = voice;
-        if (voice.lang) utterance.lang = voice.lang;
-      } else if (lang) {
-        utterance.lang = lang;
-      }
+      utterance.voice = voice;
+      if (voice.lang) utterance.lang = voice.lang;
       utterance.onend = () => speakChunk(i + 1);
       utterance.onerror = () => finish();
       synth.speak(utterance);
@@ -359,19 +382,19 @@ export function speakWithBrowserTts(text: string, onDone: () => void, lang?: str
   }
 }
 
-/** The device voice for a locale: an exact tag match, then the same language,
- *  then English (the old behaviour), else none (the engine's default). */
-export function pickDeviceVoice<V extends { lang?: string }>(voices: readonly V[], lang?: string): V | undefined {
+/** The ON-DEVICE voice for a locale (English when `lang` is absent): an exact
+ *  tag match, then any voice in the same language family — ONLY among voices
+ *  with `localService === true`. A network voice (localService false or
+ *  unknown) is never picked, and neither is a local voice in another
+ *  language; none ⇒ undefined, and the automatic fallback does not speak. */
+export function pickDeviceVoice<V extends { lang?: string; localService?: boolean }>(voices: readonly V[], lang?: string): V | undefined {
   const norm = (s: string | undefined) => (s ?? '').toLowerCase().replace('_', '-');
-  const want = norm(lang);
-  if (want) {
-    const exact = voices.find((v) => norm(v.lang) === want);
-    if (exact) return exact;
-    const base = want.split('-')[0];
-    const sameLanguage = voices.find((v) => norm(v.lang).split('-')[0] === base);
-    if (sameLanguage) return sameLanguage;
-  }
-  return voices.find((v) => norm(v.lang).startsWith('en'));
+  const local = voices.filter((v) => v.localService === true);
+  const want = norm(lang) || 'en';
+  const exact = local.find((v) => norm(v.lang) === want);
+  if (exact) return exact;
+  const base = want.split('-')[0];
+  return local.find((v) => norm(v.lang).split('-')[0] === base);
 }
 
 export function cancelBrowserTts(): void {

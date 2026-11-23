@@ -223,7 +223,9 @@ describe('Read aloud in a ghost chat', () => {
     let speak: ReturnType<typeof vi.fn>;
     beforeEach(() => {
       speak = vi.fn();
-      (window as any).speechSynthesis = { speak, cancel: vi.fn(), getVoices: () => [] };
+      // An ON-DEVICE voice exists: the ghost refusals below hold even when
+      // the fallback could speak privately.
+      (window as any).speechSynthesis = { speak, cancel: vi.fn(), getVoices: () => [{ lang: 'en-US', localService: true }] };
       (globalThis as any).SpeechSynthesisUtterance = class { constructor(public text: string) {} };
     });
     afterEach(() => {
@@ -257,6 +259,21 @@ describe('Read aloud in a ghost chat', () => {
       expect(speak.mock.calls.filter(([u]) => String(u?.text ?? '').trim() !== '').length).toBeGreaterThan(0);
       expect(toasts.info).toHaveBeenCalledWith(
         'Text-to-speech failed. Please try again. Using your device’s built-in voice instead.',
+        expect.objectContaining({ action: expect.objectContaining({ label: 'Retry' }) }),
+      );
+    });
+
+    it('PRIVACY: with only network voices, a signed-out read never hands the answer to the speech engine — it says why', async () => {
+      // Cloud voices (localService false) synthesize on the browser vendor's servers.
+      (window as any).speechSynthesis.getVoices = () => [{ lang: 'en-US', localService: false }];
+      api.ttsStream.mockResolvedValue({ error: 'No token provided' });
+      await mount(row());
+      await click(readAloudBtn());
+      expect(speak.mock.calls.filter(([u]) => String(u?.text ?? '').trim() !== '')).toHaveLength(0);
+      expect(toasts.info).not.toHaveBeenCalledWith(expect.stringMatching(/built-in voice/), expect.anything());
+      // The cause, without the device-voice offer a second tap could not honour.
+      expect(toasts.error).toHaveBeenCalledWith(
+        'Sign in to use Digby voices for read aloud.',
         expect.objectContaining({ action: expect.objectContaining({ label: 'Retry' }) }),
       );
     });
