@@ -3304,7 +3304,16 @@ async function gateConsequentialPlatformTool(
         // it carries the same lane-scope bound. Owner-curated MANUAL grants
         // (the fleet supervisor's cross-chat steering) are untouched.
         const modeMaterialized = autonomy.source === (autonomyMod.AUTONOMY_SOURCE_AGENT_MODE ?? 'agent_mode_auto');
-        if (!modeMaterialized || await targetInLaneScope()) {
+        // The mode row is the MODE's authority, so on a coding run it binds only
+        // while this run's EFFECTIVE mode is 'auto'. Setting a session to auto
+        // writes the row at once; without this check a run that started in
+        // plan/ask (whose ctx.permissionMode stays narrow — live mode changes
+        // only narrow a running run) would execute consequential tools with no
+        // card as soon as anything flipped the session to auto mid-run. Workers
+        // carry the run-start mode, so an auto run's workers keep the row.
+        // Manual grants and non-coding surfaces are unchanged.
+        const modeRowInert = modeMaterialized && ctx.agentSurface === 'coding' && ctx.permissionMode !== 'auto';
+        if (!modeRowInert && (!modeMaterialized || await targetInLaneScope())) {
           await auditAutonomousExecution({ chatId: ctx.sessionId, tool: name, userId: ctx.userId });
           return { denied: null, execArgs: args }; // owner-granted autonomy for this tool — execute
         }

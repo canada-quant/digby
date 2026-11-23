@@ -1172,6 +1172,9 @@ async function discardBody(res: Awaited<ReturnType<PremiseFetchImpl>>): Promise<
  *  guarded fetch. `fetchImpl` is the test seam (an injected fake). */
 export async function fetchPremiseSource(source: string, fetchImpl: PremiseFetchImpl = guardedFetch, extraHeaders?: Record<string, string>): Promise<FetchedBody> {
   let url = new URL(source);
+  // Probe credentials belong to the origin they were configured for: a
+  // redirect to another origin gets the default headers only.
+  const credentialOrigin = url.origin;
   for (let hop = 0; hop <= PREMISE_FETCH_MAX_REDIRECTS; hop++) {
     await assertPublicHost(url);
     const ctl = new AbortController();
@@ -1183,7 +1186,7 @@ export async function fetchPremiseSource(source: string, fetchImpl: PremiseFetch
         headers: {
           'user-agent': 'digby-premise-check/1 (+https://digby.ai)',
           accept: 'application/json, text/plain, text/*;q=0.8, */*;q=0.5',
-          ...(extraHeaders ?? {}),
+          ...(extraHeaders && url.origin === credentialOrigin ? extraHeaders : {}),
         },
       });
       if (res.status >= 300 && res.status < 400) {

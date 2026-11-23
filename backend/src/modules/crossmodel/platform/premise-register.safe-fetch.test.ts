@@ -91,7 +91,7 @@ describe('fetchPremiseSource — the DNS-rebind window is closed (real transport
 });
 
 describe('fetchPremiseSource — the default transport is the guarded one', () => {
-  it('rides the guarded agents, never auto-follows, re-checks every hop and keeps the probe headers', async () => {
+  it('rides the guarded agents, never auto-follows, re-checks every hop, and drops the probe headers on a cross-host hop', async () => {
     mockAxiosGet
       .mockResolvedValueOnce(streamed(302, { location: 'https://second.example/b.json' }))
       .mockResolvedValueOnce(streamed(200, { 'content-type': 'application/json' }, [Buffer.from('{"v":'), Buffer.from('1}')]));
@@ -102,9 +102,21 @@ describe('fetchPremiseSource — the default transport is the guarded one', () =
     for (const [, opts] of mockAxiosGet.mock.calls) {
       expect(opts.httpsAgent).toBe(guardedHttpsAgent);
       expect(opts.maxRedirects).toBe(0);
-      expect(opts.headers).toMatchObject({ authorization: 'Bearer probe', 'user-agent': expect.stringContaining('digby-premise-check') });
+      expect(opts.headers).toMatchObject({ 'user-agent': expect.stringContaining('digby-premise-check') });
     }
+    // The probe credential goes to the origin it was configured for, never to
+    // the host a redirect names (the same rule browsers and curl apply).
+    expect(mockAxiosGet.mock.calls[0][1].headers.authorization).toBe('Bearer probe');
+    expect(mockAxiosGet.mock.calls[1][1].headers).not.toHaveProperty('authorization');
     expect(mockPreflightLookup.mock.calls.map((c) => c[0])).toEqual(['first.example', 'second.example']);
+  });
+
+  it('keeps the probe headers on a same-origin redirect', async () => {
+    mockAxiosGet
+      .mockResolvedValueOnce(streamed(302, { location: '/v2/a.json' }))
+      .mockResolvedValueOnce(streamed(200, { 'content-type': 'application/json' }, [Buffer.from('{"v":2}')]));
+    await fetchPremiseSource('https://first.example/a.json', undefined, { authorization: 'Bearer probe' });
+    expect(mockAxiosGet.mock.calls.map((c) => c[1].headers.authorization)).toEqual(['Bearer probe', 'Bearer probe']);
   });
 
   it('a redirect to a private target is refused before any request to it', async () => {
