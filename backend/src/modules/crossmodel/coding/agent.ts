@@ -49,9 +49,12 @@ import {
   registryContextFamilyDisabled,
   learnedContextCharCeiling,
   learnContextCharCeiling,
+  learnedContextWindow,
   isInferredContextSource,
   reasoningEffortLatch,
 } from './coding-model';
+import { enforceInputBudget, resolveInputBudget, seatInputWindow, messagesTokens, toolsTokens, INPUT_PREFLIGHT_TOOL_GROUPS_RATIO } from './input-budget';
+import { logHandled } from '../../../utils/log-level';
 import { mergeSupervisorMaxEffort } from './supervisor-max-effort';
 import { spendModelKey, replaysReasoning, type ProviderConfig } from './coding-model';
 import type { MachineFiringEffort } from './machine-firing-effort';
@@ -4125,6 +4128,15 @@ async function agentLoopBody(
   //    TOOL_GROUPS_ALWAYS=1); loaded-group state persists across steps; the
   //    live-run status line repeats only when the loaded set changes. ──
   let toolGroups: ToolGroupSession | null = null;
+  // The tool SCHEMAS are the largest part of a request that compaction never
+  // measures (~200 on a chat turn, ~200k chars). Latched for the rest of the
+  // run when a seat whose window is KNOWN would be filled past
+  // INPUT_PREFLIGHT_TOOL_GROUPS_RATIO by the whole request: progressive
+  // disclosure (core + on-demand groups — the same mechanism a provider tool
+  // cap drives) replaces the full list. No tool is lost: a by-name call still
+  // auto-loads its group. TOOL_GROUPS_DISABLED=1 turns it off with the rest.
+  let toolGroupsForcedBySize: 'preflight' | null = null;
+  const toolSchemaTokens = new WeakMap<object, number>();
   let toolGroupsStatusLast = '';
   const toolGroupsStatus = () => {
     if (!toolGroups) return;
@@ -4887,8 +4899,30 @@ async function agentLoopBody(
       //    not in view auto-loads it (never an unknown-tool refusal). With no
       //    cap and the switch off, or under TOOL_GROUPS_DISABLED=1, the legacy
       //    path below runs byte-for-byte. ──
+      // Pre-send measurement (input-budget.ts) on a seat whose window is KNOWN —
+      // stated (probed / declared / the endpoint's own listing / the vendor's
+      // docs) or named by the provider in an earlier rejection. A guessed
+      // sizing (built-in budget, family, the 160k default) is not a window and
+      // infers nothing.
+      if (!lastStep && !toolGroupsForcedBySize && !toolGroupsDisabled()) {
+        const preWindow = seatInputWindow(provider, learnedContextWindow(provider));
+        if (preWindow) {
+          let schemaTokens = toolSchemaTokens.get(toolsAvail);
+          if (schemaTokens === undefined) { schemaTokens = toolsTokens(toolsAvail); toolSchemaTokens.set(toolsAvail, schemaTokens); }
+          const estTokens = messagesTokens(messages) + schemaTokens;
+          if (estTokens > preWindow.tokens * INPUT_PREFLIGHT_TOOL_GROUPS_RATIO) {
+            toolGroupsForcedBySize = 'preflight';
+            recordLoopMetric({
+              kind: LOOP_METRIC_KINDS.CONTEXT_BUDGET,
+              sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+              value: estTokens, unit: 'tokens',
+              meta: { model: provider.model, outcome: 'tool_groups_forced', trigger: 'preflight', windowTokens: preWindow.tokens, windowSource: preWindow.source, estTokens, toolSchemaTokens: schemaTokens, tools: toolsAvail.length, profile: profile.kind },
+            });
+          }
+        }
+      }
       const groupsActive = !lastStep && !toolGroupsDisabled()
-        && (toolGroupsAlways() || !!chatDiet?.acts || (toolLimit !== undefined && toolsAvail.length + TOOL_GROUP_META_TOOLS.length > toolLimit));
+        && (toolGroupsAlways() || !!chatDiet?.acts || !!toolGroupsForcedBySize || (toolLimit !== undefined && toolsAvail.length + TOOL_GROUP_META_TOOLS.length > toolLimit));
       let toolsForTurn: typeof tools;
       let toolsForModel: typeof tools;
       let trimNotePushed = false;
@@ -5028,13 +5062,49 @@ async function agentLoopBody(
         });
         if (notes.length) modelMessages = [...messages, ...notes.map((content) => ({ role: 'system' as const, content }))] as typeof messages;
       }
+      // ── INPUT BUDGET GUARD (input-budget.ts): the FINAL pre-send measurement
+      //    — the payload the wire will carry (every message plus the
+      //    model-facing tool schemas) against the seat's KNOWN window, minus a
+      //    margin and an output reserve. Compaction measures the transcript
+      //    only and never runs on a fresh chat, so it cannot bound this. Under
+      //    the allowance the SAME references go out (byte-identical request,
+      //    prefix caching intact); over it, non-core tool schemas go first,
+      //    then the oldest history (tool pairs whole), then the largest
+      //    messages are clipped — never the current request, never storage.
+      //    An unknown window is left alone (compaction + the size lanes own it).
+      let sendMessages: typeof messages = modelMessages;
+      // Model-facing names (tool-scope.ts): the two cold `update_*` admin tools
+      // are offered under names that share no prefix with hot tools; emitted
+      // names are mapped back to internal names right after the turn.
+      let sendTools = lastStep ? undefined : applyModelToolNames(toolsForModel); // force an answer on the final step
+      const sendWindow = seatInputWindow(provider, learnedContextWindow(provider));
+      if (sendWindow) {
+        const guardBudget = resolveInputBudget(sendWindow);
+        const guarded = enforceInputBudget(sendMessages, sendTools, guardBudget);
+        if (guarded.changed) {
+          sendMessages = guarded.messages as typeof messages;
+          sendTools = guarded.tools;
+          // logHandled, not warn: the guard REPAIRED the request — a designed degradation.
+          logHandled(`input budget guard: ${provider.model} (${provider.label}) request ${guarded.beforeTokens} → ${guarded.afterTokens} tokens (allowance ${guarded.budgetTokens} of a ${guardBudget.windowTokens}-token ${sendWindow.source} window) — shed ${guarded.toolsShed} tool schema(s), dropped ${guarded.droppedMessages} history message(s), clipped ${guarded.clippedMessages}${guarded.overBudget ? ' — STILL OVER: the essentials alone exceed the window' : ''}`, { source: 'coding-agent' });
+          recordLoopMetric({
+            kind: LOOP_METRIC_KINDS.CONTEXT_BUDGET,
+            sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+            value: guarded.beforeTokens, unit: 'tokens',
+            meta: {
+              model: provider.model, profile: profile.kind,
+              outcome: guarded.overBudget ? 'input_budget_over' : 'input_budget_shrunk',
+              beforeTokens: guarded.beforeTokens, afterTokens: guarded.afterTokens, budgetTokens: guarded.budgetTokens,
+              windowTokens: guardBudget.windowTokens, windowSource: sendWindow.source, outputReserveTokens: guardBudget.outputReserveTokens,
+              toolsShed: guarded.toolsShed, droppedMessages: guarded.droppedMessages, clippedMessages: guarded.clippedMessages,
+              shed: guarded.shedReasons,
+            },
+          });
+        }
+      }
       const turn = await runModelTurn(
         provider,
-        modelMessages,
-        // Model-facing names (tool-scope.ts): the two cold `update_*` admin tools
-        // are offered under names that share no prefix with hot tools; emitted
-        // names are mapped back to internal names right after the turn.
-        lastStep ? undefined : applyModelToolNames(toolsForModel), // force an answer on the final step
+        sendMessages,
+        sendTools,
         {
           onReasoning: (d) => emit('reasoning', { delta: d }),
           onContent: (d) => {

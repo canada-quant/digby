@@ -1365,7 +1365,13 @@ export const LOOP_METRIC_KINDS = {
   /** T1-1: a custom-endpoint seat's transcript budget — meta { model, source
    *  ('registry' | 'family' | 'default'), budget, outcome: 'run_start' |
    *  'ceiling_learned' (a family budget rejected by size → ceiling, rejectedChars) }.
-   *  value = chars. Kill switch REGISTRY_CONTEXT_FAMILY_DISABLED=1 (source omitted). */
+   *  value = chars. Kill switch REGISTRY_CONTEXT_FAMILY_DISABLED=1 (source omitted).
+   *  The pre-send input-budget measurement (coding/input-budget.ts) adds, value =
+   *  tokens: 'tool_groups_forced' (trigger 'preflight': a KNOWN window would be
+   *  filled past 85 % — the run switched to progressive tool disclosure;
+   *  windowTokens, windowSource, estTokens) and 'input_budget_shrunk' /
+   *  'input_budget_over' (the guard cut the request — beforeTokens, afterTokens,
+   *  budgetTokens, toolsShed, droppedMessages, clippedMessages, shed). */
   CONTEXT_BUDGET: 'context_budget',
   /** T1-7: a coding lane made ≥ N consecutive tool calls with no mutating tool
    *  while a plan step was in_progress → ONE harness notice — meta { calls,
