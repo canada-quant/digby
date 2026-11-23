@@ -262,8 +262,7 @@ jest.mock('./coding-data.service', () => ({
   getCodingSessionTitle: (...args: any[]) => mockGetCodingSessionTitle(...args),
   getFirstUserCodingMessage: (...args: any[]) => mockGetFirstUserCodingMessage(...args),
   getCodingSessionTitleSource: (...args: any[]) => mockGetCodingSessionTitleSource(...args),
-  // MERGE-1 step 9 (2026-11-04): the `transcriptDualWriteEnabled` mock key was removed
-  // with the seam. run-executor now stamps ANSWER_MSG_ID unconditionally, because a
+  // No `transcriptDualWriteEnabled` mock key: that seam no longer exists. run-executor now stamps ANSWER_MSG_ID unconditionally, because a
   // crossmodel_messages row always exists for a persisted final message.
 }));
 

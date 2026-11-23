@@ -170,7 +170,19 @@ export async function persistProjectRepo(projectId: string, repoUrl: string): Pr
  * SetNull fired on the children, orphaning them with a stale depth≥1 and a
  * path routed through the deleted id.
  */
-export async function deleteCodingProjectData(projectId: string): Promise<void> {
+export async function deleteCodingProjectData(
+  projectId: string,
+  opts: {
+    /**
+     * Sessions whose live runs the CALLER already asked to stop and waited for
+     * (coding.controller deleteProject guards before its container/worktree
+     * teardown). They are not asked — or waited for — a second time; any
+     * other session of the project (one created after the caller's read) still
+     * is. Omitted = guard every session, as for a call on its own.
+     */
+    runsCancelledFor?: readonly string[];
+  } = {},
+): Promise<void> {
   const project = await prisma.crossModelProject.findUnique({
     where: { id: projectId },
     select: { id: true, path: true },
@@ -180,7 +192,9 @@ export async function deleteCodingProjectData(projectId: string): Promise<void> 
   // deleteMany in the transaction below cascades agent_runs away under them
   // while they keep calling tools. Ask them to stop FIRST, before the
   // transaction opens (bounded, best-effort — never blocks the delete).
-  await cancelActiveRunsBeforeChatDelete(states.map((s) => s.id)).catch(() => {});
+  const alreadyGuarded = new Set(opts.runsCancelledFor ?? []);
+  const toGuard = states.map((s) => s.id).filter((id) => !alreadyGuarded.has(id));
+  if (toGuard.length) await cancelActiveRunsBeforeChatDelete(toGuard).catch(() => {});
   await prisma.$transaction(async (tx) => {
     if (project) {
       await relocateFolderChildren(tx, { folder: project, reparent: null });

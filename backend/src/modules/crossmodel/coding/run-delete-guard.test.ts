@@ -590,7 +590,7 @@ describe('4. every delete path calls the guard before its rows go (source pins)'
 
   it('coding.controller deleteProject: guard before the container / worktree cleanup', () => {
     const fnAt = codingControllerSrc.indexOf('async deleteProject(');
-    const guardAt = codingControllerSrc.indexOf('cancelActiveRunsBeforeChatDelete(states.map', fnAt);
+    const guardAt = codingControllerSrc.indexOf('cancelActiveRunsBeforeChatDelete(guardedSessionIds)', fnAt);
     const cleanupAt = codingControllerSrc.indexOf('stopSessionContainer(st.id)', fnAt);
     expect(guardAt).toBeGreaterThan(fnAt);
     expect(cleanupAt).toBeGreaterThan(guardAt);
@@ -599,7 +599,7 @@ describe('4. every delete path calls the guard before its rows go (source pins)'
   it('coding-data.service deleteCodingProjectData: guard after the states read, before the transaction', () => {
     const fnAt = codingDataSrc.indexOf('export async function deleteCodingProjectData(');
     const statesAt = codingDataSrc.indexOf('findMany({ where: { projectId }, select: { id: true } })', fnAt);
-    const guardAt = codingDataSrc.indexOf('cancelActiveRunsBeforeChatDelete(states.map((s) => s.id))', fnAt);
+    const guardAt = codingDataSrc.indexOf('cancelActiveRunsBeforeChatDelete(toGuard)', fnAt);
     const txAt = codingDataSrc.indexOf('await prisma.$transaction(async (tx) => {', fnAt);
     expect(statesAt).toBeGreaterThan(fnAt);
     expect(guardAt).toBeGreaterThan(statesAt);

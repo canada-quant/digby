@@ -432,7 +432,8 @@ interface DirectFetchResult { body: string; status?: number; contentType?: strin
 /** ONE bounded plain-HTTP GET. Public targets only (directFetchBlockedReason,
  *  re-applied to every redirect hop); no auth, no cookies. Returns null on
  *  failure, an HTTP error status, or an empty/PDF body. `diag` (optional
- *  out-param, ticket e72d9def) records the status for per-URL classification.
+ *  out-param, see the same-host politeness note above) records the status for
+ *  per-URL classification.
  *
  *  The guarded agents used below come from the shared `safe-fetch` leaf. Their
  *  lookup runs per SOCKET CONNECTION, including each redirect hop, and hands the

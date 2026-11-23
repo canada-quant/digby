@@ -218,9 +218,12 @@ class CodingController {
     // processes, then remove the worktree. (Retrieval chunks cascade via delete.)
     const states = await prisma.chatCodingState.findMany({ where: { projectId: id }, select: { id: true } });
     // Stop live runs BEFORE their containers and worktrees go, so no tool call
-    // lands in a half-torn-down session (bounded, best-effort; deleteCodingProjectData
-    // asks again before its transaction, which is a no-op once they settled).
-    await cancelActiveRunsBeforeChatDelete(states.map((s) => s.id)).catch(() => {});
+    // lands in a half-torn-down session (bounded, best-effort). The data delete
+    // below is told which sessions were already guarded, so it does not wait a
+    // second time for the same wedged run (it still guards any session created
+    // since this read).
+    const guardedSessionIds = states.map((s) => s.id);
+    await cancelActiveRunsBeforeChatDelete(guardedSessionIds).catch(() => {});
     for (const st of states) {
       await stopSessionContainer(st.id).catch(() => {});
       await removeSandboxHome(st.id).catch(() => {}); // durable HOME (e267b760) too
@@ -232,7 +235,7 @@ class CodingController {
       const { deleteWorktreeSnapshot } = await import('./worktree-snapshot.service');
       await deleteWorktreeSnapshot(st.id).catch(() => {});
     }
-    await deleteCodingProjectData(project.id);
+    await deleteCodingProjectData(project.id, { runsCancelledFor: guardedSessionIds });
     // Attribution (feedback 138b0347): per-chat rows for the cascade + the
     // umbrella project.delete — this REST path bypasses platform.service's
     // deleteProject (which writes its own rows).

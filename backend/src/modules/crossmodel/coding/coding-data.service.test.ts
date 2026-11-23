@@ -445,6 +445,35 @@ describe('deleteCodingProjectData', () => {
     expect(mockPrisma.crossModelProject.delete).toHaveBeenCalledWith({ where: { id: 'p1' } });
   });
 
+  it('sessions the caller already guarded are not asked or waited for again (no double wait on a wedged run)', async () => {
+    const redis = jest.requireMock('../../../config/redis').default;
+    mockPrisma.crossModelProject.findUnique.mockResolvedValue({ id: 'p1', path: '/p1' });
+    mockPrisma.chatCodingState.findMany.mockResolvedValue([{ id: 'c1' }, { id: 'c2' }]);
+    mockPrisma.crossModelProject.findMany.mockResolvedValue([]);
+    // A wedged run: it would stay "running" through any wait.
+    mockPrisma.agentRun.findMany.mockResolvedValue([{ sessionId: 'c2', status: 'running' }]);
+    const t0 = Date.now();
+    await deleteCodingProjectData('p1', { runsCancelledFor: ['c1', 'c2'] });
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(mockPrisma.agentRun.findMany).not.toHaveBeenCalled();
+    expect(redis.set.mock.calls.some((c: any[]) => String(c[0]).startsWith('coding:session:cancel:'))).toBe(false);
+    expect(mockPrisma.crossModelProject.delete).toHaveBeenCalledWith({ where: { id: 'p1' } });
+  });
+
+  it('a session NOT in the caller\'s guarded set (created since its read) is still asked to stop', async () => {
+    const redis = jest.requireMock('../../../config/redis').default;
+    mockPrisma.crossModelProject.findUnique.mockResolvedValue({ id: 'p1', path: '/p1' });
+    mockPrisma.chatCodingState.findMany.mockResolvedValue([{ id: 'c1' }, { id: 'c-new' }]);
+    mockPrisma.crossModelProject.findMany.mockResolvedValue([]);
+    mockPrisma.agentRun.findMany
+      .mockResolvedValueOnce([{ sessionId: 'c-new', status: 'running' }])
+      .mockResolvedValueOnce([]);
+    await deleteCodingProjectData('p1', { runsCancelledFor: ['c1'] });
+    expect(mockPrisma.agentRun.findMany.mock.calls[0][0].where.sessionId).toEqual({ in: ['c-new'] });
+    expect(redis.set.mock.calls.some((c: any[]) => c[0] === 'coding:session:cancel:c-new')).toBe(true);
+    expect(redis.set.mock.calls.some((c: any[]) => c[0] === 'coding:session:cancel:c1')).toBe(false);
+  });
+
   it('a childless project deletes with zero relocation writes', async () => {
     mockPrisma.crossModelProject.findUnique.mockResolvedValue({ id: 'p1', path: '/p1' });
     mockPrisma.chatCodingState.findMany.mockResolvedValue([]);

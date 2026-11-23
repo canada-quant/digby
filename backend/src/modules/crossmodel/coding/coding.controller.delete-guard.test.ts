@@ -2,8 +2,9 @@
  * The legacy /coding project delete (coding.controller deleteProject) asks
  * every live run in the project to stop BEFORE it tears down containers and
  * worktrees, so no tool call lands in a half-removed session; the data delete
- * (deleteCodingProjectData) then asks again before its transaction. A failing
- * guard never blocks the delete.
+ * (deleteCodingProjectData) is told which sessions were already guarded so it
+ * does not wait on the same runs a second time. A failing guard never blocks
+ * the delete.
  *
  * Mock boundary: the colocated mock-everything pattern of
  * coding.controller.updateSession.test.ts — only deleteProject is exercised.
@@ -113,11 +114,19 @@ describe('coding.controller deleteProject — live runs are cancelled first', ()
     expect(res.json).toHaveBeenCalledWith({ success: true });
   });
 
+  it('tells the data delete which sessions it already guarded — no second wait on the same runs', async () => {
+    const { req, res } = makeReqRes();
+    await codingController.deleteProject(req, res);
+    expect(mockCancelActiveRunsBeforeChatDelete).toHaveBeenCalledTimes(1);
+    expect(mockDeleteCodingProjectData).toHaveBeenCalledWith('p1', { runsCancelledFor: ['s1', 's2'] });
+    expect(res.json).toHaveBeenCalledWith({ success: true });
+  });
+
   it('a failing guard never blocks the delete', async () => {
     mockCancelActiveRunsBeforeChatDelete.mockRejectedValueOnce(new Error('guard exploded'));
     const { req, res } = makeReqRes();
     await codingController.deleteProject(req, res);
-    expect(mockDeleteCodingProjectData).toHaveBeenCalledWith('p1');
+    expect(mockDeleteCodingProjectData).toHaveBeenCalledWith('p1', expect.objectContaining({ runsCancelledFor: ['s1', 's2'] }));
     expect(res.json).toHaveBeenCalledWith({ success: true });
   });
 
