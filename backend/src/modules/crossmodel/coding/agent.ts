@@ -15,6 +15,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import logger from '../../../utils/logger';
 import { traceToolCall } from '../../../utils/telemetry/telemetry';
+import { resolveLivePermissionMode } from './live-permission-mode';
 import { ToolCache, TOOL_DEFINITIONS, inlineGeneratedPath } from '../tool-executor';
 import { stripToolCallMarkup, looksLikeAttemptedToolCall, countAsciiXmlToolCalls, asciiXmlToolCallSignatures, hasAsciiXmlToolCall } from '../sanitize-model-output';
 import {
@@ -1466,6 +1467,28 @@ async function runToolUntraced(
   ctx: ToolContext,
   tc: StreamedToolCall,
 ): Promise<string> {
+  // Live permission mode. `ctx.permissionMode` is the RUN-START snapshot (the
+  // run executor loaded the session once and every layer copied it down), so a
+  // session switched to plan / ask mid-run kept writing until the run ended.
+  // Resolved HERE, once per tool call, so the session's current mode governs
+  // the very next call (live-permission-mode.ts).
+  //
+  // Not inside tools.ts checkPermission: that gate is shared with callers that
+  // pass 'auto' on purpose (coding.controller's human "Push" / "Open PR"
+  // clicks), and a live read there would make an explicit click start
+  // honouring plan/ask. The agent loop is the only surface that holds a stale
+  // session snapshot.
+  //
+  // A run on the user's local checkout started only because the CLI approved
+  // this session's mode (client-workspace.ts clientWorkspaceGate); a live
+  // change may narrow it but never widen it past that approval.
+  //
+  // Mutated IN PLACE, never a shallow copy: `ctx` is a mutable carrier — other
+  // tools assign fields on it (the blank-project bootstrap sets repoUrl /
+  // provider) and later calls in the same run must observe those writes.
+  // Fail-open: unknown session / failed read → the snapshot stands.
+  const liveMode = resolveLivePermissionMode(ctx.sessionId, ctx.permissionMode, ctx.clientWorkspace?.binding.permissionAck);
+  if (liveMode !== ctx.permissionMode) ctx.permissionMode = liveMode;
   const parsedArgs = parseToolArguments(tc.arguments);
   let args: any;
   if (parsedArgs.ok) {

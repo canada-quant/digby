@@ -98,6 +98,7 @@ import {
 import { hookAlarmCauseAwareDisabled, terminalRunCauseExtra } from '../platform/alarm-cause';
 import { applyApprovalResolution, denyPendingForSession } from './approval-registry';
 import { applyQuestionResolution, resolvePendingForSession } from './question-registry';
+import { primePermissionMode, refreshPermissionMode } from './live-permission-mode';
 import { imagePlaceholder } from './chat-images';
 import type { ChatImage } from './chat-images';
 import type { SessionFilePayload } from './chat-files';
@@ -702,6 +703,7 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
     const chat = await prisma.crossModelChat.findUnique({ where: { id }, select: { userId: true } }).catch(() => null);
     userId = chat?.userId;
   }
+  const sessionReadStartedAt = Date.now();
   const session = userId
     ? await getSessionForUser(id, userId, 'owner', { includeProject: true }).catch(() => null)
     : null;
@@ -711,6 +713,10 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
     await releaseSessionRunLock(id, lockToken);
     return;
   }
+  // Live permission mode: the row just loaded is the freshest value this
+  // process has, so an older in-process write cannot outrank it before the
+  // first poll tick below (a write committed after the read began is kept).
+  primePermissionMode(id, session.permissionMode, sessionReadStartedAt);
 
   // ── Project-level coding agent override (owner ask 2026-09-04): the
   // project's codingModel setting (side-panel picker, folder-inherited) WINS
@@ -1425,6 +1431,12 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
         else applyQuestionResolution(e.id, e.answer);
       }
     }).catch(() => {});
+    // Live permission mode: a mode change made by ANOTHER process (the web
+    // side panel while this worker executes) cannot reach this process's
+    // in-process publish, so re-read the column on the same tick; the agent
+    // loop resolves it before its next tool call. Fail-open: a failed read
+    // leaves the last known mode in place.
+    void refreshPermissionMode(id).catch(() => {});
   }, 2_000);
   cancelPoll.unref?.();
 

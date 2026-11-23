@@ -27,6 +27,7 @@ import { frameworkChatHiddenForUser } from '../platform/framework-admin';
 import { pgSafeDeep } from '../memory/text-utils';
 import { storeDeleteChatScoped, type StoreDeleteClient } from '../memory/context-store';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
+import { notePermissionMode } from './live-permission-mode';
 
 // ── Legacy response shapes (frozen — the /coding/* API contract) ─────────────
 
@@ -390,6 +391,12 @@ export async function updateSessionState(
   // Awaited + propagated: a failed revoke must surface, not silently leave a
   // stale grant on a chat the owner just put back under supervision.
   if (typeof data.permissionMode === 'string') {
+    // Live permission mode: this is the one choke point every mode write passes
+    // through (side-panel REST, set_session_permission_mode, a supervisor).
+    // Publishing the committed value here is what makes "applies from its next
+    // tool call" true for a run ALREADY executing in this process; the run
+    // executor's poll covers a write made in another process.
+    notePermissionMode(id, data.permissionMode);
     const { syncAutonomyWithAgentMode } = await import('../platform/autonomy.service');
     await syncAutonomyWithAgentMode({ chatId: id, permissionMode: data.permissionMode });
   }

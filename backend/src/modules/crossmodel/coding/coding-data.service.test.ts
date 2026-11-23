@@ -95,6 +95,7 @@ import {
   sweepOrphanedRunningSessions, listRunningSessionIdsForUser, CLAIMABLE_ROW_FRESH_MS, ORPHAN_SWEEP_GRACE_MS,
   stripSupervisorCodingSatelliteAtFinalize, healOrphanedRunningSession,
 } from './coding-data.service';
+import { cachedPermissionMode, clearPermissionModeCache } from './live-permission-mode';
 
 const CHAT = { id: 'c1', userId: 'u1', projectId: 'p1', title: 'Fix bug', mode: 'code', updatedAt: new Date('2026-07-02') };
 const STATE = {
@@ -294,6 +295,42 @@ describe('updateSessionState — agent-mode autonomy sync', () => {
   it('a sync failure on a mode flip PROPAGATES (never silently strand a stale grant)', async () => {
     mockSyncAutonomy.mockRejectedValueOnce(new Error('db down'));
     await expect(updateSessionState('c1', { permissionMode: 'ask' })).rejects.toThrow('db down');
+  });
+});
+
+// Live permission mode: updateSessionState is the one choke point every mode
+// write passes through, so it publishes the COMMITTED value to the in-process
+// cache the agent loop reads before each tool call.
+describe('updateSessionState — live permission mode publish', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    clearPermissionModeCache();
+    mockPrisma.chatCodingState.update.mockResolvedValue({});
+  });
+
+  it('a committed mode write is visible to the very next tool call in this process', async () => {
+    expect(cachedPermissionMode('c1')).toBeNull();
+    await updateSessionState('c1', { permissionMode: 'plan' });
+    expect(cachedPermissionMode('c1')).toBe('plan');
+    await updateSessionState('c1', { permissionMode: 'auto' });
+    expect(cachedPermissionMode('c1')).toBe('auto');
+  });
+
+  it('is published even when the autonomy sync after it fails (the column already holds the new mode)', async () => {
+    mockSyncAutonomy.mockRejectedValueOnce(new Error('db down'));
+    await expect(updateSessionState('c1', { permissionMode: 'ask' })).rejects.toThrow('db down');
+    expect(cachedPermissionMode('c1')).toBe('ask');
+  });
+
+  it('a failed write publishes nothing (the cache never claims a value the column does not hold)', async () => {
+    mockPrisma.chatCodingState.update.mockRejectedValueOnce(new Error('write failed'));
+    await expect(updateSessionState('c1', { permissionMode: 'plan' })).rejects.toThrow('write failed');
+    expect(cachedPermissionMode('c1')).toBeNull();
+  });
+
+  it('a non-mode update publishes nothing', async () => {
+    await updateSessionState('c1', { status: 'ready' });
+    expect(cachedPermissionMode('c1')).toBeNull();
   });
 });
 
