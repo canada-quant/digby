@@ -13,6 +13,21 @@
 #           DIGBY_IMAGE_TAG (pinning is never silently un-pinned — review M1).
 #           Fork-only changes that are not merged AND released upstream are
 #           NOT included.
+#   fork  — advance the instance's own checkout (DIGBY_REPO_DIR, DIGBY_BRANCH)
+#           and rebuild via scripts/selfhost/auto-update.sh — the SAME
+#           sanctioned path as the update timer (isolation boundary, ff-only
+#           merge, DEPLOY_SHA provenance, build-failure rollback), plus
+#           drift reconciliation: if the checkout is current but the RUNNING
+#           containers are not, they are rebuilt to match. This is the
+#           fork-first default for boxes that track their own fork
+#           (DEPLOY_DEFAULT_MODE=fork on the backend side).
+#
+# DEPLOY LOCK (2026-11-23 incident): the button's pull and the fork's own
+# rebuild manage the SAME container names from two compose projects; run
+# concurrently they wedge each other mid-recreate ("/digby-worker is already
+# in use") and the site 502s. deploy.sh holds the deploy lock for its whole
+# docker phase and sweeps the cross-project rename corpses before up — see
+# scripts/selfhost/deploy-lock.sh.
 #
 # HEALTH GATE (review B4): `up -d --wait` blocks until containers are healthy
 # (not merely started) and `docker inspect -f '{{.State.Health.Status}}'` on the
@@ -24,6 +39,8 @@
 #   DIGBY_INSTANCE  deployment kind (default: prod). A non-prod instance
 #                   REFUSES to pull production images (ISOLATION BOUNDARY,
 #                   ticket c75b5f34 — see the guard below).
+#   DIGBY_REPO_DIR  fork mode: the instance's own checkout (default /opt/digby)
+#   DIGBY_BRANCH    fork mode: the branch that checkout tracks (default main)
 set -uo pipefail
 
 DIR="${DIGBY_DIR:-$PWD}"
@@ -71,6 +88,34 @@ PY
   chgrp -R "$(stat -c %G "$STATE" 2>/dev/null || echo root)" "$STATE" 2>/dev/null || true
   mv -f "$REQ" "$STATE/request.done.json" 2>/dev/null || true
 }
+
+# ── DEPLOY LOCK (2026-11-23 incident) ─────────────────────────────────────────
+# One stack-recreating deploy at a time, across every path that can recreate
+# the stack — the button's pull and the fork's own rebuild manage the SAME
+# container names from two compose projects, and raced they wedge each other
+# mid-recreate ("/digby-worker is already in use") with the site dark. Source
+# the shared lock library: next to this script in the repo tree (deploy dirs
+# usually hold a symlink into a checkout — resolve through it), in the fork
+# checkout (DIGBY_REPO_DIR), or beside a standalone deploy-dir copy. Fail
+# closed if none exists: a lockless deploy is the exact race the library
+# exists to prevent.
+SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
+HERE="$(cd "$(dirname "$SELF")" && pwd)"
+LOCK_LIB=""
+for _cand in \
+  "$HERE/../../scripts/selfhost/deploy-lock.sh" \
+  "${DIGBY_REPO_DIR:+$DIGBY_REPO_DIR/scripts/selfhost/deploy-lock.sh}" \
+  "${DIGBY_DIR:+$DIGBY_DIR/scripts/selfhost/deploy-lock.sh}"; do
+  if [ -n "$_cand" ] && [ -f "$_cand" ]; then LOCK_LIB="$_cand"; break; fi
+done
+if [ -z "$LOCK_LIB" ]; then
+  log "FATAL: deploy-lock.sh not found (looked next to the script, in DIGBY_REPO_DIR=${DIGBY_REPO_DIR:-<unset>}, and in ${DIR}/scripts/selfhost/) — deploy.sh must ship with scripts/selfhost/deploy-lock.sh (docs/SELF_HOST.md § Deploy button)."
+  echo "[digby-deploy $(date -Is)] FATAL: deploy-lock.sh not found — broken install (deploy.sh must ship with scripts/selfhost/deploy-lock.sh)." >&2
+  write_status pull "keep" failed "deploy-lock.sh missing — broken install (deploy.sh must ship with scripts/selfhost/deploy-lock.sh)" "" ""
+  exit 3
+fi
+# shellcheck source=scripts/selfhost/deploy-lock.sh
+. "$LOCK_LIB"
 
 # ── ISOLATION BOUNDARY (ticket c75b5f34) ──────────────────────────────────────
 # A non-prod instance ('selfhost' / 'edge' / anything not 'prod') must not have
@@ -203,9 +248,19 @@ REQEOF
 # Validate AFTER the read (review r2-minor 5): a malformed/unknown mode
 # refuses the deploy instead of silently arming one.
 case "$MODE" in
-  pull) ;;
+  pull|fork) ;;
   *) MODE="" ;;
 esac
+# Fork mode is self-host-only (cloud production deploys via Actions blue-green,
+# never deploy/selfhost/deploy.sh). Refuse DIGBY_INSTANCE=prod BEFORE taking
+# the shared deploy lock so a misconfigured prod invocation never serializes
+# against real deploys.
+if [ "$MODE" = "fork" ] && [ "${DIGBY_INSTANCE:-}" = "prod" ]; then
+  REASON="ISOLATION BOUNDARY: fork mode is self-host-only and refuses DIGBY_INSTANCE=prod"
+  log "ERROR: $REASON"
+  write_status fork "${DIGBY_BRANCH:-main}" failed "$REASON" "$BY" ""
+  exit 3
+fi
 if [ -n "$TAG" ] && ! printf '%s' "$TAG" | grep -qE '^[A-Za-z0-9._-]{1,64}$'; then
   TAG=""
 fi
@@ -217,6 +272,19 @@ strip_keys=(env
   -u TYPESAFE_API_KEY -u OPENAI_API_KEY -u XAI_API_KEY -u XAI_GROK_API_KEY
   -u GOOGLE_GEMINI_API_KEY -u COHERE_API_KEY -u ANTHROPIC_API_KEY -u HF_API_KEY
   -u BRIGHTDATA_API_TOKEN)
+
+# ── DEPLOY LOCK (2026-11-23 incident) ─────────────────────────────────────────
+# One stack-recreating deploy at a time, held for the whole docker phase
+# (pull included — a deploy that finished pulling must not be overtaken before
+# its up). A busy lock is a FAILED deploy with a reason, not a silent skip:
+# the UI must never show a stale "success" over a request that never ran.
+if ! deploy_lock_is_held; then
+  if ! deploy_lock_acquire "${DIGBY_DEPLOY_LOCK_WAIT:-600}"; then
+    log "deploy: refusing — another deploy holds the lock (waited ${DIGBY_DEPLOY_LOCK_WAIT:-600}s; see scripts/selfhost/deploy-lock.sh)"
+    write_status "$MODE" "${TAG:-keep}" failed "another deploy is running (deploy lock busy after ${DIGBY_DEPLOY_LOCK_WAIT:-600}s)" "$BY" ""
+    exit 0
+  fi
+fi
 
 # Health-gated result (B4): success requires containers RUNNING+HEALTHY.
 # `up -d --wait` already fails on an unhealthy container; the explicit inspect
@@ -239,6 +307,9 @@ elif [ "$MODE" = "pull" ]; then
   if "${strip_keys[@]}" ${TAG:+DIGBY_IMAGE_TAG="$TAG"} \
       docker compose -f docker-compose.selfhost.published.yml pull >> "$LOG" 2>&1; then
     log "deploy: pull ok — recreating (health-gated)"
+    # Under the lock: clear any cross-project rename corpses from a previous
+    # raced deploy before the recreate (2026-11-23 incident).
+    deploy_stack_sweep
     if "${strip_keys[@]}" ${TAG:+DIGBY_IMAGE_TAG="$TAG"} \
         docker compose -f docker-compose.selfhost.published.yml up -d --wait >> "$LOG" 2>&1 \
         && deploy_health; then
@@ -251,6 +322,52 @@ elif [ "$MODE" = "pull" ]; then
   else
     REASON="pull failed (see log tail)"
     log "deploy: pull FAILED"
+  fi
+elif [ "$MODE" = "fork" ]; then
+  # Fork self-deploy: the button's fork-first path (owner-confirmed design
+  # 2026-11-23: the instance tracks its own fork, self-enhances and
+  # self-deploys). Explicit DIGBY_INSTANCE=prod was already refused before lock
+  # acquisition above, and unset DIGBY_INSTANCE is forced to `selfhost` below so
+  # auto-update's isolation boundary always refuses any production origin.
+  # Runs the SAME sanctioned updater as the timer so there is
+  # exactly one code path that advances the stack: isolation boundary,
+  # ff-only merge, DEPLOY_SHA provenance, build-failure rollback. It also
+  # reconciles drift — a pull deploy may have replaced the fork build with
+  # published images while the checkout stayed current; auto-update's drift
+  # check rebuilds them here.
+  REPO_DIR="${DIGBY_REPO_DIR:-/opt/digby}"
+  BRANCH="${DIGBY_BRANCH:-main}"
+  AUTO_UPDATE="$REPO_DIR/scripts/selfhost/auto-update.sh"
+  log "deploy: fork self-deploy from ${REPO_DIR} (branch ${BRANCH}) (requested by ${BY:-unknown})"
+  if [ ! -f "$AUTO_UPDATE" ]; then
+    REASON="fork mode: no auto-update checkout at ${REPO_DIR} — set DIGBY_REPO_DIR/DIGBY_BRANCH in the deploy unit (see docs/SELF_HOST.md)"
+    log "deploy: refusing — $REASON"
+  else
+    # Lock already held above; DIGBY_DEPLOY_LOCK_HELD=1 tells the child so it
+    # does not deadlock against its own parent.
+    deploy_stack_sweep
+    # Fork mode is self-host-only (cloud production deploys via Actions blue-green,
+    # never deploy/selfhost/deploy.sh), so default an unset DIGBY_INSTANCE to
+    # `selfhost` (fail-closed isolation boundary — pinned by deploy.test.sh).
+    if "${strip_keys[@]}" \
+        DIGBY_REPO_DIR="$REPO_DIR" \
+        DIGBY_BRANCH="$BRANCH" \
+        DIGBY_INSTANCE="${DIGBY_INSTANCE:-selfhost}" \
+        DIGBY_DEPLOY_LOCK="$(deploy_lock_file)" \
+        DIGBY_DEPLOY_LOCK_HELD=1 \
+        bash "$AUTO_UPDATE" >> "$LOG" 2>&1; then
+      # auto-update exits 0 both after a rebuild AND on "up to date" — the
+      # health gate is the verdict either way (review B4 discipline).
+      if deploy_health; then
+        RESULT=success
+      else
+        REASON="fork deploy finished but backend is not healthy (see log tail)"
+        log "deploy: fork self-deploy completed but backend NOT healthy"
+      fi
+    else
+      REASON="fork self-deploy failed (see log tail)"
+      log "deploy: fork self-deploy FAILED"
+    fi
   fi
 else
   REASON="unknown mode"

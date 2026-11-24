@@ -368,11 +368,11 @@ Xero/Plaid, the coding sandbox and the self-improvement loop are all off until
 their keys exist. Nothing breaks by leaving them unset — the Setup checklist
 lists exactly which env names are still missing, per feature.
 
-### 5. The Deploy button (optional, published-image installs only)
+### 5. The Deploy button (optional)
 
 `Manager → Framework → Deployment` can queue a **pull-and-recreate** of the
 running stack from the published images, so an operator never needs SSH plus a
-remembered command to take a fix. It is **off by default** and needs four
+remembered command to take a fix. It is **off by default** and needs five
 host-side steps, because the backend never runs docker itself — it only writes
 an atomic request file; a systemd path unit does the work. The host needs
 `python3` on PATH (the script parses the request and writes the status with
@@ -381,9 +381,13 @@ it — same as the auto-updater):
 1. **Enable it in `.env`**: `DEPLOY_ENABLED=1` (the button stays read-only
    otherwise) and mount the state dir (already wired in the compose:
    `./deploy-state:/deploy-state`).
-2. **Copy the three host files** from the repo to the deployment directory:
-   `deploy/selfhost/deploy.sh`, `digby-deploy.service`, `digby-deploy.path`
-   (keep the script executable).
+2. **Copy the host files** from the repo to the deployment directory:
+   `deploy/selfhost/deploy.sh`, `digby-deploy.service`, `digby-deploy.path`,
+   and **`scripts/selfhost/deploy-lock.sh`** — deploy.sh sources the lock
+   library and fails closed without it (keep the standard layout
+   `<deploy-dir>/scripts/selfhost/deploy-lock.sh`, or symlink the deploy dir
+   into a checkout, or set `DIGBY_REPO_DIR` to a checkout that has it). Keep
+   the script executable.
 3. **Install the units** — the shipped files default to `DIGBY_DIR=/opt/digby`;
    if your deployment directory differs, override with a drop-in
    (`systemctl edit digby-deploy.service`: reset `ExecStart=` to your path and
@@ -392,23 +396,48 @@ it — same as the auto-updater):
    is under `/home` — `ProtectHome=`; also `systemctl edit digby-deploy.path`
    to point `PathModified=` at your dir), then:
    `sudo systemctl daemon-reload && sudo systemctl enable --now digby-deploy.path`
-4. **Create the state dir with the right owner** — the backend container runs
+4. **Provision the deploy lock**:
+   `sudo cp deploy/selfhost/digby-deploy-tmpfiles.conf /etc/tmpfiles.d/ && sudo systemd-tmpfiles --create /etc/tmpfiles.d/digby-deploy-tmpfiles.conf`
+   — every path that can recreate the stack (this button, the auto-update
+   timer, `digby-up.sh`, maintenance shells) serializes on
+   `/run/digby/deploy.lock` (`0660 root:docker`); the hardened deploy unit needs
+   the file to exist (see `scripts/selfhost/deploy-lock.sh` for the full story).
+5. **Create the state dir with the right owner** — the backend container runs
    the server as uid/gid 1001, so the directory must be writable by it:
    `mkdir -p deploy-state && sudo chown 1001:1001 deploy-state`
    (the backend image's entrypoint also chowns the mount on boot).
 
-What one click does: `docker compose -f docker-compose.selfhost.published.yml
-pull` + `up -d --wait` at the release your `.env` pins (the button **never
-changes `DIGBY_IMAGE_TAG`** — a pinned install stays pinned), then a health
-probe of the backend; the card shows the result, tag, revision and log tail.
-A deploy is reported `success` only when the stack comes back **healthy**.
+What one click does depends on the mode — the request's `mode`, or the host's
+default when the request omits it (`DEPLOY_DEFAULT_MODE` in the backend's
+environment; `pull` when unset):
+
+- **`pull`** (the default): `docker compose -f docker-compose.selfhost.published.yml
+  pull` + `up -d --wait` at the release your `.env` pins (the button **never
+  changes `DIGBY_IMAGE_TAG`** — a pinned install stays pinned), then a health
+  probe of the backend; the card shows the result, tag, revision and log tail.
+- **`fork`**: advance the instance's own checkout (`DIGBY_REPO_DIR`,
+  `DIGBY_BRANCH` — keep them in sync with `digby-selfhost-update.service`) and
+  rebuild via `scripts/selfhost/auto-update.sh`, the SAME sanctioned path as
+  the update timer: isolation boundary, ff-only merge, `DEPLOY_SHA`
+  provenance, build-failure rollback — plus drift reconciliation: if the
+  checkout is current but the RUNNING containers are not (e.g. a pull deploy
+  replaced them), they are rebuilt to match. Set
+  `DEPLOY_DEFAULT_MODE=fork` in `.env` for a fork-first install — the box
+  that tracks its own fork, self-enhances and self-deploys.
+
+Either way a deploy is reported `success` only when the stack comes back
+**healthy**, and every deploy holds the **deploy lock** for its whole docker
+phase (a busy lock is reported as a failed deploy with a reason — never a
+silent skip).
 
 Boundaries, stated honestly:
 
-- It deploys **published releases only**. Fork-only changes that are not
-  merged and released upstream are not included — the flow is fork fix → PR →
-  merge → publish → Deploy.
-- A source-build deploy (checkout + toolchain) is deliberately not exposed.
+- `pull` deploys **published releases only**. Fork-only changes that are not
+  merged and released upstream are not included — that flow is fork fix → PR →
+  merge → publish → Deploy, or the `fork` mode below it.
+- `fork` needs a **checkout + build toolchain on the host** (the same
+  requirements as the auto-update timer); without one it fails with a clear
+  reason instead of a silent no-op.
 - On a **non-production instance** (`DIGBY_INSTANCE=selfhost|edge|…`, which
   the shipped unit arms) the deploy script enforces an isolation boundary
   (ticket c75b5f34) keyed on the **resolved registry**: pulling this repo's

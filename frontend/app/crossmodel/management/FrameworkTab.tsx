@@ -506,10 +506,12 @@ function DeployCard() {
     setBusy(true);
     setMessage(null);
     try {
-      // No tag in the request: the host keeps the operator's .env
-      // DIGBY_IMAGE_TAG pin (a one-click deploy never un-pins to latest).
-      await deployApi.deployNow({ mode: 'pull' });
-      setMessage('Deploy queued — pulling the pinned release and recreating the stack. This page may disconnect briefly.');
+      // No mode in the request: the host applies its own default
+      // (DEPLOY_DEFAULT_MODE — 'fork' on fork-first boxes, 'pull' upstream),
+      // and no tag either: the host keeps the operator's .env DIGBY_IMAGE_TAG
+      // pin (a one-click deploy never un-pins to latest).
+      await deployApi.deployNow({});
+      setMessage('Deploy queued — updating this instance\u2019s stack. This page may disconnect briefly.');
       await load();
     } catch (e: any) {
       setMessage(e?.response?.data?.error || 'Deploy request failed');

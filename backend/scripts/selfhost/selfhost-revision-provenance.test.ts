@@ -122,7 +122,10 @@ describe('the update path exports the exact checked-out revision', () => {
   it('EXPORTS it, so compose can interpolate the build arg', () => {
     // An assignment without `export` is invisible to the `docker compose`
     // child process — the single easiest way to break this chain silently.
-    expect(script).toMatch(/^export DEPLOY_SHA$/m);
+    // Indentation-insensitive on purpose: the export can live inside a block
+    // (the fork-first Deploy restructure nests it); what matters is that the
+    // EXPORTED name precedes the compose invocation.
+    expect(script).toMatch(/^[ \t]*export DEPLOY_SHA[ \t]*$/m);
     const exportAt = script.indexOf('export DEPLOY_SHA');
     const buildAt = script.indexOf('"${compose[@]}" up -d --build');
     expect(exportAt).toBeGreaterThan(-1);

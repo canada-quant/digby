@@ -1,5 +1,5 @@
 [Unit]
-Description=Digby self-host deploy (pull published release, recreate)
+Description=Digby self-host deploy (fork self-deploy or pull published release)
 After=docker.service network-online.target
 Requires=docker.service
 Wants=network-online.target
@@ -21,6 +21,15 @@ Environment=DIGBY_DIR=/opt/digby
 # the RESOLVED registry that is safe: pulling this repo's own published
 # channel proceeds; a registry resolving to the cloud production repo refuses.
 Environment=DIGBY_INSTANCE=selfhost
+# FORK MODE (2026-11-23, owner-confirmed fork-first design): a request with
+# mode "fork" (or no mode, when the backend runs DEPLOY_DEFAULT_MODE=fork)
+# advances the instance's OWN checkout and rebuilds, via the same
+# auto-update flow the update timer uses. Point it at that checkout with the
+# same drop-in knobs digby-selfhost-update.service takes — keep the two in
+# sync so the button and the timer deploy the same tree:
+#     Environment=DIGBY_REPO_DIR=/srv/digby-fork
+#     Environment=DIGBY_BRANCH=main
+# (defaults /opt/digby + main.)
 ExecStart=/opt/digby/deploy/selfhost/deploy.sh
 TimeoutStartSec=0
 Nice=5
@@ -31,11 +40,32 @@ NoNewPrivileges=true
 ProtectHome=read-only
 ProtectSystem=strict
 ReadWritePaths=-/opt/digby/deploy-state
+# DEPLOY LOCK (2026-11-23): deploy.sh serializes against every other path
+# that can recreate the stack (update timer, digby-up.sh, maintenance
+# shells) via /run/digby/deploy.lock (0660 root:docker) — under
+# ProtectSystem=strict that file must be listed here.
+# digby-deploy-tmpfiles.conf provisions it at boot; see
+# scripts/selfhost/deploy-lock.sh.
+ReadWritePaths=-/run/digby/deploy.lock
+# FORK MODE BUILDS: buildx writes its builder-activity state under
+# $HOME/.docker/buildx (keep /root/.docker/config.json read-only!), and
+# `docker compose build` writes its build-metadata file to $TMPDIR — both
+# read-only under ProtectSystem=strict otherwise (found live 2026-11-23: two
+# distinct read-only aborts, one per build stage). A private writable TMPDIR
+# via RuntimeDirectory covers every temp-file writer in the compose/buildx
+# stack at once. Harmless on pull-only installs.
+ReadWritePaths=-/root/.docker/buildx
+RuntimeDirectory=digby-deploy-tmp
+Environment=TMPDIR=/run/digby-deploy-tmp
 # NOTE when overriding DIGBY_DIR via a drop-in: also override
 # ReadWritePaths=<your-dir>/deploy-state ( ProtectSystem=strict blocks
 # writes outside it), the ExecStart path, and digby-deploy.path's
 # PathModified= — and when DIGBY_DIR is under /home, override
 # ProtectHome= (read-only blocks it). See docs/SELF_HOST.md § Deploy button.
+# NOTE for fork mode with the checkout under /home or outside the unit's
+# writable set: auto-update's git fetch/merge WRITES to the checkout, so add
+# it to ReadWritePaths (entries punch through ProtectSystem and
+# ProtectHome), e.g.  ReadWritePaths=/srv/digby-fork
 
 [Install]
 WantedBy=multi-user.target

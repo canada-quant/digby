@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# deploy.test.sh — pin the deploy-button host script's three hard guarantees.
+# deploy.test.sh — pin the deploy-button host script's hard guarantees.
 #
 # WHY (PR #33 review, 2026-11-13): deploy.sh is the only code that runs docker
 # for the "Deploy now" button. The adversarial review found the shipped script
@@ -7,6 +7,11 @@
 # and had no isolation boundary. These cases EXECUTE the script's guard and
 # parsing stages (docker never runs — every case exits before compose) and
 # assert on exit code and written state.
+#
+# 2026-11-23: fork mode (the instance's own auto-update flow), the DEPLOY LOCK
+# (one stack-recreating deploy at a time — the button/timer race that 502'd
+# the box), and the pre-up sweep cases below execute the REAL script with a
+# stubbed docker and a sandboxed lock file.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$HERE/../../deploy/selfhost/deploy.sh"
@@ -15,6 +20,13 @@ say() { printf '%s\n' "$*"; }
 check() { # check <desc> <expected> <actual>
   if [ "$2" = "$3" ]; then say "PASS: $1"; else say "FAIL: $1 (expected $2, got $3)"; FAIL=1; fi
 }
+
+# DEPLOY LOCK sandbox (2026-11-23): deploy.sh now serializes on the real
+# /run/digby/deploy.lock — tests must never touch (or block on) it, and
+# must not serialize against each other.
+LOCKSBX="$(mktemp -d)"
+trap 'rm -rf "$LOCKSBX"' EXIT
+export DIGBY_DEPLOY_LOCK="$LOCKSBX/deploy.lock"
 
 # r7-B2: a run with NO request must not destroy the previous deploy's
 # status/log (manual `systemctl start` or a re-arm with nothing pending).
@@ -323,6 +335,151 @@ check "safe tag passes through" "pull 1.0.3 a@b.c" "$(req_case '{"mode":"pull","
 check "no tag ⇒ keep .env pin (empty)" "pull  x" "$(req_case '{"mode":"pull","by":"x"}')"
 check "path tag is discarded" "pull  x" "$(req_case '{"mode":"pull","tag":"../evil","by":"x"}')"
 check "shell-metachar tag is discarded" "pull  x" "$(req_case '{"mode":"pull","tag":"a;b","by":"x"}')"
+
+# ── FORK MODE + DEPLOY LOCK (2026-11-23) ──────────────────────────────────────
+# fork mode runs the instance's own auto-update flow under the deploy lock.
+# These cases pin the contract: delegation (repo/branch env, the lock-held
+# marker so the child cannot deadlock, the isolation boundary armed), the
+# pre-up sweep, the health gate, and the failure reasons — including the
+# lock-busy refusal that turns the 2026-11-23 outage class into a reported
+# failed deploy instead of a silent wedge.
+
+stubbin6="$(mktemp -d)"
+cat > "$stubbin6/docker" <<'STUB'
+#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_LOG"
+if [ "$1" = "inspect" ]; then
+  case "$*" in *State.Health*) echo healthy;; *revision*) echo forkrev456;; esac
+  exit 0
+fi
+exit 0
+STUB
+chmod +x "$stubbin6/docker"
+
+# A fake fork checkout whose auto-update is observable and failable on demand.
+forkrepo="$(mktemp -d)"
+mkdir -p "$forkrepo/scripts/selfhost"
+cat > "$forkrepo/scripts/selfhost/auto-update.sh" <<'FSTUB'
+#!/usr/bin/env bash
+fd9open=0
+if { true <&9; } 2>/dev/null; then fd9open=1; fi
+lockok=0
+if [ -f "$LOCKLIB_FOR_TEST" ]; then
+  . "$LOCKLIB_FOR_TEST"
+  if deploy_lock_is_held; then lockok=1; fi
+fi
+echo "AUTO_UPDATE ran repo=$DIGBY_REPO_DIR branch=$DIGBY_BRANCH instance=$DIGBY_INSTANCE lockheld=${DIGBY_DEPLOY_LOCK_HELD:-0} fd9open=$fd9open lockfile=$DIGBY_DEPLOY_LOCK lockok=$lockok" >> "$STUB_LOG"
+[ "${AUTO_UPDATE_FAIL:-}" = "1" ] && exit 1
+exit 0
+FSTUB
+chmod +x "$forkrepo/scripts/selfhost/auto-update.sh"
+
+run_fork_case() { # run_fork_case <request-json> [extra-env]
+  echo "$1" > "$tmp/deploy-state/request.json"
+  rm -f "$tmp/stub.log"
+  # NB: the extra env goes through `env` — an assignment produced by ${2:-}
+  # EXPANSION is not recognized as an assignment prefix by bash, so it would
+  # be treated as the command name and silently skip the deploy entirely.
+  ( cd "$tmp" && DIGBY_DIR="$tmp" DIGBY_REPO_DIR="$forkrepo" STUB_LOG="$tmp/stub.log" \
+      LOCKLIB_FOR_TEST="$HERE/deploy-lock.sh" \
+      PATH="$stubbin6:$PATH" env ${2:-} bash "$SCRIPT" >/dev/null 2>&1 )
+}
+
+run_fork_case '{"mode":"fork","by":"a@b.c"}'
+check "fork: auto-update invoked from DIGBY_REPO_DIR" y "$(grep -q "AUTO_UPDATE ran repo=$forkrepo branch=main" "$tmp/stub.log" && echo y || echo n)"
+check "fork: child told the lock is already held (no self-deadlock)" y "$(grep -q 'lockheld=1' "$tmp/stub.log" && echo y || echo n)"
+check "fork: child inherits open lock fd 9" y "$(grep -q 'fd9open=1' "$tmp/stub.log" && echo y || echo n)"
+check "fork: child deploy_lock_is_held() passes inode+path check" y "$(grep -q "lockfile=$DIGBY_DEPLOY_LOCK lockok=1" "$tmp/stub.log" && echo y || echo n)"
+check "fork: isolation boundary armed for the child" y "$(grep -q 'instance=selfhost' "$tmp/stub.log" && echo y || echo n)"
+check "fork: sweep ran (docker ps -a) before the child" y "$(grep -q 'ps -a' "$tmp/stub.log" && echo y || echo n)"
+check "fork: healthy ⇒ result success" success "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["result"])')"
+check "fork: status mode is fork" fork "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["mode"])')"
+check "fork: revision recorded from image label" forkrev456 "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["revision"])')"
+
+run_fork_case '{"mode":"fork","by":"a@b.c"}' 'AUTO_UPDATE_FAIL=1'
+check "fork: updater failure ⇒ result failed" failed "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["result"])')"
+check "fork: failure reason names the fork self-deploy" y "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["reason"])' | grep -q 'fork self-deploy failed' && echo y || echo n)"
+
+# fork health gate (review B4 discipline): updater exits 0 but backend red.
+cat > "$stubbin6/docker" <<'STUB'
+#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_LOG"
+if [ "$1" = "inspect" ]; then
+  case "$*" in *State.Health*) echo unhealthy;; *revision*) echo forkrev456;; esac
+  exit 0
+fi
+exit 0
+STUB
+chmod +x "$stubbin6/docker"
+run_fork_case '{"mode":"fork","by":"a@b.c"}'
+check "fork: unhealthy backend ⇒ result failed (health gate)" failed "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["result"])')"
+# restore the healthy stub for the remaining cases
+cat > "$stubbin6/docker" <<'STUB'
+#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_LOG"
+if [ "$1" = "inspect" ]; then
+  case "$*" in *State.Health*) echo healthy;; *revision*) echo forkrev456;; esac
+  exit 0
+fi
+exit 0
+STUB
+chmod +x "$stubbin6/docker"
+
+# no checkout configured ⇒ clear failure, request consumed
+echo '{"mode":"fork","by":"a@b.c"}' > "$tmp/deploy-state/request.json"
+( cd "$tmp" && DIGBY_DIR="$tmp" DIGBY_REPO_DIR="$tmp/definitely-no-checkout" bash "$SCRIPT" >/dev/null 2>&1 )
+check "fork: missing checkout ⇒ result failed" failed "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["result"])')"
+check "fork: missing checkout names the fix (DIGBY_REPO_DIR)" y "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["reason"])' | grep -q 'no auto-update checkout' && echo y || echo n)"
+check "fork: missing checkout consumes the request" y "$([ -f "$tmp/deploy-state/request.done.json" ] && echo y || echo n)"
+
+# lock busy ⇒ a REPORTED failed deploy with the lock named (never a silent
+# wedge — the 2026-11-23 incident class)
+busylock="$LOCKSBX/busy.lock"
+rm -f "$LOCKSBX/busy_ready" "$tmp/deploy-state/request.done.json"
+flock "$busylock" bash -c 'touch "$1"; sleep 5' _ "$LOCKSBX/busy_ready" & holder=$!
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  [ -f "$LOCKSBX/busy_ready" ] && break
+  sleep 0.1
+done
+echo '{"mode":"fork","by":"a@b.c"}' > "$tmp/deploy-state/request.json"
+rm -f "$tmp/stub.log"
+( cd "$tmp" && DIGBY_DIR="$tmp" DIGBY_REPO_DIR="$forkrepo" \
+    DIGBY_DEPLOY_LOCK="$busylock" DIGBY_DEPLOY_LOCK_WAIT=1 bash "$SCRIPT" >/dev/null 2>&1 )
+check "lock busy ⇒ result failed" failed "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["result"])')"
+check "lock busy ⇒ reason names the deploy lock" y "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["reason"])' | grep -q 'deploy lock' && echo y || echo n)"
+check "lock busy ⇒ no compose/updater ran" n "$(grep -q 'AUTO_UPDATE ran' "$tmp/stub.log" 2>/dev/null && echo y || echo n)"
+check "lock busy ⇒ consumes the request" y "$([ -f "$tmp/deploy-state/request.done.json" ] && echo y || echo n)"
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+
+# symlink at lock path ⇒ refused (fail-closed, never follows symlink)
+symlink_target="$LOCKSBX/do-not-touch"
+ln -s "$symlink_target" "$LOCKSBX/evil.lock"
+echo '{"mode":"fork","by":"a@b.c"}' > "$tmp/deploy-state/request.json"
+rm -f "$tmp/stub.log"
+( cd "$tmp" && DIGBY_DIR="$tmp" DIGBY_REPO_DIR="$forkrepo" \
+    DIGBY_DEPLOY_LOCK="$LOCKSBX/evil.lock" DIGBY_DEPLOY_LOCK_WAIT=1 bash "$SCRIPT" >/dev/null 2>&1 )
+check "symlink lock ⇒ refused (result failed)" failed "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["result"])')"
+check "symlink lock ⇒ target never created" n "$([ -e "$symlink_target" ] && echo y || echo n)"
+check "symlink lock ⇒ no compose/updater ran" n "$(grep -q 'AUTO_UPDATE ran' "$tmp/stub.log" 2>/dev/null && echo y || echo n)"
+
+# fork mode with DIGBY_INSTANCE=prod ⇒ explicitly refused (exit 3)
+echo '{"mode":"fork","by":"a@b.c"}' > "$tmp/deploy-state/request.json"
+rm -f "$tmp/stub.log"
+( cd "$tmp" && DIGBY_DIR="$tmp" DIGBY_REPO_DIR="$forkrepo" DIGBY_INSTANCE=prod bash "$SCRIPT" >/dev/null 2>&1 ); rc_prod_fork=$?
+check "fork + DIGBY_INSTANCE=prod ⇒ refuses (exit 3)" 3 "$rc_prod_fork"
+check "fork + DIGBY_INSTANCE=prod ⇒ status failed" failed "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["result"])')"
+check "fork + DIGBY_INSTANCE=prod ⇒ no updater ran" n "$(grep -q 'AUTO_UPDATE ran' "$tmp/stub.log" 2>/dev/null && echo y || echo n)"
+
+# world-writable parent dir for lock ⇒ refused (fail-closed against symlink races)
+mkdir -p "$LOCKSBX/worlddir" && chmod 0777 "$LOCKSBX/worlddir"
+echo '{"mode":"fork","by":"a@b.c"}' > "$tmp/deploy-state/request.json"
+rm -f "$tmp/stub.log"
+( cd "$tmp" && DIGBY_DIR="$tmp" DIGBY_REPO_DIR="$forkrepo" \
+    DIGBY_DEPLOY_LOCK="$LOCKSBX/worlddir/deploy.lock" DIGBY_DEPLOY_LOCK_WAIT=1 bash "$SCRIPT" >/dev/null 2>&1 )
+check "world-writable lock dir ⇒ refused (result failed)" failed "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["result"])')"
+check "world-writable lock dir ⇒ no updater ran" n "$(grep -q 'AUTO_UPDATE ran' "$tmp/stub.log" 2>/dev/null && echo y || echo n)"
+
+rm -rf "$stubbin6" "$forkrepo"
 
 rm -rf "$tmp"
 if [ "$FAIL" -eq 0 ]; then say "deploy.test.sh: ALL PASS"; exit 0; else say "deploy.test.sh: FAILURES"; exit 1; fi

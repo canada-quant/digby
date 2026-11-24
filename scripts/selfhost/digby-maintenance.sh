@@ -80,7 +80,7 @@ MANDATORY, in this order:
 7. UPDATE THE BACKLOG: remove completed items, append new findings with evidence (measurements, screenshots, log lines).
 8. REPORT: end with a 6-line summary — probe result (numbers), what was fixed (commit hashes), what was added to the backlog, upstream actions, live verification, and the current release-readiness verdict (one sentence). ALSO write that summary verbatim to \$DIGBY_DIR/last-pass-summary.md (overwrite — that file is the delivery channel into the owner chat).
 
-Rules: never restart/repeat reasoning; never leave uncommitted changes; never push to origin/main without a green test run; keep the pass under ~25 minutes of work; if you genuinely find nothing improvable, say so WITH the evidence you checked (probe numbers, tests run, area audited) — that is a valid outcome, \"nothing\" without evidence is not."
+Rules: never restart/repeat reasoning; never leave uncommitted changes; never push to origin/main without a green test run; keep the pass under ~25 minutes of work; NEVER run \`docker compose up/build\` directly — a button deploy or the update timer may be mid-recreate on the same container names and the race wedges both (2026-11-23 incident): source \$REPO/scripts/selfhost/deploy-lock.sh and deploy_lock_acquire 600 first (or use digby-up.sh, which holds it); if you genuinely find nothing improvable, say so WITH the evidence you checked (probe numbers, tests run, area audited) — that is a valid outcome, \"nothing\" without evidence is not."
 
 echo "[$(date -Is)] maintenance pass starting" >> "$LOG"
 cd "$REPO"

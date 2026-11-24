@@ -14,11 +14,11 @@
 import fs from 'fs/promises';
 import path from 'path';
 
-export type DeployMode = 'pull';
+export type DeployMode = 'pull' | 'fork';
 
 export interface DeployRequest {
   mode: DeployMode;
-  /** Published image tag to deploy ('latest' or a pinned release tag). */
+  /** pull: published image tag ('latest' or a pinned release tag). fork: unused. */
   tag: string;
   by: string;
   at: string;
@@ -43,6 +43,19 @@ export function deployStateDir(env: NodeJS.ProcessEnv = process.env): string {
 export function deployEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const v = String(env.DEPLOY_ENABLED ?? '').trim().toLowerCase();
   return v === '1' || v === 'true' || v === 'on';
+}
+
+/**
+ * The mode a request with NO explicit mode gets. 'pull' (the historical and
+ * upstream default) deploys the published release; 'fork' runs the host's
+ * auto-update flow against the instance's own checkout (owner-confirmed
+ * fork-first design, 2026-11-23: the box self-enhances, self-deploys, and
+ * merges upstream — a one-click deploy should update the FORK build, not swap
+ * it for the upstream release). An unrecognized value falls back to 'pull' —
+ * an env typo must not brick the button.
+ */
+export function deployDefaultMode(env: NodeJS.ProcessEnv = process.env): DeployMode {
+  return String(env.DEPLOY_DEFAULT_MODE ?? '').trim().toLowerCase() === 'fork' ? 'fork' : 'pull';
 }
 
 /**
@@ -79,16 +92,25 @@ export async function deployPending(dir: string = deployStateDir()): Promise<boo
 
 /**
  * Queue one deploy. Atomic (tmp + rename) so the host path unit never reads a
- * half-written request. Only the 'pull published release' mode exists today;
- * a source build is deliberately not exposed (it needs a checkout + a build
- * toolchain on the host and is outside this button's contract).
+ * half-written request. Two modes (2026-11-23): 'pull' deploys the published
+ * release; 'fork' tells the host script to run the instance's own
+ * auto-update flow (it needs a checkout + build toolchain on the host —
+ * boxes without one get a clear failure from deploy.sh, not a silent
+ * no-op). A request that omits the mode gets the host's configured default
+ * (DEPLOY_DEFAULT_MODE; 'pull' when unset, so upstream behaviour is
+ * unchanged).
  */
 export async function requestDeploy(
   input: { mode?: unknown; tag?: unknown; by?: string },
   dir: string = deployStateDir(),
 ): Promise<DeployRequest> {
-  const mode = input.mode === undefined || input.mode === 'pull' ? 'pull' : null;
-  if (!mode) throw Object.assign(new Error('mode must be "pull"'), { status: 400 });
+  const mode: DeployMode | null =
+    input.mode === undefined || input.mode === null
+      ? deployDefaultMode()
+      : input.mode === 'pull' || input.mode === 'fork'
+        ? input.mode
+        : null;
+  if (!mode) throw Object.assign(new Error('mode must be "pull" or "fork"'), { status: 400 });
   const tag = safeTag(input.tag);
   if (tag === null) throw Object.assign(new Error('tag must be 1-64 characters of A-Z a-z 0-9 . _ - (or empty to keep the .env pin)'), { status: 400 });
 
