@@ -499,6 +499,10 @@ services:
       # never runs docker itself (the socket proxy is filtered).
       - DEPLOY_ENABLED=${DEPLOY_ENABLED:-}
       - DEPLOY_STATE_DIR=/deploy-state
+      # Fork-first installs (owner-confirmed design 2026-11-23): the deploy
+      # button defaults to the fork self-deploy instead of the published
+      # release. Unset/anything-else keeps 'pull' (upstream default).
+      - DEPLOY_DEFAULT_MODE=${DEPLOY_DEFAULT_MODE:-}
       # Telegram needs a real TLS public URL, then ONE setWebhook call
       # (Account → Admin → Setup → Telegram prints it).
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
@@ -885,6 +889,10 @@ services:
       # never runs docker itself (the socket proxy is filtered).
       - DEPLOY_ENABLED=${DEPLOY_ENABLED:-}
       - DEPLOY_STATE_DIR=/deploy-state
+      # Fork-first installs (owner-confirmed design 2026-11-23): the deploy
+      # button defaults to the fork self-deploy instead of the published
+      # release. Unset/anything-else keeps 'pull' (upstream default).
+      - DEPLOY_DEFAULT_MODE=${DEPLOY_DEFAULT_MODE:-}
       # Telegram needs a real TLS public URL, then ONE setWebhook call
       # (Account → Admin → Setup → Telegram prints it).
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}

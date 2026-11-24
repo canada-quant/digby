@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-23T02:05:19.586Z",
+  "generatedAt": "2026-11-24T08:17:53.473Z",
   "docs": [
     {
       "slug": "self-host",
@@ -81,8 +81,8 @@
         },
         {
           "depth": 3,
-          "text": "5. The Deploy button (optional, published-image installs only)",
-          "id": "5-the-deploy-button-optional-published-image-installs-only"
+          "text": "5. The Deploy button (optional)",
+          "id": "5-the-deploy-button-optional"
         },
         {
           "depth": 3,
