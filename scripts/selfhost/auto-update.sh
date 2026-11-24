@@ -143,8 +143,10 @@ fi
 #   3. a busy-lock skip never leaves HEAD fast-forwarded without a rebuild.
 # DIGBY_DEPLOY_LOCK_HELD=1 marks a caller that already holds the lock
 # (deploy.sh fork mode runs this script under its own lock — without the
-# marker the child would deadlock against its parent).
-if [ "${DIGBY_DEPLOY_LOCK_HELD:-0}" != "1" ]; then
+# marker the child would deadlock against its parent). Only honour the marker
+# when fd 9 is actually open in this process so a stale/injected env var cannot
+# bypass locking.
+if [ "${DIGBY_DEPLOY_LOCK_HELD:-0}" != "1" ] || ! { true <&9; } 2>/dev/null; then
   if ! deploy_lock_acquire "${DIGBY_DEPLOY_LOCK_WAIT:-60}"; then
     log "another deploy holds the lock — skipping this fire (the next timer fire retries)"
     exit 0

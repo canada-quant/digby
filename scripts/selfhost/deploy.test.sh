@@ -452,6 +452,14 @@ check "symlink lock ⇒ refused (result failed)" failed "$(python3 -c 'import js
 check "symlink lock ⇒ target never created" n "$([ -e "$symlink_target" ] && echo y || echo n)"
 check "symlink lock ⇒ no compose/updater ran" n "$(grep -q 'AUTO_UPDATE ran' "$tmp/stub.log" 2>/dev/null && echo y || echo n)"
 
+# fork mode with DIGBY_INSTANCE=prod ⇒ explicitly refused (exit 3)
+echo '{"mode":"fork","by":"a@b.c"}' > "$tmp/deploy-state/request.json"
+rm -f "$tmp/stub.log"
+( cd "$tmp" && DIGBY_DIR="$tmp" DIGBY_REPO_DIR="$forkrepo" DIGBY_INSTANCE=prod bash "$SCRIPT" >/dev/null 2>&1 ); rc_prod_fork=$?
+check "fork + DIGBY_INSTANCE=prod ⇒ refuses (exit 3)" 3 "$rc_prod_fork"
+check "fork + DIGBY_INSTANCE=prod ⇒ status failed" failed "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["result"])')"
+check "fork + DIGBY_INSTANCE=prod ⇒ no updater ran" n "$(grep -q 'AUTO_UPDATE ran' "$tmp/stub.log" 2>/dev/null && echo y || echo n)"
+
 rm -rf "$stubbin6" "$forkrepo"
 
 rm -rf "$tmp"

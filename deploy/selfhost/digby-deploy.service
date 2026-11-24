@@ -48,13 +48,13 @@ ReadWritePaths=-/opt/digby/deploy-state
 # scripts/selfhost/deploy-lock.sh.
 ReadWritePaths=-/run/digby/deploy.lock
 # FORK MODE BUILDS: buildx writes its builder-activity state under
-# $HOME/.docker/buildx, and `docker compose build` writes its build-metadata
-# file to $TMPDIR — both read-only under ProtectSystem=strict otherwise
-# (found live 2026-11-23: two distinct read-only aborts, one per build
-# stage). A private writable TMPDIR via RuntimeDirectory covers every
-# temp-file writer in the compose/buildx stack at once. Harmless on
-# pull-only installs.
-ReadWritePaths=-/root/.docker
+# $HOME/.docker/buildx (keep /root/.docker/config.json read-only!), and
+# `docker compose build` writes its build-metadata file to $TMPDIR — both
+# read-only under ProtectSystem=strict otherwise (found live 2026-11-23: two
+# distinct read-only aborts, one per build stage). A private writable TMPDIR
+# via RuntimeDirectory covers every temp-file writer in the compose/buildx
+# stack at once. Harmless on pull-only installs.
+ReadWritePaths=-/root/.docker/buildx
 RuntimeDirectory=digby-deploy-tmp
 Environment=TMPDIR=/run/digby-deploy-tmp
 # NOTE when overriding DIGBY_DIR via a drop-in: also override

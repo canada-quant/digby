@@ -105,7 +105,7 @@ LOCK_LIB=""
 for _cand in \
   "$HERE/../../scripts/selfhost/deploy-lock.sh" \
   "${DIGBY_REPO_DIR:+$DIGBY_REPO_DIR/scripts/selfhost/deploy-lock.sh}" \
-  "$DIR/scripts/selfhost/deploy-lock.sh"; do
+  "${DIGBY_DIR:+$DIGBY_DIR/scripts/selfhost/deploy-lock.sh}"; do
   if [ -n "$_cand" ] && [ -f "$_cand" ]; then LOCK_LIB="$_cand"; break; fi
 done
 if [ -z "$LOCK_LIB" ]; then
@@ -316,7 +316,16 @@ elif [ "$MODE" = "pull" ]; then
 elif [ "$MODE" = "fork" ]; then
   # Fork self-deploy: the button's fork-first path (owner-confirmed design
   # 2026-11-23: the instance tracks its own fork, self-enhances and
-  # self-deploys). Runs the SAME sanctioned updater as the timer so there is
+  # self-deploys). Fork mode is self-host-only (cloud production deploys via
+  # Actions blue-green, never deploy/selfhost/deploy.sh) — explicitly refuse
+  # DIGBY_INSTANCE=prod so a prod box can never rebuild from a fork checkout.
+  if [ "${DIGBY_INSTANCE:-}" = "prod" ]; then
+    REASON="ISOLATION BOUNDARY: fork mode is self-host-only and refuses DIGBY_INSTANCE=prod"
+    log "ERROR: $REASON"
+    write_status fork "${DIGBY_BRANCH:-main}" failed "$REASON" "" ""
+    exit 3
+  fi
+  # Runs the SAME sanctioned updater as the timer so there is
   # exactly one code path that advances the stack: isolation boundary,
   # ff-only merge, DEPLOY_SHA provenance, build-failure rollback. It also
   # reconciles drift — a pull deploy may have replaced the fork build with

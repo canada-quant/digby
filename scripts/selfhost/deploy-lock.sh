@@ -45,8 +45,14 @@ deploy_lock_acquire() {
   f="$(deploy_lock_file)"
   d="$(dirname "$f")"
   w="${1:-${DIGBY_DEPLOY_LOCK_WAIT:-60}}"
-  # Refuse a symlink at the lock directory or lock file so open/create cannot
-  # be redirected onto an arbitrary file.
+  # Refuse bare world-writable temp roots (/tmp, /var/tmp) where an unprivileged
+  # local user could race symlink/file creation; callers must use the root-owned
+  # /run/digby directory (default) or a private subdirectory (e.g. mktemp -d).
+  case "$d" in
+    /tmp|/var/tmp) return 1 ;;
+  esac
+  # Best-effort symlink guard (primary TOCTOU protection is the root-owned 0755
+  # /run/digby parent provisioned by digby-deploy-tmpfiles.conf).
   if [ -L "$d" ] || [ -L "$f" ]; then
     return 1
   fi
@@ -61,11 +67,12 @@ deploy_lock_acquire() {
     return 1
   fi
   # Never chmod 0666; when creating the lock file directly, restrict new files
-  # to 0660 via umask (no post-touch chmod TOCTOU). Prefer read-write so a
-  # creating caller can make the file; fall back to read-only for sandboxed
-  # holders. NB: exec redirections PERSIST — never fold a 2>/dev/null into
-  # these lines (an earlier revision silenced the CALLER's stderr for the rest
-  # of the script and ate digby-up.sh's lock-busy message; found live 2026-11-23).
+  # to 0660 via umask (no post-touch chmod TOCTOU). For an existing pre-created
+  # file under a hardened ProtectSystem=strict unit, fall back to a read-only fd
+  # (flock is advisory and works on a read-only fd). NB: exec redirections
+  # PERSIST — never fold a 2>/dev/null into these lines (an earlier revision
+  # silenced the CALLER's stderr for the rest of the script and ate digby-up.sh's
+  # lock-busy message; found live 2026-11-23).
   old_umask="$(umask)"
   umask 007
   if [ -e "$f" ]; then
