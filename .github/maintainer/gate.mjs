@@ -438,6 +438,7 @@ export function evaluate({
   mainHead = null,
   mergeBase = null,
   behindBy = null,
+  hasMergeToken = false,
 }) {
   if (!pr || !pr.head || !pr.head.sha) throw new Error('evaluate: pr.head.sha is required');
   if (!policy) throw new Error('evaluate: policy is required');
@@ -626,10 +627,18 @@ export function evaluate({
   //     can create it, and its private key is deliberately out of this
   //     repository's reach. For PRs touching security-sensitive paths such an
   //     approval — bound to the exact head, the exact base and the exact diff —
-  //     is now REQUIRED; the comment attestation stays as the structured-findings
-  //     record but is no longer the authenticity boundary for this class.
+  //     is the authenticity boundary for this class; the comment attestation
+  //     stays as the structured-findings record.
+  //
+  //     2026-11-24 (todo 4ccb3354, Fleet disposition on the PR #154 landing):
+  //     the candidates are now computed for EVERY security-sensitive PR, not
+  //     only under the strict flag, because the FAIL-CLOSED guard below must
+  //     see whether ANY approval channel exists. The soft-launch flag may
+  //     defer the App-check REQUIREMENT; it may never let this class merge
+  //     with NO approval channel configured at all.
   const approvalPolicy = policy.approval || null;
-  if (approvalPolicy && approvalPolicy.required_for_security_sensitive === true && cls.securitySensitive.length > 0) {
+  if (approvalPolicy && cls.securitySensitive.length > 0) {
+    const approvalRequired = approvalPolicy.required_for_security_sensitive === true;
     const digestInfo = filesDigest(files);
     // Incomplete file metadata (no blob shas) cannot verify the diff binding:
     // fail closed rather than approve an unbound payload.
@@ -644,26 +653,71 @@ export function evaluate({
     }));
     const valid = validated.filter((v) => v.problems.length === 0);
     evidence.identity_bound_approval = {
-      required: true,
+      required: approvalRequired,
       files_digest: digestInfo.digest,
       files_metadata_complete: metadataComplete,
       candidates: validated,
       verified: valid.length > 0,
+      merge_token_configured: hasMergeToken === true,
     };
-    if (valid.length === 0) {
-      const newest = validated[validated.length - 1];
-      if (validated.length === 0) {
-        reasons.push('identity_bound_approval_missing');
-        notes.push('identity_bound_approval:run_scripts/maintainer/approve.mjs_or_dispatch_maintainer-approve');
+    if (approvalRequired) {
+      if (valid.length === 0) {
+        const newest = validated[validated.length - 1];
+        if (validated.length === 0) {
+          reasons.push('identity_bound_approval_missing');
+          notes.push('identity_bound_approval:run_scripts/maintainer/approve.mjs_or_dispatch_maintainer-approve');
+        } else {
+          reasons.push('identity_bound_approval_invalid');
+          reasons.push(...newest.problems);
+        }
       } else {
-        reasons.push('identity_bound_approval_invalid');
-        reasons.push(...newest.problems);
+        notes.push('identity_bound_approval_verified');
+        // A verified App approval — not a model-name string — is what independence
+        // means on this class now.
+        evidence.independence = 'app-check';
       }
-    } else {
+    } else if (valid.length === 0 && hasMergeToken !== true) {
+      // FAIL-CLOSED for the security-sensitive class (2026-11-24, todo 4ccb3354 —
+      // Fleet disposition on the PR #154 landing). PR #154 — a workflow-file +
+      // gate-policy diff whose only approval evidence was a self-posted comment
+      // attestation under the single maintainer identity — was auto-merged by
+      // this gate on the run token alone: the soft-launch flag skipped this
+      // block entirely, the digby-maintainer-approver App was never installed
+      // (no check run on the head carried its identity) and MAINTAINER_MERGE_TOKEN
+      // was unset. That flag is POLICY DATA in this repository, so it can never
+      // be what keeps this class safe: a future PR could hold it off — or flip
+      // it back off after the owner turns it on — and self-serve its approval
+      // away. This guard is CODE, not policy. A security-sensitive PR (the
+      // predicate is policy.security_sensitive_paths: workflow files, this
+      // gate's own code and policy, auth/secret/credential/tenant/crypto
+      // paths, prisma, server.ts, the gitleaks config, compose files and the
+      // deploy/publish trees) may reach PASS only when at least one REAL
+      // approval prerequisite exists:
+      //
+      //   * a VERIFIED identity-bound App approval above, or
+      //   * the owner-minted MAINTAINER_MERGE_TOKEN (an owner console action
+      //     by construction — the run token is NOT one).
+      //
+      // Neither present -> approval_prerequisites_unconfigured: decision BLOCK,
+      // the red required attestation check blocks the merge for every writer
+      // (admins included — enforce_admins is on), and enableAutoMerge performs
+      // no merge PUT at all. The plainly NON-sensitive class is untouched:
+      // nothing in this guard applies outside security_sensitive_paths, so
+      // the ordinary class keeps its fail-open exactly as before.
+      reasons.push('approval_prerequisites_unconfigured');
+      notes.push('approval_prerequisites:install_digby-maintainer-approver_app_or_set_MAINTAINER_MERGE_TOKEN_secret');
+    } else if (valid.length > 0) {
       notes.push('identity_bound_approval_verified');
       // A verified App approval — not a model-name string — is what independence
       // means on this class now.
       evidence.independence = 'app-check';
+    } else {
+      // Soft-launch with the owner-minted merge token configured and no App
+      // approval: the gate may land this PR with the merge PUT carried on the
+      // MAINTAINER_MERGE_TOKEN (ticket 8eb3b4c7 routing) — an owner action by
+      // construction. Recorded so the channel actually governing this class is
+      // on the evidence, not inferred.
+      notes.push('approval_prerequisites:merge_token_configured');
     }
   }
 

@@ -24,13 +24,13 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { resolvePrNumber } from '../../scripts/maintainer/gate-run.mjs';
+import { buildVerdict, resolvePrNumber } from '../../scripts/maintainer/gate-run.mjs';
 
 const REPO = 'canada-quant/digby';
 const SHA = '7ad5b2c8c2d59fda19a37fdf071959254f3c71bd';
 const PR = 23;
 
-const ENV_KEYS = ['PR_NUMBER', 'GATE_HEAD_SHA', 'GITHUB_EVENT_PATH', 'GITHUB_REPOSITORY', 'GITHUB_TOKEN'];
+const ENV_KEYS = ['PR_NUMBER', 'GATE_HEAD_SHA', 'GITHUB_EVENT_PATH', 'GITHUB_REPOSITORY', 'GITHUB_TOKEN', 'MAINTAINER_MERGE_TOKEN'];
 
 /** Run `fn` with a patched process.env, restoring every key afterwards. */
 async function withEnv(patch, fn) {
@@ -361,4 +361,67 @@ test('the CLI exits 0 with a skip payload on a main-shaped CI completion (no ver
   const payload = JSON.parse(res.stdout);
   assert.equal(payload.skipped, 'not_a_pull_request_event');
   assert.equal(payload.pr, undefined, 'no PR may be evaluated for a main completion');
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// FAIL-CLOSED wiring (2026-11-24, todo 4ccb3354): buildVerdict must forward the
+// LIVE MAINTAINER_MERGE_TOKEN state into evaluate() — the prerequisite leg of
+// the security-sensitive fail-closed guard. The "token" here is a stub string:
+// no real credential is read, and the asserts never print it.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const WIRING_SHA = 'f'.repeat(40);
+const WIRING_PR = {
+  number: 23,
+  state: 'open',
+  draft: false,
+  user: { login: 'pasta-paul' },
+  head: { sha: WIRING_SHA, ref: 'wiring/fail-closed' },
+  base: { ref: 'main', sha: 'c'.repeat(40) },
+  changed_files: 1,
+};
+const WIRING_POLICY = {
+  schema_version: 1,
+  default_branch: 'main',
+  merge_method: 'squash',
+  require_current_base: false,
+  required_checks: [],
+  attestation: { marker: 'digby-maintainer-attestation', legacy_prs: [], allowed_attestation_authors: [] },
+  approval: {
+    check_name: 'maintainer · identity-bound approval',
+    app_slug: 'digby-maintainer-approver',
+    required_for_security_sensitive: false,
+    max_age_hours: 72,
+  },
+  security_sensitive_paths: ['scripts/maintainer/**'],
+};
+// `/pulls/23/files` is listed BEFORE `/pulls/23`: route matching is by
+// substring, so the files route must win over the bare PR route.
+const WIRING_ROUTES = [
+  ['/pulls/23/files', { json: [{ filename: 'scripts/maintainer/gate-run.mjs', status: 'modified', sha: 'e'.repeat(40) }] }],
+  ['/pulls/23', { json: WIRING_PR }],
+  [`/commits/${WIRING_SHA}/check-runs`, { json: { total_count: 0, check_runs: [] } }],
+  ['/issues/23/comments', { json: [] }],
+];
+
+test('buildVerdict forwards the live MAINTAINER_MERGE_TOKEN state to evaluate (fail-closed wiring)', async () => {
+  const verdict = async (patch) => {
+    let out = null;
+    await withEnv({ ...baseEnv, ...patch }, async () => {
+      await withFetchStub(WIRING_ROUTES, async () => {
+        const { result } = await buildVerdict(23, { policy: WIRING_POLICY });
+        out = result;
+      });
+    });
+    return out;
+  };
+
+  const unset = await verdict({ MAINTAINER_MERGE_TOKEN: undefined });
+  assert.equal(unset.evidence.identity_bound_approval.merge_token_configured, false);
+  assert.ok(unset.reasons.includes('approval_prerequisites_unconfigured'), JSON.stringify(unset.reasons));
+  assert.equal(unset.decision, 'block');
+
+  const configured = await verdict({ MAINTAINER_MERGE_TOKEN: 'stub-token-value-never-printed' });
+  assert.equal(configured.evidence.identity_bound_approval.merge_token_configured, true);
+  assert.ok(!configured.reasons.includes('approval_prerequisites_unconfigured'), JSON.stringify(configured.reasons));
 });
