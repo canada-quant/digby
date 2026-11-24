@@ -6,6 +6,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  # merge_group: PREREQUISITE for the (owner, admin) step of enabling GitHub's
+  # merge queue / strict required checks on main — the ci.yml jobs must be able
+  # to report on a merge-group head for the queue to advance. Harmless while no
+  # queue is configured: GitHub only emits merge_group events once a branch's
+  # merge queue is enabled. See docs/AUTONOMOUS_MAINTAINER.md §6 "Base currency".
+  merge_group:
   workflow_dispatch:
 
 concurrency:

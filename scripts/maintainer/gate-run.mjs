@@ -43,7 +43,7 @@ import {
   nativeRefusalBlocksMerge,
   summarise,
 } from '../../.github/maintainer/gate.mjs';
-import { api, getCheckRuns, getComments, getFiles, getPr, mergeToken, repoRef } from './gh.mjs';
+import { api, getCheckRuns, getComments, getCompare, getFiles, getMainHeadSha, getPr, mergeToken, repoRef } from './gh.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../..');
@@ -173,8 +173,36 @@ export async function buildVerdict(n, { policy = loadPolicy(), now = new Date().
   const pr = await getPr(n);
   const [checks, comments, fileInfo] = await Promise.all([getCheckRuns(pr.head.sha), getComments(n), getFiles(n)]);
   const files = fileInfo.files;
-  const result = evaluate({ pr: { ...pr, changed_files: fileInfo.declaredCount }, checks, comments, files, policy, now });
-  return { pr, checks, comments, files, result };
+
+  // BASE CURRENCY (policy.require_current_base): fetch where main IS right now,
+  // or fail the run loudly. A silent skip here would re-open the documented
+  // strict:false gap this gate step exists to close — evaluate() cannot fetch
+  // (it is pure by design), so THIS caller owns the fetch-or-throw. Both reads
+  // throw on any non-2xx/missing shape (gh.mjs), which exits the run 2.
+  let base = null;
+  if (policy.require_current_base === true) {
+    const mainHead = await getMainHeadSha(policy.default_branch);
+    const cmp = await getCompare(mainHead, pr.head.sha);
+    base = {
+      main_head: mainHead,
+      merge_base: cmp.merge_base_sha,
+      behind_by: cmp.behind_by,
+      status: cmp.status,
+    };
+  }
+
+  const result = evaluate({
+    pr: { ...pr, changed_files: fileInfo.declaredCount },
+    checks,
+    comments,
+    files,
+    policy,
+    now,
+    mainHead: base ? base.main_head : null,
+    mergeBase: base ? base.merge_base : null,
+    behindBy: base ? base.behind_by : null,
+  });
+  return { pr, checks, comments, files, base, result };
 }
 
 export const REPORT_CHECK_NAME = 'maintainer · verdict report';

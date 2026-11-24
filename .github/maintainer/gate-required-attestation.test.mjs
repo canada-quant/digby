@@ -64,7 +64,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { digestOf, evaluate, mayMutate } from './gate.mjs';
+import { digestOf, evaluate, filesDigest, mayMutate } from './gate.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const POLICY = JSON.parse(readFileSync(join(HERE, 'policy.json'), 'utf8'));
@@ -111,7 +111,12 @@ function run_(name, conclusion, startedAt = '2026-11-20T17:00:00Z') {
 // All four required CI checks, green, ON THE EXACT HEAD — the state every
 // bypass merge had.
 function greenCi() {
-  return POLICY.required_checks.map((name) => run_(name, 'success'));
+  // 2026-11-22: this remediation's FILES are security-sensitive (workflows,
+  // maintainer code, policy), so policy.approval now ALSO demands an
+  // identity-bound App approval on the head. The reachable success path for
+  // this file's fixtures models one, exactly as the gate runner sees after the
+  // owner runs approve.mjs / the maintainer-approve workflow.
+  return [...POLICY.required_checks.map((name) => run_(name, 'success')), approvalCheck()];
 }
 
 function attestationPayload(overrides = {}) {
@@ -156,17 +161,52 @@ function attestationComment(p) {
 // never-waivable, so the payload must carry the security review and the
 // fail-first test.
 const FILES = [
-  { filename: '.github/workflows/maintainer-gate.yml' },
-  { filename: '.github/workflows/ci.yml' },
-  { filename: '.github/maintainer/policy.json' },
-  { filename: '.github/maintainer/gate.mjs' },
-  { filename: '.github/maintainer/gate-required-attestation.test.mjs' },
-  { filename: 'scripts/maintainer/gate-run.mjs' },
-  { filename: 'docs/AUTONOMOUS_MAINTAINER.md' },
+  { filename: '.github/workflows/maintainer-gate.yml', status: 'modified', sha: '10'.repeat(20) },
+  { filename: '.github/workflows/ci.yml', status: 'modified', sha: '11'.repeat(20) },
+  { filename: '.github/maintainer/policy.json', status: 'modified', sha: '12'.repeat(20) },
+  { filename: '.github/maintainer/gate.mjs', status: 'modified', sha: '13'.repeat(20) },
+  { filename: '.github/maintainer/gate-required-attestation.test.mjs', status: 'modified', sha: '14'.repeat(20) },
+  { filename: 'scripts/maintainer/gate-run.mjs', status: 'modified', sha: '15'.repeat(20) },
+  { filename: 'docs/AUTONOMOUS_MAINTAINER.md', status: 'modified', sha: '16'.repeat(20) },
 ];
 
+/** A valid identity-bound approval check run for THIS fixture's head/base/diff. */
+function approvalCheck() {
+  const payload = {
+    schema_version: POLICY.approval.schema_version,
+    pr: 150,
+    head_sha: HEAD,
+    base_sha: MAIN_HEAD,
+    files_digest: filesDigest(FILES).digest,
+    verdict: 'pass',
+    generated_at: NOW,
+  };
+  return {
+    ...run_(POLICY.approval.check_name, 'success'),
+    app: { id: 999999, slug: POLICY.approval.app_slug },
+    output: { title: 'APPROVED', summary: ['```json', JSON.stringify(payload, null, 2), '```'].join('\n') },
+  };
+}
+
+// 2026-11-22: policy.json now sets require_current_base:true, and gate-run
+// always supplies the live main head. This file's scope is the ATTESTATION
+// dimension, so the helper models a CURRENT base (merge-base === main head)
+// exactly as the runner does; the base-currency dimension is owned by
+// gate-base-currency.test.mjs.
+const MAIN_HEAD = 'f'.repeat(40);
+
 function evaluateWith(comments, overrides = {}) {
-  return evaluate({ pr: pr(overrides), checks: greenCi(), comments, files: FILES, policy: POLICY, now: NOW });
+  return evaluate({
+    pr: pr(overrides),
+    checks: greenCi(),
+    comments,
+    files: FILES,
+    policy: POLICY,
+    now: NOW,
+    mainHead: MAIN_HEAD,
+    mergeBase: MAIN_HEAD,
+    behindBy: 0,
+  });
 }
 
 // ------------------------------------------------------------------ replay

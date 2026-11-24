@@ -43,8 +43,11 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { verifyMainChecks } from '../../scripts/maintainer/postmerge.mjs';
+import { decideVerdict, verifyMainChecks } from '../../scripts/maintainer/postmerge.mjs';
 
 const REPO = 'canada-quant/digby';
 const MERGE_SHA = 'e'.repeat(40);
@@ -236,4 +239,67 @@ test('control (live-verified shape): an owner/PAT merge whose commit carries the
       },
     );
   });
+});
+
+// ---------------------------------------------------------------------------
+// FAIL-CLOSED overall verdict (2026-11-22 hardening, maintainer review).
+//
+// REGRESSION: the pre-fix line was
+//   const verdict = ci.ok && dogfood.ok !== false ? 'verified' : 'failed';
+// With DOGFOOD_HEALTH_URL unset the leg answered ok:null — not !== false — so
+// an UNCONFIGURED health target printed "verified" and exited 0, contradicting
+// the runbook's own "unset is honest, not a pass" language. These pin the
+// exact case and every combination. FAIL-FIRST: restoring the old line makes
+// the first test below fail (verdict 'verified', exit 0).
+// ---------------------------------------------------------------------------
+
+const UNCONFIGURED = { configured: false, ok: null, why: 'DOGFOOD_HEALTH_URL unset — the deployment health leg is not configured for this repository' };
+const CI_OK = { ok: true, problems: [] };
+const CI_BAD = { ok: false, problems: ['red:backend · jest=failure'] };
+const REQUIRE = { postmerge: { require_health_target: true } };
+
+ test('REGRESSION unconfigured health target + green CI: NOT verified — verdict unverified, exit 3 (distinct from failed/1), action_required names the bootstrap step', () => {
+  const d = decideVerdict({ ci: CI_OK, dogfood: UNCONFIGURED, policy: REQUIRE });
+  assert.notEqual(d.verdict, 'verified');
+  assert.equal(d.verdict, 'unverified');
+  assert.equal(d.exitCode, 3, 'unverified carries its OWN exit code — a consumer keyed on the job status must not confuse configure-the-variable with revert-the-merge');
+  assert.match(d.action_required, /DOGFOOD_HEALTH_URL/);
+  assert.match(d.action_required, /revision/);
+});
+
+test('unconfigured health target + red CI: failed, exit 1 (a real content failure keeps its shape)', () => {
+  const d = decideVerdict({ ci: CI_BAD, dogfood: UNCONFIGURED, policy: REQUIRE });
+  assert.equal(d.verdict, 'failed');
+  assert.equal(d.exitCode, 1);
+});
+
+test('configured + green ci + matching revision: verified, exit 0', () => {
+  const d = decideVerdict({ ci: CI_OK, dogfood: { configured: true, ok: true }, policy: REQUIRE });
+  assert.equal(d.verdict, 'verified');
+  assert.equal(d.exitCode, 0);
+});
+
+test('configured + revision mismatch: failed, exit 1 (the `ok !== false` shape is gone for good)', () => {
+  const d = decideVerdict({ ci: CI_OK, dogfood: { configured: true, ok: false, why: 'want aaa got bbb' }, policy: REQUIRE });
+  assert.equal(d.verdict, 'failed');
+  assert.equal(d.exitCode, 1);
+});
+
+test('configured leg answering ok:null (a probe that never concluded) never verifies', () => {
+  const d = decideVerdict({ ci: CI_OK, dogfood: { configured: true, ok: null }, policy: REQUIRE });
+  assert.equal(d.verdict, 'failed');
+  assert.equal(d.exitCode, 1, 'dogfood.ok === true is now REQUIRED, not merely not-false');
+});
+
+test('flag off (legacy callers): unconfigured + green ci keeps the legacy verified/0 — the policy flag is the explicit production-required mode', () => {
+  const d = decideVerdict({ ci: CI_OK, dogfood: UNCONFIGURED, policy: {} });
+  assert.equal(d.verdict, 'verified');
+  assert.equal(d.exitCode, 0);
+});
+
+test('policy.json declares postmerge.require_health_target explicitly (soft-launch false until DOGFOOD_HEALTH_URL is configured)', () => {
+  const HERE = dirname(fileURLToPath(import.meta.url));
+  const policy = JSON.parse(readFileSync(resolve(HERE, 'policy.json'), 'utf8'));
+  assert.equal(typeof (policy.postmerge && policy.postmerge.require_health_target), 'boolean');
+  assert.equal(policy.postmerge.require_health_target, false);
 });

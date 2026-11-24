@@ -39,10 +39,20 @@ name: Maintainer · post-merge verification
 #             squash of a head current with base), the checks are verified on the
 #             head instead — an App-token merge commit carries none of its own.
 #             A tree mismatch is reported as `merge_tree_differs` and fails.
-#   dogfood — OPT-IN. If the repository defines the variable
-#             `DOGFOOD_HEALTH_URL`, this probes it and requires the reported
-#             `revision` to be the merge commit. Unset => reported as
-#             "not configured", which is honest, not a pass.
+#   dogfood — REQUIRED since 2026-11-22 (policy.postmerge.require_health_target).
+#             If the repository defines the variable `DOGFOOD_HEALTH_URL`, this
+#             probes it and requires the reported `revision` to be the merge
+#             commit. UNSET => the overall verdict is `unverified`, exit 3 —
+#             fail-closed: the run is red and the JSON carries the one
+#             bootstrap step (set the variable) in `action_required`. It is NOT
+#             the revert path (that stays for real content failures). Until the
+#             owner configures the variable, every post-merge run reports
+#             `unverified` — that is the intended forcing function, not a
+#             regression. An optional `DOGFOOD_HEALTH_TOKEN` repository SECRET
+#             is sent as a Bearer so the health surface can be authenticated
+#             instead of public-unauthenticated; use the deployment's EXISTING
+#             read-only health/revision surface — this repo creates no new
+#             public endpoint.
 #
 # WHY A VARIABLE AND NOT A SECRET
 #   No credential is involved: the health endpoint used here must be one that
@@ -101,6 +111,7 @@ jobs:
           MERGE_SHA: ${{ github.event.inputs.sha || github.sha }}
           HEAD_SHA: ${{ github.event.inputs.head || '' }}
           DOGFOOD_HEALTH_URL: ${{ vars.DOGFOOD_HEALTH_URL }}
+          DOGFOOD_HEALTH_TOKEN: ${{ secrets.DOGFOOD_HEALTH_TOKEN }}
         run: |
           set +e
           node scripts/maintainer/postmerge.mjs --sha "$MERGE_SHA" | tee postmerge.json

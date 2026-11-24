@@ -167,6 +167,121 @@ function str(value) {
   return typeof value === 'string' && value.trim() !== '';
 }
 
+/**
+ * Content digest of the PR's changed files, for the identity-bound approval's
+ * exact-diff binding: sha256 over the canonical [{filename, blob sha, status}]
+ * list, sorted by filename. The blob sha is GitHub's own content hash of the
+ * file at the head — two different contents cannot share it — so a payload
+ * carrying this digest is bound to the exact diff it approved. approve.mjs
+ * computes the same digest from the same files API, so both sides agree without
+ * sharing any secret.
+ */
+export function filesDigest(files = []) {
+  const entries = files
+    .map((f) => (typeof f === 'string' ? { filename: f, sha: null, status: null } : { filename: f.filename, sha: f.sha || null, status: f.status || null }))
+    .map((e) => ({ filename: String(e.filename), sha: e.sha, status: e.status }))
+    .sort((a, b) => (a.filename < b.filename ? -1 : a.filename > b.filename ? 1 : 0));
+  return { digest: sha256(canonicalJson(entries)), entries };
+}
+
+/**
+ * Identity-bound approval check runs on this head (checks arrive pre-filtered
+ * to the head by the caller). Each carries a fenced JSON payload in
+ * output.summary posted by approve.mjs.
+ */
+export function parseApprovals(checks = [], name = 'maintainer · identity-bound approval') {
+  const found = [];
+  for (const run of checks || []) {
+    if (!run || run.name !== name) continue;
+    const body = String((run.output && run.output.summary) || '');
+    const fence = body.match(/```json\s*\n(\{[\s\S]*?\})\n```/);
+    let payload = null;
+    let parse_error = null;
+    if (fence) {
+      try {
+        payload = JSON.parse(fence[1]);
+      } catch (err) {
+        parse_error = String((err && err.message) || err);
+      }
+    } else {
+      parse_error = 'no_json_fence_in_summary';
+    }
+    found.push({ run, payload, parse_error });
+  }
+  return found;
+}
+
+/**
+ * Fail-closed validation of one identity-bound approval against the gate
+ * context. An approval is VALID only when EVERY binding holds:
+ *
+ *   identity — the check run was authored by the GitHub App named in
+ *     policy.approval.app_slug. Only that App's installation token can create
+ *     such a check run: the run's `app` is server-set by GitHub from the token
+ *     that created it. A run created any other way — the run token of an
+ *     ordinary workflow (the github-actions App, a different slug), or a token
+ *     whose run carries no app at all — fails the identity check. The App's
+ *     private key never enters this repository — it lives in a PROTECTED environment
+ *     (or only on the owner's machine), so the authoring lane cannot mint its
+ *     token. THIS is the authenticity boundary the free-text attestation
+ *     cannot provide.
+ *   exact head — payload.head_sha === pr.head.sha AND the check run itself is
+ *     on that head (a moved head invalidates the approval).
+ *   exact base — payload.base_sha === the current main head (when known): an
+ *     approval of yesterday's prospective merge result is not an approval of
+ *     today's.
+ *   exact diff — payload.files_digest === filesDigest(files).digest (the
+ *     payload described different content: forged, edited, or the files list
+ *     is incomplete).
+ *   recency/verdict — within policy.approval.max_age_hours and verdict 'pass'.
+ *
+ * @returns {string[]} problems — empty means the approval is valid.
+ */
+export function validateApproval({ run, payload, parse_error }, ctx) {
+  const { pr, policy, nowMs, mainHead = null, filesDigest: digest } = ctx;
+  const a = (policy && policy.approval) || {};
+  const problems = [];
+
+  const appSlug = run && run.app && run.app.slug ? String(run.app.slug) : null;
+  // Fail CLOSED on an unconfigured policy (adversarial review M3, 2026-11-22):
+  // policy.json is DATA — an approval policy without app_slug must never mean
+  // "any app is trusted", and the base binding below must never silently
+  // degrade to best-effort when the caller has no main head.
+  if (!a.app_slug) problems.push('approval_app_slug_unconfigured');
+  if (!appSlug) problems.push('approval_not_app_authored');
+  else if (appSlug !== a.app_slug) problems.push('approval_wrong_app:' + appSlug);
+
+  if (!run || run.status !== 'completed' || run.conclusion !== 'success') {
+    problems.push('approval_not_success:' + ((run && (run.conclusion || run.status)) || 'missing'));
+  }
+  if (run && run.head_sha !== pr.head.sha) problems.push('approval_check_not_on_head');
+  // Context-level binding (does not depend on the payload): without the
+  // current main head there is nothing to compare base_sha against — an
+  // approval of an unknown base is an approval of an unknown merge result
+  // (review M3). Checked BEFORE the payload parse so a missing payload cannot
+  // mask an unbound base.
+  if (!mainHead) problems.push('approval_base_unbound');
+
+  if (parse_error || !payload) {
+    problems.push(parse_error ? 'approval_payload_unparseable:' + parse_error.slice(0, 80) : 'approval_payload_missing');
+    return problems;
+  }
+
+  if (payload.schema_version !== (a.schema_version || 1)) problems.push('approval_schema_version_mismatch');
+  if (payload.pr !== pr.number) problems.push('approval_wrong_pr');
+  if (payload.head_sha !== pr.head.sha) problems.push('approval_head_moved');
+  if (payload.base_sha !== mainHead) problems.push('approval_base_moved');
+  if (digest && payload.files_digest !== digest) problems.push('approval_files_digest_mismatch');
+  if (payload.verdict !== 'pass') problems.push('approval_verdict_not_pass');
+
+  const at = Date.parse(payload.generated_at || '');
+  if (!Number.isFinite(at)) problems.push('approval_generated_at_invalid');
+  else if (nowMs - at > (a.max_age_hours || 72) * 3600 * 1000) problems.push('approval_expired');
+  else if (at - nowMs > 15 * 60 * 1000) problems.push('approval_generated_at_in_future');
+
+  return problems;
+}
+
 /** Newest-first by created_at, with comment id as a stable tiebreak. */
 function newestFirst(a, b) {
   const ta = Date.parse(a.created_at || '') || 0;
@@ -313,7 +428,17 @@ function checkVerdict(checks, pr, requiredChecks) {
  * @returns {{decision:'pass'|'block', reasons:string[], notes:string[],
  *            evidence:object, eligible_for_auto_merge:boolean}}
  */
-export function evaluate({ pr, checks = [], comments = [], files = [], policy, now = new Date().toISOString() }) {
+export function evaluate({
+  pr,
+  checks = [],
+  comments = [],
+  files = [],
+  policy,
+  now = new Date().toISOString(),
+  mainHead = null,
+  mergeBase = null,
+  behindBy = null,
+}) {
   if (!pr || !pr.head || !pr.head.sha) throw new Error('evaluate: pr.head.sha is required');
   if (!policy) throw new Error('evaluate: policy is required');
 
@@ -367,6 +492,43 @@ export function evaluate({ pr, checks = [], comments = [], files = [], policy, n
   if (pr.base && pr.base.ref !== policy.default_branch) reasons.push('base_not_default_branch:' + pr.base.ref);
   if (cls.securitySensitive.length > 0) notes.push('security_sensitive_paths_touched');
   if (cls.mergeTokenFiles.length > 0) notes.push('merge_token_paths_touched');
+
+  // 2b. BASE CURRENCY (2026-11-22 hardening — the documented strict:false gap in
+  //     docs/AUTONOMOUS_MAINTAINER.md §6 "Branch protection"). Before this, the
+  //     gate proved the four required checks were green ON THE HEAD but never
+  //     proved anything about WHERE MAIN WAS: a PR based on last week's main,
+  //     tested against last week's main, could merge onto today's main having
+  //     never run a single test of the content that actually lands.
+  //
+  //     The enforceable repo-side rule, compatible with the exact-head
+  //     sha-pinned squash: the merge-base of head and main must EQUAL the current
+  //     main head. Then the head already contains all of main, so the squash
+  //     result's tree IS the head's own tree — the very tree the green required
+  //     checks tested — and postmerge.mjs's tree(merge)===tree(head) proof holds
+  //     by construction instead of by luck. Anything else (behind, diverged) is
+  //     `base_not_current`: update the branch, let CI re-run on the new head,
+  //     re-attest. mainHead is OPTIONAL here only because evaluate() is a pure
+  //     function that cannot fetch; the ONE networked caller (gate-run.mjs
+  //     buildVerdict) supplies it or FAILS LOUD (exit 2) — and a policy that sets
+  //     require_current_base:true without being given mainHead blocks rather
+  //     than guessing (`base_currency_unverified`).
+  const requireCurrentBase = policy.require_current_base === true;
+  if (mainHead) {
+    const current = mergeBase === mainHead;
+    evidence.base = { main_head: mainHead, merge_base: mergeBase, behind_by: behindBy, current };
+    if (!current) {
+      if (requireCurrentBase) {
+        reasons.push('base_not_current');
+        notes.push('base_not_current:update_branch_rerun_ci_retest');
+      } else {
+        notes.push('base_not_current_not_enforced');
+      }
+    }
+  } else if (requireCurrentBase) {
+    reasons.push('base_currency_unverified');
+  } else {
+    notes.push('base_currency_not_evaluated');
+  }
 
   // 3. Truncation guard: the changed-file list is paginated, and a partial list
   //    would silently drop a security-sensitive file — and with it the security
@@ -452,6 +614,57 @@ export function evaluate({ pr, checks = [], comments = [], files = [], policy, n
       };
     }
     evidence.independence = (a.require_distinct_identity ? 'identity' : 'model') + '-level';
+  }
+
+  // 5b. IDENTITY-BOUND APPROVAL for security-sensitive changes (2026-11-22
+  //     hardening). The comment attestation's honesty note above is the limit of
+  //     what it can prove: with ONE maintainer account, the attestation author is
+  //     structurally the PR author, and reviewer/author MODEL strings are
+  //     caller-supplied free text — different strings do not prove a different
+  //     reviewer ran. What DOES bind identity on GitHub is a CHECK RUN authored
+  //     by a dedicated GitHub App (see validateApproval): only that App's token
+  //     can create it, and its private key is deliberately out of this
+  //     repository's reach. For PRs touching security-sensitive paths such an
+  //     approval — bound to the exact head, the exact base and the exact diff —
+  //     is now REQUIRED; the comment attestation stays as the structured-findings
+  //     record but is no longer the authenticity boundary for this class.
+  const approvalPolicy = policy.approval || null;
+  if (approvalPolicy && approvalPolicy.required_for_security_sensitive === true && cls.securitySensitive.length > 0) {
+    const digestInfo = filesDigest(files);
+    // Incomplete file metadata (no blob shas) cannot verify the diff binding:
+    // fail closed rather than approve an unbound payload.
+    const metadataComplete = digestInfo.entries.every((e) => e.sha);
+    const candidates = parseApprovals(checks, approvalPolicy.check_name || 'maintainer · identity-bound approval');
+    const validated = candidates.map((c) => ({
+      check_run_id: c.run && c.run.id,
+      app: c.run && c.run.app ? c.run.app.slug : null,
+      problems: metadataComplete
+        ? validateApproval(c, { pr, policy, nowMs, mainHead, filesDigest: digestInfo.digest })
+        : [...validateApproval(c, { pr, policy, nowMs, mainHead, filesDigest: null }), 'approval_files_metadata_incomplete'],
+    }));
+    const valid = validated.filter((v) => v.problems.length === 0);
+    evidence.identity_bound_approval = {
+      required: true,
+      files_digest: digestInfo.digest,
+      files_metadata_complete: metadataComplete,
+      candidates: validated,
+      verified: valid.length > 0,
+    };
+    if (valid.length === 0) {
+      const newest = validated[validated.length - 1];
+      if (validated.length === 0) {
+        reasons.push('identity_bound_approval_missing');
+        notes.push('identity_bound_approval:run_scripts/maintainer/approve.mjs_or_dispatch_maintainer-approve');
+      } else {
+        reasons.push('identity_bound_approval_invalid');
+        reasons.push(...newest.problems);
+      }
+    } else {
+      notes.push('identity_bound_approval_verified');
+      // A verified App approval — not a model-name string — is what independence
+      // means on this class now.
+      evidence.independence = 'app-check';
+    }
   }
 
   const unique = [...new Set(reasons)];
@@ -825,6 +1038,20 @@ export function summarise(result) {
     lines.push('');
     lines.push('Blocking reasons:');
     for (const r of result.reasons) lines.push(`- \`${r}\``);
+    // Self-explaining remediation for the base-currency reasons — a lane (or an
+    // owner) reading the check run must not need the source to act.
+    if (result.reasons.includes('base_not_current')) {
+      lines.push('');
+      lines.push(
+        '`base_not_current`: the pull request no longer contains the whole of `main` (main moved, or the branches diverged). The green checks above tested the HEAD tree, not the tree a squash would land onto today. **Update the branch from main, let CI re-run on the new head, and re-attest** — then this gate re-evaluates. Branch-protection `strict` + a merge queue would enforce the same at the GitHub layer (owner/admin step, see docs/AUTONOMOUS_MAINTAINER.md §6).',
+      );
+    }
+    if (result.reasons.includes('base_currency_unverified')) {
+      lines.push('');
+      lines.push(
+        '`base_currency_unverified`: `policy.json` demands a current base but this evaluation was not given the current `main` head, so currency cannot be proven. The gate runner must fetch it (or fail the run) — never merge on an unproven base.',
+      );
+    }
   }
   if (result.notes.length > 0) {
     lines.push('');

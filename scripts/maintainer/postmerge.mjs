@@ -22,8 +22,11 @@
 //           lab instance and its health URL, which are environment-specific and
 //           deliberately NOT hard-coded in a public repository.
 //
-// Exit codes: 0 verified · 1 failed · 2 error. On 1 the lane opens a revert /
-// follow-up (see runbook § Post-merge failure) — never a force-push.
+// Exit codes: 0 verified · 1 failed (content) · 2 error · 3 unverified
+// (health target not configured — the bootstrap step in `action_required`, NOT
+// the rollback path). On 1 the lane opens a revert / follow-up (see runbook §
+// Post-merge failure) — never a force-push; on 3 it configures the health
+// target and re-runs.
 
 import { dirname, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
@@ -211,11 +214,64 @@ export async function verifyMainChecks(sha, requiredChecks, { headSha, timeoutMs
 
 async function verifyDogfood(expectedSha) {
   const url = process.env.DOGFOOD_HEALTH_URL;
-  if (!url) return { configured: false, ok: null, why: 'DOGFOOD_HEALTH_URL unset — dogfood leg not configured for this repository' };
-  const res = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
+  if (!url) {
+    // FAIL-CLOSED since 2026-11-22 (maintainer review): an unset health target
+    // must never let the overall verdict read as verified. Whether it BLOCKS is
+    // policy (postmerge.require_health_target) — decided in decideVerdict, not
+    // here; this leg just reports the unconfigured state honestly.
+    return {
+      configured: false,
+      ok: null,
+      why: 'DOGFOOD_HEALTH_URL unset — the deployment health leg is not configured for this repository',
+    };
+  }
+  // Optional bearer (repository SECRET, not a variable): lets the health
+  // surface be AUTHENTICATED instead of public-unauthenticated. The endpoint
+  // must stay read-only and non-sensitive; no new public endpoint is created by
+  // this repo — use the deployment's existing health/revision surface.
+  const headers = { Accept: 'application/json' };
+  const bearer = String(process.env.DOGFOOD_HEALTH_TOKEN || '').trim();
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
   const body = await res.json().catch(() => null);
   const match = revisionMatches(body, expectedSha);
   return { configured: true, ok: res.ok && match.ok, status: res.status, why: match.why, revision: body && body.revision };
+}
+
+/**
+ * The OVERALL verdict. Fail-closed since 2026-11-22 (maintainer review).
+ *
+ * The pre-fix line was `ci.ok && dogfood.ok !== false ? 'verified' : 'failed'`:
+ * with DOGFOOD_HEALTH_URL unset the dogfood leg answered ok:null — which is
+ * NOT !== false — so an unconfigured health target printed "verified" and
+ * exited 0, contradicting the runbook's own "unset is honest, not a pass"
+ * language. Now, with policy.postmerge.require_health_target:
+ *
+ *   - unset health target + green ci => verdict `unverified`, exit 3 — a
+ *     DISTINCT exit code from 1 (adversarial review m4: a consumer keyed on
+ *     the job's exit status must tell "configure the variable" apart from
+ *     "revert the merge"). NOT a content failure and NEVER the runbook's
+ *     revert path; the one remediation is the bootstrap step named in
+ *     `action_required` (set the variable).
+ *   - unset health target + red ci  => `failed`, exit 1 (a real failure).
+ *   - configured => `verified` only when BOTH legs hold: ci.ok AND
+ *     dogfood.ok === true (the `!== false` shape is gone for good).
+ *
+ * @returns {{verdict:'verified'|'unverified'|'failed', exitCode:0|1|3,
+ *            action_required?:string}}
+ */
+export function decideVerdict({ ci, dogfood, policy }) {
+  const requireHealth = Boolean(policy && policy.postmerge && policy.postmerge.require_health_target === true);
+  if (!dogfood.configured) {
+    const action_required =
+      'set the DOGFOOD_HEALTH_URL repository VARIABLE to the read-only health/revision URL of the deployment (it must answer JSON {"revision":"<full sha>"} for the revision it actually serves; use the deployment\'s existing health surface — do NOT create a new public unauthenticated endpoint; an authenticated endpoint may put its bearer in the DOGFOOD_HEALTH_TOKEN secret), then re-run this workflow';
+    if (requireHealth) {
+      return { verdict: ci.ok ? 'unverified' : 'failed', exitCode: ci.ok ? 3 : 1, action_required };
+    }
+    return { verdict: ci.ok ? 'verified' : 'failed', exitCode: ci.ok ? 0 : 1, action_required };
+  }
+  const verified = ci.ok && dogfood.ok === true;
+  return { verdict: verified ? 'verified' : 'failed', exitCode: verified ? 0 : 1 };
 }
 
 async function main() {
@@ -243,7 +299,7 @@ async function main() {
   const ci = await verifyMainChecks(target, policy.required_checks || [], { headSha: head, timeoutMs, pollMs });
   const dogfood = await verifyDogfood(target);
 
-  const verdict = ci.ok && dogfood.ok !== false ? 'verified' : 'failed';
+  const decision = decideVerdict({ ci, dogfood, policy });
   console.log(
     JSON.stringify(
       {
@@ -251,7 +307,9 @@ async function main() {
         pr: prNumber ? Number(prNumber) : null,
         verified_sha: target,
         attested_head: head || null,
-        verdict,
+        health_required: Boolean(policy && policy.postmerge && policy.postmerge.require_health_target === true),
+        ...(decision.action_required ? { action_required: decision.action_required } : {}),
+        verdict: decision.verdict,
         ci,
         dogfood,
       },
@@ -259,7 +317,7 @@ async function main() {
       2,
     ),
   );
-  process.exit(verdict === 'verified' ? 0 : 1);
+  process.exit(decision.exitCode);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
