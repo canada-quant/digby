@@ -969,7 +969,7 @@ export async function sendChatMessage(opts: {
     void import('./loop-metrics.service')
       .then((m) => m.recordLoopMetric({ kind: m.LOOP_METRIC_KINDS.MACHINE_DISPATCH_ARCHIVED_REFUSED, sessionId: chatId, meta: { origin: opts.origin!.kind, surface: 'send', sourceChatId: opts.origin?.sourceChatId ?? null } }))
       .catch(() => {});
-    throw new AppError(409, `Chat ${chatId.slice(0, 8)} is ARCHIVED (retired) — messages from agents do not revive it. If the work genuinely resumes, restore it first (archive_chat with archived:false); otherwise send to a live lane.`);
+    throw new AppError(409, `Chat ${chatId.slice(0, 8)} is ARCHIVED (retired) — messages from agents do not revive it. Do NOT unarchive a retired peer lane; send to a live lane or report to the supervisor instead (only the owner or a supervisor may restore an archived chat).`);
   }
 
   // The sender's OWN words — routing heuristics and audit snippets read this,

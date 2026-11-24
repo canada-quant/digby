@@ -881,8 +881,9 @@ const BASE_CODING_TOOL_SCHEMA = [
                   items: {
                     type: 'object',
                     properties: {
-                      old_string: { type: 'string', description: 'Exact text to replace (must appear exactly once).' },
+                      old_string: { type: 'string', description: 'Exact text to replace (must appear exactly once unless replace_all is true).' },
                       new_string: { type: 'string', description: 'Replacement text ("" deletes).' },
+                      replace_all: { type: 'boolean', description: 'Replace every occurrence of old_string in this file (default false: must match once).' },
                     },
                     required: ['old_string', 'new_string'],
                   },
