@@ -474,8 +474,15 @@ export async function postMaintainerAttestation(
   }
   const headSha = String(pr?.head?.sha || '');
   if (!/^[0-9a-f]{7,40}$/.test(headSha)) return { posted: false, reason: 'PR head sha unreadable' };
-  const claimedHead = (args as any)?.headSha != null ? String((args as any).headSha).toLowerCase() : null;
-  if (claimedHead && claimedHead !== headSha) {
+  const claimedHead = String((args as any)?.headSha || '').toLowerCase();
+  if (!claimedHead) {
+    return {
+      posted: false,
+      reason: 'attestation.headSha is required (must name the exact commit sha reviewed)',
+      headSha,
+    };
+  }
+  if (claimedHead !== headSha) {
     return {
       posted: false,
       reason: `the PR head has moved since the review: the attestation names ${claimedHead.slice(0, 12)} but the head is now ${headSha.slice(0, 12)} — re-review the new head and pass its sha`,
@@ -486,17 +493,28 @@ export async function postMaintainerAttestation(
   // The repo's OWN policy — schema_version, marker and required_checks come from
   // it, so the payload is built to what THIS repo's gate will accept. A repo
   // without the gate gets no attestation (and no wait): the normal gates decide.
+  // Accept BOTH a raw JSON string and an already-parsed object: axios 1.x
+  // JSON-parses valid JSON responses by default even with Accept: raw.
   const policyResp = await api
     .get(`https://api.github.com/repos/${owner}/${repo}/contents/.github/maintainer/policy.json?ref=${encodeURIComponent(headSha)}`, 'application/vnd.github.raw')
     .catch(() => ({ status: 404, data: null as any }));
-  if (policyResp.status !== 200 || !policyResp.data || typeof policyResp.data !== 'string') {
+  if (policyResp.status !== 200 || policyResp.data == null) {
     return { posted: false, reason: 'no .github/maintainer/policy.json on the head — the maintainer attestation gate is not enabled on this repo', headSha };
   }
   let policy: any;
-  try {
-    policy = JSON.parse(String(policyResp.data));
-  } catch (err: any) {
-    return { posted: false, reason: `policy.json unparseable: ${String(err?.message ?? err).slice(0, 200)}`, headSha };
+  if (typeof policyResp.data === 'string') {
+    try {
+      policy = JSON.parse(policyResp.data);
+    } catch (err: any) {
+      return { posted: false, reason: `policy.json unparseable: ${String(err?.message ?? err).slice(0, 200)}`, headSha };
+    }
+  } else if (typeof policyResp.data === 'object' && !Array.isArray(policyResp.data)) {
+    policy = policyResp.data;
+  } else {
+    return { posted: false, reason: 'no .github/maintainer/policy.json on the head — the maintainer attestation gate is not enabled on this repo', headSha };
+  }
+  if (!policy || typeof policy !== 'object' || (!policy.attestation && !policy.self_check_name)) {
+    return { posted: false, reason: 'no .github/maintainer/policy.json on the head — the maintainer attestation gate is not enabled on this repo', headSha };
   }
   const marker = String(policy?.attestation?.marker || 'digby-maintainer-attestation');
 
@@ -525,6 +543,7 @@ export async function postMaintainerAttestation(
   // keep the poll going. A genuinely-rejected payload still fails fast: the gate's
   // fresh failure run breaks the loop immediately.
   const checkName = String(policy?.self_check_name || '');
+  const REPORT_CHECK_NAME = 'maintainer · verdict report';
   const postedAtMs = Date.parse(String(posted.data?.created_at || '')) || Date.now();
   const t0 = Date.now();
   let waitedMs = 0;
@@ -538,11 +557,46 @@ export async function postMaintainerAttestation(
     await mergeWaitSleep(ATTESTATION_WAIT_INTERVAL_MS);
     waitedMs = Date.now() - t0;
     try {
-      const runs = await api.get(`https://api.github.com/repos/${owner}/${repo}/commits/${headSha}/check-runs?per_page=100`);
-      const list: Array<any> = runs?.data?.check_runs || [];
-      const gateRuns = list.filter((c) => c && c.name === checkName && c.head_sha === headSha);
-      // Terminal runs only, newest first — then the FIRST one published after the
-      // comment is this payload's verdict; runs older than the comment are stale.
+      // Upstream's hardened gate (PR #160) publishes the required verdict via
+      // the Commit Status API (`context = policy.self_check_name`) and writes
+      // full block reasons into the `maintainer · verdict report` check run.
+      // Older gates publish a check run named `policy.self_check_name` directly.
+      // Poll both so either transport converges cleanly.
+      const [statusResp, runsResp] = await Promise.all([
+        api.get(`https://api.github.com/repos/${owner}/${repo}/commits/${headSha}/status`).catch(() => ({ status: 404, data: null as any })),
+        api.get(`https://api.github.com/repos/${owner}/${repo}/commits/${headSha}/check-runs?per_page=100`).catch(() => ({ status: 404, data: null as any })),
+      ]);
+      const checkRuns: Array<any> = runsResp?.data?.check_runs || [];
+
+      // 1. Primary: Commit Status API verdict (fresh = updated_at/created_at > postedAtMs).
+      const statuses: Array<any> = statusResp?.status === 200 && Array.isArray(statusResp?.data?.statuses)
+        ? statusResp.data.statuses
+        : [];
+      const freshStatus = statuses
+        .filter((s) => s && s.context === checkName && (s.state === 'success' || s.state === 'failure' || s.state === 'error'))
+        .sort((a, b) => (Date.parse(b.updated_at || b.created_at || '') || 0) - (Date.parse(a.updated_at || a.created_at || '') || 0))
+        .find((s) => (Date.parse(s.updated_at || s.created_at || '') || 0) > postedAtMs);
+
+      if (freshStatus) {
+        if (freshStatus.state === 'success') {
+          try { opts.onWaited?.(waitedMs); } catch { /* deadline shield is best-effort */ }
+          return { posted: true, commentId: posted.data.id, headSha, waitMs: waitedMs, gateGreen: true };
+        }
+        // Pull full block reasons from the newest fresh verdict-report check run
+        // (the commit status description is truncated to 140 chars by GitHub).
+        const freshReport = checkRuns
+          .filter((c) => c && c.name === REPORT_CHECK_NAME && c.head_sha === headSha)
+          .sort((a, b) => (Date.parse(b.completed_at || b.started_at || '') || 0) - (Date.parse(a.completed_at || a.started_at || '') || 0))
+          .find((c) => (Date.parse(c.completed_at || c.started_at || '') || 0) > postedAtMs);
+        const reportReasons = freshReport ? parseGateReasons(freshReport) : [];
+        lastReasons = reportReasons.length
+          ? reportReasons
+          : (freshStatus.description ? [String(freshStatus.description)] : []);
+        break;
+      }
+
+      // 2. Fallback: Check-Runs API verdict (legacy gate transport).
+      const gateRuns = checkRuns.filter((c) => c && c.name === checkName && c.head_sha === headSha);
       const terminal = gateRuns
         .filter((c) => TERMINAL_CHECK_CONCLUSIONS.has(String(c.conclusion || '')))
         .sort((a, b) => (Date.parse(b.completed_at || b.started_at || '') || 0) - (Date.parse(a.completed_at || a.started_at || '') || 0));
@@ -555,7 +609,7 @@ export async function postMaintainerAttestation(
         lastReasons = parseGateReasons(fresh);
         break;
       }
-    } catch { /* a transient check-runs read error keeps polling */ }
+    } catch { /* a transient read error keeps polling */ }
   }
   try { opts.onWaited?.(waitedMs); } catch { /* deadline shield is best-effort */ }
   return {

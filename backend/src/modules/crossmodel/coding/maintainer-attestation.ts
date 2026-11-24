@@ -116,8 +116,24 @@ export function validateAttestationArgs(args: AttestationArgs | null | undefined
   if (reviewerIdentity === authorIdentity) {
     return 'attestation.reviewer.identity must differ from attestation.author.identity';
   }
-  if (args.headSha != null && !/^[0-9a-f]{7,40}$/.test(String(args.headSha).toLowerCase())) {
-    return 'attestation.headSha must be a commit sha (7-40 hex chars)';
+  if (args.headSha == null || !/^[0-9a-f]{7,40}$/.test(String(args.headSha).toLowerCase())) {
+    return 'attestation.headSha is required and must be a commit sha (7-40 hex chars)';
+  }
+  if (args.findings != null) {
+    if (!Array.isArray(args.findings)) return 'attestation.findings must be an array';
+    const ALLOWED_SEVERITIES = new Set(['blocker', 'major', 'minor', 'note']);
+    for (const f of args.findings) {
+      if (!f || typeof f !== 'object' || Array.isArray(f)) {
+        return 'attestation.findings items must be objects ({severity, summary, resolved?})';
+      }
+      const sev = String((f as any).severity ?? '').toLowerCase();
+      if (!ALLOWED_SEVERITIES.has(sev)) {
+        return `attestation.findings severity must be one of blocker|major|minor|note (got "${sev || 'missing'}")`;
+      }
+      if (!String((f as any).summary ?? '').trim()) {
+        return 'attestation.findings items require a non-empty summary';
+      }
+    }
   }
   return null;
 }

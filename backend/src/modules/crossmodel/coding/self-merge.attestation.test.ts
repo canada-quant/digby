@@ -38,6 +38,7 @@ const POLICY = {
 
 const VALID_ARGS = {
   verdict: 'pass',
+  headSha: HEAD,
   reviewer: { identity: 'reviewer:reviewer-seat', model: 'glm-5.3', role: 'independent-reviewer' },
   author: { identity: 'lane:f9f9fed9', model: 'deepseek-flash' },
   findings: [],
@@ -226,5 +227,73 @@ describe('postMaintainerAttestation (ticket a946e48f)', () => {
     expect(r.gateGreen).toBe(false);
     expect(r.reason).toContain('did not publish a verdict');
     expect(posted).toHaveLength(1);
+  });
+
+  it('BLOCKER 1: accepts policy.json already JSON-parsed as an object by axios', async () => {
+    const posted: any[] = [];
+    const api = apiFor((url) => {
+      if (url.includes('/pulls/')) return { status: 200, data: { number: 58, head: { sha: HEAD }, base: { sha: null } } };
+      // Axios 1.x parses valid JSON bodies even with Accept: application/vnd.github.raw
+      if (url.includes('/policy.json')) return { status: 200, data: POLICY };
+      if (url.includes('/status')) {
+        return {
+          status: 200,
+          data: {
+            statuses: [
+              { context: 'maintainer · exact-head attestation', state: 'success', description: 'PASS', updated_at: '2026-11-19T12:01:00.000Z' },
+            ],
+          },
+        };
+      }
+      return undefined;
+    }, posted);
+    const r = await sm.postMaintainerAttestation(api, 'o', 'r', 58, VALID_ARGS);
+    expect(r.posted).toBe(true);
+    expect(r.gateGreen).toBe(true);
+    expect(posted).toHaveLength(1);
+  });
+
+  it('BLOCKER 2: polls Commit Status API for upstream verdict, ignores stale failure, and reads full reasons from maintainer · verdict report check run', async () => {
+    const posted: any[] = [];
+    const api = apiFor((url) => {
+      if (url.includes('/pulls/')) return { status: 200, data: { number: 58, head: { sha: HEAD }, base: { sha: null } } };
+      if (url.includes('/policy.json')) return { status: 200, data: POLICY };
+      if (url.includes('/status')) {
+        return {
+          status: 200,
+          data: {
+            statuses: [
+              { context: 'maintainer · exact-head attestation', state: 'failure', description: 'BLOCK — 2 reason(s): truncated...', updated_at: '2026-11-19T12:02:00.000Z' },
+              { context: 'maintainer · exact-head attestation', state: 'failure', description: 'BLOCK — stale', updated_at: '2026-11-19T11:00:00.000Z' },
+            ],
+          },
+        };
+      }
+      if (url.includes('/check-runs')) {
+        return {
+          status: 200,
+          data: {
+            check_runs: [
+              { name: 'maintainer · verdict report', head_sha: HEAD, status: 'completed', conclusion: 'neutral', completed_at: '2026-11-19T12:02:00.000Z', output: { summary: '- `identity_bound_approval_missing`\n- `base_not_current`' } },
+            ],
+          },
+        };
+      }
+      return undefined;
+    }, posted);
+    const r = await sm.postMaintainerAttestation(api, 'o', 'r', 58, VALID_ARGS);
+    expect(r.posted).toBe(true);
+    expect(r.gateGreen).toBe(false);
+    expect(r.gateReasons).toEqual(['identity_bound_approval_missing', 'base_not_current']);
+  });
+
+  it('MAJOR 3: refuses when headSha is omitted (prevents head-move race)', async () => {
+    const posted: any[] = [];
+    const api = apiFor(routesFor(), posted);
+    const { headSha: _omitted, ...noHead } = VALID_ARGS;
+    const r = await sm.postMaintainerAttestation(api, 'o', 'r', 58, noHead);
+    expect(r.posted).toBe(false);
+    expect(r.reason).toContain('headSha is required');
+    expect(posted).toHaveLength(0);
   });
 });

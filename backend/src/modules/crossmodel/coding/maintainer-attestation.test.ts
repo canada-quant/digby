@@ -33,6 +33,7 @@ const PR = {
 
 const ARGS = {
   verdict: 'pass',
+  headSha: PR.head.sha,
   reviewer: { identity: 'reviewer:reviewer-seat', model: 'glm-5.3', role: 'independent-reviewer' },
   author: { identity: 'lane:f9f9fed9', model: 'deepseek-flash' },
   findings: [{ severity: 'minor', summary: 'naming could be clearer', resolved: true }],
@@ -133,9 +134,15 @@ describe('maintainer-attestation (ticket a946e48f)', () => {
     it('refuses reviewer identity == author identity', () => {
       expect(validateAttestationArgs({ ...ARGS, reviewer: { ...ARGS.reviewer, identity: 'lane:f9f9fed9' } })).toContain('must differ');
     });
-    it('refuses a malformed headSha but accepts a valid one', () => {
+    it('refuses a missing or malformed headSha but accepts a valid one (Major 3)', () => {
+      expect(validateAttestationArgs({ ...ARGS, headSha: undefined })).toContain('headSha is required');
       expect(validateAttestationArgs({ ...ARGS, headSha: 'not-a-sha' })).toContain('commit sha');
       expect(validateAttestationArgs({ ...ARGS, headSha: 'a1b2c3d' })).toBeNull();
+    });
+    it('refuses non-object or invalid-severity findings (Major 4)', () => {
+      expect(validateAttestationArgs({ ...ARGS, findings: ['plain string' as any] })).toContain('findings items must be objects');
+      expect(validateAttestationArgs({ ...ARGS, findings: [{ severity: 'critical', summary: 'x' } as any] })).toContain('severity must be one of');
+      expect(validateAttestationArgs({ ...ARGS, findings: [{ severity: 'minor', summary: '' }] })).toContain('non-empty summary');
     });
     it('refuses a non-object attestation', () => {
       expect(validateAttestationArgs(null)).toContain('attestation is required');
