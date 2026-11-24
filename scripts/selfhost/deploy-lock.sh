@@ -50,10 +50,13 @@ deploy_lock_acquire() {
   chmod 0666 "$f" 2>/dev/null || true
   if [ -e "$f" ]; then
     # Prefer read-write (a creating caller must be able to make the file);
-    # fall back to read-only for sandboxed holders.
-    exec 9>>"$f" 2>/dev/null || exec 9<"$f" 2>/dev/null || return 1
+    # fall back to read-only for sandboxed holders. NB: exec redirections
+    # PERSIST — never fold a 2>/dev/null into these lines (an earlier
+    # revision silenced the CALLER's stderr for the rest of the script and
+    # ate digby-up.sh's lock-busy message; found live 2026-11-23).
+    exec 9>>"$f" || exec 9<"$f" || return 1
   else
-    exec 9>>"$f" 2>/dev/null || return 1
+    exec 9>>"$f" || return 1
   fi
   flock -w "$w" 9
 }
