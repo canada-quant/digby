@@ -66,11 +66,16 @@ structured-findings record; `evidence.independence` reads `app-check` only when 
 approval verified.
 
 **Soft-launch default (2026-11-24):** `policy.json` ships with
-`approval.required_for_security_sensitive: false` so autonomous merging keeps
-working immediately while the existing independent distinct-model security review
-remains enforced. Flip it to `true` after completing the one-time owner setup below.
+`approval.required_for_security_sensitive: false` so the App-check REQUIREMENT is
+deferred while the existing independent distinct-model security review remains
+enforced. **SUPERSEDED 2026-11-24 (fail-closed guard, PR #161):** autonomous
+merging no longer keeps working for the SECURITY-SENSITIVE class in this state —
+with neither the `digby-maintainer-approver` App nor the `MAINTAINER_MERGE_TOKEN`
+secret configured, those PRs are REFUSED (`approval_prerequisites_unconfigured`,
+`gate.mjs` §5b); only the plainly non-sensitive class keeps autonomous merging.
+Flip the flag to `true` after completing the one-time owner setup below.
 
-**Tests:** `.github/maintainer/approval.test.mjs` — 20 fail-closed + soft-launch fixtures:
+**Tests:** `.github/maintainer/approval.test.mjs` — 21 fail-closed + soft-launch fixtures:
 author=self shape (the ACTIONS app's check run is the WRONG app), no credential /
 no check run, head moved, check run off-head, base moved, forged/edited digest,
 unparseable payload, incomplete file metadata, expired, ordinary PRs unaffected,

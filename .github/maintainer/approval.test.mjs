@@ -134,10 +134,16 @@ function evaluateWithApproval(extraChecks, args = {}) {
   });
 }
 
-test('SOFT LAUNCH: policy.json ships with approval.required_for_security_sensitive=false until App is installed, while still requiring independent security review', () => {
+test('SOFT LAUNCH + FAIL-CLOSED (2026-11-24): the flag defers the App-check REQUIREMENT, but a sensitive PR with NO approval channel configured is REFUSED, not passed', () => {
   assert.equal(POLICY.approval && POLICY.approval.required_for_security_sensitive, false);
+  // The PR #154 shape: valid self-posted attestation, green CI, no
+  // digby-maintainer-approver check run, no MAINTAINER_MERGE_TOKEN. Before the
+  // 2026-11-24 guard this evaluated 'pass' — and the gate auto-merged #154 on
+  // the run token alone. Full matrix: gate-fail-closed.test.mjs.
   const res = evaluateWithApproval([], { policy: POLICY });
-  assert.equal(res.decision, 'pass');
+  assert.equal(res.decision, 'block');
+  assert.ok(res.reasons.includes('approval_prerequisites_unconfigured'), JSON.stringify(res.reasons));
+  assert.equal(res.eligible_for_auto_merge, false);
 });
 
 test('HAPPY PATH: a valid App approval + valid attestation on a security-sensitive PR PASSES', () => {

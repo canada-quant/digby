@@ -201,6 +201,11 @@ export async function buildVerdict(n, { policy = loadPolicy(), now = new Date().
     mainHead: base ? base.main_head : null,
     mergeBase: base ? base.merge_base : null,
     behindBy: base ? base.behind_by : null,
+    // FAIL-CLOSED wiring (2026-11-24, todo 4ccb3354): the security-sensitive
+    // guard in evaluate() must see the LIVE prerequisite state, not a guess —
+    // the default in evaluate() is false (unconfigured), so a caller that
+    // forgets this line fails CLOSED, never open.
+    hasMergeToken: Boolean(mergeToken()),
   });
   return { pr, checks, comments, files, base, result };
 }

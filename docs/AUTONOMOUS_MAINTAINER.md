@@ -249,6 +249,23 @@ never with a credential this repository can read. `evidence.independence` reads
 `attest.mjs` refuses to attest a head that is not the current head, so a racing push
 cannot be attested by mistake.
 
+**Fail-closed guard (2026-11-24, Fleet disposition on the PR #154 landing):** the
+soft-launch flag `approval.required_for_security_sensitive=false` defers the
+App-check *requirement* only — it can no longer fail the class open. A PR whose diff
+touches `security_sensitive_paths` (workflow files, this gate's own code and policy,
+auth/secret/credential/tenant/crypto paths, prisma, `server.ts`, the gitleaks config,
+compose files, the deploy/publish trees) is REFUSED with
+`approval_prerequisites_unconfigured` whenever NEITHER a verified
+`digby-maintainer-approver` approval check run NOR the `MAINTAINER_MERGE_TOKEN`
+secret exists: the red required attestation check then blocks the merge for every
+writer, admins included, and the gate performs no merge PUT. The flag is policy data
+in this repository, so "flag off" can never be the thing that keeps the class safe —
+a future PR could hold it off, or flip it back off after the owner turns it on, and
+self-serve its approval away; the guard is CODE (`gate.mjs` §5b). PR #154 itself
+auto-merged on the run token alone in exactly that unconfigured state. The plainly
+non-sensitive class keeps its fail-open: nothing in the guard applies outside
+`security_sensitive_paths`. Pinned by `.github/maintainer/gate-fail-closed.test.mjs`.
+
 ---
 
 ## 6. Merge
@@ -257,6 +274,9 @@ cannot be attested by mistake.
 required CI on head (ci.yml: 4 checks)
   AND gate verdict "pass" on that same head
   AND attestation bound to that head (digest valid, findings clear, security covered)
+  AND (diff NOT security-sensitive OR a digby-maintainer-approver approval
+       verified on that head OR MAINTAINER_MERGE_TOKEN configured)
+       — 2026-11-24 fail-closed guard: the sensitive class cannot fail open
         │
         ▼
   label maintainer:merge-ready
