@@ -187,8 +187,9 @@ export function statusDescription(text, max = 140) {
   const flat = String(text || '')
     .replace(/\s+/g, ' ')
     .trim();
-  if (flat.length <= max) return flat;
-  return `${flat.slice(0, max - 1)}…`;
+  const chars = Array.from(flat);
+  if (chars.length <= max) return flat;
+  return `${chars.slice(0, max - 1).join('')}…`;
 }
 
 function reportCheckName(policy) {
@@ -298,6 +299,7 @@ export async function publishCheck(pr, result, policy) {
     published: true,
     id: createdStatus.id,
     status_id: createdStatus.id,
+    context: name,
     check_run_id: reportCheckId,
     transport: 'commit_status',
   };
@@ -562,14 +564,18 @@ export async function annotateCheck(checkRunId, pr, result, annotationText, poli
     result.decision === 'pass' ? `PASS — ${pr.head.sha.slice(0, 8)}` : `BLOCK — ${result.reasons.length} reason(s)`;
 
   if (checkRunId.transport === 'commit_status') {
+    const context = (policy && policy.self_check_name) || checkRunId.context;
+    if (!context) {
+      return { published: false, reason: 'missing_status_context' };
+    }
     const markerMatch = String(annotationText || '').match(/merge-arm:\s*([a-z0-9_]+)/i);
     const desc = statusDescription(
       markerMatch ? `${title} (${markerMatch[0]})` : `${title} — annotated`,
     );
     const detailsUrl = detailsUrlFor(owner, repo);
-    const context = (policy && policy.self_check_name) || 'maintainer · exact-head attestation';
     let statusId = checkRunId.status_id || checkRunId.id;
     let statusUpdated = false;
+    let statusError = null;
     try {
       const { body: st } = await api(`/repos/${owner}/${repo}/statuses/${pr.head.sha}`, {
         method: 'POST',
@@ -583,14 +589,9 @@ export async function annotateCheck(checkRunId, pr, result, annotationText, poli
       if (st && st.id) statusId = st.id;
       statusUpdated = true;
     } catch (err) {
-      if (!checkRunId.check_run_id) {
-        return {
-          published: false,
-          reason: 'annotation_patch_failed',
-          detail: String((err && err.message) || err).slice(0, 400),
-        };
-      }
+      statusError = String((err && err.message) || err).slice(0, 400);
     }
+    let reportUpdated = false;
     if (checkRunId.check_run_id) {
       try {
         await api(`/repos/${owner}/${repo}/check-runs/${checkRunId.check_run_id}`, {
@@ -602,18 +603,25 @@ export async function annotateCheck(checkRunId, pr, result, annotationText, poli
             },
           },
         });
-        return { published: true, id: statusId, check_run_id: checkRunId.check_run_id };
-      } catch (err) {
-        if (!statusUpdated) {
-          return {
-            published: false,
-            reason: 'annotation_patch_failed',
-            detail: String((err && err.message) || err).slice(0, 400),
-          };
-        }
+        reportUpdated = true;
+      } catch {
+        reportUpdated = false;
       }
     }
-    return { published: statusUpdated, id: statusId, check_run_id: checkRunId.check_run_id || null };
+    if (!statusUpdated) {
+      return {
+        published: false,
+        reason: 'annotation_patch_failed',
+        detail: statusError || 'commit status update failed',
+        report_updated: reportUpdated,
+      };
+    }
+    return {
+      published: true,
+      id: statusId,
+      check_run_id: checkRunId.check_run_id || null,
+      report_updated: reportUpdated,
+    };
   }
 
   try {
@@ -664,7 +672,10 @@ export async function failVerdictCheck(checkRunId, pr, result, annotationText, p
   const failTitle = `PASS withheld — native auto-merge refusal unconfirmed (${pr.head.sha.slice(0, 8)})`;
 
   if (checkRunId.transport === 'commit_status') {
-    const context = (policy && policy.self_check_name) || 'maintainer · exact-head attestation';
+    const context = (policy && policy.self_check_name) || checkRunId.context;
+    if (!context) {
+      return { failed: false, reason: 'missing_status_context' };
+    }
     const detailsUrl = detailsUrlFor(owner, repo);
     try {
       const { body } = await api(`/repos/${owner}/${repo}/statuses/${pr.head.sha}`, {
@@ -682,7 +693,7 @@ export async function failVerdictCheck(checkRunId, pr, result, annotationText, p
             method: 'PATCH',
             body: {
               status: 'completed',
-              conclusion: 'failure',
+              conclusion: 'neutral',
               output: {
                 title: failTitle,
                 summary: `${summarise(result)}\n\n${annotationText}`.slice(0, 60000),

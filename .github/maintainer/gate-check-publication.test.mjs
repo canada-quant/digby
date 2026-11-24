@@ -158,6 +158,7 @@ test('PR #154/#156 shadowed-suite fix: required context is published via Commit 
           published: true,
           id: 901,
           status_id: 901,
+          context: NAME,
           check_run_id: 222,
           transport: 'commit_status',
         });
@@ -225,6 +226,7 @@ test('best-effort report check run: a 403 on POST /check-runs (e.g. PAT) still c
           published: true,
           id: 905,
           status_id: 905,
+          context: NAME,
           check_run_id: null,
           transport: 'commit_status',
         });
@@ -315,7 +317,7 @@ test('in-cycle annotateCheck updates BOTH the Commit Status description and THIS
   });
 });
 
-test('in-cycle failVerdictCheck with commit_status transport POSTs a failure Commit Status + PATCHes the report check run', async () => {
+test('in-cycle failVerdictCheck with commit_status transport POSTs a failure Commit Status + PATCHes the report check run as neutral', async () => {
   await withEnv(baseEnv, async () => {
     await withRouter(
       [
@@ -325,7 +327,9 @@ test('in-cycle failVerdictCheck with commit_status transport POSTs a failure Com
       ],
       async (calls) => {
         const checkId = await publishCheck(PR, passResult(), POLICY);
-        const out = await failVerdictCheck(checkId, PR, passResult(), 'unconfirmed native auto-merge refusal', POLICY);
+        assert.equal(checkId.context, NAME);
+        // Works even when policy is omitted because publishCheck records context.
+        const out = await failVerdictCheck(checkId, PR, passResult(), 'unconfirmed native auto-merge refusal');
         assert.equal(out.failed, true);
         assert.equal(out.transport, 'commit_status');
         const statusPosts = calls.filter((c) => c.method === 'POST' && c.url.endsWith(`/statuses/${SHA}`));
@@ -335,7 +339,61 @@ test('in-cycle failVerdictCheck with commit_status transport POSTs a failure Com
         assert.match(statusPosts[1].body.description, /PASS withheld/);
         const patches = calls.filter((c) => c.method === 'PATCH' && c.url.endsWith('/check-runs/333'));
         assert.equal(patches.length, 1);
-        assert.equal(patches[0].body.conclusion, 'failure');
+        assert.equal(patches[0].body.conclusion, 'neutral', 'non-required report check stays neutral; required Commit Status enforces failure');
+      },
+    );
+  });
+});
+
+test('statusDescription handles astral characters (emoji) without splitting surrogate pairs', () => {
+  const input = `${'a'.repeat(138)}🚀tail`;
+  const out = statusDescription(input, 140);
+  assert.equal(Array.from(out).length, 140);
+  assert.ok(out.endsWith('🚀…'), `expected intact rocket before ellipsis, got ${JSON.stringify(out.slice(-4))}`);
+  assert.equal(out.isWellFormed(), true, 'no lone UTF-16 surrogates');
+});
+
+test('annotateCheck and failVerdictCheck fail closed when neither policy nor checkRunId carries context', async () => {
+  await withEnv(baseEnv, async () => {
+    await withRouter([], async (calls) => {
+      const bare = { published: true, id: 901, transport: 'commit_status' };
+      const a = await annotateCheck(bare, PR, passResult(), 'merge-arm: test');
+      assert.deepEqual(a, { published: false, reason: 'missing_status_context' });
+      const f = await failVerdictCheck(bare, PR, passResult(), 'unconfirmed refusal');
+      assert.deepEqual(f, { failed: false, reason: 'missing_status_context' });
+      assert.equal(calls.length, 0);
+    });
+  });
+});
+
+test('annotateCheck returns published:false when Commit Status POST fails even if report check PATCH succeeds', async () => {
+  await withEnv(baseEnv, async () => {
+    await withRouter(
+      [
+        ['POST', `/statuses/${SHA}`, { status: 500, json: { message: 'status boom' } }],
+        ['PATCH', '/check-runs/222', { json: { id: 222 } }],
+      ],
+      async () => {
+        const checkId = { published: true, id: 901, status_id: 901, context: NAME, check_run_id: 222, transport: 'commit_status' };
+        const out = await annotateCheck(checkId, PR, passResult(), 'merge-arm: workflow_files_no_merge_token', POLICY);
+        assert.equal(out.published, false);
+        assert.equal(out.reason, 'annotation_patch_failed');
+        assert.equal(out.report_updated, true);
+      },
+    );
+  });
+});
+
+test('failVerdictCheck reports verdict_check_failure_patch_failed honestly when Commit Status POST throws', async () => {
+  await withEnv(baseEnv, async () => {
+    await withRouter(
+      [['POST', `/statuses/${SHA}`, { status: 500, json: { message: 'status write down' } }]],
+      async () => {
+        const checkId = { published: true, id: 901, status_id: 901, context: NAME, check_run_id: 222, transport: 'commit_status' };
+        const out = await failVerdictCheck(checkId, PR, passResult(), 'unconfirmed refusal', POLICY);
+        assert.equal(out.failed, false);
+        assert.equal(out.reason, 'verdict_check_failure_patch_failed');
+        assert.match(out.note, /standing arm must be removed manually/);
       },
     );
   });
