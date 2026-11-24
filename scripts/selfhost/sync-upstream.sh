@@ -10,23 +10,27 @@
 #     2. Pull & merge `upstream/main` cleanly, or emit the exact conflict list
 #        for an agent/operator to resolve with tests (--sync)
 #     3. Propose generalizable fork commits back upstream as a clean PR off
-#        `upstream/main` after a mechanical scrub pre-flight (--propose-pr)
+#        `upstream/main` after a mechanical scrub pre-flight over diff, commit
+#        messages, branch name, PR title, and PR body (--propose-pr)
 #
 # EXIT CODES:
 #   0   clean / up-to-date / synced / PR opened
 #   1   usage or runtime error
-#   3   ISOLATION BOUNDARY refusal (non-prod instance targeting prod slug)
+#   3   ISOLATION BOUNDARY refusal (non-prod instance targeting prod slug or empty origin)
 #   10  merge or cherry-pick conflicts detected (JSON output lists `conflicted_files`)
 #   11  verification command failed after merge/cherry-pick (reverted cleanly)
-#   12  scrub pre-flight refused push (secret or private-infra marker in diff)
+#   12  scrub pre-flight refused push (secret, binary, or private-infra marker)
 set -euo pipefail
 
 UPSTREAM_REMOTE="${DIGBY_UPSTREAM_REMOTE:-upstream}"
 UPSTREAM_URL="${DIGBY_UPSTREAM_URL:-https://github.com/canada-quant/digby.git}"
 UPSTREAM_BRANCH="${DIGBY_UPSTREAM_BRANCH:-main}"
 LOCAL_BRANCH="${DIGBY_BRANCH:-main}"
-INSTANCE_KIND="${DIGBY_INSTANCE:-selfhost}"
+# Default matches sibling scripts/selfhost/auto-update.sh & instance-targets.ts
+# (unset/prod = prod; selfhost/edge/anything else = non-prod isolation armed).
+INSTANCE_KIND="${DIGBY_INSTANCE:-prod}"
 PROD_REPO_SLUG="example-org/crossmodel"
+SCRUB_RULES_FILE="${DIGBY_SCRUB_RULES_FILE:-}"
 
 MODE=""
 APPLY=0
@@ -74,12 +78,17 @@ normalize_slug() {
     | sed -E 's#^github\.com/##'
 }
 
-# Isolation boundary: a non-prod self-host fork must never sync from or push to
-# the private production repo slug.
+# Isolation boundary: a non-prod self-host fork must have a resolvable origin
+# and must never sync from, push to, or open PRs against the production slug.
 if [ "$INSTANCE_KIND" != "prod" ]; then
   origin_slug="$(normalize_slug "$(git remote get-url origin 2>/dev/null || true)")"
   upstream_check_slug="$(normalize_slug "$(git remote get-url "$UPSTREAM_REMOTE" 2>/dev/null || printf '%s' "$UPSTREAM_URL")")"
-  if [ "$origin_slug" = "$PROD_REPO_SLUG" ] || [ "$upstream_check_slug" = "$PROD_REPO_SLUG" ]; then
+  pr_target_slug="$(normalize_slug "$UPSTREAM_SLUG")"
+  if [ -z "$origin_slug" ]; then
+    echo "sync-upstream.sh: ERROR: ISOLATION BOUNDARY — DIGBY_INSTANCE=${INSTANCE_KIND} has no resolvable 'origin' remote" >&2
+    exit 3
+  fi
+  if [ "$origin_slug" = "$PROD_REPO_SLUG" ] || [ "$upstream_check_slug" = "$PROD_REPO_SLUG" ] || [ "$pr_target_slug" = "$PROD_REPO_SLUG" ]; then
     echo "sync-upstream.sh: ERROR: ISOLATION BOUNDARY — DIGBY_INSTANCE=${INSTANCE_KIND} refuses to target ${PROD_REPO_SLUG}" >&2
     exit 3
   fi
@@ -100,34 +109,68 @@ print(json.dumps(items))
 '
 }
 
-# Mechanical scrub pre-flight on added lines of a proposed upstream diff.
-# Refuses secret shapes, Tailscale CGNAT IPs (100.64.0.0/10), AWS instance/SG/
-# account-ARN shapes, and optional gitleaks findings before any push occurs.
-scrub_preflight_diff() {
-  local base_ref="$1"
-  local tmp_diff tmp_added
+# Mechanical scrub pre-flight across ALL publish channels before pushing:
+#   1. added lines in git diff
+#   2. cherry-picked commit messages
+#   3. PR branch name, title, and body
+#   4. binary file additions (unless DIGBY_ALLOW_BINARY_PR=1)
+#   5. optional operator-private forbid rules file (DIGBY_SCRUB_RULES_FILE)
+#   6. gitleaks when installed on PATH
+scrub_preflight_all() {
+  local base_ref="$1" pr_branch="$2" pr_title="$3" pr_body="$4"
+  local tmp_diff tmp_bundle
   tmp_diff="$(mktemp)"
-  tmp_added="$(mktemp)"
+  tmp_bundle="$(mktemp)"
   git diff "${base_ref}..HEAD" > "$tmp_diff"
-  # Scan only added lines (excluding +++ file headers)
-  grep -E '^\+[^+]' "$tmp_diff" > "$tmp_added" || true
+
+  {
+    grep -E '^\+[^+]' "$tmp_diff" || true
+    printf '\n'
+    git log --format=%B "${base_ref}..HEAD" || true
+    printf '\n%s\n%s\n%s\n' "$pr_branch" "$pr_title" "$pr_body"
+  } > "$tmp_bundle"
 
   local hits=""
-  if grep -Eq 'BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,}' "$tmp_added"; then
+  if [ "${DIGBY_ALLOW_BINARY_PR:-0}" != "1" ]; then
+    if git diff --numstat "${base_ref}..HEAD" | awk '$1 == "-" && $2 == "-" { found=1 } END { exit !found }'; then
+      hits="${hits}binary_file_in_diff "
+    fi
+  fi
+  if grep -Eq 'BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AWS_SECRET_ACCESS_KEY[[:space:]]*[:=]|sk-(proj-|ant-api[0-9]+-)?[A-Za-z0-9_-]{20,}|sk_(live|test)_[A-Za-z0-9]{16,}' "$tmp_bundle"; then
     hits="${hits}secret_shape "
   fi
-  if grep -Eq '100\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}' "$tmp_added"; then
+  if grep -Eq 'postgres(ql)?://[^/[:space:]]+:[^@[:space:]]+@|\.rds\.amazonaws\.com' "$tmp_bundle"; then
+    hits="${hits}db_infra_url "
+  fi
+  if grep -Eq '100\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}' "$tmp_bundle"; then
     hits="${hits}tailnet_cgnat_ip "
   fi
-  if grep -Eq '\bi-[0-9a-f]{17}\b|\bsg-[0-9a-f]{8,17}\b|arn:aws:iam::[0-9]{12}:' "$tmp_added"; then
+  if grep -Eq '\bi-[0-9a-f]{17}\b|\bsg-[0-9a-f]{8,17}\b|arn:aws:iam::[0-9]{12}:' "$tmp_bundle"; then
     hits="${hits}aws_infra_id "
   fi
+  if grep -Fqi "$PROD_REPO_SLUG" "$tmp_bundle"; then
+    hits="${hits}prod_repo_slug "
+  fi
+
+  # Optional operator-private forbid rules (same TAB-separated `forbid <label> <regex>`
+  # syntax as scripts/publish/export-public-tree.sh — keeps org literals out of public git).
+  if [ -n "$SCRUB_RULES_FILE" ] && [ -r "$SCRUB_RULES_FILE" ]; then
+    while IFS=$'\t' read -r kind label regex _allow || [ -n "${kind:-}" ]; do
+      [ "$kind" = "forbid" ] || continue
+      [ -n "${label:-}" ] && [ -n "${regex:-}" ] || continue
+      if grep -Eq "$regex" "$tmp_bundle"; then
+        hits="${hits}rule:${label} "
+      fi
+    done < "$SCRUB_RULES_FILE"
+  fi
+
   if command -v gitleaks >/dev/null 2>&1; then
-    if ! gitleaks detect --no-git --source "$tmp_added" --no-banner >/dev/null 2>&1; then
+    if ! gitleaks detect --no-git --source "$tmp_bundle" --no-banner >/dev/null 2>&1; then
       hits="${hits}gitleaks "
     fi
   fi
-  rm -f "$tmp_diff" "$tmp_added"
+
+  rm -f "$tmp_diff" "$tmp_bundle"
   if [ -n "$hits" ]; then
     printf '%s' "${hits% }"
     return 1
@@ -160,12 +203,8 @@ if [ "$MODE" = "check" ]; then
       CLEAN="true"
     elif [ "$mt_rc" -eq 1 ]; then
       CLEAN="false"
-      # In `git merge-tree --write-tree --name-only`, lines between line 2 and
-      # the first blank line are the exact conflicted file paths (handles
-      # content, modify/delete, and add/add conflicts unambiguously).
       CONFLICTS_JSON="$(awk 'NR==1{next} /^$/{exit} {print}' "$mt_out" | sort -u | json_escape_array)"
     else
-      # Unsupported Git version (<2.38) or unexpected merge-tree error: report null honestly
       CLEAN="null"
     fi
     rm -f "$mt_out" "$mt_err"
@@ -189,6 +228,13 @@ if [ "$MODE" = "sync" ]; then
   if [ -n "$(git status --porcelain)" ]; then
     echo "sync-upstream.sh: refusing --sync on a dirty working tree" >&2
     exit 1
+  fi
+  if [ "$APPLY" = "1" ]; then
+    CUR_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+    if [ "$CUR_BRANCH" != "$LOCAL_BRANCH" ]; then
+      echo "sync-upstream.sh: refusing --sync --apply on branch '${CUR_BRANCH}' (expected DIGBY_BRANCH='${LOCAL_BRANCH}')" >&2
+      exit 1
+    fi
   fi
   if [ "$BEHIND" -eq 0 ]; then
     printf '{"status":"up_to_date","local_head":"%s","upstream_head":"%s","ahead":%s,"behind":0}\n' \
@@ -261,7 +307,7 @@ if [ "$MODE" = "propose-pr" ]; then
     exit 10
   fi
   SCRUB_HITS=""
-  if ! SCRUB_HITS="$(scrub_preflight_diff "$UPSTREAM_REF")"; then
+  if ! SCRUB_HITS="$(scrub_preflight_all "$UPSTREAM_REF" "$PR_BRANCH" "$PR_TITLE" "$PR_BODY")"; then
     cleanup_pr_branch
     printf '{"status":"scrub_preflight_failed","commits":"%s","reasons":"%s"}\n' "$COMMITS" "$SCRUB_HITS"
     exit 12
