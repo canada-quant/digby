@@ -16,7 +16,7 @@ export async function getDeployStatus(req: Request, res: Response) {
   }
 }
 
-/** POST /admin/deploy — queue one pull-and-recreate; the host path unit runs it. */
+/** POST /admin/deploy — queue one deploy ('pull' published release or 'fork' self-deploy; omitted mode = the host's DEPLOY_DEFAULT_MODE); the host path unit runs it. */
 export async function postDeploy(req: Request, res: Response) {
   const user = (req as any).user;
   if (!isAdminViewer(user)) {

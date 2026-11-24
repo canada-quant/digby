@@ -65,6 +65,24 @@ INSTANCE_KIND="${DIGBY_INSTANCE:-prod}"
 
 log() { echo "[digby-auto-update $(date -Is)] $*"; }
 
+# ── DEPLOY LOCK (2026-11-23 incident) ─────────────────────────────────────────
+# Exactly one stack-recreating deploy may run at a time: the Deploy-now
+# button's compose (published images) and this updater's compose (built from
+# the checkout) manage the SAME container names from two compose projects, and
+# when raced both wedge mid-recreate ("/digby-worker is already in use") with
+# the site dark. Source the shared lock library; acquire it just before any
+# compose up (below). The lib also ships the sweep for the rename corpses a
+# raced replace leaves behind.
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+LOCK_LIB="$HERE/deploy-lock.sh"
+if [ ! -f "$LOCK_LIB" ]; then
+  # Fail closed — the updater and its lock library ship together.
+  echo "[digby-auto-update $(date -Is)] FATAL: deploy-lock.sh not found at ${LOCK_LIB} — broken install." >&2
+  exit 3
+fi
+# shellcheck source=scripts/selfhost/deploy-lock.sh
+. "$LOCK_LIB"
+
 cd "$REPO_DIR"
 
 # ── ISOLATION BOUNDARY (ticket c75b5f34 / todo 844d1c7d) ─────────────────────
@@ -123,31 +141,69 @@ LOCAL="$(git rev-parse HEAD)"
 REMOTE="$(git rev-parse "origin/$BRANCH")"
 
 if [ "$LOCAL" = "$REMOTE" ]; then
-  log "up to date (${LOCAL:0:8})"
-  exit 0
-fi
-
-log "updating ${LOCAL:0:8} -> ${REMOTE:0:8}"
-if [ "${DIGBY_UPDATE_FORCE:-0}" = "1" ]; then
-  git reset --hard "origin/$BRANCH"
+  # ── DRIFT CHECK (2026-11-23 incident) ───────────────────────────────────────
+  # "Up to date" compared only git refs. The Deploy-now button can legally
+  # replace the RUNNING containers with the upstream published release (pull
+  # mode) while this checkout stays at the fork HEAD — the timer then said
+  # "up to date" forever and the drift survived with the site silently
+  # running the wrong build. Converge instead: when a backend container
+  # EXISTS but its baked revision is not HEAD, rebuild it to match. A box
+  # with NO backend container is not ours to bootstrap (never started, or
+  # deliberately down) — leave it and stay "up to date".
+  running_id="$(docker compose -f "$COMPOSE_FILE" ps -q -a backend 2>/dev/null | head -n1 || true)"
+  running_rev=""
+  if [ -n "$running_id" ]; then
+    running_rev="$(docker inspect "$running_id" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true)"
+  fi
+  if [ -z "$running_id" ] || [ "$running_rev" = "$LOCAL" ]; then
+    log "up to date (${LOCAL:0:8})"
+    exit 0
+  fi
+  log "drift: the stack runs ${running_rev:-<no revision label>} but the checkout is ${LOCAL:0:8} — reconciling (the deploy button may have pulled the published release over this fork build)"
+  # Provenance for the reconcile build: the checkout HEAD we are about to read.
+  DEPLOY_SHA="$LOCAL"
+  export DEPLOY_SHA
+  log "building revision ${DEPLOY_SHA} (drift reconcile)"
 else
-  git merge --ff-only "origin/$BRANCH"
-fi
+  log "updating ${LOCAL:0:8} -> ${REMOTE:0:8}"
+  if [ "${DIGBY_UPDATE_FORCE:-0}" = "1" ]; then
+    git reset --hard "origin/$BRANCH"
+  else
+    git merge --ff-only "origin/$BRANCH"
+  fi
 
-# The exact revision this build reads. Read from the checkout we JUST
-# fast-forwarded (not from origin, not from the earlier LOCAL variable, and not
-# from the up-to-date branch above — this is executed after the merge so HEAD is
-# the tree compose is about to build). Exported so compose's
-# `DEPLOY_SHA=${DEPLOY_SHA:-}` build args pick it up.
-DEPLOY_SHA="$(git rev-parse HEAD)"
-export DEPLOY_SHA
-log "building revision ${DEPLOY_SHA}"
+  # The exact revision this build reads. Read from the checkout we JUST
+  # fast-forwarded (not from origin, not from the earlier LOCAL variable, and
+  # not from the up-to-date branch above — this is executed after the merge so
+  # HEAD is the tree compose is about to build). Exported so compose's
+  # `DEPLOY_SHA=${DEPLOY_SHA:-}` build args pick it up.
+  DEPLOY_SHA="$(git rev-parse HEAD)"
+  export DEPLOY_SHA
+  log "building revision ${DEPLOY_SHA}"
+fi
 
 compose=(docker compose -f "$COMPOSE_FILE")
 if [ -n "$PROFILES" ]; then
   IFS=',' read -ra _profiles <<< "$PROFILES"
   for p in "${_profiles[@]}"; do compose+=(--profile "$p"); done
 fi
+
+# ── DEPLOY LOCK (cont.) ───────────────────────────────────────────────────────
+# Acquire here, AFTER the cheap refusals and read-only drift check, so a busy
+# lock never blocks a boundary refusal. Skip the fire rather than queueing
+# behind a long build: this timer's job is to converge, and converging on the
+# NEXT fire is correct. DIGBY_DEPLOY_LOCK_HELD=1 marks a caller that already
+# holds the lock (deploy.sh fork mode runs this script under its own lock —
+# without the marker the child would deadlock against its parent).
+if [ "${DIGBY_DEPLOY_LOCK_HELD:-0}" != "1" ]; then
+  if ! deploy_lock_acquire "${DIGBY_DEPLOY_LOCK_WAIT:-60}"; then
+    log "another deploy holds the lock — skipping this fire (the next timer fire retries)"
+    exit 0
+  fi
+fi
+# Under the lock: clear cross-project rename corpses a raced replace left
+# behind before recreating (2026-11-23 incident).
+deploy_stack_sweep
 
 # Rebuild only what changed, restart the stack, run migrations via the
 # one-shot `migrate` service (backend/worker wait on it).

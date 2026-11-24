@@ -30,8 +30,11 @@
 #   * dirty tree on a PERMITTED target → still exit 1 (the boundary did not
 #     swallow the ordinary refusal)
 #
-# No docker, no network, no root: the permitted cases exit at the "up to date"
-# branch, long before `docker compose` is reached.
+# No docker, no network, no root in cases 1–8: the permitted cases exit at the
+# "up to date" branch, long before `docker compose` is reached (the drift
+# check's `docker compose ps` fails harmlessly on the empty fixture compose
+# file). Case 9 (2026-11-23) stubs docker to exercise the drift-reconcile and
+# deploy-lock paths.
 #
 # FIXTURE NOTE: `git remote get-url` applies `url.<base>.insteadOf` rewriting,
 # so the permitted cases (which must actually FETCH) use an `insteadOf` mapping
@@ -266,6 +269,88 @@ else
     && bad "the refusal still offers the production repo as the default" \
     || ok "the refusal offers no production default"
 fi
+
+# ── 9. DRIFT RECONCILIATION + DEPLOY LOCK (2026-11-23 incident) ──────────────
+# The Deploy-now button can legally replace the RUNNING containers with the
+# upstream published release while this checkout stays at the fork HEAD; the
+# timer used to report "up to date" forever and the drift survived. It must
+# now RECONCILE: rebuild when the backend container exists and its baked
+# revision is not HEAD, leave a box with no backend container alone, and SKIP
+# the fire (not fail) when another deploy holds the lock. All three run the
+# REAL script on a permitted, up-to-date checkout with a stubbed docker.
+
+# Sandbox the deploy lock — never touch (or block on) the real one.
+export DIGBY_DEPLOY_LOCK="$SBX/deploy-test.lock"
+
+driftbin="$(mktemp -d)"
+cat > "$driftbin/docker" <<'STUB'
+#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "compose -f")
+    case "$*" in
+      *"ps -q -a backend") echo driftbackendid1 ;;
+      *"up -d --build") : ;;
+    esac
+    ;;
+  "inspect driftbackendid1") echo "$DRIFT_REV" ;;
+esac
+exit 0
+STUB
+chmod +x "$driftbin/docker"
+
+drift_co="$(make_checkout 'https://github.com/pasta-paul/digby-selfhost-lab.git' 1)"
+drift_head="$(git -C "$drift_co" rev-parse HEAD)"
+
+# 9a. drift ⇒ reconcile: compose up -d --build runs with DEPLOY_SHA=HEAD
+rm -f "$SBX/drift1.log"
+( cd / && env DIGBY_INSTANCE=selfhost DIGBY_REPO_DIR="$drift_co" \
+    PATH="$driftbin:$PATH" STUB_LOG="$SBX/drift1.log" DRIFT_REV="dead00dead00dead00" \
+    bash "$SCRIPT" > "$SBX/drift1_out" 2>&1 )
+grep -q "drift: the stack runs dead00dead00dead00" "$SBX/drift1_out" \
+  && ok "drift is detected and named (running rev vs checkout HEAD)" \
+  || { bad "drift was not reported"; sed -n '1,8p' "$SBX/drift1_out"; }
+grep -q "up -d --build" "$SBX/drift1.log" \
+  && ok "drift ⇒ the stack is rebuilt (compose up -d --build)" \
+  || bad "drift did NOT trigger a rebuild"
+grep -qv "up to date" "$SBX/drift1_out" \
+  && ok "drift is not reported as up-to-date" \
+  || bad "drift run still claimed up to date"
+
+# 9b. matching revision (or no container) ⇒ genuinely up to date, NO rebuild
+rm -f "$SBX/drift2.log"
+( cd / && env DIGBY_INSTANCE=selfhost DIGBY_REPO_DIR="$drift_co" \
+    PATH="$driftbin:$PATH" STUB_LOG="$SBX/drift2.log" DRIFT_REV="$drift_head" \
+    bash "$SCRIPT" > "$SBX/drift2_out" 2>&1 )
+grep -q "up to date" "$SBX/drift2_out" \
+  && ok "matching running revision ⇒ up to date" \
+  || { bad "matching revision was not treated as up to date"; sed -n '1,8p' "$SBX/drift2_out"; }
+if [ -f "$SBX/drift2.log" ] && grep -q "up -d --build" "$SBX/drift2.log"; then
+  bad "up-to-date run still rebuilt the stack"
+else
+  ok "up-to-date run leaves the stack alone"
+fi
+
+# 9c. another deploy holds the lock ⇒ SKIP the fire (exit 0), no rebuild —
+# the next timer fire retries; queueing behind a long build is pointless.
+flock "$DIGBY_DEPLOY_LOCK" sleep 5 & holder=$!
+rm -f "$SBX/drift3.log"
+( cd / && env DIGBY_INSTANCE=selfhost DIGBY_REPO_DIR="$drift_co" \
+    PATH="$driftbin:$PATH" STUB_LOG="$SBX/drift3.log" DRIFT_REV="dead00dead00dead00" \
+    DIGBY_DEPLOY_LOCK_WAIT=1 bash "$SCRIPT" > "$SBX/drift3_out" 2>&1 ); rc9c=$?
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+[ "$rc9c" = "0" ] && ok "lock busy ⇒ skipped, not failed (rc=0)" \
+  || bad "lock busy ⇒ rc=$rc9c (the timer must skip, not fail)"
+grep -q "another deploy holds the lock" "$SBX/drift3_out" \
+  && ok "the skip names the deploy lock" \
+  || { bad "the skip did not name the lock"; sed -n '1,8p' "$SBX/drift3_out"; }
+if [ -f "$SBX/drift3.log" ] && grep -q "up -d --build" "$SBX/drift3.log"; then
+  bad "a skipped fire still rebuilt the stack"
+else
+  ok "a skipped fire rebuilds nothing"
+fi
+
+rm -rf "$driftbin"
 
 echo
 echo "auto-update.test.sh: $pass passed, $fail failed"
