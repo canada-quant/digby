@@ -42,11 +42,11 @@ construction. `summarise()` carries the remediation on the check run.
 `buildVerdict` fail-loud and stale-base BLOCK via a stubbed transport.
 `ci.yml` gained the `merge_group` trigger as the prerequisite for the admin step.
 
-**PLANNED ADMIN STEP (owner; the lane did NOT touch branch protection):** turn
-`strict` ON and/or enable the merge queue on `main` for GitHub-layer
-defence-in-depth.
+**PLANNED ADMIN STEP (owner; completed 2026-11-24):** `strict` branch protection
+is now ON for `main` (GitHub-layer defence-in-depth alongside the gate's
+`require_current_base: true`).
 
-## 3. Identity-bound approval for security-sensitive changes — code LIVE (soft-launch `false` until App installed)
+## 3. Identity-bound approval for security-sensitive changes — LIVE (2026-11-24)
 
 **Defect (structural, one maintainer account):** the attestation's authenticity
 rested on `allowed_attestation_authors: ['pasta-paul']` — structurally the PR
@@ -65,15 +65,15 @@ environment `maintainer-approval`. The comment attestation stays as the
 structured-findings record; `evidence.independence` reads `app-check` only when an
 approval verified.
 
-**Soft-launch default (2026-11-24):** `policy.json` ships with
-`approval.required_for_security_sensitive: false` so the App-check REQUIREMENT is
-deferred while the existing independent distinct-model security review remains
-enforced. **SUPERSEDED 2026-11-24 (fail-closed guard, PR #161):** autonomous
-merging no longer keeps working for the SECURITY-SENSITIVE class in this state —
-with neither the `digby-maintainer-approver` App nor the `MAINTAINER_MERGE_TOKEN`
-secret configured, those PRs are REFUSED (`approval_prerequisites_unconfigured`,
-`gate.mjs` §5b); only the plainly non-sensitive class keeps autonomous merging.
-Flip the flag to `true` after completing the one-time owner setup below.
+**Status (2026-11-24):** LIVE. `digby-maintainer-approver` (App ID `5908394`,
+owned by `canada-quant`, installed on `canada-quant/digby` with `checks: write`,
+`metadata: read`) is installed; the protected environment `maintainer-approval`
+(required reviewer `pasta-paul`, protected branches only) holds
+`MAINTAINER_APP_ID` and `MAINTAINER_APP_PRIVATE_KEY`; and
+`approval.required_for_security_sensitive` is set to `true` in
+`.github/maintainer/policy.json`. Even if a future PR attempts to toggle the
+flag back to `false`, `gate.mjs` §5b still fails closed
+(`approval_prerequisites_unconfigured`, PR #161).
 
 **Tests:** `.github/maintainer/approval.test.mjs` — 21 fail-closed + soft-launch fixtures:
 author=self shape (the ACTIONS app's check run is the WRONG app), no credential /
@@ -134,12 +134,14 @@ stale "exits 1" claim found by the round-2 adversarial review).
 
 ## What is NOT live until the owner acts
 
-1. `strict` branch protection / merge queue (§2 admin step) — optional
-   defence-in-depth; the gate-level rule is already enforced.
-2. The `digby-maintainer-approver` App + protected environment (§3) — REQUIRED
-   before any security-sensitive PR (incl. this one) can pass the gate.
-3. `DOGFOOD_HEALTH_URL` variable (§4) — REQUIRED before any post-merge run reads
-   `verified`.
+1. ~~`strict` branch protection (§2 admin step)~~ — **LIVE (2026-11-24).**
+2. ~~The `digby-maintainer-approver` App + protected environment (§3)~~ — **LIVE (2026-11-24).**
+3. `DOGFOOD_HEALTH_URL` variable (§4) — still deferred (`require_health_target: false`):
+   no public auto-deploying instance tracking `canada-quant/digby:main` is currently
+   reachable from GitHub Actions (`digby.cql.ca` is Tailscale-private and runs a
+   separate revision; `digby.ai` is production and omits `revision`). Set
+   `DOGFOOD_HEALTH_URL` and flip `postmerge.require_health_target: true` once a
+   reachable dogfood instance auto-deploys `main`.
 
 ## PRs #125 / #133 (read-only report, 2026-11-22 07:24Z)
 

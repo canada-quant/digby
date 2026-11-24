@@ -10,9 +10,9 @@
     "check_name": "maintainer \u00b7 identity-bound approval",
     "schema_version": 1,
     "app_slug": "digby-maintainer-approver",
-    "required_for_security_sensitive": false,
+    "required_for_security_sensitive": true,
     "max_age_hours": 72,
-    "setup": "owner creates the GitHub App (Checks: write on this repo only), keeps its private key OUT of this repository (protected environment 'maintainer-approval' secrets or the owner's machine only) — see docs/AUTONOMOUS_MAINTAINER.md \u00a75 and scripts/maintainer/approve.mjs. FAIL-CLOSED since 2026-11-24: while neither this App nor the MAINTAINER_MERGE_TOKEN secret is configured, security-sensitive PRs are refused (approval_prerequisites_unconfigured); required_for_security_sensitive=false defers the App-check requirement only - it can never fail that class open (gate.mjs 5b)"
+    "setup": "owner creates the GitHub App (Checks: write on this repo only), keeps its private key OUT of this repository (protected environment 'maintainer-approval' secrets or the owner's machine only) — see docs/AUTONOMOUS_MAINTAINER.md \u00a75 and scripts/maintainer/approve.mjs. LIVE since 2026-11-24: digby-maintainer-approver is installed on this repo with credentials in protected environment 'maintainer-approval' and required_for_security_sensitive=true. Even if flipped back to false, gate.mjs \u00a75b fails closed (approval_prerequisites_unconfigured) whenever neither the App check nor MAINTAINER_MERGE_TOKEN is configured."
   },
   "delete_branch_on_merge": true,
   "self_check_name": "maintainer \u00b7 exact-head attestation",
