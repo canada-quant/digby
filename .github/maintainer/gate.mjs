@@ -713,9 +713,12 @@ export function evaluate({
       evidence.independence = 'app-check';
     } else {
       // Soft-launch with the owner-minted merge token configured and no App
-      // approval: the gate may land this PR with the merge PUT carried on the
-      // MAINTAINER_MERGE_TOKEN (ticket 8eb3b4c7 routing) — an owner action by
-      // construction. Recorded so the channel actually governing this class is
+      // approval: the gate may land this PR — the PUT carries the
+      // MAINTAINER_MERGE_TOKEN only when the diff ALSO touches
+      // policy.merge_token_paths (the workflow-file class, ticket 8eb3b4c7
+      // routing); a non-workflow sensitive PR is PUT on the ordinary run token.
+      // Either way the prerequisite is an owner action by construction (minting
+      // the secret). Recorded so the channel actually governing this class is
       // on the evidence, not inferred.
       notes.push('approval_prerequisites:merge_token_configured');
     }

@@ -7,9 +7,14 @@
 // diff touches `.github/workflows/**`, the one class GitHub refuses to the run's
 // own App installation token (403 "…without `workflows` permission", observed on
 // gate run 44868773028 / PR #145). It is passed EXPLICITLY and ONLY by
-// gate-run.mjs's mergeAtHead (`authToken`); evaluation, labels, check runs and
-// every read never see it. Secret absent (the default, and the kill switch):
-// mergeToken() is empty and every call uses the run token, exactly as before.
+// gate-run.mjs's mergeAtHead (`authToken`); since 2026-11-24 the evaluation path
+// ALSO consults its PRESENCE — `Boolean(mergeToken())` in buildVerdict, a boolean
+// for the security-sensitive fail-closed guard (gate.mjs §5b), never the VALUE:
+// no evaluation, label, check-run or read call carries it as a credential.
+// Labels, check runs and every read never see the token itself. Secret absent
+// (the default, and the kill switch): mergeToken() is empty, the guard treats
+// the class as unconfigured (fail CLOSED), and every call uses the run token,
+// exactly as before.
 
 const API = 'https://api.github.com';
 
