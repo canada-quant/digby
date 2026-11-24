@@ -146,7 +146,12 @@ fi
 # marker the child would deadlock against its parent). Only honour the marker
 # when fd 9 is actually open in this process so a stale/injected env var cannot
 # bypass locking.
-if ! deploy_lock_is_held; then
+if [ "${DIGBY_DEPLOY_LOCK_HELD:-0}" = "1" ]; then
+  if ! deploy_lock_is_held; then
+    log "ERROR: DIGBY_DEPLOY_LOCK_HELD=1 set but fd 9 is not bound to $(deploy_lock_file) — refusing unlocked run"
+    exit 1
+  fi
+else
   if ! deploy_lock_acquire "${DIGBY_DEPLOY_LOCK_WAIT:-60}"; then
     log "another deploy holds the lock — skipping this fire (the next timer fire retries)"
     exit 0

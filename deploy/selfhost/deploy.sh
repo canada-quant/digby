@@ -353,6 +353,7 @@ elif [ "$MODE" = "fork" ]; then
         DIGBY_REPO_DIR="$REPO_DIR" \
         DIGBY_BRANCH="$BRANCH" \
         DIGBY_INSTANCE="${DIGBY_INSTANCE:-selfhost}" \
+        DIGBY_DEPLOY_LOCK="$(deploy_lock_file)" \
         DIGBY_DEPLOY_LOCK_HELD=1 \
         bash "$AUTO_UPDATE" >> "$LOG" 2>&1; then
       # auto-update exits 0 both after a rebuild AND on "up to date" — the
