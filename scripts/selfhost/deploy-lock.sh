@@ -91,6 +91,26 @@ deploy_lock_acquire() {
   flock -w "$w" 9
 }
 
+# deploy_lock_is_held — returns 0 iff DIGBY_DEPLOY_LOCK_HELD=1 AND fd 9 refers
+# to the exact lock file inode (so an unrelated inherited fd 9 or forged env
+# var cannot bypass locking).
+deploy_lock_is_held() {
+  [ "${DIGBY_DEPLOY_LOCK_HELD:-0}" = "1" ] || return 1
+  local f fd_ino file_ino
+  f="$(deploy_lock_file)"
+  [ -e "$f" ] || return 1
+  if [ -e /proc/self/fd/9 ]; then
+    fd_ino="$(stat -L -c '%d:%i' /proc/self/fd/9 2>/dev/null || true)"
+    file_ino="$(stat -L -c '%d:%i' "$f" 2>/dev/null || true)"
+  elif [ -e /dev/fd/9 ]; then
+    fd_ino="$(stat -L -f '%i' /dev/fd/9 2>/dev/null || true)"
+    file_ino="$(stat -L -f '%i' "$f" 2>/dev/null || true)"
+  else
+    return 1
+  fi
+  [ -n "$fd_ino" ] && [ "$fd_ino" = "$file_ino" ]
+}
+
 # deploy_lock_release — explicit release (process exit also releases).
 deploy_lock_release() { exec 9>&- 2>/dev/null || true; }
 

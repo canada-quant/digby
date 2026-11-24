@@ -251,6 +251,16 @@ case "$MODE" in
   pull|fork) ;;
   *) MODE="" ;;
 esac
+# Fork mode is self-host-only (cloud production deploys via Actions blue-green,
+# never deploy/selfhost/deploy.sh). Refuse DIGBY_INSTANCE=prod BEFORE taking
+# the shared deploy lock so a misconfigured prod invocation never serializes
+# against real deploys.
+if [ "$MODE" = "fork" ] && [ "${DIGBY_INSTANCE:-}" = "prod" ]; then
+  REASON="ISOLATION BOUNDARY: fork mode is self-host-only and refuses DIGBY_INSTANCE=prod"
+  log "ERROR: $REASON"
+  write_status fork "${DIGBY_BRANCH:-main}" failed "$REASON" "$BY" ""
+  exit 3
+fi
 if [ -n "$TAG" ] && ! printf '%s' "$TAG" | grep -qE '^[A-Za-z0-9._-]{1,64}$'; then
   TAG=""
 fi
@@ -268,7 +278,7 @@ strip_keys=(env
 # (pull included — a deploy that finished pulling must not be overtaken before
 # its up). A busy lock is a FAILED deploy with a reason, not a silent skip:
 # the UI must never show a stale "success" over a request that never ran.
-if [ "${DIGBY_DEPLOY_LOCK_HELD:-0}" != "1" ]; then
+if ! deploy_lock_is_held; then
   if ! deploy_lock_acquire "${DIGBY_DEPLOY_LOCK_WAIT:-600}"; then
     log "deploy: refusing — another deploy holds the lock (waited ${DIGBY_DEPLOY_LOCK_WAIT:-600}s; see scripts/selfhost/deploy-lock.sh)"
     write_status "$MODE" "${TAG:-keep}" failed "another deploy is running (deploy lock busy after ${DIGBY_DEPLOY_LOCK_WAIT:-600}s)" "$BY" ""
@@ -316,18 +326,9 @@ elif [ "$MODE" = "pull" ]; then
 elif [ "$MODE" = "fork" ]; then
   # Fork self-deploy: the button's fork-first path (owner-confirmed design
   # 2026-11-23: the instance tracks its own fork, self-enhances and
-  # self-deploys). Fork mode is self-host-only (cloud production deploys via
-  # Actions blue-green, never deploy/selfhost/deploy.sh):
-  #   - explicit DIGBY_INSTANCE=prod is refused immediately (exit 3), and
-  #   - unset DIGBY_INSTANCE is forced to `selfhost` before calling auto-update,
-  #     so auto-update's own isolation boundary refuses any production origin
-  #     even on an ad-hoc manual invocation without the systemd unit.
-  if [ "${DIGBY_INSTANCE:-}" = "prod" ]; then
-    REASON="ISOLATION BOUNDARY: fork mode is self-host-only and refuses DIGBY_INSTANCE=prod"
-    log "ERROR: $REASON"
-    write_status fork "${DIGBY_BRANCH:-main}" failed "$REASON" "" ""
-    exit 3
-  fi
+  # self-deploys). Explicit DIGBY_INSTANCE=prod was already refused before lock
+  # acquisition above, and unset DIGBY_INSTANCE is forced to `selfhost` below so
+  # auto-update's isolation boundary always refuses any production origin.
   # Runs the SAME sanctioned updater as the timer so there is
   # exactly one code path that advances the stack: isolation boundary,
   # ff-only merge, DEPLOY_SHA provenance, build-failure rollback. It also
