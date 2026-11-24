@@ -1,0 +1,145 @@
+/**
+ * MAINTAINER ATTESTATION — the TS port's tests (ticket a946e48f, 2026-11-19).
+ *
+ * The merge tool builds the attestation payload the repo's gate validates. The
+ * digest MUST match the .mjs implementation byte-for-byte (a mismatch means the
+ * gate rejects every payload the tool posts, with `digest_mismatch`), so the
+ * parity test pins the digest the .mjs code computes for a FIXED payload.
+ */
+import {
+  attestationDigest,
+  buildAttestationPayload,
+  canonicalJson,
+  renderAttestationComment,
+  sha256,
+  validateAttestationArgs,
+} from './maintainer-attestation';
+
+const POLICY = {
+  attestation: { schema_version: 1 },
+  required_checks: [
+    'backend · typecheck + lint',
+    'backend · jest',
+    'frontend · typecheck + lint + test + build',
+    'secret scan (gitleaks)',
+  ],
+};
+
+const PR = {
+  number: 58,
+  head: { sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678' },
+  base: { sha: '0000000000000000000000000000000000000000' },
+};
+
+const ARGS = {
+  verdict: 'pass',
+  reviewer: { identity: 'reviewer:reviewer-seat', model: 'glm-5.3', role: 'independent-reviewer' },
+  author: { identity: 'lane:f9f9fed9', model: 'deepseek-flash' },
+  findings: [{ severity: 'minor', summary: 'naming could be clearer', resolved: true }],
+  tests: { fail_first: true, command: 'cd backend && npx jest src/modules/crossmodel/coding' },
+};
+
+const NOW = '2026-11-19T13:00:00.000Z';
+
+// Computed with the .mjs implementation (scripts/maintainer/attest.mjs's
+// buildPayload + .github/maintainer/gate.mjs's digestOf) for this exact payload —
+// see the fixture script in the ticket lane's worktree. If either side changes
+// the canonicalization, this assertion fails and the gate would reject payloads.
+const EXPECTED_DIGEST = '7ee4c8e3d26f08fbd57e9c7a4789f42e143c0019ada30480a2c3b939f639074c';
+
+describe('maintainer-attestation (ticket a946e48f)', () => {
+  it('PARITY: the TS digest matches the .mjs implementation byte-for-byte for a fixed payload', () => {
+    const payload = buildAttestationPayload({ policy: POLICY, pr: PR, args: ARGS, now: NOW });
+    expect(attestationDigest(payload)).toBe(EXPECTED_DIGEST);
+  });
+
+  it('the payload carries every field the gate validates, with the digest last', () => {
+    const payload = buildAttestationPayload({ policy: POLICY, pr: PR, args: ARGS, now: NOW });
+    expect(payload).toMatchObject({
+      schema_version: 1,
+      head_sha: PR.head.sha,
+      base_sha: PR.base.sha,
+      pr: 58,
+      verdict: 'pass',
+      generated_at: NOW,
+      author: { identity: 'lane:f9f9fed9', model: 'deepseek-flash' },
+      reviewer: { identity: 'reviewer:reviewer-seat', model: 'glm-5.3', role: 'independent-reviewer' },
+      checks_reviewed: POLICY.required_checks,
+      findings: [{ severity: 'minor', summary: 'naming could be clearer', resolved: true }],
+      tests: { fail_first: true, command: 'cd backend && npx jest src/modules/crossmodel/coding' },
+      security_reviewed: false,
+      security_paths_reviewed: [],
+    });
+    expect(Object.keys(payload)).toContain('digest');
+    // The digest covers every field except itself (deleting it and re-hashing reproduces it).
+    const clone = { ...payload } as Record<string, unknown>;
+    delete clone.digest;
+    expect(attestationDigest(clone as Record<string, unknown>)).toBe(payload.digest);
+  });
+
+  it('a fail verdict is carried through verbatim (the gate refuses to merge on it)', () => {
+    const payload = buildAttestationPayload({ policy: POLICY, pr: PR, args: { ...ARGS, verdict: 'fail' }, now: NOW });
+    expect(payload.verdict).toBe('fail');
+    expect(payload.digest).not.toBe(EXPECTED_DIGEST);
+  });
+
+  it('canonicalJson sorts object keys and rejects undefined (the gate would share digests otherwise)', () => {
+    expect(canonicalJson({ b: 1, a: 2 })).toBe('{"a":2,"b":1}');
+    expect(canonicalJson([-0, 0])).toBe('[0,0]');
+    expect(canonicalJson(null)).toBe('null');
+    expect(canonicalJson('x')).toBe('"x"');
+    expect(canonicalJson(true)).toBe('true');
+    expect(() => canonicalJson({ a: undefined })).toThrow('undefined value for key "a"');
+    expect(() => canonicalJson(undefined)).toThrow('undefined is not representable');
+    expect(() => canonicalJson(NaN)).toThrow('non-finite');
+  });
+
+  it('sha256 is utf8-hex (the gate computes the digest over the same bytes)', () => {
+    expect(sha256('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  });
+
+  it('the comment is wrapped in the hidden markers the gate parses', () => {
+    const payload = buildAttestationPayload({ policy: POLICY, pr: PR, args: ARGS, now: NOW });
+    const comment = renderAttestationComment(payload, 'digby-maintainer-attestation');
+    expect(comment).toContain('<!-- digby-maintainer-attestation:begin -->');
+    expect(comment).toContain('<!-- digby-maintainer-attestation:end -->');
+    expect(comment).toContain(JSON.stringify(payload, null, 2));
+    expect(comment).toContain(`Independent review attestation for head \`${PR.head.sha}\``);
+  });
+
+  describe('validateAttestationArgs — the fail-fast checks (the gate re-validates on re-read)', () => {
+    it('accepts a well-formed pass attestation', () => {
+      expect(validateAttestationArgs(ARGS)).toBeNull();
+    });
+    it('refuses a missing/invalid verdict', () => {
+      expect(validateAttestationArgs({ ...ARGS, verdict: 'maybe' })).toContain('verdict must be "pass" or "fail"');
+      expect(validateAttestationArgs({ ...ARGS, verdict: undefined })).toContain('verdict must be');
+    });
+    it('refuses a placeholder reviewer model (unset is not a different model)', () => {
+      for (const m of ['unset', 'unknown', 'n/a', 'none', '']) {
+        expect(validateAttestationArgs({ ...ARGS, reviewer: { ...ARGS.reviewer, model: m } })).toContain('reviewer.model is required');
+      }
+    });
+    it('refuses a placeholder author model', () => {
+      expect(validateAttestationArgs({ ...ARGS, author: { ...ARGS.author, model: '' } })).toContain('author.model is required');
+    });
+    it('refuses reviewer model == author model (not an independent review)', () => {
+      expect(validateAttestationArgs({ ...ARGS, reviewer: { ...ARGS.reviewer, model: 'deepseek-flash' } })).toContain('not an independent review');
+    });
+    it('refuses missing reviewer/author identity', () => {
+      expect(validateAttestationArgs({ ...ARGS, reviewer: { ...ARGS.reviewer, identity: '' } })).toContain('reviewer.identity is required');
+      expect(validateAttestationArgs({ ...ARGS, author: { ...ARGS.author, identity: '' } })).toContain('author.identity is required');
+    });
+    it('refuses reviewer identity == author identity', () => {
+      expect(validateAttestationArgs({ ...ARGS, reviewer: { ...ARGS.reviewer, identity: 'lane:f9f9fed9' } })).toContain('must differ');
+    });
+    it('refuses a malformed headSha but accepts a valid one', () => {
+      expect(validateAttestationArgs({ ...ARGS, headSha: 'not-a-sha' })).toContain('commit sha');
+      expect(validateAttestationArgs({ ...ARGS, headSha: 'a1b2c3d' })).toBeNull();
+    });
+    it('refuses a non-object attestation', () => {
+      expect(validateAttestationArgs(null)).toContain('attestation is required');
+      expect(validateAttestationArgs(undefined)).toContain('attestation is required');
+    });
+  });
+});
