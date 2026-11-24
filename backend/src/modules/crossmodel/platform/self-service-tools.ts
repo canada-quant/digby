@@ -20,6 +20,8 @@
  * imports.
  */
 
+import { publicBaseUrl } from './instance-identity';
+
 export const SELF_SERVICE_TOOL_NAMES = ['consolidate_memory', 'rebuild_memory', 'memory_rebuild_status', 'delete_document', 'list_chat_uploads', 'read_chat_upload', 'delete_chat_upload', 'share_project', 'add_project_member', 'remove_project_member', 'resolve_feedback'] as const;
 export type SelfServiceToolName = (typeof SELF_SERVICE_TOOL_NAMES)[number];
 export const isSelfServiceTool = (name: string): name is SelfServiceToolName => (SELF_SERVICE_TOOL_NAMES as readonly string[]).includes(name);
@@ -179,7 +181,7 @@ export async function executeSelfServiceTool(ctx: Ctx, name: SelfServiceToolName
         const { randomBytes } = await import('crypto');
         const shareToken = project.shareToken ?? randomBytes(20).toString('hex');
         const updated = await prisma.crossModelProject.update({ where: { id: projectId }, data: { isPublic: true, shareToken } });
-        const host = (process.env.FRONTEND_URL || '').split(',')[0] || 'https://digby.ai';
+        const host = publicBaseUrl();
         await audit(userId, 'project.share', { projectId, via: 'tool' });
         return out({ ok: true, tool: name, ids: { projectId }, shared: true, shareUrl: `${host}/shared/project/${updated.shareToken}`, message: `Project "${project.name}" is PUBLIC at ${host}/shared/project/${updated.shareToken} — share_project {enable:false} turns it off.` });
       }

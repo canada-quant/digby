@@ -2212,8 +2212,21 @@ export class ToolCache {
 
         case 'fetch_image': {
           // e8ef6b04: fetch ONE external image URL and attach it to the reply
-          // (the user sees the picture inline). Same URL-fetch trust boundary as
-          // premise sources: http(s) only, SSRF-guarded host, bounded read.
+          // (the user sees the picture inline).
+          //
+          // SECURITY. The URL is model-chosen, so this is an SSRF boundary. A
+          // hand-rolled `fetch` here used to judge the address only when the
+          // host was an IP LITERAL (a public name resolving to 127.0.0.1 or
+          // 169.254.169.254 — `nip.io`, `localtest.me` — was fetched from inside
+          // the instance's own network), followed redirects blindly
+          // (`redirect: 'follow'`, so a 30x to an internal target bypassed even
+          // the shape check), and applied the 5 MB cap only after buffering the
+          // whole body. It now goes through the shared `safe-fetch` leaf's
+          // STREAMING guarded fetch: name-shape rules, the resolved-address
+          // verdict (fail-closed; the two refusal kinds kept distinct), a
+          // socket-pinned lookup that judges EVERY hop's real connection
+          // (DNS-rebind safe), a bounded redirect count, one wall-clock deadline,
+          // and a byte cap that aborts the stream the moment it is crossed.
           const rawUrl = String(args.url || '').trim();
           const caption = String(args.name || '').trim();
           if (!rawUrl) return 'No url provided for fetch_image.';
@@ -2222,40 +2235,60 @@ export class ToolCache {
           if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
             return `fetch_image only supports http(s) URLs (got ${parsed.protocol}//). If you have a data: URI or local file, describe it instead.`;
           }
-          const { isBlockedAddress, isBlockedHostname } = await import('./platform/premise-register');
-          if (isBlockedHostname(parsed.hostname)) {
-            return `Refusing to fetch "${parsed.hostname}" — internal hostname. fetch_image only fetches public internet hosts.`;
-          }
-          const bareHost = parsed.hostname.replace(/^\[|\]$/g, '');
-          if (/^\d{1,3}(\.\d{1,3}){3}$/.test(bareHost) || bareHost.includes(':')) {
-            if (isBlockedAddress(bareHost)) {
-              return `Refusing to fetch ${bareHost} — private/loopback/reserved address. fetch_image only fetches public internet hosts.`;
-            }
-          }
           logger.info(`ToolExecutor: fetch_image("${rawUrl.substring(0, 120)}")`);
+          const {
+            safeFetchStream,
+            REFUSED_TARGET_MARKER,
+            RESOLVER_UNAVAILABLE_MARKER,
+            SAFE_FETCH_HTTP_STATUS_CODE,
+            SAFE_FETCH_TOO_LARGE_CODE,
+            SAFE_FETCH_TIMEOUT_CODE,
+            SAFE_FETCH_EMPTY_CODE,
+          } = await import('./safe-fetch');
           const MAX_BYTES = 5 * 1024 * 1024;
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 15_000);
-          (timer as any).unref?.();
+          const TIMEOUT_MS = 15_000;
           let bytes: Buffer;
           let contentType: string | undefined;
+          let finalUrl = rawUrl;
           try {
-            const res = await fetch(parsed, { signal: ctrl.signal, redirect: 'follow', headers: { 'user-agent': 'Digby/1.0 (+https://digby.ai)' } });
-            if (!res.ok) {
-              return `Failed to fetch ${rawUrl}: HTTP ${res.status}. Do not retry this URL — answer from what you already have.`;
-            }
-            contentType = res.headers.get('content-type') || undefined;
-            const buf = Buffer.from(await res.arrayBuffer());
-            if (buf.length === 0) return `Failed to fetch ${rawUrl}: the response body was empty.`;
-            if (buf.length > MAX_BYTES) {
-              return `Image too large: ${(buf.length / 1024 / 1024).toFixed(1)}MB exceeds the 5MB cap. Do not retry — tell the user the image is too large to attach.`;
-            }
-            bytes = buf;
+            const r = await safeFetchStream(rawUrl, {
+              timeoutMs: TIMEOUT_MS,
+              maxBytes: MAX_BYTES,
+              // Image-friendly but honest: the magic-byte sniff below is what
+              // actually decides, never this header.
+              accept: 'image/png, image/jpeg, image/webp, image/gif, image/*;q=0.9, */*;q=0.5',
+              // Keep the outbound identity this tool always sent; image CDNs
+              // with hotlink rules would otherwise see the transport default.
+              userAgent: 'Digby/1.0 (+https://digby.ai)',
+            });
+            bytes = r.buffer;
+            contentType = r.contentType || undefined;
+            finalUrl = r.finalUrl || rawUrl;
           } catch (err: any) {
+            const code = String(err?.code || '');
+            const msg = String(err?.message || '');
+            if (code === SAFE_FETCH_TOO_LARGE_CODE) {
+              return `Image too large: ${(Number(err?.observed || 0) / 1024 / 1024).toFixed(1)}MB exceeds the 5MB cap. Do not retry — tell the user the image is too large to attach.`;
+            }
+            if (code === SAFE_FETCH_HTTP_STATUS_CODE) {
+              return `Failed to fetch ${rawUrl}: HTTP ${err?.status}. Do not retry this URL — answer from what you already have.`;
+            }
+            if (code === SAFE_FETCH_TIMEOUT_CODE) {
+              return `Timed out fetching ${rawUrl} after 15s. Do not retry this URL.`;
+            }
+            if (code === SAFE_FETCH_EMPTY_CODE) {
+              return `Failed to fetch ${rawUrl}: the response body was empty.`;
+            }
+            // A DNS outage is OPERATIONAL, not attacker evidence — say so
+            // instead of accusing the URL (the leaf keeps the two apart).
+            if (msg.includes(RESOLVER_UNAVAILABLE_MARKER)) {
+              return `Could not resolve the host for ${rawUrl} (DNS unavailable) — refusing to fetch an unverified host. This is an environment problem, not a bad URL.`;
+            }
+            if (msg.includes(REFUSED_TARGET_MARKER) || err?.name === 'SafeFetchRefusedError') {
+              return `Refusing to fetch "${rawUrl}" — private/loopback/link-local or otherwise non-public target${msg ? ` (${msg})` : ''}. fetch_image only fetches public internet hosts.`;
+            }
             if (err?.name === 'AbortError') return `Timed out fetching ${rawUrl} after 15s. Do not retry this URL.`;
-            return `Failed to fetch ${rawUrl}: ${err?.message || 'network error'}. Do not retry this URL.`;
-          } finally {
-            clearTimeout(timer);
+            return `Failed to fetch ${rawUrl}: ${msg || 'network error'}. Do not retry this URL.`;
           }
           // Magic-byte sniff — never trust the declared content-type (a text/HTML
           // error page masquerading as an image must not become an image part).
@@ -2266,7 +2299,9 @@ export class ToolCache {
           }
           const nameFromUrl = decodeURIComponent((parsed.pathname.split('/').filter(Boolean).pop() || '').replace(/\+/g, ' '));
           const name = caption || nameFromUrl || 'fetched image';
-          this.attachedImages.push({ mediaType: magic, data: bytes.toString('base64'), name, source: 'fetched', pageUrl: rawUrl });
+          // pageUrl records where the bytes ACTUALLY came from (the final hop),
+          // not the URL the model asked for — a redirect makes those differ.
+          this.attachedImages.push({ mediaType: magic, data: bytes.toString('base64'), name, source: 'fetched', pageUrl: finalUrl });
           // No live emit here: BOTH lanes (chat + coding) drain
           // takeAttachedImages() at coding/agent.ts:3554, which persists the
           // image part AND emits the live `image` event — the browser/computer

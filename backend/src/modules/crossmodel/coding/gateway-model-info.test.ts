@@ -7,7 +7,7 @@ jest.mock('axios');
 import axios from 'axios';
 import {
   gatewayModelInfoWindow, refreshGatewayModelInfo, gatewayModelInfoRuntimeDisabled, gatewayModelInfoRuntimeEnabled,
-  litellmMaxInputTokens, litellmModelInfoUrls, litellmWindowsByModel, __resetGatewayModelInfoForTests,
+  litellmMaxInputTokens, litellmModelInfoUrls, litellmWindowsByModel, modelsListWindowsByModel, __resetGatewayModelInfoForTests,
   MODEL_INFO_TTL_MS, MODEL_INFO_FAIL_TTL_MS, RESOLVE_WAIT_MS,
 } from './gateway-model-info';
 
@@ -73,12 +73,12 @@ describe('gatewayModelInfoWindow', () => {
   it('a non-LiteLLM endpoint (404 on both paths) is negative-cached for 30 min', async () => {
     mockGet.mockRejectedValue(Object.assign(new Error('404'), { response: { status: 404 } }));
     expect(await gatewayModelInfoWindow({ baseUrl: BASE, model: 'm' })).toBeNull();
-    expect(mockGet).toHaveBeenCalledTimes(2); // /v1/model/info then /model/info
+    expect(mockGet).toHaveBeenCalledTimes(3); // /v1/model/info, /model/info, then the provider's own /models
     expect(await gatewayModelInfoWindow({ baseUrl: BASE, model: 'm' })).toBeNull();
-    expect(mockGet).toHaveBeenCalledTimes(2);
+    expect(mockGet).toHaveBeenCalledTimes(3);
     jest.setSystemTime(Date.now() + MODEL_INFO_FAIL_TTL_MS + 1);
     await gatewayModelInfoWindow({ baseUrl: BASE, model: 'm' });
-    expect(mockGet).toHaveBeenCalledTimes(4);
+    expect(mockGet).toHaveBeenCalledTimes(6);
   });
 
   it('a body with no data[] list falls through to the alias path', async () => {
@@ -135,5 +135,52 @@ describe('gatewayModelInfoWindow', () => {
     expect(gatewayModelInfoRuntimeEnabled()).toBe(false);
     process.env.GATEWAY_MODEL_INFO_RUNTIME_IN_TEST = '1';
     expect(gatewayModelInfoRuntimeEnabled()).toBe(true);
+  });
+});
+
+// A server that is not a LiteLLM proxy can still publish each model's window
+// on its OpenAI-compatible GET /models listing (vLLM: max_model_len; several
+// hosted providers: context_length). Before this, only "Detect capabilities"
+// ever read it, so every such model ran at the unknown-window default.
+describe('provider GET /models listing as the window source', () => {
+  const PROVIDER = 'https://provider.example.test/v1';
+  const LIST = { data: [
+    { id: 'big-model', context_length: 1_048_576 },
+    { id: 'small-model', context_length: 262_144 },
+    { id: 'string-window', context_length: '131072' },
+    { id: 'no-window', object: 'model' },
+    { id: 'vllm-model', max_model_len: 32_768 },
+  ] };
+  it('parser: reads context_length / max_model_len (numeric strings too); an id with no field is absent', () => {
+    const m = modelsListWindowsByModel(LIST);
+    expect(m.get('big-model')).toBe(1_048_576);
+    expect(m.get('small-model')).toBe(262_144);
+    expect(m.get('string-window')).toBe(131_072);
+    expect(m.get('vllm-model')).toBe(32_768);
+    expect(m.has('no-window')).toBe(false);
+    expect(modelsListWindowsByModel(null).size).toBe(0);
+    expect(modelsListWindowsByModel({ data: 'x' }).size).toBe(0);
+  });
+  it('/model/info misses on both paths, then GET /models answers — cached like a LiteLLM answer', async () => {
+    mockGet.mockRejectedValueOnce(new Error('404')).mockRejectedValueOnce(new Error('404')).mockResolvedValueOnce({ data: LIST });
+    expect(await gatewayModelInfoWindow({ baseUrl: PROVIDER, apiKey: 'sk-provider', model: 'big-model' })).toBe(1_048_576);
+    expect(mockGet).toHaveBeenCalledTimes(3);
+    expect(mockGet.mock.calls[2][0]).toBe('https://provider.example.test/v1/models');
+    expect(mockGet.mock.calls[2][1].headers).toEqual({ Authorization: 'Bearer sk-provider' });
+    expect(await gatewayModelInfoWindow({ baseUrl: PROVIDER, apiKey: 'sk-provider', model: 'vllm-model' })).toBe(32_768);
+    expect(mockGet).toHaveBeenCalledTimes(3);
+  });
+  it('a listing with ids but NO window field is a miss, cached on the short TTL', async () => {
+    mockGet.mockRejectedValueOnce(new Error('404')).mockRejectedValueOnce(new Error('404')).mockResolvedValueOnce({ data: { data: [{ id: 'glm-5.1', object: 'model' }] } });
+    expect(await gatewayModelInfoWindow({ baseUrl: PROVIDER, model: 'glm-5.1' })).toBeNull();
+    expect(mockGet).toHaveBeenCalledTimes(3);
+    await jest.advanceTimersByTimeAsync(MODEL_INFO_FAIL_TTL_MS - 1);
+    expect(await gatewayModelInfoWindow({ baseUrl: PROVIDER, model: 'glm-5.1' })).toBeNull();
+    expect(mockGet).toHaveBeenCalledTimes(3);
+  });
+  it('a LiteLLM /model/info answer still wins — /models is never asked', async () => {
+    mockGet.mockResolvedValueOnce({ data: { data: [{ model_name: 'local-qwen-next', model_info: { max_input_tokens: 131_072 } }] } });
+    expect(await gatewayModelInfoWindow({ baseUrl: BASE, model: 'local-qwen-next' })).toBe(131_072);
+    expect(mockGet).toHaveBeenCalledTimes(1);
   });
 });

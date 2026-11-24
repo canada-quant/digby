@@ -33,7 +33,18 @@ const TICKET_CUE_RE = /\bticket(?:s|ed|ing)?(?:[- ](?:id|number)s?)?\s*[:#]?\s*\
 const TICKET_TOKEN_AT_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8})\b/i;
 const TICKET_CHAIN_GAP_RE = /^[\s,;/·)]*(?:and\s+)?\(?/i;
 const TICKET_PREFIX_NEEDS_LETTER_RE = /[a-f]/i;
-const TICKET_ID_EXCLUDE_BEFORE_RE = /(?:sha|commit|merge|deploy|run|pr|pull)\s*[:#]?\s*$/i;
+const TICKET_ID_EXCLUDE_BEFORE_RE = /(?:sha|commit|merge|deploy|run|pr|pull|receipt|receiptid|msg|message|chat|session|dispatch)\s*[:#]?\s*$/i;
+/**
+ * A receipt-family cue is deliberately NOT used to suppress shape (a) (every
+ * full uuid on a ticket line). A line such as "; FS delta receipt `<uuid>`"
+ * can carry an INVENTED id with exactly the same adjacency as a real receipt
+ * id, so no wording rule separates the two — the evidence does. Shape (a)
+ * therefore keeps lifting every full uuid, and the exoneration lives in GUARD
+ * 6's observed-real leg (a receipt's own id, this run's or carried), driven by
+ * receipts rather than prose. The cue IS safe for the bounded 8-hex CHAIN
+ * shape (TICKET_ID_EXCLUDE_BEFORE_RE above), where the window is short and a
+ * family word cannot hide a ticket citation.
+ */
 const TICKET_ABSENCE_AFTER_RE = /(?:→|⇒|:|=|—|--|\bis\b|\bwas\b|\bare\b|\bstill\b)\s*(?:https?\s*)?(?:all\s+)?(?:404\b|not found|doesn'?t exist|does not exist|no such|phantom|invented|fabricated|missing)\b/i;
 const TICKET_PLURAL_ABSENCE_RE = /(?:→|⇒|:|=|—|--|\bis\b|\bare\b)\s*(?:http\s*)?all\s+(?:404\b|not found|doesn'?t exist|does not exist|no such|phantom|invented|fabricated|missing)\b/i;
 const TICKET_CHAIN_WINDOW_CHARS = 160;

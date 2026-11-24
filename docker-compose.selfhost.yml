@@ -1157,6 +1157,9 @@ services:
       - X_MCP_API_KEY=${X_MCP_API_KEY:-}
       - MCP_DIGBY_TOKEN=${MCP_DIGBY_TOKEN:-}
       - BRIGHTDATA_MCP_URL=${BRIGHTDATA_MCP_URL:-http://brightdata-mcp:8000/mcp}
+      # Self-host, never the hosted gateway: with BRIGHTDATA_MCP_URL unset the
+      # X connector fails fast instead of defaulting to Digby's own (x-mcp/src/brightdata-client.ts).
+      - DIGBY_INSTANCE=selfhost
       - NODE_OPTIONS=--max-old-space-size=512
     networks:
       digby-network:

@@ -11,7 +11,7 @@ import { PLATFORM_OBSERVE_TOOLS, INFRA_PROBE_SUBJECT_RE, isEvidenceToolName, isD
 import {
   EXTERNAL_ACTION_TOOL_RE, LOCAL_READ_TOOLS, WEB_READ_TOOLS, COMPUTER_USE_TOOLS, isOriginShaKind, exonShaMatches,
   extractCompletionClaims, claimHasEvidence, findUnprovenClaims, extractPrClaimKinds, MAX_VERIFY_PRS,
-  extractPrRepoQualifiers, extractPrRepoEvidenceBindings, extractPrRepoHints,
+  extractPrRepoQualifiers, extractPrRepoEvidenceBindings, githubReadingOkCallInputs, extractPrRepoHints,
 } from './run-evidence-claims';
 import type { ClaimKind, CompletionClaim } from './run-evidence-claims';
 import type { GuardVerdict } from './run-evidence-verdict';
@@ -546,8 +546,20 @@ export async function applyCompletionClaimGuard(opts: {
           .flatMap((r) => [r.ids?.ticketId, r.ids?.goalId, r.ids?.todoId])
           .filter((x): x is string => typeof x === 'string')
           .map((x) => String(x).toLowerCase());
+        // A receipt's OWN id is observed-real too. A wrap-up line such as
+        // "the review of ticket <t> … (receipt `<uuid>`)" lifts the receipt
+        // uuid through shape (a); when that receipt was minted by an EARLIER
+        // run of this chat, the citing run has no receipts of its own and the
+        // ids-key lookup above sees nothing, so the feedback-store check would
+        // strike a real delivery receipt. The carried pool (recent chat
+        // receipts, already fetched for GUARD 1) is exactly the right scope:
+        // an id this chat provably executed.
+        const ownReceiptIds = [...(opts.receipts ?? []), ...(opts.carriedReceipts ?? [])]
+          .map((r) => (typeof r.id === 'string' ? r.id.toLowerCase() : ''))
+          .filter((x) => x.length >= 8);
         const toVerify = citedTicketIds.filter((id) =>
           !receiptTicketIds.some((rid) => rid.startsWith(id))
+          && !ownReceiptIds.some((rid) => rid.startsWith(id))
           && !fdHaystacks.some((h) => h.toLowerCase().includes(id)));
         if (toVerify.length) {
           // FENCE-classified ids (ticket dc636d0c): a typed claims-block
@@ -903,7 +915,25 @@ export async function applyCompletionClaimGuard(opts: {
       //   4. Neither anchor nor hint → the legacy session-repo lane, so an
       //      unobserved phantom still convicts there.
       const prRepoOverrides = extractPrRepoQualifiers(finalText, opts.repoAliases);
-      for (const [boundNum, boundSlug] of extractPrRepoEvidenceBindings(fdHaystacks)) {
+      // The binding haystack also takes the run's TOOL-CALL INPUT texts
+      // (agent.ts stamps every dispatched call as {type:'tool_call', name,
+      // args}). A lane that read a foreign repo's PR through `gh api` / curl
+      // names the repo ONLY in the command it issued — a jq-filtered output
+      // carries no URL, so a results-only haystack bound nothing and the
+      // number fell through to the SESSION repo, where the same number can be
+      // an issue (404 → a real merged PR struck "fabricated").
+      // The input lane is GATED (githubReadingOkCallInputs): only GitHub-
+      // reading calls (run_command / github_*) whose execution is PROVEN ok
+      // (the call's own `[command OK]` result banner, or an ok receipt with a
+      // matching inputHash) contribute their args. A repo path planted in a
+      // FAILING command binds nothing, so the number keeps the session-repo
+      // lane and a phantom still convicts; model-authored args of non-reading
+      // tools (delegate briefs, commit messages, PR bodies) never bind. The
+      // extractor stays shape-gated (repos/<o>/<r>/pulls/<n>); fdHaystacks
+      // itself stays results-only (GUARD 3's future-clock and GUARD 4's
+      // line-match exemptions never read command texts).
+      const toolCallInputTexts = githubReadingOkCallInputs(opts.parts, opts.receipts);
+      for (const [boundNum, boundSlug] of extractPrRepoEvidenceBindings([...fdHaystacks, ...toolCallInputTexts])) {
         if (!prRepoOverrides.has(boundNum)) prRepoOverrides.set(boundNum, boundSlug);
       }
       const vs = await verifyPrClaims({

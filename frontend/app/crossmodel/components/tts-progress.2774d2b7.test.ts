@@ -137,8 +137,8 @@ describe('the speaker button (PlainMessageActions) — progressive playback wiri
 
   it('a failed tail is an honest partial error, and total failure keeps the legacy toast', () => {
     // SEC-8: the two toasts are catalog keys (same English text in en-CA).
-    expect(TRANSCRIPT_SRC).toContain("? t('ttsStoppedEarly')");
-    expect(TRANSCRIPT_SRC).toContain(": t('ttsFailed')");
+    expect(TRANSCRIPT_SRC).toContain("toast.error(t('ttsStoppedEarly'), { action: retryReadAloudAction() });");
+    expect(TRANSCRIPT_SRC).toContain("toast.error(t('ttsFailed'));");
     expect(enCA.chat.ttsStoppedEarly).toBe('Read aloud stopped early — the speech service dropped part of the answer.');
     expect(enCA.chat.ttsFailed).toBe('Text-to-speech failed. Please try again.');
   });

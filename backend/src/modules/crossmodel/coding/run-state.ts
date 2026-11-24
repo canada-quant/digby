@@ -428,6 +428,35 @@ export async function reconcileOrphanedRuns(staleMs: number = RUN_STALE_MS): Pro
   return r.count;
 }
 
+/** The agent_events → agent_runs foreign key (migration 20260724000000_durable_agent_runs). */
+const RUN_PARENT_FK_RE = /(^|[^A-Za-z0-9_])agent_events_runId_fkey([^A-Za-z0-9_]|$)/i;
+
+/**
+ * True when `err` is the agent_events → agent_runs foreign key failing, i.e.
+ * THE RUN ROW IS GONE: a chat / project delete cascaded agent_runs away while
+ * the executor was still running. That failure is terminal for the run's
+ * durable log, never transient — every later append fails the same way.
+ *
+ * Precise on purpose: it matches only that constraint, by name (Prisma's P2003
+ * message "Foreign key constraint violated on the constraint:
+ * `agent_events_runId_fkey`", the driver adapter's structured cause, or a raw
+ * Postgres message). Any other error — another FK, a unique collision, a
+ * connection drop — is not the post-delete shape and keeps its normal
+ * handling. Pure.
+ */
+export function isRunParentFkViolation(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as {
+    message?: unknown;
+    meta?: { driverAdapterError?: { cause?: { kind?: unknown; constraint?: { index?: unknown } } } };
+  };
+  if (RUN_PARENT_FK_RE.test(String(e.message ?? ''))) return true;
+  const cause = e.meta?.driverAdapterError?.cause;
+  return cause?.kind === 'ForeignKeyConstraintViolation'
+    && typeof cause.constraint?.index === 'string'
+    && RUN_PARENT_FK_RE.test(cause.constraint.index);
+}
+
 /** Append one run event to the durable log (seq comes from the live-run registry). */
 export async function appendAgentEvent(runId: string, seq: number, type: string, payload: any): Promise<void> {
   // 22P05 guard (FO firing 20, 2026-09-24): a lone surrogate in the payload

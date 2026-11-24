@@ -87,6 +87,8 @@ const route = (routes: Array<[string, { status: number; body?: any }]>) => {
 
 /** The flagged session's worktree origin (the repo the guard verified against pre-fix). */
 const OPTS = { userId: 'u1', repoUrl: 'https://github.com/canada-quant/spark-cluster', provider: 'github' };
+/** OPTS's repo as owner/name — the route the lazy session-repo accessibility GET hits. */
+const SESSION_REPO = new URL(OPTS.repoUrl).pathname.slice(1);
 /** Just after the third flagged run (13:22Z) — every cited stamp is safely past. */
 const NOW = new Date('2026-09-14T13:30:00.000Z');
 
@@ -214,6 +216,9 @@ describe('GUARD 2 evidence-anchored repo resolution — incident replay + contro
       ['repos/canada-quant/spark-cluster/pulls/16', { status: 404 }],
       ['repos/canada-quant/spark-cluster/pulls/2', { status: 200, body: { state: 'open' } }],
       ['repos/canada-quant/spark-cluster/pulls/3', { status: 200, body: { state: 'closed', merged: false } }],
+      // The session repo is READABLE — the lazy accessibility GET after the
+      // 404 answers 200, so the conviction is preserved.
+      [`repos/${SESSION_REPO}`, { status: 200, body: { full_name: SESSION_REPO } }],
     ]);
     const out = await applyCompletionClaimGuard({
       finalText: INCIDENT_FINAL,
@@ -236,16 +241,21 @@ describe('GUARD 2 evidence-anchored repo resolution — incident replay + contro
     // #3 is NOT convicted here — the sibling hint lane (3aa41a40d) mines
     // "audit-reopen PR #3" as an unknown-alias hint → UNVERIFIED with the
     // write-it-as-owner/repo instruction; a hint is never adjudicated
-    // against the session repo (and makes NO GitHub call → 2 fetches total).
+    // against the session repo (and makes NO GitHub call). 3 fetches: two PR
+    // GETs + the lazy repo-accessibility GET after #16's 404 (all against the
+    // session repo — nothing else queried).
     expect(out.finalText).toContain('owner/repo#3');
     expect(out.finalText).toContain('PR #16 — ❌ UNVERIFIED: GitHub has NO such PR (404) — the claim is fabricated');
-    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenCalledTimes(3);
     for (const call of mockFetch.mock.calls) expect(String(call[0])).toContain('spark-cluster');
   });
 
   it('CONTROL (precedence): an explicit TEXT qualifier naming the session repo wins over a conflicting evidence binding', async () => {
     route([
       ['repos/canada-quant/spark-cluster/pulls/16', { status: 404 }],
+      // The session repo is READABLE — the lazy accessibility GET after the
+      // 404 answers 200, so the conviction is preserved.
+      [`repos/${SESSION_REPO}`, { status: 200, body: { full_name: SESSION_REPO } }],
     ]);
     const out = await applyCompletionClaimGuard({
       // The claim EXPLICITLY names the session repo — it must be judged there,
@@ -259,8 +269,9 @@ describe('GUARD 2 evidence-anchored repo resolution — incident replay + contro
       ...OPTS,
     });
     expect(out.verdict.fabricatedPrs).toEqual([16]);
-    // Session-slug lane: no repo pre-check, one PR GET, no glm53 fetch at all.
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    // Session-slug lane: the PR GET + the lazy repo GET after its 404, no
+    // monitored-repo fetch at all.
+    expect(mockFetch).toHaveBeenCalledTimes(2);
     expect(String(mockFetch.mock.calls[0][0])).toContain('repos/canada-quant/spark-cluster/pulls/16');
   });
 
@@ -332,6 +343,9 @@ describe('GAP PIN vs the sibling alias fix 3aa41a40d (ticket 6e157e86)', () => {
       ['repos/canada-quant/spark-cluster/pulls/16', { status: 404 }],
       ['repos/canada-quant/spark-cluster/pulls/2', { status: 200, body: { state: 'open' } }],
       ['repos/canada-quant/spark-cluster/pulls/3', { status: 200, body: { state: 'closed', merged: false } }],
+      // The session repo is READABLE — the lazy accessibility GET after the
+      // 404 answers 200, so the conviction is preserved.
+      [`repos/${SESSION_REPO}`, { status: 200, body: { full_name: SESSION_REPO } }],
     ]);
     const out = await applyCompletionClaimGuard({
       finalText: INCIDENT_FINAL,

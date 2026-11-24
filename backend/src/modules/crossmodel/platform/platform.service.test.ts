@@ -249,6 +249,12 @@ jest.mock('../coding/container.service', () => ({
   execInContainer: jest.fn(async () => ({})),
   stopSessionContainer: jest.fn(async () => {}),
 }));
+// deleteProject asks live runs to stop before its coding rows go (run-delete-guard; dynamic import).
+const mockCancelActiveRunsBeforeChatDelete: jest.Mock = jest.fn(async (..._a: any[]): Promise<any> => ({ activeRuns: 0, settled: true }));
+jest.mock('../coding/run-delete-guard', () => ({
+  __esModule: true,
+  cancelActiveRunsBeforeChatDelete: (...a: any[]) => mockCancelActiveRunsBeforeChatDelete(...a),
+}));
 jest.mock('../coding/coding-retrieval.service', () => ({
   __esModule: true,
   clearSessionMemory: jest.fn(async () => {}),
@@ -3187,6 +3193,46 @@ describe('deleteProject', () => {
     await expect(platform.deleteProject({ userId: STRANGER, projectId: PROJECT.id }))
       .rejects.toMatchObject({ statusCode: 404 });
     expect(mockPrisma.crossModelProject.delete).not.toHaveBeenCalled();
+    expect(mockCancelActiveRunsBeforeChatDelete).not.toHaveBeenCalled();
+  });
+
+  // Live runs: the satellite deleteMany cascades agent_runs away under a
+  // running executor, which would keep calling tools for a deleted chat. The
+  // guard asks every coding chat's run to stop BEFORE containers or rows go.
+  it("asks every coding chat's live run to stop before the runtime cleanup and the row deletes", async () => {
+    const { stopSessionContainer } = jest.requireMock('../coding/container.service');
+    mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJECT });
+    mockPrisma.chatCodingState.findMany.mockResolvedValue([{ id: 'code-1' }, { id: 'code-2' }]);
+    mockPrisma.chatCodingState.deleteMany.mockResolvedValue({});
+    mockPrisma.crossModelChat.deleteMany.mockResolvedValue({});
+    mockPrisma.crossModelProject.delete.mockResolvedValue({});
+    await platform.deleteProject({ userId: OWNER, projectId: PROJECT.id });
+    expect(mockCancelActiveRunsBeforeChatDelete).toHaveBeenCalledWith(['code-1', 'code-2']);
+    const guardAt = mockCancelActiveRunsBeforeChatDelete.mock.invocationCallOrder[0];
+    expect(guardAt).toBeLessThan((stopSessionContainer as jest.Mock).mock.invocationCallOrder[0]);
+    expect(guardAt).toBeLessThan(mockPrisma.chatCodingState.deleteMany.mock.invocationCallOrder[0]);
+    expect(guardAt).toBeLessThan(mockPrisma.crossModelProject.delete.mock.invocationCallOrder[0]);
+  });
+
+  it('a failing guard never blocks the project delete', async () => {
+    mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJECT });
+    mockPrisma.chatCodingState.findMany.mockResolvedValue([{ id: 'code-1' }]);
+    mockPrisma.chatCodingState.deleteMany.mockResolvedValue({});
+    mockPrisma.crossModelChat.deleteMany.mockResolvedValue({});
+    mockPrisma.crossModelProject.delete.mockResolvedValue({});
+    mockCancelActiveRunsBeforeChatDelete.mockRejectedValueOnce(new Error('guard exploded'));
+    const r = await platform.deleteProject({ userId: OWNER, projectId: PROJECT.id });
+    expect(r.success).toBe(true);
+    expect(mockPrisma.chatCodingState.deleteMany).toHaveBeenCalledWith({ where: { projectId: PROJECT.id } });
+    expect(mockPrisma.crossModelProject.delete).toHaveBeenCalledWith({ where: { id: PROJECT.id } });
+  });
+
+  it('a project with no coding chats never consults the guard', async () => {
+    mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJECT });
+    mockPrisma.chatCodingState.findMany.mockResolvedValue([]);
+    mockPrisma.crossModelProject.delete.mockResolvedValue({});
+    await platform.deleteProject({ userId: OWNER, projectId: PROJECT.id });
+    expect(mockCancelActiveRunsBeforeChatDelete).not.toHaveBeenCalled();
   });
 });
 

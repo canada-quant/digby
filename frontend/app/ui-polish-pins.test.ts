@@ -126,7 +126,8 @@ describe('UI polish — auth + coarse-pointer follow-up (live QA 2026-09-14)', (
     expect(parts).toContain('[@media(pointer:coarse)]:min-h-11');
     const page = read('app/crossmodel/page.tsx');
     expect(page).toContain('<RailBrandRow onCollapse={() => setSidebarOpen(false)} />');
-    expect(page).toContain("aria-label={isTranscribing ? tComposer('transcribing')");
+    // The mic label leads with the unsupported-with-reason branch — it still names its states.
+    expect(page).toContain("aria-label={!voiceInputSupported ? tComposer('voiceInputUnsupported') : isTranscribing ? tComposer('transcribing')");
     expect(page).toContain("aria-label={tComposer('attachFiles')}");
   });
 

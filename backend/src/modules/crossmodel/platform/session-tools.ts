@@ -9,8 +9,11 @@
  *                                                            CLEAR is accepted on any chat, only a
  *                                                            PICK is refused on supervisor/coding)
  *   set_session_permission_mode {chatId, permissionMode}   — MUTATING, owner-scoped; machine
- *                                                            widening to 'auto' only for own
- *                                                            children / supervisor seats
+ *                                                            widening (plan → ask, or to 'auto')
+ *                                                            only for own children / supervisor
+ *                                                            seats; a narrowing reaches a run in
+ *                                                            flight at its next tool call, a
+ *                                                            widening applies from the next run
  *   get_spend                   {scope, chatId?, projectId?, runId?, goalId?, hours?} — READ, owner-scoped
  *                                                            (scope 'goal' — GOAL-PRIORITY-SPEND 2026-10-20)
  *
@@ -21,6 +24,8 @@
  * Import-light: heavy modules ride dynamic imports (platform-tools.ts imports
  * this statically).
  */
+
+import { isWideningPermissionChange } from '../coding/live-permission-mode';
 
 export const SESSION_TOOL_NAMES = ['set_session_model', 'set_chat_mode', 'set_session_permission_mode', 'get_spend'] as const;
 export type SessionToolName = (typeof SESSION_TOOL_NAMES)[number];
@@ -65,7 +70,7 @@ export const SESSION_TOOL_SCHEMA = [
     type: 'function' as const,
     function: {
       name: 'set_session_permission_mode',
-      description: "Set a CODING SESSION's Agent mode — how its runs gate tools: 'auto' (full autonomy, the fleet default), 'plan' (read/plan only, writes refused), 'ask' (every mutating tool asks). Applies from the session's next tool call. Owner only. Narrowing (auto → plan/ask) is always allowed. WIDENING to 'auto' from a machine-triggered run is allowed only for your OWN first-degree child sessions or when you are a supervisor seat — otherwise it is refused (a run must not widen another lane's authority unattended); a user-anchored run may widen any owned session.",
+      description: "Set a CODING SESSION's Agent mode — how its runs gate tools: 'auto' (full autonomy, the fleet default), 'plan' (read/plan only, writes and project commands refused), 'ask' (project commands run; every mutating tool asks). Owner only. NARROWING (auto → ask/plan, ask → plan) is always allowed and reaches a run already in flight at its next tool call. WIDENING (plan → ask, plan/ask → auto) applies from the session's NEXT run — a run in flight keeps its stricter mode. Widening from a machine-triggered run is allowed only for your OWN first-degree child sessions or when you are a supervisor seat — otherwise it is refused (a run must not widen another lane's authority unattended); a user-anchored run may widen any owned session.",
       parameters: {
         type: 'object',
         properties: {
@@ -179,7 +184,9 @@ export async function executeSessionTool(ctx: Ctx, name: SessionToolName, args: 
       if (!session) return out({ ok: false, tool: name, reason: 'not_coding', message: `Chat ${short(chatId)} is not a coding session — permission modes apply to coding sessions only.` });
       const before = String((session as any).permissionMode ?? 'auto');
       if (before === mode) return out({ ok: true, tool: name, ids: { chatId }, permissionMode: mode, changed: false, message: `Session ${short(chatId)} is already in ${mode} mode.` });
-      const widening = mode === 'auto' && before !== 'auto';
+      // plan < ask < auto (live-permission-mode.ts): plan → ask is a widening
+      // too — ask runs project commands (verify) that plan refuses.
+      const widening = isWideningPermissionChange(before, mode);
       if (widening && !ctx.userTurnAt) {
         // Machine run widening another lane's authority: only its own
         // first-degree child, or a supervisor seat (mirrors selfGrantSubsetVerdict).
@@ -191,11 +198,16 @@ export async function executeSessionTool(ctx: Ctx, name: SessionToolName, args: 
           try { const m = await import('./supervisor-state.service'); supervisor = await m.isSupervisorChat(ctx.sessionId); } catch { supervisor = false; }
         }
         if (!ownChild && !supervisor) {
-          return out({ ok: false, tool: name, ids: { chatId }, reason: 'widening_refused', message: `Refused: a machine-triggered run may widen a session to 'auto' only for its OWN first-degree child sessions or from a supervisor seat (${short(chatId)} is neither yours to widen nor are you a supervisor). Narrowing is always allowed; a user-anchored turn may widen any owned session.` });
+          return out({ ok: false, tool: name, ids: { chatId }, reason: 'widening_refused', message: `Refused: a machine-triggered run may widen a session (${before} → ${mode}) only for its OWN first-degree child sessions or from a supervisor seat (${short(chatId)} is neither yours to widen nor are you a supervisor). Narrowing is always allowed; a user-anchored turn may widen any owned session.` });
         }
       }
       await data.updateSessionState(chatId, { permissionMode: mode });
-      return out({ ok: true, tool: name, ids: { chatId }, permissionMode: mode, previous: before, changed: true, message: `Session ${short(chatId)}: ${before} → ${mode}${widening ? ' (widened)' : ''}; applies from its next tool call.` });
+      // A widening never reaches a run in flight (live-permission-mode.ts: the
+      // run-start mode is its ceiling) — say so instead of promising it.
+      const applies = widening
+        ? 'applies from its next run (a run already in flight keeps its stricter mode)'
+        : 'applies from its next tool call';
+      return out({ ok: true, tool: name, ids: { chatId }, permissionMode: mode, previous: before, changed: true, message: `Session ${short(chatId)}: ${before} → ${mode}${widening ? ' (widened)' : ''}; ${applies}.` });
     }
 
     case 'get_spend': {

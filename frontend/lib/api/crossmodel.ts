@@ -1285,6 +1285,10 @@ export interface WorktreeTreeEntry {
   mtime?: number;
   /** Git badge letter vs HEAD: M modified, A added, D deleted-from-disk, ? untracked. */
   status?: 'M' | 'A' | 'D' | '?';
+  /** True for secrets paths (.env family, .digby/secrets, credential
+   *  filenames) — the entry still lists but every read/download of it is
+   *  refused with 403 by the backend. */
+  isSecret?: true;
 }
 
 export interface WorktreeTreeResponse {

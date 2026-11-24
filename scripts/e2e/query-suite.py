@@ -36,7 +36,18 @@ Options: --categories quick,tools,...  --concurrency 2  --out results.jsonl
          --max-research 1  --case-timeout 900  --cleanup (delete the suite's chats
          + its fixed-name file artifacts off the account)
          --base https://digby.ai/api
-Exit: 0 = no FAIL, 1 = at least one FAIL, 2 = usage / login error.
+Exit: 0 = no FAIL, 1 = at least one FAIL, 2 = usage / login error, or the
+      instance refused the FULL view (below).
+
+FULL VIEW REQUIRED: every request asks for the admin-style full view
+(`X-Digby-View: full`) — the routing / lane / tool / model facts this suite
+checks are withheld from the minimal user view. The server honours that ask
+only for accounts listed in the target instance's VIEW_MODE_DEBUG_EMAILS
+(backend view/view-mode.ts); the shipped default list applies only where the
+instance declares DIGBY_INSTANCE=prod. On any other instance (self-hosted, or
+DIGBY_INSTANCE unset) list the run account in VIEW_MODE_DEBUG_EMAILS first.
+After login the suite asks GET /crossmodel/view-mode and exits 2 when the
+answer is the minimal view (a warning only when the instance cannot say).
 """
 
 import argparse
@@ -796,6 +807,45 @@ def consume_stream_events(lines, rec, t0, timeout, on_ask=None, answered=None, c
             rec['complete_s'] = round(clock() - t0, 1)
             return 'terminal'
     return 'eof'
+
+
+# ── the full view the suite depends on ────────────────────────────────────────
+# Every request sends `X-Digby-View: full`. The server grants it only to accounts in the instance's
+# VIEW_MODE_DEBUG_EMAILS (the shipped default applies only where DIGBY_INSTANCE=prod is declared); anyone
+# else silently gets the MINIMAL view — no turn plan, no tool results, no model names — and the routing
+# and tool checks would then read missing facts as absent behaviour instead of failing loudly.
+FULL_VIEW_HELP = ('the target instance must list this account in VIEW_MODE_DEBUG_EMAILS (or declare '
+                  'DIGBY_INSTANCE=prod, where the shipped default list applies) — otherwise the server ignores '
+                  '`X-Digby-View: full` and returns the minimal user view, which hides the routing / tool / model '
+                  'facts these checks read')
+
+
+def full_view_verdict(resp):
+    """('full' | 'minimal' | 'unknown', message) from the body of GET /crossmodel/view-mode
+    (sent WITH `X-Digby-View: full`). Pure — exercised by --self-test."""
+    data = resp.get('data') if isinstance(resp, dict) else None
+    mode = data.get('viewMode') if isinstance(data, dict) else None
+    if mode == 'full':
+        return 'full', ''
+    if mode == 'minimal':
+        return 'minimal', 'FULL VIEW REFUSED: the server answered the minimal view to `X-Digby-View: full` — ' + FULL_VIEW_HELP
+    return 'unknown', 'WARNING: could not confirm the full view (GET /crossmodel/view-mode gave no viewMode) — ' + FULL_VIEW_HELP
+
+
+def require_full_view(api, out=sys.stderr):
+    """Preflight after login: exit 2 on a confirmed minimal view, warn when the instance cannot say.
+    → the verdict ('full' | 'unknown') when the run may continue."""
+    try:
+        resp = api._req('GET', '/crossmodel/view-mode', timeout=30)
+    except Exception as e:
+        resp = {'error': f'{type(e).__name__}: {str(e)[:120]}'}
+    verdict, message = full_view_verdict(resp)
+    if verdict == 'minimal':
+        print(message, file=out)
+        sys.exit(2)
+    if verdict == 'unknown':
+        print(message, file=out)
+    return verdict
 
 
 class Api:
@@ -1977,6 +2027,31 @@ def self_test():
     fake_res = [{'id': '01-x', 'verdict': 'PASS', 'turns': [{'message': 'hi', 'verdict': 'PASS', 'reasons': [], 'tools': [], 'first_chunk_s': 1.0, 'complete_s': 2.0, 'reattaches': [{'cause': 'eof', 'at_s': 207.0, 'frames': 40, 'truncated': False, 'interrupted': False}]}]}]
     s2 = {**summarize(fake_res), 'seed': 1}
     check(s2['stream_reattaches'][0]['case'] == '01-x' and '## Stream reattaches' in markdown_report(fake_res, s2) and '| 01-x | 1 | eof | 207.0 |' in markdown_report(fake_res, s2), 'the report lists every reattach')
+    # The full-view preflight: a minimal-view answer is a hard stop, an unconfirmable one a warning.
+    check(full_view_verdict({'success': True, 'data': {'viewMode': 'full', 'isAdmin': False}})[0] == 'full', 'the full view is confirmed')
+    v, msg = full_view_verdict({'success': True, 'data': {'viewMode': 'minimal', 'isAdmin': False}})
+    check(v == 'minimal' and 'VIEW_MODE_DEBUG_EMAILS' in msg and 'DIGBY_INSTANCE=prod' in msg, 'a minimal-view answer is refused and names the fix')
+    check(all(full_view_verdict(r)[0] == 'unknown' for r in ({}, {'error': 'HTTPError: 404'}, None, {'data': None}, {'data': {'viewMode': 'weird'}})), 'an unreadable answer is unknown (a warning), never full')
+
+    class _ViewApi:
+        def __init__(self, resp):
+            self.resp = resp
+
+        def _req(self, *_a, **_k):
+            if isinstance(self.resp, Exception):
+                raise self.resp
+            return self.resp
+    import io
+    buf = io.StringIO()
+    check(require_full_view(_ViewApi({'data': {'viewMode': 'full'}}), out=buf) == 'full' and buf.getvalue() == '', 'the preflight passes the full view silently')
+    try:
+        require_full_view(_ViewApi({'data': {'viewMode': 'minimal'}}), out=buf)
+        exited = None
+    except SystemExit as e:
+        exited = e.code
+    check(exited == 2 and 'FULL VIEW REFUSED' in buf.getvalue(), 'the preflight exits 2 on the minimal view')
+    buf = io.StringIO()
+    check(require_full_view(_ViewApi(RuntimeError('404')), out=buf) == 'unknown' and 'WARNING' in buf.getvalue(), 'an instance that cannot say is a warning, not a stop')
     print('self-test', 'PASSED' if ok else 'FAILED')
     return ok
 
@@ -2077,6 +2152,7 @@ def main():
         except Exception as e:
             print(f'login failed: {e}', file=sys.stderr)
             sys.exit(2)
+        require_full_view(api)
         if a.profile == 'test':
             # 1f67492f: clear the suite's fixed-name file leftovers BEFORE sampling, so a
             # create ask on a used account is a CREATE, not a refresh of a previous run's

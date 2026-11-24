@@ -23,7 +23,7 @@ import { promisify } from 'util';
 import * as fs from 'fs/promises';
 // ENG-11: the worktree's file I/O goes through the run's Workspace (types only + the host-copy
 // implementation — no container.service / prisma on tools.ts' load path).
-import { HOST_WORKTREE_FILES } from './workspace/host-files';
+import { HOST_WORKTREE_FILES, writeFileNoFollow } from './workspace/host-files';
 import type { WorkspaceDescription, WorkspaceFiles } from './workspace/types';
 import * as path from 'path';
 import logger from '../../../utils/logger';
@@ -41,6 +41,7 @@ import { prGateAutoVerifyDeadlineMs, withDeadline, classifyDocsOnly, listPrDiffF
 // every env-less suite that touches tools would fail to LOAD (29 suites did,
 // 2026-11-03). CI requires the suite to run with no .env.
 import { isExecTransportFailure } from './exec-transport';
+import { runCommandExitVerdict, backgroundExitVerdict, shellFailureReason, EXIT_MARKER_TAIL_STRIP_RE } from './exit-marker';
 import type { EditDiagnosticsSink } from './edit-diagnostics';
 import { loadRepoHooks, preCommandBlock, runPostEditHooks } from './repo-hooks';
 import { editFileMissDiagnostic, editFileMultiDiagnostic, clipEditFileHint } from './edit-file-hint';
@@ -193,6 +194,13 @@ export interface ToolContext {
   runId?: string | null;
   userId: string;
   permissionMode: PermissionMode;
+  /**
+   * The mode this run STARTED in (agent.ts sets it once; never mutated). The
+   * agent loop narrows `permissionMode` from the session's live value before
+   * each tool call, but never past this ceiling — a widening written mid-run
+   * applies from the next run (live-permission-mode.ts).
+   */
+  runStartPermissionMode?: PermissionMode;
   /** Publishing context (git_push / open_pull_request). */
   repoUrl?: string;
   provider?: string;          // 'github' | 'git' | 'blank'
@@ -873,8 +881,9 @@ const BASE_CODING_TOOL_SCHEMA = [
                   items: {
                     type: 'object',
                     properties: {
-                      old_string: { type: 'string', description: 'Exact text to replace (must appear exactly once).' },
+                      old_string: { type: 'string', description: 'Exact text to replace (must appear exactly once unless replace_all is true).' },
                       new_string: { type: 'string', description: 'Replacement text ("" deletes).' },
+                      replace_all: { type: 'boolean', description: 'Replace every occurrence of old_string in this file (default false: must match once).' },
                     },
                     required: ['old_string', 'new_string'],
                   },
@@ -2217,11 +2226,21 @@ async function resolveRealInside(worktree: string, rel: string): Promise<string>
 
 /**
  * Write-safe containment: like resolveRealInside but for paths we're about to
- * WRITE (the file may not exist yet). Blocks two symlink escapes the lexical
+ * WRITE (the file may not exist yet). Blocks three symlink escapes the lexical
  * resolveInside misses: (1) writing THROUGH an existing symlink whose target is
- * outside the worktree, and (2) creating a new file under a symlinked directory
- * that points outside. Resolves the target's realpath if it exists, else the
- * nearest existing ancestor dir, and re-checks worktree containment.
+ * outside the worktree, (2) creating a new file under a symlinked directory
+ * that points outside, and (3) a symlink in the part of the path that does not
+ * resolve yet. Resolves the target's realpath if it exists, else the nearest
+ * existing ancestor dir, and re-checks worktree containment.
+ *
+ * (3) is the dangling-link case: realpath fails on a dangling symlink, so the
+ * ancestor walk passes over it, and the joined path still looks lexically
+ * inside — but mkdir -p / writeFile FOLLOW the link and the bytes land where
+ * it points (`ok/alias -> /outside/x`, `evil -> .env`, or a dangling
+ * intermediate directory). Every node of that unresolved tail is lstat'd and a
+ * symlink at any position (dangling or looping) is refused; only plain-missing
+ * nodes may be created. writeInsideAtomic closes the window between this check
+ * and the write.
  */
 async function resolveRealInsideForWrite(worktree: string, rel: string): Promise<string> {
   const abs = resolveInside(worktree, rel); // lexical guard first
@@ -2234,20 +2253,76 @@ async function resolveRealInsideForWrite(worktree: string, rel: string): Promise
     if (!inside(existing)) throw new Error(`path escapes the project root via a symlink: ${rel}`);
     return existing;
   }
-  // New file — the nearest EXISTING ancestor dir must resolve inside; the rest
-  // is created (mkdir -p) under it, so it can't be redirected out.
+  // New file — the nearest EXISTING ancestor dir must resolve inside, and
+  // every node below it (the part mkdir -p / writeFile would create OR follow)
+  // must be plain-missing: a symlink there is refused.
   let dir = path.dirname(abs);
   for (;;) {
     const realDir = await fs.realpath(dir).catch(() => null);
     if (realDir) {
       if (!inside(realDir)) throw new Error(`path escapes the project root via a symlinked directory: ${rel}`);
-      return path.join(realDir, path.relative(dir, abs));
+      const tail = path.relative(dir, abs);
+      if (tail && tail !== '.') {
+        let node = dir;
+        for (const seg of tail.split(path.sep)) {
+          node = path.join(node, seg);
+          const st = await fs.lstat(node).catch(() => null);
+          if (st?.isSymbolicLink()) {
+            // Refused even when the link would point inside the worktree: its
+            // target does not exist yet, and following it safely would need a
+            // containment re-check per hop. Writing the target path is the fix.
+            throw new Error(`refusing to write through a symlink in the path: ${rel} — "${seg}" is a symlink (dangling, looping, or pointing elsewhere); write the target path directly, or create plain files/directories only`);
+          }
+        }
+      }
+      return path.join(realDir, tail);
     }
     const parent = path.dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
   return abs;
+}
+
+/**
+ * The write half of write_file. resolveRealInsideForWrite's checks are not
+ * atomic with the write: a background process (start_background_process, a
+ * run_command on the background rail) can plant a symlink between the check
+ * and the write, and a plain mkdir + writeFile would follow it. So: mkdir -p
+ * the parent, RE-RESOLVE the destination (its walk now sees anything planted
+ * before this point) and refuse if it moved, then write with O_NOFOLLOW
+ * (WorkspaceFiles.writeText) so a final-segment link planted after the
+ * re-resolve fails the open. A failure in either step re-resolves first, so a
+ * planted link surfaces as the symlink refusal rather than a bare ENOENT/ELOOP;
+ * a clean re-resolve rethrows the original error (a permission error still
+ * reaches the caller's heal path).
+ *
+ * Residual: an intermediate directory link planted before the mkdir can leave
+ * an EMPTY directory outside the worktree (mkdir -p follows it) — never file
+ * bytes. Closing that fully needs openat2(RESOLVE_BENEATH), which Node does
+ * not expose.
+ */
+async function writeInsideAtomic(ctx: ToolContext, rel: string, abs: string, content: string): Promise<void> {
+  const files = wsFiles(ctx);
+  const recheckThenThrow = async (err: unknown): Promise<never> => {
+    const recheck = await resolveRealInsideForWrite(ctx.worktree, rel).catch((e: unknown) => e);
+    if (recheck instanceof Error) throw recheck;
+    throw err;
+  };
+  try {
+    await files.mkdirp(path.dirname(abs));
+  } catch (err) {
+    await recheckThenThrow(err);
+  }
+  const again = await resolveRealInsideForWrite(ctx.worktree, rel);
+  if (again !== abs) {
+    throw new Error(`the destination changed while writing (${rel}) — a symlink appeared in the path; nothing was written, retry`);
+  }
+  try {
+    await files.writeText(abs, content);
+  } catch (err) {
+    await recheckThenThrow(err);
+  }
 }
 
 function cap(text: string): string {
@@ -2599,16 +2674,19 @@ async function commitStagedTextWrites(ctx: ToolContext, tool: string, staged: St
   const written: StagedTextWrite[] = [];
   for (const s of staged) {
     try {
+      // O_NOFOLLOW: s.abs is the realpath resolved at validation time; a
+      // symlink swapped in since then fails the open (ELOOP) instead of
+      // redirecting the bytes outside the worktree.
       try {
-        await fs.writeFile(s.abs, s.next, 'utf8');
+        await writeFileNoFollow(s.abs, s.next);
       } catch (err: any) {
         if (!isPermissionError(err) || !(await healNodeAccess(ctx, s.abs))) throw err;
-        await fs.writeFile(s.abs, s.next, 'utf8');
+        await writeFileNoFollow(s.abs, s.next);
       }
       written.push(s);
     } catch (err: any) {
       const unrestored: string[] = [];
-      for (const w of written) await fs.writeFile(w.abs, w.prior, 'utf8').catch(() => { unrestored.push(w.path); });
+      for (const w of written) await writeFileNoFollow(w.abs, w.prior).catch(() => { unrestored.push(w.path); });
       const why = String(err?.code || err?.message || err).slice(0, 200);
       const undo = !written.length
         ? 'no file had been written yet, so nothing changed'
@@ -3070,7 +3148,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         // INFRA and emphatically not a missing-file verdict.
         const errText = String(stderr || '').trim();
         if (!String(stdout || '').trim() && (execThrew || (errText && isExecTransportFailure(errText)))) {
-          const why = (errText.match(/\[exit:[^\]]*\]/)?.[0] || errText.split('\n').find(Boolean) || 'no output').slice(0, 300);
+          const why = shellFailureReason(errText, 'no output');
           // Never advise a fallback that is down for the same reason: when the
           // exec layer itself is gone, run_command rides the SAME execShell.
           const fallback = /exec failed|Isolated execution is (?:temporarily )?unavailable/i.test(errText)
@@ -3151,7 +3229,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
           // No sentinel ⇒ the pipeline never finished (timeout, infra failure,
           // exec throw). NEVER render this as "(no matches)" — that is the exact
           // false zero this ticket filed.
-          const why = (errOut.match(/\[exit:[^\]]*\]/)?.[0] || errOut.split('\n').find(Boolean) || 'no exit marker in output').slice(0, 300);
+          const why = shellFailureReason(errOut, 'no exit marker in output');
           // FAMILY tool-failure-streak (2026-11-03): a DEAD SHELL is not a bad
           // pattern. Eight auto-filed members carried this exact text for calls
           // whose pattern AND scope replay GREEN in the worktree — all six
@@ -3223,7 +3301,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         // leg must never say a bare "retry the SAME call".
         const infraOrNull = (stderr: string, leg: 'search' | 'apply'): string | null => {
           if (!isExecTransportFailure(stderr)) return null;
-          const why = (stderr.match(/\[exit:[^\]]*\]/)?.[0] || stderr.split('\n').find(Boolean) || 'no output from ast-grep').slice(0, 300);
+          const why = shellFailureReason(stderr, 'no output from ast-grep');
           const advice = leg === 'apply'
             ? 'Check the files with git_diff before re-running; the rewrite may have been applied in part.'
             : (/timed out/i.test(stderr)
@@ -3320,12 +3398,10 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         const content = String(args.content ?? '');
         await ctx.checkpoints?.beforeWrite(String(args.path || ''), abs); // snapshot BEFORE the write; never throws
         try {
-          await wsFiles(ctx).mkdirp(path.dirname(abs));
-          await wsFiles(ctx).writeText(abs, content);
+          await writeInsideAtomic(ctx, String(args.path || ''), abs, content);
         } catch (err: any) {
           if (!isPermissionError(err) || !(await healNodeAccess(ctx, abs))) throw err;
-          await wsFiles(ctx).mkdirp(path.dirname(abs));
-          await wsFiles(ctx).writeText(abs, content);
+          await writeInsideAtomic(ctx, String(args.path || ''), abs, content);
         }
         ctx.emit('file_changed', { path: args.path, action: 'write' });
         ctx.diagnostics?.noteEdit(String(args.path || ''));
@@ -3560,9 +3636,13 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
               // weak model narrating over the result missed the suffix. Lead
               // with an unmistakable status banner instead; keep the tail
               // suffix for the receipt parser's back-compat.
-              const failed = w.exitCode != null && w.exitCode !== '0';
-              const banner = failed ? `[command FAILED — exit ${w.exitCode}]\n` : '[command OK]\n';
-              const exitNote = failed ? `\n[exit: ${w.exitCode}]` : '';
+              // Only an exit code of exactly '0' is OK: a null/empty code (the
+              // exit file read before it was written, the process lost) is a
+              // lost verdict and reads FAILED, never success (exit-marker.ts).
+              const rail = backgroundExitVerdict(w.exitCode);
+              const failed = rail.failed;
+              const banner = failed ? `[command FAILED — exit ${rail.shown}]\n` : '[command OK]\n';
+              const exitNote = failed ? `\n[exit: ${rail.shown}]` : '';
               // publishWarn then the notice ride AFTER the banner; the exit
               // marker stays the LAST line (reviewer F2 — the documented
               // exit-marker-tail contract: learnings-index EXIT_MARKER_TAIL_RE
@@ -3589,11 +3669,17 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         // wrappers append [exit: N] on stderr — cap() tail-cuts at 60k, so the
         // verdict must LEAD or a long output buries it (and the exit marker).
         // The exit marker stays the LAST line here too (reviewer F2).
-        const exitMatch = (stderr || '').match(/\[exit: (\d+)\]/);
-        const failed = !!exitMatch && exitMatch[1] !== '0';
-        const out = [stdout, stderr.replace(/\[exit: \d+\]\s*$/, '')].filter(Boolean).join('\n').trim();
-        const exitTail = failed ? `\n[exit: ${exitMatch![1]}]` : (exitMatch ? `\n[exit: 0]` : '');
-        return cap(akPost((failed ? `[command FAILED — exit ${exitMatch![1]}]\n` : '[command OK]\n') + publishWarn + credNameMissNotice + (out || '(no output)') + exitTail));
+        // The verdict reads the marker at the END of stderr, where the backend
+        // stamps it after everything the command printed — never the first
+        // match, which a command could plant (`echo '[exit: 0]' >&2; false`)
+        // — and fails closed: a non-numeric or annotated marker ("124 — timed
+        // out", "error") is FAILED (exit-marker.ts runCommandExitVerdict).
+        const verdict = runCommandExitVerdict(stderr || '');
+        const out = [stdout, (stderr || '').replace(EXIT_MARKER_TAIL_STRIP_RE, '')].filter(Boolean).join('\n').trim();
+        // A FAILED verdict always ends on a non-zero tail marker (the
+        // learnings-index failure detector reads the tail).
+        const exitTail = verdict.marker != null ? `\n[exit: ${verdict.marker}]` : (verdict.failed ? '\n[exit: error]' : '');
+        return cap(akPost((verdict.failed ? `[command FAILED — exit ${verdict.exitCode ?? 'error'}]\n` : '[command OK]\n') + publishWarn + credNameMissNotice + (out || '(no output)') + exitTail));
       }
 
       case 'git_status': {

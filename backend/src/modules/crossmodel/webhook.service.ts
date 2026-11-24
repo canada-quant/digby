@@ -28,6 +28,7 @@
 
 import crypto from 'crypto';
 import prisma from '../../config/database';
+import { publicBaseUrl } from './platform/instance-identity';
 
 export const WEBHOOK_TOKEN_PREFIX = 'dgw_';
 /**
@@ -123,7 +124,7 @@ export interface ChatWebhookRecord {
 
 /** The public webhook URL handed to the owner (share-link host convention). */
 export function webhookFireUrl(chatId: string): string {
-  const host = (process.env.FRONTEND_URL ?? 'https://digby.ai').split(',')[0].replace(/\/$/, '');
+  const host = publicBaseUrl();
   return `${host}/api/crossmodel/webhooks/${chatId}/fire`;
 }
 

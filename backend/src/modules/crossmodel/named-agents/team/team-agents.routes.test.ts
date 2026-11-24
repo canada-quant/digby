@@ -44,7 +44,21 @@ jest.mock('../../../../middleware/auth', () => ({
     req.user?.isChild ? res.status(403).json({ error: 'This feature is not available on a child account.', code: 'CHILD_ACCOUNT_FORBIDDEN' }) : next(),
 }));
 jest.mock('../../view/view-mode', () => ({ isAdminViewer: (u: any) => String(u?.role || '').toUpperCase() === 'ADMIN' }));
-jest.mock('../../org/audit-log', () => ({ recordAuthzRefusal: jest.fn(async () => undefined) }));
+jest.mock('../../org/audit-log', () => ({ recordAuthzRefusal: jest.fn(async () => undefined), recordAuditEvent: jest.fn(async () => undefined) }));
+// The REAL SCIM router runs against the same in-memory store (org lifecycle
+// block below); only the bearer check is stubbed — a live token for TEAM.
+jest.mock('../../org/scim-auth', () => {
+  const actual = jest.requireActual('../../org/scim-auth');
+  const { TEAM: org } = jest.requireActual('./team.fixture');
+  return {
+    ...actual,
+    authenticateScim: (req: any, _res: any, next: any) => {
+      req.scim = { tokenId: 'scim-test-token', organizationId: org, scopes: ['users:read', 'users:write', 'groups:read', 'groups:write'] };
+      next();
+    },
+    requireScimScope: () => (_req: any, _res: any, next: any) => next(),
+  };
+});
 
 const mockOps = {
   createAgentHomeChat: jest.fn(),
@@ -80,6 +94,7 @@ import { Server } from 'http';
 import { AddressInfo } from 'net';
 import { ZodError } from 'zod';
 import router from '../named-agents.routes';
+import { scimRoutes } from '../../org/scim.routes';
 import { AppError } from '../../../../middleware/app-error';
 import { loadNamedAgentForRun } from '../named-agent-runtime';
 import { homeChatTitle } from '../named-agent-ops';
@@ -92,6 +107,8 @@ let base: string;
 
 function buildApp(): Express {
   const app = express();
+  // Mounted before the signed-in-user stand-in, like the open SCIM section in app.ts.
+  app.use('/scim/v2', scimRoutes);
   app.use(express.json({ limit: '1mb' }));
   app.use((req: any, res, next) => {
     const id = req.header('x-test-user');
@@ -444,6 +461,69 @@ describe('publishing and read-time access', () => {
     expect(await onOrgMembershipChanged(TEAM, OLIVIA)).toBe(1);
     expect(mockDb.namedAgent.find((a) => a.id === AGENT)!.organizationId).toBeNull();
     expect(await onOrgMembershipChanged(TEAM, CARL)).toBe(0);
+  });
+});
+
+// ── Org lifecycle: SCIM deprovisioning and a suspended org ──────────────────
+
+describe('org lifecycle: SCIM deprovisioning and a suspended org', () => {
+  const scimDelete = (userId: string) => fetch(`${base.replace(/\/api\/crossmodel$/, '')}/scim/v2/Users/${userId}`, { method: 'DELETE' });
+
+  it('a SCIM deprovision of the OWNER unpublishes their team agent at once — before anyone reads it — and the managers get the notice', async () => {
+    const thread = threadFor(mockDb, CARL);
+    expect((await scimDelete(OLIVIA)).status).toBe(204);
+    // The membership survives, deactivated (SCIM removes access, never people).
+    expect(mockDb.membership.find((m) => m.userId === OLIVIA && m.organizationId === TEAM)!.deactivatedAt).toBeInstanceOf(Date);
+    // Unpublished by the SCIM call itself, not by a later read-time check.
+    expect(mockDb.namedAgent.find((a) => a.id === AGENT)!.organizationId).toBeNull();
+    expect(mockDb.namedAgentTeam.find((t) => t.agentId === AGENT)).toMatchObject({ unpublishReason: 'owner_left', lastOrganizationId: TEAM });
+    expect((await req('GET', `/named-agents/${AGENT}`, CARL)).status).toBe(404);
+    expect(await loadNamedAgentForRun(thread, CARL)).toBeNull();
+    const mia = (await json(await req('GET', '/named-agents', MIA))).data;
+    expect(mia.teamAgents).toEqual([]);
+    expect(mia.teamNotices).toEqual([expect.objectContaining({ agentId: AGENT, reason: 'owner_left', organizationId: TEAM })]);
+    // Another org's agent is untouched.
+    expect(mockDb.namedAgent.find((a) => a.id === ZAGENT)!.organizationId).toBe(OTHER);
+  });
+
+  it('a SCIM-deprovisioned MEMBER loses their team-agent access; the agent stays published for everyone else', async () => {
+    const thread = threadFor(mockDb, CARL);
+    expect(await loadNamedAgentForRun(thread, CARL)).not.toBeNull();
+    expect((await scimDelete(CARL)).status).toBe(204);
+    expect((await req('GET', `/named-agents/${AGENT}`, CARL)).status).toBe(404);
+    expect(await loadNamedAgentForRun(thread, CARL)).toBeNull();
+    expect((await json(await req('GET', '/named-agents', CARL))).data.teamAgents).toEqual([]);
+    expect(mockDb.namedAgent.find((a) => a.id === AGENT)!.organizationId).toBe(TEAM);
+    expect((await req('GET', `/named-agents/${AGENT}`, MIA)).status).toBe(200);
+  });
+
+  it('a SUSPENDED org holds its team agents (owner only) without unpublishing them, takes no new publish, and reinstating restores access', async () => {
+    const org = mockDb.organization.find((o) => o.id === TEAM)!;
+    const agent = mockDb.namedAgent.find((a) => a.id === AGENT)!;
+    org.suspended = true;
+    expect((await req('GET', `/named-agents/${AGENT}`, CARL)).status).toBe(404);
+    expect((await req('GET', `/named-agents/${AGENT}`, MIA)).status).toBe(404);
+    expect((await req('GET', `/named-agents/${AGENT}`, ADA)).status).toBe(404);
+    expect(await loadNamedAgentForRun(threadFor(mockDb, CARL), CARL)).toBeNull();
+    expect((await json(await req('GET', '/named-agents', MIA))).data.teamAgents).toEqual([]);
+    // The owner keeps their own agent.
+    expect((await req('GET', `/named-agents/${AGENT}`, OLIVIA)).status).toBe(200);
+    // Held, not unpublished: the publish and the grants are intact.
+    await flush();
+    expect(agent.organizationId).toBe(TEAM);
+    expect(mockDb.namedAgentTeam.find((t) => t.agentId === AGENT)!.unpublishedAt).toBeNull();
+    expect(mockDb.namedAgentMember.filter((m) => m.agentId === AGENT).length).toBe(4);
+    // No new publish to a suspended team, and it is not offered as a target.
+    agent.organizationId = null;
+    expect((await req('POST', `/named-agents/${AGENT}/publish`, OLIVIA, { organizationId: TEAM })).status).toBe(409);
+    expect(agent.organizationId).toBeNull();
+    const view = (await json(await req('GET', `/named-agents/${AGENT}/team`, OLIVIA))).data;
+    expect(view.publishTargets.map((t: { id: string }) => t.id)).not.toContain(TEAM);
+    // Reinstated: access comes back exactly as it was.
+    agent.organizationId = TEAM;
+    org.suspended = false;
+    expect((await req('GET', `/named-agents/${AGENT}`, CARL)).status).toBe(200);
+    expect((await req('GET', `/named-agents/${AGENT}`, MIA)).status).toBe(200);
   });
 });
 

@@ -126,6 +126,7 @@ import type { TaskArtifact, TaskEventPayload } from '../chat-agent/task-events';
 import { taskIdForSession } from '../chat-agent/task-ids';
 import type { LoadedUpload } from '../chat-files.service';
 import { sniffMime } from './chat-images';
+import { isDeniedSecretPath, isSecretBasename } from './secret-path-guard';
 
 // ── Switches + caps ──────────────────────────────────────────────────────────
 
@@ -271,6 +272,10 @@ export function isDeliverablePath(rel: string): boolean {
   if (!ext || !DELIVERABLE_MIME_BY_EXT[ext]) return false;
   const lower = base.toLowerCase();
   if (DELIVERABLE_EXCLUDED_NAMES.has(lower) || SCAFFOLD_NAME_RE.test(base)) return false;
+  // A credential-named file (credentials.json, secrets.json, key material) is
+  // never a deliverable — the hand-off copies bytes into the parent chat, so
+  // the cross-session secret-name deny (secret-path-guard.ts) applies here too.
+  if (isSecretBasename(base)) return false;
   return true;
 }
 
@@ -1088,6 +1093,31 @@ export async function runDeliverableHandoff(input: HandoffInput, deps: HandoffDe
   }
 }
 
+/**
+ * The default byte reader for a selected deliverable. `rel` came from our own
+ * symlink-free walk, but the worktree can change between that walk and this
+ * read (a process the run left running swaps a file for a link), and the
+ * walked NAME says nothing about what a link points at — `report.md -> .env`
+ * passes every name rule. So the decision is made on what would ACTUALLY be
+ * read: the realpath must stay inside the worktree (resolveSafeWorktreePath
+ * throws otherwise), must BE the walked path (a symlink anywhere in the chain
+ * is refused — the walk never lists one, so a difference means the path
+ * changed under us), and must still be a deliverable that is not a secrets
+ * path. null = refused or unreadable; the caller skips the file.
+ */
+export async function readDeliverableFile(root: string, rel: string, signal?: AbortSignal): Promise<Buffer | null> {
+  const wf = await import('./worktree-files');
+  let resolved: { abs: string; rel: string };
+  try {
+    resolved = await wf.resolveSafeWorktreePath(root, rel);
+  } catch {
+    return null; // escapes the worktree, .git / node_modules, or gone
+  }
+  if (resolved.rel !== rel) return null;
+  if (isDeniedSecretPath(resolved.rel) || !isDeliverablePath(resolved.rel)) return null;
+  return fs.readFile(resolved.abs, signal ? { signal } : undefined);
+}
+
 // ── Default deps (real modules; lazily imported so the leaf stays hermetic) ──
 
 export function defaultHandoffDeps(): HandoffDeps {
@@ -1107,12 +1137,7 @@ export function defaultHandoffDeps(): HandoffDeps {
     },
     listWorktree: (root, signal) => walkWorktree(root, { signal }),
     gitClasses: (root, baseBranch, signal) => gitPathClasses(root, baseBranch, signal),
-    async readFile(root, rel, signal) {
-      // rel came from our own walk (no '..', no absolute) — the safe resolver re-checks anyway.
-      const wf = await import('./worktree-files');
-      const { abs } = await wf.resolveSafeWorktreePath(root, rel);
-      return fs.readFile(abs, signal ? { signal } : undefined);
-    },
+    readFile: (root, rel, signal) => readDeliverableFile(root, rel, signal),
     async listCanvases(chatId, since) {
       const prisma = await db();
       const rows = await prisma.canvasDocument.findMany({

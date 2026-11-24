@@ -1417,6 +1417,7 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
                 id: { type: 'string', description: 'Short stable id (e.g. "go"); default opt_<n>.' },
                 label: { type: 'string', description: 'The choice as the owner reads it (≤200 chars).' },
                 consequence: { type: 'string', description: 'Optional one-line consequence (≤300 chars).' },
+                resolves: { type: 'boolean', description: 'Set FALSE when picking this option is NOT a go-ahead for the work the card gates (a "Not yet" / "Error" / "Defer" branch). Absent = picking it resolves the gate. Typed cards are fail-closed regardless: free text that maps to no option never resolves.' },
               },
               required: ['label'],
             },
@@ -3304,7 +3305,16 @@ async function gateConsequentialPlatformTool(
         // it carries the same lane-scope bound. Owner-curated MANUAL grants
         // (the fleet supervisor's cross-chat steering) are untouched.
         const modeMaterialized = autonomy.source === (autonomyMod.AUTONOMY_SOURCE_AGENT_MODE ?? 'agent_mode_auto');
-        if (!modeMaterialized || await targetInLaneScope()) {
+        // The mode row is the MODE's authority, so on a coding run it binds only
+        // while this run's EFFECTIVE mode is 'auto'. Setting a session to auto
+        // writes the row at once; without this check a run that started in
+        // plan/ask (whose ctx.permissionMode stays narrow — live mode changes
+        // only narrow a running run) would execute consequential tools with no
+        // card as soon as anything flipped the session to auto mid-run. Workers
+        // carry the run-start mode, so an auto run's workers keep the row.
+        // Manual grants and non-coding surfaces are unchanged.
+        const modeRowInert = modeMaterialized && ctx.agentSurface === 'coding' && ctx.permissionMode !== 'auto';
+        if (!modeRowInert && (!modeMaterialized || await targetInLaneScope())) {
           await auditAutonomousExecution({ chatId: ctx.sessionId, tool: name, userId: ctx.userId });
           return { denied: null, execArgs: args }; // owner-granted autonomy for this tool — execute
         }
@@ -5160,6 +5170,27 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       // ACTOR — when it inherits the lane's unassigned todos, they ride this
       // result instead of a todo_wake about its own archive (a second turn).
       const archiveArg = args?.archived === undefined ? true : !!args.archived;
+      // Archive-vs-steer resurrection guard: a non-supervisor MACHINE lane must
+      // never unarchive (`archived:false`) a retired chat — if a peer chat was
+      // retired by a supervisor or the owner, waking it back up creates a
+      // zombie lane race. Human turns and supervisor seats stay unrestricted.
+      if (!archiveArg && !isHumanTurn(ctx)) {
+        let supervisorCaller = false;
+        if (ctx.sessionId) {
+          try {
+            const { isSupervisorChat } = await import('./supervisor-state.service');
+            supervisorCaller = await isSupervisorChat(ctx.sessionId);
+          } catch { supervisorCaller = false; }
+        }
+        if (!supervisorCaller) {
+          return JSON.stringify({
+            ok: false,
+            tool: 'archive_chat',
+            reason: 'machine_unarchive_forbidden',
+            message: 'Refused: non-supervisor machine runs cannot unarchive (`archived: false`) a retired chat. Leave the retired lane archived and message a supervisor or live lane instead.',
+          });
+        }
+      }
       const r = await platform.archiveChat({
         userId, chatId: String(args?.chatId || ''),
         archived: archiveArg,
@@ -8026,6 +8057,16 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
         // ok:false failure shape — NOTHING was dispatched or filed, so the
         // verifier's extractor must NOT count this as an execution.
         return JSON.stringify({ ok: false, tool: 'dispatch_platform_task', message: `${note} — but the ticket filing itself failed (${detail})` });
+      }
+      if ('deduped' in filed && filed.deduped) {
+        const canonicalId = filed.duplicateOf ?? filed.ticket.id;
+        const fCtx = (filed.ticket.context && typeof filed.ticket.context === 'object' ? filed.ticket.context : {}) as Record<string, unknown>;
+        const dispLane = typeof fCtx.dispatchedTo === 'string' && fCtx.dispatchedTo.trim() ? fCtx.dispatchedTo.trim() : null;
+        const laneClause = dispLane
+          ? `already dispatched to lane ${dispLane.slice(0, 8)}`
+          : `status=${filed.ticket.status}, awaiting the ticket drain`;
+        return toolResultEnvelope('dispatch_platform_task', { filedTicketId: canonicalId },
+          `Already tracked as existing ticket ${canonicalId} (${laneClause}) — attached your context as a sighting instead of creating a duplicate ticket or spawning a second lane. The ticket drain dispatches open/approved tickets automatically; do NOT call dispatch_platform_task again for an existing ticket ID.`, ctx.receiptId);
       }
       if (reason === 'ticket_lane') {
         // Fresh ticket lanes (2026-10-06): the task is a ticket ON PURPOSE — the

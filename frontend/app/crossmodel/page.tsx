@@ -952,7 +952,7 @@ export default function CrossModelPage() {
   // Speech-to-text seat (asked of the server; ghost:true rides the request
   // because the chat does not exist yet), never the browser's recognizer.
   const homeGhostSpeech = useGhostSpeech(newChatGhost, !!user);
-  const { isRecording, isTranscribing, toggleRecording: handleMicClick, discardRecording, ghostBlocked: micGhostBlocked } = useVoiceComposer({ composerRef, textareaRef, speech: { ghost: newChatGhost, ghostAllowed: homeGhostSpeech.asrSelfHosted } });
+  const { isRecording, isTranscribing, toggleRecording: handleMicClick, discardRecording, voiceInputSupported, ghostBlocked: micGhostBlocked } = useVoiceComposer({ composerRef, textareaRef, speech: { ghost: newChatGhost, ghostAllowed: homeGhostSpeech.asrSelfHosted } });
   // Live draft-length tracking for the near-limit counter (ticket 4b7a32b1)
   // WITHOUT re-rendering the page on every keystroke: a native input listener
   // only produces a state CHANGE inside the warning zone (or when leaving it —
@@ -4874,13 +4874,13 @@ export default function CrossModelPage() {
                       micGhostBlocked && 'cursor-not-allowed opacity-40',
                     )}
                     onClick={handleMicClick}
-                    disabled={isTranscribing || homeHandsFreeActive}
+                    disabled={isTranscribing || !voiceInputSupported || homeHandsFreeActive}
                     // Ghost armed (2026-11-19): aria-disabled + the hook's onClick
                     // guard, never `disabled` (the tooltip is the reason).
                     aria-disabled={micGhostBlocked || undefined}
                     data-ghost-blocked={micGhostBlocked ? 'true' : undefined}
-                    title={micGhostBlocked ? GHOST_MIC_TOOLTIP : isTranscribing ? tComposer('transcribingEllipsis') : isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}
-                    aria-label={isTranscribing ? tComposer('transcribing') : isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}
+                    title={!voiceInputSupported ? tComposer('voiceInputUnsupported') : micGhostBlocked ? GHOST_MIC_TOOLTIP : isTranscribing ? tComposer('transcribingEllipsis') : isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}
+                    aria-label={!voiceInputSupported ? tComposer('voiceInputUnsupported') : isTranscribing ? tComposer('transcribing') : isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}
                   >
                     {isTranscribing
                       ? <Loader2 className="size-4 animate-spin" />

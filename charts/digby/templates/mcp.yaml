@@ -47,6 +47,10 @@ spec:
           ports:
             - containerPort: {{ $cfg.port }}
               name: http
+          # DIGBY_INSTANCE=selfhost: a connector with no gateway URL fails fast
+          # instead of defaulting to the hosted Digby gateway (x-mcp).
+          env:
+            {{- include "digby.appEnv" $ | nindent 12 }}
           envFrom:
             - secretRef:
                 name: {{ $.Values.backend.existingEnvSecret }}

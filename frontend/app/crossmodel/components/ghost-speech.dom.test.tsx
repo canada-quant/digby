@@ -219,6 +219,94 @@ describe('Read aloud in a ghost chat', () => {
     expect(toasts.error).toHaveBeenCalledWith(GHOST_READ_ALOUD_TOOLTIP);
   });
 
+  describe('the device-voice fallback is never used for a ghost read', () => {
+    let speak: ReturnType<typeof vi.fn>;
+    beforeEach(() => {
+      speak = vi.fn();
+      // An ON-DEVICE voice exists: the ghost refusals below hold even when
+      // the fallback could speak privately.
+      (window as any).speechSynthesis = { speak, cancel: vi.fn(), getVoices: () => [{ lang: 'en-US', localService: true }] };
+      (globalThis as any).SpeechSynthesisUtterance = class { constructor(public text: string) {} };
+    });
+    afterEach(() => {
+      delete (window as any).speechSynthesis;
+      delete (globalThis as any).SpeechSynthesisUtterance;
+    });
+
+    it('a ghost read whose seat fails says so — it never hands the answer to the browser’s speech engine', async () => {
+      api.ttsStream.mockResolvedValue({ error: 'Text-to-speech failed' });
+      await mount(row({ ghost: true, ghostReadAloudAllowed: true }));
+      await click(readAloudBtn());
+      expect(api.ttsStream).toHaveBeenCalledTimes(1);
+      // The in-gesture prime may speak an EMPTY utterance; no answer text is ever spoken.
+      expect(speak.mock.calls.filter(([u]) => String(u?.text ?? '').trim() !== '')).toHaveLength(0);
+      expect(toasts.info).not.toHaveBeenCalledWith(expect.stringMatching(/built-in voice/), expect.anything());
+      expect(toasts.error).toHaveBeenCalled();
+    });
+
+    it('a ghost refusal on a non-ghost-looking row (the server read the chat row) never falls back either', async () => {
+      api.ttsStream.mockResolvedValue({ error: 'refused', code: 'GHOST_SPEECH_REFUSED' });
+      await mount(row());
+      await click(readAloudBtn());
+      expect(toasts.error).toHaveBeenCalledWith(GHOST_READ_ALOUD_TOOLTIP);
+      expect(speak.mock.calls.filter(([u]) => String(u?.text ?? '').trim() !== '')).toHaveLength(0);
+    });
+
+    it('a non-ghost read still falls back to the device voice', async () => {
+      api.ttsStream.mockResolvedValue({ error: 'Text-to-speech failed' });
+      await mount(row());
+      await click(readAloudBtn());
+      expect(speak.mock.calls.filter(([u]) => String(u?.text ?? '').trim() !== '').length).toBeGreaterThan(0);
+      expect(toasts.info).toHaveBeenCalledWith(
+        'Text-to-speech failed. Please try again. Using your device’s built-in voice instead.',
+        expect.objectContaining({ action: expect.objectContaining({ label: 'Retry' }) }),
+      );
+    });
+
+    it('a signed-out read on an engine whose voice list loads LATE (Chrome) still falls back — it waits for voiceschanged', async () => {
+      // getVoices() is [] until the engine fires voiceschanged — the first
+      // automatic fallback of a page session used to find no voice and stay silent.
+      const synth = (window as any).speechSynthesis;
+      let voices: unknown[] = [];
+      const listeners = new Set<() => void>();
+      synth.getVoices = () => voices;
+      synth.addEventListener = (ev: string, fn: () => void) => { if (ev === 'voiceschanged') listeners.add(fn); };
+      synth.removeEventListener = (ev: string, fn: () => void) => { if (ev === 'voiceschanged') listeners.delete(fn); };
+      api.ttsStream.mockResolvedValue({ error: 'No token provided' });
+      await mount(row());
+      await click(readAloudBtn());
+      expect(speak.mock.calls.filter(([u]) => String(u?.text ?? '').trim() !== '')).toHaveLength(0); // still waiting
+      expect(listeners.size).toBe(1);
+      await act(async () => {
+        voices = [{ lang: 'en-US', localService: true }];
+        for (const fn of [...listeners]) fn();
+      });
+      await settle();
+      expect(speak.mock.calls.filter(([u]) => String(u?.text ?? '').trim() !== '').length).toBeGreaterThan(0);
+      expect(listeners.size).toBe(0);
+      expect(toasts.info).toHaveBeenCalledWith(
+        expect.stringMatching(/^Sign in to use Digby voices for read aloud[\s\S]*Using your device’s built-in voice instead\.$/),
+        expect.objectContaining({ action: expect.objectContaining({ label: 'Retry' }) }),
+      );
+      expect(toasts.error).not.toHaveBeenCalled();
+    });
+
+    it('PRIVACY: with only network voices, a signed-out read never hands the answer to the speech engine — it says why', async () => {
+      // Cloud voices (localService false) synthesize on the browser vendor's servers.
+      (window as any).speechSynthesis.getVoices = () => [{ lang: 'en-US', localService: false }];
+      api.ttsStream.mockResolvedValue({ error: 'No token provided' });
+      await mount(row());
+      await click(readAloudBtn());
+      expect(speak.mock.calls.filter(([u]) => String(u?.text ?? '').trim() !== '')).toHaveLength(0);
+      expect(toasts.info).not.toHaveBeenCalledWith(expect.stringMatching(/built-in voice/), expect.anything());
+      // The cause, without the device-voice offer a second tap could not honour.
+      expect(toasts.error).toHaveBeenCalledWith(
+        'Sign in to use Digby voices for read aloud.',
+        expect.objectContaining({ action: expect.objectContaining({ label: 'Retry' }) }),
+      );
+    });
+  });
+
   it('a hands-free auto-read token never reads a blocked ghost row', async () => {
     await mount(row({ ghost: true, autoReadToken: 7 }));
     await settle();
@@ -403,7 +491,8 @@ describe('speech requests name their chat; both composer hosts render the gate',
     expect(VIEW).toContain('const ghostSpeech = useGhostSpeech(!!plain?.ghost, !!plain && !plain.guest);');
     expect(VIEW).toContain('useVoiceComposer({ composerRef, speech: { chatId, ghost: !!plain?.ghost, ghostAllowed: ghostSpeech.asrSelfHosted } })');
     expect(VIEW).toContain('aria-disabled={voice.ghostBlocked || undefined}');
-    expect(VIEW).toContain('title={voice.ghostBlocked ? GHOST_MIC_TOOLTIP :');
+    // The browser-support reason (a composer-catalog key) comes first.
+    expect(VIEW).toContain("title={!voice.voiceInputSupported ? tComposer('voiceInputUnsupported') : voice.ghostBlocked ? GHOST_MIC_TOOLTIP :");
     expect(VIEW).not.toMatch(/(?<![-\w])disabled=\{[^}]*ghostBlocked/); // never `disabled` for the ghost gate
     expect(VIEW).toContain('ghost={!!plain.ghost}');
     expect(VIEW).toContain('ghostReadAloudAllowed={ghostSpeech.ttsSelfHosted}');
@@ -415,7 +504,8 @@ describe('speech requests name their chat; both composer hosts render the gate',
     expect(PAGE).toContain('const homeGhostSpeech = useGhostSpeech(newChatGhost, !!user);');
     expect(PAGE).toContain('speech: { ghost: newChatGhost, ghostAllowed: homeGhostSpeech.asrSelfHosted }');
     expect(PAGE).toContain('aria-disabled={micGhostBlocked || undefined}');
-    expect(PAGE).toContain('title={micGhostBlocked ? GHOST_MIC_TOOLTIP :');
+    // The browser-support reason (a composer-catalog key) comes first.
+    expect(PAGE).toContain("title={!voiceInputSupported ? tComposer('voiceInputUnsupported') : micGhostBlocked ? GHOST_MIC_TOOLTIP :");
     expect(PAGE).not.toMatch(/(?<![-\w])disabled=\{[^}]*micGhostBlocked/);
   });
 });

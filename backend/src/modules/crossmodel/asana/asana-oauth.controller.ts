@@ -20,6 +20,7 @@ import redisClient from '../../../config/redis';
 import { encryptWith, EncryptionKeyError } from '../google/crypto';
 import { invalidateIntegrationStatusCache } from '../langgraph/integration-status-cache';
 import logger from '../../../utils/logger';
+import { publicBaseUrl } from '../platform/instance-identity';
 
 // ── OAuth configuration ────────────────────────────────────────────────────────
 
@@ -29,7 +30,7 @@ const ASANA_TOKEN_URL = 'https://app.asana.com/-/oauth_token';
 function getConfig() {
   const clientId     = process.env.ASANA_CLIENT_ID;
   const clientSecret = process.env.ASANA_CLIENT_SECRET;
-  const frontendUrl  = (process.env.FRONTEND_URL || 'https://digby.ai').split(',')[0].trim();
+  const frontendUrl  = publicBaseUrl();
   // Derived from THIS instance's public URL (self-host setup hardening, 2026-10-20); the env overrides.
   const redirectUri  = process.env.ASANA_OAUTH_REDIRECT_URI ||
     `${frontendUrl}/api/crossmodel/asana/callback`;
@@ -68,7 +69,7 @@ export class AsanaOAuthController {
       const clientId     = process.env.ASANA_CLIENT_ID;
       const clientSecret = process.env.ASANA_CLIENT_SECRET;
       if (!clientId || !clientSecret) {
-        const frontendUrl = (process.env.FRONTEND_URL || 'https://digby.ai').split(',')[0].trim();
+        const frontendUrl = publicBaseUrl();
         logger.warn('Asana OAuth: ASANA_CLIENT_ID / ASANA_CLIENT_SECRET not configured');
         return res.redirect(`${frontendUrl}/account?tab=integrations&asana=not_configured`);
       }

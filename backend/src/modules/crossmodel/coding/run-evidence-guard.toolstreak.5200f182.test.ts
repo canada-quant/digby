@@ -91,7 +91,13 @@ afterAll(() => { global.fetch = realFetch; });
 
 describe('ticket 5200f182 — verifyPushClaims 422 mapping (the escaped push claims)', () => {
   it('DETECTOR-RECALL REPLAY — PRIOR TRUE POSITIVE: a claim-sourced 404 still convicts (missing)', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    // The sha lane lazily re-checks repo access on a commits-404 — pin a
+    // READABLE repo (bare /repos/… 200) so the 404 stays a conviction.
+    mockFetch.mockImplementation(async (url: any) => {
+      const u = String(url);
+      if (!u.includes('/commits/')) return ghResponse(200, { full_name: 'o/r' });
+      return ghResponse(404);
+    });
     const out = await verifyPushClaims({ shas: [{ sha: FAB_SHA, source: 'claim' }], ...OPTS });
     expect(out).toEqual([{ sha: FAB_SHA, state: 'missing', source: 'claim', reason: 'GitHub 404' }]);
   });

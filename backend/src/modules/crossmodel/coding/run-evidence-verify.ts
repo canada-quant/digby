@@ -173,7 +173,29 @@ export async function verifyPrClaims(opts: {
           headers: ghHeaders,
           signal: ctrl.signal,
         });
-        if (res.status === 404) return { number: n, state: 'missing', reason: external ? `GitHub 404 in ${repoTag}` : 'GitHub 404', claimKinds: kinds, repo: repoTag };
+        if (res.status === 404) {
+          // A PR 404 convicts ONLY when the credential can actually SEE the
+          // repo. The external lane pre-checks accessibility up front; the
+          // SESSION-repo lane did not, so a private repo the token cannot
+          // read turned every PR citation into "fabricated" — a 404 answers
+          // ACCESS, not existence. Lazy + promise-cached: the repo GET fires
+          // only when a number 404s (an external repo reuses the upfront
+          // check's cached promise). Readable repo (true) → the PR is
+          // genuinely absent and stays 'missing'; repo itself 404s (false) →
+          // 'unavailable', never a fabricated PR; a lookup hiccup (null)
+          // keeps 'missing' (fail closed to the previous behaviour).
+          const accessible = await repoAccessible(target.owner, target.repo);
+          if (accessible === false) {
+            return {
+              number: n,
+              state: 'unavailable',
+              reason: `no read access to ${target.owner}/${target.repo} (repo itself 404s for this credential; a 404 answers access, not existence)`,
+              claimKinds: kinds,
+              repo: repoTag,
+            };
+          }
+          return { number: n, state: 'missing', reason: external ? `GitHub 404 in ${repoTag}` : 'GitHub 404', claimKinds: kinds, repo: repoTag };
+        }
         if (!res.ok) return { number: n, state: 'unavailable', reason: `GitHub HTTP ${res.status}`, claimKinds: kinds, repo: repoTag };
         const json: any = await res.json();
         if (json?.merged === true) {
@@ -316,6 +338,42 @@ export async function verifyPushClaims(opts: {
     if (!token) return silent('no GitHub token');
 
     const doFetch = opts.fetchImpl ?? fetch;
+    // A commits-404 convicts ONLY when the credential can actually SEE the
+    // repo — the mirror of the PR lane's downgrade in verifyPrClaims. On a
+    // session repo the credential cannot read (private, access revoked), every
+    // cited sha would otherwise be struck fabricated. Lazy + promise-cached
+    // like the PR lane: the repo GET fires only when a sha 404s; a readable
+    // repo (true) keeps 'missing' so the anti-phantom true positive is
+    // untouched, and a repo-GET hiccup (null) keeps the previous behaviour.
+    // The 422 lane below needs no mirror: GitHub answers "No commit found for
+    // SHA" only for a repo it READ, so a 422 already proves readability.
+    const repoAccessCache = new Map<string, Promise<boolean | null>>();
+    const repoAccessible = (owner: string, repo: string): Promise<boolean | null> => {
+      const key = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+      const inFlight = repoAccessCache.get(key);
+      if (inFlight) return inFlight;
+      const check = (async (): Promise<boolean | null> => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 8000);
+        try {
+          const res = await doFetch(`https://api.github.com/repos/${owner}/${repo}`, {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/vnd.github+json',
+              'User-Agent': 'digby-evidence-guard',
+            },
+            signal: ctrl.signal,
+          });
+          return res.status === 404 ? false : res.ok ? true : null;
+        } catch {
+          return null;
+        } finally {
+          clearTimeout(timer);
+        }
+      })();
+      repoAccessCache.set(key, check);
+      return check;
+    };
     return await Promise.all(shas.map(async ({ sha, source }): Promise<PushVerification> => {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 8000);
@@ -328,7 +386,20 @@ export async function verifyPushClaims(opts: {
           },
           signal: ctrl.signal,
         });
-        if (res.status === 404) return { sha, state: 'missing', source, reason: 'GitHub 404' };
+        if (res.status === 404) {
+          // The repo itself 404s ⇒ the credential cannot read it, and
+          // 'unavailable' (never a fabricated sha) is the honest verdict.
+          const accessible = await repoAccessible(slug.owner, slug.repo);
+          if (accessible === false) {
+            return {
+              sha,
+              state: 'unavailable',
+              source,
+              reason: `no read access to ${slug.owner}/${slug.repo} (repo itself 404s for this credential; a 404 answers access, not existence)`,
+            };
+          }
+          return { sha, state: 'missing', source, reason: 'GitHub 404' };
+        }
         // Ticket 5200f182 (2026-10-20): the commits API answers a nonexistent
         // sha in an EXISTING repo with 422 "No commit found for SHA" (404 is
         // the repo-level answer; live-probed 2026-10-21: both incident shas

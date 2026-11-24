@@ -24,7 +24,40 @@ import axios from 'axios';
 // Bright Data MCP gateway lives at /mcp on mcp.digby.ai. The tools are named
 // `scrape_as_markdown` / `search_engine` on the gateway (the `brightdata_`
 // prefix is from a different MCP namespace and doesn't exist on this server).
-const BRIGHTDATA_MCP_URL = process.env.BRIGHTDATA_MCP_URL || 'https://mcp.digby.ai/mcp';
+//
+// ISOLATION BOUNDARY. This used to be an unconditional
+// `process.env.BRIGHTDATA_MCP_URL || 'https://mcp.digby.ai/mcp'`, so a
+// self-hosted or edge deployment that set MCP_DIGBY_TOKEN but not
+// BRIGHTDATA_MCP_URL sent every X tool call, and its token, to the hosted
+// Digby gateway. The shipped compose files happened to override the value;
+// the Helm chart and hand-built installs did not.
+//
+// The hosted endpoint is now the default ONLY on the production instance
+// (DIGBY_INSTANCE unset, empty or 'prod' — the same rule as the backend's
+// `platform/instance-targets.ts`). Anywhere else, with no explicit URL, the
+// gateway target is EMPTY and every call fails fast with actionable guidance
+// instead of contacting anyone. Self-host compose and the chart set
+// DIGBY_INSTANCE=selfhost on this service.
+const PROD_INSTANCE = 'prod';
+const PROD_BRIGHTDATA_MCP_URL = 'https://mcp.digby.ai/mcp';
+
+/** true only for the production instance (DIGBY_INSTANCE unset, empty or 'prod'). */
+export function isProdInstance(env: NodeJS.ProcessEnv = process.env): boolean {
+  const kind = String(env.DIGBY_INSTANCE ?? '').trim().toLowerCase();
+  return kind === '' || kind === PROD_INSTANCE;
+}
+
+/** The gateway URL this instance may use, or '' when none is configured.
+ *  An explicit BRIGHTDATA_MCP_URL always wins; otherwise the cloud endpoint is
+ *  a PROD-ONLY default. Exported so the isolation rule is testable directly
+ *  rather than by re-implementing it. */
+export function resolveBrightdataMcpUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = String(env.BRIGHTDATA_MCP_URL ?? '').trim();
+  if (explicit) return explicit;
+  return isProdInstance(env) ? PROD_BRIGHTDATA_MCP_URL : '';
+}
+
+const BRIGHTDATA_MCP_URL = resolveBrightdataMcpUrl();
 const TOKEN = process.env.MCP_DIGBY_TOKEN || '';
 
 let nextRequestId = 1;
@@ -96,6 +129,12 @@ export function detectXWall(md: string): string | null {
 
 const FAIL_TOKEN_MISSING =
   'Bright Data MCP token not configured (MCP_DIGBY_TOKEN) — cannot fetch X content.';
+/** Off-prod with no gateway URL: an explicit, actionable non-network failure.
+ *  Never fall back to the hosted gateway from here. */
+const FAIL_GATEWAY_URL_MISSING =
+  'Bright Data MCP gateway not configured for this instance (BRIGHTDATA_MCP_URL) — cannot fetch X content. ' +
+  'A self-hosted/edge instance never uses the production Digby gateway: set BRIGHTDATA_MCP_URL ' +
+  '(e.g. http://brightdata-mcp:8000/mcp) together with MCP_DIGBY_TOKEN.';
 const failNoPayload = (url: string) => `(Bright Data returned no parseable response for ${url}.)`;
 const failGatewayError = (url: string, msg: string) => `Bright Data error for ${url}: ${msg}`;
 const failEmpty = (url: string) => `(Bright Data returned empty content for ${url}.)`;
@@ -109,6 +148,7 @@ const failTransport = (url: string, msg: string) => `Error scraping ${url} via B
  */
 export function scrapeFailureReason(text: string): string | null {
   if (text.startsWith(FAIL_TOKEN_MISSING.slice(0, 40))) return 'gateway token not configured';
+  if (text.startsWith(FAIL_GATEWAY_URL_MISSING.slice(0, 40))) return 'gateway URL not configured for this instance';
   if (text.startsWith('(Bright Data returned no parseable response')) return 'no parseable response from the gateway';
   if (text.startsWith('Bright Data error for ')) return 'gateway error';
   if (text.startsWith('(Bright Data returned empty content')) return 'empty content (X anti-bot served nothing)';
@@ -159,6 +199,12 @@ function degradedRead(what: string, why: string): string {
 
 /** Call any tool on the Bright Data MCP gateway; failure shapes are the module sentinels. */
 async function callGatewayTool(name: string, args: Record<string, unknown>, label: string): Promise<string> {
+  // An instance with no gateway URL fails fast, BEFORE any network call.
+  // axios would otherwise throw a bare "Invalid URL" for a state we already
+  // know is a misconfiguration, and the operator would get no useful message.
+  if (!BRIGHTDATA_MCP_URL) {
+    return FAIL_GATEWAY_URL_MISSING;
+  }
   if (!TOKEN) {
     return FAIL_TOKEN_MISSING;
   }

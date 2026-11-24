@@ -33,8 +33,8 @@
  * prisma/redis/hooks/fire-path) and premise-register.test.ts (dns mock +
  * the okResponse fetch fake — fetchPremiseSource reads res.body?.getReader()
  * and falls back to res.text() when body is falsy, so body:null + text()
- * below is the working shape). Hermetic: no real network (fetch always
- * stubbed), no real Redis, the one wall-clock path rides jest fake timers.
+ * below is the working shape). Hermetic: no real network (the transport is
+ * always stubbed), no real Redis, the one wall-clock path rides jest fake timers.
  */
 
 jest.mock('../../../utils/logger', () => ({
@@ -150,6 +150,17 @@ jest.mock('../../../config/redis', () => ({
     hSet: jest.fn(async () => 1),
     hDel: jest.fn(async () => 0),
   },
+}));
+
+// The sweeper evaluates the gate with NO injected fetch, so fetchPremiseSource
+// uses its default transport — the shared guarded fetch (safe-fetch.ts). The
+// fire-time cases below stub THAT transport (the guard's own pins live in
+// safe-fetch.test.ts and premise-register.safe-fetch.test.ts).
+const mockGuardedFetch = jest.fn();
+jest.mock('../safe-fetch', () => ({
+  __esModule: true,
+  ...jest.requireActual('../safe-fetch'),
+  guardedFetch: (...a: any[]) => mockGuardedFetch(...a),
 }));
 
 // fetchPremiseSource's SSRF guard DNS-checks every probe host — resolve them
@@ -809,13 +820,12 @@ describe('sweepTickBody (fireDue) — the fire-time delta gate', () => {
     deltaGate: STORED_GATE,
     ...over,
   });
-  let fetchSpy: jest.SpyInstance;
   const mockFetch = jest.fn(async (..._a: any[]): Promise<any> => okResponse('{"results":{"suite_mean":60.07}}'));
   /** updateMany calls whose data carries a deltaGate write (persist) or a runsCount bump. */
   const uMany = (pred: (data: any) => boolean) => mockUpdateMany.mock.calls.map((c) => c[0]).filter((u) => pred(u?.data));
 
   beforeEach(() => {
-    fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(mockFetch as any);
+    mockGuardedFetch.mockImplementation(mockFetch as any);
     // A per-test mockResolvedValue/mockRejectedValue would LEAK into later
     // tests — reset and re-seat the default 60.07 body every case.
     mockFetch.mockReset().mockImplementation(async () => okResponse('{"results":{"suite_mean":60.07}}'));
@@ -826,7 +836,7 @@ describe('sweepTickBody (fireDue) — the fire-time delta gate', () => {
     mockStartScheduledRun.mockResolvedValue({ started: true });
   });
   afterEach(() => {
-    fetchSpy.mockRestore();
+    mockGuardedFetch.mockReset();
   });
 
   it('UNCHANGED probes → the model run NEVER starts: skip write stamped, no runsCount bump', async () => {

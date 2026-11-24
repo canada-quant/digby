@@ -448,6 +448,17 @@ async function setActive(
     where: { userId_organizationId: { userId, organizationId: orgId } },
     data: { deactivatedAt: active ? null : new Date() },
   });
+  // Team agents: a deprovisioned membership reads as absent, so the person's
+  // own team-agent grants stop working at the next read-time check. Agents
+  // they OWN in this org are unpublished now (the managers get the "owner
+  // left" notice) instead of lingering until somebody next opens one. The
+  // org-members DELETE route calls the same hook. Best-effort: it never fails
+  // the SCIM call.
+  if (!active) {
+    await import('../named-agents/team/team-access')
+      .then((m) => m.onOrgMembershipChanged(orgId, userId))
+      .catch(() => 0);
+  }
   await recordAuditEvent({
     organizationId: orgId,
     action: active ? 'scim.user.reactivated' : 'scim.user.deprovisioned',

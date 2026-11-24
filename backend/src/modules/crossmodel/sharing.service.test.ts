@@ -36,13 +36,19 @@ beforeEach(() => {
 });
 
 describe('shareUrlForToken', () => {
-  it('uses the FIRST FRONTEND_URL entry (comma list) and the legacy fallback host', () => {
+  it('uses the FIRST FRONTEND_URL entry (comma list), else the instance default origin', () => {
     const prev = process.env.FRONTEND_URL;
+    const prevSelf = process.env.SELFHOST_PUBLIC_URL;
+    delete process.env.SELFHOST_PUBLIC_URL;
     process.env.FRONTEND_URL = 'https://digby.ai,http://localhost:8247';
     expect(shareUrlForToken('abc')).toBe('https://digby.ai/shared/chat/abc');
+    process.env.FRONTEND_URL = 'https://ai.acme.example/';
+    expect(shareUrlForToken('abc')).toBe('https://ai.acme.example/shared/chat/abc');
     delete process.env.FRONTEND_URL;
-    expect(shareUrlForToken('abc')).toBe('http://example-local.test/shared/chat/abc');
+    // Unset: the self-host compose default, never a placeholder or vendor host.
+    expect(shareUrlForToken('abc')).toBe('http://localhost:8080/shared/chat/abc');
     if (prev !== undefined) process.env.FRONTEND_URL = prev;
+    if (prevSelf !== undefined) process.env.SELFHOST_PUBLIC_URL = prevSelf;
   });
 });
 

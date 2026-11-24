@@ -70,7 +70,7 @@ import { parseClaimsBlock } from './claims-block';
 // exported; no split module imports back from it.
 export {
   MAX_VERIFY_PRS, extractPrRepoQualifiers, isPlausibleRepoAlias, prRepoAliasMentions, extractPrRepoHints,
-  extractPrRepoEvidenceBindings, extractCompletionClaims, extractPrClaimKinds, extractPrNumbers,
+  extractPrRepoEvidenceBindings, githubReadingOkCallInputs, extractCompletionClaims, extractPrClaimKinds, extractPrNumbers,
   claimHasEvidence, findUnprovenClaims,
 } from './run-evidence-claims';
 export type { ClaimKind, CompletionClaim } from './run-evidence-claims';

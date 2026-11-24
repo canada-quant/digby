@@ -94,6 +94,7 @@ air-gap lock records their digests):
    - `docker-compose.selfhost.yml` (and so the published and air-gap renders)
      and the Helm chart switch to the one service;
    - the air-gap lock is regenerated;
+   - the `mcp-connectors` service carries `DIGBY_INSTANCE=selfhost` (compose and chart), as `x-mcp` does today, so the X connector never defaults to the hosted gateway;
    - the chart's connector wiring is fixed. Today its Services target ports
      8811–8816 while the images listen on 8000, and the backend is never given
      a `*_MCP_URL`.

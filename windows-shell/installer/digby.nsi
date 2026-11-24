@@ -88,23 +88,40 @@ SetCompressor /FINAL /SOLID lzma
 !define RUNKEY      "Software\Microsoft\Windows\CurrentVersion\Run"
 !define SETTINGSKEY "Software\Digby"
 
+; Broadcast after the HKCU\Environment PATH write. Without WM_SETTINGCHANGE
+; nothing notices the PATH changed until the next logon. Already-running
+; shells keep their inherited environment regardless — which is why the CLI
+; is promised to resolve in a NEW shell.
+; NAMESPACED on purpose: NSIS's own headers already define HWND_BROADCAST —
+; re-defining it aborts makensis — and whether WM_SETTINGCHANGE is predefined
+; depends on the includes; carrying our own constants is deterministic
+; everywhere.
+!define DIGBY_HWND_BROADCAST   0xffff
+!define DIGBY_WM_SETTINGCHANGE 0x1a
+
 ; ── Ticket bb3bf7a1: the agent-daemon kill (see DIGBY_STOP_PROCESSES below) ──
-; -EncodedCommand wants base64 of the script as UTF-16LE. The script kills ONLY
-; node.exe processes whose ExecutablePath is under $env:DIGBY_AGENT_DIR (set
-; from $INSTDIR\agent at call time), so an unrelated Node app on the same PC is
-; never touched. Decoded source, exactly:
-;   $d=$env:DIGBY_AGENT_DIR; if(-not $d){exit 0};
-;   $c=$d.TrimEnd([char]92)+[char]92;      # a DIRECTORY boundary: "...\agent\"
-;   Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue
-;     | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($c,[System.StringComparison]::OrdinalIgnoreCase) }
-;     | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue };
+; TRANSPORT: the payload ships as SOURCE, written line-by-line with FileWrite
+; to $PLUGINSDIR\digby-kill-agent.ps1 and run with `powershell -File` — NOT as a
+; base64 -EncodedCommand. The old b64 inline command was ~1.07K chars, OVER
+; NSIS_MAX_STRLEN (1024 on stock makensis builds, including the CI's
+; Chocolatey NSIS), so the daemon kill was silently truncated mid-script on
+; every stock build. See the TRANSPORT note above the PATH payloads.
+; The script kills ONLY node.exe processes whose ExecutablePath is under
+; $env:DIGBY_AGENT_DIR (set from $INSTDIR\agent at call time), so an unrelated
+; Node app on the same PC is never touched. Source, exactly (the FileWrite
+; lines in DIGBY_STOP_PROCESSES are this listing with `$` escaped `$$` and `"
+; escaped `$\"`; they must stay in sync, which the tests pin):
+;   $d=$env:DIGBY_AGENT_DIR
+;   if(-not $d){exit 0}
+;   $c=$d.TrimEnd([char]92)+[char]92      # a DIRECTORY boundary: "...\agent\"
+;   Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue|Where-Object{$_.ExecutablePath -and $_.ExecutablePath.StartsWith($c,[System.StringComparison]::OrdinalIgnoreCase)}|ForEach-Object{Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue}
 ;   exit 0
 ; The trailing separator is the difference between a boundary and a string
 ; prefix: "...\Programs\Digby\agent-backup\node.exe" must NOT match.
-; A test decodes this literal and asserts the path-prefix predicate is present
-; (windows-agent/test/win-installer-upgrade.bb3bf7a1.test.mjs), so the blob can
-; never silently drift into a blanket kill.
-!define DIGBY_KILL_AGENT_PS_B64 "JABkAD0AJABlAG4AdgA6AEQASQBHAEIAWQBfAEEARwBFAE4AVABfAEQASQBSADsAaQBmACgALQBuAG8AdAAgACQAZAApAHsAZQB4AGkAdAAgADAAfQA7ACQAYwA9ACQAZAAuAFQAcgBpAG0ARQBuAGQAKABbAGMAaABhAHIAXQA5ADIAKQArAFsAYwBoAGEAcgBdADkAMgA7AEcAZQB0AC0AQwBpAG0ASQBuAHMAdABhAG4AYwBlACAAVwBpAG4AMwAyAF8AUAByAG8AYwBlAHMAcwAgAC0ARgBpAGwAdABlAHIAIAAiAE4AYQBtAGUAPQAnAG4AbwBkAGUALgBlAHgAZQAnACIAIAAtAEUAcgByAG8AcgBBAGMAdABpAG8AbgAgAFMAaQBsAGUAbgB0AGwAeQBDAG8AbgB0AGkAbgB1AGUAfABXAGgAZQByAGUALQBPAGIAagBlAGMAdAB7ACQAXwAuAEUAeABlAGMAdQB0AGEAYgBsAGUAUABhAHQAaAAgAC0AYQBuAGQAIAAkAF8ALgBFAHgAZQBjAHUAdABhAGIAbABlAFAAYQB0AGgALgBTAHQAYQByAHQAcwBXAGkAdABoACgAJABjACwAWwBTAHkAcwB0AGUAbQAuAFMAdAByAGkAbgBnAEMAbwBtAHAAYQByAGkAcwBvAG4AXQA6ADoATwByAGQAaQBuAGEAbABJAGcAbgBvAHIAZQBDAGEAcwBlACkAfQB8AEYAbwByAEUAYQBjAGgALQBPAGIAagBlAGMAdAB7AFMAdABvAHAALQBQAHIAbwBjAGUAcwBzACAALQBJAGQAIAAkAF8ALgBQAHIAbwBjAGUAcwBzAEkAZAAgAC0ARgBvAHIAYwBlACAALQBFAHIAcgBvAHIAQQBjAHQAaQBvAG4AIABTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlAH0AOwBlAHgAaQB0ACAAMAA="
+; A test reconstructs this payload from the FileWrite lines and asserts the
+; path-prefix predicate is present
+; (windows-agent/test/win-installer-upgrade.bb3bf7a1.test.mjs), so the source
+; can never silently drift into a blanket kill.
 
 ; ── Ticket bb3bf7a1: put the box back the way we found it ────────────────────
 ; Stopping the agent daemon to replace node.exe and then NOT restarting it
@@ -113,20 +130,142 @@ SetCompressor /FINAL /SOLID lzma
 ; kill, and restart exactly that (and only that) once the install succeeded.
 ; Marker FILES, not exit codes: the PowerShell wrapper's return value is not a
 ; reliable channel, while "the marker exists" either does or does not.
-; CAPTURE source (base64 → UTF-16LE):
-;   $m=$env:DIGBY_MARKER;$d=$env:DIGBY_AGENT_DIR;
-;   if(-not $m -or -not $d){exit 0};
-;   New-Item -ItemType Directory -Force -Path $m | Out-Null;
-;   if(Get-Process -Name 'Digby.Shell' …){New-Item … (Join-Path $m 'shell')};
-;   if(@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" … StartsWith($d,…)).Count -gt 0)
-;     {New-Item … (Join-Path $m 'agent')};
+;
+; TRANSPORT: same temp-.ps1 transport as the kill above — the old b64
+; -EncodedCommand commands were ~2.25K (capture) and ~1.42K (restore) chars,
+; both silently truncated at NSIS_MAX_STRLEN (1024) on stock builds, and the
+; nsExec calls never popped the exit code — so an upgrade could stop Digby
+; and never relaunch it with NOTHING in the log. The capture
+; now writes its exit code to %LOCALAPPDATA%\Digby\upgrade-capture.log, and
+; the restore — which spawns nothing under nsExec anymore (see below) — logs
+; what it relaunched to upgrade-restore.log (Test-InstallerAcceptance.ps1
+; asserts both with a Digby process actually running across the upgrade).
+;
+; CAPTURE source (written line-by-line to $PLUGINSDIR\digby-capture.ps1 by
+; DigbyCaptureRunning — the FileWrite lines there are this listing with `$`
+; escaped `$$` and `"` escaped `$\"`; they must stay in sync, which the tests
+; pin):
+;   $m=$env:DIGBY_MARKER
+;   $d=$env:DIGBY_AGENT_DIR
+;   if(-not $m -or -not $d){exit 0}
+;   $c=$d.TrimEnd([char]92)+[char]92
+;   $i=(Split-Path $d.TrimEnd([char]92) -Parent)+[char]92
+;   New-Item -ItemType Directory -Force -Path $m|Out-Null
+;   if(@(Get-CimInstance Win32_Process -Filter "Name='Digby.Shell.exe'" -ErrorAction SilentlyContinue|Where-Object{$_.ExecutablePath -and $_.ExecutablePath.StartsWith($i,[System.StringComparison]::OrdinalIgnoreCase)}).Count -gt 0){New-Item -ItemType File -Force -Path (Join-Path $m 'shell')|Out-Null}
+;   if(@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue|Where-Object{$_.ExecutablePath -and $_.ExecutablePath.StartsWith($c,[System.StringComparison]::OrdinalIgnoreCase)}).Count -gt 0){New-Item -ItemType File -Force -Path (Join-Path $m 'agent')|Out-Null}
 ;   exit 0
-!define DIGBY_CAPTURE_PS_B64 "JABtAD0AJABlAG4AdgA6AEQASQBHAEIAWQBfAE0AQQBSAEsARQBSADsAJABkAD0AJABlAG4AdgA6AEQASQBHAEIAWQBfAEEARwBFAE4AVABfAEQASQBSADsAaQBmACgALQBuAG8AdAAgACQAbQAgAC0AbwByACAALQBuAG8AdAAgACQAZAApAHsAZQB4AGkAdAAgADAAfQA7ACQAYwA9ACQAZAAuAFQAcgBpAG0ARQBuAGQAKABbAGMAaABhAHIAXQA5ADIAKQArAFsAYwBoAGEAcgBdADkAMgA7ACQAaQA9ACgAUwBwAGwAaQB0AC0AUABhAHQAaAAgACQAZAAuAFQAcgBpAG0ARQBuAGQAKABbAGMAaABhAHIAXQA5ADIAKQAgAC0AUABhAHIAZQBuAHQAKQArAFsAYwBoAGEAcgBdADkAMgA7AE4AZQB3AC0ASQB0AGUAbQAgAC0ASQB0AGUAbQBUAHkAcABlACAARABpAHIAZQBjAHQAbwByAHkAIAAtAEYAbwByAGMAZQAgAC0AUABhAHQAaAAgACQAbQB8AE8AdQB0AC0ATgB1AGwAbAA7AGkAZgAoAEAAKABHAGUAdAAtAEMAaQBtAEkAbgBzAHQAYQBuAGMAZQAgAFcAaQBuADMAMgBfAFAAcgBvAGMAZQBzAHMAIAAtAEYAaQBsAHQAZQByACAAIgBOAGEAbQBlAD0AJwBEAGkAZwBiAHkALgBTAGgAZQBsAGwALgBlAHgAZQAnACIAIAAtAEUAcgByAG8AcgBBAGMAdABpAG8AbgAgAFMAaQBsAGUAbgB0AGwAeQBDAG8AbgB0AGkAbgB1AGUAfABXAGgAZQByAGUALQBPAGIAagBlAGMAdAB7ACQAXwAuAEUAeABlAGMAdQB0AGEAYgBsAGUAUABhAHQAaAAgAC0AYQBuAGQAIAAkAF8ALgBFAHgAZQBjAHUAdABhAGIAbABlAFAAYQB0AGgALgBTAHQAYQByAHQAcwBXAGkAdABoACgAJABpACwAWwBTAHkAcwB0AGUAbQAuAFMAdAByAGkAbgBnAEMAbwBtAHAAYQByAGkAcwBvAG4AXQA6ADoATwByAGQAaQBuAGEAbABJAGcAbgBvAHIAZQBDAGEAcwBlACkAfQApAC4AQwBvAHUAbgB0ACAALQBnAHQAIAAwACkAewBOAGUAdwAtAEkAdABlAG0AIAAtAEkAdABlAG0AVAB5AHAAZQAgAEYAaQBsAGUAIAAtAEYAbwByAGMAZQAgAC0AUABhAHQAaAAgACgASgBvAGkAbgAtAFAAYQB0AGgAIAAkAG0AIAAnAHMAaABlAGwAbAAnACkAfABPAHUAdAAtAE4AdQBsAGwAfQA7AGkAZgAoAEAAKABHAGUAdAAtAEMAaQBtAEkAbgBzAHQAYQBuAGMAZQAgAFcAaQBuADMAMgBfAFAAcgBvAGMAZQBzAHMAIAAtAEYAaQBsAHQAZQByACAAIgBOAGEAbQBlAD0AJwBuAG8AZABlAC4AZQB4AGUAJwAiACAALQBFAHIAcgBvAHIAQQBjAHQAaQBvAG4AIABTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlAHwAVwBoAGUAcgBlAC0ATwBiAGoAZQBjAHQAewAkAF8ALgBFAHgAZQBjAHUAdABhAGIAbABlAFAAYQB0AGgAIAAtAGEAbgBkACAAJABfAC4ARQB4AGUAYwB1AHQAYQBiAGwAZQBQAGEAdABoAC4AUwB0AGEAcgB0AHMAVwBpAHQAaAAoACQAYwAsAFsAUwB5AHMAdABlAG0ALgBTAHQAcgBpAG4AZwBDAG8AbQBwAGEAcgBpAHMAbwBuAF0AOgA6AE8AcgBkAGkAbgBhAGwASQBnAG4AbwByAGUAQwBhAHMAZQApAH0AKQAuAEMAbwB1AG4AdAAgAC0AZwB0ACAAMAApAHsATgBlAHcALQBJAHQAZQBtACAALQBJAHQAZQBtAFQAeQBwAGUAIABGAGkAbABlACAALQBGAG8AcgBjAGUAIAAtAFAAYQB0AGgAIAAoAEoAbwBpAG4ALQBQAGEAdABoACAAJABtACAAJwBhAGcAZQBuAHQAJwApAHwATwB1AHQALQBOAHUAbABsAH0AOwBlAHgAaQB0ACAAMAA="
+;
+; RESTORE — NSIS-NATIVE, NO PAYLOAD: the restore is the ONLY upgrade step
+; that starts processes meant to OUTLIVE it (the relaunched shell + daemon).
+; Run as a WORKING PowerShell payload (every truncated build's restore had
+; been a silent no-op) it hangs the installer solid: nsExec does not return
+; while the PowerShell child's spawned tree stays alive holding its hidden
+; console/output pipe. An nsExec-run payload must NEVER spawn a process that
+; outlives it. The relaunch therefore
+; rides NSIS's own ExecShell (ShellExecuteEx: fire-and-forget — no wait
+; handle, no shared console, no inherited pipe), guarded per marker, and with
+; no PowerShell payload at all there is nothing left to truncate. What it
+; relaunched lands in %LOCALAPPDATA%\Digby\upgrade-restore.log as
+; relaunched=[...] and the marker dir is removed as before.
 
-; RESTORE source: start what the capture recorded, then drop the markers.
-; `-WindowStyle Hidden` on the launcher: the agent is a background daemon and an
-; upgrade must not pop a console at the user.
-!define DIGBY_RESTORE_PS_B64 "JABtAD0AJABlAG4AdgA6AEQASQBHAEIAWQBfAE0AQQBSAEsARQBSADsAJABkAD0AJABlAG4AdgA6AEQASQBHAEIAWQBfAEkATgBTAFQAQQBMAEwAXwBEAEkAUgA7AGkAZgAoAC0AbgBvAHQAIAAkAG0AIAAtAG8AcgAgAC0AbgBvAHQAIAAkAGQAIAAtAG8AcgAgAC0AbgBvAHQAIAAoAFQAZQBzAHQALQBQAGEAdABoACAALQBMAGkAdABlAHIAYQBsAFAAYQB0AGgAIAAkAG0AKQApAHsAZQB4AGkAdAAgADAAfQA7AGkAZgAoAFQAZQBzAHQALQBQAGEAdABoACAALQBMAGkAdABlAHIAYQBsAFAAYQB0AGgAIAAoAEoAbwBpAG4ALQBQAGEAdABoACAAJABtACAAJwBzAGgAZQBsAGwAJwApACkAewBTAHQAYQByAHQALQBQAHIAbwBjAGUAcwBzACAALQBGAGkAbABlAFAAYQB0AGgAIAAoAEoAbwBpAG4ALQBQAGEAdABoACAAJABkACAAJwBEAGkAZwBiAHkALgBTAGgAZQBsAGwALgBlAHgAZQAnACkAIAAtAEUAcgByAG8AcgBBAGMAdABpAG8AbgAgAFMAaQBsAGUAbgB0AGwAeQBDAG8AbgB0AGkAbgB1AGUAfQA7AGkAZgAoAFQAZQBzAHQALQBQAGEAdABoACAALQBMAGkAdABlAHIAYQBsAFAAYQB0AGgAIAAoAEoAbwBpAG4ALQBQAGEAdABoACAAJABtACAAJwBhAGcAZQBuAHQAJwApACkAewBTAHQAYQByAHQALQBQAHIAbwBjAGUAcwBzACAALQBGAGkAbABlAFAAYQB0AGgAIAAoAEoAbwBpAG4ALQBQAGEAdABoACAAJABkACAAJwBhAGcAZQBuAHQAXABsAGEAdQBuAGMAaAAtAGEAZwBlAG4AdAAuAGIAYQB0ACcAKQAgAC0AVwBpAG4AZABvAHcAUwB0AHkAbABlACAASABpAGQAZABlAG4AIAAtAEUAcgByAG8AcgBBAGMAdABpAG8AbgAgAFMAaQBsAGUAbgB0AGwAeQBDAG8AbgB0AGkAbgB1AGUAfQA7AFIAZQBtAG8AdgBlAC0ASQB0AGUAbQAgAC0ATABpAHQAZQByAGEAbABQAGEAdABoACAAJABtACAALQBSAGUAYwB1AHIAcwBlACAALQBGAG8AcgBjAGUAIAAtAEUAcgByAG8AcgBBAGMAdABpAG8AbgAgAFMAaQBsAGUAbgB0AGwAeQBDAG8AbgB0AGkAbgB1AGUAOwBlAHgAaQB0ACAAMAA="
+; ── The per-user PATH registration payloads ──────────────────────────────────
+; `digby-win-agent` (windows-agent/package.json bin) used to be NEVER on PATH:
+; the installer shipped the agent bundle and the Run key but created no
+; command shim and touched no PATH, so the bare name answered "is not
+; recognized as the name of a cmdlet" on a stock install. SecAgent now writes
+; agent\bin\digby-win-agent.cmd and appends $INSTDIR\agent\bin — a SHIM-ONLY
+; directory — to the PER-USER PATH (HKCU\Environment — per-user like
+; everything else in this installer).
+;
+; ONLY agent\bin goes on PATH, never agent\ itself: agent\ holds the bundled
+; node.exe and launch-agent.bat, so putting it on PATH made a bare `node` on a
+; PC without Node resolve to Digby's PRIVATE runtime (and exposed the
+; launcher). An earlier installer did exactly that, so the ADD payload also
+; drops that legacy $INSTDIR\agent segment — an upgrade converges on the one
+; bin segment, and re-running it changes nothing.
+;
+; Why PowerShell and not NSIS registry instructions: the per-user Path value
+; is normally REG_EXPAND_SZ and may contain %-references, and stock NSIS has
+; no case-insensitive whole-segment compare for an already-present check.
+; PowerShell reads the RAW value (DoNotExpandEnvironmentNames — `%USERPROFILE%
+; \bin` stays `%USERPROFILE%\bin`, never frozen into an expanded path),
+; preserves the value kind on write, and compares segments case-insensitively
+; (-ieq), so an upgrade never appends a duplicate entry.
+;
+; TRANSPORT — a temp .ps1 file, NOT -EncodedCommand: NSIS silently truncates
+; instruction strings at NSIS_MAX_STRLEN (1024 chars on stock makensis
+; builds, including the CI's Chocolatey NSIS). A base64 -EncodedCommand blob
+; of this payload is ~1500 chars: the command line is cut mid-script,
+; PowerShell answers only a parse error, and a silent /S install swallows it
+; — the shim file lands but the PATH entry never does (measured on
+; windows-latest: a 426-char command line ran fine, 1530+ was cut).
+; The payloads therefore ship as SOURCE, are written line-by-line with
+; FileWrite (every line far under the limit) to $PLUGINSDIR\digby-path-{add,del}.ps1
+; and run with `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass
+; -File` (the -File form needs Bypass or execution policy blocks .ps1 on
+; stock Windows). The directories cross as ENVIRONMENT VARIABLES —
+; DIGBY_CLI_DIR (agent\bin, the one segment to keep) and DIGBY_AGENT_DIR
+; (agent\, the legacy segment to drop) — verified on windows-latest (only the
+; long command line breaks), never interpolated script text, and the exit code + output are captured
+; (ExecToStack) into %LOCALAPPDATA%\Digby\agent-path-{install,uninstall}.log
+; so a silent install can never hide this failure mode again.
+;
+; The upgrade payloads (kill / capture / restore), whose b64 inline commands
+; were ~1.07K/2.25K/1.42K chars — every one over the 1024 budget — with
+; nsExec::ExecToLog calls that never popped the exit code, so a truncated
+; payload failed SILENTLY, follow the same rule: kill and capture ride the
+; temp-.ps1 transport and the restore is NSIS-native, each with its own diag
+; log (%LOCALAPPDATA%\Digby\upgrade-{kill,capture,restore}.log); NO
+; -EncodedCommand invocation remains anywhere in this script (pinned by
+; windows-agent/test/win-installer-transport.test.mjs).
+;
+; TEMP SCRIPTS: every payload is written into $PLUGINSDIR — the uniquely
+; named directory NSIS creates for this run and deletes when it exits — never
+; under a FIXED name in $TEMP, which another process could pre-create or swap
+; between the write and the run. And a script whose write FAILED is never
+; executed: the step logs exit=skipped with the reason instead of running
+; whatever (if anything) sits at that path.
+;
+; ADD source (written to $PLUGINSDIR\digby-path-add.ps1 by SecAgent — the
+; FileWrite lines there are this listing with `$` escaped `$$`; they must stay
+; in sync, which the test pins). Keeps exactly ONE agent\bin segment and drops
+; the legacy agent\ segment; writes only when that changes the value:
+;   $d=$env:DIGBY_CLI_DIR; $o=$env:DIGBY_AGENT_DIR; if(-not $d){exit 0};
+;   $k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$true); if(-not $k){exit 0};
+;   $raw=$k.GetValue('Path',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames);
+;   $p=@(); if($raw){$p=@($raw -split ';' | Where-Object {$_ -ne ''})};
+;   $n=@($p | Where-Object {-not ($o -and $_.TrimEnd('\') -ieq $o.TrimEnd('\'))});
+;   $hit=@($n | Where-Object {$_.TrimEnd('\') -ieq $d.TrimEnd('\')});
+;   if($hit.Count -eq 0){$n=@($n+$d)};
+;   if(($n -join ';') -cne ($p -join ';')){
+;     $t=[Microsoft.Win32.RegistryValueKind]::ExpandString; try{$t=$k.GetValueKind('Path')}catch{};
+;     $k.SetValue('Path',($n -join ';'),$t)
+;   };
+;   $k.Close(); exit 0
+;
+; REMOVE source (the uninstaller mirror — filters the agent\bin segment AND
+; the legacy agent\ segment out case-insensitively, deletes the value
+; outright when nothing but our entries remained, preserves the value kind
+; otherwise; written to $PLUGINSDIR\digby-path-del.ps1 the same way):
+;   $d=$env:DIGBY_CLI_DIR; $o=$env:DIGBY_AGENT_DIR; if(-not $d){exit 0};
+;   $k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$true); if(-not $k){exit 0};
+;   $raw=$k.GetValue('Path',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames);
+;   if($null -ne $raw -and [string]$raw -ne ''){
+;     $p=@($raw -split ';' | Where-Object {$_ -ne '' -and $_.TrimEnd('\') -ine $d.TrimEnd('\') -and -not ($o -and $_.TrimEnd('\') -ieq $o.TrimEnd('\'))});
+;     if($p.Count -eq 0){$k.DeleteValue('Path',$false)}
+;     else{
+;       $t=[Microsoft.Win32.RegistryValueKind]::ExpandString; try{$t=$k.GetValueKind('Path')}catch{};
+;       $k.SetValue('Path',($p -join ';'),$t)
+;     }
+;   };
+;   $k.Close(); exit 0
+;
+; A test reconstructs both payloads from the FileWrite lines and asserts the
+; raw read, the case-insensitive compare and the kind preservation are present
+; (windows-agent/test/win-cli-shim.test.mjs), and guards every line
+; of this script against the NSIS_MAX_STRLEN truncation class — so the sources
+; can never silently drift, and a payload that would be silently cut at
+; runtime can never ship again.
 
 ; Probe state — INSTALLER only. (No `un.` function reads these: the uninstaller
 ; has its own compiled copy of the stop body, which needs no probe state. Do not
@@ -218,14 +357,61 @@ InstallDirRegKey HKCU "${SETTINGSKEY}" "InstallDir"
   ; `taskkill /im node.exe` would also kill an unrelated Node app (a dev
   ; server, an editor's helper) on the same PC, which is real damage.
   ;
-  ; The script is passed as -EncodedCommand (base64 of UTF-16LE) so there is no
-  ; temp file to clean up, no quoting to get wrong, and the identical literal
-  ; works in the installer and the uninstaller. The install dir crosses into it
-  ; as an ENVIRONMENT VARIABLE, never interpolated into the script text: a
-  ; custom install path with spaces, `$` or an apostrophe must not break it
-  ; (the same apostrophe-in-path class that bit the macOS installer).
+  ; TRANSPORT: a temp .ps1 file, NOT -EncodedCommand — the
+  ; old b64 inline command was ~1.07K chars, silently truncated at
+  ; NSIS_MAX_STRLEN (1024) on stock builds, and this ExecToLog call never
+  ; popped the exit code, so a truncated kill failed SILENTLY (files stay
+  ; locked → the blockers dialog). The payload is written line-by-line with
+  ; FileWrite (every line far under the limit) and run with `-File` +
+  ; `-ExecutionPolicy Bypass`. The install dir still crosses as the
+  ; DIGBY_AGENT_DIR ENVIRONMENT VARIABLE, never interpolated into the script
+  ; text: a custom install path with spaces, `$` or an apostrophe must not
+  ; break it (the same apostrophe-in-path class that bit the macOS installer).
+  ; Plain instructions only, so the identical body compiles in BOTH the
+  ; installer and the uninstaller. The exit code + output are captured
+  ; (ExecToStack) into %LOCALAPPDATA%\Digby\upgrade-kill.log; the directory
+  ; is created first so the log lands even on a fresh first install (where
+  ; the kill is a no-op), and a log that still cannot be opened degrades to a
+  ; DetailPrint.
   System::Call 'kernel32::SetEnvironmentVariable(t "DIGBY_AGENT_DIR", t "$INSTDIR\agent")'
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${DIGBY_KILL_AGENT_PS_B64}'
+  ; The script goes into $PLUGINSDIR (unique per run, deleted on exit), never
+  ; a fixed name in $TEMP; and a script that could not be fully written is
+  ; NEVER run — $1 carries the reason and the log says exit=skipped.
+  InitPluginsDir
+  StrCpy $1 ""
+  ClearErrors
+  FileOpen $0 "$PLUGINSDIR\digby-kill-agent.ps1" w
+  ${If} ${Errors}
+    StrCpy $1 "digby-kill-agent.ps1 could not be written"
+  ${Else}
+    FileWrite $0 "$$d=$$env:DIGBY_AGENT_DIR$\r$\n"
+    FileWrite $0 "if(-not $$d){exit 0}$\r$\n"
+    FileWrite $0 "$$c=$$d.TrimEnd([char]92)+[char]92$\r$\n"
+    FileWrite $0 "Get-CimInstance Win32_Process -Filter $\"Name='node.exe'$\" -ErrorAction SilentlyContinue|Where-Object{$$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$c,[System.StringComparison]::OrdinalIgnoreCase)}|ForEach-Object{Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue}$\r$\n"
+    FileWrite $0 "exit 0$\r$\n"
+    FileClose $0
+    ${If} ${Errors}
+      StrCpy $1 "digby-kill-agent.ps1 could not be written"
+    ${EndIf}
+  ${EndIf}
+  ${If} $1 == ""
+    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\digby-kill-agent.ps1"'
+    Pop $0
+    Pop $1
+  ${Else}
+    DetailPrint "$1 (agent daemon not stopped; the script was not run)"
+    StrCpy $0 "skipped"
+  ${EndIf}
+  ClearErrors
+  CreateDirectory "$LOCALAPPDATA\Digby"   ; the diag log must land even on a fresh first install
+  FileOpen $2 "$LOCALAPPDATA\Digby\upgrade-kill.log" w
+  ${If} ${Errors}
+    DetailPrint "upgrade-kill.log could not be written"
+  ${Else}
+    FileWrite $2 "agent kill: exit=$0 out=[$1]$\r$\n"
+    FileClose $2
+  ${EndIf}
+  Delete "$PLUGINSDIR\digby-kill-agent.ps1"
 !macroend
 
 ; Is ONE path replaceable? $DigbyProbePath in, appends to $DigbyBlockers.
@@ -299,7 +485,54 @@ Function DigbyCaptureRunning
   RMDir /r "$PLUGINSDIR\digby-running"
   System::Call 'kernel32::SetEnvironmentVariable(t "DIGBY_MARKER", t "$PLUGINSDIR\digby-running")'
   System::Call 'kernel32::SetEnvironmentVariable(t "DIGBY_AGENT_DIR", t "$INSTDIR\agent")'
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${DIGBY_CAPTURE_PS_B64}'
+  ; TRANSPORT: temp .ps1, NOT -EncodedCommand — the old b64
+  ; inline command was ~2.25K chars, silently truncated at NSIS_MAX_STRLEN
+  ; (1024) on stock builds, and the exit code was never checked, so a broken
+  ; capture could no-op with nobody noticing (see the TRANSPORT note in the
+  ; defines section). Source listing above; `$` escaped `$$`, `"` escaped `$\"`.
+  ; The script goes into $PLUGINSDIR (initialised above), never a fixed name
+  ; in $TEMP; one that could not be fully written is NEVER run (exit=skipped).
+  StrCpy $1 ""
+  ClearErrors
+  FileOpen $0 "$PLUGINSDIR\digby-capture.ps1" w
+  ${If} ${Errors}
+    StrCpy $1 "digby-capture.ps1 could not be written"
+  ${Else}
+    FileWrite $0 "$$m=$$env:DIGBY_MARKER$\r$\n"
+    FileWrite $0 "$$d=$$env:DIGBY_AGENT_DIR$\r$\n"
+    FileWrite $0 "if(-not $$m -or -not $$d){exit 0}$\r$\n"
+    FileWrite $0 "$$c=$$d.TrimEnd([char]92)+[char]92$\r$\n"
+    FileWrite $0 "$$i=(Split-Path $$d.TrimEnd([char]92) -Parent)+[char]92$\r$\n"
+    FileWrite $0 "New-Item -ItemType Directory -Force -Path $$m|Out-Null$\r$\n"
+    FileWrite $0 "if(@(Get-CimInstance Win32_Process -Filter $\"Name='Digby.Shell.exe'$\" -ErrorAction SilentlyContinue|Where-Object{$$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$i,[System.StringComparison]::OrdinalIgnoreCase)}).Count -gt 0){New-Item -ItemType File -Force -Path (Join-Path $$m 'shell')|Out-Null}$\r$\n"
+    FileWrite $0 "if(@(Get-CimInstance Win32_Process -Filter $\"Name='node.exe'$\" -ErrorAction SilentlyContinue|Where-Object{$$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$c,[System.StringComparison]::OrdinalIgnoreCase)}).Count -gt 0){New-Item -ItemType File -Force -Path (Join-Path $$m 'agent')|Out-Null}$\r$\n"
+    FileWrite $0 "exit 0$\r$\n"
+    FileClose $0
+    ${If} ${Errors}
+      StrCpy $1 "digby-capture.ps1 could not be written"
+    ${EndIf}
+  ${EndIf}
+  ${If} $1 == ""
+    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\digby-capture.ps1"'
+    Pop $0
+    Pop $1
+  ${Else}
+    DetailPrint "$1 (running state not captured; the script was not run)"
+    StrCpy $0 "skipped"
+  ${EndIf}
+  ; Observability (same rationale as the PATH add): a silent /S install
+  ; swallows everything — the truncation failure class was INVISIBLE until the
+  ; exit code landed somewhere the acceptance harness can read.
+  ClearErrors
+  CreateDirectory "$LOCALAPPDATA\Digby"   ; the diag log must land even on a fresh first install
+  FileOpen $2 "$LOCALAPPDATA\Digby\upgrade-capture.log" w
+  ${If} ${Errors}
+    DetailPrint "upgrade-capture.log could not be written"
+  ${Else}
+    FileWrite $2 "capture running Digby: exit=$0 out=[$1]$\r$\n"
+    FileClose $2
+  ${EndIf}
+  Delete "$PLUGINSDIR\digby-capture.ps1"
 FunctionEnd
 
 ; Puts the box back the way the upgrade found it. Hooked on the install-SUCCESS
@@ -309,9 +542,60 @@ Function DigbyRestoreRunning
   ; $PLUGINSDIR is already initialised by DigbyCaptureRunning in every installer
   ; run; InitPluginsDir here is idempotent and keeps this function self-contained.
   InitPluginsDir
-  System::Call 'kernel32::SetEnvironmentVariable(t "DIGBY_MARKER", t "$PLUGINSDIR\digby-running")'
-  System::Call 'kernel32::SetEnvironmentVariable(t "DIGBY_INSTALL_DIR", t "$INSTDIR")'
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${DIGBY_RESTORE_PS_B64}'
+  ; RELAUNCH IS NSIS-NATIVE: this is the ONLY installer step that starts
+  ; processes meant to OUTLIVE it, and it must never do so from inside an
+  ; nsExec-run child — nsExec does not return while the child's spawned tree
+  ; stays alive holding its hidden console/output pipe, which hangs a silent
+  ; installer indefinitely. ExecShell is ShellExecuteEx: fire-and-forget — no
+  ; wait handle, no shared console or pipe — and with no PowerShell payload at
+  ; all there is nothing left to truncate.
+  ; HONEST LOG: ExecShell sets the error flag when ShellExecuteEx fails, so
+  ; each launch is checked before it is recorded — $3 lists what really
+  ; started, $4 what FAILED to (both "none" when empty). A failed launch must
+  ; never read as relaunched=[...].
+  StrCpy $3 "none"
+  StrCpy $4 "none"
+  IfFileExists "$PLUGINSDIR\digby-running\shell" 0 digby_restore_no_shell
+    ClearErrors
+    ExecShell "open" '"$INSTDIR\Digby.Shell.exe"'
+    ${If} ${Errors}
+      StrCpy $4 "shell"
+    ${Else}
+      StrCpy $3 "shell"
+    ${EndIf}
+  digby_restore_no_shell:
+  IfFileExists "$PLUGINSDIR\digby-running\agent" 0 digby_restore_no_agent
+    ; SW_HIDE: the agent is a background daemon — an upgrade must not pop a
+    ; console at the user.
+    ClearErrors
+    ExecShell "open" '"$INSTDIR\agent\launch-agent.bat"' "" SW_HIDE
+    ${If} ${Errors}
+      ${If} $4 == "none"
+        StrCpy $4 "agent"
+      ${Else}
+        StrCpy $4 "$4 agent"
+      ${EndIf}
+    ${ElseIf} $3 == "none"
+      StrCpy $3 "agent"
+    ${Else}
+      StrCpy $3 "$3 agent"
+    ${EndIf}
+  digby_restore_no_agent:
+  ${If} $4 != "none"
+    DetailPrint "Digby could not relaunch: $4"
+  ${EndIf}
+  ; What the restore relaunched, into the same diag-log contract as the other
+  ; payloads (Test-InstallerAcceptance.ps1 asserts it — an upgrade that kills
+  ; the daemon and quietly restarts nothing leaves the device offline).
+  ClearErrors
+  CreateDirectory "$LOCALAPPDATA\Digby"   ; the diag log must land even on a fresh first install
+  FileOpen $2 "$LOCALAPPDATA\Digby\upgrade-restore.log" w
+  ${If} ${Errors}
+    DetailPrint "upgrade-restore.log could not be written"
+  ${Else}
+    FileWrite $2 "restore running Digby: relaunched=[$3] failed=[$4] via NSIS ExecShell (no payload)$\r$\n"
+    FileClose $2
+  ${EndIf}
   RMDir /r "$PLUGINSDIR\digby-running"
 FunctionEnd
 
@@ -442,6 +726,115 @@ Section "Digby Agent (browser + computer use)" SecAgent
   ; The agent's log dir (rotation-less append; %LOCALAPPDATA%\Digby\agent.log
   ; is user data — deliberately kept on uninstall like the shell's data).
   CreateDirectory "$LOCALAPPDATA\Digby"
+
+  ; ── The digby-win-agent CLI shim + per-user PATH ────────────────────────────
+  ; windows-agent/package.json declares bin "digby-win-agent" = dist\index.js,
+  ; but nothing runs `npm link` on an end-user PC, so the bare command never
+  ; resolved on a stock install. Two acts make it resolve, both per-user
+  ; (HKCU / $LOCALAPPDATA — no admin, the W2 contract):
+  ;   1. write agent\bin\digby-win-agent.cmd — the shim `npm link` would have
+  ;      created — in a directory that holds NOTHING ELSE. FileOpen "w"
+  ;      truncates, so an upgrade rewrites it cleanly.
+  ;   2. put $INSTDIR\agent\bin — and ONLY that — on HKCU\Environment\Path
+  ;      (the PATH-add payload below; it also drops the legacy $INSTDIR\agent
+  ;      segment an earlier installer added), then broadcast
+  ;      WM_SETTINGCHANGE so NEW processes see it.
+  ; Why a shim-only directory: agent\ holds the bundled node.exe and
+  ; launch-agent.bat. With agent\ on PATH, a bare `node` on a PC without Node
+  ; resolved to Digby's private runtime, and the launcher was exposed as a
+  ; command. agent\bin exposes exactly one name.
+  ; Both are guarded on the bundle's node.exe actually being present: a
+  ; bundle-less build (a SUPPORTED shape — see the !if guard above) must not
+  ; leave a shim pointing at a node.exe that is not there, nor a PATH entry
+  ; for a directory with no CLI in it. The guard is at INSTALL time because
+  ; the bundle's presence is a property of THIS installer run, not of the
+  ; compile-time staging.
+  IfFileExists "$INSTDIR\agent\node.exe" 0 digby_cli_done
+    ; The legacy shim an earlier installer wrote BESIDE node.exe (a
+    ; bundle-less upgrade keeps the old agent tree, so it may still exist).
+    Delete "$INSTDIR\agent\digby-win-agent.cmd"
+    CreateDirectory "$INSTDIR\agent\bin"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\agent\bin\digby-win-agent.cmd" w
+    ${If} ${Errors}
+      DetailPrint "digby-win-agent.cmd could not be written (agent CLI not installed)"
+    ${Else}
+      ; ANSI on purpose: FileWrite writes an ANSI string even in this Unicode
+      ; installer (NSIS docs), and cmd.exe cannot execute a UTF-16 batch file.
+      ; Pure-ASCII content, CRLF line ends — the encoding cmd.exe expects.
+      ; %~dp0 is agent\bin\ (trailing separator), so ..\ reaches agent\.
+      FileWrite $0 "@echo off$\r$\n"
+      FileWrite $0 "rem Digby Windows agent CLI shim. The installer writes this file into$\r$\n"
+      FileWrite $0 "rem agent\bin, a directory holding only this shim, and puts ONLY that$\r$\n"
+      FileWrite $0 "rem directory on the per-user PATH, so digby-win-agent ^<command^> resolves$\r$\n"
+      FileWrite $0 "rem in any NEW shell while the bundled node.exe stays off PATH. The name$\r$\n"
+      FileWrite $0 "rem mirrors the bin entry in windows-agent/package.json.$\r$\n"
+      FileWrite $0 "$\"%~dp0..\node.exe$\" $\"%~dp0..\dist\index.js$\" %*$\r$\n"
+      FileWrite $0 "exit /b %ERRORLEVEL%$\r$\n"
+      FileClose $0
+    ${EndIf}
+    ; The PATH payload: a temp .ps1 file, NOT a b64 -EncodedCommand — NSIS
+    ; silently truncates instruction strings at 1024 chars, and the encoded
+    ; form of this payload never registers the PATH at all (see the TRANSPORT
+    ; note in the defines section). Every FileWrite line is far under the limit; `$`
+    ; is escaped `$$` (NSIS literal dollar), single quotes only, CRLF ends.
+    ; Written into $PLUGINSDIR (unique per run), and NEVER run when the write
+    ; failed — the log says exit=skipped instead.
+    InitPluginsDir
+    StrCpy $1 ""
+    ClearErrors
+    FileOpen $0 "$PLUGINSDIR\digby-path-add.ps1" w
+    ${If} ${Errors}
+      StrCpy $1 "digby-path-add.ps1 could not be written"
+    ${Else}
+      FileWrite $0 "$$d=$$env:DIGBY_CLI_DIR$\r$\n"
+      FileWrite $0 "$$o=$$env:DIGBY_AGENT_DIR$\r$\n"
+      FileWrite $0 "if(-not $$d){exit 0}$\r$\n"
+      FileWrite $0 "$$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$$true)$\r$\n"
+      FileWrite $0 "if(-not $$k){exit 0}$\r$\n"
+      FileWrite $0 "$$raw=$$k.GetValue('Path',$$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)$\r$\n"
+      FileWrite $0 "$$p=@()$\r$\n"
+      FileWrite $0 "if($$raw){$$p=@($$raw -split ';' | Where-Object {$$_ -ne ''})}$\r$\n"
+      FileWrite $0 "$$n=@($$p | Where-Object {-not ($$o -and $$_.TrimEnd('\') -ieq $$o.TrimEnd('\'))})$\r$\n"
+      FileWrite $0 "$$hit=@($$n | Where-Object {$$_.TrimEnd('\') -ieq $$d.TrimEnd('\')})$\r$\n"
+      FileWrite $0 "if($$hit.Count -eq 0){$$n=@($$n+$$d)}$\r$\n"
+      FileWrite $0 "if(($$n -join ';') -cne ($$p -join ';')){$\r$\n"
+      FileWrite $0 "  $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString$\r$\n"
+      FileWrite $0 "  try{$$t=$$k.GetValueKind('Path')}catch{}$\r$\n"
+      FileWrite $0 "  $$k.SetValue('Path',($$n -join ';'),$$t)$\r$\n"
+      FileWrite $0 "}$\r$\n"
+      FileWrite $0 "$$k.Close()$\r$\n"
+      FileWrite $0 "exit 0$\r$\n"
+      FileClose $0
+      ${If} ${Errors}
+        StrCpy $1 "digby-path-add.ps1 could not be written"
+      ${EndIf}
+    ${EndIf}
+    System::Call 'kernel32::SetEnvironmentVariable(t "DIGBY_CLI_DIR", t "$INSTDIR\agent\bin")'
+    System::Call 'kernel32::SetEnvironmentVariable(t "DIGBY_AGENT_DIR", t "$INSTDIR\agent")'
+    ${If} $1 == ""
+      nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\digby-path-add.ps1"'
+      Pop $0
+      Pop $1
+    ${Else}
+      DetailPrint "$1 (agent PATH not registered; the script was not run)"
+      StrCpy $0 "skipped"
+    ${EndIf}
+    ; Observability: a silent (/S) install swallows everything — the 1024-char
+    ; truncation was INVISIBLE for exactly that reason. The exit code and the
+    ; PowerShell output go where the acceptance harness (and the user) can
+    ; read them, so this failure mode can never hide again.
+    ClearErrors
+    FileOpen $2 "$LOCALAPPDATA\Digby\agent-path-install.log" w
+    ${If} ${Errors}
+      DetailPrint "agent-path-install.log could not be written"
+    ${Else}
+      FileWrite $2 "digby-win-agent PATH add: exit=$0 out=[$1]$\r$\n"
+      FileClose $2
+    ${EndIf}
+    Delete "$PLUGINSDIR\digby-path-add.ps1"
+    SendMessage ${DIGBY_HWND_BROADCAST} ${DIGBY_WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
+  digby_cli_done:
 SectionEnd
 
 Section /o "Start Digby when I sign in" SecAutostart
@@ -508,6 +901,64 @@ Section "Uninstall"
   ; The SHELL's Run key — removed even when the autostart section was never
   ; selected.
   DeleteRegValue HKCU "${RUNKEY}" "${APPNAME}"
+
+  ; The per-user PATH entry (mirror of the install-time
+  ; append): the agent\bin segment, plus the legacy agent\ segment an earlier
+  ; installer added. Runs even when the agent section never installed: the payload
+  ; is a no-op unless an entry is present. The shim itself dies with the
+  ; RMDir /r "$INSTDIR\agent" below. Same temp-.ps1 transport as the install
+  ; side (see the TRANSPORT note in the defines section) — the b64
+  ; -EncodedCommand form was silently truncated at NSIS_MAX_STRLEN and never
+  ; worked at all. Written into $PLUGINSDIR, never run when the write failed.
+  InitPluginsDir
+  StrCpy $1 ""
+  ClearErrors
+  FileOpen $0 "$PLUGINSDIR\digby-path-del.ps1" w
+  ${If} ${Errors}
+    StrCpy $1 "digby-path-del.ps1 could not be written"
+  ${Else}
+    FileWrite $0 "$$d=$$env:DIGBY_CLI_DIR$\r$\n"
+    FileWrite $0 "$$o=$$env:DIGBY_AGENT_DIR$\r$\n"
+    FileWrite $0 "if(-not $$d){exit 0}$\r$\n"
+    FileWrite $0 "$$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$$true)$\r$\n"
+    FileWrite $0 "if(-not $$k){exit 0}$\r$\n"
+    FileWrite $0 "$$raw=$$k.GetValue('Path',$$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)$\r$\n"
+    FileWrite $0 "if($$null -ne $$raw -and [string]$$raw -ne ''){$\r$\n"
+    FileWrite $0 "  $$p=@($$raw -split ';' | Where-Object {$$_ -ne '' -and $$_.TrimEnd('\') -ine $$d.TrimEnd('\') -and -not ($$o -and $$_.TrimEnd('\') -ieq $$o.TrimEnd('\'))})$\r$\n"
+    FileWrite $0 "  if($$p.Count -eq 0){$$k.DeleteValue('Path',$$false)}$\r$\n"
+    FileWrite $0 "  else{$\r$\n"
+    FileWrite $0 "    $$t=[Microsoft.Win32.RegistryValueKind]::ExpandString$\r$\n"
+    FileWrite $0 "    try{$$t=$$k.GetValueKind('Path')}catch{}$\r$\n"
+    FileWrite $0 "    $$k.SetValue('Path',($$p -join ';'),$$t)$\r$\n"
+    FileWrite $0 "  }$\r$\n"
+    FileWrite $0 "}$\r$\n"
+    FileWrite $0 "$$k.Close()$\r$\n"
+    FileWrite $0 "exit 0$\r$\n"
+    FileClose $0
+    ${If} ${Errors}
+      StrCpy $1 "digby-path-del.ps1 could not be written"
+    ${EndIf}
+  ${EndIf}
+  System::Call 'kernel32::SetEnvironmentVariable(t "DIGBY_CLI_DIR", t "$INSTDIR\agent\bin")'
+  System::Call 'kernel32::SetEnvironmentVariable(t "DIGBY_AGENT_DIR", t "$INSTDIR\agent")'
+  ${If} $1 == ""
+    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\digby-path-del.ps1"'
+    Pop $0
+    Pop $1
+  ${Else}
+    DetailPrint "$1 (agent PATH entry not removed; the script was not run)"
+    StrCpy $0 "skipped"
+  ${EndIf}
+  ClearErrors
+  FileOpen $2 "$LOCALAPPDATA\Digby\agent-path-uninstall.log" w
+  ${If} ${Errors}
+    DetailPrint "agent-path-uninstall.log could not be written"
+  ${Else}
+    FileWrite $2 "digby-win-agent PATH remove: exit=$0 out=[$1]$\r$\n"
+    FileClose $2
+  ${EndIf}
+  Delete "$PLUGINSDIR\digby-path-del.ps1"
+  SendMessage ${DIGBY_HWND_BROADCAST} ${DIGBY_WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
 
   ; Shortcuts
   Delete "$SMPROGRAMS\Digby\Digby.lnk"

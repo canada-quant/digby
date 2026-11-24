@@ -150,7 +150,19 @@ export const ACCOUNT_PURGE_TX_OPTIONS = Object.freeze({ maxWait: 10_000, timeout
  * archive of closed owner directives — and the supervisor chats' memory
  * mirror behind, ownerless, forever). Throws only if the transaction fails;
  * the post-commit passes are best-effort.
+ *
+ * Tickets (user_feature_requests) SURVIVE the purge as ANONYMIZED records: the
+ * row (type, status, priority, timestamps, the operator's own adminNote) stays
+ * so a fix's history and links don't dangle, but everything the filer or an
+ * agent wrote about them is erased — the title becomes a fixed notice, the
+ * description is emptied and the context is replaced by a content-free
+ * `purgedFiler` tombstone (the purge time only, never the deleted user's id).
+ * Their foreign key is ON DELETE SET NULL; the purge detaches and erases them
+ * itself, inside the transaction, so nothing personal outlives the account.
  */
+/** The title a purged filer's tickets carry once their free text is erased. */
+export const PURGED_TICKET_TITLE = "Removed with the reporter's account";
+
 export async function purgeUserAccount(userId: string): Promise<void> {
   // FK-less cleanup BEFORE the cascade (inside the transaction). The
   // context store's namespace is ":"-joined — [userId, 'memory'] rows live
@@ -174,6 +186,12 @@ export async function purgeUserAccount(userId: string): Promise<void> {
     chatIds = chats.map((c) => c.id);
     await storeDeleteChatScoped(chatIds, tx as unknown as StoreDeleteClient);
     supervisorChatIds = (await tx.supervisorState.findMany({ where: { userId }, select: { chatId: true } })).map((r) => r.chatId);
+    // Detach the account's tickets (they survive — see above) in ONE atomic
+    // jsonb merge: the tombstone and userId = NULL land together, and a
+    // concurrent context writer is never clobbered. Survival therefore does
+    // not rest on the foreign key's ON DELETE rule alone.
+    const tombstone = JSON.stringify({ purgedFiler: { purgedAt: new Date().toISOString() } });
+    await tx.$executeRaw`UPDATE "user_feature_requests" SET "title" = ${PURGED_TICKET_TITLE}, "description" = '', "context" = ${tombstone}::jsonb, "userId" = NULL WHERE "userId" = ${userId}`;
     await tx.user.delete({ where: { id: userId } });
   }, ACCOUNT_PURGE_TX_OPTIONS);
 
@@ -609,8 +627,8 @@ export class AuthService {
    * — the mobile Settings screen's "Delete account" action, M2-prep).
    *
    * HARD DELETE (not the admin soft-delete): store review requires the data
-   * to actually go. The User row's FKs are all Cascade (verified 2026-09-25 —
-   * no Restrict anywhere in the schema), so `user.delete` tears down chats →
+   * to actually go. The User row's FKs cascade (no Restrict anywhere in the
+   * schema; tickets are the SetNull exception below), so `user.delete` tears down chats →
    * messages, coding sessions → runs → events → receipts, refresh tokens,
    * push tokens, OAuth tokens, memory, projects, etc. in one Postgres
    * cascade. FK-less surfaces need MANUAL cleanup (they would otherwise
@@ -620,10 +638,11 @@ export class AuthService {
    * + supervisor cold archive — 2026-10-23) and, after the commit, the
    * chat-scope memory mirror of the user's supervisor chats.
    *
-   * Mod/content reports (user_feature_requests.userId) and message feedback
-   * (message_feedback.userId) are SetNull-or-nullable by design — reports
-   * SURVIVE the reporter's deletion (a moderation trail must not vanish with
-   * the account that filed it).
+   * Tickets and reports (user_feature_requests.userId, ON DELETE SET NULL)
+   * survive as ANONYMIZED records: purgeUserAccount detaches them and erases
+   * their title, description and context, keeping only type, status,
+   * priority, timestamps and the operator's adminNote. Message feedback
+   * (message_feedback.userId) is SetNull-or-nullable by design.
    *
    * Access tokens are stateless JWTs (15-min TTL): hard-deleting the user
    * kills every refresh immediately; a live access token can survive up to

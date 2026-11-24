@@ -12,7 +12,11 @@
  *   3. the /stream and /upload limiters count the trailing-slash / case forms
  *      too; RATE_LIMIT_PATH_NORMALIZE_DISABLED=1 restores the exact match;
  *   4. app.ts wires exactly these functions (a static tripwire — the HTTP
- *      tests above build their own limiters).
+ *      tests above build their own limiters);
+ *   5. the auth brute-force limiter (login / directory login / register /
+ *      change-password) keys per CLIENT too, and never on a header-writable
+ *      X-Forwarded-For entry: one client draining its bucket behind a shared
+ *      proxy hop never locks out another client on the same hop.
  */
 
 import express from 'express';
@@ -29,8 +33,9 @@ jest.mock('../config/database', () => ({ __esModule: true, default: {} }));
 
 import {
   GUEST_STREAM_ATTACH_PATH_RE, STREAM_LIMIT_PATH_RE, UPLOAD_LIMIT_PATH_RE,
-  guestStreamAttachLimiterKey, guestStreamAttachLimiterSkip, hashedClientKey, streamLimiterSkip, uploadLimiterSkip,
+  authLimiterKey, guestStreamAttachLimiterKey, guestStreamAttachLimiterSkip, hashedClientKey, streamLimiterSkip, uploadLimiterSkip,
 } from './rate-limit-paths';
+import { hashIp } from '../modules/crossmodel/visitors/ip-hash';
 
 const SID = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
 const ENV = ['QUOTA_TRUSTED_PROXY_HOPS', 'RATE_LIMIT_PATH_NORMALIZE_DISABLED'];
@@ -82,6 +87,37 @@ describe('the client key', () => {
   });
 });
 
+describe('the auth limiter key (login / directory login / register / change-password)', () => {
+  const PROXY = '10.0.0.5';
+
+  it('keys per hashed hops-anchored client — two users behind one proxy hop differ; forged prepended hops do not move it', () => {
+    process.env.QUOTA_TRUSTED_PROXY_HOPS = '2';
+    const a = authLimiterKey({ ip: PROXY, headers: { 'x-forwarded-for': `203.0.113.9, ${PROXY}` } } as any);
+    const b = authLimiterKey({ ip: PROXY, headers: { 'x-forwarded-for': `198.51.100.7, ${PROXY}` } } as any);
+    expect(a).not.toBe(b);
+    expect(a).toBe(`c:${hashIp('203.0.113.9')}`);
+    expect(a).not.toContain('203.0.113.9');
+    expect(authLimiterKey({ ip: PROXY, headers: { 'x-forwarded-for': `1.2.3.4, 203.0.113.9, ${PROXY}` } } as any)).toBe(a);
+  });
+
+  it('never trusts the header-writable first X-Forwarded-For entry: hops unset ⇒ the req.ip bucket, hashed', () => {
+    const forged1 = authLimiterKey({ ip: '192.0.2.50', headers: { 'x-forwarded-for': '1.1.1.1, 192.0.2.50' } } as any);
+    const forged2 = authLimiterKey({ ip: '192.0.2.50', headers: { 'x-forwarded-for': '9.9.9.9, 192.0.2.50' } } as any);
+    expect(forged1).toBe(forged2);
+    expect(forged1).toBe(`c:${hashIp('192.0.2.50')}`);
+  });
+
+  it('a short chain or an internal anchored entry falls back to req.ip, then the socket peer, then one coarse bucket', () => {
+    process.env.QUOTA_TRUSTED_PROXY_HOPS = '2';
+    // Reached with one proxy hop fewer than configured: chain shorter than the hop count.
+    expect(authLimiterKey({ ip: '198.51.100.40', headers: { 'x-forwarded-for': '198.51.100.40' } } as any)).toBe(`c:${hashIp('198.51.100.40')}`);
+    // Fully internal chain: the anchored entry is private.
+    expect(authLimiterKey({ ip: PROXY, headers: { 'x-forwarded-for': `10.0.2.30, ${PROXY}` } } as any)).toBe(`c:${hashIp(PROXY)}`);
+    expect(authLimiterKey({ headers: {}, socket: { remoteAddress: '::ffff:192.0.2.7' } } as any)).toBe(`c:${hashIp('192.0.2.7')}`);
+    expect(authLimiterKey({ headers: {} } as any)).toBe('c:noip');
+  });
+});
+
 describe('over a real express app', () => {
   let server: Server;
   let base: string;
@@ -95,6 +131,10 @@ describe('over a real express app', () => {
       skip: guestStreamAttachLimiterSkip,
     }));
     app.use('/api/crossmodel', rateLimit({ windowMs: 60_000, max: 2, standardHeaders: true, legacyHeaders: false, skip: streamLimiterSkip }));
+    // The auth limiter as app.ts mounts it (keyGenerator = authLimiterKey).
+    const authLimit = rateLimit({ windowMs: 60_000, max: 2, standardHeaders: true, legacyHeaders: false, keyGenerator: (req) => authLimiterKey(req as any) });
+    app.use('/api/auth/login', authLimit);
+    app.post('/api/auth/login', (_req, res) => { res.status(401).json({ error: 'Invalid credentials' }); });
     const router = express.Router();
     router.get('/session/:sessionId/stream', (_req, res) => { res.json({ ok: true }); });
     router.get('/stream', (_req, res) => { res.json({ ok: true }); });
@@ -123,6 +163,21 @@ describe('over a real express app', () => {
     for (let i = 0; i < 2; i++) expect(await get(`/session/${SID}/stream`, a)).toBe(200);
     expect(await get(`/session/${SID}/stream`, a)).toBe(429);
     expect(await get(`/session/${SID}/stream`, b)).toBe(200);
+  });
+
+  it('login: one client draining its bucket behind a shared proxy hop never locks out another client on the same hop', async () => {
+    process.env.QUOTA_TRUSTED_PROXY_HOPS = '2';
+    const loginUrl = base.replace(/\/api\/crossmodel$/, '/api/auth/login');
+    const post = (xff: string) => fetch(loginUrl, { method: 'POST', headers: { 'x-forwarded-for': xff } }).then((r) => r.status);
+    const proxy = '10.0.0.77';
+    const attacker = `203.0.113.66, ${proxy}`;
+    const user = `198.51.100.66, ${proxy}`;
+    for (let i = 0; i < 2; i++) expect(await post(attacker)).toBe(401);
+    expect(await post(attacker)).toBe(429);
+    // Rotating a forged PREPENDED hop does not buy the attacker a fresh bucket.
+    expect(await post(`8.8.8.8, ${attacker}`)).toBe(429);
+    // The other client behind the same proxy hop still reaches the handler.
+    expect(await post(user)).toBe(401);
   });
 
   it('the /stream limiter counts /stream/ and /STREAM', async () => {
@@ -155,5 +210,14 @@ describe('app.ts wires these matchers — static tripwire', () => {
     // contract deliberately QUOTES that forbidden form, so a raw scan here
     // would flag the warning itself.
     expect(appSource).not.toMatch(/req\.path !== '\/(stream|upload)'/);
+  });
+
+  it('the auth limiter (login / directory login / register / change-password) keys per client, not on the default req.ip', () => {
+    const start = appSource.indexOf('const authRateLimit = rateLimit({');
+    expect(start).toBeGreaterThan(-1);
+    const block = appSource.slice(start, appSource.indexOf('\n});', start));
+    expect(block).toContain('keyGenerator: (req) => authLimiterKey(req as any),');
+    expect(block).toContain("store: new RedisRateLimitStore('rl:auth:'),");
+    for (const p of ['login', 'ldap/login', 'register', 'change-password']) expect(appSource).toContain(`app.use('/api/auth/${p}', authRateLimit);`);
   });
 });

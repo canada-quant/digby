@@ -137,8 +137,11 @@ export type RerunTruncationResult =
  *   - EXACTLY the rows strictly after the kept row are deleted — never the row
  *     itself, never anything earlier.
  * The kept row also loses any `branchedFrom` marker (see message-actions
- * branchChatFromMessage): from here on it is a turn with a run, so the orphan
- * sweeper must recover it like any other if this run dies.
+ * branchChatFromMessage) and any orphan-recovery `recovery` stamp a PREVIOUS
+ * run of it left (attempts / escalatedAt): from here on it is a NEW turn with
+ * a run, so the orphan sweeper must recover it like any other — with a fresh
+ * budget — if this run dies. Left in place, a spent or escalated stamp would
+ * make the sweeper treat the new run's death as already handled.
  *
  * What a deletion leaves behind is deliberate: MessageFeedback rows survive
  * (FK onDelete: SetNull — the report stays, unlinked); ContentReport rows keep
@@ -162,13 +165,13 @@ export async function applyChatRerunTruncation(args: { chatId: string; userId: s
         select: { id: true },
       });
       const meta = asRecord(kept.metadata);
-      const { branchedFrom: _branchedFrom, ...keptMeta } = meta;
+      const { branchedFrom: _branchedFrom, recovery: _recovery, ...keptMeta } = meta;
       if (rerun.kind === 'edit' && typeof rerun.content === 'string') {
         await tx.crossModelMessage.update({
           where: { id: kept.id },
           data: { content: rerun.content, metadata: { ...keptMeta, editedAt: new Date().toISOString() } },
         });
-      } else if (_branchedFrom !== undefined) {
+      } else if (_branchedFrom !== undefined || _recovery !== undefined) {
         await tx.crossModelMessage.update({ where: { id: kept.id }, data: { metadata: keptMeta } });
       }
       const removedIds = doomed.map((d) => d.id);
