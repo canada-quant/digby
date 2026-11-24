@@ -41,6 +41,8 @@ const mockSettingFind = jest.fn(async (..._a: any[]): Promise<any> => null);
 // ONE crossModelChat.findFirst (null = not archived — every pre-existing test
 // is untouched); the archived-target suite at the end overrides it.
 const mockChatFindFirst = jest.fn(async (..._a: any[]): Promise<any> => null);
+const mockProjectTodoFindMany = jest.fn(async (..._a: any[]): Promise<any[]> => []);
+const mockOwnerQuestionFindMany = jest.fn(async (..._a: any[]): Promise<any[]> => []);
 
 // $transaction seam (ticket ae20da66): createSchedule wraps the create + the
 // same-cadence collapse in ONE interactive transaction. The tx reuses this
@@ -86,6 +88,8 @@ jest.mock('../../../config/database', () => ({
     crossModelChat: { findUnique: (...a: any[]) => mockChatFindUnique(...a), findFirst: (...a: any[]) => mockChatFindFirst(...a), update: (...a: any[]) => mockChatUpdate(...a) },
     crossModelMessage: { create: (...a: any[]) => mockMsgCreate(...a) },
     systemSetting: { findUnique: (...a: any[]) => mockSettingFind(...a) },
+    projectTodo: { findMany: (...a: any[]) => mockProjectTodoFindMany(...a) },
+    ownerQuestion: { findMany: (...a: any[]) => mockOwnerQuestionFindMany(...a) },
     $transaction: (fn: any) => mockTransaction(fn),
   },
 }));
@@ -2265,6 +2269,27 @@ describe('fireDueScheduleNow (schedule priority direct fire)', () => {
     mockRecordLoopMetric.mockClear();
   });
   afterAll(() => __resetRetiringForTests());
+
+  it('skips machine recurring follow-through schedule when referenced todo is blocked on open owner question, stamps skipped:owner_blocked, and refunds daily cap token', async () => {
+    mockProjectTodoFindMany.mockResolvedValueOnce([
+      { id: '11223344-1111-4000-8000-000000000001', status: 'blocked', gateQuestionId: 'oq_aa11bb22-4f58-4efb-8af0-b5cc7a4a9ec3' },
+    ]);
+    mockOwnerQuestionFindMany.mockResolvedValueOnce([
+      { id: 'oq_aa11bb22-4f58-4efb-8af0-b5cc7a4a9ec3', status: 'open' },
+    ]);
+    mockScheduleFindUnique.mockResolvedValueOnce(dueRow({
+      prompt: 'Follow-through on todo_get 11223344 until ready.',
+      promptSetBy: 'machine',
+      ownerSubscribed: false,
+      deltaGate: null,
+      lastFiredAt: new Date(Date.now() - 3600_000),
+    }));
+    const out = await fireDueScheduleNow('sch_1');
+    expect(out).toEqual({ outcome: 'skipped', reason: 'owner_blocked' });
+    expect(mockStartScheduledRun).not.toHaveBeenCalled();
+    expect(updatesWith((d) => d?.lastStatus === 'skipped:owner_blocked')).toHaveLength(1);
+    expect(mockDecr).toHaveBeenCalled();
+  });
 
   it('a due, enabled row is claimed atomically and fired: started, lastStatus started, busySkips reset — exactly the sweep bookkeeping', async () => {
     const out = await fireDueScheduleNow('sch_1');

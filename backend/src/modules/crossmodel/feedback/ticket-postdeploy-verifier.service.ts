@@ -186,9 +186,11 @@ export async function verifyTicketRow(row: VerifierRow, now: Date = new Date()):
   // judgement is not ours to rewrite.
   let metric = stored;
   const stCtx = (row.context && typeof row.context === 'object' ? row.context : {}) as Record<string, unknown>;
+  let metricMutated = false;
   const heal = healAutofilerDefaultMetric(stored, stCtx.acceptanceMetricSource);
   if (heal.healed) {
     metric = heal.metric;
+    metricMutated = true;
     await recordVerifierMetric({ ticketId: row.id.slice(0, 8), verdict: 'metric_healed', probe: metric.probe, reason: 'autofiler-default predates the logClass exclusion' });
   }
   // EMITTER-SCOPE HEAL (d634e874, 2026-11-07): a stored auto-filer pattern
@@ -201,7 +203,16 @@ export async function verifyTicketRow(row: VerifierRow, now: Date = new Date()):
   const emitHeal = healEmitterScopedPattern(metric, stCtx.acceptanceMetricSource, fingerprintOfLogSignalTitle(row.title));
   if (emitHeal.healed) {
     metric = emitHeal.metric;
+    metricMutated = true;
     await recordVerifierMetric({ ticketId: row.id.slice(0, 8), verdict: 'metric_rescoped', probe: metric.probe, reason: `autofiler-default pattern predates emitter scope (${emitHeal.role})` });
+  }
+  // Persist the healed / rescoped acceptanceMetric ONCE back to context (via
+  // status-guarded writeTicket so concurrent status transitions are never
+  // clobbered), and re-bind `row` to a fresh shallow copy so every later
+  // writeTicket in this same tick preserves the healed `acceptanceMetric`.
+  if (metricMutated) {
+    row = { ...row, context: { ...stCtx, acceptanceMetric: metric } };
+    await writeTicket(row, { verification: verCtxOf(row) }, undefined, 'awaiting_verification');
   }
   let ver = verCtxOf(row);
   const gateOn = !acceptanceBaselineGateDisabled();
@@ -210,16 +221,20 @@ export async function verifyTicketRow(row: VerifierRow, now: Date = new Date()):
   let firstLiveAt = ver.firstLiveAt ? new Date(ver.firstLiveAt) : null;
   if (!firstLiveAt || Number.isNaN(firstLiveAt.getTime())) {
     const note = parseClosureEvidenceNote(row.adminNote);
+    // Preserve `ver.commitSha` recorded at close-time even if a subsequent
+    // adminNote rewrite overwrote the `[machine-close evidence: commit ...]` block.
+    const commitSha = note?.commitSha || (typeof ver.commitSha === 'string' && ver.commitSha.trim() ? ver.commitSha.trim() : undefined);
+    const fixEvidence = { ...(note ?? {}), ...(commitSha ? { commitSha } : {}) };
     // ACCEPTANCE-METRIC-BASELINE (r2 interactions): a WAIVED auto-filer
     // metric on a close that recorded NO fix commit has no fix to wait for —
     // liveness needs a commitSha (fix-state), so the wait below could never
     // end and the row would sit in awaiting_verification forever (outside the
     // sweep dedupe and the family precision measure). Close it done now.
-    if (gateOn && ver.metricWaived && typeof ver.metricWaived === 'object' && !note?.commitSha) {
+    if (gateOn && ver.metricWaived && typeof ver.metricWaived === 'object' && !commitSha) {
       const vac = await metricVacuity(row, metric, ver, now);
       return closeVacuous(row, ver, metric, vac.reason, 'the close recorded no fix commit, so there is no deploy to wait for', now, 'Closed with no fix to deploy');
     }
-    const fixState = await resolveFixStateFromEvidence({ id: row.id, userId: row.userId }, note ?? {});
+    const fixState = await resolveFixStateFromEvidence({ id: row.id, userId: row.userId }, fixEvidence);
     if (!fixState.fixLive) {
       // Merged-but-not-deployed (or unprovable): WAIT. One stamp per verdict
       // change only — a ticket waiting days for a wave writes two rows total,

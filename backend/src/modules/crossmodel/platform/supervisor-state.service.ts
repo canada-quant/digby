@@ -1000,9 +1000,38 @@ function emptyDoc(): SupervisorStateDoc {
 export function directiveArchiveOwnerKeepDisabled(): boolean {
   return process.env.DIRECTIVE_ARCHIVE_OWNER_KEEP_DISABLED === '1';
 }
-/** An OPEN, harness-stamped owner-origin ORDER (never an ask) — the rows the archive keeps live. Pure. */
+
+/**
+ * Age after which a NON-standing owner-origin directive that ALREADY has
+ * evidence recorded may age into `doc.archived` once the live open ledger
+ * exceeds `DIRECTIVE_ARCHIVE_MIN_OPEN`. Standing owner orders (`standing: true`)
+ * and unacted owner orders (no `evidence` yet) remain immortal in the live
+ * ledger regardless of age.
+ */
+export const OWNER_EVIDENCED_ARCHIVE_AFTER_MS = 14 * 24 * 3600 * 1000;
+
+/** An OPEN, harness-stamped owner-origin ORDER (never an ask) — the rows the archive keeps live. Pure (1-arg for Array#filter compatibility). */
 export function isOpenOwnerOriginOrder(d: SupervisorDirective): boolean {
   return d.status === 'open' && d.kind !== 'ask' && (d.origin === 'owner' || d.origin === 'owner_question');
+}
+
+/**
+ * Standing owner orders (`standing: true`) and unacted owner orders (no
+ * `evidence` yet) ALWAYS stay immortal in the live ledger. A NON-standing
+ * owner remark that ALREADY has evidence recorded AND is older than
+ * `OWNER_EVIDENCED_ARCHIVE_AFTER_MS` (14 d) may age out into `doc.archived`
+ * once the live open ledger exceeds `DIRECTIVE_ARCHIVE_MIN_OPEN` (never
+ * deleted; still searchable via search_memory and get_supervisor_state).
+ */
+export function isArchiveProtectedOwnerOrder(d: SupervisorDirective, now: Date): boolean {
+  if (!isOpenOwnerOriginOrder(d)) return false;
+  if (d.standing !== true && typeof d.evidence === 'string' && d.evidence.trim().length > 0) {
+    const atMs = Date.parse(d.at);
+    if (Number.isFinite(atMs) && now.getTime() - atMs >= OWNER_EVIDENCED_ARCHIVE_AFTER_MS) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -1010,10 +1039,13 @@ export function isOpenOwnerOriginOrder(d: SupervisorDirective): boolean {
  * Oldest first, only while the live ledger holds more than
  * DIRECTIVE_ARCHIVE_MIN_OPEN open non-standing rows, only rows whose `at` is
  * older than DIRECTIVE_ARCHIVE_AFTER_MS. Standing rows, done rows, rows
- * without a parseable `at` and (2026-10-20) open owner-origin orders never
+ * without a parseable `at` and active/unacted open owner-origin orders never
  * move; an open owner-origin order already in the archive is put back at the
- * head of the live ledger (`restored`, archivedAt dropped). The archive keeps
- * its newest MAX_ARCHIVED rows. Pure — returns a new doc and the rows it moved.
+ * head of the live ledger (`restored`, archivedAt dropped). Non-standing
+ * owner-origin rows with recorded evidence older than 14 days age into
+ * `doc.archived` like other stale rows once the ledger exceeds the floor.
+ * The archive keeps its newest MAX_ARCHIVED rows. Pure — returns a new doc
+ * and the rows it moved.
  */
 export function archiveStaleDirectives(
   doc: SupervisorStateDoc,
@@ -1021,18 +1053,18 @@ export function archiveStaleDirectives(
 ): { doc: SupervisorStateDoc; moved: SupervisorDirective[]; restored: SupervisorDirective[] } {
   const keepOwner = !directiveArchiveOwnerKeepDisabled();
   let restored: SupervisorDirective[] = [];
-  if (keepOwner && doc.archived.some(isOpenOwnerOriginOrder)) {
-    restored = doc.archived.filter(isOpenOwnerOriginOrder);
+  if (keepOwner && doc.archived.some((d) => isArchiveProtectedOwnerOrder(d, now))) {
+    restored = doc.archived.filter((d) => isArchiveProtectedOwnerOrder(d, now));
     // Prepend: the live ledger is chronological (appends) and these rows are old.
     const back = restored.map(({ archivedAt: _archivedAt, ...rest }) => rest);
-    doc = { ...doc, directives: [...back, ...doc.directives], archived: doc.archived.filter((d) => !isOpenOwnerOriginOrder(d)) };
+    doc = { ...doc, directives: [...back, ...doc.directives], archived: doc.archived.filter((d) => !isArchiveProtectedOwnerOrder(d, now)) };
   }
   const isLiveOpen = (d: SupervisorDirective) => d.status === 'open' && d.standing !== true;
   let liveOpen = doc.directives.filter(isLiveOpen).length;
   if (liveOpen <= DIRECTIVE_ARCHIVE_MIN_OPEN) return { doc, moved: [], restored };
   const cutoff = now.getTime() - DIRECTIVE_ARCHIVE_AFTER_MS;
   const candidates = doc.directives
-    .filter((d) => isLiveOpen(d) && !(keepOwner && isOpenOwnerOriginOrder(d)) && Number.isFinite(Date.parse(d.at)) && Date.parse(d.at) < cutoff)
+    .filter((d) => isLiveOpen(d) && !(keepOwner && isArchiveProtectedOwnerOrder(d, now)) && Number.isFinite(Date.parse(d.at)) && Date.parse(d.at) < cutoff)
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const moved: SupervisorDirective[] = [];
   for (const d of candidates) {

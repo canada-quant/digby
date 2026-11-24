@@ -47,7 +47,7 @@ import { LOOP_METRIC_KINDS, queryLoopMetrics, queryLoopMetricOutcomes, queryLoop
 import { fleetEventKpis } from '../platform/fleet-event-rollup.service';
 import { latestBoxHealthRows, latestBoxHealthRowsWithHistory, type BoxShaTransition, type BoxShaState, BOX_SHA_FLAP_WINDOW_MS, fetchDeployRunsWithStatus, fetchMainHead, fetchRepoActionRuns, fetchRepoHead, fetchCompareFiles, isGithubRepoSlug, DEPLOY_REPO, BOX_HEALTH_STALE_MS, type BoxHealthRow, type BackupState, backupProducerHosts, BACKUP_STALE_H, deployWatchBlindReason, infraWatchBlindAlarmDisabled, readDeployWatchBlindState, type DeployWatchBlindState, type WorkflowRunsFetch, servingBuild, type ServingBuild } from './infra-watch.service';
 import { workedAlone } from '../coding/tool-profile';
-import { isWorkerDeployInput } from './deploy-inputs';
+import { isNonDeployingChange, isWorkerDeployInput } from './deploy-inputs';
 import type { DeployHealth } from './deploy-health';
 
 export const TELEMETRY_VIEWS = ['boxes', 'deploy', 'metrics', 'kinds', 'cards', 'collab', 'fleetEvents', 'errors', 'jobHealth', 'costs', 'overview', 'pulse', 'log', 'digests'] as const;
@@ -722,6 +722,13 @@ export interface WorkerLagVerdict {
    * the honest hand-classify fallback.
    */
   reason: string;
+  /**
+   * True when EVERY changed file between the box's serving sha and main head
+   * ships in NO container image (`isNonDeployingChange`: backend *.test.ts/*.md,
+   * root *.md, .digby/**, memory-bank/**) — meaning BOTH web and worker
+   * containers are effectively current with main head.
+   */
+  nonDeploying?: boolean;
 }
 
 /**
@@ -767,10 +774,11 @@ export const WORKER_ROLLOUT_MAX_STALE_MS = 2 * 3600 * 1000;
 export function classifyWorkerLag(files: Array<{ filename: string }> | null | undefined, ctx?: WorkerLagContext): WorkerLagVerdict {
   if (!files) return { kind: 'unknown', changed: [], reason: 'compare unavailable — classify by hand: git diff --name-only <box-sha>..main, then apply the worker-input rules from deploy-coding-worker.sh (backend/ minus *.test.ts/*.md/tests//dist//.env, plus docker-compose.app.yml)' };
   const changed = files.map((f) => f.filename);
-  if (!changed.length) return { kind: 'expected', changed, reason: 'no changed files at all' };
+  if (!changed.length) return { kind: 'expected', changed, reason: 'no changed files at all', nonDeploying: true };
   // The worker-input rule lives in the deploy-inputs leaf (ticket a36d6cb2):
   // the ticket close gate asks the same question about the same paths, so one
   // definition serves both and they cannot drift.
+  const nonDeploying = isNonDeployingChange(changed);
   const inputs = changed.filter(isWorkerDeployInput);
   if (!inputs.length) {
     const classes: Array<[RegExp, string]> = [
@@ -779,7 +787,14 @@ export function classifyWorkerLag(files: Array<{ filename: string }> | null | un
     ];
     let waveClass = 'a wave that touched nothing the worker runs';
     for (const [re, label] of classes) if (changed.some((p) => re.test(p))) { waveClass = label; break; }
-    return { kind: 'expected', changed, reason: `the un-rolled delta is ${waveClass} — the deploy script's input hash is unchanged, so the skip is by design (nothing the worker image or its runtime env depends on changed)` };
+    return {
+      kind: 'expected',
+      changed,
+      ...(nonDeploying ? { nonDeploying: true } : {}),
+      reason: nonDeploying
+        ? `the un-rolled delta is ${waveClass} — every changed file ships in no container image (tests/docs/state only), so neither web nor worker containers were rebuilt by design`
+        : `the un-rolled delta is ${waveClass} — the deploy script's input hash is unchanged, so the skip is by design (nothing the worker image or its runtime env depends on changed)`,
+    };
   }
   if (ctx?.headDeployInFlight) {
     return { kind: 'real', changed, reason: `worker inputs DID change (${inputs.slice(0, 4).join(', ')}${inputs.length > 4 ? ` +${inputs.length - 4} more` : ''}) — but the deploy wave for the current main head is STILL RUNNING, so this is the normal mid-wave window, not a deploy failure: re-read the view after the run concludes; only a lag that persists past a COMPLETED wave is a defect (then check the run's "Deploy coding box" step)` };
@@ -806,7 +821,11 @@ export function classifyWorkerLag(files: Array<{ filename: string }> | null | un
  * A run still executing on a retiring worker colour answers with the OLD code,
  * so a missing field in this answer is not evidence the fix is absent. Pure.
  */
-export function servingBuildLine(build: ServingBuild, mainHead: { sha: string } | null): string {
+export function servingBuildLine(
+  build: ServingBuild,
+  mainHead: { sha: string } | null,
+  opts?: { nonDeployingDelta?: boolean },
+): string {
   const head = mainHead ? short(mainHead.sha) : null;
   const where = `${build.host}/${build.process}`;
   // N6 (review of #2208): "re-read before concluding" on EVERY not-evidence branch —
@@ -818,6 +837,9 @@ export function servingBuildLine(build: ServingBuild, mainHead: { sha: string } 
     return `This answer came from ${where}, a SUPERSEDED build (DEPLOY_SHA ${build.sha}, up ${build.upMin} min) that is DRAINING: it stopped claiming and is finishing the runs it already claimed, so its code predates the newest wave by design. A field missing here therefore proves NOTHING about main${head ? ` ${head}` : ''} — re-read from the colour that is claiming (or wait for this drain to finish) before concluding a fix is not live.`;
   }
   if (head && build.sha !== head) {
+    if (opts?.nonDeployingDelta) {
+      return `This answer came from ${where} on DEPLOY_SHA ${build.sha}, which is effectively current with main head ${head} (the remaining delta touches only non-deploying tests/docs/state that ship in no container image — neither web nor worker containers were rebuilt by design).`;
+    }
     // N2 (review of #2208): the lag REASON is tier-specific. Box C's worker skips a
     // rebuild when a wave changed no worker inputs; the web tier does not, so
     // telling a web reader about the worker's skip rule points at the wrong tier.
@@ -859,7 +881,14 @@ export function readDeployPicture(
     const unknown = boxes.filter((b) => !b.sha);
     if (on.length) parts.push(`On main head: ${on.join(', ')}.`);
     if (off.length) {
-      parts.push(`NOT on main head: ${off.map((b) => `${b.host}/${b.process} runs ${b.sha}`).join(', ')}. Box C's worker rebuilds only when a wave changed worker inputs (backend/ source — NOT its *.test.ts/*.md — the compose file, or its env).`);
+      const verdictByBox = new Map((lagVerdicts ?? []).map((lv) => [lv.box, lv.verdict]));
+      const allOffNonDeploying = !inFlight.length
+        && off.every((b) => verdictByBox.get(`${b.host}/${b.process}`)?.nonDeploying === true);
+      if (allOffNonDeploying) {
+        parts.push(`Effectively current with main head ${head} (remaining delta is non-deploying tests/docs/state only — no container rebuild required): ${off.map((b) => `${b.host}/${b.process} runs ${b.sha}`).join(', ')}.`);
+      } else {
+        parts.push(`NOT on main head: ${off.map((b) => `${b.host}/${b.process} runs ${b.sha}`).join(', ')}. Box C's worker rebuilds only when a wave changed worker inputs (backend/ source — NOT its *.test.ts/*.md — the compose file, or its env).`);
+      }
       for (const { box, verdict } of lagVerdicts ?? []) {
         if (verdict.kind === 'expected') parts.push(`${box}: lag EXPECTED — ${verdict.reason}.`);
         else if (verdict.kind === 'real') parts.push(`${box}: lag REAL — ${verdict.reason}.`);
@@ -1485,11 +1514,37 @@ export async function fleetTelemetry(rawArgs: any, deps: TelemetryDeps): Promise
   const headWaveAgeMs = Number.isFinite(headWaveAgeRaw) ? headWaveAgeRaw : undefined;
   const lagBoxes = shaped.filter((b) => b.sha && mainHead && b.sha !== mainHead.sha);
   const lagVerdicts: Array<{ box: string; verdict: WorkerLagVerdict }> = [];
+  // Dedupe GitHub compare reads by unique serving sha (multiple boxes on the same sha = 1 API call).
+  const compareBySha = new Map<string, Array<{ filename: string }> | null>();
   for (const b of lagBoxes) {
-    const files = await (deps.fetchCompare ?? fetchCompareFiles)(token, b.sha!, mainHead!.sha).catch(() => null);
+    const shaKey = b.sha!;
+    if (!compareBySha.has(shaKey)) {
+      const files = await (deps.fetchCompare ?? fetchCompareFiles)(token, shaKey, mainHead!.sha).catch(() => null);
+      compareBySha.set(shaKey, files);
+    }
+    const files = compareBySha.get(shaKey) ?? null;
     lagVerdicts.push({ box: `${b.host}/${b.process}`, verdict: classifyWorkerLag(files, { headDeployInFlight, headWaveAgeMs }) });
   }
-  const picture = readDeployPicture(mainHead, runs, shaped, deployInterrupts24h, lagVerdicts, backup.reading, servingBuildLine(buildStamp, mainHead));
+  const verdictByBox = new Map(lagVerdicts.map((v) => [v.box, v.verdict]));
+  const shapedWithEffective = shaped.map((b) => {
+    const v = verdictByBox.get(`${b.host}/${b.process}`);
+    const effectivelyOnMainHead =
+      b.onMainHead === true
+        ? true
+        : b.onMainHead === false && v?.nonDeploying === true && !headDeployInFlight
+          ? true
+          : b.onMainHead;
+    return { ...b, effectivelyOnMainHead };
+  });
+  let servingNonDeploying = false;
+  if (mainHead && buildStamp.sha && buildStamp.sha !== mainHead.sha && !headDeployInFlight) {
+    const cached = compareBySha.get(buildStamp.sha);
+    const files = cached !== undefined
+      ? cached
+      : await (deps.fetchCompare ?? fetchCompareFiles)(token, buildStamp.sha, mainHead.sha).catch(() => null);
+    servingNonDeploying = isNonDeployingChange(files);
+  }
+  const picture = readDeployPicture(mainHead, runs, shapedWithEffective, deployInterrupts24h, lagVerdicts, backup.reading, servingBuildLine(buildStamp, mainHead, { nonDeployingDelta: servingNonDeploying }));
   const reading = [
     ...(runsBlind ? [`GitHub deploy runs are UNREADABLE (blind: ${runsBlind}) — the empty runs list means "cannot read", NOT "no runs"; do not conclude a wave is or is not live from it.`] : []),
     picture,
@@ -1504,7 +1559,7 @@ export async function fleetTelemetry(rawArgs: any, deps: TelemetryDeps): Promise
     mainHead: mainHead ?? 'unavailable',
     inFlight: runs.some((r) => r.status !== 'completed'),
     runs,
-    boxes: shaped,
+    boxes: shapedWithEffective,
     // Ticket 533087b7: the fleet-level backup picture — producer-only age, and
     // the by-design leftovers/unmounted surfaces named as such.
     backup,

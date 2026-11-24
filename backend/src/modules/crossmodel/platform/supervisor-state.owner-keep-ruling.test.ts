@@ -146,6 +146,25 @@ describe('archive keeps open owner-origin orders live', () => {
     expect(moved[0].id).toBe('own-30d-0');
     expect(restored).toEqual([]);
   });
+
+  it('archives >14d non-standing evidenced owner rows while keeping standing, unacted, and <14d owner orders live', () => {
+    const oldEvidenced = mk(15, 35, 'ev-old', { origin: 'owner', evidence: 'resolved with artifact pr 123' });
+    const recentEvidenced = mk(1, 10, 'ev-new', { origin: 'owner', evidence: 'dispatched session abc' });
+    const oldUnacted = mk(1, 35, 'unacted', { origin: 'owner' });
+    const oldStanding = mk(1, 45, 'stand', { origin: 'owner_question', standing: true, evidence: 'ruling logged' });
+    const { doc, moved, restored } = archiveStaleDirectives(
+      base([...oldEvidenced, ...recentEvidenced, ...oldUnacted, ...oldStanding]),
+      NOW,
+    );
+    expect(restored).toEqual([]);
+    expect(moved).toHaveLength(7);
+    expect(moved.every((d) => d.id.startsWith('ev-old-'))).toBe(true);
+    const liveIds = doc.directives.map((d) => d.id);
+    expect(liveIds).toEqual(expect.arrayContaining(['ev-new-10d-0', 'unacted-35d-0', 'stand-45d-0']));
+    const second = archiveStaleDirectives(doc, NOW);
+    expect(second.restored).toEqual([]);
+    expect(second.moved).toEqual([]);
+  });
 });
 
 describe('wake-block trim keeps owner rows ahead of machine rows', () => {

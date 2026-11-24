@@ -86,6 +86,7 @@ import {
 // TICKET-FAMILY-ROUTING + ACCEPTANCE-METRIC-BASELINE (2026-10-20): both leaves
 // import only prisma + the ticket-status leaf (no env-validating chains).
 import { FAMILY_QUEUED_NOTE_PREFIX, closeStampPatch, familyFilingRoute, familyPrecisionRoutingDisabled, familyQueuedNote, parseAdjudicatedReopenBar, type FamilyPrecision } from './ticket-family';
+import { extractReferencedTicketId } from './ticket-ref-dedup';
 import { acceptanceBaselineGateDisabled, measureAcceptanceBaseline, readAcceptanceMetric } from './ticket-metric';
 import {
   FEEDBACK_STATUSES,
@@ -495,7 +496,7 @@ function validateFileInput(opts: FileFeedbackOpts): string | null {
 async function bumpDedupedTicket(
   existing: { id: string; priority: number; description: string; context: unknown; status?: string },
   opts: { priority: number; description: string; context: Record<string, unknown> },
-  matchedBy: 'exact' | 'fuzzy-title' | 'mishap-class' | 'cross-source-linked' | 'infra-alert-key',
+  matchedBy: 'exact' | 'fuzzy-title' | 'mishap-class' | 'cross-source-linked' | 'infra-alert-key' | 'referenced-ticket-id' | 'referenced-ticket-id-linked',
 ): Promise<FileFeedbackResult> {
   const prevCtx = asContextObject(existing.context);
   const occurrences = (typeof prevCtx.occurrences === 'number' ? prevCtx.occurrences : 1) + 1;
@@ -869,6 +870,70 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
     match: (c) => normalizeFeedbackTitle(c.title) === norm,
   });
   if (existing) return bumpDedupedTicket(existing, { priority, description: await descriptionForBump(existing.id), context }, 'exact');
+
+  // ── Explicit referenced-ticket-ID dedup: when a filing wraps a SINGLE
+  //    existing OPEN ticket ID (e.g. `Fix X (ticket a1b2c3d4)`), attach it to
+  //    that ticket instead of creating a duplicate row and colliding lane.
+  //    Strictly tenant-scoped: only considers tickets owned by the filing
+  //    user (`userId === opts.userId`) or global unowned (`userId === null`,
+  //    which only an admin filer may bump). Agent-filed open tickets are
+  //    bumped directly; user-filed open tickets are never mutated (linked
+  //    read-only, matching the cross-source rule). System-originated filings
+  //    skip this pass; closed tickets never match.
+  if (!isSystemTicketFiling(context)) {
+    const refTicketId = extractReferencedTicketId(title, description);
+    if (refTicketId) {
+      const refMatches = await prisma.userFeatureRequest.findMany({
+        where: {
+          status: { in: [...OPEN_TICKET_STATUSES] },
+          ...(opts.userId
+            ? { OR: [{ userId: opts.userId }, { userId: null }] }
+            : { userId: null }),
+          ...(refTicketId.length === 36
+            ? { id: refTicketId }
+            : { id: { startsWith: refTicketId } }),
+        },
+        take: 2,
+        select: { id: true, source: true, userId: true, priority: true, title: true, description: true, context: true, status: true },
+      }).catch(() => []);
+      if (Array.isArray(refMatches) && refMatches.length === 1) {
+        const refRow = refMatches[0];
+        if (refRow.source === 'agent') {
+          const sameOwner = opts.userId != null && refRow.userId === opts.userId;
+          const unownedAllowed = refRow.userId === null && (opts.userId == null || await isAdminUser(opts.userId));
+          if (sameOwner || unownedAllowed) {
+            return bumpDedupedTicket(refRow, { priority, description: await descriptionForBump(refRow.id), context }, 'referenced-ticket-id');
+          }
+        }
+        if (refRow.source === 'user' && opts.userId && refRow.userId === opts.userId) {
+          const linkedExisting = await prisma.userFeatureRequest.findFirst({
+            where: { source: 'agent', context: { path: ['duplicateOf'], equals: refRow.id } },
+            orderBy: { createdAt: 'desc' },
+          });
+          if (linkedExisting) {
+            const bumped = await bumpDedupedTicket(linkedExisting, { priority, description: await descriptionForBump(linkedExisting.id), context }, 'referenced-ticket-id-linked');
+            return { ...bumped, duplicateOf: refRow.id };
+          }
+          const nowIso = new Date().toISOString();
+          const linked = await prisma.userFeatureRequest.create({
+            data: {
+              userId: opts.userId,
+              type,
+              title,
+              description,
+              priority,
+              source: 'agent',
+              status: 'done',
+              adminNote: `Duplicate of user ticket ${refRow.id} ("${String(refRow.title).slice(0, 120)}") — linked read-only at ${nowIso} (match: referenced-ticket-id); NOT dispatched — the user-filed ticket carries the work.`,
+              context: { ...context, duplicateOf: refRow.id, duplicateMatch: 'referenced-ticket-id', linkedAt: nowIso, autoDispatch: false } as Prisma.InputJsonValue,
+            },
+          });
+          logger.info(`feedback: agent capture ${linked.id} linked as duplicate of referenced USER ticket ${refRow.id} — not dispatched`);
+          return { deduped: true, ticket: linked, duplicateOf: refRow.id };
+        }
+      }
+    }
+  }
 
   // ── Infra-alert STABLE-KEY dedup (ticket fffacaee, 2026-10-20) ──
   // A deploy-failure / CI-red alert names a machine-stable identity (the
