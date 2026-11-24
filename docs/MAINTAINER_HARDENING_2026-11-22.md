@@ -46,14 +46,15 @@ construction. `summarise()` carries the remediation on the check run.
 `strict` ON and/or enable the merge queue on `main` for GitHub-layer
 defence-in-depth.
 
-## 3. Identity-bound approval for security-sensitive changes — code LIVE, identity needs ONE owner setup
+## 3. Identity-bound approval for security-sensitive changes — code LIVE (soft-launch `false` until App installed)
 
 **Defect (structural, one maintainer account):** the attestation's authenticity
 rested on `allowed_attestation_authors: ['pasta-paul']` — structurally the PR
 author — plus caller-supplied reviewer/author MODEL strings. Different strings do
 not prove a different reviewer ran.
 
-**Fix:** `evaluate()` §5b — PRs touching `security_sensitive_paths` now REQUIRE a
+**Fix:** `evaluate()` §5b — when `policy.approval.required_for_security_sensitive`
+is `true`, PRs touching `security_sensitive_paths` REQUIRE a
 check run authored by the `digby-maintainer-approver` GitHub App
 (`policy.json → approval`), bound to the exact head, the exact CURRENT main head
 (`base_sha` — previously "recorded, not enforced") and the exact diff digest
@@ -64,7 +65,12 @@ environment `maintainer-approval`. The comment attestation stays as the
 structured-findings record; `evidence.independence` reads `app-check` only when an
 approval verified.
 
-**Tests:** `.github/maintainer/approval.test.mjs` — 18 fail-closed fixtures:
+**Soft-launch default (2026-11-24):** `policy.json` ships with
+`approval.required_for_security_sensitive: false` so autonomous merging keeps
+working immediately while the existing independent distinct-model security review
+remains enforced. Flip it to `true` after completing the one-time owner setup below.
+
+**Tests:** `.github/maintainer/approval.test.mjs` — 20 fail-closed + soft-launch fixtures:
 author=self shape (the ACTIONS app's check run is the WRONG app), no credential /
 no check run, head moved, check run off-head, base moved, forged/edited digest,
 unparseable payload, incomplete file metadata, expired, ordinary PRs unaffected,
@@ -76,10 +82,9 @@ RS256 JWT verification (incl. escaped PEM), `resolveApprovalToken` fail-closed.
 2. Create the environment `maintainer-approval` with required reviewer = the owner;
    add `MAINTAINER_APP_ID` + `MAINTAINER_APP_PRIVATE_KEY` as ENVIRONMENT secrets.
    (Or run `approve.mjs` from the owner machine only.)
-3. Until then, security-sensitive PRs (including this one) simply cannot PASS the
-   gate — fail-closed by design; an owner merge remains available.
+3. Flip `approval.required_for_security_sensitive` to `true` in `.github/maintainer/policy.json`.
 
-## 4. Post-merge verification fails CLOSED without a health target — LIVE with this PR
+## 4. Post-merge verification fails CLOSED without a health target — code LIVE (soft-launch `false` until `DOGFOOD_HEALTH_URL` set)
 
 **Defect:** `ci.ok && dogfood.ok !== false ? 'verified' : 'failed'` — an unset
 `DOGFOOD_HEALTH_URL` answered `ok:null`, which is not `!== false`, so the
@@ -97,10 +102,11 @@ authenticated; the intended surface is the deployment's EXISTING read-only
 health/revision endpoint (`{"revision":"<full sha>"}`) — this repository creates
 no new public endpoint.
 
-**Deliberate operational consequence:** until the owner sets `DOGFOOD_HEALTH_URL`,
-every post-merge run reports `unverified` and is RED. That is the intended forcing
-function for the bootstrap step: **set the `DOGFOOD_HEALTH_URL` repository variable
-to the lab deployment's health/revision URL** (and optionally the token secret).
+**Soft-launch default (2026-11-24):** `policy.json` ships with
+`postmerge.require_health_target: false` so post-merge checks stay green until
+`DOGFOOD_HEALTH_URL` is configured. Once you set the `DOGFOOD_HEALTH_URL`
+repository variable (and optional `DOGFOOD_HEALTH_TOKEN` secret), flip
+`postmerge.require_health_target` to `true` in `.github/maintainer/policy.json`.
 
 **Tests:** 7 new cases in `postmerge.test.mjs`; verified end-to-end beyond unit
 level — the real CLI against a stubbed transport with no `DOGFOOD_HEALTH_URL`

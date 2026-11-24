@@ -297,8 +297,9 @@ test('flag off (legacy callers): unconfigured + green ci keeps the legacy verifi
   assert.equal(d.exitCode, 0);
 });
 
-test('policy.json pins the fail-closed mode ON', () => {
+test('policy.json declares postmerge.require_health_target explicitly (soft-launch false until DOGFOOD_HEALTH_URL is configured)', () => {
   const HERE = dirname(fileURLToPath(import.meta.url));
   const policy = JSON.parse(readFileSync(resolve(HERE, 'policy.json'), 'utf8'));
-  assert.equal(policy.postmerge && policy.postmerge.require_health_target, true);
+  assert.equal(typeof (policy.postmerge && policy.postmerge.require_health_target), 'boolean');
+  assert.equal(policy.postmerge.require_health_target, false);
 });

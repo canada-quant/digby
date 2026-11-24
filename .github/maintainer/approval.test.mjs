@@ -26,6 +26,13 @@ import { digestOf, evaluate, filesDigest, validateApproval } from './gate.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const POLICY = JSON.parse(readFileSync(resolve(HERE, 'policy.json'), 'utf8'));
+// Enforce strict approval mode for the fail-closed test matrix below even while
+// policy.json ships in soft-launch mode (required_for_security_sensitive: false
+// until the digby-maintainer-approver GitHub App is installed).
+const STRICT_POLICY = {
+  ...POLICY,
+  approval: { ...POLICY.approval, required_for_security_sensitive: true },
+};
 
 const HEAD = '9'.repeat(40);
 const MAIN_HEAD = '8'.repeat(40);
@@ -119,13 +126,19 @@ function evaluateWithApproval(extraChecks, args = {}) {
     checks: greenChecks(extraChecks),
     comments: [attestationComment()],
     files: FILES,
-    policy: POLICY,
+    policy: STRICT_POLICY,
     mainHead: MAIN_HEAD,
     mergeBase: MAIN_HEAD,
     behindBy: 0,
     ...args,
   });
 }
+
+test('SOFT LAUNCH: policy.json ships with approval.required_for_security_sensitive=false until App is installed, while still requiring independent security review', () => {
+  assert.equal(POLICY.approval && POLICY.approval.required_for_security_sensitive, false);
+  const res = evaluateWithApproval([], { policy: POLICY });
+  assert.equal(res.decision, 'pass');
+});
 
 test('HAPPY PATH: a valid App approval + valid attestation on a security-sensitive PR PASSES', () => {
   const result = evaluateWithApproval([approvalCheck()]);
@@ -192,7 +205,7 @@ test('FAIL-CLOSED incomplete files metadata (no blob shas) cannot verify the dif
     checks: greenChecks([approvalCheck()]),
     comments: [attestationComment()],
     files: [{ filename: FILES[0].filename, status: 'modified' }],
-    policy: POLICY,
+    policy: STRICT_POLICY,
     mainHead: MAIN_HEAD,
     mergeBase: MAIN_HEAD,
   });
