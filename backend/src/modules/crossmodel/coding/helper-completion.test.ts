@@ -13,7 +13,7 @@ jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }));
 import axios from 'axios';
 import {
   extractNonStreamingAnswer, postNonStreamingCompletion, runHelperCompletion,
-  HelperEmptyAnswerError, __resetThinkingOffLatchForTests,
+  HelperEmptyAnswerError, __resetThinkingOffLatchForTests, __resetEffortCapLatchesForTests,
 } from './helper-completion';
 import type { ProviderConfig } from './coding-model';
 
@@ -36,7 +36,7 @@ const DEEPSEEK: ProviderConfig = {
 const reply = (message: any, finish_reason = 'stop') => ({ data: { choices: [{ message, finish_reason }] } });
 const http = (status: number) => Object.assign(new Error(`HTTP ${status}`), { response: { status } });
 
-beforeEach(() => { mockPost.mockReset(); __resetThinkingOffLatchForTests(); });
+beforeEach(() => { mockPost.mockReset(); __resetThinkingOffLatchForTests(); __resetEffortCapLatchesForTests(); });
 
 describe('extractNonStreamingAnswer', () => {
   it('plain content passes through trimmed', () => {

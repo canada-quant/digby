@@ -636,9 +636,10 @@ export async function runVerifyChain(
         // async-exec 16 MiB maxBuffer kill carries code
         // ERR_CHILD_PROCESS_STDIO_MAXBUFFER with NO suffix (e.killed is
         // undefined on that path — ENOBUFS is the SYNC-path code and never
-        // appears here), while the per-command timeout kill carries code
-        // 'error' plus the ' — timed out' suffix. Match the CODE field; the
-        // suffix text is load-bearing elsewhere (process.service.ts parses it).
+        // appears here), while the per-command timeout kill carries code 124
+        // (historically the string 'error') plus the ' — timed out' suffix.
+        // The timeout class matches the SUFFIX, whatever the code; the suffix
+        // text is load-bearing elsewhere (process.service.ts parses it).
         const timedOut = /\[exit: [^\]]*— timed out\]/.test(combined);
         stageTimedOut = timedOut;
         terminatedCause = /\[exit: ERR_CHILD_PROCESS_STDIO_MAXBUFFER\b/.test(combined)

@@ -68,6 +68,7 @@ import { auditRoutes } from './audit.routes';
 import { auditSinkRoutes } from './audit-sink.routes';
 import {
   AUDIT_ACTIONS,
+  AUDIT_CATEGORIES,
   recordAuditEvent,
   sanitizeAuditDetail,
   severityForAction,
@@ -256,6 +257,21 @@ describe('tenant isolation — 404, never 403', () => {
     expect(res.status).toBe(200);
     const arg = db.auditEvent.findMany.mock.calls[0][0];
     expect(arg.where.organizationId).toBe(ORG_A);
+  });
+
+  it('every canonical category is filterable — the route cannot fall behind the taxonomy', async () => {
+    for (const category of AUDIT_CATEGORIES) {
+      db.auditEvent.findMany.mockClear();
+      const res = await fetch(`${base}/orgs/${ORG_A}/audit?category=${category}`, { headers: userHeaders(ALICE) });
+      expect(res.status).toBe(200);
+      expect(db.auditEvent.findMany.mock.calls[0][0].where).toMatchObject({ organizationId: ORG_A, category });
+    }
+    // The categories the old hand-written list could not filter.
+    expect(AUDIT_CATEGORIES).toEqual(expect.arrayContaining(['licence', 'branding', 'instance']));
+    db.auditEvent.findMany.mockClear();
+    const bad = await fetch(`${base}/orgs/${ORG_A}/audit?category=not-a-category`, { headers: userHeaders(ALICE) });
+    expect(bad.status).toBe(400);
+    expect(db.auditEvent.findMany).not.toHaveBeenCalled();
   });
 
   it('a MEMBER holds neither audit capability', async () => {

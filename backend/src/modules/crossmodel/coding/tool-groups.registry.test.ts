@@ -126,6 +126,13 @@ const REGISTRY: Record<string, any> = {
     providerClass: 'moonshot', maxToolsSource: 'none', reasoningEffort: 'auto',
   },
   // The incident seat: the OpenAI class's DOCUMENTED 128 on the registry entry.
+  // A self-hosted model with NO published window and no known family (default sizing).
+  'vllm:local-model': {
+    url: 'http://vllm.example.test/v1/chat/completions', baseUrl: 'http://vllm.example.test/v1',
+    apiKey: 'sk-local', model: 'local-model', label: 'vllm',
+    coding: true, chatCapable: true, kind: 'chat', thinkingOff: false, supportsVision: false,
+    maxToolsSource: 'none', reasoningEffort: 'auto',
+  },
   'exampleorg-litellm:api-openai-gpt-6-astra': {
     url: 'https://llm.example.test/v1/chat/completions', baseUrl: 'https://llm.example.test/v1',
     apiKey: 'sk-exampleorg', model: 'api-openai-gpt-6-astra', label: 'exampleorg-litellm',
@@ -437,5 +444,69 @@ describe('(7) audit 2026-10-06 T5-7 — a lane-only tool called on a CHAT / supe
     expect(laneOnlyToolHint('open_pull_request')).toMatch(/open_pull_request is a LANE-ONLY tool.*no tool group can load it.*start_coding_session/);
     expect(laneOnlyToolsInQuery('merge_pull_request parameters', ['merge_pull_request', 'run_command'])).toEqual(['merge_pull_request']);
     expect(laneOnlyToolsInQuery('gmail', ['merge_pull_request'])).toEqual([]);
+  });
+});
+
+// A size rejection used to shrink only the TRANSCRIPT: on a fresh chat there is
+// nothing to shrink, while the tool schemas (the bulk of the request) were
+// resent whole on every retry, so the run died "too large".
+describe('(8) a SIZE rejection moves the run to on-demand tool groups', () => {
+  const SIZE_400 = { content: '', reasoning: '', toolCalls: [], finishReason: 'error', errorStatus: 400, errorMessage: 'Request failed with status code 400', providerError: "This model's maximum context length is 131072 tokens. However, your request has 160112 tokens. Please reduce the length of the messages." };
+  const forcedRows = () => mockRecordLoopMetric.mock.calls.map((c) => c[0]).filter((r) => r?.meta?.outcome === 'tool_groups_forced');
+
+  it('the retry after a size-named 400 carries the core + gateway tools, not the full list; one context_budget row', async () => {
+    mockRunModelTurn.mockResolvedValueOnce(SIZE_400).mockResolvedValue(FINAL);
+    const result = await runCodingAgent(makeInput());
+    expect(result.modelErrored ?? false).toBe(false);
+    const first = toolNames(mockRunModelTurn.mock.calls[0]);
+    const retry = toolNames(mockRunModelTurn.mock.calls[1]);
+    expect(first).not.toContain('list_tool_groups');
+    expect(retry).toContain('list_tool_groups');
+    expect(retry).toContain('load_tools');
+    expect(retry.length).toBeLessThan(first.length * 0.75);
+    expect(forcedRows()).toHaveLength(1);
+    expect(forcedRows()[0].meta).toMatchObject({ trigger: 'rejection', status: 400 });
+  });
+
+  it('a context-too-long 400 on a seat with no inferred sizing retries ONCE on the same seat with tools on demand before latching it', async () => {
+    mockRunModelTurn.mockResolvedValueOnce(SIZE_400).mockResolvedValue(FINAL);
+    const result = await runCodingAgent(makeInput({ model: 'vllm:local-model' }));
+    expect(result.modelErrored ?? false).toBe(false);
+    expect(mockRunModelTurn.mock.calls[1][0].model).toBe('local-model'); // same seat, not a failover
+    expect(toolNames(mockRunModelTurn.mock.calls[1])).toContain('load_tools');
+    expect(forcedRows()[0].meta).toMatchObject({ trigger: 'rejection', lane: 'invalid_request' });
+  });
+
+  it('a rate limit (429) does NOT force tool groups — the same request is retried', async () => {
+    mockRunModelTurn
+      .mockResolvedValueOnce({ content: '', reasoning: '', toolCalls: [], finishReason: 'error', errorStatus: 429, errorMessage: 'Request failed with status code 429', providerError: 'Rate limit reached for requests' })
+      .mockResolvedValue(FINAL);
+    await runCodingAgent(makeInput());
+    expect(toolNames(mockRunModelTurn.mock.calls[mockRunModelTurn.mock.calls.length - 1])).not.toContain('list_tool_groups');
+    expect(forcedRows()).toEqual([]);
+  });
+
+  it('TOOL_GROUPS_DISABLED=1 keeps the previous behaviour (full list on the retry)', async () => {
+    process.env.TOOL_GROUPS_DISABLED = '1';
+    mockRunModelTurn.mockResolvedValueOnce(SIZE_400).mockResolvedValue(FINAL);
+    await runCodingAgent(makeInput());
+    expect(toolNames(mockRunModelTurn.mock.calls[1])).not.toContain('list_tool_groups');
+    expect(forcedRows()).toEqual([]);
+  });
+
+  it('a chat whose transcript exceeds the compaction budget, killed by rate limits, is NOT told it is "too large"', async () => {
+    const RL = { content: '', reasoning: '', toolCalls: [], finishReason: 'error', errorStatus: 429, errorMessage: 'Request failed with status code 429', providerError: 'Rate limit reached for requests' };
+    mockRunModelTurn.mockResolvedValue(RL);
+    // Premise: the compaction budget is the profile's 2k chars, so the transcript is "over budget".
+    process.env.CHAT_CONTEXT_MODEL_SIZED_DISABLED = '1';
+    try {
+      const CHAT: AgentProfile = { kind: 'chat', maxSteps: 10, maxDelegations: 0, contextCharBudget: 2_000, workspaceTools: false, planReminders: false, memorySource: 'chat' };
+      const result = await runCodingAgent(makeInput({ profile: CHAT, userMessage: 'summarise this: ' + 'z'.repeat(5_000) }));
+      expect(result.modelErrored).toBe(true);
+      expect(result.finalText).not.toMatch(/too large/i);
+      expect(result.finalText).toMatch(/rate-limiting/);
+    } finally {
+      delete process.env.CHAT_CONTEXT_MODEL_SIZED_DISABLED;
+    }
   });
 });

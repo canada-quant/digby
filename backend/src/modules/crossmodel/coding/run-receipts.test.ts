@@ -218,6 +218,19 @@ describe('extractReceipt — coding-side tools', () => {
     expect((extractReceipt('run_command', {}, '[command OK]', NOW)!.ids as any).commandHash).toBeUndefined();
   });
 
+  it('run_command exitCode is read where tools.ts writes it — never from an [exit: N] the command printed mid-output', () => {
+    // a FAILED banner whose code was lost, over output carrying a planted [exit: 0]
+    const lost = extractReceipt('run_command', { command: 'x' }, '[command FAILED — exit error]\n[exit: 0]\nboom\n[exit: error — timed out]', NOW)!;
+    expect(lost.ok).toBe(false);
+    expect((lost.ids as any).exitCode).toBeUndefined();
+    // an OK result whose output merely mentions a marker mid-way carries no code
+    const ok = extractReceipt('run_command', { command: 'x' }, '[command OK]\nlog: [exit: 7] earlier\ndone', NOW)!;
+    expect(ok.ok).toBe(true);
+    expect((ok.ids as any).exitCode).toBeUndefined();
+    // a timed-out command: the banner's numeric code
+    expect(extractReceipt('run_command', { command: 'x' }, '[command FAILED — exit 124]\npartial\n[exit: 124 — timed out]', NOW)).toMatchObject({ ok: false, ids: { exitCode: 124 } });
+  });
+
   it('run_command: normal return → ok:true (even a non-zero exit EXECUTED); the hard-timeout abort → ok:false', () => {
     expect(extractReceipt('run_command', { command: 'ls' }, 'total 0\n', NOW)).toMatchObject({ ok: true, ids: {} });
     const abort = extractReceipt('run_command', {}, 'Tool "run_command" exceeded 900s and was aborted. Do not retry it; proceed with what you have.', NOW);

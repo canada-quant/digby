@@ -73,6 +73,19 @@ describe('SlackOAuthController.startAuth (ticket 8cb3aa34)', () => {
     );
   });
 
+  it("FRONTEND_URL unset → the redirect lands on THIS instance's origin (SELFHOST_PUBLIC_URL, else the local default), never a vendor origin", async () => {
+    delete process.env.FRONTEND_URL;
+    process.env.SELFHOST_PUBLIC_URL = 'https://ai.acme.example';
+    const res = mockRes();
+    await controller.startAuth({ user: undefined, query: {} } as any, res, jest.fn());
+    expect(res.redirect).toHaveBeenCalledWith('https://ai.acme.example/account?tab=integrations&slack=auth_required');
+
+    delete process.env.SELFHOST_PUBLIC_URL;
+    const res2 = mockRes();
+    await controller.startAuth({ user: undefined, query: {} } as any, res2, jest.fn());
+    expect(res2.redirect).toHaveBeenCalledWith('http://localhost:8080/account?tab=integrations&slack=auth_required');
+  });
+
   it('missing Slack env → slack=not_configured redirect (pre-existing behavior unchanged)', async () => {
     delete process.env.SLACK_CLIENT_ID;
     delete process.env.SLACK_CLIENT_SECRET;

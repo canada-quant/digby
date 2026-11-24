@@ -146,6 +146,28 @@ never sticky), `close` (leaves a popped-out window open for the user).
   ported. The Windows sandbox (restricted tokens + job objects) needs no
   setuid helper and no extra privileges for a standard user process, so the
   default is safe here (unlike Linux containers).
+- **Inbound-free launch**: the browser always launches with ONE
+  comma-merged `--disable-features=` switch — Playwright's own default
+  disabled features PLUS `WebRtcHideLocalIpsWithMdns` (Chromium keeps only
+  the last value of a repeated switch, and user args land after
+  Playwright's own, so a lone entry would silently re-enable Playwright's
+  disabled set) — and
+  `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`
+  (`inboundFreeChromiumArgs()` in `src/browser.ts`). A page touching WebRTC
+  (bot-detection/fingerprinting scripts do this on ordinary pages) otherwise
+  makes `chrome-headless-shell` bind the mDNS multicast socket
+  (`224.0.0.251:5353`) plus ICE wildcard UDP sockets — the inbound-capable
+  binds that make Windows Defender Firewall raise its blocking "Windows
+  Security" prompt, which steals the desktop and blocks unattended runs
+  with `UIA_E_SECURE_DESKTOP` until dismissed. With the args, the `:5353`
+  bind is gone (measured with `scripts/bind-probe.mjs`; one ephemeral
+  wildcard UDP socket from the WebRTC stack can remain while a page holds a
+  peer connection). Trade-off: while the
+  UDP-handling switch is effective (measured on the shipped binary: zero ICE
+  candidates surface to the page), direct/peer WebRTC media does not work in
+  the automation profile (relay-only) — read-mostly tasks and the pop-out
+  login/2FA flow don't need it. `scripts/bind-probe.mjs` re-measures the
+  binds by hand (Linux, not run by CI) after a Playwright/Chromium bump.
 - **CDP-attach (W2)**: the dual gates + the Chrome/Edge probe are live (see
   "W2 — what shipped" above). The `attach` param rides the wire; when both
   gates are off the task runs on Digby's own profile and the observation's

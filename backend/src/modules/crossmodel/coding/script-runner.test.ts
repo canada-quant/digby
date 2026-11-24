@@ -165,6 +165,34 @@ describe('run_script — the guards', () => {
     expect(r.note).toContain('awaiting a promise that will never settle');
     expect(r.latencyMs).toBeLessThan(8_000);
   }, 60_000);
+  it('REGRESSION 2026-11-22 (backend·jest run 45012725096, 5 red check-runs): a DELAYED-START never-settling await is labeled never-settle, not wall-clock', async () => {
+    // The CI flake: on a loaded runner the pump's 1,000,000-round idle spin
+    // could not finish inside the 1.5s budget, so the deadline exit mislabeled
+    // a parked script as a wall-clock overrun. This shape reproduces it on
+    // any machine: a slow tool call consumes ~1.3s of the 1.5s budget BEFORE
+    // the never-settling await, leaving the pump only ~150-200ms — far too
+    // little for the pre-fix 1M-round spin (measured ~300ms warm, seconds on
+    // a loaded runner). Pre-fix note: the wall-clock overrun (wrong: the
+    // budget was never exceeded by the script itself); fixed note: the honest
+    // never-settle label, delivered while the budget still stands.
+    const t0 = Date.now();
+    mockExecuteCodingTool.mockImplementationOnce(async () => { await new Promise((res) => setTimeout(res, 1_300)); return 'slow'; });
+    const r = await runScript(CTX, `await digby.tools.call('read_file', {path: 'slow'}); await new Promise(() => {}); return "unreachable";`, { timeoutMs: 1_500 });
+    expect(r.ok).toBe(false);
+    expect(r.note).toContain('awaiting a promise that will never settle');
+    expect(r.note).not.toContain('wall-clock budget');
+    expect(r.latencyMs).toBeLessThan(8_000);
+    expect(Date.now() - t0).toBeLessThan(8_000);
+  }, 60_000);
+  it('the fix does NOT hide genuine overruns: real work that runs PAST the deadline keeps the wall-clock note (fail-closed unchanged)', async () => {
+    // Mirror of the regression above: a busy loop that would finish at 10s is
+    // interrupted mid-execution at the 1.5s budget — still a wall-clock stop.
+    const r = await runScript(CTX, `const t0 = Date.now(); while (Date.now() - t0 < 10000) {} return "unreachable";`, { timeoutMs: 1_500 });
+    expect(r.ok).toBe(false);
+    expect(r.note).toContain('wall-clock budget');
+    expect(r.note).not.toContain('never settle');
+    expect(r.latencyMs).toBeLessThan(8_000);
+  }, 60_000);
   it('F2: a script timeoutMs can only LOWER the operator ceiling (SCRIPT_TIMEOUT_MS)', async () => {
     process.env.SCRIPT_TIMEOUT_MS = '2000';
     const t0 = Date.now();

@@ -32,6 +32,7 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { getValidToken } from './token-manager';
 import { enqueueDirectWake } from '../platform/hooks.service';
+import { publicBaseUrl } from '../platform/instance-identity';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -210,7 +211,7 @@ export function shouldRenew(expiration: Date | string | null | undefined, now: D
 
 /** The public push URL handed to Google (share-link host convention). */
 export function driveWatchWebhookUrl(): string {
-  const host = (process.env.FRONTEND_URL ?? 'https://digby.ai').split(',')[0].replace(/\/$/, '');
+  const host = publicBaseUrl();
   return `${host}/api/crossmodel/google/drive-watch/webhook`;
 }
 

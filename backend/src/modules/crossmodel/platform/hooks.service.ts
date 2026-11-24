@@ -274,7 +274,16 @@ export const TODO_WAKE_STALE_STATUSES = ['blocked', 'done', 'dropped'] as const;
  * todo is gone, closed (done/dropped), or NO LONGER blocked (the correction
  * already happened); the target need not be the assignee.
  */
-export const BLOCKED_TODO_WAKE_TRIGGERS = new Set(['owner_claim_unbacked', 'owner_asked_back']);
+export const BLOCKED_TODO_WAKE_TRIGGERS = new Set([
+  'owner_claim_unbacked', 'owner_asked_back',
+  // The two owner-GATE arms of wakeTodoAssignee that leave the todo
+  // deliberately BLOCKED while waking the assignee ABOUT the answered gate —
+  // 'owner_hold' and 'owner_not_affirmative'. Without them here they were
+  // ordinary "actionable now" wakes on a row that is 'blocked' by design, so
+  // the stale-status revalidation above consumed them with NO run and the
+  // lane was never told the gate had been answered.
+  'owner_hold', 'owner_not_affirmative',
+]);
 
 /**
  * Best-effort audit trail (Activity, resource 'platform') — mirrors

@@ -183,13 +183,21 @@ describe('ticket 11b6974f — "not enabled" must not be reported as "never repor
   });
 
   it('the reason names the RIGHT command per platform', () => {
-    expect(unattendedVerdict(normalizeUnattended('off'), 'windows').reason).toContain(
-      'digby-win-agent unattended enable',
-    );
+    // The Windows reason names the ABSOLUTE bundled-runtime invocation — the
+    // bare `digby-win-agent` only resolves on installs whose installer wrote
+    // the CLI shim + per-user PATH entry; on older installs it answered "is
+    // not recognized", so the reason must never print it alone.
+    const winReason = unattendedVerdict(normalizeUnattended('off'), 'windows').reason;
+    expect(winReason).toContain('Programs\\Digby\\agent\\node.exe');
+    expect(winReason).toContain('Programs\\Digby\\agent\\dist\\index.js');
+    expect(winReason).toContain('unattended enable');
+    expect(winReason).not.toContain('digby-win-agent unattended');
     expect(unattendedVerdict(normalizeUnattended('off'), 'darwin').reason).toContain(
       'unattended enable',
     );
-    expect(unattendedVerdict(undefined, 'windows').reason).toContain('digby-win-agent unattended enable');
+    const unavailableReason = unattendedVerdict(undefined, 'windows').reason;
+    expect(unavailableReason).toContain('unattended enable');
+    expect(unavailableReason).toContain('node.exe');
   });
 
   // ── Ticket 36d1c99f ───────────────────────────────────────────────────────

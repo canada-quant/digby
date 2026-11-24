@@ -292,6 +292,12 @@ grep -qE '^services:$' "$STAGE/compose/docker-compose.airgap.yml" \
 # Fail the build loudly instead.
 cp "$ROOT/deploy/selfhost/Caddyfile" "$STAGE/compose/deploy/selfhost/Caddyfile" \
   || die "missing deploy/selfhost/Caddyfile (the compose mounts it at /etc/caddy/Caddyfile)" 3
+# ./plugins (ENG-9) is mounted read-only into backend and worker at /app/plugins.
+# The repo ships it (the disabled examples live there), so the bundle must too:
+# step 4b refuses a bundle without it, which is what failed the nightly gate
+# three nights running after #99. Plugins stay off until enabled in Admin.
+cp -R "$ROOT/plugins" "$STAGE/compose/plugins" \
+  || die "missing plugins/ (backend and worker mount it at /app/plugins)" 3
 cp "$ROOT/selfhost.env.example" "$STAGE/selfhost.env.example"
 for f in install-offline.sh load-images.sh verify-bundle.sh upgrade.sh rollback.sh; do
   cp "$ROOT/scripts/airgap/$f" "$STAGE/" 2>/dev/null || die "missing bundle script: scripts/airgap/$f"

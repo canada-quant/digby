@@ -71,11 +71,12 @@ async function teamRow(agentId: string): Promise<{ defaultRole: string; appIdent
   return await prisma.namedAgentTeam.findUnique({ where: { agentId }, select: { defaultRole: true, appIdentities: true, firstPublishedAt: true } }) as any;
 }
 
-/** The team orgs a user can publish to: active memberships of NON-personal orgs. */
+/** The team orgs a user can publish to: active memberships of NON-personal orgs that are not suspended. */
 async function publishTargets(userId: string): Promise<Array<{ id: string; name: string }>> {
   const ms = await prisma.membership.findMany({ where: { userId, deactivatedAt: null }, select: { organizationId: true }, take: 100 }) as Array<{ organizationId: string }>;
   if (!ms.length) return [];
-  return await prisma.organization.findMany({ where: { id: { in: ms.map((m) => m.organizationId) }, personal: false }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 100 }) as Array<{ id: string; name: string }>;
+  // A suspended org is never offered: publishAgent refuses it.
+  return await prisma.organization.findMany({ where: { id: { in: ms.map((m) => m.organizationId) }, personal: false, NOT: { suspended: true } }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 100 }) as Array<{ id: string; name: string }>;
 }
 
 async function homeIsGhost(homeChatId: string | null): Promise<boolean> {
@@ -137,11 +138,13 @@ export async function publishAgent(viewer: NamedAgentViewer, id: string, input: 
   const { row } = await accessRow(scope, id, 'view');
   if (row.ownerId !== scope.userId) throw new AppError(403, 'Only the agent\'s owner can publish it.');
   const orgId = String(input.organizationId ?? '');
-  const org = orgId ? await prisma.organization.findUnique({ where: { id: orgId }, select: { id: true, name: true, personal: true } }) as { id: string; name: string; personal: boolean } | null : null;
+  const org = orgId ? await prisma.organization.findUnique({ where: { id: orgId }, select: { id: true, name: true, personal: true, suspended: true } }) as { id: string; name: string; personal: boolean; suspended?: boolean | null } | null : null;
   // Not a member of it (or no such org) answers like a missing org — no tenancy oracle.
   const membership = org ? await resolveMembership(scope.userId, org.id) : null;
   if (!org || !membership) throw new AppError(404, 'Team not found');
   if (org.personal) throw new AppError(400, 'An agent can be published to a team, not to your personal workspace.');
+  // A suspended org takes no new team agents (the ones it has are held — team-access.ts publishState).
+  if (org.suspended === true) throw new AppError(409, 'This team is suspended, so agents cannot be published to it right now.');
   if (await homeIsGhost(row.homeChatId)) throw new AppError(409, 'This agent\'s conversation is in ghost mode. Turn ghost mode off before publishing it to a team.');
   const previous = row.organizationId ?? null;
   const team = await teamRow(row.id);

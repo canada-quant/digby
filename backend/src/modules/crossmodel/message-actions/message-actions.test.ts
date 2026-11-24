@@ -11,8 +11,11 @@
  *  - ownership: a stranger gets 404 (no existence leak), a project member 403
  *    for regenerate / edit / branch (branch is owner-only, like export);
  *  - 409 while a turn runs or a message is queued — and nothing changes;
+ *  - 409 while a row the rerun would delete is still being double-checked
+ *    (metadata.pendingCrossCheck, bounded by the checker's hard cap);
  *  - regenerate is offered on the LATEST assistant reply only, re-runs for the
- *    nearest preceding HUMAN message, and refuses a reply to a machine wake;
+ *    nearest preceding HUMAN message, and refuses a reply to a machine wake or
+ *    a turn holding any machine-origin row;
  *  - edit is offered on the caller's own human messages only;
  *  - preparing a rerun mints an ordinary stream token (the composer's
  *    registration) carrying the rerun — and changes NO row;
@@ -49,6 +52,7 @@ function matches(row: any, where: any): boolean {
       if ('in' in c && !c.in.includes(row[k])) return false;
       if ('gt' in c && !(v > val(c.gt))) return false;
       if ('lt' in c && !(v < val(c.lt))) return false;
+      if ('gte' in c && !(v >= val(c.gte))) return false;
       if ('lte' in c && !(v <= val(c.lte))) return false;
     } else if (v !== val(cond)) return false;
   }
@@ -79,7 +83,12 @@ const mockPrisma: any = {
   crossModelMessage: {
     findUnique: jest.fn(async ({ where, select }: any) => pick(db.messages.find((m) => m.id === where.id) ?? null, select)),
     findFirst: jest.fn(async ({ where, orderBy, select }: any) => pick(ordered(db.messages.filter((m) => matches(m, where)), orderBy)[0] ?? null, select)),
-    findMany: jest.fn(async ({ where, orderBy, select }: any) => ordered(db.messages.filter((m) => matches(m, where)), orderBy).map((r) => pick(r, select))),
+    // Honors `take` like Prisma. With no orderBy the rows come back in
+    // insertion order — standing in for Postgres' arbitrary order.
+    findMany: jest.fn(async ({ where, orderBy, select, take }: any) =>
+      ordered(db.messages.filter((m) => matches(m, where)), orderBy)
+        .slice(0, typeof take === 'number' ? take : undefined)
+        .map((r) => pick(r, select))),
     deleteMany: jest.fn(async ({ where }: any) => {
       const doomed = db.messages.filter((m) => matches(m, where));
       db.messages = db.messages.filter((m) => !doomed.includes(m));
@@ -141,7 +150,7 @@ import { Server } from 'http';
 import { AddressInfo } from 'net';
 import { ZodError } from 'zod';
 import router from './message-actions.routes';
-import { branchTitle, strictlyIncreasingTimes } from './message-actions.service';
+import { branchTitle, strictlyIncreasingTimes, LATE_CHECK_GUARD_MS } from './message-actions.service';
 import { applyChatRerunTruncation, parseChatRerun, loadRerunImageAttachments, type ChatRerun } from '../chat-agent/chat-rerun';
 import { AppError } from '../../../middleware/app-error';
 
@@ -295,6 +304,39 @@ describe('concurrency — refused while a turn runs or a message is queued', () 
     expect(mockIsChatBusy).toHaveBeenCalledWith(CHAT);
   });
 
+  it('409 while a row it would delete is still being double-checked (late reconcile in flight) — bounded by age', async () => {
+    // The late Double Checker runs AFTER the run that wrote the answer ended:
+    // the chat reads idle, but the checker may still rewrite this row or post
+    // an addendum for it.
+    const LATE = id(60);
+    db.messages.push({ id: LATE, chatId: CHAT, role: 'assistant', content: 'fresh answer', metadata: { pendingCrossCheck: true }, parts: null, createdAt: new Date(Date.now() - 60_000) });
+    const regen = await regenerate(LATE);
+    expect(regen.status).toBe(409);
+    expect(regen.json.error).toMatch(/double-checking/);
+    expect((await edit(U2, 'x')).status).toBe(409); // the edit would delete it too
+    expect(registrations.size).toBe(0);
+    // An edit of a row AFTER the checked one deletes nothing still being checked.
+    db.messages.push({ id: id(61), chatId: CHAT, role: 'user', content: 'and lunch?', metadata: null, parts: null, createdAt: new Date(Date.now() - 30_000) });
+    expect((await edit(id(61), 'and dinner?')).status).toBe(200);
+    db.messages = db.messages.filter((m) => m.id !== id(61));
+    // A flag older than the checker's hard cap is stranded — it never blocks.
+    db.messages.find((m) => m.id === LATE)!.createdAt = new Date(Date.now() - LATE_CHECK_GUARD_MS - 60_000);
+    expect((await regenerate(LATE)).status).toBe(200);
+  });
+
+  it('the capped late-check scan reads the NEWEST rows — 50+ recent rows never hide the one still being checked', async () => {
+    // Older recent assistant rows first, the checked (newest) answer last: an
+    // unordered `take: 50` returned the first 50 and missed it.
+    for (let i = 0; i < 55; i++) {
+      db.messages.push({ id: id(100 + i), chatId: CHAT, role: 'assistant', content: `note ${i}`, metadata: null, parts: null, createdAt: new Date(Date.now() - 120_000 + i) });
+    }
+    db.messages.push({ id: id(200), chatId: CHAT, role: 'assistant', content: 'fresh answer', metadata: { pendingCrossCheck: true }, parts: null, createdAt: new Date(Date.now() - 30_000) });
+    const res = await edit(U2, 'x');
+    expect(res.status).toBe(409);
+    expect(res.json.error).toMatch(/double-checking/);
+    expect(registrations.size).toBe(0);
+  });
+
   it('409 while a message is queued behind a run', async () => {
     db.pending.push({ chatId: CHAT });
     expect((await regenerate(A3b)).status).toBe(409);
@@ -342,6 +384,24 @@ describe('regenerate — the latest reply only', () => {
 
   it('a message from another chat is 404', async () => {
     expect((await regenerate(id(99))).status).toBe(404);
+  });
+
+  it('refuses when a row it would replace carries a MACHINE origin (an automated note is not this turn\'s to delete)', async () => {
+    db.messages.find((m) => m.id === A3a)!.metadata = { kind: 'control_note', origin: 'agent' };
+    const before = chatIds();
+    const res = await regenerate(A3b);
+    expect(res.status).toBe(400);
+    expect(res.json.error).toMatch(/automated run/);
+    expect(registrations.size).toBe(0);
+    expect(chatIds()).toEqual(before);
+    db.messages.find((m) => m.id === A3a)!.metadata = { origin: 'user' }; // an explicit human origin is fine
+    expect((await regenerate(A3b)).status).toBe(200);
+  });
+
+  it('the LATEST reply itself carrying a machine origin is refused too', async () => {
+    db.messages.find((m) => m.id === A3b)!.metadata = { origin: 'owner-inbox' };
+    expect((await regenerate(A3b)).status).toBe(400);
+    expect(registrations.size).toBe(0);
   });
 });
 
@@ -453,6 +513,22 @@ describe('the truncation (applied under the run claim) — exact boundaries', ()
     });
     await applyChatRerunTruncation({ chatId: CHAT, userId: OWNER, rerun }); // stale now
     expect(db.activity).toHaveLength(1);
+  });
+
+  it('a rerun resets a PREVIOUS run\'s orphan-recovery stamp on the kept row (fresh budget for the new turn)', async () => {
+    db.messages.find((m) => m.id === U3)!.metadata = { authorId: OWNER, recovery: { attempts: 2, escalatedAt: '2026-11-01T00:00:00Z' } };
+    const rerun = await rerunFrom(await regenerate(A3b));
+    await applyChatRerunTruncation({ chatId: CHAT, userId: OWNER, rerun });
+    expect(db.messages.find((m) => m.id === U3)!.metadata).toEqual({ authorId: OWNER });
+  });
+
+  it('an edit resets the stamp too, keeping the rest of the row\'s metadata', async () => {
+    db.messages.find((m) => m.id === U2)!.metadata = { authorId: OWNER, recovery: { attempts: 3 } };
+    const rerun = await rerunFrom(await edit(U2, 'Add two days in Sintra'));
+    await applyChatRerunTruncation({ chatId: CHAT, userId: OWNER, rerun });
+    const meta = db.messages.find((m) => m.id === U2)!.metadata;
+    expect(meta.recovery).toBeUndefined();
+    expect(meta).toMatchObject({ authorId: OWNER, editedAt: expect.any(String) });
   });
 
   it('a rerun strips the branch-copy marker from the kept row (its own run recovers normally)', async () => {

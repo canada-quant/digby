@@ -2712,7 +2712,9 @@ model CronJob {
 /// Displayed in Account > Feedback tab. Triaged by an admin or a scheduled
 /// supervisor session via list_feedback / update_feedback (the nightly
 /// autopilot was removed 2026-07-20 — this loop replaces it).
-/// userId is NULLABLE: anonymous chat-agent runs have no users row.
+/// userId is NULLABLE: anonymous chat-agent runs have no users row, and a
+/// ticket SURVIVES its filer's account deletion (onDelete: SetNull — the
+/// ticket is the framework's work record, not the filer's personal data).
 model UserFeatureRequest {
   id          String   @id @default(uuid())
   userId      String?
@@ -2727,7 +2729,7 @@ model UserFeatureRequest {
   updatedAt   DateTime @updatedAt
   createdAt   DateTime @default(now())
 
-  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([userId])
   @@index([status])

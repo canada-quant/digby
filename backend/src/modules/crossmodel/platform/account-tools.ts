@@ -463,6 +463,7 @@ function shareExpiryLabel(expiresInDays: unknown): string {
 // work added, 2026-09-24); re-exported here so existing importers keep working.
 export { rateKeys, consumeRateSlots } from './rate-slots';
 import { HOUR_KEY_TTL, DAY_KEY_TTL, rateKeys, consumeRateSlots } from './rate-slots';
+import { publicBaseUrl } from './instance-identity';
 /** Knowledge caps shared with housekeeping-tools.ts add_knowledge_file (T4a, 2026-09-24). */
 export const KNOWLEDGE_CAPS = { chatHourly: KNOWLEDGE_CHAT_HOURLY_CAP, userDaily: KNOWLEDGE_USER_DAILY_CAP, docsPerProject: KNOWLEDGE_DOCS_PER_PROJECT_CAP, nameMax: KNOWLEDGE_NAME_MAX, hourKeyTtl: HOUR_KEY_TTL, dayKeyTtl: DAY_KEY_TTL } as const;
 
@@ -472,7 +473,7 @@ export const KNOWLEDGE_CAPS = { chatHourly: KNOWLEDGE_CHAT_HOURLY_CAP, userDaily
  * rule sharing.service's shareUrlForToken uses. Contains NO credential.
  */
 function accountIntegrationsUrl(): string {
-  const host = process.env.FRONTEND_URL?.split(',')[0] ?? 'http://example-local.test';
+  const host = publicBaseUrl();
   return `${host}/account?tab=integrations`;
 }
 

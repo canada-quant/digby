@@ -27,7 +27,7 @@
 //         attestation check run on the head carries the block) · 1 verdict NOT
 //         delivered, or a block-side disarm failed · 2 error
 
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -205,71 +205,132 @@ export async function buildVerdict(n, { policy = loadPolicy(), now = new Date().
   return { pr, checks, comments, files, base, result };
 }
 
-async function publishCheck(pr, result, policy) {
+export const REPORT_CHECK_NAME = 'maintainer · verdict report';
+
+/**
+ * GitHub Commit Status `description` is capped at 140 characters. Collapse
+ * whitespace/newlines and truncate cleanly so a long reason list never 422s.
+ */
+export function statusDescription(text, max = 140) {
+  const flat = String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chars = Array.from(flat);
+  if (chars.length <= max) return flat;
+  return `${chars.slice(0, max - 1).join('')}…`;
+}
+
+function reportCheckName(policy) {
+  const configured = policy && typeof policy.report_check_name === 'string' && policy.report_check_name.trim();
+  return configured || REPORT_CHECK_NAME;
+}
+
+function detailsUrlFor(owner, repo) {
+  return process.env.GATE_DETAILS_URL || `https://github.com/${owner}/${repo}/actions`;
+}
+
+export async function publishCheck(pr, result, policy) {
   const { owner, repo } = repoRef();
   const name = policy.self_check_name;
-  // A LEGACY pull request is never mutated by this pipeline — including its check runs.
-  // This guard is here, not only on the label/auto-merge paths, because publishCheck is
-  // called UNCONDITIONALLY before those: without it the pipeline stamps an attestation
-  // check onto PRs 13/15-20 on every gate event, which is exactly the "never mutated"
-  // promise in docs §6/§14 being broken. Verified missing by review: all seven legacy PRs
-  // carried one. Report skipped honestly rather than pretending a check was published.
+  // A LEGACY pull request is never mutated by this pipeline — including its
+  // status checks and check runs. This guard is here, not only on the label /
+  // auto-merge paths, because publishCheck is called UNCONDITIONALLY before
+  // those: without it the pipeline stamps an attestation verdict onto legacy
+  // PRs on every gate event, breaking the "never mutated" promise in docs §6.
   if (!mayMutate(result)) {
     return { published: false, skipped: 'legacy_pr' };
   }
-  const body = {
-    name,
-    head_sha: pr.head.sha,
-    status: 'completed',
-    conclusion: result.decision === 'pass' ? 'success' : 'failure',
-    output: {
-      title: result.decision === 'pass' ? `PASS — ${pr.head.sha.slice(0, 8)}` : `BLOCK — ${result.reasons.length} reason(s)`,
-      summary: summarise(result).slice(0, 60000),
-    },
-    details_url: process.env.GATE_DETAILS_URL || `https://github.com/${owner}/${repo}/actions`,
+  const detailsUrl = detailsUrlFor(owner, repo);
+  const title =
+    result.decision === 'pass'
+      ? `PASS — ${pr.head.sha.slice(0, 8)}`
+      : `BLOCK — ${result.reasons.length} reason(s)`;
+
+  // SUITE-INDEPENDENT COMMIT STATUS (2026-11-24, PR #154/#156 405 root fix).
+  //
+  // GitHub's Checks API (`POST /repos/{o}/{r}/check-runs`) has no
+  // `check_suite_id` parameter (community discussion #24616) and always places
+  // API-created check runs in the EARLIEST `github-actions` check suite for
+  // `head_sha`. Whenever `Maintainer · exact-head gate` creates the earliest
+  // suite and ANY later `pull_request_target` event (`reopened` on PR #154,
+  // `edited` on PR #156) opens a newer suite for the same workflow, GitHub
+  // supersedes the earliest suite and branch protection permanently returns:
+  //   405 `Required status check "maintainer · exact-head attestation" is expected.`
+  // even after PR #157 switched publishCheck from PATCH to fresh POST.
+  //
+  // Commit Statuses (`POST /repos/{o}/{r}/statuses/{sha}`) are keyed directly
+  // on `(head_sha, context)` — NOT on check suites — so every evaluation cycle
+  // unconditionally replaces the previous verdict for `policy.self_check_name`
+  // and can NEVER be shadowed by later workflow runs, PR edits, or reopens.
+  const statusBody = {
+    state: result.decision === 'pass' ? 'success' : 'failure',
+    context: name,
+    description: statusDescription(
+      result.decision === 'pass'
+        ? `PASS — ${pr.head.sha.slice(0, 8)}`
+        : `BLOCK — ${result.reasons.length} reason(s): ${(result.reasons || []).join(', ')}`,
+    ),
+    target_url: detailsUrl,
   };
 
-  // Creating a check run requires a GitHub APP token. Inside Actions the
-  // ephemeral GITHUB_TOKEN qualifies (with `checks: write`); a personal access
-  // token does NOT — it answers 403 "You must authenticate via a GitHub App."
-  //
-  // That is a real constraint of the environment, not an error to crash on: a lane
-  // running the gate locally (a dry run, a bootstrap PR that predates the workflow)
-  // should still get the evaluation, the labels and the merge decision, with the
-  // missing check stated plainly in the output. Silently swallowing it would be
-  // worse — the caller would think a check had been published.
+  let createdStatus;
   try {
-    const existing = (await getCheckRuns(pr.head.sha)).filter(
-      (c) => c.name === name && c.head_sha === pr.head.sha,
-    );
-    // Newest slot first: sorting mirrors checkVerdictFor so a re-run updates the
-    // run the gate will actually read.
-    existing.sort((a, b) => {
-      const ta = Date.parse(a.completed_at || a.started_at || '') || 0;
-      const tb = Date.parse(b.completed_at || b.started_at || '') || 0;
-      return tb - ta;
-    });
-    if (existing.length === 0) {
-      const { body: created } = await api(`/repos/${owner}/${repo}/check-runs`, { method: 'POST', body });
-      return { published: true, id: created.id };
-    }
-    const { body: updated } = await api(`/repos/${owner}/${repo}/check-runs/${existing[0].id}`, {
-      method: 'PATCH',
-      body: { conclusion: body.conclusion, output: body.output, details_url: body.details_url, status: 'completed' },
-    });
-    return { published: true, id: updated.id };
+    ({ body: createdStatus } = await api(`/repos/${owner}/${repo}/statuses/${pr.head.sha}`, {
+      method: 'POST',
+      body: statusBody,
+    }));
   } catch (err) {
     const message = String((err && err.message) || err);
-    const needsApp = /401|403/.test(message) || /GitHub App/i.test(message);
+    const needsPerm = /401|403/.test(message) || /GitHub App|Resource not accessible/i.test(message);
     return {
       published: false,
-      reason: needsApp ? 'token_cannot_create_check_runs' : 'publish_failed',
+      reason: needsPerm ? 'token_cannot_create_check_runs' : 'publish_failed',
       detail: message.slice(0, 400),
-      note: needsApp
-        ? 'a personal access token cannot create check runs; only the workflow (GITHUB_TOKEN / a GitHub App) can. The evaluation above is still valid.'
+      note: needsPerm
+        ? 'token lacks permission to publish the verdict status (requires statuses: write in Actions, or a token with commit-status write). The evaluation above is still valid.'
         : undefined,
     };
   }
+
+  // Best-effort rich markdown report in a NON-COLLIDING Check Run (`maintainer ·
+  // verdict report`). Never uses `policy.self_check_name` (so no shadowed check
+  // run can ever collide with the required context) and uses `neutral` rather
+  // than `failure` on BLOCK (the Commit Status above enforces the block; a
+  // non-required `failure` check run would pin mergeStateStatus at UNSTABLE).
+  let reportCheckId = null;
+  const rName = reportCheckName(policy);
+  if (rName !== name) {
+    try {
+      const { body: createdReport } = await api(`/repos/${owner}/${repo}/check-runs`, {
+        method: 'POST',
+        body: {
+          name: rName,
+          head_sha: pr.head.sha,
+          status: 'completed',
+          conclusion: result.decision === 'pass' ? 'success' : 'neutral',
+          output: {
+            title,
+            summary: summarise(result).slice(0, 60000),
+          },
+          details_url: detailsUrl,
+        },
+      });
+      reportCheckId = (createdReport && createdReport.id) || null;
+    } catch {
+      // Best-effort: the authoritative Commit Status was already delivered, and
+      // the full markdown verdict is also written to $GITHUB_STEP_SUMMARY.
+      reportCheckId = null;
+    }
+  }
+
+  return {
+    published: true,
+    id: createdStatus.id,
+    status_id: createdStatus.id,
+    context: name,
+    check_run_id: reportCheckId,
+    transport: 'commit_status',
+  };
 }
 
 async function reconcileLabels(pr, result, policy) {
@@ -519,7 +580,7 @@ async function mergeAtHead(pr, result, policy, { plan } = {}) {
  * shape the ticket reported. Best-effort by design: a failed PATCH is reported in
  * the run's stdout evidence and never fails the run (the verdict was delivered).
  */
-export async function annotateCheck(checkRunId, pr, result, annotationText) {
+export async function annotateCheck(checkRunId, pr, result, annotationText, policy) {
   const { owner, repo } = repoRef();
   // A LEGACY pull request is never mutated by this pipeline — not even by an
   // annotation on a check run the gate never published for it.
@@ -527,13 +588,76 @@ export async function annotateCheck(checkRunId, pr, result, annotationText) {
   if (!checkRunId || !checkRunId.published || !checkRunId.id) {
     return { published: false, reason: 'check_not_published' };
   }
+  const title =
+    result.decision === 'pass' ? `PASS — ${pr.head.sha.slice(0, 8)}` : `BLOCK — ${result.reasons.length} reason(s)`;
+
+  if (checkRunId.transport === 'commit_status') {
+    const context = (policy && policy.self_check_name) || checkRunId.context;
+    if (!context) {
+      return { published: false, reason: 'missing_status_context' };
+    }
+    const markerMatch = String(annotationText || '').match(/merge-arm:\s*([a-z0-9_]+)/i);
+    const desc = statusDescription(
+      markerMatch ? `${title} (${markerMatch[0]})` : `${title} — annotated`,
+    );
+    const detailsUrl = detailsUrlFor(owner, repo);
+    let statusId = checkRunId.status_id || checkRunId.id;
+    let statusUpdated = false;
+    let statusError = null;
+    try {
+      const { body: st } = await api(`/repos/${owner}/${repo}/statuses/${pr.head.sha}`, {
+        method: 'POST',
+        body: {
+          state: result.decision === 'pass' ? 'success' : 'failure',
+          context,
+          description: desc,
+          target_url: detailsUrl,
+        },
+      });
+      if (st && st.id) statusId = st.id;
+      statusUpdated = true;
+    } catch (err) {
+      statusError = String((err && err.message) || err).slice(0, 400);
+    }
+    let reportUpdated = false;
+    if (checkRunId.check_run_id) {
+      try {
+        await api(`/repos/${owner}/${repo}/check-runs/${checkRunId.check_run_id}`, {
+          method: 'PATCH',
+          body: {
+            output: {
+              title,
+              summary: `${summarise(result)}\n\n${annotationText}`.slice(0, 60000),
+            },
+          },
+        });
+        reportUpdated = true;
+      } catch {
+        reportUpdated = false;
+      }
+    }
+    if (!statusUpdated) {
+      return {
+        published: false,
+        reason: 'annotation_patch_failed',
+        detail: statusError || 'commit status update failed',
+        report_updated: reportUpdated,
+      };
+    }
+    return {
+      published: true,
+      id: statusId,
+      check_run_id: checkRunId.check_run_id || null,
+      report_updated: reportUpdated,
+    };
+  }
+
   try {
     await api(`/repos/${owner}/${repo}/check-runs/${checkRunId.id}`, {
       method: 'PATCH',
       body: {
         output: {
-          title:
-            result.decision === 'pass' ? `PASS — ${pr.head.sha.slice(0, 8)}` : `BLOCK — ${result.reasons.length} reason(s)`,
+          title,
           summary: `${summarise(result)}\n\n${annotationText}`.slice(0, 60000),
         },
       },
@@ -549,22 +673,23 @@ export async function annotateCheck(checkRunId, pr, result, annotationText) {
 }
 
 /**
- * Republish the verdict check run as a FAILURE (ticket 0bae72e6, review finding 1).
+ * Republish the verdict status/check as a FAILURE (ticket 0bae72e6, review finding 1).
  *
  * WHY THIS EXISTS. The `evaluate` JOB check is not a required branch-protection
  * context — and on workflow_run re-triggers its job check lands on the
  * default-branch sha, not the PR head — so a red job exit cannot stop an armed
  * native auto-merge: GitHub merges once every REQUIRED context is green, and
- * this gate's own attestation check is the required one. While a native-path
+ * this gate's own attestation context is the required one. While a native-path
  * refusal cannot be confirmed and the sha-pinned PUT did not land the pull
- * request, the required check must therefore be RED — that is the only thing
- * that blocks the bot-landed merge. publishCheck updates the same slot (newest
- * first), so the next gate run that confirms no arm stands republishes the PASS
- * and the head unblocks. Best-effort by the same rule as annotateCheck: the
- * verdict was already delivered when this runs, so a failed PATCH is REPORTED,
- * never thrown (the job exit code stays red regardless).
+ * request, the required context must therefore be RED — that is the only thing
+ * that blocks the bot-landed merge. With Commit Status publication, POSTing a
+ * fresh `state: 'failure'` status unconditionally supersedes the PASS on
+ * `pr.head.sha` (immune to check-suite shadowing), and the next run that
+ * confirms no arm stands posts `state: 'success'`. Best-effort by the same rule
+ * as annotateCheck: the verdict was already delivered when this runs, so a
+ * failed write is REPORTED, never thrown (the job exit code stays red regardless).
  */
-export async function failVerdictCheck(checkRunId, pr, result, annotationText) {
+export async function failVerdictCheck(checkRunId, pr, result, annotationText, policy) {
   const { owner, repo } = repoRef();
   // A LEGACY pull request is never mutated by this pipeline — including the
   // verdict check run the gate published (or skipped) for it.
@@ -572,6 +697,52 @@ export async function failVerdictCheck(checkRunId, pr, result, annotationText) {
   if (!checkRunId || checkRunId.published !== true || !checkRunId.id) {
     return { failed: false, reason: 'check_not_published' };
   }
+  const failTitle = `PASS withheld — native auto-merge refusal unconfirmed (${pr.head.sha.slice(0, 8)})`;
+
+  if (checkRunId.transport === 'commit_status') {
+    const context = (policy && policy.self_check_name) || checkRunId.context;
+    if (!context) {
+      return { failed: false, reason: 'missing_status_context' };
+    }
+    const detailsUrl = detailsUrlFor(owner, repo);
+    try {
+      const { body } = await api(`/repos/${owner}/${repo}/statuses/${pr.head.sha}`, {
+        method: 'POST',
+        body: {
+          state: 'failure',
+          context,
+          description: statusDescription(failTitle),
+          target_url: detailsUrl,
+        },
+      });
+      if (checkRunId.check_run_id) {
+        try {
+          await api(`/repos/${owner}/${repo}/check-runs/${checkRunId.check_run_id}`, {
+            method: 'PATCH',
+            body: {
+              status: 'completed',
+              conclusion: 'neutral',
+              output: {
+                title: failTitle,
+                summary: `${summarise(result)}\n\n${annotationText}`.slice(0, 60000),
+              },
+            },
+          });
+        } catch {
+          // Best-effort report check update; the required Commit Status is already failure.
+        }
+      }
+      return { failed: true, id: body.id, transport: 'commit_status' };
+    } catch (err) {
+      return {
+        failed: false,
+        reason: 'verdict_check_failure_patch_failed',
+        detail: String((err && err.message) || err).slice(0, 400),
+        note: 'the job exit code stays red; the required check could not be republished as a failure — the standing arm must be removed manually before merging.',
+      };
+    }
+  }
+
   try {
     const { body } = await api(`/repos/${owner}/${repo}/check-runs/${checkRunId.id}`, {
       method: 'PATCH',
@@ -579,7 +750,7 @@ export async function failVerdictCheck(checkRunId, pr, result, annotationText) {
         status: 'completed',
         conclusion: 'failure',
         output: {
-          title: `PASS withheld — native auto-merge refusal unconfirmed (${pr.head.sha.slice(0, 8)})`,
+          title: failTitle,
           summary: `${summarise(result)}\n\n${annotationText}`.slice(0, 60000),
         },
       },
@@ -708,14 +879,16 @@ async function main() {
   // The merge arm runs AFTER the verdict was published; a workflow-file PR the gate
   // could not merge carries its explanation on the check run itself (ticket
   // 8eb3b4c7), and a native auto-merge the gate REFUSED and disarmed on that class
-  // carries its own distinct marker (ticket 0bae72e6). Both annotate the SAME
-  // verdict check run, best-effort, in one PATCH.
+  // carries its own distinct marker (ticket 0bae72e6). Both annotate THIS cycle's
+  // verdict check run (the fresh run publishCheck just returned), best-effort, in
+  // one PATCH — an in-cycle update of the cycle's own run, never a cross-cycle
+  // rewrite.
   const mergeOutcome = evidence.merge || (evidence.auto_merge && evidence.auto_merge.fallback_merge) || null;
   const mergeAnnotation = mergeArmAnnotation(mergeOutcome);
   const nativeAnnotation = nativeAutoMergeAnnotation(evidence.auto_merge);
   const annotation = [mergeAnnotation, nativeAnnotation].filter(Boolean).join('\n\n');
   if (annotation) {
-    evidence.merge_arm_annotation = await annotateCheck(checkId, pr, result, annotation);
+    evidence.merge_arm_annotation = await annotateCheck(checkId, pr, result, annotation, policy);
   }
 
   // Review finding 1 (adversarial review of this PR, ticket 0bae72e6): an
@@ -723,17 +896,29 @@ async function main() {
   // JOB check is not a required context — and on workflow_run re-triggers it
   // lands on the default-branch sha, not the PR head — so a red exit alone
   // cannot stop an armed auto-merge: GitHub merges once every REQUIRED context
-  // is green, and this gate's attestation check is the required one. Republish
+  // is green, and this gate's attestation context is the required one. Republish
   // it as a failure while a surviving arm cannot be ruled out and the PUT did
-  // not land the PR; publishCheck updates the same slot, so the next run that
-  // confirms no arm stands republishes the PASS.
+  // not land the PR; publishCheck POSTs a suite-independent Commit Status per
+  // cycle, so the next run that confirms no arm stands republishes the PASS.
   if (nativeRefusalBlocksMerge(evidence.auto_merge, mergeOutcome)) {
     evidence.verdict_check_failure = await failVerdictCheck(
       checkId,
       pr,
       result,
       annotation || 'unconfirmed native auto-merge refusal (ticket 0bae72e6)',
+      policy,
     );
+  }
+
+  // Write the full human-readable verdict to $GITHUB_STEP_SUMMARY (best-effort)
+  // so clicking "Details" on the Commit Status opens the full breakdown.
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    try {
+      const md = annotation ? `${summarise(result)}\n\n${annotation}\n` : `${summarise(result)}\n`;
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${md}\n`, 'utf8');
+    } catch {
+      // Best-effort step summary write.
+    }
   }
 
   // MG-2: a merge the GATE landed fires no push events (GitHub suppresses them for

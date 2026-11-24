@@ -21,6 +21,7 @@ import * as path from 'path';
 import * as os from 'os';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import { gitIdentity, gitIdentityArgs } from '../platform/instance-identity';
 import {
   git, ensureRepoMirror, repoMirrorPath, worktreePath, listSessionEnvSidecars, removeSessionEnv,
   isWorkspaceVolumeOwner, listWorktreeDirsOnDisk,
@@ -300,8 +301,9 @@ async function withTempWorktree<T>(mirror: string, branch: string, fn: (wt: stri
   const wt = await fs.mkdtemp(path.join(os.tmpdir(), 'digby-kw-'));
   try {
     await git(['clone', '--no-hardlinks', mirror, wt], undefined, 120_000);
-    await git(['config', 'user.name', 'Digby'], wt);
-    await git(['config', 'user.email', 'digby@digby.ai'], wt);
+    const id = gitIdentity();
+    await git(['config', 'user.name', id.name], wt);
+    await git(['config', 'user.email', id.email], wt);
     // Check out (or create) the target branch.
     const hasBranch = await git(['rev-parse', '--verify', `origin/${branch}`], wt).then(() => true).catch(() =>
       git(['rev-parse', '--verify', branch], wt).then(() => true).catch(() => false));
@@ -483,7 +485,7 @@ export async function snapshotBeforeReap(wt: string, message: string): Promise<'
   if (before === null) return 'unknown';
   if (!before) return 'clean';
   await git(['add', '-A'], wt).catch(() => {});
-  await git(['-c', 'user.name=Digby', '-c', 'user.email=digby@digby.ai', 'commit', '--no-verify', '-m', message], wt).catch(() => {});
+  await git([...gitIdentityArgs(), 'commit', '--no-verify', '-m', message], wt).catch(() => {});
   const after = await status();
   return after === '' ? 'saved' : 'unsaved';
 }

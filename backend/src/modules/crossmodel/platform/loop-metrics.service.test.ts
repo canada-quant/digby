@@ -211,6 +211,14 @@ describe('LOOP_METRIC_KINDS', () => {
       // OPEN by design (a DB blip must never become an instance-wide lockout),
       // so this row is the only durable signal that bans are unenforced.
       SECURITY_DENYLIST_LOOKUP_FAILED: 'security_denylist_lookup_failed',
+      // Ordinary-chat pre-finalize abort: a detached chat run that threw before
+      // its finalize used to persist nothing — the transcript kept only the
+      // user's message. Recorded for BOTH outcomes so a written row has a
+      // denominator ('skipped-existing' = finalize already wrote).
+      PRE_FINALIZE_ABORT: 'pre_finalize_abort',
+      // Turn-level wall clock: one clock per chat TURN, since runDeadlineMs is
+      // per ATTEMPT and several stacked retry rungs ran tens of minutes.
+      CHAT_TURN_WALL_CLOCK: 'chat_turn_wall_clock',
       // Truncated-thinking recovery (2026-09-11): an answer-less turn whose
       // budget went to reasoning was retried with a bigger budget.
       TURN_TRUNCATION_RECOVERY: 'turn_truncation_recovery',
@@ -338,6 +346,9 @@ describe('LOOP_METRIC_KINDS', () => {
       // fadc3563 (2026-10-04): one row per held answer (a HOLD/negative owner
       // answer keeping a gated goal/todo blocked as the owner's hold).
       OWNER_GATE_HOLD: 'owner_gate_hold',
+      // One row per answered gate whose answer was NOT an affirmative
+      // resolution (failure report / non-resolving option / unmapped free text).
+      OWNER_GATE_NOT_AFFIRMATIVE: 'owner_gate_not_affirmative',
       // Self-re-arming governor refusal (finding B2, 2026-09-27).
       SCHEDULE_RENEW_REFUSED: 'schedule_renew_refused',
       // Arm-time duration fit (finding B3, 2026-09-27): one row per recurring
@@ -514,6 +525,8 @@ describe('LOOP_METRIC_KINDS', () => {
       MACHINE_RUN_DURATION: 'machine_run_duration',
       MACHINE_RUN_WOULD_CUT: 'machine_run_would_cut',
       RUN_QUEUE_WAIT: 'run_queue_wait',
+      RUN_STUCK_HEAD_RECONCILED: 'run_stuck_head_reconciled',
+      RUN_CLAIM_STALL: 'run_claim_stall',
       WORKTREE_SNAPSHOT_COALESCED: 'worktree_snapshot_coalesced',
       CROSSCHECK_RECONCILE: 'crosscheck_reconcile',
       REPO_HOOK: 'repo_hook',

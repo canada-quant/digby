@@ -24,7 +24,7 @@ exact commit, and they cannot be satisfied by who you are.
 | Policy | `.github/maintainer/policy.json` | One machine-readable file: required checks, security-sensitive paths, priorities, attestation rules. Changing the rules is a reviewable diff. |
 | Gate logic | `.github/maintainer/gate.mjs` | Pure decision function. No network, no checkout. Deterministic: same inputs ⇒ same verdict. |
 | Intake logic | `.github/maintainer/intake.mjs` | Pure triage: priority, labels, route, and the next action for the lane. |
-| Gate self-test | `.github/maintainer/*.test.mjs` | `node --test` — 110 behavioural tests pinning how the gate *fails*: 67 gate-logic tests in `gate.test.mjs` (incl. 9 `jobExitCode` cases and 10 for the workflow-file merge class, ticket 8eb3b4c7), 15 arm-confirmation/merge-fallback tests in `gate-arm.test.mjs`, 16 PR-resolution tests in `gate-run.test.mjs`, 5 workflow pins in `gate-workflow.test.mjs`, 7 bypass-replay pins in `gate-required-attestation.test.mjs` (2026-11-20; extended to the writer dimension the same day). The gate must be green to be trusted. (Counts drift as pins are added — the durable fact is the suite runs in CI and every defect class named here has a fail-first test.) |
+| Gate self-test | `.github/maintainer/*.test.mjs` | `node --test` — 147 behavioural tests pinning how the gate *fails*: 75 gate-logic tests in `gate.test.mjs` (incl. the `jobExitCode` delivery-code cases and the workflow-file merge class, ticket 8eb3b4c7), 29 arm-confirmation/merge-fallback tests in `gate-arm.test.mjs`, 16 PR-resolution tests in `gate-run.test.mjs`, 6 fresh-per-cycle verdict-publication pins in `gate-check-publication.test.mjs` (2026-11-22, PR #154's suite-shadow 405), 8 workflow pins in `gate-workflow.test.mjs`, 7 bypass-replay pins in `gate-required-attestation.test.mjs` (2026-11-20; extended to the writer dimension the same day), 6 post-merge pins in `postmerge.test.mjs` (75+29+16+6+8+7+6 = 147, re-counted 2026-11-22). The gate must be green to be trusted. (Counts drift as pins are added — the durable fact is the suite runs in CI and every defect class named here has a fail-first test.) |
 | Gate workflow | `.github/workflows/maintainer-gate.yml` | Runs the gate on every PR event, on every PR comment, and on `workflow_run` completion of `ci.yml`; publishes the `maintainer · exact-head attestation` check (a branch-protection REQUIRED context on `main` since 2026-11-20 — see §6). The job id is `evaluate`, NOT `gate`: a job id becomes a check-run name on the evaluated head, and a non-required failing job check pins the PR at UNSTABLE (name-agnostic) — so the job's own exit code is delivery-coded (see `jobExitCode` in `gate.mjs`), not verdict-coded. |
 | Intake workflow | `.github/workflows/maintainer-intake.yml` | Triages a new issue/PR once, deterministically, with an evidence comment. |
 | Post-merge workflow | `.github/workflows/maintainer-postmerge.yml` | Verifies the *merge result*: required checks on the merge commit, and (REQUIRED, fail-closed since 2026-11-22) the deployment health/revision leg — unset `DOGFOOD_HEALTH_URL` ⇒ verdict `unverified`, exit 3. |
@@ -713,8 +713,21 @@ Everything needed to reconstruct a decision is retained, and all of it is public
 | Who changed the rules? | Git history of `.github/maintainer/policy.json` — and it is a security-sensitive path |
 | Who changed protection? | The organisation audit log (`protected_branch.*` events) |
 
-The check run is the primary artifact because it is **immutable per head** and
-**visible from the PR**: it cannot be edited after the fact the way a comment can.
+The verdict is published as a **suite-independent Commit Status** on `pr.head.sha`
+(`POST /repos/{owner}/{repo}/statuses/{sha}`, context `maintainer · exact-head attestation`,
+2026-11-24 root fix for the PR #154/#156 405 suite-shadowing bug), plus a best-effort
+non-colliding report Check Run (`maintainer · verdict report`, `neutral` on block /
+`success` on pass) and `$GITHUB_STEP_SUMMARY` carrying the full markdown breakdown.
+Why Commit Status instead of a Check Run for the required context: GitHub's Checks API
+has no `check_suite_id` parameter (community discussion #24616) and always assigns
+API-created check runs to the EARLIEST `github-actions` suite for the head SHA; any
+later `pull_request_target` event (`reopened` on PR #154, `edited` on PR #156) opened
+a newer suite that superseded the earliest one and made branch protection permanently
+return `405 Required status check "maintainer · exact-head attestation" is expected.`
+even after PR #157 switched to fresh POSTs. Commit Statuses are keyed directly on
+`(head_sha, context)` with no check-suite association, so every evaluation cycle
+unconditionally supersedes the previous verdict and can never be shadowed. `pull_request_target`
+also omits `edited`, `labeled`, and `unlabeled` (which never affect gate inputs).
 
 ---
 

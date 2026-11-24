@@ -12,8 +12,18 @@
 import {
   playbookFor, guidanceFor, rewriteForScraping, refusedUntilSync,
   notePolicyRefusal, bindInstanceStore, __bindStore, __clearScrapeStrategyCache,
-  REFUSAL_TTL_MS,
+  __setClockForTests, REFUSAL_TTL_MS,
 } from './scrape-strategy';
+
+// The reuters seed was observed 2026-11-15T16:30:29Z and LEGITIMATELY ages out
+// 7 days later (2026-11-22T16:30:29Z) — any real "now" past that makes the
+// seed dead by design, so the seed-TTL pins freeze the module clock inside the
+// seed's TTL window instead of relying on the wall clock. Before this seam
+// the suite was a time bomb: the first CI run after 2026-11-22T16:30:29Z went
+// red (PR #155, run 45046659547 — exactly the same class as the private repo's
+// 78af6539b0 "fixed wall-clock date" fix, same day).
+const SEED_AT = Date.parse('2026-11-15T16:30:29Z');
+afterEach(() => __setClockForTests(null));
 
 // The logger drags env validation (DATABASE_URL) into jest — mock it like the
 // other leaf suites (brightdata-direct.test.ts pattern).
@@ -78,12 +88,18 @@ describe('scrape-strategy — the observed-refusal memory', () => {
   });
 
   it('the reuters.com seed (observed 2026-11-15) is refused and ages out with the 7-day TTL', () => {
+    // frozen 1 day after the observation: the seed is LIVE …
+    __setClockForTests(() => SEED_AT + 86_400_000);
     const until = refusedUntilSync('https://www.reuters.com/technology/');
     expect(until).toBeTruthy();
     // seeded from a FIXED date — the until is that date + REFUSAL_TTL_MS
-    expect(Date.parse(String(until))).toBe(Date.parse('2026-11-15T16:30:29Z') + REFUSAL_TTL_MS);
+    expect(Date.parse(String(until))).toBe(SEED_AT + REFUSAL_TTL_MS);
     // a host with no seed and no store row is NOT refused
     expect(refusedUntilSync('https://example.com')).toBeNull();
+    // … and 1ms PAST the TTL the seed has aged out — honest expiry: only a
+    // real repeat refusal (notePolicyRefusal / the store) can refuse again.
+    __setClockForTests(() => SEED_AT + REFUSAL_TTL_MS + 1);
+    expect(refusedUntilSync('https://www.reuters.com/technology/')).toBeNull();
   });
 
   it('notePolicyRefusal records a host synchronously and persists it through the store', async () => {
@@ -107,6 +123,8 @@ describe('scrape-strategy — the observed-refusal memory', () => {
       get: async () => { throw new Error('store down'); },
       put: async () => { throw new Error('store down'); },
     });
+    // frozen inside the seed's TTL window so the seed answer is pinned
+    __setClockForTests(() => SEED_AT + 86_400_000);
     __clearScrapeStrategyCache();
     await expect(bindInstanceStore()).resolves.toBeUndefined();
     // seeds still answer; nothing threw

@@ -33,6 +33,9 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { toast } from 'sonner';
 import { voiceApi, type SpeechScope, type DiarizeHints, type DetailedTranscription } from '@/lib/api/crossmodel';
 import { GHOST_MIC_TOOLTIP } from '@/lib/ghost-mode';
+import { speechInputAvailable, speechInputErrorKey } from '@/lib/speech-audio';
+import { useT } from '@/lib/i18n/client';
+import { createTranslator, type Translator } from '@/lib/i18n/translate';
 import type { ChatComposerHandle } from './ChatComposerTextarea';
 
 /** True inside the Digby desktop shell (macOS WKWebView) — main.swift injects
@@ -216,8 +219,12 @@ export function startSpeechSession(opts: {
   compose: (finalSoFar: string, interimText: string) => void;
   onDeadEngine: (message: string) => void;
   onErrorToast: (message: string) => void;
+  /** The `composer` translator for engine-error toasts (the hook passes its
+   *  active-locale one); omitted = the en-CA source catalog. */
+  t?: Translator<'composer'>;
 }): void {
   const { state } = opts;
+  const t = opts.t ?? createTranslator('composer');
   let liveRecognition: any = null; // the instance this session currently runs on
   let watchdog: ReturnType<typeof setTimeout> | null = null;
   /** Confirmed finals accumulate at SESSION level (review C6): each restart
@@ -334,10 +341,13 @@ export function startSpeechSession(opts: {
         opts.onErrorToast('Microphone access denied. Please allow microphone access and try again.');
       } else if (event.error !== 'aborted' && event.error !== 'no-speech') {
         // `no-speech` is a silence gap in a discrete session — transient,
-        // onend restarts. Anything else ends the session honestly.
+        // onend restarts. Anything else ends the session honestly, with a
+        // message that NAMES the engine error class (iOS fires
+        // service-not-allowed when Siri & Dictation is off; unknown codes keep
+        // the generic message).
         if (state.stopping || !isMyInstance(recognition)) return;
         endSession();
-        opts.onErrorToast('Voice recognition error. Please try again.');
+        opts.onErrorToast(t(speechInputErrorKey(event.error ?? '')));
       }
     };
 
@@ -411,6 +421,7 @@ export function useVoiceComposer({
   /** Ghost mode (2026-11-19) — see VoiceComposerSpeech. Omitted = today's behaviour. */
   speech?: VoiceComposerSpeech;
 }) {
+  const tComposer = useT('composer');
   const ghost = !!speech?.ghost;
   const ghostBlocked = voiceGhostBlocked(speech, isDigbyDesktopShell());
   /** The live speech scope, read at call time by the recorder's async paths. */
@@ -463,6 +474,13 @@ export function useVoiceComposer({
       if (!requestDesktopShellDictation()) toast.info(SHELL_PTT_HINT);
       return;
     }
+    // Capability pre-flight: a browser with NEITHER the Web Speech engine NOR
+    // MediaRecorder + getUserMedia says so at the tap, with a next step — not
+    // with a dead-engine watchdog toast seconds later.
+    if (!speechInputAvailable()) {
+      toast.error(tComposer('voiceInputUnsupportedUseKeyboard'));
+      return;
+    }
     if (startingRef.current) return;
     startingRef.current = true;
     const mySession = ++sessionRef.current;
@@ -508,6 +526,7 @@ export function useVoiceComposer({
             focusComposer();
             toast.error(message);
           },
+          t: tComposer,
         });
         setIsRecording(true);
         startingRef.current = false;
@@ -574,7 +593,7 @@ export function useVoiceComposer({
         toast.error('Could not start recording. Please check your microphone.');
       }
     }
-  }, [composerRef, focusComposer]);
+  }, [composerRef, focusComposer, tComposer]);
 
   /** Manual mic-button stop: trailing results are DELIVERED (the user wants
    *  their last words appended). LATCHES the hook-level stop flag (C1) BEFORE
@@ -700,5 +719,17 @@ export function useVoiceComposer({
     };
   }, []);
 
-  return { isRecording, isTranscribing, toggleRecording, discardRecording, ghostBlocked };
+  /* Render-time capability pre-flight: the mic detects at RENDER that voice
+   * input cannot work here and disables with a reason, instead of failing
+   * after the tap. Starts true so the server markup matches the first client
+   * render (no hydration flash); the effect settles it after mount. The
+   * desktop shell is exempt — its tap goes to the native recorder over the
+   * dictation bridge, which works regardless of the web engine. */
+  const [voiceInputSupported, setVoiceInputSupported] = useState(true);
+  useEffect(() => {
+    if (isDigbyDesktopShell()) return;
+    setVoiceInputSupported(speechInputAvailable());
+  }, []);
+
+  return { isRecording, isTranscribing, toggleRecording, discardRecording, voiceInputSupported, ghostBlocked };
 }

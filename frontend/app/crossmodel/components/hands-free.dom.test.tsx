@@ -38,6 +38,26 @@ vi.mock('@/lib/api/crossmodel', async (importOriginal) => {
 });
 const toasts = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn(), success: vi.fn(), message: vi.fn() }));
 vi.mock('sonner', () => ({ toast: toasts }));
+// Read aloud plays on the shared Web Audio layer (lib/speech-audio.ts) and can
+// fall back to the device voice. Here every clip is a FakeAudio (resolved at
+// call time — installAudioMocks sets it), the shared context needs no unlock,
+// and the device voice is scripted per test.
+const deviceVoice = vi.hoisted(() => ({
+  available: false,
+  done: null as null | (() => void),
+  cancel: vi.fn(),
+}));
+vi.mock('@/lib/speech-audio', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('@/lib/speech-audio')>();
+  return {
+    ...orig,
+    unlockSpeechAudio: () => true,
+    createAudioClip: (mimeType: string, b64: string) => new (globalThis as any).Audio(`data:${mimeType};base64,${b64}`),
+    browserTtsAvailable: () => deviceVoice.available,
+    speakWithBrowserTts: (_text: string, onDone: () => void) => { deviceVoice.done = onDone; return true; },
+    cancelBrowserTts: deviceVoice.cancel,
+  };
+});
 
 import {
   useHandsFree, HANDS_FREE_AUDIO_CONSTRAINTS, HANDS_FREE_HIDDEN_OFF_MS, HANDS_FREE_HANDOFF_TTL_MS,
@@ -212,6 +232,9 @@ beforeEach(() => {
   __resetReadAloudBusForTests();
   api.transcribe.mockClear();
   api.ttsStream.mockReset();
+  deviceVoice.available = false;
+  deviceVoice.done = null;
+  deviceVoice.cancel.mockClear();
   Object.values(toasts).forEach(f => f.mockClear());
   audioClock = 0;
   delete (window as any).__digbyDesktop;
@@ -437,6 +460,42 @@ describe('auto read-aloud and barge-in', () => {
     expect(getReadAloudPhase()).toBe('idle');
   });
 
+  it('a read that falls back to the device voice still counts as Digby speaking — barge-in stops it, no "isn’t available" notice', async () => {
+    api.ttsStream.mockResolvedValue({ error: 'Text-to-speech is not configured' });
+    deviceVoice.available = true;
+    await mount({ onTranscript: vi.fn(), latestReply: OLD });
+    await click(toggleBtn());
+    await frames(-70, 1000);
+    await rerender({ latestReply: NEW });
+    await settle();
+    expect(api.ttsStream).toHaveBeenCalledTimes(1);
+    expect(deviceVoice.done).not.toBeNull(); // the device voice is reading
+    expect(getReadAloudPhase()).toBe('speaking');
+    expect(status()).toBe('Speaking');
+    expect(live()).not.toMatch(/Read aloud isn’t available/);
+
+    // Talking over it stops the device voice (its armed stop hook runs).
+    deviceVoice.cancel.mockClear();
+    await frames(-22, 500);
+    expect(deviceVoice.cancel).toHaveBeenCalled();
+    expect(getReadAloudPhase()).toBe('idle');
+    expect(status()).toBe('Hearing you');
+  });
+
+  it('a device voice that finishes on its own ends the session (hands-free goes back to listening)', async () => {
+    api.ttsStream.mockResolvedValue({ error: 'Text-to-speech is not configured' });
+    deviceVoice.available = true;
+    await mount({ onTranscript: vi.fn(), latestReply: OLD });
+    await click(toggleBtn());
+    await rerender({ latestReply: NEW });
+    await settle();
+    expect(getReadAloudPhase()).toBe('speaking');
+    await act(async () => { deviceVoice.done?.(); });
+    await settle();
+    expect(getReadAloudPhase()).toBe('idle');
+    expect(live()).not.toMatch(/Read aloud isn’t available/);
+  });
+
   it('a reply with nothing speakable (code only) is skipped — not mistaken for a broken TTS', async () => {
     ttsDeliversOneChunk();
     await mount({ onTranscript: vi.fn(), latestReply: OLD });
@@ -483,7 +542,8 @@ describe('CodeSessionView wiring (source pins)', () => {
     expect(VIEW).toContain('autoReadToken={handsFree.autoRead?.id === m.id ? handsFree.autoRead.token : undefined}');
     expect(VIEW).toContain('<HandsFreeToggle handsFree={handsFree} />');
     // Push-to-talk waits while hands-free owns the mic.
-    expect(VIEW).toContain('disabled={voice.isTranscribing || handsFree.active}');
+    // (the browser-support gate shares the same expression)
+    expect(VIEW).toContain('disabled={voice.isTranscribing || !voice.voiceInputSupported || handsFree.active}');
   });
 });
 
@@ -748,7 +808,8 @@ describe('page.tsx home wiring (source pins)', () => {
     expect(PAGE).toContain('handoffRef={homeHandsFreeRef}');
     expect(PAGE).toContain('available={!newChatGhost}');
     expect(PAGE).toContain('onTranscript={handleHomeSpoken}');
-    expect(PAGE).toContain('disabled={isTranscribing || homeHandsFreeActive}');
+    // (the browser-support gate shares the same expression)
+    expect(PAGE).toContain('disabled={isTranscribing || !voiceInputSupported || homeHandsFreeActive}');
   });
 
   it('an utterance takes the normal first-send path; the create hands the session to the new chat in the same batch', () => {

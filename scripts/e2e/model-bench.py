@@ -59,7 +59,10 @@ Options: --groups lookup,howto,…  --kinds writing,code  --per-kind 10  --concu
            answer's own classified kind (metadata.depth.turnPlan.taskKind.kind) is recorded as plan_kind and the
            report prints how often the two agree.
          The GitHub workflow .github/workflows/model-bench.yml (workflow_dispatch only) runs this + the ingest.
-Exit: 0 = ran, 1 = every stream failed, 2 = usage / login / account / refused-model error.
+Exit: 0 = ran, 1 = every stream failed, 2 = usage / login / account / refused-model error, or the instance refused
+      the FULL view: the answer row's model / lane facts are withheld from the minimal user view, so the run account
+      must be listed in the target instance's VIEW_MODE_DEBUG_EMAILS (or the instance must declare
+      DIGBY_INSTANCE=prod) — the bench checks GET /crossmodel/view-mode after login (query-suite require_full_view).
 """
 
 import argparse
@@ -1524,6 +1527,7 @@ def main():
         return
 
     api = login()
+    qs.require_full_view(api)
     checked = preflight(api, run_id, models)
     refused = {s: err for s, (_, err) in checked.items() if err}
     for s, (canon, err) in checked.items():

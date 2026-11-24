@@ -155,6 +155,27 @@ jest.mock('./coding/chat-python-sandbox', () => ({
   removeChatPythonSandbox: (...a: any[]) => mockRemoveChatPythonSandbox(...a),
 }));
 
+// deleteChat on a CODING chat: the live-run guard + the runtime cleanup are
+// dynamic imports (the real modules pull docker / git / redis graphs).
+const mockCancelActiveRunsBeforeChatDelete: jest.Mock = jest.fn(async (..._a: any[]): Promise<any> => ({ activeRuns: 0, settled: true }));
+jest.mock('./coding/run-delete-guard', () => ({
+  __esModule: true,
+  cancelActiveRunsBeforeChatDelete: (...a: any[]) => mockCancelActiveRunsBeforeChatDelete(...a),
+}));
+const mockStopSessionContainer: jest.Mock = jest.fn(async (..._a: any[]) => {});
+jest.mock('./coding/container.service', () => ({
+  __esModule: true,
+  stopSessionContainer: (...a: any[]) => mockStopSessionContainer(...a),
+  removeSandboxHome: jest.fn(async () => {}),
+}));
+jest.mock('./coding/workspace.service', () => ({
+  __esModule: true,
+  removeWorktree: jest.fn(async () => {}),
+  removeSessionEnv: jest.fn(async () => {}),
+}));
+jest.mock('./coding/coding-retrieval.service', () => ({ __esModule: true, clearSessionMemory: jest.fn(async () => {}) }));
+jest.mock('./coding/worktree-snapshot.service', () => ({ __esModule: true, deleteWorktreeSnapshot: jest.fn(async () => {}) }));
+
 import crossModelService from './crossmodel.service';
 import { __resetFrameworkAdminCache } from './platform/framework-admin';
 
@@ -1889,6 +1910,44 @@ describe('deleteChat — audit trail (feedback 138b0347)', () => {
     mockRemoveChatPythonSandbox.mockRejectedValueOnce(new Error('docker down'));
     await expect(crossModelService.deleteChat('c1', 'u1')).resolves.toMatchObject({ message: expect.any(String) });
     expect(mockPrisma.crossModelChat.delete).toHaveBeenCalledWith({ where: { id: 'c1' } });
+  });
+
+  // A coding chat may have a LIVE run: its satellite delete cascades agent_runs
+  // away under the executor, which would keep calling tools. The guard asks it
+  // to stop FIRST — after the owner check, before any cleanup or row delete.
+  it('a CODING chat: the live run is asked to stop before the runtime cleanup and before any row goes', async () => {
+    mockChatAccess({ id: 'c1', userId: 'u1', projectId: 'p1', title: 'T', isSupervisor: false } as any, null);
+    mockPrisma.crossModelMessage.findMany.mockResolvedValue([]);
+    mockPrisma.chatCodingState.findUnique.mockResolvedValue({ id: 'c1', projectId: 'p1' });
+    await crossModelService.deleteChat('c1', 'u1');
+    expect(mockCancelActiveRunsBeforeChatDelete).toHaveBeenCalledWith(['c1']);
+    const guardAt = mockCancelActiveRunsBeforeChatDelete.mock.invocationCallOrder[0];
+    expect(guardAt).toBeLessThan(mockStopSessionContainer.mock.invocationCallOrder[0]);
+    expect(guardAt).toBeLessThan(mockPrisma.chatCodingState.delete.mock.invocationCallOrder[0]);
+    expect(guardAt).toBeLessThan(mockPrisma.crossModelChat.delete.mock.invocationCallOrder[0]);
+  });
+
+  it('a CODING chat: a failing guard never blocks the delete', async () => {
+    mockChatAccess({ id: 'c1', userId: 'u1', projectId: 'p1', title: 'T', isSupervisor: false } as any, null);
+    mockPrisma.crossModelMessage.findMany.mockResolvedValue([]);
+    mockPrisma.chatCodingState.findUnique.mockResolvedValue({ id: 'c1', projectId: 'p1' });
+    mockCancelActiveRunsBeforeChatDelete.mockRejectedValueOnce(new Error('guard exploded'));
+    await expect(crossModelService.deleteChat('c1', 'u1')).resolves.toMatchObject({ message: expect.any(String) });
+    expect(mockPrisma.chatCodingState.delete).toHaveBeenCalledWith({ where: { id: 'c1' } });
+    expect(mockPrisma.crossModelChat.delete).toHaveBeenCalledWith({ where: { id: 'c1' } });
+  });
+
+  it('a plain chat (no coding state) never consults the guard; a non-owner never reaches it', async () => {
+    mockChatAccess({ id: 'c1', userId: 'u1', projectId: null, title: 'T', isSupervisor: false } as any, null);
+    mockPrisma.crossModelMessage.findMany.mockResolvedValue([]);
+    mockPrisma.chatCodingState.findUnique.mockResolvedValue(null);
+    await crossModelService.deleteChat('c1', 'u1');
+    expect(mockCancelActiveRunsBeforeChatDelete).not.toHaveBeenCalled();
+
+    mockChatAccess({ id: 'c1', userId: 'someone-else', projectId: null, title: 'T', isSupervisor: false } as any, null);
+    mockPrisma.chatCodingState.findUnique.mockResolvedValue({ id: 'c1', projectId: 'p1' });
+    await expect(crossModelService.deleteChat('c1', 'u1')).rejects.toBeTruthy();
+    expect(mockCancelActiveRunsBeforeChatDelete).not.toHaveBeenCalled();
   });
 
   it('an audit-write failure never blocks the delete (fail-open, warn only)', async () => {

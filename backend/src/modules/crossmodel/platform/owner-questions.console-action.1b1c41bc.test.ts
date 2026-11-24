@@ -294,6 +294,9 @@ describe('flagOwnerQuestion with consoleAction (the harness-enforced card)', () 
     const options = (r.question as any).options as Array<{ id: string; label: string }>;
     expect(options.map((o) => o.id)).toEqual(['saved', 'error', 'defer']);
     expect(options.map((o) => o.label)).toEqual(['Saved', 'Error', 'Defer']);
+    // "Error" and "Defer" are answers but not go-aheads: picking them must not
+    // open a gate (owner-gate-resolution reads this flag); "Saved" resolves.
+    expect((options as Array<{ id: string; resolves?: boolean }>).map((o) => o.resolves)).toEqual([undefined, false, false]);
   });
 
   it('keeps the flagger-supplied options over the injected ones', async () => {

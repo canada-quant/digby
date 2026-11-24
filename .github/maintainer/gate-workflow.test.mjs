@@ -73,11 +73,29 @@ test('REGRESSION: the gate workflow grants contents: write so it can disarm stan
   );
 });
 
-test('REGRESSION: the gate workflow keeps its check/label write permissions', () => {
+test('REGRESSION: the gate workflow keeps its check/status/label write permissions', () => {
   const perms = workflowPermissions();
-  assert.ok(perms.checks, 'checks: permission must be present (the gate publishes its verdict as a check run)');
+  assert.ok(perms.checks, 'checks: permission must be present (non-colliding rich report check run)');
+  assert.equal(
+    perms.statuses,
+    'write',
+    'statuses: write must be present — the required attestation context is published via the Commit Status API so it can never be shadowed by later check suites (PR #154/#156 405 fix)',
+  );
   assert.ok(perms['pull-requests'], 'pull-requests: permission must be present (label reconciliation)');
   assert.ok(perms.issues, 'issues: permission must be present (label reconciliation)');
+});
+
+test('REGRESSION (PR #156): pull_request_target omits edited/labeled/unlabeled (never affect gate verdict, only spawn redundant suites)', () => {
+  const text = readFileSync(WORKFLOW, 'utf8');
+  const m = text.match(/pull_request_target:[\s\S]*?types:\s*\[([^\]]+)\]/);
+  assert.ok(m, 'pull_request_target.types must exist');
+  const types = m[1].split(',').map((s) => s.trim());
+  for (const noisy of ['edited', 'labeled', 'unlabeled']) {
+    assert.ok(!types.includes(noisy), `pull_request_target.types must not include "${noisy}"`);
+  }
+  for (const required of ['opened', 'reopened', 'synchronize', 'ready_for_review', 'auto_merge_enabled']) {
+    assert.ok(types.includes(required), `pull_request_target.types must keep "${required}"`);
+  }
 });
 
 test('the permissions block is at workflow scope (not per-job), so every path gets it', () => {

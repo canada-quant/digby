@@ -24,6 +24,8 @@ import {
   startSpeechSession,
 } from './use-voice-composer';
 import { enCA } from '@/lib/i18n/catalogs/en-CA';
+import { frCA } from '@/lib/i18n/catalogs/fr-CA';
+import { createTranslator } from '@/lib/i18n/translate';
 
 describe('isDigbyDesktopShell (ticket 00504a77)', () => {
   afterEach(() => {
@@ -310,9 +312,44 @@ describe('startSpeechSession wiring (review 020d979d rework)', () => {
     const h = makeHarness();
     h.run();
     h.created[0].onerror({ error: 'network' });
-    expect(h.toasts).toEqual(['Voice recognition error. Please try again.']);
+    // Code "network" is named (connectivity) instead of the generic retry
+    // string — the session still ends honestly below.
+    expect(h.toasts).toEqual(['Voice recognition lost its connection — check your internet, then tap the mic again.']);
     h.created[0].onend();
     expect(h.created).toHaveLength(1); // error latched: no restart
+  });
+
+  it('an unknown engine error keeps the generic message; service-not-allowed names the iOS setting', () => {
+    const h = makeHarness();
+    h.run();
+    h.created[0].onerror({ error: 'bad-grammar' });
+    expect(h.toasts).toEqual([enCA.composer.voiceRecognitionError]);
+    expect(enCA.composer.voiceRecognitionError).toBe('Voice recognition error. Please try again.');
+
+    const h2 = makeHarness();
+    h2.run();
+    h2.created[0].onerror({ error: 'service-not-allowed' });
+    expect(h2.toasts[0]).toContain('Siri & Dictation');
+  });
+
+  it('engine-error toasts render in the active locale when the hook hands its translator over', () => {
+    const toasts: string[] = [];
+    let live: any = null;
+    const created: any[] = [];
+    startSpeechSession({
+      makeRecognition: () => { const r: any = { start() {}, stop() {}, abort() {} }; created.push(r); return r; },
+      state: createVoiceSessionState(1),
+      getSessionGeneration: () => 1,
+      getLiveRecognition: () => live,
+      setLiveRecognition: (r) => { live = r; },
+      compose: () => {},
+      onDeadEngine: () => {},
+      onErrorToast: (m) => { toasts.push(m); },
+      t: createTranslator('composer', 'fr-CA', { composer: frCA.composer }),
+    });
+    created[0].onerror({ error: 'audio-capture' });
+    expect(toasts).toEqual([frCA.composer.voiceNoMicrophone]);
+    expect(toasts[0]).toContain('microphone');
   });
 
   it('no-speech is transient: the restart cycle keeps the mic listening through a silence gap', () => {
@@ -426,10 +463,12 @@ describe('desktop-shell dictation bridge (one composer UI for chats and coding)'
       expect(src).not.toContain('isDesktopShell');
       expect(src).not.toContain('isDigbyDesktopShell');
     }
-    // SEC-8: the home composer's labels are composer-catalog keys (same English text).
-    expect(page).toContain("aria-label={isTranscribing ? tComposer('transcribing') : isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}");
-    expect([enCA.composer.transcribing, enCA.composer.stopRecording, enCA.composer.voiceInput]).toEqual(['Transcribing', 'Stop recording', 'Voice input']);
-    expect(csv).toContain("aria-label={voice.isTranscribing ? tComposer('transcribing') : voice.isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}");
+    // The labels LEAD with the unsupported-with-reason clause — the mic still
+    // RENDERS unconditionally in both hosts (no shell gate); it disables with
+    // a reason when the browser can't take dictation. SEC-8: catalog keys.
+    expect(page).toContain("aria-label={!voiceInputSupported ? tComposer('voiceInputUnsupported') : isTranscribing ? tComposer('transcribing') : isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}");
+    expect(csv).toContain("aria-label={!voice.voiceInputSupported ? tComposer('voiceInputUnsupported') : voice.isTranscribing ? tComposer('transcribing') : voice.isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}");
+    expect([enCA.composer.voiceInputUnsupported, enCA.composer.transcribing, enCA.composer.stopRecording, enCA.composer.voiceInput]).toEqual(['Voice input is not supported in this browser', 'Transcribing', 'Stop recording', 'Voice input']);
   });
 
   it('the hook mirrors the native recorder state from the digby:voice window event', () => {

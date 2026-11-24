@@ -87,6 +87,19 @@ export const isDeepSeekBuiltIn = isDeepSeekBuiltInProvider;
 const thinkingOffRejected = new Set<string>();
 export function __resetThinkingOffLatchForTests(): void { thinkingOffRejected.clear(); }
 
+// The reasoning-effort CAP a bounded custom seat proved it needs
+// (url::model → 'low' | 'none'). 'low' = set after a call that burned its whole
+// budget reasoning and the low-effort retry answered; 'none' = the retry ALSO
+// burned — never retried again for that endpoint+model in this process. Read in
+// postNonStreamingCompletion so later calls START at the cap instead of
+// re-paying the burned call. Process-local, like the thinking-off latch above.
+const effortCapLatches = new Map<string, 'low' | 'none'>();
+const effortCapKey = (p: Pick<ProviderConfig, 'url' | 'model'>) => `${String(p.url ?? '').toLowerCase()}::${p.model}`;
+export function __resetEffortCapLatchesForTests(): void { effortCapLatches.clear(); }
+export function effortCapLatched(p: Pick<ProviderConfig, 'url' | 'model'>): 'low' | 'none' | undefined {
+  return effortCapLatches.get(effortCapKey(p));
+}
+
 /**
  * POST a non-streaming chat completion. For CUSTOM endpoints whose payload
  * does not already carry the directive (admin "no-think" flag → provider.extra),
@@ -100,7 +113,7 @@ export function __resetThinkingOffLatchForTests(): void { thinkingOffRejected.cl
 export async function postNonStreamingCompletion(
   p: ProviderConfig,
   requested: Record<string, any>,
-  opts: { timeout: number; keepThinking?: boolean },
+  opts: { timeout: number; keepThinking?: boolean; effortOverride?: 'low' },
 ): Promise<any> {
   let payload = requested;
   if (isDeepSeekBuiltIn(p) && !opts.keepThinking) {
@@ -134,6 +147,12 @@ export async function postNonStreamingCompletion(
     const { reasoning_effort: _boundedEffort, ...rest } = payload;
     payload = rest;
   }
+  // The burned-budget retry's explicit channel: the strip above (correctly)
+  // drops the agent seats' 'max' from every bounded call; runHelperCompletion's
+  // ONE retry passes 'low' through here so the strip does not eat it. Never 'max'.
+  if (isCustomEndpoint(p) && !opts.keepThinking && opts.effortOverride) {
+    payload = { ...payload, reasoning_effort: opts.effortOverride };
+  }
   // Ticket 4c691bfe: a rung an earlier call LATCHED after a 400 applies from the
   // START of every later call, so the ladder pays the rejection once per
   // (endpoint, model) per process instead of once per call. Scoped to the
@@ -148,6 +167,25 @@ export async function postNonStreamingCompletion(
       // The latch type never holds 'max' — any latched rung is a step DOWN.
       payload = { ...payload, reasoning_effort: latched };
     }
+  }
+  // A bounded custom seat on a thinking model whose vendor IGNORES the
+  // thinking-off directive runs at the vendor's DEFAULT effort (the key is
+  // stripped above), and reasoning tokens count INSIDE max_tokens — so a short
+  // digest budget can be spent entirely thinking and come back empty. Once
+  // runHelperCompletion's retry proved 'low' answers, the cap applies from the
+  // START of every later call on that endpoint+model. It only fills the DEFAULT
+  // contract shape (no explicit effort, or the 'max' the strip removed): it
+  // never overrides a caller's own pick, never re-injects a value the effort
+  // ladder latched off ('omit' / 'none'), and honours the admin's
+  // reasoningEffort:'unsupported' opt-out.
+  if (
+    isCustomEndpoint(p) && !opts.keepThinking
+    && p.reasoningEffort !== 'unsupported'
+    && (requested.reasoning_effort === undefined || requested.reasoning_effort === 'max')
+    && reasoningEffortLatch(p) !== 'omit' && reasoningEffortLatch(p) !== 'none'
+  ) {
+    const capped = effortCapLatches.get(effortCapKey(p));
+    if (capped && capped !== 'none') payload = { ...payload, reasoning_effort: capped };
   }
   const headers = { ...(p.apiKey ? { Authorization: `Bearer ${p.apiKey}` } : {}), 'Content-Type': 'application/json' };
   const latchKey = `${p.url}::${p.model}`;
@@ -293,6 +331,38 @@ export async function runHelperCompletion(
   for (const k of p.omitParams ?? []) delete payload[k];
   const r = await postNonStreamingCompletion(p, payload, { timeout: opts.timeoutMs });
   const answer = extractNonStreamingAnswer(r.data?.choices?.[0]);
-  if (!answer.text) throw new HelperEmptyAnswerError(p, answer);
+  if (!answer.text) {
+    // Empty answer WITH reasoning on a bounded CUSTOM seat = the model spent the
+    // budget thinking. Retry ONCE at reasoning_effort 'low' — the knob vendors
+    // that cannot disable thinking still honour — and latch it for the
+    // endpoint+model so the next call starts there. Only for custom endpoints
+    // (built-ins carry their own per-vendor thinking shape) and only when no cap
+    // was latched yet (a latched cap already failed or already applied).
+    const canRetry = isCustomEndpoint(p) && answer.hadReasoning && effortCapLatched(p) === undefined
+      && p.reasoningEffort !== 'unsupported';
+    if (canRetry) {
+      // A retry that itself errors must never MASK the original empty-answer
+      // diagnosis — the HelperEmptyAnswerError below names the seat fix.
+      try {
+        const r2 = await postNonStreamingCompletion(p, payload, { timeout: opts.timeoutMs, effortOverride: 'low' });
+        const answer2 = extractNonStreamingAnswer(r2.data?.choices?.[0]);
+        if (answer2.text) {
+          effortCapLatches.set(effortCapKey(p), 'low');
+          logger.warn(
+            `helper-completion: ${p.model} (${p.label}) spent its ${opts.maxTokens}-token budget reasoning and returned no text (finish_reason=${answer.finishReason ?? 'n/a'}) — retried once at reasoning_effort 'low', answered; capping this seat's bounded calls at 'low' from now on.`,
+            { source: 'helper-completion' },
+          );
+          return answer2;
+        }
+        // The cap could not save this seat — latch 'none' so later calls never
+        // re-pay the second round-trip.
+        effortCapLatches.set(effortCapKey(p), 'none');
+      } catch {
+        // A transport/HTTP error on the retry latches nothing (the low-effort
+        // shape was never actually answered).
+      }
+    }
+    throw new HelperEmptyAnswerError(p, answer);
+  }
   return answer;
 }

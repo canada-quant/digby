@@ -41,6 +41,7 @@ import {
   unattendedEnableCmd,
   unattendedNeedsSudoPriming,
   MAC_AGENT_CLI_PATH,
+  WIN_AGENT_NODE_EXE,
 } from '../IMessageCard';
 import type { IMessageAgentInfo } from '@/lib/api/crossmodel';
 
@@ -112,11 +113,24 @@ describe('ticket 36d1c99f — the enable remedy can never be "command not found"
     expect(html).not.toMatch(/(^|[">\s])digby-agent unattended enable/);
   });
 
-  it('the Windows path is unchanged — there the bare name DOES resolve', () => {
-    // The Windows agent ships an installer that puts digby-win-agent on PATH, so
-    // "fix" must not rewrite the one platform where the printed form works.
+  it('the Windows command names the bundled runtime — the bare name does NOT resolve on older installs', () => {
+    // Older Windows installers installed node.exe, dist\, node_modules\, the
+    // helper and launch-agent.bat plus the Run key — no shim, no PATH entry —
+    // so the bare name answered "is not recognized" on a stock install: the
+    // exact defect this suite guards against on macOS. Installers built from
+    // the current digby.nsi write agent\bin\digby-win-agent.cmd and append
+    // that shim-only dir to the per-user PATH, but a PC still on an older installer
+    // needs the direct invocation, so the printed form is the ABSOLUTE
+    // bundled-node one that works on every default-dir install old and new.
     const cmd = unattendedEnableCmd('windows');
-    expect(cmd).toBe('digby-win-agent unattended enable');
+    expect(cmd).toContain('Programs\\Digby\\agent\\node.exe');
+    expect(cmd).toContain('Programs\\Digby\\agent\\dist\\index.js');
+    expect(cmd).toContain('unattended enable');
+    // The PowerShell call operator: this is a PowerShell one-paste (the shell
+    // the guidance targets), not a cmd.exe one.
+    expect(cmd.startsWith('& ')).toBe(true);
+    // The broken shape, verbatim: the bare command this used to print.
+    expect(cmd).not.toMatch(/^digby-win-agent\s/);
   });
 
   it('the frontend and backend agree on the shim path (one source of truth)', () => {
@@ -126,6 +140,14 @@ describe('ticket 36d1c99f — the enable remedy can never be "command not found"
     expect(BACKEND).toContain('/Library/Application Support/Digby/bin/digby-agent');
     // Neither side may reintroduce the bare macOS command as the remedy.
     expect(BACKEND).not.toMatch(/'digby-agent unattended enable'/);
+    // The same agreement for the Windows absolute form.
+    expect(WIN_AGENT_NODE_EXE).toContain('Programs\\Digby\\agent\\node.exe');
+    // BACKEND is the backend SOURCE text — its TS literal carries the doubled
+    // backslashes, so the pinned string must carry them too.
+    expect(BACKEND).toContain(
+      "WIN_AGENT_NODE_EXE = '$env:LOCALAPPDATA\\\\Programs\\\\Digby\\\\agent\\\\node.exe'",
+    );
+    expect(BACKEND).not.toMatch(/'digby-win-agent unattended enable'/);
   });
 });
 

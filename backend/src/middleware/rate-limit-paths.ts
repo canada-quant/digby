@@ -17,7 +17,9 @@
  * client ip (clientIpForHash + hashIp, the visit-events rule) — never on
  * express-rate-limit's default `req.ip`: with `trust proxy 1` behind
  * ALB → nginx → Express, req.ip is the ALB node, so every guest on one node
- * shared ONE bucket and a single client could drain it for all of them.
+ * shared ONE bucket and a single client could drain it for all of them. The
+ * auth limiter (authLimiterKey) keys per client for the same reason, with a
+ * stricter fallback — see its doc comment.
  *
  * Switch (release): RATE_LIMIT_PATH_NORMALIZE_DISABLED=1 — the /stream and
  * /upload limiters skip on the exact path again (pre-2026-10-20). The guest
@@ -25,8 +27,10 @@
  * removes the endpoint) and always uses the normalized matcher.
  */
 
+import type { Request } from 'express';
 import { clientIpForHash } from '../modules/crossmodel/visitors/visitor.service';
-import { hashIp } from '../modules/crossmodel/visitors/ip-hash';
+import { hashIp, normalizeIpForHash } from '../modules/crossmodel/visitors/ip-hash';
+import { peelClientIp } from './client-ip';
 
 /** POST/GET /stream — the paid AI query endpoint. */
 export const STREAM_LIMIT_PATH_RE = /^\/stream\/?$/i;
@@ -66,4 +70,39 @@ export function hashedClientKey(req: ClientRequest): string | null {
 /** The per-client bucket of the guest reattach limiter. */
 export function guestStreamAttachLimiterKey(req: ClientRequest): string {
   return `c:${hashedClientKey(req) ?? 'noip'}`;
+}
+
+type AuthLimiterRequest = Pick<Request, 'ip' | 'headers' | 'socket'>;
+
+/**
+ * The per-client bucket of the auth brute-force limiter (login / directory
+ * login / register / change-password, 20 per 15 min).
+ *
+ * Without a keyGenerator express-rate-limit keys on `req.ip`. app.ts sets
+ * `trust proxy 1`, so behind two proxy hops (a load balancer in front of
+ * nginx) req.ip is the load balancer node, not the caller: every user routed
+ * through one node shared ONE 20-attempt bucket, so about 20 sign-ins per node
+ * per window locked everyone else on it out, and an attacker's burst cost
+ * nobody but bystanders.
+ *
+ * Same hops-anchored derivation as the other per-client limiters
+ * (QUOTA_TRUSTED_PROXY_HOPS from the RIGHT of X-Forwarded-For — a position a
+ * client cannot move by prepending hops), hashed, so a raw ip never reaches
+ * Redis. One deliberate difference from clientIpForHash: when no anchored
+ * client can be derived (hops unset, a chain shorter than the hop count, or
+ * a private candidate) it falls back to req.ip and then the socket peer,
+ * NEVER to the header-writable first X-Forwarded-For entry: a brute-force
+ * limiter a caller can re-key by sending a fresh header is no limiter. With
+ * hops unset this is therefore the previous req.ip bucket, hashed.
+ *
+ * The per-ACCOUNT half of the brute-force guard is the login lockout
+ * (modules/auth/login-lockout.ts).
+ */
+export function authLimiterKey(req: AuthLimiterRequest): string {
+  const ip =
+    peelClientIp(req) ||
+    normalizeIpForHash(req.ip) ||
+    normalizeIpForHash((req.socket as { remoteAddress?: string } | undefined)?.remoteAddress) ||
+    'unknown';
+  return `c:${hashIp(ip) ?? 'noip'}`;
 }

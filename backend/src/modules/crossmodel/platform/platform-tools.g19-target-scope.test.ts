@@ -294,6 +294,36 @@ describe('G19 composition with stored ChatAutonomy grants', () => {
     expect(staged(sibling)).toBe(false);
     expect(svc.sendChatMessage).toHaveBeenCalled();
   });
+
+  // A session switched to auto mid-run writes the mode row at once. A run that
+  // STARTED narrower keeps its narrow effective mode (live mode changes only
+  // narrow), so the row must not let it execute consequential tools card-free.
+  // These are USER-ANCHORED runs (userTurnAt set): a machine run has its own
+  // deliberate own-scope rules (implicit parent→child, schedule self-management)
+  // that do not depend on the mode row.
+  it.each(['ask', 'plan'] as const)("an 'agent_mode_auto' row does not widen a coding run whose effective mode is %s (orchestrator)", async (mode) => {
+    mockAutonomyRow = { allowedTools: ['send_chat_message'], scheduleCap: 48, source: 'agent_mode_auto' };
+    const ctx = makeCtx({ permissionMode: mode, userTurnAt: Date.now() } as any);
+    const out = await executePlatformTool(ctx, 'send_chat_message', { chatId: 'child-1', content: 'x' });
+    expect(staged(out)).toBe(true);
+    expect(svc.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("an 'agent_mode_auto' row does not widen a worker of a run that started in ask", async () => {
+    mockAutonomyRow = { allowedTools: ['send_chat_message'], scheduleCap: 48, source: 'agent_mode_auto' };
+    const worker = makeCtx({ permissionMode: 'ask', userTurnAt: Date.now(), allowedTools: new Set(['send_chat_message']) } as any);
+    const out = await executePlatformTool(worker, 'send_chat_message', { chatId: 'child-1', content: 'x' });
+    expect(staged(out)).toBe(true);
+    expect(svc.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it('a MANUAL grant still executes on a coding run in ask mode (owner-curated authority, not the mode)', async () => {
+    mockAutonomyRow = { allowedTools: ['send_chat_message'], scheduleCap: 48, source: 'manual' };
+    const ctx = makeCtx({ permissionMode: 'ask', userTurnAt: Date.now() } as any);
+    const out = await executePlatformTool(ctx, 'send_chat_message', { chatId: 'child-1', content: 'x' });
+    expect(staged(out)).toBe(false);
+    expect(svc.sendChatMessage).toHaveBeenCalled();
+  });
 });
 
 describe('G19: autoModeTargetAllows unit truth table (real service, fail-closed)', () => {

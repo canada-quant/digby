@@ -81,6 +81,8 @@ const route = (routes: Array<[string, { status: number; body?: any }]>) => {
 
 /** The flagged session's project repo (tt-rd workspace — the repo the guard verified against pre-fix). */
 const OPTS = { userId: 'u1', repoUrl: 'https://github.com/canada-quant/tt-rd', provider: 'github' };
+/** OPTS's repo as owner/name — the route the lazy session-repo accessibility GET hits. */
+const SESSION_REPO = new URL(OPTS.repoUrl).pathname.slice(1);
 const NOW = new Date('2026-09-11T02:17:00.000Z');
 
 let receiptSeq = 0;
@@ -195,6 +197,9 @@ describe('GUARD 2 external-repo lane — incident replay + anti-phantom pins (ti
   it('legacy lane pinned: an UNQUALIFIED phantom still verifies against the session repo and convicts', async () => {
     route([
       ['repos/canada-quant/tt-rd/pulls/999', { status: 404 }],
+      // The session repo is READABLE — the lazy post-404 accessibility GET
+      // answers 200 so the phantom conviction stands.
+      [`repos/${SESSION_REPO}`, { status: 200, body: { full_name: SESSION_REPO } }],
     ]);
     const out = await applyCompletionClaimGuard({
       finalText: 'Created PR #999 with the fix.',
@@ -207,7 +212,9 @@ describe('GUARD 2 external-repo lane — incident replay + anti-phantom pins (ti
     expect(out.verdict.fabricatedPrs).toEqual([999]);
     expect(out.verdict.unprovenKinds).toEqual(['pr_created']);
     expect(out.finalText).toContain('PR #999 — ❌ UNVERIFIED: GitHub has NO such PR (404)');
-    expect(mockFetch).toHaveBeenCalledTimes(1); // no repo pre-check on the session lane
+    // 2 fetches: the PR GET + the lazy session-repo accessibility GET it
+    // triggers on the 404 (readable → the conviction is preserved).
+    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
   it('a number qualified with the SESSION repo itself stays on the legacy lane (no pre-check, no repo tag)', async () => {

@@ -585,6 +585,29 @@ gracefully to a "not connected" message.
 
 `edit_file` / `write_file` return a compact `+/-` hunk so the UI shows diff colors.
 
+**Writes never follow a symlink out of the worktree.** `write_file` resolves
+the target (or its nearest existing parent) to a real path inside the
+worktree, then checks every not-yet-existing segment below it with `lstat`: a
+symlink there, dangling or looping, is refused, even when it would point
+inside ("write the target path directly"). The write itself creates the parent
+directories, re-checks the path, and opens the file with `O_NOFOLLOW`, so a
+link planted by a background process between the check and the write is
+refused too. `edit_file`, `apply_patch` and `lsp_rename` edit existing files
+through their real path and write with `O_NOFOLLOW` as well. The one residual:
+an intermediate directory link planted before the parent directories are
+created can leave an empty directory outside the worktree, never file bytes.
+
+**`run_command` results lead with a verdict** (`[command OK]` or
+`[command FAILED — exit N]`) and end with the exit marker. Every exec backend
+(the session container, the host, ssh / kubernetes / remote runner, a local
+checkout) appends `[exit: N]` as the last line of stderr when a command did
+not exit 0: a command killed at its timeout is `124` (`[exit: 124 — timed
+out]`), one that never ran is `126`. The verdict reads that last marker, not
+an earlier one the command printed itself, and fails closed: only an exact
+`[exit: 0]`, or no marker at all, is OK. A non-numeric marker or a lost exit
+code (a background-rail exit file read empty, a remote target that never
+returned its result) is FAILED (`exit-marker.ts`).
+
 **`apply_patch`** (ENG-14, `apply-patch.ts`) is the multi-hunk sibling of
 `edit_file`: several exact-match replacements in one call, in one file or
 across files.

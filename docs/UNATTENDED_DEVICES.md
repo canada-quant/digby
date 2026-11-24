@@ -239,10 +239,16 @@ DIGBY_AGENT="$HOME/Library/Application Support/Digby/bin/digby-agent"   # or pla
 
 **Windows** (elevated PowerShell/terminal on the PC):
 
-```bat
+```powershell
+# Installers built from the current windows-shell/installer/digby.nsi write
+# agent\bin\digby-win-agent.cmd and add ONLY that shim folder (agent\bin) to the per-user
+# PATH — in any NEW PowerShell after such an installer has run, the bare commands just work:
 digby-win-agent unattended status
 digby-win-agent unattended enable
 digby-win-agent unattended disable
+# On a PC installed with an installer that predates the shim (no shim, no PATH entry),
+# invoke the same CLI directly through the bundled runtime — the form the reason strings print:
+& "$env:LOCALAPPDATA\Programs\Digby\agent\node.exe" "$env:LOCALAPPDATA\Programs\Digby\agent\dist\index.js" unattended status
 ```
 
 > **These commands ship in the current Windows installer, but a given PC only has them once that
@@ -257,7 +263,11 @@ digby-win-agent unattended disable
 > 1.0.4 shipped a stale internal version stamp and was replaced by 1.0.5, ticket f521eca9).
 > Publishing is still not delivering: the shell never self-updates, so on a PC that has not had
 > 1.0.3+ installed, `digby-win-agent unattended` / `remote-access` do not exist yet — use the
-> one-liners in §8 until the installer has been run on that device. This is the §10.7 defect class
+> one-liners in §8 until the installer has been run on that device. Separately, the bare
+> `digby-win-agent` name only resolves on a PC whose installer wrote the CLI shim and the per-user
+> `PATH` entry (installers that predate the shim did neither, so the bare form answered "is not recognized") — on
+> any other install use the direct invocation printed above, which is what the reason strings
+> print. This is the §10.7 defect class
 > (on `main` and on no device) in its ordinary form, recorded here rather than discovered as a
 > "command not found".
 
@@ -327,7 +337,7 @@ non-enablement distinct from an agent gap:
 | --- | --- | --- |
 | `ready` | on, nothing blocking | — |
 | `blocked` | on, but the named blocker stops it | the reason names the setting |
-| `off` | **measured** not-enabled (opt-in, per device) | run `"$HOME/Library/Application Support/Digby/bin/digby-agent" unattended enable` on a Mac, `digby-win-agent unattended enable` on a PC |
+| `off` | **measured** not-enabled (opt-in, per device) | run `"$HOME/Library/Application Support/Digby/bin/digby-agent" unattended enable` on a Mac; on a PC `& "$env:LOCALAPPDATA\Programs\Digby\agent\node.exe" "$env:LOCALAPPDATA\Programs\Digby\agent\dist\index.js" unattended enable` (or the bare `digby-win-agent unattended enable` where the installer put the CLI on `PATH`) |
 | `unavailable` | **not measured** — no build on this device ever reported the preset | update the agent first |
 
 `enabled:false` alone cannot tell `off` from `unavailable`, which is exactly the confusion ticket
@@ -659,7 +669,8 @@ sudo ls /etc/kcpassword                # → No such file
 "$DIGBY_AGENT" unattended status       # → OFF (opt-in, per device)
 ```
 
-**Windows — an elevated terminal on the PC:**
+**Windows — an elevated terminal on the PC** (bare commands where the installer put the CLI on
+`PATH`; otherwise `& "$env:LOCALAPPDATA\Programs\Digby\agent\node.exe" "$env:LOCALAPPDATA\Programs\Digby\agent\dist\index.js" …`):
 
 ```bat
 digby-win-agent unattended status
@@ -707,8 +718,9 @@ reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v NoLo
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v InactivityTimeoutSecs /t REG_DWORD /d 0 /f
 powercfg /change standby-timeout-ac 0
 # auto-logon: use Sysinternals `Autologon64.exe` (it writes the LSA secret, not a plaintext
-# DefaultPassword) — or `digby-win-agent unattended enable` once the app update lands
-# (it does NOT exist on the currently published 0.9.1 agent — see the note in §4).
+# DefaultPassword) — or `digby-win-agent unattended enable` once the installer has run on that
+# PC (installers that ship the CLI shim put the command on the per-user PATH; otherwise invoke
+# it directly through the bundled node.exe — see §4).
 ```
 
 ## 9. The owner-facing answer (five lines)
@@ -727,8 +739,10 @@ powercfg /change standby-timeout-ac 0
    password goes only into the OS's own store on that device — never to Digby. One command undoes
    every change.
 5. **What you do:** run `"$DIGBY_AGENT" unattended enable` on a Mac (`$DIGBY_AGENT` =
-   `"$HOME/Library/Application Support/Digby/bin/digby-agent"`, see §4), `digby-win-agent unattended enable`
-   on a PC, once, when you're at that machine — after that no lane needs to ask you to unlock it, and
+   `"$HOME/Library/Application Support/Digby/bin/digby-agent"`, see §4); on a PC run
+   `& "$env:LOCALAPPDATA\Programs\Digby\agent\node.exe" "$env:LOCALAPPDATA\Programs\Digby\agent\dist\index.js" unattended enable`
+   (or the bare `digby-win-agent unattended enable` where the installer put the CLI on `PATH`),
+   once, when you're at that machine — after that no lane needs to ask you to unlock it, and
    `get_account_overview` will say `unattendedReady: yes` (or the one thing standing in the way).
 
 **And for the login window itself (§10, the option-3 ruling):** that is a *separate*, per-device
@@ -1193,6 +1207,8 @@ primary account or any other. The dedicated channel account is created by an adm
 device first (`net user`, or Settings → Accounts); this command only scopes RDP to it.
 
 ```bat
+:: bare commands where the installer put the CLI on PATH; otherwise invoke it directly:
+:: & "$env:LOCALAPPDATA\Programs\Digby\agent\node.exe" "$env:LOCALAPPDATA\Programs\Digby\agent\dist\index.js" remote-access …
 digby-win-agent remote-access enable <dedicatedAccount> [tunnelCidr]
 digby-win-agent remote-access status
 digby-win-agent remote-access disable

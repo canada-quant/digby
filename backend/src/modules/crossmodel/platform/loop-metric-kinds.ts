@@ -1024,6 +1024,16 @@ export const LOOP_METRIC_KINDS = {
   MACHINE_RUN_WOULD_CUT: 'machine_run_would_cut',
   /** Queue wait of ONE claimed run (createdAt → first startedAt, ms) — every claim, machine AND user (the fair-queuing input; a user turn queued behind a long machine run is the latency the budget would relieve); meta {origin, preStatus}. */
   RUN_QUEUE_WAIT: 'run_queue_wait',
+  /** The reaper finalized a 'running' row whose lease had lapsed past the
+   *  head-of-line grace while its session held a waiting row and no run-lock —
+   *  the wedge that kept a queued successor from ever being claimed.
+   *  meta {outcome: interrupted|failed, leaseExpiredMs}. */
+  RUN_STUCK_HEAD_RECONCILED: 'run_stuck_head_reconciled',
+  /** The reaper's claim-stall alert: a claimable agent_runs row older than the
+   *  ceiling with no run_queue_wait row (no claim) in the same window — a dead
+   *  claim consumer or a saturated fleet. value = oldest wait (ms);
+   *  meta {oldestRunId, claimable, ceilingMin}. */
+  RUN_CLAIM_STALL: 'run_claim_stall',
   // A worktree checkpoint snapshot joined one already in flight for the same session instead of starting a second git walk (loop #16).
   WORKTREE_SNAPSHOT_COALESCED: 'worktree_snapshot_coalesced',
   // Level 2 reconcile pass telemetry (autonomy loop #4): one row per pass —
@@ -1122,6 +1132,14 @@ export const LOOP_METRIC_KINDS = {
    *  meta = { questionId, source, answeredBy, answer } — questionId is the
    *  closed oq_ row (11-char prefix), answer clipped to 120 chars. */
   OWNER_GATE_HOLD: 'owner_gate_hold',
+  /** An answer to a gated goal/todo was NOT an affirmative resolution — a
+   *  failure/error report, a pick of an option that declared resolves:false
+   *  (or whose label is a refusal), or free text mapping to none of a
+   *  closed-choice card's options. The gate stays blocked as the team's own
+   *  gate instead of opening. One row per such answer,
+   *  meta = { questionId, source, answeredBy, answer, outcome, hadOptions } —
+   *  questionId is the closed oq_ row (11-char prefix), answer clipped to 120. */
+  OWNER_GATE_NOT_AFFIRMATIVE: 'owner_gate_not_affirmative',
   /** the per-project supervisor spawn circuit breaker TRIPPED (2026-09-14
    *  spawn guard + breaker — the deterministic anti-self-amplification trip
    *  for the supervisor fan-out lane in platform-tools start_coding_session):
@@ -1355,7 +1373,13 @@ export const LOOP_METRIC_KINDS = {
   /** T1-1: a custom-endpoint seat's transcript budget — meta { model, source
    *  ('registry' | 'family' | 'default'), budget, outcome: 'run_start' |
    *  'ceiling_learned' (a family budget rejected by size → ceiling, rejectedChars) }.
-   *  value = chars. Kill switch REGISTRY_CONTEXT_FAMILY_DISABLED=1 (source omitted). */
+   *  value = chars. Kill switch REGISTRY_CONTEXT_FAMILY_DISABLED=1 (source omitted).
+   *  The pre-send input-budget measurement (coding/input-budget.ts) adds, value =
+   *  tokens: 'tool_groups_forced' (trigger 'preflight': a KNOWN window would be
+   *  filled past 85 % — the run switched to progressive tool disclosure;
+   *  windowTokens, windowSource, estTokens) and 'input_budget_shrunk' /
+   *  'input_budget_over' (the guard cut the request — beforeTokens, afterTokens,
+   *  budgetTokens, toolsShed, droppedMessages, clippedMessages, shed). */
   CONTEXT_BUDGET: 'context_budget',
   /** T1-7: a coding lane made ≥ N consecutive tool calls with no mutating tool
    *  while a plan step was in_progress → ONE harness notice — meta { calls,
@@ -1857,6 +1881,25 @@ export const LOOP_METRIC_KINDS = {
    *  loader, never about a person).
    *  Read it with get_fleet_telemetry view 'metrics' kind 'security_denylist_lookup_failed'. */
   SECURITY_DENYLIST_LOOKUP_FAILED: 'security_denylist_lookup_failed',
+  /** ORDINARY-CHAT pre-finalize abort (chat-agent/pre-finalize-abort.ts): ONE row per
+   *  `startDetachedChatRun` catch that reached the durable-failure-note step.
+   *  meta { chatId, outcome: 'written' | 'skipped-existing' | 'skipped-error', seatUnservable? }.
+   *  Why both outcomes are recorded: 'skipped-existing' is the healthy majority (a throw AFTER
+   *  finalize already persisted the reply, so no row may be written) — without it a written row
+   *  would have no denominator and the count could never be read as a rate. This is the
+   *  observability half of the fix: before it, a dead run left NO trace anywhere.
+   *  Read it with get_fleet_telemetry view 'metrics' kind 'pre_finalize_abort'. */
+  PRE_FINALIZE_ABORT: 'pre_finalize_abort',
+  /** TURN-LEVEL WALL CLOCK (chat-agent/turn-wall-clock.ts + chat-agent.service.ts): ONE row per
+   *  lead attempt whose deadline the TURN clock bound rather than the profile's own — i.e. the
+   *  retry ladder (empty retry / seat fallback / leak retry / …) finally cost a rung its full
+   *  per-attempt budget. value = the deadline the attempt was given in ms;
+   *  meta { chatId?, attempt, elapsedMs, profileDeadlineMs, turnCapMs, exhausted }.
+   *  Why this exists: `runDeadlineMs` is per attempt and every rung used to restart its own
+   *  480 s, so several rungs stacked into tens of minutes for one question. Absence of this
+   *  kind means no turn reached its budget — the healthy steady state.
+   *  Read it with get_fleet_telemetry view 'metrics' kind 'chat_turn_wall_clock'. */
+  CHAT_TURN_WALL_CLOCK: 'chat_turn_wall_clock',
 } as const;
 
 export type LoopMetricKind = (typeof LOOP_METRIC_KINDS)[keyof typeof LOOP_METRIC_KINDS];

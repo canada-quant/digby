@@ -4771,14 +4771,14 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                   a disabled button swallows the tooltip that says why. */}
               <button type="button"
                 onClick={voice.toggleRecording}
-                disabled={voice.isTranscribing || handsFree.active}
+                disabled={voice.isTranscribing || !voice.voiceInputSupported || handsFree.active}
                 aria-disabled={voice.ghostBlocked || undefined}
                 data-ghost-blocked={voice.ghostBlocked ? 'true' : undefined}
                 className={voice.isRecording
                   ? cn(COMPOSER_TOOL_BTN, 'text-destructive bg-destructive/10 dark:bg-destructive/15 animate-pulse')
                   : voice.ghostBlocked ? cn(COMPOSER_TOOL_BTN, 'cursor-not-allowed opacity-40') : COMPOSER_TOOL_BTN}
-                title={voice.ghostBlocked ? GHOST_MIC_TOOLTIP : voice.isTranscribing ? tComposer('transcribingEllipsis') : voice.isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}
-                aria-label={voice.isTranscribing ? tComposer('transcribing') : voice.isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}>
+                title={!voice.voiceInputSupported ? tComposer('voiceInputUnsupported') : voice.ghostBlocked ? GHOST_MIC_TOOLTIP : voice.isTranscribing ? tComposer('transcribingEllipsis') : voice.isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}
+                aria-label={!voice.voiceInputSupported ? tComposer('voiceInputUnsupported') : voice.isTranscribing ? tComposer('transcribing') : voice.isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}>
                 {voice.isTranscribing ? <Loader2 className="size-4 animate-spin" /> : voice.isRecording ? <MicOff className="size-[17px]" strokeWidth={1.75} /> : <Mic className="size-[17px]" strokeWidth={1.75} />}
               </button>
             </>)}

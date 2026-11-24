@@ -1276,7 +1276,7 @@ const REMOTE_STATE_LABEL: Record<'off' | 'on' | 'blocked' | 'unavailable', strin
  *  `sudo` runs, so the absolute form is also the sudo-safe one. */
 function remoteEnableCmd(platform: string | null | undefined): string {
   return platform === 'windows'
-    ? 'digby-win-agent remote-access enable <dedicated-account>'
+    ? `${WIN_AGENT_CLI} remote-access enable <dedicated-account>`
     : `sudo "${MAC_AGENT_CLI_PATH}" remote-access enable <account>`;
 }
 
@@ -1285,7 +1285,7 @@ function remoteEnableCmd(platform: string | null | undefined): string {
  *  card only ever tells the owner to LOOK here, never to enable anything. */
 function remoteStatusCmd(platform: string | null | undefined): string {
   return platform === 'windows'
-    ? 'digby-win-agent remote-access status'
+    ? `${WIN_AGENT_CLI} remote-access status`
     : `sudo "${MAC_AGENT_CLI_PATH}" remote-access status`;
 }
 
@@ -1416,12 +1416,32 @@ function unattendedStateLabel(v: { state?: string; enabled: boolean }): string {
  *  and it is the one form that also survives `sudo`, which resets `PATH`. */
 export const MAC_AGENT_CLI_PATH = '$HOME/Library/Application Support/Digby/bin/digby-agent';
 
+/** The Windows agent's CLI, as the exact invocation a stock install can run —
+ *  the Windows mirror of the story above. Mirrors `WIN_AGENT_NODE_EXE` /
+ *  `WIN_AGENT_CLI_JS` in the backend leaf
+ *  (backend/src/modules/crossmodel/imessage/unattended-verdict.ts).
+ *
+ *  Older Windows installers shipped NO digby-win-agent shim and added nothing
+ *  to PATH, so the bare name this card used to print answered "is not
+ *  recognized". Installers built from the current
+ *  windows-shell/installer/digby.nsi write
+ *  agent\bin\digby-win-agent.cmd and put that shim-only dir on the per-user PATH, so
+ *  the short `digby-win-agent …` resolves in any NEW shell — but the card must
+ *  print the form that works on EVERY default-dir install old and new: the
+ *  bundled node.exe running dist\index.js. `$env:LOCALAPPDATA` is left
+ *  unexpanded on purpose — it expands in the user's PowerShell, and the `&`
+ *  call operator makes this a PowerShell one-paste (the shell this guidance
+ *  targets), not a cmd.exe one. */
+export const WIN_AGENT_NODE_EXE = '$env:LOCALAPPDATA\\Programs\\Digby\\agent\\node.exe';
+export const WIN_AGENT_CLI_JS = '$env:LOCALAPPDATA\\Programs\\Digby\\agent\\dist\\index.js';
+export const WIN_AGENT_CLI = `& "${WIN_AGENT_NODE_EXE}" "${WIN_AGENT_CLI_JS}"`;
+
 /** The exact preset command per platform (mirrors `unattendedEnableCmd` in
  *  backend/src/modules/crossmodel/imessage/unattended-verdict.ts — that one
  *  formats the reason text, this one renders the card line). */
 export function unattendedEnableCmd(platform: string | null | undefined): string {
   return platform === 'windows'
-    ? 'digby-win-agent unattended enable'
+    ? `${WIN_AGENT_CLI} unattended enable`
     : `"${MAC_AGENT_CLI_PATH}" unattended enable`;
 }
 

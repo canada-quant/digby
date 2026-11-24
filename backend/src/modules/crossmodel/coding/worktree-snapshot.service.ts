@@ -41,6 +41,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import logger from '../../../utils/logger';
 import { worktreePath, WORKSPACE_ROOT } from './workspace.service';
+import { isDeniedSecretPath, digbyIgnoredSet } from './secret-path-guard';
 
 /**
  * Lazy Redis handle — imported INSIDE each accessor, never at module load.
@@ -495,11 +496,22 @@ export async function publishWorktreeSnapshot(sessionId: string, origin: 'run' |
     //    readFile — review round-1 BLOCKING finding 2) AND ancestor-checked
     //    (a symlinked parent dir would resolve outside the worktree —
     //    review round-2 BLOCKING finding 1).
+    //    Secrets paths (secret-path-guard.ts) are never given CONTENT — the
+    //    entry still lists (the tree stays honest) but its bytes must not sit
+    //    in shared Redis waiting for any serve path; the serve side denies
+    //    independently, so an old snapshot or a future serve bug has nothing
+    //    to leak. Paths the worktree's own .digbyignore excludes get the same
+    //    skip (fail-open on git failure — the hard-set skip never depends on
+    //    git).
     const files: Record<string, string> = {};
     let budget = MAX_CONTENT_BUDGET_BYTES;
+    const fileEntries = entries.filter(e => e.type === 'file' && (e.size ?? 0) <= MAX_CONTENT_FILE_BYTES);
+    const softDenied = await digbyIgnoredSet(root, fileEntries.map(e => e.path)).catch(() => new Set<string>());
     for (const e of entries) {
       if (budget <= 0) break;
       if (e.type !== 'file' || (e.size ?? 0) > MAX_CONTENT_FILE_BYTES) continue;
+      if (isDeniedSecretPath(e.path)) continue;
+      if (softDenied.has(e.path)) continue;
       try {
         if (!(await ancestorsSymlinkFree(root, e.path))) continue; // symlinked ancestor — skip
         const fst = await fs.lstat(path.join(root, e.path)).catch(() => null);

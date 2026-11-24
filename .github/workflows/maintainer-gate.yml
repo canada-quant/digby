@@ -81,7 +81,12 @@ on:
     # bot, or any writer) produces no gate run — no disarm, no annotation — until
     # some unrelated event fires. With it, a late arm on a workflow-file PR is
     # read and disarmed within seconds of being placed.
-    types: [opened, reopened, synchronize, ready_for_review, edited, labeled, unlabeled, auto_merge_enabled]
+    #
+    # `edited`, `labeled`, and `unlabeled` are deliberately omitted: gate.mjs
+    # evaluates only PR state/draft/base/head/files/checks/comments (never PR
+    # title/body or labels), and extra pull_request_target suites on the same
+    # head SHA were a prime trigger of GitHub check-suite shadowing (PR #156).
+    types: [opened, reopened, synchronize, ready_for_review, auto_merge_enabled]
   # A comment can add or replace the attestation, so it must re-trigger the gate.
   issue_comment:
     types: [created, edited]
@@ -145,6 +150,7 @@ on:
 permissions:
   contents: write
   checks: write
+  statuses: write
   pull-requests: write
   issues: write
   actions: write
@@ -215,4 +221,4 @@ jobs:
 
       - name: Verdict summary
         if: always()
-        run: echo "verdict is the conclusion of the 'maintainer · exact-head attestation' check run" >> "$GITHUB_STEP_SUMMARY"
+        run: echo "verdict is the state of the 'maintainer · exact-head attestation' status check" >> "$GITHUB_STEP_SUMMARY"
