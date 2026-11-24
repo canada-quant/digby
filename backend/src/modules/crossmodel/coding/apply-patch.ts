@@ -60,7 +60,7 @@ export const APPLY_PATCH_PREVIEW_SIDE_LINES = 12;
 /** Problems listed in one refusal. */
 export const APPLY_PATCH_MAX_PROBLEMS_SHOWN = 10;
 
-export interface PatchHunk { oldString: string; newString: string }
+export interface PatchHunk { oldString: string; newString: string; replaceAll?: boolean }
 export interface PatchFileInput { path: string; hunks: PatchHunk[] }
 export type ApplyPatchParse = { ok: true; files: PatchFileInput[] } | { ok: false; errors: string[] };
 
@@ -74,15 +74,30 @@ function maybeJsonArray(v: unknown): unknown {
 
 const hunkLabel = (i: number, total: number) => `hunk ${i + 1}/${total} (hunks[${i}])`;
 
+/** Read a file-path field accepting common model aliases (path | file_path | file | filePath). */
+function readEditPath(obj: Record<string, unknown>): string {
+  for (const key of ['path', 'file_path', 'file', 'filePath'] as const) {
+    if (typeof obj[key] === 'string' && (obj[key] as string).trim()) return obj[key] as string;
+  }
+  return typeof obj.path === 'string' ? obj.path : '';
+}
+
 /**
- * Validate the call's shape. Canonical: `{ edits: [{ path, hunks: [{ old_string, new_string }] }] }`.
- * Tolerated (never advertised): a top-level `{ path, hunks }` for one file and
- * `old` / `new` as hunk keys. Every problem is reported, not just the first.
+ * Validate the call's shape. Canonical: `{ edits: [{ path, hunks: [{ old_string, new_string, replace_all? }] }] }`.
+ * Tolerated (never advertised): a top-level `{ path, hunks }` for one file,
+ * `file_path` / `file` / `filePath` as path aliases, single-hunk `{ path, old_string, new_string }`
+ * entries in `edits`, and `old` / `new` as hunk keys. Every problem is reported, not just the first.
  */
 export function parseApplyPatchArgs(args: unknown): ApplyPatchParse {
   const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
   let edits = maybeJsonArray(a.edits);
-  if (edits === undefined && typeof a.path === 'string' && a.hunks !== undefined) edits = [{ path: a.path, hunks: a.hunks }];
+  const topPath = readEditPath(a);
+  if (edits === undefined && topPath.trim()) {
+    if (a.hunks !== undefined) edits = [{ path: topPath, hunks: a.hunks }];
+    else if (a.old_string !== undefined || a.old !== undefined) {
+      edits = [{ path: topPath, hunks: [{ old_string: a.old_string, new_string: a.new_string, old: a.old, new: a.new, replace_all: a.replace_all, replaceAll: a.replaceAll }] }];
+    }
+  }
   if (!Array.isArray(edits) || edits.length === 0) {
     return { ok: false, errors: ['edits must be a non-empty array of { path, hunks: [{ old_string, new_string }, …] } (one entry per file)'] };
   }
@@ -94,10 +109,13 @@ export function parseApplyPatchArgs(args: unknown): ApplyPatchParse {
   let totalHunks = 0;
   edits.forEach((raw, fi) => {
     const e = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-    const p = typeof e.path === 'string' ? e.path : '';
+    const p = readEditPath(e);
     const where = p.trim() ? p : `edits[${fi}]`;
     if (!p.trim()) errors.push(`edits[${fi}]: path is missing or empty — give the file's worktree-relative path`);
-    const hunksRaw = maybeJsonArray(e.hunks);
+    let hunksRaw = maybeJsonArray(e.hunks);
+    if (hunksRaw === undefined && (e.old_string !== undefined || e.old !== undefined)) {
+      hunksRaw = [{ old_string: e.old_string, new_string: e.new_string, old: e.old, new: e.new, replace_all: e.replace_all, replaceAll: e.replaceAll }];
+    }
     if (!Array.isArray(hunksRaw) || hunksRaw.length === 0) {
       errors.push(`${where}: hunks must be a non-empty array of { old_string, new_string }`);
       return;
@@ -108,12 +126,13 @@ export function parseApplyPatchArgs(args: unknown): ApplyPatchParse {
       const h = (hr && typeof hr === 'object' ? hr : {}) as Record<string, unknown>;
       const o = h.old_string !== undefined ? h.old_string : h.old;
       const n = h.new_string !== undefined ? h.new_string : h.new;
+      const replaceAll = h.replace_all === true || h.replaceAll === true;
       const label = `${where} ${hunkLabel(hi, hunksRaw.length)}`;
       if (typeof o !== 'string') { errors.push(`${label}: old_string is missing`); return; }
       if (o === '') { errors.push(`${label}: old_string is empty — every hunk must quote existing text (create or overwrite a file with write_file)`); return; }
       if (typeof n !== 'string') { errors.push(`${label}: new_string is missing — use "" to delete the old text`); return; }
       if (o === n) { errors.push(`${label}: old_string and new_string are identical — nothing to change; drop the hunk`); return; }
-      hunks.push({ oldString: o, newString: n });
+      hunks.push({ oldString: o, newString: n, ...(replaceAll ? { replaceAll: true } : {}) });
     });
     if (p.trim() && hunks.length === hunksRaw.length) files.push({ path: p, hunks });
   });
@@ -201,7 +220,7 @@ export function planFilePatch(content: string, hunks: PatchHunk[]): FilePatchPla
   const pending: Array<{ hunk: number; region: Region; prefix: number; removed: string[]; added: string[] }> = [];
   let shifted = false; // an earlier hunk changed the line count (hint line numbers are then post-hunk)
   for (let i = 0; i < hunks.length; i++) {
-    const { oldString: o, newString: n } = hunks[i];
+    const { oldString: o, newString: n, replaceAll } = hunks[i];
     const at = occurrences(cur, o);
     const postNote = shifted ? ' (line numbers count the earlier hunks of this patch as applied)' : '';
     if (at.length === 0) {
@@ -209,30 +228,37 @@ export function planFilePatch(content: string, hunks: PatchHunk[]): FilePatchPla
       failures.push({ hunk: i, reason: 'not_found', detail: `old_string not found — read the file and match exactly${hint ? ` [hint: ${clipEditFileHint(hint)}${postNote}]` : ''}` });
       continue;
     }
-    if (at.length > 1) {
+    if (at.length > 1 && !replaceAll) {
       failures.push({ hunk: i, reason: 'ambiguous', detail: `old_string appears ${at.length}× — it must be unique [${clipEditFileHint(editFileMultiDiagnostic(cur, o))}${postNote}]` });
       continue;
     }
-    const s = at[0];
-    const e = s + o.length;
-    const hit = regions.find((r) => touches(s, e, r));
-    if (hit) {
-      failures.push({ hunk: i, reason: 'overlap', detail: `overlaps hunk ${hit.hunk + 1} (hunks[${hit.hunk}]) — its old_string matches text that hunk wrote; hunks may not edit each other's output, so merge the two into one hunk` });
+    const targets = replaceAll ? at : [at[0]];
+    const overlapHit = targets
+      .map((s) => regions.find((r) => touches(s, s + o.length, r)))
+      .find((r): r is Region => !!r);
+    if (overlapHit) {
+      failures.push({ hunk: i, reason: 'overlap', detail: `overlaps hunk ${overlapHit.hunk + 1} (hunks[${overlapHit.hunk}]) — its old_string matches text that hunk wrote; hunks may not edit each other's output, so merge the two into one hunk` });
       continue;
     }
-    // The full-line view of the change: from the start of the match's first
-    // line to the end of its last line (a match ending in "\n" ends there).
-    const ls = s === 0 ? 0 : cur.lastIndexOf('\n', s - 1) + 1;
-    const nl = cur.indexOf('\n', e);
-    const le = cur.charCodeAt(e - 1) === 10 ? e : nl === -1 ? cur.length : nl;
-    const core = trimCommonLines(cur.slice(ls, le).split('\n'), (cur.slice(ls, s) + n + cur.slice(e, le)).split('\n'));
-    if (core.added.length !== core.removed.length) shifted = true;
-    cur = cur.slice(0, s) + n + cur.slice(e);
     const delta = n.length - o.length;
-    for (const r of regions) if (r.start >= e) { r.start += delta; r.end += delta; }
-    const region: Region = { hunk: i, start: s, end: s + n.length };
-    regions.push(region);
-    pending.push({ hunk: i, region, prefix: core.prefix, removed: core.removed, added: core.added });
+    let cumulativeShift = 0;
+    for (const origStart of targets) {
+      const s = origStart + cumulativeShift;
+      const e = s + o.length;
+      // The full-line view of the change: from the start of the match's first
+      // line to the end of its last line (a match ending in "\n" ends there).
+      const ls = s === 0 ? 0 : cur.lastIndexOf('\n', s - 1) + 1;
+      const nl = cur.indexOf('\n', e);
+      const le = cur.charCodeAt(e - 1) === 10 ? e : nl === -1 ? cur.length : nl;
+      const core = trimCommonLines(cur.slice(ls, le).split('\n'), (cur.slice(ls, s) + n + cur.slice(e, le)).split('\n'));
+      if (core.added.length !== core.removed.length) shifted = true;
+      cur = cur.slice(0, s) + n + cur.slice(e);
+      for (const r of regions) if (r.start >= e) { r.start += delta; r.end += delta; }
+      const region: Region = { hunk: i, start: s, end: s + n.length };
+      regions.push(region);
+      pending.push({ hunk: i, region, prefix: core.prefix, removed: core.removed, added: core.added });
+      cumulativeShift += delta;
+    }
   }
   const offs = lineStarts(cur);
   const applied: AppliedHunk[] = pending.map((h) => ({ hunk: h.hunk, line: lineOf(offs, h.region.start) + h.prefix, removed: h.removed, added: h.added }));

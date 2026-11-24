@@ -42,6 +42,7 @@ import {
   blockStreakCardsEnabled, mergeCadenceInterval, type BlockStreakBackoff,
 } from './block-escalation';
 import { DORMANT_LAST_STATUS, evaluateScheduleDormancy } from './dormancy-gate.service';
+import { extractScheduleTodoRefs, decideOwnerBlockedSchedule } from './owner-blocked-schedule';
 // One-shot CHAIN governance (finding B1, 2026-09-27): a machine `once` arm from
 // a schedule firing on its own chat is a chain link; ≥3 links in 24h ⇒ the
 // recurring controls apply.
@@ -764,6 +765,62 @@ async function processDueScheduleRow(s: DueScheduleRow, now: Date): Promise<DueR
     // Owner visibility: one user-visible notice per cap window in the target chat.
     await notifyDailyCapOnce(s.sessionId, exceededCap).catch(() => {});
     return { outcome: 'skipped', reason: 'daily_cap' };
+  }
+
+  // Owner-blocked follow-through schedule guard:
+  // a machine-authored recurring follow-through schedule (NOT owner-authored,
+  // NOT owner-subscribed, NOT a stock supervisor sweep, NOT delta-gated) whose
+  // prompt explicitly tracks specific todo IDs skips its firing when EVERY
+  // tracked todo is currently `blocked` on an OPEN `owner_question` — instead
+  // of burning hourly supervisor turns repeating "still waiting on your card".
+  // Still fires a 12h safety heartbeat; `answerOwnerQuestion` unblocks + wakes
+  // immediately when the owner answers. Fail-open on any DB/lookup hiccup.
+  if (
+    s.kind === 'recurring'
+    && (s as any).promptSetBy === 'machine'
+    && !(s as any).ownerSubscribed
+    && (s as any).deltaGate == null
+    && !classifySweepPrompt(s.prompt)
+  ) {
+    const todoRefs = extractScheduleTodoRefs(s.prompt);
+    if (todoRefs.length && typeof (prisma as any).projectTodo?.findMany === 'function' && typeof (prisma as any).ownerQuestion?.findMany === 'function') {
+      try {
+        const todoRows = await prisma.projectTodo.findMany({
+          where: {
+            userId: s.userId,
+            OR: todoRefs.map((ref) => (ref.length === 36 ? { id: ref } : { id: { startsWith: ref } })),
+          },
+          select: { id: true, status: true, gateQuestionId: true },
+          take: 20,
+        });
+        const gateIds = [...new Set(
+          (Array.isArray(todoRows) ? todoRows : [])
+            .map((t) => (typeof t.gateQuestionId === 'string' ? t.gateQuestionId.trim() : ''))
+            .filter(Boolean),
+        )];
+        const openQuestions = gateIds.length
+          ? await prisma.ownerQuestion.findMany({
+              where: { id: { in: gateIds }, status: 'open' },
+              select: { id: true, status: true },
+            })
+          : [];
+        const obVerdict = decideOwnerBlockedSchedule({
+          refs: todoRefs,
+          todos: Array.isArray(todoRows) ? todoRows : [],
+          openQuestions: Array.isArray(openQuestions) ? openQuestions : [],
+          lastFiredAt: s.lastFiredAt,
+          now,
+        });
+        if (obVerdict.skip) {
+          await prisma.chatSchedule.update({ where: { id: s.id }, data: { lastStatus: 'skipped:owner_blocked' } }).catch(() => {});
+          await refundDailyCapToken(s.sessionId);
+          logger.info(`coding schedule: ${s.id} skipped (owner_blocked) — ${obVerdict.reason}`);
+          return { outcome: 'skipped', reason: 'owner_blocked' };
+        }
+      } catch (err: any) {
+        logger.debug?.(`coding schedule: ${s.id} owner-blocked check failed open (${err?.message ?? err})`);
+      }
+    }
   }
 
   // Delta gate (ticket 0b1dbe75): a recurring schedule may arm cheap

@@ -5160,6 +5160,27 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       // ACTOR — when it inherits the lane's unassigned todos, they ride this
       // result instead of a todo_wake about its own archive (a second turn).
       const archiveArg = args?.archived === undefined ? true : !!args.archived;
+      // Archive-vs-steer resurrection guard: a non-supervisor MACHINE lane must
+      // never unarchive (`archived:false`) a retired chat — if a peer chat was
+      // retired by a supervisor or the owner, waking it back up creates a
+      // zombie lane race. Human turns and supervisor seats stay unrestricted.
+      if (!archiveArg && !isHumanTurn(ctx)) {
+        let supervisorCaller = false;
+        if (ctx.sessionId) {
+          try {
+            const { isSupervisorChat } = await import('./supervisor-state.service');
+            supervisorCaller = await isSupervisorChat(ctx.sessionId);
+          } catch { supervisorCaller = false; }
+        }
+        if (!supervisorCaller) {
+          return JSON.stringify({
+            ok: false,
+            tool: 'archive_chat',
+            reason: 'machine_unarchive_forbidden',
+            message: 'Refused: non-supervisor machine runs cannot unarchive (`archived: false`) a retired chat. Leave the retired lane archived and message a supervisor or live lane instead.',
+          });
+        }
+      }
       const r = await platform.archiveChat({
         userId, chatId: String(args?.chatId || ''),
         archived: archiveArg,
@@ -8026,6 +8047,16 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
         // ok:false failure shape — NOTHING was dispatched or filed, so the
         // verifier's extractor must NOT count this as an execution.
         return JSON.stringify({ ok: false, tool: 'dispatch_platform_task', message: `${note} — but the ticket filing itself failed (${detail})` });
+      }
+      if ('deduped' in filed && filed.deduped) {
+        const canonicalId = filed.duplicateOf ?? filed.ticket.id;
+        const fCtx = (filed.ticket.context && typeof filed.ticket.context === 'object' ? filed.ticket.context : {}) as Record<string, unknown>;
+        const dispLane = typeof fCtx.dispatchedTo === 'string' && fCtx.dispatchedTo.trim() ? fCtx.dispatchedTo.trim() : null;
+        const laneClause = dispLane
+          ? `already dispatched to lane ${dispLane.slice(0, 8)}`
+          : `status=${filed.ticket.status}, awaiting the ticket drain`;
+        return toolResultEnvelope('dispatch_platform_task', { filedTicketId: canonicalId },
+          `Already tracked as existing ticket ${canonicalId} (${laneClause}) — attached your context as a sighting instead of creating a duplicate ticket or spawning a second lane. The ticket drain dispatches open/approved tickets automatically; do NOT call dispatch_platform_task again for an existing ticket ID.`, ctx.receiptId);
       }
       if (reason === 'ticket_lane') {
         // Fresh ticket lanes (2026-10-06): the task is a ticket ON PURPOSE — the
