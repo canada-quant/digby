@@ -30,6 +30,10 @@ import { groupToolActivityItems, pairToolActions, toolActivityLabel, type ToolAc
 import { formatMessageTime } from '@/lib/format-message-time';
 import { GHOST_READ_ALOUD_TOOLTIP } from '@/lib/ghost-mode';
 import { googleApi, voiceApi, feedbackApi, filesApi, type GoogleAccount, type FeedbackReason } from '@/lib/api/crossmodel';
+import {
+  unlockSpeechAudio, createAudioClip, playbackFailureKey, ttsStreamErrorKey, withoutDeviceVoiceOffer,
+  speakWithBrowserTts, cancelBrowserTts, browserTtsAvailable, type SpeechClipHandle,
+} from '@/lib/speech-audio';
 import type { TextSizeClasses } from '@/lib/preferences';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -38,7 +42,8 @@ import { reasoningVisible } from '@/lib/reasoning-visibility';
 import { useMinimalView } from '@/lib/view-mode';
 import { buildMinimalItems, groupMinimalLines, type ActivityKind, type ActivityLine, type ActivityRow } from '@/lib/minimal-activity';
 import { PythonRunCard } from './python-run-card';
-import { useT } from '@/lib/i18n/client';
+import { useLocale, useT } from '@/lib/i18n/client';
+import { intlLocale } from '@/lib/i18n/config';
 
 import {
   Github, Wrench, Terminal, FileEdit, Search, Users, ChevronDown, ChevronRight,
@@ -2324,6 +2329,9 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
 }) {
   const t = useT('chat');
   const tCommon = useT('common');
+  // The device-voice fallback reads in the UI language when the device has a
+  // matching voice (undefined = English, as before).
+  const deviceVoiceLang = intlLocale(useLocale().locale);
   const [copied, setCopied] = useState(false);
   const [ttsLoading, setTtsLoading] = useState(false);
   const [speaking, setSpeaking] = useState(false);
@@ -2383,14 +2391,33 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
     // Ghost mode: the aria-disabled button's guard — explain, send nothing
     // (a tap on touch shows no tooltip).
     if (readAloudBlocked) { toast.info(GHOST_READ_ALOUD_TOOLTIP); return; }
-    readStartedGhostRef.current = !!ghost;
+    const ghostRead = !!ghost;
+    readStartedGhostRef.current = ghostRead;
     stopPlainReadAloud?.();
+    // A device voice left from a previous attempt must never overlap the new
+    // one — the browser synth is the one audio source outside the clip queue.
+    cancelBrowserTts();
+    // iOS Safari: unlock the SHARED AudioContext synchronously inside the
+    // tap, BEFORE any await (lib/speech-audio.ts). Audio started after the
+    // network await is refused otherwise, and the shared context — unlike a
+    // DOM <audio> element — does not lock dictation out of the hardware
+    // audio session while it plays.
+    const audioUnlocked = unlockSpeechAudio();
     setTtsLoading(true);
+    if (!audioUnlocked && typeof Audio === 'undefined' && !browserTtsAvailable()) {
+      // Nothing in this browser can make sound (no Web Audio, no <audio>, no
+      // speechSynthesis): say so now, not after the whole answer synthesizes.
+      setTtsLoading(false);
+      toast.error(t('audioUnsupported'));
+      return;
+    }
     // Strip markdown for cleaner TTS audio (same regex chain as the legacy
     // path — shared with hands-free, which skips replies with nothing to say).
     const cleanText = readAloudText(content);
     const abort = new AbortController();
-    const clipsByIndex = new Map<number, HTMLAudioElement>();
+    // SpeechClipHandle: the same play/pause/onended/onerror surface the queue
+    // was built on, played on the shared context instead of one <audio> each.
+    const clipsByIndex = new Map<number, SpeechClipHandle>();
     let stopped = false;
     let current = -1;    // index of the clip playing
     let nextToPlay = 0;  // TEXT order — chunk 0 first, always
@@ -2403,12 +2430,38 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
       stopped = true;
       abort.abort();
       for (const el of clipsByIndex.values()) { el.onended = null; el.onerror = null; el.pause(); }
+      cancelBrowserTts(); // the device voice stops with everything else
       setSpeaking(false);
       if (stopPlainReadAloud === stopAll) stopPlainReadAloud = null;
       readAloudEnded(stopAll);
     };
     stopPlainReadAloud = stopAll;
     readAloudBegan(stopAll, stopAll);
+    // Hands-free: the device-voice fallback is a read-aloud session too, so
+    // hands-free sees Digby speaking and can barge in. The bus session is
+    // claimed BEFORE the server-audio session ends (stopAll's own end is then
+    // stale — never reported as a failed read), its stop runs the row's armed
+    // stop hook, and it ends when the device voice finishes.
+    const deviceVoiceToken = {};
+    const claimReadAloudForDeviceVoice = () => {
+      readAloudBegan(deviceVoiceToken, () => { stopPlainReadAloud?.(); readAloudEnded(deviceVoiceToken); });
+    };
+    const deviceVoiceDone = () => { setSpeaking(false); readAloudEnded(deviceVoiceToken); };
+    // The stop hook the device voice re-arms (the button toggle, a Retry,
+    // another row's read) ends its bus session too — a cancelled device voice
+    // never reports done, so without this hands-free would see Digby
+    // "speaking" forever.
+    const chainDeviceVoiceEnd = () => {
+      const armed = stopPlainReadAloud;
+      if (!armed) return;
+      stopPlainReadAloud = () => { armed(); readAloudEnded(deviceVoiceToken); };
+    };
+    // Every failure toast carries a Retry action — and its tap is a fresh user
+    // gesture, so a retry re-enters with the in-gesture unlock.
+    const retryReadAloudAction = () => ({
+      label: t('retry'),
+      onClick: () => { void handleReadAloudProgressive(); },
+    });
     const checkNaturalCompletion = () => {
       // Review finding #7 + #10: once the terminal line arrived and every
       // delivered clip has played, either advance past an index that never
@@ -2431,7 +2484,30 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
       // Audible from here (CHAT-7: hands-free raises its speech threshold and
       // offers barge-in). Reported once play() resolves — a blocked autoplay
       // ends the session as a failure with no audio, not as "spoke".
-      void el.play().then(() => { if (!stopped) readAloudPlaying(stopAll); }).catch(() => { stopAll(); toast.error('Failed to play audio'); });
+      void el.play().then(() => { if (!stopped) readAloudPlaying(stopAll); }).catch(async (err: unknown) => {
+        // Degrade rather than die: the device voice reads the answer when
+        // server-audio playback itself failed — only when no clip ever played
+        // (nothing was lost mid-answer), never for a ghost read (the browser's
+        // speech engine is not the private endpoint), and only if it can.
+        const degrade = !playedFirst && !ghostRead && browserTtsAvailable();
+        if (degrade) claimReadAloudForDeviceVoice();
+        stopAll();
+        toast.error(t(playbackFailureKey(err)), { action: retryReadAloudAction() });
+        if (degrade) {
+          setSpeaking(true);
+          // Re-arm the stop hook: stopAll() cleared it, but the device voice
+          // must stay stoppable by the button and cancellable by a Retry.
+          stopPlainReadAloud = () => { cancelBrowserTts(); setSpeaking(false); stopPlainReadAloud = null; };
+          chainDeviceVoiceEnd();
+          const armedStop = stopPlainReadAloud;
+          // Awaited: the device voice may wait (≤ 1 s) for the voice list to load.
+          if (await speakWithBrowserTts(cleanText, deviceVoiceDone, deviceVoiceLang)) readAloudPlaying(deviceVoiceToken);
+          // Stopped (the button) or superseded (a Retry, another row's read)
+          // during that wait: the stop already ended this read, and a Retry's
+          // new read must not have its speaking state turned off here.
+          else if (stopPlainReadAloud === armedStop) deviceVoiceDone();
+        }
+      });
     };
     try {
       const outcome = await voiceApi.ttsStream(
@@ -2440,14 +2516,14 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
         (chunk) => {
           if (stopped) return;
           arrivedCount++;
-          const el = new Audio(`data:${chunk.mimeType};base64,${chunk.audio}`);
+          const el = createAudioClip(chunk.mimeType, chunk.audio);
           clipsByIndex.set(chunk.index, el);
           el.onended = () => {
             endedCount++;
             if (current === chunk.index) { nextToPlay = current + 1; playNext(); }
             else checkNaturalCompletion();
           };
-          el.onerror = () => { stopAll(); toast.error('Failed to play audio'); };
+          el.onerror = () => { stopAll(); toast.error(t(playbackFailureKey(null))); };
           if (!playedFirst) {
             // First chunk in: start at once; the rest synthesize while it plays.
             playedFirst = true;
@@ -2464,16 +2540,58 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
         },
         abort.signal,
         // The chat this answer belongs to: the server applies its ghost posture.
-        { chatId: chatId || null, ghost: !!ghost },
+        { chatId: chatId || null, ghost: ghostRead },
       );
       if ('error' in outcome) {
         streamDone = true;
         const played = playedFirst;
+        // A device-voice fallback (below) takes the read-aloud bus session
+        // over before the server-audio session ends.
+        const degrade = !played && !ghostRead && browserTtsAvailable();
+        if (degrade) claimReadAloudForDeviceVoice();
         stopAll();
-        if ('code' in outcome && outcome.code === 'GHOST_SPEECH_REFUSED') { toast.error(GHOST_READ_ALOUD_TOOLTIP); return; }
-        toast.error(played
-          ? t('ttsStoppedEarly')
-          : t('ttsFailed'));
+        if ('code' in outcome && outcome.code === 'GHOST_SPEECH_REFUSED') {
+          if (degrade) readAloudEnded(deviceVoiceToken);
+          toast.error(GHOST_READ_ALOUD_TOOLTIP);
+          return;
+        }
+        if (played) {
+          toast.error(t('ttsStoppedEarly'), { action: retryReadAloudAction() });
+          return;
+        }
+        // Name the real cause (sign-in, quota, outage) instead of one generic
+        // message — and, with nothing played yet, fall back to the browser's
+        // built-in voice. A signed-out visitor is the common case: the auth
+        // guard refuses /tts/stream, and the device voice reads the answer.
+        const specific = t(ttsStreamErrorKey(outcome.error));
+        let deviceVoiceStarted = false;
+        if (degrade) {
+          setSpeaking(true);
+          // Re-arm the stop hook (stopAll() cleared it): the device voice
+          // must stay stoppable by the button and cancellable by a Retry —
+          // armed BEFORE the await, since the device voice may wait (≤ 1 s)
+          // for the voice list to load.
+          stopPlainReadAloud = () => { cancelBrowserTts(); setSpeaking(false); stopPlainReadAloud = null; };
+          chainDeviceVoiceEnd();
+          const armedStop = stopPlainReadAloud;
+          deviceVoiceStarted = await speakWithBrowserTts(cleanText, deviceVoiceDone, deviceVoiceLang);
+          if (!deviceVoiceStarted) {
+            // Stopped (the button) or superseded (a Retry, another row's read)
+            // during that wait: the stop already ended this read — no toast.
+            if (stopPlainReadAloud !== armedStop) return;
+            stopPlainReadAloud = null;
+            setSpeaking(false);
+          }
+        }
+        if (deviceVoiceStarted) {
+          readAloudPlaying(deviceVoiceToken);
+          toast.info(t('ttsUsingDeviceVoice', { reason: specific }), { action: retryReadAloudAction() });
+        } else {
+          if (degrade) readAloudEnded(deviceVoiceToken); // the device voice could not start — no audio at all
+          // No device voice reads this (no on-device voice, a ghost read): name
+          // the cause WITHOUT offering the device voice a second tap won't get.
+          toast.error(t(withoutDeviceVoiceOffer(ttsStreamErrorKey(outcome.error))), { action: retryReadAloudAction() });
+        }
         return;
       }
       streamDone = true;

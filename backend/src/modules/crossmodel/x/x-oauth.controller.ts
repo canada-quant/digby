@@ -24,6 +24,7 @@ import { EncryptionKeyError } from '../google/crypto';
 import { invalidateIntegrationStatusCache } from '../langgraph/integration-status-cache';
 import { getReadHealth } from '../integration-health';
 import logger from '../../../utils/logger';
+import { publicBaseUrl } from '../platform/instance-identity';
 
 const X_AUTH_URL    = 'https://x.com/i/oauth2/authorize';
 const X_TOKEN_URL   = 'https://api.x.com/2/oauth2/token';
@@ -49,7 +50,7 @@ function oauthConfigured(): boolean {
 function getConfig() {
   const clientId     = process.env.X_OAUTH_CLIENT_ID;
   const clientSecret = process.env.X_OAUTH_CLIENT_SECRET;
-  const frontendUrl  = (process.env.FRONTEND_URL || 'https://digby.ai').split(',')[0].trim();
+  const frontendUrl  = publicBaseUrl();
   // The callback derives from THIS instance's public URL (self-host setup
   // hardening 2026-10-20); on production FRONTEND_URL's first entry is
   // https://digby.ai, so the derived value is byte-identical.
@@ -122,7 +123,7 @@ export class XOAuthController {
       if (!oauthConfigured()) {
         // Self-host setup hardening (2026-10-20): the same not_configured redirect
         // Slack/Asana use — the tab says "not set up on this instance" + the how-to.
-        const frontendUrl = (process.env.FRONTEND_URL || 'https://digby.ai').split(',')[0].trim();
+        const frontendUrl = publicBaseUrl();
         logger.warn('X OAuth: X_OAUTH_CLIENT_ID / X_OAUTH_CLIENT_SECRET not configured');
         res.redirect(`${frontendUrl}/account?tab=integrations&x=not_configured`);
         return;

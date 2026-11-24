@@ -143,6 +143,40 @@ interface ClaimRow {
 const CLAIM_TXN_MAX_WAIT_MS = () => Math.max(2_000, Number(process.env.RUN_CLAIM_TXN_MAX_WAIT_MS) || 10_000);
 const CLAIM_TXN_TIMEOUT_MS = () => Math.max(5_000, Number(process.env.RUN_CLAIM_TXN_TIMEOUT_MS) || 30_000);
 
+/**
+ * CLAIMABLE predicate — the ONE definition of "a row the claim loop may pick
+ * up", shared by claimNextRun's SELECT and the reaper's claim-stall guard so
+ * the two can never drift apart.
+ *
+ *   queued (+ not-before passed)  — posted, not yet picked up
+ *   interrupted                   — deploy/restart survival
+ *   running + expired lease       — the claiming worker crashed mid-run
+ */
+export function claimableRowsSql(): Prisma.Sql {
+  return Prisma.sql`((status = 'queued' AND ("leaseExpiresAt" IS NULL OR "leaseExpiresAt" < now()))
+     OR status = 'interrupted'
+     OR (status = 'running' AND "leaseExpiresAt" < now()))`;
+}
+
+/**
+ * DURABLE SESSION MUTEX — never claim a row whose session already has ANOTHER
+ * run executing with a live lease. The Redis run-lock is the fast mutex, but
+ * it is evictable (allkeys-lru) and flushed by a Redis restart; without this a
+ * session whose lock vanished could run several runs at once on one worktree.
+ * The lease is heartbeated every 2.5 min for the whole run, so a live run
+ * always shows a fresh lease; a dead one lapses and its row is re-claimable by
+ * the stale-running branch as before. Exported so the claim-stall guard
+ * watches the same population the claim loop consumes.
+ */
+export function sessionMutexSql(): Prisma.Sql {
+  return Prisma.sql`AND NOT EXISTS (
+       SELECT 1 FROM "agent_runs" r2
+       WHERE r2."sessionId" = "agent_runs"."sessionId"
+         AND r2.id <> "agent_runs".id
+         AND r2.status = 'running'
+         AND r2."leaseExpiresAt" > now())`;
+}
+
 export async function claimNextRun(workerId: string, opts?: { interactiveOnly?: boolean }): Promise<ClaimedRun | null> {
   // Run queue wait (todo 89df978b, observe-only): captured by the transaction
   // below into this holder — the metric fires AFTER the transaction commits
@@ -169,27 +203,14 @@ export async function claimNextRun(workerId: string, opts?: { interactiveOnly?: 
       ? Prisma.sql`AND (input->>'origin' = 'user' OR input->>'origin' IS NULL OR input IS NULL OR ${ownerDispatchRow})`
       : Prisma.empty;
     const ownerDispatchRank = Prisma.sql`WHEN ${ownerDispatchRow} THEN 0 `;
-    // DURABLE SESSION MUTEX (autonomy loop #14, 2026-09-21): never claim a row
-    // whose session already has ANOTHER run executing with a live lease. The
-    // Redis run-lock is the fast mutex, but it is evictable (allkeys-lru at the
-    // 256 MB cap) and flushed by a Redis restart — session 82656032 ran three
-    // runs at once on one worktree (21:28–22:30Z 2026-09-20) after its lock
-    // vanished. The lease is heartbeated every 2.5 min for the whole run, so a
-    // live run always shows a fresh lease; a dead one lapses and its row is
-    // re-claimable by the stale-running branch below as before.
-    const sessionMutex = Prisma.sql`AND NOT EXISTS (
-           SELECT 1 FROM "agent_runs" r2
-           WHERE r2."sessionId" = "agent_runs"."sessionId"
-             AND r2.id <> "agent_runs".id
-             AND r2.status = 'running'
-             AND r2."leaseExpiresAt" > now())`;
+    // Claimable predicate + durable session mutex: shared fragments (see
+    // claimableRowsSql / sessionMutexSql above) so the claim-stall guard reads
+    // exactly the population this SELECT consumes.
     const rows = await tx.$queryRaw<ClaimRow[]>`
       SELECT * FROM "agent_runs"
-      WHERE ((status = 'queued' AND ("leaseExpiresAt" IS NULL OR "leaseExpiresAt" < now()))
-         OR status = 'interrupted'
-         OR (status = 'running' AND "leaseExpiresAt" < now()))
+      WHERE ${claimableRowsSql()}
       ${interactiveFilter}
-      ${sessionMutex}
+      ${sessionMutexSql()}
       ORDER BY (CASE ${ownerDispatchRank}WHEN input->>'origin' IN ('schedule','hook','agent','webhook') THEN 1 ELSE 0 END), "createdAt"
       LIMIT 1
       FOR UPDATE SKIP LOCKED`;

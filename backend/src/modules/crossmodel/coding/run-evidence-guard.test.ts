@@ -55,6 +55,23 @@ const ghResponse = (status: number, body?: any): any => ({
   json: async () => body,
 });
 
+/**
+ * These scenarios pin a READABLE session repo (o/r) whose PR number 404s — the
+ * repo-level accessibility GET (the bare /repos/o/r URL) must answer 200, or
+ * the guard's downgrade (unavailable — "no read access", never fabricated)
+ * fires instead of the conviction. Every pulls/commits/actions URL keeps the
+ * fallback response.
+ */
+const readableRepoFetch = (fallback: { status: number; body?: any }): void => {
+  mockFetch.mockImplementation(async (url: any) => {
+    const u = String(url);
+    if (!u.includes('/pulls/') && !u.includes('/commits/') && !u.includes('/actions/')) {
+      return ghResponse(200, { full_name: 'o/r' });
+    }
+    return ghResponse(fallback.status, fallback.body);
+  });
+};
+
 beforeEach(() => {
   jest.clearAllMocks();
   mockGetValidToken.mockResolvedValue('tok');
@@ -369,7 +386,7 @@ describe('verifyPrClaims', () => {
   });
 
   it('(c) 404 → missing', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    readableRepoFetch({ status: 404 });
     const vs = await verifyPrClaims({ ...OPTS, prNumbers: [224] });
     expect(vs[0].state).toBe('missing');
   });
@@ -508,7 +525,7 @@ describe('applyCompletionClaimGuard', () => {
   const NOW = new Date('2026-08-20T23:30:00.000Z');
 
   it('FULL PHANTOM SCENARIO: schedule run, zero parts, PR 404 → guard note AND fabricated-claim footer, original preserved', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    readableRepoFetch({ status: 404 });
     const out = await applyCompletionClaimGuard({
       finalText: PHANTOM, parts: [], triggerKind: 'schedule', resumed: false, now: NOW, ...OPTS,
     });
@@ -533,7 +550,7 @@ describe('applyCompletionClaimGuard', () => {
   });
 
   it('returns a MACHINE-VERIFIABLE verdict: unproven kinds + fabricated PRs + refuted merges (two-lane hardening)', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    readableRepoFetch({ status: 404 });
     const out = await applyCompletionClaimGuard({
       finalText: PHANTOM, parts: [], triggerKind: 'schedule', resumed: false, now: NOW, ...OPTS,
     });
@@ -630,7 +647,9 @@ describe('applyCompletionClaimGuard', () => {
   });
 
   it('unproven commit claims reach the verdict + the guard note + the commits-API re-query (ticket b8fa321a plumbing, guard-2b lane)', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    // The sha lane lazily re-checks repo access on a 404 — pin a READABLE repo
+    // so both shas still convict.
+    readableRepoFetch({ status: 404 });
     const out = await applyCompletionClaimGuard({
       finalText: 'Commits 1539fa86/42f4a4a2 are live on origin/main (15,643 records).',
       parts: [], triggerKind: 'schedule', now: NOW, ...OPTS,
@@ -638,11 +657,13 @@ describe('applyCompletionClaimGuard', () => {
     expect(out.verdict.unprovenKinds).toEqual(['commit_pushed']);
     expect(out.finalText).toContain('HARNESS EVIDENCE GUARD');
     expect(out.finalText).toContain('commit_pushed: 2');
-    // Guard 2b: no PR numbers, but the two claimed shas ARE re-queried — and 404.
-    expect(mockFetch).toHaveBeenCalledTimes(2);
+    // Guard 2b: no PR numbers, but the two claimed shas ARE re-queried — and
+    // 404 (+ ONE promise-cached repo-access GET after the first 404).
+    expect(mockFetch).toHaveBeenCalledTimes(3);
     expect(mockFetch.mock.calls.map((c) => String(c[0]))).toEqual([
       expect.stringContaining('/commits/1539fa86'),
       expect.stringContaining('/commits/42f4a4a2'),
+      expect.stringContaining('/repos/o/r'),
     ]);
     expect(out.verdict.fabricatedShas).toEqual(['1539fa86', '42f4a4a2']);
     expect(out.finalText).toContain('Harness push-claim verification');
@@ -843,7 +864,7 @@ describe('applyCompletionClaimGuard — GUARD 2b: push-claim primary-source re-q
   });
 
   it('a claimed sha that 404s → fabricatedShas conviction + ❌ footer (the model cannot conjure a sha INTO the repo)', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    readableRepoFetch({ status: 404 }); // readable repo (bare /repos/o/r 200) — the commits 404 convicts
     const out = await applyCompletionClaimGuard({
       finalText: 'Pushed 84fe3ae0 to origin.', parts: [], triggerKind: 'schedule', now: NOW, ...OPTS,
       receipts: [],
@@ -865,7 +886,7 @@ describe('applyCompletionClaimGuard — GUARD 2b: push-claim primary-source re-q
 
     // A sha cited by BOTH the claim text and a receipt is CLAIM-sourced (claims
     // win dedup priority — the 404 must convict the model's claim)…
-    mockFetch.mockResolvedValue(ghResponse(404));
+    readableRepoFetch({ status: 404 }); // readable repo — the 404 convicts
     const amended = await applyCompletionClaimGuard({
       finalText: 'Commits 1539fa86 are live on origin/main.', parts: [], triggerKind: 'schedule', now: NOW, ...OPTS,
       receipts: [receipt('git_commit', true, { sha: '1539fa86' })],
@@ -873,7 +894,7 @@ describe('applyCompletionClaimGuard — GUARD 2b: push-claim primary-source re-q
     expect(amended.verdict.fabricatedShas).toEqual(['1539fa86']);
 
     // …but a receipt-only sha that 404s is NOT a fabrication: amended history.
-    mockFetch.mockResolvedValue(ghResponse(404));
+    readableRepoFetch({ status: 404 }); // readable repo — soft caution, not 'unavailable'
     const receiptOnly = await applyCompletionClaimGuard({
       finalText: 'Deploy green, health check 200.', parts: [], triggerKind: 'schedule', now: NOW, ...OPTS,
       receipts: [receipt('git_push', true, { branch: 'main', sha: 'deadbeef99' }, 2)],
@@ -1011,7 +1032,7 @@ describe('relay-citation anchoring is source-scoped (2026-09-08 audit)', () => {
   const LINE = 'Path C reports commit 84fe3ae0 landed on the training branch (msg 84fe3ae0).';
 
   it('a sha prefix cited as "msg …" that merely appears in run_command output (a local git log) anchors NOTHING — the claim convicts and the sha is re-queried', async () => {
-    mockFetch.mockImplementation(() => Promise.resolve(ghResponse(404)));
+    readableRepoFetch({ status: 404 }); // readable repo (bare /repos/o/r 200) — the commits 404 convicts
     const out = await applyCompletionClaimGuard({
       finalText: LINE,
       parts: [{ type: 'tool_result', name: 'run_command', result: '[command OK]\n84fe3ae0 fold: T44 occupancy learnings (HEAD -> lane/b95e9df6)' }],
@@ -4204,7 +4225,7 @@ describe('applyCompletionClaimGuard — guards 5/6 (ticket 8e9d6496 incident rep
   const NOW = new Date('2026-08-29T06:17:30.000Z');
 
   it('INCIDENT 1 composite: phantom PR + phantom deploy-run + invented ticket ids ALL convict', async () => {
-    mockFetch.mockImplementation(() => Promise.resolve(ghResponse(404)));
+    readableRepoFetch({ status: 404 });
     const resolver = jest.fn(async () => new Set<string>());
     const out = await applyCompletionClaimGuard({
       finalText: [
@@ -4686,7 +4707,7 @@ describe('applyCompletionClaimGuard — guards 5/6 (ticket 8e9d6496 incident rep
     });
 
     it('8e9d6496 incident 1 composite: phantom PR + phantom deploy + invented ticket ids ALL convict together', async () => {
-      mockFetch.mockImplementation(() => Promise.resolve(ghResponse(404)));
+      readableRepoFetch({ status: 404 });
       const resolver = jest.fn(async () => new Set<string>());
       const out = await applyCompletionClaimGuard({
         finalText: [

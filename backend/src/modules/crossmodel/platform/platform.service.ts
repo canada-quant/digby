@@ -2937,6 +2937,14 @@ export async function deleteProject(opts: { userId: string; projectId: string; r
     .findMany({ where: { projectId }, select: { id: true } })
     .catch(() => [] as Array<{ id: string }>);
   if (codingStates.length) {
+    // Executors may still be RUNNING claimed runs for these chats: the
+    // satellite deleteMany below cascades agent_runs away under them while they
+    // keep calling tools. Ask them to stop FIRST, before any row or container
+    // goes (bounded, best-effort — the delete proceeds whatever happens).
+    try {
+      const { cancelActiveRunsBeforeChatDelete } = await import('../coding/run-delete-guard');
+      await cancelActiveRunsBeforeChatDelete(codingStates.map((s: { id: string }) => s.id));
+    } catch { /* best-effort — never block the delete */ }
     try {
       const { stopSessionContainer, removeSandboxHome } = await import('../coding/container.service');
       const { removeWorktree, removeSessionEnv } = await import('../coding/workspace.service');

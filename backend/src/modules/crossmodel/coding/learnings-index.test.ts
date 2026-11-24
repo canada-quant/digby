@@ -288,6 +288,9 @@ describe('looksLikeToolFailure (conservative failure shapes)', () => {
     expect(looksLikeToolFailure('COMMIT BLOCKED — the staged changes appear to contain secrets')).toBe(true);
     expect(looksLikeToolFailure('npm ERR! something\n[exit: 1]')).toBe(true);
     expect(looksLikeToolFailure('build died\n[exit: 137 — timed out]')).toBe(true);
+    // same rule as run_command's verdict: only an exact [exit: 0] tail is clean
+    expect(looksLikeToolFailure('partial\n[exit: 124 — timed out]')).toBe(true);
+    expect(looksLikeToolFailure('partial\n[exit: 0 — timed out]')).toBe(true);
     expect(looksLikeToolFailure('Tool "grep" exceeded 900s and was aborted. Do not retry it; proceed with what you have.')).toBe(true);
   });
   test('does NOT fire on ordinary content that merely mentions errors', () => {

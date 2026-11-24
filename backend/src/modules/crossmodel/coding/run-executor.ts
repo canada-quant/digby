@@ -62,6 +62,7 @@ import {
   finalizeAgentRun, finalizeAgentRunShutdownInterrupted, writeCheckpoint, heartbeatAgentRun,
   appendAgentEvent, getMaxAgentEventSeq, markRunFailed, markInputConsumed,
   ATTEMPTS_CAP, appendAttemptCause, recordAttemptError, resumeAssistantMsgId,
+  isRunParentFkViolation,
 } from './run-state';
 import { classifyClaim, requeueRun } from './run-claim';
 import type { ClaimedRun } from './run-claim';
@@ -98,6 +99,7 @@ import {
 import { hookAlarmCauseAwareDisabled, terminalRunCauseExtra } from '../platform/alarm-cause';
 import { applyApprovalResolution, denyPendingForSession } from './approval-registry';
 import { applyQuestionResolution, resolvePendingForSession } from './question-registry';
+import { primePermissionMode, refreshPermissionMode } from './live-permission-mode';
 import { imagePlaceholder } from './chat-images';
 import type { ChatImage } from './chat-images';
 import type { SessionFilePayload } from './chat-files';
@@ -702,6 +704,7 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
     const chat = await prisma.crossModelChat.findUnique({ where: { id }, select: { userId: true } }).catch(() => null);
     userId = chat?.userId;
   }
+  const sessionReadStartedAt = Date.now();
   const session = userId
     ? await getSessionForUser(id, userId, 'owner', { includeProject: true }).catch(() => null)
     : null;
@@ -711,6 +714,10 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
     await releaseSessionRunLock(id, lockToken);
     return;
   }
+  // Live permission mode: the row just loaded is the freshest value this
+  // process has, so an older in-process write cannot outrank it before the
+  // first poll tick below (a write committed after the read began is kept).
+  primePermissionMode(id, session.permissionMode, sessionReadStartedAt);
 
   // ── Project-level coding agent override (owner ask 2026-09-04): the
   // project's codingModel setting (side-panel picker, folder-inherited) WINS
@@ -942,11 +949,41 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
   primeRunSeq(id, maxSeq);
   noteChatRunStarted(id, claimed.id); // build 2026-10-08 D-1: this session's submitted delegation tasks are now worked
   let eventAppendFailures = 0;
+  // Run row deleted mid-run: once an append fails the agent_events →
+  // agent_runs foreign key, the run row is GONE (a chat / project delete
+  // cascaded it away while this executor was running) and every later append
+  // fails the same way. That is a terminal cancel, not a degraded log: count
+  // the drop, warn once (an owner deleting the chat is an expected lifecycle
+  // end, not an outage), stop appending, and release the run the same way the
+  // heartbeat zombie guard does — cancel flag (the agent loop stops
+  // dispatching tools), parked approvals denied, parked questions resolved —
+  // without waiting for that guard's next beat. Only that constraint matches
+  // (run-state.isRunParentFkViolation); every other append failure keeps the
+  // surfacing below.
+  let runRowGoneFromAppend = false;
+  const releaseRunWithDeletedRow = () => {
+    recordLoopMetric({ kind: LOOP_METRIC_KINDS.ZOMBIE_RUN_STOPPED, sessionId: id, runId: claimed.id, meta: { reason: 'run_row_gone', action: 'cancel', seam: 'event_append_fk' } });
+    logger.warn(`run-executor: run ${claimed.id} (session ${id}) lost its agent_runs row mid-run (an event append failed the run foreign key — chat or project deleted?) — cancelling the run (no further tool call is dispatched)`);
+    cancelRun(id);
+    denyPendingForSession(id);   // parked approval waits → 'deny' now
+    resolvePendingForSession(id); // parked ask_user waits → null now
+    // pushRunEvent, not emit(): `emit` is declared further down and this catch
+    // can run before that declaration is reached.
+    pushRunEvent(id, 'stopped', {});
+  };
   setRunEventTap(id, (e) => {
     // Generated images (2026-09-24 review): the live frame carries base64 for
     // the instant render, but the durable log keeps url + fileId only — the
     // bytes already live in generated_files (durableEventData).
-    if (e.seq != null) void appendAgentEvent(claimed.id, e.seq, e.type, durableEventData(e.type, e.data)).catch((err: any) => {
+    if (e.seq != null && !runRowGoneFromAppend) void appendAgentEvent(claimed.id, e.seq, e.type, durableEventData(e.type, e.data)).catch((err: any) => {
+      if (isRunParentFkViolation(err)) {
+        eventAppendFailures++;
+        if (!runRowGoneFromAppend) {
+          runRowGoneFromAppend = true;
+          releaseRunWithDeletedRow();
+        }
+        return;
+      }
       // Surface, don't swallow (ticket 3581c8c2): one failed append is a hole
       // in the durable log; an outage is thousands. Count + capped error log —
       // the finalize seam logs the total.
@@ -1425,6 +1462,13 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
         else applyQuestionResolution(e.id, e.answer);
       }
     }).catch(() => {});
+    // Live permission mode: a mode change made by ANOTHER process (the web
+    // side panel while this worker executes) cannot reach this process's
+    // in-process publish, so re-read the column on the same tick; the agent
+    // loop resolves it (narrow-only — never wider than the run's start mode)
+    // before its next tool call. Fail-safe: a failed read leaves the last
+    // known mode in place.
+    void refreshPermissionMode(id).catch(() => {});
   }, 2_000);
   cancelPoll.unref?.();
 
@@ -3684,7 +3728,11 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
     }
     // Ticket 3581c8c2: if the durable tap dropped appends this run, say so
     // LOUDLY at finalize — the replay log has holes and can't be trusted.
-    if (eventAppendFailures > 0) {
+    // A run whose row was deleted mid-run is not that case: the chat is gone by
+    // design, so its log is moot — one warn line, never an error.
+    if (runRowGoneFromAppend) {
+      logger.warn(`run-executor: run ${claimed.id} ended after its agent_runs row was deleted mid-run (chat or project delete) — ${eventAppendFailures} in-flight append(s) dropped with the chat; the run was cancelled`);
+    } else if (eventAppendFailures > 0) {
       logger.error(`run-executor: run ${claimed.id} dropped ${eventAppendFailures} agent_events append(s) — the durable event log has holes (ticket 3581c8c2)`);
     }
     endLiveRun(id);

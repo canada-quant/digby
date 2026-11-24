@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
+import { placeholderJwtSecretNames, placeholderJwtSecretMessage } from './jwt-placeholder';
 
 dotenv.config();
 
@@ -50,6 +51,16 @@ const envSchema = z.object({
 const parseEnv = () => {
   try {
     const parsed = envSchema.parse(process.env);
+
+    // Production must never run on the PUBLIC placeholder JWT secrets shipped in
+    // the example env files (config/jwt-placeholder.ts): they pass min(32), so a
+    // copied-but-unedited env would sign tokens with a key anyone can read.
+    // Names only — a secret value is never logged.
+    const placeholderJwt = placeholderJwtSecretNames(parsed);
+    if (placeholderJwt.length > 0) {
+      console.error(placeholderJwtSecretMessage(placeholderJwt));
+      process.exit(1);
+    }
 
     // Validate Google OAuth key at startup if Google OAuth is configured.
     // Without this, the error only surfaces when a user tries to connect Google

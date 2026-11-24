@@ -29,6 +29,12 @@
  * ported. Windows' Chromium sandbox uses restricted tokens + job objects —
  * no setuid helper needed (unlike Linux) and no extra privileges required
  * for a standard user process, so it is safe to leave on by default.
+ *
+ * Inbound-free launch: the browser is launched with args that keep it from
+ * ever binding an inbound-capable socket (WebRTC mDNS multicast + ICE UDP) —
+ * the binds that make Windows Defender Firewall raise its blocking prompt on
+ * the user's desktop. See
+ * inboundFreeChromiumArgs() below for the mechanism and the measurements.
  */
 
 import { homedir } from 'os';
@@ -143,6 +149,111 @@ async function closeContext(): Promise<void> {
     ourPages.clear();
     sessionMode = null;
   }
+}
+
+/**
+ * Playwright's own default `--disable-features` entries, copied VERBATIM from
+ * the playwright-core we ship (1.63.0 — the `chromiumSwitches.ts`
+ * `disabledFeatures` array; in the installed copy it lives in
+ * `node_modules/playwright-core/lib/coreBundle.js`).
+ *
+ * Why a copy is needed: Chromium keeps only the LAST value of a repeated
+ * switch — base/command_line.h: "If a switch is specified multiple times, only
+ * the last value is used" (verified on the real chrome-headless-shell:
+ * `--disable-features=A --disable-features=B` leaves only B in effect) — and
+ * Playwright appends user args AFTER its own
+ * `--disable-features=`. A user switch carrying only our feature would
+ * silently REPLACE this list, un-disabling MediaRouter (a network discovery
+ * surface), DestroyProfileOnBrowserClose (profile lifecycle for the very
+ * persistent context our pop-out/login flow uses), HttpsUpgrades (auto-upgrade
+ * can break plain-http LAN navigation), BlockOriginHeaderModificationOnRedirect
+ * (Chromium 149 + request interception ⇒ net::ERR_INVALID_ARGUMENT on
+ * redirects), and the rest. So our switch must carry the UNION.
+ *
+ * DRIFT TRIPWIRE: win-browser-inbound.test.mjs reads the installed
+ * playwright-core and fails CI when this copy no longer covers Playwright's
+ * list — refresh this array on every Playwright bump when it trips.
+ */
+const PLAYWRIGHT_DEFAULT_DISABLED_FEATURES = [
+  'AvoidUnnecessaryBeforeUnloadCheckSync',
+  'DestroyProfileOnBrowserClose',
+  'DialMediaRouteProvider',
+  'GlobalMediaControls',
+  'HttpsUpgrades',
+  'LensOverlay',
+  'MediaRouter',
+  'PaintHolding',
+  'ThirdPartyStoragePartitioning',
+  'BlockOriginHeaderModificationOnRedirect',
+  'Translate',
+  'AutoDeElevate',
+  'OptimizationHints',
+  'msForceBrowserSignIn',
+  'msEdgeUpdateLaunchServicesPreferredVersion',
+];
+
+/** Chromium launch args that keep the Digby-managed browser INBOUND-FREE.
+ *  Pure — unit-tested on Linux.
+ *
+ * Windows Defender Firewall shows its blocking "Windows Security" prompt
+ * ('Do you want to allow public and private networks to access this app?',
+ * Publisher Unknown) the first time an UNAPPROVED binary opens an
+ * inbound-capable socket — and chrome-headless-shell (the binary Playwright
+ * launches for headless automation) does exactly that when a page touches
+ * WebRTC. Bot-detection / fingerprinting scripts on perfectly ordinary
+ * pages routinely create an RTCPeerConnection, which makes the browser
+ * bind:
+ *
+ *   1. the mDNS responder (WebRTC local-IP obfuscation) — joins multicast
+ *      group 224.0.0.251 and binds UDP :5353, RECEIVING LAN mDNS traffic;
+ *      the bind is the WILDCARD (0.0.0.0/[::]) on Windows AND macOS (Chromium
+ *      net/dns/public/util.cc GetMdnsReceiveEndPoint — the IS_WIN || IS_APPLE
+ *      branch), the inbound-capable shape Defender prompts on; POSIX binds
+ *      the group address instead;
+ *   2. ICE-gathering wildcard IPv4/IPv6 UDP sockets.
+ *
+ * Measured on this exact launch shape (Linux, pid-attributed
+ * /proc/net/udp{,6} — Windows/macOS share the Chromium net stack): a plain
+ * page binds NOTHING; a WebRTC page binds 224.0.0.251:5353 + 0.0.0.0:<ephemeral>
+ * + [::]:<ephemeral>. Playwright already transports over
+ * --remote-debugging-pipe (no DevTools TCP listener) and its default
+ * --disable-features disables MediaRouter/DialMediaRouteProvider, so WebRTC
+ * is the only inbound surface this profile has left. With the args below
+ * (measured the same way, scripts/bind-probe.mjs): the :5353 multicast bind
+ * is gone and no ICE candidate surfaces to the page; one ephemeral wildcard
+ * UDP socket from the WebRTC stack can still be bound while a page holds a
+ * peer connection.
+ *
+ *   - ONE comma-merged `--disable-features=` switch carrying Playwright's
+ *     defaults (PLAYWRIGHT_DEFAULT_DISABLED_FEATURES above) PLUS
+ *     `WebRtcHideLocalIpsWithMdns`. Repeated --disable-features switches are
+ *     NOT merged by Chromium — the last one wins (see the constant's comment
+ *     for the source + empirical proof) — and user args land after
+ *     Playwright's own switch, so ours must be the complete union or it would
+ *     silently re-enable everything Playwright disables. WebRtcHideLocalIpsWithMdns
+ *     stops the mDNS responder from ever binding the multicast socket
+ *     (measured: the :5353 bind disappears).
+ *   - `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` — measured
+ *     on the shipped binary: with it, ZERO ICE candidates surface
+ *     to the page; without it, disabling the mDNS hiding alone leaves host
+ *     candidates carrying raw local IPs. No consumer of this switch was
+ *     found in Chrome/headless-shell sources (embedders' browsers honor it),
+ *     so treat it as belt-and-braces: the first flag alone already removes
+ *     the :5353 bind that trips Defender; this keeps LAN IPs out of ICE
+ *     candidates while it works and does nothing if it ever stops working.
+ *
+ * Deliberate trade-off: while the UDP-handling flag is effective (measured:
+ * no candidates surface), direct/peer WebRTC media does not work in the
+ * Digby automation profile (relay-only). Read-mostly automation and the
+ * pop-out login/2FA flow do not need it; the alternative is a firewall
+ * dialog that steals the user's desktop and blocks unattended runs with
+ * UIA_E_SECURE_DESKTOP until someone clicks it away.
+ */
+export function inboundFreeChromiumArgs(): string[] {
+  return [
+    `--disable-features=${[...PLAYWRIGHT_DEFAULT_DISABLED_FEATURES, 'WebRtcHideLocalIpsWithMdns'].join(',')}`,
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+  ];
 }
 
 // ── Lazy Chromium setup (the macOS first-command gate, ported) ───────────────
@@ -287,6 +398,12 @@ async function ensurePage(opts: { attach?: boolean } = {}): Promise<Page> {
     // surfaces). The Windows sandbox (restricted tokens + job objects) needs
     // no setuid helper and no extra privileges for a standard user process.
     chromiumSandbox: true,
+    // Inbound-free launch: stops chrome-headless-shell from binding the
+    // WebRTC mDNS multicast socket (UDP 224.0.0.251:5353) and the ICE UDP
+    // sockets — the binds that make Windows Defender Firewall raise its
+    // blocking prompt on the user's desktop. The CDP pipe transport is
+    // loopback-free (fds) and is untouched.
+    args: inboundFreeChromiumArgs(),
     viewport: { width: 1280, height: 900 },
   });
   sessionMode = 'digby-profile';

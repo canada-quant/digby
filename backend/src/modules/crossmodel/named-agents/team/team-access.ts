@@ -7,7 +7,8 @@
  * id — an id in a URL never confirms an agent exists):
  *
  *   1. the agent is live (not archived) and published (organizationId set);
- *   2. its org is a TEAM org (never a personal one) and still exists;
+ *   2. its org is a TEAM org (never a personal one), still exists and is not
+ *      suspended (a suspended org's agents are held, not unpublished);
  *   3. its OWNER is still an active member of that org — when the owner has
  *      left (or was deprovisioned) the publish is void for everyone at once,
  *      and the agent is unpublished for good (autoUnpublishOwnerLeft — the
@@ -50,14 +51,22 @@ export interface TeamAccess {
 
 type PublishState =
   | { live: true; org: { id: string; name: string } }
-  | { live: false; reason: 'unpublished' | 'no_org' | 'personal_org' | 'owner_left' };
+  | { live: false; reason: 'unpublished' | 'no_org' | 'personal_org' | 'owner_left' | 'suspended' };
 
-/** Is the agent's publish live? Throws on a read error (callers fail closed). */
+/**
+ * Is the agent's publish live? Throws on a read error (callers fail closed).
+ *
+ * A SUSPENDED org (Organization.suspended — the operator's per-tenant stop
+ * that org-quota.service already applies to sends) holds its team agents:
+ * nobody but the owner reaches one while the suspension lasts. It is not an
+ * unpublish — reinstating the org restores access exactly as it was.
+ */
 export async function publishState(agent: TeamAgentRef): Promise<PublishState> {
   if (!agent.organizationId) return { live: false, reason: 'unpublished' };
-  const org = await prisma.organization.findUnique({ where: { id: agent.organizationId }, select: { id: true, name: true, personal: true } }) as { id: string; name: string; personal: boolean } | null;
+  const org = await prisma.organization.findUnique({ where: { id: agent.organizationId }, select: { id: true, name: true, personal: true, suspended: true } }) as { id: string; name: string; personal: boolean; suspended?: boolean | null } | null;
   if (!org) return { live: false, reason: 'no_org' };
   if (org.personal) return { live: false, reason: 'personal_org' };
+  if (org.suspended === true) return { live: false, reason: 'suspended' };
   const ownerMembership = await resolveMembership(agent.ownerId, org.id);
   if (!ownerMembership) return { live: false, reason: 'owner_left' };
   return { live: true, org: { id: org.id, name: org.name } };
@@ -196,7 +205,8 @@ export async function autoUnpublishOwnerLeft(agentId: string, orgId: string | nu
 }
 
 /**
- * Org membership ended (org-members DELETE, or a role change): unpublish every
+ * Org membership ended (org-members DELETE, a SCIM deprovision, or a role
+ * change): unpublish every
  * agent this person OWNS in that org when they are no longer an active member.
  * Grants need no write — access is evaluated at read time. Never throws.
  */

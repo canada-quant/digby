@@ -57,6 +57,15 @@ const realFetch = global.fetch;
 const mockFetch: jest.Mock = jest.fn();
 const ghResponse = (status: number, body?: any): any => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 
+/** The sha lane lazily GETs the repo when a commits lookup 404s (the PR lane's
+ * no-read-access downgrade, mirrored onto GUARD 2b). Model a READABLE session
+ * repo — the bare repo URL answers 200 while every other URL keeps the blanket
+ * status — so the commits-lane 404 convictions this suite pins still fire. */
+const blanketWithReadableRepo = (status: number): void => {
+  mockFetch.mockImplementation(async (url: any) =>
+    String(url) === 'https://api.github.com/repos/o/r' ? ghResponse(200, { full_name: 'o/r' }) : ghResponse(status));
+};
+
 const rc = (tool: string, ids: Record<string, unknown> = {}, ok = true, id = `r-${tool}-${Math.random().toString(16).slice(2, 10)}`): ToolReceipt =>
   ({ id, chatId: 'c1', runId: 'run1', tool, ok, ids, inputHash: null, outputHash: null, createdAt: NOW });
 
@@ -232,7 +241,7 @@ describe('rendering', () => {
 
 describe('applyCompletionClaimGuard end-to-end (machine trigger, receipts provided)', () => {
   it('THE SPARK CASE: "fully banked <sha>" with only a git_commit receipt and a 404 on origin → unproven commit_local + localOnlyShas (observe-only), NOT fabricatedShas', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    blanketWithReadableRepo(404);
     const out = await applyCompletionClaimGuard({
       finalText: `Spark B11: fully banked ${SHA} on lane/spark-b11.`,
       parts: [call('git_commit')], triggerKind: 'schedule', resumed: false, now: NOW, ...OPTS,
@@ -244,8 +253,9 @@ describe('applyCompletionClaimGuard end-to-end (machine trigger, receipts provid
     expect(guardFindingKinds(out.verdict)).toEqual(['unproven_completion', 'local_only_commit']);
     expect(out.finalText).toContain('LOCAL ONLY — commit not on origin (404)');
     expect(out.finalText).toContain('a local git_commit is not a push');
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(2); // the commits GET + the ONE lazy repo-accessibility GET it triggered
     expect(String(mockFetch.mock.calls[0][0])).toBe(`https://api.github.com/repos/o/r/commits/${SHA}`);
+    expect(String(mockFetch.mock.calls[1][0])).toBe('https://api.github.com/repos/o/r');
   });
 
   it('the same line backed by a git_push receipt carrying the sha, present on origin → clean', async () => {
@@ -267,7 +277,7 @@ describe('applyCompletionClaimGuard end-to-end (machine trigger, receipts provid
   });
 
   it('a relayed "banked <sha>" (grounded msg citation, sha in the observed lane message) gets NO relay exemption and still faces origin', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    blanketWithReadableRepo(404);
     const msgId = '1a2b3c4d5e6f7a8b';
     const laneMsg = JSON.stringify([{ id: msgId, text: `fully banked ${SHA}` }]);
     const out = await applyCompletionClaimGuard({
@@ -325,7 +335,7 @@ describe('applyCompletionClaimGuard end-to-end (machine trigger, receipts provid
   });
 
   it('user-watched turns: GUARD 1 stays out (posture unchanged); the origin lane still renders the local-only caution', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    blanketWithReadableRepo(404);
     const out = await applyCompletionClaimGuard({
       finalText: `fully banked ${SHA}.`,
       parts: [call('git_commit')], triggerKind: 'user', resumed: false, now: NOW, ...OPTS,
@@ -375,7 +385,7 @@ describe('review fixes — F1 annotate-only under enforcement', () => {
   });
 
   it('in-loop reject-back: THE SPARK CASE (banked, 404 on origin) never bounces a draft', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    blanketWithReadableRepo(404);
     const out = await evaluateFinalCandidateForRejectBack({
       finalText: `Spark B11: fully banked ${SHA} on lane/spark-b11.`,
       parts: [call('git_commit')], triggerKind: 'schedule', resumed: false, ...OPTS,
@@ -416,7 +426,7 @@ describe('review fixes — F2 origin reconcile + cross-chat git_push receipts', 
   });
 
   it('a 404 still convicts — and the deferred guard-1 note renders AFTER the origin footer (never before it)', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    blanketWithReadableRepo(404);
     const out = await applyCompletionClaimGuard({
       finalText: `Spark B11: fully banked ${SHA} on lane/spark-b11.`,
       parts: [call('git_commit')], triggerKind: 'schedule', resumed: false, now: NOW, ...OPTS,
@@ -433,7 +443,7 @@ describe('review fixes — F2 origin reconcile + cross-chat git_push receipts', 
   });
 
   it('mixed kinds: the other kinds render at GUARD 1 as before; the commit_local survivor joins the verdict after 2b', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    blanketWithReadableRepo(404);
     const out = await applyCompletionClaimGuard({
       finalText: `Box probe: healthy.\nfully banked ${SHA}.`,
       parts: [], triggerKind: 'schedule', resumed: false, now: NOW, ...OPTS,
@@ -499,7 +509,7 @@ describe('review fixes — F2 origin reconcile + cross-chat git_push receipts', 
   });
 
   it('a lane git_commit row proves nothing cross-chat either; an observed uuid is not forged but exonerates nothing', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    blanketWithReadableRepo(404);
     const payload = receiptsPayload([{ id: LANE_RECEIPT_ID, tool: 'git_commit', ok: true, ids: { sha: SHA }, at: NOW }]);
     const out = await applyCompletionClaimGuard({
       finalText: `Lane banked ${SHA} (receipt ${LANE_RECEIPT_ID}).`,
@@ -522,15 +532,15 @@ describe('review fixes — F2 origin reconcile + cross-chat git_push receipts', 
 
 describe('review fixes — F4 GUARD 2b verifies push claims before local shas', () => {
   it('a "pushed <sha>" AFTER ≥5 banked shas is still fetched and convicted; the cap drops a LOCAL sha instead', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404));
+    blanketWithReadableRepo(404);
     const banked = ['1a1a1a1a1', '2b2b2b2b2', '3c3c3c3c3', '4d4d4d4d4', '5e5e5e5e5'];
     const out = await applyCompletionClaimGuard({
       finalText: `Commits banked: ${banked.join(', ')}. Pushed deadbeef77 to origin/main.`,
       parts: [call('git_commit')], triggerKind: 'schedule', resumed: false, now: NOW, ...OPTS,
       receipts: [],
     });
-    expect(mockFetch).toHaveBeenCalledTimes(MAX_VERIFY_SHAS);
-    const fetched = mockFetch.mock.calls.map((c) => String(c[0]).split('/commits/')[1]);
+    expect(mockFetch).toHaveBeenCalledTimes(MAX_VERIFY_SHAS + 1); // + the ONE promise-cached repo GET the first 404 triggered
+    const fetched = mockFetch.mock.calls.map((c) => String(c[0]).split('/commits/')[1]).filter(Boolean);
     expect(fetched[0]).toBe('deadbeef77'); // the claim-sourced push sha goes first
     expect(out.verdict.fabricatedShas).toEqual(['deadbeef77']);
     expect(out.verdict.localOnlyShas).toEqual(banked.slice(0, MAX_VERIFY_SHAS - 1)); // text order within the local rank

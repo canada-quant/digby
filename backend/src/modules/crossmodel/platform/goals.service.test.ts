@@ -2474,7 +2474,7 @@ describe("unblockOwnerGatedItems with counterQuestion — the row stays blocked 
     db.goals.push(goalRow());
     db.todos.push(todoRow({ status: 'blocked', blockedReason: 'Awaiting owner decision', blockKind: 'owner', gateQuestionId: 'oq_gate1', assigneeChatId: 'c-lane' }));
     const out = await unblockOwnerGatedItems({ userId: OWNER, questionId: 'oq_gate1', question: Q, answer: A, source: 'owner inbox answer', counterQuestion: true });
-    expect(out).toEqual({ todos: 1, goals: 0, heldTodos: 0, heldGoals: 0 });
+    expect(out).toEqual({ todos: 1, goals: 0, heldTodos: 0, heldGoals: 0, notAffirmativeTodos: 0, notAffirmativeGoals: 0 });
     const t = todoById('t1')!;
     expect(t.status).toBe('blocked');
     expect(t.blockKind).toBe('agent');
@@ -2505,7 +2505,7 @@ describe("unblockOwnerGatedItems with counterQuestion — the row stays blocked 
   it('goal: blocked stays blocked as the team\'s own gate (blockKind agent, card unlinked)', async () => {
     db.goals.push(goalRow({ status: 'blocked', blockedReason: 'Awaiting owner', blockKind: 'owner', gateQuestionId: 'oq_gate1' }));
     const out = await unblockOwnerGatedItems({ userId: OWNER, questionId: 'oq_gate1', question: Q, answer: A, source: 'owner-gate sweeper', counterQuestion: true });
-    expect(out).toEqual({ todos: 0, goals: 1, heldTodos: 0, heldGoals: 0 });
+    expect(out).toEqual({ todos: 0, goals: 1, heldTodos: 0, heldGoals: 0, notAffirmativeTodos: 0, notAffirmativeGoals: 0 });
     const g = goalById('g1')!;
     expect(g.status).toBe('blocked');
     expect(g.blockKind).toBe('agent');
@@ -2515,6 +2515,8 @@ describe("unblockOwnerGatedItems with counterQuestion — the row stays blocked 
 
   it('a REAL decision keeps the classic release: pending, cleared, START-now wake, owner_gate_unblock audit', async () => {
     db.goals.push(goalRow());
+    // The answered free-text card (read back by the choke point, which fails closed without it).
+    db.ownerQuestions.push({ id: 'oq_gate1', userId: OWNER, status: 'answered', options: null, chosenOption: null });
     db.todos.push(todoRow({ status: 'blocked', blockedReason: 'Awaiting owner', blockKind: 'owner', gateQuestionId: 'oq_gate1', assigneeChatId: 'c-lane' }));
     await unblockOwnerGatedItems({ userId: OWNER, questionId: 'oq_gate1', question: Q, answer: 'yes go — use the post-CPT base', source: 'owner inbox answer', counterQuestion: false });
     const t = todoById('t1')!;

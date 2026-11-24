@@ -82,7 +82,7 @@ import { orgBrandingRoutes } from './modules/crossmodel/org/org-branding.routes'
 import { brandingPackPublicRoutes, brandingPackAdminRoutes } from './modules/crossmodel/branding/branding-pack.routes';
 import { clientIpForHash } from './modules/crossmodel/visitors/visitor.service';
 import { hashIp } from './modules/crossmodel/visitors/ip-hash';
-import { streamLimiterSkip, uploadLimiterSkip, guestStreamAttachLimiterSkip, guestStreamAttachLimiterKey } from './middleware/rate-limit-paths';
+import { streamLimiterSkip, uploadLimiterSkip, guestStreamAttachLimiterSkip, guestStreamAttachLimiterKey, authLimiterKey } from './middleware/rate-limit-paths';
 import { API_PREFIXES, mountApi } from './api-prefixes';
 import { env } from './config/env';
 import prisma from './config/database';
@@ -382,13 +382,19 @@ const guestStreamAttachGlobalRateLimit = rateLimit({
 });
 mountApi(app, '', guestStreamAttachClientRateLimit, guestStreamAttachGlobalRateLimit);
 
-// Auth endpoint rate limiting (brute-force protection)
+// Auth endpoint rate limiting (brute-force protection). Keyed per CLIENT — the
+// hashed hops-anchored client ip (authLimiterKey, middleware/rate-limit-paths.ts)
+// — never express-rate-limit's default req.ip: with `trust proxy 1` behind two
+// proxy hops that is the first proxy, so every user routed through it shared one
+// bucket and ~20 sign-ins locked them all out for 15 minutes. The per-ACCOUNT
+// half of the brute-force guard is the login lockout (auth/login-lockout.ts).
 const authRateLimit = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 20,                   // 20 login/register attempts per 15 minutes
+  max: 20,                   // 20 login/register attempts per 15 minutes per client
   message: { error: 'Too many authentication attempts. Please try again in 15 minutes.' },
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: (req) => authLimiterKey(req as any),
   store: new RedisRateLimitStore('rl:auth:'),
 });
 app.use('/api/auth/login', authRateLimit);

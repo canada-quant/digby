@@ -9,6 +9,13 @@ const composer = {
   transcribingEllipsis: 'Transcribing…',
   stopRecording: 'Stop recording',
   voiceInput: 'Voice input',
+  // Dictation capability + engine errors (lib/speech-audio.ts)
+  voiceInputUnsupported: 'Voice input is not supported in this browser',
+  voiceInputUnsupportedUseKeyboard: 'Voice input is not supported in this browser. Please use the keyboard.',
+  voiceServiceNotAllowed: 'Voice input is unavailable on this device — enable Siri & Dictation in iOS Settings, then reload the page.',
+  voiceNoMicrophone: 'No microphone was found — please check your device.',
+  voiceConnectionLost: 'Voice recognition lost its connection — check your internet, then tap the mic again.',
+  voiceRecognitionError: 'Voice recognition error. Please try again.',
   charCount: '{count} / {max} characters',
   tooLongSuffix: ' — too long to send',
   messageTooLong: 'Message is {count} characters — chat accepts at most {max}. Trim it or split it into parts.',

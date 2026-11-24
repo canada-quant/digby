@@ -11,7 +11,9 @@
  * "Detect capabilities".
  *
  * The resolve path now asks the gateway itself: GET <baseUrl>/model/info (then
- * the /v1 alias) lists one row per DEPLOYMENT of a model group with
+ * the /v1 alias; then, for a server that is not a LiteLLM proxy, the provider's
+ * own GET <baseUrl>/models listing — see modelsListWindowsByModel) lists one
+ * row per DEPLOYMENT of a model group with
  * `model_info.max_input_tokens`; the group's usable window is the MIN across
  * its deployments (a router may send any request to any of them). The answer is
  * cached per (endpoint baseUrl, key) in-process — 6 h on success, 30 min on a
@@ -84,6 +86,29 @@ export function litellmWindowsByModel(body: any): Map<string, number> {
   return out;
 }
 
+/**
+ * Windows an OpenAI-compatible GET /models listing publishes per model (vLLM:
+ * `max_model_len`; several hosted providers and OpenRouter: `context_length`)
+ * — the same field names capability-detect's context-window probe reads. A
+ * server that is not a LiteLLM proxy can still state each model's window here;
+ * before this, only "Detect capabilities" ever read it, so every such model ran
+ * at the unknown-window default. Pure.
+ */
+export const MODELS_LIST_CONTEXT_FIELDS = ['context_length', 'max_model_len', 'context_window', 'max_context_length'] as const;
+export function modelsListWindowsByModel(body: any): Map<string, number> {
+  const out = new Map<string, number>();
+  const list: any[] = Array.isArray(body?.data) ? body.data : (Array.isArray(body) ? body : []);
+  for (const m of list) {
+    const id = String(m?.id ?? '');
+    if (!id) continue;
+    for (const f of MODELS_LIST_CONTEXT_FIELDS) {
+      const v = Number(m?.[f]);
+      if (Number.isFinite(v) && v > 0) { out.set(id, Math.floor(v)); break; }
+    }
+  }
+  return out;
+}
+
 export const MODEL_INFO_TTL_MS = 6 * 60 * 60_000;
 export const MODEL_INFO_FAIL_TTL_MS = 30 * 60_000;
 export const MODEL_INFO_FETCH_TIMEOUT_MS = 3_000;
@@ -107,8 +132,20 @@ async function fetchEntry(baseUrl: string, apiKey?: string | null): Promise<Entr
       });
       if (!Array.isArray(resp?.data?.data)) continue;
       return { ok: true, windows: litellmWindowsByModel(resp.data), expiresAt: Date.now() + MODEL_INFO_TTL_MS, url };
-    } catch { /* try the alias path, then cache the miss */ }
+    } catch { /* try the alias path, then the /models listing, then cache the miss */ }
   }
+  // Not a LiteLLM proxy — ask the provider's own model listing. Only a listing
+  // that actually publishes a window counts as an answer; one with ids and no
+  // context field is a miss like any other.
+  try {
+    const url = `${String(baseUrl ?? '').replace(/\/+$/, '')}/models`;
+    const resp = await axios.get(url, {
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+      timeout: MODEL_INFO_FETCH_TIMEOUT_MS,
+    });
+    const windows = modelsListWindowsByModel(resp?.data);
+    if (windows.size) return { ok: true, windows, expiresAt: Date.now() + MODEL_INFO_TTL_MS, url };
+  } catch { /* cache the miss */ }
   return { ok: false, windows: new Map(), expiresAt: Date.now() + MODEL_INFO_FAIL_TTL_MS };
 }
 

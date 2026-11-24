@@ -33,6 +33,7 @@ import { bundleMachineGroups, groupMachineRows, type MachineTurnGroup as Machine
 import { SupervisorOverviewPanel } from './SupervisorOverviewPanel';
 import { cn } from '@/lib/utils';
 import { shortTimestamp } from './utils';
+import { useT } from '@/lib/i18n/client';
 
 const POLL_MS = 4_000;
 /** Idle heartbeat — keeps the thread live after a run finishes (see startPolling). */
@@ -117,7 +118,8 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
   // in EVERY composer (owner 2026-10-20, ceb6fe658); this tab was the one
   // surface still missing it. send() below calls discardRecording() so a
   // committed draft is never re-injected ("hitting send turns the mic off").
-  const { isRecording, isTranscribing, toggleRecording: handleMicClick, discardRecording } = useVoiceComposer({ composerRef, textareaRef });
+  const { isRecording, isTranscribing, toggleRecording: handleMicClick, discardRecording, voiceInputSupported } = useVoiceComposer({ composerRef, textareaRef });
+  const tComposer = useT('composer');
 
   // Attachments — the SHARED staging flow (../components/attachments), identical
   // to the main chat: paperclip / drop / paste → POST /crossmodel/upload →
@@ -1249,9 +1251,9 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
                 isRecording && 'text-destructive bg-destructive/10 dark:bg-destructive/15 animate-pulse',
               )}
               onClick={handleMicClick}
-              disabled={isTranscribing}
-              title={isTranscribing ? 'Transcribing…' : isRecording ? 'Stop recording' : 'Voice input'}
-              aria-label={isTranscribing ? 'Transcribing' : isRecording ? 'Stop recording' : 'Voice input'}
+              disabled={isTranscribing || !voiceInputSupported}
+              title={!voiceInputSupported ? tComposer('voiceInputUnsupported') : isTranscribing ? tComposer('transcribingEllipsis') : isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}
+              aria-label={!voiceInputSupported ? tComposer('voiceInputUnsupported') : isTranscribing ? tComposer('transcribing') : isRecording ? tComposer('stopRecording') : tComposer('voiceInput')}
             >
               {isTranscribing
                 ? <Loader2 className="size-4 animate-spin" />

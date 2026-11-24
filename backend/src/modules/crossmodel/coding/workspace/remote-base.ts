@@ -21,6 +21,7 @@
  */
 
 import * as crypto from 'crypto';
+import { runCommandExitVerdict, TIMED_OUT_EXIT_MARKER } from '../exit-marker';
 import { HOST_WORKTREE_FILES } from './host-files';
 import { isolationEnvironmentNote, networkOffShellPrefix } from './isolation';
 import { replaceAllLiteral, shq } from './shell-quote';
@@ -205,7 +206,7 @@ export abstract class SyncedRemoteWorkspace implements Workspace {
       // Initial sync (cold push + git bootstrap) through the ordinary path.
       this.bound = true;
       const r = await this.exec('true', { timeoutMs: 600_000 });
-      if (/\[exit: /.test(r.stderr) && !/\[exit: 0\]/.test(r.stderr)) {
+      if (runCommandExitVerdict(r.stderr).failed) {
         this.problem = `the initial sync to the target failed: ${r.stderr.split('\n').filter(Boolean).slice(-2).join(' ').slice(0, 300)}`;
         this.bound = false;
       }
@@ -298,8 +299,13 @@ export abstract class SyncedRemoteWorkspace implements Workspace {
     if (!trailer) {
       const why = res.transportError ? ` (${res.transportError})` : '';
       const out = this.fromCommandText(res.stdout.toString('utf8'));
+      // No trailer = the command's own exit code is lost. A timeout is stamped
+      // 124; otherwise only a NON-ZERO transport code is carried — a transport
+      // that exited 0 without delivering the trailer must never read as a
+      // clean exit (exit-marker.ts: a lost code is FAILED).
+      const lostCode = typeof res.code === 'number' && res.code !== 0 ? res.code : 'error';
       stderr = this.fromCommandText(stderr) + `\n[workspace: the ${this.kind} target did not complete the command${why}; its result is unknown and nothing was synced back.]` +
-        `\n[exit: ${res.timedOut ? 'error — timed out' : res.code ?? 'error'}]`;
+        `\n${res.timedOut ? TIMED_OUT_EXIT_MARKER : `[exit: ${lostCode}]`}`;
       return { stdout: out, stderr };
     }
     const upFailed = stderr.includes('__DIGBY_SYNC_UP_FAILED__');
@@ -340,7 +346,7 @@ export abstract class SyncedRemoteWorkspace implements Workspace {
       syncProblem ? `[workspace sync: ${syncProblem}]` : '',
     ].filter(Boolean).join('\n');
     if (note) stderr = stderr ? `${stderr}\n${note}` : note;
-    if (trailer.rc !== 0 || timedOut) stderr += `\n[exit: ${timedOut ? 'error — timed out' : trailer.rc}]`;
+    if (trailer.rc !== 0 || timedOut) stderr += `\n${timedOut ? TIMED_OUT_EXIT_MARKER : `[exit: ${trailer.rc}]`}`;
     return { stdout, stderr };
   }
 }

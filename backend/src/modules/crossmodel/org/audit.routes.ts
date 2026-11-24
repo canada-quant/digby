@@ -28,7 +28,7 @@ import { AuthRequest } from '../../../middleware/auth';
 import { AppError } from '../../../middleware/app-error';
 import { validate } from '../../../middleware/validate';
 import { requireOrgCapability } from './org-access';
-import { recordAuditEvent, auditContextFromRequest } from './audit-log';
+import { recordAuditEvent, auditContextFromRequest, AUDIT_CATEGORIES } from './audit-log';
 import { requireLicenceEntitlement } from './licence.service';
 import {
   MAX_RETENTION_DAYS,
@@ -77,7 +77,10 @@ const listSchema = z.object({
     limit: z.coerce.number().int().min(1).max(500).optional(),
     /** Keyset cursor: the id of the last row of the previous page. */
     cursor: z.string().uuid().optional(),
-    category: z.enum(['auth', 'sso', 'scim', 'member', 'authz', 'billing', 'sink']).optional(),
+    // Derived from the canonical taxonomy in audit-log.ts, so every category
+    // the ledger can record is filterable. A hand-kept copy here fell behind
+    // (licence, branding and instance events could not be filtered).
+    category: z.enum(AUDIT_CATEGORIES).optional(),
     action: z.string().trim().min(1).max(120).optional(),
     severity: z.enum(['info', 'warn', 'critical']).optional(),
     actorUserId: z.string().trim().min(1).max(64).optional(),

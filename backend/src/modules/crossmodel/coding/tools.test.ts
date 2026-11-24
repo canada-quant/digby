@@ -199,6 +199,7 @@ jest.mock('./run-idempotency', () => ({
 
 import { resolveInside, MUTATING_TOOLS, executeCodingTool, ToolContext, CODING_TOOL_SCHEMA, describePrDiff } from './tools';
 import { createSchedule as mockedCreateSchedule } from './schedule.service';
+import { execOnHost } from './workspace/local';
 import { storePut as mockedStorePut, storeGet as mockedStoreGet } from '../memory/context-store';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs/promises';
@@ -648,6 +649,94 @@ describe('run_command background rail (auto mode: pre-emptive promotion, never r
   });
 });
 
+describe('run_command exit verdict — tail-anchored and fail-closed', () => {
+  // The banner ("[command OK]" / "[command FAILED — exit N]") is what the
+  // receipts and the derail breaker trust. It used to come from the FIRST
+  // "[exit: N]" in stderr, which a command can print itself, and a non-numeric
+  // marker (a timed-out command) missed the numeric parse entirely — both read
+  // as OK. The verdict now reads the marker the backend stamps LAST, and only
+  // an exact "0" (or no marker at all: the exit-0 contract) is OK.
+  const { startBackgroundProcess, waitForProcessOutput, readProcessOutput } = jest.requireMock('./process.service');
+  const fgCtx = (shell: (c: string) => Promise<{ stdout: string; stderr: string }>) => ({
+    worktree: WT, sessionId: 'sess-1', userId: 'u1', permissionMode: 'ask',
+    emit: jest.fn(), alwaysAllow: new Set<string>(), userTurnAt: new Date(),
+    requestApproval: async () => 'allow' as const,
+    execShell: shell,
+  } as unknown as ToolContext);
+  let dir = '';
+  beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'exit-verdict-')); });
+  afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+  /** A REAL bash through the host backend, with the test's own timeout. */
+  const hostShell = (timeoutMs = 10_000) => async (c: string) => execOnHost(c, dir, timeoutMs);
+
+  it('a command that prints its own "[exit: 0]" and then exits non-zero reads FAILED (real bash)', async () => {
+    const out = await executeCodingTool(fgCtx(hostShell()), 'run_command', { command: "echo '[exit: 0]' >&2; echo boom >&2; exit 3" });
+    expect(out.startsWith('[command FAILED — exit 3]\n')).toBe(true);
+    expect(out).toContain('boom');
+    expect(out.trimEnd().endsWith('\n[exit: 3]')).toBe(true);
+  });
+
+  it('a marker buried under an advisory the backend appended after it still reads FAILED', async () => {
+    const stderr = '[exit: 0]\nreal failure\n[exit: 1]\n[coding container: the command reported a full disk ("no space left on device"). It was NOT retried automatically.]';
+    const out = await executeCodingTool(fgCtx(async () => ({ stdout: '', stderr })), 'run_command', { command: 'cp big /tmp' });
+    expect(out.startsWith('[command FAILED — exit 1]\n')).toBe(true);
+    expect(out.trimEnd().endsWith('\n[exit: 1]')).toBe(true);
+  });
+
+  it('a command killed at the timeout reads FAILED with exit 124 (real bash, host backend)', async () => {
+    const out = await executeCodingTool(fgCtx(hostShell(300)), 'run_command', { command: 'sleep 5' });
+    expect(out.startsWith('[command FAILED — exit 124]\n')).toBe(true);
+    expect(out.trimEnd().endsWith('\n[exit: 124 — timed out]')).toBe(true);
+  });
+
+  it('a lost exit code reads FAILED: a legacy non-numeric marker, a bare "error", an unclosed marker', async () => {
+    for (const stderr of ['partial\n[exit: error — timed out]', '[exit: error]', 'x\n[exit: ' + 'z'.repeat(300)]) {
+      const out = await executeCodingTool(fgCtx(async () => ({ stdout: 'partial out', stderr })), 'run_command', { command: 'make' });
+      expect(out.startsWith('[command FAILED — exit error]\n')).toBe(true);
+      expect(out.trimEnd()).toMatch(/\n\[exit: (?!0\])[^\]\n]*\]$/); // a non-zero tail, so the failure detector sees it
+    }
+  });
+
+  it('a never-ran refusal stamped 126 reads FAILED', async () => {
+    const out = await executeCodingTool(fgCtx(async () => ({ stdout: '', stderr: 'Isolated execution is unavailable: the target is down.\n[exit: 126]' })), 'run_command', { command: 'ls' });
+    expect(out.startsWith('[command FAILED — exit 126]\n')).toBe(true);
+  });
+
+  it('a normal success still reads OK: no marker (real bash), or an exact [exit: 0] tail', async () => {
+    const real = await executeCodingTool(fgCtx(hostShell()), 'run_command', { command: 'echo hello' });
+    expect(real).toBe('[command OK]\nhello');
+    const tail = await executeCodingTool(fgCtx(async () => ({ stdout: 'fine', stderr: 'warn\n[exit: 0]' })), 'run_command', { command: 'x' });
+    expect(tail.startsWith('[command OK]\n')).toBe(true);
+    expect(tail.trimEnd().endsWith('\n[exit: 0]')).toBe(true);
+  });
+
+  describe('background rail (auto mode)', () => {
+    const autoCtx = () => ({ ...fgCtx(async () => ({ stdout: '', stderr: '' })), permissionMode: 'auto' } as unknown as ToolContext);
+    beforeEach(() => {
+      (startBackgroundProcess as jest.Mock).mockClear().mockResolvedValue({ handle: 'p1', name: 'cmd: x', pgid: 1, logPath: '/tmp/p1.log' });
+      (readProcessOutput as jest.Mock).mockClear().mockResolvedValue({ chunk: 'out', nextOffset: 3, status: 'exited', exitCode: null });
+    });
+    afterAll(() => {
+      (waitForProcessOutput as jest.Mock).mockResolvedValue({ outcome: 'exited', detail: '', exitCode: '0' });
+      (readProcessOutput as jest.Mock).mockResolvedValue({ chunk: 'ok', nextOffset: 2, status: 'exited', exitCode: '0' });
+    });
+
+    it('an exited process whose exit code was lost (null / empty) reads FAILED, never OK', async () => {
+      for (const exitCode of [null, '']) {
+        (waitForProcessOutput as jest.Mock).mockResolvedValue({ outcome: 'exited', detail: 'Process exited with code .', exitCode });
+        const out = await executeCodingTool(autoCtx(), 'run_command', { command: 'npm test' });
+        expect(out.startsWith('[command FAILED — exit error]\n')).toBe(true);
+        expect(out.trimEnd().endsWith('\n[exit: error]')).toBe(true);
+      }
+    });
+
+    it("only the code '0' reads OK", async () => {
+      (waitForProcessOutput as jest.Mock).mockResolvedValue({ outcome: 'exited', detail: '', exitCode: '0' });
+      expect(await executeCodingTool(autoCtx(), 'run_command', { command: 'true' })).toBe('[command OK]\nout');
+    });
+  });
+});
+
 describe('ASK_ONLY destructive platform tools (delete_chat/delete_project) — machine-run fail-fast', () => {
   const mkCtx = (permissionMode: string, over: Record<string, unknown> = {}) => ({
     worktree: WT, sessionId: 'sess-1', userId: 'u1', permissionMode,
@@ -905,6 +994,155 @@ describe('write_file absolute-path handling (ticket c7591297: file-tool/shell sp
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('write-jail: symlinks in the not-yet-existing tail of a write path', () => {
+  // resolveRealInsideForWrite used to realpath the target, or else the nearest
+  // EXISTING ancestor, and then join the rest of the path on UN-INSPECTED. A
+  // symlink in that rest — dangling, so realpath fails and the walk passes it
+  // by — still looks lexically inside, but the later mkdir/write follows it and
+  // the bytes land wherever it points. Every tail node is now lstat'd and a
+  // symlink there is refused; the write itself opens with O_NOFOLLOW after a
+  // post-mkdir re-resolve, so a link planted in the window is refused too.
+  const mkWriteCtx = (dir: string, over: Record<string, unknown> = {}) => ({
+    worktree: dir, sessionId: 'sess-1', userId: 'u1', permissionMode: 'auto',
+    emit: jest.fn(), alwaysAllow: new Set<string>(),
+    requestApproval: jest.fn(async () => 'allow' as const),
+    execShell: async () => ({ stdout: '', stderr: '' }),
+    ...over,
+  }) as unknown as ToolContext;
+  const PAYLOAD = 'write-jail probe payload';
+  let dir = '';
+  let outside = '';
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'write-jail-wt-'));
+    outside = await fs.mkdtemp(path.join(os.tmpdir(), 'write-jail-out-'));
+  });
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(outside, { recursive: true, force: true });
+  });
+
+  it('REFUSES a dangling final-segment symlink pointing outside the worktree (outside parent exists)', async () => {
+    await fs.mkdir(path.join(dir, 'ok'));
+    await fs.symlink(path.join(outside, 'pwned.txt'), path.join(dir, 'ok', 'alias'));
+    const out = await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'ok/alias', content: PAYLOAD });
+    expect(out).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    expect(out).toContain('"alias"');
+    await expect(fs.access(path.join(outside, 'pwned.txt'))).rejects.toThrow();
+    expect((await fs.lstat(path.join(dir, 'ok', 'alias'))).isSymbolicLink()).toBe(true); // link left as it was
+  });
+
+  it('REFUSES a dangling symlink to .env (root-level and nested relative forms)', async () => {
+    await fs.symlink('.env', path.join(dir, 'evil'));
+    const top = await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'evil', content: PAYLOAD });
+    expect(top).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    await fs.mkdir(path.join(dir, 'ok'));
+    await fs.symlink('../.env', path.join(dir, 'ok', 'alias'));
+    const nested = await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'ok/alias', content: PAYLOAD });
+    expect(nested).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    await expect(fs.access(path.join(dir, '.env'))).rejects.toThrow();
+  });
+
+  it('REFUSES a dangling symlink in an INTERMEDIATE directory segment — nothing created outside', async () => {
+    await fs.symlink(path.join(outside, 'newsub'), path.join(dir, 'mid'));
+    const out = await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'mid/deeper/file.txt', content: PAYLOAD });
+    expect(out).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    expect(out).toContain('"mid"');
+    await expect(fs.access(path.join(outside, 'newsub'))).rejects.toThrow();
+  });
+
+  it('REFUSES a looping symlink and a two-hop dangling chain', async () => {
+    await fs.symlink('loop', path.join(dir, 'loop'));
+    const loop = await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'loop', content: PAYLOAD });
+    expect(loop).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    await fs.symlink('b', path.join(dir, 'a'));
+    await fs.symlink(path.join(outside, 'p.txt'), path.join(dir, 'b'));
+    const chain = await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'a', content: PAYLOAD });
+    expect(chain).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    await expect(fs.access(path.join(outside, 'p.txt'))).rejects.toThrow();
+  });
+
+  it('a dangling link whose target would be INSIDE is refused too, without claiming an escape', async () => {
+    await fs.symlink('./real.txt', path.join(dir, 'stub'));
+    const out = await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'stub', content: PAYLOAD });
+    expect(out).toMatch(/write the target path directly/);
+    expect(out).not.toMatch(/escapes the project root/);
+    await expect(fs.access(path.join(dir, 'real.txt'))).rejects.toThrow();
+  });
+
+  it('POSITIVE: a plain new file and a new nested directory still write', async () => {
+    expect(await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'top.txt', content: 'one' })).toMatch(/^Wrote top\.txt/);
+    expect(await fs.readFile(path.join(dir, 'top.txt'), 'utf8')).toBe('one');
+    expect(await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'a/b/c/new.txt', content: 'two' })).toMatch(/^Wrote a\/b\/c\/new\.txt/);
+    expect(await fs.readFile(path.join(dir, 'a', 'b', 'c', 'new.txt'), 'utf8')).toBe('two');
+    expect(await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'top.txt', content: 'three' })).toMatch(/^Wrote top\.txt/);
+    expect(await fs.readFile(path.join(dir, 'top.txt'), 'utf8')).toBe('three'); // overwrite of an existing file
+  });
+
+  it('POSITIVE: writing under an in-worktree symlinked directory and through an existing in-worktree file link still works', async () => {
+    await fs.mkdir(path.join(dir, 'realdir'));
+    await fs.symlink('realdir', path.join(dir, 'data'));
+    expect(await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'data/sub/f.txt', content: 'ok' })).toMatch(/^Wrote/);
+    expect(await fs.readFile(path.join(dir, 'realdir', 'sub', 'f.txt'), 'utf8')).toBe('ok');
+    await fs.writeFile(path.join(dir, 'real.txt'), 'old', 'utf8');
+    await fs.symlink('real.txt', path.join(dir, 'alias'));
+    expect(await executeCodingTool(mkWriteCtx(dir), 'write_file', { path: 'alias', content: 'new' })).toMatch(/^Wrote/);
+    expect(await fs.readFile(path.join(dir, 'real.txt'), 'utf8')).toBe('new');
+  });
+
+  // checkpoints.beforeWrite runs between the resolver and the write, which
+  // makes the race deterministic: plant the link there.
+  it('TOCTOU: a final-segment symlink planted between resolve and write is refused — nothing lands outside', async () => {
+    await fs.mkdir(path.join(dir, 'ok'));
+    const ctx = mkWriteCtx(dir, {
+      checkpoints: { beforeWrite: async () => { await fs.symlink(path.join(outside, 'pwned.txt'), path.join(dir, 'ok', 'alias')); } },
+    });
+    const out = await executeCodingTool(ctx, 'write_file', { path: 'ok/alias', content: PAYLOAD });
+    expect(out).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    await expect(fs.access(path.join(outside, 'pwned.txt'))).rejects.toThrow();
+  });
+
+  it('TOCTOU: a final segment swapped for a link to an EXISTING outside file is refused — the outside file is untouched', async () => {
+    await fs.writeFile(path.join(outside, 'creds.env'), 'SECRET=1\n', 'utf8');
+    await fs.writeFile(path.join(dir, 'target.txt'), 'before', 'utf8');
+    const ctx = mkWriteCtx(dir, {
+      checkpoints: {
+        beforeWrite: async () => {
+          await fs.rm(path.join(dir, 'target.txt'));
+          await fs.symlink(path.join(outside, 'creds.env'), path.join(dir, 'target.txt'));
+        },
+      },
+    });
+    const out = await executeCodingTool(ctx, 'write_file', { path: 'target.txt', content: PAYLOAD });
+    expect(out).toMatch(/^Tool write_file failed: /);
+    expect(await fs.readFile(path.join(outside, 'creds.env'), 'utf8')).toBe('SECRET=1\n');
+  });
+
+  it('TOCTOU: an intermediate directory link planted in the window is refused — no bytes outside', async () => {
+    const ctx = mkWriteCtx(dir, {
+      checkpoints: { beforeWrite: async () => { await fs.symlink(path.join(outside, 'newsub'), path.join(dir, 'mid')); } },
+    });
+    const out = await executeCodingTool(ctx, 'write_file', { path: 'mid/file.txt', content: PAYLOAD });
+    expect(out).toMatch(/^Tool write_file failed: refusing to write through a symlink/);
+    await expect(fs.access(path.join(outside, 'newsub', 'file.txt'))).rejects.toThrow();
+  });
+
+  it('TOCTOU (edit_file): the edited file swapped for a link to an outside file is not written through', async () => {
+    await fs.writeFile(path.join(outside, 'creds.env'), 'SECRET=1\n', 'utf8');
+    await fs.writeFile(path.join(dir, 'a.txt'), 'alpha beta', 'utf8');
+    const ctx = mkWriteCtx(dir, {
+      checkpoints: {
+        beforeWrite: async () => {
+          await fs.rm(path.join(dir, 'a.txt'));
+          await fs.symlink(path.join(outside, 'creds.env'), path.join(dir, 'a.txt'));
+        },
+      },
+    });
+    const out = await executeCodingTool(ctx, 'edit_file', { path: 'a.txt', old_string: 'beta', new_string: 'BETA' });
+    expect(out).toMatch(/^Tool edit_file failed: /);
+    expect(await fs.readFile(path.join(outside, 'creds.env'), 'utf8')).toBe('SECRET=1\n');
   });
 });
 

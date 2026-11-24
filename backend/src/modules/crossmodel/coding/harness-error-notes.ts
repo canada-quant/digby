@@ -33,6 +33,31 @@
 export const EMPTY_RUN_FALLBACK_NOTE =
   'I wasn\'t able to generate a response for this message. Please try again.';
 
+/**
+ * PRE-FINALIZE RUN ABORT.
+ *
+ * A chat run that THROWS before its finalize persists nothing on its own: the
+ * live stream gets an 'error' event, but the transcript keeps only the user's
+ * message. On reload / reconnect the turn looks unanswered, as if the harness
+ * silently dropped it. This note is the honest persisted record of that shape
+ * (chat-agent/pre-finalize-abort.ts writes it).
+ *
+ * It deliberately opens with the SAME prefix as modelErrorTerminalNote's
+ * 'user' shape, so isHarnessErrorNote() already recognizes it: machine readers
+ * (the fleet watchdog's stuck-note backstop first) must never score the
+ * harness's own abort text as lane-authored output. `detail` is only ever
+ * passed for text already shown to the user on the live stream (a
+ * SeatUnservableError message) — never a raw internal error string.
+ */
+export const RUN_ABORTED_NOTE =
+  'Sorry — I couldn\'t get an answer out this time: the run stopped before it could finish. Please try again.';
+
+/** See RUN_ABORTED_NOTE. `detail` is caller-vetted user-facing text, flattened and bounded. */
+export function runAbortedNote(detail?: string | null): string {
+  const d = typeof detail === 'string' ? detail.replace(/\s+/g, ' ').trim().slice(0, 400) : '';
+  return d ? `Sorry — I couldn't get an answer out this time: ${d}` : RUN_ABORTED_NOTE;
+}
+
 /** Openings of every harness-authored terminal-note shape. Keep aligned with
  *  modelErrorTerminalNote (coding/compaction.ts) — the contract test pins it. */
 const HARNESS_ERROR_NOTE_PREFIXES = [

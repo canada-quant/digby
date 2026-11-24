@@ -166,7 +166,13 @@ describe('isChatBusy — the ONE union check', () => {
     mockPrisma.agentRun.findFirst.mockResolvedValue({ id: 'run-1' });
     await expect(isChatBusy('c1')).resolves.toBe(true);
     expect(mockPrisma.agentRun.findFirst).toHaveBeenCalledWith({
-      where: { sessionId: 'c1', status: { in: ['queued', 'running'] } },
+      where: {
+        sessionId: 'c1',
+        OR: [
+          { status: 'running', leaseExpiresAt: { gt: expect.any(Date) } },
+          { status: 'queued', OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { lt: expect.any(Date) } }] },
+        ],
+      },
       select: { id: true },
     });
   });
@@ -199,7 +205,13 @@ describe('isChatBusyStrict — the fail-CLOSED sweeper probe (ticket 68bc5aec)',
     mockPrisma.agentRun.findFirst.mockResolvedValue({ id: 'run-1' });
     await expect(isChatBusyStrict('c-worker')).resolves.toBe(true);
     expect(mockPrisma.agentRun.findFirst).toHaveBeenCalledWith({
-      where: { sessionId: 'c-worker', status: { in: ['queued', 'running'] } },
+      where: {
+        sessionId: 'c-worker',
+        OR: [
+          { status: 'running', leaseExpiresAt: { gt: expect.any(Date) } },
+          { status: 'queued', OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { lt: expect.any(Date) } }] },
+        ],
+      },
       select: { id: true },
     });
   });
@@ -232,7 +244,13 @@ describe('getBusyChatIds — batched for list surfaces', () => {
       // …and one durable query for whatever Redis did not resolve.
       expect(mockPrisma.agentRun.findMany).toHaveBeenCalledTimes(1);
       expect(mockPrisma.agentRun.findMany).toHaveBeenCalledWith({
-        where: { sessionId: { in: ['c-worker', 'c-idle'] }, status: { in: ['queued', 'running'] } },
+        where: {
+          sessionId: { in: ['c-worker', 'c-idle'] },
+          OR: [
+            { status: 'running', leaseExpiresAt: { gt: expect.any(Date) } },
+            { status: 'queued', OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { lt: expect.any(Date) } }] },
+          ],
+        },
         select: { sessionId: true },
       });
     } finally {
@@ -263,5 +281,75 @@ describe('getBusyChatIds — batched for list surfaces', () => {
     await claimChatLiveRun('c1');
     await refreshChatLiveRun('c1');
     expect(mockRedis.set).toHaveBeenLastCalledWith('cm:liverun:c1', expect.any(String), { EX: 60 });
+  });
+});
+
+/**
+ * The durable leg is LEASE-AWARE. A 'running' row whose lease lapsed belongs
+ * to no live executor (the heartbeat re-stamps a live one every 2.5 min) — it
+ * is a wedged orphan the reaper's head-of-line rule ends, not a run answering
+ * in the chat. Evaluated against an in-memory agent_runs table so the test
+ * asserts which ROWS count as busy, not just the query shape.
+ */
+describe('durable leg — a lapsed-lease running row is not busy', () => {
+  type Row = { id: string; sessionId: string; status: string; leaseExpiresAt: Date | null };
+  const cmp = (v: any, cond: any): boolean => {
+    if (cond === null) return v === null;
+    if (cond instanceof Date || typeof cond !== 'object') return v === cond;
+    if ('in' in cond) return cond.in.includes(v);
+    if ('gt' in cond) return v != null && v > cond.gt;
+    if ('lt' in cond) return v != null && v < cond.lt;
+    throw new Error(`unsupported condition ${JSON.stringify(cond)}`);
+  };
+  const matches = (row: any, where: any): boolean => Object.entries(where).every(([k, cond]) => (
+    k === 'OR' ? (cond as any[]).some((w) => matches(row, w)) : cmp(row[k], cond)
+  ));
+  let table: Row[] = [];
+  beforeEach(() => {
+    table = [];
+    mockPrisma.agentRun.findFirst.mockImplementation(async (a: any) => {
+      const r = table.find((row) => matches(row, a.where));
+      return r ? { id: r.id } : null;
+    });
+    mockPrisma.agentRun.findMany.mockImplementation(async (a: any) => (
+      table.filter((row) => matches(row, a.where)).map((r) => ({ sessionId: r.sessionId }))
+    ));
+  });
+  const ago = (ms: number) => new Date(Date.now() - ms);
+  const ahead = (ms: number) => new Date(Date.now() + ms);
+
+  it('a wedged running row (lease lapsed an hour ago) with a successor queued behind a future not-before → idle on every surface', async () => {
+    table = [
+      { id: 'head', sessionId: 'c-wedged', status: 'running', leaseExpiresAt: ago(60 * 60_000) },
+      { id: 'next', sessionId: 'c-wedged', status: 'queued', leaseExpiresAt: ahead(10_000) },
+    ];
+    await expect(isChatBusy('c-wedged')).resolves.toBe(false);
+    await expect(isChatBusyStrict('c-wedged')).resolves.toBe(false);
+    await expect(getBusyChatIds(['c-wedged'])).resolves.toEqual(new Set());
+  });
+
+  it('a running row with a live lease is busy', async () => {
+    table = [{ id: 'r', sessionId: 'c-live', status: 'running', leaseExpiresAt: ahead(3 * 60_000) }];
+    await expect(isChatBusy('c-live')).resolves.toBe(true);
+    await expect(isChatBusyStrict('c-live')).resolves.toBe(true);
+    await expect(getBusyChatIds(['c-live'])).resolves.toEqual(new Set(['c-live']));
+  });
+
+  it('a claimable queued row (no not-before, or one already passed) is busy', async () => {
+    table = [
+      { id: 'q1', sessionId: 'c-fresh', status: 'queued', leaseExpiresAt: null },
+      { id: 'q2', sessionId: 'c-due', status: 'queued', leaseExpiresAt: ago(1_000) },
+    ];
+    await expect(isChatBusy('c-fresh')).resolves.toBe(true);
+    await expect(isChatBusyStrict('c-due')).resolves.toBe(true);
+    await expect(getBusyChatIds(['c-fresh', 'c-due', 'c-none'])).resolves.toEqual(new Set(['c-fresh', 'c-due']));
+  });
+
+  it('terminal rows never count', async () => {
+    table = [
+      { id: 'a', sessionId: 'c-done', status: 'completed', leaseExpiresAt: null },
+      { id: 'b', sessionId: 'c-done', status: 'interrupted', leaseExpiresAt: null },
+    ];
+    await expect(isChatBusy('c-done')).resolves.toBe(false);
   });
 });

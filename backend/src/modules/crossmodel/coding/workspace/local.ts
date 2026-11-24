@@ -19,6 +19,7 @@
 import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import { lspHostEnv, spawnLspScript } from '../lsp/transport';
+import { execErrorExitMarker, TIMED_OUT_EXIT_MARKER } from '../exit-marker';
 import { HOST_WORKTREE_FILES } from './host-files';
 import { isolationEnvironmentNote, networkOffShellPrefix } from './isolation';
 import type {
@@ -38,7 +39,8 @@ export async function execOnHost(command: string, cwd: string, timeoutMs: number
     env: { PATH: process.env.PATH, HOME: cwd, LANG: 'C.UTF-8', CI: '1', GIT_TERMINAL_PROMPT: '0', NODE_ENV: 'development', ...(extraEnv || {}) },
     timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024,
   }).then(r => ({ stdout: r.stdout.toString(), stderr: r.stderr.toString() }))
-    .catch((e: any) => ({ stdout: e.stdout?.toString() || '', stderr: (e.stderr?.toString() || '') + `\n[exit: ${e.code ?? 'error'}${e.killed ? ' — timed out' : ''}]` }));
+    // A timeout kill is stamped 124 (exit-marker.ts), never a non-numeric placeholder.
+    .catch((e: any) => ({ stdout: e.stdout?.toString() || '', stderr: (e.stderr?.toString() || '') + `\n${execErrorExitMarker(e)}` }));
 }
 
 /** The streamed twin of execOnHost (same env); used only when a caller asks for streamed output. */
@@ -56,7 +58,9 @@ export function execOnHostStreamed(command: string, cwd: string, timeoutMs: numb
     child.on('error', (err) => { clearTimeout(timer); resolve({ stdout, stderr: `${stderr}\n[exit: error — ${err.message}]` }); });
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve(code === 0 && !killed ? { stdout, stderr } : { stdout, stderr: `${stderr}\n[exit: ${killed ? 'error' : code ?? 'error'}${killed ? ' — timed out' : ''}]` });
+      // Killed at the timeout ⇒ 124 (exit-marker.ts); a signal death we did
+      // not cause leaves no code and stays the non-numeric "error" (FAILED).
+      resolve(code === 0 && !killed ? { stdout, stderr } : { stdout, stderr: `${stderr}\n${killed ? TIMED_OUT_EXIT_MARKER : `[exit: ${code ?? 'error'}]`}` });
     });
   });
 }

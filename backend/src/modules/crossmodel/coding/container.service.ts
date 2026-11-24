@@ -39,6 +39,7 @@ import {
 } from './workspace-layout';
 import { recordIsolationMetric } from './workspace-placement';
 import { SESSION_USER_SCRIPT } from './session-user-row';
+import { execErrorExitCode, execErrorExitMarker } from './exit-marker';
 // ticket c25f8b7e: durable per-session container identity (survives the swap it
 // describes — it lives on the coding_session_env volume, never in a container).
 import {
@@ -1487,7 +1488,12 @@ export async function execInContainer(
       );
       return { stdout: stdout.toString(), stderr: stderr.toString(), failed: false, code: 0 };
     } catch (e: any) {
-      return { stdout: e.stdout?.toString() || '', stderr: (e.stderr?.toString() || '') + `\n[exit: ${e.code ?? 'error'}${e.killed ? ' — timed out' : ''}]`, failed: true, code: e.code ?? 'error' };
+      // A timeout kill has no exit code of its own: it is stamped 124 (the
+      // timed-out convention, exit-marker.ts) rather than a non-numeric
+      // placeholder, so run_command's tail verdict reads a real code. The
+      // retry guards below are unaffected: the no-space spawn check needs 128
+      // and the container-gone check reads the daemon's stderr phrase.
+      return { stdout: e.stdout?.toString() || '', stderr: (e.stderr?.toString() || '') + `\n${execErrorExitMarker(e)}`, failed: true, code: execErrorExitCode(e) };
     }
   };
   const r = await attempt();

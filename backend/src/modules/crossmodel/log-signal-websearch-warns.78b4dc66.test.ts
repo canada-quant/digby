@@ -70,6 +70,14 @@ jest.mock('./platform/loop-metrics.service', () => ({
   LOOP_METRIC_KINDS: { WEB_FETCH_PATH: 'web_fetch_path' },
 }));
 
+// The PDF fetch resolves its host first (shared safe-fetch guard). Pin the
+// resolver to a public answer so this suite never depends on a live resolver.
+jest.mock('node:dns', () => ({
+  __esModule: true,
+  promises: { lookup: jest.fn(async () => [{ address: '93.184.216.34', family: 4 }]) },
+  lookup: jest.fn(),
+}));
+
 export {};
 
 describe('log-signal family 78b4dc66/33005438 — designed per-target web-search observability', () => {

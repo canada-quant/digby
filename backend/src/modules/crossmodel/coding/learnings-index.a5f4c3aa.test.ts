@@ -73,7 +73,7 @@ function readFilePayload(lines: string[], startLine: number, count: number): str
 // The trap: the exit-marker's own source line inside the service file (needle
 // matches both the pre-fix FAILURE_MARKERS line and the shipped
 // EXIT_MARKER_TAIL_RE line — wherever the marker source lives).
-const markerSourceLineIdx = SRC.findIndex(l => l.includes('\\[exit: (?!0[\\]\\s])'));
+const markerSourceLineIdx = SRC.findIndex(l => l.includes('\\[exit: (?!0\\])'));
 const markersBlockIdx = SRC.findIndex(l => l.includes('const FAILURE_MARKERS'));
 
 describe('ticket a5f4c3aa replay — read_file payloads must never be failure-shaped', () => {

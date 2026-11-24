@@ -160,7 +160,14 @@ describe('applyClaimsBlockLane — absent block / user trigger = ZERO behavior c
   });
 
   it('INCIDENT PIN (ticket 1b605132): the block-less phantom final is handled byte-identically with the lane composed', async () => {
-    mockFetch.mockResolvedValue(ghResponse(404)); // PR #224 fabricated, sha 404s
+    // A READABLE session repo: the repo-level accessibility GET (bare
+    // /repos/o/r) answers 200 while the PR and sha GETs keep 404ing, so the
+    // phantom convictions (fabricatedPrs [224] + fabricated shas) stand.
+    mockFetch.mockImplementation(async (url: any) => {
+      const u = String(url);
+      if (!u.includes('/pulls/') && !u.includes('/commits/')) return ghResponse(200, { full_name: 'o/r' });
+      return ghResponse(404);
+    });
     const guarded = await applyCompletionClaimGuard({
       finalText: PHANTOM, parts: [], triggerKind: 'schedule', resumed: true, now: NOW, ...OPTS,
       receipts: [],

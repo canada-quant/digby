@@ -47,6 +47,16 @@ const chat = {
   feedbackFailed: 'Failed to submit feedback',
   ttsFailed: 'Text-to-speech failed. Please try again.',
   ttsStoppedEarly: 'Read aloud stopped early — the speech service dropped part of the answer.',
+  // Read aloud failures that name the cause (lib/speech-audio.ts classifiers)
+  ttsPlaybackBlocked: 'Playback blocked by the browser — tap Read aloud again to start the audio.',
+  ttsPlaybackFailed: 'Failed to play audio — tap Read aloud to retry.',
+  ttsPlaybackUndecodable: 'Failed to play audio — the speech clip could not be decoded. Tap Read aloud to retry.',
+  ttsSignInForVoices: 'Sign in to use Digby voices for read aloud — or tap Read aloud again to use your device’s built-in voice.',
+  ttsServiceUnavailable: 'The speech service is unavailable right now — tap Read aloud again to use your device’s built-in voice.',
+  ttsUsingDeviceVoice: '{reason} Using your device’s built-in voice instead.',
+  ttsSignInNoDeviceVoice: 'Sign in to use Digby voices for read aloud.',
+  ttsServiceUnavailableNoDeviceVoice: 'The speech service is unavailable right now — try again later.',
+  audioUnsupported: 'Audio playback is not supported in this browser.',
 } as const;
 
 export default chat;

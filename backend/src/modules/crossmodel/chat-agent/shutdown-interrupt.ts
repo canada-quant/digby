@@ -50,7 +50,7 @@
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
-import { listActiveRunIds, runStartedAt, getRunMeta } from '../coding/live-runs';
+import { listActiveRunIds, runStartedAt, getRunMeta, markRunShutdownInterrupted } from '../coding/live-runs';
 import { recordLoopMetric, flushLoopMetrics, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import { getRecentChatReceipts } from '../coding/run-receipts.service';
 import { buildResumeBrief, type DeployResumeBrief } from './deploy-resume-brief';
@@ -202,6 +202,10 @@ export async function interruptActiveChatRunsForShutdown(reason: 'deploy' = 'dep
           const entry: DeployRequeueEntry = { chatId, userMessageId: question.id, reason, at: new Date().toISOString(), escalation };
           const pushed = await redisClient.rPush(DEPLOY_REQUEUE_KEY, JSON.stringify(entry)).then(() => true).catch(() => false);
           if (!pushed) logger.warn(`deploy-interrupt: escalation requeue RPUSH failed for chat ${chatId} (rung ${escalation.rung} of ${escalation.ofMessageId})`);
+          // Requeued: the incoming colour runs this rung, so a throw while this
+          // process goes away must not persist a pre-finalize abort row
+          // (chat-agent startDetachedChatRun reads the mark).
+          else markRunShutdownInterrupted(key);
           // The ledger reads 'interrupted' until the re-fire lands (a re-tap is refused meanwhile; the chip can say so).
           try {
             const meta = (orig.metadata && typeof orig.metadata === 'object') ? orig.metadata as Record<string, any> : {};
@@ -227,7 +231,7 @@ export async function interruptActiveChatRunsForShutdown(reason: 'deploy' = 'dep
         };
         const pushed = await redisClient.rPush(DEPLOY_REQUEUE_KEY, JSON.stringify(entry)).then(() => true).catch(() => false);
         if (!pushed) logger.warn(`deploy-interrupt: continuation requeue RPUSH failed for chat ${chatId} (round ${continuation.stash.round} of task ${continuation.stash.taskId})`);
-        else requeued += 1;
+        else { markRunShutdownInterrupted(key); requeued += 1; }
         continue;
       }
       // The run's unanswered turn = the chat's LATEST row when it is a user
@@ -252,12 +256,16 @@ export async function interruptActiveChatRunsForShutdown(reason: 'deploy' = 'dep
       const entry: DeployRequeueEntry = { chatId, userMessageId, reason, at: new Date().toISOString(), ...(resume ? { resume } : {}) };
       const pushed = await redisClient.rPush(DEPLOY_REQUEUE_KEY, JSON.stringify(entry)).then(() => true).catch(() => false);
       if (!pushed) {
-        // The DB-row backstop (orphan-recovery Rule C) still owns this turn —
-        // the honest interrupt row below is what it watches.
-        logger.warn(`deploy-interrupt: requeue RPUSH failed for chat ${chatId} (msg ${userMessageId}) — Rule C backstop owns the re-fire`);
+        // The DB-row backstop (orphan-recovery Rule C) still owns this turn
+        // when the interrupt row exists — the row below (or the one already
+        // there) is what it watches.
+        logger.warn(`deploy-interrupt: requeue RPUSH failed for chat ${chatId} (msg ${userMessageId}) — Rule C backstop owns the re-fire if the interrupt row exists`);
       }
+      // Without a row to write, the latest row IS already this turn's
+      // deploy-interrupt row: Rule C watches it.
+      let rowPresent = !writeRow;
       if (writeRow) {
-        await prisma.crossModelMessage.create({
+        rowPresent = await prisma.crossModelMessage.create({
           data: {
             chatId,
             role: 'assistant',
@@ -268,8 +276,22 @@ export async function interruptActiveChatRunsForShutdown(reason: 'deploy' = 'dep
             // type, which InputJsonValue rejects — the key is absent at runtime.)
             metadata: { origin: DEPLOY_INTERRUPT_ORIGIN, interruptedMessageId: userMessageId, reason, at: entry.at, ...(resume ? { resume } : {}) } as any,
           },
-        }).catch((err: any) => logger.warn(`deploy-interrupt: interrupt row persist failed for chat ${chatId}: ${err?.message ?? err}`));
+        }).then(() => true).catch((err: any) => {
+          logger.warn(`deploy-interrupt: interrupt row persist failed for chat ${chatId}: ${err?.message ?? err}`);
+          return false;
+        });
       }
+      // Mark the run ONLY once something will re-fire the turn — the requeue
+      // entry, or the interrupt row Rule C watches. The mark suppresses the
+      // run's own pre-finalize abort row (chat-agent startDetachedChatRun), so
+      // marking first meant a failed RPUSH plus a failed row write left the
+      // turn with no abort row and nothing to re-fire it. Unmarked, a run that
+      // throws while this process goes away still reports itself honestly.
+      if (!pushed && !rowPresent) {
+        logger.warn(`deploy-interrupt: neither the requeue entry nor the interrupt row persisted for chat ${chatId} (msg ${userMessageId}) — the run is NOT marked, so its own abort row reports the cut`);
+        continue;
+      }
+      markRunShutdownInterrupted(key);
       requeued += 1;
     } catch (err: any) {
       logger.warn(`deploy-interrupt: ritual failed for run ${key}: ${err?.message ?? err}`);

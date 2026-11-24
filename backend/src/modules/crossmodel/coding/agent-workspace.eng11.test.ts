@@ -221,4 +221,21 @@ describe('ENG-11 — the coding run goes through the Workspace', () => {
     expect(toolResult('c1')).toMatch(/^\[INFRA\] Tool glob failed: the search did not complete \(Isolated execution is unavailable: the host key of spark\.lan is not confirmed/);
     expect(toolResult('c1')).toContain('Shell tools share this transport');
   });
+
+  it('a target that cannot come up: run_command reads FAILED (exit 126) — never OK, never a still-running monitor', async () => {
+    // The refusal used to carry no exit marker, and an unmarked stderr is the
+    // exit-0 contract: the auto rail registered a phantom handle and reported
+    // it as still running, and the foreground read it as [command OK]. Now the
+    // rail's launch fails fast on the marker and the foreground fallback reads
+    // it FAILED.
+    const ws = fakeWorkspace({ ensure: jest.fn(async () => false) as any, ready: () => false, unavailableReason: () => 'the host key of spark.lan is not confirmed' });
+    mockOpen.mockResolvedValue(ws);
+    script([call('c1', 'run_command', { command: 'npm test' })]);
+    await runCodingAgent(makeInput({ workspace: SPEC }));
+    expect(ws.exec).not.toHaveBeenCalled();
+    const out = toolResult('c1');
+    expect(out.startsWith('[command FAILED — exit 126]\n')).toBe(true);
+    expect(out).toContain('Isolated execution is unavailable: the host key of spark.lan is not confirmed');
+    expect(out).not.toContain('SELF-STARTED MONITOR');
+  });
 });

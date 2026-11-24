@@ -1417,6 +1417,7 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
                 id: { type: 'string', description: 'Short stable id (e.g. "go"); default opt_<n>.' },
                 label: { type: 'string', description: 'The choice as the owner reads it (≤200 chars).' },
                 consequence: { type: 'string', description: 'Optional one-line consequence (≤300 chars).' },
+                resolves: { type: 'boolean', description: 'Set FALSE when picking this option is NOT a go-ahead for the work the card gates (a "Not yet" / "Error" / "Defer" branch). Absent = picking it resolves the gate. Typed cards are fail-closed regardless: free text that maps to no option never resolves.' },
               },
               required: ['label'],
             },
@@ -3304,7 +3305,16 @@ async function gateConsequentialPlatformTool(
         // it carries the same lane-scope bound. Owner-curated MANUAL grants
         // (the fleet supervisor's cross-chat steering) are untouched.
         const modeMaterialized = autonomy.source === (autonomyMod.AUTONOMY_SOURCE_AGENT_MODE ?? 'agent_mode_auto');
-        if (!modeMaterialized || await targetInLaneScope()) {
+        // The mode row is the MODE's authority, so on a coding run it binds only
+        // while this run's EFFECTIVE mode is 'auto'. Setting a session to auto
+        // writes the row at once; without this check a run that started in
+        // plan/ask (whose ctx.permissionMode stays narrow — live mode changes
+        // only narrow a running run) would execute consequential tools with no
+        // card as soon as anything flipped the session to auto mid-run. Workers
+        // carry the run-start mode, so an auto run's workers keep the row.
+        // Manual grants and non-coding surfaces are unchanged.
+        const modeRowInert = modeMaterialized && ctx.agentSurface === 'coding' && ctx.permissionMode !== 'auto';
+        if (!modeRowInert && (!modeMaterialized || await targetInLaneScope())) {
           await auditAutonomousExecution({ chatId: ctx.sessionId, tool: name, userId: ctx.userId });
           return { denied: null, execArgs: args }; // owner-granted autonomy for this tool — execute
         }

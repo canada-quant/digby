@@ -27,6 +27,8 @@ import { frameworkChatHiddenForUser } from '../platform/framework-admin';
 import { pgSafeDeep } from '../memory/text-utils';
 import { storeDeleteChatScoped, type StoreDeleteClient } from '../memory/context-store';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
+import { notePermissionMode } from './live-permission-mode';
+import { cancelActiveRunsBeforeChatDelete } from './run-delete-guard';
 
 // ── Legacy response shapes (frozen — the /coding/* API contract) ─────────────
 
@@ -168,12 +170,31 @@ export async function persistProjectRepo(projectId: string, repoUrl: string): Pr
  * SetNull fired on the children, orphaning them with a stale depth≥1 and a
  * path routed through the deleted id.
  */
-export async function deleteCodingProjectData(projectId: string): Promise<void> {
+export async function deleteCodingProjectData(
+  projectId: string,
+  opts: {
+    /**
+     * Sessions whose live runs the CALLER already asked to stop and waited for
+     * (coding.controller deleteProject guards before its container/worktree
+     * teardown). They are not asked — or waited for — a second time; any
+     * other session of the project (one created after the caller's read) still
+     * is. Omitted = guard every session, as for a call on its own.
+     */
+    runsCancelledFor?: readonly string[];
+  } = {},
+): Promise<void> {
   const project = await prisma.crossModelProject.findUnique({
     where: { id: projectId },
     select: { id: true, path: true },
   });
   const states = await prisma.chatCodingState.findMany({ where: { projectId }, select: { id: true } });
+  // Executors may still be RUNNING claimed runs for these chats: the satellite
+  // deleteMany in the transaction below cascades agent_runs away under them
+  // while they keep calling tools. Ask them to stop FIRST, before the
+  // transaction opens (bounded, best-effort — never blocks the delete).
+  const alreadyGuarded = new Set(opts.runsCancelledFor ?? []);
+  const toGuard = states.map((s) => s.id).filter((id) => !alreadyGuarded.has(id));
+  if (toGuard.length) await cancelActiveRunsBeforeChatDelete(toGuard).catch(() => {});
   await prisma.$transaction(async (tx) => {
     if (project) {
       await relocateFolderChildren(tx, { folder: project, reparent: null });
@@ -390,6 +411,13 @@ export async function updateSessionState(
   // Awaited + propagated: a failed revoke must surface, not silently leave a
   // stale grant on a chat the owner just put back under supervision.
   if (typeof data.permissionMode === 'string') {
+    // Live permission mode: this is the one choke point every mode write passes
+    // through (side-panel REST, set_session_permission_mode, a supervisor).
+    // Publishing the committed value here is what makes a NARROWING reach a
+    // run ALREADY executing in this process at its next tool call (a widening
+    // is capped at that run's start mode and applies from the next run); the
+    // run executor's poll covers a write made in another process.
+    notePermissionMode(id, data.permissionMode);
     const { syncAutonomyWithAgentMode } = await import('../platform/autonomy.service');
     await syncAutonomyWithAgentMode({ chatId: id, permissionMode: data.permissionMode });
   }
@@ -624,6 +652,10 @@ export async function healOrphanedRunningSession(chatId: string): Promise<Orphan
 
 /** Delete one coding chat (chat + satellite; messages cascade via both FKs). */
 export async function deleteCodingChatData(id: string): Promise<void> {
+  // An executor may still be RUNNING a claimed run for this chat: the
+  // satellite delete below cascades agent_runs away under it while it keeps
+  // calling tools. Ask it to stop FIRST (bounded, best-effort).
+  await cancelActiveRunsBeforeChatDelete([id]).catch(() => {});
   await prisma.$transaction([
     prisma.chatCodingState.delete({ where: { id } }),
     prisma.crossModelChat.delete({ where: { id } }),

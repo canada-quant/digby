@@ -30,7 +30,7 @@ jest.mock('../../../utils/logger', () => ({ warn: jest.fn(), info: jest.fn(), er
 
 import { storeFindings } from './coding-retrieval.service';
 import { resolveRoleModel } from '../model-endpoints/model-roles.service';
-import { __resetThinkingOffLatchForTests } from './helper-completion';
+import { __resetThinkingOffLatchForTests, __resetEffortCapLatchesForTests } from './helper-completion';
 
 const ID = 'dQw4w9WgXcQ';
 
@@ -254,6 +254,7 @@ describe('runYoutubePipe — helper-seat HEALTH fallback (owner 2026-09-14)', ()
   beforeEach(() => {
     jest.clearAllMocks();
     __resetThinkingOffLatchForTests();
+    __resetEffortCapLatchesForTests();
     delete process.env.STT_BASE_URL;
     delete process.env.OPENAI_API_KEY;
     delete process.env.HELPER_SEAT_FALLBACK_DISABLED;

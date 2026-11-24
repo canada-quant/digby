@@ -267,9 +267,10 @@ API: `regenerate` and `edit` (body `{ "content": "…" }` for edit; optional `mo
 themselves. They return `{ "streamToken": "…", "userMessageId": "…" }`, and you open
 `GET /crossmodel/stream?streamToken=…` to run the turn. The messages are replaced only once that run
 starts, so a refused run (for example a usage limit) leaves the chat as it was. Errors: `404` (no
-access), `403` (not the owner), `409` (a reply is still running, a message is queued, or the reply is
-no longer the latest), `400` (that message cannot be regenerated or edited, or the chat type does not
-support it). `branch` returns `201` with `{ "id", "title", "messageCount", "sourceChatId",
+access), `403` (not the owner), `409` (a reply is still running, a message is queued, a reply that
+would be replaced is still being double-checked, or the reply is no longer the latest), `400` (that
+message cannot be regenerated or edited, the turn includes a message from an automated run, or the chat
+type does not support it). `branch` returns `201` with `{ "id", "title", "messageCount", "sourceChatId",
 "branchedFromMessageId" }`; its errors are `404` (no access), `403` (not the owner), `400` (supervisor chat
 or coding session) and `409` (ghost chat).
 

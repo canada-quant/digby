@@ -35,8 +35,8 @@ needing a key before first boot.
 |---|---|---|
 | `DATABASE_URL` | `backend/src/config/env.ts:8` (zod `z.string()`), exit path `env.ts:96-101` | schema parse fails → exit |
 | `REDIS_URL` | `backend/src/config/env.ts:10`; awaited at `server.ts:20`, catch `server.ts:207-209` | connect fails → exit |
-| `JWT_SECRET` (≥32 chars) | `backend/src/config/env.ts:11` | schema parse fails |
-| `JWT_REFRESH_SECRET` (≥32 chars) | `backend/src/config/env.ts:12` | schema parse fails |
+| `JWT_SECRET` (≥32 chars, not an example placeholder) | `backend/src/config/env.ts:11`; `backend/src/config/jwt-placeholder.ts` | schema parse fails; with `NODE_ENV=production`, a value copied unchanged from `.env.example` / `backend/.env.example` also exits |
+| `JWT_REFRESH_SECRET` (≥32 chars, not an example placeholder) | `backend/src/config/env.ts:12`; `backend/src/config/jwt-placeholder.ts` | same as `JWT_SECRET` |
 | Postgres **with the `vector` extension** | `backend/prisma/migrations/20260221000000_add_projects_rag_sharing/migration.sql:5` (`CREATE EXTENSION IF NOT EXISTS vector;`) | migration fails → backend never starts |
 | `GOOGLE_TOKEN_ENCRYPTION_KEY` — **conditional** | `backend/src/config/env.ts:50-66` | enforced only if any of `GOOGLE_OAUTH_CLIENT_ID` / `XERO_CLIENT_ID` / `PLAID_CLIENT_ID` is set |
 | `GITHUB_TOKEN_ENCRYPTION_KEY` — **conditional** | `backend/src/config/env.ts:79-97` | enforced only if `GITHUB_OAUTH_CLIENT_ID` or `GITHUB_MCP_API_KEY` is set |

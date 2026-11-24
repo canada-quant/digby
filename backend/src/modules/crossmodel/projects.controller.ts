@@ -21,6 +21,7 @@ import { frameworkRowRefused, isFrameworkAdmin, FRAMEWORK_ADMIN_REFUSAL_BODY } f
 // getProject reads it on the RESPONSE shape below, and the platform.service
 // barrel can be mocked away in controller suites (the leaf cannot).
 import { isFrameworkProjectRow, instanceOwnRepoSlugSoft } from './platform/framework-project';
+import { publicBaseUrl } from './platform/instance-identity';
 
 /**
  * Helper: check if the user owns the project or is a member
@@ -665,7 +666,7 @@ export async function shareProject(req: Request, res: Response) {
         where: { id },
         data: { isPublic: true, shareToken },
       });
-      const host = process.env.FRONTEND_URL?.split(',')[0] ?? 'https://example-local.test';
+      const host = publicBaseUrl();
       res.json({
         shareToken: updated.shareToken,
         shareUrl: `${host}/shared/project/${updated.shareToken}`,

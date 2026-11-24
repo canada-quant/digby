@@ -105,7 +105,12 @@ describe('claimNextRun', () => {
   it('the claim SQL carries the H1/H2 predicates: queued not-before gate + UNCONDITIONED interrupted branch', async () => {
     mockPrisma.$queryRaw.mockResolvedValue([]);
     await claimNextRun('worker-1');
-    const sql = (mockPrisma.$queryRaw.mock.calls[0][0] as readonly string[]).join('?');
+    // The claimable predicate travels as a shared Prisma.sql fragment
+    // (claimableRowsSql, also read by the claim-stall guard) — assert over the
+    // template strings AND the interpolated fragment values.
+    const call = mockPrisma.$queryRaw.mock.calls[0];
+    const fragTextHere = (frag: any): string => String(frag?.sql ?? (Array.isArray(frag?.strings) ? frag.strings.join('') : frag ?? ''));
+    const sql = (call[0] as readonly string[]).join('?') + ' ' + call.slice(1).map(fragTextHere).join(' ');
     // queued branch: only rows whose NOT-BEFORE passed (requeue backoff rides leaseExpiresAt)
     expect(sql).toContain(`(status = 'queued' AND ("leaseExpiresAt" IS NULL OR "leaseExpiresAt" < now()))`);
     // interrupted branch: every interrupted row is claimable (no checkpoint condition — H2)
@@ -394,22 +399,26 @@ describe('interactive claim priority', () => {
   it('owner-dispatch rows rank with user rows (the ORDER BY fragment) and pass the interactiveOnly filter', async () => {
     mockPrisma.$queryRaw.mockResolvedValue([]);
     await claimNextRun('w1', { interactiveOnly: true });
-    const rank = fragText(mockPrisma.$queryRaw.mock.calls[0][3]);
+    // Fragments are located by shape, not slot (the template also carries the
+    // shared claimable / mutex fragments).
+    const frags = mockPrisma.$queryRaw.mock.calls[0].slice(1).map((v: any) => fragText(v));
+    const rank = frags.find((t: string) => t.includes('THEN 0')) ?? '';
     expect(rank).toContain(`WHEN ${OWNER_DISPATCH_PRED} THEN 0`);
-    const filter = fragText(mockPrisma.$queryRaw.mock.calls[0][1]);
+    const filter = frags.find((t: string) => t.includes("input->>'origin' = 'user'")) ?? '';
     expect(filter).toContain(`OR input IS NULL OR ${OWNER_DISPATCH_PRED})`);
     // The plain (non-interactive) claim carries the same rank, no filter.
     mockPrisma.$queryRaw.mockClear();
     await claimNextRun('w1');
-    expect(fragText(mockPrisma.$queryRaw.mock.calls[0][1])).toBe('');
-    expect(fragText(mockPrisma.$queryRaw.mock.calls[0][3])).toContain(`WHEN ${OWNER_DISPATCH_PRED} THEN 0`);
+    const plain = mockPrisma.$queryRaw.mock.calls[0].slice(1).map((v: any) => fragText(v));
+    expect(plain.some((t: string) => t.includes("input->>'origin' = 'user'"))).toBe(false);
+    expect(plain.some((t: string) => t.includes(`WHEN ${OWNER_DISPATCH_PRED} THEN 0`))).toBe(true);
   });
 
   it('DURABLE SESSION MUTEX (loop #14): the claim skips a row whose session has ANOTHER run running with a live lease', async () => {
     mockPrisma.$queryRaw.mockResolvedValue([]);
     await claimNextRun('w1');
-    // travels as the SECOND Prisma.sql VALUE (after interactiveFilter)
-    const mutex = fragText(mockPrisma.$queryRaw.mock.calls[0][2]);
+    // travels as the sessionMutexSql fragment (shared with the claim-stall guard)
+    const mutex = mockPrisma.$queryRaw.mock.calls[0].slice(1).map((v: any) => fragText(v)).find((t: string) => t.includes('NOT EXISTS')) ?? '';
     expect(mutex).toMatch(/AND NOT EXISTS \(/);
     expect(mutex).toMatch(/r2\."sessionId" = "agent_runs"\."sessionId"/);
     expect(mutex).toMatch(/r2\.id <> "agent_runs"\.id/);
@@ -422,8 +431,7 @@ describe('interactive claim priority', () => {
     await claimNextRun('w1', { interactiveOnly: true });
     // The filter travels as a Prisma.sql VALUE interpolated into the template —
     // inspect the passed fragment, not the raw strings.
-    const frag: any = mockPrisma.$queryRaw.mock.calls[0][1];
-    const fragSql = String(frag?.sql ?? (Array.isArray(frag?.strings) ? frag.strings.join('') : frag ?? ''));
+    const fragSql = mockPrisma.$queryRaw.mock.calls[0].slice(1).map((v: any) => fragText(v)).find((t: string) => t.includes("input->>'origin' = 'user'")) ?? '';
     expect(fragSql).toMatch(/input->>'origin' = 'user' OR input->>'origin' IS NULL OR input IS NULL/);
   });
 });

@@ -194,10 +194,16 @@ const sched = { resolveScheduleIdForUser: jest.fn(async (_u: string, id: string)
 jest.mock('../coding/schedule.service', () => ({ __esModule: true, ...sched }));
 
 // ── T3b boundaries ──────────────────────────────────────────────────────────
+const readWorktreeFileCoreMock = jest.fn(async (_c: any, rel: string) => rel === 'big.bin' ? { status: 413, body: { error: 'too big' } } : rel === 'img.png' ? { status: 415, body: { error: 'Binary file' } } : rel === 'nope' ? { status: 404, body: { error: 'Path not found in the worktree' } } : { status: 200, body: { path: rel, content: 'hello', truncated: false } });
 const wt = {
   resolveWorktreeForUser: jest.fn(async (chatId: string, _u: string, minAccess: string) => (chatId === 'c-own' || (chatId === 'shared-1' && minAccess === 'read') ? { ok: true, ctx: { chatId, root: '/wt/' + chatId, snapshot: null, disk: true } } : { ok: false, status: 404, error: 'Session not found' })),
   listWorktreeTreeCore: jest.fn(async (_c: any, rel: string) => (rel === 'missing' ? { status: 404, body: { error: 'Path not found' } } : { status: 200, body: { path: rel, entries: [{ name: 'README.md', type: 'file', size: 12 }] } })),
-  readWorktreeFileCore: jest.fn(async (_c: any, rel: string) => rel === 'big.bin' ? { status: 413, body: { error: 'too big' } } : rel === 'img.png' ? { status: 415, body: { error: 'Binary file' } } : rel === 'nope' ? { status: 404, body: { error: 'Path not found in the worktree' } } : { status: 200, body: { path: rel, content: 'hello', truncated: false } }),
+  readWorktreeFileCore: readWorktreeFileCoreMock,
+  // The tool routes through the cross-session wrapper (core + .digbyignore
+  // soft layer). The mock delegates to the core mock — this suite tests status
+  // mapping at the tool seam; the guard itself is covered by
+  // coord-tools.secret-paths.test.ts against the real cores.
+  readWorktreeFileCrossSessionCore: jest.fn(async (c: any, rel: string) => readWorktreeFileCoreMock(c, rel)),
   resolveSafeWorktreePath: jest.fn(async (root: string, rel: string) => ({ abs: root + '/' + rel, rel })),
   isProbablyBinary: jest.fn(() => false),
   SNIFF_BYTES: 8192,

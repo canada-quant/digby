@@ -448,7 +448,9 @@ const FAILURE_MARKERS: RegExp[] = [
 // so anchor it to the tail: content merely QUOTING an exit marker mid-string
 // (a log excerpt, this file's own source) is never failure-shaped, and a
 // >4000-char output's marker is still seen (the head slice below would miss it).
-const EXIT_MARKER_TAIL_RE = /(?:^|\n)\[exit: (?!0[\]\s])[^\]\n]{0,40}\]\s*$/;
+// Same rule as run_command's verdict (exit-marker.ts): exactly `[exit: 0]` is
+// the only clean tail; an annotated one ("124 — timed out") is a failure.
+const EXIT_MARKER_TAIL_RE = /(?:^|\n)\[exit: (?!0\])[^\]\n]{0,40}\]\s*$/;
 
 /** True when a tool result is one of the harness's failure shapes. */
 export function looksLikeToolFailure(result: string): boolean {

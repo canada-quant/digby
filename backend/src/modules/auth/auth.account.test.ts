@@ -16,6 +16,8 @@
 import express, { Express } from 'express';
 import cookieParser from 'cookie-parser';
 import { Server } from 'http';
+import { readdirSync, readFileSync } from 'fs';
+import { join } from 'path';
 
 jest.mock('../../config/database', () => ({
   __esModule: true,
@@ -94,6 +96,7 @@ function mockTransaction(): {
     crossModelChat: { findMany: jest.Mock };
     supervisorState: { findMany: jest.Mock };
     user: { delete: jest.Mock };
+    $executeRaw: jest.Mock;
   };
 } {
   const tx = {
@@ -103,6 +106,8 @@ function mockTransaction(): {
     crossModelChat: { findMany: jest.fn().mockResolvedValue([]) },
     supervisorState: { findMany: jest.fn().mockResolvedValue([]) },
     user: { delete: jest.fn().mockResolvedValue({}) },
+    // The ticket detach — a tagged template, so jest records (strings, ...values).
+    $executeRaw: jest.fn().mockResolvedValue(0),
   };
   mockedPrisma.$transaction.mockImplementation(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx));
   return { tx };
@@ -264,6 +269,127 @@ describe('purgeUserAccount — the shared FK-less cleanup (self-service + admin 
     mockedCompare.mockResolvedValue(true);
     await authService.deleteAccount('u1', { password: 'pw' });
     expect(mockedPrisma.$transaction).toHaveBeenCalledWith(expect.any(Function), ACCOUNT_PURGE_TX_OPTIONS);
+  });
+});
+
+// Tickets survive account deletion: a ticket is the framework's work record,
+// not the filer's personal data. Pinned twice — the purge detaches them itself
+// (below), and the database keeps them on ANY user delete (the FK contract).
+describe('purgeUserAccount — the account\'s tickets survive with a null userId', () => {
+  beforeEach(() => { jest.clearAllMocks(); });
+
+  /** The SQL text and the bound values of the one ticket-detach statement. */
+  const detachCall = (tx: { $executeRaw: jest.Mock }) => {
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    const [strings, ...values] = tx.$executeRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
+    return { sql: strings.join('?'), values };
+  };
+
+  it('detaches the tickets (userId = NULL) inside the transaction, before the user row is deleted, and never deletes one', async () => {
+    const { purgeUserAccount } = jest.requireActual('./auth.service');
+    const { tx } = mockTransaction();
+    tx.$executeRaw.mockResolvedValue(2);
+
+    await purgeUserAccount('u9');
+
+    const { sql, values } = detachCall(tx);
+    expect(sql).toMatch(/^UPDATE "user_feature_requests" SET /);
+    expect(sql).toContain('"userId" = NULL');
+    expect(sql).toMatch(/WHERE "userId" = \?$/);
+    expect(values[values.length - 1]).toBe('u9');
+    // The free text is erased in the same statement: the title becomes a fixed notice,
+    // the description is emptied and the context is REPLACED (never merged) by the tombstone.
+    expect(sql).toContain('"title" = ?');
+    expect(sql).toContain('"description" = \'\'');
+    expect(sql).toContain('"context" = ?::jsonb');
+    expect(sql).not.toContain('||');
+    // Before the delete, so the rows are detached while userId still identifies them.
+    expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(tx.user.delete.mock.invocationCallOrder[0]);
+    expect((tx as Record<string, unknown>).userFeatureRequest).toBeUndefined();
+  });
+
+  it('stamps a content-free tombstone — the purge time, never the deleted user id', async () => {
+    const { purgeUserAccount } = jest.requireActual('./auth.service');
+    const { tx } = mockTransaction();
+
+    await purgeUserAccount('3f1c9a52-7d4e-4b1a-9c2e-5a6b7c8d9e0f');
+
+    const { values } = detachCall(tx);
+    const raw = values.find((v) => typeof v === 'string' && v.includes('purgedFiler'));
+    expect(raw).toBeDefined();
+    const tombstone = JSON.parse(String(raw));
+    expect(Object.keys(tombstone)).toEqual(['purgedFiler']);
+    expect(Object.keys(tombstone.purgedFiler)).toEqual(['purgedAt']);
+    expect(Number.isNaN(Date.parse(tombstone.purgedFiler.purgedAt))).toBe(false);
+    expect(String(raw)).not.toContain('3f1c9a52');
+  });
+
+  it('erases the filer\'s free text — no title, description or context they wrote survives', async () => {
+    const { purgeUserAccount, PURGED_TICKET_TITLE } = jest.requireActual('./auth.service');
+    const { tx } = mockTransaction();
+
+    await purgeUserAccount('u9');
+
+    const { sql, values } = detachCall(tx);
+    expect(values).toContain(PURGED_TICKET_TITLE);
+    expect(PURGED_TICKET_TITLE).toBe("Removed with the reporter's account");
+    // Every bound value is the notice, the tombstone or the user id — nothing carried over from the row.
+    const others = values.filter((v) => v !== PURGED_TICKET_TITLE && v !== 'u9');
+    expect(others).toHaveLength(1);
+    expect(Object.keys(JSON.parse(String(others[0])))).toEqual(['purgedFiler']);
+    // The context is overwritten, not merged with what the filer or an agent stored.
+    expect(sql).not.toMatch(/"context"\s*\|\|/);
+  });
+
+  it('the self-service deletion takes the same path', async () => {
+    (mockedPrisma.user.findUnique as jest.Mock).mockResolvedValue({ id: 'u1', email: 'a@b.c', password: 'hashed', deletedAt: null });
+    mockedCompare.mockResolvedValue(true);
+    const { tx } = mockTransaction();
+
+    await authService.deleteAccount('u1', { password: 'pw' });
+
+    const { values } = detachCall(tx);
+    expect(values[values.length - 1]).toBe('u1');
+  });
+
+  it('a failed detach rolls the purge back — the account is never deleted while its tickets would go with it', async () => {
+    const { purgeUserAccount } = jest.requireActual('./auth.service');
+    const { tx } = mockTransaction();
+    tx.$executeRaw.mockRejectedValue(new Error('db down'));
+
+    await expect(purgeUserAccount('u9')).rejects.toThrow('db down');
+    expect(tx.user.delete).not.toHaveBeenCalled();
+  });
+
+  // The database half: any user delete (the purge, or a path that bypasses
+  // it) keeps the ticket. Static — schema.prisma and the migration replay.
+  describe('the foreign key keeps the ticket on ANY user delete', () => {
+    /** `__dirname` is backend/src/modules/auth → three up is backend/. */
+    const PRISMA = join(__dirname, '..', '..', '..', 'prisma');
+
+    it('schema.prisma: UserFeatureRequest.user is optional with onDelete: SetNull', () => {
+      const schema = readFileSync(join(PRISMA, 'schema.prisma'), 'utf8');
+      const model = schema.match(/^model UserFeatureRequest \{([\s\S]*?)^\}/m);
+      expect(model).not.toBeNull();
+      const body = model![1];
+      expect(body).toMatch(/^\s*userId\s+String\?/m);
+      expect(body).toMatch(/^\s*user\s+User\?\s+@relation\(fields: \[userId\], references: \[id\], onDelete: SetNull\)/m);
+    });
+
+    it('the migration replay leaves user_feature_requests_userId_fkey as ON DELETE SET NULL', () => {
+      const dir = join(PRISMA, 'migrations');
+      let last: { migration: string; statement: string } | null = null;
+      for (const migration of readdirSync(dir).filter((d) => /^\d{14}_/.test(d)).sort()) {
+        let sql: string;
+        try { sql = readFileSync(join(dir, migration, 'migration.sql'), 'utf8'); } catch { continue; }
+        const code = sql.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n');
+        for (const m of code.matchAll(/ADD CONSTRAINT "user_feature_requests_userId_fkey"[^;]*;/g)) last = { migration, statement: m[0] };
+      }
+      expect(last).not.toBeNull();
+      expect(last!.statement).toContain('ON DELETE SET NULL');
+      // Not the table's original CREATE migration: the change is a new migration, never an edit.
+      expect(last!.migration).not.toBe('20260322000000_add_feature_requests');
+    });
   });
 });
 

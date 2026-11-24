@@ -15,6 +15,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import logger from '../../../utils/logger';
 import { traceToolCall } from '../../../utils/telemetry/telemetry';
+import { resolveLivePermissionMode } from './live-permission-mode';
 import { ToolCache, TOOL_DEFINITIONS, inlineGeneratedPath } from '../tool-executor';
 import { stripToolCallMarkup, looksLikeAttemptedToolCall, countAsciiXmlToolCalls, asciiXmlToolCallSignatures, hasAsciiXmlToolCall } from '../sanitize-model-output';
 import {
@@ -49,9 +50,12 @@ import {
   registryContextFamilyDisabled,
   learnedContextCharCeiling,
   learnContextCharCeiling,
+  learnedContextWindow,
   isInferredContextSource,
   reasoningEffortLatch,
 } from './coding-model';
+import { enforceInputBudget, resolveInputBudget, seatInputWindow, messagesTokens, toolsTokens, INPUT_PREFLIGHT_TOOL_GROUPS_RATIO } from './input-budget';
+import { logHandled } from '../../../utils/log-level';
 import { mergeSupervisorMaxEffort } from './supervisor-max-effort';
 import { spendModelKey, replaysReasoning, type ProviderConfig } from './coding-model';
 import type { MachineFiringEffort } from './machine-firing-effort';
@@ -171,6 +175,7 @@ import { getPlan, applyPlan, planToUpdate, renderPlanReminder, getLastSelfAuditP
 import { noProgressBrakeDisabled, noProgressBrakeThreshold, isProgressTool, noProgressNotice, NO_PROGRESS_RECHECK_EVERY, noProgressBrakeV2Disabled, noProgressEscalationNotice, isChangeTool, NO_PROGRESS_MAX_RUNGS } from './no-progress-brake';
 import { kickCodeIndexSync, buildCodeMatchesBlock } from './code-index.service';
 import { kickLearningsIndexSync, buildLearningsBlock, sliceLearningsForInjection, createFailureLearningNudger, looksLikeToolFailure } from './learnings-index.service';
+import { RULES_FILES_MAX, sliceRulesFilesForInjection } from './rules-slice';
 import { WorkerRole, workerRole, activeRoleNames, orchestratorRoleGuidance, isCodingRole, isWriterRole, type ActiveRole } from './roles';
 import { activeRoleRegistry } from './roles/role-registry';
 import { createIsolatedWorkerWorktree, workerIsolationDisabled } from './worker-isolation';
@@ -1306,10 +1311,25 @@ export async function buildAgentGuide(worktree: string, opts: { nudge?: boolean 
   try {
     const rulesDir = path.join(worktree, '.digby', 'rules');
     const files = (await fs.readdir(rulesDir)).filter(f => f.endsWith('.md')).sort();
-    for (const f of files.slice(0, 6)) {
-      const body = await fs.readFile(path.join(rulesDir, f), 'utf8');
-      blocks.push(`=== .digby/rules/${f} ===\n${body.slice(0, 6000)}`);
+    // Read first (a file that fails to read ends the list there, as before),
+    // then lay the set out under the rules channel's HARD total. Every file
+    // NOT read — past the RULES_FILES_MAX limit, or the unreadable one and
+    // everything after it — is named in ONE visible marker (its space reserved
+    // under the same total) instead of vanishing.
+    const loaded: Array<{ file: string; body: string }> = [];
+    const omitted: string[] = [];
+    let unreadable: string | null = null;
+    for (const [i, f] of files.entries()) {
+      if (unreadable !== null || i >= RULES_FILES_MAX) { omitted.push(f); continue; }
+      try { loaded.push({ file: f, body: await fs.readFile(path.join(rulesDir, f), 'utf8') }); } catch { unreadable = f; omitted.push(f); }
     }
+    // Truncation HONESTY, the same standard the AGENTS.md block has. A bare
+    // `body.slice(0, 6000)` cut a rules file with no marker and no read path,
+    // so the only way to stay under the cap was to DELETE someone else's
+    // prose. The slice keeps protected safety/retraction blocks whole and names
+    // the overflow with a real read_file pointer instead — bounded by a hard
+    // per-file ceiling and a hard total across these files. See rules-slice.ts.
+    blocks.push(...sliceRulesFilesForInjection(loaded, { omitted: { files: omitted, totalFiles: files.length, unreadable } }));
   } catch { /* none */ }
   // DOCS HEALTH: when the recorded commands/stack drifted from ground truth but
   // Digby couldn't auto-refresh (hand-written guide, edited scaffold, user-tuned
@@ -1459,10 +1479,53 @@ function runTool(ctx: ToolContext, tc: StreamedToolCall): Promise<string> {
   return traceToolCall(tc.name, () => runToolUntraced(ctx, tc));
 }
 
+/**
+ * The permission mode that governs this run RIGHT NOW, written onto `ctx` so
+ * every gate downstream of the caller sees it (live-permission-mode.ts).
+ *
+ * `ctx.permissionMode` started as the RUN-START snapshot (the run executor
+ * loaded the session once and every layer copied it down), so a session
+ * switched to plan / ask mid-run kept writing until the run ended. This is
+ * resolved once per tool call (runToolUntraced) and again at each harness
+ * seam that gates on the mode at the END of a round (goal-continue,
+ * self-audit / independent review, the finish-time auto-verify chain).
+ *
+ * NARROW-ONLY: the result is the stricter of the run's start mode and the
+ * session's live value — a widening written mid-run applies from the next
+ * run, never inside this one (see the module comment for why).
+ *
+ * Coding surface only: a plain-chat run (a fixed 'auto' gated by its user-turn
+ * anchor) never consults the cache, so a chat id with a stale entry (e.g. a
+ * supervisor chat whose coding satellite was stripped) cannot narrow it.
+ *
+ * Not inside tools.ts checkPermission: that gate is shared with callers that
+ * pass 'auto' on purpose (coding.controller's human "Push" / "Open PR"
+ * clicks), and a live read there would make an explicit click start honouring
+ * plan/ask. The agent loop is the only surface that holds a stale snapshot.
+ *
+ * A run on the user's local checkout started only because the CLI approved
+ * this session's mode (client-workspace.ts clientWorkspaceGate); that
+ * approval is a second ceiling.
+ *
+ * Mutated IN PLACE, never a shallow copy: `ctx` is a mutable carrier — other
+ * tools assign fields on it (the blank-project bootstrap sets repoUrl /
+ * provider) and later calls in the same run must observe those writes.
+ * Fail-safe: unknown session / failed read → the start mode stands.
+ */
+export function syncEffectivePermissionMode(ctx: ToolContext): PermissionMode {
+  if (ctx.agentSurface !== 'coding') return ctx.permissionMode;
+  const startMode = ctx.runStartPermissionMode ?? ctx.permissionMode;
+  const mode = resolveLivePermissionMode(ctx.sessionId, startMode, ctx.clientWorkspace?.binding.permissionAck);
+  if (mode !== ctx.permissionMode) ctx.permissionMode = mode;
+  return mode;
+}
+
 async function runToolUntraced(
   ctx: ToolContext,
   tc: StreamedToolCall,
 ): Promise<string> {
+  // Live permission mode (narrow-only) — resolved once per tool call.
+  syncEffectivePermissionMode(ctx);
   const parsedArgs = parseToolArguments(tc.arguments);
   let args: any;
   if (parsedArgs.ok) {
@@ -2525,11 +2588,14 @@ async function agentLoopBody(
     if (tools.length !== before) logger.info(`coding agent [${agentLabel}]: team identity — ${tools.length} of ${before} tools`);
   }
   const pluginHooks = runPlugins?.hooks ?? null;
-  // What a hook is told about the run (a fresh object per call; `step` and the seat move).
+  // What a hook is told about the run (a fresh object per call; `step`, the seat
+  // and the live permission mode move). Every call happens inside the loop,
+  // after `ctx` below exists; the mode is the narrow-only effective value the
+  // gates use, so a hook that gates on it agrees with them.
   const pluginHookBase = (step: number): HookContextBase => ({
     runId: input.runId ?? null, sessionId: input.sessionId, userId: input.userId ?? null,
     kind: profile.kind === 'coding' ? 'coding' : 'chat', role: opts.role ?? 'orchestrator',
-    model: provider.model, permissionMode: String(input.permissionMode), machineTriggered: input.machineTriggered === true, step,
+    model: provider.model, permissionMode: String(syncEffectivePermissionMode(ctx)), machineTriggered: input.machineTriggered === true, step,
   });
   // ── ENG-4 (2026-11-19): the coding budget reserves room for THIS run's tool
   //    schema — now that the list is assembled (role tools for a worker, the
@@ -2764,7 +2830,10 @@ async function agentLoopBody(
   const DIGBY_ENV = `${input.worktree}/.digby/session/env.sh`;
   const shellPrefix = `export DIGBY_ENV=${JSON.stringify(DIGBY_ENV)}; export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH"; [ -f "$DIGBY_ENV" ] && . "$DIGBY_ENV" 2>/dev/null; ` + ghProxyShellPrefix(credEnv); // build 2026-10-11 ISO-GH: '' unless the proxy env carries the gh kit
   const execShell = async (command: string, cwd?: string, timeoutMs = 300_000) => {
-    if (!profile.workspaceTools) return { stdout: '', stderr: 'Shell is not available in chat mode.' };
+    // Every never-ran return carries an explicit non-zero marker (126: not
+    // executable here) so run_command's verdict can never read it as a clean
+    // exit — an unmarked stderr is the exit-0 contract (exit-marker.ts).
+    if (!profile.workspaceTools) return { stdout: '', stderr: 'Shell is not available in chat mode.\n[exit: 126]' };
     // ENG-12: the HARNESS never runs its own shell commands on a user's local checkout — only
     // permission-gated tool calls reach it (ctx.execShell below → ctx.clientWorkspace).
     if (input.clientWorkspace) return { stdout: '', stderr: '[local checkout] harness shell commands do not run on the user\'s machine\n[exit: 126]' };
@@ -2797,8 +2866,8 @@ async function agentLoopBody(
       // unconfirmed host key, a network-off session on a target that cannot
       // enforce it…) names its cause; the generic text is unchanged.
       const why = ws.unavailableReason();
-      if (why) return { stdout: '', stderr: `Isolated execution is unavailable: ${why}. Shell/command tools are disabled — do not retry in a loop; report this and continue with non-shell work if possible. The worktree on disk is untouched.` };
-      return { stdout: '', stderr: 'Isolated execution is temporarily unavailable (the session container is not healthy and re-provisioning it failed). Shell/command tools are disabled — do not retry in a loop; report this and continue with non-shell work if possible. The worktree on disk is untouched and the next run re-provisions automatically.' };
+      if (why) return { stdout: '', stderr: `Isolated execution is unavailable: ${why}. Shell/command tools are disabled — do not retry in a loop; report this and continue with non-shell work if possible. The worktree on disk is untouched.\n[exit: 126]` };
+      return { stdout: '', stderr: 'Isolated execution is temporarily unavailable (the session container is not healthy and re-provisioning it failed). Shell/command tools are disabled — do not retry in a loop; report this and continue with non-shell work if possible. The worktree on disk is untouched and the next run re-provisions automatically.\n[exit: 126]' };
     }
     const wrapped = shellPrefix + ws.shellPrefix() + command;
     const r = await ws.exec(wrapped, { cwd: cwd || input.worktree, timeoutMs, env: credEnv });
@@ -3323,6 +3392,8 @@ async function agentLoopBody(
     ...(input.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}),
     userId: input.userId,
     permissionMode: input.permissionMode,
+    // The live-mode ceiling (syncEffectivePermissionMode): never mutated.
+    runStartPermissionMode: input.permissionMode,
     repoUrl: input.repoUrl,
     provider: input.provider,
     branch: input.branch,
@@ -4122,6 +4193,18 @@ async function agentLoopBody(
   //    TOOL_GROUPS_ALWAYS=1); loaded-group state persists across steps; the
   //    live-run status line repeats only when the loaded set changes. ──
   let toolGroups: ToolGroupSession | null = null;
+  // The tool SCHEMAS are the largest part of a request that compaction never
+  // measures (~200 on a chat turn, ~200k chars). Latched for the rest of the
+  // run (a) when a seat whose window is KNOWN would be filled past
+  // INPUT_PREFLIGHT_TOOL_GROUPS_RATIO by the whole request: progressive
+  // disclosure (core + on-demand groups — the same mechanism a provider tool
+  // cap drives) replaces the full list. No tool is lost: a by-name call still
+  // auto-loads its group. TOOL_GROUPS_DISABLED=1 turns it off with the rest.
+  // Also latched when a provider NAMES size on a rejection: the transcript
+  // shrink cannot help a fresh chat (one user message), while the tool schemas
+  // can always go on demand, so the retry is genuinely smaller.
+  let toolGroupsForcedBySize: 'preflight' | 'rejection' | null = null;
+  const toolSchemaTokens = new WeakMap<object, number>();
   let toolGroupsStatusLast = '';
   const toolGroupsStatus = () => {
     if (!toolGroups) return;
@@ -4391,7 +4474,7 @@ async function agentLoopBody(
   // null on any failure ⇒ "unmeasured" ⇒ the reviewer runs as before.
   // Kill switch INDEPENDENT_REVIEW_DIFF_GATE_DISABLED=1 (no read at all).
   let runStartHead: string | null = null;
-  if (!resume && topLevel && profile.kind === 'coding' && profile.workspaceTools && input.permissionMode === 'auto' && !independentReviewDiffGateDisabled()) {
+  if (!resume && topLevel && profile.kind === 'coding' && profile.workspaceTools && syncEffectivePermissionMode(ctx) === 'auto' && !independentReviewDiffGateDisabled()) {
     try {
       const req0 = originalRequest(input.userMessage, input.history as any);
       if (req0?.source === 'message' && !isAssignedWorkRequest(input.userMessage) && typeof readRunStartHead === 'function') {
@@ -4464,7 +4547,7 @@ async function agentLoopBody(
   let checkpointNoticeThisRound = false;
   const goalContinueWillFollow = async (): Promise<boolean> => {
     if (!(topLevel && profile.workspaceTools && profile.planReminders && !done && !toolEndTurnRequest
-      && input.permissionMode === 'auto' && !input.isCancelled?.() && !modelErrored
+      && syncEffectivePermissionMode(ctx) === 'auto' && !input.isCancelled?.() && !modelErrored
       && autoContinueRounds < loopCfg.maxAutoContinueRounds)) return false;
     const planNow = await getPlan(input.sessionId).catch(() => null);
     if (!planNow || !planNow.steps.some((s) => s.status === 'pending' || s.status === 'in_progress')) return false;
@@ -4884,8 +4967,30 @@ async function agentLoopBody(
       //    not in view auto-loads it (never an unknown-tool refusal). With no
       //    cap and the switch off, or under TOOL_GROUPS_DISABLED=1, the legacy
       //    path below runs byte-for-byte. ──
+      // Pre-send measurement (input-budget.ts) on a seat whose window is KNOWN —
+      // stated (probed / declared / the endpoint's own listing / the vendor's
+      // docs) or named by the provider in an earlier rejection. A guessed
+      // sizing (built-in budget, family, the 160k default) is not a window and
+      // infers nothing.
+      if (!lastStep && !toolGroupsForcedBySize && !toolGroupsDisabled()) {
+        const preWindow = seatInputWindow(provider, learnedContextWindow(provider));
+        if (preWindow) {
+          let schemaTokens = toolSchemaTokens.get(toolsAvail);
+          if (schemaTokens === undefined) { schemaTokens = toolsTokens(toolsAvail); toolSchemaTokens.set(toolsAvail, schemaTokens); }
+          const estTokens = messagesTokens(messages) + schemaTokens;
+          if (estTokens > preWindow.tokens * INPUT_PREFLIGHT_TOOL_GROUPS_RATIO) {
+            toolGroupsForcedBySize = 'preflight';
+            recordLoopMetric({
+              kind: LOOP_METRIC_KINDS.CONTEXT_BUDGET,
+              sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+              value: estTokens, unit: 'tokens',
+              meta: { model: provider.model, outcome: 'tool_groups_forced', trigger: 'preflight', windowTokens: preWindow.tokens, windowSource: preWindow.source, estTokens, toolSchemaTokens: schemaTokens, tools: toolsAvail.length, profile: profile.kind },
+            });
+          }
+        }
+      }
       const groupsActive = !lastStep && !toolGroupsDisabled()
-        && (toolGroupsAlways() || !!chatDiet?.acts || (toolLimit !== undefined && toolsAvail.length + TOOL_GROUP_META_TOOLS.length > toolLimit));
+        && (toolGroupsAlways() || !!chatDiet?.acts || !!toolGroupsForcedBySize || (toolLimit !== undefined && toolsAvail.length + TOOL_GROUP_META_TOOLS.length > toolLimit));
       let toolsForTurn: typeof tools;
       let toolsForModel: typeof tools;
       let trimNotePushed = false;
@@ -5025,13 +5130,49 @@ async function agentLoopBody(
         });
         if (notes.length) modelMessages = [...messages, ...notes.map((content) => ({ role: 'system' as const, content }))] as typeof messages;
       }
+      // ── INPUT BUDGET GUARD (input-budget.ts): the FINAL pre-send measurement
+      //    — the payload the wire will carry (every message plus the
+      //    model-facing tool schemas) against the seat's KNOWN window, minus a
+      //    margin and an output reserve. Compaction measures the transcript
+      //    only and never runs on a fresh chat, so it cannot bound this. Under
+      //    the allowance the SAME references go out (byte-identical request,
+      //    prefix caching intact); over it, non-core tool schemas go first,
+      //    then the oldest history (tool pairs whole), then the largest
+      //    messages are clipped — never the current request, never storage.
+      //    An unknown window is left alone (compaction + the size lanes own it).
+      let sendMessages: typeof messages = modelMessages;
+      // Model-facing names (tool-scope.ts): the two cold `update_*` admin tools
+      // are offered under names that share no prefix with hot tools; emitted
+      // names are mapped back to internal names right after the turn.
+      let sendTools = lastStep ? undefined : applyModelToolNames(toolsForModel); // force an answer on the final step
+      const sendWindow = seatInputWindow(provider, learnedContextWindow(provider));
+      if (sendWindow) {
+        const guardBudget = resolveInputBudget(sendWindow);
+        const guarded = enforceInputBudget(sendMessages, sendTools, guardBudget);
+        if (guarded.changed) {
+          sendMessages = guarded.messages as typeof messages;
+          sendTools = guarded.tools;
+          // logHandled, not warn: the guard REPAIRED the request — a designed degradation.
+          logHandled(`input budget guard: ${provider.model} (${provider.label}) request ${guarded.beforeTokens} → ${guarded.afterTokens} tokens (allowance ${guarded.budgetTokens} of a ${guardBudget.windowTokens}-token ${sendWindow.source} window) — shed ${guarded.toolsShed} tool schema(s), dropped ${guarded.droppedMessages} history message(s), clipped ${guarded.clippedMessages}${guarded.overBudget ? ' — STILL OVER: the essentials alone exceed the window' : ''}`, { source: 'coding-agent' });
+          recordLoopMetric({
+            kind: LOOP_METRIC_KINDS.CONTEXT_BUDGET,
+            sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+            value: guarded.beforeTokens, unit: 'tokens',
+            meta: {
+              model: provider.model, profile: profile.kind,
+              outcome: guarded.overBudget ? 'input_budget_over' : 'input_budget_shrunk',
+              beforeTokens: guarded.beforeTokens, afterTokens: guarded.afterTokens, budgetTokens: guarded.budgetTokens,
+              windowTokens: guardBudget.windowTokens, windowSource: sendWindow.source, outputReserveTokens: guardBudget.outputReserveTokens,
+              toolsShed: guarded.toolsShed, droppedMessages: guarded.droppedMessages, clippedMessages: guarded.clippedMessages,
+              shed: guarded.shedReasons,
+            },
+          });
+        }
+      }
       const turn = await runModelTurn(
         provider,
-        modelMessages,
-        // Model-facing names (tool-scope.ts): the two cold `update_*` admin tools
-        // are offered under names that share no prefix with hot tools; emitted
-        // names are mapped back to internal names right after the turn.
-        lastStep ? undefined : applyModelToolNames(toolsForModel), // force an answer on the final step
+        sendMessages,
+        sendTools,
         {
           onReasoning: (d) => emit('reasoning', { delta: d }),
           onContent: (d) => {
@@ -5061,9 +5202,20 @@ async function agentLoopBody(
         },
         // Coding runs get the max stream window (owner max-out directive
         // 2026-07-22): a deep K3/GLM thinking turn can stream reasoning for
-        // many minutes. Chat profiles keep the interactive 290s — their
-        // runDeadlineMs latency contract is the binding constraint there.
-        profile.kind === 'coding' ? 600_000 : 290_000,
+        // many minutes. USER-triggered chat profiles keep the interactive
+        // 290s — their runDeadlineMs latency contract is the binding
+        // constraint there.
+        // That 290s window is a USER-latency contract, but it also capped
+        // MACHINE-triggered chat turns (supervisor sweeps, scheduled firings,
+        // hook wakes), where nobody waits on a first byte and a deep lead turn
+        // legitimately thinks for longer. The transient lane deliberately does
+        // NOT retry axios timeouts (turn-failure-classification.ts), so such a
+        // turn died at ~290s with the whole run. A machine-triggered run gets
+        // the coding window. This is the PRE-HEADER wait: once headers arrive,
+        // a profile carrying streamStallMs keeps its own token-idle cut. axios
+        // `timeout` on a streamed turn is a socket-inactivity timer, not a
+        // wall clock — the run's wall clock stays the profile's runDeadlineMs.
+        profile.kind === 'coding' || input.machineTriggered ? 600_000 : 290_000,
         input.isCancelled, // abort the in-flight stream the instant Stop is pressed (even mid-thinking)
         // Deep-research council profiles (no wall clock, 2026-10-20): a token-idle stall watchdog instead of the
         // byte-idle socket kill — a silent stream is cut with ESTALL and retried by the transient lane below (never the
@@ -5399,6 +5551,22 @@ async function agentLoopBody(
           && isInferredContextSource(provider.contextCharsSource) && !registryContextFamilyDisabled()
           ? null
           : invalidReqRaw;
+        // A context-too-long verdict gets ONE smaller retry on the SAME seat
+        // first — tool schemas on demand — before the seat is latched unusable
+        // and the run moved off it: the request being too big is a property of
+        // what WE sent, not of the seat.
+        if (invalidReq?.kind === 'context_too_long' && !toolGroupsForcedBySize && !toolGroups && !toolGroupsDisabled()) {
+          toolGroupsForcedBySize = 'rejection';
+          recordLoopMetric({
+            kind: LOOP_METRIC_KINDS.CONTEXT_BUDGET,
+            sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+            value: messagesChars(messages), unit: 'chars',
+            meta: { model: provider.model, source: provider.contextCharsSource ?? 'builtin', outcome: 'tool_groups_forced', trigger: 'rejection', status: invalidReq.status, messageChars: messagesChars(messages), tools: tools.length, profile: profile.kind, lane: 'invalid_request' },
+          });
+          emit('progress', { message: 'The model said the request was too large — retrying with tools loaded on demand', stage: 'compact' });
+          grantRetryStep();
+          continue; // same seat, same transcript, a much smaller tool list
+        }
         if (invalidReq) {
           const limitKey = toolLimitKey(provider.url, provider.model);
           const sentTools = lastStep ? 0 : toolsForModel.length;
@@ -5741,6 +5909,18 @@ async function agentLoopBody(
           }
           modelErrorRecoveries += 1;
           const rejectedChars = messagesChars(messages);
+          // The provider said SIZE — make the retry smaller where the bulk
+          // actually is. The transcript shrink below cannot help a fresh chat
+          // (one user message); the tool schemas can always go on demand.
+          if ((providerNamesSize || st === 413) && !toolGroupsForcedBySize && !toolGroups && !toolGroupsDisabled()) {
+            toolGroupsForcedBySize = 'rejection';
+            recordLoopMetric({
+              kind: LOOP_METRIC_KINDS.CONTEXT_BUDGET,
+              sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+              value: rejectedChars, unit: 'chars',
+              meta: { model: provider.model, source: provider.contextCharsSource ?? 'builtin', outcome: 'tool_groups_forced', trigger: 'rejection', status: st ?? null, messageChars: rejectedChars, tools: tools.length, profile: profile.kind },
+            });
+          }
           // audit 2026-10-06 T1-1: a FAMILY-inferred budget that the server
           // rejected by SIZE was a guess too big for this deployment — learn a
           // ceiling (85 % of what was rejected, ≥ the 160k default) so this and
@@ -5910,6 +6090,12 @@ async function agentLoopBody(
           providerError: turn.providerError,
           transcriptChars: messagesChars(messages),
           contextBudget,
+          // "Too large" only when the provider said so (or a non-transient
+          // rejection of an over-budget request) — never for a rate limit /
+          // quota / 5xx that merely happened on a big request.
+          sizeNamed: providerNamesSize || turn.errorStatus === 413 ? true : undefined,
+          transient: !!transient,
+          freshChat: messages.filter((m) => m?.role === 'user').length <= 1,
           // Count EVERY recovery the streak burned (ticket 4251dcb3 + review
           // N3): the lanes can interleave (spurious backoffs, then a
           // size-named final — or shrinks, then a 429) and counting only the
@@ -8328,7 +8514,10 @@ async function agentLoopBody(
       // MERGE-INTENT-AWAIT: a run that registered a condition wake is waiting
       // on the harness — resuming it here would just poll again.
       && !toolEndTurnRequest
-      && input.permissionMode === 'auto' && !input.isCancelled?.() && !modelErrored
+      // Live mode (narrow-only): a session narrowed to plan / ask mid-run gets
+      // no harness re-prompt and no self-audit round — exactly what a run that
+      // started in plan / ask gets.
+      && syncEffectivePermissionMode(ctx) === 'auto' && !input.isCancelled?.() && !modelErrored
       && autoContinueRounds < loopCfg.maxAutoContinueRounds
     ) {
       const planNow = await getPlan(input.sessionId).catch(() => null);
@@ -8558,7 +8747,7 @@ async function agentLoopBody(
           const req = originalRequest(input.userMessage, input.history as any);
           if (req) auditExtra += `\n${originalRequestAuditBlock(req, { openChoices })}`;
           let elig = shouldRunIndependentReview({
-            request: req, topLevel, codingProfile: profile.kind === 'coding', autoMode: input.permissionMode === 'auto',
+            request: req, topLevel, codingProfile: profile.kind === 'coding', autoMode: syncEffectivePermissionMode(ctx) === 'auto',
             canDelegate: typeof ctx.delegate === 'function', blockedSteps: blockedSteps.length, workToolCalls,
           });
           // A3 (2026-10-04 coding quick wins — review-diff-gate.ts): an eligible
@@ -8659,7 +8848,9 @@ async function agentLoopBody(
     // masquerade a crashed run as a successful one (the bug this guards against).
     // A cancelled run must NOT run the (up to ~15-min) auto-verify chain and must
     // never print "✓ Auto-verify passed" — the user asked it to stop.
-    if (done || !profile.workspaceTools || input.isCancelled?.() || modelErrored || !topLevel || input.permissionMode !== 'auto' || hitBudget || autoVerifyIters >= loopCfg.maxAutoVerifyIterations) {
+    // Live mode (narrow-only): a session narrowed to plan / ask mid-run skips
+    // the chain (it runs the repo's configured commands) like a plan / ask run.
+    if (done || !profile.workspaceTools || input.isCancelled?.() || modelErrored || !topLevel || syncEffectivePermissionMode(ctx) !== 'auto' || hitBudget || autoVerifyIters >= loopCfg.maxAutoVerifyIterations) {
       done = true; break;
     }
     // Re-read .digby/config.json AT the seam (review fix, A4 follow-up): the

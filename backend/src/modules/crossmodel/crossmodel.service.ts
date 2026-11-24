@@ -995,6 +995,14 @@ export class CrossModelService {
       .findUnique({ where: { id: chatId }, select: { id: true, projectId: true } })
       .catch(() => null);
     if (codingState) {
+      // An executor may still be RUNNING a claimed run for this chat: deleting
+      // the satellite row cascades agent_runs away under it while it keeps
+      // calling tools. Ask it to stop FIRST (bounded, best-effort — the delete
+      // proceeds whatever happens).
+      try {
+        const { cancelActiveRunsBeforeChatDelete } = await import('./coding/run-delete-guard');
+        await cancelActiveRunsBeforeChatDelete([chatId]);
+      } catch { /* best-effort — never block the delete */ }
       try {
         const { stopSessionContainer, removeSandboxHome } = await import('./coding/container.service');
         const { removeWorktree, removeSessionEnv } = await import('./coding/workspace.service');

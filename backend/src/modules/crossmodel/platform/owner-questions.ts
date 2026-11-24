@@ -64,6 +64,11 @@ export interface OwnerQuestionOption {
   id: string;
   label: string;
   consequence?: string;
+  /** FALSE when picking this option is NOT a go-ahead for the work the card
+   *  gates (the console card's injected "Error" / "Defer", a "Not yet" branch
+   *  on a decision card). Absent/true = picking it resolves the gate (every
+   *  stored legacy card keeps its behaviour). Read by owner-gate-resolution. */
+  resolves?: boolean;
 }
 
 /** Row shape returned by the reads (mirrors the Prisma model). */
@@ -180,7 +185,11 @@ export function normalizeOwnerQuestionOptions(raw: unknown): OwnerQuestionOption
     if (seen.has(id)) continue;
     seen.add(id);
     const consequence = String((o as any).consequence ?? '').trim().slice(0, OPTION_CONSEQUENCE_MAX);
-    out.push({ id, label, ...(consequence ? { consequence } : {}) });
+    // An explicit non-resolving option is carried through so the gate-unblock
+    // choke point can refuse to open a gate on it. Only a literal false stamps
+    // the field — absent/true keep the legacy shape byte-identical for every
+    // already-stored card.
+    out.push({ id, label, ...(consequence ? { consequence } : {}), ...((o as any).resolves === false ? { resolves: false } : {}) });
     if (out.length >= OPTIONS_MAX) break;
   }
   return out.length ? out : null;
@@ -243,10 +252,13 @@ export const CONSOLE_ACTION_QUESTION_MAX = 9000;
  *  heuristic (which would otherwise refuse the numbered steps text) sees
  *  typed options. Labels are also the answer text, so keep them
  *  self-contained. */
-const CONSOLE_ACTION_DEFAULT_OPTIONS: ReadonlyArray<{ id: string; label: string; consequence: string }> = [
+const CONSOLE_ACTION_DEFAULT_OPTIONS: ReadonlyArray<{ id: string; label: string; consequence: string; resolves?: boolean }> = [
   { id: 'saved', label: 'Saved', consequence: 'the change is applied — proceed with the waiting work' },
-  { id: 'error', label: 'Error', consequence: 'the console showed an error — paste it in a reply' },
-  { id: 'defer', label: 'Defer', consequence: 'not now — the waiting work stays on hold' },
+  // "Error" and "Defer" are answers, but NOT go-aheads — the owner is
+  // reporting the premise failed (or postponing). Without the flag a one-tap
+  // "Error" opened the gate and woke the lane with "START it now".
+  { id: 'error', label: 'Error', consequence: 'the console showed an error — paste it in a reply', resolves: false },
+  { id: 'defer', label: 'Defer', consequence: 'not now — the waiting work stays on hold', resolves: false },
 ];
 
 export type ConsoleActionValidation = { ok: true; value: ConsoleActionNormalized } | { ok: false; error: string };

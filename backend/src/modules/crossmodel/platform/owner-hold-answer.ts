@@ -40,6 +40,8 @@
  * checks counterQuestion FIRST, then hold.
  */
 
+import { normalizeOwnerReply } from './owner-gate-resolution';
+
 /**
  * A hold/negative OPENING token. Bare "no"/"nope" carve-outs: a benign
  * continuation ("no problem", "no rush") or a punctuation-then-affirmative
@@ -61,10 +63,13 @@ export const HOLD_PHRASE_RE =
 /**
  * Does this owner answer state a HOLD or negative (not a go-ahead)?
  * Pure; empty/garbage input is never a hold. Typed-option answers arrive as
- * their LABEL ("Hold the store wave") and classify the same way.
+ * their LABEL ("Hold the store wave") and classify the same way. The text is
+ * normalised first (owner-gate-resolution normalizeOwnerReply): the patterns
+ * are written with the ASCII apostrophe, and a typeset "Don’t start yet"
+ * missed the hold arm and then RELEASED a card that declared no options.
  */
 export function isHoldAnswer(answer: string): boolean {
-  const raw = String(answer ?? '').trim();
+  const raw = normalizeOwnerReply(answer);
   if (!raw) return false;
   return HOLD_LEAD_RE.test(raw) || HOLD_PHRASE_RE.test(raw);
 }
