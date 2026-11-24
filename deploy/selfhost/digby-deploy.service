@@ -46,6 +46,12 @@ ReadWritePaths=-/opt/digby/deploy-state
 # file must be listed here. digby-deploy-tmpfiles.conf provisions it at
 # boot; see scripts/selfhost/deploy-lock.sh.
 ReadWritePaths=-/var/tmp/digby-deploy.lock
+# FORK MODE BUILDS: buildx writes its builder-activity state under
+# $HOME/.docker/buildx — read-only under ProtectSystem=strict otherwise
+# (found live 2026-11-23: "failed to update builder last activity time …
+# read-only file system" aborted every button-triggered build before a
+# single layer was built). Harmless on pull-only installs.
+ReadWritePaths=-/root/.docker
 # NOTE when overriding DIGBY_DIR via a drop-in: also override
 # ReadWritePaths=<your-dir>/deploy-state ( ProtectSystem=strict blocks
 # writes outside it), the ExecStart path, and digby-deploy.path's
