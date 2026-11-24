@@ -14,7 +14,7 @@
      - `maintainer · exact-head attestation`
    - **Autonomous Maintainer Gate:** Every PR is triaged by `.github/workflows/maintainer-intake.yml` and evaluated by `.github/workflows/maintainer-gate.yml` against `.github/maintainer/policy.json`:
      - Ordinary PRs merge automatically once required CI is green, base is current with `main`, and an independent distinct-model review posts an exact-head attestation (`digby-maintainer-attestation`).
-     - Security-sensitive PRs (`.github/workflows/**`, `.github/maintainer/**`, auth/secrets/crypto/tenancy, `backend/prisma/**`, `backend/src/server.ts`, `docker-compose*.yml`, `deploy/**`, `scripts/publish/**`, `scripts/maintainer/**`) additionally require an identity-bound check run from the `digby-maintainer-approver` GitHub App via `.github/workflows/maintainer-approve.yml` (protected environment `maintainer-approval`).
+     - Security-sensitive PRs (`.github/workflows/**`, `.github/maintainer/**`, `.gitleaks.toml`, auth/secrets/crypto/permission/tenancy/credentials paths under `backend/src/`, `backend/prisma/**`, `backend/src/server.ts`, `docker-compose*.yml`, `deploy/**`, `scripts/publish/**`, `scripts/maintainer/**`) additionally require an identity-bound check run from the `digby-maintainer-approver` GitHub App via `.github/workflows/maintainer-approve.yml` (protected environment `maintainer-approval`).
    - Post-merge verification runs in `.github/workflows/maintainer-postmerge.yml`.
 
 2. **Self-Hosted User Forks (e.g. an operator's fork of `canada-quant/digby`)**

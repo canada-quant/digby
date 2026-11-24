@@ -10,14 +10,15 @@
 #     2. Pull & merge `upstream/main` cleanly, or emit the exact conflict list
 #        for an agent/operator to resolve with tests (--sync)
 #     3. Propose generalizable fork commits back upstream as a clean PR off
-#        `upstream/main` (--propose-pr)
+#        `upstream/main` after a mechanical scrub pre-flight (--propose-pr)
 #
 # EXIT CODES:
 #   0   clean / up-to-date / synced / PR opened
 #   1   usage or runtime error
 #   3   ISOLATION BOUNDARY refusal (non-prod instance targeting prod slug)
-#   10  merge conflicts detected (JSON output lists `conflicted_files`)
-#   11  verification command failed after merge (reverted cleanly)
+#   10  merge or cherry-pick conflicts detected (JSON output lists `conflicted_files`)
+#   11  verification command failed after merge/cherry-pick (reverted cleanly)
+#   12  scrub pre-flight refused push (secret or private-infra marker in diff)
 set -euo pipefail
 
 UPSTREAM_REMOTE="${DIGBY_UPSTREAM_REMOTE:-upstream}"
@@ -42,7 +43,7 @@ usage() {
 Usage:
   sync-upstream.sh --check
   sync-upstream.sh --sync [--apply] [--keep-conflicts] [--verify-cmd "<cmd>"]
-  sync-upstream.sh --propose-pr --commits "<sha|range>" --branch "<name>" --title "<title>" [--body "<text>"]
+  sync-upstream.sh --propose-pr --commits "<sha|range>" --branch "<name>" --title "<title>" [--body "<text>"] [--verify-cmd "<cmd>"]
 EOF
 }
 
@@ -99,6 +100,41 @@ print(json.dumps(items))
 '
 }
 
+# Mechanical scrub pre-flight on added lines of a proposed upstream diff.
+# Refuses secret shapes, Tailscale CGNAT IPs (100.64.0.0/10), AWS instance/SG/
+# account-ARN shapes, and optional gitleaks findings before any push occurs.
+scrub_preflight_diff() {
+  local base_ref="$1"
+  local tmp_diff tmp_added
+  tmp_diff="$(mktemp)"
+  tmp_added="$(mktemp)"
+  git diff "${base_ref}..HEAD" > "$tmp_diff"
+  # Scan only added lines (excluding +++ file headers)
+  grep -E '^\+[^+]' "$tmp_diff" > "$tmp_added" || true
+
+  local hits=""
+  if grep -Eq 'BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,}' "$tmp_added"; then
+    hits="${hits}secret_shape "
+  fi
+  if grep -Eq '100\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}' "$tmp_added"; then
+    hits="${hits}tailnet_cgnat_ip "
+  fi
+  if grep -Eq '\bi-[0-9a-f]{17}\b|\bsg-[0-9a-f]{8,17}\b|arn:aws:iam::[0-9]{12}:' "$tmp_added"; then
+    hits="${hits}aws_infra_id "
+  fi
+  if command -v gitleaks >/dev/null 2>&1; then
+    if ! gitleaks detect --no-git --source "$tmp_added" --no-banner >/dev/null 2>&1; then
+      hits="${hits}gitleaks "
+    fi
+  fi
+  rm -f "$tmp_diff" "$tmp_added"
+  if [ -n "$hits" ]; then
+    printf '%s' "${hits% }"
+    return 1
+  fi
+  return 0
+}
+
 ensure_upstream_remote
 
 UPSTREAM_REF="${UPSTREAM_REMOTE}/${UPSTREAM_BRANCH}"
@@ -109,18 +145,31 @@ AHEAD="$(git rev-list --count "${UPSTREAM_HEAD}..${LOCAL_HEAD}")"
 BEHIND="$(git rev-list --count "${LOCAL_HEAD}..${UPSTREAM_HEAD}")"
 
 if [ "$MODE" = "check" ]; then
-  # Probe mergeability in-memory with git merge-tree (Git >= 2.38) when available
   CLEAN="null"
   CONFLICTS_JSON="[]"
   if [ "$BEHIND" -eq 0 ]; then
     CLEAN="true"
-  elif git merge-tree --write-tree "$LOCAL_HEAD" "$UPSTREAM_HEAD" >/tmp/sync-mt-out.$$ 2>/dev/null; then
-    CLEAN="true"
   else
-    CLEAN="false"
-    CONFLICTS_JSON="$(awk '/^CONFLICT /{print $NF}' /tmp/sync-mt-out.$$ | sort -u | json_escape_array)"
+    mt_out="$(mktemp)"
+    mt_err="$(mktemp)"
+    set +e
+    git merge-tree --write-tree --name-only "$LOCAL_HEAD" "$UPSTREAM_HEAD" >"$mt_out" 2>"$mt_err"
+    mt_rc=$?
+    set -e
+    if [ "$mt_rc" -eq 0 ]; then
+      CLEAN="true"
+    elif [ "$mt_rc" -eq 1 ]; then
+      CLEAN="false"
+      # In `git merge-tree --write-tree --name-only`, lines between line 2 and
+      # the first blank line are the exact conflicted file paths (handles
+      # content, modify/delete, and add/add conflicts unambiguously).
+      CONFLICTS_JSON="$(awk 'NR==1{next} /^$/{exit} {print}' "$mt_out" | sort -u | json_escape_array)"
+    else
+      # Unsupported Git version (<2.38) or unexpected merge-tree error: report null honestly
+      CLEAN="null"
+    fi
+    rm -f "$mt_out" "$mt_err"
   fi
-  rm -f /tmp/sync-mt-out.$$
   cat <<EOF
 {
   "status": "$([ "$BEHIND" -eq 0 ] && echo "up_to_date" || echo "behind")",
@@ -149,7 +198,11 @@ if [ "$MODE" = "sync" ]; then
 
   if git merge --no-commit --no-ff "$UPSTREAM_REF" >/dev/null 2>&1; then
     if [ "$APPLY" = "1" ]; then
-      git commit -m "chore(sync): merge upstream ${UPSTREAM_BRANCH} (${UPSTREAM_HEAD:0:8})" >/dev/null
+      if ! git commit -m "chore(sync): merge upstream ${UPSTREAM_BRANCH} (${UPSTREAM_HEAD:0:8})" >/dev/null 2>&1; then
+        git merge --abort >/dev/null 2>&1 || git reset --merge >/dev/null 2>&1 || true
+        echo "sync-upstream.sh: git commit failed during --sync --apply; aborted merge cleanly" >&2
+        exit 1
+      fi
       NEW_HEAD="$(git rev-parse HEAD)"
       if [ -n "$VERIFY_CMD" ]; then
         if ! bash -c "$VERIFY_CMD" >&2; then
@@ -194,19 +247,28 @@ if [ "$MODE" = "propose-pr" ]; then
     exit 1
   fi
   ORIG_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-  git checkout -b "$PR_BRANCH" "$UPSTREAM_REF" >/dev/null
-  if ! git cherry-pick $COMMITS >/dev/null 2>&1; then
-    CONFLICTS_JSON="$(git diff --name-only --diff-filter=U | sort -u | json_escape_array)"
+  cleanup_pr_branch() {
     git cherry-pick --abort >/dev/null 2>&1 || true
     git checkout "$ORIG_BRANCH" >/dev/null 2>&1 || true
     git branch -D "$PR_BRANCH" >/dev/null 2>&1 || true
+  }
+  git checkout -b "$PR_BRANCH" "$UPSTREAM_REF" >/dev/null
+  # shellcheck disable=SC2086
+  if ! git cherry-pick $COMMITS >/dev/null 2>&1; then
+    CONFLICTS_JSON="$(git diff --name-only --diff-filter=U | sort -u | json_escape_array)"
+    cleanup_pr_branch
     printf '{"status":"cherry_pick_conflicts","commits":"%s","conflicted_files":%s}\n' "$COMMITS" "$CONFLICTS_JSON"
     exit 10
   fi
+  SCRUB_HITS=""
+  if ! SCRUB_HITS="$(scrub_preflight_diff "$UPSTREAM_REF")"; then
+    cleanup_pr_branch
+    printf '{"status":"scrub_preflight_failed","commits":"%s","reasons":"%s"}\n' "$COMMITS" "$SCRUB_HITS"
+    exit 12
+  fi
   if [ -n "$VERIFY_CMD" ]; then
     if ! bash -c "$VERIFY_CMD" >&2; then
-      git checkout "$ORIG_BRANCH" >/dev/null 2>&1 || true
-      git branch -D "$PR_BRANCH" >/dev/null 2>&1 || true
+      cleanup_pr_branch
       printf '{"status":"verify_failed","commits":"%s"}\n' "$COMMITS"
       exit 11
     fi
