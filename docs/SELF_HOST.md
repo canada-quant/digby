@@ -400,8 +400,8 @@ it — same as the auto-updater):
    `sudo cp deploy/selfhost/digby-deploy-tmpfiles.conf /etc/tmpfiles.d/ && sudo systemd-tmpfiles --create /etc/tmpfiles.d/digby-deploy-tmpfiles.conf`
    — every path that can recreate the stack (this button, the auto-update
    timer, `digby-up.sh`, maintenance shells) serializes on
-   `/var/tmp/digby-deploy.lock`; the hardened deploy unit needs the file to
-   exist (see `scripts/selfhost/deploy-lock.sh` for the full story).
+   `/run/digby/deploy.lock` (`0660 root:docker`); the hardened deploy unit needs
+   the file to exist (see `scripts/selfhost/deploy-lock.sh` for the full story).
 5. **Create the state dir with the right owner** — the backend container runs
    the server as uid/gid 1001, so the directory must be writable by it:
    `mkdir -p deploy-state && sudo chown 1001:1001 deploy-state`

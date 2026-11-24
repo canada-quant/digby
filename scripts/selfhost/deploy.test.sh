@@ -22,7 +22,7 @@ check() { # check <desc> <expected> <actual>
 }
 
 # DEPLOY LOCK sandbox (2026-11-23): deploy.sh now serializes on the real
-# /var/tmp/digby-deploy.lock — tests must never touch (or block on) it, and
+# /run/digby/deploy.lock — tests must never touch (or block on) it, and
 # must not serialize against each other.
 LOCKSBX="$(mktemp -d)"
 trap 'rm -rf "$LOCKSBX"' EXIT
@@ -425,7 +425,12 @@ check "fork: missing checkout consumes the request" y "$([ -f "$tmp/deploy-state
 # lock busy ⇒ a REPORTED failed deploy with the lock named (never a silent
 # wedge — the 2026-11-23 incident class)
 busylock="$LOCKSBX/busy.lock"
-flock "$busylock" sleep 5 & holder=$!
+rm -f "$LOCKSBX/busy_ready" "$tmp/deploy-state/request.done.json"
+flock "$busylock" bash -c 'touch "$1"; sleep 5' _ "$LOCKSBX/busy_ready" & holder=$!
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  [ -f "$LOCKSBX/busy_ready" ] && break
+  sleep 0.1
+done
 echo '{"mode":"fork","by":"a@b.c"}' > "$tmp/deploy-state/request.json"
 rm -f "$tmp/stub.log"
 ( cd "$tmp" && DIGBY_DIR="$tmp" DIGBY_REPO_DIR="$forkrepo" \
@@ -433,7 +438,19 @@ rm -f "$tmp/stub.log"
 check "lock busy ⇒ result failed" failed "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["result"])')"
 check "lock busy ⇒ reason names the deploy lock" y "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["reason"])' | grep -q 'deploy lock' && echo y || echo n)"
 check "lock busy ⇒ no compose/updater ran" n "$(grep -q 'AUTO_UPDATE ran' "$tmp/stub.log" 2>/dev/null && echo y || echo n)"
+check "lock busy ⇒ consumes the request" y "$([ -f "$tmp/deploy-state/request.done.json" ] && echo y || echo n)"
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+
+# symlink at lock path ⇒ refused (fail-closed, never follows symlink)
+symlink_target="$LOCKSBX/do-not-touch"
+ln -s "$symlink_target" "$LOCKSBX/evil.lock"
+echo '{"mode":"fork","by":"a@b.c"}' > "$tmp/deploy-state/request.json"
+rm -f "$tmp/stub.log"
+( cd "$tmp" && DIGBY_DIR="$tmp" DIGBY_REPO_DIR="$forkrepo" \
+    DIGBY_DEPLOY_LOCK="$LOCKSBX/evil.lock" DIGBY_DEPLOY_LOCK_WAIT=1 bash "$SCRIPT" >/dev/null 2>&1 )
+check "symlink lock ⇒ refused (result failed)" failed "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["result"])')"
+check "symlink lock ⇒ target never created" n "$([ -e "$symlink_target" ] && echo y || echo n)"
+check "symlink lock ⇒ no compose/updater ran" n "$(grep -q 'AUTO_UPDATE ran' "$tmp/stub.log" 2>/dev/null && echo y || echo n)"
 
 rm -rf "$stubbin6" "$forkrepo"
 

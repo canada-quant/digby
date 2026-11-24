@@ -40,16 +40,13 @@ NoNewPrivileges=true
 ProtectHome=read-only
 ProtectSystem=strict
 ReadWritePaths=-/opt/digby/deploy-state
-# Default fork checkout (DIGBY_REPO_DIR=/opt/digby): auto-update.sh writes git
-# refs/objects during fork-mode fetch/merge; '-' makes the entry optional on
-# pull-only installs where /opt/digby is not a git checkout.
-ReadWritePaths=-/opt/digby
 # DEPLOY LOCK (2026-11-23): deploy.sh serializes against every other path
 # that can recreate the stack (update timer, digby-up.sh, maintenance
-# shells) via /var/tmp/digby-deploy.lock — under ProtectSystem=strict that
-# file must be listed here. digby-deploy-tmpfiles.conf provisions it at
-# boot; see scripts/selfhost/deploy-lock.sh.
-ReadWritePaths=-/var/tmp/digby-deploy.lock
+# shells) via /run/digby/deploy.lock (0660 root:docker) — under
+# ProtectSystem=strict that file must be listed here.
+# digby-deploy-tmpfiles.conf provisions it at boot; see
+# scripts/selfhost/deploy-lock.sh.
+ReadWritePaths=-/run/digby/deploy.lock
 # FORK MODE BUILDS: buildx writes its builder-activity state under
 # $HOME/.docker/buildx, and `docker compose build` writes its build-metadata
 # file to $TMPDIR — both read-only under ProtectSystem=strict otherwise

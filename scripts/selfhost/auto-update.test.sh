@@ -333,8 +333,12 @@ fi
 
 # 9c. another deploy holds the lock ⇒ SKIP the fire (exit 0), no rebuild —
 # the next timer fire retries; queueing behind a long build is pointless.
-flock "$DIGBY_DEPLOY_LOCK" sleep 5 & holder=$!
-rm -f "$SBX/drift3.log"
+rm -f "$SBX/lock_ready" "$SBX/drift3.log"
+flock "$DIGBY_DEPLOY_LOCK" bash -c 'touch "$1"; sleep 5' _ "$SBX/lock_ready" & holder=$!
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  [ -f "$SBX/lock_ready" ] && break
+  sleep 0.1
+done
 ( cd / && env DIGBY_INSTANCE=selfhost DIGBY_REPO_DIR="$drift_co" \
     PATH="$driftbin:$PATH" STUB_LOG="$SBX/drift3.log" DRIFT_REV="dead00dead00dead00" \
     DIGBY_DEPLOY_LOCK_WAIT=1 bash "$SCRIPT" > "$SBX/drift3_out" 2>&1 ); rc9c=$?

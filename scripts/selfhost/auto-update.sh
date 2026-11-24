@@ -136,12 +136,11 @@ if [ -n "$(git status --porcelain)" ] && [ "${DIGBY_UPDATE_FORCE:-0}" != "1" ]; 
   exit 1
 fi
 
-git fetch --quiet origin "$BRANCH"
-
 # ── DEPLOY LOCK (cont.) ───────────────────────────────────────────────────────
-# Acquire BEFORE inspecting container drift or advancing git HEAD so:
-#   1. the drift read cannot race a concurrent mid-recreate deploy, and
-#   2. a busy-lock skip never leaves HEAD fast-forwarded without a rebuild.
+# Acquire BEFORE fetching, inspecting container drift, or advancing git HEAD so:
+#   1. git fetch + drift read + ff-only merge + build are atomic under one lock,
+#   2. the drift read cannot race a concurrent mid-recreate deploy, and
+#   3. a busy-lock skip never leaves HEAD fast-forwarded without a rebuild.
 # DIGBY_DEPLOY_LOCK_HELD=1 marks a caller that already holds the lock
 # (deploy.sh fork mode runs this script under its own lock — without the
 # marker the child would deadlock against its parent).
@@ -151,6 +150,8 @@ if [ "${DIGBY_DEPLOY_LOCK_HELD:-0}" != "1" ]; then
     exit 0
   fi
 fi
+
+git fetch --quiet origin "$BRANCH"
 
 LOCAL="$(git rev-parse HEAD)"
 REMOTE="$(git rev-parse "origin/$BRANCH")"

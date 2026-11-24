@@ -22,52 +22,58 @@
 # auto-update.sh under its own lock). Children then skip acquiring; the
 # parent's fd 9 is inherited, so the lock stays held for the whole tree.
 #
-# MULTI-USER: holders are root (systemd path/timer units) AND the operator
-# (digby-up.sh, agent shells), so the lock file is created world-writable.
+# MULTI-USER: holders are root (systemd path/timer units) AND operators in the
+# `docker` group (digby-up.sh, agent shells). The lock lives under a root-owned
+# directory (`/run/digby/deploy.lock`, 0660 root:docker) provisioned by
+# digby-deploy-tmpfiles.conf at boot — never a world-writable /var/tmp file —
+# so unprivileged local users cannot pre-create, symlink, or DoS-hold the lock.
 # flock is advisory and per-inode — the mode of the fd does not matter, which
-# also lets a hardened unit (ProtectSystem=strict ⇒ a read-only /var/tmp)
-# take the exclusive lock by opening the file READ-ONLY. The file is
-# provisioned by digby-deploy-tmpfiles.conf at boot (systemd-tmpfiles runs
-# before any digby unit); if it is somehow missing and cannot be created,
-# acquire FAILS CLOSED — a deploy without the lock is exactly the race this
-# file exists to prevent.
+# also lets a hardened unit (ProtectSystem=strict) take the exclusive lock by
+# opening the pre-provisioned file READ-ONLY. If the file is missing and cannot
+# be created safely, acquire FAILS CLOSED — a deploy without the lock is exactly
+# the race this file exists to prevent.
 #
 # Env:
-#   DIGBY_DEPLOY_LOCK      lock file path (default /var/tmp/digby-deploy.lock)
+#   DIGBY_DEPLOY_LOCK      lock file path (default /run/digby/deploy.lock)
 #   DIGBY_DEPLOY_LOCK_WAIT default wait (overridden by the acquire argument)
 
-deploy_lock_file() { printf '%s' "${DIGBY_DEPLOY_LOCK:-/var/tmp/digby-deploy.lock}"; }
+deploy_lock_file() { printf '%s' "${DIGBY_DEPLOY_LOCK:-/run/digby/deploy.lock}"; }
 
 # deploy_lock_acquire <wait-seconds> → 0 = held (fd 9), non-zero = busy/failed.
 deploy_lock_acquire() {
-  local f w
+  local f d w old_umask
   f="$(deploy_lock_file)"
+  d="$(dirname "$f")"
   w="${1:-${DIGBY_DEPLOY_LOCK_WAIT:-60}}"
-  # Refuse a symlink at the lock path so a world-writable /var/tmp lock cannot
-  # be redirected onto an arbitrary file by touch/chmod/exec.
-  if [ -L "$f" ]; then
+  # Refuse a symlink at the lock directory or lock file so open/create cannot
+  # be redirected onto an arbitrary file.
+  if [ -L "$d" ] || [ -L "$f" ]; then
     return 1
   fi
   # Release any stale fd 9 left open by an earlier call in the same shell.
   exec 9>&- 2>/dev/null || true
-  # Create + widen when we can (unsandboxed root or the operator); inside a
-  # hardened unit both fail harmlessly — the tmpfiles entry already made the
-  # file, and an exclusive flock works on a read-only fd.
-  touch "$f" 2>/dev/null || true
-  chmod 0666 "$f" 2>/dev/null || true
-  if [ -L "$f" ]; then
+  # Create the parent directory when writable (unsandboxed root or tests);
+  # inside a hardened unit this fails harmlessly when tmpfiles already made it.
+  if [ ! -d "$d" ]; then
+    mkdir -p -m 0755 -- "$d" 2>/dev/null || true
+  fi
+  if [ -L "$d" ] || [ -L "$f" ]; then
     return 1
   fi
+  # Never chmod 0666; when creating the lock file directly, restrict new files
+  # to 0660 via umask (no post-touch chmod TOCTOU). Prefer read-write so a
+  # creating caller can make the file; fall back to read-only for sandboxed
+  # holders. NB: exec redirections PERSIST — never fold a 2>/dev/null into
+  # these lines (an earlier revision silenced the CALLER's stderr for the rest
+  # of the script and ate digby-up.sh's lock-busy message; found live 2026-11-23).
+  old_umask="$(umask)"
+  umask 007
   if [ -e "$f" ]; then
-    # Prefer read-write (a creating caller must be able to make the file);
-    # fall back to read-only for sandboxed holders. NB: exec redirections
-    # PERSIST — never fold a 2>/dev/null into these lines (an earlier
-    # revision silenced the CALLER's stderr for the rest of the script and
-    # ate digby-up.sh's lock-busy message; found live 2026-11-23).
-    exec 9>>"$f" || exec 9<"$f" || return 1
+    exec 9>>"$f" || exec 9<"$f" || { umask "$old_umask"; return 1; }
   else
-    exec 9>>"$f" || return 1
+    exec 9>>"$f" || { umask "$old_umask"; return 1; }
   fi
+  umask "$old_umask"
   flock -w "$w" 9
 }
 
@@ -79,12 +85,12 @@ deploy_lock_release() { exec 9>&- 2>/dev/null || true; }
 # replace renames the loser to `^<12-hex-id>_digby-<service>` and the losing
 # container is left in Created, never started. The NEXT recreate then hits
 # "Error when allocating new name: Conflict" and wedges (2026-11-23). These
-# corpses hold no state (they never ran) and only ever exist for this repo's
-# `digby-*` container names — filtering to status=created ensures a running or
-# restarting container is never touched, and running under the lock ensures no
-# replace is mid-flight.
+# corpses hold no state (they never ran) — filtering to status=created AND
+# compose-managed containers (`label=com.docker.compose.service`) ensures
+# running/restarting or non-compose containers are never touched, and running
+# under the lock ensures no cooperating replace is mid-flight.
 deploy_stack_sweep() {
-  docker ps -a --filter status=created --format '{{.Names}}' 2>/dev/null \
+  docker ps -a --filter status=created --filter label=com.docker.compose.service --format '{{.Names}}' 2>/dev/null \
     | grep -E '^[0-9a-f]{12}_digby-' \
     | xargs -r docker rm >/dev/null 2>&1 || true
 }
