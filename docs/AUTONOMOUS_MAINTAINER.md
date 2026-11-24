@@ -673,19 +673,21 @@ Everything needed to reconstruct a decision is retained, and all of it is public
 | Who changed the rules? | Git history of `.github/maintainer/policy.json` — and it is a security-sensitive path |
 | Who changed protection? | The organisation audit log (`protected_branch.*` events) |
 
-The check run is the primary artifact because it is **published fresh per evaluation
-cycle** (2026-11-22, PR #154) and **visible from the PR**: each cycle's verdict is a
-NEW run — the gate never rewrites an earlier cycle's verdict run, because a check
-run's check-suite association is fixed at creation and a PATCH would rewrite a run
-parked in an earlier suite — and the only edits a run ever receives are the gate's
-own in-cycle annotation and fail-closed republish. The verdict the PR shows is the
-newest run, exactly as with a re-run CI job. SCOPE NOTE (2026-11-22 independent
-review): suite assignment is server-side — GitHub places an API-created check run
-in the EARLIEST existing suite for the head sha (observed 13/13 recent heads on
-this repo, and no API names a target suite), so a fresh POST guarantees fresh
-runs, not a chosen suite. Whether a fresh run in the earliest suite lifts a
-shadowed required context (PR #154's `Required status check … is expected` merge
-refusal) is verified live on #154 after this lands, never assumed.
+The verdict is published as a **suite-independent Commit Status** on `pr.head.sha`
+(`POST /repos/{owner}/{repo}/statuses/{sha}`, context `maintainer · exact-head attestation`,
+2026-11-24 root fix for the PR #154/#156 405 suite-shadowing bug), plus a best-effort
+non-colliding report Check Run (`maintainer · verdict report`, `neutral` on block /
+`success` on pass) and `$GITHUB_STEP_SUMMARY` carrying the full markdown breakdown.
+Why Commit Status instead of a Check Run for the required context: GitHub's Checks API
+has no `check_suite_id` parameter (community discussion #24616) and always assigns
+API-created check runs to the EARLIEST `github-actions` suite for the head SHA; any
+later `pull_request_target` event (`reopened` on PR #154, `edited` on PR #156) opened
+a newer suite that superseded the earliest one and made branch protection permanently
+return `405 Required status check "maintainer · exact-head attestation" is expected.`
+even after PR #157 switched to fresh POSTs. Commit Statuses are keyed directly on
+`(head_sha, context)` with no check-suite association, so every evaluation cycle
+unconditionally supersedes the previous verdict and can never be shadowed. `pull_request_target`
+also omits `edited`, `labeled`, and `unlabeled` (which never affect gate inputs).
 
 ---
 
