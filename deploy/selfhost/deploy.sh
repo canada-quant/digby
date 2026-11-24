@@ -317,8 +317,11 @@ elif [ "$MODE" = "fork" ]; then
   # Fork self-deploy: the button's fork-first path (owner-confirmed design
   # 2026-11-23: the instance tracks its own fork, self-enhances and
   # self-deploys). Fork mode is self-host-only (cloud production deploys via
-  # Actions blue-green, never deploy/selfhost/deploy.sh) — explicitly refuse
-  # DIGBY_INSTANCE=prod so a prod box can never rebuild from a fork checkout.
+  # Actions blue-green, never deploy/selfhost/deploy.sh):
+  #   - explicit DIGBY_INSTANCE=prod is refused immediately (exit 3), and
+  #   - unset DIGBY_INSTANCE is forced to `selfhost` before calling auto-update,
+  #     so auto-update's own isolation boundary refuses any production origin
+  #     even on an ad-hoc manual invocation without the systemd unit.
   if [ "${DIGBY_INSTANCE:-}" = "prod" ]; then
     REASON="ISOLATION BOUNDARY: fork mode is self-host-only and refuses DIGBY_INSTANCE=prod"
     log "ERROR: $REASON"

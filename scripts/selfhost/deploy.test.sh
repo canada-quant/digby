@@ -361,7 +361,9 @@ forkrepo="$(mktemp -d)"
 mkdir -p "$forkrepo/scripts/selfhost"
 cat > "$forkrepo/scripts/selfhost/auto-update.sh" <<'FSTUB'
 #!/usr/bin/env bash
-echo "AUTO_UPDATE ran repo=$DIGBY_REPO_DIR branch=$DIGBY_BRANCH instance=$DIGBY_INSTANCE lockheld=${DIGBY_DEPLOY_LOCK_HELD:-0}" >> "$STUB_LOG"
+fd9open=0
+if { true <&9; } 2>/dev/null; then fd9open=1; fi
+echo "AUTO_UPDATE ran repo=$DIGBY_REPO_DIR branch=$DIGBY_BRANCH instance=$DIGBY_INSTANCE lockheld=${DIGBY_DEPLOY_LOCK_HELD:-0} fd9open=$fd9open" >> "$STUB_LOG"
 [ "${AUTO_UPDATE_FAIL:-}" = "1" ] && exit 1
 exit 0
 FSTUB
@@ -380,6 +382,7 @@ run_fork_case() { # run_fork_case <request-json> [extra-env]
 run_fork_case '{"mode":"fork","by":"a@b.c"}'
 check "fork: auto-update invoked from DIGBY_REPO_DIR" y "$(grep -q "AUTO_UPDATE ran repo=$forkrepo branch=main" "$tmp/stub.log" && echo y || echo n)"
 check "fork: child told the lock is already held (no self-deadlock)" y "$(grep -q 'lockheld=1' "$tmp/stub.log" && echo y || echo n)"
+check "fork: child inherits open lock fd 9" y "$(grep -q 'fd9open=1' "$tmp/stub.log" && echo y || echo n)"
 check "fork: isolation boundary armed for the child" y "$(grep -q 'instance=selfhost' "$tmp/stub.log" && echo y || echo n)"
 check "fork: sweep ran (docker ps -a) before the child" y "$(grep -q 'ps -a' "$tmp/stub.log" && echo y || echo n)"
 check "fork: healthy ⇒ result success" success "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["result"])')"
@@ -459,6 +462,15 @@ rm -f "$tmp/stub.log"
 check "fork + DIGBY_INSTANCE=prod ⇒ refuses (exit 3)" 3 "$rc_prod_fork"
 check "fork + DIGBY_INSTANCE=prod ⇒ status failed" failed "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["result"])')"
 check "fork + DIGBY_INSTANCE=prod ⇒ no updater ran" n "$(grep -q 'AUTO_UPDATE ran' "$tmp/stub.log" 2>/dev/null && echo y || echo n)"
+
+# world-writable parent dir for lock ⇒ refused (fail-closed against symlink races)
+mkdir -p "$LOCKSBX/worlddir" && chmod 0777 "$LOCKSBX/worlddir"
+echo '{"mode":"fork","by":"a@b.c"}' > "$tmp/deploy-state/request.json"
+rm -f "$tmp/stub.log"
+( cd "$tmp" && DIGBY_DIR="$tmp" DIGBY_REPO_DIR="$forkrepo" \
+    DIGBY_DEPLOY_LOCK="$LOCKSBX/worlddir/deploy.lock" DIGBY_DEPLOY_LOCK_WAIT=1 bash "$SCRIPT" >/dev/null 2>&1 )
+check "world-writable lock dir ⇒ refused (result failed)" failed "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["result"])')"
+check "world-writable lock dir ⇒ no updater ran" n "$(grep -q 'AUTO_UPDATE ran' "$tmp/stub.log" 2>/dev/null && echo y || echo n)"
 
 rm -rf "$stubbin6" "$forkrepo"
 

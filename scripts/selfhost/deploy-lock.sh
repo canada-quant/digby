@@ -66,6 +66,13 @@ deploy_lock_acquire() {
   if [ -L "$d" ] || [ -L "$f" ]; then
     return 1
   fi
+  # Refuse any group- or world-writable parent directory (closes symlink/file
+  # swap races outside /run/digby 0755 root:root and private 0700 sandboxes).
+  local dmode
+  dmode="$(stat -c '%a' "$d" 2>/dev/null || stat -f '%Lp' "$d" 2>/dev/null || true)"
+  if [ -z "$dmode" ] || [ $(( 8#$dmode & 0022 )) -ne 0 ]; then
+    return 1
+  fi
   # Never chmod 0666; when creating the lock file directly, restrict new files
   # to 0660 via umask (no post-touch chmod TOCTOU). For an existing pre-created
   # file under a hardened ProtectSystem=strict unit, fall back to a read-only fd
