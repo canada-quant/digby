@@ -43,11 +43,21 @@ deploy_lock_acquire() {
   local f w
   f="$(deploy_lock_file)"
   w="${1:-${DIGBY_DEPLOY_LOCK_WAIT:-60}}"
+  # Refuse a symlink at the lock path so a world-writable /var/tmp lock cannot
+  # be redirected onto an arbitrary file by touch/chmod/exec.
+  if [ -L "$f" ]; then
+    return 1
+  fi
+  # Release any stale fd 9 left open by an earlier call in the same shell.
+  exec 9>&- 2>/dev/null || true
   # Create + widen when we can (unsandboxed root or the operator); inside a
   # hardened unit both fail harmlessly — the tmpfiles entry already made the
   # file, and an exclusive flock works on a read-only fd.
   touch "$f" 2>/dev/null || true
   chmod 0666 "$f" 2>/dev/null || true
+  if [ -L "$f" ]; then
+    return 1
+  fi
   if [ -e "$f" ]; then
     # Prefer read-write (a creating caller must be able to make the file);
     # fall back to read-only for sandboxed holders. NB: exec redirections
@@ -70,10 +80,11 @@ deploy_lock_release() { exec 9>&- 2>/dev/null || true; }
 # container is left in Created, never started. The NEXT recreate then hits
 # "Error when allocating new name: Conflict" and wedges (2026-11-23). These
 # corpses hold no state (they never ran) and only ever exist for this repo's
-# `digby-*` container names — removing them is safe and must happen under the
-# lock so no replace is mid-flight.
+# `digby-*` container names — filtering to status=created ensures a running or
+# restarting container is never touched, and running under the lock ensures no
+# replace is mid-flight.
 deploy_stack_sweep() {
-  docker ps -a --format '{{.Names}}' 2>/dev/null \
+  docker ps -a --filter status=created --format '{{.Names}}' 2>/dev/null \
     | grep -E '^[0-9a-f]{12}_digby-' \
     | xargs -r docker rm >/dev/null 2>&1 || true
 }

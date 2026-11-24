@@ -137,6 +137,21 @@ if [ -n "$(git status --porcelain)" ] && [ "${DIGBY_UPDATE_FORCE:-0}" != "1" ]; 
 fi
 
 git fetch --quiet origin "$BRANCH"
+
+# ── DEPLOY LOCK (cont.) ───────────────────────────────────────────────────────
+# Acquire BEFORE inspecting container drift or advancing git HEAD so:
+#   1. the drift read cannot race a concurrent mid-recreate deploy, and
+#   2. a busy-lock skip never leaves HEAD fast-forwarded without a rebuild.
+# DIGBY_DEPLOY_LOCK_HELD=1 marks a caller that already holds the lock
+# (deploy.sh fork mode runs this script under its own lock — without the
+# marker the child would deadlock against its parent).
+if [ "${DIGBY_DEPLOY_LOCK_HELD:-0}" != "1" ]; then
+  if ! deploy_lock_acquire "${DIGBY_DEPLOY_LOCK_WAIT:-60}"; then
+    log "another deploy holds the lock — skipping this fire (the next timer fire retries)"
+    exit 0
+  fi
+fi
+
 LOCAL="$(git rev-parse HEAD)"
 REMOTE="$(git rev-parse "origin/$BRANCH")"
 
@@ -188,19 +203,6 @@ if [ -n "$PROFILES" ]; then
   for p in "${_profiles[@]}"; do compose+=(--profile "$p"); done
 fi
 
-# ── DEPLOY LOCK (cont.) ───────────────────────────────────────────────────────
-# Acquire here, AFTER the cheap refusals and read-only drift check, so a busy
-# lock never blocks a boundary refusal. Skip the fire rather than queueing
-# behind a long build: this timer's job is to converge, and converging on the
-# NEXT fire is correct. DIGBY_DEPLOY_LOCK_HELD=1 marks a caller that already
-# holds the lock (deploy.sh fork mode runs this script under its own lock —
-# without the marker the child would deadlock against its parent).
-if [ "${DIGBY_DEPLOY_LOCK_HELD:-0}" != "1" ]; then
-  if ! deploy_lock_acquire "${DIGBY_DEPLOY_LOCK_WAIT:-60}"; then
-    log "another deploy holds the lock — skipping this fire (the next timer fire retries)"
-    exit 0
-  fi
-fi
 # Under the lock: clear cross-project rename corpses a raced replace left
 # behind before recreating (2026-11-23 incident).
 deploy_stack_sweep

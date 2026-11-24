@@ -333,6 +333,9 @@ elif [ "$MODE" = "fork" ]; then
     # Lock already held above; DIGBY_DEPLOY_LOCK_HELD=1 tells the child so it
     # does not deadlock against its own parent.
     deploy_stack_sweep
+    # Fork mode is self-host-only (cloud production deploys via Actions blue-green,
+    # never deploy/selfhost/deploy.sh), so default an unset DIGBY_INSTANCE to
+    # `selfhost` (fail-closed isolation boundary — pinned by deploy.test.sh).
     if "${strip_keys[@]}" \
         DIGBY_REPO_DIR="$REPO_DIR" \
         DIGBY_BRANCH="$BRANCH" \
