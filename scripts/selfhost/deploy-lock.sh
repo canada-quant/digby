@@ -126,5 +126,5 @@ deploy_lock_release() { exec 9>&- 2>/dev/null || true; }
 deploy_stack_sweep() {
   docker ps -a --filter status=created --filter label=com.docker.compose.service --format '{{.Names}}' 2>/dev/null \
     | grep -E '^[0-9a-f]{12}_digby-' \
-    | xargs -r docker rm >/dev/null 2>&1 || true
+    | xargs -r docker rm -- >/dev/null 2>&1 || true
 }

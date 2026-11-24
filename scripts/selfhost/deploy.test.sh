@@ -363,7 +363,12 @@ cat > "$forkrepo/scripts/selfhost/auto-update.sh" <<'FSTUB'
 #!/usr/bin/env bash
 fd9open=0
 if { true <&9; } 2>/dev/null; then fd9open=1; fi
-echo "AUTO_UPDATE ran repo=$DIGBY_REPO_DIR branch=$DIGBY_BRANCH instance=$DIGBY_INSTANCE lockheld=${DIGBY_DEPLOY_LOCK_HELD:-0} fd9open=$fd9open" >> "$STUB_LOG"
+lockok=0
+if [ -f "$LOCKLIB_FOR_TEST" ]; then
+  . "$LOCKLIB_FOR_TEST"
+  if deploy_lock_is_held; then lockok=1; fi
+fi
+echo "AUTO_UPDATE ran repo=$DIGBY_REPO_DIR branch=$DIGBY_BRANCH instance=$DIGBY_INSTANCE lockheld=${DIGBY_DEPLOY_LOCK_HELD:-0} fd9open=$fd9open lockfile=$DIGBY_DEPLOY_LOCK lockok=$lockok" >> "$STUB_LOG"
 [ "${AUTO_UPDATE_FAIL:-}" = "1" ] && exit 1
 exit 0
 FSTUB
@@ -376,6 +381,7 @@ run_fork_case() { # run_fork_case <request-json> [extra-env]
   # EXPANSION is not recognized as an assignment prefix by bash, so it would
   # be treated as the command name and silently skip the deploy entirely.
   ( cd "$tmp" && DIGBY_DIR="$tmp" DIGBY_REPO_DIR="$forkrepo" STUB_LOG="$tmp/stub.log" \
+      LOCKLIB_FOR_TEST="$HERE/deploy-lock.sh" \
       PATH="$stubbin6:$PATH" env ${2:-} bash "$SCRIPT" >/dev/null 2>&1 )
 }
 
@@ -383,6 +389,7 @@ run_fork_case '{"mode":"fork","by":"a@b.c"}'
 check "fork: auto-update invoked from DIGBY_REPO_DIR" y "$(grep -q "AUTO_UPDATE ran repo=$forkrepo branch=main" "$tmp/stub.log" && echo y || echo n)"
 check "fork: child told the lock is already held (no self-deadlock)" y "$(grep -q 'lockheld=1' "$tmp/stub.log" && echo y || echo n)"
 check "fork: child inherits open lock fd 9" y "$(grep -q 'fd9open=1' "$tmp/stub.log" && echo y || echo n)"
+check "fork: child deploy_lock_is_held() passes inode+path check" y "$(grep -q "lockfile=$DIGBY_DEPLOY_LOCK lockok=1" "$tmp/stub.log" && echo y || echo n)"
 check "fork: isolation boundary armed for the child" y "$(grep -q 'instance=selfhost' "$tmp/stub.log" && echo y || echo n)"
 check "fork: sweep ran (docker ps -a) before the child" y "$(grep -q 'ps -a' "$tmp/stub.log" && echo y || echo n)"
 check "fork: healthy ⇒ result success" success "$(python3 -c 'import json;print(json.load(open("'"$tmp"'/deploy-state/status.json"))["result"])')"
