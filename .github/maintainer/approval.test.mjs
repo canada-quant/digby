@@ -26,12 +26,11 @@ import { digestOf, evaluate, filesDigest, validateApproval } from './gate.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const POLICY = JSON.parse(readFileSync(resolve(HERE, 'policy.json'), 'utf8'));
-// Enforce strict approval mode for the fail-closed test matrix below even while
-// policy.json ships in soft-launch mode (required_for_security_sensitive: false
-// until the digby-maintainer-approver GitHub App is installed).
-const STRICT_POLICY = {
+// Live policy.json enforces strict approval mode (required_for_security_sensitive: true).
+const STRICT_POLICY = POLICY;
+const SOFT_LAUNCH_POLICY = {
   ...POLICY,
-  approval: { ...POLICY.approval, required_for_security_sensitive: true },
+  approval: { ...POLICY.approval, required_for_security_sensitive: false },
 };
 
 const HEAD = '9'.repeat(40);
@@ -134,16 +133,21 @@ function evaluateWithApproval(extraChecks, args = {}) {
   });
 }
 
-test('SOFT LAUNCH + FAIL-CLOSED (2026-11-24): the flag defers the App-check REQUIREMENT, but a sensitive PR with NO approval channel configured is REFUSED, not passed', () => {
-  assert.equal(POLICY.approval && POLICY.approval.required_for_security_sensitive, false);
-  // The PR #154 shape: valid self-posted attestation, green CI, no
-  // digby-maintainer-approver check run, no MAINTAINER_MERGE_TOKEN. Before the
-  // 2026-11-24 guard this evaluated 'pass' — and the gate auto-merged #154 on
-  // the run token alone. Full matrix: gate-fail-closed.test.mjs.
-  const res = evaluateWithApproval([], { policy: POLICY });
-  assert.equal(res.decision, 'block');
-  assert.ok(res.reasons.includes('approval_prerequisites_unconfigured'), JSON.stringify(res.reasons));
-  assert.equal(res.eligible_for_auto_merge, false);
+test('LIVE POLICY (2026-11-24): policy.json enables required_for_security_sensitive=true, and even if toggled false the fail-closed guard still refuses an unconfigured sensitive PR', () => {
+  assert.equal(POLICY.approval && POLICY.approval.required_for_security_sensitive, true);
+  // Live strict policy refuses any security-sensitive PR lacking a verified App check.
+  const strictRes = evaluateWithApproval([], { policy: POLICY });
+  assert.equal(strictRes.decision, 'block');
+  assert.ok(strictRes.reasons.includes('identity_bound_approval_missing'), JSON.stringify(strictRes.reasons));
+  assert.equal(strictRes.eligible_for_auto_merge, false);
+
+  // Even if a future PR tries to flip required_for_security_sensitive back to
+  // false, gate.mjs §5b still fails closed (PR #154 regression; full matrix in
+  // gate-fail-closed.test.mjs).
+  const softRes = evaluateWithApproval([], { policy: SOFT_LAUNCH_POLICY });
+  assert.equal(softRes.decision, 'block');
+  assert.ok(softRes.reasons.includes('approval_prerequisites_unconfigured'), JSON.stringify(softRes.reasons));
+  assert.equal(softRes.eligible_for_auto_merge, false);
 });
 
 test('HAPPY PATH: a valid App approval + valid attestation on a security-sensitive PR PASSES', () => {

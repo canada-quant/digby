@@ -30,10 +30,16 @@ import { digestOf, evaluate, filesDigest } from './gate.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const POLICY = JSON.parse(readFileSync(resolve(HERE, 'policy.json'), 'utf8'));
-// The strict end-state the owner installs the App for (mirrors approval.test.mjs).
+// Live policy.json now ships with required_for_security_sensitive: true;
+// SOFT_LAUNCH_POLICY explicitly exercises the code guard if a future PR flips
+// the flag back to false.
 const STRICT_POLICY = {
   ...POLICY,
   approval: { ...POLICY.approval, required_for_security_sensitive: true },
+};
+const SOFT_LAUNCH_POLICY = {
+  ...POLICY,
+  approval: { ...POLICY.approval, required_for_security_sensitive: false },
 };
 
 const HEAD = '9'.repeat(40);
@@ -135,7 +141,7 @@ function run(overrides = {}) {
     checks: greenChecks(),
     comments: [attestationComment()],
     files: SENSITIVE_FILES,
-    policy: POLICY,
+    policy: SOFT_LAUNCH_POLICY,
     mainHead: MAIN_HEAD,
     mergeBase: MAIN_HEAD,
     behindBy: 0,
@@ -158,7 +164,7 @@ test('FAIL-CLOSED default: evaluate() given no hasMergeToken input treats unknow
     checks: greenChecks(),
     comments: [attestationComment()],
     files: SENSITIVE_FILES,
-    policy: POLICY,
+    policy: SOFT_LAUNCH_POLICY,
     mainHead: MAIN_HEAD,
     mergeBase: MAIN_HEAD,
     behindBy: 0,
