@@ -1,45 +1,40 @@
-// Behavioural tests for FRESH-PER-CYCLE verdict check publication (publishCheck).
+// Behavioural tests for SUITE-INDEPENDENT verdict publication (publishCheck).
 //
-// WHY THIS FILE EXISTS (2026-11-22, PR #154). publishCheck used to PATCH the newest
-// existing `maintainer · exact-head attestation` run in place ("newest slot first",
-// mirroring checkVerdictFor). A check run's CHECK-SUITE association is fixed at
-// CREATION, so a verdict PATCHed onto an earlier evaluation cycle's run stays in
-// that earlier cycle's suite — and branch protection resolves required contexts
-// against the CURRENT suites for the head sha. PR #154 (head fc41dff, gate PASS,
-// all five required contexts green) had every later verdict PATCHed onto its 10:30Z
-// run (id 137178459152, suite 121817396930) while CI re-runs opened newer suites
-// (121921996189 / 121925301013), and the sha-pinned merge PUT answered 405
-// `Required status check "maintainer · exact-head attestation" is expected.`
-// twice (gate runs 45054974044 / 45056137742) — a PASS no landing path could act
-// on. publishCheck now POSTs a fresh run per evaluation cycle; these tests pin
-// that contract from every side that can regress:
+// WHY THIS FILE EXISTS (2026-11-22 PR #154; root fix 2026-11-24 PR #154/#156).
+// GitHub's Checks API (`POST /repos/{o}/{r}/check-runs`) has no `check_suite_id`
+// parameter (community discussion #24616) and always places API-created check
+// runs in the EARLIEST `github-actions` check suite for `head_sha`. Whenever
+// `Maintainer · exact-head gate` creates the earliest suite and ANY later
+// `pull_request_target` event (`reopened` on PR #154, `edited` on PR #156) opens
+// a newer suite for the same workflow, GitHub supersedes the earliest suite and
+// branch protection permanently returns:
+//   405 `Required status check "maintainer · exact-head attestation" is expected.`
+// even when fresh check runs are POSTed per cycle (verified live on PR #154
+// after PR #157 and again on PR #156 head 596e9cb).
 //
-//   - the shadowed-suite shape (an existing same-name run must NOT divert the
-//     verdict into a PATCH),
-//   - repeated cycles (each POSTs its OWN run; publication no longer READS
-//     existing runs, so nothing can steer it back to a PATCH),
-//   - checkVerdictFor read-back (the newest run IS the verdict — the property
-//     that makes accumulating runs safe),
-//   - the legacy-PR and PAT-refusal edges (unchanged semantics),
-//   - and the in-cycle PATCH consumers (annotateCheck lands on THIS cycle's run).
+// publishCheck now publishes the authoritative required context (`self_check_name`)
+// via the Commit Status API (`POST /repos/{o}/{r}/statuses/{sha}`), which is
+// keyed directly on `(head_sha, context)` with NO check-suite association, so it
+// can NEVER be shadowed by later workflow runs, PR edits, or reopens. The rich
+// markdown breakdown is published best-effort to a separate, NON-COLLIDING Check
+// Run (`maintainer · verdict report`, `neutral` on block / `success` on pass)
+// and to `$GITHUB_STEP_SUMMARY`.
 //
-// FAIL-FIRST: restoring the PATCH-in-place branch (look up existing same-name
-// runs, sort newest-first, PATCH the newest) takes the shadowed-suite and
-// repeated-cycles tests from pass to fail — the gate would PATCH /check-runs/111
-// instead of POSTing, no fresh run would exist in the current suite, and the GET
-// the lookup performs would be recorded (the suite pins publication as
-// read-free). Exactly the PR #154 405 shape returns.
-//
-// BEHAVIOURAL: the transport is stubbed at global fetch (the single egress of
-// gh.mjs api()), so the real envelope-shaping and error-classification code runs.
-// The router matches on METHOD as well as URL: `POST .../check-runs` (create) and
-// `PATCH .../check-runs/{id}` (in-cycle annotation) share a URL prefix, so a
-// URL-only router could not tell them apart.
+// FAIL-FIRST: reverting publishCheck to POST `policy.self_check_name` to
+// `/check-runs` instead of `/statuses/{sha}` fails the status-transport,
+// non-colliding-report, repeated-cycles, annotateCheck, and failVerdictCheck
+// tests below — reproducing the exact PR #154/#156 suite-shadowing defect.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { annotateCheck, publishCheck } from '../../scripts/maintainer/gate-run.mjs';
+import {
+  REPORT_CHECK_NAME,
+  annotateCheck,
+  failVerdictCheck,
+  publishCheck,
+  statusDescription,
+} from '../../scripts/maintainer/gate-run.mjs';
 import { checkVerdictFor, jobExitCode } from '../../.github/maintainer/gate.mjs';
 
 const REPO = 'canada-quant/digby';
@@ -84,10 +79,10 @@ function passResult() {
   };
 }
 
-function blockResult() {
+function blockResult(reasons = ['check_not_green:backend · jest=failure']) {
   return {
     decision: 'block',
-    reasons: ['check_not_green:backend · jest=failure'],
+    reasons,
     notes: [],
     eligible_for_auto_merge: false,
     evidence: { head_sha: SHA, checks: {}, check_run_ids: {}, attestation: null },
@@ -102,8 +97,6 @@ function runFixture(id, conclusion, at, overrides = {}) {
 /**
  * Route (method, url-substring) → response, recording every call. Unstubbed
  * combinations THROW (an unstubbed fetch is a missing fixture, not a pass).
- * `handler.json` may be a function (body, calls) → payload, so a route can answer
- * with ids that reflect the calls already made (the repeated-cycles shape).
  */
 async function withRouter(routes, fn) {
   const real = globalThis.fetch;
@@ -139,10 +132,6 @@ async function withRouter(routes, fn) {
   }
 }
 
-// The pre-fix code read the existing runs to find its PATCH target. The fixture
-// below stays stubbed so a regression BACK to lookup-and-PATCH fails loudly here:
-// the GET is recorded, the PATCH is recorded, and no POST exists to satisfy the
-// assertions. The fixed code never fetches this route at all.
 const existingRunRoute = [
   'GET',
   '/check-runs',
@@ -154,61 +143,106 @@ const existingRunRoute = [
   },
 ];
 
-test('the PR #154 shadowed-suite shape: an existing same-name run on the head does NOT divert the verdict into a PATCH — a fresh run is POSTed into the current cycle', async () => {
+test('PR #154/#156 shadowed-suite fix: required context is published via Commit Status API (never a same-name check run)', async () => {
   await withEnv(baseEnv, async () => {
     await withRouter(
       [
         existingRunRoute,
+        ['POST', `/statuses/${SHA}`, { json: { id: 901 } }],
         ['POST', '/check-runs', { json: { id: 222 } }],
         ['PATCH', '/check-runs/', { json: { id: 111 } }],
       ],
       async (calls) => {
         const out = await publishCheck(PR, passResult(), POLICY);
-        assert.deepEqual(out, { published: true, id: 222 });
-        const posts = calls.filter((c) => c.method === 'POST');
-        const patches = calls.filter((c) => c.method === 'PATCH');
-        assert.equal(posts.length, 1, 'exactly one POST — the fresh per-cycle run');
-        assert.equal(patches.length, 0, 'a verdict is never PATCHed across cycles');
-        assert.ok(posts[0].url.endsWith(`/repos/${REPO}/check-runs`), 'creation goes to POST /check-runs');
-        assert.equal(posts[0].body.name, NAME);
-        assert.equal(posts[0].body.head_sha, SHA);
-        assert.equal(posts[0].body.status, 'completed');
-        assert.equal(posts[0].body.conclusion, 'success');
-        assert.match(posts[0].body.output.title, /^PASS — fc41dff7/);
-        assert.equal(posts[0].body.details_url, `https://github.com/${REPO}/actions`);
+        assert.deepEqual(out, {
+          published: true,
+          id: 901,
+          status_id: 901,
+          check_run_id: 222,
+          transport: 'commit_status',
+        });
+        assert.equal(calls.filter((c) => c.method === 'GET').length, 0, 'publication is read-free');
+        assert.equal(calls.filter((c) => c.method === 'PATCH').length, 0, 'never PATCHes across cycles');
+
+        const statusPosts = calls.filter((c) => c.method === 'POST' && c.url.endsWith(`/repos/${REPO}/statuses/${SHA}`));
+        assert.equal(statusPosts.length, 1, 'authoritative verdict goes to POST /statuses/{sha}');
+        assert.equal(statusPosts[0].body.context, NAME);
+        assert.equal(statusPosts[0].body.state, 'success');
+        assert.match(statusPosts[0].body.description, /^PASS — fc41dff7/);
+        assert.ok(statusPosts[0].body.description.length <= 140);
+        assert.equal(statusPosts[0].body.target_url, `https://github.com/${REPO}/actions`);
+
+        const checkPosts = calls.filter((c) => c.method === 'POST' && c.url.endsWith(`/repos/${REPO}/check-runs`));
+        assert.equal(checkPosts.length, 1, 'rich report check run uses a non-colliding name');
+        assert.equal(checkPosts[0].body.name, REPORT_CHECK_NAME);
+        assert.notEqual(checkPosts[0].body.name, NAME, 'must never create a check run under the required context name');
+        assert.equal(checkPosts[0].body.conclusion, 'success');
       },
     );
   });
 });
 
-test('repeated evaluation cycles: each cycle POSTs its OWN run — never a PATCH, distinct ids, publication reads nothing first', async () => {
+test('repeated evaluation cycles: BLOCK publishes failure Commit Status + neutral report check run (never pins UNSTABLE)', async () => {
   await withEnv(baseEnv, async () => {
     await withRouter(
       [
         existingRunRoute,
-        // Sequential ids so the second cycle's run is the NEWEST one, as on a real
-        // head where every cycle's run is younger than the last.
-        ['POST', '/check-runs', { json: (body, calls) => ({ id: 221 + calls.filter((c) => c.method === 'POST').length }) }],
-        ['PATCH', '/check-runs/', { json: { id: 111 } }],
+        ['POST', `/statuses/${SHA}`, { json: (body, calls) => ({ id: 900 + calls.filter((c) => c.url.includes('/statuses/')).length }) }],
+        ['POST', '/check-runs', { json: (body, calls) => ({ id: 220 + calls.filter((c) => c.url.includes('/check-runs')).length }) }],
       ],
       async (calls) => {
         const first = await publishCheck(PR, passResult(), POLICY);
         const second = await publishCheck(PR, blockResult(), POLICY);
-        assert.deepEqual(first, { published: true, id: 222 });
-        assert.deepEqual(second, { published: true, id: 223 });
-        const posts = calls.filter((c) => c.method === 'POST');
-        assert.equal(posts.length, 2, 'one POST per evaluation cycle');
-        assert.equal(calls.filter((c) => c.method === 'PATCH').length, 0, 'never a PATCH');
-        assert.equal(calls.filter((c) => c.method === 'GET').length, 0, 'publication is read-free — nothing can steer it back to a PATCH');
-        assert.equal(posts[0].body.conclusion, 'success');
-        assert.equal(posts[1].body.conclusion, 'failure');
-        assert.match(posts[1].body.output.title, /^BLOCK — 1 reason/);
+        assert.equal(first.published, true);
+        assert.equal(second.published, true);
+        assert.notEqual(first.status_id, second.status_id);
+
+        const statusPosts = calls.filter((c) => c.url.includes(`/statuses/${SHA}`));
+        assert.equal(statusPosts.length, 2);
+        assert.equal(statusPosts[0].body.state, 'success');
+        assert.equal(statusPosts[1].body.state, 'failure');
+        assert.match(statusPosts[1].body.description, /^BLOCK — 1 reason/);
+
+        const reportPosts = calls.filter((c) => c.url.includes('/check-runs'));
+        assert.equal(reportPosts.length, 2);
+        assert.equal(reportPosts[0].body.conclusion, 'success');
+        assert.equal(reportPosts[1].body.conclusion, 'neutral', 'non-required report check run uses neutral on block');
       },
     );
   });
 });
 
-test('checkVerdictFor reads the FRESH run as the verdict — newest wins across accumulated cycles (the PR #154 read-back)', () => {
+test('best-effort report check run: a 403 on POST /check-runs (e.g. PAT) still counts as delivered when Commit Status succeeded', async () => {
+  await withEnv(baseEnv, async () => {
+    await withRouter(
+      [
+        ['POST', `/statuses/${SHA}`, { json: { id: 905 } }],
+        ['POST', '/check-runs', { status: 403, json: { message: 'You must authenticate via a GitHub App.' } }],
+      ],
+      async () => {
+        const out = await publishCheck(PR, passResult(), POLICY);
+        assert.deepEqual(out, {
+          published: true,
+          id: 905,
+          status_id: 905,
+          check_run_id: null,
+          transport: 'commit_status',
+        });
+        assert.equal(jobExitCode({ decision: 'pass', checkRunId: out, autoMerge: null, merge: null }), 0);
+      },
+    );
+  });
+});
+
+test('statusDescription collapses whitespace and enforces GitHub\'s 140-character Commit Status ceiling', () => {
+  const longReasons = Array.from({ length: 12 }, (_, i) => `check_not_green:very_long_check_name_${i}=failure`);
+  const desc = statusDescription(`BLOCK — 12 reason(s):\n${longReasons.join(', ')}`);
+  assert.ok(desc.length <= 140, `expected <= 140 chars, got ${desc.length}`);
+  assert.doesNotMatch(desc, /\n/);
+  assert.ok(desc.endsWith('…'));
+});
+
+test('checkVerdictFor reads the FRESH run as the verdict — newest wins across accumulated cycles (CI checks)', () => {
   const old = runFixture(111, 'success', '2026-11-22T10:30:19Z');
   const fresh = runFixture(222, 'failure', '2026-11-22T18:25:38Z');
   const v = checkVerdictFor(NAME, [old, fresh], SHA);
@@ -238,39 +272,70 @@ test('a LEGACY pull request is never published — mayMutate honoured before any
   });
 });
 
-test('a PAT-shaped 403 is still the documented honest skip — classified, never a crash, and the verdict still counts as delivered', async () => {
+test('a permission-shaped 403 on Commit Status is still the documented honest skip — classified, never a crash, exit 0', async () => {
   await withEnv(baseEnv, async () => {
     await withRouter(
-      [['POST', '/check-runs', { status: 403, json: { message: 'You must authenticate via a GitHub App.' } }]],
+      [['POST', `/statuses/${SHA}`, { status: 403, json: { message: 'Resource not accessible by integration' } }]],
       async () => {
         const out = await publishCheck(PR, passResult(), POLICY);
         assert.equal(out.published, false);
         assert.equal(out.reason, 'token_cannot_create_check_runs');
-        assert.match(out.note, /personal access token/);
+        assert.match(out.note, /statuses: write/);
         assert.equal(
           jobExitCode({ decision: 'pass', checkRunId: out, autoMerge: null, merge: null }),
           0,
-          'a PAT dry run still delivered the verdict (documented skip, exit 0)',
+          'a read-only dry run still delivered the verdict (documented skip, exit 0)',
         );
       },
     );
   });
 });
 
-test('in-cycle consumers PATCH THIS cycle\'s fresh run — the annotation lands on the current suite\'s run, never an older cycle\'s', async () => {
+test('in-cycle annotateCheck updates BOTH the Commit Status description and THIS cycle\'s report check run', async () => {
   await withEnv(baseEnv, async () => {
     await withRouter(
       [
+        ['POST', `/statuses/${SHA}`, { json: (body, calls) => ({ id: 900 + calls.filter((c) => c.url.includes('/statuses/')).length }) }],
         ['POST', '/check-runs', { json: { id: 222 } }],
         ['PATCH', '/check-runs/222', { json: { id: 222 } }],
       ],
       async (calls) => {
         const checkId = await publishCheck(PR, passResult(), POLICY);
-        const out = await annotateCheck(checkId, PR, passResult(), 'merge-arm: workflow_files_no_merge_token');
-        assert.deepEqual(out, { published: true, id: 222 });
+        const out = await annotateCheck(checkId, PR, passResult(), 'merge-arm: workflow_files_no_merge_token', POLICY);
+        assert.equal(out.published, true);
+        const statusPosts = calls.filter((c) => c.method === 'POST' && c.url.endsWith(`/statuses/${SHA}`));
+        assert.equal(statusPosts.length, 2, 'initial status + annotated status');
+        assert.equal(statusPosts[1].body.state, 'success');
+        assert.match(statusPosts[1].body.description, /merge-arm: workflow_files_no_merge_token/);
         const patches = calls.filter((c) => c.method === 'PATCH');
         assert.equal(patches.length, 1);
-        assert.ok(patches[0].url.endsWith('/check-runs/222'), 'the PATCH targets the FRESH run publishCheck just returned');
+        assert.ok(patches[0].url.endsWith('/check-runs/222'), 'the PATCH targets THIS cycle\'s report check run');
+      },
+    );
+  });
+});
+
+test('in-cycle failVerdictCheck with commit_status transport POSTs a failure Commit Status + PATCHes the report check run', async () => {
+  await withEnv(baseEnv, async () => {
+    await withRouter(
+      [
+        ['POST', `/statuses/${SHA}`, { json: (body, calls) => ({ id: 950 + calls.filter((c) => c.url.includes('/statuses/')).length }) }],
+        ['POST', '/check-runs', { json: { id: 333 } }],
+        ['PATCH', '/check-runs/333', { json: { id: 333 } }],
+      ],
+      async (calls) => {
+        const checkId = await publishCheck(PR, passResult(), POLICY);
+        const out = await failVerdictCheck(checkId, PR, passResult(), 'unconfirmed native auto-merge refusal', POLICY);
+        assert.equal(out.failed, true);
+        assert.equal(out.transport, 'commit_status');
+        const statusPosts = calls.filter((c) => c.method === 'POST' && c.url.endsWith(`/statuses/${SHA}`));
+        assert.equal(statusPosts.length, 2);
+        assert.equal(statusPosts[1].body.context, NAME);
+        assert.equal(statusPosts[1].body.state, 'failure');
+        assert.match(statusPosts[1].body.description, /PASS withheld/);
+        const patches = calls.filter((c) => c.method === 'PATCH' && c.url.endsWith('/check-runs/333'));
+        assert.equal(patches.length, 1);
+        assert.equal(patches[0].body.conclusion, 'failure');
       },
     );
   });
