@@ -79,7 +79,7 @@ function readEditPath(obj: Record<string, unknown>): string {
   for (const key of ['path', 'file_path', 'file', 'filePath'] as const) {
     if (typeof obj[key] === 'string' && (obj[key] as string).trim()) return obj[key] as string;
   }
-  return typeof obj.path === 'string' ? obj.path : '';
+  return '';
 }
 
 /**

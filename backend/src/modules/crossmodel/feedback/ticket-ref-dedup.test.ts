@@ -145,4 +145,36 @@ describe('fileFeedbackTicket referenced-ticket-ID dedup', () => {
       }),
     }));
   });
+
+  it('never bumps another tenant agent ticket (cross-tenant isolation)', async () => {
+    const otherTenantAgent = {
+      id: 'c3d4e5f6-0000-4000-8000-000000000003',
+      source: 'agent',
+      userId: 'u-other-tenant',
+      priority: 2,
+      title: 'Other tenant ticket',
+      description: 'Private details',
+      context: { occurrences: 1 },
+      status: 'open',
+    };
+    mockFindMany
+      .mockResolvedValueOnce([]) // exact pass
+      .mockResolvedValueOnce([otherTenantAgent]); // even if a mock returned a foreign row
+
+    const res = await fileFeedbackTicket({
+      userId: 'u-attacker',
+      type: 'enhancement',
+      title: 'Wrap foreign ticket (ticket c3d4e5f6)',
+      description: 'Attempting to reference ticket c3d4e5f6',
+      priority: 3,
+      context: { sessionId: 'sup-attacker', surface: 'chat' },
+    });
+
+    // Query itself scopes to caller's userId or null, AND handler refuses foreign owner.
+    const refQueryWhere = mockFindMany.mock.calls[1][0].where;
+    expect(refQueryWhere.OR).toEqual([{ userId: 'u-attacker' }, { userId: null }]);
+    expect(mockUpdate).not.toHaveBeenCalled();
+    expect('deduped' in res && res.deduped).toBe(false);
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+  });
 });

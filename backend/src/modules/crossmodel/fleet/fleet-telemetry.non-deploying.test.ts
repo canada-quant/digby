@@ -14,6 +14,7 @@ jest.mock('../../../utils/logger', () => ({
 }));
 
 import { classifyWorkerLag, readDeployPicture, servingBuildLine } from './fleet-telemetry';
+import { isNonDeployingChange } from './deploy-inputs';
 
 describe('fleet-telemetry non-deploying delta classification', () => {
   it('marks backend test-only delta as expected + nonDeploying:true', () => {
@@ -68,5 +69,22 @@ describe('fleet-telemetry non-deploying delta classification', () => {
     );
     expect(pic).toContain('Effectively current with main head 33334444');
     expect(pic).not.toContain('NOT on main head:');
+  });
+
+  it('fails closed when GitHub compare is null/unavailable — never reports effectively current', () => {
+    expect(isNonDeployingChange(null)).toBe(false);
+    expect(isNonDeployingChange([])).toBe(false);
+    const v = classifyWorkerLag(null);
+    expect(v.kind).toBe('unknown');
+    expect(v.nonDeploying).toBeUndefined();
+    const pic = readDeployPicture(
+      { sha: '33334444' },
+      [],
+      [{ host: 'web-1', process: 'web', sha: '11112222' }],
+      null,
+      [{ box: 'web-1/web', verdict: v }],
+    );
+    expect(pic).toContain('NOT on main head:');
+    expect(pic).not.toContain('Effectively current');
   });
 });

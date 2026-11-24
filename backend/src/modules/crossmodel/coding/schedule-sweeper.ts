@@ -785,37 +785,41 @@ async function processDueScheduleRow(s: DueScheduleRow, now: Date): Promise<DueR
     const todoRefs = extractScheduleTodoRefs(s.prompt);
     if (todoRefs.length && typeof (prisma as any).projectTodo?.findMany === 'function' && typeof (prisma as any).ownerQuestion?.findMany === 'function') {
       try {
+        const todoScanLimit = Math.max(20, todoRefs.length * 3);
         const todoRows = await prisma.projectTodo.findMany({
           where: {
             userId: s.userId,
             OR: todoRefs.map((ref) => (ref.length === 36 ? { id: ref } : { id: { startsWith: ref } })),
           },
           select: { id: true, status: true, gateQuestionId: true },
-          take: 20,
+          take: todoScanLimit,
         });
-        const gateIds = [...new Set(
-          (Array.isArray(todoRows) ? todoRows : [])
-            .map((t) => (typeof t.gateQuestionId === 'string' ? t.gateQuestionId.trim() : ''))
-            .filter(Boolean),
-        )];
-        const openQuestions = gateIds.length
-          ? await prisma.ownerQuestion.findMany({
-              where: { id: { in: gateIds }, status: 'open' },
-              select: { id: true, status: true },
-            })
-          : [];
-        const obVerdict = decideOwnerBlockedSchedule({
-          refs: todoRefs,
-          todos: Array.isArray(todoRows) ? todoRows : [],
-          openQuestions: Array.isArray(openQuestions) ? openQuestions : [],
-          lastFiredAt: s.lastFiredAt,
-          now,
-        });
-        if (obVerdict.skip) {
-          await prisma.chatSchedule.update({ where: { id: s.id }, data: { lastStatus: 'skipped:owner_blocked' } }).catch(() => {});
-          await refundDailyCapToken(s.sessionId);
-          logger.info(`coding schedule: ${s.id} skipped (owner_blocked) — ${obVerdict.reason}`);
-          return { outcome: 'skipped', reason: 'owner_blocked' };
+        // Fail-open if the scan hit its cap — prefix ambiguity cannot be ruled out.
+        if (Array.isArray(todoRows) && todoRows.length < todoScanLimit) {
+          const gateIds = [...new Set(
+            todoRows
+              .map((t) => (typeof t.gateQuestionId === 'string' ? t.gateQuestionId.trim() : ''))
+              .filter(Boolean),
+          )];
+          const openQuestions = gateIds.length
+            ? await prisma.ownerQuestion.findMany({
+                where: { id: { in: gateIds }, status: 'open' },
+                select: { id: true, status: true },
+              })
+            : [];
+          const obVerdict = decideOwnerBlockedSchedule({
+            refs: todoRefs,
+            todos: todoRows,
+            openQuestions: Array.isArray(openQuestions) ? openQuestions : [],
+            lastFiredAt: s.lastFiredAt,
+            now,
+          });
+          if (obVerdict.skip) {
+            await prisma.chatSchedule.update({ where: { id: s.id }, data: { lastStatus: 'skipped:owner_blocked' } }).catch(() => {});
+            await refundDailyCapToken(s.sessionId);
+            logger.info(`coding schedule: ${s.id} skipped (owner_blocked) — ${obVerdict.reason}`);
+            return { outcome: 'skipped', reason: 'owner_blocked' };
+          }
         }
       } catch (err: any) {
         logger.debug?.(`coding schedule: ${s.id} owner-blocked check failed open (${err?.message ?? err})`);

@@ -874,15 +874,21 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
   // ── Explicit referenced-ticket-ID dedup: when a filing wraps a SINGLE
   //    existing OPEN ticket ID (e.g. `Fix X (ticket a1b2c3d4)`), attach it to
   //    that ticket instead of creating a duplicate row and colliding lane.
-  //    Agent-filed open tickets are bumped directly; user-filed open tickets
-  //    are never mutated (linked read-only, matching the cross-source rule).
-  //    System-originated filings skip this pass; closed tickets never match.
+  //    Strictly tenant-scoped: only considers tickets owned by the filing
+  //    user (`userId === opts.userId`) or global unowned (`userId === null`,
+  //    which only an admin filer may bump). Agent-filed open tickets are
+  //    bumped directly; user-filed open tickets are never mutated (linked
+  //    read-only, matching the cross-source rule). System-originated filings
+  //    skip this pass; closed tickets never match.
   if (!isSystemTicketFiling(context)) {
     const refTicketId = extractReferencedTicketId(title, description);
     if (refTicketId) {
       const refMatches = await prisma.userFeatureRequest.findMany({
         where: {
           status: { in: [...OPEN_TICKET_STATUSES] },
+          ...(opts.userId
+            ? { OR: [{ userId: opts.userId }, { userId: null }] }
+            : { userId: null }),
           ...(refTicketId.length === 36
             ? { id: refTicketId }
             : { id: { startsWith: refTicketId } }),
@@ -893,7 +899,11 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
       if (Array.isArray(refMatches) && refMatches.length === 1) {
         const refRow = refMatches[0];
         if (refRow.source === 'agent') {
-          return bumpDedupedTicket(refRow, { priority, description: await descriptionForBump(refRow.id), context }, 'referenced-ticket-id');
+          const sameOwner = opts.userId != null && refRow.userId === opts.userId;
+          const unownedAllowed = refRow.userId === null && (opts.userId == null || await isAdminUser(opts.userId));
+          if (sameOwner || unownedAllowed) {
+            return bumpDedupedTicket(refRow, { priority, description: await descriptionForBump(refRow.id), context }, 'referenced-ticket-id');
+          }
         }
         if (refRow.source === 'user' && opts.userId && refRow.userId === opts.userId) {
           const linkedExisting = await prisma.userFeatureRequest.findFirst({

@@ -842,6 +842,22 @@ describe('dispatch_platform_task (Option D — platform-engineering lane)', () =
     expect(fb.fileFeedbackTicket).toHaveBeenCalledTimes(1);
   });
 
+  it('deduped filing from dispatch_platform_task reports existing ticket & lane instead of claiming a new lane', async () => {
+    fb.isAdminUser.mockResolvedValue(true);
+    autonomySvc.getChatAutonomy.mockResolvedValue({ allowedTools: ['dispatch_platform_task'], scheduleCap: 48 });
+    laneSvc.dispatchTaskToLane.mockResolvedValue({ sent: false, reason: 'ticket_lane' });
+    fb.fileFeedbackTicket.mockResolvedValueOnce({
+      deduped: true,
+      ticket: { id: 'a1b2c3d4-0000-4000-8000-000000000001', status: 'in_progress', context: { dispatchedTo: 'lane9999-0000-4000-8000-000000000001' } },
+    });
+    const out = await executePlatformTool(makeCtx(), 'dispatch_platform_task', { title: 'Wrap existing bug (ticket a1b2c3d4)', description: 'Escalating ticket a1b2c3d4' });
+    const parsed = JSON.parse(out);
+    expect(parsed).toMatchObject({ ok: true, tool: 'dispatch_platform_task', ids: { filedTicketId: 'a1b2c3d4-0000-4000-8000-000000000001' } });
+    expect(parsed.message).toContain('Already tracked as existing ticket a1b2c3d4-0000-4000-8000-000000000001');
+    expect(parsed.message).toContain('already dispatched to lane lane9999');
+    expect(parsed.message).not.toContain('Filed as feedback ticket');
+  });
+
   it('a NON-admin never reaches the lane — the call degrades straight to a feedback ticket', async () => {
     fb.isAdminUser.mockResolvedValue(false);
     autonomySvc.getChatAutonomy.mockResolvedValue({ allowedTools: ['dispatch_platform_task'], scheduleCap: 48 });

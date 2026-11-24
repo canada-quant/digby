@@ -88,4 +88,27 @@ describe('apply_patch replace_all per hunk', () => {
     expect(plan.failures).toHaveLength(1);
     expect(plan.failures[0].reason).toBe('overlap');
   });
+
+  it('uses non-overlapping matches for self-overlapping needles and keeps interleaved hunk regions accurate', () => {
+    const p1 = planFilePatch('aaa\n', [{ oldString: 'aa', newString: 'X', replaceAll: true }]);
+    expect(p1.failures).toEqual([]);
+    expect(p1.next).toBe('Xa\n');
+
+    const src = ['line1: FOO', 'line2: keep', 'line3: MID', 'line4: FOO', 'line5: TAIL', ''].join('\n');
+    const p2 = planFilePatch(src, [
+      { oldString: 'line3: MID', newString: 'line3: MIDDLE_EDITED' },
+      { oldString: 'FOO', newString: 'BAR_EXPANDED', replaceAll: true },
+      { oldString: 'line5: TAIL', newString: 'line5: TAIL_DONE' },
+    ]);
+    expect(p2.failures).toEqual([]);
+    expect(p2.next).toBe(['line1: BAR_EXPANDED', 'line2: keep', 'line3: MIDDLE_EDITED', 'line4: BAR_EXPANDED', 'line5: TAIL_DONE', ''].join('\n'));
+    // Interleaved overlap check still catches a later hunk trying to edit the earlier hunk's output.
+    const p3 = planFilePatch(src, [
+      { oldString: 'line3: MID', newString: 'line3: MIDDLE_EDITED' },
+      { oldString: 'FOO', newString: 'BAR_EXPANDED', replaceAll: true },
+      { oldString: 'MIDDLE_EDITED', newString: 'CORRUPT' },
+    ]);
+    expect(p3.failures).toHaveLength(1);
+    expect(p3.failures[0].reason).toBe('overlap');
+  });
 });

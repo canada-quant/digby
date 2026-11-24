@@ -134,4 +134,34 @@ describe('ticket-postdeploy-verifier heal persistence & commitSha fallback', () 
       expect.objectContaining({ commitSha: 'deadbeef1234567890abcdef1234567890abcdef' }),
     );
   });
+
+  it('uses status-guarded updateMany so a concurrent status transition (count: 0) is never clobbered', async () => {
+    mockUpdateMany.mockResolvedValueOnce({ count: 0 });
+    const row: any = {
+      id: '33333333-3333-4000-8000-000000000003',
+      type: 'bug_report',
+      status: 'awaiting_verification',
+      priority: 2,
+      title: 'log-signal: concurrent status change',
+      adminNote: '[machine-close evidence: commit aabbccdd11223344]',
+      userId: 'u-1',
+      createdAt: new Date('2026-11-20T00:00:00.000Z'),
+      context: {
+        acceptanceMetricSource: 'autofiler-default',
+        acceptanceMetric: {
+          probe: 'app_error_log_count',
+          params: { messagePattern: 'concurrent status change' },
+          operator: '<=',
+          target: 2,
+          windowHours: 24,
+        },
+        verification: { queuedAt: '2026-11-20T01:00:00.000Z', lastVerdict: 'waiting' },
+      },
+    };
+    const verdict = await verifyTicketRow(row, NOW);
+    expect(verdict).toBe('waiting');
+    expect(mockUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: row.id, status: 'awaiting_verification' },
+    }));
+  });
 });
