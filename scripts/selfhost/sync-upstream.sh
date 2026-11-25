@@ -2,24 +2,13 @@
 # sync-upstream.sh — autonomous upstream sync & contribution helper for
 # self-hosted forks of Digby (canada-quant/digby).
 #
-# WHY THIS EXISTS:
-#   scripts/selfhost/auto-update.sh only fast-forwards `origin/main` (the
-#   operator's own fork). A self-hosted fork that self-enhances and learns on
-#   its own context also needs a deterministic, fail-closed way to:
-#     1. Check divergence against `upstream/main` (--check)
-#     2. Pull & merge `upstream/main` cleanly, or emit the exact conflict list
-#        for an agent/operator to resolve with tests (--sync)
-#     3. Propose generalizable fork commits back upstream as a clean PR off
-#        `upstream/main` after a mechanical scrub pre-flight over diff, commit
-#        messages, branch name, PR title, and PR body (--propose-pr)
-#
 # EXIT CODES:
 #   0   clean / up-to-date / synced / PR opened
 #   1   usage or runtime error
 #   3   ISOLATION BOUNDARY refusal (non-prod instance targeting prod slug or empty origin)
 #   10  merge or cherry-pick conflicts detected (JSON output lists `conflicted_files`)
 #   11  verification command failed after merge/cherry-pick (reverted cleanly)
-#   12  scrub pre-flight refused push (secret, binary, or private-infra marker)
+#   12  scrub pre-flight refused push (secret, binary, private-infra marker, or invalid rules file)
 set -euo pipefail
 
 UPSTREAM_REMOTE="${DIGBY_UPSTREAM_REMOTE:-upstream}"
@@ -45,9 +34,9 @@ UPSTREAM_SLUG="${DIGBY_UPSTREAM_SLUG:-canada-quant/digby}"
 usage() {
   cat <<'EOF'
 Usage:
-  sync-upstream.sh --check
-  sync-upstream.sh --sync [--apply] [--keep-conflicts] [--verify-cmd "<cmd>"]
-  sync-upstream.sh --propose-pr --commits "<sha|range>" --branch "<name>" --title "<title>" [--body "<text>"] [--verify-cmd "<cmd>"]
+  DIGBY_INSTANCE=selfhost sync-upstream.sh --check
+  DIGBY_INSTANCE=selfhost sync-upstream.sh --sync [--apply] [--keep-conflicts] [--verify-cmd "<cmd>"]
+  DIGBY_INSTANCE=selfhost sync-upstream.sh --propose-pr --commits "<sha|range>" --branch "<name>" --title "<title>" [--body "<text>"] [--verify-cmd "<cmd>"]
 EOF
 }
 
@@ -62,7 +51,7 @@ while [ $# -gt 0 ]; do
     --commits)        COMMITS="${2:?--commits needs a sha or range}"; shift 2 ;;
     --branch)         PR_BRANCH="${2:?--branch needs a branch name}"; shift 2 ;;
     --title)          PR_TITLE="${2:?--title needs a title}"; shift 2 ;;
-    --body)           PR_BODY="${2:-}"; shift 2 ;;
+    --body)           [ $# -ge 2 ] || { echo "sync-upstream.sh: --body needs a value" >&2; exit 1; }; PR_BODY="$2"; shift 2 ;;
     -h|--help)        usage; exit 0 ;;
     *) echo "sync-upstream.sh: unknown argument: $1" >&2; usage >&2; exit 1 ;;
   esac
@@ -109,24 +98,40 @@ print(json.dumps(items))
 '
 }
 
+json_obj() {
+  python3 -c '
+import json, sys
+out = {}
+args = sys.argv[1:]
+for i in range(0, len(args), 2):
+    out[args[i]] = args[i+1]
+print(json.dumps(out, separators=(",", ":")))
+' "$@"
+}
+
 # Mechanical scrub pre-flight across ALL publish channels before pushing:
-#   1. added lines in git diff
-#   2. cherry-picked commit messages
-#   3. PR branch name, title, and body
-#   4. binary file additions (unless DIGBY_ALLOW_BINARY_PR=1)
-#   5. optional operator-private forbid rules file (DIGBY_SCRUB_RULES_FILE)
-#   6. gitleaks when installed on PATH
+#   1. added lines in git diff (including lines starting with '+')
+#   2. changed file paths (git diff --name-status)
+#   3. commit author/committer names, emails, and message bodies
+#   4. PR branch name, title, and body
+#   5. binary file additions (unless DIGBY_ALLOW_BINARY_PR=1)
+#   6. FAIL-CLOSED operator-private forbid rules file (DIGBY_SCRUB_RULES_FILE)
+#   7. gitleaks when installed on PATH
 scrub_preflight_all() {
   local base_ref="$1" pr_branch="$2" pr_title="$3" pr_body="$4"
-  local tmp_diff tmp_bundle
-  tmp_diff="$(mktemp)"
-  tmp_bundle="$(mktemp)"
+  local tmp_dir tmp_diff tmp_bundle
+  tmp_dir="$(mktemp -d)"
+  tmp_diff="${tmp_dir}/diff.patch"
+  tmp_bundle="${tmp_dir}/bundle.txt"
   git diff "${base_ref}..HEAD" > "$tmp_diff"
 
   {
-    grep -E '^\+[^+]' "$tmp_diff" || true
+    # Every added line (including lines starting with '+'), minus unified-diff file headers
+    grep -E '^\+' "$tmp_diff" | grep -Ev '^\+\+\+ (b/|/dev/null)' || true
     printf '\n'
-    git log --format=%B "${base_ref}..HEAD" || true
+    git diff --name-status "${base_ref}..HEAD" || true
+    printf '\n'
+    git log --format='%an%n%ae%n%cn%n%ce%n%B' "${base_ref}..HEAD" || true
     printf '\n%s\n%s\n%s\n' "$pr_branch" "$pr_title" "$pr_body"
   } > "$tmp_bundle"
 
@@ -136,7 +141,7 @@ scrub_preflight_all() {
       hits="${hits}binary_file_in_diff "
     fi
   fi
-  if grep -Eq 'BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AWS_SECRET_ACCESS_KEY[[:space:]]*[:=]|sk-(proj-|ant-api[0-9]+-)?[A-Za-z0-9_-]{20,}|sk_(live|test)_[A-Za-z0-9]{16,}' "$tmp_bundle"; then
+  if grep -Eq 'BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AWS_SECRET_ACCESS_KEY[[:space:]]*[:=]|(^|[^A-Za-z0-9])sk-(proj-|ant-api[0-9]+-)?[A-Za-z0-9_-]{20,}|(^|[^A-Za-z0-9])sk_(live|test)_[A-Za-z0-9]{16,}' "$tmp_bundle"; then
     hits="${hits}secret_shape "
   fi
   if grep -Eq 'postgres(ql)?://[^/[:space:]]+:[^@[:space:]]+@|\.rds\.amazonaws\.com' "$tmp_bundle"; then
@@ -152,25 +157,60 @@ scrub_preflight_all() {
     hits="${hits}prod_repo_slug "
   fi
 
-  # Optional operator-private forbid rules (same TAB-separated `forbid <label> <regex>`
-  # syntax as scripts/publish/export-public-tree.sh — keeps org literals out of public git).
-  if [ -n "$SCRUB_RULES_FILE" ] && [ -r "$SCRUB_RULES_FILE" ]; then
-    while IFS=$'\t' read -r kind label regex _allow || [ -n "${kind:-}" ]; do
-      [ "$kind" = "forbid" ] || continue
-      [ -n "${label:-}" ] && [ -n "${regex:-}" ] || continue
-      if grep -Eq "$regex" "$tmp_bundle"; then
-        hits="${hits}rule:${label} "
+  # FAIL-CLOSED operator-private forbid rules (TAB-separated `forbid <label> <regex>`):
+  # unreadable path, malformed line, invalid regex (grep rc=2), or 0 usable rules
+  # all abort the push — mirroring scripts/publish/export-public-tree.sh.
+  if [ -n "$SCRUB_RULES_FILE" ]; then
+    if [ ! -r "$SCRUB_RULES_FILE" ]; then
+      hits="${hits}rules_file_unreadable "
+    else
+      local rule_count=0 lineno=0
+      while IFS=$'\t' read -r raw_kind raw_label raw_regex _raw_allow || [ -n "${raw_kind:-}" ]; do
+        lineno=$((lineno + 1))
+        local kind="${raw_kind%$'\r'}"
+        local label="${raw_label%$'\r'}"
+        local regex="${raw_regex%$'\r'}"
+        case "$kind" in
+          ''|'#'*) continue ;;
+          redact|drop|supply) continue ;;
+          forbid)
+            if [ -z "$label" ] || [ -z "$regex" ]; then
+              hits="${hits}rules_malformed_line:${lineno} "
+              continue
+            fi
+            rule_count=$((rule_count + 1))
+            set +e
+            grep -Eq "$regex" "$tmp_bundle"
+            local grc=$?
+            set -e
+            if [ "$grc" -eq 0 ]; then
+              hits="${hits}rule:${label} "
+            elif [ "$grc" -ne 1 ]; then
+              hits="${hits}rules_invalid_regex:${label} "
+            fi
+            ;;
+          *)
+            hits="${hits}rules_unknown_directive:${lineno} "
+            ;;
+        esac
+      done < "$SCRUB_RULES_FILE"
+      if [ "$rule_count" -eq 0 ]; then
+        hits="${hits}rules_file_empty "
       fi
-    done < "$SCRUB_RULES_FILE"
+    fi
   fi
 
   if command -v gitleaks >/dev/null 2>&1; then
-    if ! gitleaks detect --no-git --source "$tmp_bundle" --no-banner >/dev/null 2>&1; then
+    set +e
+    gitleaks dir "$tmp_dir" --no-banner >/dev/null 2>&1
+    local glrc=$?
+    set -e
+    if [ "$glrc" -ne 0 ]; then
       hits="${hits}gitleaks "
     fi
   fi
 
-  rm -f "$tmp_diff" "$tmp_bundle"
+  rm -rf "$tmp_dir"
   if [ -n "$hits" ]; then
     printf '%s' "${hits% }"
     return 1
@@ -253,7 +293,7 @@ if [ "$MODE" = "sync" ]; then
       if [ -n "$VERIFY_CMD" ]; then
         if ! bash -c "$VERIFY_CMD" >&2; then
           git reset --hard "$LOCAL_HEAD" >/dev/null
-          printf '{"status":"verify_failed","reverted_to":"%s","upstream_head":"%s"}\n' "$LOCAL_HEAD" "$UPSTREAM_HEAD"
+          json_obj status verify_failed reverted_to "$LOCAL_HEAD" upstream_head "$UPSTREAM_HEAD"
           exit 11
         fi
       fi
@@ -267,7 +307,13 @@ if [ "$MODE" = "sync" ]; then
       exit 0
     fi
   else
-    CONFLICTS_JSON="$(git diff --name-only --diff-filter=U | sort -u | json_escape_array)"
+    CONFLICT_LIST="$(git diff --name-only --diff-filter=U | sort -u)"
+    if [ -z "$CONFLICT_LIST" ]; then
+      git merge --abort >/dev/null 2>&1 || true
+      echo "sync-upstream.sh: git merge failed with no conflicted paths (check unrelated histories or git state)" >&2
+      exit 1
+    fi
+    CONFLICTS_JSON="$(printf '%s\n' "$CONFLICT_LIST" | json_escape_array)"
     if [ "$KEEP_CONFLICTS" != "1" ]; then
       git merge --abort >/dev/null 2>&1 || true
     fi
@@ -295,6 +341,7 @@ if [ "$MODE" = "propose-pr" ]; then
   ORIG_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
   cleanup_pr_branch() {
     git cherry-pick --abort >/dev/null 2>&1 || true
+    git reset --hard HEAD >/dev/null 2>&1 || true
     git checkout "$ORIG_BRANCH" >/dev/null 2>&1 || true
     git branch -D "$PR_BRANCH" >/dev/null 2>&1 || true
   }
@@ -303,25 +350,31 @@ if [ "$MODE" = "propose-pr" ]; then
   if ! git cherry-pick $COMMITS >/dev/null 2>&1; then
     CONFLICTS_JSON="$(git diff --name-only --diff-filter=U | sort -u | json_escape_array)"
     cleanup_pr_branch
-    printf '{"status":"cherry_pick_conflicts","commits":"%s","conflicted_files":%s}\n' "$COMMITS" "$CONFLICTS_JSON"
+    python3 -c 'import json,sys; print(json.dumps({"status":"cherry_pick_conflicts","commits":sys.argv[1],"conflicted_files":json.loads(sys.argv[2])}, separators=(",",":")))' "$COMMITS" "$CONFLICTS_JSON"
     exit 10
+  fi
+  PICKED_HEAD="$(git rev-parse HEAD)"
+  if [ -n "$VERIFY_CMD" ]; then
+    if ! bash -c "$VERIFY_CMD" >&2; then
+      cleanup_pr_branch
+      json_obj status verify_failed commits "$COMMITS"
+      exit 11
+    fi
+    if [ "$(git rev-parse HEAD)" != "$PICKED_HEAD" ] || [ -n "$(git status --porcelain)" ]; then
+      cleanup_pr_branch
+      json_obj status verify_mutated_tree commits "$COMMITS"
+      exit 11
+    fi
   fi
   SCRUB_HITS=""
   if ! SCRUB_HITS="$(scrub_preflight_all "$UPSTREAM_REF" "$PR_BRANCH" "$PR_TITLE" "$PR_BODY")"; then
     cleanup_pr_branch
-    printf '{"status":"scrub_preflight_failed","commits":"%s","reasons":"%s"}\n' "$COMMITS" "$SCRUB_HITS"
+    json_obj status scrub_preflight_failed commits "$COMMITS" reasons "$SCRUB_HITS"
     exit 12
-  fi
-  if [ -n "$VERIFY_CMD" ]; then
-    if ! bash -c "$VERIFY_CMD" >&2; then
-      cleanup_pr_branch
-      printf '{"status":"verify_failed","commits":"%s"}\n' "$COMMITS"
-      exit 11
-    fi
   fi
   git push -u origin "$PR_BRANCH" >&2
   PR_URL="$(gh pr create --repo "$UPSTREAM_SLUG" --base "$UPSTREAM_BRANCH" --title "$PR_TITLE" --body "${PR_BODY:-Proposed upstream from self-hosted fork via sync-upstream.sh.}")"
   git checkout "$ORIG_BRANCH" >/dev/null 2>&1 || true
-  printf '{"status":"pr_created","branch":"%s","pr_url":"%s"}\n' "$PR_BRANCH" "$PR_URL"
+  json_obj status pr_created branch "$PR_BRANCH" pr_url "$PR_URL"
   exit 0
 fi

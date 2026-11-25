@@ -97,8 +97,8 @@ else
   bad "--sync --apply failed: $OUT"
 fi
 
-# 5. --propose-pr happy path: cherry-picks a clean fork commit onto upstream/main, pushes to fork.git, calls gh pr create
-echo "reusable-fix" > good-fix.txt
+# 5. --propose-pr happy path (also verifies anchored sk- does NOT false-positive on prose like task-migration-...)
+echo "reusable-fix task-migration-to-the-new-architecture" > good-fix.txt
 git add good-fix.txt && git commit -m "feat: reusable fix" >/dev/null
 GOOD_SHA="$(git rev-parse HEAD)"
 OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
@@ -107,15 +107,15 @@ if echo "$OUT" | grep -q '"status":"pr_created"' \
   && echo "$OUT" | grep -q 'pull/999' \
   && git -C "$WORK/fork.git" show-ref --verify --quiet refs/heads/upstream/good-fix \
   && [ "$(git rev-parse --abbrev-ref HEAD)" = "main" ]; then
-  ok "--propose-pr pushes clean branch to fork, opens PR via gh, and restores original branch"
+  ok "--propose-pr pushes clean branch (incl. task-migration prose), opens PR via gh, restores branch"
 else
   bad "--propose-pr happy path failed: out=$OUT branch=$(git rev-parse --abbrev-ref HEAD)"
 fi
 
-# 6. --propose-pr scrub pre-flight blocks synthetic RFC6598 CGNAT IP in diff BEFORE push (exit 12)
-SYNTH_CGNAT="100.64.0.9"
-echo "host=${SYNTH_CGNAT}" > leak.txt
-git add leak.txt && git commit -m "chore: synthetic cgnat specimen" >/dev/null
+# 6. --propose-pr scrub pre-flight blocks top-of-range synthetic RFC6598 CGNAT IP in diff BEFORE push (exit 12)
+SYNTH_CGNAT="100.127.254.254"
+echo "+host=${SYNTH_CGNAT}" > leak.txt
+git add leak.txt && git commit -m "chore: synthetic cgnat specimen with leading plus" >/dev/null
 LEAK_SHA="$(git rev-parse HEAD)"
 set +e
 OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
@@ -127,12 +127,13 @@ if [ "$RC" -eq 12 ] \
   && echo "$OUT" | grep -q 'tailnet_cgnat_ip' \
   && ! git -C "$WORK/fork.git" show-ref --verify --quiet refs/heads/upstream/leak-test \
   && [ "$(git rev-parse --abbrev-ref HEAD)" = "main" ]; then
-  ok "--propose-pr scrub pre-flight blocks synthetic CGNAT IP before push (exit 12)"
+  ok "--propose-pr scrub pre-flight blocks synthetic CGNAT IP (even on leading-'+' line) before push (exit 12)"
 else
   bad "--propose-pr scrub pre-flight CGNAT failed: rc=$RC out=$OUT"
 fi
 
-# 7. --propose-pr scrub pre-flight blocks modern sk-proj key shape AND PR body leaks AND custom forbid rules (exit 12)
+# 7. --propose-pr scrub pre-flight blocks sk-proj key, db_infra_url, aws_infra_id, prod_repo_slug (commit msg),
+#    file path channel, author email channel, branch name channel, binary files, and gitleaks
 SYNTH_KEY="sk-proj-$(printf 'A%.0s' {1..24})"
 set +e
 OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
@@ -145,19 +146,193 @@ else
   bad "--propose-pr body scrub failed: rc=$RC out=$OUT"
 fi
 
-printf 'forbid\tinternal-domain\tinternal\\.example\\.lan\n' > "$WORK/custom-scrub.rules"
+# 7b. db_infra_url + aws_infra_id in diff
+echo "url=postgresql://app:pw@db.example.rds.amazonaws.com/db ec2=i-0123456789abcdef0" > infra-leak.txt
+git add infra-leak.txt && git commit -m "chore: infra specimen" >/dev/null
+INFRA_SHA="$(git rev-parse HEAD)"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$INFRA_SHA" --branch "upstream/infra-leak" --title "chore: infra" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'db_infra_url' && echo "$OUT" | grep -q 'aws_infra_id'; then
+  ok "--propose-pr blocks db_infra_url and aws_infra_id in diff (exit 12)"
+else
+  bad "--propose-pr db/aws scrub failed: rc=$RC out=$OUT"
+fi
+
+# 7c. prod_repo_slug in commit message channel
+echo "clean-content" > msg-leak.txt
+git add msg-leak.txt && git commit -m "chore: synced from example-org/crossmodel" >/dev/null
+MSG_LEAK_SHA="$(git rev-parse HEAD)"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$MSG_LEAK_SHA" --branch "upstream/msg-leak" --title "chore: clean title" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'prod_repo_slug'; then
+  ok "--propose-pr blocks prod_repo_slug in commit message channel (exit 12)"
+else
+  bad "--propose-pr commit-message scrub failed: rc=$RC out=$OUT"
+fi
+
+# 7d. Custom rules (incl. CRLF) block PR title, branch name, file path, AND commit author email channels
+printf 'forbid\tinternal-domain\tinternal\\.example\\.lan\r\n' > "$WORK/custom-scrub.rules"
 set +e
 OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_SCRUB_RULES_FILE="$WORK/custom-scrub.rules" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
   --propose-pr --commits "$GOOD_SHA" --branch "upstream/custom-rule" --title "connect to internal.example.lan" 2>/dev/null)"
 RC=$?
 set -e
 if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'rule:internal-domain' && ! git -C "$WORK/fork.git" show-ref --verify --quiet refs/heads/upstream/custom-rule; then
-  ok "--propose-pr honors custom DIGBY_SCRUB_RULES_FILE forbid rules on PR title (exit 12)"
+  ok "--propose-pr honors CRLF DIGBY_SCRUB_RULES_FILE forbid rules on PR title (exit 12)"
 else
-  bad "--propose-pr custom scrub rule failed: rc=$RC out=$OUT"
+  bad "--propose-pr custom scrub rule (CRLF/title) failed: rc=$RC out=$OUT"
 fi
 
-# 8. --propose-pr verify failure rolls back and does NOT push (exit 11)
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_SCRUB_RULES_FILE="$WORK/custom-scrub.rules" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/internal.example.lan-fix" --title "clean title" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'rule:internal-domain'; then
+  ok "--propose-pr scans PR branch-name channel (exit 12)"
+else
+  bad "--propose-pr branch-name scrub failed: rc=$RC out=$OUT"
+fi
+
+mkdir -p ops
+echo "clean runbook" > ops/internal.example.lan-runbook.md
+git add ops/internal.example.lan-runbook.md && git commit -m "docs: clean runbook" >/dev/null
+PATH_LEAK_SHA="$(git rev-parse HEAD)"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_SCRUB_RULES_FILE="$WORK/custom-scrub.rules" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$PATH_LEAK_SHA" --branch "upstream/path-leak" --title "docs: runbook" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'rule:internal-domain'; then
+  ok "--propose-pr scans changed file-path channel (exit 12)"
+else
+  bad "--propose-pr file-path scrub failed: rc=$RC out=$OUT"
+fi
+
+echo "clean author test" > author-test.txt
+git add author-test.txt
+GIT_AUTHOR_EMAIL="ops@internal.example.lan" GIT_COMMITTER_EMAIL="ops@internal.example.lan" git commit -m "chore: clean" >/dev/null
+AUTHOR_LEAK_SHA="$(git rev-parse HEAD)"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_SCRUB_RULES_FILE="$WORK/custom-scrub.rules" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$AUTHOR_LEAK_SHA" --branch "upstream/author-leak" --title "chore: clean" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'rule:internal-domain'; then
+  ok "--propose-pr scans commit author/committer email channel (exit 12)"
+else
+  bad "--propose-pr author-email scrub failed: rc=$RC out=$OUT"
+fi
+
+# 7e. Fail-closed DIGBY_SCRUB_RULES_FILE: unreadable, malformed, unknown directive, invalid regex, empty (0 rules)
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_SCRUB_RULES_FILE="$WORK/does-not-exist.rules" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/bad-rules-1" --title "clean" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'rules_file_unreadable'; then
+  ok "DIGBY_SCRUB_RULES_FILE fails closed on unreadable path (exit 12)"
+else
+  bad "unreadable rules file did not fail closed: rc=$RC out=$OUT"
+fi
+
+printf 'forbid\tmissing-regex\n' > "$WORK/malformed.rules"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_SCRUB_RULES_FILE="$WORK/malformed.rules" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/bad-rules-2" --title "clean" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'rules_malformed_line:1'; then
+  ok "DIGBY_SCRUB_RULES_FILE fails closed on malformed forbid line (exit 12)"
+else
+  bad "malformed rules file did not fail closed: rc=$RC out=$OUT"
+fi
+
+printf 'forbid bad-regex [unclosed\n' > "$WORK/space-sep.rules"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_SCRUB_RULES_FILE="$WORK/space-sep.rules" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/bad-rules-3" --title "clean" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'rules_unknown_directive:1'; then
+  ok "DIGBY_SCRUB_RULES_FILE fails closed on non-tab/unknown directive (exit 12)"
+else
+  bad "unknown directive rules file did not fail closed: rc=$RC out=$OUT"
+fi
+
+printf 'forbid\tbroken-re\t[unclosed\n' > "$WORK/invalid-re.rules"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_SCRUB_RULES_FILE="$WORK/invalid-re.rules" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/bad-rules-4" --title "clean" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'rules_invalid_regex:broken-re'; then
+  ok "DIGBY_SCRUB_RULES_FILE fails closed on invalid regex (exit 12)"
+else
+  bad "invalid regex rules file did not fail closed: rc=$RC out=$OUT"
+fi
+
+printf '# comments only\n\n' > "$WORK/empty.rules"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_SCRUB_RULES_FILE="$WORK/empty.rules" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/bad-rules-5" --title "clean" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'rules_file_empty'; then
+  ok "DIGBY_SCRUB_RULES_FILE fails closed when 0 forbid rules loaded (exit 12)"
+else
+  bad "empty rules file did not fail closed: rc=$RC out=$OUT"
+fi
+
+# 7f. Binary file refusal (default DIGBY_ALLOW_BINARY_PR=0 blocks; =1 permits)
+python3 -c 'open("blob.bin","wb").write(b"\x00\x01\x02\x03\xff\xfe")'
+git add blob.bin && git commit -m "chore: binary asset" >/dev/null
+BIN_SHA="$(git rev-parse HEAD)"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$BIN_SHA" --branch "upstream/bin-blocked" --title "chore: bin" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'binary_file_in_diff'; then
+  ok "--propose-pr blocks binary additions by default (exit 12)"
+else
+  bad "--propose-pr binary refusal failed: rc=$RC out=$OUT"
+fi
+
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_ALLOW_BINARY_PR=1 DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$BIN_SHA" --branch "upstream/bin-allowed" --title "chore: bin allowed")"
+if echo "$OUT" | grep -q '"status":"pr_created"'; then
+  ok "--propose-pr permits binary additions when DIGBY_ALLOW_BINARY_PR=1"
+else
+  bad "--propose-pr DIGBY_ALLOW_BINARY_PR=1 failed: out=$OUT"
+fi
+
+# 7g. gitleaks dir leg (stubbed) blocks push with exit 12
+mkdir -p "$WORK/gl-bin"
+cat > "$WORK/gl-bin/gitleaks" <<'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" = "dir" ] && exit 1
+exit 0
+EOF
+chmod +x "$WORK/gl-bin/gitleaks"
+set +e
+OUT="$(PATH="$WORK/gl-bin:$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/gl-block" --title "clean" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'gitleaks'; then
+  ok "--propose-pr invokes gitleaks dir and blocks on findings (exit 12)"
+else
+  bad "--propose-pr gitleaks dir test failed: rc=$RC out=$OUT"
+fi
+
+# 8. --propose-pr verify failure AND mutating --verify-cmd roll back cleanly (exit 11)
 set +e
 OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
   --propose-pr --commits "$GOOD_SHA" --branch "upstream/bad-verify" --title "bad" --verify-cmd "exit 1" 2>/dev/null)"
@@ -169,6 +344,29 @@ if [ "$RC" -eq 11 ] \
   ok "--propose-pr --verify-cmd failure exits 11 without pushing and cleans branch"
 else
   bad "--propose-pr verify failure test failed: rc=$RC out=$OUT"
+fi
+
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/mut-verify" --title "mut" --verify-cmd "echo dirty > extra.tmp" 2>/dev/null)"
+RC=$?
+set -e
+rm -f extra.tmp
+if [ "$RC" -eq 11 ] && echo "$OUT" | grep -q '"status":"verify_mutated_tree"' && ! git -C "$WORK/fork.git" show-ref --verify --quiet refs/heads/upstream/mut-verify; then
+  ok "--propose-pr rejects mutating --verify-cmd before scrub/push (exit 11)"
+else
+  bad "--propose-pr mutating verify test failed: rc=$RC out=$OUT"
+fi
+
+# 8b. --body as last arg exits 1 cleanly
+set +e
+OUT="$(DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" --check --body 2>&1)"
+RC=$?
+set -e
+if [ "$RC" -eq 1 ] && echo "$OUT" | grep -q -- '--body needs a value'; then
+  ok "--body without value exits 1 cleanly"
+else
+  bad "--body missing value test failed: rc=$RC out=$OUT"
 fi
 
 # 9. Conflict case (including modify/delete): --check parses exact filenames, --sync exits 10, --propose-pr cherry-pick conflict exits 10

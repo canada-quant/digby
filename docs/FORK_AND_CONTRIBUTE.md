@@ -19,8 +19,14 @@
 
 2. **Self-Hosted User Forks (e.g. an operator's fork of `canada-quant/digby`)**
    - Self-hosted instances run with `DIGBY_INSTANCE=selfhost` and self-enhance on **their own fork only** (enforced by the isolation boundary in `scripts/selfhost/auto-update.sh`, `scripts/selfhost/sync-upstream.sh`, and `backend/src/modules/crossmodel/platform/instance-targets.ts`).
-   - **Pulling upstream & resolving conflicts:** run `scripts/selfhost/sync-upstream.sh --check` or `--sync --apply --verify-cmd "<test cmd>"`. When conflicts exist (exit 10 with JSON `conflicted_files`), resolve them in a branch, verify tests green, and merge into the fork's `main`.
-   - **Contributing improvements back upstream:** nominate clean, generalizable, scrub-safe commits (no local hostnames, IPs, credentials, or operator-specific state) with `scripts/selfhost/sync-upstream.sh --propose-pr --commits "<sha>" --branch "<name>" --title "<title>"`, which cherry-picks onto `upstream/main` and opens a cross-repo PR against `canada-quant/digby`.
+   - **Pulling upstream & resolving conflicts:** always pass `DIGBY_INSTANCE=selfhost` when invoking from a host shell (it defaults to `prod` like `auto-update.sh`):
+     - `DIGBY_INSTANCE=selfhost scripts/selfhost/sync-upstream.sh --check`
+     - `DIGBY_INSTANCE=selfhost scripts/selfhost/sync-upstream.sh --sync --apply --verify-cmd "<test cmd>"`
+     When conflicts exist (exit 10 with JSON `conflicted_files`), resolve them in a branch, verify tests green, and merge into the fork's `main`.
+   - **Contributing improvements back upstream:** nominate clean, generalizable, scrub-safe commits (no local hostnames, IPs, credentials, binaries, or operator-specific state) with:
+     - `DIGBY_INSTANCE=selfhost DIGBY_SCRUB_RULES_FILE=/path/to/private-forbid.rules scripts/selfhost/sync-upstream.sh --propose-pr --commits "<sha>" --branch "<name>" --title "<title>"`
+     This cherry-picks onto `upstream/main`, runs `--verify-cmd`, runs a fail-closed multi-channel scrub pre-flight (diff lines, file paths, commit author/email/messages, branch, title, body, binary check, and optional `DIGBY_SCRUB_RULES_FILE`), pushes to the fork, and opens a cross-repo PR against `canada-quant/digby`.
+   - **Environment variables (`sync-upstream.sh`):** `DIGBY_INSTANCE` (`selfhost` to arm isolation), `DIGBY_BRANCH` (default `main`), `DIGBY_UPSTREAM_REMOTE` (default `upstream`), `DIGBY_UPSTREAM_URL` (default `https://github.com/canada-quant/digby.git`), `DIGBY_UPSTREAM_BRANCH` (default `main`), `DIGBY_UPSTREAM_SLUG` (default `canada-quant/digby`), `DIGBY_SCRUB_RULES_FILE` (optional fail-closed `forbid <label> <regex>` file), `DIGBY_ALLOW_BINARY_PR` (default `0`).
 
 ## Non-Negotiable Rules
 
