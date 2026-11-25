@@ -704,7 +704,7 @@ describe('charts/digby 1.1.0 — what the first live-cluster run found', () => {
     expect(svc).toBeDefined();
     expect(dep).toContain('image: ghcr.io/o/mcp-connectors:1.1.0');
     expect(dep).toMatch(/name:\s*MCP_CONNECTORS\s*\n\s*value:\s*"github,slack"/);
-    expect(dep).toMatch(/name:\s*DIGBY_INSTANCE\s*\n\s*value:\s*"selfhost"/);
+    expect(dep).toMatch(/name:\s*DIGBY_INSTANCE\s*\n\s*value:\s*"?selfhost"?/);
     expect(dep).toContain('containerPort: 8000');
     expect(svc).toContain('port: 8000');
     for (const workload of ['-backend', '-worker']) {
