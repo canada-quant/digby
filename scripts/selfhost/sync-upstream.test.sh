@@ -522,6 +522,7 @@ set +e
 OUT="$(DIGBY_INSTANCE=selfhost bash "$SCRIPT" --check 2>&1)"
 RC=$?
 set -e
+git remote set-url upstream "$WORK/upstream.git"
 if [ "$RC" -eq 3 ] && echo "$OUT" | grep -q "ISOLATION BOUNDARY"; then
   ok "isolation boundary blocks production upstream remote (exit 3)"
 else
@@ -529,6 +530,7 @@ else
 fi
 
 # 10b. --propose-pr unconditionally refuses when origin == upstream (even with default DIGBY_INSTANCE=prod!)
+#      including explicit-port GitHub URLs (https://github.com:443/... and ssh://git@github.com:22/...)
 git remote set-url origin "$WORK/upstream.git"
 set +e
 OUT="$(PATH="$WORK/bin:$PATH" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
@@ -540,6 +542,75 @@ if [ "$RC" -eq 3 ] && echo "$OUT" | grep -q "REMOTE BOUNDARY" && ! git -C "$WORK
   ok "--propose-pr unconditionally refuses origin == upstream (even at DIGBY_INSTANCE=prod) (exit 3)"
 else
   bad "--propose-pr origin == upstream guard failed: rc=$RC out=$OUT"
+fi
+
+for port_url in "https://github.com:443/canada-quant/digby.git" "ssh://git@github.com:22/canada-quant/digby.git"; do
+  git remote set-url origin "$port_url"
+  set +e
+  OUT="$(PATH="$WORK/bin:$PATH" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+    --propose-pr --commits "$GOOD_SHA" --branch "upstream/port-evade" --title "should fail" 2>&1)"
+  RC=$?
+  set -e
+  git remote set-url origin "$WORK/fork.git"
+  if [ "$RC" -eq 3 ] && echo "$OUT" | grep -q "REMOTE BOUNDARY"; then
+    ok "--propose-pr refuses explicit-port GitHub upstream URL (${port_url}) (exit 3)"
+  else
+    bad "--propose-pr port URL guard failed for ${port_url}: rc=$RC out=$OUT"
+  fi
+done
+
+# 10d. --propose-pr refuses to overwrite/delete a pre-existing local branch with colliding name (preserves unpushed work)
+git checkout -q -b "upstream/existing-work"
+echo "unpushed-operator-work" > precious.txt
+git add precious.txt && git commit -m "wip: operator work" >/dev/null
+PRECIOUS_SHA="$(git rev-parse HEAD)"
+git checkout -q main
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/existing-work" --title "collide" 2>&1)"
+RC=$?
+set -e
+AFTER_SHA="$(git rev-parse refs/heads/upstream/existing-work 2>/dev/null || true)"
+git branch -q -D "upstream/existing-work"
+if [ "$RC" -eq 1 ] && echo "$OUT" | grep -q "already exists" && [ "$AFTER_SHA" = "$PRECIOUS_SHA" ]; then
+  ok "--propose-pr refuses colliding local --branch without destroying operator commits (exit 1)"
+else
+  bad "--propose-pr branch-collision guard failed: rc=$RC out=$OUT before=$PRECIOUS_SHA after=$AFTER_SHA"
+fi
+
+# 10e. Invalid --branch name, invalid range, and leading-dash forbid regex
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "bad..branch" --title "invalid branch" 2>&1)"
+RC=$?
+set -e
+if [ "$RC" -eq 1 ] && echo "$OUT" | grep -q "invalid --branch"; then
+  ok "--propose-pr validates --branch with git check-ref-format (exit 1)"
+else
+  bad "--propose-pr branch validation failed: rc=$RC out=$OUT"
+fi
+
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "deadbeef..cafebabe" --branch "upstream/bad-range" --title "bad range" 2>&1)"
+RC=$?
+set -e
+if [ "$RC" -eq 1 ] && echo "$OUT" | grep -q "invalid commit range"; then
+  ok "--propose-pr fails closed on invalid commit range (exit 1)"
+else
+  bad "--propose-pr invalid range guard failed: rc=$RC out=$OUT"
+fi
+
+printf 'forbid\tdash-pattern\t-secret-flag\n' > "$WORK/dash.rules"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_SCRUB_RULES_FILE="$WORK/dash.rules" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/dash-rule" --title "uses -secret-flag" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'rule:dash-pattern'; then
+  ok "DIGBY_SCRUB_RULES_FILE guards leading-dash regex with '--' (exit 12)"
+else
+  bad "leading-dash rules regex failed: rc=$RC out=$OUT"
 fi
 
 # 10c. Existing upstream remote pointing at a different URL than DIGBY_UPSTREAM_URL fails closed (exit 3)

@@ -68,7 +68,7 @@ normalize_slug() {
   printf '%s' "$1" \
     | sed -E 's#^([a-z][a-z0-9+.-]*://)?[^/@]*@#\1#' \
     | tr '[:upper:]' '[:lower:]' \
-    | sed -E 's#^[a-z][a-z0-9+.-]*://##; s#^git@github\.com[:/]#github.com/#; s#^github\.com[:/]#github.com/#; s#\.git/?$##; s#/*$##' \
+    | sed -E 's#^[a-z][a-z0-9+.-]*://##; s#^git@github\.com:[0-9]+/#github.com/#; s#^git@github\.com[:/]#github.com/#; s#^github\.com:[0-9]+/#github.com/#; s#^github\.com[:/]#github.com/#; s#\.git/?$##; s#/*$##' \
     | sed -E 's#^github\.com/##'
 }
 
@@ -136,7 +136,7 @@ scrub_preflight_all() {
   tmp_dir="$(mktemp -d)"
   tmp_diff="${tmp_dir}/diff.patch"
   tmp_bundle="${tmp_dir}/bundle.txt"
-  git diff "${base_ref}..HEAD" > "$tmp_diff"
+  git diff --no-ext-diff --no-textconv "${base_ref}..HEAD" > "$tmp_diff"
 
   {
     # Every added line (including lines starting with '+' or '+++ b/'), stripping unified-diff headers structurally
@@ -145,11 +145,11 @@ scrub_preflight_all() {
       in_hdr && /^\+\+\+ / { in_hdr = 0; next }
       in_hdr && /^@@ / { in_hdr = 0; next }
       !in_hdr && /^\+/ { print substr($0, 2) }
-    ' "$tmp_diff" || true
+    ' "$tmp_diff"
     printf '\n'
-    git diff --name-status "${base_ref}..HEAD" || true
+    git diff --no-ext-diff --no-textconv --name-status "${base_ref}..HEAD"
     printf '\n'
-    git log --format='%an%n%ae%n%cn%n%ce%n%B' "${base_ref}..HEAD" || true
+    git log --format='%an%n%ae%n%cn%n%ce%n%B' "${base_ref}..HEAD"
     printf '\n%s\n%s\n%s\n' "$pr_branch" "$pr_title" "$pr_body"
   } > "$tmp_bundle"
 
@@ -200,7 +200,7 @@ scrub_preflight_all() {
             fi
             rule_count=$((rule_count + 1))
             set +e
-            grep -Eq "$regex" "$tmp_bundle"
+            grep -Eq -- "$regex" "$tmp_bundle"
             local grc=$?
             set -e
             if [ "$grc" -eq 0 ]; then
@@ -359,6 +359,14 @@ fi
 
 if [ "$MODE" = "propose-pr" ]; then
   [ -n "$COMMITS" ] && [ -n "$PR_BRANCH" ] && [ -n "$PR_TITLE" ] || { usage >&2; exit 1; }
+  if ! git check-ref-format --branch "$PR_BRANCH" >/dev/null 2>&1; then
+    echo "sync-upstream.sh: ERROR: invalid --branch name '${PR_BRANCH}'" >&2
+    exit 1
+  fi
+  if git show-ref --verify --quiet "refs/heads/${PR_BRANCH}"; then
+    echo "sync-upstream.sh: ERROR: local branch '${PR_BRANCH}' already exists — delete/rename it or choose another --branch name (refusing to overwrite)" >&2
+    exit 1
+  fi
   if [ -n "$(git status --porcelain)" ]; then
     echo "sync-upstream.sh: refusing --propose-pr on a dirty working tree" >&2
     exit 1
@@ -385,7 +393,7 @@ if [ "$MODE" = "propose-pr" ]; then
     echo "sync-upstream.sh: ERROR: 'gh' CLI is not authenticated (run 'gh auth login' first)" >&2
     exit 1
   fi
-  # Validate and expand commit list safely (blocks option injection and merge commits in ranges).
+  # Validate and expand commit list safely (blocks option injection, invalid ranges, and merge commits).
   read -r -a RAW_COMMIT_TOKENS <<< "$COMMITS"
   PICK_SHAS=()
   for tok in "${RAW_COMMIT_TOKENS[@]}"; do
@@ -395,9 +403,18 @@ if [ "$MODE" = "propose-pr" ]; then
         exit 1
         ;;
       *..*)
+        if ! range_list="$(git rev-list --reverse "$tok" 2>/dev/null)"; then
+          echo "sync-upstream.sh: ERROR: invalid commit range '${tok}'" >&2
+          exit 1
+        fi
+        merge_list="$(git rev-list --merges "$tok" 2>/dev/null || true)"
+        if [ -n "$merge_list" ]; then
+          echo "sync-upstream.sh: ERROR: commit range '${tok}' contains merge commit(s) — nominate non-merge commits explicitly" >&2
+          exit 1
+        fi
         while IFS= read -r sha; do
           [ -n "$sha" ] && PICK_SHAS+=("$sha")
-        done < <(git rev-list --reverse --no-merges "$tok" 2>/dev/null || true)
+        done <<< "$range_list"
         ;;
       *)
         sha="$(git rev-parse --verify "${tok}^{commit}" 2>/dev/null || true)"
@@ -414,14 +431,31 @@ if [ "$MODE" = "propose-pr" ]; then
     exit 1
   fi
   ORIG_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+  ORIG_SHA="$(git rev-parse HEAD)"
+  CREATED_PR_BRANCH=0
+  CLEANED_UP=0
+  restore_orig_head() {
+    if [ "$ORIG_BRANCH" = "HEAD" ]; then
+      git checkout --detach "$ORIG_SHA" >/dev/null 2>&1 || true
+    else
+      git checkout "$ORIG_BRANCH" >/dev/null 2>&1 || true
+    fi
+  }
   cleanup_pr_branch() {
+    [ "$CLEANED_UP" = "1" ] && return 0
+    CLEANED_UP=1
     git cherry-pick --abort >/dev/null 2>&1 || true
     git reset --hard HEAD >/dev/null 2>&1 || true
-    git checkout "$ORIG_BRANCH" >/dev/null 2>&1 || true
-    git branch -D "$PR_BRANCH" >/dev/null 2>&1 || true
+    restore_orig_head
+    if [ "$CREATED_PR_BRANCH" = "1" ]; then
+      git branch -D "$PR_BRANCH" >/dev/null 2>&1 || true
+    fi
   }
-  trap 'cleanup_pr_branch' EXIT INT TERM
-  git checkout -B "$PR_BRANCH" "$UPSTREAM_REF" >/dev/null
+  trap 'cleanup_pr_branch' EXIT
+  trap 'cleanup_pr_branch; exit 130' INT
+  trap 'cleanup_pr_branch; exit 143' TERM
+  git checkout -b "$PR_BRANCH" "$UPSTREAM_REF" >/dev/null
+  CREATED_PR_BRANCH=1
   if ! git cherry-pick "${PICK_SHAS[@]}" >/dev/null 2>&1; then
     CONFLICT_LIST="$(git diff --name-only --diff-filter=U | sort -u)"
     if [ -z "$CONFLICT_LIST" ]; then
@@ -461,7 +495,7 @@ if [ "$MODE" = "propose-pr" ]; then
   git push -u origin "$PR_BRANCH" >&2
   PR_URL="$(gh pr create --repo "$UPSTREAM_SLUG" --base "$UPSTREAM_BRANCH" --title "$PR_TITLE" --body "${PR_BODY:-Proposed upstream from self-hosted fork via sync-upstream.sh.}")"
   trap - EXIT INT TERM
-  git checkout "$ORIG_BRANCH" >/dev/null 2>&1 || true
+  restore_orig_head
   git branch -D "$PR_BRANCH" >/dev/null 2>&1 || true
   json_obj status pr_created branch "$PR_BRANCH" pr_url "$PR_URL"
   exit 0
