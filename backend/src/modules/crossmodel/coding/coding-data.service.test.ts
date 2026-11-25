@@ -96,6 +96,7 @@ import {
   stripSupervisorCodingSatelliteAtFinalize, healOrphanedRunningSession,
 } from './coding-data.service';
 import { cachedPermissionMode, clearPermissionModeCache } from './live-permission-mode';
+import { chatScopedStorePaths } from '../memory/context-store';
 
 const CHAT = { id: 'c1', userId: 'u1', projectId: 'p1', title: 'Fix bug', mode: 'code', updatedAt: new Date('2026-07-02') };
 const STATE = {
@@ -397,7 +398,7 @@ describe('deleteCodingProjectData', () => {
     mockPrisma.chatCodingState.findMany.mockResolvedValue([{ id: 'c1' }, { id: 'c2' }]);
     mockPrisma.crossModelProject.findMany.mockResolvedValue([]);
     await deleteCodingProjectData('p1');
-    expect(mockPrisma.contextStoreEntry.deleteMany).toHaveBeenCalledWith({ where: { namespacePath: { in: ['c1:thread', 'c1:supervisor-archive', 'c1:background-report', 'c2:thread', 'c2:supervisor-archive', 'c2:background-report'] } } });
+    expect(mockPrisma.contextStoreEntry.deleteMany).toHaveBeenCalledWith({ where: { namespacePath: { in: chatScopedStorePaths(['c1', 'c2']) } } });
     expect(mockPrisma.contextStoreEntry.deleteMany.mock.invocationCallOrder[0]).toBeLessThan(mockPrisma.crossModelProject.delete.mock.invocationCallOrder[0]);
   });
 
@@ -411,7 +412,7 @@ describe('deleteCodingProjectData', () => {
     await deleteCodingProjectData('p1');
     const calls = mockPrisma.contextStoreEntry.deleteMany.mock.calls;
     expect(calls).toHaveLength(2);
-    expect(calls[1]).toEqual([{ where: { namespacePath: { in: ['c1:thread', 'c1:supervisor-archive', 'c1:background-report'] } } }]);
+    expect(calls[1]).toEqual([{ where: { namespacePath: { in: chatScopedStorePaths(['c1']) } } }]);
     expect(mockPrisma.contextStoreEntry.deleteMany.mock.invocationCallOrder[1]).toBeGreaterThan(mockPrisma.crossModelProject.delete.mock.invocationCallOrder[0]);
   });
 

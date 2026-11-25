@@ -1832,7 +1832,7 @@ export default function CrossModelPage() {
     setRailSeeded(true);
   }, []);
 
-  // Cold load device-persisted rail seed (#3374): paints last sidebar list immediately across reloads.
+  // Cold load device-persisted rail seed: paints last sidebar list immediately across reloads.
   useEffect(() => {
     if (chatListCache.read('first-page')?.value.length) return;
     let token: string | null = null;

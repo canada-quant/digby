@@ -374,7 +374,7 @@ export class CrossModelService {
       },
     };
 
-    // The page's chat rows (#3374): Prisma applies a nested `take` in memory,
+    // The page's chat rows (lean heads query): Prisma applies a nested `take` in memory,
     // pulling every message of every listed chat. leanChatRows uses one LATERAL
     // LIMIT query + one restricted count instead. CHAT_LIST_LEAN_DISABLED=1 restores original.
     const pageArgs = { where: whereClause, skip, take: limit, orderBy: { updatedAt: 'desc' as const } };

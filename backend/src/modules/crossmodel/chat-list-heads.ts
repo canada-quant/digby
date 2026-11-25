@@ -87,7 +87,7 @@ export async function newestMessageHeads(chatIds: readonly string[], take: numbe
   const ids = [...new Set(chatIds.filter(Boolean))];
   if (!ids.length) return out;
   const limit = Math.max(1, Math.min(20, Math.floor(take) || 1));
-  const rows = await (prisma as any).$queryRaw`
+  const rows = await prisma.$queryRaw<Array<{ id: string; chatId: string; content: string | null; createdAt: Date | string; role: string; origin: string | null }>>`
     SELECT m."id", m."chatId", left(m."content", ${LIST_PREVIEW_CHARS}::int) AS "content",
            m."createdAt", m."role", m."metadata"->>'origin' AS "origin"
     FROM unnest(${ids}::text[]) AS c("id")
@@ -97,7 +97,7 @@ export async function newestMessageHeads(chatIds: readonly string[], take: numbe
       WHERE "chatId" = c."id"
       ORDER BY "createdAt" DESC
       LIMIT ${limit}::int
-    ) m` as Array<{ id: string; chatId: string; content: string | null; createdAt: Date | string; role: string; origin: string | null }>;
+    ) m`;
   for (const r of rows ?? []) {
     const chatId = String(r.chatId);
     const head: MessageHead = {

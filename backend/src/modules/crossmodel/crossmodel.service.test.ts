@@ -2296,7 +2296,7 @@ describe('listChats — display parent (2026-10-21)', () => {
     const ps = (r.chats as any[]).find((c) => c.id === 'ps-1');
     expect(ps).toMatchObject({ messageCount: 42, lastMessage: "the supervisor's last word" });
     expect((r.chats as any[]).find((c) => c.id === 'fleet-1')).toMatchObject({ messageCount: 0, lastMessage: null });
-    // a failed fill re-reads with the full select (since #3374 page read is lean too)
+    // a failed fill re-reads with the full select (since the lean page read fills via heads)
     mockPrisma.crossModelChat.findMany.mockClear();
     mockPrisma.crossModelMessage.groupBy.mockRejectedValueOnce(new Error('db hiccup'));
     await crossModelService.listChats('u1', 1, 30);
