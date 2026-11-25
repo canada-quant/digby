@@ -296,4 +296,103 @@ describe('postMaintainerAttestation (ticket a946e48f)', () => {
     expect(r.reason).toContain('headSha is required');
     expect(posted).toHaveLength(0);
   });
+
+  it('CYCLE 32 MAJOR 1 (dedup): reuses an existing equivalent attestation comment on retry instead of posting a duplicate', async () => {
+    const posted: any[] = [];
+    const existingPayload = {
+      schema_version: 1,
+      head_sha: HEAD,
+      verdict: 'pass',
+      reviewer: VALID_ARGS.reviewer,
+      author: VALID_ARGS.author,
+      findings: [],
+    };
+    const existingBody = `<!-- digby-maintainer-attestation:begin -->\n\`\`\`json\n${JSON.stringify(existingPayload)}\n\`\`\`\n<!-- digby-maintainer-attestation:end -->`;
+    const api = apiFor((url) => {
+      if (url.includes('/pulls/')) return { status: 200, data: { number: 58, head: { sha: HEAD }, base: { sha: null } } };
+      if (url.includes('/policy.json')) return { status: 200, data: POLICY };
+      if (url.includes('/issues/58/comments')) return { status: 200, data: [{ id: 7777, created_at: '2026-11-19T12:00:00.000Z', body: existingBody }] };
+      if (url.includes('/status')) {
+        return {
+          status: 200,
+          data: { statuses: [{ context: 'maintainer · exact-head attestation', state: 'success', description: 'PASS', updated_at: '2026-11-19T12:01:00.000Z' }] },
+        };
+      }
+      return undefined;
+    }, posted);
+    const r = await sm.postMaintainerAttestation(api, 'o', 'r', 58, VALID_ARGS);
+    expect(r.posted).toBe(true);
+    expect(r.reused).toBe(true);
+    expect(r.commentId).toBe(7777);
+    expect(r.gateGreen).toBe(true);
+    expect(posted).toHaveLength(0);
+  });
+
+  it('CYCLE 32 MAJOR 2: keeps polling when fresh gate failure only has transient check_not_green=in_progress reasons, and succeeds when CI finishes', async () => {
+    const posted: any[] = [];
+    let statusCalls = 0;
+    const api = apiFor((url) => {
+      if (url.includes('/pulls/')) return { status: 200, data: { number: 58, head: { sha: HEAD }, base: { sha: null } } };
+      if (url.includes('/policy.json')) return { status: 200, data: POLICY };
+      if (url.includes('/status')) {
+        statusCalls += 1;
+        if (statusCalls === 1) {
+          return {
+            status: 200,
+            data: { statuses: [{ context: 'maintainer · exact-head attestation', state: 'failure', description: 'BLOCK — 1 reason(s): check_not_green:backend · jest=in_progress', updated_at: '2026-11-19T12:00:30.000Z' }] },
+          };
+        }
+        return {
+          status: 200,
+          data: { statuses: [{ context: 'maintainer · exact-head attestation', state: 'success', description: 'PASS', updated_at: '2026-11-19T12:02:00.000Z' }] },
+        };
+      }
+      if (url.includes('/check-runs')) {
+        return {
+          status: 200,
+          data: {
+            check_runs: [
+              { name: 'maintainer · verdict report', head_sha: HEAD, status: 'completed', conclusion: 'neutral', completed_at: '2026-11-19T12:00:30.000Z', output: { summary: '- `check_not_green:backend · jest=in_progress`' } },
+            ],
+          },
+        };
+      }
+      return undefined;
+    }, posted);
+    const r = await sm.postMaintainerAttestation(api, 'o', 'r', 58, VALID_ARGS);
+    expect(r.posted).toBe(true);
+    expect(r.gateGreen).toBe(true);
+    expect(statusCalls).toBe(2);
+    expect(posted).toHaveLength(1);
+  });
+
+  it('CYCLE 32 MINORS: accepts abbreviated headSha prefix, honors policy.report_check_name, and refuses policy missing self_check_name without sleeping', async () => {
+    const posted: any[] = [];
+    const customPolicy = { ...POLICY, report_check_name: 'custom · report' };
+    const api = apiFor((url) => {
+      if (url.includes('/pulls/')) return { status: 200, data: { number: 58, head: { sha: HEAD }, base: { sha: null } } };
+      if (url.includes('/policy.json')) return { status: 200, data: customPolicy };
+      if (url.includes('/status')) {
+        return { status: 200, data: { statuses: [{ context: 'maintainer · exact-head attestation', state: 'failure', description: 'BLOCK', updated_at: '2026-11-19T12:01:00.000Z' }] } };
+      }
+      if (url.includes('/check-runs')) {
+        return { status: 200, data: { check_runs: [{ name: 'custom · report', head_sha: HEAD, status: 'completed', conclusion: 'neutral', completed_at: '2026-11-19T12:01:00.000Z', output: { summary: '- `base_not_current`' } }] } };
+      }
+      return undefined;
+    }, posted);
+    const r = await sm.postMaintainerAttestation(api, 'o', 'r', 58, { ...VALID_ARGS, headSha: HEAD.slice(0, 10) });
+    expect(r.posted).toBe(true);
+    expect(r.gateReasons).toEqual(['base_not_current']);
+
+    const posted2: any[] = [];
+    const apiNoSelfCheck = apiFor((url) => {
+      if (url.includes('/pulls/')) return { status: 200, data: { number: 58, head: { sha: HEAD }, base: { sha: null } } };
+      if (url.includes('/policy.json')) return { status: 200, data: { schema_version: 1, attestation: { schema_version: 1, marker: 'm' } } };
+      return undefined;
+    }, posted2);
+    const r2 = await sm.postMaintainerAttestation(apiNoSelfCheck, 'o', 'r', 58, VALID_ARGS);
+    expect(r2.posted).toBe(false);
+    expect(r2.reason).toContain('self_check_name');
+    expect(posted2).toHaveLength(0);
+  });
 });

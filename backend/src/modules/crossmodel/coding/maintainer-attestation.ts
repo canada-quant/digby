@@ -133,6 +133,21 @@ export function validateAttestationArgs(args: AttestationArgs | null | undefined
       if (!String((f as any).summary ?? '').trim()) {
         return 'attestation.findings items require a non-empty summary';
       }
+      if ((f as any).resolved !== undefined && typeof (f as any).resolved !== 'boolean') {
+        return 'attestation.findings[].resolved must be a boolean';
+      }
+    }
+  }
+  if (args.tests !== undefined && args.tests !== null) {
+    if (typeof args.tests !== 'object' || Array.isArray(args.tests)) {
+      return 'attestation.tests must be an object ({fail_first?, command?})';
+    }
+    const t = args.tests as Record<string, unknown>;
+    if (t.fail_first !== undefined && typeof t.fail_first !== 'boolean') {
+      return 'attestation.tests.fail_first must be a boolean';
+    }
+    if (t.command !== undefined && typeof t.command !== 'string') {
+      return 'attestation.tests.command must be a string';
     }
   }
   return null;
@@ -173,8 +188,13 @@ export function buildAttestationPayload(input: BuildPayloadInput): Record<string
       role: String(reviewer.role ?? 'independent-reviewer'),
     },
     checks_reviewed: Array.isArray(policy.required_checks) ? policy.required_checks : [],
-    findings: Array.isArray(args.findings) ? args.findings : [],
-    tests: (args.tests && typeof args.tests === 'object' ? args.tests : { fail_first: false }) as unknown,
+    findings: Array.isArray(args.findings)
+      ? args.findings.map((f) =>
+          f && typeof f === 'object' && !Array.isArray(f) && typeof (f as Record<string, unknown>).severity === 'string'
+            ? { ...(f as Record<string, unknown>), severity: String((f as Record<string, unknown>).severity).toLowerCase() }
+            : f)
+      : [],
+    tests: (args.tests && typeof args.tests === 'object' && !Array.isArray(args.tests) ? args.tests : { fail_first: false }) as unknown,
     security_reviewed: args.security_reviewed === true,
     security_paths_reviewed: Array.isArray(args.security_paths_reviewed) ? args.security_paths_reviewed : [],
   };
@@ -198,6 +218,37 @@ export function renderAttestationComment(payload: Record<string, unknown>, marke
     `Reviewer: \`${(payload.reviewer as Record<string, unknown> | undefined)?.model}\` via \`${(payload.reviewer as Record<string, unknown> | undefined)?.identity}\`; implementer: \`${(payload.author as Record<string, unknown> | undefined)?.model}\` via \`${(payload.author as Record<string, unknown> | undefined)?.identity}\`.`,
     `Digest \`${payload.digest}\` covers every field above, so any later edit to this block is detectable.`,
     '',
-    '_Bound to this exact head SHA: a new commit invalidates it and requires a fresh review._',
+    `_Bound to this exact head SHA: a new commit invalidates it and requires a fresh review._`,
   ].join('\n');
+}
+
+/** Transient check-running reasons where the gate is expected to re-evaluate once CI finishes. */
+const TRANSIENT_CHECK_REASON_RE = /^(?:BLOCK — 1 reason\(s\): )?check_not_green:.*=(?:in_progress|queued|pending|expected|waiting|requested)$/i;
+
+export function isTransientGateReason(reason: string): boolean {
+  return TRANSIENT_CHECK_REASON_RE.test(String(reason || '').trim());
+}
+
+/**
+ * Tailor refusal guidance to the gate's actual block reasons so a lane does not
+ * blindly loop retries on sticky or non-retryable failures.
+ */
+export function describeGateNextStep(reasons: string[]): string {
+  const list = Array.isArray(reasons) ? reasons.filter(Boolean) : [];
+  if (list.some((r) => r === 'attestation_fail_on_record' || r.startsWith('open_blocking_findings'))) {
+    return 'Fix the blocking findings on the branch, push a new head commit (sticky fail verdicts cannot be cleared on the same head), and re-review the new head — do NOT simply retry on this head.';
+  }
+  if (list.some((r) => r === 'base_not_current')) {
+    return 'Update/rebase the PR branch onto the latest base branch, push the new head, and re-review — do NOT simply retry on this head.';
+  }
+  if (list.some((r) => r === 'identity_bound_approval_missing' || r === 'approval_prerequisites_unconfigured')) {
+    return 'This PR touches security-sensitive paths and requires owner approval via the maintainer-approval environment/workflow — wait for approval instead of looping retries.';
+  }
+  if (list.some((r) => /^(reviewer_same_as_author|same_model_review|forbidden_reviewer_model|author_not_allowed|digest_mismatch|security_paths_not_reviewed)/.test(r))) {
+    return 'The attestation was rejected by policy — resolve the policy violation (distinct reviewer model/identity, security review coverage, or new head) instead of retrying the same attestation.';
+  }
+  if (list.some((r) => r.startsWith('check_not_green:') && !isTransientGateReason(r))) {
+    return 'A required CI check failed on this head — fix the failing check, push a new commit, and re-review.';
+  }
+  return 'The gate is still running or awaiting checks — retry merge_pull_request once CI and the gate publish a verdict.';
 }

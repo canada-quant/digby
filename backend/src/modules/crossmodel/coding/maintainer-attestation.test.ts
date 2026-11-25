@@ -143,6 +143,21 @@ describe('maintainer-attestation (ticket a946e48f)', () => {
       expect(validateAttestationArgs({ ...ARGS, findings: ['plain string' as any] })).toContain('findings items must be objects');
       expect(validateAttestationArgs({ ...ARGS, findings: [{ severity: 'critical', summary: 'x' } as any] })).toContain('severity must be one of');
       expect(validateAttestationArgs({ ...ARGS, findings: [{ severity: 'minor', summary: '' }] })).toContain('non-empty summary');
+      expect(validateAttestationArgs({ ...ARGS, findings: [{ severity: 'minor', summary: 'x', resolved: 'true' as any }] })).toContain('resolved must be a boolean');
+    });
+    it('normalizes mixed-case finding severity to lowercase in built payload', () => {
+      const payload = buildAttestationPayload({
+        policy: POLICY,
+        pr: PR,
+        args: { ...ARGS, findings: [{ severity: 'Blocker', summary: 'fix', resolved: true }] },
+        now: NOW,
+      });
+      expect((payload.findings as any[])[0].severity).toBe('blocker');
+    });
+    it('validates tests object fields (fail_first boolean, command string)', () => {
+      expect(validateAttestationArgs({ ...ARGS, tests: 'pytest' as any })).toContain('tests must be an object');
+      expect(validateAttestationArgs({ ...ARGS, tests: { fail_first: 'true' as any } })).toContain('fail_first must be a boolean');
+      expect(validateAttestationArgs({ ...ARGS, tests: { fail_first: true, command: 123 as any } })).toContain('command must be a string');
     });
     it('refuses a non-object attestation', () => {
       expect(validateAttestationArgs(null)).toContain('attestation is required');

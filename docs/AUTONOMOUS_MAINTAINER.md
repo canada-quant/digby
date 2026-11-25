@@ -594,17 +594,21 @@ merge tool itself before the gates evaluate:
 ```
 merge_pull_request {pullNumber: N, attestation: {
   verdict: "pass", headSha: "<exact head sha>",
-  reviewer: {identity: "reviewer:<chat-id>", model: "<reviewer model>"},
+  reviewer: {identity: "reviewer:<chat-id>", model: "<reviewer model>", role: "independent-reviewer"},
   author: {identity: "lane:<id>", model: "<implementer model>"},
-  findings: [], tests: {fail_first: true, command: "…"},
-  checks: [{name: "…", conclusion: "…"}]
+  findings: [], tests: {fail_first: true, command: "…"}
 }}
 ```
 
 - the post fails (invalid args / head moved / no policy.json) → the tool refuses with
   the reason and the merge is NOT attempted;
-- the post lands but the gate is not green yet → the gate's own reason codes surface
-  and the lane is told to retry once the gate's check run publishes a verdict;
+- an equivalent attestation comment already covers this head → the tool reuses it
+  instead of posting a duplicate;
+- the post lands and CI checks are still running (`check_not_green:*=in_progress|queued|pending`) →
+  the tool keeps polling to the ceiling so the `workflow_run` re-evaluation can pass in one call;
+- the gate blocks with terminal reasons (`attestation_fail_on_record`, `open_blocking_findings`,
+  `base_not_current`, `identity_bound_approval_missing`) → the tool surfaces the gate's reason
+  codes with targeted remediation instead of advising a blind retry;
 - the post lands and the gate is green → the normal merge flow proceeds.
 
 No `attestation` argument → the merge behaves exactly as before. Prefer the tool path

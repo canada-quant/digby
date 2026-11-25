@@ -77,6 +77,7 @@ jest.mock('./self-merge.service', () => ({
   selfMergeMaxCycles: () => 3,
   defaultGithubApi: () => mockGithubApi,
   postMaintainerAttestation: (...a: any[]) => mockPostMaintainerAttestation(...a),
+  describeGateNextStep: (reasons: string[]) => jest.requireActual('./maintainer-attestation').describeGateNextStep(reasons),
   // WAIT-ONCE — inert here: the failures under test are never timing-class.
   classifyMergeWait: (input: any) => input?.failure?.transient ?? null,
   mergeWaitOnceMs: () => 1,
@@ -172,6 +173,31 @@ describe('merge_pull_request × maintainer attestation wiring (a946e48f)', () =>
     expect(mockEvaluateMergeGates).not.toHaveBeenCalled();
     expect(String(out)).toContain('Attestation not posted');
     expect(String(out)).toContain('the PR head has moved since the review');
+  });
+
+  it('tailors refusal guidance for terminal gate reasons instead of advising a blind retry (Cycle 32 Major 1)', async () => {
+    mockPostMaintainerAttestation.mockResolvedValue({
+      posted: true,
+      reused: true,
+      gateGreen: false,
+      gateReasons: ['attestation_fail_on_record', 'open_blocking_findings:1'],
+      headSha: HEAD,
+    });
+    const out = await executeCodingTool(mkCtx(), 'merge_pull_request', mergeArgs(ATTESTATION_ARGS));
+    expect(mockEvaluateMergeGates).not.toHaveBeenCalled();
+    expect(String(out)).toContain('Existing attestation comment reused');
+    expect(String(out)).toContain('push a new head commit');
+    expect(String(out)).not.toContain('retry merge_pull_request');
+
+    mockPostMaintainerAttestation.mockResolvedValue({
+      posted: true,
+      gateGreen: false,
+      gateReasons: ['base_not_current'],
+      headSha: HEAD,
+    });
+    const out2 = await executeCodingTool(mkCtx(), 'merge_pull_request', mergeArgs(ATTESTATION_ARGS));
+    expect(String(out2)).toContain('rebase');
+    expect(String(out2)).not.toContain('retry merge_pull_request');
   });
 
   it('behaves exactly as before when no attestation args are passed (no post call)', async () => {
