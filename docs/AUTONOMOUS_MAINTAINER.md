@@ -584,6 +584,42 @@ node scripts/maintainer/attest.mjs --pr "$PR" --report /tmp/review.json \
 posts the block. The `issue_comment` trigger then re-runs the gate, which re-validates
 everything from scratch.
 
+**The tool path (equivalent, no shell).** `merge_pull_request` also accepts an optional
+`attestation` argument — the same payload shape `attest.mjs` accepts, posted by the
+merge tool itself before the gates evaluate:
+
+```
+merge_pull_request {pullNumber: N, attestation: {
+  verdict: "pass", headSha: "<exact head sha>",
+  reviewer: {identity: "reviewer:<chat-id>", model: "<reviewer model>", role: "independent-reviewer"},
+  author: {identity: "lane:<id>", model: "<implementer model>"},
+  findings: [], tests: {fail_first: true, command: "…"}
+}}
+```
+
+- the post fails (invalid args / head moved / no policy.json) → the tool refuses with
+  the reason and the merge is NOT attempted;
+- a fresh (within `policy.attestation.max_age_hours`, default 72h), integrity-verified,
+  authorized-author (`allowed_attestation_authors`) attestation comment with an identical
+  semantic digest (covering `head_sha`, `verdict`, `reviewer`, `author`, order-normalized
+  `findings`, `tests`, and `security_*` fields) already exists within the first 1,000 PR
+  comments and has not been rejected by the gate → the tool reuses it instead of posting
+  a duplicate (otherwise it posts a fresh comment so expired, unauthorized, or repaired
+  attestations are never trapped);
+- the post lands and CI checks are still pending/running (`check_missing:*`, `check_stale:*`,
+  `check_not_green:*=in_progress|queued|pending|expected|waiting|requested`) → the tool
+  keeps polling to the ceiling so the `workflow_run` re-evaluation can pass in one call;
+- the gate blocks with terminal reasons (`attestation_fail_on_record`, `open_blocking_findings`,
+  `base_not_current`, `identity_bound_approval_missing`, or attestation policy violations) →
+  the tool surfaces the gate's reason codes with targeted remediation instead of advising
+  a blind retry;
+- the post lands and the gate is green → the normal merge flow proceeds.
+
+No `attestation` argument → the merge behaves exactly as before. Prefer the tool path
+over the script: it is one call, it is receipt-visible in the run's tool log, and it
+cannot race the head (the tool re-reads the PR and refuses a head that has moved, the
+same as `attest.mjs`).
+
 ### 8.3 Repair
 
 On `repair` (a `fail` verdict, or a red required check):
