@@ -693,7 +693,7 @@ describe('charts/digby 1.1.0 — what the first live-cluster run found', () => {
         mcpConnectors: {
           repository: 'ghcr.io/o/mcp-connectors',
           tag: '1.1.0',
-          digest: `sha256:${'g'.repeat(64)}`,
+          digest: `sha256:${'1'.repeat(64)}`,
         },
       },
       mcp: { connectors: { github: true, slack: true } },
