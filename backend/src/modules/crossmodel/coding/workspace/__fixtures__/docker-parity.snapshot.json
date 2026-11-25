@@ -63,7 +63,7 @@
      "2",
      "--network",
      "bridge",
-     "node:20",
+     "node:24",
      "sleep",
      "infinity"
     ],
@@ -221,7 +221,7 @@
      "2",
      "--network",
      "bridge",
-     "node:20",
+     "node:24",
      "sleep",
      "infinity"
     ],

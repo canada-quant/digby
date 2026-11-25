@@ -28,12 +28,12 @@
 # Run: docs/DIGBY_LITE.md.
 ARG DEBIAN_BASE=debian:bookworm-slim
 
-# ── Node.js 20 (nodejs.org tarball, sha256-pinned) ───────────────────────────
+# ── Node.js 24 (nodejs.org tarball, sha256-pinned) ───────────────────────────
 FROM ${DEBIAN_BASE} AS node
-ARG NODE_VERSION=20.20.2
-# sha256 from https://nodejs.org/dist/v20.20.2/SHASUMS256.txt (the release's own list).
-ARG NODE_SHA256_X64=df770b2a6f130ed8627c9782c988fda9669fa23898329a61a871e32f965e007d
-ARG NODE_SHA256_ARM64=73093db209e4e9e09dd7d15a47aeaab1b74833830df03efa5f942a1122c5fa71
+ARG NODE_VERSION=24.22.3
+# sha256 from https://nodejs.org/dist/v24.22.3/SHASUMS256.txt (the release's own list).
+ARG NODE_SHA256_X64=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb
+ARG NODE_SHA256_ARM64=6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c
 RUN --mount=type=secret,id=extra_ca,required=false set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates curl xz-utils; \

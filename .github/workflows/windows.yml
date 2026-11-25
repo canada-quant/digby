@@ -64,7 +64,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           # No npm cache: the agent dep tree is small and it has no committed
           # package-lock.json (npm install is its documented flow).
 
@@ -157,7 +157,7 @@ jobs:
         if: steps.resolve.outputs.nsiScript != '' && steps.resolve.outputs.cargoCrate == 'true'
         shell: pwsh
         env:
-          NODE_VERSION: '22.23.3'
+          NODE_VERSION: '24.22.3'
         run: |
           $ErrorActionPreference = 'Stop'
           # ABSOLUTE path (repo-root-relative breaks after Push-Location

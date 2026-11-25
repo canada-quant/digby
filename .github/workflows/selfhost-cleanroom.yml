@@ -319,7 +319,7 @@ jobs:
           docker rm -f "$STUB_NAME" >/dev/null 2>&1 || true
           docker run -d --name "$STUB_NAME" --network "$net" \
             -e STUB_PORT="$STUB_PORT" -e STUB_MODEL="$STUB_MODEL" \
-            -v "$PWD/stub:/app:ro" node:20-alpine node /app/server.mjs
+            -v "$PWD/stub:/app:ro" node:24-alpine node /app/server.mjs
           for i in $(seq 1 20); do
             docker exec "$STUB_NAME" node -e "fetch('http://127.0.0.1:$STUB_PORT/v1/models').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" && break
             sleep 2

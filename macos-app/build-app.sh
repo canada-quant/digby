@@ -38,7 +38,7 @@ BUNDLE_ID="${BUNDLE_ID:-ai.digby.desktop}"
 # Owner step: build + notarize on the mini, then publish Digby.dmg and bump
 # frontend/public/desktop-latest.json to 0.1.13 (left at 0.1.12 until the DMG exists).
 VERSION="${VERSION:-0.1.14}"
-NODE_VERSION="${NODE_VERSION:-v20.18.1}"
+NODE_VERSION="${NODE_VERSION:-v24.22.3}"
 APP_IDENTITY="${APP_IDENTITY:-Developer ID Application: Paul Cozzolino ($TEAM_ID)}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-digby-notary}"
 
@@ -133,8 +133,9 @@ curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-darwin-$NAR
 tar -xzf "$BUILD/node.tgz" -C "$BUILD"
 
 echo "▶ Bundling iMessage agent (Node $NODE_VERSION)…"
-# Build the TypeScript (tsc output is ABI-independent — system Node is fine here).
-( cd "$AGENT_SRC" && (npm ci || npm install) && npm run build )
+# Build the TypeScript with the bundled Node runtime so system Node mismatches
+# (e.g. Homebrew Node 26 breaking better-sqlite3 gyp) never break the build.
+( cd "$AGENT_SRC" && PATH="$NODE_DIR/bin:$PATH" npm ci && PATH="$NODE_DIR/bin:$PATH" npm run build )
 mkdir -p "$AGENT_DEST"
 cp -R "$AGENT_SRC/dist" "$AGENT_DEST/dist"
 cp "$AGENT_SRC/package.json" "$AGENT_DEST/package.json"

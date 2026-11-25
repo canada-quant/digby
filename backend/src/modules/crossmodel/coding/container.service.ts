@@ -82,7 +82,7 @@ export function hostExecFallbackAllowed(envSource: NodeJS.ProcessEnv = process.e
   if (!CONTAINER_MODE) return true;
   return envSource.CODING_HOST_EXEC_FAIL_CLOSED_DISABLED === '1';
 }
-const RUNNER_IMAGE = process.env.CODING_RUNNER_IMAGE || 'node:20';
+const RUNNER_IMAGE = process.env.CODING_RUNNER_IMAGE || 'node:24';
 const VOLUME_NAME = process.env.CODING_WORKSPACE_VOLUME || 'crossmodel_coding_workspaces';
 /** The coding-workspace volume session containers mount (ENG-5: the bench mounts task worktrees from it the same way). */
 export function codingWorkspaceVolumeName(): string { return VOLUME_NAME; }

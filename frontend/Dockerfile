@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Build stage
-FROM node:20-alpine AS build
+FROM node:24-alpine AS build
 
 WORKDIR /app
 
@@ -229,7 +229,7 @@ RUN if [ -n "${DIGBY_INSTANCE:-}" ] && [ "${DIGBY_INSTANCE}" != "prod" ]; then \
     fi
 
 # Production stage — uses Next.js standalone output (minimal footprint)
-FROM node:20-alpine AS production
+FROM node:24-alpine AS production
 
 WORKDIR /app
 

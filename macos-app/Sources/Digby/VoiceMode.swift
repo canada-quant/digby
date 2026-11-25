@@ -295,7 +295,7 @@ final class VoiceController: NSObject {
             // [AVAudioPCMBuffer] under ARC — no manual retain/release.
             self.ringLock.lock()
             self.audioRing.append(buffer)
-            let dur = buffer.frameLength / buffer.format.sampleRate
+            let dur = Double(buffer.frameLength) / buffer.format.sampleRate
             if dur.isFinite && dur > 0 { self.audioRingDuration += dur }
             // Trim by duration, subtracting each dropped buffer's seconds —
             // otherwise the trim never terminates and the ring collapses to
@@ -304,7 +304,7 @@ final class VoiceController: NSObject {
             while (self.audioRingDuration > Self.audioRingSeconds || self.audioRing.count > 200)
                 && self.audioRing.count > 1 {
                 let dropped = self.audioRing.removeFirst()
-                let dropDur = dropped.frameLength / dropped.format.sampleRate
+                let dropDur = Double(dropped.frameLength) / dropped.format.sampleRate
                 if dropDur.isFinite && dropDur > 0 { self.audioRingDuration -= dropDur }
             }
             self.ringLock.unlock()

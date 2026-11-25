@@ -192,7 +192,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Gate self-test (the gate must be green to be trusted)
         run: node --test .github/maintainer/

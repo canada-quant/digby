@@ -131,8 +131,9 @@ describe('the container a chat sandbox is created with', () => {
 });
 
 describe('the image', () => {
-  it('CHAT_PYTHON_IMAGE wins; a Digby CODING_RUNNER_IMAGE is reused; node:20 is never used', () => {
+  it('CHAT_PYTHON_IMAGE wins; a Digby CODING_RUNNER_IMAGE is reused; stock node images are never used', () => {
     expect(chatPythonImage({})).toBe(DIGBY_RUNNER_IMAGE_DEFAULT);
+    expect(chatPythonImage({ CODING_RUNNER_IMAGE: 'node:24' })).toBe(DIGBY_RUNNER_IMAGE_DEFAULT);
     expect(chatPythonImage({ CODING_RUNNER_IMAGE: 'node:20' })).toBe(DIGBY_RUNNER_IMAGE_DEFAULT);
     expect(chatPythonImage({ CODING_RUNNER_IMAGE: 'ghcr.io/canada-quant/digby-coding-runner:1.2.0' })).toBe('ghcr.io/canada-quant/digby-coding-runner:1.2.0');
     expect(chatPythonImage({ CHAT_PYTHON_IMAGE: 'registry.local/py:7', CODING_RUNNER_IMAGE: 'ghcr.io/canada-quant/digby-coding-runner:1.2.0' })).toBe('registry.local/py:7');
