@@ -219,8 +219,14 @@ export const SUPERVISOR_ARCHIVE_STORE_KIND = 'supervisor-archive';
  * never imports the coding harness).
  */
 export const BACKGROUND_REPORT_STORE_KIND = 'background-report';
+/**
+ * F1 chat capabilities (chat-capabilities/chat-capabilities.service.ts): the
+ * template last saved from a chat and the schedules its "Pause background
+ * work" paused — ids only, never content.
+ */
+export const CHAT_CAPABILITIES_STORE_KIND = 'chat-capabilities';
 /** The chat-keyed namespace kinds storeDeleteChatScoped clears. */
-export const CHAT_SCOPED_STORE_KINDS: readonly string[] = ['thread', SUPERVISOR_ARCHIVE_STORE_KIND, BACKGROUND_REPORT_STORE_KIND];
+export const CHAT_SCOPED_STORE_KINDS: readonly string[] = ['thread', SUPERVISOR_ARCHIVE_STORE_KIND, BACKGROUND_REPORT_STORE_KIND, CHAT_CAPABILITIES_STORE_KIND];
 /** Namespace paths of `chatIds`' chat-keyed rows (CHAT_SCOPED_STORE_KINDS). Pure. */
 export function chatScopedStorePaths(chatIds: ReadonlyArray<string>): string[] {
   const ids = [...new Set((chatIds ?? []).filter((c) => typeof c === 'string' && c.length > 0))];

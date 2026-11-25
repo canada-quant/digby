@@ -32,6 +32,7 @@ import skillRegistryRoutes from './modules/crossmodel/skills/skill-registry.rout
 import actionRuleRoutes from './modules/crossmodel/action-rules/action-rules.routes';
 import browserAgentRoutes from './modules/crossmodel/browser-agent/browser-agent.routes';
 import assistantRoutes from './modules/crossmodel/assistants/assistants.routes';
+import chatCapabilityRoutes from './modules/crossmodel/chat-capabilities/chat-capabilities.routes';
 import namedAgentRoutes from './modules/crossmodel/named-agents/named-agents.routes';
 import meetingRoutes from './modules/crossmodel/meetings/meetings.routes';
 import { sharedChatsRoutes, sharedChatsOpenRoutes } from './modules/crossmodel/shared-chats/shared-chats.routes';
@@ -646,6 +647,13 @@ mountApi(app, '', childrenRoutes); // Digby Kids — parent manages child sub-ac
 // Digby Kids account must still reach list / read / start-a-chat for assistants
 // its parent or an admin shared. Every write route carries its own rejectChild.
 mountApi(app, '', assistantRoutes);
+// F1 (owner 2026-11-22, "everything is a chat") — chat capabilities (template /
+// let others reach this chat / watch my inbox & calendar / share with my team /
+// background) + the template list and start-from-template. Same posture as
+// assistantRoutes (kids reach the template list and start-a-chat; every
+// capability route carries rejectChild), so it is mounted beside it, BEFORE
+// projectsRoutes' blanket rejectChild.
+mountApi(app, '', chatCapabilityRoutes);
 mountApi(app, '', projectsRoutes);
 mountApi(app, '', sharingRoutes);
 mountApi(app, '', documentsRoutes);

@@ -67,7 +67,8 @@ export const SHARED_CHAT_VIEWER_SEND_MESSAGE = 'You are a viewer in this shared 
 /** The refusal sentence for each block (API copy; the UI has its own catalog strings). */
 export const SHARED_CHAT_BLOCK_MESSAGES: Record<SharedChatBlock, string> = {
   ghost: "Ghost chats are private and can't be shared with people.",
-  named_agent: 'Chats that belong to an agent stay owner-only for now.',
+  // F1 (owner 2026-11-22, "everything is a chat"): named in chat words — a chat others can reach / that watches the inbox / shared with a team.
+  named_agent: 'Chats that others can reach, that watch your inbox or that are shared with a team stay owner-only for now.',
   supervisor: "Supervisor chats can't be shared with people.",
   coding: "Coding sessions can't be shared with people.",
 };

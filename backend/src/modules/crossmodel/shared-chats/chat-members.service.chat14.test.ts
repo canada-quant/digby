@@ -162,7 +162,7 @@ describe('owner-only: members never re-share or manage', () => {
 describe('exclusions', () => {
   it.each([
     ['ghost', { ghostMode: true }, 'Ghost chats'],
-    ['named-agent', { namedAgentId: 'agent-1' }, 'belong to an agent stay owner-only'],
+    ['named-agent', { namedAgentId: 'agent-1' }, 'that others can reach, that watch your inbox or that are shared with a team stay owner-only'],
     ['supervisor', { isSupervisor: true }, 'Supervisor chats'],
   ])('a %s chat cannot be shared', async (_label, flags, message) => {
     addChat({ id: 'chat-x', userId: OWNER.id, ...flags });

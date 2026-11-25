@@ -60,8 +60,7 @@ import {
   ArrowUp,
   Share,
   FileUp,
-  Bot,
-  Workflow,
+  LayoutTemplate,
   NotebookPen,
 } from 'lucide-react';
 import { authApi } from '@/lib/auth';
@@ -126,7 +125,7 @@ import { groupRowsByRecency } from '@/lib/chat-recency';
 import { RailBrandRow, RailActionRow, RailSectionLabel, RailLabelButton, RailFooter, WarnDot, railRowClass } from './components/rail-parts';
 import { ConfirmRuleNote } from './components/ConfirmRuleNote';
 import type { CanvasItem } from './components/CanvasPanel';
-import type { WorkspaceSection } from './components/WorkspacePanel';
+import { openWorkspaceSection, type WorkspaceSection } from './components/WorkspacePanel';
 import { workspaceSectionIds, WORKSPACE_SECTION_LABELS } from '@/lib/workspace-sections';
 import RotatingTagline from './components/RotatingTagline';
 import SchedulesSection from './components/SchedulesSection';
@@ -233,6 +232,8 @@ const ImportProjectDialog = dynamic(() => import('./components/ImportProjectDial
 const ImportChatsDialog = dynamic(() => import('./components/ImportChatsDialog'));
 const AutonomyDialog = dynamic(() => import('./components/AutonomyDialog'));
 const DeepSearchDialog = dynamic(() => import('./components/DeepSearchDialog'));
+// F1 (owner 2026-11-22, "everything is a chat"): the new-chat flow's "Start from a template".
+const TemplatePickerDialog = dynamic(() => import('./components/TemplatePickerDialog'));
 
 export default function CrossModelPage() {
   // Shared branding core (todo d2d32b57): one snapshot resolved on the server
@@ -241,6 +242,7 @@ export default function CrossModelPage() {
   const router = useRouter();
   // SEC-8 i18n: one translator per surface namespace + Intl formatting in the active locale.
   const tNav = useT('nav');
+  const tCap = useT('chatCapabilities');
   const tHome = useT('home');
   const tComposer = useT('composer');
   const tCommon = useT('common');
@@ -762,6 +764,8 @@ export default function CrossModelPage() {
   // Deep search across all chats + messages (ticket 4fd1de3c) — command-palette
   // dialog opened from the sidebar search button or ⌘K / Ctrl+K.
   const [deepSearchOpen, setDeepSearchOpen] = useState(false);
+  // F1: "Start from a template" (home composer + the rail row under New chat; /assistants lands here too).
+  const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
   // Per-chat autonomy editor (ticket ba733210) — opened from the ⋯ menu.
   const [autonomyChatId, setAutonomyChatId] = useState<string | null>(null);
   const [newProjectName, setNewProjectName] = useState('');
@@ -793,6 +797,14 @@ export default function CrossModelPage() {
   // coding, chatless); CodeSessionView receives it as controlled props. One
   // state, one ⋯-menu "Side panel" toggle, persists across chat switches.
   const [panelOpen, setPanelOpen] = useState(false);
+  // F1 (owner 2026-11-22): a deep link to a chat's settings (/agents/<id> lands here) opens the side
+  // panel on its Settings tab once the chat view has mounted.
+  const openSettingsPanelSoon = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    for (const ms of [400, 1000, 2000]) {
+      window.setTimeout(() => { setPanelOpen(true); openWorkspaceSection('settings'); }, ms);
+    }
+  }, []);
   // CHAT-11: the assistant each opened chat carries ({ name, emoji } — the
   // header chip). Filled by CodeSessionView from its access-checked chat read.
   const [chatAssistants, setChatAssistants] = useState<Record<string, { name: string; emoji: string | null } | null>>({});
@@ -1870,11 +1882,16 @@ export default function CrossModelPage() {
     const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const urlChatId = urlParams?.get('chatId');
     const urlProjectId = urlParams?.get('projectId');
+    // F1 (owner 2026-11-22): /assistants lands on ?templates=1 (the template picker); /agents/<id>
+    // lands on its chat with ?panel=settings (the side panel's Settings tab).
+    const urlTemplates = urlParams?.get('templates') === '1';
+    const urlPanelSettings = urlParams?.get('panel') === 'settings';
 
     // Clear URL params without page reload
-    if ((urlChatId || urlProjectId) && typeof window !== 'undefined') {
+    if ((urlChatId || urlProjectId || urlTemplates) && typeof window !== 'undefined') {
       window.history.replaceState({}, '', window.location.pathname);
     }
+    if (urlTemplates) setTemplatePickerOpen(true);
 
     const loaders: Promise<any>[] = [
       // P4: a failed chat-list fetch used to reject the whole Promise.all into
@@ -1911,6 +1928,7 @@ export default function CrossModelPage() {
         const chatToLoad = chatsArr.find((c: any) => c.id === urlChatId);
         if (chatToLoad) {
           loadChat(chatToLoad);
+          if (urlPanelSettings) openSettingsPanelSoon();
           // If chat is in a project, expand that project
           if (chatToLoad.projectId) {
             setExpandedProjects(prev => new Set([...prev, chatToLoad.projectId]));
@@ -1937,6 +1955,7 @@ export default function CrossModelPage() {
             } as any;
             setChats(prev => (prev.find(c => c.id === row.id) ? prev : [row, ...prev]));
             loadChat(row);
+            if (urlPanelSettings) openSettingsPanelSoon();
             if (row.projectId) setExpandedProjects(prev => new Set([...prev, row.projectId as string]));
           }).catch((e: any) => {
             // Owner 2026-10-27 (stale-delete UI report): a deep link to a chat
@@ -3639,6 +3658,9 @@ export default function CrossModelPage() {
             : undefined
         }
         instructionsChatId={user && !isKid ? (codeChatId || currentChatId) : null}
+        // F1 (owner 2026-11-22, "everything is a chat"): Template / Let others reach this chat /
+        // Watch my inbox & calendar / Share with my team / Background — the owner's own chat.
+        capabilitiesChatId={user && !isKid ? (codeChatId || currentChatId) : null}
         // Ghost mode (2026-10-22): the owner's own PLAIN chat only — coding
         // sessions (codeChatPlain false), supervisor lanes and other people's
         // chats in shared folders never offer it. The ONE rule lives in
@@ -3788,6 +3810,17 @@ export default function CrossModelPage() {
                   onClick={startNewChat}
                   title={tNav('newChatShortcut')}
                 />
+                {/* F1 (owner 2026-11-22, "everything is a chat"): the Assistants and Agents rail
+                    entries are gone — a template starts a new chat from here, and everything else is a
+                    setting of a chat (side panel → Settings). */}
+                {user && (
+                  <RailActionRow
+                    icon={<LayoutTemplate className="size-[17px]" strokeWidth={1.75} />}
+                    label={tCap('startFromTemplate')}
+                    onClick={() => setTemplatePickerOpen(true)}
+                    title={tCap('startFromTemplateTitle')}
+                  />
+                )}
                 {/* Deep search across all chats + messages (ticket 4fd1de3c) —
                     also opens via ⌘K / Ctrl+K. Adults-only (kids get a stripped UI). */}
                 {!isKid && (
@@ -3797,23 +3830,6 @@ export default function CrossModelPage() {
                     hint={<span className="hidden md:inline">⌘K</span>}
                     onClick={() => setDeepSearchOpen(true)}
                     title={tNav('searchTitle')}
-                  />
-                )}
-                {/* CHAT-11 — Assistants: build, share and browse assistants (/assistants).
-                    Kids see only what a parent or an admin shared with them. */}
-                <RailActionRow
-                  icon={<Bot className="size-[17px]" strokeWidth={1.75} />}
-                  label={tNav('assistants')}
-                  onClick={() => router.push('/assistants')}
-                  title={tNav('assistantsTitle')}
-                />
-                {/* SUP-2 — Agents: named agents you hand ongoing work to (/agents). Adults only. */}
-                {!isKid && (
-                  <RailActionRow
-                    icon={<Workflow className="size-[17px]" strokeWidth={1.75} />}
-                    label="Agents"
-                    onClick={() => router.push('/agents')}
-                    title="Agents — named teammates for ongoing work"
                   />
                 )}
                 {/* CHAT-15 — Notes: markdown notes Digby can edit in place (/notes). Adults only
@@ -4906,6 +4922,21 @@ export default function CrossModelPage() {
                   ))}
                 </div>
               )}
+              {/* F1 (owner 2026-11-22, "everything is a chat"): the new-chat flow's
+                  "Start from a template" — a quiet link under the home composer. */}
+              {user && (
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setTemplatePickerOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] text-ink-3 transition-colors duration-150 hover:bg-hover hover:text-ink"
+                    data-testid="home-start-from-template"
+                  >
+                    <LayoutTemplate className="size-3.5" strokeWidth={1.75} />
+                    {tCap('startFromTemplate')}
+                  </button>
+                </div>
+              )}
               {!user && (
                 /* Guest starters (2026-10-16 site review): the same quiet pills
                    signed-in users get — a tap prefills the composer, never sends. */
@@ -5744,6 +5775,15 @@ export default function CrossModelPage() {
           chatId={autonomyChatId}
           chatTitle={chats.find((c) => c.id === autonomyChatId)?.title}
           onClose={() => setAutonomyChatId(null)}
+        />
+      )}
+
+      {/* ── F1 "Start from a template" (owner 2026-11-22, "everything is a chat") ── */}
+      {user && (
+        <TemplatePickerDialog
+          open={templatePickerOpen}
+          onOpenChange={setTemplatePickerOpen}
+          onStarted={(started) => { void handleOpenSearchResult(started.chatId); }}
         />
       )}
 

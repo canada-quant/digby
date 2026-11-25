@@ -81,3 +81,14 @@ export const NAMED_AGENT_STATUS_NOTE: Readonly<Record<NamedAgentStatus, string>>
   paused: 'Paused: schedules are skipped and new tasks wait until you resume. A run already in progress finishes.',
   stopped: 'Stopped: the run in progress was cancelled; schedules are skipped and new tasks wait until you resume.',
 });
+
+/**
+ * NAMED_AGENTS_DISABLED=1 — ops lever that takes work away without widening
+ * any run: new protected identities cannot be created while set.
+ */
+export function namedAgentsDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return /^(1|true|on|yes)$/i.test(String(env.NAMED_AGENTS_DISABLED ?? '').trim());
+}
+
+/** The sentence the API answers while the ops lever is on. */
+export const NAMED_AGENTS_DISABLED_MESSAGE = 'Agents are switched off on this instance right now. Your agents are paused; you can still read, pause, stop or delete them.';
