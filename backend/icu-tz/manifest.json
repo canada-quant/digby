@@ -1,0 +1,21 @@
+{
+  "tzdata": "2026e",
+  "source": "https://github.com/unicode-org/icu-data/tree/main/tzdata/icunew/2026e/44/le",
+  "license": "Unicode License v3 (https://www.unicode.org/license.txt)",
+  "sha256": {
+    "metaZones.res": "5b484c7f02c99d5164208ce84e18fba67c6314d77cf60503e2b19f708b66c6da",
+    "timezoneTypes.res": "5e77ce5afb7374a36cbe3be197d0a6deaa919e6f672c2a372f7a9d91b7f8534f",
+    "windowsZones.res": "b8c3a7adb94fd659f8203ee4af4dc72a4e6b14566baac1855c493096f337184b",
+    "zoneinfo64.res": "5a168fb78cccfc872f9a50e91facf0bf8b7204a6c4f92fe5c64a8165e9e62448"
+  },
+  "expect": [
+    { "zone": "America/Vancouver", "at": "2026-11-25T02:00:00Z", "offsetMinutes": -420 },
+    { "zone": "America/Edmonton", "at": "2026-11-25T02:00:00Z", "offsetMinutes": -360 },
+    { "zone": "America/Winnipeg", "at": "2026-11-25T02:00:00Z", "offsetMinutes": -300 },
+    { "zone": "America/Toronto", "at": "2026-11-25T02:00:00Z", "offsetMinutes": -300 },
+    { "zone": "America/Toronto", "at": "2027-07-15T12:00:00Z", "offsetMinutes": -240 },
+    { "zone": "America/Los_Angeles", "at": "2026-11-25T02:00:00Z", "offsetMinutes": -480 },
+    { "zone": "Europe/London", "at": "2027-07-15T12:00:00Z", "offsetMinutes": 60 },
+    { "zone": "Asia/Tokyo", "at": "2026-11-25T02:00:00Z", "offsetMinutes": 540 }
+  ]
+}

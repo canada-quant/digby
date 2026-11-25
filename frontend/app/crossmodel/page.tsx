@@ -188,7 +188,9 @@ import {
 import type { FolderNode } from './sidebar-tree';
 import {
   chatListCache, patchRetainedChat, retainApiChatRow, retainedFleetHiddenChatIds, rememberFleetHidden,
+  persistRail, setRailSeedUser, clearRetainedAndDeviceRail,
 } from './chat-list-retention';
+import { clearRailSeed, railSeedOwner, readRailSeed, userIdFromToken } from '@/lib/rail-seed';
 import {
   MAX_CHAT_MESSAGE_CHARS, NEAR_LIMIT_CHAT_CHARS, PANEL_AUTOCOLLAPSE_BELOW_PX, GUEST_STARTERS, RECENCY_KEYS,
   appleCalendarNotice,
@@ -584,6 +586,7 @@ export default function CrossModelPage() {
   //   empty rail, and seeding during render would hydration-mismatch. It also
   //   runs before `user` resolves, so the seed does not wait on the auth probe.
   const [railSeeded, setRailSeeded] = useState(false);
+  const deviceSeedUserRef = useRef<string | null>(null);
   // One derived gate for the CHATS list's loading arms: either the first fetches
   // have settled (the 26edb492 rule) or we have server-confirmed rows on screen.
   // The FOLDERS section deliberately keeps keying on `sidebarHydrated` alone —
@@ -624,6 +627,8 @@ export default function CrossModelPage() {
     // (ticket b5734922) — drop it so a second account in the same tab can never
     // first-paint rows retained for the first.
     chatListCache.clear();
+    clearRailSeed();
+    setRailSeedUser(null);
     // Composer drafts are module-scoped too (review B1, 2026-11-11): an unsent
     // draft is routinely more sensitive than the messages themselves, so it
     // must not survive the account that typed it. CLEAR first, then switch the
@@ -1151,6 +1156,15 @@ export default function CrossModelPage() {
       .then((u) => {
         setAuthBootFailed(false);
         setUser(u);
+        const nextSeedUser = u?.id && !u?.isChild ? String(u.id) : null;
+        setRailSeedUser(nextSeedUser);
+        const seedOwner = railSeedOwner();
+        if (seedOwner && seedOwner !== nextSeedUser) clearRailSeed();
+        if (deviceSeedUserRef.current && deviceSeedUserRef.current !== nextSeedUser) {
+          deviceSeedUserRef.current = null;
+          setChats([]);
+          setRailSeeded(false);
+        }
         // Composer drafts are account-scoped (review B1, 2026-11-11): point the
         // store at the resolved identity before the chat view mounts and reads
         // its slot. Switching accounts clears every slot.
@@ -1180,6 +1194,13 @@ export default function CrossModelPage() {
         // "no cross-account first paint" guarantee local instead of dependent
         // on routing internals.
         chatListCache.clear();
+        clearRailSeed();
+        setRailSeedUser(null);
+        if (deviceSeedUserRef.current) {
+          deviceSeedUserRef.current = null;
+          setChats([]);
+          setRailSeeded(false);
+        }
         // Same reasoning for composer drafts (review B1, 2026-11-11) — and here
         // the token dies WITHOUT a logout handler running, so this is the only
         // thing standing between an expired session and the next sign-in
@@ -1811,6 +1832,19 @@ export default function CrossModelPage() {
     setRailSeeded(true);
   }, []);
 
+  // Cold load device-persisted rail seed (#3374): paints last sidebar list immediately across reloads.
+  useEffect(() => {
+    if (chatListCache.read('first-page')?.value.length) return;
+    let token: string | null = null;
+    try { token = localStorage.getItem('accessToken'); } catch { /* storage blocked */ }
+    const seedUser = userIdFromToken(token);
+    const rows = readRailSeed(seedUser);
+    if (!rows) return;
+    deviceSeedUserRef.current = seedUser;
+    setChats(rows);
+    setRailSeeded(true);
+  }, []);
+
   // First sidebar page of chats — shared by the initial load below and the
   // sidebar error state's Retry button (P4). Resolves null on failure so the
   // deep-link handling in the load effect skips cleanly.
@@ -1826,6 +1860,7 @@ export default function CrossModelPage() {
       // spawned, reconciles on this same round trip and always wins.
       if (chatsArr.length) chatListCache.write('first-page', chatsArr);
       else chatListCache.purge('first-page');
+      persistRail(chatsArr);
       // Sidebar live refresh (ticket d6b2eef5): a full list resets the delta
       // watermark to the newest row it carries.
       chatsSinceRef.current = newestUpdatedAt(chatsArr, null);

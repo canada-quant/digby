@@ -6,6 +6,7 @@
 
 import { createRetainedCache, CHAT_LIST_CACHE_MAX, CHAT_LIST_CACHE_TTL_MS } from '@/lib/chat-view-cache';
 import { CrossModelChat } from '@/lib/api/crossmodel';
+import { clearRailSeed, patchRailSeed, writeRailSeed } from '@/lib/rail-seed';
 
 /**
  * Sidebar chat-list retention (ticket b5734922 — owner 2026-11-04: "every
@@ -49,6 +50,7 @@ export const chatListCache = createRetainedCache<CrossModelChat[]>({
  * ever a first paint, and a row it never held cannot go stale in it.
  */
 export function patchRetainedChat(chatId: string, patch: Partial<CrossModelChat> | null): void {
+  patchRailSeed(chatId, patch);
   const retained = chatListCache.read('first-page');
   if (!retained) return;
   if (patch === null) {
@@ -74,23 +76,33 @@ export function retainApiChatRow(chat: CrossModelChat | null | undefined): void 
   const retained = chatListCache.read('first-page');
   if (!retained) return;
   if (retained.value.some((c) => c.id === chat.id)) return; // already known
-  chatListCache.write('first-page', [chat, ...retained.value].slice(0, 30));
+  const next = [chat, ...retained.value].slice(0, 30);
+  chatListCache.write('first-page', next);
+  persistRail(next);
 }
 
-/**
- * The fleet-hidden chat ids, mirrored at module scope.
- *
- * WHY (review finding, 2026-11-04): `fleetHidden` is React state that starts as
- * an empty Set and only fills after `fleetApi.getSupervisor()` resolves
- * (page.tsx, the fleet-hidden effect). `visibleChats` filters with it — so a
- * retained first paint would show an admin the fleet chats in the CHATS rail
- * until that probe lands, and indefinitely if the probe fails. The coding
- * snapshot never had this problem because it is transcript-shaped; the rail is
- * not. Mirroring the set at module scope lets the SEED filter with the last
- * known answer instead of an empty one.
- */
 export let retainedFleetHiddenChatIds: ReadonlySet<string> = new Set();
+let fleetHiddenKnown = false;
+let railSeedUserId: string | null = null;
+
+export function setRailSeedUser(userId: string | null): void {
+  railSeedUserId = userId;
+}
+
+export function clearRetainedAndDeviceRail(): void {
+  chatListCache.clear();
+  clearRailSeed();
+  railSeedUserId = null;
+}
+
+export function persistRail(rows: readonly CrossModelChat[]): void {
+  if (!railSeedUserId) return;
+  writeRailSeed(railSeedUserId, rows, { hiddenIds: retainedFleetHiddenChatIds, filtered: fleetHiddenKnown });
+}
 
 export function rememberFleetHidden(chatIds: ReadonlySet<string>): void {
   retainedFleetHiddenChatIds = chatIds;
+  fleetHiddenKnown = true;
+  const retained = chatListCache.read('first-page');
+  if (retained) persistRail(retained.value);
 }

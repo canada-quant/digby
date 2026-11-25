@@ -11,20 +11,20 @@ is undocumented or an allowlist line goes stale. See the script header for what 
 
 | | Count |
 |---|---:|
-| Env vars the backend reads (`backend/src`, 1273 non-test files, 37 env helpers found) | 1159 |
+| Env vars the backend reads (`backend/src`, 1299 non-test files, 39 env helpers found) | 1166 |
 | Dynamic name families (`<*>` = a computed part) | 7 |
-| Switches among them (`*_DISABLED` / `*_ENABLED` / `*_ENFORCE`, or a registry row) | 588 |
-| Plain settings (not switches) | 571 |
-| Documented somewhere | 245 |
-| — in an env example (`selfhost.env.example`, `backend/.env.example`) | 163 |
-| — in `docs/*.md` | 179 |
-| — in a root `docker-compose*.yml` | 195 |
+| Switches among them (`*_DISABLED` / `*_ENABLED` / `*_ENFORCE`, or a registry row) | 592 |
+| Plain settings (not switches) | 574 |
+| Documented somewhere | 253 |
+| — in an env example (`selfhost.env.example`, `backend/.env.example`) | 169 |
+| — in `docs/*.md` | 183 |
+| — in a root `docker-compose*.yml` | 196 |
 | — in the Helm chart | 45 |
-| Undocumented (the ratchet allowlist) | 914 |
+| Undocumented (the ratchet allowlist) | 913 |
 | — of which switches | 559 |
 | Switch registry rows (`platform/switch-registry.ts`) / families | 595 / 1 |
 | (a) Registry rows with no env read outside the registry: nothing mentions them / mentioned only | 0 / 0 |
-| (b) Switch-shaped reads with no registry row | 6 |
+| (b) Switch-shaped reads with no registry row | 10 |
 | (c) Config keys set in compose / chart / an env example that no first-party code reads | 0 |
 
 ## Dead and drifting config
@@ -52,16 +52,20 @@ registry. Each needs a registry decision there (and, for (b), its SWITCH_COUNT_L
 
 None: every registry row has an env read outside the registry.
 
-### (b) Switch-shaped reads with no registry row (6)
+### (b) Switch-shaped reads with no registry row (10)
 
 | Name | Read by |
 |---|---|
+| `CHAT_LIST_LEAN_DISABLED` | `modules/crossmodel/chat-list-heads.ts` |
 | `DEPLOY_ENABLED` | `modules/crossmodel/platform/deploy.service.ts` |
 | `FIX_STATE_NON_DEPLOYING_EXEMPT_DISABLED` | `modules/crossmodel/feedback/fix-state.ts` |
 | `GLM_MINIMAX_REASONING_REPLAY_DISABLED` | `modules/crossmodel/coding/coding-model.ts` |
 | `LSP_DISABLED` | `modules/crossmodel/coding/lsp/session.ts` |
+| `NAMED_AGENTS_DISABLED` | `modules/crossmodel/named-agents/named-agent-limits.ts` |
 | `PARALLEL_READ_TOOLS_DISABLED` | `modules/crossmodel/coding/agent.ts` |
+| `SCRIPT_RUNNER_DISABLED` | `modules/crossmodel/coding/script-runner.ts` |
 | `TICKET_LANE_OWNER_CARD_HOLD_DISABLED` | `modules/crossmodel/feedback/ticket-dispatch.service.ts` |
+| `WORKER_ISOLATION_DISABLED` | `modules/crossmodel/coding/worker-isolation.ts` |
 
 ## Dynamic families
 
@@ -210,6 +214,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `CHAT_HUMAN_TURN_EFFORT` |  | docs | `modules/crossmodel/chat-agent/human-turn-effort.ts` |
 | `CHAT_LEAD_EFFORT_AB_DISABLED` | S | **no** | `modules/crossmodel/chat-agent/human-turn-effort.ts` |
 | `CHAT_LEAD_EFFORT_AB_SHARE` |  | **no** | `modules/crossmodel/chat-agent/human-turn-effort.ts` |
+| `CHAT_LIST_LEAN_DISABLED` | S* | env example | `modules/crossmodel/chat-list-heads.ts` |
 | `CHAT_ORPHAN_LATEST_RECHECK_DISABLED` | S | **no** | `modules/crossmodel/chat-agent/orphan-recovery.ts` |
 | `CHAT_ORPHAN_MAX_RECOVERY_ATTEMPTS` |  | **no** | `modules/crossmodel/chat-agent/orphan-recovery.ts` |
 | `CHAT_ORPHAN_PENDING_GRACE_MS` |  | **no** | `modules/crossmodel/chat-agent/orphan-recovery.ts` |
@@ -374,6 +379,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `DELIVERABLE_MAX_TOTAL_BYTES` |  | **no** | `modules/crossmodel/coding/deliverable-handoff.ts` |
 | `DELIVERABLE_ORIGIN_BASE_DISABLED` | S | **no** | `modules/crossmodel/coding/deliverable-handoff.ts` |
 | `DEPENDENCY_ADVISORY_CHECK_DISABLED` | S | **no** | `modules/crossmodel/coding/dependency-advisories.ts` |
+| `DEPLOY_DEFAULT_MODE` |  | docs, compose | `modules/crossmodel/platform/deploy.service.ts` |
 | `DEPLOY_ENABLED` | S* | env example, docs, compose | `modules/crossmodel/platform/deploy.service.ts` |
 | `DEPLOY_HEALTH_PROBE_BASE_URL` |  | docs, compose | `modules/crossmodel/fleet/deploy-health.ts` |
 | `DEPLOY_HEALTH_PROBE_DISABLED` | S | docs | `modules/crossmodel/fleet/deploy-health.ts` |
@@ -394,7 +400,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `DIGBY_CREDENTIAL_PROXY_APIS` |  | **no** | `modules/crossmodel/coding/session-credentials.ts` |
 | `DIGBY_CREDENTIAL_PROXY_TOKEN` |  | **no** | `modules/crossmodel/coding/credential-proxy.ts`, `modules/crossmodel/coding/session-credentials.ts` |
 | `DIGBY_GH_KIT_DIR` |  | **no** | `modules/crossmodel/coding/credential-proxy.ts`, `modules/crossmodel/coding/session-credentials.ts` |
-| `DIGBY_INSTANCE` |  | env example, docs, compose, chart | `modules/crossmodel/platform/instance-targets.ts` |
+| `DIGBY_INSTANCE` |  | env example, docs, compose, chart | `modules/crossmodel/platform/instance-identity.ts`, `modules/crossmodel/platform/instance-targets.ts` |
 | `DIGBY_LICENCE_PUBLIC_KEY` |  | env example, docs, compose | `modules/crossmodel/org/licence.token.ts`, `scripts/licence.ts` |
 | `DIGBY_LIFETIME_SPEND_CAP_USD` |  | docs | `modules/crossmodel/org/spend-cap.service.ts` |
 | `DIGBY_LITE` |  | compose | `config/redis.ts`, `lite/edition.ts`, `server.ts` |
@@ -489,7 +495,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `FRAMEWORK_SIGNAL_DAY_CAP_DISABLED` | S | **no** | `modules/crossmodel/fleet/framework-signal-sweep.ts` |
 | `FRAMEWORK_SIGNAL_SWEEP_DISABLED` | S | **no** | `modules/crossmodel/fleet/framework-signal-sweep.ts` |
 | `FRAMEWORK_SIGNAL_TICKETS_PER_DAY` |  | **no** | `modules/crossmodel/fleet/framework-signal-sweep.ts` |
-| `FRONTEND_URL` |  | docs, compose | `app.ts`, `modules/crossmodel/asana/asana-oauth.controller.ts`, `modules/crossmodel/coding/coding-preview.controller.ts` +21 more |
+| `FRONTEND_URL` |  | docs, compose | `app.ts`, `modules/crossmodel/coding/credential-proxy.ts`, `modules/crossmodel/inbound/inbound-pipeline.ts` +8 more |
 | `FRONTIER_COUNCIL_AGREEMENT_V2_DISABLED` | S | **no** | `modules/crossmodel/coding/frontier-council.ts` |
 | `FRONTIER_COUNCIL_IGNORE_STEPS` |  | **no** | `modules/crossmodel/coding/frontier-council.ts` |
 | `FRONTIER_COUNCIL_MAX_PER_RUN` |  | **no** | `modules/crossmodel/coding/frontier-council.ts` |
@@ -750,7 +756,8 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `MS_GRAPH_TENANT` |  | env example, docs, compose | `config/env.ts`, `modules/crossmodel/microsoft/microsoft-config.ts` |
 | `MS_REFRESH_LATCH_MS` |  | **no** | `modules/crossmodel/microsoft/token-manager.ts` |
 | `MYSQL_PASSWORD` |  | **no** | `modules/crossmodel/user-mcp/user-mcp-templates.ts` |
-| `NODE_ENV` |  | env example, compose, chart | `config/env.ts`, `modules/auth/auth-cookie.ts`, `modules/crossmodel/coding/container.service.ts` +9 more |
+| `NAMED_AGENTS_DISABLED` | S* | docs | `modules/crossmodel/named-agents/named-agent-limits.ts` |
+| `NODE_ENV` |  | env example, docs, compose, chart | `config/env.ts`, `config/jwt-placeholder.ts`, `modules/auth/auth-cookie.ts` +10 more |
 | `NOTIFY_USER_DEDUPE_DISABLED` | S | **no** | `modules/crossmodel/platform/notify-guard.ts` |
 | `NOTIFY_USER_DEDUPE_SIMILARITY` |  | **no** | `modules/crossmodel/platform/notify-guard.ts` |
 | `NOTIFY_USER_DEDUPE_WINDOW_MIN` |  | **no** | `modules/crossmodel/platform/notify-guard.ts` |
@@ -913,6 +920,9 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `SCIM_PUBLIC_BASE_URL` |  | **no** | `modules/crossmodel/org/scim.routes.ts` |
 | `SCOPED_VERIFY_DISABLED` | S | **no** | `scripts/verify-scoped.ts` |
 | `SCRAPE_DOMAIN_RESOLVE_DISABLED` | S | **no** | `modules/crossmodel/coding/url-preflight.ts` |
+| `SCRIPT_MAX_TOOL_CALLS` |  | env example | `modules/crossmodel/coding/script-runner.ts` |
+| `SCRIPT_RUNNER_DISABLED` | S* | env example | `modules/crossmodel/coding/script-runner.ts` |
+| `SCRIPT_TIMEOUT_MS` |  | env example | `modules/crossmodel/coding/script-runner.ts` |
 | `SEARCH_CHATS_INCLUDE_ARCHIVED_DISABLED` | S | **no** | `modules/crossmodel/platform/ops-tools.ts` |
 | `SEAT_FALLBACK_SAME_ENDPOINT_LAST_DISABLED` | S | **no** | `modules/crossmodel/coding/helper-seat.ts` |
 | `SEAT_GOVERNS_SESSIONS_DISABLED` | S | **no** | `modules/crossmodel/coding/seat-governance.ts` |
@@ -923,7 +933,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `SECURITY_AUTO_CONTAINMENT_DISABLED` | S | docs | `modules/crossmodel/platform/security-attack-detector.ts` |
 | `SELFHOST_ADMIN_EMAIL` |  | env example, docs, compose, chart | `modules/crossmodel/platform/instance-setup.ts` |
 | `SELFHOST_ADMIN_FIRST_SIGNUP` |  | env example, docs, compose | `modules/crossmodel/platform/instance-setup.ts` |
-| `SELFHOST_PUBLIC_URL` |  | env example, docs, compose, chart | `lite/lite-env.ts`, `modules/crossmodel/fleet/deploy-health.ts`, `modules/crossmodel/platform/instance-setup.ts` +1 more |
+| `SELFHOST_PUBLIC_URL` |  | env example, docs, compose, chart | `lite/lite-env.ts`, `modules/crossmodel/fleet/deploy-health.ts`, `modules/crossmodel/platform/instance-identity.ts` +2 more |
 | `SELF_AUDIT_RECEIPT_RULE_MODE` |  | **no** | `modules/crossmodel/coding/self-audit-receipt-rule.ts` |
 | `SELF_AUDIT_RECEIPT_RULE_STORE_IN_TEST` |  | **no** | `modules/crossmodel/coding/self-audit-receipt-rule.ts` |
 | `SELF_AUDIT_REVIEWER_SKIP_DISABLED` | S | **no** | `modules/crossmodel/coding/independent-review.ts` |
@@ -1172,7 +1182,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `VIDEO_PROBE_TIMEOUT_MS` |  | env example, compose | `modules/crossmodel/video-generate.ts` |
 | `VIDEO_USER_DAILY_CAP` |  | env example, compose | `modules/crossmodel/tool-executor.ts` |
 | `VIEW_IMAGE_TOOL_DISABLED` | S | **no** | `modules/crossmodel/coding/view-image.ts` |
-| `VIEW_MODE_DEBUG_EMAILS` |  | **no** | `modules/crossmodel/view/view-mode.ts` |
+| `VIEW_MODE_DEBUG_EMAILS` |  | env example | `modules/crossmodel/view/view-mode.ts` |
 | `VISITOR_ANALYTICS_DISABLED` | S | **no** | `modules/crossmodel/visitors/visitor.service.ts` |
 | `VISITOR_HASH_SECRET` |  | **no** | `modules/crossmodel/visitors/ip-hash.ts` |
 | `VISIT_EVENTS_RETENTION_DAYS` |  | **no** | `modules/crossmodel/visitors/visitor-analytics.service.ts` |
@@ -1207,6 +1217,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `WHATSAPP_VERIFY_TOKEN` |  | env example, docs, compose | `modules/crossmodel/inbound/channels/whatsapp.ts` |
 | `WORKER_DRAIN_FILE` |  | **no** | `modules/crossmodel/fleet/infra-watch.service.ts` |
 | `WORKER_DRAIN_MAX_MS` |  | docs, compose | `worker.ts` |
+| `WORKER_ISOLATION_DISABLED` | S* | env example, docs | `modules/crossmodel/coding/worker-isolation.ts` |
 | `WORKER_MAX_DRAINERS` |  | **no** | `modules/crossmodel/fleet/capacity-watch.service.ts` |
 | `WORKER_REPORT_CAP_CHARS` |  | **no** | `modules/crossmodel/coding/report-clip.ts` |
 | `WORKER_SHUTDOWN_BACKGROUND_MAX_MS` |  | **no** | `modules/crossmodel/coding/worker-shutdown.ts` |

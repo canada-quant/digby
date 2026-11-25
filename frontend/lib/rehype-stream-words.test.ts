@@ -2,10 +2,21 @@ import { describe, expect, it } from 'vitest';
 import { rehypeStreamWords, splitWords } from './rehype-stream-words';
 
 describe('rehype-stream-words', () => {
-  it('splits text into word spans and keeps whitespace as text', () => {
-    const nodes = splitWords('Heat pump  wins') as any[];
-    expect(nodes.map((n) => n.type === 'text' ? `[${n.value}]` : n.children[0].value)).toEqual(['Heat', '[ ]', 'pump', '[  ]', 'wins']);
-    expect(nodes[0].properties.className).toEqual(['dg-word']);
+  const shape = (value: string) => (splitWords(value) as any[]).map((n) => n.type === 'text' ? `[${n.value}]` : n.children[0].value);
+
+  it('splits text into word spans, each carrying its trailing whitespace', () => {
+    expect(shape('Heat pump  wins')).toEqual(['Heat ', 'pump  ', 'wins']);
+    expect((splitWords('Heat pump') as any[])[0].properties.className).toEqual(['dg-word']);
+  });
+
+  it('keeps LEADING whitespace as plain text and loses no characters', () => {
+    expect(shape(' after bold')).toEqual(['[ ]', 'after ', 'bold']);
+    expect(shape('\n')).toEqual(['[\n]']);
+    expect(shape('')).toEqual([]);
+    for (const value of ['Heat pump  wins', '  two  lead', 'trail  ', 'a\nb\tc ', ' ', 'one']) {
+      const joined = (splitWords(value) as any[]).map((n) => n.type === 'text' ? n.value : n.children[0].value).join('');
+      expect(joined).toBe(value);
+    }
   });
 
   it('wraps prose but never code', () => {

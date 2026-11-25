@@ -189,6 +189,40 @@ describe('ChatAgentSSEAdapter holdback (amendment C3)', () => {
     expect(chunks).not.toContain('Let me check more sources');      // the ONE-segment contract holds
   });
 
+  // ── ORDER: pre-tool text reaches the client before the tool's own row ──────
+  const SENTENCE = 'Most sovereignty checklists fail because they only ask where the data sits — jurisdiction, '
+    + 'operational control and exit are where sovereignty actually breaks. I\'ll ground the five questions in the '
+    + 'current frameworks (EU sovereign-cloud criteria, CLOUD Act exposure, Gaia-X-style labels) rather than invent them.';
+  const indexOf = (events: Array<{ type: string; data: any }>, pred: (e: { type: string; data: any }) => boolean) => events.findIndex(pred);
+  const isToolRow = (e: { type: string; data: any }) => e.type === 'agent-activity' && e.data.kind === 'tool';
+  const textBefore = (events: Array<{ type: string; data: any }>, at: number) =>
+    events.slice(0, at).filter(e => e.type === 'chunk').map(e => e.data.content).join('');
+
+  it('ORDER: a LIVE sentence is complete on the wire before the tool row that follows it', () => {
+    expect(SENTENCE.length).toBeGreaterThan(300);
+    const { events, adapter } = collect();
+    for (const piece of SENTENCE.match(/\S+\s*/g)!) adapter.handle('text', { delta: piece });
+    const beforeCall = events.filter(e => e.type === 'chunk').map(e => e.data.content).join('');
+    expect(beforeCall).not.toBe(SENTENCE);
+    expect(SENTENCE.startsWith(beforeCall)).toBe(true);
+    adapter.handle('tool_call', { name: 'search_engine', args: { query: 'EU sovereign cloud criteria' } });
+    const row = indexOf(events, isToolRow);
+    expect(row).toBeGreaterThan(-1);
+    expect(textBefore(events, row)).toBe(SENTENCE);
+    expect(events.slice(row + 1).filter(e => e.type === 'chunk')).toHaveLength(0);
+  });
+
+  it('ORDER: the first-word opener is delivered ABOVE its own tool row, not below it', () => {
+    const { events, adapter } = collect();
+    const opener = 'I\'ll pull the last few days of Canadian AI coverage before summarising.';
+    adapter.handle('text', { delta: opener });
+    adapter.handle('tool_call', { name: 'search_engine', args: { query: 'AI news Canada' } });
+    const row = indexOf(events, isToolRow);
+    const chunk = indexOf(events, e => e.type === 'chunk' && e.data.content === opener);
+    expect(chunk).toBeGreaterThan(-1);
+    expect(chunk).toBeLessThan(row);
+  });
+
   it('streams live once a segment crosses the holdback with no tool call', () => {
     const { events, adapter } = collect();
     adapter.handle('text', { delta: LONG.slice(0, 200) });

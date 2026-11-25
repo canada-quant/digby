@@ -428,6 +428,19 @@
   scrollbar-gutter: stable;
 }
 
+/* 2026-11-24 — clip x-overflow without turning the answer box into a vertical scroll container. */
+.clip-x {
+  display: flow-root;
+  overflow-x: hidden;
+  overflow-y: hidden;
+}
+@supports (overflow: clip) {
+  .clip-x {
+    overflow-x: clip;
+    overflow-y: visible;
+  }
+}
+
 /* Fix Radix ScrollArea inner wrapper (display:table + minWidth:100%) causing
    horizontal overflow on mobile — table layout expands to the intrinsic width
    of widest child (code blocks, tables, long URLs). Block layout respects the
