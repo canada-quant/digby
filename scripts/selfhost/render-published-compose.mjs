@@ -20,7 +20,7 @@
  *     build: { context: ./backend, target: production }  ->  -backend:${TAG}
  *     build: { context: ./backend, target: build }       ->  -backend:${TAG}-build
  *     build: { context: ./frontend, target: production } ->  -frontend:${TAG}
- *     build: { context: ./google-mcp }                   ->  -google-mcp:${TAG}
+ *     build: { context: ., dockerfile: mcp-connectors/Dockerfile } -> -mcp-connectors:${TAG}
  *
  *   Everything else — image: services (postgres, redis, caddy, stt, ...),
  *   ports, env, volumes, healthchecks, profiles, containers — is copied
@@ -61,15 +61,14 @@ export const TAG_EXPR = '${DIGBY_IMAGE_TAG:-latest}';
 const CONTEXT_TO_IMAGE = {
   './backend': 'backend',
   './frontend': 'frontend',
-  './google-mcp': 'google-mcp',
-  './github-mcp': 'github-mcp',
-  './x-mcp': 'x-mcp',
-  './slack-mcp': 'slack-mcp',
-  './asana-mcp': 'asana-mcp',
-  './discord-mcp': 'discord-mcp',
   './digby-mcp': 'digby-mcp',
   './mcp-gateway': 'mcp-gateway',
   './browser-service': 'browser-service',
+};
+
+/** Repo-root builds (`context: .`) disambiguated by their `dockerfile:` path. */
+const ROOT_DOCKERFILE_TO_IMAGE = {
+  'mcp-connectors/Dockerfile': 'mcp-connectors',
 };
 
 const HEADER = `# Digby — self-hosted, single-host, full isolated stack (PRE-BUILT IMAGES).
@@ -113,14 +112,19 @@ export function render(source) {
   let skipping = false;
   let buildIndent = -1;
   let context = null;
+  let dockerfile = null;
   let target = null;
 
   const flush = () => {
-    const key = context ? CONTEXT_TO_IMAGE[context] : null;
+    const key =
+      (context ? CONTEXT_TO_IMAGE[context] : null) ??
+      ((context === '.' || context === './') && dockerfile
+        ? ROOT_DOCKERFILE_TO_IMAGE[dockerfile.replace(/^\.\//, '')]
+        : null);
     if (!key) {
       throw new Error(
-        `build context '${context}' has no published image mapping — add it to ` +
-          `CONTEXT_TO_IMAGE in render-published-compose.mjs (and to the matrix in ` +
+        `build context '${context}' (dockerfile '${dockerfile}') has no published image mapping — add it to ` +
+          `CONTEXT_TO_IMAGE / ROOT_DOCKERFILE_TO_IMAGE in render-published-compose.mjs (and to the matrix in ` +
           `.github/workflows/publish-images.yml)`,
       );
     }
@@ -139,6 +143,8 @@ export function render(source) {
       if (line.trim() === '' || indent > buildIndent) {
         const m = line.match(/^\s+context:\s*(\S+)\s*$/);
         if (m) context = m[1];
+        const d = line.match(/^\s+dockerfile:\s*(\S+)\s*$/);
+        if (d) dockerfile = d[1];
         const t = line.match(/^\s+target:\s*(\S+)\s*$/);
         if (t) target = t[1];
         continue;
@@ -147,6 +153,7 @@ export function render(source) {
       skipping = false;
       buildIndent = -1;
       context = null;
+      dockerfile = null;
       target = null;
       // fall through so this line is emitted normally
     }
@@ -156,6 +163,7 @@ export function render(source) {
       skipping = true;
       buildIndent = b[1].length;
       context = null;
+      dockerfile = null;
       target = null;
       continue;
     }

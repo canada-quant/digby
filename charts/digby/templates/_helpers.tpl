@@ -333,6 +333,24 @@ here, like the Telnyx public key: a string of comma- or newline-separated
 {{- end }}
 
 {{/*
+digby.mcpConnectorsEnv — wires `<NAME>_MCP_URL` on backend and worker to the
+consolidated `mcp-connectors` Service (`http://<fullname>-mcp-connectors:8000/<name>/mcp`)
+for every connector enabled under `mcp.connectors.*` (docs/MCP_GATEWAY.md).
+Render-only-when-enabled: when none are enabled nothing is emitted, so any
+operator-supplied URL in the env Secret is never overridden.
+*/}}
+{{- define "digby.mcpConnectorsEnv" -}}
+{{- $fullname := include "digby.fullname" . -}}
+{{- $c := (.Values.mcp | default dict).connectors | default dict -}}
+{{- range $name := list "google" "github" "x" "slack" "asana" "discord" -}}
+{{- if index $c $name }}
+- name: {{ printf "%s_MCP_URL" (upper $name) }}
+  value: {{ printf "http://%s-mcp-connectors:8000/%s/mcp" $fullname $name | quote }}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 digby.observabilityEnv — SEC-6 exporter wiring (docs/OBSERVABILITY.md). Every
 entry renders only when its value is set: an explicit `env:` entry beats
 `envFrom:`, so rendering an EMPTY value would silently switch off an exporter

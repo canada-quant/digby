@@ -48,12 +48,7 @@ export const SERVICE_TO_CHART_KEY = {
   backend: 'backend',
   migrate: 'backendBuild',
   frontend: 'frontend',
-  'google-mcp': 'googleMcp',
-  'github-mcp': 'githubMcp',
-  'x-mcp': 'xMcp',
-  'slack-mcp': 'slackMcp',
-  'asana-mcp': 'asanaMcp',
-  'discord-mcp': 'discordMcp',
+  'mcp-connectors': 'mcpConnectors',
   'browser-service': 'browserService',
 };
 

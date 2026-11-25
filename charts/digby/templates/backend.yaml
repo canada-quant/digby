@@ -109,6 +109,7 @@ spec:
             {{- with (include "digby.telephonyEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
             {{- with (include "digby.airgapEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
             {{- with (include "digby.skillRegistryEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
+            {{- with (include "digby.mcpConnectorsEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
             {{- with (include "digby.ldapEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
             {{- with .Values.backend.extraEnv }}
             {{- toYaml . | nindent 12 }}
@@ -310,6 +311,7 @@ spec:
             {{- with (include "digby.telephonyEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
             {{- with (include "digby.airgapEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
             {{- with (include "digby.skillRegistryEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
+            {{- with (include "digby.mcpConnectorsEnv" . | trim) }}{{ . | nindent 12 }}{{- end }}
           resources: {{- toYaml .Values.worker.resources | nindent 12 }}
           volumeMounts:
             - { name: coding-workspaces, mountPath: /app/coding-workspaces }
