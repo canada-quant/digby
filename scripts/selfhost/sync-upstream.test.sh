@@ -19,7 +19,15 @@ trap 'rm -rf "$WORK"' EXIT INT TERM
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/gh" <<'EOF'
 #!/usr/bin/env bash
+if [ "${1:-}" = "auth" ] && [ "${2:-}" = "status" ]; then
+  [ "${GH_STUB_AUTH_FAIL:-0}" = "1" ] && exit 1
+  exit 0
+fi
 echo "GH_ARGS: $*" >> "${GH_STUB_LOG:?}"
+if [ "${GH_STUB_PR_FAIL:-0}" = "1" ]; then
+  echo "simulated gh pr create failure" >&2
+  exit 1
+fi
 echo "https://github.com/canada-quant/digby/pull/999"
 EOF
 chmod +x "$WORK/bin/gh"
@@ -89,15 +97,16 @@ else
   bad "verify rollback failed: rc=$RC before=$HEAD_BEFORE after=$HEAD_AFTER out=$OUT"
 fi
 
-# 4. --sync --apply succeeds and pulls upstream-feature.txt while keeping fork learning
+# 4. --sync --apply succeeds and pulls upstream-feature.txt while keeping fork learning (and reports post-merge behind:0)
 OUT="$(DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" --sync --apply --verify-cmd "test -f upstream-feature.txt")"
-if echo "$OUT" | grep -q '"status":"synced"' && [ -f upstream-feature.txt ] && grep -q "local-learning" fork.txt; then
-  ok "--sync --apply merges upstream cleanly and preserves fork customization"
+if echo "$OUT" | grep -q '"status":"synced"' && echo "$OUT" | grep -q '"behind":0' && [ -f upstream-feature.txt ] && grep -q "local-learning" fork.txt; then
+  ok "--sync --apply merges upstream cleanly, preserves fork customization, and reports post-merge behind:0"
 else
   bad "--sync --apply failed: $OUT"
 fi
 
-# 5. --propose-pr happy path (also verifies anchored sk- does NOT false-positive on prose like task-migration-...)
+# 5. --propose-pr happy path (also verifies anchored sk- does NOT false-positive on prose like task-migration-...,
+#    and deletes local temp PR branch so retrying the same branch name succeeds)
 echo "reusable-fix task-migration-to-the-new-architecture" > good-fix.txt
 git add good-fix.txt && git commit -m "feat: reusable fix" >/dev/null
 GOOD_SHA="$(git rev-parse HEAD)"
@@ -106,10 +115,67 @@ OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/
 if echo "$OUT" | grep -q '"status":"pr_created"' \
   && echo "$OUT" | grep -q 'pull/999' \
   && git -C "$WORK/fork.git" show-ref --verify --quiet refs/heads/upstream/good-fix \
+  && ! git show-ref --verify --quiet refs/heads/upstream/good-fix \
   && [ "$(git rev-parse --abbrev-ref HEAD)" = "main" ]; then
-  ok "--propose-pr pushes clean branch (incl. task-migration prose), opens PR via gh, restores branch"
+  ok "--propose-pr pushes clean branch, opens PR via gh, restores branch, and cleans local temp branch"
 else
   bad "--propose-pr happy path failed: out=$OUT branch=$(git rev-parse --abbrev-ref HEAD)"
+fi
+
+# 5b. --propose-pr preflights gh auth status BEFORE creating/pushing any branch (exit 1)
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" GH_STUB_AUTH_FAIL=1 DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/no-gh-auth" --title "feat: unauthed" 2>&1)"
+RC=$?
+set -e
+if [ "$RC" -eq 1 ] \
+  && echo "$OUT" | grep -q "not authenticated" \
+  && ! git -C "$WORK/fork.git" show-ref --verify --quiet refs/heads/upstream/no-gh-auth \
+  && ! git show-ref --verify --quiet refs/heads/upstream/no-gh-auth \
+  && [ "$(git rev-parse --abbrev-ref HEAD)" = "main" ]; then
+  ok "--propose-pr preflights gh auth before branch creation or push (exit 1)"
+else
+  bad "--propose-pr gh auth preflight failed: rc=$RC out=$OUT branch=$(git rev-parse --abbrev-ref HEAD)"
+fi
+
+# 5c. --propose-pr trap restores ORIG_BRANCH and deletes local PR_BRANCH if gh pr create fails
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" GH_STUB_PR_FAIL=1 DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/gh-fail-trap" --title "feat: trap test" 2>&1)"
+RC=$?
+set -e
+if [ "$RC" -ne 0 ] \
+  && ! git show-ref --verify --quiet refs/heads/upstream/gh-fail-trap \
+  && [ "$(git rev-parse --abbrev-ref HEAD)" = "main" ]; then
+  ok "--propose-pr EXIT trap restores main and removes local temp branch on gh failure"
+else
+  bad "--propose-pr trap cleanup failed: rc=$RC out=$OUT branch=$(git rev-parse --abbrev-ref HEAD)"
+fi
+
+# 5d. --propose-pr refuses option injection in --commits and separates non-conflict cherry-pick failure (exit 1)
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "--help" --branch "upstream/opt-inj" --title "feat: opt" 2>&1)"
+RC=$?
+set -e
+if [ "$RC" -eq 1 ] && echo "$OUT" | grep -q "invalid commit specifier"; then
+  ok "--propose-pr rejects option-like --commits specifier (exit 1)"
+else
+  bad "--propose-pr option-injection guard failed: rc=$RC out=$OUT"
+fi
+
+# Empty commit causes cherry-pick failure with zero unmerged files -> exit 1 (cherry_pick_failed), not exit 10
+git commit --allow-empty -m "chore: empty commit" >/dev/null
+EMPTY_SHA="$(git rev-parse HEAD)"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$EMPTY_SHA" --branch "upstream/empty-pick" --title "chore: empty" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 1 ] && echo "$OUT" | grep -q '"status":"cherry_pick_failed"' && [ "$(git rev-parse --abbrev-ref HEAD)" = "main" ]; then
+  ok "--propose-pr separates non-conflict cherry-pick failure (exit 1) from conflicts (exit 10)"
+else
+  bad "--propose-pr non-conflict cherry-pick test failed: rc=$RC out=$OUT"
 fi
 
 # 6. --propose-pr scrub pre-flight blocks top-of-range synthetic RFC6598 CGNAT IP in diff BEFORE push (exit 12)
@@ -130,6 +196,21 @@ if [ "$RC" -eq 12 ] \
   ok "--propose-pr scrub pre-flight blocks synthetic CGNAT IP (even on leading-'+' line) before push (exit 12)"
 else
   bad "--propose-pr scrub pre-flight CGNAT failed: rc=$RC out=$OUT"
+fi
+
+# 6b. Structural diff header stripping still scans real added lines starting with '+++ b/'
+echo "+++ b/host=${SYNTH_CGNAT}" > plus-header-leak.txt
+git add plus-header-leak.txt && git commit -m "chore: added line starting with +++ b/" >/dev/null
+PLUS_HDR_SHA="$(git rev-parse HEAD)"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$PLUS_HDR_SHA" --branch "upstream/plus-hdr-leak" --title "chore: hdr" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'tailnet_cgnat_ip'; then
+  ok "--propose-pr structural header strip still scans added lines starting with '+++ b/' (exit 12)"
+else
+  bad "--propose-pr +++ b/ added-line scrub failed: rc=$RC out=$OUT"
 fi
 
 # 7. --propose-pr scrub pre-flight blocks sk-proj key, db_infra_url, aws_infra_id, prod_repo_slug (commit msg),
@@ -290,6 +371,18 @@ else
   bad "empty rules file did not fail closed: rc=$RC out=$OUT"
 fi
 
+printf 'redact\tignored\tfoo\n' > "$WORK/unsupported.rules"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_SCRUB_RULES_FILE="$WORK/unsupported.rules" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/bad-rules-6" --title "clean" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] && echo "$OUT" | grep -q 'rules_unsupported_directive:redact:1'; then
+  ok "DIGBY_SCRUB_RULES_FILE fails closed on unsupported directive (redact) (exit 12)"
+else
+  bad "unsupported directive rules file did not fail closed: rc=$RC out=$OUT"
+fi
+
 # 7f. Binary file refusal (default DIGBY_ALLOW_BINARY_PR=0 blocks; =1 permits)
 python3 -c 'open("blob.bin","wb").write(b"\x00\x01\x02\x03\xff\xfe")'
 git add blob.bin && git commit -m "chore: binary asset" >/dev/null
@@ -433,6 +526,33 @@ if [ "$RC" -eq 3 ] && echo "$OUT" | grep -q "ISOLATION BOUNDARY"; then
   ok "isolation boundary blocks production upstream remote (exit 3)"
 else
   bad "isolation boundary upstream remote failed: rc=$RC out=$OUT"
+fi
+
+# 10b. --propose-pr unconditionally refuses when origin == upstream (even with default DIGBY_INSTANCE=prod!)
+git remote set-url origin "$WORK/upstream.git"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/origin-eq-up" --title "should fail" 2>&1)"
+RC=$?
+set -e
+git remote set-url origin "$WORK/fork.git"
+if [ "$RC" -eq 3 ] && echo "$OUT" | grep -q "REMOTE BOUNDARY" && ! git -C "$WORK/upstream.git" show-ref --verify --quiet refs/heads/upstream/origin-eq-up; then
+  ok "--propose-pr unconditionally refuses origin == upstream (even at DIGBY_INSTANCE=prod) (exit 3)"
+else
+  bad "--propose-pr origin == upstream guard failed: rc=$RC out=$OUT"
+fi
+
+# 10c. Existing upstream remote pointing at a different URL than DIGBY_UPSTREAM_URL fails closed (exit 3)
+git remote set-url upstream "$WORK/fork.git"
+set +e
+OUT="$(DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" --check 2>&1)"
+RC=$?
+set -e
+git remote set-url upstream "$WORK/upstream.git"
+if [ "$RC" -eq 3 ] && echo "$OUT" | grep -q "REMOTE BOUNDARY"; then
+  ok "existing upstream remote URL mismatch fails closed (exit 3)"
+else
+  bad "upstream URL mismatch guard failed: rc=$RC out=$OUT"
 fi
 
 # 11. Isolation boundary fails closed when origin remote is missing/empty

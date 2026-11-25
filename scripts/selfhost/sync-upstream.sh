@@ -4,8 +4,8 @@
 #
 # EXIT CODES:
 #   0   clean / up-to-date / synced / PR opened
-#   1   usage or runtime error
-#   3   ISOLATION BOUNDARY refusal (non-prod instance targeting prod slug or empty origin)
+#   1   usage, prerequisite, or runtime error
+#   3   ISOLATION / REMOTE BOUNDARY refusal (prod slug, missing origin, origin == upstream, or upstream URL mismatch)
 #   10  merge or cherry-pick conflicts detected (JSON output lists `conflicted_files`)
 #   11  verification command failed after merge/cherry-pick (reverted cleanly)
 #   12  scrub pre-flight refused push (secret, binary, private-infra marker, or invalid rules file)
@@ -59,6 +59,11 @@ done
 
 [ -n "$MODE" ] || { usage >&2; exit 1; }
 
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "sync-upstream.sh: ERROR: python3 is required on PATH" >&2
+  exit 1
+fi
+
 normalize_slug() {
   printf '%s' "$1" \
     | sed -E 's#^([a-z][a-z0-9+.-]*://)?[^/@]*@#\1#' \
@@ -84,7 +89,15 @@ if [ "$INSTANCE_KIND" != "prod" ]; then
 fi
 
 ensure_upstream_remote() {
-  if ! git remote get-url "$UPSTREAM_REMOTE" >/dev/null 2>&1; then
+  local existing_url expected_slug actual_slug
+  if existing_url="$(git remote get-url "$UPSTREAM_REMOTE" 2>/dev/null)"; then
+    expected_slug="$(normalize_slug "$UPSTREAM_URL")"
+    actual_slug="$(normalize_slug "$existing_url")"
+    if [ "$actual_slug" != "$expected_slug" ]; then
+      echo "sync-upstream.sh: ERROR: REMOTE BOUNDARY — existing remote '${UPSTREAM_REMOTE}' points to '${existing_url}' (expected '${UPSTREAM_URL}')" >&2
+      exit 3
+    fi
+  else
     git remote add "$UPSTREAM_REMOTE" "$UPSTREAM_URL"
   fi
   git fetch --quiet "$UPSTREAM_REMOTE" "$UPSTREAM_BRANCH"
@@ -126,8 +139,13 @@ scrub_preflight_all() {
   git diff "${base_ref}..HEAD" > "$tmp_diff"
 
   {
-    # Every added line (including lines starting with '+'), minus unified-diff file headers
-    grep -E '^\+' "$tmp_diff" | grep -Ev '^\+\+\+ (b/|/dev/null)' || true
+    # Every added line (including lines starting with '+' or '+++ b/'), stripping unified-diff headers structurally
+    awk '
+      /^diff --git / { in_hdr = 1; next }
+      in_hdr && /^\+\+\+ / { in_hdr = 0; next }
+      in_hdr && /^@@ / { in_hdr = 0; next }
+      !in_hdr && /^\+/ { print substr($0, 2) }
+    ' "$tmp_diff" || true
     printf '\n'
     git diff --name-status "${base_ref}..HEAD" || true
     printf '\n'
@@ -172,7 +190,9 @@ scrub_preflight_all() {
         local regex="${raw_regex%$'\r'}"
         case "$kind" in
           ''|'#'*) continue ;;
-          redact|drop|supply) continue ;;
+          redact|drop|supply)
+            hits="${hits}rules_unsupported_directive:${kind}:${lineno} "
+            ;;
           forbid)
             if [ -z "$label" ] || [ -z "$regex" ]; then
               hits="${hits}rules_malformed_line:${lineno} "
@@ -233,6 +253,10 @@ if [ "$MODE" = "check" ]; then
   if [ "$BEHIND" -eq 0 ]; then
     CLEAN="true"
   else
+    if ! { git merge-tree -h 2>&1 || true; } | grep -q -- '--write-tree'; then
+      echo "sync-upstream.sh: ERROR: git >= 2.38 (with 'git merge-tree --write-tree') is required for --check" >&2
+      exit 1
+    fi
     mt_out="$(mktemp)"
     mt_err="$(mktemp)"
     set +e
@@ -297,8 +321,9 @@ if [ "$MODE" = "sync" ]; then
           exit 11
         fi
       fi
-      printf '{"status":"synced","previous_head":"%s","new_head":"%s","upstream_head":"%s","ahead":%s,"behind":%s}\n' \
-        "$LOCAL_HEAD" "$NEW_HEAD" "$UPSTREAM_HEAD" "$AHEAD" "$BEHIND"
+      POST_AHEAD="$(git rev-list --count "${UPSTREAM_HEAD}..${NEW_HEAD}")"
+      printf '{"status":"synced","previous_head":"%s","new_head":"%s","upstream_head":"%s","ahead":%s,"behind":0}\n' \
+        "$LOCAL_HEAD" "$NEW_HEAD" "$UPSTREAM_HEAD" "$POST_AHEAD"
       exit 0
     else
       git merge --abort >/dev/null 2>&1 || git reset --merge >/dev/null 2>&1 || true
@@ -338,6 +363,56 @@ if [ "$MODE" = "propose-pr" ]; then
     echo "sync-upstream.sh: refusing --propose-pr on a dirty working tree" >&2
     exit 1
   fi
+  # Unconditional push-target guard: never push a fork PR branch directly into upstream.
+  pr_origin_url="$(git remote get-url origin 2>/dev/null || true)"
+  pr_origin_slug="$(normalize_slug "$pr_origin_url")"
+  pr_upstream_target_slug="$(normalize_slug "$UPSTREAM_SLUG")"
+  pr_upstream_url_slug="$(normalize_slug "$UPSTREAM_URL")"
+  if [ -z "$pr_origin_slug" ]; then
+    echo "sync-upstream.sh: ERROR: REMOTE BOUNDARY — --propose-pr requires a resolvable 'origin' fork remote" >&2
+    exit 3
+  fi
+  if [ "$pr_origin_slug" = "$pr_upstream_target_slug" ] || [ "$pr_origin_slug" = "$pr_upstream_url_slug" ]; then
+    echo "sync-upstream.sh: ERROR: REMOTE BOUNDARY — refusing --propose-pr when origin (${pr_origin_slug}) matches upstream (${pr_upstream_target_slug})" >&2
+    exit 3
+  fi
+  # Preflight gh CLI and auth BEFORE creating or pushing any branch.
+  if ! command -v gh >/dev/null 2>&1; then
+    echo "sync-upstream.sh: ERROR: 'gh' CLI is required on PATH for --propose-pr" >&2
+    exit 1
+  fi
+  if ! gh auth status >/dev/null 2>&1; then
+    echo "sync-upstream.sh: ERROR: 'gh' CLI is not authenticated (run 'gh auth login' first)" >&2
+    exit 1
+  fi
+  # Validate and expand commit list safely (blocks option injection and merge commits in ranges).
+  read -r -a RAW_COMMIT_TOKENS <<< "$COMMITS"
+  PICK_SHAS=()
+  for tok in "${RAW_COMMIT_TOKENS[@]}"; do
+    case "$tok" in
+      -*)
+        echo "sync-upstream.sh: ERROR: invalid commit specifier '${tok}'" >&2
+        exit 1
+        ;;
+      *..*)
+        while IFS= read -r sha; do
+          [ -n "$sha" ] && PICK_SHAS+=("$sha")
+        done < <(git rev-list --reverse --no-merges "$tok" 2>/dev/null || true)
+        ;;
+      *)
+        sha="$(git rev-parse --verify "${tok}^{commit}" 2>/dev/null || true)"
+        if [ -z "$sha" ]; then
+          echo "sync-upstream.sh: ERROR: unknown commit '${tok}'" >&2
+          exit 1
+        fi
+        PICK_SHAS+=("$sha")
+        ;;
+    esac
+  done
+  if [ "${#PICK_SHAS[@]}" -eq 0 ]; then
+    echo "sync-upstream.sh: ERROR: --commits '${COMMITS}' resolved to 0 commits" >&2
+    exit 1
+  fi
   ORIG_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
   cleanup_pr_branch() {
     git cherry-pick --abort >/dev/null 2>&1 || true
@@ -345,11 +420,19 @@ if [ "$MODE" = "propose-pr" ]; then
     git checkout "$ORIG_BRANCH" >/dev/null 2>&1 || true
     git branch -D "$PR_BRANCH" >/dev/null 2>&1 || true
   }
-  git checkout -b "$PR_BRANCH" "$UPSTREAM_REF" >/dev/null
-  # shellcheck disable=SC2086
-  if ! git cherry-pick $COMMITS >/dev/null 2>&1; then
-    CONFLICTS_JSON="$(git diff --name-only --diff-filter=U | sort -u | json_escape_array)"
+  trap 'cleanup_pr_branch' EXIT INT TERM
+  git checkout -B "$PR_BRANCH" "$UPSTREAM_REF" >/dev/null
+  if ! git cherry-pick "${PICK_SHAS[@]}" >/dev/null 2>&1; then
+    CONFLICT_LIST="$(git diff --name-only --diff-filter=U | sort -u)"
+    if [ -z "$CONFLICT_LIST" ]; then
+      cleanup_pr_branch
+      trap - EXIT INT TERM
+      json_obj status cherry_pick_failed commits "$COMMITS"
+      exit 1
+    fi
+    CONFLICTS_JSON="$(printf '%s\n' "$CONFLICT_LIST" | json_escape_array)"
     cleanup_pr_branch
+    trap - EXIT INT TERM
     python3 -c 'import json,sys; print(json.dumps({"status":"cherry_pick_conflicts","commits":sys.argv[1],"conflicted_files":json.loads(sys.argv[2])}, separators=(",",":")))' "$COMMITS" "$CONFLICTS_JSON"
     exit 10
   fi
@@ -357,11 +440,13 @@ if [ "$MODE" = "propose-pr" ]; then
   if [ -n "$VERIFY_CMD" ]; then
     if ! bash -c "$VERIFY_CMD" >&2; then
       cleanup_pr_branch
+      trap - EXIT INT TERM
       json_obj status verify_failed commits "$COMMITS"
       exit 11
     fi
     if [ "$(git rev-parse HEAD)" != "$PICKED_HEAD" ] || [ -n "$(git status --porcelain)" ]; then
       cleanup_pr_branch
+      trap - EXIT INT TERM
       json_obj status verify_mutated_tree commits "$COMMITS"
       exit 11
     fi
@@ -369,12 +454,15 @@ if [ "$MODE" = "propose-pr" ]; then
   SCRUB_HITS=""
   if ! SCRUB_HITS="$(scrub_preflight_all "$UPSTREAM_REF" "$PR_BRANCH" "$PR_TITLE" "$PR_BODY")"; then
     cleanup_pr_branch
+    trap - EXIT INT TERM
     json_obj status scrub_preflight_failed commits "$COMMITS" reasons "$SCRUB_HITS"
     exit 12
   fi
   git push -u origin "$PR_BRANCH" >&2
   PR_URL="$(gh pr create --repo "$UPSTREAM_SLUG" --base "$UPSTREAM_BRANCH" --title "$PR_TITLE" --body "${PR_BODY:-Proposed upstream from self-hosted fork via sync-upstream.sh.}")"
+  trap - EXIT INT TERM
   git checkout "$ORIG_BRANCH" >/dev/null 2>&1 || true
+  git branch -D "$PR_BRANCH" >/dev/null 2>&1 || true
   json_obj status pr_created branch "$PR_BRANCH" pr_url "$PR_URL"
   exit 0
 fi
