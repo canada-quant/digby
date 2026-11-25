@@ -11,6 +11,7 @@
  */
 import * as sm from './self-merge.service';
 import type { GithubApi } from './self-merge.service';
+import { buildAttestationPayload, renderAttestationComment } from './maintainer-attestation';
 
 // The service's import chain pulls config/env.ts, which exits on a missing
 // DATABASE_URL — the same mocks the self-merge.service.test.ts idiom uses.
@@ -297,30 +298,33 @@ describe('postMaintainerAttestation (ticket a946e48f)', () => {
     expect(posted).toHaveLength(0);
   });
 
-  it('CYCLE 32 MAJOR 1 (dedup): reuses an existing equivalent attestation comment on retry instead of posting a duplicate', async () => {
+  it('CYCLE 32 MAJOR 1 (dedup): reuses a fresh, authorized, integrity-verified equivalent attestation comment (even with reordered findings)', async () => {
     const posted: any[] = [];
-    const existingPayload = {
-      schema_version: 1,
-      head_sha: HEAD,
-      verdict: 'pass',
-      reviewer: VALID_ARGS.reviewer,
-      author: VALID_ARGS.author,
-      findings: [],
-    };
-    const existingBody = `<!-- digby-maintainer-attestation:begin -->\n\`\`\`json\n${JSON.stringify(existingPayload)}\n\`\`\`\n<!-- digby-maintainer-attestation:end -->`;
+    const policyWithAuthor = { ...POLICY, attestation: { ...POLICY.attestation, allowed_attestation_authors: ['pasta-paul'], max_age_hours: 72 } };
+    const f1 = { severity: 'minor', summary: 'first', resolved: true };
+    const f2 = { severity: 'note', summary: 'second', resolved: true };
+    const recentIso = new Date(Date.now() - 5 * 60_000).toISOString();
+    const afterIso = new Date(Date.now() - 60_000).toISOString();
+    const existingPayload = buildAttestationPayload({
+      policy: policyWithAuthor,
+      pr: { number: 58, head: { sha: HEAD }, base: { sha: null } },
+      args: { ...VALID_ARGS, findings: [f1, f2] },
+      now: recentIso,
+    });
+    const existingBody = renderAttestationComment(existingPayload, 'digby-maintainer-attestation');
     const api = apiFor((url) => {
       if (url.includes('/pulls/')) return { status: 200, data: { number: 58, head: { sha: HEAD }, base: { sha: null } } };
-      if (url.includes('/policy.json')) return { status: 200, data: POLICY };
-      if (url.includes('/issues/58/comments')) return { status: 200, data: [{ id: 7777, created_at: '2026-11-19T12:00:00.000Z', body: existingBody }] };
+      if (url.includes('/policy.json')) return { status: 200, data: policyWithAuthor };
+      if (url.includes('/issues/58/comments')) return { status: 200, data: [{ id: 7777, created_at: recentIso, user: { login: 'pasta-paul' }, body: existingBody }] };
       if (url.includes('/status')) {
         return {
           status: 200,
-          data: { statuses: [{ context: 'maintainer · exact-head attestation', state: 'success', description: 'PASS', updated_at: '2026-11-19T12:01:00.000Z' }] },
+          data: { statuses: [{ context: 'maintainer · exact-head attestation', state: 'success', description: 'PASS', updated_at: afterIso }] },
         };
       }
       return undefined;
     }, posted);
-    const r = await sm.postMaintainerAttestation(api, 'o', 'r', 58, VALID_ARGS);
+    const r = await sm.postMaintainerAttestation(api, 'o', 'r', 58, { ...VALID_ARGS, findings: [f2, f1] });
     expect(r.posted).toBe(true);
     expect(r.reused).toBe(true);
     expect(r.commentId).toBe(7777);
@@ -328,7 +332,99 @@ describe('postMaintainerAttestation (ticket a946e48f)', () => {
     expect(posted).toHaveLength(0);
   });
 
-  it('CYCLE 32 MAJOR 2: keeps polling when fresh gate failure only has transient check_not_green=in_progress reasons, and succeeds when CI finishes', async () => {
+  it('MAJOR 1 (pagination): paginates >100 PR comments so dedup finds a fresh attestation on page 2', async () => {
+    const posted: any[] = [];
+    const recentIso = new Date(Date.now() - 5 * 60_000).toISOString();
+    const afterIso = new Date(Date.now() - 60_000).toISOString();
+    const existingPayload = buildAttestationPayload({
+      policy: POLICY,
+      pr: { number: 58, head: { sha: HEAD }, base: { sha: null } },
+      args: VALID_ARGS,
+      now: recentIso,
+    });
+    const existingBody = renderAttestationComment(existingPayload, 'digby-maintainer-attestation');
+    const page1 = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, created_at: recentIso, user: { login: 'chatter' }, body: `comment ${i}` }));
+    const page2 = [{ id: 9001, created_at: recentIso, user: { login: 'pasta-paul' }, body: existingBody }];
+    const api = apiFor((url) => {
+      if (url.includes('/pulls/')) return { status: 200, data: { number: 58, head: { sha: HEAD }, base: { sha: null } } };
+      if (url.includes('/policy.json')) return { status: 200, data: POLICY };
+      if (url.includes('/issues/58/comments') && url.includes('&page=1')) return { status: 200, data: page1 };
+      if (url.includes('/issues/58/comments') && url.includes('&page=2')) return { status: 200, data: page2 };
+      if (url.includes('/status')) {
+        return { status: 200, data: { statuses: [{ context: 'maintainer · exact-head attestation', state: 'success', description: 'PASS', updated_at: afterIso }] } };
+      }
+      return undefined;
+    }, posted);
+    const r = await sm.postMaintainerAttestation(api, 'o', 'r', 58, VALID_ARGS);
+    expect(r.posted).toBe(true);
+    expect(r.reused).toBe(true);
+    expect(r.commentId).toBe(9001);
+    expect(posted).toHaveLength(0);
+  });
+
+  it('MAJOR 3 (safe reuse): refuses to reuse expired, unauthorized, tampered, or deficient-args comments and posts fresh instead', async () => {
+    const policyStrict = { ...POLICY, attestation: { ...POLICY.attestation, allowed_attestation_authors: ['pasta-paul'], max_age_hours: 72 } };
+    const recentIso = new Date(Date.now() - 5 * 60_000).toISOString();
+    const expiredIso = new Date(Date.now() - 80 * 3600_000).toISOString();
+    const afterIso = new Date(Date.now() + 60_000).toISOString();
+
+    const expiredPayload = buildAttestationPayload({ policy: policyStrict, pr: { number: 58, head: { sha: HEAD }, base: { sha: null } }, args: VALID_ARGS, now: expiredIso });
+    const unauthPayload = buildAttestationPayload({ policy: policyStrict, pr: { number: 58, head: { sha: HEAD }, base: { sha: null } }, args: VALID_ARGS, now: recentIso });
+    const deficientPayload = buildAttestationPayload({ policy: policyStrict, pr: { number: 58, head: { sha: HEAD }, base: { sha: null } }, args: { ...VALID_ARGS, tests: { fail_first: false } }, now: recentIso });
+    const tamperedPayload = { ...unauthPayload, digest: '0000000000000000000000000000000000000000000000000000000000000000' };
+
+    const badComments = [
+      { id: 101, created_at: expiredIso, user: { login: 'pasta-paul' }, body: renderAttestationComment(expiredPayload, 'digby-maintainer-attestation') },
+      { id: 102, created_at: recentIso, user: { login: 'random-stranger' }, body: renderAttestationComment(unauthPayload, 'digby-maintainer-attestation') },
+      { id: 103, created_at: recentIso, user: { login: 'pasta-paul' }, body: renderAttestationComment(deficientPayload, 'digby-maintainer-attestation') },
+      { id: 104, created_at: recentIso, user: { login: 'pasta-paul' }, body: renderAttestationComment(tamperedPayload, 'digby-maintainer-attestation') },
+    ];
+
+    const posted: any[] = [];
+    const api = apiFor((url) => {
+      if (url.includes('/pulls/')) return { status: 200, data: { number: 58, head: { sha: HEAD }, base: { sha: null } } };
+      if (url.includes('/policy.json')) return { status: 200, data: policyStrict };
+      if (url.includes('/issues/58/comments')) return { status: 200, data: badComments };
+      if (url.includes('/status')) {
+        return { status: 200, data: { statuses: [{ context: 'maintainer · exact-head attestation', state: 'success', description: 'PASS', updated_at: afterIso }] } };
+      }
+      return undefined;
+    }, posted);
+    const r = await sm.postMaintainerAttestation(api, 'o', 'r', 58, VALID_ARGS);
+    expect(r.posted).toBe(true);
+    expect(r.reused).toBeUndefined();
+    expect(r.commentId).toBe(4242);
+    expect(posted).toHaveLength(1);
+  });
+
+  it('MAJOR 3 (rejected-comment escape): posts fresh if the gate already rejected the matching comment artifact', async () => {
+    const recentIso = new Date(Date.now() - 10 * 60_000).toISOString();
+    const failIso = new Date(Date.now() - 5 * 60_000).toISOString();
+    const passIso = new Date(Date.now() + 60_000).toISOString();
+    const existingPayload = buildAttestationPayload({ policy: POLICY, pr: { number: 58, head: { sha: HEAD }, base: { sha: null } }, args: VALID_ARGS, now: recentIso });
+    const posted: any[] = [];
+    let statusCalls = 0;
+    const api = apiFor((url) => {
+      if (url.includes('/pulls/')) return { status: 200, data: { number: 58, head: { sha: HEAD }, base: { sha: null } } };
+      if (url.includes('/policy.json')) return { status: 200, data: POLICY };
+      if (url.includes('/issues/58/comments')) return { status: 200, data: [{ id: 8888, created_at: recentIso, user: { login: 'pasta-paul' }, body: renderAttestationComment(existingPayload, 'digby-maintainer-attestation') }] };
+      if (url.includes('/status')) {
+        statusCalls += 1;
+        if (statusCalls === 1) {
+          return { status: 200, data: { statuses: [{ context: 'maintainer · exact-head attestation', state: 'failure', description: 'BLOCK — 1 reason(s): attestation_expired', updated_at: failIso }] } };
+        }
+        return { status: 200, data: { statuses: [{ context: 'maintainer · exact-head attestation', state: 'success', description: 'PASS', updated_at: passIso }] } };
+      }
+      return undefined;
+    }, posted);
+    const r = await sm.postMaintainerAttestation(api, 'o', 'r', 58, VALID_ARGS);
+    expect(r.posted).toBe(true);
+    expect(r.reused).toBeUndefined();
+    expect(r.commentId).toBe(4242);
+    expect(posted).toHaveLength(1);
+  });
+
+  it('CYCLE 32 MAJOR 2 + MINOR: keeps polling on multi-reason transient Commit Status (check_not_green=in_progress + check_missing), and succeeds when CI finishes', async () => {
     const posted: any[] = [];
     let statusCalls = 0;
     const api = apiFor((url) => {
@@ -339,22 +435,12 @@ describe('postMaintainerAttestation (ticket a946e48f)', () => {
         if (statusCalls === 1) {
           return {
             status: 200,
-            data: { statuses: [{ context: 'maintainer · exact-head attestation', state: 'failure', description: 'BLOCK — 1 reason(s): check_not_green:backend · jest=in_progress', updated_at: '2026-11-19T12:00:30.000Z' }] },
+            data: { statuses: [{ context: 'maintainer · exact-head attestation', state: 'failure', description: 'BLOCK — 2 reason(s): check_not_green:backend · jest=in_progress, check_missing:frontend · build', updated_at: '2026-11-19T12:00:30.000Z' }] },
           };
         }
         return {
           status: 200,
           data: { statuses: [{ context: 'maintainer · exact-head attestation', state: 'success', description: 'PASS', updated_at: '2026-11-19T12:02:00.000Z' }] },
-        };
-      }
-      if (url.includes('/check-runs')) {
-        return {
-          status: 200,
-          data: {
-            check_runs: [
-              { name: 'maintainer · verdict report', head_sha: HEAD, status: 'completed', conclusion: 'neutral', completed_at: '2026-11-19T12:00:30.000Z', output: { summary: '- `check_not_green:backend · jest=in_progress`' } },
-            ],
-          },
         };
       }
       return undefined;

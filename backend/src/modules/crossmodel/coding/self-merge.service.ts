@@ -83,7 +83,16 @@ import { resolveInstanceOwnRepoSlug } from '../platform/instance-targets';
 import { classifyRedWindow, DEPLOY_FIX_LABEL, DEPLOY_WORKFLOW_PATH, redWindowMergeGateDisabled } from './red-window-merge-gate';
 import { selfMergeAutoUpdateBranchDisabled } from './merge-intent';
 import { classifyHeadCi } from './head-ci-verdict';
-import { buildAttestationPayload, describeGateNextStep, isTransientGateReason, renderAttestationComment, validateAttestationArgs } from './maintainer-attestation';
+import {
+  attestationDigest,
+  attestationSemanticDigest,
+  buildAttestationPayload,
+  describeGateNextStep,
+  extractReasonsFromStatusDescription,
+  isTransientGateReason,
+  renderAttestationComment,
+  validateAttestationArgs,
+} from './maintainer-attestation';
 export { describeGateNextStep, isTransientGateReason };
 
 /** The deployment's own repo — ALWAYS self-merge (owner directive 2026-09-09). */
@@ -446,19 +455,66 @@ export interface AttestationPostResult {
   gateReasons?: string[];
 }
 
-/** Extract an already-posted attestation JSON payload matching this exact head + semantic review fields. */
+/** Cap pagination when scanning PR comments for existing attestations (10 pages = 1,000 comments). */
+const ATTESTATION_COMMENT_MAX_PAGES = 10;
+
+/**
+ * Fetch PR issue comments across pages (ascending order, 100/page) so busy PRs
+ * with >100 comments still surface the newest attestation comment.
+ */
+async function fetchIssueCommentsPaginated(
+  api: GithubApi,
+  owner: string,
+  repo: string,
+  pullNumber: number,
+): Promise<Array<any>> {
+  const all: Array<any> = [];
+  for (let page = 1; page <= ATTESTATION_COMMENT_MAX_PAGES; page += 1) {
+    const resp = await api
+      .get(`https://api.github.com/repos/${owner}/${repo}/issues/${pullNumber}/comments?per_page=100&page=${page}`)
+      .catch(() => ({ status: 404, data: null as any }));
+    if (resp.status !== 200 || !Array.isArray(resp.data)) break;
+    all.push(...resp.data);
+    if (resp.data.length < 100) break;
+  }
+  return all;
+}
+
+/**
+ * Extract an already-posted attestation comment that is SAFE to reuse:
+ *   1. Digest integrity holds (`parsed.digest === attestationDigest(parsed)`).
+ *   2. Exact semantic equivalence via `attestationSemanticDigest` (covers head_sha,
+ *      base_sha, pr, verdict, reviewer, author, checks_reviewed, order-normalized
+ *      findings, tests, security_reviewed, security_paths_reviewed — so retrying
+ *      with fixed tests/security coverage never reuses the old deficient comment).
+ *   3. Commenter login is in `policy.attestation.allowed_attestation_authors`
+ *      when that allowlist is configured (prevents adopting an untrusted comment
+ *      the gate permanently ignores).
+ *   4. Payload `generated_at` is within `policy.attestation.max_age_hours` (default
+ *      72h) and not >15m in the future (prevents reusing an expired attestation).
+ */
 function findMatchingExistingAttestation(
   comments: Array<any>,
   marker: string,
   payload: Record<string, unknown>,
+  policy: any,
+  nowMs: number,
 ): { id: number; created_at?: string } | null {
   const begin = `<!-- ${marker}:begin -->`;
   const end = `<!-- ${marker}:end -->`;
-  const wantReviewer = (payload.reviewer || {}) as Record<string, unknown>;
-  const wantAuthor = (payload.author || {}) as Record<string, unknown>;
-  const wantFindings = JSON.stringify(payload.findings ?? []);
+  const wantSemantic = attestationSemanticDigest(payload);
+  const allowedAuthors: string[] = Array.isArray(policy?.attestation?.allowed_attestation_authors)
+    ? policy.attestation.allowed_attestation_authors.map((s: unknown) => String(s).toLowerCase()).filter(Boolean)
+    : [];
+  const maxAgeMs = (Number(policy?.attestation?.max_age_hours) || 72) * 3600 * 1000;
+
   for (let i = comments.length - 1; i >= 0; i -= 1) {
     const c = comments[i];
+    if (typeof c?.id !== 'number') continue;
+    if (allowedAuthors.length > 0) {
+      const login = typeof c?.user?.login === 'string' ? c.user.login.toLowerCase() : '';
+      if (!login || !allowedAuthors.includes(login)) continue;
+    }
     const body = typeof c?.body === 'string' ? c.body : '';
     const startIdx = body.indexOf(begin);
     if (startIdx < 0) continue;
@@ -469,22 +525,80 @@ function findMatchingExistingAttestation(
     if (!fence) continue;
     try {
       const parsed = JSON.parse(fence[1]);
-      if (
-        parsed &&
-        parsed.head_sha === payload.head_sha &&
-        parsed.verdict === payload.verdict &&
-        parsed.reviewer?.identity === wantReviewer.identity &&
-        parsed.reviewer?.model === wantReviewer.model &&
-        parsed.author?.identity === wantAuthor.identity &&
-        parsed.author?.model === wantAuthor.model &&
-        JSON.stringify(parsed.findings ?? []) === wantFindings &&
-        typeof c.id === 'number'
-      ) {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      // Integrity check: never reuse a tampered or digest-less comment.
+      if (typeof parsed.digest !== 'string' || parsed.digest !== attestationDigest(parsed)) continue;
+      // Freshness check: never reuse an expired or future-dated attestation.
+      const generatedMs = Date.parse(String(parsed.generated_at || c.created_at || ''));
+      if (!Number.isFinite(generatedMs)) continue;
+      if (nowMs - generatedMs > maxAgeMs) continue;
+      if (generatedMs - nowMs > 15 * 60 * 1000) continue;
+      // Full semantic equivalence (head_sha, verdict, reviewer, author, findings, tests, security_*).
+      if (attestationSemanticDigest(parsed) === wantSemantic) {
         return { id: c.id, created_at: typeof c.created_at === 'string' ? c.created_at : undefined };
       }
     } catch { /* ignore unparseable comment blocks */ }
   }
   return null;
+}
+
+/**
+ * Reasons that indicate the gate rejected the comment artifact itself (expiry,
+ * digest corruption, unauthorized commenter, parse error, or stale timestamp) —
+ * if a fresh gate failure already cited one of these after the candidate comment,
+ * refuse to reuse that comment and post a fresh one instead.
+ */
+const REJECTED_COMMENT_ESCAPE_REASONS = new Set([
+  'attestation_expired',
+  'attestation_author_not_authorised',
+  'attestation_unparseable',
+  'digest_mismatch',
+  'digest_missing',
+  'generated_at_invalid',
+  'generated_at_in_future',
+]);
+
+async function wasExistingAttestationRejectedByGate(
+  api: GithubApi,
+  owner: string,
+  repo: string,
+  headSha: string,
+  checkName: string,
+  reportCheckName: string,
+  commentCreatedAtMs: number,
+): Promise<boolean> {
+  if (!commentCreatedAtMs) return false;
+  const [statusResp, runsResp] = await Promise.all([
+    api.get(`https://api.github.com/repos/${owner}/${repo}/commits/${headSha}/status`).catch(() => ({ status: 404, data: null as any })),
+    api.get(`https://api.github.com/repos/${owner}/${repo}/commits/${headSha}/check-runs?per_page=100`).catch(() => ({ status: 404, data: null as any })),
+  ]);
+  const statuses: Array<any> = statusResp?.status === 200 && Array.isArray(statusResp?.data?.statuses)
+    ? statusResp.data.statuses
+    : [];
+  const checkRuns: Array<any> = runsResp?.data?.check_runs || [];
+  const freshFailStatus = statuses
+    .filter((s) => s && s.context === checkName && (s.state === 'failure' || s.state === 'error'))
+    .sort((a, b) => (Date.parse(b.updated_at || b.created_at || '') || 0) - (Date.parse(a.updated_at || a.created_at || '') || 0))
+    .find((s) => (Date.parse(s.updated_at || s.created_at || '') || 0) > commentCreatedAtMs);
+  if (freshFailStatus) {
+    const freshReport = checkRuns
+      .filter((c) => c && c.name === reportCheckName && c.head_sha === headSha)
+      .sort((a, b) => (Date.parse(b.completed_at || b.started_at || '') || 0) - (Date.parse(a.completed_at || a.started_at || '') || 0))
+      .find((c) => (Date.parse(c.completed_at || c.started_at || '') || 0) > commentCreatedAtMs);
+    const reasons = freshReport
+      ? parseGateReasons(freshReport)
+      : extractReasonsFromStatusDescription(String(freshFailStatus.description || ''));
+    if (reasons.some((r) => REJECTED_COMMENT_ESCAPE_REASONS.has(r))) return true;
+  }
+  const freshFailRun = checkRuns
+    .filter((c) => c && c.name === checkName && c.head_sha === headSha && c.conclusion === 'failure')
+    .sort((a, b) => (Date.parse(b.completed_at || b.started_at || '') || 0) - (Date.parse(a.completed_at || a.started_at || '') || 0))
+    .find((c) => (Date.parse(c.completed_at || c.started_at || '') || 0) > commentCreatedAtMs);
+  if (freshFailRun) {
+    const reasons = parseGateReasons(freshFailRun);
+    if (reasons.some((r) => REJECTED_COMMENT_ESCAPE_REASONS.has(r))) return true;
+  }
+  return false;
 }
 
 /** The gate's check run on the head is polled at this cadence (the workflow takes ~1 min to spin up). */
@@ -526,6 +640,9 @@ export async function postMaintainerAttestation(
       headSha,
     };
   }
+  // Prefix match allows abbreviated 7-40 hex shas from lanes/humans; the
+  // built payload always carries the full 40-char `pr.head.sha` from GitHub,
+  // and `.github/maintainer/gate.mjs` independently enforces exact equality.
   if (!headSha.toLowerCase().startsWith(claimedHead)) {
     return {
       posted: false,
@@ -567,25 +684,26 @@ export async function postMaintainerAttestation(
   }
   const reportCheckName = String(policy?.report_check_name || 'maintainer · verdict report');
 
-  const payload = buildAttestationPayload({ policy, pr: { number: pullNumber, head: { sha: headSha }, base: pr.base }, args: args as any, now: new Date().toISOString() });
+  const nowMs = Date.now();
+  const payload = buildAttestationPayload({ policy, pr: { number: pullNumber, head: { sha: headSha }, base: pr.base }, args: args as any, now: new Date(nowMs).toISOString() });
 
-  // Idempotent retry (Cycle 32 Major 1): before posting a new comment, check if
-  // an equivalent attestation for this exact head + review already exists on the
-  // PR. Reusing it avoids duplicate attestation spam on retry and lets us read
-  // the gate's verdict anchored on that original comment's timestamp.
+  // Idempotent retry: paginate all PR comments (up to 1,000) and reuse an
+  // existing comment ONLY when digest integrity, semantic equivalence (including
+  // tests & security fields), authorized commenter, and max_age_hours freshness
+  // all hold AND the gate has not already rejected that comment artifact.
   let commentId: number;
   let postedAtMs: number;
   let reusedExisting = false;
-  const existingResp = await api
-    .get(`https://api.github.com/repos/${owner}/${repo}/issues/${pullNumber}/comments?per_page=100`)
-    .catch(() => ({ status: 404, data: null as any }));
-  const existingMatch = existingResp.status === 200 && Array.isArray(existingResp.data)
-    ? findMatchingExistingAttestation(existingResp.data, marker, payload)
+  const existingComments = await fetchIssueCommentsPaginated(api, owner, repo, pullNumber);
+  const candidateMatch = findMatchingExistingAttestation(existingComments, marker, payload, policy, nowMs);
+  const candidateCreatedMs = candidateMatch ? (Date.parse(String(candidateMatch.created_at || '')) || 0) : 0;
+  const existingMatch = candidateMatch && !(await wasExistingAttestationRejectedByGate(api, owner, repo, headSha, checkName, reportCheckName, candidateCreatedMs))
+    ? candidateMatch
     : null;
 
   if (existingMatch) {
     commentId = existingMatch.id;
-    postedAtMs = Date.parse(String(existingMatch.created_at || '')) || 0;
+    postedAtMs = candidateCreatedMs;
     reusedExisting = true;
   } else {
     const comment = renderAttestationComment(payload, marker);
@@ -662,7 +780,7 @@ export async function postMaintainerAttestation(
         const reportReasons = freshReport ? parseGateReasons(freshReport) : [];
         lastReasons = reportReasons.length
           ? reportReasons
-          : (freshStatus.description ? [String(freshStatus.description)] : []);
+          : (freshStatus.description ? extractReasonsFromStatusDescription(String(freshStatus.description)) : []);
         if (lastReasons.length > 0 && lastReasons.every(isTransientGateReason)) {
           continue;
         }

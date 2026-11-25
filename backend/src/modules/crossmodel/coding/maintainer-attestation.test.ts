@@ -6,10 +6,16 @@
  * gate rejects every payload the tool posts, with `digest_mismatch`), so the
  * parity test pins the digest the .mjs code computes for a FIXED payload.
  */
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import {
   attestationDigest,
+  attestationSemanticDigest,
   buildAttestationPayload,
   canonicalJson,
+  describeGateNextStep,
+  extractReasonsFromStatusDescription,
+  isTransientGateReason,
   renderAttestationComment,
   sha256,
   validateAttestationArgs,
@@ -162,6 +168,64 @@ describe('maintainer-attestation (ticket a946e48f)', () => {
     it('refuses a non-object attestation', () => {
       expect(validateAttestationArgs(null)).toContain('attestation is required');
       expect(validateAttestationArgs(undefined)).toContain('attestation is required');
+    });
+  });
+
+  describe('semantic digest, transient reason parsing, and gate.mjs vocabulary parity', () => {
+    it('attestationSemanticDigest ignores generated_at/digest and findings order, but changes when tests or security fields change', () => {
+      const f1 = { severity: 'minor', summary: 'a', resolved: true };
+      const f2 = { severity: 'note', summary: 'b', resolved: true };
+      const p1 = buildAttestationPayload({ policy: POLICY, pr: PR, args: { ...ARGS, findings: [f1, f2] }, now: '2026-11-19T13:00:00.000Z' });
+      const p2 = buildAttestationPayload({ policy: POLICY, pr: PR, args: { ...ARGS, findings: [f2, f1] }, now: '2026-11-19T14:30:00.000Z' });
+      const pFixedTests = buildAttestationPayload({ policy: POLICY, pr: PR, args: { ...ARGS, tests: { fail_first: false } }, now: '2026-11-19T13:00:00.000Z' });
+      const pSec = buildAttestationPayload({ policy: POLICY, pr: PR, args: { ...ARGS, security_reviewed: true }, now: '2026-11-19T13:00:00.000Z' });
+      expect(attestationSemanticDigest(p1)).toBe(attestationSemanticDigest(p2));
+      expect(attestationSemanticDigest(p1)).not.toBe(attestationSemanticDigest(pFixedTests));
+      expect(attestationSemanticDigest(p1)).not.toBe(attestationSemanticDigest(pSec));
+    });
+
+    it('isTransientGateReason handles check_missing, multi-reason status descriptions, and fails closed on truncated/mixed reasons', () => {
+      expect(isTransientGateReason('check_missing:backend · jest')).toBe(true);
+      expect(isTransientGateReason('check_stale:backend · jest')).toBe(true);
+      expect(isTransientGateReason('check_not_green:backend · jest=in_progress')).toBe(true);
+      expect(isTransientGateReason('BLOCK — 2 reason(s): check_not_green:backend · jest=in_progress, check_missing:frontend · build')).toBe(true);
+      expect(isTransientGateReason('BLOCK — 2 reason(s): check_not_green:backend · jest=in_progress, base_not_current')).toBe(false);
+      expect(isTransientGateReason('BLOCK — 2 reason(s): check_not_green:backend · jest=in_progress…')).toBe(false);
+      expect(isTransientGateReason('check_not_green:backend · jest=failure')).toBe(false);
+      expect(extractReasonsFromStatusDescription('BLOCK — 2 reason(s): check_missing:a, check_not_green:b=queued')).toEqual([
+        'check_missing:a',
+        'check_not_green:b=queued',
+      ]);
+    });
+
+    it('PARITY: every terminal reason code pushed in .github/maintainer/gate.mjs maps to non-retry advice in describeGateNextStep', () => {
+      const gatePath = resolve(__dirname, '../../../../../.github/maintainer/gate.mjs');
+      const src = readFileSync(gatePath, 'utf8');
+      const codes = new Set<string>();
+      for (const m of src.matchAll(/(?:reasons|problems)\.push\(\s*['"`]([a-z0-9_]+:?)/g)) {
+        codes.add(m[1]);
+      }
+      expect(codes.size).toBeGreaterThanOrEqual(40);
+      // Only genuinely transient codes may map to "retry merge_pull_request".
+      const TRANSIENT_ALLOWLIST = new Set([
+        'attestation_missing_for_head',
+        'check_missing:',
+        'check_stale:',
+      ]);
+      const unexpectedRetry: string[] = [];
+      for (const code of codes) {
+        if (TRANSIENT_ALLOWLIST.has(code)) continue;
+        const sample = code === 'check_not_green:'
+          ? 'check_not_green:backend · jest=failure'
+          : code.endsWith(':')
+            ? `${code}1`
+            : code;
+        const advice = describeGateNextStep([sample]);
+        if (advice.includes('retry merge_pull_request')) {
+          unexpectedRetry.push(code);
+        }
+      }
+      expect(unexpectedRetry).toEqual([]);
     });
   });
 });

@@ -66,6 +66,32 @@ export function attestationDigest(payload: Record<string, unknown>): string {
   return sha256(canonicalJson(clone));
 }
 
+/**
+ * Timestamp-independent, order-normalized semantic digest used for retry dedup.
+ * Covers EVERY field the gate validates (head_sha, base_sha, pr, verdict,
+ * reviewer, author, checks_reviewed, findings, tests, security_reviewed,
+ * security_paths_reviewed) while ignoring `generated_at` and `digest`, and
+ * normalizing array ordering on `findings`, `checks_reviewed`, and
+ * `security_paths_reviewed` so reordered findings do not trigger duplicate posts
+ * while ANY fix to `tests`, `security_reviewed`, `findings`, etc. produces a
+ * distinct digest and posts fresh.
+ */
+export function attestationSemanticDigest(payload: Record<string, unknown>): string {
+  const clone: Record<string, unknown> = { ...payload };
+  delete clone.digest;
+  delete clone.generated_at;
+  if (Array.isArray(clone.findings)) {
+    clone.findings = [...clone.findings].sort((a, b) => canonicalJson(a).localeCompare(canonicalJson(b)));
+  }
+  if (Array.isArray(clone.checks_reviewed)) {
+    clone.checks_reviewed = [...clone.checks_reviewed].map(String).sort();
+  }
+  if (Array.isArray(clone.security_paths_reviewed)) {
+    clone.security_paths_reviewed = [...clone.security_paths_reviewed].map(String).sort();
+  }
+  return sha256(canonicalJson(clone));
+}
+
 /** The reviewer models that never satisfy the independence requirement (policy.forbidden_reviewer_models). */
 const FORBIDDEN_REVIEWER_MODELS = ['unset', 'unknown', 'n/a', 'none', ''];
 
@@ -222,30 +248,98 @@ export function renderAttestationComment(payload: Record<string, unknown>, marke
   ].join('\n');
 }
 
-/** Transient check-running reasons where the gate is expected to re-evaluate once CI finishes. */
-const TRANSIENT_CHECK_REASON_RE = /^(?:BLOCK — 1 reason\(s\): )?check_not_green:.*=(?:in_progress|queued|pending|expected|waiting|requested)$/i;
+/**
+ * Parse reason codes out of a Commit Status description emitted by
+ * `scripts/maintainer/gate-run.mjs` (`BLOCK — N reason(s): r1, r2`).
+ * Truncated descriptions (ending in `…`) are returned verbatim as a single entry
+ * so callers fail closed rather than treating an incomplete prefix as all-transient.
+ */
+export function extractReasonsFromStatusDescription(description: string): string[] {
+  const trimmed = String(description || '').trim();
+  if (!trimmed) return [];
+  if (trimmed.endsWith('…') || trimmed.endsWith('...')) return [trimmed];
+  const m = trimmed.match(/^BLOCK\s+[—-]\s+\d+\s+reason\(s\):\s*(.+)$/i);
+  if (!m) return [trimmed];
+  return m[1]
+    .split(/,\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** Transient check-running / check-pending reasons where the gate is expected to re-evaluate once CI finishes. */
+const TRANSIENT_SINGLE_REASON_RE =
+  /^(?:check_not_green:.*=(?:in_progress|queued|pending|expected|waiting|requested)|check_missing:.+|check_stale:.+)$/i;
 
 export function isTransientGateReason(reason: string): boolean {
-  return TRANSIENT_CHECK_REASON_RE.test(String(reason || '').trim());
+  const parts = extractReasonsFromStatusDescription(reason);
+  if (parts.length === 0) return false;
+  return parts.every((p) => TRANSIENT_SINGLE_REASON_RE.test(p));
 }
 
 /**
- * Tailor refusal guidance to the gate's actual block reasons so a lane does not
- * blindly loop retries on sticky or non-retryable failures.
+ * Reason codes emitted by `.github/maintainer/gate.mjs` that indicate an
+ * attestation-level rejection where retrying with the same payload cannot pass
+ * (and where reusing a previously rejected comment should be avoided when a
+ * fresh/repaired attestation can be posted).
+ */
+export const ATTESTATION_POLICY_REJECTION_PREFIXES: readonly string[] = [
+  'schema_version_mismatch',
+  'attestation_not_bound_to_head',
+  'attestation_wrong_pr',
+  'attestation_unparseable',
+  'attestation_author_not_authorised',
+  'verdict_not_pass',
+  'reviewer_identity_missing',
+  'reviewer_model_missing',
+  'reviewer_role_missing',
+  'author_identity_missing',
+  'reviewer_model_placeholder',
+  'author_model_placeholder',
+  'reviewer_model_equals_author_model',
+  'reviewer_identity_equals_pr_author',
+  'reviewer_identity_equals_implementer',
+  'generated_at_invalid',
+  'attestation_expired',
+  'generated_at_in_future',
+  'digest_mismatch',
+  'digest_missing',
+  'checks_reviewed_missing',
+  'checks_not_reviewed:',
+  'findings_missing',
+  'finding_severity_invalid',
+  'security_review_missing',
+  'security_paths_not_reviewed:',
+  'security_paths_reviewed_missing',
+  'no_fail_first_test',
+  'test_command_missing',
+  'waiver_reason_missing',
+];
+
+function matchesAnyPrefix(reason: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((p) => (p.endsWith(':') ? reason.startsWith(p) : reason === p));
+}
+
+/**
+ * Tailor refusal guidance to the gate's actual block reasons (`.github/maintainer/gate.mjs`)
+ * so a lane does not blindly loop retries on sticky or non-retryable failures.
+ * Parity with `gate.mjs` is pinned by `maintainer-attestation.test.ts`.
  */
 export function describeGateNextStep(reasons: string[]): string {
   const list = Array.isArray(reasons) ? reasons.filter(Boolean) : [];
-  if (list.some((r) => r === 'attestation_fail_on_record' || r.startsWith('open_blocking_findings'))) {
+  if (list.some((r) => r === 'attestation_fail_on_record' || r.startsWith('open_blocking_findings:'))) {
     return 'Fix the blocking findings on the branch, push a new head commit (sticky fail verdicts cannot be cleared on the same head), and re-review the new head — do NOT simply retry on this head.';
   }
-  if (list.some((r) => r === 'base_not_current')) {
+  if (list.some((r) => r === 'base_not_current' || r === 'base_currency_unverified')) {
     return 'Update/rebase the PR branch onto the latest base branch, push the new head, and re-review — do NOT simply retry on this head.';
   }
-  if (list.some((r) => r === 'identity_bound_approval_missing' || r === 'approval_prerequisites_unconfigured')) {
-    return 'This PR touches security-sensitive paths and requires owner approval via the maintainer-approval environment/workflow — wait for approval instead of looping retries.';
+  if (list.some((r) => r === 'pr_is_draft' || r.startsWith('pr_not_open:') || r.startsWith('base_not_default_branch:') || r.startsWith('changed_files_truncated:'))) {
+    return 'The PR cannot be merged in its current state (draft, closed, non-default base branch, or truncated file list) — fix the PR state before retrying.';
   }
-  if (list.some((r) => /^(reviewer_same_as_author|same_model_review|forbidden_reviewer_model|author_not_allowed|digest_mismatch|security_paths_not_reviewed)/.test(r))) {
-    return 'The attestation was rejected by policy — resolve the policy violation (distinct reviewer model/identity, security review coverage, or new head) instead of retrying the same attestation.';
+  if (list.some((r) => r === 'identity_bound_approval_missing' || r === 'identity_bound_approval_invalid' || r === 'approval_prerequisites_unconfigured' || r.startsWith('approval_'))) {
+    return 'This PR touches security-sensitive paths and requires a valid identity-bound owner approval via the maintainer-approval environment/workflow — wait for approval instead of looping retries.';
+  }
+  if (list.some((r) => matchesAnyPrefix(r, ATTESTATION_POLICY_REJECTION_PREFIXES))) {
+    return 'The attestation was rejected by gate policy — resolve the policy violation (distinct reviewer model/identity, authorized commenter, valid fail-first test evidence, security review coverage, fresh timestamp, or new head) instead of retrying the same attestation.';
   }
   if (list.some((r) => r.startsWith('check_not_green:') && !isTransientGateReason(r))) {
     return 'A required CI check failed on this head — fix the failing check, push a new commit, and re-review.';

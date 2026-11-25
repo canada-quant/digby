@@ -602,13 +602,20 @@ merge_pull_request {pullNumber: N, attestation: {
 
 - the post fails (invalid args / head moved / no policy.json) → the tool refuses with
   the reason and the merge is NOT attempted;
-- an equivalent attestation comment already covers this head → the tool reuses it
-  instead of posting a duplicate;
-- the post lands and CI checks are still running (`check_not_green:*=in_progress|queued|pending`) →
-  the tool keeps polling to the ceiling so the `workflow_run` re-evaluation can pass in one call;
+- a fresh (within `policy.attestation.max_age_hours`, default 72h), integrity-verified,
+  authorized-author (`allowed_attestation_authors`) attestation comment with an identical
+  semantic digest (covering `head_sha`, `verdict`, `reviewer`, `author`, order-normalized
+  `findings`, `tests`, and `security_*` fields) already exists within the first 1,000 PR
+  comments and has not been rejected by the gate → the tool reuses it instead of posting
+  a duplicate (otherwise it posts a fresh comment so expired, unauthorized, or repaired
+  attestations are never trapped);
+- the post lands and CI checks are still pending/running (`check_missing:*`, `check_stale:*`,
+  `check_not_green:*=in_progress|queued|pending|expected|waiting|requested`) → the tool
+  keeps polling to the ceiling so the `workflow_run` re-evaluation can pass in one call;
 - the gate blocks with terminal reasons (`attestation_fail_on_record`, `open_blocking_findings`,
-  `base_not_current`, `identity_bound_approval_missing`) → the tool surfaces the gate's reason
-  codes with targeted remediation instead of advising a blind retry;
+  `base_not_current`, `identity_bound_approval_missing`, or attestation policy violations) →
+  the tool surfaces the gate's reason codes with targeted remediation instead of advising
+  a blind retry;
 - the post lands and the gate is green → the normal merge flow proceeds.
 
 No `attestation` argument → the merge behaves exactly as before. Prefer the tool path
