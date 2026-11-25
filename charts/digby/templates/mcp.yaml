@@ -1,79 +1,86 @@
 {{/*
-MCP sidecars — one Deployment+Service per enabled connector.
+MCP connectors — ONE Deployment+Service hosting every enabled connector
+(Google, GitHub, X, Slack, Asana, Discord; docs/MCP_GATEWAY.md).
 
-Each is an internal-only HTTP service on the cluster network. Nothing here is
-exposed; Caddy does not route to them. They run with the chart's default-deny
+Internal-only HTTP service on the cluster network (port 8000). Nothing here is
+exposed; Caddy does not route to it. It runs with the chart's default-deny
 egress policy, which is correct for an air-gapped install: a connector that
 needs to reach a vendor API will not work until the operator opens that egress
 deliberately, and that is the intended posture rather than a defect.
 */}}
 {{- $fullname := include "digby.fullname" . -}}
 {{- $svcAccount := include "digby.serviceAccountName" . -}}
-{{- $connectors := dict
-  "google"  (dict "image" .Values.images.googleMcp  "port" 8811)
-  "github"  (dict "image" .Values.images.githubMcp  "port" 8812)
-  "x"       (dict "image" .Values.images.xMcp       "port" 8813)
-  "slack"   (dict "image" .Values.images.slackMcp   "port" 8814)
-  "asana"   (dict "image" .Values.images.asanaMcp   "port" 8815)
-  "discord" (dict "image" .Values.images.discordMcp "port" 8816)
--}}
-{{- range $name, $cfg := $connectors }}
-{{- if index $.Values.mcp.connectors $name }}
+{{- $enabled := list -}}
+{{- range $name := list "github" "google" "slack" "asana" "discord" "x" -}}
+  {{- if index $.Values.mcp.connectors $name -}}
+    {{- $enabled = append $enabled $name -}}
+  {{- end -}}
+{{- end -}}
+{{- if gt (len $enabled) 0 }}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ $fullname }}-{{ $name }}-mcp
+  name: {{ $fullname }}-mcp-connectors
   labels:
-    {{- include "digby.labels" $ | nindent 4 }}
-    app.kubernetes.io/component: mcp-{{ $name }}
+    {{- include "digby.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp-connectors
 spec:
   replicas: 1
   selector:
     matchLabels:
-      {{- include "digby.selectorLabels" $ | nindent 6 }}
-      app.kubernetes.io/component: mcp-{{ $name }}
+      {{- include "digby.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: mcp-connectors
   template:
     metadata:
       labels:
-        {{- include "digby.selectorLabels" $ | nindent 8 }}
-        app.kubernetes.io/component: mcp-{{ $name }}
+        {{- include "digby.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: mcp-connectors
     spec:
       serviceAccountName: {{ $svcAccount }}
       containers:
-        - name: {{ $name }}-mcp
-          image: {{ include "digby.image" (dict "image" $cfg.image "name" (printf "%sMcp" $name) "root" $) }}
-          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+        - name: mcp-connectors
+          image: {{ include "digby.image" (dict "image" .Values.images.mcpConnectors "name" "mcpConnectors" "root" .) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
           ports:
-            - containerPort: {{ $cfg.port }}
+            - containerPort: 8000
               name: http
           # DIGBY_INSTANCE=selfhost: a connector with no gateway URL fails fast
           # instead of defaulting to the hosted Digby gateway (x-mcp).
           env:
-            {{- include "digby.appEnv" $ | nindent 12 }}
+            {{- include "digby.appEnv" . | nindent 12 }}
+            - name: MCP_CONNECTORS
+              value: {{ join "," $enabled | quote }}
           envFrom:
             - secretRef:
-                name: {{ $.Values.backend.existingEnvSecret }}
+                name: {{ .Values.backend.existingEnvSecret }}
                 optional: true
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 30
           resources:
-            requests: { cpu: 50m, memory: 128Mi }
-            limits: { cpu: 500m, memory: 512Mi }
+            requests: { cpu: 50m, memory: 192Mi }
+            limits: { cpu: 500m, memory: 768Mi }
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ $fullname }}-{{ $name }}-mcp
-  labels: {{- include "digby.labels" $ | nindent 4 }}
+  name: {{ $fullname }}-mcp-connectors
+  labels: {{- include "digby.labels" . | nindent 4 }}
 spec:
   type: ClusterIP
   ports:
-    - port: {{ $cfg.port }}
+    - port: 8000
       targetPort: http
       name: http
   selector:
-    {{- include "digby.selectorLabels" $ | nindent 4 }}
-    app.kubernetes.io/component: mcp-{{ $name }}
-{{- end }}
+    {{- include "digby.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp-connectors
 {{- end }}
 {{- if .Values.browserService.enabled }}
 ---

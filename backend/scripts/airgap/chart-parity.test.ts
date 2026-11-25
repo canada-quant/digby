@@ -63,6 +63,12 @@
  *         trusted public keys from a string or a list; backend + worker, only
  *         when set
  *
+ *   Chart 1.6.0 — consolidated MCP connectors (docs/MCP_GATEWAY.md):
+ *     C26 all six connectors run in ONE `mcp-connectors` Deployment+Service on
+ *         port 8000 (`images.mcpConnectors`), rendered only when at least one
+ *         `mcp.connectors.*` flag is true, with `MCP_CONNECTORS` and
+ *         `<NAME>_MCP_URL` wired into backend + worker
+ *
  *   C3/C4/C9 and the helm halves of C10-C19 shell out to `helm` and SKIP when it
  *   is absent — the same pattern the repo uses for optional tooling. A skip is
  *   loud, never silent.
@@ -649,6 +655,64 @@ describe('charts/digby 1.1.0 — what the first live-cluster run found', () => {
 
     expect(renderError({ skillRegistry: { signingKey: '-----BEGIN PRIVATE KEY-----' } })).toContain('skillRegistry.signingKey is not supported');
     expect(renderError({ skillRegistry: { trustedKeys: { partner: 'x' } } })).toContain('skillRegistry.trustedKeys must be a string or a list');
+  });
+
+  it('C26 mcp.yaml deploys ONE consolidated mcp-connectors Service on port 8000 and wires *_MCP_URL', () => {
+    const mcp = tpl('mcp.yaml');
+    expect(mcp).toContain('name: {{ $fullname }}-mcp-connectors');
+    expect(mcp).toContain('.Values.images.mcpConnectors');
+    expect(mcp).toContain('containerPort: 8000');
+    expect(mcp).toContain('port: 8000');
+    expect(mcp).toContain('name: MCP_CONNECTORS');
+    expect(mcp).toContain('include "digby.appEnv"');
+    expect(mcp).not.toMatch(/881[1-6]/);
+    // Retired per-connector image keys must stay gone from values.yaml.
+    const v = read(VALUES);
+    expect(v).toContain('mcpConnectors:');
+    for (const retired of ['googleMcp:', 'githubMcp:', 'xMcp:', 'slackMcp:', 'asanaMcp:', 'discordMcp:']) {
+      expect(v).not.toContain(retired);
+    }
+    // Helper wires <NAME>_MCP_URL on both backend and worker.
+    const h = read(HELPER);
+    expect(h).toContain('define "digby.mcpConnectorsEnv"');
+    expect(h).toContain('http://%s-mcp-connectors:8000/%s/mcp');
+    const backendTpl = tpl('backend.yaml');
+    expect((backendTpl.match(/include "digby\.mcpConnectorsEnv"/g) ?? []).length).toBe(2);
+  });
+
+  maybe('C26b mcp-connectors renders ONLY when at least one connector is enabled, and wires *_MCP_URL', () => {
+    // Default (all false): no mcp-connectors workload and no *_MCP_URL overrides.
+    const off = render();
+    expect(findDoc(off, 'Deployment', '-mcp-connectors')).toBeUndefined();
+    expect(findDoc(off, 'Service', '-mcp-connectors')).toBeUndefined();
+    expect(findDoc(off, 'Deployment', '-backend')!).not.toMatch(/_MCP_URL/);
+
+    const on = render({
+      images: {
+        ...baseImages(),
+        mcpConnectors: {
+          repository: 'ghcr.io/o/mcp-connectors',
+          tag: '1.1.0',
+          digest: `sha256:${'1'.repeat(64)}`,
+        },
+      },
+      mcp: { connectors: { github: true, slack: true } },
+    });
+    const dep = findDoc(on, 'Deployment', '-mcp-connectors')!;
+    const svc = findDoc(on, 'Service', '-mcp-connectors')!;
+    expect(dep).toBeDefined();
+    expect(svc).toBeDefined();
+    expect(dep).toContain('image: ghcr.io/o/mcp-connectors:1.1.0');
+    expect(dep).toMatch(/name:\s*MCP_CONNECTORS\s*\n\s*value:\s*"github,slack"/);
+    expect(dep).toMatch(/name:\s*DIGBY_INSTANCE\s*\n\s*value:\s*"?selfhost"?/);
+    expect(dep).toContain('containerPort: 8000');
+    expect(svc).toContain('port: 8000');
+    for (const workload of ['-backend', '-worker']) {
+      const doc = findDoc(on, 'Deployment', workload)!;
+      expect(doc).toMatch(/name:\s*GITHUB_MCP_URL\s*\n\s*value:\s*"http:\/\/t-digby-mcp-connectors:8000\/github\/mcp"/);
+      expect(doc).toMatch(/name:\s*SLACK_MCP_URL\s*\n\s*value:\s*"http:\/\/t-digby-mcp-connectors:8000\/slack\/mcp"/);
+      expect(doc).not.toMatch(/GOOGLE_MCP_URL/);
+    }
   });
 
   it('C17 observability values map to exactly the SEC-6 env names', () => {

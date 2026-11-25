@@ -55,29 +55,9 @@ images:
     repository: caddy
     digest: ""
     tag: ""            # required — the reference docker load restores
-  # MCP sidecars — one Deployment per enabled connector (see `mcp`).
-  googleMcp:
-    repository: ghcr.io/canada-quant/digby-google-mcp
-    digest: ""
-    tag: ""            # required — the reference docker load restores
-  githubMcp:
-    repository: ghcr.io/canada-quant/digby-github-mcp
-    digest: ""
-    tag: ""            # required — the reference docker load restores
-  xMcp:
-    repository: ghcr.io/canada-quant/digby-x-mcp
-    digest: ""
-    tag: ""            # required — the reference docker load restores
-  slackMcp:
-    repository: ghcr.io/canada-quant/digby-slack-mcp
-    digest: ""
-    tag: ""            # required — the reference docker load restores
-  asanaMcp:
-    repository: ghcr.io/canada-quant/digby-asana-mcp
-    digest: ""
-    tag: ""            # required — the reference docker load restores
-  discordMcp:
-    repository: ghcr.io/canada-quant/digby-discord-mcp
+  # Consolidated MCP connectors — all six provider connectors in one Deployment (see `mcp`).
+  mcpConnectors:
+    repository: ghcr.io/canada-quant/digby-mcp-connectors
     digest: ""
     tag: ""            # required — the reference docker load restores
   # Rendered only with browserService.enabled. The bundle's
@@ -213,9 +193,10 @@ ingress:
   tls: []
 
 # ── MCP connectors ──────────────────────────────────────────────────────────
-# Each enabled connector becomes one Deployment+Service. digbyMcp is the
-# platform MCP and is separate from the connectors, mirroring the compose
-# profiles (`mcp-platform` vs `mcp`).
+# All enabled connectors run inside ONE Deployment+Service (`mcp-connectors`,
+# docs/MCP_GATEWAY.md) on port 8000, with `<NAME>_MCP_URL` wired into backend
+# and worker automatically. digbyMcp is the platform MCP and stays separate,
+# mirroring the compose profiles (`mcp-platform` vs `mcp`).
 mcp:
   connectors:
     google: false

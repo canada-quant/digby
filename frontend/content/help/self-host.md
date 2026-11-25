@@ -1625,12 +1625,11 @@ a bare 500 — set the key (`openssl rand -hex 32`) and restart the stack.
 bot token. Create a Discord application
 (https://discord.com/developers/applications → New Application → Bot →
 Reset Token), put that token in `DISCORD_BOT_TOKEN`, and set
-`DISCORD_MCP_API_KEY` (a strong random key you generate) plus
-`DISCORD_MCP_URL=http://discord-mcp:8000/mcp` (the internal Docker
-network URL — note: no `-prod` suffix in the selfhost stack; the compose
-service aliases the container as `discord-mcp`). The bot token lives ONLY
-in the `discord-mcp` container; the
-backend never sees it.
+`DISCORD_MCP_API_KEY` (a strong random key you generate). The compose file
+defaults `DISCORD_MCP_URL` to `http://mcp-connectors:8000/discord/mcp` (and
+aliases `discord-mcp` onto the same container so older overrides keep working).
+The bot token lives ONLY in the `mcp-connectors` container; the backend never
+sees it.
 
 ## Phone calls and texts (optional)
 

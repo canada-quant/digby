@@ -225,15 +225,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: google-mcp,      context: google-mcp }
-          - { name: github-mcp,      context: github-mcp }
-          - { name: x-mcp,           context: x-mcp }
-          - { name: slack-mcp,       context: slack-mcp }
-          - { name: asana-mcp,       context: asana-mcp }
-          - { name: discord-mcp,     context: discord-mcp }
-          # All six connectors above in one image and one process; self-host
-          # runs this one (docs/MCP_GATEWAY.md). The six stay published while
-          # the hosted deploy still runs them separately.
+          # All six provider connectors (Google, GitHub, X, Slack, Asana, Discord)
+          # in one image and one process (docs/MCP_GATEWAY.md).
           - { name: mcp-connectors,  context: ., file: mcp-connectors/Dockerfile }
           - { name: digby-mcp,       context: digby-mcp }
           - { name: mcp-gateway,     context: mcp-gateway }
