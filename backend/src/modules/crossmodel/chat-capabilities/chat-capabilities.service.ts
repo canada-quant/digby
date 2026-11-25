@@ -270,7 +270,7 @@ async function reachSection(ctx: Ctx, avail: InstanceAvailability): Promise<Chat
       import('../meetings/meetings.service').then((s) => s.getMeetingSettings(ctx.viewer, id)).catch(() => null),
     ]);
     bindings = b as typeof bindings;
-    if (m) meetings = { enabled: m.enabled === true, autoJoin: m.autoJoin === true };
+    if (m) meetings = { enabled: Boolean((m as { enabled?: boolean }).enabled ?? m.autoJoin), autoJoin: m.autoJoin === true };
   }
   const account = await accountChannels(ctx.userId);
   const out = {} as Record<ReachProvider, ReachEntry>;
@@ -496,7 +496,7 @@ async function connectReach(ctx: Ctx, change: ChatCapabilityChange): Promise<voi
   const identity = await ensureIdentity(ctx);
   if (provider === 'meetings') {
     const meetings = await import('../meetings/meetings.service');
-    await inChatWords(() => meetings.updateMeetingSettings(ctx.viewer, identity.id, { enabled: true }));
+    await inChatWords(() => meetings.updateMeetingSettings(ctx.viewer, identity.id, { autoJoin: true }));
     return;
   }
   const bindings = await import('../channel-agents/channel-bindings.service');
@@ -512,7 +512,7 @@ async function disconnectReach(ctx: Ctx, change: ChatCapabilityChange): Promise<
   if (!identity) return; // nothing was ever on — already off
   if (provider === 'meetings') {
     const meetings = await import('../meetings/meetings.service');
-    await inChatWords(() => meetings.updateMeetingSettings(ctx.viewer, identity.id, { enabled: false }));
+    await inChatWords(() => meetings.updateMeetingSettings(ctx.viewer, identity.id, { autoJoin: false }));
     return;
   }
   const bindings = await import('../channel-agents/channel-bindings.service');

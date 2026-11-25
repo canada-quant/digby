@@ -375,7 +375,7 @@ describe('the protected identity is created lazily, underneath THIS chat', () =>
     const m = await change(ALICE, { kind: 'reach.connect', provider: 'meetings' });
     expect(m.status).toBe(200);
     expect(mockDb.namedAgent).toHaveLength(1);
-    expect(mockMeetings.updateMeetingSettings).toHaveBeenCalledWith(expect.anything(), agent.id, { enabled: true });
+    expect(mockMeetings.updateMeetingSettings).toHaveBeenCalledWith(expect.anything(), agent.id, { autoJoin: true });
   });
 
   it('a chat started from a template carries the template instructions and tool limits into its identity', async () => {
