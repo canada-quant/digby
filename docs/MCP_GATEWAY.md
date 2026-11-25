@@ -1,7 +1,7 @@
 # The MCP gateway — one surface, connector options
 
-> **Status:** current as of 2026-11-06 (todo 924725a4). This is the doc to read
-> before changing anything under `mcp-gateway/`, the `*-mcp/` packages, or the
+> **Status:** current as of 2026-11-24 (Stage-2 consolidation complete). This is the doc to read
+> before changing anything under `mcp-gateway/`, `mcp-connectors/`, the `*-mcp/` packages, or the
 > MCP section of a compose file.
 
 ## What the product is
@@ -10,37 +10,37 @@ Digby exposes **one documented MCP surface**, configured one way, with the
 connectors as **options** rather than seven products you install and upgrade
 separately.
 
-**Precisely how that surface is built — read this before quoting the doc.** It
-is *not* one process that proxies all six connectors. The topology is:
+**Precisely how that surface is built — read this before quoting the doc.** The topology is:
 
-- **`mcp-gateway/`** is a real HTTP gateway, but it fronts **Bright Data only**
+- **`mcp-gateway/`** is a real HTTP gateway, and it fronts **Bright Data only**
   (`auth-proxy.js` routes to exactly two upstreams: `SUPERGATEWAY_PORT` 8001
   stateless and `SUPERGATEWAY_BROWSER_PORT` 8002 stateful — see "The two mounts"
   below). It is the only MCP service a stranger's MCP client points at.
-- **The six connectors are each their own small service**, dialled **directly**
-  by the backend over the compose network (`http://<name>-mcp-prod:8000/mcp`),
-  each with its **own** `*_MCP_API_KEY`. Nothing proxies them.
+- **`mcp-connectors/`** hosts **all six provider connectors** (`github`, `google`,
+  `slack`, `asana`, `discord`, `x`) inside **one image and one process**
+  (`ghcr.io/canada-quant/digby-mcp-connectors`), dialled directly by the backend
+  over the compose / cluster network (`http://mcp-connectors:8000/<name>/mcp`),
+  with each connector enforcing its **own** `*_MCP_API_KEY`. The legacy
+  `<name>-mcp` / `<name>-mcp-prod` hostnames stay network aliases so existing
+  `*_MCP_URL` overrides keep working.
 
 "One surface" therefore means: one place to enable them (`--profile mcp`), one
-auth convention (a shared `*_MCP_API_KEY` per connector), one doc, and one
-release. It does **not** mean one socket. Saying the gateway proxies all six
-would be wrong, and an earlier revision of this file did say that.
+auth convention (a shared `*_MCP_API_KEY` per connector), one connector image,
+one doc, and one release.
 
 | Connector option | Env key | Package (internal) | Reached how |
 |---|---|---|---|
-| GitHub | `GITHUB_MCP_API_KEY` | `github-mcp/` | backend → `github-mcp-prod:8000` |
-| Google (Gmail/Calendar/Drive) | `GOOGLE_MCP_API_KEY` | `google-mcp/` | backend → `google-mcp-prod:8000` |
-| Slack | `SLACK_MCP_API_KEY` | `slack-mcp/` | backend → `slack-mcp-prod:8000` |
-| Asana | `ASANA_MCP_API_KEY` | `asana-mcp/` | backend → `asana-mcp-prod:8000` |
-| Discord | `DISCORD_MCP_API_KEY` | `discord-mcp/` | backend → `discord-mcp-prod:8000` |
-| X (Twitter) | `X_MCP_API_KEY` | `x-mcp/` | backend → `x-mcp-prod:8000` |
+| GitHub | `GITHUB_MCP_API_KEY` | `github-mcp/` | backend → `mcp-connectors:8000/github/mcp` |
+| Google (Gmail/Calendar/Drive) | `GOOGLE_MCP_API_KEY` | `google-mcp/` | backend → `mcp-connectors:8000/google/mcp` |
+| Slack | `SLACK_MCP_API_KEY` | `slack-mcp/` | backend → `mcp-connectors:8000/slack/mcp` |
+| Asana | `ASANA_MCP_API_KEY` | `asana-mcp/` | backend → `mcp-connectors:8000/asana/mcp` |
+| Discord | `DISCORD_MCP_API_KEY` | `discord-mcp/` | backend → `mcp-connectors:8000/discord/mcp` |
+| X (Twitter) | `X_MCP_API_KEY` | `x-mcp/` | backend → `mcp-connectors:8000/x/mcp` |
 | Web search (Bright Data) | `MCP_DIGBY_TOKEN` | `mcp-gateway/` | **public** — the gateway itself |
 
-The `*-mcp/` directories are **implementation detail of the connector** — build
-contexts inside this monorepo. They are not seven products with seven
-instalments, seven READMEs and seven upgrade paths, and the public docs should
-never present them that way. (They are still built and published as images so
-that a compose file can pull them — see "Images" below.)
+The `*-mcp/` directories are **implementation detail of the connector** — internal
+packages compiled into `mcp-connectors/Dockerfile`. They are not separate products
+or standalone container images.
 
 ## One process for the six connectors: `mcp-connectors/`
 
@@ -83,23 +83,22 @@ auth proxy) inside the standalone Google image.
   - `mcp-connectors/smoke.sh`: the same against the built image
     (`own-images.yml`).
 
-**Switching over happens in two stages,** because the published and air-gap
-compose files can only name images that a release has already published (the
-air-gap lock records their digests):
+**Consolidation history (completed 2026-11-24):**
 
-1. **This change:** the code, the image, its CI, and the
-   `publish-images.yml` entry. The next release publishes
-   `digby-mcp-connectors`. Compose and the chart still run the six services.
-2. **With that release:**
-   - `docker-compose.selfhost.yml` (and so the published and air-gap renders)
-     and the Helm chart switch to the one service;
-   - the air-gap lock is regenerated;
-   - the `mcp-connectors` service carries `DIGBY_INSTANCE=selfhost` (compose and chart), as `x-mcp` does today, so the X connector never defaults to the hosted gateway;
-   - the chart's connector wiring is fixed. Today its Services target ports
-     8811–8816 while the images listen on 8000, and the backend is never given
-     a `*_MCP_URL`.
-   - The six per-connector images retire once the hosted deploy, which reaches
-     each connector on its own host port, has moved.
+1. **Stage 1:** added `mcp-connectors/`, its CI and smoke test, and the
+   `publish-images.yml` entry; published `digby-mcp-connectors` alongside the
+   six legacy images.
+2. **Stage 2 (complete):**
+   - `docker-compose.selfhost.yml`, `docker-compose.selfhost.published.yml`,
+     `docker-compose.airgap.yml`, `deploy/airgap/images.lock.json`, the Helm
+     chart (`charts/digby` v1.6.0), and the hosted production stack all run
+     the single `mcp-connectors` service;
+   - `mcp-connectors` carries `DIGBY_INSTANCE=selfhost` in self-host compose
+     and Helm so the X connector never defaults to the hosted gateway;
+   - the Helm chart targets port `8000` and wires `<NAME>_MCP_URL` into
+     `backend` and `worker` for every enabled connector;
+   - the six legacy per-connector Dockerfiles and `publish-images.yml` matrix
+     entries have been removed.
 
 ## DNS / ingress (measured 2026-11-06T20:27Z)
 
@@ -171,11 +170,11 @@ The key is accepted as either `X-API-Key: <key>` or
 edit that adds a public binding to a keyless service fails the suite instead of
 silently widening the surface.
 
-**Do not "fix" this by binding everything to loopback.** The six keyed
-connectors are reached **cross-box** in production: box C dials box A on
-`8201-8205` and `8207` (see `scripts/ec2-ops/playbook.sh` — the FW29-F path and
-the `10.0.0.11:<port>` overrides). Rebinding those to `127.0.0.1` breaks
-coding sessions on the other boxes. The test guards this direction too.
+**Do not "fix" this by binding everything to loopback.** The consolidated
+`mcp-connectors` service is reached **cross-box** in production: Box C dials
+Box A on port `8201` (`http://10.0.0.11:8201/<name>/mcp`). Rebinding that to
+`127.0.0.1` breaks coding sessions on the other boxes. The test guards this
+direction too.
 
 ### Out-of-band verification
 
@@ -224,8 +223,8 @@ session-less to `/mcp` by design. Merging would `400` every X read.
 `.digby/publish/publish-images.yml` (public tree:
 `.github/workflows/publish-images.yml`) builds one image per build context so a
 published compose can `pull` instead of `build`:
-`-backend`, `-frontend`, `-mcp-gateway`, `-google-mcp`, `-github-mcp`, `-x-mcp`,
-`-slack-mcp`, `-asana-mcp`, `-discord-mcp`, `-digby-mcp`, `-browser-service`.
+`-backend`, `-frontend`, `-mcp-connectors`, `-mcp-gateway`, `-digby-mcp`,
+`-browser-service` (plus the infrastructure images under `docker/images/`).
 
 Publishing an image is **not** a product claim. `digby-mcp` shipping an image
 does not put it in anyone's default install — the profile (self-host) and the
@@ -236,7 +235,8 @@ loopback binding (prod) decide that, and both are tested.
 | Path | Role |
 |---|---|
 | `mcp-gateway/` | the gateway: `auth-proxy.js` (key gate + routing), `entrypoint.sh` (two supergateways + supervision), `Dockerfile` |
-| `github-mcp/`, `google-mcp/`, `slack-mcp/`, `asana-mcp/`, `discord-mcp/`, `x-mcp/` | connector implementations (internal) |
+| `mcp-connectors/` | the unified connector host (`Dockerfile`, `src/host.ts`, `src/server.ts`, `smoke.sh`) |
+| `github-mcp/`, `google-mcp/`, `slack-mcp/`, `asana-mcp/`, `discord-mcp/`, `x-mcp/` | connector packages compiled into `mcp-connectors` (internal) |
 | `digby-mcp/` | hosted platform API re-export (own profile; loopback in prod) |
 | `backend/src/modules/crossmodel/mcp-session.ts` | the backend's gateway client (sessions, re-init on `404`) |
 | `backend/scripts/mcp-surface.test.ts` | the listener/auth regression suite |

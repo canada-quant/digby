@@ -97,7 +97,7 @@ mkdir -p "$WORK"
 
 # Built images: name -> tag suffix. backend also needs the -build stage for the
 # migrate service (the production stage ships no prisma CLI).
-DIGBY_IMAGES="backend backend-build frontend google-mcp github-mcp x-mcp slack-mcp asana-mcp discord-mcp digby-mcp mcp-gateway browser-service"
+DIGBY_IMAGES="backend backend-build frontend mcp-connectors digby-mcp mcp-gateway browser-service"
 # Infrastructure (postgres, redis, stt, docker-socket-proxy, caddy). Digby builds
 # these itself now (docker/images/*, published as $REGISTRY-<name>). Releases cut
 # before that shipped only the upstream images, so a bundle for such a version
@@ -115,7 +115,7 @@ echo "relay $REGISTRY-backend:$TAG" >> "$WORK/pull.txt"
 echo "worker $REGISTRY-backend:$TAG" >> "$WORK/pull.txt"
 echo "migrate $REGISTRY-backend:$TAG-build" >> "$WORK/pull.txt"
 echo "frontend $REGISTRY-frontend:$TAG" >> "$WORK/pull.txt"
-for n in google-mcp github-mcp x-mcp slack-mcp asana-mcp discord-mcp digby-mcp; do
+for n in mcp-connectors digby-mcp; do
   echo "$n $REGISTRY-$n:$TAG" >> "$WORK/pull.txt"
 done
 echo "brightdata-mcp $REGISTRY-mcp-gateway:$TAG" >> "$WORK/pull.txt"

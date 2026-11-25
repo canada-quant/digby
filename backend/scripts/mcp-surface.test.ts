@@ -124,8 +124,12 @@ describe('prod MCP listeners: no public surface without a shared-key gate', () =
     // If a re-org renames these, the invariant below would silently stop
     // covering anything — so pin that the audit target still exists.
     const names = mcpServices(base);
-    for (const expected of ['google-mcp', 'github-mcp', 'x-mcp', 'slack-mcp', 'asana-mcp', 'discord-mcp', 'digby-mcp']) {
+    for (const expected of ['mcp-connectors', 'digby-mcp']) {
       expect({ expected, present: names.includes(expected) }).toEqual({ expected, present: true });
+    }
+    // The six legacy per-connector services are consolidated into mcp-connectors.
+    for (const retired of ['google-mcp', 'github-mcp', 'x-mcp', 'slack-mcp', 'asana-mcp', 'discord-mcp']) {
+      expect({ retired, present: names.includes(retired) }).toEqual({ retired, present: false });
     }
   });
 
@@ -151,15 +155,26 @@ describe('prod MCP listeners: no public surface without a shared-key gate', () =
     expect(bindings).toEqual(['127.0.0.1:8206:8000']);
   });
 
-  (base === '' ? it.skip : it)('the six keyed connectors STAY all-interface (cross-box reach is load-bearing)', () => {
-    // Regression guard in the OTHER direction: playbook.sh:6071 makes box C dial
-    // box A on 8201-8205, so a well-meaning "bind everything to loopback" edit
-    // would break the fleet. Those six must remain publicly bound AND keyed.
-    for (const svc of ['google-mcp', 'github-mcp', 'x-mcp', 'slack-mcp', 'asana-mcp', 'discord-mcp']) {
-      const block = serviceBlock(base, svc);
-      const publicBindings = portBindings(block).filter(isPublicBinding);
-      expect({ svc, publiclyBound: publicBindings.length > 0 }).toEqual({ svc, publiclyBound: true });
-      expect({ svc, keyed: hasSharedKeyGate(block) }).toEqual({ svc, keyed: true });
+  (base === '' ? it.skip : it)('the consolidated mcp-connectors service STAYS all-interface and keyed (cross-box reach is load-bearing)', () => {
+    // Regression guard in the OTHER direction: Box C dials Box A on port 8201
+    // (`http://10.0.0.11:8201/<name>/mcp`), so a well-meaning "bind everything
+    // to loopback" edit would break the fleet. mcp-connectors must remain
+    // publicly bound and carry all six *_MCP_API_KEY gates.
+    const block = serviceBlock(base, 'mcp-connectors');
+    const publicBindings = portBindings(block).filter(isPublicBinding);
+    expect({ svc: 'mcp-connectors', publiclyBound: publicBindings.length > 0 }).toEqual({
+      svc: 'mcp-connectors',
+      publiclyBound: true,
+    });
+    for (const key of [
+      'GOOGLE_MCP_API_KEY',
+      'GITHUB_MCP_API_KEY',
+      'X_MCP_API_KEY',
+      'SLACK_MCP_API_KEY',
+      'ASANA_MCP_API_KEY',
+      'DISCORD_MCP_API_KEY',
+    ]) {
+      expect({ key, forwarded: new RegExp(`\\b${key}=`).test(block) }).toEqual({ key, forwarded: true });
     }
   });
 
@@ -189,12 +204,47 @@ describe('self-host defaults: one gateway, not seven products', () => {
     }
   });
 
-  it('the six CONNECTOR options remain in the default `mcp` profile', () => {
-    for (const svc of ['google-mcp', 'github-mcp', 'x-mcp', 'slack-mcp', 'asana-mcp', 'discord-mcp']) {
-      expect({ svc, inDefaultProfile: /profiles:\s*\[\s*"mcp"\s*\]/.test(serviceBlock(selfhost, svc)) }).toEqual({
-        svc,
+  it('the consolidated mcp-connectors service is in the default `mcp` profile with all six keys and legacy aliases', () => {
+    for (const [label, text] of [['selfhost', selfhost], ['published', published]] as const) {
+      const block = serviceBlock(text, 'mcp-connectors');
+      expect({ label, inDefaultProfile: /profiles:\s*\[\s*"mcp"\s*\]/.test(block) }).toEqual({
+        label,
         inDefaultProfile: true,
       });
+      expect({ label, selfhostMarker: block.includes('DIGBY_INSTANCE=selfhost') }).toEqual({
+        label,
+        selfhostMarker: true,
+      });
+      for (const alias of ['google-mcp', 'github-mcp', 'x-mcp', 'slack-mcp', 'asana-mcp', 'discord-mcp']) {
+        expect({ label, alias, present: new RegExp(`^\\s+-\\s+${alias}\\s*$`, 'm').test(block) }).toEqual({
+          label,
+          alias,
+          present: true,
+        });
+      }
+      for (const key of [
+        'GOOGLE_MCP_API_KEY',
+        'GITHUB_MCP_API_KEY',
+        'X_MCP_API_KEY',
+        'SLACK_MCP_API_KEY',
+        'ASANA_MCP_API_KEY',
+        'DISCORD_MCP_API_KEY',
+      ]) {
+        expect({ label, key, forwarded: new RegExp(`\\b${key}=`).test(block) }).toEqual({
+          label,
+          key,
+          forwarded: true,
+        });
+      }
+      // Retired standalone services must not reappear alongside mcp-connectors.
+      const names = mcpServices(text);
+      for (const retired of ['google-mcp', 'github-mcp', 'x-mcp', 'slack-mcp', 'asana-mcp', 'discord-mcp']) {
+        expect({ label, retired, present: names.includes(retired) }).toEqual({
+          label,
+          retired,
+          present: false,
+        });
+      }
     }
   });
 

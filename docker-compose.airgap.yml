@@ -57,8 +57,8 @@ name: digby-selfhost
 
 services:
   postgres:
-    # digest: pgvector/pgvector@sha256:0dd3149a06e4579a0d70d8fef9945636cd514005e7237deb27f9b67886f8dc4f
-    image: pgvector/pgvector:pg16
+    # digest: ghcr.io/canada-quant/digby-postgres@sha256:64ea014bddbfdb50b1c1a8086e9d90acc8fd89834be21b628aeb04ebda6531fa
+    image: ghcr.io/canada-quant/digby-postgres:1.1.0
     pull_policy: never
     container_name: digby-postgres
     environment:
@@ -78,8 +78,8 @@ services:
     restart: unless-stopped
 
   redis:
-    # digest: redis@sha256:c5d34a98396a4775e223c74e929162c35c5a2182901ba26b50ade939941ce14b
-    image: redis:7-alpine
+    # digest: ghcr.io/canada-quant/digby-redis@sha256:602abcc1b822e9a301fc2af5f8ddecbb35d19b0527c866be5fb8a734bfea6f6c
+    image: ghcr.io/canada-quant/digby-redis:1.1.0
     pull_policy: never
     container_name: digby-redis
     volumes:
@@ -99,8 +99,8 @@ services:
   # youtube_pipe audio fallback. Internal only — backend reaches it at
   # http://stt:5092/v1. DashScope qwen3-asr-flash is the automatic fallback when unset.
   stt:
-    # digest: ghcr.io/achetronic/parakeet@sha256:e07aeb167911de05f39ae3d4fabccbb05b55b53321110b5cc41e412cc641dd96
-    image: ghcr.io/achetronic/parakeet:airgap-e07aeb167911
+    # digest: ghcr.io/canada-quant/digby-stt@sha256:02e1884dc2bd72f17a1414ddbbcf2c6ea8d55aed5549f60ca37173bbb82d1085
+    image: ghcr.io/canada-quant/digby-stt:1.1.0
     pull_policy: never
     container_name: digby-stt
     networks:
@@ -116,8 +116,8 @@ services:
   # Digby Code — filtered Docker API for per-session runner containers. The
   # backend never touches the raw host socket. Internal only.
   docker-socket-proxy:
-    # digest: tecnativa/docker-socket-proxy@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459
-    image: tecnativa/docker-socket-proxy:airgap-1f5038b54f06
+    # digest: ghcr.io/canada-quant/digby-docker-socket-proxy@sha256:0bee125a03dbcf9ce4b146a5e528066b81c3221fbfcce82eb35075b49ae642d2
+    image: ghcr.io/canada-quant/digby-docker-socket-proxy:1.1.0
     pull_policy: never
     container_name: digby-docker-proxy
     environment:
@@ -144,8 +144,8 @@ services:
   # before the backend/worker start. Uses the build stage (has the prisma CLI;
   # the production image is deps-only).
   migrate:
-    # digest: ghcr.io/canada-quant/digby-backend@sha256:d45df729c74134b42b2bc1724d173a6de706abd40ba871b1b3c3d3bd3e369035
-    image: ghcr.io/canada-quant/digby-backend:1.0.3-build
+    # digest: ghcr.io/canada-quant/digby-backend@sha256:69cc09121d690ae9d8a61abf8001c8011d4d1f8aae6c70f1d4764913360010d8
+    image: ghcr.io/canada-quant/digby-backend:1.1.0-build
     pull_policy: never
     container_name: digby-migrate
     command: ["npx", "prisma", "migrate", "deploy"]
@@ -159,8 +159,8 @@ services:
     restart: "no"
 
   backend:
-    # digest: ghcr.io/canada-quant/digby-backend@sha256:10a35c9ebb1a1c9b77e849294fee1a4c22e8aba0e53398d79370a016538f90be
-    image: ghcr.io/canada-quant/digby-backend:1.0.3
+    # digest: ghcr.io/canada-quant/digby-backend@sha256:5ee9efe70555154c219d153d419b0a7e1b12543e8f1a60b0bc4a9559db70da6b
+    image: ghcr.io/canada-quant/digby-backend:1.1.0
     pull_policy: never
     container_name: digby-backend
     # Published on localhost only, for debugging/probing. Normal traffic goes
@@ -409,7 +409,7 @@ services:
       - GOOGLE_OAUTH_REDIRECT_URI=${GOOGLE_OAUTH_REDIRECT_URI:-}
       - GOOGLE_TOKEN_ENCRYPTION_KEY=${GOOGLE_TOKEN_ENCRYPTION_KEY:-}
       - GOOGLE_MCP_API_KEY=${GOOGLE_MCP_API_KEY:-}
-      - GOOGLE_MCP_URL=${GOOGLE_MCP_URL:-http://google-mcp:8000/mcp}
+      - GOOGLE_MCP_URL=${GOOGLE_MCP_URL:-http://mcp-connectors:8000/google/mcp}
       # Microsoft 365 / Graph (AGT-3) — direct Graph calls, no MCP container;
       # OFF unless MS_GRAPH_CLIENT_ID is set (docs/MICROSOFT_365.md).
       - MS_GRAPH_CLIENT_ID=${MS_GRAPH_CLIENT_ID:-}
@@ -423,13 +423,13 @@ services:
       - GITHUB_OAUTH_REDIRECT_URI=${GITHUB_OAUTH_REDIRECT_URI:-}
       - GITHUB_TOKEN_ENCRYPTION_KEY=${GITHUB_TOKEN_ENCRYPTION_KEY:-}
       - GITHUB_MCP_API_KEY=${GITHUB_MCP_API_KEY:-}
-      - GITHUB_MCP_URL=${GITHUB_MCP_URL:-http://github-mcp:8000/mcp}
+      - GITHUB_MCP_URL=${GITHUB_MCP_URL:-http://mcp-connectors:8000/github/mcp}
       - X_OAUTH_CLIENT_ID=${X_OAUTH_CLIENT_ID:-}
       - X_OAUTH_CLIENT_SECRET=${X_OAUTH_CLIENT_SECRET:-}
       - X_OAUTH_REDIRECT_URI=${X_OAUTH_REDIRECT_URI:-}
       - X_TOKEN_ENCRYPTION_KEY=${X_TOKEN_ENCRYPTION_KEY:-}
       - X_MCP_API_KEY=${X_MCP_API_KEY:-}
-      - X_MCP_URL=${X_MCP_URL:-http://x-mcp:8000/mcp}
+      - X_MCP_URL=${X_MCP_URL:-http://mcp-connectors:8000/x/mcp}
       - X_BEARER_TOKEN=${X_BEARER_TOKEN:-}
       - XERO_CLIENT_ID=${XERO_CLIENT_ID:-}
       - XERO_CLIENT_SECRET=${XERO_CLIENT_SECRET:-}
@@ -443,16 +443,16 @@ services:
       - SLACK_OAUTH_REDIRECT_URI=${SLACK_OAUTH_REDIRECT_URI:-}
       - SLACK_TOKEN_ENCRYPTION_KEY=${SLACK_TOKEN_ENCRYPTION_KEY:-}
       - SLACK_MCP_API_KEY=${SLACK_MCP_API_KEY:-}
-      - SLACK_MCP_URL=${SLACK_MCP_URL:-http://slack-mcp:8000/mcp}
+      - SLACK_MCP_URL=${SLACK_MCP_URL:-http://mcp-connectors:8000/slack/mcp}
       - ASANA_CLIENT_ID=${ASANA_CLIENT_ID:-}
       - ASANA_CLIENT_SECRET=${ASANA_CLIENT_SECRET:-}
       - ASANA_OAUTH_REDIRECT_URI=${ASANA_OAUTH_REDIRECT_URI:-}
       - ASANA_TOKEN_ENCRYPTION_KEY=${ASANA_TOKEN_ENCRYPTION_KEY:-}
       - ASANA_MCP_API_KEY=${ASANA_MCP_API_KEY:-}
-      - ASANA_MCP_URL=${ASANA_MCP_URL:-http://asana-mcp:8000/mcp}
-      # Discord MCP — shared bot (bot token lives only in the discord-mcp container)
+      - ASANA_MCP_URL=${ASANA_MCP_URL:-http://mcp-connectors:8000/asana/mcp}
+      # Discord MCP — shared bot (bot token lives only in the mcp-connectors container)
       - DISCORD_MCP_API_KEY=${DISCORD_MCP_API_KEY:-}
-      - DISCORD_MCP_URL=${DISCORD_MCP_URL:-http://discord-mcp:8000/mcp}
+      - DISCORD_MCP_URL=${DISCORD_MCP_URL:-http://mcp-connectors:8000/discord/mcp}
       # Telegram bot (public webhook — needs a real TLS public URL)
       # Hosted hardened browser (ticket ea3ad8a8): both vars, same secret as the
       # browser-service container; unset = browser_task uses a paired Mac or cloud read.
@@ -583,8 +583,8 @@ services:
   # matching tunnel. Same image as the backend, different entry. Caddy routes
   # the tunnel + proxy path families here directly (deploy/selfhost/Caddyfile).
   relay:
-    # digest: ghcr.io/canada-quant/digby-backend@sha256:10a35c9ebb1a1c9b77e849294fee1a4c22e8aba0e53398d79370a016538f90be
-    image: ghcr.io/canada-quant/digby-backend:1.0.3
+    # digest: ghcr.io/canada-quant/digby-backend@sha256:5ee9efe70555154c219d153d419b0a7e1b12543e8f1a60b0bc4a9559db70da6b
+    image: ghcr.io/canada-quant/digby-backend:1.1.0
     pull_policy: never
     container_name: digby-relay
     command: ["node", "dist/relay.js"]
@@ -623,8 +623,8 @@ services:
 
   # Coding-session worker — claims agent_runs from Postgres; no ports.
   worker:
-    # digest: ghcr.io/canada-quant/digby-backend@sha256:10a35c9ebb1a1c9b77e849294fee1a4c22e8aba0e53398d79370a016538f90be
-    image: ghcr.io/canada-quant/digby-backend:1.0.3
+    # digest: ghcr.io/canada-quant/digby-backend@sha256:5ee9efe70555154c219d153d419b0a7e1b12543e8f1a60b0bc4a9559db70da6b
+    image: ghcr.io/canada-quant/digby-backend:1.1.0
     pull_policy: never
     container_name: digby-worker
     command: ["node", "dist/worker.js"]
@@ -800,7 +800,7 @@ services:
       - GOOGLE_OAUTH_REDIRECT_URI=${GOOGLE_OAUTH_REDIRECT_URI:-}
       - GOOGLE_TOKEN_ENCRYPTION_KEY=${GOOGLE_TOKEN_ENCRYPTION_KEY:-}
       - GOOGLE_MCP_API_KEY=${GOOGLE_MCP_API_KEY:-}
-      - GOOGLE_MCP_URL=${GOOGLE_MCP_URL:-http://google-mcp:8000/mcp}
+      - GOOGLE_MCP_URL=${GOOGLE_MCP_URL:-http://mcp-connectors:8000/google/mcp}
       # Microsoft 365 / Graph (AGT-3) — direct Graph calls, no MCP container;
       # OFF unless MS_GRAPH_CLIENT_ID is set (docs/MICROSOFT_365.md).
       - MS_GRAPH_CLIENT_ID=${MS_GRAPH_CLIENT_ID:-}
@@ -814,13 +814,13 @@ services:
       - GITHUB_OAUTH_REDIRECT_URI=${GITHUB_OAUTH_REDIRECT_URI:-}
       - GITHUB_TOKEN_ENCRYPTION_KEY=${GITHUB_TOKEN_ENCRYPTION_KEY:-}
       - GITHUB_MCP_API_KEY=${GITHUB_MCP_API_KEY:-}
-      - GITHUB_MCP_URL=${GITHUB_MCP_URL:-http://github-mcp:8000/mcp}
+      - GITHUB_MCP_URL=${GITHUB_MCP_URL:-http://mcp-connectors:8000/github/mcp}
       - X_OAUTH_CLIENT_ID=${X_OAUTH_CLIENT_ID:-}
       - X_OAUTH_CLIENT_SECRET=${X_OAUTH_CLIENT_SECRET:-}
       - X_OAUTH_REDIRECT_URI=${X_OAUTH_REDIRECT_URI:-}
       - X_TOKEN_ENCRYPTION_KEY=${X_TOKEN_ENCRYPTION_KEY:-}
       - X_MCP_API_KEY=${X_MCP_API_KEY:-}
-      - X_MCP_URL=${X_MCP_URL:-http://x-mcp:8000/mcp}
+      - X_MCP_URL=${X_MCP_URL:-http://mcp-connectors:8000/x/mcp}
       - X_BEARER_TOKEN=${X_BEARER_TOKEN:-}
       - XERO_CLIENT_ID=${XERO_CLIENT_ID:-}
       - XERO_CLIENT_SECRET=${XERO_CLIENT_SECRET:-}
@@ -834,16 +834,16 @@ services:
       - SLACK_OAUTH_REDIRECT_URI=${SLACK_OAUTH_REDIRECT_URI:-}
       - SLACK_TOKEN_ENCRYPTION_KEY=${SLACK_TOKEN_ENCRYPTION_KEY:-}
       - SLACK_MCP_API_KEY=${SLACK_MCP_API_KEY:-}
-      - SLACK_MCP_URL=${SLACK_MCP_URL:-http://slack-mcp:8000/mcp}
+      - SLACK_MCP_URL=${SLACK_MCP_URL:-http://mcp-connectors:8000/slack/mcp}
       - ASANA_CLIENT_ID=${ASANA_CLIENT_ID:-}
       - ASANA_CLIENT_SECRET=${ASANA_CLIENT_SECRET:-}
       - ASANA_OAUTH_REDIRECT_URI=${ASANA_OAUTH_REDIRECT_URI:-}
       - ASANA_TOKEN_ENCRYPTION_KEY=${ASANA_TOKEN_ENCRYPTION_KEY:-}
       - ASANA_MCP_API_KEY=${ASANA_MCP_API_KEY:-}
-      - ASANA_MCP_URL=${ASANA_MCP_URL:-http://asana-mcp:8000/mcp}
-      # Discord MCP — shared bot (bot token lives only in the discord-mcp container)
+      - ASANA_MCP_URL=${ASANA_MCP_URL:-http://mcp-connectors:8000/asana/mcp}
+      # Discord MCP — shared bot (bot token lives only in the mcp-connectors container)
       - DISCORD_MCP_API_KEY=${DISCORD_MCP_API_KEY:-}
-      - DISCORD_MCP_URL=${DISCORD_MCP_URL:-http://discord-mcp:8000/mcp}
+      - DISCORD_MCP_URL=${DISCORD_MCP_URL:-http://mcp-connectors:8000/discord/mcp}
       # Hosted hardened browser (ticket ea3ad8a8): both vars, same secret as the
       # browser-service container; unset = browser_task uses a paired Mac or cloud read.
       - BROWSER_SERVICE_ENABLED=${BROWSER_SERVICE_ENABLED:-}
@@ -981,8 +981,8 @@ services:
     stop_grace_period: 30m
 
   frontend:
-    # digest: ghcr.io/canada-quant/digby-frontend@sha256:cef6484886169198e380b61c4225c297b6e3eb5dd4070493b901d51a3c0c1f3a
-    image: ghcr.io/canada-quant/digby-frontend:1.0.3
+    # digest: ghcr.io/canada-quant/digby-frontend@sha256:84535729ffa104fe928c83e466b8375768e09b6f86af8d9541dcdb7c432e498c
+    image: ghcr.io/canada-quant/digby-frontend:1.1.0
     pull_policy: never
     container_name: digby-frontend
     environment:
@@ -1033,8 +1033,8 @@ services:
   # Single public entrypoint: /api/* → backend, everything else → frontend.
   # Edit deploy/selfhost/Caddyfile to enable TLS with a real domain.
   caddy:
-    # digest: caddy@sha256:78bd35025c7ba85961dd149ae670315129954e77abe2383ac47c89106b35ade9
-    image: caddy:2-alpine
+    # digest: ghcr.io/canada-quant/digby-caddy@sha256:e424d7bd5cb0e48bd8b3bafa85083b0d2b758d4a45bf528290455fbdd0ddce4c
+    image: ghcr.io/canada-quant/digby-caddy:1.1.0
     pull_policy: never
     container_name: digby-caddy
     ports:
@@ -1053,113 +1053,37 @@ services:
     restart: unless-stopped
 
   # ── Optional: MCP integration servers (--profile mcp) ─────────────────────
+  # All six provider connectors (Google, GitHub, X, Slack, Asana, Discord) in
+  # ONE image and ONE process (docs/MCP_GATEWAY.md). Each connector loads when
+  # its *_MCP_API_KEY is set (or pick explicitly with MCP_CONNECTORS=github,slack).
   # Each also needs its OAuth app credentials + redirect URI set in .env —
   # see docs/SELF_HOST.md. Published on localhost only.
-  google-mcp:
+  mcp-connectors:
     profiles: ["mcp"]
-    # digest: ghcr.io/canada-quant/digby-google-mcp@sha256:fe6b1d4649cac35c098fbb7f193233e2c2706478c2410df04b0b9174a35f2421
-    image: ghcr.io/canada-quant/digby-google-mcp:1.0.3
+    # digest: ghcr.io/canada-quant/digby-mcp-connectors@sha256:3a1d9d29d1fcac0e083a6c5cce3cf5bdf6b386807215dadf6d5cb7e87743d50c
+    image: ghcr.io/canada-quant/digby-mcp-connectors:1.1.0
     pull_policy: never
-    container_name: digby-google-mcp
+    container_name: digby-mcp-connectors
     ports:
       - "127.0.0.1:8201:8000"
     environment:
+      - MCP_CONNECTORS=${MCP_CONNECTORS:-}
       - GOOGLE_MCP_API_KEY=${GOOGLE_MCP_API_KEY:-}
-      - NODE_OPTIONS=--max-old-space-size=512
-    networks:
-      digby-network:
-        aliases:
-          - google-mcp
-    restart: unless-stopped
-
-  github-mcp:
-    profiles: ["mcp"]
-    # digest: ghcr.io/canada-quant/digby-github-mcp@sha256:ad484d3a6261b722b4ca9d693d68e1f001b8ac7360059077994dc36afddb210f
-    image: ghcr.io/canada-quant/digby-github-mcp:1.0.3
-    pull_policy: never
-    container_name: digby-github-mcp
-    ports:
-      - "127.0.0.1:8202:8000"
-    environment:
       - GITHUB_MCP_API_KEY=${GITHUB_MCP_API_KEY:-}
-      - NODE_OPTIONS=--max-old-space-size=512
-    networks:
-      digby-network:
-        aliases:
-          - github-mcp
-    restart: unless-stopped
-
-  x-mcp:
-    profiles: ["mcp"]
-    # digest: ghcr.io/canada-quant/digby-x-mcp@sha256:82c684660d33789ba1ab81a3832590e84956df350e69e9bf36b7c53f2a6f0c77
-    image: ghcr.io/canada-quant/digby-x-mcp:1.0.3
-    pull_policy: never
-    container_name: digby-x-mcp
-    ports:
-      - "127.0.0.1:8203:8000"
-    environment:
       - X_MCP_API_KEY=${X_MCP_API_KEY:-}
       - MCP_DIGBY_TOKEN=${MCP_DIGBY_TOKEN:-}
       - BRIGHTDATA_MCP_URL=${BRIGHTDATA_MCP_URL:-http://brightdata-mcp:8000/mcp}
       # Self-host, never the hosted gateway: with BRIGHTDATA_MCP_URL unset the
       # X connector fails fast instead of defaulting to Digby's own (x-mcp/src/brightdata-client.ts).
       - DIGBY_INSTANCE=selfhost
-      - NODE_OPTIONS=--max-old-space-size=512
-    networks:
-      digby-network:
-        aliases:
-          - x-mcp
-    restart: unless-stopped
-
-  slack-mcp:
-    profiles: ["mcp"]
-    # digest: ghcr.io/canada-quant/digby-slack-mcp@sha256:86b2615971bf5c23430c36851f8d851e28531868c68c742e22163e5725bc8627
-    image: ghcr.io/canada-quant/digby-slack-mcp:1.0.3
-    pull_policy: never
-    container_name: digby-slack-mcp
-    ports:
-      - "127.0.0.1:8204:8000"
-    environment:
       - SLACK_MCP_API_KEY=${SLACK_MCP_API_KEY:-}
-      - NODE_OPTIONS=--max-old-space-size=512
-    networks:
-      digby-network:
-        aliases:
-          - slack-mcp
-    restart: unless-stopped
-
-  asana-mcp:
-    profiles: ["mcp"]
-    # digest: ghcr.io/canada-quant/digby-asana-mcp@sha256:effb8d314da506c28af9c6c85f3375dcd4ceb11825eb1137fe5c8341ff2a8716
-    image: ghcr.io/canada-quant/digby-asana-mcp:1.0.3
-    pull_policy: never
-    container_name: digby-asana-mcp
-    ports:
-      - "127.0.0.1:8205:8000"
-    environment:
       - ASANA_MCP_API_KEY=${ASANA_MCP_API_KEY:-}
-      - NODE_OPTIONS=--max-old-space-size=512
-    networks:
-      digby-network:
-        aliases:
-          - asana-mcp
-    restart: unless-stopped
-
-  # Discord MCP — shared bot (no per-user OAuth). AUTH IS THE SHARED BOT
-  # TOKEN: the backend calls with DISCORD_MCP_API_KEY, the bot token lives
-  # ONLY in this container. Mirrors slack-mcp/x-mcp.
-  discord-mcp:
-    profiles: ["mcp"]
-    # digest: ghcr.io/canada-quant/digby-discord-mcp@sha256:96885841574e3fe94c65a7adea99248219df5a781078cbfdf6fee015175c7843
-    image: ghcr.io/canada-quant/digby-discord-mcp:1.0.3
-    pull_policy: never
-    container_name: digby-discord-mcp
-    ports:
-      - "127.0.0.1:8207:8000"
-    environment:
+      # Discord MCP — shared bot (no per-user OAuth). AUTH IS THE SHARED BOT
+      # TOKEN: the backend calls with DISCORD_MCP_API_KEY, the bot token lives
+      # ONLY in this container.
       - DISCORD_BOT_TOKEN=${DISCORD_BOT_TOKEN:-}
       - DISCORD_MCP_API_KEY=${DISCORD_MCP_API_KEY:-}
-      - NODE_OPTIONS=--max-old-space-size=512
+      - NODE_OPTIONS=--max-old-space-size=768
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8000/health"]
       interval: 30s
@@ -1169,6 +1093,13 @@ services:
     networks:
       digby-network:
         aliases:
+          - mcp-connectors
+          # Legacy per-connector hostnames keep existing *_MCP_URL overrides working.
+          - google-mcp
+          - github-mcp
+          - x-mcp
+          - slack-mcp
+          - asana-mcp
           - discord-mcp
     restart: unless-stopped
 
@@ -1187,8 +1118,8 @@ services:
   # silently widen the listener surface.
   digby-mcp:
     profiles: ["mcp-platform"]
-    # digest: ghcr.io/canada-quant/digby-digby-mcp@sha256:8d7161fd627bc4ce3878e54595a63cafcb9c6d7ccd67daefb5e16370af05fde4
-    image: ghcr.io/canada-quant/digby-digby-mcp:1.0.3
+    # digest: ghcr.io/canada-quant/digby-digby-mcp@sha256:d5f5c4ce2607e9a1d333ab3f1541b1bcf0ced080a3e30121c3796c4138f44882
+    image: ghcr.io/canada-quant/digby-digby-mcp:1.1.0
     pull_policy: never
     container_name: digby-digby-mcp
     ports:
@@ -1211,8 +1142,8 @@ services:
   # BRIGHTDATA_API_TOKEN alone (direct API, no gateway).
   brightdata-mcp:
     profiles: ["mcp"]
-    # digest: ghcr.io/canada-quant/digby-mcp-gateway@sha256:e831717f7288628f8c0dbb694ddbbbfe65a18b120de3a03ee19ae5b2e391d349
-    image: ghcr.io/canada-quant/digby-mcp-gateway:1.0.3
+    # digest: ghcr.io/canada-quant/digby-mcp-gateway@sha256:48f996de3d457328ce6f67370b99bc36d7db42588c45aff86538e8391ec6f695
+    image: ghcr.io/canada-quant/digby-mcp-gateway:1.1.0
     pull_policy: never
     container_name: digby-brightdata-mcp
     ports:
@@ -1238,8 +1169,8 @@ services:
   # BROWSER_SERVICE_SECRET in .env (the backend / worker forward them).
   browser-service:
     profiles: ["browser"]
-    # digest: ghcr.io/canada-quant/digby-browser-service@sha256:705197a2feb9243bef1ca14d898cc73621bdf74f680c324a6240b123956ea2a8
-    image: ghcr.io/canada-quant/digby-browser-service:1.0.3
+    # digest: ghcr.io/canada-quant/digby-browser-service@sha256:363697ee90e5ab4df3a2b3396c55e80cc7f9a776bc7fea487534cf09d990b397
+    image: ghcr.io/canada-quant/digby-browser-service:1.1.0
     pull_policy: never
     container_name: digby-browser-service
     environment:
