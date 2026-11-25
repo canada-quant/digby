@@ -13,11 +13,11 @@ describe('scripts/selfhost/sync-upstream.sh', () => {
     const res = spawnSync('bash', [testScript], {
       cwd: repoRoot,
       encoding: 'utf8',
-      timeout: 60_000,
+      timeout: 120_000,
     });
     if (res.status !== 0) {
       throw new Error(`sync-upstream.test.sh failed (rc=${res.status}):\n${res.stdout}\n${res.stderr}`);
     }
-    expect(res.stdout).toContain('0 failed');
-  }, 60_000);
+    expect(res.stdout).toMatch(/\b0 failed\b/);
+  }, 120_000);
 });

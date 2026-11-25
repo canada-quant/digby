@@ -2,6 +2,7 @@
 # sync-upstream.test.sh — hermetic tests for scripts/selfhost/sync-upstream.sh
 # Uses strictly synthetic RFC6598/example specimens (zero real infra literals).
 set -euo pipefail
+export GIT_TERMINAL_PROMPT=0
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SCRIPT="$ROOT/scripts/selfhost/sync-upstream.sh"
@@ -97,6 +98,15 @@ else
   bad "verify rollback failed: rc=$RC before=$HEAD_BEFORE after=$HEAD_AFTER out=$OUT"
 fi
 
+# 3b. --sync dry-run (without --apply) succeeds cleanly without advancing HEAD
+HEAD_DRY="$(git rev-parse HEAD)"
+OUT="$(DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" --sync)"
+if echo "$OUT" | grep -q '"status":"clean_dry_run"' && [ "$(git rev-parse HEAD)" = "$HEAD_DRY" ] && [ -z "$(git status --porcelain)" ]; then
+  ok "--sync dry-run checks clean merge without advancing HEAD"
+else
+  bad "--sync dry-run failed: out=$OUT"
+fi
+
 # 4. --sync --apply succeeds and pulls upstream-feature.txt while keeping fork learning (and reports post-merge behind:0)
 OUT="$(DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" --sync --apply --verify-cmd "test -f upstream-feature.txt")"
 if echo "$OUT" | grep -q '"status":"synced"' && echo "$OUT" | grep -q '"behind":0' && [ -f upstream-feature.txt ] && grep -q "local-learning" fork.txt; then
@@ -138,7 +148,7 @@ else
   bad "--propose-pr gh auth preflight failed: rc=$RC out=$OUT branch=$(git rev-parse --abbrev-ref HEAD)"
 fi
 
-# 5c. --propose-pr trap restores ORIG_BRANCH and deletes local PR_BRANCH if gh pr create fails
+# 5c. --propose-pr trap restores ORIG_BRANCH, deletes local PR_BRANCH, AND deletes pushed remote branch if gh pr create fails
 set +e
 OUT="$(PATH="$WORK/bin:$PATH" GH_STUB_PR_FAIL=1 DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
   --propose-pr --commits "$GOOD_SHA" --branch "upstream/gh-fail-trap" --title "feat: trap test" 2>&1)"
@@ -146,10 +156,45 @@ RC=$?
 set -e
 if [ "$RC" -ne 0 ] \
   && ! git show-ref --verify --quiet refs/heads/upstream/gh-fail-trap \
+  && ! git -C "$WORK/fork.git" show-ref --verify --quiet refs/heads/upstream/gh-fail-trap \
   && [ "$(git rev-parse --abbrev-ref HEAD)" = "main" ]; then
-  ok "--propose-pr EXIT trap restores main and removes local temp branch on gh failure"
+  ok "--propose-pr EXIT trap restores main and removes both local and pushed remote branch on gh failure"
 else
   bad "--propose-pr trap cleanup failed: rc=$RC out=$OUT branch=$(git rev-parse --abbrev-ref HEAD)"
+fi
+
+# 5c2. --propose-pr works from detached HEAD and restores exact detached SHA
+DETACH_SHA="$(git rev-parse HEAD)"
+git checkout -q --detach "$DETACH_SHA"
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/detached-ok" --title "feat: detached")"
+AFTER_DETACH_REF="$(git rev-parse --abbrev-ref HEAD)"
+AFTER_DETACH_SHA="$(git rev-parse HEAD)"
+git checkout -q main
+if echo "$OUT" | grep -q '"status":"pr_created"' && [ "$AFTER_DETACH_REF" = "HEAD" ] && [ "$AFTER_DETACH_SHA" = "$DETACH_SHA" ]; then
+  ok "--propose-pr restores exact detached HEAD SHA after run"
+else
+  bad "--propose-pr detached HEAD restore failed: ref=$AFTER_DETACH_REF sha=$AFTER_DETACH_SHA expected=$DETACH_SHA out=$OUT"
+fi
+
+# 5c3. --propose-pr fails closed (exit 12) when a scrub channel fails (even inside errexit-suppressed `if !` context)
+mkdir -p "$WORK/bad-awk"
+cat > "$WORK/bad-awk/awk" <<'EOF'
+#!/usr/bin/env bash
+exit 2
+EOF
+chmod +x "$WORK/bad-awk/awk"
+set +e
+OUT="$(PATH="$WORK/bad-awk:$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/scrub-ch-fail" --title "feat: ch fail" 2>/dev/null)"
+RC=$?
+set -e
+if [ "$RC" -eq 12 ] \
+  && echo "$OUT" | grep -q 'scrub_channel_failed:diff_awk' \
+  && ! git -C "$WORK/fork.git" show-ref --verify --quiet refs/heads/upstream/scrub-ch-fail; then
+  ok "--propose-pr scrub channel failure fails closed (exit 12, zero push)"
+else
+  bad "--propose-pr scrub channel fail-closed test failed: rc=$RC out=$OUT"
 fi
 
 # 5d. --propose-pr refuses option injection in --commits and separates non-conflict cherry-pick failure (exit 1)
@@ -496,6 +541,18 @@ else
 fi
 
 set +e
+OUT="$(DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" --sync --apply --keep-conflicts 2>/dev/null)"
+RC=$?
+set -e
+KEPT_STATUS="$(git status --porcelain)"
+git merge --abort >/dev/null 2>&1 || true
+if [ "$RC" -eq 10 ] && echo "$OUT" | grep -q '"kept_in_worktree": true' && [ -n "$KEPT_STATUS" ]; then
+  ok "--sync --apply --keep-conflicts preserves conflict markers in worktree (exit 10)"
+else
+  bad "--sync --keep-conflicts test failed: rc=$RC out=$OUT status=$KEPT_STATUS"
+fi
+
+set +e
 OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
   --propose-pr --commits "$CONFLICT_SHA" --branch "upstream/conflict-test" --title "conflict" 2>/dev/null)"
 RC=$?
@@ -544,7 +601,11 @@ else
   bad "--propose-pr origin == upstream guard failed: rc=$RC out=$OUT"
 fi
 
-for port_url in "https://github.com:443/canada-quant/digby.git" "ssh://git@github.com:22/canada-quant/digby.git"; do
+for port_url in \
+  "https://github.com:443/canada-quant/digby.git" \
+  "ssh://git@github.com:22/canada-quant/digby.git" \
+  "HTTPS://TOKEN@GITHUB.COM/Canada-Quant/Digby.git" \
+  "https://git@evil.com@github.com./canada-quant/digby.git"; do
   git remote set-url origin "$port_url"
   set +e
   OUT="$(PATH="$WORK/bin:$PATH" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
@@ -553,11 +614,47 @@ for port_url in "https://github.com:443/canada-quant/digby.git" "ssh://git@githu
   set -e
   git remote set-url origin "$WORK/fork.git"
   if [ "$RC" -eq 3 ] && echo "$OUT" | grep -q "REMOTE BOUNDARY"; then
-    ok "--propose-pr refuses explicit-port GitHub upstream URL (${port_url}) (exit 3)"
+    ok "--propose-pr refuses normalized upstream URL variant (${port_url}) (exit 3)"
   else
-    bad "--propose-pr port URL guard failed for ${port_url}: rc=$RC out=$OUT"
+    bad "--propose-pr URL variant guard failed for ${port_url}: rc=$RC out=$OUT"
   fi
 done
+
+# 10b2. Divergent remote.origin.pushurl pointing at upstream (while fetch URL stays fork) fails closed (exit 3)
+git remote set-url --push origin "$WORK/upstream.git"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/pushurl-evade" --title "should fail" 2>&1)"
+RC=$?
+set -e
+git config --unset-all remote.origin.pushurl || true
+if [ "$RC" -eq 3 ] && echo "$OUT" | grep -q "REMOTE BOUNDARY" && ! git -C "$WORK/upstream.git" show-ref --verify --quiet refs/heads/upstream/pushurl-evade; then
+  ok "--propose-pr refuses divergent remote.origin.pushurl pointing at upstream (exit 3)"
+else
+  bad "--propose-pr pushurl divergence guard failed: rc=$RC out=$OUT"
+fi
+
+# 10b3. --commits range containing a merge commit is refused explicitly (exit 1)
+MERGE_BASE_TEST="$(git rev-parse HEAD~3)"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "${MERGE_BASE_TEST}..HEAD" --branch "upstream/merge-range" --title "merge range" 2>&1)"
+RC=$?
+set -e
+# Confirm whether our fork-wc history has a merge commit in HEAD~3..HEAD; if not, test explicitly from root..HEAD
+if [ "$RC" -ne 1 ] || ! echo "$OUT" | grep -q "contains merge commit"; then
+  FIRST_COMMIT="$(git rev-list --max-parents=0 HEAD | head -n1)"
+  set +e
+  OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+    --propose-pr --commits "${FIRST_COMMIT}..HEAD" --branch "upstream/merge-range" --title "merge range" 2>&1)"
+  RC=$?
+  set -e
+fi
+if [ "$RC" -eq 1 ] && echo "$OUT" | grep -q "contains merge commit"; then
+  ok "--propose-pr refuses --commits range containing merge commit(s) (exit 1)"
+else
+  bad "--propose-pr merge-in-range guard failed: rc=$RC out=$OUT"
+fi
 
 # 10d. --propose-pr refuses to overwrite/delete a pre-existing local branch with colliding name (preserves unpushed work)
 git checkout -q -b "upstream/existing-work"
@@ -614,14 +711,15 @@ else
 fi
 
 # 10c. Existing upstream remote pointing at a different URL than DIGBY_UPSTREAM_URL fails closed (exit 3)
-git remote set-url upstream "$WORK/fork.git"
+#      and never leaks credentials from the raw remote URL into stderr
+git remote set-url upstream "https://user:supersecretpass@github.com/other-org/mirror.git"
 set +e
 OUT="$(DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" --check 2>&1)"
 RC=$?
 set -e
 git remote set-url upstream "$WORK/upstream.git"
-if [ "$RC" -eq 3 ] && echo "$OUT" | grep -q "REMOTE BOUNDARY"; then
-  ok "existing upstream remote URL mismatch fails closed (exit 3)"
+if [ "$RC" -eq 3 ] && echo "$OUT" | grep -q "REMOTE BOUNDARY" && ! echo "$OUT" | grep -q "supersecretpass"; then
+  ok "existing upstream remote URL mismatch fails closed without leaking credentials (exit 3)"
 else
   bad "upstream URL mismatch guard failed: rc=$RC out=$OUT"
 fi

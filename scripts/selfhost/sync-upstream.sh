@@ -66,23 +66,37 @@ fi
 
 normalize_slug() {
   printf '%s' "$1" \
-    | sed -E 's#^([a-z][a-z0-9+.-]*://)?[^/@]*@#\1#' \
     | tr '[:upper:]' '[:lower:]' \
-    | sed -E 's#^[a-z][a-z0-9+.-]*://##; s#^git@github\.com:[0-9]+/#github.com/#; s#^git@github\.com[:/]#github.com/#; s#^github\.com:[0-9]+/#github.com/#; s#^github\.com[:/]#github.com/#; s#\.git/?$##; s#/*$##' \
+    | sed -E 's#^[a-z][a-z0-9+.-]*://##; s#^[^/]*@##; s#^github\.com\.?(:[0-9]+)?[:/]#github.com/#; s#\.git/?$##; s#/*$##' \
     | sed -E 's#^github\.com/##'
+}
+
+# Enumerate EVERY normalized fetch + push URL for a remote (covers remote.<r>.pushurl
+# and url.<base>.pushInsteadOf so a divergent push URL can never evade boundary checks).
+remote_all_slugs() {
+  local remote="$1" u
+  {
+    git remote get-url --all "$remote" 2>/dev/null || true
+    git remote get-url --push --all "$remote" 2>/dev/null || true
+  } | while IFS= read -r u; do
+    [ -n "$u" ] && printf '%s\n' "$(normalize_slug "$u")"
+  done | sort -u
 }
 
 # Isolation boundary: a non-prod self-host fork must have a resolvable origin
 # and must never sync from, push to, or open PRs against the production slug.
 if [ "$INSTANCE_KIND" != "prod" ]; then
-  origin_slug="$(normalize_slug "$(git remote get-url origin 2>/dev/null || true)")"
-  upstream_check_slug="$(normalize_slug "$(git remote get-url "$UPSTREAM_REMOTE" 2>/dev/null || printf '%s' "$UPSTREAM_URL")")"
+  origin_slugs="$(remote_all_slugs origin)"
+  upstream_check_slugs="$(remote_all_slugs "$UPSTREAM_REMOTE")"
+  if [ -z "$upstream_check_slugs" ]; then
+    upstream_check_slugs="$(normalize_slug "$UPSTREAM_URL")"
+  fi
   pr_target_slug="$(normalize_slug "$UPSTREAM_SLUG")"
-  if [ -z "$origin_slug" ]; then
+  if [ -z "$origin_slugs" ]; then
     echo "sync-upstream.sh: ERROR: ISOLATION BOUNDARY — DIGBY_INSTANCE=${INSTANCE_KIND} has no resolvable 'origin' remote" >&2
     exit 3
   fi
-  if [ "$origin_slug" = "$PROD_REPO_SLUG" ] || [ "$upstream_check_slug" = "$PROD_REPO_SLUG" ] || [ "$pr_target_slug" = "$PROD_REPO_SLUG" ]; then
+  if printf '%s\n%s\n%s\n' "$origin_slugs" "$upstream_check_slugs" "$pr_target_slug" | grep -Fxq -- "$PROD_REPO_SLUG"; then
     echo "sync-upstream.sh: ERROR: ISOLATION BOUNDARY — DIGBY_INSTANCE=${INSTANCE_KIND} refuses to target ${PROD_REPO_SLUG}" >&2
     exit 3
   fi
@@ -94,7 +108,7 @@ ensure_upstream_remote() {
     expected_slug="$(normalize_slug "$UPSTREAM_URL")"
     actual_slug="$(normalize_slug "$existing_url")"
     if [ "$actual_slug" != "$expected_slug" ]; then
-      echo "sync-upstream.sh: ERROR: REMOTE BOUNDARY — existing remote '${UPSTREAM_REMOTE}' points to '${existing_url}' (expected '${UPSTREAM_URL}')" >&2
+      echo "sync-upstream.sh: ERROR: REMOTE BOUNDARY — existing remote '${UPSTREAM_REMOTE}' points to '${actual_slug}' (expected '${expected_slug}')" >&2
       exit 3
     fi
   else
@@ -132,30 +146,41 @@ print(json.dumps(out, separators=(",", ":")))
 #   7. gitleaks when installed on PATH
 scrub_preflight_all() {
   local base_ref="$1" pr_branch="$2" pr_title="$3" pr_body="$4"
-  local tmp_dir tmp_diff tmp_bundle
+  local tmp_dir tmp_diff tmp_bundle tmp_numstat hits=""
   tmp_dir="$(mktemp -d)"
   tmp_diff="${tmp_dir}/diff.patch"
   tmp_bundle="${tmp_dir}/bundle.txt"
-  git diff --no-ext-diff --no-textconv "${base_ref}..HEAD" > "$tmp_diff"
+  tmp_numstat="${tmp_dir}/numstat.txt"
 
-  {
-    # Every added line (including lines starting with '+' or '+++ b/'), stripping unified-diff headers structurally
-    awk '
+  # Explicit rc checks on every channel: scrub_preflight_all is invoked inside
+  # `if ! ...` where bash suppresses errexit, so every producer MUST fail closed.
+  if ! git diff --no-ext-diff --no-textconv "${base_ref}..HEAD" > "$tmp_diff"; then
+    hits="${hits}scrub_channel_failed:git_diff "
+  fi
+
+  : > "$tmp_bundle"
+  if ! awk '
       /^diff --git / { in_hdr = 1; next }
       in_hdr && /^\+\+\+ / { in_hdr = 0; next }
       in_hdr && /^@@ / { in_hdr = 0; next }
       !in_hdr && /^\+/ { print substr($0, 2) }
-    ' "$tmp_diff"
-    printf '\n'
-    git diff --no-ext-diff --no-textconv --name-status "${base_ref}..HEAD"
-    printf '\n'
-    git log --format='%an%n%ae%n%cn%n%ce%n%B' "${base_ref}..HEAD"
-    printf '\n%s\n%s\n%s\n' "$pr_branch" "$pr_title" "$pr_body"
-  } > "$tmp_bundle"
+    ' "$tmp_diff" >> "$tmp_bundle"; then
+    hits="${hits}scrub_channel_failed:diff_awk "
+  fi
+  printf '\n' >> "$tmp_bundle"
+  if ! git diff --no-ext-diff --no-textconv --name-status "${base_ref}..HEAD" >> "$tmp_bundle"; then
+    hits="${hits}scrub_channel_failed:diff_name_status "
+  fi
+  printf '\n' >> "$tmp_bundle"
+  if ! git log --format='%an%n%ae%n%cn%n%ce%n%B' "${base_ref}..HEAD" >> "$tmp_bundle"; then
+    hits="${hits}scrub_channel_failed:git_log "
+  fi
+  printf '\n%s\n%s\n%s\n' "$pr_branch" "$pr_title" "$pr_body" >> "$tmp_bundle"
 
-  local hits=""
   if [ "${DIGBY_ALLOW_BINARY_PR:-0}" != "1" ]; then
-    if git diff --numstat "${base_ref}..HEAD" | awk '$1 == "-" && $2 == "-" { found=1 } END { exit !found }'; then
+    if ! git diff --no-ext-diff --no-textconv --numstat "${base_ref}..HEAD" > "$tmp_numstat"; then
+      hits="${hits}scrub_channel_failed:diff_numstat "
+    elif awk '$1 == "-" && $2 == "-" { found=1 } END { exit !found }' "$tmp_numstat"; then
       hits="${hits}binary_file_in_diff "
     fi
   fi
@@ -371,17 +396,19 @@ if [ "$MODE" = "propose-pr" ]; then
     echo "sync-upstream.sh: refusing --propose-pr on a dirty working tree" >&2
     exit 1
   fi
-  # Unconditional push-target guard: never push a fork PR branch directly into upstream.
-  pr_origin_url="$(git remote get-url origin 2>/dev/null || true)"
-  pr_origin_slug="$(normalize_slug "$pr_origin_url")"
+  # Unconditional push-target guard: check EVERY fetch + push URL of origin
+  # (including remote.origin.pushurl and url.<base>.pushInsteadOf) so a fork PR
+  # branch can never be pushed directly into upstream.
+  pr_origin_slugs="$(remote_all_slugs origin)"
   pr_upstream_target_slug="$(normalize_slug "$UPSTREAM_SLUG")"
   pr_upstream_url_slug="$(normalize_slug "$UPSTREAM_URL")"
-  if [ -z "$pr_origin_slug" ]; then
+  if [ -z "$pr_origin_slugs" ]; then
     echo "sync-upstream.sh: ERROR: REMOTE BOUNDARY — --propose-pr requires a resolvable 'origin' fork remote" >&2
     exit 3
   fi
-  if [ "$pr_origin_slug" = "$pr_upstream_target_slug" ] || [ "$pr_origin_slug" = "$pr_upstream_url_slug" ]; then
-    echo "sync-upstream.sh: ERROR: REMOTE BOUNDARY — refusing --propose-pr when origin (${pr_origin_slug}) matches upstream (${pr_upstream_target_slug})" >&2
+  if printf '%s\n' "$pr_origin_slugs" | grep -Fxq -- "$pr_upstream_target_slug" \
+    || printf '%s\n' "$pr_origin_slugs" | grep -Fxq -- "$pr_upstream_url_slug"; then
+    echo "sync-upstream.sh: ERROR: REMOTE BOUNDARY — refusing --propose-pr when origin fetch/push URL matches upstream (${pr_upstream_target_slug})" >&2
     exit 3
   fi
   # Preflight gh CLI and auth BEFORE creating or pushing any branch.
@@ -433,6 +460,7 @@ if [ "$MODE" = "propose-pr" ]; then
   ORIG_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
   ORIG_SHA="$(git rev-parse HEAD)"
   CREATED_PR_BRANCH=0
+  PUSHED_PR_BRANCH=0
   CLEANED_UP=0
   restore_orig_head() {
     if [ "$ORIG_BRANCH" = "HEAD" ]; then
@@ -449,6 +477,9 @@ if [ "$MODE" = "propose-pr" ]; then
     restore_orig_head
     if [ "$CREATED_PR_BRANCH" = "1" ]; then
       git branch -D "$PR_BRANCH" >/dev/null 2>&1 || true
+    fi
+    if [ "$PUSHED_PR_BRANCH" = "1" ]; then
+      git push origin --delete "$PR_BRANCH" >/dev/null 2>&1 || true
     fi
   }
   trap 'cleanup_pr_branch' EXIT
@@ -493,7 +524,9 @@ if [ "$MODE" = "propose-pr" ]; then
     exit 12
   fi
   git push -u origin "$PR_BRANCH" >&2
+  PUSHED_PR_BRANCH=1
   PR_URL="$(gh pr create --repo "$UPSTREAM_SLUG" --base "$UPSTREAM_BRANCH" --title "$PR_TITLE" --body "${PR_BODY:-Proposed upstream from self-hosted fork via sync-upstream.sh.}")"
+  PUSHED_PR_BRANCH=0
   trap - EXIT INT TERM
   restore_orig_head
   git branch -D "$PR_BRANCH" >/dev/null 2>&1 || true
