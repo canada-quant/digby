@@ -83,6 +83,17 @@ import { resolveInstanceOwnRepoSlug } from '../platform/instance-targets';
 import { classifyRedWindow, DEPLOY_FIX_LABEL, DEPLOY_WORKFLOW_PATH, redWindowMergeGateDisabled } from './red-window-merge-gate';
 import { selfMergeAutoUpdateBranchDisabled } from './merge-intent';
 import { classifyHeadCi } from './head-ci-verdict';
+import {
+  attestationDigest,
+  attestationSemanticDigest,
+  buildAttestationPayload,
+  describeGateNextStep,
+  extractReasonsFromStatusDescription,
+  isTransientGateReason,
+  renderAttestationComment,
+  validateAttestationArgs,
+} from './maintainer-attestation';
+export { describeGateNextStep, isTransientGateReason };
 
 /** The deployment's own repo — ALWAYS self-merge (owner directive 2026-09-09). */
 export function ownRepoSlug(): string {
@@ -371,6 +382,10 @@ export interface GatePass {
 export interface GithubApi {
   get(url: string, accept?: string): Promise<{ status: number; data: any }>;
   put(url: string, body: any): Promise<{ status: number; data: any }>;
+  /** Optional — only the maintainer-attestation path uses it (posting the gate's
+   *  marker comment, ticket a946e48f); a caller without it skips the attestation
+   *  surface instead of failing. */
+  post?(url: string, body: any): Promise<{ status: number; data: any }>;
   /** Optional — only the post-merge head-branch cleanup uses it (resolves on
    *  ANY status); a double without it simply keeps the head branch. */
   delete?(url: string): Promise<{ status: number; data: any }>;
@@ -392,12 +407,433 @@ export function defaultGithubApi(token: string): GithubApi {
       const r = await axios.put(url, body, { headers: headers(), timeout: 25000, validateStatus: () => true });
       return { status: r.status, data: r.data };
     },
+    async post(url, body) {
+      const axios = (await import('axios')).default;
+      const r = await axios.post(url, body, { headers: headers(), timeout: 25000, validateStatus: () => true });
+      return { status: r.status, data: r.data };
+    },
     async delete(url) {
       const axios = (await import('axios')).default;
       const r = await axios.delete(url, { headers: headers(), timeout: 20000, validateStatus: () => true });
       return { status: r.status, data: r.data };
     },
   };
+}
+
+// ── MAINTAINER ATTESTATION BINDING (ticket a946e48f, 2026-11-19) ─────────────
+//
+// The repo's maintainer gate (`.github/maintainer/gate.mjs`) refuses to merge a
+// head without an attestation — a fenced JSON payload posted as a PR comment,
+// bound to the EXACT head sha, recording a reviewer whose MODEL differs from the
+// implementer's. Until now the only write path was a shell script
+// (`scripts/maintainer/attest.mjs`) the lane had to discover and run by hand, so
+// a code-green PR on a fresh head deadlocked at the merge gate with
+// `attestation_missing_for_head` and a refusal that named no tool.
+//
+// THIS function is the tool-facing half: it validates the lane's attestation
+// payload, builds the canonical payload the gate parses (digest included — the
+// TS port is pinned byte-for-byte to the .mjs implementation by
+// maintainer-attestation.test.ts), posts it as the gate's marker comment,
+// and waits (bounded) for the gate to publish its verdict check run on the head.
+// The GATE stays the only authority: it re-reads the comment and re-validates
+// every field against the repo's own policy on the issue_comment re-trigger.
+
+export interface AttestationPostResult {
+  /** true when the marker comment was actually posted (or one already covered this head). */
+  posted: boolean;
+  /** true when an existing matching attestation comment on this head was reused instead of posting a duplicate. */
+  reused?: boolean;
+  /** Why nothing was posted or the gate did not go green — returned to the lane verbatim. */
+  reason?: string;
+  commentId?: number;
+  headSha?: string;
+  /** ms spent waiting for the gate to publish its verdict (0 when none was waited). */
+  waitMs?: number;
+  /** true when the gate's check run on the head concluded success after the post. */
+  gateGreen?: boolean;
+  /** The gate's own block reasons when it did not go green (from the check run's summary). */
+  gateReasons?: string[];
+}
+
+/** Cap pagination when scanning PR comments for existing attestations (10 pages = 1,000 comments). */
+const ATTESTATION_COMMENT_MAX_PAGES = 10;
+
+/**
+ * Fetch PR issue comments across pages (ascending order, 100/page) so busy PRs
+ * with >100 comments still surface the newest attestation comment.
+ */
+async function fetchIssueCommentsPaginated(
+  api: GithubApi,
+  owner: string,
+  repo: string,
+  pullNumber: number,
+): Promise<Array<any>> {
+  const all: Array<any> = [];
+  for (let page = 1; page <= ATTESTATION_COMMENT_MAX_PAGES; page += 1) {
+    const resp = await api
+      .get(`https://api.github.com/repos/${owner}/${repo}/issues/${pullNumber}/comments?per_page=100&page=${page}`)
+      .catch(() => ({ status: 404, data: null as any }));
+    if (resp.status !== 200 || !Array.isArray(resp.data)) break;
+    all.push(...resp.data);
+    if (resp.data.length < 100) break;
+  }
+  return all;
+}
+
+/**
+ * Extract an already-posted attestation comment that is SAFE to reuse:
+ *   1. Digest integrity holds (`parsed.digest === attestationDigest(parsed)`).
+ *   2. Exact semantic equivalence via `attestationSemanticDigest` (covers head_sha,
+ *      base_sha, pr, verdict, reviewer, author, checks_reviewed, order-normalized
+ *      findings, tests, security_reviewed, security_paths_reviewed — so retrying
+ *      with fixed tests/security coverage never reuses the old deficient comment).
+ *   3. Commenter login is in `policy.attestation.allowed_attestation_authors`
+ *      when that allowlist is configured (prevents adopting an untrusted comment
+ *      the gate permanently ignores).
+ *   4. Payload `generated_at` is within `policy.attestation.max_age_hours` (default
+ *      72h) and not >15m in the future (prevents reusing an expired attestation).
+ */
+function findMatchingExistingAttestation(
+  comments: Array<any>,
+  marker: string,
+  payload: Record<string, unknown>,
+  policy: any,
+  nowMs: number,
+): { id: number; created_at?: string } | null {
+  const begin = `<!-- ${marker}:begin -->`;
+  const end = `<!-- ${marker}:end -->`;
+  const wantSemantic = attestationSemanticDigest(payload);
+  const allowedAuthors: string[] = Array.isArray(policy?.attestation?.allowed_attestation_authors)
+    ? policy.attestation.allowed_attestation_authors.map((s: unknown) => String(s).toLowerCase()).filter(Boolean)
+    : [];
+  const maxAgeMs = (Number(policy?.attestation?.max_age_hours) || 72) * 3600 * 1000;
+
+  for (let i = comments.length - 1; i >= 0; i -= 1) {
+    const c = comments[i];
+    if (typeof c?.id !== 'number') continue;
+    if (allowedAuthors.length > 0) {
+      const login = typeof c?.user?.login === 'string' ? c.user.login.toLowerCase() : '';
+      if (!login || !allowedAuthors.includes(login)) continue;
+    }
+    const body = typeof c?.body === 'string' ? c.body : '';
+    const startIdx = body.indexOf(begin);
+    if (startIdx < 0) continue;
+    const endIdx = body.indexOf(end, startIdx + begin.length);
+    if (endIdx < 0) continue;
+    const block = body.slice(startIdx + begin.length, endIdx);
+    const fence = block.match(/```json\s*([\s\S]*?)\s*```/);
+    if (!fence) continue;
+    try {
+      const parsed = JSON.parse(fence[1]);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      // Integrity check: never reuse a tampered or digest-less comment.
+      if (typeof parsed.digest !== 'string' || parsed.digest !== attestationDigest(parsed)) continue;
+      // Freshness check: never reuse an expired or future-dated attestation.
+      const generatedMs = Date.parse(String(parsed.generated_at || c.created_at || ''));
+      if (!Number.isFinite(generatedMs)) continue;
+      if (nowMs - generatedMs > maxAgeMs) continue;
+      if (generatedMs - nowMs > 15 * 60 * 1000) continue;
+      // Full semantic equivalence (head_sha, verdict, reviewer, author, findings, tests, security_*).
+      if (attestationSemanticDigest(parsed) === wantSemantic) {
+        return { id: c.id, created_at: typeof c.created_at === 'string' ? c.created_at : undefined };
+      }
+    } catch { /* ignore unparseable comment blocks */ }
+  }
+  return null;
+}
+
+/**
+ * Reasons that indicate the gate rejected the comment artifact itself (expiry,
+ * digest corruption, unauthorized commenter, parse error, or stale timestamp) —
+ * if a fresh gate failure already cited one of these after the candidate comment,
+ * refuse to reuse that comment and post a fresh one instead.
+ */
+const REJECTED_COMMENT_ESCAPE_REASONS = new Set([
+  'attestation_expired',
+  'attestation_author_not_authorised',
+  'attestation_unparseable',
+  'digest_mismatch',
+  'digest_missing',
+  'generated_at_invalid',
+  'generated_at_in_future',
+]);
+
+async function wasExistingAttestationRejectedByGate(
+  api: GithubApi,
+  owner: string,
+  repo: string,
+  headSha: string,
+  checkName: string,
+  reportCheckName: string,
+  commentCreatedAtMs: number,
+): Promise<boolean> {
+  if (!commentCreatedAtMs) return false;
+  const [statusResp, runsResp] = await Promise.all([
+    api.get(`https://api.github.com/repos/${owner}/${repo}/commits/${headSha}/status`).catch(() => ({ status: 404, data: null as any })),
+    api.get(`https://api.github.com/repos/${owner}/${repo}/commits/${headSha}/check-runs?per_page=100`).catch(() => ({ status: 404, data: null as any })),
+  ]);
+  const statuses: Array<any> = statusResp?.status === 200 && Array.isArray(statusResp?.data?.statuses)
+    ? statusResp.data.statuses
+    : [];
+  const checkRuns: Array<any> = runsResp?.data?.check_runs || [];
+  const freshFailStatus = statuses
+    .filter((s) => s && s.context === checkName && (s.state === 'failure' || s.state === 'error'))
+    .sort((a, b) => (Date.parse(b.updated_at || b.created_at || '') || 0) - (Date.parse(a.updated_at || a.created_at || '') || 0))
+    .find((s) => (Date.parse(s.updated_at || s.created_at || '') || 0) > commentCreatedAtMs);
+  if (freshFailStatus) {
+    const freshReport = checkRuns
+      .filter((c) => c && c.name === reportCheckName && c.head_sha === headSha)
+      .sort((a, b) => (Date.parse(b.completed_at || b.started_at || '') || 0) - (Date.parse(a.completed_at || a.started_at || '') || 0))
+      .find((c) => (Date.parse(c.completed_at || c.started_at || '') || 0) > commentCreatedAtMs);
+    const reasons = freshReport
+      ? parseGateReasons(freshReport)
+      : extractReasonsFromStatusDescription(String(freshFailStatus.description || ''));
+    if (reasons.some((r) => REJECTED_COMMENT_ESCAPE_REASONS.has(r))) return true;
+  }
+  const freshFailRun = checkRuns
+    .filter((c) => c && c.name === checkName && c.head_sha === headSha && c.conclusion === 'failure')
+    .sort((a, b) => (Date.parse(b.completed_at || b.started_at || '') || 0) - (Date.parse(a.completed_at || a.started_at || '') || 0))
+    .find((c) => (Date.parse(c.completed_at || c.started_at || '') || 0) > commentCreatedAtMs);
+  if (freshFailRun) {
+    const reasons = parseGateReasons(freshFailRun);
+    if (reasons.some((r) => REJECTED_COMMENT_ESCAPE_REASONS.has(r))) return true;
+  }
+  return false;
+}
+
+/** The gate's check run on the head is polled at this cadence (the workflow takes ~1 min to spin up). */
+const ATTESTATION_WAIT_INTERVAL_MS = 15_000;
+/** Upper bound on waiting for the gate to publish its verdict after the comment lands. */
+const ATTESTATION_WAIT_MAX_MS = 6 * 60_000;
+
+/** Terminal check-run conclusions (anything else — in_progress/queued/neutral — keeps the wait going). */
+const TERMINAL_CHECK_CONCLUSIONS = new Set(['success', 'failure', 'cancelled', 'timed_out', 'skipped']);
+
+export async function postMaintainerAttestation(
+  api: GithubApi,
+  owner: string,
+  repo: string,
+  pullNumber: number,
+  args: unknown,
+  opts: { onWaited?: (ms: number) => void } = {},
+): Promise<AttestationPostResult> {
+  const invalid = validateAttestationArgs(args as any);
+  if (invalid) return { posted: false, reason: invalid };
+
+  // The PR's CURRENT head — the attestation binds to it, and the gate ignores any
+  // payload naming another sha (`attestation_not_bound_to_head`).
+  let pr: { head?: { sha?: string }; base?: { sha?: string | null } | null };
+  try {
+    const r = await api.get(`https://api.github.com/repos/${owner}/${repo}/pulls/${pullNumber}`);
+    if (r.status !== 200 || !r.data) return { posted: false, reason: `PR #${pullNumber} unreadable (HTTP ${r.status})` };
+    pr = r.data;
+  } catch (err: any) {
+    return { posted: false, reason: `PR #${pullNumber} unreadable: ${String(err?.message ?? err).slice(0, 200)}` };
+  }
+  const headSha = String(pr?.head?.sha || '');
+  if (!/^[0-9a-f]{7,40}$/.test(headSha)) return { posted: false, reason: 'PR head sha unreadable' };
+  const claimedHead = String((args as any)?.headSha || '').toLowerCase();
+  if (!claimedHead) {
+    return {
+      posted: false,
+      reason: 'attestation.headSha is required (must name the exact commit sha reviewed)',
+      headSha,
+    };
+  }
+  // Prefix match allows abbreviated 7-40 hex shas from lanes/humans; the
+  // built payload always carries the full 40-char `pr.head.sha` from GitHub,
+  // and `.github/maintainer/gate.mjs` independently enforces exact equality.
+  if (!headSha.toLowerCase().startsWith(claimedHead)) {
+    return {
+      posted: false,
+      reason: `the PR head has moved since the review: the attestation names ${claimedHead.slice(0, 12)} but the head is now ${headSha.slice(0, 12)} — re-review the new head and pass its sha`,
+      headSha,
+    };
+  }
+
+  // The repo's OWN policy — schema_version, marker and required_checks come from
+  // it, so the payload is built to what THIS repo's gate will accept. A repo
+  // without the gate gets no attestation (and no wait): the normal gates decide.
+  // Accept BOTH a raw JSON string and an already-parsed object: axios 1.x
+  // JSON-parses valid JSON responses by default even with Accept: raw.
+  const policyResp = await api
+    .get(`https://api.github.com/repos/${owner}/${repo}/contents/.github/maintainer/policy.json?ref=${encodeURIComponent(headSha)}`, 'application/vnd.github.raw')
+    .catch(() => ({ status: 404, data: null as any }));
+  if (policyResp.status !== 200 || policyResp.data == null) {
+    return { posted: false, reason: 'no .github/maintainer/policy.json on the head — the maintainer attestation gate is not enabled on this repo', headSha };
+  }
+  let policy: any;
+  if (typeof policyResp.data === 'string') {
+    try {
+      policy = JSON.parse(policyResp.data);
+    } catch (err: any) {
+      return { posted: false, reason: `policy.json unparseable: ${String(err?.message ?? err).slice(0, 200)}`, headSha };
+    }
+  } else if (typeof policyResp.data === 'object' && !Array.isArray(policyResp.data)) {
+    policy = policyResp.data;
+  } else {
+    return { posted: false, reason: 'no .github/maintainer/policy.json on the head — the maintainer attestation gate is not enabled on this repo', headSha };
+  }
+  if (!policy || typeof policy !== 'object' || (!policy.attestation && !policy.self_check_name)) {
+    return { posted: false, reason: 'no .github/maintainer/policy.json on the head — the maintainer attestation gate is not enabled on this repo', headSha };
+  }
+  const marker = String(policy?.attestation?.marker || 'digby-maintainer-attestation');
+  const checkName = String(policy?.self_check_name || '').trim();
+  if (!checkName) {
+    return { posted: false, reason: 'policy.json is missing self_check_name — cannot determine which gate check to wait for', headSha };
+  }
+  const reportCheckName = String(policy?.report_check_name || 'maintainer · verdict report');
+
+  const nowMs = Date.now();
+  const payload = buildAttestationPayload({ policy, pr: { number: pullNumber, head: { sha: headSha }, base: pr.base }, args: args as any, now: new Date(nowMs).toISOString() });
+
+  // Idempotent retry: paginate all PR comments (up to 1,000) and reuse an
+  // existing comment ONLY when digest integrity, semantic equivalence (including
+  // tests & security fields), authorized commenter, and max_age_hours freshness
+  // all hold AND the gate has not already rejected that comment artifact.
+  let commentId: number;
+  let postedAtMs: number;
+  let reusedExisting = false;
+  const existingComments = await fetchIssueCommentsPaginated(api, owner, repo, pullNumber);
+  const candidateMatch = findMatchingExistingAttestation(existingComments, marker, payload, policy, nowMs);
+  const candidateCreatedMs = candidateMatch ? (Date.parse(String(candidateMatch.created_at || '')) || 0) : 0;
+  const existingMatch = candidateMatch && !(await wasExistingAttestationRejectedByGate(api, owner, repo, headSha, checkName, reportCheckName, candidateCreatedMs))
+    ? candidateMatch
+    : null;
+
+  if (existingMatch) {
+    commentId = existingMatch.id;
+    postedAtMs = candidateCreatedMs;
+    reusedExisting = true;
+  } else {
+    const comment = renderAttestationComment(payload, marker);
+    if (!api.post) return { posted: false, reason: 'the GitHub client has no post capability — cannot post the attestation comment', headSha };
+    const posted = await api.post(`https://api.github.com/repos/${owner}/${repo}/issues/${pullNumber}/comments`, { body: comment });
+    if (posted.status !== 201 || !posted.data?.id) {
+      return { posted: false, reason: `posting the attestation comment failed (HTTP ${posted.status}): ${String(posted.data?.message ?? '').slice(0, 200)}`, headSha };
+    }
+    commentId = posted.data.id;
+    postedAtMs = Date.parse(String(posted.data?.created_at || '')) || Date.now();
+  }
+
+  // WAIT for the gate to publish its verdict on this head. The gate re-triggers on
+  // the comment (issue_comment) and re-validates the payload against the repo's
+  // policy; its check run is what the merge gate (G2) reads. Bounded: the workflow
+  // takes ~1 min to spin up; past the ceiling the lane gets the gate's last known
+  // reasons instead of an indefinite sleep.
+  //
+  // STALE vs FRESH (reviewer finding, ticket a946e48f): the head usually ALREADY
+  // carries a terminal gate-failure run (the gate evaluated the push/synchronize
+  // trigger and published `attestation_missing_for_head` before any attestation
+  // existed). Breaking on the FIRST terminal run would read that stale failure as
+  // this call's verdict and refuse — converging only on a retry. A terminal run
+  // published BEFORE the comment was posted cannot be about this payload, so only
+  // a run NEWER than the comment's own created_at (GitHub's clock — the same source
+  // as the check run's timestamps, no skew) is treated as the verdict; older ones
+  // keep the poll going. A genuinely-rejected payload still fails fast, EXCEPT
+  // when every reason is transient (`check_not_green:*=in_progress|queued|pending`),
+  // in which case we keep polling to the ceiling so the workflow_run re-evaluation
+  // can pass in one call.
+  const t0 = Date.now();
+  let waitedMs = 0;
+  let lastReasons: string[] = [];
+  // A poll cap as well as a time ceiling: with a mocked/stalled clock the time
+  // condition alone can spin forever (measured in the test suite — a mocked
+  // mergeWaitSleep never advances Date.now), and a stuck clock must not hang the
+  // tool call.
+  const MAX_POLLS = 40;
+  for (let poll = 0; poll < MAX_POLLS && Date.now() - t0 < ATTESTATION_WAIT_MAX_MS; poll += 1) {
+    await mergeWaitSleep(ATTESTATION_WAIT_INTERVAL_MS);
+    waitedMs = Date.now() - t0;
+    try {
+      // Upstream's hardened gate (PR #160) publishes the required verdict via
+      // the Commit Status API (`context = policy.self_check_name`) and writes
+      // full block reasons into the `policy.report_check_name` check run.
+      // Older gates publish a check run named `policy.self_check_name` directly.
+      // Poll both so either transport converges cleanly.
+      const [statusResp, runsResp] = await Promise.all([
+        api.get(`https://api.github.com/repos/${owner}/${repo}/commits/${headSha}/status`).catch(() => ({ status: 404, data: null as any })),
+        api.get(`https://api.github.com/repos/${owner}/${repo}/commits/${headSha}/check-runs?per_page=100`).catch(() => ({ status: 404, data: null as any })),
+      ]);
+      const checkRuns: Array<any> = runsResp?.data?.check_runs || [];
+
+      // 1. Primary: Commit Status API verdict (fresh = updated_at/created_at > postedAtMs).
+      const statuses: Array<any> = statusResp?.status === 200 && Array.isArray(statusResp?.data?.statuses)
+        ? statusResp.data.statuses
+        : [];
+      const freshStatus = statuses
+        .filter((s) => s && s.context === checkName && (s.state === 'success' || s.state === 'failure' || s.state === 'error'))
+        .sort((a, b) => (Date.parse(b.updated_at || b.created_at || '') || 0) - (Date.parse(a.updated_at || a.created_at || '') || 0))
+        .find((s) => (Date.parse(s.updated_at || s.created_at || '') || 0) > postedAtMs);
+
+      if (freshStatus) {
+        if (freshStatus.state === 'success') {
+          try { opts.onWaited?.(waitedMs); } catch { /* deadline shield is best-effort */ }
+          return { posted: true, ...(reusedExisting ? { reused: true } : {}), commentId, headSha, waitMs: waitedMs, gateGreen: true };
+        }
+        // Pull full block reasons from the newest fresh verdict-report check run
+        // (the commit status description is truncated to 140 chars by GitHub).
+        const freshReport = checkRuns
+          .filter((c) => c && c.name === reportCheckName && c.head_sha === headSha)
+          .sort((a, b) => (Date.parse(b.completed_at || b.started_at || '') || 0) - (Date.parse(a.completed_at || a.started_at || '') || 0))
+          .find((c) => (Date.parse(c.completed_at || c.started_at || '') || 0) > postedAtMs);
+        const reportReasons = freshReport ? parseGateReasons(freshReport) : [];
+        lastReasons = reportReasons.length
+          ? reportReasons
+          : (freshStatus.description ? extractReasonsFromStatusDescription(String(freshStatus.description)) : []);
+        if (lastReasons.length > 0 && lastReasons.every(isTransientGateReason)) {
+          continue;
+        }
+        break;
+      }
+
+      // 2. Fallback: Check-Runs API verdict (legacy gate transport).
+      const gateRuns = checkRuns.filter((c) => c && c.name === checkName && c.head_sha === headSha);
+      const terminal = gateRuns
+        .filter((c) => TERMINAL_CHECK_CONCLUSIONS.has(String(c.conclusion || '')))
+        .sort((a, b) => (Date.parse(b.completed_at || b.started_at || '') || 0) - (Date.parse(a.completed_at || a.started_at || '') || 0));
+      const fresh = terminal.find((c) => (Date.parse(c.completed_at || c.started_at || '') || 0) > postedAtMs);
+      if (fresh) {
+        if (fresh.conclusion === 'success') {
+          try { opts.onWaited?.(waitedMs); } catch { /* deadline shield is best-effort */ }
+          return { posted: true, ...(reusedExisting ? { reused: true } : {}), commentId, headSha, waitMs: waitedMs, gateGreen: true };
+        }
+        lastReasons = parseGateReasons(fresh);
+        if (lastReasons.length > 0 && lastReasons.every(isTransientGateReason)) {
+          continue;
+        }
+        break;
+      }
+    } catch { /* a transient read error keeps polling */ }
+  }
+  try { opts.onWaited?.(waitedMs); } catch { /* deadline shield is best-effort */ }
+  return {
+    posted: true,
+    ...(reusedExisting ? { reused: true } : {}),
+    commentId,
+    headSha,
+    waitMs: waitedMs,
+    gateGreen: false,
+    reason: lastReasons.length
+      ? `the maintainer gate did not go green on this head (${Math.round(waitedMs / 1000)}s waited) — its reasons: ${lastReasons.join('; ')}`
+      : `the maintainer gate did not publish a verdict on this head within ${Math.round(ATTESTATION_WAIT_MAX_MS / 1000)}s — check the gate workflow run on the PR before retrying`,
+    gateReasons: lastReasons.length ? lastReasons : undefined,
+  };
+}
+
+/**
+ * The gate's check run output carries its block reasons as `- \`reason\`` bullets
+ * (see .github/maintainer/gate.mjs summarise). Pull them out so the lane sees the
+ * REAL refusal instead of a bare attestation_missing_for_head.
+ */
+function parseGateReasons(run: { output?: { summary?: string } | null }): string[] {
+  const summary = String(run?.output?.summary || '');
+  const out: string[] = [];
+  for (const line of summary.split('\n')) {
+    const m = line.match(/^[-*]\s*`([^`]+)`\s*$/);
+    if (m) out.push(m[1]);
+  }
+  return out;
 }
 
 // ── Post-merge head-branch cleanup (owner 2026-09-14) ────────────────────────
