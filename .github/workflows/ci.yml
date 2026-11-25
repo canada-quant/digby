@@ -253,7 +253,7 @@ jobs:
         with:
           node-version: 24
       - name: Run the maintainer pin suite
-        run: node --test .github/maintainer/
+        run: node --test .github/maintainer/*.test.mjs
 
   frontend:
     name: frontend · typecheck + lint + test + build

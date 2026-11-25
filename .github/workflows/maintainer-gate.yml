@@ -195,7 +195,7 @@ jobs:
           node-version: 24
 
       - name: Gate self-test (the gate must be green to be trusted)
-        run: node --test .github/maintainer/
+        run: node --test .github/maintainer/*.test.mjs
 
       - name: Evaluate and publish the verdict
         env:
