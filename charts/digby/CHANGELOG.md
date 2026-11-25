@@ -5,6 +5,18 @@ Semver. **Every change to a template or `values.yaml` must bump `version` in
 pins this: the top entry must name the version in `Chart.yaml`, so a template
 edit that forgets the bump fails the suite rather than shipping silently.
 
+## v1.6.0
+
+- Changed: consolidated the six per-connector MCP Deployments (`google-mcp`,
+  `github-mcp`, `x-mcp`, `slack-mcp`, `asana-mcp`, `discord-mcp`) into ONE
+  `mcp-connectors` Deployment and Service (`images.mcpConnectors`,
+  `ghcr.io/canada-quant/digby-mcp-connectors`), enabled whenever any
+  `mcp.connectors.*` flag is true (docs/MCP_GATEWAY.md).
+- Fixed: the consolidated Service targets port 8000 (the port the container
+  actually listens on, replacing the mismatched 8811–8816 ports) and wires
+  `<NAME>_MCP_URL=http://<fullname>-mcp-connectors:8000/<name>/mcp` into both
+  `backend` and `worker` for every enabled connector.
+
 ## v1.5.2
 
 - Fixed: MCP connector pods now carry `NODE_ENV=production` and

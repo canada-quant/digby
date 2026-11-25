@@ -398,7 +398,7 @@ services:
       - GOOGLE_OAUTH_REDIRECT_URI=${GOOGLE_OAUTH_REDIRECT_URI:-}
       - GOOGLE_TOKEN_ENCRYPTION_KEY=${GOOGLE_TOKEN_ENCRYPTION_KEY:-}
       - GOOGLE_MCP_API_KEY=${GOOGLE_MCP_API_KEY:-}
-      - GOOGLE_MCP_URL=${GOOGLE_MCP_URL:-http://google-mcp:8000/mcp}
+      - GOOGLE_MCP_URL=${GOOGLE_MCP_URL:-http://mcp-connectors:8000/google/mcp}
       # Microsoft 365 / Graph (AGT-3) — direct Graph calls, no MCP container;
       # OFF unless MS_GRAPH_CLIENT_ID is set (docs/MICROSOFT_365.md).
       - MS_GRAPH_CLIENT_ID=${MS_GRAPH_CLIENT_ID:-}
@@ -412,13 +412,13 @@ services:
       - GITHUB_OAUTH_REDIRECT_URI=${GITHUB_OAUTH_REDIRECT_URI:-}
       - GITHUB_TOKEN_ENCRYPTION_KEY=${GITHUB_TOKEN_ENCRYPTION_KEY:-}
       - GITHUB_MCP_API_KEY=${GITHUB_MCP_API_KEY:-}
-      - GITHUB_MCP_URL=${GITHUB_MCP_URL:-http://github-mcp:8000/mcp}
+      - GITHUB_MCP_URL=${GITHUB_MCP_URL:-http://mcp-connectors:8000/github/mcp}
       - X_OAUTH_CLIENT_ID=${X_OAUTH_CLIENT_ID:-}
       - X_OAUTH_CLIENT_SECRET=${X_OAUTH_CLIENT_SECRET:-}
       - X_OAUTH_REDIRECT_URI=${X_OAUTH_REDIRECT_URI:-}
       - X_TOKEN_ENCRYPTION_KEY=${X_TOKEN_ENCRYPTION_KEY:-}
       - X_MCP_API_KEY=${X_MCP_API_KEY:-}
-      - X_MCP_URL=${X_MCP_URL:-http://x-mcp:8000/mcp}
+      - X_MCP_URL=${X_MCP_URL:-http://mcp-connectors:8000/x/mcp}
       - X_BEARER_TOKEN=${X_BEARER_TOKEN:-}
       - XERO_CLIENT_ID=${XERO_CLIENT_ID:-}
       - XERO_CLIENT_SECRET=${XERO_CLIENT_SECRET:-}
@@ -432,16 +432,16 @@ services:
       - SLACK_OAUTH_REDIRECT_URI=${SLACK_OAUTH_REDIRECT_URI:-}
       - SLACK_TOKEN_ENCRYPTION_KEY=${SLACK_TOKEN_ENCRYPTION_KEY:-}
       - SLACK_MCP_API_KEY=${SLACK_MCP_API_KEY:-}
-      - SLACK_MCP_URL=${SLACK_MCP_URL:-http://slack-mcp:8000/mcp}
+      - SLACK_MCP_URL=${SLACK_MCP_URL:-http://mcp-connectors:8000/slack/mcp}
       - ASANA_CLIENT_ID=${ASANA_CLIENT_ID:-}
       - ASANA_CLIENT_SECRET=${ASANA_CLIENT_SECRET:-}
       - ASANA_OAUTH_REDIRECT_URI=${ASANA_OAUTH_REDIRECT_URI:-}
       - ASANA_TOKEN_ENCRYPTION_KEY=${ASANA_TOKEN_ENCRYPTION_KEY:-}
       - ASANA_MCP_API_KEY=${ASANA_MCP_API_KEY:-}
-      - ASANA_MCP_URL=${ASANA_MCP_URL:-http://asana-mcp:8000/mcp}
-      # Discord MCP — shared bot (bot token lives only in the discord-mcp container)
+      - ASANA_MCP_URL=${ASANA_MCP_URL:-http://mcp-connectors:8000/asana/mcp}
+      # Discord MCP — shared bot (bot token lives only in the mcp-connectors container)
       - DISCORD_MCP_API_KEY=${DISCORD_MCP_API_KEY:-}
-      - DISCORD_MCP_URL=${DISCORD_MCP_URL:-http://discord-mcp:8000/mcp}
+      - DISCORD_MCP_URL=${DISCORD_MCP_URL:-http://mcp-connectors:8000/discord/mcp}
       # Telegram bot (public webhook — needs a real TLS public URL)
       # Hosted hardened browser (ticket ea3ad8a8): both vars, same secret as the
       # browser-service container; unset = browser_task uses a paired Mac or cloud read.
@@ -797,7 +797,7 @@ services:
       - GOOGLE_OAUTH_REDIRECT_URI=${GOOGLE_OAUTH_REDIRECT_URI:-}
       - GOOGLE_TOKEN_ENCRYPTION_KEY=${GOOGLE_TOKEN_ENCRYPTION_KEY:-}
       - GOOGLE_MCP_API_KEY=${GOOGLE_MCP_API_KEY:-}
-      - GOOGLE_MCP_URL=${GOOGLE_MCP_URL:-http://google-mcp:8000/mcp}
+      - GOOGLE_MCP_URL=${GOOGLE_MCP_URL:-http://mcp-connectors:8000/google/mcp}
       # Microsoft 365 / Graph (AGT-3) — direct Graph calls, no MCP container;
       # OFF unless MS_GRAPH_CLIENT_ID is set (docs/MICROSOFT_365.md).
       - MS_GRAPH_CLIENT_ID=${MS_GRAPH_CLIENT_ID:-}
@@ -811,13 +811,13 @@ services:
       - GITHUB_OAUTH_REDIRECT_URI=${GITHUB_OAUTH_REDIRECT_URI:-}
       - GITHUB_TOKEN_ENCRYPTION_KEY=${GITHUB_TOKEN_ENCRYPTION_KEY:-}
       - GITHUB_MCP_API_KEY=${GITHUB_MCP_API_KEY:-}
-      - GITHUB_MCP_URL=${GITHUB_MCP_URL:-http://github-mcp:8000/mcp}
+      - GITHUB_MCP_URL=${GITHUB_MCP_URL:-http://mcp-connectors:8000/github/mcp}
       - X_OAUTH_CLIENT_ID=${X_OAUTH_CLIENT_ID:-}
       - X_OAUTH_CLIENT_SECRET=${X_OAUTH_CLIENT_SECRET:-}
       - X_OAUTH_REDIRECT_URI=${X_OAUTH_REDIRECT_URI:-}
       - X_TOKEN_ENCRYPTION_KEY=${X_TOKEN_ENCRYPTION_KEY:-}
       - X_MCP_API_KEY=${X_MCP_API_KEY:-}
-      - X_MCP_URL=${X_MCP_URL:-http://x-mcp:8000/mcp}
+      - X_MCP_URL=${X_MCP_URL:-http://mcp-connectors:8000/x/mcp}
       - X_BEARER_TOKEN=${X_BEARER_TOKEN:-}
       - XERO_CLIENT_ID=${XERO_CLIENT_ID:-}
       - XERO_CLIENT_SECRET=${XERO_CLIENT_SECRET:-}
@@ -831,16 +831,16 @@ services:
       - SLACK_OAUTH_REDIRECT_URI=${SLACK_OAUTH_REDIRECT_URI:-}
       - SLACK_TOKEN_ENCRYPTION_KEY=${SLACK_TOKEN_ENCRYPTION_KEY:-}
       - SLACK_MCP_API_KEY=${SLACK_MCP_API_KEY:-}
-      - SLACK_MCP_URL=${SLACK_MCP_URL:-http://slack-mcp:8000/mcp}
+      - SLACK_MCP_URL=${SLACK_MCP_URL:-http://mcp-connectors:8000/slack/mcp}
       - ASANA_CLIENT_ID=${ASANA_CLIENT_ID:-}
       - ASANA_CLIENT_SECRET=${ASANA_CLIENT_SECRET:-}
       - ASANA_OAUTH_REDIRECT_URI=${ASANA_OAUTH_REDIRECT_URI:-}
       - ASANA_TOKEN_ENCRYPTION_KEY=${ASANA_TOKEN_ENCRYPTION_KEY:-}
       - ASANA_MCP_API_KEY=${ASANA_MCP_API_KEY:-}
-      - ASANA_MCP_URL=${ASANA_MCP_URL:-http://asana-mcp:8000/mcp}
-      # Discord MCP — shared bot (bot token lives only in the discord-mcp container)
+      - ASANA_MCP_URL=${ASANA_MCP_URL:-http://mcp-connectors:8000/asana/mcp}
+      # Discord MCP — shared bot (bot token lives only in the mcp-connectors container)
       - DISCORD_MCP_API_KEY=${DISCORD_MCP_API_KEY:-}
-      - DISCORD_MCP_URL=${DISCORD_MCP_URL:-http://discord-mcp:8000/mcp}
+      - DISCORD_MCP_URL=${DISCORD_MCP_URL:-http://mcp-connectors:8000/discord/mcp}
       # Hosted hardened browser (ticket ea3ad8a8): both vars, same secret as the
       # browser-service container; unset = browser_task uses a paired Mac or cloud read.
       - BROWSER_SERVICE_ENABLED=${BROWSER_SERVICE_ENABLED:-}
@@ -1109,113 +1109,37 @@ services:
     restart: unless-stopped
 
   # ── Optional: MCP integration servers (--profile mcp) ─────────────────────
+  # All six provider connectors (Google, GitHub, X, Slack, Asana, Discord) in
+  # ONE image and ONE process (docs/MCP_GATEWAY.md). Each connector loads when
+  # its *_MCP_API_KEY is set (or pick explicitly with MCP_CONNECTORS=github,slack).
   # Each also needs its OAuth app credentials + redirect URI set in .env —
   # see docs/SELF_HOST.md. Published on localhost only.
-  google-mcp:
+  mcp-connectors:
     profiles: ["mcp"]
     build:
-      context: ./google-mcp
-      dockerfile: Dockerfile
-    container_name: digby-google-mcp
+      context: .
+      dockerfile: mcp-connectors/Dockerfile
+    container_name: digby-mcp-connectors
     ports:
       - "127.0.0.1:8201:8000"
     environment:
+      - MCP_CONNECTORS=${MCP_CONNECTORS:-}
       - GOOGLE_MCP_API_KEY=${GOOGLE_MCP_API_KEY:-}
-      - NODE_OPTIONS=--max-old-space-size=512
-    networks:
-      digby-network:
-        aliases:
-          - google-mcp
-    restart: unless-stopped
-
-  github-mcp:
-    profiles: ["mcp"]
-    build:
-      context: ./github-mcp
-      dockerfile: Dockerfile
-    container_name: digby-github-mcp
-    ports:
-      - "127.0.0.1:8202:8000"
-    environment:
       - GITHUB_MCP_API_KEY=${GITHUB_MCP_API_KEY:-}
-      - NODE_OPTIONS=--max-old-space-size=512
-    networks:
-      digby-network:
-        aliases:
-          - github-mcp
-    restart: unless-stopped
-
-  x-mcp:
-    profiles: ["mcp"]
-    build:
-      context: ./x-mcp
-      dockerfile: Dockerfile
-    container_name: digby-x-mcp
-    ports:
-      - "127.0.0.1:8203:8000"
-    environment:
       - X_MCP_API_KEY=${X_MCP_API_KEY:-}
       - MCP_DIGBY_TOKEN=${MCP_DIGBY_TOKEN:-}
       - BRIGHTDATA_MCP_URL=${BRIGHTDATA_MCP_URL:-http://brightdata-mcp:8000/mcp}
       # Self-host, never the hosted gateway: with BRIGHTDATA_MCP_URL unset the
       # X connector fails fast instead of defaulting to Digby's own (x-mcp/src/brightdata-client.ts).
       - DIGBY_INSTANCE=selfhost
-      - NODE_OPTIONS=--max-old-space-size=512
-    networks:
-      digby-network:
-        aliases:
-          - x-mcp
-    restart: unless-stopped
-
-  slack-mcp:
-    profiles: ["mcp"]
-    build:
-      context: ./slack-mcp
-      dockerfile: Dockerfile
-    container_name: digby-slack-mcp
-    ports:
-      - "127.0.0.1:8204:8000"
-    environment:
       - SLACK_MCP_API_KEY=${SLACK_MCP_API_KEY:-}
-      - NODE_OPTIONS=--max-old-space-size=512
-    networks:
-      digby-network:
-        aliases:
-          - slack-mcp
-    restart: unless-stopped
-
-  asana-mcp:
-    profiles: ["mcp"]
-    build:
-      context: ./asana-mcp
-      dockerfile: Dockerfile
-    container_name: digby-asana-mcp
-    ports:
-      - "127.0.0.1:8205:8000"
-    environment:
       - ASANA_MCP_API_KEY=${ASANA_MCP_API_KEY:-}
-      - NODE_OPTIONS=--max-old-space-size=512
-    networks:
-      digby-network:
-        aliases:
-          - asana-mcp
-    restart: unless-stopped
-
-  # Discord MCP — shared bot (no per-user OAuth). AUTH IS THE SHARED BOT
-  # TOKEN: the backend calls with DISCORD_MCP_API_KEY, the bot token lives
-  # ONLY in this container. Mirrors slack-mcp/x-mcp.
-  discord-mcp:
-    profiles: ["mcp"]
-    build:
-      context: ./discord-mcp
-      dockerfile: Dockerfile
-    container_name: digby-discord-mcp
-    ports:
-      - "127.0.0.1:8207:8000"
-    environment:
+      # Discord MCP — shared bot (no per-user OAuth). AUTH IS THE SHARED BOT
+      # TOKEN: the backend calls with DISCORD_MCP_API_KEY, the bot token lives
+      # ONLY in this container.
       - DISCORD_BOT_TOKEN=${DISCORD_BOT_TOKEN:-}
       - DISCORD_MCP_API_KEY=${DISCORD_MCP_API_KEY:-}
-      - NODE_OPTIONS=--max-old-space-size=512
+      - NODE_OPTIONS=--max-old-space-size=768
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8000/health"]
       interval: 30s
@@ -1225,6 +1149,13 @@ services:
     networks:
       digby-network:
         aliases:
+          - mcp-connectors
+          # Legacy per-connector hostnames keep existing *_MCP_URL overrides working.
+          - google-mcp
+          - github-mcp
+          - x-mcp
+          - slack-mcp
+          - asana-mcp
           - discord-mcp
     restart: unless-stopped
 
