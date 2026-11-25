@@ -67,18 +67,39 @@ fi
 normalize_slug() {
   printf '%s' "$1" \
     | tr '[:upper:]' '[:lower:]' \
-    | sed -E 's#^[a-z][a-z0-9+.-]*://##; s#^[^/]*@##; s#^github\.com\.?(:[0-9]+)?[:/]#github.com/#; s#\.git/?$##; s#/*$##' \
+    | sed -E 's#^[a-z][a-z0-9+.-]*://##; s#^[^/]*@##; s#^([a-z0-9-]+\.)*github\.com\.?(:[0-9]+)?[:/]#github.com/#; s#\.git/?$##; s#/*$##' \
     | sed -E 's#^github\.com/##'
 }
 
-# Enumerate EVERY normalized fetch + push URL for a remote (covers remote.<r>.pushurl
-# and url.<base>.pushInsteadOf so a divergent push URL can never evade boundary checks).
+# Enumerate configured fetch + push URLs for a remote, including remote.<r>.pushurl
+# and url.<base>.(push)insteadOf rewrites (applying rewrites to explicit pushurls too).
 remote_all_slugs() {
   local remote="$1" u
-  {
-    git remote get-url --all "$remote" 2>/dev/null || true
-    git remote get-url --push --all "$remote" 2>/dev/null || true
-  } | while IFS= read -r u; do
+  python3 - "$remote" <<'PY' | while IFS= read -r u; do
+import subprocess, sys
+remote = sys.argv[1]
+def run(*cmd):
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return [line for line in p.stdout.splitlines() if line] if p.returncode == 0 else []
+urls = set()
+urls.update(run("git", "remote", "get-url", "--all", remote))
+urls.update(run("git", "remote", "get-url", "--push", "--all", remote))
+urls.update(run("git", "config", "--get-all", f"remote.{remote}.pushurl"))
+rewrites = []
+for line in run("git", "config", "--get-regexp", r"^url\..*\.(push)?insteadof$"):
+    key, _, prefix = line.partition(" ")
+    if key.startswith("url.") and prefix:
+        base = key[len("url."):].rsplit(".", 1)[0]
+        rewrites.append((prefix, base))
+rewrites.sort(key=lambda x: len(x[0]), reverse=True)
+for u in list(urls):
+    for prefix, base in rewrites:
+        if u.startswith(prefix):
+            urls.add(base + u[len(prefix):])
+            break
+for u in sorted(urls):
+    print(u)
+PY
     [ -n "$u" ] && printf '%s\n' "$(normalize_slug "$u")"
   done | sort -u
 }
@@ -158,7 +179,9 @@ scrub_preflight_all() {
     hits="${hits}scrub_channel_failed:git_diff "
   fi
 
-  : > "$tmp_bundle"
+  if ! : > "$tmp_bundle"; then
+    hits="${hits}scrub_channel_failed:bundle_init "
+  fi
   if ! awk '
       /^diff --git / { in_hdr = 1; next }
       in_hdr && /^\+\+\+ / { in_hdr = 0; next }
@@ -167,15 +190,21 @@ scrub_preflight_all() {
     ' "$tmp_diff" >> "$tmp_bundle"; then
     hits="${hits}scrub_channel_failed:diff_awk "
   fi
-  printf '\n' >> "$tmp_bundle"
+  if ! printf '\n' >> "$tmp_bundle"; then
+    hits="${hits}scrub_channel_failed:bundle_append "
+  fi
   if ! git diff --no-ext-diff --no-textconv --name-status "${base_ref}..HEAD" >> "$tmp_bundle"; then
     hits="${hits}scrub_channel_failed:diff_name_status "
   fi
-  printf '\n' >> "$tmp_bundle"
+  if ! printf '\n' >> "$tmp_bundle"; then
+    hits="${hits}scrub_channel_failed:bundle_append "
+  fi
   if ! git log --format='%an%n%ae%n%cn%n%ce%n%B' "${base_ref}..HEAD" >> "$tmp_bundle"; then
     hits="${hits}scrub_channel_failed:git_log "
   fi
-  printf '\n%s\n%s\n%s\n' "$pr_branch" "$pr_title" "$pr_body" >> "$tmp_bundle"
+  if ! printf '\n%s\n%s\n%s\n' "$pr_branch" "$pr_title" "$pr_body" >> "$tmp_bundle"; then
+    hits="${hits}scrub_channel_failed:bundle_append "
+  fi
 
   if [ "${DIGBY_ALLOW_BINARY_PR:-0}" != "1" ]; then
     if ! git diff --no-ext-diff --no-textconv --numstat "${base_ref}..HEAD" > "$tmp_numstat"; then
@@ -396,9 +425,9 @@ if [ "$MODE" = "propose-pr" ]; then
     echo "sync-upstream.sh: refusing --propose-pr on a dirty working tree" >&2
     exit 1
   fi
-  # Unconditional push-target guard: check EVERY fetch + push URL of origin
-  # (including remote.origin.pushurl and url.<base>.pushInsteadOf) so a fork PR
-  # branch can never be pushed directly into upstream.
+  # Unconditional push-target guard: check configured fetch + push URLs of origin
+  # (including remote.origin.pushurl, url.<base>.(push)insteadOf, and canonical
+  # GitHub host aliases) before creating or pushing a fork PR branch.
   pr_origin_slugs="$(remote_all_slugs origin)"
   pr_upstream_target_slug="$(normalize_slug "$UPSTREAM_SLUG")"
   pr_upstream_url_slug="$(normalize_slug "$UPSTREAM_URL")"
@@ -464,9 +493,13 @@ if [ "$MODE" = "propose-pr" ]; then
   CLEANED_UP=0
   restore_orig_head() {
     if [ "$ORIG_BRANCH" = "HEAD" ]; then
-      git checkout --detach "$ORIG_SHA" >/dev/null 2>&1 || true
+      if ! git checkout --detach "$ORIG_SHA" >/dev/null 2>&1; then
+        echo "sync-upstream.sh: WARN: failed to restore detached HEAD ${ORIG_SHA}" >&2
+      fi
     else
-      git checkout "$ORIG_BRANCH" >/dev/null 2>&1 || true
+      if ! git checkout "$ORIG_BRANCH" >/dev/null 2>&1; then
+        echo "sync-upstream.sh: WARN: failed to restore branch '${ORIG_BRANCH}'" >&2
+      fi
     fi
   }
   cleanup_pr_branch() {
@@ -476,10 +509,14 @@ if [ "$MODE" = "propose-pr" ]; then
     git reset --hard HEAD >/dev/null 2>&1 || true
     restore_orig_head
     if [ "$CREATED_PR_BRANCH" = "1" ]; then
-      git branch -D "$PR_BRANCH" >/dev/null 2>&1 || true
+      if ! git branch -D "$PR_BRANCH" >/dev/null 2>&1; then
+        echo "sync-upstream.sh: WARN: failed to delete local temp branch '${PR_BRANCH}'" >&2
+      fi
     fi
     if [ "$PUSHED_PR_BRANCH" = "1" ]; then
-      git push origin --delete "$PR_BRANCH" >/dev/null 2>&1 || true
+      if ! git push origin --delete "$PR_BRANCH" >/dev/null 2>&1; then
+        echo "sync-upstream.sh: WARN: failed to delete pushed remote branch '${PR_BRANCH}' on origin" >&2
+      fi
     fi
   }
   trap 'cleanup_pr_branch' EXIT
@@ -523,13 +560,15 @@ if [ "$MODE" = "propose-pr" ]; then
     json_obj status scrub_preflight_failed commits "$COMMITS" reasons "$SCRUB_HITS"
     exit 12
   fi
-  git push -u origin "$PR_BRANCH" >&2
   PUSHED_PR_BRANCH=1
+  git push -u origin "$PR_BRANCH" >&2
   PR_URL="$(gh pr create --repo "$UPSTREAM_SLUG" --base "$UPSTREAM_BRANCH" --title "$PR_TITLE" --body "${PR_BODY:-Proposed upstream from self-hosted fork via sync-upstream.sh.}")"
   PUSHED_PR_BRANCH=0
   trap - EXIT INT TERM
   restore_orig_head
-  git branch -D "$PR_BRANCH" >/dev/null 2>&1 || true
+  if ! git branch -D "$PR_BRANCH" >/dev/null 2>&1; then
+    echo "sync-upstream.sh: WARN: failed to delete local temp branch '${PR_BRANCH}'" >&2
+  fi
   json_obj status pr_created branch "$PR_BRANCH" pr_url "$PR_URL"
   exit 0
 fi

@@ -604,6 +604,8 @@ fi
 for port_url in \
   "https://github.com:443/canada-quant/digby.git" \
   "ssh://git@github.com:22/canada-quant/digby.git" \
+  "ssh://git@ssh.github.com:443/canada-quant/digby.git" \
+  "https://www.github.com/canada-quant/digby.git" \
   "HTTPS://TOKEN@GITHUB.COM/Canada-Quant/Digby.git" \
   "https://git@evil.com@github.com./canada-quant/digby.git"; do
   git remote set-url origin "$port_url"
@@ -620,7 +622,20 @@ for port_url in \
   fi
 done
 
-# 10b2. Divergent remote.origin.pushurl pointing at upstream (while fetch URL stays fork) fails closed (exit 3)
+# 10b1. Isolation boundary ALSO catches ssh.github.com:443 targeting the production slug (exit 3)
+git remote set-url origin "ssh://git@ssh.github.com:443/example-org/crossmodel.git"
+set +e
+OUT="$(DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" --check 2>&1)"
+RC=$?
+set -e
+git remote set-url origin "$WORK/fork.git"
+if [ "$RC" -eq 3 ] && echo "$OUT" | grep -q "ISOLATION BOUNDARY"; then
+  ok "isolation boundary blocks ssh.github.com:443 prod slug (exit 3)"
+else
+  bad "isolation boundary ssh.github.com:443 failed: rc=$RC out=$OUT"
+fi
+
+# 10b2. Divergent remote.origin.pushurl, url.<upstream>.pushInsteadOf, AND pushurl+pushInsteadOf combo all fail closed (exit 3)
 git remote set-url --push origin "$WORK/upstream.git"
 set +e
 OUT="$(PATH="$WORK/bin:$PATH" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
@@ -632,6 +647,34 @@ if [ "$RC" -eq 3 ] && echo "$OUT" | grep -q "REMOTE BOUNDARY" && ! git -C "$WORK
   ok "--propose-pr refuses divergent remote.origin.pushurl pointing at upstream (exit 3)"
 else
   bad "--propose-pr pushurl divergence guard failed: rc=$RC out=$OUT"
+fi
+
+git config "url.${WORK}/upstream.git.pushInsteadOf" "${WORK}/fork.git"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/pushinstead-evade" --title "should fail" 2>&1)"
+RC=$?
+set -e
+git config --unset-all "url.${WORK}/upstream.git.pushInsteadOf" || true
+if [ "$RC" -eq 3 ] && echo "$OUT" | grep -q "REMOTE BOUNDARY" && ! git -C "$WORK/upstream.git" show-ref --verify --quiet refs/heads/upstream/pushinstead-evade; then
+  ok "--propose-pr refuses url.<upstream>.pushInsteadOf rewriting fork push to upstream (exit 3)"
+else
+  bad "--propose-pr pushInsteadOf guard failed: rc=$RC out=$OUT"
+fi
+
+git remote set-url --push origin "mirror://fork-alias"
+git config "url.${WORK}/upstream.git.pushInsteadOf" "mirror://fork-alias"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/combo-evade" --title "should fail" 2>&1)"
+RC=$?
+set -e
+git config --unset-all remote.origin.pushurl || true
+git config --unset-all "url.${WORK}/upstream.git.pushInsteadOf" || true
+if [ "$RC" -eq 3 ] && echo "$OUT" | grep -q "REMOTE BOUNDARY" && ! git -C "$WORK/upstream.git" show-ref --verify --quiet refs/heads/upstream/combo-evade; then
+  ok "--propose-pr refuses pushurl + pushInsteadOf chained rewrite to upstream (exit 3)"
+else
+  bad "--propose-pr pushurl+pushInsteadOf combo guard failed: rc=$RC out=$OUT"
 fi
 
 # 10b3. --commits range containing a merge commit is refused explicitly (exit 1)
