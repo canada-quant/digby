@@ -72,31 +72,48 @@ normalize_slug() {
 }
 
 # Enumerate configured fetch + push URLs for a remote, including remote.<r>.pushurl
-# and url.<base>.(push)insteadOf rewrites (applying rewrites to explicit pushurls too).
+# and url.<base>.(push)insteadOf rewrites (pushInsteadOf and insteadOf resolved
+# independently with longest-prefix precedence; real git/config errors fail closed).
 remote_all_slugs() {
   local remote="$1" u
   python3 - "$remote" <<'PY' | while IFS= read -r u; do
 import subprocess, sys
 remote = sys.argv[1]
-def run(*cmd):
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+def run_strict(*cmd, ok_codes=(0,)):
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if p.returncode not in ok_codes:
+        sys.stderr.write(f"sync-upstream.sh: ERROR: {' '.join(cmd)} failed (rc={p.returncode}): {p.stderr.strip()}\n")
+        sys.exit(1)
     return [line for line in p.stdout.splitlines() if line] if p.returncode == 0 else []
+
+remotes = set(run_strict("git", "remote"))
+if remote not in remotes:
+    sys.exit(0)
+
 urls = set()
-urls.update(run("git", "remote", "get-url", "--all", remote))
-urls.update(run("git", "remote", "get-url", "--push", "--all", remote))
-urls.update(run("git", "config", "--get-all", f"remote.{remote}.pushurl"))
-rewrites = []
-for line in run("git", "config", "--get-regexp", r"^url\..*\.(push)?insteadof$"):
+urls.update(run_strict("git", "remote", "get-url", "--all", remote))
+urls.update(run_strict("git", "remote", "get-url", "--push", "--all", remote))
+urls.update(run_strict("git", "config", "--get-all", f"remote.{remote}.pushurl", ok_codes=(0, 1)))
+
+push_rewrites = []
+instead_rewrites = []
+for line in run_strict("git", "config", "--get-regexp", r"^url\..*\.(push)?insteadof$", ok_codes=(0, 1)):
     key, _, prefix = line.partition(" ")
     if key.startswith("url.") and prefix:
-        base = key[len("url."):].rsplit(".", 1)[0]
-        rewrites.append((prefix, base))
-rewrites.sort(key=lambda x: len(x[0]), reverse=True)
+        base, _, kind = key[len("url."):].rpartition(".")
+        if kind.lower() == "pushinsteadof":
+            push_rewrites.append((prefix, base))
+        elif kind.lower() == "insteadof":
+            instead_rewrites.append((prefix, base))
+push_rewrites.sort(key=lambda x: len(x[0]), reverse=True)
+instead_rewrites.sort(key=lambda x: len(x[0]), reverse=True)
+
 for u in list(urls):
-    for prefix, base in rewrites:
-        if u.startswith(prefix):
-            urls.add(base + u[len(prefix):])
-            break
+    for table in (push_rewrites, instead_rewrites):
+        for prefix, base in table:
+            if u.startswith(prefix):
+                urls.add(base + u[len(prefix):])
+                break
 for u in sorted(urls):
     print(u)
 PY
@@ -449,6 +466,15 @@ if [ "$MODE" = "propose-pr" ]; then
     echo "sync-upstream.sh: ERROR: 'gh' CLI is not authenticated (run 'gh auth login' first)" >&2
     exit 1
   fi
+  # Refuse to collide with a pre-existing remote branch on origin (mirrors local guard).
+  if ! remote_branch_check="$(git ls-remote --heads origin "refs/heads/${PR_BRANCH}" 2>/dev/null)"; then
+    echo "sync-upstream.sh: ERROR: unable to query remote 'origin' for existing branch '${PR_BRANCH}'" >&2
+    exit 1
+  fi
+  if [ -n "$remote_branch_check" ]; then
+    echo "sync-upstream.sh: ERROR: remote branch '${PR_BRANCH}' already exists on 'origin' — choose another --branch name (refusing to overwrite or delete)" >&2
+    exit 1
+  fi
   # Validate and expand commit list safely (blocks option injection, invalid ranges, and merge commits).
   read -r -a RAW_COMMIT_TOKENS <<< "$COMMITS"
   PICK_SHAS=()
@@ -513,14 +539,20 @@ if [ "$MODE" = "propose-pr" ]; then
         echo "sync-upstream.sh: WARN: failed to delete local temp branch '${PR_BRANCH}'" >&2
       fi
     fi
-    if [ "$PUSHED_PR_BRANCH" = "1" ]; then
-      if ! git push origin --delete "$PR_BRANCH" >/dev/null 2>&1; then
-        echo "sync-upstream.sh: WARN: failed to delete pushed remote branch '${PR_BRANCH}' on origin" >&2
+    if [ "$PUSHED_PR_BRANCH" = "1" ] && [ -n "${PICKED_HEAD:-}" ]; then
+      local remote_sha=""
+      remote_sha="$(git ls-remote --heads origin "refs/heads/${PR_BRANCH}" 2>/dev/null | awk 'NR==1 {print $1}')" || true
+      if [ "$remote_sha" = "$PICKED_HEAD" ]; then
+        if ! git push origin --delete "$PR_BRANCH" >/dev/null 2>&1; then
+          echo "sync-upstream.sh: WARN: failed to delete pushed remote branch '${PR_BRANCH}' on origin" >&2
+        fi
       fi
     fi
   }
   trap 'cleanup_pr_branch' EXIT
+  trap 'cleanup_pr_branch; exit 129' HUP
   trap 'cleanup_pr_branch; exit 130' INT
+  trap 'cleanup_pr_branch; exit 131' QUIT
   trap 'cleanup_pr_branch; exit 143' TERM
   git checkout -b "$PR_BRANCH" "$UPSTREAM_REF" >/dev/null
   CREATED_PR_BRANCH=1
@@ -528,13 +560,13 @@ if [ "$MODE" = "propose-pr" ]; then
     CONFLICT_LIST="$(git diff --name-only --diff-filter=U | sort -u)"
     if [ -z "$CONFLICT_LIST" ]; then
       cleanup_pr_branch
-      trap - EXIT INT TERM
+      trap - EXIT HUP INT QUIT TERM
       json_obj status cherry_pick_failed commits "$COMMITS"
       exit 1
     fi
     CONFLICTS_JSON="$(printf '%s\n' "$CONFLICT_LIST" | json_escape_array)"
     cleanup_pr_branch
-    trap - EXIT INT TERM
+    trap - EXIT HUP INT QUIT TERM
     python3 -c 'import json,sys; print(json.dumps({"status":"cherry_pick_conflicts","commits":sys.argv[1],"conflicted_files":json.loads(sys.argv[2])}, separators=(",",":")))' "$COMMITS" "$CONFLICTS_JSON"
     exit 10
   fi
@@ -542,13 +574,13 @@ if [ "$MODE" = "propose-pr" ]; then
   if [ -n "$VERIFY_CMD" ]; then
     if ! bash -c "$VERIFY_CMD" >&2; then
       cleanup_pr_branch
-      trap - EXIT INT TERM
+      trap - EXIT HUP INT QUIT TERM
       json_obj status verify_failed commits "$COMMITS"
       exit 11
     fi
     if [ "$(git rev-parse HEAD)" != "$PICKED_HEAD" ] || [ -n "$(git status --porcelain)" ]; then
       cleanup_pr_branch
-      trap - EXIT INT TERM
+      trap - EXIT HUP INT QUIT TERM
       json_obj status verify_mutated_tree commits "$COMMITS"
       exit 11
     fi
@@ -556,7 +588,7 @@ if [ "$MODE" = "propose-pr" ]; then
   SCRUB_HITS=""
   if ! SCRUB_HITS="$(scrub_preflight_all "$UPSTREAM_REF" "$PR_BRANCH" "$PR_TITLE" "$PR_BODY")"; then
     cleanup_pr_branch
-    trap - EXIT INT TERM
+    trap - EXIT HUP INT QUIT TERM
     json_obj status scrub_preflight_failed commits "$COMMITS" reasons "$SCRUB_HITS"
     exit 12
   fi
@@ -564,7 +596,7 @@ if [ "$MODE" = "propose-pr" ]; then
   git push -u origin "$PR_BRANCH" >&2
   PR_URL="$(gh pr create --repo "$UPSTREAM_SLUG" --base "$UPSTREAM_BRANCH" --title "$PR_TITLE" --body "${PR_BODY:-Proposed upstream from self-hosted fork via sync-upstream.sh.}")"
   PUSHED_PR_BRANCH=0
-  trap - EXIT INT TERM
+  trap - EXIT HUP INT QUIT TERM
   restore_orig_head
   if ! git branch -D "$PR_BRANCH" >/dev/null 2>&1; then
     echo "sync-upstream.sh: WARN: failed to delete local temp branch '${PR_BRANCH}'" >&2

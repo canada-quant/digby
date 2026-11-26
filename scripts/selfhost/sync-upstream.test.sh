@@ -718,6 +718,44 @@ else
   bad "--propose-pr branch-collision guard failed: rc=$RC out=$OUT before=$PRECIOUS_SHA after=$AFTER_SHA"
 fi
 
+# 10d2. --propose-pr refuses colliding REMOTE branch on origin (even when no local branch exists) and NEVER deletes it
+git checkout -q -b "upstream/remote-existing-tmp"
+echo "remote-operator-work" > remote-precious.txt
+git add remote-precious.txt && git commit -m "wip: remote operator work" >/dev/null
+REMOTE_PRECIOUS_SHA="$(git rev-parse HEAD)"
+git push -q origin "upstream/remote-existing-tmp:refs/heads/upstream/remote-existing"
+git checkout -q main
+git branch -q -D "upstream/remote-existing-tmp"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/remote-existing" --title "collide remote" 2>&1)"
+RC=$?
+set -e
+REMOTE_AFTER_SHA="$(git -C "$WORK/fork.git" rev-parse refs/heads/upstream/remote-existing 2>/dev/null || true)"
+if [ "$RC" -eq 1 ] && echo "$OUT" | grep -q "already exists on 'origin'" && [ "$REMOTE_AFTER_SHA" = "$REMOTE_PRECIOUS_SHA" ]; then
+  ok "--propose-pr refuses colliding remote --branch on origin without deleting pre-existing remote work (exit 1)"
+else
+  bad "--propose-pr remote branch-collision guard failed: rc=$RC out=$OUT before=$REMOTE_PRECIOUS_SHA after=$REMOTE_AFTER_SHA"
+fi
+
+# 10d3. Longer insteadOf decoy cannot shadow shorter pushInsteadOf rewriting pushurl to upstream (exit 3)
+git remote set-url --push origin "alias://sub/upstream.git"
+git config "url.https://example.com/decoy.insteadOf" "alias://sub/upstream"
+git config "url.${WORK}/.pushInsteadOf" "alias://sub/"
+set +e
+OUT="$(PATH="$WORK/bin:$PATH" DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
+  --propose-pr --commits "$GOOD_SHA" --branch "upstream/decoy-evade" --title "should fail" 2>&1)"
+RC=$?
+set -e
+git config --unset-all remote.origin.pushurl || true
+git config --unset-all "url.https://example.com/decoy.insteadOf" || true
+git config --unset-all "url.${WORK}/.pushInsteadOf" || true
+if [ "$RC" -eq 3 ] && echo "$OUT" | grep -q "REMOTE BOUNDARY"; then
+  ok "--propose-pr resolves pushInsteadOf independently of longer insteadOf decoys (exit 3)"
+else
+  bad "--propose-pr rewrite-kind precedence test failed: rc=$RC out=$OUT"
+fi
+
 # 10e. Invalid --branch name, invalid range, and leading-dash forbid regex
 set +e
 OUT="$(PATH="$WORK/bin:$PATH" DIGBY_INSTANCE=selfhost DIGBY_UPSTREAM_URL="$WORK/upstream.git" bash "$SCRIPT" \
