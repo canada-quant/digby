@@ -1051,6 +1051,7 @@ const BASE_CODING_TOOL_SCHEMA = [
           pullNumber: { type: 'number', description: 'The PR number to merge.' },
           repo: { type: 'string', description: 'owner/name — defaults to this session’s project repo.' },
           mergeMethod: { type: 'string', enum: ['squash', 'merge', 'rebase'], description: 'Default squash.' },
+          attestation: { type: 'object', description: 'Optional — post an exact-head maintainer attestation comment BEFORE merge gates run (for attestation_missing_for_head). Must reflect a real distinct-model review. Required: verdict, headSha, reviewer{identity,model}, author{identity,model}. Optional: reviewer.role, findings, tests, security_reviewed, security_paths_reviewed.', properties: { verdict: { type: 'string', enum: ['pass', 'fail'], description: 'Review verdict.' }, headSha: { type: 'string', description: 'Exact 7-40 hex head sha reviewed.' }, reviewer: { type: 'object', properties: { identity: { type: 'string', description: 'Reviewer id, e.g. "reviewer:<chat-id>".' }, model: { type: 'string', description: 'Reviewer model (must differ from author.model).' }, role: { type: 'string', description: 'Reviewer role (default "independent-reviewer").' } }, required: ['identity', 'model'] }, author: { type: 'object', properties: { identity: { type: 'string', description: 'Author id, e.g. "lane:<id>".' }, model: { type: 'string', description: 'Author model.' } }, required: ['identity', 'model'] }, findings: { type: 'array', items: { type: 'object', properties: { severity: { type: 'string', enum: ['blocker', 'major', 'minor', 'note'] }, summary: { type: 'string' }, resolved: { type: 'boolean' } }, required: ['severity', 'summary'] }, description: 'Structured review findings.' }, tests: { type: 'object', properties: { fail_first: { type: 'boolean' }, command: { type: 'string' } }, description: 'How the change was tested.' }, security_reviewed: { type: 'boolean', description: 'True when security-sensitive paths were reviewed.' }, security_paths_reviewed: { type: 'array', items: { type: 'string' }, description: 'Security-sensitive paths reviewed.' } }, required: ['verdict', 'headSha', 'reviewer', 'author'] },
         },
         required: ['pullNumber'],
       },
@@ -3856,8 +3857,31 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         if (policy.policy === 'off') {
           return `Self-merge is OFF for this project (source: ${policy.source}${policy.why ? ` — ${policy.why}` : ''}). Ask the owner to merge PR #${pullNumber}, or to enable self-merge for the project.`;
         }
-        // Gate engine — fresh evidence.
+        // ── Maintainer attestation wiring (ticket a946e48f, wired 2026-11-23) ─
+        // postMaintainerAttestation existed since a946e48f but had NO production
+        // caller: the lane could not post the gate's attestation comment, so the
+        // gate kept refusing attestation_missing_for_head (observed live on PR #78,
+        // oq_6d1bf30c — the answer never binds because nothing posts the comment).
+        // When the caller passes attestation args, post the comment FIRST and let
+        // the gate's check run decide; only a posted attestation falls through to
+        // the normal merge flow.
         const api = sm.defaultGithubApi(token);
+        if (args.attestation != null) {
+          const att = await sm.postMaintainerAttestation(api, owner, repo, pullNumber, args.attestation, { onWaited: ctx.onShieldedWait });
+          if (!att.posted) {
+            return `Attestation not posted: ${att.reason}. Fix the attestation args (or omit them) and retry — the merge was NOT attempted.`;
+          }
+          if (!att.gateGreen) {
+            const reasonsList = att.gateReasons || [];
+            const reasons = reasonsList.join('; ') || 'no reasons published yet';
+            const nextStep = typeof sm.describeGateNextStep === 'function'
+              ? sm.describeGateNextStep(reasonsList)
+              : 'Retry merge_pull_request once CI and the gate publish a verdict.';
+            const verb = att.reused ? 'Existing attestation comment reused' : 'Attestation comment posted';
+            return `${verb} on PR #${pullNumber} (head ${att.headSha?.slice(0, 12) ?? '?'}), but the maintainer gate has not gone green on it yet: ${reasons}. ${nextStep}`;
+          }
+        }
+        // Gate engine — fresh evidence.
         const firstGateAt = new Date();
         let verdict = await sm.evaluateMergeGates({ api, owner, repo, pullNumber, sessionId: ctx.sessionId });
         // MERGE-INTENT-AWAIT review fix: an update-branch THIS call asked for
