@@ -17,6 +17,7 @@ lands quickly.
 - **Large changes** — open an issue describing the design first. It is cheaper to
   agree on an approach than to rewrite a pull request.
 - **Small fixes** — typos, docs, obvious bugs — just send the pull request.
+- **Self-hosted forks** — running a self-hosted fork and syncing with or contributing back to `canada-quant/digby`? See [`docs/FORK_AND_CONTRIBUTE.md`](./docs/FORK_AND_CONTRIBUTE.md).
 
 By participating you agree to the [Contributor Covenant](./CODE_OF_CONDUCT.md).
 

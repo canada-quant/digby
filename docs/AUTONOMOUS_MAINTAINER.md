@@ -403,21 +403,18 @@ migration artifact, not a standing category.
 `main` is protected with (configured and read back; the state is verifiable with the
 command below):
 
-- the four `ci.yml` checks **required**, with `strict` **off** (`false`).
-  **`strict:false` means GitHub itself proves nothing about head currency — but the
-  gate does now (2026-11-22 hardening).** `policy.json → require_current_base: true`
-makes `evaluate()` block with `base_not_current` unless the merge-base of head and
-  main EQUALS the current main head (fetched fresh by `gate-run.mjs`, which fails the
-  run loudly when it cannot). With a current base, the sha-pinned squash reproduces
-  the head's own tree — the exact tree the green required checks tested — so the
-  merge result IS the tested tree, and postmerge's `tree(merge)===tree(head)` proof
-  holds by construction. A policy that demands the flag without the fact blocks with
-  `base_currency_unverified` rather than guessing.
-  **PLANNED admin step (owner, not the lane):** turning branch-protection `strict` ON
-  and/or enabling the merge queue would enforce the same guarantee at the GitHub
-  layer, defence-in-depth against any future caller that skips the gate. The
-  `merge_group` trigger is already present in `ci.yml` as the prerequisite. Until the
-  owner flips it, the GATE-level rule above is the enforced mechanism.
+- the four `ci.yml` checks plus `maintainer · exact-head attestation` **required**, with
+  `strict` **on** (`true`) and `enforce_admins: true` (hardened 2026-11-24).
+  Both GitHub branch protection (`strict: true`) and the gate
+  (`policy.json → require_current_base: true`) enforce head currency: `evaluate()`
+  blocks with `base_not_current` unless the merge-base of head and main EQUALS the
+  current main head (fetched fresh by `gate-run.mjs`, which fails the run loudly when
+  it cannot). With a current base, the sha-pinned squash reproduces the head's own tree
+  — the exact tree the green required checks tested — so the merge result IS the tested
+  tree, and postmerge's `tree(merge)===tree(head)` proof holds by construction. A policy
+  that demands the flag without the fact blocks with `base_currency_unverified` rather
+  than guessing. The `merge_group` trigger is also present in `ci.yml` should a merge
+  queue be enabled later.
 - **no required approving review** (`required_pull_request_reviews: null`) — the
   independent-review requirement is enforced by the *gate* from a machine-verifiable
   attestation on the exact head, not by GitHub's review counter, which a same-account
