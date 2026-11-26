@@ -13,8 +13,6 @@ const nav = {
   newChatShortcut: 'New chat (⌘⇧O)',
   search: 'Search',
   searchTitle: 'Search all chats and messages (⌘K)',
-  assistants: 'Assistants',
-  assistantsTitle: 'Assistants — build, share and browse',
   notes: 'Notes',
   notesTitle: 'Notes — write things down; Digby can edit them in place',
   settings: 'Settings',
@@ -112,8 +110,9 @@ const nav = {
   logOut: 'Log out',
 
   // Chat header (FloatingChrome)
-  assistantBadge: 'Assistant: {name}',
-  assistantPrefix: 'Assistant: ',
+  // F1 (owner 2026-11-22): the chip of a chat started from a template.
+  assistantBadge: 'Template: {name}',
+  assistantPrefix: 'Template: ',
   ghost: 'Ghost',
   hideSidePanel: 'Hide side panel',
   showSidePanel: 'Show side panel',

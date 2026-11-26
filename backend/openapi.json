@@ -41,6 +41,9 @@
       "name": "browser-agent"
     },
     {
+      "name": "chat-capabilities"
+    },
+    {
       "name": "chat-transfer"
     },
     {
@@ -10268,6 +10271,132 @@
             "description": "Authentication required"
           }
         },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/templates": {
+      "get": {
+        "summary": "Templates to start a new chat from: mine, shared with me, the workspace gallery, and chats teammates shared with my team",
+        "tags": [
+          "chat-capabilities"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        }
+      }
+    },
+    "/api/crossmodel/chats/from-template/{templateId}": {
+      "post": {
+        "summary": "Start a new chat from a template (or open my own conversation with a chat shared with my team)",
+        "tags": [
+          "chat-capabilities"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "parameters": [
+          {
+            "name": "templateId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/chats/{id}/capabilities": {
+      "get": {
+        "summary": "What this chat can do: template, let others reach it, watch my inbox & calendar, share with my team, background work (owner-only)",
+        "tags": [
+          "chat-capabilities"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "Change one capability of this chat ({ kind, … }); answers the capabilities after it (owner-only)",
+        "tags": [
+          "chat-capabilities"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
         "parameters": [
           {
             "name": "id",

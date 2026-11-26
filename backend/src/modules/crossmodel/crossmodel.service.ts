@@ -4,6 +4,7 @@ import logger from '../../utils/logger';
 import { Message, PatienceMode, normalizePatienceMode } from './types';
 import { getArchiveHiddenProjectIds, chatArchiveExclusion } from './archive-scope';
 import { CHAT_LIST_ANCESTOR_HOPS, missingParentIds, spliceAncestors } from './chat-list-lineage';
+import { chatListLeanDisabled, leanChatRows } from './chat-list-heads';
 import { displayParentNestingDisabled } from './platform/display-parent';
 import { annotateCredentialPaste } from './platform/credential-paste';
 // TICKET d3d2ac90 (owner directive 2026-11-09): framework-project lanes are
@@ -75,34 +76,6 @@ function buildSearchSnippet(content: string, q: string, radius: number): string 
     clean.slice(start, end) +
     (end < clean.length ? '…' : '')
   );
-}
-
-/**
- * One listChats lineage hop WITHOUT the per-row message aggregate (lane
- * lifecycle second review fixer, 2026-10-21): the plain columns of `rowSelect`
- * for the ancestors, then each ancestor's message count (one chatId-indexed
- * groupBy) and newest rows (the select's own orderBy / take / select, one
- * chatId-indexed read per ancestor), merged into the same shape the full
- * select returns. Prisma's `_count` join aggregates the whole messages table
- * whenever the IN list holds more than one id. A failed fill re-reads the hop
- * with the full select (the pre-fix query). Throws only when that read does.
- */
-async function leanAncestorHop(where: any, rowSelect: any): Promise<any[]> {
-  const { _count: _omitCount, chatMessages: newestSpec, ...lean } = rowSelect;
-  const rows: any[] = await prisma.crossModelChat.findMany({ where, select: lean });
-  if (!rows.length) return rows;
-  try {
-    const ids = rows.map((r) => String(r.id));
-    const [counts, newest] = await Promise.all([
-      prisma.crossModelMessage.groupBy({ by: ['chatId'], where: { chatId: { in: ids } }, _count: { _all: true } }),
-      Promise.all(ids.map((id) => prisma.crossModelMessage.findMany({ where: { chatId: id }, ...newestSpec }))),
-    ]);
-    const countBy = new Map<string, number>((counts ?? []).map((c: any) => [String(c.chatId), Number(c._count?._all ?? 0)]));
-    return rows.map((r, i) => ({ ...r, _count: { chatMessages: countBy.get(String(r.id)) ?? 0 }, chatMessages: Array.isArray(newest[i]) ? newest[i] : [] }));
-  } catch (err: unknown) {
-    logger.warn(`listChats: lineage hop fill failed — full-select re-read: ${err instanceof Error ? err.message : String(err)}`);
-    return prisma.crossModelChat.findMany({ where, select: rowSelect });
-  }
 }
 
 export class CrossModelService {
@@ -401,14 +374,13 @@ export class CrossModelService {
       },
     };
 
+    // The page's chat rows (lean heads query): Prisma applies a nested `take` in memory,
+    // pulling every message of every listed chat. leanChatRows uses one LATERAL
+    // LIMIT query + one restricted count instead. CHAT_LIST_LEAN_DISABLED=1 restores original.
+    const pageArgs = { where: whereClause, skip, take: limit, orderBy: { updatedAt: 'desc' as const } };
+    const readPageFull = () => prisma.crossModelChat.findMany({ ...pageArgs, select: rowSelect });
     const [pageRows, total] = await Promise.all([
-      prisma.crossModelChat.findMany({
-        where: whereClause,
-        skip,
-        take: limit,
-        orderBy: { updatedAt: 'desc' },
-        select: rowSelect,
-      }),
+      (chatListLeanDisabled() ? readPageFull() : leanChatRows(pageArgs, rowSelect)) as ReturnType<typeof readPageFull>,
       prisma.crossModelChat.count({ where: whereClause }),
     ]);
 
@@ -439,7 +411,7 @@ export class CrossModelService {
       for (let hop = 0; hop < CHAT_LIST_ANCESTOR_HOPS && frontier.length > 0; hop++) {
         const ancestorWhere: any = { AND: [visibilityWhere, { id: { in: frontier } }] };
         if (filters?.projectId) ancestorWhere.projectId = filters.projectId;
-        const parents: typeof pageRows = await (leanHops ? leanAncestorHop(ancestorWhere, rowSelect) : prisma.crossModelChat.findMany({ where: ancestorWhere, select: rowSelect }))
+        const parents: typeof pageRows = await (leanHops ? leanChatRows({ where: ancestorWhere }, rowSelect) : prisma.crossModelChat.findMany({ where: ancestorWhere, select: rowSelect }))
           .catch((err: unknown) => {
             logger.warn(`listChats: lineage completion lookup failed (hop ${hop}): ${err instanceof Error ? err.message : String(err)}`);
             return [];

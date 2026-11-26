@@ -209,17 +209,12 @@ const ALLOWLIST = [
     category: 'Using Digby',
     description: 'When a site gets in the way: sign in with the private form (Digby never sees it), save and reuse logins with your OK, take over the live browser yourself, and what happens when a site blocks cloud browsers.',
   },
+  // F1 (owner 2026-11-22, "everything is a chat"): ONE user guide replaces the Assistants and Agents pages.
   {
-    source: 'docs/ASSISTANTS.md',
-    slug: 'assistants',
+    source: 'docs/CHAT_CAPABILITIES.md',
+    slug: 'chat-capabilities',
     category: 'Using Digby',
-    description: 'Build assistants that bundle instructions, starters, knowledge and tools; share them with people and groups or publish them to your workspace gallery — and exactly what an assistant can and cannot change in a chat.',
-  },
-  {
-    source: 'docs/AGENTS.md',
-    slug: 'agents',
-    category: 'Using Digby',
-    description: 'Name an agent and hand it ongoing work: responsibilities, tools, schedules, its own memory and approval rules that only make it more careful, with pause, stop and one activity feed — and agents as teammates in Slack and Teams channels, channel-safe by default.',
+    description: 'Everything is a chat: start from a template or save one, let people reach a chat from Slack, Teams or a meeting, let it watch your inbox and calendar, share it with your team, and pause its background work — all in the chat side panel under Settings.',
   },
   {
     source: 'docs/MEETINGS.md',

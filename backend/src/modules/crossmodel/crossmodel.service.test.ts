@@ -2282,9 +2282,11 @@ describe('listChats — display parent (2026-10-21)', () => {
       const ids: string[] = args.where?.AND?.[1]?.id?.in ?? [];
       return ids.map((id) => { const { _count, chatMessages, ...plain } = ROW(id); return args.select?._count ? ROW(id) : plain; });
     });
-    mockPrisma.crossModelMessage.groupBy.mockResolvedValueOnce([{ chatId: 'ps-1', _count: { _all: 42 } }]);
+    mockPrisma.crossModelMessage.groupBy.mockImplementation((async (args: any) =>
+      (args.where.chatId.in.includes('ps-1') ? [{ chatId: 'ps-1', _count: { _all: 42 } }] : [])) as any);
     mockPrisma.crossModelMessage.findMany.mockImplementation(async (args: any) => (args.where.chatId === 'ps-1' ? [newest] : []));
     const r = await crossModelService.listChats('u1', 1, 30);
+    mockPrisma.crossModelMessage.groupBy.mockImplementation((async () => []) as any);
     const hop = mockPrisma.crossModelChat.findMany.mock.calls[1][0];
     expect(hop.where.AND[1]).toEqual({ id: { in: ['fleet-1', 'ps-1'] } }); // two ids — the shape that aggregated the whole table
     expect(hop.select._count).toBeUndefined();
@@ -2294,16 +2296,24 @@ describe('listChats — display parent (2026-10-21)', () => {
     const ps = (r.chats as any[]).find((c) => c.id === 'ps-1');
     expect(ps).toMatchObject({ messageCount: 42, lastMessage: "the supervisor's last word" });
     expect((r.chats as any[]).find((c) => c.id === 'fleet-1')).toMatchObject({ messageCount: 0, lastMessage: null });
-    // a failed fill re-reads the hop with the full select (the pre-fix query)
+    // a failed fill re-reads with the full select (since the lean page read fills via heads)
     mockPrisma.crossModelChat.findMany.mockClear();
     mockPrisma.crossModelMessage.groupBy.mockRejectedValueOnce(new Error('db hiccup'));
     await crossModelService.listChats('u1', 1, 30);
-    expect(mockPrisma.crossModelChat.findMany.mock.calls.map((c: any[]) => !!c[0].select._count)).toEqual([true, false, true]);
-    // DISPLAY_PARENT_NESTING_DISABLED=1: the parent hop is the single full-select read, byte-for-byte
+    expect(mockPrisma.crossModelChat.findMany.mock.calls.map((c: any[]) => !!c[0].select._count)).toEqual([false, true, false]);
+    // DISPLAY_PARENT_NESTING_DISABLED=1: hop is full select, page stays lean
     process.env.DISPLAY_PARENT_NESTING_DISABLED = '1';
     mockPrisma.crossModelChat.findMany.mockClear();
     mockPrisma.crossModelMessage.groupBy.mockClear();
     await crossModelService.listChats('u1', 1, 30);
+    expect(mockPrisma.crossModelChat.findMany.mock.calls.map((c: any[]) => !!c[0].select._count)).toEqual([false, true]);
+    expect(mockPrisma.crossModelMessage.groupBy).toHaveBeenCalledTimes(1);
+    // Both switches: every read is full select, no fill at all
+    process.env.CHAT_LIST_LEAN_DISABLED = '1';
+    mockPrisma.crossModelChat.findMany.mockClear();
+    mockPrisma.crossModelMessage.groupBy.mockClear();
+    await crossModelService.listChats('u1', 1, 30);
+    delete process.env.CHAT_LIST_LEAN_DISABLED;
     expect(mockPrisma.crossModelChat.findMany.mock.calls.map((c: any[]) => !!c[0].select._count)).toEqual([true, true]);
     expect(mockPrisma.crossModelMessage.groupBy).not.toHaveBeenCalled();
   });

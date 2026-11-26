@@ -75,6 +75,26 @@ export type NamedAgentRunContext = AssistantRunContext & {
   team?: TeamRunFacts | null;
 };
 
+/**
+ * F1 chat capabilities (owner 2026-11-22, "everything is a chat"): a chat that
+ * others can reach IS the identity's home chat, so its owner-written standing
+ * instructions (crossmodel_chats.systemPrompt) describe how that chat behaves.
+ * The home chat's own runs already read them (chat context); the identity's
+ * OTHER chats — a Slack / Teams thread, a meeting chat — get them here,
+ * appended after the identity's own responsibilities. Owner-authored text only
+ * (never a participant's); '' for the home chat itself, a missing home, or any
+ * read failure (fail-open: the run proceeds without them, as before).
+ */
+async function homeChatInstructions(chatId: string, row: { homeChatId?: string | null; ownerId: string }): Promise<string> {
+  if (!row.homeChatId || row.homeChatId === chatId) return '';
+  try {
+    const home = await prisma.crossModelChat.findFirst({ where: { id: row.homeChatId, userId: row.ownerId }, select: { systemPrompt: true } }) as { systemPrompt?: string | null } | null;
+    return typeof home?.systemPrompt === 'string' ? home.systemPrompt.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 /** The live (non-archived) agent of `userId` that chat `chatId` belongs to. */
 function liveAgentForChatWhere(chatId: string, userId: string) {
   return { ownerId: userId, archivedAt: null, chats: { some: { id: chatId } } };
@@ -92,7 +112,7 @@ export async function loadNamedAgentForRun(chatId: string | null | undefined, us
       select: {
         id: true, ownerId: true, name: true, emoji: true, instructions: true, toolGroups: true,
         model: true, modelSetById: true, readsUserMemory: true, status: true, channelBindings: true,
-        organizationId: true,
+        organizationId: true, homeChatId: true,
         owner: { select: { isChild: true } },
       },
     });
@@ -121,12 +141,13 @@ export async function loadNamedAgentForRun(chatId: string | null | undefined, us
     const owned = !channel && (row as any).organizationId
       ? await import('./team/team-runtime').then((m) => m.ownerTeamFacts(row as any)).catch(() => null)
       : null;
+    const homeInstructions = await homeChatInstructions(chatId, row as { homeChatId?: string | null; ownerId: string });
     return {
       id: row.id,
       namedAgentId: row.id,
       name: row.name,
       emoji: row.emoji ?? null,
-      instructions: String(row.instructions ?? '').slice(0, NAMED_AGENT_LIMITS.instructionsMax).trim(),
+      instructions: [String(row.instructions ?? '').trim(), homeInstructions].filter(Boolean).join('\n\n').slice(0, NAMED_AGENT_LIMITS.instructionsMax).trim(),
       knowledgeDocumentIds: [],
       ownerId: row.ownerId,
       toolGroups: channel ? (channelRunToolGroups(agentGroups, channel.access) as AssistantRunContext['toolGroups']) : agentGroups,

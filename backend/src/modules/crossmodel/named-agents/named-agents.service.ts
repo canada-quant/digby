@@ -502,9 +502,23 @@ export async function namedAgentMeta(viewer: NamedAgentViewer) {
 
 // ── Writes ───────────────────────────────────────────────────────────────────
 
+export interface CreateNamedAgentOptions {
+  /**
+   * F1 chat capabilities (owner 2026-11-22, "everything is a chat"): ADOPT one
+   * of the caller's existing plain chats as the home conversation instead of
+   * creating a new one. The link is written inside the create transaction,
+   * guarded on the chat still being the caller's own, live, non-supervisor and
+   * not yet linked (`namedAgentId: null`) — a racing adopt loses with a 409 and
+   * the transaction rolls the row back. The chat keeps its own title (nothing
+   * is renamed or pinned).
+   */
+  adoptHomeChatId?: string;
+}
+
 /** Create an agent owned by the caller (400 at the cap) and its home conversation. */
-export async function createNamedAgent(viewer: NamedAgentViewer, input: NamedAgentInput): Promise<NamedAgentDetailDto> {
+export async function createNamedAgent(viewer: NamedAgentViewer, input: NamedAgentInput, opts: CreateNamedAgentOptions = {}): Promise<NamedAgentDetailDto> {
   const scope = await scopeFor(viewer);
+  const adopt = typeof opts.adoptHomeChatId === 'string' && opts.adoptHomeChatId ? opts.adoptHomeChatId : null;
   const wantsModel = typeof input.model === 'string' && input.model.trim() !== '';
   if (wantsModel && !scope.admin) throw adminOnlyModel();
   const model = wantsModel ? await validatedModel(input.model!.trim(), scope.userId) : null;
@@ -517,7 +531,7 @@ export async function createNamedAgent(viewer: NamedAgentViewer, input: NamedAge
     if (count >= NAMED_AGENT_LIMITS.maxPerUser) {
       throw new AppError(400, `You can have up to ${NAMED_AGENT_LIMITS.maxPerUser} agents. Delete one to add another.`);
     }
-    return tx.namedAgent.create({
+    const created = await tx.namedAgent.create({
       data: {
         ownerId: scope.userId,
         name: input.name,
@@ -532,19 +546,36 @@ export async function createNamedAgent(viewer: NamedAgentViewer, input: NamedAge
         readsUserMemory: input.readsUserMemory === true,
         status: 'active',
         statusChangedAt: new Date(),
+        ...(adopt ? { homeChatId: adopt } : {}),
       },
       select: ROW_SELECT,
+    }).catch((err: any) => {
+      // homeChatId is unique: another agent already calls this chat home.
+      if (adopt && err?.code === 'P2002') throw new AppError(409, 'This chat is already set up.');
+      throw err;
     });
+    if (adopt) {
+      // The adopted chat must still be the caller's own plain chat, not yet linked.
+      const { count: linked } = await tx.crossModelChat.updateMany({
+        where: { id: adopt, userId: scope.userId, namedAgentId: null, archivedAt: null, isSupervisor: false, isProjectSupervisor: false },
+        data: { namedAgentId: created.id },
+      });
+      if (linked === 0) throw new AppError(409, 'This chat is already set up.');
+    }
+    return created;
   }) as Row;
   // The home conversation. A failure here leaves a working agent whose home is
   // created on its first hand-off (ensureHomeChat) — never a failed create.
-  try {
-    await ensureHomeChat(row);
-  } catch (err: any) {
-    logger.warn(`named-agents: home conversation for agent ${row.id} not created yet: ${err?.message ?? err}`);
+  if (!adopt) {
+    try {
+      await ensureHomeChat(row);
+    } catch (err: any) {
+      logger.warn(`named-agents: home conversation for agent ${row.id} not created yet: ${err?.message ?? err}`);
+    }
   }
-  logger.info(`named-agents: ${scope.userId} created agent ${row.id}`);
-  await ops.auditNamedAgent(scope.userId, 'agent.created', { agentId: row.id });
+  logger.info(`named-agents: ${scope.userId} created agent ${row.id}${adopt ? ' on an existing chat' : ''}`);
+  // F1: an identity adopted onto an existing chat says so (the chat id only, never content).
+  await ops.auditNamedAgent(scope.userId, 'agent.created', { agentId: row.id, ...(adopt ? { adoptedChatId: adopt } : {}) });
   return toDetail(row, scope);
 }
 

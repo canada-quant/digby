@@ -1,48 +1,26 @@
 'use client';
 
 /**
- * Agents (SUP-2) — the page behind the sidebar's "Agents" entry (clean URL
- * /agents, proxy.ts APP_SUB_PATHS). Two tabs: your agents, and ONE activity
- * view across all of them. An agent's own page is /agents/<id>.
+ * /agents — RETIRED (F1, owner 2026-11-22: "everything is a chat"). There is no
+ * Agents screen any more: what an agent was is now a chat whose settings
+ * (Let others reach this chat, Watch my inbox & calendar, Share with my team,
+ * Background) live in the chat's side panel → Settings. Old links land on the
+ * chats home. The clean URL stays routed (proxy.ts APP_SUB_PATHS) so stored
+ * links and bookmarks keep resolving.
  */
 
-import { useState } from 'react';
-import { Activity, Workflow } from 'lucide-react';
-import { ScrollableTabBar, type ScrollableTab } from '@/components/ui/scrollable-tab-bar';
-import { ActivityFeed } from './ActivityFeed';
-import { AgentsShell } from './AgentsShell';
-import { AgentsView } from './AgentsView';
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
+import { Spinner } from '@/components/ui/spinner';
 
-type AgentsTab = 'agents' | 'activity';
-
-const TABS: ScrollableTab<AgentsTab>[] = [
-  { id: 'agents', label: 'Agents', icon: Workflow },
-  { id: 'activity', label: 'Activity', icon: Activity },
-];
-
-export default function AgentsPage() {
-  const [editing, setEditing] = useState(false);
-  const [tab, setTab] = useState<AgentsTab>(() => {
-    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'activity') return 'activity';
-    return 'agents';
-  });
-  const changeTab = (t: AgentsTab) => {
-    setTab(t);
-    try {
-      const url = new URL(window.location.href);
-      if (t === 'activity') url.searchParams.set('tab', 'activity');
-      else url.searchParams.delete('tab');
-      window.history.replaceState(null, '', url.toString());
-    } catch { /* the tab still switches */ }
-  };
-
+export default function AgentsRedirect() {
+  const router = useRouter();
+  useEffect(() => {
+    router.replace('/');
+  }, [router]);
   return (
-    <AgentsShell
-      title="Agents"
-      back={{ href: '/', label: 'Back to chats' }}
-      tabs={editing ? undefined : <ScrollableTabBar ariaLabel="Agents sections" value={tab} onChange={changeTab} tabs={TABS} />}
-    >
-      {tab === 'agents' ? <AgentsView onEditingChange={setEditing} /> : <ActivityFeed />}
-    </AgentsShell>
+    <div className="flex h-dvh items-center justify-center" data-testid="agents-redirect">
+      <Spinner />
+    </div>
   );
 }

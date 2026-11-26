@@ -35,6 +35,7 @@ import { useMinimalView } from '@/lib/view-mode';
 import { Switch } from '@/components/ui/switch';
 import type { CodingChrome } from './FloatingChrome';
 import { SessionWorkspaceTargetGroup } from './WorkspaceTargetPicker';
+import ChatCapabilitiesSection from './ChatCapabilitiesSection';
 
 const AGENT_MODE_LABEL: Record<PermissionMode, string> = { auto: 'Auto', plan: 'Plan', ask: 'Ask' };
 const AGENT_MODE_HINT: Record<PermissionMode, string> = {
@@ -71,6 +72,11 @@ export interface SessionSettingsProps {
   onGhostChanged?: (chatId: string, ghostMode: boolean, saved?: unknown) => void;
   /** ENG-11: the coding session whose run target / network this pane edits (owner-only; omit to hide). */
   workspaceSessionId?: string | null;
+  /** Chat capabilities (F1, owner 2026-11-22 "everything is a chat"): the chat
+   *  whose Template / Let others reach / Watch my inbox & calendar / Share with
+   *  my team / Background sections this pane shows, right under its standing
+   *  instructions. Owner-only; omit for kids and guests. */
+  capabilitiesChatId?: string | null;
 }
 
 const INSTRUCTIONS_MAX = 20000;
@@ -264,7 +270,7 @@ export default function SessionSettingsSection(props: SessionSettingsProps) {
   const minimal = useMinimalView();
   const {
     isLoggedIn, isKid, showPatience, onAttachWorkspace, onOpenAutonomy, coding, instructionsChatId, ghostChatId, ghostMode, onGhostChanged,
-    workspaceSessionId,
+    workspaceSessionId, capabilitiesChatId,
   } = props;
   const showAutonomy = isLoggedIn && !isKid && !!onOpenAutonomy;
 
@@ -280,6 +286,9 @@ export default function SessionSettingsSection(props: SessionSettingsProps) {
       )}
 
       {isLoggedIn && !isKid && instructionsChatId && <StandingInstructions chatId={instructionsChatId} />}
+
+      {/* F1 (owner 2026-11-22): the chat's capabilities, in the owner's order, under its instructions. */}
+      {isLoggedIn && !isKid && capabilitiesChatId && <ChatCapabilitiesSection chatId={capabilitiesChatId} />}
 
       {/* Ghost mode (2026-10-22): the owner's own PLAIN chats only — the
           caller omits ghostChatId for coding sessions and kid accounts. */}

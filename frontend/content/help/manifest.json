@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-25T00:15:20.301Z",
+  "generatedAt": "2026-11-25T04:24:57.569Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1912,227 +1912,82 @@
       ]
     },
     {
-      "slug": "assistants",
-      "title": "Assistants",
-      "description": "Build assistants that bundle instructions, starters, knowledge and tools; share them with people and groups or publish them to your workspace gallery — and exactly what an assistant can and cannot change in a chat.",
+      "slug": "chat-capabilities",
+      "title": "Chat settings: templates, reaching a chat, your inbox and your team",
+      "description": "Everything is a chat: start from a template or save one, let people reach a chat from Slack, Teams or a meeting, let it watch your inbox and calendar, share it with your team, and pause its background work — all in the chat side panel under Settings.",
       "category": "Using Digby",
-      "source": "docs/ASSISTANTS.md",
-      "filename": "assistants.md",
+      "source": "docs/CHAT_CAPABILITIES.md",
+      "filename": "chat-capabilities.md",
       "headings": [
         {
           "depth": 2,
-          "text": "Building an assistant",
-          "id": "building-an-assistant"
+          "text": "Start from a template",
+          "id": "start-from-a-template"
         },
         {
           "depth": 2,
-          "text": "Using an assistant",
-          "id": "using-an-assistant"
+          "text": "Save a chat as a template",
+          "id": "save-a-chat-as-a-template"
+        },
+        {
+          "depth": 2,
+          "text": "Share a template",
+          "id": "share-a-template"
+        },
+        {
+          "depth": 2,
+          "text": "Let others reach a chat",
+          "id": "let-others-reach-a-chat"
         },
         {
           "depth": 3,
-          "text": "What an assistant changes in a chat",
-          "id": "what-an-assistant-changes-in-a-chat"
-        },
-        {
-          "depth": 2,
-          "text": "Sharing and the gallery",
-          "id": "sharing-and-the-gallery"
-        },
-        {
-          "depth": 2,
-          "text": "Who can do what",
-          "id": "who-can-do-what"
+          "text": "In Slack and Teams channels",
+          "id": "in-slack-and-teams-channels"
         },
         {
           "depth": 3,
-          "text": "Digby Kids",
-          "id": "digby-kids"
-        },
-        {
-          "depth": 2,
-          "text": "Limits",
-          "id": "limits"
-        },
-        {
-          "depth": 2,
-          "text": "API",
-          "id": "api"
-        }
-      ]
-    },
-    {
-      "slug": "agents",
-      "title": "Agents",
-      "description": "Name an agent and hand it ongoing work: responsibilities, tools, schedules, its own memory and approval rules that only make it more careful, with pause, stop and one activity feed — and agents as teammates in Slack and Teams channels, channel-safe by default.",
-      "category": "Using Digby",
-      "source": "docs/AGENTS.md",
-      "filename": "agents.md",
-      "headings": [
-        {
-          "depth": 2,
-          "text": "Creating an agent",
-          "id": "creating-an-agent"
-        },
-        {
-          "depth": 2,
-          "text": "Handing off a task",
-          "id": "handing-off-a-task"
-        },
-        {
-          "depth": 2,
-          "text": "Schedules",
-          "id": "schedules"
-        },
-        {
-          "depth": 2,
-          "text": "Pause, resume, stop and delete",
-          "id": "pause-resume-stop-and-delete"
-        },
-        {
-          "depth": 2,
-          "text": "Memory",
-          "id": "memory"
-        },
-        {
-          "depth": 2,
-          "text": "Approval rules",
-          "id": "approval-rules"
-        },
-        {
-          "depth": 2,
-          "text": "Activity",
-          "id": "activity"
-        },
-        {
-          "depth": 2,
-          "text": "In Slack and Teams",
-          "id": "in-slack-and-teams"
+          "text": "In meetings",
+          "id": "in-meetings"
         },
         {
           "depth": 3,
-          "text": "Adding an agent to a channel",
-          "id": "adding-an-agent-to-a-channel"
-        },
-        {
-          "depth": 3,
-          "text": "What it does there",
-          "id": "what-it-does-there"
-        },
-        {
-          "depth": 3,
-          "text": "Channel-safe by default",
-          "id": "channel-safe-by-default"
-        },
-        {
-          "depth": 3,
-          "text": "Where it shows up",
-          "id": "where-it-shows-up"
+          "text": "Email, WhatsApp and iMessage",
+          "id": "email-whatsapp-and-imessage"
         },
         {
           "depth": 2,
-          "text": "Meetings",
-          "id": "meetings"
+          "text": "Watch my inbox & calendar",
+          "id": "watch-my-inbox--calendar"
         },
         {
           "depth": 2,
-          "text": "Phone",
-          "id": "phone"
+          "text": "Share with my team",
+          "id": "share-with-my-team"
         },
         {
           "depth": 2,
-          "text": "Proactive work",
-          "id": "proactive-work"
-        },
-        {
-          "depth": 3,
-          "text": "Turning it on",
-          "id": "turning-it-on"
-        },
-        {
-          "depth": 3,
-          "text": "What it reads",
-          "id": "what-it-reads"
-        },
-        {
-          "depth": 3,
-          "text": "Drafts, never sends",
-          "id": "drafts-never-sends"
-        },
-        {
-          "depth": 3,
-          "text": "Findings",
-          "id": "findings"
-        },
-        {
-          "depth": 3,
-          "text": "Keeping it quiet",
-          "id": "keeping-it-quiet"
-        },
-        {
-          "depth": 3,
-          "text": "Safety",
-          "id": "safety"
+          "text": "Pause or stop background work",
+          "id": "pause-or-stop-background-work"
         },
         {
           "depth": 2,
-          "text": "Team agents",
-          "id": "team-agents"
-        },
-        {
-          "depth": 3,
-          "text": "Publishing",
-          "id": "publishing"
-        },
-        {
-          "depth": 3,
-          "text": "Roles",
-          "id": "roles"
-        },
-        {
-          "depth": 3,
-          "text": "Working with a team agent",
-          "id": "working-with-a-team-agent"
-        },
-        {
-          "depth": 3,
-          "text": "Whose accounts it uses",
-          "id": "whose-accounts-it-uses"
-        },
-        {
-          "depth": 3,
-          "text": "Team learnings",
-          "id": "team-learnings"
-        },
-        {
-          "depth": 3,
-          "text": "Analytics",
-          "id": "analytics"
-        },
-        {
-          "depth": 3,
-          "text": "Exclusions",
-          "id": "exclusions"
+          "text": "Where these settings don't apply",
+          "id": "where-these-settings-dont-apply"
         },
         {
           "depth": 2,
-          "text": "Model (admins only)",
-          "id": "model-admins-only"
+          "text": "What happened to \"Agents\" and \"Assistants\"?",
+          "id": "what-happened-to-agents-and-assistants"
         },
         {
           "depth": 2,
-          "text": "Limits",
-          "id": "limits"
+          "text": "For administrators: what has to be set up",
+          "id": "for-administrators-what-has-to-be-set-up"
         },
         {
           "depth": 2,
-          "text": "How it works",
-          "id": "how-it-works"
-        },
-        {
-          "depth": 2,
-          "text": "API",
-          "id": "api"
+          "text": "For developers",
+          "id": "for-developers"
         }
       ]
     },

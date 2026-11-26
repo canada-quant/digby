@@ -4087,7 +4087,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                   // the transcript scroller's scrollWidth and makes the WHOLE
                   // transcript pan horizontally — assistant text then clips at
                   // both viewport edges while shorter rows show right whitespace.
-                  <div className={cn('w-full min-w-0 overflow-x-hidden text-sm', plain ? 'dg-answer' : 'md:max-w-[85%]')}>
+                  // `clip-x` (overflow-x: clip), NEVER `overflow-x-hidden`: a lone
+                  // overflow-x:hidden computes overflow-y:auto and flickers a scrollbar beside streaming replies.
+                  <div className={cn('w-full min-w-0 clip-x text-sm', plain ? 'dg-answer' : 'md:max-w-[85%]')}>
                     {m.parts?.length ? (plain ? (() => {
                 // Parts-bearing plain answers must still surface the email
                 // confirm card (regression: raw [SEND_EMAIL] shown, 2026-10-16).
@@ -4331,7 +4333,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
 
             {/* Live run */}
             {live.running && (
-              <div className={cn('w-full min-w-0 overflow-x-hidden text-sm', plain ? 'dg-answer dg-rise' : 'md:max-w-[85%]')}>
+              <div className={cn('w-full min-w-0 clip-x text-sm', plain ? 'dg-answer dg-rise' : 'md:max-w-[85%]')}>
                 {/* Plain chats fold the LIVE tool run too (owner 2026-09-15 — the
                     ~30-row wall above the Double Checker chip); coding sessions
                     keep their expanded live edge (follow-along contract). */}

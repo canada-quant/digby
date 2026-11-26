@@ -21,6 +21,7 @@ import connectors from './connectors';
 import teamAgents from './teamAgents';
 import skills from './skills';
 import workSync from './workSync';
+import chatCapabilities from './chatCapabilities';
 
 export const frCA: CatalogTranslation = {
   common,
@@ -40,4 +41,5 @@ export const frCA: CatalogTranslation = {
   skills,
   telephony,
   workSync,
+  chatCapabilities,
 };

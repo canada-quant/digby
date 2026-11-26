@@ -71,8 +71,8 @@ async function teamRow(agentId: string): Promise<{ defaultRole: string; appIdent
   return await prisma.namedAgentTeam.findUnique({ where: { agentId }, select: { defaultRole: true, appIdentities: true, firstPublishedAt: true } }) as any;
 }
 
-/** The team orgs a user can publish to: active memberships of NON-personal orgs that are not suspended. */
-async function publishTargets(userId: string): Promise<Array<{ id: string; name: string }>> {
+/** The team orgs a user can publish to: active memberships of NON-personal orgs that are not suspended. (Also read by chat-capabilities' "Share with my team".) */
+export async function publishTargets(userId: string): Promise<Array<{ id: string; name: string }>> {
   const ms = await prisma.membership.findMany({ where: { userId, deactivatedAt: null }, select: { organizationId: true }, take: 100 }) as Array<{ organizationId: string }>;
   if (!ms.length) return [];
   // A suspended org is never offered: publishAgent refuses it.

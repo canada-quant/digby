@@ -25,14 +25,13 @@ function isKatex(el: HastElement): boolean {
   return list.includes('katex') || list.includes('katex-display');
 }
 
-/** Split a text value into word spans, keeping whitespace as plain text. */
+/** Split a text value into word spans, each carrying its trailing whitespace. */
 export function splitWords(value: string): HastNode[] {
   const out: HastNode[] = [];
-  const re = /(\s+)/;
-  for (const piece of value.split(re)) {
-    if (!piece) continue;
-    if (re.test(piece)) out.push({ type: 'text', value: piece });
-    else out.push({ type: 'element', tagName: 'span', properties: { className: ['dg-word'] }, children: [{ type: 'text', value: piece }] });
+  const lead = /^\s+/.exec(value);
+  if (lead) out.push({ type: 'text', value: lead[0] });
+  for (const piece of value.slice(lead ? lead[0].length : 0).match(/\S+\s*/g) ?? []) {
+    out.push({ type: 'element', tagName: 'span', properties: { className: ['dg-word'] }, children: [{ type: 'text', value: piece }] });
   }
   return out;
 }

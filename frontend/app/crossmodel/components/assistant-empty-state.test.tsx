@@ -75,7 +75,7 @@ describe('the chat header', () => {
     const chip = host.querySelector('[data-testid="chat-assistant-badge"]')!;
     expect(chip.textContent).toContain('Tax helper');
     expect(chip.textContent).toContain('🧾');
-    expect(chip.getAttribute('title')).toBe('Assistant: Tax helper');
+    expect(chip.getAttribute('title')).toBe('Template: Tax helper'); // F1: users see templates, never assistants
     act(() => root.unmount());
     host.remove();
     await render(createElement(FloatingChrome, { ...base, chatTitle: null, assistant: { name: 'Tax helper', emoji: '🧾' } }));
@@ -99,8 +99,8 @@ describe('wiring (source-level)', () => {
     const page = read('../page.tsx');
     expect(page).toContain('onAssistantChange={handleChatAssistant}');
     expect(page).toContain('assistant={codeChatId ? chatAssistants[codeChatId] ?? null : null}');
-    // SEC-8: the rail label is a catalog key (en-CA "Assistants").
-    expect(page).toMatch(/label=\{tNav\('assistants'\)\}\s+onClick=\{\(\) => router\.push\('\/assistants'\)\}/);
-    expect(enCA.nav.assistants).toBe('Assistants');
+    // F1 (owner 2026-11-22, "everything is a chat"): no Assistants rail entry — templates start from the new-chat flow.
+    expect(page).not.toContain("router.push('/assistants')");
+    expect((enCA.nav as Record<string, unknown>).assistants).toBeUndefined();
   });
 });

@@ -68,6 +68,9 @@ export const CONVERTED_FILES = [
   'app/crossmodel/account/McpServersSection.tsx', // AGT-7 follow-up
   'app/crossmodel/account/WorkSyncPanel.tsx', // AGT-8
   'app/crossmodel/account/WorkSourcesSection.tsx', // AGT-8
+  // F1 chat capabilities (owner 2026-11-22, "everything is a chat")
+  'app/crossmodel/components/ChatCapabilitiesSection.tsx',
+  'app/crossmodel/components/TemplatePickerDialog.tsx',
   'components/i18n/LanguageSwitch.tsx',
   'components/ui/dialog.tsx',
   'components/ui/password-toggle.tsx',

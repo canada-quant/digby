@@ -317,6 +317,8 @@ export class ChatAgentSSEAdapter {
         this.onReasoning(String(data?.delta ?? ''));
         return;
       case 'tool_call':
+        // ORDER (2026-11-24): every word written BEFORE this call goes on the wire before its row.
+        this.settleTextBeforeTool();
         this.send('agent-activity', { kind: 'tool', label: 'Digby', name: String(data?.name ?? ''), detail: toolDetail(String(data?.name ?? ''), data?.args), ...liveToolArgs(String(data?.name ?? ''), data?.args) });
         this.onToolCall(String(data?.name ?? ''), data?.args);
         return;
@@ -449,7 +451,8 @@ export class ChatAgentSSEAdapter {
     this.send('progress', { message, stage });
   }
 
-  private onToolCall(name: string, args: any): void {
+  /** Settle the text segment a tool call closes before the tool row is emitted. */
+  private settleTextBeforeTool(): void {
     // FIRST-WORD OPENER (ticket 4f7263e4, 2026-10-11): the attempt's FIRST
     // pre-tool segment is the doctrine's opener line ("Open with one useful
     // line" — chat-agent/first-word-note.ts) — deliver it as the answer's
@@ -485,6 +488,10 @@ export class ChatAgentSSEAdapter {
     // model called a tool), the streamed prefix stays — acceptable per plan C3;
     // the doctrine instructs the model to research first, answer last.
     this.streaming = false;
+  }
+
+  /** The tool call's status line (the text it closed is already settled). */
+  private onToolCall(name: string, args: any): void {
 
     // Status lines carry the REAL target of the tool call (query / host /
     // task — owner directive 2026-08-30: no canned "Digby is checking X…"

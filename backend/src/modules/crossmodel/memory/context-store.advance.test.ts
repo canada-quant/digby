@@ -91,14 +91,15 @@ describe('storeDeleteChatScoped — a deleted chat leaves no chat-keyed rows beh
     expect(deleteMany).toHaveBeenCalledTimes(1);
     // Ticket 458342f5: a finished background worker's spilled report lives under
     // [chatId,'background-report'] and must die with the chat like thread state.
-    expect(deleteMany).toHaveBeenCalledWith({ where: { namespacePath: { in: ['c1:thread', 'c1:supervisor-archive', 'c1:background-report', 'c2:thread', 'c2:supervisor-archive', 'c2:background-report'] } } });
+    // F1 (2026-11-22): a chat's capability state ([chatId,'chat-capabilities']) dies with it too.
+    expect(deleteMany).toHaveBeenCalledWith({ where: { namespacePath: { in: ['c1:thread', 'c1:supervisor-archive', 'c1:background-report', 'c1:chat-capabilities', 'c2:thread', 'c2:supervisor-archive', 'c2:background-report', 'c2:chat-capabilities'] } } });
   });
 
   it('chunks large account sweeps and does nothing for no chats', async () => {
     const deleteMany = jest.fn(async (args: any) => ({ count: args.where.namespacePath.in.length }));
     const ids = Array.from({ length: 600 }, (_, i) => `chat-${i}`);
-    expect(await cs.storeDeleteChatScoped(ids, { contextStoreEntry: { deleteMany } })).toBe(1800);
-    expect(deleteMany).toHaveBeenCalledTimes(4);
+    expect(await cs.storeDeleteChatScoped(ids, { contextStoreEntry: { deleteMany } })).toBe(2400);
+    expect(deleteMany).toHaveBeenCalledTimes(5);
     expect(deleteMany.mock.calls.every((c: any[]) => c[0].where.namespacePath.in.length <= 500)).toBe(true);
     deleteMany.mockClear();
     expect(await cs.storeDeleteChatScoped([], { contextStoreEntry: { deleteMany } })).toBe(0);

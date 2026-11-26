@@ -209,6 +209,14 @@ RUN apk add --no-cache ca-certificates deno && \
     chmod +x /usr/local/bin/yt-dlp; \
     yt-dlp --version && deno --version
 
+# ── Time-zone data newer than this Node's own copy (2026-11-25) ─────────────
+# Node 20 ships tzdata 2025c; 2026e moved BC, Alberta, Manitoba & western NWT
+# to permanent daylight time. ICU reads ICU_TIMEZONE_FILES_DIR at start-up;
+# verify.cjs fails the build if broken and prunes automatically once Node ships >=2026e.
+COPY icu-tz /opt/icu-tz
+ENV ICU_TIMEZONE_FILES_DIR=/opt/icu-tz
+RUN node /opt/icu-tz/verify.cjs --prune
+
 COPY package*.json ./
 
 # Separate mount id from the build stage — dev vs production dep sets differ.

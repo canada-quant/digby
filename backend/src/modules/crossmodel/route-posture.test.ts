@@ -209,6 +209,12 @@ jest.mock('./assistants/assistants.controller', () => {
   };
 });
 
+// Chat capabilities (F1, owner 2026-11-22 "everything is a chat")
+jest.mock('./chat-capabilities/chat-capabilities.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return { __esModule: true, getCapabilities: ok, changeCapability: ok, templates: ok, fromTemplate: ok };
+});
+
 // Named agents (SUP-2): same shape — the real router, zod schemas and
 // rejectChild run; the handlers answer 200 (the service, owner-only tenancy and
 // the run semantics are covered by named-agents/named-agents.routes.test.ts).
@@ -379,6 +385,7 @@ import userSkillRoutes from './skills/user-skills.routes';
 import skillRegistryRoutes from './skills/skill-registry.routes';
 import actionRuleRoutes from './action-rules/action-rules.routes';
 import assistantRoutes from './assistants/assistants.routes';
+import chatCapabilityRoutes from './chat-capabilities/chat-capabilities.routes';
 import namedAgentRoutes from './named-agents/named-agents.routes';
 import meetingRoutes from './meetings/meetings.routes';
 import noteRoutes from './notes/notes.routes';
@@ -410,6 +417,7 @@ function buildApp(): Express {
   // CHAT-11 assistants — post-guard and BEFORE every blanket-rejectChild router (app.ts mounts it right after
   // childrenRoutes, ahead of projectsRoutes; modelEndpointsRoutes, mounted early here, also carries one).
   app.use('/api/crossmodel', assistantRoutes);
+  app.use('/api/crossmodel', chatCapabilityRoutes);
   app.use('/api/crossmodel', modelEndpointsRoutes); // admin model registry (mounted like app.ts — the ghost-endpoint posture pins ride it)
   app.use('/api/crossmodel', crossmodelRoutes);
   app.use('/api/crossmodel', childrenRoutes);
@@ -661,6 +669,44 @@ describe('app-level authenticate guard — authed posture preserved', () => {
   it('assistants (CHAT-11): an adult token reaches every handler', async () => {
     for (const [method, path, body] of [...ASSISTANT_KID_ROUTES, ...ASSISTANT_ADULT_ROUTES]) {
       expect((await promptFetch(method, path, body, 'good-token')).status).toBe(200);
+    }
+  });
+
+  // Chat capabilities (F1, owner 2026-11-22 "everything is a chat")
+  const CAP_CHAT_ID = '123e4567-e89b-12d3-a456-426614174011';
+  const CAP_TEMPLATE_ID = '123e4567-e89b-12d3-a456-426614174012';
+  const CAPABILITY_KID_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/templates'],
+    ['POST', `/api/crossmodel/chats/from-template/${CAP_TEMPLATE_ID}`],
+  ];
+  const CAPABILITY_ADULT_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', `/api/crossmodel/chats/${CAP_CHAT_ID}/capabilities`],
+    ['POST', `/api/crossmodel/chats/${CAP_CHAT_ID}/capabilities`, { kind: 'background.pause' }],
+    ['POST', `/api/crossmodel/chats/${CAP_CHAT_ID}/capabilities`, { kind: 'reach.connect', provider: 'slack', workspaceId: 'T024BE7LF', channelId: 'C024BE91L' }],
+  ];
+
+  it('chat capabilities (F1): 401 without a token on every route', async () => {
+    for (const [method, p, body] of [...CAPABILITY_KID_ROUTES, ...CAPABILITY_ADULT_ROUTES]) {
+      expect([method, p, (await promptFetch(method, p, body)).status]).toEqual([method, p, 401]);
+    }
+  });
+
+  it('chat capabilities (F1): a child token is 403d on every capability route', async () => {
+    for (const [method, p, body] of CAPABILITY_ADULT_ROUTES) {
+      const res = await promptFetch(method, p, body, 'child-token');
+      expect([method, p, res.status]).toEqual([method, p, 403]);
+    }
+  });
+
+  it('chat capabilities (F1): a child token reaches the template list and start-from-template', async () => {
+    for (const [method, p, body] of CAPABILITY_KID_ROUTES) {
+      expect([method, p, (await promptFetch(method, p, body, 'child-token')).status]).toEqual([method, p, 200]);
+    }
+  });
+
+  it('chat capabilities (F1): an adult token reaches every handler', async () => {
+    for (const [method, p, body] of [...CAPABILITY_KID_ROUTES, ...CAPABILITY_ADULT_ROUTES]) {
+      expect([method, p, (await promptFetch(method, p, body, 'good-token')).status]).toEqual([method, p, 200]);
     }
   });
 
