@@ -138,6 +138,20 @@ jobs:
           # ENOSPC while writing its OWN diag log, which destroyed the job log: every
           # unstarted leg showed as "skipped" and the failure was unreadable. Fail
           # HERE, legibly, and leave headroom instead of discovering it mid-load.
+          # RECLAIM (defect, run 45955098782): the budget above held for the
+          # 1.0.2→1.0.3 pair but NOT for 1.0.3→1.1.0 — L7 died on ENOSPC and the
+          # job log was destroyed, unreadable. The stock runner image carries
+          # SDK trees this job never touches (its toolchain is docker, node,
+          # helm and git — none of them live in these paths, and
+          # /opt/hostedtoolcache is kept for setup-* tools). Removing them HERE
+          # turns the ~15 GiB ceiling into enough headroom for the 1.1.0 pair.
+          for d in /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+                   /usr/local/.ghcup /usr/local/share/boost \
+                   /opt/swift /usr/share/swift; do
+            rm -rf "$d" 2>/dev/null || true
+          done
+          rm -rf /usr/local/julia* 2>/dev/null || true
+          df -h / | tail -1
           FREE_MIB=$(df -m / | awk 'NR==2{print $4}')
           echo "free disk: ${FREE_MIB} MiB"
           NEED_MIB=12000
@@ -650,6 +664,16 @@ jobs:
           cp "$DIR/.env" "$B/.env"
           cp "$DIR/gate-override.yml" "$B/gate-override.yml"
           bash "$B/load-images.sh" "$B"
+          # Same reclaim as bundle A's load step (run 42399677579): the archive's
+          # content is in the docker store now — for B the load is an additive
+          # no-op because the build pulled those images — so the extracted copy
+          # is pure ballast. This is the ONE ballast class this step never
+          # reclaimed, and run 45955098782 died on exactly it (ENOSPC at L7,
+          # job log destroyed). L8 rolls back from the docker STORE, never from
+          # this tar (that additivity IS the rollback claim).
+          du -sh "$B/images/all-images.tar" || true
+          rm -f "$B/images/all-images.tar"
+          df -h / | tail -1
           cd "$B"
           docker compose --env-file .env -f "$COMPOSE" -f gate-override.yml up -d --pull never --remove-orphans
           BASE="http://127.0.0.1:$GATE_PORT"
