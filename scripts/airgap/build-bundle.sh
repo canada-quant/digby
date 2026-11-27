@@ -54,6 +54,10 @@ VERSION=
 OUT=$ROOT/tmp/airgap-bundle
 ARCH=${ARCH:-amd64}
 REGISTRY=${DIGBY_IMAGE_REGISTRY:-ghcr.io/canada-quant/digby}
+# Oldest tag that exists on the consolidated mcp-connectors package — the
+# pre-consolidation fallback below resolves to it. Bump alongside the pair when
+# a release makes a true per-version tag available again.
+MCP_CONNECTORS_FALLBACK=1.1.0
 TAG=
 
 die() { echo "build-bundle.sh: $1" >&2; exit "${2:-1}"; }
@@ -115,9 +119,23 @@ echo "relay $REGISTRY-backend:$TAG" >> "$WORK/pull.txt"
 echo "worker $REGISTRY-backend:$TAG" >> "$WORK/pull.txt"
 echo "migrate $REGISTRY-backend:$TAG-build" >> "$WORK/pull.txt"
 echo "frontend $REGISTRY-frontend:$TAG" >> "$WORK/pull.txt"
-for n in mcp-connectors digby-mcp; do
-  echo "$n $REGISTRY-$n:$TAG" >> "$WORK/pull.txt"
-done
+# mcp-connectors: the consolidated image first shipped with v1.1.0 (2026-11-24).
+# Releases cut before the 2026-11-25 connector consolidation shipped SIX separate
+# connector images — digby-{google,github,x,slack,asana,discord}-mcp — which the
+# consolidation DELETED from the registry: they cannot be pulled at any tag, and
+# the consolidated package has no tag below MCP_CONNECTORS_FALLBACK. A bundle for
+# a pre-consolidation version therefore falls back to the consolidated image at
+# that tag, the same per-service fallback the infrastructure images use above.
+# The lock (images.json) records the TRUE tag and digest, so the bundle never
+# claims a $TAG connectors image that does not exist; for such pairs the
+# connectors service is simply a no-op across the upgrade/rollback legs.
+if docker manifest inspect "$REGISTRY-mcp-connectors:$TAG" >/dev/null 2>&1; then
+  echo "mcp-connectors $REGISTRY-mcp-connectors:$TAG" >> "$WORK/pull.txt"
+else
+  say "  mcp-connectors: $VERSION predates the consolidated image — falling back to $MCP_CONNECTORS_FALLBACK (the six separate connector packages this release shipped were deleted by the consolidation)"
+  echo "mcp-connectors $REGISTRY-mcp-connectors:$MCP_CONNECTORS_FALLBACK" >> "$WORK/pull.txt"
+fi
+echo "digby-mcp $REGISTRY-digby-mcp:$TAG" >> "$WORK/pull.txt"
 echo "brightdata-mcp $REGISTRY-mcp-gateway:$TAG" >> "$WORK/pull.txt"
 echo "browser-service $REGISTRY-browser-service:$TAG" >> "$WORK/pull.txt"
 
