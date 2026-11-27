@@ -299,7 +299,7 @@ exit 0
 STUB
 chmod +x "$driftbin/docker"
 
-drift_co="$(make_checkout 'https://github.com/pasta-paul/digby-selfhost-lab.git' 1)"
+drift_co="$(make_checkout 'https://github.com/example-org/digby-selfhost-lab.git' 1)"
 drift_head="$(git -C "$drift_co" rev-parse HEAD)"
 
 # 9a. drift ⇒ reconcile: compose up -d --build runs with DEPLOY_SHA=HEAD
