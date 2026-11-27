@@ -17,8 +17,14 @@ name: Air-gap no-egress gate
 #   run is a wish). Run 44486726778 on 2026-11-19 was that run; see `on:`.
 #
 # WHY IT IS SAFE ON PUBLIC RUNNERS
-#   It needs NO secrets — docker, node, helm and the public images only — so a
-#   nightly run on GitHub-hosted runners costs nothing in credential exposure.
+#   It needs NO stored secrets — docker, node, helm, and the release images,
+#   pulled with the job's auto-injected GITHUB_TOKEN (permissions: packages:
+#   read below). The images were public when this gate was written and turned
+#   private with the 2026-11-24/25 pre-flip hardening, which is when the nightly
+#   started failing `error from registry: unauthorized` on its very first pull
+#   (runs 45561499731, 45769001819); the ghcr login step below is the fix.
+#   Nothing is stored in the repo, so a nightly run on GitHub-hosted runners
+#   still costs nothing in credential exposure.
 #
 # WHAT IT DOES NOT PROVE — stated here so nobody over-reads a green run
 #   * No real customer air-gap hardware is involved; the network is docker's
@@ -69,12 +75,12 @@ on:
       from_version:
         description: 'Bundle version to install and roll back TO'
         required: false
-        default: '1.0.2'
+        default: '1.0.3'
         type: string
       to_version:
         description: 'Bundle version to UPGRADE to'
         required: false
-        default: '1.0.3'
+        default: '1.1.0'
         type: string
 
 concurrency:
@@ -83,10 +89,18 @@ concurrency:
 
 permissions:
   contents: read
+  # The release images on ghcr.io/canada-quant are private (since the
+  # 2026-11-24/25 pre-flip hardening); the bundles are built from them, so the
+  # job's auto-injected token needs read access. Zero stored secrets either way.
+  packages: read
 
 env:
-  FROM_VERSION: ${{ inputs.from_version || '1.0.2' }}
-  TO_VERSION: ${{ inputs.to_version || '1.0.3' }}
+  # NOTE: the schedule path carries NO inputs, so the || fallbacks below are
+  # what the NIGHTLY actually runs on — keep them in sync with the
+  # workflow_dispatch defaults above (bumping only one of the two spots leaves
+  # the gate on the stale pair).
+  FROM_VERSION: ${{ inputs.from_version || '1.0.3' }}
+  TO_VERSION: ${{ inputs.to_version || '1.1.0' }}
   COMPOSE: compose/docker-compose.airgap.yml
   GATE_PORT: '18080'
   # The one address SELFHOST_ADMIN_EMAIL names, so the account L3 registers is
@@ -124,6 +138,20 @@ jobs:
           # ENOSPC while writing its OWN diag log, which destroyed the job log: every
           # unstarted leg showed as "skipped" and the failure was unreadable. Fail
           # HERE, legibly, and leave headroom instead of discovering it mid-load.
+          # RECLAIM (defect, run 45955098782): the budget above held for the
+          # 1.0.2→1.0.3 pair but NOT for 1.0.3→1.1.0 — L7 died on ENOSPC and the
+          # job log was destroyed, unreadable. The stock runner image carries
+          # SDK trees this job never touches (its toolchain is docker, node,
+          # helm and git — none of them live in these paths, and
+          # /opt/hostedtoolcache is kept for setup-* tools). Removing them HERE
+          # turns the ~15 GiB ceiling into enough headroom for the 1.1.0 pair.
+          for d in /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+                   /usr/local/.ghcup /usr/local/share/boost \
+                   /opt/swift /usr/share/swift; do
+            rm -rf "$d" 2>/dev/null || true
+          done
+          rm -rf /usr/local/julia* 2>/dev/null || true
+          df -h / | tail -1
           FREE_MIB=$(df -m / | awk 'NR==2{print $4}')
           echo "free disk: ${FREE_MIB} MiB"
           NEED_MIB=12000
@@ -138,6 +166,17 @@ jobs:
             [ -x "$f" ] || { echo "::error::$f missing or not executable"; exit 1; }
           done
           echo "PREFLIGHT OK"
+
+      - name: Log in to ghcr.io (the release images are private)
+        # 2026-11-27: the nightly went red with `error from registry:
+        # unauthorized` on its very first pull once the release packages turned
+        # private. The login uses ONLY the auto-injected GITHUB_TOKEN — the
+        # org's packages grant pull access to this repository's Actions token
+        # (publish-images pushes them with that same token), so no secret is
+        # added and the repo's zero-secrets posture is untouched.
+        run: |
+          set -euo pipefail
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       # ── Build the two bundles ──────────────────────────────────────────────
       # Real bundles from REAL published releases. A single fake bundle would let
@@ -625,6 +664,16 @@ jobs:
           cp "$DIR/.env" "$B/.env"
           cp "$DIR/gate-override.yml" "$B/gate-override.yml"
           bash "$B/load-images.sh" "$B"
+          # Same reclaim as bundle A's load step (run 42399677579): the archive's
+          # content is in the docker store now — for B the load is an additive
+          # no-op because the build pulled those images — so the extracted copy
+          # is pure ballast. This is the ONE ballast class this step never
+          # reclaimed, and run 45955098782 died on exactly it (ENOSPC at L7,
+          # job log destroyed). L8 rolls back from the docker STORE, never from
+          # this tar (that additivity IS the rollback claim).
+          du -sh "$B/images/all-images.tar" || true
+          rm -f "$B/images/all-images.tar"
+          df -h / | tail -1
           cd "$B"
           docker compose --env-file .env -f "$COMPOSE" -f gate-override.yml up -d --pull never --remove-orphans
           BASE="http://127.0.0.1:$GATE_PORT"
