@@ -557,61 +557,72 @@ export class AuthService {
   }
 
   async refresh(token: string) {
-    // Verify refresh token
+    // Verify refresh token signature and claims before opening a transaction
     const payload = verifyRefreshToken(token);
 
-    // Check if token exists in database
-    const storedToken = await prisma.refreshToken.findUnique({
-      where: { token },
-    });
+    return prisma.$transaction(async (tx) => {
+      const now = new Date();
 
-    if (!storedToken || storedToken.expiresAt < new Date()) {
-      throw new AppError(401, 'Invalid refresh token');
-    }
+      // Re-verify active, non-deleted user inside the transaction before
+      // consuming and replacing credentials.
+      const user = await tx.user.findUnique({
+        where: { id: payload.userId },
+      });
 
-    // Get user
-    const user = await prisma.user.findUnique({
-      where: { id: payload.userId },
-    });
+      if (!user || !user.isActive || user.deletedAt) {
+        throw new AppError(401, 'User not found');
+      }
 
-    if (!user || !user.isActive) {
-      throw new AppError(401, 'User not found');
-    }
+      // Atomically consume the old refresh token inside the same transaction as
+      // the replacement create.
+      // deleteMany (not delete): when a concurrent refresh, logout, or
+      // revokeAllUserAccess() removes the row, single-record delete threw
+      // Prisma P2025 (logged as a 500 error). Requiring count > 0 turns that
+      // race cleanly into an operational 401 (stale-session info, never 500),
+      // and keeping deleteMany + create in one transaction preserves single-use
+      // rotation and closes the delete-to-create revocation race window.
+      const consumed = await tx.refreshToken.deleteMany({
+        where: {
+          token,
+          userId: user.id,
+          expiresAt: { gte: now },
+        },
+      });
 
-    // Generate new tokens
-    const accessToken = generateAccessToken({
-      userId: user.id,
-      email: user.email,
-      role: user.role,
-      isChild: user.isChild,
-      parentId: user.parentId,
-    });
+      if (consumed.count === 0) {
+        throw new AppError(401, 'Invalid refresh token');
+      }
 
-    const newRefreshToken = generateRefreshToken({
-      userId: user.id,
-      email: user.email,
-      role: user.role,
-      isChild: user.isChild,
-      parentId: user.parentId,
-    });
-
-    // Delete old refresh token and create new one
-    await prisma.refreshToken.delete({
-      where: { token },
-    });
-
-    await prisma.refreshToken.create({
-      data: {
+      // Generate new tokens only after the old token has been atomically consumed
+      const accessToken = generateAccessToken({
         userId: user.id,
-        token: newRefreshToken,
-        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-      },
-    });
+        email: user.email,
+        role: user.role,
+        isChild: user.isChild,
+        parentId: user.parentId,
+      });
 
-    return {
-      accessToken,
-      refreshToken: newRefreshToken,
-    };
+      const newRefreshToken = generateRefreshToken({
+        userId: user.id,
+        email: user.email,
+        role: user.role,
+        isChild: user.isChild,
+        parentId: user.parentId,
+      });
+
+      await tx.refreshToken.create({
+        data: {
+          userId: user.id,
+          token: newRefreshToken,
+          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        },
+      });
+
+      return {
+        accessToken,
+        refreshToken: newRefreshToken,
+      };
+    });
   }
 
 
