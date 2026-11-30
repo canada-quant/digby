@@ -99,7 +99,7 @@ import {
 } from './egress-policy';
 
 const DEV_LABEL = 'digby.dev.container';
-const DEV_IMAGE = () => process.env.CODING_DEV_IMAGE || process.env.CODING_RUNNER_IMAGE || 'node:20';
+const DEV_IMAGE = () => process.env.CODING_DEV_IMAGE || process.env.CODING_RUNNER_IMAGE || 'node:24';
 const VOLUME_NAME = () => process.env.CODING_WORKSPACE_VOLUME || 'crossmodel_coding_workspaces';
 // Memory ceiling for the shared dev container (ticket db25c401): 4 GiB was
 // repeatedly exhausted by co-tenant sessions' verify chains (tsc/jest each

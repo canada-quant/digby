@@ -116,7 +116,7 @@ stage_agent_bundle() {
   #     pre-extracted node.exe.
   local node_exe="${DIGBY_NODE_EXE:-}"
   if [[ -z "$node_exe" ]]; then
-    local node_ver="${DIGBY_NODE_VERSION:-22.23.3}"
+    local node_ver="${DIGBY_NODE_VERSION:-24.22.3}"
     local cache_zip="${DIGBY_NODE_ZIP:-/tmp/node-v$node_ver-win-x64.zip}"
     if [[ ! -f "$cache_zip" && -f "$out/node.exe" ]]; then
       echo "    agent: node.exe already staged — skipping the download"

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Build stage
-FROM node:20-alpine AS build
+FROM node:24-alpine AS build
 
 # ── Source revision provenance (ticket b37bf85f, 2026-11-06) ────────────────
 # The commit this image was built from. Two consumers, both of which used to
@@ -42,7 +42,7 @@ ENV NODE_OPTIONS="--max-old-space-size=4096"
 RUN npm run build
 
 # Production stage
-FROM node:20-alpine AS production
+FROM node:24-alpine AS production
 
 WORKDIR /app
 

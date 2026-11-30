@@ -49,14 +49,14 @@ RUN --mount=type=secret,id=extra_ca,required=false set -eux; \
 
 FROM ${DEBIAN_BASE}
 
-ARG NODE_VERSION=20.20.2
-# sha256 from https://nodejs.org/dist/v20.20.2/SHASUMS256.txt (the release's own list).
-ARG NODE_SHA256_X64=df770b2a6f130ed8627c9782c988fda9669fa23898329a61a871e32f965e007d
-ARG NODE_SHA256_ARM64=73093db209e4e9e09dd7d15a47aeaab1b74833830df03efa5f942a1122c5fa71
+ARG NODE_VERSION=24.22.3
+# sha256 from https://nodejs.org/dist/v24.22.3/SHASUMS256.txt (the release's own list).
+ARG NODE_SHA256_X64=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb
+ARG NODE_SHA256_ARM64=6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c
 ARG YARN_VERSION=1.22.22
 # sha512 = the npm registry's published dist.integrity for yarn@1.22.22
 # (`npm view yarn@1.22.22 dist.integrity`, base64 → hex). Its files are
-# byte-identical to node:20's /opt/yarn-v1.22.22.
+# byte-identical to node:24's /opt/yarn-v1.22.22.
 ARG YARN_SHA512=a6b2f7906b721bba3d67d4aff083df04dad64c399707841b7acf00f6b133b7ac24255f2652fa22ae3534329dc6180534e98d17432037ff6fd140556e2bb3137e
 
 ENV NODE_VERSION=${NODE_VERSION} \

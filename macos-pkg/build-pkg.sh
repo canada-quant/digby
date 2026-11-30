@@ -30,7 +30,7 @@ BUNDLE_ID="${BUNDLE_ID:-ai.digby.imessage-agent}"
 # VERSION env still wins (release pinning). Computed after ROOT (below).
 VERSION="${VERSION:-}"
 INSTALL_DIR="${INSTALL_DIR:-/Library/Digby/imessage-agent}"
-NODE_VERSION="${NODE_VERSION:-v20.18.1}"
+NODE_VERSION="${NODE_VERSION:-v24.22.3}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-digby-notary}"
 APP_IDENTITY="${APP_IDENTITY:-Developer ID Application: Paul Cozzolino ($TEAM_ID)}"
 INSTALLER_IDENTITY="${INSTALLER_IDENTITY:-Developer ID Installer: Paul Cozzolino ($TEAM_ID)}"
@@ -57,9 +57,9 @@ echo "▶ Building Digby agent installer  (team $TEAM_ID, $BUNDLE_ID v$VERSION)"
 # can't trigger "ambiguous identity". Policies differ:
 #   • Developer ID Application → code-signing policy
 #   • Developer ID Installer   → basic policy (installer certs aren't code-signing)
-APP_HASH="$(security find-identity -v -p codesigning | awk -v n="$APP_IDENTITY" 'index($0,n){print $2; exit}')"
+APP_HASH="${APP_HASH:-$(security find-identity -v -p codesigning | awk -v n="$APP_IDENTITY" 'index($0,n){print $2; exit}')}"
 [ -n "$APP_HASH" ] || { echo "✗ Missing/invalid signing identity: $APP_IDENTITY"; echo "  Ensure the cert+key are in login and the Developer ID intermediate is installed."; exit 1; }
-INST_HASH="$(security find-identity -v -p basic | awk -v n="$INSTALLER_IDENTITY" 'index($0,n){print $2; exit}')"
+INST_HASH="${INST_HASH:-$(security find-identity -v -p basic | awk -v n="$INSTALLER_IDENTITY" 'index($0,n){print $2; exit}')}"
 [ -n "$INST_HASH" ] || { echo "✗ Missing/invalid signing identity: $INSTALLER_IDENTITY"; echo "  If this cert was recreated, make sure you did not revoke the one in your keychain,"; echo "  and that the Developer ID intermediate is installed (open http://certs.apple.com/devidg2.der)."; exit 1; }
 echo "  Application identity: $APP_HASH"
 echo "  Installer identity:   $INST_HASH"
@@ -86,23 +86,7 @@ if [[ "$MANIFEST_VERSION" != "$VERSION" ]]; then
 fi
 echo "  Release manifest $MANIFEST_VERSION matches agent $VERSION ✓"
 
-# ── 1. Build the agent (TypeScript → dist/) ───────────────────────────────────
-echo "▶ Building the agent…"
-( cd "$AGENT_SRC" && (npm ci || npm install) && npm run build )
-
-# ── 2. Assemble the payload at INSTALL_DIR ────────────────────────────────────
-mkdir -p "$APP_ROOT" "$SCRIPTS"
-cp -R "$AGENT_SRC/dist" "$APP_ROOT/dist"
-cp "$AGENT_SRC/package.json" "$APP_ROOT/package.json"
-
-# Production-only node_modules (compiles better-sqlite3 for THIS arch)
-echo "▶ Installing runtime dependencies…"
-PKGTMP="$BUILD/pkgtmp"; mkdir -p "$PKGTMP"
-cp "$AGENT_SRC/package.json" "$AGENT_SRC/package-lock.json" "$PKGTMP/"
-( cd "$PKGTMP" && npm ci --omit=dev )
-cp -R "$PKGTMP/node_modules" "$APP_ROOT/node_modules"
-
-# ── 3. Bundle a Node runtime (so end users need nothing installed) ────────────
+# ── 1. Download the bundled Node runtime FIRST (match ABI for better-sqlite3) ─
 case "$(uname -m)" in
   arm64)  NARCH=arm64 ;;
   x86_64) NARCH=x64 ;;
@@ -116,20 +100,49 @@ case "$(uname -m)" in
   arm64)  PKG_ARCH=arm64 ;;
   x86_64) PKG_ARCH=x86_64 ;;
 esac
-echo "▶ Bundling Node $NODE_VERSION ($NARCH)…"
+NODE_DIR="$BUILD/node-$NODE_VERSION-darwin-$NARCH"
+echo "▶ Fetching bundled Node $NODE_VERSION ($NARCH)…"
 curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-darwin-$NARCH.tar.gz" -o "$BUILD/node.tgz"
 tar -xzf "$BUILD/node.tgz" -C "$BUILD"
+
+# ── 2. Build the agent (TypeScript → dist/) using bundled Node ────────────────
+echo "▶ Building the agent…"
+( cd "$AGENT_SRC" && PATH="$NODE_DIR/bin:$PATH" npm ci && PATH="$NODE_DIR/bin:$PATH" npm run build )
+
+# ── 3. Assemble the payload at INSTALL_DIR ────────────────────────────────────
+mkdir -p "$APP_ROOT" "$SCRIPTS"
+cp -R "$AGENT_SRC/dist" "$APP_ROOT/dist"
+cp "$AGENT_SRC/package.json" "$APP_ROOT/package.json"
+
+# Production-only node_modules compiled against the BUNDLED Node's ABI
+echo "▶ Installing runtime dependencies (Node $NODE_VERSION ABI)…"
+PKGTMP="$BUILD/pkgtmp"; mkdir -p "$PKGTMP"
+cp "$AGENT_SRC/package.json" "$AGENT_SRC/package-lock.json" "$PKGTMP/"
+( cd "$PKGTMP" && PATH="$NODE_DIR/bin:$PATH" npm ci --omit=dev --build-from-source )
+cp -R "$PKGTMP/node_modules" "$APP_ROOT/node_modules"
+
 # Ship the Node runtime under a recognizable name — this is the binary the user
 # adds to Full Disk Access, so "DigbyAgent" reads far better than "node"
 # (51d8dbe0: TCC lists the executable's name; the CLI installer ships the
 # same name, ~/Library/Application Support/Digby/bin/DigbyAgent).
-cp "$BUILD/node-$NODE_VERSION-darwin-$NARCH/bin/node" "$APP_ROOT/DigbyAgent"
+cp "$NODE_DIR/bin/node" "$APP_ROOT/DigbyAgent"
 
 # ── 4. Sign every Mach-O binary (Developer ID Application + hardened runtime) ──
 echo "▶ Code-signing binaries…"
+# V8 (node) needs JIT entitlements under the hardened runtime, or it crashes at launch.
+NODE_ENT="$BUILD/agent-node.entitlements"
+cat > "$NODE_ENT" <<'ENT'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>com.apple.security.cs.allow-jit</key><true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
+</dict></plist>
+ENT
 while IFS= read -r -d '' f; do
   codesign --force --options runtime --timestamp --sign "$APP_HASH" "$f"
-done < <(find "$APP_ROOT" \( -name 'DigbyAgent' -o -name '*.node' -o -name '*.dylib' \) -type f -print0)
+done < <(find "$APP_ROOT" \( -name '*.node' -o -name '*.dylib' \) -type f -print0)
+codesign --force --options runtime --timestamp --entitlements "$NODE_ENT" --sign "$APP_HASH" "$APP_ROOT/DigbyAgent"
 
 # ── 5. postinstall script ─────────────────────────────────────────────────────
 cp "$ROOT/macos-pkg/scripts/postinstall" "$SCRIPTS/postinstall"

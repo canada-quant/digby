@@ -147,7 +147,7 @@ export function buildPod(o: {
       ...(c.tolerations && c.tolerations.length ? { tolerations: c.tolerations } : {}),
       containers: [{
         name: K8S_CONTAINER,
-        image: c.image || 'node:20',
+        image: c.image || 'node:24',
         command: ['sleep', 'infinity'],
         workingDir: o.worktree,
         env: [{ name: 'HOME', value: '/tmp' }],

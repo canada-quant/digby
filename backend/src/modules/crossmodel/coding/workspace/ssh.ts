@@ -305,7 +305,7 @@ export class SshWorkspace extends SyncedRemoteWorkspace {
     const name = this.containerName;
     const run = remoteDockerRunScript({
       container: name, sessionId: this.sessionId, hostDir: this.remoteDir(), worktree: this.worktree, uid: this.uid, gid: this.gid,
-      image: this.cfg.image || 'node:20', memory: this.cfg.dockerMemory || '8g', cpus: this.cfg.dockerCpus ?? 4,
+      image: this.cfg.image || 'node:24', memory: this.cfg.dockerMemory || '8g', cpus: this.cfg.dockerCpus ?? 4,
       gpus: this.cfg.dockerGpus || undefined, network: this.network, runtime: this.runtime,
     });
     const script = `st=$(docker inspect -f '{{.State.Running}} {{index .Config.Labels "digby.code.isolation"}}' ${shq(name)} 2>/dev/null || true); ` +

@@ -10,9 +10,9 @@
 # Building/pushing is a MANUAL ops step for now — deliberately NOT wired into
 # CI. See README.md alongside this file.
 
-# Match the runner image family (CODING_RUNNER_IMAGE defaults to node:20,
+# Match the runner image family (CODING_RUNNER_IMAGE defaults to node:24,
 # Debian bookworm).
-FROM node:20
+FROM node:24
 
 # Tailscale via the official apt repo (bookworm) + netcat-openbsd — the
 # SOCKS-capable `nc -x` that the tssh helper's ProxyCommand uses (node:20

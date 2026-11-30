@@ -10,7 +10,7 @@
 # with the same ranges (src/deps.test.ts enforces that).
 
 # ── build ────────────────────────────────────────────────────────────────────
-FROM node:22-alpine AS build
+FROM node:24-alpine AS build
 WORKDIR /build
 
 COPY github-mcp/package.json github-mcp/package-lock.json github-mcp/tsconfig.json github-mcp/
@@ -36,7 +36,7 @@ RUN for d in github-mcp google-mcp slack-mcp asana-mcp discord-mcp x-mcp mcp-con
     done
 
 # ── runtime ──────────────────────────────────────────────────────────────────
-FROM node:22-alpine
+FROM node:24-alpine
 WORKDIR /app
 ENV NODE_ENV=production
 

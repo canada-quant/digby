@@ -31,7 +31,7 @@
 #     trip); the network is unreachable, the root is read-only, and the
 #     wall-clock kill answers 124.
 set -euo pipefail
-IMG=${1:?image}; LEGACY=${2:-node:20}
+IMG=${1:?image}; LEGACY=${2:-node:24}
 n=digby-runner-smoke-$$; v=$n-ws
 ROOT=/app/coding-workspaces
 WT=$ROOT/worktrees/smoke-session
