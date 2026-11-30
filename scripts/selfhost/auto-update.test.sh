@@ -290,7 +290,12 @@ case "$1 $2" in
   "compose -f")
     case "$*" in
       *"ps -q -a backend") echo driftbackendid1 ;;
-      *"up -d --build") : ;;
+      *"config --services")
+        if [ -n "${STUB_SERVICES:-}" ]; then
+          printf '%s\n' $STUB_SERVICES
+        fi
+        ;;
+      *"build" | *"up -d"*) : ;;
     esac
     ;;
   "inspect driftbackendid1") echo "$DRIFT_REV" ;;
@@ -302,7 +307,7 @@ chmod +x "$driftbin/docker"
 drift_co="$(make_checkout 'https://github.com/example-org/digby-selfhost-lab.git' 1)"
 drift_head="$(git -C "$drift_co" rev-parse HEAD)"
 
-# 9a. drift ⇒ reconcile: compose up -d --build runs with DEPLOY_SHA=HEAD
+# 9a. drift ⇒ reconcile: compose build + up -d runs with DEPLOY_SHA=HEAD
 rm -f "$SBX/drift1.log"
 ( cd / && env DIGBY_INSTANCE=selfhost DIGBY_REPO_DIR="$drift_co" \
     PATH="$driftbin:$PATH" STUB_LOG="$SBX/drift1.log" DRIFT_REV="dead00dead00dead00" \
@@ -310,8 +315,8 @@ rm -f "$SBX/drift1.log"
 grep -q "drift: the stack runs dead00dead00dead00" "$SBX/drift1_out" \
   && ok "drift is detected and named (running rev vs checkout HEAD)" \
   || { bad "drift was not reported"; sed -n '1,8p' "$SBX/drift1_out"; }
-grep -q "up -d --build" "$SBX/drift1.log" \
-  && ok "drift ⇒ the stack is rebuilt (compose up -d --build)" \
+grep -q "compose -f .* build$" "$SBX/drift1.log" && grep -q "up -d --no-build" "$SBX/drift1.log" \
+  && ok "drift ⇒ the stack is rebuilt (compose build + up -d --no-build)" \
   || bad "drift did NOT trigger a rebuild"
 grep -qv "up to date" "$SBX/drift1_out" \
   && ok "drift is not reported as up-to-date" \
@@ -325,7 +330,7 @@ rm -f "$SBX/drift2.log"
 grep -q "up to date" "$SBX/drift2_out" \
   && ok "matching running revision ⇒ up to date" \
   || { bad "matching revision was not treated as up to date"; sed -n '1,8p' "$SBX/drift2_out"; }
-if [ -f "$SBX/drift2.log" ] && grep -q "up -d --build" "$SBX/drift2.log"; then
+if [ -f "$SBX/drift2.log" ] && grep -Eq "compose -f .* (build$|up -d)" "$SBX/drift2.log"; then
   bad "up-to-date run still rebuilt the stack"
 else
   ok "up-to-date run leaves the stack alone"
@@ -348,11 +353,29 @@ kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 grep -q "another deploy holds the lock" "$SBX/drift3_out" \
   && ok "the skip names the deploy lock" \
   || { bad "the skip did not name the lock"; sed -n '1,8p' "$SBX/drift3_out"; }
-if [ -f "$SBX/drift3.log" ] && grep -q "up -d --build" "$SBX/drift3.log"; then
+if [ -f "$SBX/drift3.log" ] && grep -Eq "compose -f .* (build$|up -d)" "$SBX/drift3.log"; then
   bad "a skipped fire still rebuilt the stack"
 else
   ok "a skipped fire rebuilds nothing"
 fi
+
+# ── 10. TWO-PHASE ROLLOUT (2026-11-30 30m 502 outage) ───────────────────────
+# When `worker` is present in compose services, web/API services must come up
+# FIRST (without `worker`), and `worker` rolls separately via `--no-deps worker`
+# so its 30m graceful drain never stalls backend/frontend in Created state.
+rm -f "$SBX/phase.log"
+( cd / && env DIGBY_INSTANCE=selfhost DIGBY_REPO_DIR="$drift_co" \
+    PATH="$driftbin:$PATH" STUB_LOG="$SBX/phase.log" DRIFT_REV="dead00dead00dead00" \
+    STUB_SERVICES="postgres redis migrate backend relay frontend caddy worker" \
+    bash "$SCRIPT" > "$SBX/phase_out" 2>&1 ); rc10=$?
+[ "$rc10" = "0" ] && ok "two-phase rollout exits 0" \
+  || { bad "two-phase rollout exited $rc10"; sed -n '1,12p' "$SBX/phase_out"; }
+build_ln="$(grep -n "compose -f .* build$" "$SBX/phase.log" | head -n1 | cut -d: -f1)"
+web_ln="$(grep -n "up -d --no-build --remove-orphans postgres redis migrate backend relay frontend caddy$" "$SBX/phase.log" | head -n1 | cut -d: -f1)"
+worker_ln="$(grep -n "up -d --no-build --no-deps worker$" "$SBX/phase.log" | head -n1 | cut -d: -f1)"
+[ -n "$build_ln" ] && [ -n "$web_ln" ] && [ -n "$worker_ln" ] && [ "$build_ln" -lt "$web_ln" ] && [ "$web_ln" -lt "$worker_ln" ] \
+  && ok "two-phase order: build ($build_ln) < web/API up ($web_ln, no worker) < worker up --no-deps ($worker_ln)" \
+  || { bad "two-phase order broken (build=$build_ln web=$web_ln worker=$worker_ln)"; cat "$SBX/phase.log"; }
 
 rm -rf "$driftbin"
 

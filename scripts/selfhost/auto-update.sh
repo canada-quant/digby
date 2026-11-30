@@ -218,6 +218,18 @@ deploy_stack_sweep
 # Rebuild only what changed, restart the stack, run migrations via the
 # one-shot `migrate` service (backend/worker wait on it).
 #
+# TWO-PHASE ROLLOUT (2026-11-30): `worker` carries a 30m stop_grace_period so
+# active coding runs drain in place instead of dying mid-turn. A monolithic
+# `docker compose up -d --build` stops backend/frontend first, leaves them in
+# `Created`, and blocks for up to 30 minutes waiting for `worker` to exit —
+# turning every deploy during an active run into a 30-minute 502 outage.
+#
+# Phase 1: build all images once (zero downtime while building).
+# Phase 2: recreate/start every non-worker service first (migrate → backend,
+#          relay, frontend, caddy, etc.) so the web/API stack recovers in ~15s.
+# Phase 3: roll `worker` separately (`--no-deps`) so its graceful drain runs
+#          while the UI and API stay online.
+#
 # BUILD-FAILURE ROLLBACK (2026-11-08). The merge above already moved HEAD, so a
 # failed build leaves the checkout ADVANCED while the containers still run the
 # OLD image — and the next fire then reports `up to date (<new sha>)` and exits
@@ -225,7 +237,30 @@ deploy_stack_sweep
 # That is the exact failure this timer exists to prevent, so on a build failure
 # put the checkout BACK where it was. The next fire then re-attempts the update
 # instead of silently declaring success.
-if ! "${compose[@]}" up -d --build; then
+roll_stack() {
+  "${compose[@]}" build || return 1
+  local services non_worker=() has_worker=0 svc
+  services="$("${compose[@]}" config --services 2>/dev/null || true)"
+  if [ -n "$services" ]; then
+    while IFS= read -r svc; do
+      [ -n "$svc" ] || continue
+      if [ "$svc" = "worker" ]; then
+        has_worker=1
+      else
+        non_worker+=("$svc")
+      fi
+    done <<< "$services"
+  fi
+  if [ "$has_worker" -eq 1 ] && [ "${#non_worker[@]}" -gt 0 ]; then
+    "${compose[@]}" up -d --no-build --remove-orphans "${non_worker[@]}" || return 1
+    log "web/API stack live; rolling worker separately (graceful drain up to stop_grace_period)"
+    "${compose[@]}" up -d --no-build --no-deps worker || return 1
+  else
+    "${compose[@]}" up -d --no-build --remove-orphans || return 1
+  fi
+}
+
+if ! roll_stack; then
   log "ERROR: build/up failed for revision ${DEPLOY_SHA}"
   log "rolling the checkout back to ${LOCAL} so the next fire retries instead of reporting 'up to date'"
   git reset --hard "$LOCAL" || log "WARNING: checkout reset failed; HEAD is still ${DEPLOY_SHA}"

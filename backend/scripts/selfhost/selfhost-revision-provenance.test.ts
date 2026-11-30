@@ -127,7 +127,7 @@ describe('the update path exports the exact checked-out revision', () => {
     // EXPORTED name precedes the compose invocation.
     expect(script).toMatch(/^[ \t]*export DEPLOY_SHA[ \t]*$/m);
     const exportAt = script.indexOf('export DEPLOY_SHA');
-    const buildAt = script.indexOf('"${compose[@]}" up -d --build');
+    const buildAt = script.indexOf('"${compose[@]}" build');
     expect(exportAt).toBeGreaterThan(-1);
     expect(buildAt).toBeGreaterThan(exportAt);
   });
