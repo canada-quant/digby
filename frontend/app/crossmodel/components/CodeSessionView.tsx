@@ -125,7 +125,11 @@ import type { CodingChrome } from './FloatingChrome';
 import { reasoningVisible } from '@/lib/reasoning-visibility';
 import { replayedRunStart } from '@/lib/run-clock';
 import { ChatOpenContext } from '@/lib/chat-open-context';
-import { supervisorPanelFor, type SupervisorPanelTarget } from '@/lib/supervisor-panel';
+import {
+  supervisorPanelFor,
+  createSupervisorAutoOpenTracker,
+  type SupervisorPanelTarget,
+} from '@/lib/supervisor-panel';
 // CHAT-11: the empty chat for a chat started with an assistant (name, avatar, starters).
 import { AssistantEmptyState, chatAssistantFrom, type ChatAssistantInfo } from './assistant-empty-state';
 // CHAT-14: live shared conversations — the live room, author lines and the viewer's composer.
@@ -181,6 +185,8 @@ const CODING_PAGE = 50;
 const MAX_VISIBLE = 200;
 
 const MSG_WINDOW = 20;
+
+const supervisorAutoOpenTracker = createSupervisorAutoOpenTracker();
 
 // ── The session view ──────────────────────────────────────────────────────────
 
@@ -536,7 +542,12 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   const [sharedInfo, setSharedInfo] = useState<SharedChatSummary | null>(null);
   const onAssistantChangeRef = useRef(onAssistantChange);
   useEffect(() => { onAssistantChangeRef.current = onAssistantChange; });
+  const supervisorPanelChatIdRef = useRef<string | null>(null);
+  const setPanelRef = useRef(setPanel);
+  useEffect(() => { setPanelRef.current = setPanel; });
   useEffect(() => {
+    supervisorAutoOpenTracker.observeChat(chatId);
+    supervisorPanelChatIdRef.current = null;
     setSupervisorPanel(null);
     setChatAssistant(null);
     setSharedInfo(null);
@@ -545,7 +556,10 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     crossModelApi.getChat(chatId, { messageLimit: 1 })
       .then(full => {
         if (!alive) return;
-        if (!isKid) setSupervisorPanel(supervisorPanelFor(full));
+        if (!isKid) {
+          supervisorPanelChatIdRef.current = chatId;
+          setSupervisorPanel(supervisorPanelFor(full));
+        }
         setSharedInfo(sharedSummaryFrom(full));
         const a = chatAssistantFrom(full);
         setChatAssistant(a);
@@ -554,7 +568,15 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       .catch(() => { /* not readable / guest — no supervisor panel, no assistant */ });
     return () => { alive = false; };
   }, [chatId, isKid]);
-  useEffect(() => { if (supervisorPanel) openWorkspaceSection(supervisorPanel.kind); }, [supervisorPanel]);
+  useEffect(() => {
+    if (!supervisorPanel) return;
+    if (!chatId || supervisorPanelChatIdRef.current !== chatId) return;
+    openWorkspaceSection(supervisorPanel.kind);
+    const width = typeof window !== 'undefined' ? window.innerWidth : null;
+    if (supervisorAutoOpenTracker.claimAutoOpen(chatId, supervisorPanel, width)) {
+      setPanelRef.current(true);
+    }
+  }, [supervisorPanel, chatId]);
   const supervisorSection = useMemo<WorkspaceSection | null>(() => {
     if (!supervisorPanel) return null;
     if (supervisorPanel.kind === 'fleet') return { id: 'fleet', label: 'Fleet', icon: <Network className="size-4" />, node: <FleetSupervisorPanel selfChatId={chatId} /> };
@@ -829,7 +851,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   });
   // The panel renders only when a coding session OR a plain session with
   // sections mounts it (the same gate as the <aside> below).
-  const panelRendered = !plain || (plain.panelSections?.length ?? 0) > 0 || !!settingsSection;
+  const panelRendered = !plain || (plain.panelSections?.length ?? 0) > 0 || !!settingsSection || !!supervisorSection;
   // P2 item 6 (pill/tab-strip geometry): hoist the OPEN panel's width to the
   // root as --panel-open-w so the fixed FloatingChrome pills (page-level —
   // they can't see the panel column) can offset themselves left of the panel
