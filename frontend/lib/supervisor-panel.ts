@@ -33,3 +33,49 @@ export function shouldAutoOpenSupervisorPanel(
   if (!target) return false;
   return typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth >= SUPERVISOR_PANEL_AUTO_OPEN_MIN_WIDTH;
 }
+
+export interface SupervisorAutoOpenTracker {
+  /** Record the active chatId; switching to a different chat resets the per-visit auto-open guard. */
+  observeChat(chatId: string | null | undefined): void;
+  /**
+   * Returns true at most once per active chat visit when the supervisor side
+   * panel should auto-open on desktop. Keeping this tracker at module scope
+   * preserves the guard across plain↔coding remounts of the same chatId so a
+   * manually closed panel is never forced back open.
+   */
+  claimAutoOpen(
+    chatId: string | null | undefined,
+    target: SupervisorPanelTarget | null | undefined,
+    viewportWidth: number | null | undefined,
+  ): boolean;
+  /** Reset tracker state (for tests). */
+  reset(): void;
+}
+
+export function createSupervisorAutoOpenTracker(): SupervisorAutoOpenTracker {
+  let activeChatId: string | null = null;
+  let autoOpenedChatId: string | null = null;
+  return {
+    observeChat(chatId) {
+      const next = chatId ?? null;
+      if (next !== activeChatId) {
+        activeChatId = next;
+        autoOpenedChatId = null;
+      }
+    },
+    claimAutoOpen(chatId, target, viewportWidth) {
+      if (!chatId) return false;
+      if (chatId !== activeChatId) {
+        activeChatId = chatId;
+        autoOpenedChatId = null;
+      }
+      if (autoOpenedChatId === chatId) return false;
+      autoOpenedChatId = chatId;
+      return shouldAutoOpenSupervisorPanel(target, viewportWidth);
+    },
+    reset() {
+      activeChatId = null;
+      autoOpenedChatId = null;
+    },
+  };
+}
