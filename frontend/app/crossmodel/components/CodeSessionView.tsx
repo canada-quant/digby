@@ -125,7 +125,7 @@ import type { CodingChrome } from './FloatingChrome';
 import { reasoningVisible } from '@/lib/reasoning-visibility';
 import { replayedRunStart } from '@/lib/run-clock';
 import { ChatOpenContext } from '@/lib/chat-open-context';
-import { supervisorPanelFor, type SupervisorPanelTarget } from '@/lib/supervisor-panel';
+import { supervisorPanelFor, shouldAutoOpenSupervisorPanel, type SupervisorPanelTarget } from '@/lib/supervisor-panel';
 // CHAT-11: the empty chat for a chat started with an assistant (name, avatar, starters).
 import { AssistantEmptyState, chatAssistantFrom, type ChatAssistantInfo } from './assistant-empty-state';
 // CHAT-14: live shared conversations — the live room, author lines and the viewer's composer.
@@ -554,7 +554,18 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       .catch(() => { /* not readable / guest — no supervisor panel, no assistant */ });
     return () => { alive = false; };
   }, [chatId, isKid]);
-  useEffect(() => { if (supervisorPanel) openWorkspaceSection(supervisorPanel.kind); }, [supervisorPanel]);
+  const supervisorAutoOpenedChatRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!supervisorPanel) return;
+    openWorkspaceSection(supervisorPanel.kind);
+    if (chatId && supervisorAutoOpenedChatRef.current !== chatId) {
+      supervisorAutoOpenedChatRef.current = chatId;
+      const width = typeof window !== 'undefined' ? window.innerWidth : null;
+      if (shouldAutoOpenSupervisorPanel(supervisorPanel, width)) {
+        setPanel(true);
+      }
+    }
+  }, [supervisorPanel, chatId, setPanel]);
   const supervisorSection = useMemo<WorkspaceSection | null>(() => {
     if (!supervisorPanel) return null;
     if (supervisorPanel.kind === 'fleet') return { id: 'fleet', label: 'Fleet', icon: <Network className="size-4" />, node: <FleetSupervisorPanel selfChatId={chatId} /> };

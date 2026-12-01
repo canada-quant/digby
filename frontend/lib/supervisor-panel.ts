@@ -10,9 +10,26 @@
 export type SupervisorPanelKind = 'project' | 'fleet';
 export interface SupervisorPanelTarget { kind: SupervisorPanelKind; projectId: string | null }
 
+/** Minimum viewport width (px) at which opening a supervisor chat auto-opens the right-hand side panel. */
+export const SUPERVISOR_PANEL_AUTO_OPEN_MIN_WIDTH = 1024;
+
 export function supervisorPanelFor(chat: { isSupervisor?: boolean | null; isProjectSupervisor?: boolean | null; projectId?: string | null } | null | undefined): SupervisorPanelTarget | null {
   if (!chat) return null;
   if (chat.isSupervisor) return { kind: 'fleet', projectId: chat.projectId ?? null };
   if (chat.isProjectSupervisor && chat.projectId) return { kind: 'project', projectId: chat.projectId };
   return null;
+}
+
+/**
+ * Whether opening a supervisor chat should automatically open the right-hand
+ * side-panel drawer. Desktop viewports (>= 1024 px) have room beside the chat;
+ * narrower/mobile viewports keep the drawer closed by default so it never
+ * covers the conversation.
+ */
+export function shouldAutoOpenSupervisorPanel(
+  target: SupervisorPanelTarget | null | undefined,
+  viewportWidth: number | null | undefined,
+): boolean {
+  if (!target) return false;
+  return typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth >= SUPERVISOR_PANEL_AUTO_OPEN_MIN_WIDTH;
 }

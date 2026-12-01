@@ -4,7 +4,7 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createElement } from 'react';
-import { supervisorPanelFor } from './supervisor-panel';
+import { supervisorPanelFor, shouldAutoOpenSupervisorPanel, SUPERVISOR_PANEL_AUTO_OPEN_MIN_WIDTH } from './supervisor-panel';
 import { ProjectSupervisorPanel } from '../app/crossmodel/components/supervisor-panel/ProjectSupervisorPanel';
 import { FleetSupervisorPanel } from '../app/crossmodel/components/supervisor-panel/FleetSupervisorPanel';
 import { fmtCadence, fmtTokens, fmtUsd } from '../app/crossmodel/components/supervisor-panel/panel-ui';
@@ -18,6 +18,19 @@ describe('supervisorPanelFor', () => {
     expect(supervisorPanelFor({ isProjectSupervisor: true, projectId: null })).toBeNull();
     expect(supervisorPanelFor({ projectId: 'p1' })).toBeNull();
     expect(supervisorPanelFor(null)).toBeNull();
+  });
+});
+
+describe('shouldAutoOpenSupervisorPanel', () => {
+  it('auto-opens for Project and Fleet supervisor chats on desktop (>= 1024px) only', () => {
+    const project = { kind: 'project' as const, projectId: 'p1' };
+    const fleet = { kind: 'fleet' as const, projectId: null };
+    expect(shouldAutoOpenSupervisorPanel(project, SUPERVISOR_PANEL_AUTO_OPEN_MIN_WIDTH)).toBe(true);
+    expect(shouldAutoOpenSupervisorPanel(fleet, 1440)).toBe(true);
+    expect(shouldAutoOpenSupervisorPanel(project, SUPERVISOR_PANEL_AUTO_OPEN_MIN_WIDTH - 1)).toBe(false);
+    expect(shouldAutoOpenSupervisorPanel(fleet, 390)).toBe(false);
+    expect(shouldAutoOpenSupervisorPanel(project, null)).toBe(false);
+    expect(shouldAutoOpenSupervisorPanel(null, 1440)).toBe(false);
   });
 });
 
@@ -44,11 +57,13 @@ describe('panels', () => {
     expect(fmtCadence('once', null)).toBe('once');
   });
 
-  it('CodeSessionView leads the side panel with the supervisor section and opens it', () => {
+  it('CodeSessionView leads the side panel with the supervisor section and auto-opens it on desktop', () => {
     const v = src('../app/crossmodel/components/CodeSessionView.tsx');
     expect(v).toContain("crossModelApi.getChat(chatId, { messageLimit: 1 })");
     expect(v).toContain('setSupervisorPanel(supervisorPanelFor(full))');
     expect(v).toContain('openWorkspaceSection(supervisorPanel.kind)');
+    expect(v).toContain('shouldAutoOpenSupervisorPanel(supervisorPanel, width)');
+    expect(v).toContain('setPanel(true)');
     expect(v).toContain('sections={withLeadSection(supervisorSection, plain');
   });
 });
