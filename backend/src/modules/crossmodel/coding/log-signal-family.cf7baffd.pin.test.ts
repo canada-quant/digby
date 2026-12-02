@@ -135,24 +135,31 @@ describe('0ae066fe — a status-less socket reset is external transport degradat
     expect(isExternalTransportFailure({})).toBe(false);
   });
 
-  it('the matched set EQUALS the transient lane agent.ts actually retries (PR #2103 S2)', () => {
+  it('the sweep set stays a SUBSET of the transient lane agent.ts retries (PR #2103 S2, amended 2026-12-02)', () => {
     // Sweeping a class blind is only justified when the loop is DESIGNED to
-    // survive it — i.e. the SAME set agent.ts:4387 retries. A wider predicate
-    // would tag sweep-blind a failure nothing retries, which is strictly worse
-    // than filing it. Pin the exclusions so a future widening is caught.
+    // survive it — i.e. the predicate must never claim a failure the lane
+    // does not retry (PR #2103 S2's rule). The lane was widened on 2026-12-02
+    // (the self-host gateway ECONNREFUSED incident: 10 runs, chat AND coding,
+    // died `size failure` on `connect ECONNREFUSED …` / `timeout of 600000ms
+    // exceeded` — the shrink lane can never fix a server that is not there),
+    // so the lane now ALSO retries the connect-time codes — but those stay
+    // sweep-FILED on purpose: retried ≠ demoted (adjudication 18aa8e12/
+    // 71c2186f — a dead gateway keeps reaching the sweep at full volume).
+    // Pin BOTH directions so neither the lane nor the predicate drifts.
     const agentSrc = read('agent.ts');
     const lane = agentSrc.slice(agentSrc.indexOf('const transient = turn.errorStatus === 429'));
-    const laneBody = lane.slice(0, 1_400);
+    const laneBody = lane.slice(0, 2_000);
 
-    // ECONNREFUSED = "the provider is dead": never retried here, must stay filed.
+    // The connect-time refusal class: RETRIED by the lane, still FILED here.
     expect(isExternalTransportFailure({ message: 'connect ECONNREFUSED' })).toBe(false);
-    expect(laneBody).not.toContain('ECONNREFUSED');
+    expect(laneBody).toContain('ECONNREFUSED');
+    expect(laneBody).toContain('ENOTFOUND');
+    expect(laneBody).toContain('EAI_AGAIN');
+    expect(laneBody).toContain('EHOSTUNREACH');
 
-    // EAI_AGAIN (DNS) and ESOCKETTIMEDOUT are NOT in the retry lane — the
-    // predicate must not claim them either.
-    expect(isExternalTransportFailure({ message: 'getaddrinfo EAI_AGAIN' })).toBe(false);
+    // ESOCKETTIMEDOUT is NOT in the retry lane — the predicate must not
+    // claim it either (unchanged from the original PR #2103 S2 pin).
     expect(isExternalTransportFailure({ message: 'ESOCKETTIMEDOUT' })).toBe(false);
-    expect(laneBody).not.toContain('EAI_AGAIN');
     expect(laneBody).not.toContain('ESOCKETTIMEDOUT');
 
     // ...while every code the lane DOES retry is accepted by the predicate.
