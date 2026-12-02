@@ -46,7 +46,8 @@ import {
   decideMaterialChange, drawProgressControl, emptyWakeLedgerDiff, isMaterialLedgerTransition, materialGateFloorHours, materialGateMode,
   materialTiersDisabled, progressHeartbeatHours, progressSkipDecision, progressSourceLaneIds,
   renderWakeLedgerDiff, statusChangeTier, wakeLedgerDiffActive, wakeLedgerUnderTest, MATERIAL_GATE_SKIP_STATUSES, STALL_IDLE_MIN,
-  type LedgerArtifact, type LedgerPsCovered, type LedgerStatusChange, type MaterialDrainMessage, type MaterialGateMode, type MaterialInput, type MaterialSkipReason,
+  ZERO_DELIVERY_CHURN_MIN_RUNS,
+  type LedgerArtifact, type LedgerPsCovered, type LedgerStatusChange, type LedgerZeroDeliveryLane, type MaterialDrainMessage, type MaterialGateMode, type MaterialInput, type MaterialSkipReason,
   type MaterialTriggerRow, type MaterialVerdict, type ProgressSkipWhy, type WakeGateOrigin, type WakeLedgerDiff,
 } from './wake-material-rule';
 import { failureResumeQueued, hookAlarmCauseAwareDisabled, quietAlarmCause } from './alarm-cause';
@@ -345,7 +346,16 @@ export async function computeWakeLedgerDiff(chatId: string, since: Date, now: Da
       : Promise.resolve(empty<any>()),
     ids.length
       ? prisma.runToolReceipt.findMany({
-          where: { chatId: { in: ids }, createdAt: { gte: since }, ok: true, tool: { in: ARTIFACT_RECEIPT_TOOLS } },
+          where: {
+            chatId: { in: ids },
+            createdAt: { gte: since },
+            ok: true,
+            OR: [
+              { tool: { in: ARTIFACT_RECEIPT_TOOLS } },
+              { tool: 'run_command', ids: { path: ['prAction'], equals: 'open' } },
+              { tool: 'run_command', ids: { path: ['prAction'], equals: 'merge' } },
+            ],
+          },
           select: { chatId: true, tool: true, ids: true, createdAt: true },
           orderBy: { createdAt: 'desc' },
           take: MAX_RECEIPTS,
@@ -420,12 +430,17 @@ export async function computeWakeLedgerDiff(chatId: string, since: Date, now: Da
   // ALARM-CAUSE-AWARE: a provider-transient failure whose resume took over (a later queued / running /
   // completed run on the lane) is listed with resumeQueued and is not lane_failed; a failed resume is.
   const causeAware = !hookAlarmCauseAwareDisabled();
+  // Track completed runs & deliveries across ALL scope lanes (including PS-covered
+  // projects on Fleet) so zero-delivery churn pierces FLEET-PS-FIRST as a DECISION.
+  const completedByLane = new Map<string, number>();
+  const deliveredByLane = new Set<string>();
   for (const r of runs as RunRow[]) {
     // FLEET-PS-FIRST: a PS-covered chat's progress counters are left to its project supervisor (failures stay).
     const coveredRun = coveredLane.has(r.sessionId);
     if (!coveredRun && (r.status === 'running' || r.status === 'queued')) { d.runsRunning += r.status === 'running' ? 1 : 0; }
     if (!coveredRun && r.startedAt && r.startedAt.getTime() >= since.getTime()) d.runsStarted += 1;
     if (!r.finishedAt || r.finishedAt.getTime() < since.getTime()) continue;
+    if (r.status === 'completed') completedByLane.set(r.sessionId, (completedByLane.get(r.sessionId) ?? 0) + 1);
     if (r.status === 'completed' && coveredRun) { omitted.runsFinished += 1; continue; }
     if (r.status === 'cancelled' && coveredRun) continue;
     if (r.status === 'completed') d.runsFinished.push({ chatId: r.sessionId, title: t(r.sessionId), status: r.status, at: iso(r.finishedAt) });
@@ -439,19 +454,33 @@ export async function computeWakeLedgerDiff(chatId: string, since: Date, now: Da
   const newestFirst = <T extends { at: string }>(xs: T[]) => xs.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   newestFirst(d.runsFinished); newestFirst(d.runsFailed);
 
-  // Artifacts.
+  // Artifacts (including shell-created / shell-merged PRs extracted from run_command).
   // todo 13dfa16d (monitor lesson 7): the artifact's work item comes from the
   // RECEIPT's event-time stamp (ids.todoId / ids.ticketId), never a join to the
   // lane's CURRENT title — the SCD trap that mislabelled PR #1590 (served todo
   // 27c215d6) with the lane's post-14:14:53Z title todo 908f48a7. Legacy rows
   // with no stamp print 'unattributed' honestly; the lane title still rides as
   // the artifact's WHO, not its WHAT-FOR.
-  const receiptRows = (receipts as Array<{ chatId: string; tool: string; ids: unknown; createdAt: Date }>).filter((r) => {
-    if (!coveredLane.has(r.chatId)) return true;
-    omitted.artifacts += 1;
-    if (r.tool === 'open_pull_request' || r.tool === 'merge_pull_request') omitted.prs += 1;
-    return false;
-  });
+  const normalizeArtifactTool = (r: { tool: string; ids: unknown }): string | null => {
+    if (r.tool !== 'run_command') return r.tool;
+    const x = (r.ids && typeof r.ids === 'object' ? r.ids : {}) as Record<string, unknown>;
+    if (!x.prNumber) return null;
+    if (x.prAction === 'open') return 'open_pull_request';
+    if (x.prAction === 'merge') return 'merge_pull_request';
+    return null;
+  };
+  const receiptRows: Array<{ chatId: string; tool: string; ids: unknown; createdAt: Date }> = [];
+  for (const r of receipts as Array<{ chatId: string; tool: string; ids: unknown; createdAt: Date }>) {
+    const effTool = normalizeArtifactTool(r);
+    if (!effTool) continue;
+    deliveredByLane.add(r.chatId);
+    if (coveredLane.has(r.chatId)) {
+      omitted.artifacts += 1;
+      if (effTool === 'open_pull_request' || effTool === 'merge_pull_request') omitted.prs += 1;
+      continue;
+    }
+    receiptRows.push({ ...r, tool: effTool });
+  }
   d.artifacts = receiptRows.map((r): LedgerArtifact => {
     const x = (r.ids && typeof r.ids === 'object' ? r.ids : {}) as Record<string, unknown>;
     const ref = x.prNumber ? `#${x.prNumber}` : x.sha ? String(x.sha).slice(0, 8) : x.branch ? String(x.branch) : undefined;
@@ -482,6 +511,7 @@ export async function computeWakeLedgerDiff(chatId: string, since: Date, now: Da
     if (!e) continue; // deleted or unreadable — never guess its project
     if (projectId && e.projectId !== projectId) continue;
     const row = { action: a.action, fromStatus: a.metadata?.fromStatus ?? null, toStatus: a.metadata?.toStatus ?? a.metadata?.status ?? null, actingChatId: a.metadata?.actingChatId ?? null };
+    if (row.actingChatId && row.toStatus === 'done') deliveredByLane.add(row.actingChatId);
     if (row.actingChatId === chatId) continue; // its own writes are not news
     if (isMaterialLedgerTransition(row, chatId)) {
       d.statusChanges.push({ kind, id, title: e.title, from: row.fromStatus, to: row.toStatus, action: a.action, at: iso(a.createdAt), byChatId: row.actingChatId } as LedgerStatusChange);
@@ -522,6 +552,16 @@ export async function computeWakeLedgerDiff(chatId: string, since: Date, now: Da
       omitted.todosDone += 1;
       return false;
     });
+  }
+  const zeroDelivery: LedgerZeroDeliveryLane[] = [];
+  for (const [laneId, count] of completedByLane) {
+    if (count >= ZERO_DELIVERY_CHURN_MIN_RUNS && !deliveredByLane.has(laneId)) {
+      zeroDelivery.push({ chatId: laneId, ...(t(laneId) ? { title: t(laneId) } : {}), completedRuns: count });
+    }
+  }
+  if (zeroDelivery.length) {
+    zeroDelivery.sort((a, b) => b.completedRuns - a.completedRuns);
+    d.zeroDeliveryLanes = zeroDelivery;
   }
 
   // Owner + agent messages. Classified on the raw read; what the diff CARRIES is redacted (round-3 review

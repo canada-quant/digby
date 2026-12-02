@@ -482,6 +482,58 @@ const OPEN_PR_OK_RE = /^Opened PR #(\d+): (\S+)/;
 const MERGE_PR_OK_RE = /^MERGED ([\w.-]+\/[\w.-]+)#(\d+) \((?:squash|merge|rebase) sha ([0-9a-f]{7,40})\) — confirmed merged:true/;
 const MERGE_PR_ALREADY_RE = /^PR ([\w.-]+\/[\w.-]+)#(\d+) is ALREADY merged/;
 
+// Shell-initiated PR open/merge extraction for run_command receipts: when a
+// coding lane opens or merges a PR via CLI (e.g. `gh pr create`, `gh pr merge`,
+// or a repo submission wrapper like `tools/oma.sh submit`), extract the PR
+// number, repo slug and URL from the successful command output so the wake
+// ledger, material gate and evidence verifier see shell-created PRs just like
+// open_pull_request / merge_pull_request receipts.
+const SHELL_PR_CREATE_CMD_RE = /(?:^|[;&|(\n])\s*(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:gh\s+pr\s+create\b|\S+\s+submit\b)/m;
+const SHELL_PR_MERGE_CMD_RE = /(?:^|[;&|(\n])\s*(?:[A-Z_][A-Z0-9_]*=\S+\s+)*gh\s+pr\s+merge\b/m;
+const SHELL_PR_URL_RE = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,10})\b/;
+const SHELL_PR_MERGED_RE = /(?:✓\s*)?(?:Squashed and merged|Rebased and merged|Merged)\s+pull request\s+(?:([\w.-]+\/[\w.-]+))?#(\d{1,10})\b/i;
+
+export interface ShellPrReceipt {
+  prAction: 'open' | 'merge';
+  prNumber: number;
+  repo?: string;
+  url?: string;
+}
+
+/**
+ * Extract PR open/merge metadata from a successful `run_command` execution.
+ * Requires BOTH a matching PR-mutating command and positive confirmation in
+ * stdout (PR URL or gh merge confirmation) so read-only `gh pr view/list` or
+ * dry commands never mint a PR receipt. Pure.
+ */
+export function extractShellPrReceipt(command: string | null | undefined, output: string): ShellPrReceipt | null {
+  if (!command || !output) return null;
+  if (SHELL_PR_MERGE_CMD_RE.test(command)) {
+    const merged = output.match(SHELL_PR_MERGED_RE);
+    const urlMatch = output.match(SHELL_PR_URL_RE);
+    if (merged) {
+      const repo = merged[1] || urlMatch?.[1];
+      const prNumber = Number(merged[2]);
+      return {
+        prAction: 'merge',
+        prNumber,
+        ...(repo ? { repo } : {}),
+        ...(urlMatch ? { url: urlMatch[0] } : repo ? { url: `https://github.com/${repo}/pull/${prNumber}` } : {}),
+      };
+    }
+    if (urlMatch && /\bmerged\b/i.test(output)) {
+      return { prAction: 'merge', prNumber: Number(urlMatch[2]), repo: urlMatch[1], url: urlMatch[0] };
+    }
+    return null;
+  }
+  if (SHELL_PR_CREATE_CMD_RE.test(command)) {
+    const urlMatch = output.match(SHELL_PR_URL_RE);
+    if (!urlMatch) return null;
+    return { prAction: 'open', prNumber: Number(urlMatch[2]), repo: urlMatch[1], url: urlMatch[0] };
+  }
+  return null;
+}
+
 
 
 // verify (tools.ts): "Verify PASSED: …" or `Verify FAILED at "<stage>": …`
@@ -811,12 +863,14 @@ export function extractReceipt(
           return typeof a?.command === 'string' && a.command ? a.command : null;
         } catch { return null; }
       })();
+      const shellPr = rcOk ? extractShellPrReceipt(cmdText, text) : null;
       return {
         ...base,
         ok: rcOk,
         ids: {
           ...(exitMatch ? { exitCode: Number(exitMatch[1] ?? exitMatch[2]) } : {}),
           ...(cmdText ? { commandHash: sha256(cmdText) } : {}),
+          ...(shellPr ? shellPr : {}),
         },
       };
     // ── Coverage-extension platform tools (bespoke formats — the 7 envelope

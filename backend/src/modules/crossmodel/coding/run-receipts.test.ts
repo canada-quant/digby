@@ -3,7 +3,7 @@
  * harness-written evidence channel the guard/verifier resolve claims against.
  * Leaf module, no mocks needed.
  */
-import { extractReceipt, receiptHeads, receiptMatchesClaim, RECEIPT_HEAD_CHARS, RECEIPT_TOOLS, sha256, CONTROL_COORD_RECEIPT_TOOLS, RECORD_WRITE_RECEIPT_TOOLS } from './run-receipts';
+import { extractReceipt, extractShellPrReceipt, receiptHeads, receiptMatchesClaim, RECEIPT_HEAD_CHARS, RECEIPT_TOOLS, sha256, CONTROL_COORD_RECEIPT_TOOLS, RECORD_WRITE_RECEIPT_TOOLS } from './run-receipts';
 import { answerKeyBlockedMessage } from './answer-key-guard';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -617,5 +617,57 @@ describe('extractReceipt — web-probe tools (ticket 66007a6e)', () => {
     const src = fs.readFileSync(path.join(__dirname, 'answer-key-guard.ts'), 'utf8');
     expect(src).toContain('refused before any network access — nothing was fetched.');
     expect(src).toContain('output withheld');
+  });
+
+  it('extractShellPrReceipt captures PR open/merge metadata from successful shell CLI commands and ignores read-only or failed runs', () => {
+    const opened = extractReceipt(
+      'run_command',
+      { command: 'gh pr create --repo exampleorg/example-repo --title "item-1" --body "ok"' },
+      '[command OK]\nhttps://github.com/exampleorg/example-repo/pull/412\n[exit: 0]',
+      NOW,
+    );
+    expect(opened).toMatchObject({
+      ok: true,
+      ids: {
+        exitCode: 0,
+        prAction: 'open',
+        prNumber: 412,
+        repo: 'exampleorg/example-repo',
+        url: 'https://github.com/exampleorg/example-repo/pull/412',
+      },
+    });
+
+    const submitted = extractReceipt(
+      'run_command',
+      { command: 'tools/cli.sh submit item-2' },
+      '[command OK]\nSubmitted to https://github.com/exampleorg/example-repo/pull/413\n[exit: 0]',
+      NOW,
+    );
+    expect(submitted).toMatchObject({
+      ok: true,
+      ids: { prAction: 'open', prNumber: 413, repo: 'exampleorg/example-repo', url: 'https://github.com/exampleorg/example-repo/pull/413' },
+    });
+
+    const merged = extractReceipt(
+      'run_command',
+      { command: 'gh pr merge 412 --repo exampleorg/example-repo --squash' },
+      '[command OK]\n✓ Squashed and merged pull request exampleorg/example-repo#412 (item-1)\n[exit: 0]',
+      NOW,
+    );
+    expect(merged).toMatchObject({
+      ok: true,
+      ids: { prAction: 'merge', prNumber: 412, repo: 'exampleorg/example-repo', url: 'https://github.com/exampleorg/example-repo/pull/412' },
+    });
+
+    // Read-only PR inspection and failed commands never mint PR open/merge receipts.
+    expect(extractShellPrReceipt('gh pr view 412 --repo exampleorg/example-repo', 'https://github.com/exampleorg/example-repo/pull/412')).toBeNull();
+    const failed = extractReceipt(
+      'run_command',
+      { command: 'gh pr create --repo exampleorg/example-repo --title "x" --body "y"' },
+      '[command FAILED — exit 1]\nhttps://github.com/exampleorg/example-repo/pull/412',
+      NOW,
+    );
+    expect(failed?.ok).toBe(false);
+    expect((failed?.ids as any)?.prNumber).toBeUndefined();
   });
 });
