@@ -1206,7 +1206,7 @@ export interface AgentRunResult {
 }
 
 /** The model-error terminal classes agentLoop can give up on. */
-export type ModelErrorKind = 'transient' | 'size' | 'billing' | 'repetition' | 'capability' | 'content_filter';
+export type ModelErrorKind = 'transient' | 'size' | 'billing' | 'repetition' | 'capability' | 'content_filter' | 'auth';
 
 /**
  * Rollout watch 2026-09-15 (tick 16): a 400 whose provider body says the
@@ -5657,6 +5657,72 @@ async function agentLoopBody(
               priority: 5,
               area: 'owner-action',
               context: { sessionId: input.sessionId, class: 'provider_billing', filedAt: new Date().toISOString() },
+            }))
+            .catch(() => { /* ticket filing is best-effort — the loud final note stands */ });
+          done = true;
+          break;
+        }
+        // ── PROVIDER AUTH REJECTION (self-host 401 incident, 2026-12-02).
+        //    A 401 / invalid-key rejection is DETERMINISTIC — the request can
+        //    never shrink or wait its way past a wrong key. Before this lane
+        //    (observed across consecutive 401 failures on a keyless built-in)
+        //    a keyless built-in (kimi-k3, MOONSHOT_API_KEY empty) fell to the
+        //    SIZE lane: each run compact-and-retried an 86–98k transcript
+        //    twice against a 401, died mislabeled `size failure, HTTP 401`,
+        //    and its unfinished-plan continuation re-queued into the same
+        //    dead seat twice more — a 3-run death loop with a wrong verdict
+        //    in the session UI and no pointer to the fix. Same doctrine as
+        //    the billing lane and workerSeatFailureReason's 401/403 class:
+        //    config errors the admin must SEE are never masked by a
+        //    fallback and never retried. The note names the EXACT fix
+        //    (the built-in's env key, or the endpoint's stored key in
+        //    Account → Admin → Endpoints) so the failure is actionable
+        //    from the UI, not just the logs. STATUS-GATED (review): only
+        //    401, or 403 without a quota/billing body, or an auth-named
+        //    body on those two statuses — a 5xx gateway whose body says
+        //    "Unauthorized" is the TRANSIENT class (fe6f0b0b), never this.
+        //    A quota/billing body never reaches here either (the billing
+        //    lane and isProviderQuotaRejection own those shapes first).
+        const authWords = /incorrect api key|invalid api key|api key (?:is )?not valid|api key not found|authentication\s*error|unauthorized|invalid_proxy_key/i
+          .test(turn.providerError || turn.errorMessage || '');
+        const authRejected = turn.errorStatus === 401
+          || (turn.errorStatus === 403 && authWords && !isProviderQuotaRejection(turn))
+          || (!turn.errorStatus && authWords && !isProviderQuotaRejection(turn));
+        if (authRejected) {
+          // Redact credential-shaped tokens before logging or filing internal tickets,
+          // and NEVER echo the raw provider 401 body into user-visible chat text
+          // (some providers/proxies echo the rejected Authorization header or API key).
+          const redactAuthBody = (raw: string) => raw
+            .replace(/\s+/g, ' ')
+            .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, '$1[REDACTED]')
+            .replace(/\b(sk|pk|rk|key|tok|ghp|gho|github_pat)[-_][A-Za-z0-9._-]{6,}/gi, '[REDACTED]')
+            .slice(0, 300);
+          const safeProviderSummary = redactAuthBody(String(turn.providerError || turn.errorMessage || ''));
+          const fix = provider.envKey
+            ? `set ${provider.envKey} in this deployment's .env (the model ${provider.model} needs it), or reassign the seat to a model this instance serves (Account → Admin → Model roles)`
+            : `check the endpoint's stored API key for ${provider.label} (Account → Admin → Endpoints), or reassign the seat (Account → Admin → Model roles)`;
+          const note = `🛑 PROVIDER AUTH REJECTED (HTTP 401): ${provider.label} rejected this instance's API key — retries cannot fix a key. Fix: ${fix}.`;
+          recordLoopMetric({
+            kind: LOOP_METRIC_KINDS.PROVIDER_REJECTED,
+            sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+            value: messagesChars(messages), unit: 'chars',
+            meta: { chars: messagesChars(messages), model: provider.model, attempt: 0, status: turn.errorStatus ?? 401, outcome: 'gave_up', lane: 'auth', envKey: provider.envKey ?? null, ...(safeProviderSummary ? { providerError: safeProviderSummary } : {}) },
+          });
+          agentWarn(`coding agent [${agentLabel}]: ${provider.model} (${provider.label}) rejected this instance's API key (HTTP 401) — failing fast (a wrong key is deterministic; the note names the fix): ${safeProviderSummary.slice(0, 200)}`);
+          parts.push(stampPart({ type: 'text', text: note }));
+          finalText = finalText ? `${finalText}\n\n${note}` : note;
+          modelErrored = true;
+          modelErrorStatus = turn.errorStatus ?? 401;
+          modelErrorKind = 'auth';
+          void import('../feedback/feedback.service')
+            .then((m) => m.fileFeedbackTicket({
+              userId: input.userId,
+              type: 'mishap',
+              title: 'PROVIDER AUTH — model API key rejected (owner action: set the key or reassign the seat)',
+              description: `A model provider rejected this instance's API key (HTTP 401) — every run on that seat fails until the OWNER sets the key or reassigns the seat. This is an owner-action item: no agent can fix it.\n\nProvider error (session ${input.sessionId}, model ${provider.model}): ${safeProviderSummary.slice(0, 400)}\nFix: ${fix}\n\nDedup note: repeats of this ticket across sessions collapse into this row via title dedup; occurrences count = ongoing outage.`,
+              priority: 5,
+              area: 'owner-action',
+              context: { sessionId: input.sessionId, class: 'provider_auth', model: provider.model, envKey: provider.envKey ?? null, filedAt: new Date().toISOString() },
             }))
             .catch(() => { /* ticket filing is best-effort — the loud final note stands */ });
           done = true;

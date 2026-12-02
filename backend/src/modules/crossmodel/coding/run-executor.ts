@@ -2819,6 +2819,15 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
               .catch(() => {});
           } else if (pendingCont > 0 || pendingFastLane) {
             note += '\nA continuation run is already scheduled.';
+          } else if (agentResult?.modelErrored === true && agentResult?.modelErrorKind === 'auth') {
+            // 2026-12-02 (self-host 401 incident):
+            // an AUTH kill is deterministic — the seat's key is wrong/absent
+            // until the OWNER fixes it, so a continuation requeue is a
+            // guaranteed re-death loop (three 401 runs in 4 minutes, each
+            // burning two shrinks). Suppress the requeue; the run's own note
+            // and the owner-action ticket carry the fix.
+            recordLoopMetric({ kind: LOOP_METRIC_KINDS.CONTINUATION_SUPPRESSED, sessionId: id, runId: claimed.id, stamp: runMetricStamp, meta: { reason: 'auth', seam: 'queue', origin: triggerKind, unfinished: unfinished.length } });
+            note += '\nNo continuation queued — this run\'s model seat rejected the instance\'s API key (HTTP 401), so a requeue would fail identically. Fix the key or reassign the seat (see the run note / the owner-action ticket), then send a message to resume.';
           } else if (round <= MAX_CONT_ROUNDS) {
             // Stale-snapshot guard (ticket fb8b609f): by the time this fires,
             // another run may have finished the steps — the continuation must

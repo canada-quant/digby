@@ -3911,7 +3911,13 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // after the supervisor seat moved to a LiteLLM-fronted deepseek-v4.1-flash;
   // the seat is the owner's decision, but the TURN can still be finished on
   // the built-in seat instead of going dark.
-  const seatRejectedShape = result.modelErrored === true && result.modelErrorKind === 'capability';
+  const seatRejectedShape = result.modelErrored === true && (result.modelErrorKind === 'capability' || result.modelErrorKind === 'auth');
+  // 2026-12-02 (kimi-401 incident): an AUTH kill (the seat's key was rejected —
+  // HTTP 401, fails fast in agent.ts) gets the same TURN rescue as a capability
+  // rejection: the seat is the owner's decision, but the turn can still be
+  // finished on the admin's custom fallback or a servable built-in (both
+  // probe-gated) instead of going dark. The seat itself stays broken until the
+  // owner fixes the key — the run's note and the owner-action ticket say so.
   // Owner 2026-09-15 ("add custom fallback"): the admin's fallback for this
   // seat is tried FIRST — and it also covers the BUILT-IN seat, which had no
   // fallback at all before. Then the built-in orchestrator, when the seat was
@@ -3949,14 +3955,16 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     const isCustomFallback = fallbackModel === orchestratorCustomFallback;
     const evidence = summarizeToolEvidence(result.parts);
     const toolCalls = (result.parts || []).filter((p: any) => p?.type === 'tool_call').length;
-    const reason = seatRejectedShape ? 'capability_rejected' : 'empty';
-    logger.warn(`chat-agent: orchestrator seat ${failedSeat} ${seatRejectedShape ? 'REJECTED the request shape (HTTP 400)' : 'returned no output'} after ${Date.now() - orchestratorT0}ms (${toolCalls} tool calls) — finishing the turn on ${isCustomFallback ? 'the admin\'s custom fallback' : 'the built-in'} ${fallbackModel} (seat fallback: ${reason})`, { source: 'chat-agent' });
+    const reason = seatRejectedShape ? (result.modelErrorKind === 'auth' ? 'auth_rejected' : 'capability_rejected') : 'empty';
+    logger.warn(`chat-agent: orchestrator seat ${failedSeat} ${result.modelErrorKind === 'auth' ? 'rejected the instance\'s API key (HTTP 401)' : seatRejectedShape ? 'REJECTED the request shape (HTTP 400)' : 'returned no output'} after ${Date.now() - orchestratorT0}ms (${toolCalls} tool calls) — finishing the turn on ${isCustomFallback ? 'the admin\'s custom fallback' : 'the built-in'} ${fallbackModel} (seat fallback: ${reason})`, { source: 'chat-agent' });
     send('progress', { message: STATUS.recover.backup, stage: 'synthesis' });
     orchestratorModel = fallbackModel; // runOrchestrator reads it at call time; the answer card follows
     adapter.resetForRetry();
     const fallback = await runOrchestrator(
       (seatRejectedShape
-        ? `[HARNESS NOTE — SEAT FALLBACK: the configured model for this seat (${failedSeat}) REJECTED the request shape this turn (HTTP 400 — its endpoint cannot serve tool-enabled requests as sent; the owner has been ticketed), so you (${fallbackModel}) are finishing it. `
+        ? result.modelErrorKind === 'auth'
+          ? `[HARNESS NOTE — SEAT FALLBACK: the configured model for this seat (${failedSeat}) rejected this instance's API key this turn (HTTP 401 — its key is wrong or missing; the owner has been ticketed), so you (${fallbackModel}) are finishing it. `
+          : `[HARNESS NOTE — SEAT FALLBACK: the configured model for this seat (${failedSeat}) REJECTED the request shape this turn (HTTP 400 — its endpoint cannot serve tool-enabled requests as sent; the owner has been ticketed), so you (${fallbackModel}) are finishing it. `
         : `[HARNESS NOTE — SEAT FALLBACK: the configured model for this seat (${failedSeat}) worked this turn but produced NO final text, so you (${fallbackModel}) are finishing it. `)
       + (evidence
         ? `Its tool calls and results are summarized below — treat them as evidence already gathered THIS turn and do NOT repeat side-effecting actions (messages, schedules, tickets, todos, state writes) they show as done:\n${evidence}\n`
