@@ -209,6 +209,8 @@ export function wakeHistoryNotes(): number {
 
 /** Stall threshold: a lane with in-progress work and no live run / armed schedule for this long is stalled. */
 export const STALL_IDLE_MIN = 30;
+/** Zero-delivery churn threshold: a single lane completing at least this many runs in a wake window with 0 artifacts and 0 done transitions triggers a DECISION-tier wake. */
+export const ZERO_DELIVERY_CHURN_MIN_RUNS = 4;
 /** Near-duplicate threshold (normalized word-trigram containment of the new text in the previous one). */
 export const NEAR_DUPLICATE_CONTAINMENT = 0.8;
 
@@ -253,6 +255,11 @@ export interface LedgerStalledLane {
   todoStatus?: string;
   /** LANE-IDLE-WAKE: a coding lane with no agent_runs row at all — idleMin counts from the todo's last change. */
   neverStarted?: boolean;
+}
+export interface LedgerZeroDeliveryLane {
+  chatId: string;
+  title?: string;
+  completedRuns: number;
 }
 export interface LedgerGateSkip { sourceChatId: string; title?: string; n: number }
 /**
@@ -306,6 +313,8 @@ export interface WakeLedgerDiff {
   agentMessages: LedgerAgentMessage[];
   /** Lanes holding open work with no live run / armed schedule (sweep stall signal). */
   stalledLanes: LedgerStalledLane[];
+  /** Lanes completing >= ZERO_DELIVERY_CHURN_MIN_RUNS runs in the window with 0 artifacts and 0 done transitions (including PS-covered projects on Fleet). */
+  zeroDeliveryLanes?: LedgerZeroDeliveryLane[];
   /** Hook groups the material gate skipped since (per source). */
   gateSkips: LedgerGateSkip[];
   /** Sections whose read hit a bound (rendered as "+ more"). */
@@ -490,6 +499,7 @@ export const REASON_TIER: Readonly<Record<string, 'decision' | 'progress'>> = {
   peer_message: 'decision',
   lane_ask: 'decision',
   lane_idle: 'decision',
+  zero_delivery_churn: 'decision',
   'event:ci_failed': 'decision',
   new_report: 'progress',
   lane_report: 'progress',
@@ -583,6 +593,38 @@ export function laneAskCue(text: unknown): boolean {
 }
 
 /**
+ * Identify lanes that completed >= `minRuns` runs in the window while producing
+ * zero recorded artifacts and zero `done` goal/todo transitions. Merges any
+ * pre-computed `d.zeroDeliveryLanes` (which also covers PS-owned projects on
+ * Fleet sweeps) with per-lane counts from `d.runsFinished`. Pure.
+ */
+export function detectZeroDeliveryLanes(
+  d: Pick<WakeLedgerDiff, 'runsFinished' | 'artifacts' | 'statusChanges' | 'zeroDeliveryLanes'>,
+  minRuns: number = ZERO_DELIVERY_CHURN_MIN_RUNS,
+): LedgerZeroDeliveryLane[] {
+  const byChat = new Map<string, LedgerZeroDeliveryLane>();
+  for (const l of d.zeroDeliveryLanes ?? []) {
+    if (l.chatId && l.completedRuns >= minRuns) byChat.set(l.chatId, l);
+  }
+  const deliveredChats = new Set<string>();
+  for (const a of d.artifacts) if (a.chatId) deliveredChats.add(a.chatId);
+  for (const c of d.statusChanges) if (c.byChatId && c.to === 'done') deliveredChats.add(c.byChatId);
+
+  const counts = new Map<string, { count: number; title?: string }>();
+  for (const r of d.runsFinished) {
+    if (!r.chatId || deliveredChats.has(r.chatId)) continue;
+    const prev = counts.get(r.chatId);
+    counts.set(r.chatId, { count: (prev?.count ?? 0) + 1, title: prev?.title ?? r.title });
+  }
+  for (const [chatId, info] of counts) {
+    if (info.count >= minRuns && !byChat.has(chatId)) {
+      byChat.set(chatId, { chatId, ...(info.title ? { title: info.title } : {}), completedRuns: info.count });
+    }
+  }
+  return [...byChat.values()].sort((a, b) => b.completedRuns - a.completedRuns);
+}
+
+/**
  * THE deterministic rule. Pure — the same input always yields the same verdict.
  * `reasons` lists every material reason that applied (empty ⇒ not material).
  */
@@ -606,6 +648,7 @@ export function decideMaterialChange(input: MaterialInput): MaterialVerdict {
   if (d.runsFailed.some((r) => r.resumeQueued !== true)) add('lane_failed');
   if (d.artifacts.some((a) => a.tool === 'open_pull_request' || a.tool === 'merge_pull_request')) add('artifact');
   if (input.origin === 'sweep' && d.stalledLanes.length) add('stall');
+  if (detectZeroDeliveryLanes(d).length > 0) add('zero_delivery_churn');
 
   if (input.origin === 'hook') {
     for (const r of input.rows ?? []) {
@@ -765,6 +808,10 @@ export function renderWakeLedgerDiff(d: WakeLedgerDiff, opts: { floorHours?: num
     lines.push(laneIdleWakeOff()
       ? `Idle lanes holding in-progress work (no live run, no armed schedule): ${more(d.stalledLanes, (s) => `${lane(s.chatId, s.title)} — todo ${short(s.todoId)}${s.todoTitle ? ` "${clip(s.todoTitle, 40)}"` : ''}, idle ${s.idleMin} min`, 4)}`
       : `Idle lanes holding open work (no live run, no schedule due within 2 h or its own cadence): ${more(d.stalledLanes, (s) => `${lane(s.chatId, s.title)} — todo ${short(s.todoId)}${s.todoTitle ? ` "${clip(s.todoTitle, 40)}"` : ''}${s.todoStatus === 'pending' ? ' (pending)' : ''}, ${s.neverStarted ? `never started, assigned ${s.idleMin} min ago` : `idle ${s.idleMin} min`}`, 4)}`);
+  }
+  const churnLanes = detectZeroDeliveryLanes(d);
+  if (churnLanes.length) {
+    lines.push(`Zero-delivery churn (≥${ZERO_DELIVERY_CHURN_MIN_RUNS} completed runs, 0 artifacts/closes): ${more(churnLanes, (l) => `${lane(l.chatId, l.title)} (${l.completedRuns} runs)`, 4)}`);
   }
   if (d.gateSkips.length) lines.push(`Skipped by the material gate since your last wake (near-duplicate / immaterial events${materialTiersDisabled() ? '' : ', or progress from lanes still driving themselves'}): ${more(d.gateSkips, (g) => `${lane(g.sourceChatId, g.title)} ×${g.n}`, 4)}`);
   if (lines.length === n0) lines.push('Nothing recorded in the ledger since your last wake.');

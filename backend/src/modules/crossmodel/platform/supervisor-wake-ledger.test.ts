@@ -557,6 +557,27 @@ describe('FLEET-PS-FIRST — the fleet diff leaves PS-covered projects\' progres
     delete process.env.FLEET_DIFF_PS_COVERED_EXCLUDE_DISABLED;
   });
 
+  it('normalizes shell PR run_command receipts into artifacts and surfaces zero-delivery churn from PS-covered projects on Fleet', async () => {
+    rows.runs = [1, 2, 3, 4].map((n) => ({
+      sessionId: 'lane-p1',
+      status: 'completed',
+      startedAt: new Date(`2026-10-08T15:${15 + n}:00Z`),
+      finishedAt: new Date(`2026-10-08T15:${25 + n}:00Z`),
+      error: null,
+    }));
+    rows.receipts = [
+      { chatId: 'lane-p2', tool: 'run_command', ids: { exitCode: 0, prAction: 'open', prNumber: 901, repo: 'exampleorg/example-repo' }, createdAt: new Date('2026-10-08T15:44:00Z') },
+      { chatId: 'lane-p2', tool: 'run_command', ids: { exitCode: 0 }, createdAt: new Date('2026-10-08T15:45:00Z') },
+    ];
+    rows.activities = [];
+    const d = (await computeWakeLedgerDiff(FLEET, since, new Date(NOW_ISO)))!;
+    expect(d.artifacts).toHaveLength(1);
+    expect(d.artifacts[0]).toMatchObject({ chatId: 'lane-p2', tool: 'open_pull_request', ref: '#901' });
+    // Even though lane-p1 is in a PS-covered project (runsFinished omitted into psCovered),
+    // 4 completed runs with 0 artifacts/closes surfaces in zeroDeliveryLanes on Fleet.
+    expect(d.zeroDeliveryLanes).toEqual([{ chatId: 'lane-p1', title: 'Covered lane', completedRuns: 4 }]);
+  });
+
   it('runs finished, PRs, progress-tier closes and immaterial rows of the covered project are counted in ONE line; failures stay', async () => {
     const d = (await computeWakeLedgerDiff(FLEET, since, new Date(NOW_ISO)))!;
     expect(d.scope).toBe('fleet');

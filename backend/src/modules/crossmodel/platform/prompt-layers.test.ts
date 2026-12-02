@@ -478,7 +478,12 @@ describe('budgets + facts', () => {
     // (a litigation-pulse routine read a 10-row page of a ~201-match search as "workspace quiet
     // / zero new emails"; a source-scoped re-read contradicted it outright). Measured 17,788 → 18,196
     // (+408, the landed bullet line); the floor pin moves with the measurement (18,196 + 20).
-    expect(coreMeasured).toBeLessThan(18_196 + 20);
+    // 2026-12-01: rule evidence.external-blocker-audit joined the evidence section (supervisors
+    // blamed an external CI gate across consecutive wakes without diffing their PR against a
+    // recently accepted one, while labeling work human-gated and leaving a recurring loop burning).
+    // Measured 18,196 → 18,541 (+345; existing LAYER_BUDGETS.core = 18,924 absorbs it without bump);
+    // floor pin moves to 18,541 + 20.
+    expect(coreMeasured).toBeLessThan(18_541 + 20);
 
     expect(roleMeasured).toBeLessThan(28_000);
   });

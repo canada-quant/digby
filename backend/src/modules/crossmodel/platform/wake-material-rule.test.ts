@@ -16,7 +16,7 @@ import {
   wakeHistoryNotes, wakeLedgerDiffActive, wakeLedgerUnderTest, type WakeLedgerDiff,
   HOOK_STATUS_PROGRESS_SELF_DRIVING, MATERIAL_GATE_SKIP_STATUSES, drawProgressControl, materialTiersDisabled, progressHeartbeatHours,
   progressSkipControlRate, progressSkipDecision, progressSourceLaneIds, reasonTier, statusChangeTier, type LedgerStatusChange,
-  laneAskCue, runSummaryAskText,
+  laneAskCue, runSummaryAskText, detectZeroDeliveryLanes, ZERO_DELIVERY_CHURN_MIN_RUNS,
 } from './wake-material-rule';
 
 const ENV_KEYS = [
@@ -536,5 +536,46 @@ describe('LANE-IDLE-WAKE — the lane_idle DECISION reason + the widened stall l
     expect(text).toContain('0037460b — todo todo-new "Schema", never started, assigned 40 min ago');
     process.env.LANE_IDLE_WAKE_DISABLED = '1';
     expect(renderWakeLedgerDiff(d, { floorHours: 4 })).toContain('Idle lanes holding in-progress work (no live run, no armed schedule): 7bd45d57 "Events" — todo todo-pen "Backfill", idle 95 min');
+  });
+});
+
+describe('zero-delivery churn — DECISION-tier wake signal for repeated completed runs with 0 deliveries', () => {
+  it('fires DECISION-tier zero_delivery_churn once a lane hits ZERO_DELIVERY_CHURN_MIN_RUNS completed runs with 0 artifacts and 0 done closes', () => {
+    const runs = Array.from({ length: ZERO_DELIVERY_CHURN_MIN_RUNS }, (_, i) => ({
+      chatId: 'lane-churn-1',
+      title: 'Pipeline',
+      status: 'completed',
+      at: `2026-10-08T1${i}:00:00.000Z`,
+    }));
+    const d = diff({ runsFinished: runs });
+    expect(detectZeroDeliveryLanes(d)).toEqual([{ chatId: 'lane-churn-1', title: 'Pipeline', completedRuns: ZERO_DELIVERY_CHURN_MIN_RUNS }]);
+
+    const v = decideMaterialChange({ origin: 'sweep', diff: d, hwmAt: HWM_1H, now: NOW, isFleet: false });
+    expect(v.material).toBe(true);
+    expect(v.reasons).toContain('zero_delivery_churn');
+    expect(v.tier).toBe('decision');
+    expect(v.decisionReasons).toContain('zero_delivery_churn');
+    expect(reasonTier('zero_delivery_churn', d)).toBe('decision');
+    expect(renderWakeLedgerDiff(d, { floorHours: 4 })).toContain(`Zero-delivery churn (≥${ZERO_DELIVERY_CHURN_MIN_RUNS} completed runs, 0 artifacts/closes): lane-chu "Pipeline" (${ZERO_DELIVERY_CHURN_MIN_RUNS} runs)`);
+
+    // An artifact or a done transition by the same lane clears the churn flag.
+    const withArtifact = diff({
+      runsFinished: runs,
+      artifacts: [{ chatId: 'lane-churn-1', title: 'Pipeline', tool: 'open_pull_request', at: '2026-10-08T12:30:00.000Z', ref: '#42' }],
+    });
+    expect(detectZeroDeliveryLanes(withArtifact)).toEqual([]);
+    const withDone = diff({
+      runsFinished: runs,
+      statusChanges: [{ kind: 'todo', id: 't1', action: 'todo.update', from: 'in_progress', to: 'done', at: '2026-10-08T12:30:00.000Z', byChatId: 'lane-churn-1', goalOpenTodos: 1 }],
+    });
+    expect(detectZeroDeliveryLanes(withDone)).toEqual([]);
+  });
+
+  it('pre-computed zeroDeliveryLanes (from PS-covered projects on Fleet) fires DECISION-tier zero_delivery_churn even when runsFinished is omitted', () => {
+    const d = diff({ zeroDeliveryLanes: [{ chatId: 'lane-ps-9', title: 'Solver', completedRuns: 5 }] });
+    const v = decideMaterialChange({ origin: 'sweep', diff: d, hwmAt: HWM_1H, now: NOW, isFleet: true });
+    expect(v.material).toBe(true);
+    expect(v.tier).toBe('decision');
+    expect(v.decisionReasons).toEqual(['zero_delivery_churn']);
   });
 });
