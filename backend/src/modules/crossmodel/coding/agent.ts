@@ -5837,9 +5837,28 @@ async function agentLoopBody(
         // 2026-09-29: a 402/403 usage-limit / quota rejection (a gateway key
         // out of its plan window — provider-quota.ts) is TRANSIENT too: back
         // off and retry the same request; never shrink.
+        // 2026-12-02: CONNECT-TIME refusals and request timeouts are transient
+        // too (incident: the self-host gateway restarting through a deploy
+        // window — 10 runs, chat AND coding, died `model provider killed the
+        // run (size failure)` on `connect ECONNREFUSED 100.127.254.254:4001` /
+        // `timeout of 600000ms exceeded`, transcripts 108k–155k vs a 2097k
+        // budget; loop_metrics lane:'size' gave_up rows, agent_runs errors
+        // carry the verbatim strings). The regex matched ECONNRESET|ETIMEDOUT
+        // but not the connect-time codes (ECONNREFUSED = the TCP stack saying
+        // the server is NOT THERE; ENOTFOUND/EAI_AGAIN/EHOSTUNREACH = DNS or
+        // route blips — the same set helper-seat.ts CONNECTION_CODES already
+        // treats as connection-level failures) nor axios's timeout message
+        // shape (`timeout of 600000ms exceeded` — its ECONNABORTED code never
+        // reaches the string). A dead gateway therefore fell to the SHRINK
+        // lane: it shrank a transcript the server never saw, twice, then
+        // misfiled the death as 'size' — no backoff, no seat failover (this
+        // gate), no transient auto-resume (transient-resume.ts and
+        // run-executor key on modelErrorKind === 'transient'). The log-signal
+        // sweep deliberately keeps these rows sweep-VISIBLE — retried ≠
+        // demoted (turn-failure-classification.ts, pins cf7baffd/598c6299).
         const transient = turn.errorStatus === 429 || (turn.errorStatus && turn.errorStatus >= 500)
           || isProviderQuotaRejection(turn)
-          || /ECONNRESET|ETIMEDOUT|ESTALL|socket hang up/i.test(turn.errorMessage || '')
+          || /ECONNRESET|ETIMEDOUT|ESTALL|socket hang up|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|timeout of \d+ms exceeded/i.test(turn.errorMessage || '')
           // 2026-09-29: a STATUS-LESS stream abort from the gateway ("aborted", a
           // premature close) on a transcript well under budget is transport,
           // not size — never the shrink lane (bench v3e: 39k of 160k shrunk).

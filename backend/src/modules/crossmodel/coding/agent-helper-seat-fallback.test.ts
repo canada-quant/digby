@@ -357,8 +357,9 @@ describe('LEAD seat on an UNREACHABLE custom endpoint (spark-cluster audit 2026-
   beforeEach(() => {
     process.env.ZAI_API_KEY = 'sk-zai'; // the built-in coding default (glm-5.3) is servable
     delete process.env.LEAD_SEAT_FALLBACK_DISABLED;
+    delete process.env.CODING_SEAT_FALLBACK_DISABLED; // 2026-12-02: the budget-exhaustion failover's OWN switch (fe6f0b0b) — scrubbed per-test
   });
-  afterEach(() => { delete process.env.ZAI_API_KEY; });
+  afterEach(() => { delete process.env.ZAI_API_KEY; delete process.env.CODING_SEAT_FALLBACK_DISABLED; });
 
   test('connect ECONNREFUSED on the lead custom seat → the run continues on the built-in coding default, one seat_fallback row, no give-up', async () => {
     mockRunModelTurn.mockImplementation(async (provider: any) => (provider.model === 'qwen3-4b' ? connFail('connect ECONNREFUSED 10.0.0.5:8000') : finalTurn('Done on the fallback.')));
@@ -379,13 +380,34 @@ describe('LEAD seat on an UNREACHABLE custom endpoint (spark-cluster audit 2026-
     expect(result.seatFallback).toMatchObject({ role: 'coding_default', reason: 'ETIMEDOUT' });
   });
 
-  test('kill switch LEAD_SEAT_FALLBACK_DISABLED=1 → the honest give-up as before (five backoffs, zero tools, modelErrored)', async () => {
+  test('kill switch LEAD_SEAT_FALLBACK_DISABLED=1 → the honest give-up as before (backoffs, zero tools, modelErrored)', async () => {
+    // 2026-12-02 (ECONNREFUSED-is-transient fix): connect-refused now reaches
+    // the budget-exhaustion failover (fe6f0b0b), which has its OWN switch —
+    // LEAD_SEAT_FALLBACK_DISABLED does not cover it (helper-seat.ts:
+    // "an operator who disables seat fallback means ALL of it" refers to
+    // CODING_SEAT_FALLBACK_DISABLED). Pin the full opt-out (BOTH switches):
+    // immediate lane off AND last-resort failover off → the run dies on its
+    // own seat, honestly, as the pre-fallback loop did.
     process.env.LEAD_SEAT_FALLBACK_DISABLED = '1';
+    process.env.CODING_SEAT_FALLBACK_DISABLED = '1';
     mockRunModelTurn.mockImplementation(async () => connFail('connect ECONNREFUSED 10.0.0.5:8000'));
     const result = await runCodingAgent(makeInput({ model: 'exampleorg:qwen3-4b' }));
     expect(result.modelErrored).toBe(true);
+    expect(result.modelErrorKind).toBe('transient'); // 2026-12-02: the connect-refused death is transient (auto-resume), never 'size'
     expect(timeline.every((m) => m === 'qwen3-4b')).toBe(true);
     expect(mockNoteSeatFallback).not.toHaveBeenCalled();
+  });
+
+  test('2026-12-02: with ONLY the lead kill switch on, a connect-refused run is still rescued by the budget-exhaustion failover (fe6f0b0b — its own switch)', async () => {
+    process.env.LEAD_SEAT_FALLBACK_DISABLED = '1'; // the IMMEDIATE lane is off…
+    mockRunModelTurn.mockImplementation(async (provider: any) => (provider.model === 'qwen3-4b' ? connFail('connect ECONNREFUSED 10.0.0.5:8000') : finalTurn('Rescued by the last-resort failover.')));
+    const result = await runCodingAgent(makeInput({ model: 'exampleorg:qwen3-4b' }));
+    expect(result.modelErrored).toBeFalsy();
+    expect(result.finalText).toContain('Rescued by the last-resort failover.');
+    // The backoff budget burned on the dead seat first (1 + 3 user-table
+    // retries), THEN the fe6f0b0b lane moved the run to the servable built-in.
+    expect(timeline).toEqual(['qwen3-4b', 'qwen3-4b', 'qwen3-4b', 'qwen3-4b', 'glm-5.3']);
+    expect(result.seatFallback).toMatchObject({ role: 'coding_default', from: 'exampleorg:qwen3-4b', to: 'glm-5.3', reason: 'transient HTTP connection error', status: 'recovered' });
   });
 
   test('a KEYLESS built-in cannot take the lead — no seat change, honest give-up', async () => {
@@ -396,10 +418,19 @@ describe('LEAD seat on an UNREACHABLE custom endpoint (spark-cluster audit 2026-
     const savedKeys = { DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY, MOONSHOT_API_KEY: process.env.MOONSHOT_API_KEY };
     delete process.env.DEEPSEEK_API_KEY;
     delete process.env.MOONSHOT_API_KEY;
+    // 2026-12-02: in production the fe6f0b0b lane's servability probe correctly
+    // skips a keyless built-in (seatServability returns "needs ZAI_API_KEY"),
+    // so no seat change happens. In THIS mocked-DB env the probe fail-opens
+    // (its catch returns reason:null — "never block a run the provider could
+    // actually serve"), so the keyless skip is not reproducible here; disable
+    // that lane to pin the production story. The lead-lane keyless skip this
+    // test exists for (pickLeadFallback's !p.apiKey check) runs either way.
+    process.env.CODING_SEAT_FALLBACK_DISABLED = '1';
     try {
       mockRunModelTurn.mockImplementation(async () => connFail('connect ECONNREFUSED 10.0.0.5:8000'));
       const result = await runCodingAgent(makeInput({ model: 'exampleorg:qwen3-4b' }));
       expect(result.modelErrored).toBe(true);
+      expect(result.modelErrorKind).toBe('transient');
       expect(timeline.every((m) => m === 'qwen3-4b')).toBe(true);
       expect(mockNoteSeatFallback).not.toHaveBeenCalled();
     } finally {

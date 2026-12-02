@@ -53,18 +53,28 @@ export function isStatuslessTransportAbort(err: TurnFailureShape): boolean {
  *   - only the codes agent.ts's TRANSIENT LANE actually retries match, never
  *     arbitrary wording.
  *
- * THE SET MUST EQUAL THE RETRY LANE (adversarial review, PR #2103 S2): the
- * justification for sweeping a class blind is that the loop is DESIGNED to
- * survive it, so it must be the SAME set agent.ts:4387 retries —
+ * THE SET MUST STAY A SUBSET OF THE RETRY LANE (adversarial review, PR #2103
+ * S2, amended 2026-12-02): the justification for sweeping a class blind is
+ * that the loop is DESIGNED to survive it, so the predicate must never claim
+ * a failure the lane does not retry — a wider-than-the-lane predicate tags
+ * sweep-BLIND a failure nothing retries, which is strictly worse than filing
+ * it. The lane (agent.ts's transient classifier) retries
  * `/ECONNRESET|ETIMEDOUT|ESTALL|socket hang up/` plus the second clause's
  * `EPIPE|ECONNABORTED|other side closed|premature close|terminated|stream
- * (ended|closed)`. A wider predicate tags a failure sweep-BLIND that nothing
- * retries, which is strictly worse than filing it. Two codes were dropped for
- * exactly that reason and are pinned OUT below:
- *   - `EAI_AGAIN` (DNS resolution failure) — never retried by that lane;
- *   - `ESOCKETTIMEDOUT` — the lane matches `ETIMEDOUT`, not this one.
+ * (ended|closed)` — and, since 2026-12-02 (the self-host gateway ECONNREFUSED
+ * incident: 10 runs misfiled 'size failure' on connect-time refusals the
+ * shrink lane can never fix), ALSO the connect-time codes and axios timeout
+ * shapes. Those lane additions stay OUT of this predicate ON PURPOSE — the
+ * invariant is one-directional (sweep ⊆ lane), so a class can be retried by
+ * the loop and still filed here at full volume: retried ≠ demoted.
+ *   - `ESOCKETTIMEDOUT` — still not retried by the lane (it matches
+ *     `ETIMEDOUT`, not this one); the predicate must not claim it.
  * `ECONNREFUSED` is likewise absent: an unambiguous "the provider is dead"
- * signal must keep reaching the sweep at full volume.
+ * signal must keep reaching the sweep at full volume — the lane now rides out
+ * the blip (backoff, seat failover, transient auto-resume), but a hard-down
+ * gateway stays a sweep-visible FAULT (adjudication 18aa8e12/71c2186f:
+ * "never demoted"); `ENOTFOUND`/`EAI_AGAIN`/`EHOSTUNREACH` follow it for the
+ * same reason.
  * Kept in this import-free leaf beside its sibling so the replay test pins the
  * REAL predicate, not a local re-implementation that could drift.
  */
