@@ -411,6 +411,30 @@ describe('provider-aware lead/supervisor default (self-host P0)', () => {
     expect(await resolveRoleModel('supervisor')).toBe('kimi-k3');
   });
 
+  // 2026-12-02 (self-host kimi-401 incident): an instance whose models are its
+  // own custom endpoints (every built-in key empty) used to default its lead /
+  // supervisor seats onto the KEYLESS kimi-k3 last resort — a dead seat that
+  // 401'd every run. The walk now consults the instance's own configured
+  // default (the coding_default seat's admin override) before that last
+  // resort; the kimi-k3 named-fix fallback stands only when NOTHING the
+  // instance configured is servable either.
+  it('no built-in key + a configured coding_default → the default follows the instance\'s own model (never the keyless kimi-k3)', async () => {
+    mockStoreGet.mockResolvedValue({ roles: { coding_default: 'my-gw:agent-9b' } });
+    clearModelRoleCache();
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('my-gw:agent-9b');
+    expect(await resolveRoleModel('supervisor')).toBe('my-gw:agent-9b');
+    // The inheriting project supervisor follows it too.
+    expect(await resolveRoleModel('project_supervisor')).toBe('my-gw:agent-9b');
+  });
+
+  it('no built-in key + an UNSERVABLE configured default → the kimi-k3 named-fix fallback stands', async () => {
+    mockSeatServability.mockImplementation(async () => ({ reason: 'no key / no endpoint' }));
+    mockStoreGet.mockResolvedValue({ roles: { coding_default: 'my-gw:agent-9b' } });
+    clearModelRoleCache();
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('kimi-k3');
+    expect(await resolveRoleModel('supervisor')).toBe('kimi-k3');
+  });
+
   it('an explicit admin override always wins — no servability probe is made', async () => {
     mockStoreGet.mockResolvedValue({ roles: { chat_orchestrator: 'glm-5.3', supervisor: 'deepseek-flash' } });
     expect(await resolveRoleModel('chat_orchestrator')).toBe('glm-5.3');

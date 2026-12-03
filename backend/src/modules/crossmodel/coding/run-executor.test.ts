@@ -3265,6 +3265,28 @@ describe('continuation fast-lane backstop (audit #2)', () => {
     expect(assistantFinal()).toContain('Continuation rounds exhausted (6)');
   });
 
+  // 2026-12-02 (self-host 401 incident: three consecutive 401 deaths in 4
+  // minutes): an AUTH kill is deterministic — the seat's key
+  // is wrong/absent until the OWNER fixes it. A continuation requeue would
+  // re-fire into the same dead seat and die identically, so NEITHER lane
+  // fires; the note says why and points at the fix.
+  it('an AUTH-killed run (HTTP 401) with unfinished steps requeues NOTHING — no death loop', async () => {
+    mockRunCodingAgent.mockImplementationOnce(async () => ({
+      finalText: '⚠︎ PROVIDER AUTH REJECTED (HTTP 401)',
+      parts: [{ type: 'text', text: 'auth' }],
+      modelErrored: true, modelErrorStatus: 401, modelErrorKind: 'auth' as const,
+    }));
+    await executeClaimedRun(machineClaim());
+    expect(mockQueueContinuationRun).not.toHaveBeenCalled();
+    expect(mockCreateScheduleFallback).not.toHaveBeenCalled();
+    const final = assistantFinal();
+    expect(final).toContain('No continuation queued — this run\'s model seat rejected the instance\'s API key');
+    expect(final).toContain('would fail identically');
+    // The run's own verdict is the honest class, not 'size failure'.
+    expect(finalizeCall()?.[0].data.status).toBe('failed');
+    expect(finalizeCall()?.[0].data.error).toContain('model provider killed the run (auth failure, HTTP 401)');
+  });
+
   it('busy session falls back to the OLD once-schedule path (explicit fallback + log line)', async () => {
     mockQueueContinuationRun.mockResolvedValue({ ok: false, reason: 'busy' });
     await executeClaimedRun(machineClaim());

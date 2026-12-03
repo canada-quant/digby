@@ -385,7 +385,29 @@ async function providerAwareAgentDefault(): Promise<string> {
   let model = AGENT_FALLBACK_MODEL_ID;
   try {
     const { seatServability } = await import('../coding/coding-model');
-    model = await firstServableModel(seatServability, AGENT_BUILT_IN_MODEL_IDS, AGENT_FALLBACK_MODEL_ID);
+    // '' sentinel: firstServableModel's return alone cannot say "nothing was
+    // servable" — kimi-k3 is BOTH the first candidate and the historical last
+    // resort, so the value is ambiguous. An empty answer means no agent
+    // built-in is servable on this instance.
+    const builtIn = await firstServableModel(seatServability, AGENT_BUILT_IN_MODEL_IDS, '');
+    if (builtIn) {
+      model = builtIn;
+    } else {
+      // 2026-12-02 (self-host kimi-401 incident): when NO agent built-in is
+      // servable, the hardcoded kimi-k3 last resort is a DEAD seat on any
+      // instance whose models are its own custom endpoints (every built-in
+      // key empty — the lab shape: an admin-configured gateway endpoint and
+      // nothing else). The instance's own configured default — the
+      // coding_default seat's RESOLVED model (the admin's Model-roles
+      // override, else its own default) — is the model this box actually
+      // serves, so probe it BEFORE the named-fix fallback. No recursion:
+      // coding_default is not a provider-aware seat, so resolving it never
+      // re-enters this walk; an unset coding_default resolves to a built-in,
+      // the probe rejects it keyless, and the kimi-k3 last resort (with its
+      // add-MOONSHOT_API_KEY named-fix error) stands exactly as before.
+      const instanceDefault = await resolveRoleModel('coding_default');
+      if (instanceDefault && !(await seatServability(instanceDefault)).reason) model = instanceDefault;
+    }
   } catch { /* fail open to the built-in default */ }
   agentDefaultCache = { model, expiresAt: Date.now() + SERVABILITY_WALK_TTL_MS };
   return model;

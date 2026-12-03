@@ -203,7 +203,7 @@ export async function recordScheduleProviderFail(scheduleId: string, sessionId: 
         await emitHookEventSafe(
           sessionId,
           'attention_needed',
-          `Schedule ${scheduleId}: ${n} consecutive scheduled runs were killed by the model provider (${cause}) — each finalized as a FAILED run; this cadence has produced nothing for its last ${n} firings. ${info.kind === 'capability' ? 'The model seat rejects the request shape (tool calling is not enabled on the endpoint, or the model does not serve tools) — retries cannot help until the endpoint or the seat changes.' : "Check the provider's quota/rate limits, then re-verify the monitor's purpose is still being served."}`,
+          `Schedule ${scheduleId}: ${n} consecutive scheduled runs were killed by the model provider (${cause}) — each finalized as a FAILED run; this cadence has produced nothing for its last ${n} firings. ${info.kind === 'capability' ? 'The model seat rejects the request shape (tool calling is not enabled on the endpoint, or the model does not serve tools) — retries cannot help until the endpoint or the seat changes.' : info.kind === 'auth' ? 'The model seat rejected this instance\'s API key (HTTP 401) — retries cannot help until the key is set or the seat is reassigned (Account → Admin → Endpoints / Model roles); an owner-action ticket has been filed.' : "Check the provider's quota/rate limits, then re-verify the monitor's purpose is still being served."}`,
           {
             scheduleId,
             sessionId,
