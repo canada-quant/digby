@@ -11,18 +11,18 @@ is undocumented or an allowlist line goes stale. See the script header for what 
 
 | | Count |
 |---|---:|
-| Env vars the backend reads (`backend/src`, 1299 non-test files, 39 env helpers found) | 1166 |
+| Env vars the backend reads (`backend/src`, 1300 non-test files, 39 env helpers found) | 1168 |
 | Dynamic name families (`<*>` = a computed part) | 7 |
-| Switches among them (`*_DISABLED` / `*_ENABLED` / `*_ENFORCE`, or a registry row) | 592 |
+| Switches among them (`*_DISABLED` / `*_ENABLED` / `*_ENFORCE`, or a registry row) | 594 |
 | Plain settings (not switches) | 574 |
-| Documented somewhere | 253 |
-| — in an env example (`selfhost.env.example`, `backend/.env.example`) | 169 |
+| Documented somewhere | 255 |
+| — in an env example (`selfhost.env.example`, `backend/.env.example`) | 170 |
 | — in `docs/*.md` | 183 |
-| — in a root `docker-compose*.yml` | 196 |
+| — in a root `docker-compose*.yml` | 198 |
 | — in the Helm chart | 45 |
 | Undocumented (the ratchet allowlist) | 913 |
 | — of which switches | 559 |
-| Switch registry rows (`platform/switch-registry.ts`) / families | 595 / 1 |
+| Switch registry rows (`platform/switch-registry.ts`) / families | 597 / 1 |
 | (a) Registry rows with no env read outside the registry: nothing mentions them / mentioned only | 0 / 0 |
 | (b) Switch-shaped reads with no registry row | 10 |
 | (c) Config keys set in compose / chart / an env example that no first-party code reads | 0 |
@@ -392,6 +392,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `DERAIL_RESCUE_MAX_PER_DAY` |  | **no** | `modules/crossmodel/coding/derail-rescue.ts` |
 | `DETECTOR_CHANGE_GUARD_DISABLED` | S | **no** | `modules/crossmodel/coding/detector-change-guard.ts` |
 | `DETECTOR_CHANGE_GUARD_OBSERVE_ONLY` |  | **no** | `modules/crossmodel/coding/detector-change-guard.ts` |
+| `DEV_CONTAINER_REAP_DISABLED` | S | env example, compose | `modules/crossmodel/coding/dev-container.service.ts` |
 | `DEV_CONTAINER_REMOTE_OPS_DISABLED` | S | **no** | `modules/crossmodel/coding/dev-container-remote.ts` |
 | `DEV_JOIN_VERIFY_POLL_MS` |  | **no** | `modules/crossmodel/coding/dev-container.service.ts` |
 | `DEV_JOIN_VERIFY_TIMEOUT_MS` |  | **no** | `modules/crossmodel/coding/dev-container.service.ts` |
@@ -948,6 +949,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `SESSION_API_ARCHIVE_STAMP_DISABLED` | S | **no** | `modules/crossmodel/coding/coding.controller.ts` |
 | `SESSION_BG_REAP_DISABLED` | S | **no** | `modules/crossmodel/coding/session-bg.ts` |
 | `SESSION_BG_REAP_MIN_AGE_SEC` |  | **no** | `modules/crossmodel/coding/session-bg.ts` |
+| `SESSION_CONTAINER_REAP_DISABLED` | S | compose | `modules/crossmodel/coding/container.service.ts` |
 | `SESSION_DIFF_ERROR_STATE_DISABLED` | S | **no** | `modules/crossmodel/coding/session-diff.ts`, `modules/crossmodel/platform/fleet-ops-tools.ts` |
 | `SESSION_HISTORY_SYNC_AUTH_DISABLE_DISABLED` | S | **no** | `modules/crossmodel/coding/session-history-sync.service.ts` |
 | `SESSION_HISTORY_SYNC_DISABLED` | S | **no** | `worker.ts` |

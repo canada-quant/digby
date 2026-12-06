@@ -3,8 +3,9 @@
  * PR #326): the admin-only enable gate, tri-state preference reads, the
  * fall-back-to-null contract, out-of-band key delivery + JOIN VERIFICATION
  * (running ≠ joined — a non-joining container is torn down), the
- * name-conflict-adopt create race, and the reaper's skip-on-unknown +
- * in-flight-run guards.
+ * name-conflict-adopt create race, and the reaper's ownership +
+ * skip-on-unknown + in-flight-run + purged-owner-orphan guards (CWR-2 /
+ * 172ef018 review round).
  */
 process.env.DEV_JOIN_VERIFY_TIMEOUT_MS = '150';
 process.env.DEV_JOIN_VERIFY_POLL_MS = '20';
@@ -137,10 +138,20 @@ describe('dev-container.service (hardened)', () => {
     expect(await devContainerEnabled(freshUid())).toBe(true);
   });
 
-  it('tri-state: DB error reads as UNKNOWN (null) — never as disabled', async () => {
+  it('tri-state: DB error AND an absent preference row read as UNKNOWN (null) — never as disabled', async () => {
     mockPrisma.userPreferences.findUnique.mockRejectedValue(new Error('db blip'));
     expect(await devContainerEnabledTriState(freshUid())).toBeNull();
     expect(await devContainerEnabledTriState('anonymous')).toBe(false);
+    // CWR-2 replay (2026-12-03): a co-tenant deployment's own DB has NO row for
+    // this user (measured: the box-C self-host reference DB holds 1 user / 0
+    // preference rows) — findUnique RESOLVES null, and that must read UNKNOWN,
+    // not "explicitly disabled": that exact read is what made the box-C
+    // self-host worker reap the PRODUCTION shared dev container hourly.
+    mockPrisma.userPreferences.findUnique.mockResolvedValue(null);
+    const absent = freshUid();
+    expect(await devContainerEnabledTriState(absent)).toBeNull();
+    // Create-path semantics unchanged: unknown still falls back (no provision).
+    expect(await devContainerEnabled(absent)).toBe(false);
   });
 
   it('returns null (fallback) when disabled / docker down', async () => {
@@ -293,43 +304,122 @@ describe('dev-container.service (hardened)', () => {
     expect(dockerCalls.some(c => c[0] === 'run')).toBe(false);
   }, 10_000);
 
-  it('reaper: skips UNKNOWN prefs (DB error) and users with in-flight runs; reaps only explicit disable', async () => {
-    // one labeled container owned by user "gone-user"
+  it('reaper: ownership + orphan guards (CWR-2 / 172ef018 review) — foreign-volume never reaped, absent-row UNKNOWN skipped, purged-owner orphans reaped stopped-or-past-7d, kill switch short-circuits before DB+docker and is =1-only', async () => {
+    // Per-arm 4-column TSV from the reaper's `ps -a --format`: name, owner id
+    // (the digby.dev.container label), volume label (digby.dev.volume), state.
     const label = 'digby.dev.container';
-    const psLine = `digby-dev-gone-user-00\tgone-user-0000`;
-    // reuse the execFile mock: `ps -a --filter label` returns our line
-    const origPush = dockerCalls.push.bind(dockerCalls);
-    (dockerCalls as any).push = (args: string[]) => origPush(args);
-    const psaListIdx = () => dockerCalls.findIndex(c => c[0] === 'ps' && c.some(a => a.includes(label)));
-    // Patch: label listing goes through the same mock — emulate via psExists trick is not enough;
-    // instead, monkey-patch the mock's stdout by running with a custom scenario:
+    const OWN = 'crossmodel_coding_workspaces'; // VOLUME_NAME() default (CODING_WORKSPACE_VOLUME unset in tests)
+    let psLine = '';
+    let created = ''; // `inspect -f {{.Created}}` answer (orphan age)
     const cp = require('child_process');
     const realExec = cp.execFile;
     cp.execFile = (_cmd: string, args: string[], _opts: any, cb: any) => {
       dockerCalls.push(args);
       let stdout = '';
       if (args[0] === 'ps' && args.some(a => String(a).includes(label))) stdout = psLine;
+      else if (args[0] === 'inspect' && args.includes('{{.Created}}')) stdout = created;
       process.nextTick(() => cb(null, stdout, ''));
       return { stdin: { write: () => {}, end: () => {} } };
     };
+    const rm = () => dockerCalls.some(c => c[0] === 'rm');
     try {
       // 1) UNKNOWN pref (DB error) → skip
+      psLine = `digby-dev-gone-user-00\tgone-user-0000\t${OWN}\texited`;
       mockPrisma.userPreferences.findUnique.mockRejectedValue(new Error('db blip'));
       await reapDisabledDevContainers();
-      expect(dockerCalls.some(c => c[0] === 'rm')).toBe(false);
+      expect(rm()).toBe(false);
       // 2) explicit disable but a run in flight → skip
       dockerCalls.length = 0;
       mockPrisma.userPreferences.findUnique.mockResolvedValue({ devContainerEnabled: false });
       mockPrisma.chatCodingState.findMany.mockResolvedValue([{ id: 's1' }]);
       mockPrisma.agentRun.count.mockResolvedValue(1);
       await reapDisabledDevContainers();
-      expect(dockerCalls.some(c => c[0] === 'rm')).toBe(false);
-      // 3) explicit disable, idle → reap
+      expect(rm()).toBe(false);
+      // 3) explicit disable, idle → reap (an unlabeled legacy container still
+      //    falls through to this arm: its owner row IS resolvable here — the
+      //    positive signal, same rule as the SIB sweep)
       dockerCalls.length = 0;
+      psLine = `digby-dev-gone-user-00\tgone-user-0000\t\t`;
       mockPrisma.agentRun.count.mockResolvedValue(0);
       await reapDisabledDevContainers();
-      expect(dockerCalls.some(c => c[0] === 'rm')).toBe(true);
+      expect(rm()).toBe(true);
+      // 4) CWR-2 REPLAY (2026-12-03): ABSENT preference row with a LIVE user row
+      //    (a co-tenant database: 0 preference rows for a user it CAN see — 0
+      //    sessions ⇒ reads "idle") must read UNKNOWN and NOT reap. This is
+      //    the exact read the box-C self-host reference worker made every hour
+      //    at the container-reaper cron cadence, destroying the PRODUCTION
+      //    shared dev container (digby-dev-83e4fbf9-e18) mid-run.
+      dockerCalls.length = 0;
+      psLine = `digby-dev-gone-user-00\tgone-user-0000\t${OWN}\trunning`;
+      mockPrisma.userPreferences.findUnique.mockResolvedValue(null);
+      mockPrisma.chatCodingState.findMany.mockResolvedValue([]);
+      await reapDisabledDevContainers();
+      expect(rm()).toBe(false);
+      // 4b) an UNLABELED container with prefs AND user rows both absent (the
+      //     pre-stamp orphan shape) is skipped outright — no positive
+      //     ownership signal, fail closed (SIB rule).
+      dockerCalls.length = 0;
+      psLine = `digby-dev-gone-user-00\tgone-user-0000\t\texited`;
+      mockPrisma.user.findUnique.mockResolvedValue(null);
+      await reapDisabledDevContainers();
+      expect(rm()).toBe(false);
+      // 5) ORPHAN (M1, purged account: preference row AND user row absent —
+      //    user.delete cascades the prefs row), own volume, STOPPED → reaped
+      //    at once (nothing alive to kill).
+      dockerCalls.length = 0;
+      psLine = `digby-dev-purged-0000\tpurged-user-00\t${OWN}\texited`;
+      await reapDisabledDevContainers();
+      expect(rm()).toBe(true);
+      // 6) orphan RUNNING and young → skipped (a young running container is
+      //    presumed foreign-in-flight, never garbage).
+      dockerCalls.length = 0;
+      psLine = `digby-dev-purged-0000\tpurged-user-00\t${OWN}\trunning`;
+      created = new Date().toISOString();
+      await reapDisabledDevContainers();
+      expect(rm()).toBe(false);
+      // 7) orphan RUNNING past the 7d threshold with no in-flight run →
+      //    reaped (the purge path has no container teardown of its own — this
+      //    sweep is it).
+      dockerCalls.length = 0;
+      created = new Date(Date.now() - 8 * 86400000).toISOString();
+      await reapDisabledDevContainers();
+      expect(rm()).toBe(true);
+      // 8) orphan RUNNING past the threshold but the in-flight read errors →
+      //    UNKNOWN, never idle → skipped (a DB error must not kill a container
+      //    that may host a live run).
+      dockerCalls.length = 0;
+      mockPrisma.chatCodingState.findMany.mockRejectedValue(new Error('db blip'));
+      await reapDisabledDevContainers();
+      expect(rm()).toBe(false);
+      mockPrisma.chatCodingState.findMany.mockResolvedValue([]);
+      // 9) FOREIGN VOLUME: never this worker's to reap — even an explicit
+      //    disable, even stopped (the CWR-2 incident shape: another stack's
+      //    container on the same daemon).
+      dockerCalls.length = 0;
+      psLine = `digby-dev-foreign-000\tforeign-user-00\tother_stack_volume\texited`;
+      mockPrisma.userPreferences.findUnique.mockResolvedValue({ devContainerEnabled: false });
+      await reapDisabledDevContainers();
+      expect(rm()).toBe(false);
+      // 10) kill switch DEV_CONTAINER_REAP_DISABLED=1 short-circuits BEFORE any
+      //     DB or docker call — one env flip, no deploy, no sweep cost.
+      dockerCalls.length = 0;
+      mockPrisma.userPreferences.findUnique.mockClear();
+      process.env.DEV_CONTAINER_REAP_DISABLED = '1';
+      await reapDisabledDevContainers();
+      expect(rm()).toBe(false);
+      expect(dockerCalls).toHaveLength(0);
+      expect(mockPrisma.userPreferences.findUnique).not.toHaveBeenCalled();
+      // 11) the switch is =1-ONLY (compose forwards empty strings): '0',
+      //     'true' and '' must NOT disable the sweep.
+      psLine = `digby-dev-gone-user-00\tgone-user-0000\t${OWN}\texited`;
+      for (const v of ['0', 'true', '']) {
+        process.env.DEV_CONTAINER_REAP_DISABLED = v;
+        dockerCalls.length = 0;
+        await reapDisabledDevContainers();
+        expect(rm()).toBe(true);
+      }
     } finally {
+      delete process.env.DEV_CONTAINER_REAP_DISABLED;
       cp.execFile = realExec;
     }
   });

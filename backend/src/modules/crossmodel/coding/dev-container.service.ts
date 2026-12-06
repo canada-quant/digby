@@ -101,6 +101,10 @@ import {
 const DEV_LABEL = 'digby.dev.container';
 const DEV_IMAGE = () => process.env.CODING_DEV_IMAGE || process.env.CODING_RUNNER_IMAGE || 'node:24';
 const VOLUME_NAME = () => process.env.CODING_WORKSPACE_VOLUME || 'crossmodel_coding_workspaces';
+// Ownership stamp (CWR-2 sibling shape, ticket 172ef018): every dev container this
+// stack creates carries its workspace volume NAME as a label, so a worker sharing
+// the Docker daemon with another stack can tell "mine to reap" from "foreign".
+const DEV_VOLUME_LABEL = 'digby.dev.volume';
 // Memory ceiling for the shared dev container (ticket db25c401): 4 GiB was
 // repeatedly exhausted by co-tenant sessions' verify chains (tsc/jest each
 // peak 1.5–2.5 GiB; the cgroup OOM-killer SIGKILLed them → exit 137, empty
@@ -313,26 +317,56 @@ function docker(args: string[], timeoutMs = 60_000): Promise<{ stdout: string; s
 }
 
 /**
- * Tri-state preference read: true / false / null (= UNKNOWN, e.g. a DB blip).
- * Callers that DESTROY things (the reaper) must treat null as "skip", never
- * as "disabled" — a transient Prisma error must not wipe every enabled
- * user's container (adversarial-review finding F6).
+ * Tri-state preference read: true / false / null (= UNKNOWN — a DB blip OR an
+ * ABSENT preference row). Callers that DESTROY things (the reaper) must treat
+ * null as "skip", never as "disabled" — a transient Prisma error must not
+ * wipe every enabled user's container (adversarial-review finding F6), and
+ * neither may a database that simply has no row for this user (CWR-2).
  */
-export async function devContainerEnabledTriState(userId: string): Promise<boolean | null> {
-  if (!userId || userId === 'anonymous') return false;
+/**
+ * One fetch for the tri-state AND the reap sweep: the preference row and the
+ * user row together. The reaper needs the user row to tell a PURGED account
+ * (preference row AND user row both absent — user.delete cascades the prefs)
+ * from a co-tenant database that simply holds no rows for this user at all.
+ * Returns null on a DB error (UNKNOWN).
+ */
+async function fetchDevContainerFacts(
+  userId: string,
+): Promise<{ prefs: { devContainerEnabled: boolean } | null; user: { role: string } | null } | null> {
   try {
     const [prefs, user] = await Promise.all([
       prisma.userPreferences.findUnique({ where: { userId }, select: { devContainerEnabled: true } }),
       prisma.user.findUnique({ where: { id: userId }, select: { role: true } }),
     ]);
-    if (prefs?.devContainerEnabled !== true) return false;
-    // Admin-only v1 gate (see header). Non-admins keep the pref stored but it
-    // is not honored until a per-user volume layout exists (NOT built — ticket
-    // 4ed6eb2e was the egress-scoping item; audit 2026-10-06 T7-7).
-    return user?.role === 'ADMIN';
+    return { prefs: prefs ?? null, user: user ?? null };
   } catch {
     return null;
   }
+}
+
+export async function devContainerEnabledTriState(userId: string): Promise<boolean | null> {
+  if (!userId || userId === 'anonymous') return false;
+  const facts = await fetchDevContainerFacts(userId);
+  if (!facts) return null;
+  // CWR-2 (2026-12-03): an ABSENT preference row is UNKNOWN, never "disabled".
+  // findUnique SUCCEEDS on a table that holds no row for this user, so the
+  // catch-null guard never fires — and the destroy-side caller
+  // (reapDisabledDevContainers) read that hard `false` as an explicit opt-out.
+  // That is exactly what a co-tenant deployment's worker sees when its docker
+  // reach spans containers its OWN isolated database never provisioned: the
+  // box-C self-host reference worker reaped the PRODUCTION shared dev
+  // container digby-dev-83e4fbf9-e18 hourly at the container-reaper cron
+  // cadence ("dev-container: reaped … (feature disabled)", 14:09:05.911Z)
+  // while the production worker — same cron, same daemon, correct DB —
+  // skipped it and kept re-creating the container on demand. Only a row that
+  // SAYS false is an explicit opt-out; a user this database cannot see is a
+  // user it cannot speak for.
+  if (!facts.prefs) return null;
+  if (facts.prefs.devContainerEnabled !== true) return false;
+  // Admin-only v1 gate (see header). Non-admins keep the pref stored but it
+  // is not honored until a per-user volume layout exists (NOT built — ticket
+  // 4ed6eb2e was the egress-scoping item; audit 2026-10-06 T7-7).
+  return facts.user?.role === 'ADMIN';
 }
 
 /** Boolean convenience for non-destructive callers (unknown → false = fall back). */
@@ -1377,6 +1411,9 @@ export async function ensureUserDevContainer(userId: string): Promise<string | n
       const createArgs = (mountArgs: string[]) => [
         'run', '-d', '--name', name,
         '--label', `${DEV_LABEL}=${userId}`,
+        // Ownership stamp (172ef018): a co-tenant worker on the same daemon must
+        // be able to tell this stack's containers from its own before reaping.
+        '--label', `${DEV_VOLUME_LABEL}=${VOLUME_NAME()}`,
         '--init',
         // Container root: tailscaled + install need it. Session execs run as
         // uid 1001 (container.service passes -u for shared targets) — never root.
@@ -1897,23 +1934,89 @@ export async function reconnectDevTailnet(userId: string): Promise<{ outcome: Re
 
 /**
  * Reap dev containers whose owner EXPLICITLY disabled the feature — called
- * from the worker's container-reaper cron. Tri-state: an unknown preference
- * (DB error) is SKIPPED, never treated as disabled; and a user with an
- * in-flight run is skipped this pass (rm -f would brick the run).
+ * from the worker's container-reaper cron. Guards, in order:
+ *  - kill switch DEV_CONTAINER_REAP_DISABLED=1 → the sweep no-ops entirely;
+ *  - OWNERSHIP (CWR-2 sibling shape): a container stamped with another
+ *    stack's digby.dev.volume label is never this worker's to reap;
+ *  - an unknown preference (a DB error, or an absent row with a LIVE user
+ *    row — a database that has no row for a user it CAN see cannot speak
+ *    for them, CWR-2) is SKIPPED, never treated as disabled;
+ *  - a user with an in-flight run is skipped this pass (rm -f would brick
+ *    the run);
+ *  - ORPHANS (M1, 172ef018 review): preference row AND user row both absent
+ *    = a purged account (user.delete cascades the prefs row, and the purge
+ *    path has no container teardown of its own). An own-volume orphan is
+ *    reaped when already STOPPED, or when RUNNING past the 7-day orphan
+ *    threshold with no in-flight run — never a young running container
+ *    (presumed foreign-in-flight, never garbage). An UNLABELED container
+ *    (created before the ownership stamp) carries no positive ownership
+ *    signal: fail closed, skip.
  */
+const DEV_ORPHAN_AGE_MS = 7 * 24 * 3600 * 1000; // SIB convention (container.service.ts MAX_CONTAINER_AGE_MS)
 export async function reapDisabledDevContainers(): Promise<void> {
+  // Kill switch (CWR-2, PROJECT_DIGEST_DISABLED pattern): the container-reaper
+  // cron calls this hourly, so one env flip halts any further reap without
+  // waiting for a deploy.
+  if (process.env.DEV_CONTAINER_REAP_DISABLED === '1') return;
   try {
     if (!(await isDockerAvailable())) return;
-    const ls = await docker(['ps', '-a', '--filter', `label=${DEV_LABEL}`, '--format', `{{.Names}}\t{{.Label "${DEV_LABEL}"}}`]).catch(() => null);
+    // The reap decision needs more than the owner label — it needs the
+    // container's OWNERSHIP (volume label) and life state, because a
+    // co-tenant worker on the same Docker daemon reads containers its own DB
+    // will never resolve (172ef018). Tab-separated so a user id can never
+    // collide with the separator.
+    const ls = await docker(['ps', '-a', '--filter', `label=${DEV_LABEL}`, '--format', `{{.Names}}\t{{.Label "${DEV_LABEL}"}}\t{{.Label "${DEV_VOLUME_LABEL}"}}\t{{.State}}`]).catch(() => null);
     if (!ls?.stdout.trim()) return;
+    const ownVolume = VOLUME_NAME();
     for (const line of ls.stdout.trim().split('\n')) {
-      const [name, userId] = line.split('\t');
+      const [name, userId, volume, state] = line.split('\t');
       if (!name || !userId) continue;
-      const enabled = await devContainerEnabledTriState(userId);
-      if (enabled !== false) continue;           // enabled or UNKNOWN → keep
-      if (await userHasInFlightRun(userId)) continue; // run in flight → next pass
+      // OWNERSHIP guard: a container stamped with ANOTHER stack's volume label
+      // is never this worker's to reap — the exact CWR-2 incident shape (the
+      // box-C self-host worker reaped the PRODUCTION dev container because its
+      // own isolated DB held no row for that user; the volume label is the one
+      // signal that survives a DB that cannot speak for the owner).
+      if (volume && volume !== ownVolume) {
+        logger.debug(`dev-container: skipped foreign-volume container ${name} (volume ${volume}) — not this stack's to reap (CWR-2)`);
+        continue;
+      }
+      const facts = await fetchDevContainerFacts(userId);
+      if (!facts) continue; // DB error → UNKNOWN → keep
+      if (facts.prefs && facts.prefs.devContainerEnabled === true && facts.user?.role === 'ADMIN') continue; // enabled → keep
+      if (facts.prefs) {
+        // A row this database CAN see that does not say enabled: explicit
+        // opt-out (or the admin gate) — the pre-CWR-2 reap arm, guarded by an
+        // in-flight run. An unlabeled container still falls through to this
+        // arm: its owner IS resolvable here, which is the positive signal.
+        if (await userHasInFlightRun(userId)) continue; // run in flight → next pass
+        await docker(['rm', '-f', name]).catch(() => {});
+        logger.info(`dev-container: reaped ${name} (feature disabled)`);
+        continue;
+      }
+      // ABSENT preference row. With a LIVE user row that is UNKNOWN → keep
+      // (CWR-2). With the user row absent too, this is an ORPHAN (purged
+      // account): reap only on OUR volume (an unlabeled container carries no
+      // positive ownership signal — fail closed) and only when STOPPED, or
+      // RUNNING past the orphan threshold with no in-flight run.
+      if (facts.user) continue;
+      if (!volume) continue;
+      const running = state === 'running' || state === 'paused' || state === 'restarting';
+      if (running) {
+        try {
+          const created = (await docker(['inspect', '-f', '{{.Created}}', name])).stdout.trim();
+          const ageMs = Date.now() - Date.parse(created);
+          // An unreadable age is UNKNOWN, not old — skip this pass.
+          if (!Number.isFinite(ageMs) || ageMs < DEV_ORPHAN_AGE_MS) continue;
+          // Same in-flight guard as the explicit arm: a run may outlive its
+          // session rows mid-purge (or two stacks may share one volume name).
+          if (await userHasInFlightRun(userId)) continue;
+          await docker(['rm', '-f', name]).catch(() => {});
+          logger.info(`dev-container: reaped orphaned ${name} (owner purged, past ${Math.round(DEV_ORPHAN_AGE_MS / 86400000)}d orphan threshold, own volume)`);
+        } catch { /* age unreadable — UNKNOWN: skip this pass */ }
+        continue;
+      }
       await docker(['rm', '-f', name]).catch(() => {});
-      logger.info(`dev-container: reaped ${name} (feature disabled)`);
+      logger.info(`dev-container: reaped stopped orphaned ${name} (owner purged, own volume)`);
     }
   } catch (err: any) {
     logger.warn(`dev-container: reap sweep failed (non-fatal): ${err?.message}`);

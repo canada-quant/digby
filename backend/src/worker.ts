@@ -485,8 +485,10 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
     'container-reaper': async () => {
       if (!isContainerMode()) return; // startContainerReaper didn't even start otherwise
       await reapIdleContainers();
-      // Shared tailnet dev containers (3ba5d35d): reap only when the owner
-      // disabled the feature (or vanished) — they deliberately outlive sessions.
+      // Shared tailnet dev containers (3ba5d35d): reap when the owner disabled
+      // the feature, or when the owner was purged (an own-volume orphan — a
+      // stopped one at once, a running one past the 7d threshold) — they
+      // deliberately outlive sessions.
       // Then (4ed6eb2e): in the same quiet sweep, upgrade legacy (pre-scoping)
       // dev containers to per-session egress scoping and repair dead shims —
       // both are no-ops unless CODING_EGRESS_SECRET is set.
