@@ -313,10 +313,11 @@ function docker(args: string[], timeoutMs = 60_000): Promise<{ stdout: string; s
 }
 
 /**
- * Tri-state preference read: true / false / null (= UNKNOWN, e.g. a DB blip).
- * Callers that DESTROY things (the reaper) must treat null as "skip", never
- * as "disabled" — a transient Prisma error must not wipe every enabled
- * user's container (adversarial-review finding F6).
+ * Tri-state preference read: true / false / null (= UNKNOWN — a DB blip OR an
+ * ABSENT preference row). Callers that DESTROY things (the reaper) must treat
+ * null as "skip", never as "disabled" — a transient Prisma error must not
+ * wipe every enabled user's container (adversarial-review finding F6), and
+ * neither may a database that simply has no row for this user (CWR-2).
  */
 export async function devContainerEnabledTriState(userId: string): Promise<boolean | null> {
   if (!userId || userId === 'anonymous') return false;
@@ -325,7 +326,21 @@ export async function devContainerEnabledTriState(userId: string): Promise<boole
       prisma.userPreferences.findUnique({ where: { userId }, select: { devContainerEnabled: true } }),
       prisma.user.findUnique({ where: { id: userId }, select: { role: true } }),
     ]);
-    if (prefs?.devContainerEnabled !== true) return false;
+    // CWR-2 (2026-12-03): an ABSENT preference row is UNKNOWN, never "disabled".
+    // findUnique SUCCEEDS on a table that holds no row for this user, so the
+    // catch-null guard never fires — and the destroy-side caller
+    // (reapDisabledDevContainers) read that hard `false` as an explicit opt-out.
+    // That is exactly what a co-tenant deployment's worker sees when its docker
+    // reach spans containers its OWN isolated database never provisioned: the
+    // box-C self-host reference worker reaped the PRODUCTION shared dev
+    // container digby-dev-83e4fbf9-e18 hourly at the container-reaper cron
+    // cadence ("dev-container: reaped … (feature disabled)", 14:09:05.911Z)
+    // while the production worker — same cron, same daemon, correct DB —
+    // skipped it and kept re-creating the container on demand. Only a row that
+    // SAYS false is an explicit opt-out; a user this database cannot see is a
+    // user it cannot speak for.
+    if (!prefs) return null;
+    if (prefs.devContainerEnabled !== true) return false;
     // Admin-only v1 gate (see header). Non-admins keep the pref stored but it
     // is not honored until a per-user volume layout exists (NOT built — ticket
     // 4ed6eb2e was the egress-scoping item; audit 2026-10-06 T7-7).
@@ -1898,10 +1913,15 @@ export async function reconnectDevTailnet(userId: string): Promise<{ outcome: Re
 /**
  * Reap dev containers whose owner EXPLICITLY disabled the feature — called
  * from the worker's container-reaper cron. Tri-state: an unknown preference
- * (DB error) is SKIPPED, never treated as disabled; and a user with an
- * in-flight run is skipped this pass (rm -f would brick the run).
+ * (a DB error OR an absent row — a database that has no row for this user
+ * cannot speak for them, CWR-2) is SKIPPED, never treated as disabled; and a
+ * user with an in-flight run is skipped this pass (rm -f would brick the run).
  */
 export async function reapDisabledDevContainers(): Promise<void> {
+  // Kill switch (CWR-2, PROJECT_DIGEST_DISABLED pattern): the container-reaper
+  // cron calls this hourly, so one env flip halts any further reap without
+  // waiting for a deploy.
+  if (process.env.DEV_CONTAINER_REAP_DISABLED === '1') return;
   try {
     if (!(await isDockerAvailable())) return;
     const ls = await docker(['ps', '-a', '--filter', `label=${DEV_LABEL}`, '--format', `{{.Names}}\t{{.Label "${DEV_LABEL}"}}`]).catch(() => null);

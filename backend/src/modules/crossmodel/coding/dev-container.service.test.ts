@@ -137,10 +137,20 @@ describe('dev-container.service (hardened)', () => {
     expect(await devContainerEnabled(freshUid())).toBe(true);
   });
 
-  it('tri-state: DB error reads as UNKNOWN (null) — never as disabled', async () => {
+  it('tri-state: DB error AND an absent preference row read as UNKNOWN (null) — never as disabled', async () => {
     mockPrisma.userPreferences.findUnique.mockRejectedValue(new Error('db blip'));
     expect(await devContainerEnabledTriState(freshUid())).toBeNull();
     expect(await devContainerEnabledTriState('anonymous')).toBe(false);
+    // CWR-2 replay (2026-12-03): a co-tenant deployment's own DB has NO row for
+    // this user (measured: the box-C self-host reference DB holds 1 user / 0
+    // preference rows) — findUnique RESOLVES null, and that must read UNKNOWN,
+    // not "explicitly disabled": that exact read is what made the box-C
+    // self-host worker reap the PRODUCTION shared dev container hourly.
+    mockPrisma.userPreferences.findUnique.mockResolvedValue(null);
+    const absent = freshUid();
+    expect(await devContainerEnabledTriState(absent)).toBeNull();
+    // Create-path semantics unchanged: unknown still falls back (no provision).
+    expect(await devContainerEnabled(absent)).toBe(false);
   });
 
   it('returns null (fallback) when disabled / docker down', async () => {
@@ -293,7 +303,7 @@ describe('dev-container.service (hardened)', () => {
     expect(dockerCalls.some(c => c[0] === 'run')).toBe(false);
   }, 10_000);
 
-  it('reaper: skips UNKNOWN prefs (DB error) and users with in-flight runs; reaps only explicit disable', async () => {
+  it('reaper: skips UNKNOWN prefs (DB error OR an absent row, CWR-2) and users with in-flight runs; reaps only explicit disable; kill switch no-ops', async () => {
     // one labeled container owned by user "gone-user"
     const label = 'digby.dev.container';
     const psLine = `digby-dev-gone-user-00\tgone-user-0000`;
@@ -329,7 +339,27 @@ describe('dev-container.service (hardened)', () => {
       mockPrisma.agentRun.count.mockResolvedValue(0);
       await reapDisabledDevContainers();
       expect(dockerCalls.some(c => c[0] === 'rm')).toBe(true);
+      // 4) CWR-2 REPLAY (2026-12-03): ABSENT preference row (a co-tenant
+      //    database: 0 rows for this user, 0 sessions ⇒ reads "idle") must
+      //    read UNKNOWN and NOT reap. This is the exact read the box-C
+      //    self-host reference worker made every hour at the container-reaper
+      //    cron cadence, destroying the PRODUCTION shared dev container
+      //    (digby-dev-83e4fbf9-e18) mid-run.
+      dockerCalls.length = 0;
+      mockPrisma.userPreferences.findUnique.mockResolvedValue(null);
+      mockPrisma.chatCodingState.findMany.mockResolvedValue([]);
+      mockPrisma.agentRun.count.mockResolvedValue(0);
+      await reapDisabledDevContainers();
+      expect(dockerCalls.some(c => c[0] === 'rm')).toBe(false);
+      // 5) kill switch DEV_CONTAINER_REAP_DISABLED=1 → the sweep no-ops even
+      //    for an explicit disable (one env flip, no deploy).
+      process.env.DEV_CONTAINER_REAP_DISABLED = '1';
+      dockerCalls.length = 0;
+      mockPrisma.userPreferences.findUnique.mockResolvedValue({ devContainerEnabled: false });
+      await reapDisabledDevContainers();
+      expect(dockerCalls.some(c => c[0] === 'rm')).toBe(false);
     } finally {
+      delete process.env.DEV_CONTAINER_REAP_DISABLED;
       cp.execFile = realExec;
     }
   });
