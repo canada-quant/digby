@@ -4,6 +4,9 @@
  */
 
 process.env.CODING_CONTAINER_MODE = '1';
+// CWR-2 sibling (172ef018): VOLUME_NAME is read at module load — pin it so the
+// own/foreign ownership-label rows below are deterministic in any runner env.
+process.env.CODING_WORKSPACE_VOLUME = 'crossmodel_coding_workspaces';
 
 jest.mock('../../../utils/logger', () => ({
   __esModule: true,
@@ -67,28 +70,61 @@ beforeEach(() => {
 });
 
 describe('reapIdleContainers', () => {
-  test('removes containers for idle (>24h) and unknown sessions, keeps fresh ones', async () => {
+  // CWR-2 sibling (ticket 172ef018, 2026-12-06): a co-tenant worker on the SAME
+  // host Docker daemon (box-c's selfhost stack, its own isolated DB) sweeps
+  // every digby.code.session container the daemon holds. These tests replay the
+  // live incident (4 PROD digby-code-* containers killed in 72h — one 12
+  // minutes into a 63-min real-user run — because !updatedAt read "gone") and
+  // pin the fail-closed guards. The ps read is TSV:
+  // name<TAB>session<TAB>digby.code.volume<TAB>state.
+  const OWN_VOLUME = 'crossmodel_coding_workspaces';   // this stack's CODING_WORKSPACE_VOLUME
+  const FOREIGN_VOLUME = 'digby_coding_workspaces';    // the box-c selfhost stack's volume
+  const psRow = (sid: string, opts: { volume?: string; state?: string } = {}) =>
+    [containerName(sid), sid, opts.volume ?? OWN_VOLUME, opts.state ?? 'running'].join('\t');
+
+  test('reaps a legitimately idle own-DB container; keeps a fresh one (the ON path stays ON)', async () => {
     const now = Date.now();
-    const fresh = 'sess-fresh', idle = 'sess-idle', gone = 'sess-gone';
+    const fresh = 'sess-fresh', idle = 'sess-idle';
     dockerReturns((args) => {
       if (args[0] === 'info') return 'ok';
-      // ps -a --filter label=... --format {{.Label ...}}
-      if (args[0] === 'ps') return [fresh, idle, gone].join('\n');
+      if (args[0] === 'ps') return [psRow(fresh), psRow(idle)].join('\n');
       if (args[0] === 'rm') { removed.push(args[args.length - 1]); return ''; }
       return '';
     });
     mockedPrisma.chatCodingState.findMany.mockResolvedValue([
       { id: fresh, updatedAt: new Date(now - 60_000) },            // 1 min ago → keep
       { id: idle, updatedAt: new Date(now - 25 * 3600 * 1000) },   // 25h ago → reap
-      // `gone` not returned → unknown session → reap
     ]);
+    mockedPrisma.agentRun.count.mockResolvedValue(0);              // nothing queued/running
 
     await reapIdleContainers();
 
     // rm -f digby-code-<id> — the last arg is the container name.
     expect(removed.some(n => n.includes(idle.slice(0, 12)))).toBe(true);
-    expect(removed.some(n => n.includes(gone.slice(0, 12)))).toBe(true);
     expect(removed.some(n => n.includes(fresh.slice(0, 12)))).toBe(false);
+  });
+
+  // THE incident replay: from the co-tenant worker's point of view every prod
+  // session is ABSENT from its DB — pre-fix containers carry no volume label,
+  // post-fix ones carry the prod stack's. A young RUNNING container must never
+  // be reaped on absent-DB (or foreign-label) evidence alone.
+  test('172ef018 replay: absent-from-DB sessions are UNKNOWN, not gone — young RUNNING containers are never reaped', async () => {
+    const prodUnlabeled = 'sess-e6f24698-aaa'; // pre-fix container: no digby.code.volume label
+    const prodForeign = 'sess-e6f24698-bbb';   // post-fix prod container: foreign volume label
+    const ownOrphanYoung = 'sess-own-young-cc'; // this stack's volume, session row deleted 12 min ago
+    dockerReturns((args) => {
+      if (args[0] === 'info') return 'ok';
+      if (args[0] === 'ps') return [
+        psRow(prodUnlabeled, { volume: '' }),
+        psRow(prodForeign, { volume: FOREIGN_VOLUME }),
+        psRow(ownOrphanYoung),
+      ].join('\n');
+      if (args[0] === 'rm') { removed.push(args[args.length - 1]); return ''; }
+      return '';
+    });
+    mockedPrisma.chatCodingState.findMany.mockResolvedValue([]);   // the co-tenant DB: no rows for any of them
+    await reapIdleContainers();
+    expect(removed).toHaveLength(0);
   });
 
   test('no containers → no prisma query, no removals', async () => {
@@ -106,7 +142,7 @@ describe('reapIdleContainers', () => {
     const eightDaysAgo = new Date(Date.now() - 8 * 24 * 3600 * 1000).toISOString();
     dockerReturns((args) => {
       if (args[0] === 'info') return 'ok';
-      if (args[0] === 'ps') return active;
+      if (args[0] === 'ps') return psRow(active);
       if (args[0] === 'inspect') return eightDaysAgo;
       if (args[0] === 'rm') { removed.push(args[args.length - 1]); return ''; }
       return '';
@@ -127,7 +163,7 @@ describe('reapIdleContainers', () => {
     const eightDaysAgo = new Date(Date.now() - 8 * 24 * 3600 * 1000).toISOString();
     dockerReturns((args) => {
       if (args[0] === 'info') return 'ok';
-      if (args[0] === 'ps') return active;
+      if (args[0] === 'ps') return psRow(active);
       if (args[0] === 'inspect') return eightDaysAgo;
       if (args[0] === 'rm') { removed.push(args[args.length - 1]); return ''; }
       return '';
@@ -142,7 +178,7 @@ describe('reapIdleContainers', () => {
     const active = 'sess-young';
     dockerReturns((args) => {
       if (args[0] === 'info') return 'ok';
-      if (args[0] === 'ps') return active;
+      if (args[0] === 'ps') return psRow(active);
       if (args[0] === 'inspect') return new Date(Date.now() - 3600 * 1000).toISOString();
       if (args[0] === 'rm') { removed.push(args[args.length - 1]); return ''; }
       return '';
@@ -151,6 +187,130 @@ describe('reapIdleContainers', () => {
     await reapIdleContainers();
     expect(mockedPrisma.agentRun.count).not.toHaveBeenCalled();
     expect(removed).toHaveLength(0);
+  });
+
+  test('172ef018: a FOREIGN-volume container is skipped even when its session looks idle in this DB', async () => {
+    const idleForeign = 'sess-idle-fn';
+    dockerReturns((args) => {
+      if (args[0] === 'info') return 'ok';
+      if (args[0] === 'ps') return psRow(idleForeign, { volume: FOREIGN_VOLUME });
+      if (args[0] === 'rm') { removed.push(args[args.length - 1]); return ''; }
+      return '';
+    });
+    mockedPrisma.chatCodingState.findMany.mockResolvedValue([
+      { id: idleForeign, updatedAt: new Date(Date.now() - 25 * 3600 * 1000) }, // idle in THIS DB — still foreign
+    ]);
+    mockedPrisma.agentRun.count.mockResolvedValue(0);
+    await reapIdleContainers();
+    expect(removed).toHaveLength(0);
+  });
+
+  test('172ef018: an in-flight run blocks the idle reap even when chatCodingState.updatedAt is 25h stale', async () => {
+    const stale = 'sess-stale-live';
+    dockerReturns((args) => {
+      if (args[0] === 'info') return 'ok';
+      if (args[0] === 'ps') return psRow(stale);
+      if (args[0] === 'rm') { removed.push(args[args.length - 1]); return ''; }
+      return '';
+    });
+    mockedPrisma.chatCodingState.findMany.mockResolvedValue([
+      { id: stale, updatedAt: new Date(Date.now() - 25 * 3600 * 1000) }, // updatedAt lags the live run
+    ]);
+    mockedPrisma.agentRun.count.mockResolvedValue(1);                    // a queued/running run exists
+    await reapIdleContainers();
+    expect(mockedPrisma.agentRun.count).toHaveBeenCalledWith({
+      where: { sessionId: stale, status: { in: ['queued', 'running'] } },
+    });
+    expect(removed).toHaveLength(0);
+  });
+
+  test('172ef018: a DB error on the per-session count reads UNKNOWN — the idle reap is skipped, never fired', async () => {
+    const stale = 'sess-db-blip';
+    dockerReturns((args) => {
+      if (args[0] === 'info') return 'ok';
+      if (args[0] === 'ps') return psRow(stale);
+      if (args[0] === 'rm') { removed.push(args[args.length - 1]); return ''; }
+      return '';
+    });
+    mockedPrisma.chatCodingState.findMany.mockResolvedValue([
+      { id: stale, updatedAt: new Date(Date.now() - 25 * 3600 * 1000) },
+    ]);
+    mockedPrisma.agentRun.count.mockRejectedValue(new Error('db down'));
+    await reapIdleContainers();
+    expect(removed).toHaveLength(0);
+  });
+
+  test('172ef018: unknown + own-volume + STOPPED container is reaped (dead-container cleanup preserved)', async () => {
+    const dead = 'sess-dead-own';
+    dockerReturns((args) => {
+      if (args[0] === 'info') return 'ok';
+      if (args[0] === 'ps') return psRow(dead, { state: 'exited' });
+      if (args[0] === 'rm') { removed.push(args[args.length - 1]); return ''; }
+      return '';
+    });
+    mockedPrisma.chatCodingState.findMany.mockResolvedValue([]);
+    await reapIdleContainers();
+    expect(removed.some(n => n.includes(dead.slice(0, 12)))).toBe(true);
+  });
+
+  test('172ef018: unknown + own-volume + RUNNING container past the 7d orphan threshold is reaped (no run in flight)', async () => {
+    const orphan = 'sess-orphan-8d';
+    dockerReturns((args) => {
+      if (args[0] === 'info') return 'ok';
+      if (args[0] === 'ps') return psRow(orphan);
+      if (args[0] === 'inspect') return new Date(Date.now() - 8 * 24 * 3600 * 1000).toISOString();
+      if (args[0] === 'rm') { removed.push(args[args.length - 1]); return ''; }
+      return '';
+    });
+    mockedPrisma.chatCodingState.findMany.mockResolvedValue([]);
+    mockedPrisma.agentRun.count.mockResolvedValue(0); // cross-review fold: nothing queued/running
+    await reapIdleContainers();
+    expect(removed.some(n => n.includes(orphan.slice(0, 12)))).toBe(true);
+  });
+
+  // Cross-review fold (172ef018): the orphan-threshold arm carries the same
+  // in-flight guard as the idle arm — an unknown session with a live run (its
+  // row deleted mid-run, two stacks sharing a volume name) is NEVER reaped.
+  test('172ef018: an 8d orphan with a queued/running run is NOT reaped (in-flight guard on the orphan arm)', async () => {
+    const orphanLive = 'sess-orphan-run';
+    dockerReturns((args) => {
+      if (args[0] === 'info') return 'ok';
+      if (args[0] === 'ps') return psRow(orphanLive);
+      if (args[0] === 'inspect') return new Date(Date.now() - 8 * 24 * 3600 * 1000).toISOString();
+      if (args[0] === 'rm') { removed.push(args[args.length - 1]); return ''; }
+      return '';
+    });
+    mockedPrisma.chatCodingState.findMany.mockResolvedValue([]);
+    mockedPrisma.agentRun.count.mockResolvedValue(1); // a queued/running run exists
+    await reapIdleContainers();
+    expect(mockedPrisma.agentRun.count).toHaveBeenCalledWith({
+      where: { sessionId: orphanLive, status: { in: ['queued', 'running'] } },
+    });
+    expect(removed).toHaveLength(0);
+  });
+
+  // Kill switch (the DEV_CONTAINER_REAP_DISABLED pattern): one env flip halts
+  // the sweep with no deploy — the hourly interval, the 60 s boot pass and the
+  // container-reaper cron all land in reapIdleContainers.
+  test('172ef018 kill switch: SESSION_CONTAINER_REAP_DISABLED=1 halts the sweep before any docker call', async () => {
+    process.env.SESSION_CONTAINER_REAP_DISABLED = '1';
+    try {
+      dockerReturns((args) => {
+        if (args[0] === 'info') return 'ok';
+        if (args[0] === 'ps') return psRow('sess-ks');
+        if (args[0] === 'rm') { removed.push(args[args.length - 1]); return ''; }
+        return '';
+      });
+      mockedPrisma.chatCodingState.findMany.mockResolvedValue([
+        { id: 'sess-ks', updatedAt: new Date(Date.now() - 25 * 3600 * 1000) },
+      ]);
+      mockedPrisma.agentRun.count.mockResolvedValue(0);
+      await reapIdleContainers();
+      expect(execFileMock).not.toHaveBeenCalled(); // the switch returns before the availability probe
+      expect(removed).toHaveLength(0);
+    } finally {
+      delete process.env.SESSION_CONTAINER_REAP_DISABLED;
+    }
   });
 });
 
