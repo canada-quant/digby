@@ -88,6 +88,16 @@ const VOLUME_NAME = process.env.CODING_WORKSPACE_VOLUME || 'crossmodel_coding_wo
 export function codingWorkspaceVolumeName(): string { return VOLUME_NAME; }
 const IDLE_MS = 24 * 60 * 60 * 1000; // 1 day
 const LABEL = 'digby.code.session';
+/** CWR-2 sibling (ticket 172ef018, 2026-12-06): the OWNERSHIP label stamped on
+ *  every per-session container — the workspace volume THIS stack mounts. A
+ *  co-tenant worker sharing the host Docker daemon (box-c: the selfhost stack's
+ *  digby_coding_workspaces vs this stack's crossmodel_coding_workspaces) sweeps
+ *  every digby.code.session container on the DAEMON, and its own DB holds no row
+ *  for a foreign session — the volume label is the one positive signal that
+ *  separates "mine (this stack's volume)" from "someone else's, live". Absent =
+ *  a container created before the label existed; the reaper treats that as
+ *  UNKNOWN (fail-closed), never as foreign-or-gone. */
+const VOLUME_LABEL = 'digby.code.volume';
 
 let dockerAvailable: boolean | null = null;
 let dockerProbedAt = 0;
@@ -682,6 +692,9 @@ export const HARDENED_CREATE_ARGS: readonly string[] = ['--cap-drop', 'ALL', '--
 const BASE_CREATE = (name: string, sessionId: string, home: string) => [
   'run', '-d', '--name', name,
   '--label', `${LABEL}=${sessionId}`,
+  // CWR-2 sibling (172ef018): positive ownership marker so a co-tenant worker
+  // on the same daemon can tell this stack's containers from its own.
+  '--label', `${VOLUME_LABEL}=${VOLUME_NAME}`,
   '--init',
   // uid-drift fix (nightly 2026-08-02): run as the backend's uid so runner
   // commits write nodejs-owned objects/paths into the shared volume. As root,
@@ -1833,70 +1846,160 @@ export async function reapIdleSessionBackgroundProcesses(sessionIds: string[]): 
  *  run recreates the container on demand; the worktree volume is untouched. */
 const MAX_CONTAINER_AGE_MS = 7 * 24 * 3600 * 1000;
 
+let reapingIdleContainers = false;
+
 /** Stop + remove containers whose session is idle > 24h, plus age-recycle
  *  never-idle containers past MAX_CONTAINER_AGE_MS when no run is in flight. */
 export async function reapIdleContainers(): Promise<void> {
-  if (!(await isDockerAvailable())) return;
-  // ff262da5 (2026-10-16): the idle sweep is ALSO the drain for session
-  // background processes in the SHARED dev container — the container
-  // outlives sessions, so the LABEL scan below sees only per-session
-  // containers while the shared container's population (54 daemons at the
-  // 2026-10-16 census) needs a DB-side census: every session of THIS host's
-  // shared dev container whose updatedAt is past the cutoff AND has no
-  // queued/running run (the e72b88f9 liveness doctrine) is swept — tracked
-  // monitors included, they are garbage once the session idles. Fail-closed
-  // on a DB error (nothing swept).
+  // Kill switch (CWR-2 sibling, ticket 172ef018 — the DEV_CONTAINER_REAP_DISABLED
+  // pattern): the hourly interval, the 60 s boot pass and the worker's
+  // container-reaper cron ALL land here, so one env flip halts every reap path
+  // without a deploy.
+  if (process.env.SESSION_CONTAINER_REAP_DISABLED === '1') return;
+  if (reapingIdleContainers) return;
+  reapingIdleContainers = true;
   try {
-    const cutoff = new Date(Date.now() - IDLE_MS);
-    const inFlight = await prisma.agentRun.findMany({
-      where: { status: { in: ['queued', 'running'] } },
-      select: { sessionId: true },
-    });
-    const live = new Set(inFlight.map((r) => r.sessionId));
-    const idleSessions = await prisma.chatCodingState.findMany({
-      where: { updatedAt: { lt: cutoff } },
-      select: { id: true },
-      // Bounded: the volume's known sessions; the sweep script's own gates
-      // (uid + attribution + egress shape) bound a wrong id anyway.
-      take: 2000,
-    });
-    const victims = idleSessions.map((s) => s.id).filter((sid) => !live.has(sid));
-    if (victims.length) await reapIdleSessionBackgroundProcesses(victims);
-  } catch { /* DB hiccup — the LABEL sweep below still runs */ }
-  try {
-    const out = (await docker(['ps', '-a', '--filter', `label=${LABEL}`, '--format', '{{.Label "' + LABEL + '"}}'])).trim();
-    const sessionIds = out ? out.split('\n').map(s => s.trim()).filter(Boolean) : [];
-    if (!sessionIds.length) return;
-    const cutoff = new Date(Date.now() - IDLE_MS);
-    const sessions = await prisma.chatCodingState.findMany({
-      where: { id: { in: sessionIds } }, select: { id: true, updatedAt: true },
-    });
-    const known = new Map(sessions.map(s => [s.id, s.updatedAt]));
-    for (const sid of sessionIds) {
-      const updatedAt = known.get(sid);
-      // Reap if the session is gone OR idle past the cutoff.
-      if (!updatedAt || updatedAt < cutoff) {
-        await stopSessionContainer(sid);
-        logger.info(`coding container: reaped idle container for session ${sid}`);
-        continue;
+    if (!(await isDockerAvailable())) return;
+    // ff262da5 (2026-10-16): the idle sweep is ALSO the drain for session
+    // background processes in the SHARED dev container — the container
+    // outlives sessions, so the LABEL scan below sees only per-session
+    // containers while the shared container's population (54 daemons at the
+    // 2026-10-16 census) needs a DB-side census: every session of THIS host's
+    // shared dev container whose updatedAt is past the cutoff AND has no
+    // queued/running run (the e72b88f9 liveness doctrine) is swept — tracked
+    // monitors included, they are garbage once the session idles. Fail-closed
+    // on a DB error (nothing swept).
+    let live = new Set<string>();
+    try {
+      const cutoff = new Date(Date.now() - IDLE_MS);
+      const inFlight = await prisma.agentRun.findMany({
+        where: { status: { in: ['queued', 'running'] } },
+        select: { sessionId: true },
+      });
+      live = new Set(inFlight.map((r) => r.sessionId));
+      const idleSessions = await prisma.chatCodingState.findMany({
+        where: { updatedAt: { lt: cutoff } },
+        select: { id: true },
+        // Bounded: the volume's known sessions; the sweep script's own gates
+        // (uid + attribution + egress shape) bound a wrong id anyway.
+        take: 2000,
+      });
+      const victims = idleSessions.map((s) => s.id).filter((sid) => !live.has(sid));
+      if (victims.length) await reapIdleSessionBackgroundProcesses(victims);
+    } catch { /* DB hiccup — the LABEL sweep below still runs */ }
+    try {
+      // CWR-2 sibling (ticket 172ef018): the reap decision needs more than the
+      // session label — it needs the container's OWNERSHIP (volume label) and
+      // life state, because a co-tenant worker on the same Docker daemon reads
+      // containers its own DB will never resolve. Tab-separated so a session id
+      // can never collide with the separator.
+      const psFormat = `{{.Names}}\t{{.Label "${LABEL}"}}\t{{.Label "${VOLUME_LABEL}"}}\t{{.State}}`;
+      const out = (await docker(['ps', '-a', '--filter', `label=${LABEL}`, '--format', psFormat])).trim();
+      const rows = out ? out.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+        const [name, session, volume, state] = l.split('\t');
+        return {
+          name: (name || '').trim(),
+          session: (session || '').trim(),
+          volume: (volume || '').trim(),
+          state: (state || '').trim(),
+        };
+      }).filter((r) => r.session) : [];
+      if (!rows.length) return;
+      const cutoff = new Date(Date.now() - IDLE_MS);
+      const sessions = await prisma.chatCodingState.findMany({
+        where: { id: { in: rows.map((r) => r.session) } }, select: { id: true, updatedAt: true },
+      });
+      const known = new Map(sessions.map(s => [s.id, s.updatedAt]));
+      for (const row of rows) {
+        const sid = row.session;
+        if (live.has(sid)) continue;
+        // CWR-2 sibling guard (1) — OWNERSHIP: a container stamped with ANOTHER
+        // stack's volume label is never this worker's to reap. An unlabeled
+        // container (created before the label existed) carries no positive
+        // ownership signal — it falls through to the DB guards below, which
+        // treat an unknown session as UNKNOWN, not gone.
+        if (row.volume && row.volume !== VOLUME_NAME) {
+          logger.debug(`coding container: skipped foreign-volume container ${row.name || sid} (volume ${row.volume}) — not this stack's to reap (172ef018)`);
+          continue;
+        }
+        const updatedAt = known.get(sid);
+        if (!updatedAt) {
+          // CWR-2 sibling guard (2) — UNKNOWN session: absent from THIS worker's
+          // DB. A database that holds no row for a session cannot speak for it
+          // (the live incident: a selfhost co-tenant's !updatedAt read as "gone"
+          // and reaped 4 PROD containers in 72h, one 12 minutes into a run).
+          // Fail-closed: unlabeled → skip outright; own-volume → reap only when
+          // the container is already STOPPED (nothing alive to kill) or past the
+          // ORPHAN threshold (MAX_CONTAINER_AGE_MS) — a running young container
+          // is presumed foreign-in-flight, never garbage.
+          if (!row.volume) continue;
+          const running = row.state === 'running' || row.state === 'paused' || row.state === 'restarting';
+          if (running) {
+            try {
+              const created = (await docker(['inspect', '-f', '{{.Created}}', row.name || containerName(sid)])).trim();
+              const ageMs = Date.now() - Date.parse(created);
+              // An unreadable age is UNKNOWN, not old — skip this pass.
+              if (!Number.isFinite(ageMs) || ageMs < MAX_CONTAINER_AGE_MS) continue;
+              // Cross-review fold (172ef018): the same in-flight guard the idle
+              // arm has — an unknown session with a queued/running run (its row
+              // deleted mid-run, or two stacks misconfigured to one volume name)
+              // is never reaped past the threshold either; a DB error reads
+              // UNKNOWN (-1), never zero.
+              let orphanInFlight = -1;
+              try {
+                orphanInFlight = await prisma.agentRun.count({
+                  where: { sessionId: sid, status: { in: ['queued', 'running'] } },
+                });
+              } catch { /* DB hiccup — UNKNOWN: skip this pass */ }
+              if (orphanInFlight !== 0) continue;
+              await stopSessionContainer(sid);
+              logger.info(`coding container: reaped orphaned container for unknown session ${sid} (running, past ${Math.round(MAX_CONTAINER_AGE_MS / 86400000)}d orphan threshold, own volume)`);
+            } catch { /* age unreadable — UNKNOWN: skip this pass */ }
+            continue;
+          }
+          await stopSessionContainer(sid);
+          logger.info(`coding container: reaped stopped container for unknown session ${sid} (own volume, no session row in this DB)`);
+          continue;
+        }
+        // Reap if the session is idle past the cutoff. ("Gone" — no row — no
+        // longer reaps on its own: see the UNKNOWN guard above.)
+        if (updatedAt < cutoff) {
+          // CWR-2 sibling guard (3) — IN-FLIGHT: the whole-DB `live` set above is
+          // one read a DB hiccup can leave empty, so the per-session count is the
+          // airtight check (a long-running session whose chatCodingState.updatedAt
+          // lags must never be reaped mid-run). A DB error reads as UNKNOWN (-1)
+          // → skip this pass, never as zero.
+          let inFlight = -1;
+          try {
+            inFlight = await prisma.agentRun.count({
+              where: { sessionId: sid, status: { in: ['queued', 'running'] } },
+            });
+          } catch { /* DB hiccup — UNKNOWN, not idle: skip this pass */ }
+          if (inFlight !== 0) continue;
+          await stopSessionContainer(sid);
+          logger.info(`coding container: reaped idle container for session ${sid}`);
+          continue;
+        }
+        // Age-recycle: active sessions keep their container fresh-ish. Only when
+        // nothing is queued/running for the session (a mid-run recycle would kill
+        // the tool executor under the agent) — the next run re-provisions.
+        try {
+          const created = (await docker(['inspect', '-f', '{{.Created}}', containerName(sid)])).trim();
+          const ageMs = Date.now() - Date.parse(created);
+          if (!Number.isFinite(ageMs) || ageMs < MAX_CONTAINER_AGE_MS) continue;
+          const inFlight = await prisma.agentRun.count({
+            where: { sessionId: sid, status: { in: ['queued', 'running'] } },
+          });
+          if (inFlight > 0) continue;
+          await stopSessionContainer(sid);
+          logger.info(`coding container: age-recycled container for session ${sid} (${Math.round(ageMs / 86400000)}d old)`);
+        } catch { /* inspect/count hiccup — try again next pass */ }
       }
-      // Age-recycle: active sessions keep their container fresh-ish. Only when
-      // nothing is queued/running for the session (a mid-run recycle would kill
-      // the tool executor under the agent) — the next run re-provisions.
-      try {
-        const created = (await docker(['inspect', '-f', '{{.Created}}', containerName(sid)])).trim();
-        const ageMs = Date.now() - Date.parse(created);
-        if (!Number.isFinite(ageMs) || ageMs < MAX_CONTAINER_AGE_MS) continue;
-        const inFlight = await prisma.agentRun.count({
-          where: { sessionId: sid, status: { in: ['queued', 'running'] } },
-        });
-        if (inFlight > 0) continue;
-        await stopSessionContainer(sid);
-        logger.info(`coding container: age-recycled container for session ${sid} (${Math.round(ageMs / 86400000)}d old)`);
-      } catch { /* inspect/count hiccup — try again next pass */ }
+    } catch (err: any) {
+      logger.debug(`coding container: reaper pass failed (non-fatal): ${err.message}`);
     }
-  } catch (err: any) {
-    logger.debug(`coding container: reaper pass failed (non-fatal): ${err.message}`);
+  } finally {
+    reapingIdleContainers = false;
   }
 }
 
