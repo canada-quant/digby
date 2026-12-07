@@ -26,6 +26,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import { persistAssistantRowSafe, sanitizePgJson, sanitizePgText } from './pg-sanitize';
 import { randomUUID } from 'crypto';
 import { runCodingAgent, runChatWorker } from '../coding/agent';
 import { notifyWebPushLazy } from '../push/web-push-notify';
@@ -819,7 +820,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
             createAbortRow: async ({ chatId: cid, content, metadata }) => {
               const ghost = args.ghost === true || await prisma.crossModelChat.findUnique({ where: { id: cid }, select: { ghostMode: true } })
                 .then((r: any) => r?.ghostMode === true).catch(() => true);
-              return prisma.crossModelMessage.create({ data: { chatId: cid, role: 'assistant', content, metadata: { ...metadata, ...ghostTurnStamp(ghost) } as any } }).catch(() => null);
+              return prisma.crossModelMessage.create({ data: { chatId: cid, role: 'assistant', content: sanitizePgText(content), metadata: sanitizePgJson({ ...metadata, ...ghostTurnStamp(ghost) }) as any } }).catch(() => null);
             },
             touchChat: (cid, at) => prisma.crossModelChat.update({ where: { id: cid }, data: { updatedAt: at } }).then(() => undefined),
           },
@@ -837,7 +838,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
           const payload = buildTaskEvent({ taskId: c.taskId, chatId: failedChatId, kind: 'continuation', status: 'failed', title: CONTINUATION_TASK_TITLE, startedAt: c.startedAt, note: CONTINUATION_FAILED_LINE });
           await persistTaskCard(failedChatId, payload, { messageId: c.ofMessageId });
           emitTaskEvent(failedChatId, payload);
-          const failedRow: any = await prisma.crossModelMessage.create({ data: { chatId: failedChatId, role: 'assistant', content: CONTINUATION_FAILED_LINE, metadata: { kind: CONTINUATION_RESULT_KIND, continuation: { taskId: c.taskId, round: c.round, maxRounds: c.maxRounds, ofMessageId: c.ofMessageId, reason: c.reason }, failed: true } } }).catch(() => null);
+          const failedRow: any = await prisma.crossModelMessage.create({ data: { chatId: failedChatId, role: 'assistant', content: sanitizePgText(CONTINUATION_FAILED_LINE), metadata: sanitizePgJson({ kind: CONTINUATION_RESULT_KIND, continuation: { taskId: c.taskId, round: c.round, maxRounds: c.maxRounds, ofMessageId: c.ofMessageId, reason: c.reason }, failed: true }) as any } }).catch(() => null);
           recordLoopMetric({ kind: LOOP_METRIC_KINDS.TURN_CONTINUATION, sessionId: failedChatId, meta: { chatId: failedChatId, taskId: c.taskId, round: c.round, reason: c.reason, outcome: 'failed', ...(c.answerFirst ? { answerFirst: true, resumes: c.answerFirst.resumes ?? 0 } : {}) } });
           // build 2026-10-08 A1: an answer-first follow-through that failed still closes the owner ask it carried.
           if (c.answerFirst && c.askMessageId && args.userId) {
@@ -1747,7 +1748,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
           const depth = (meta.depth && typeof meta.depth === 'object') ? meta.depth : { plan: { preset: String(meta.mode ?? 'single_thinking'), spawnChecker: meta.mode === 'thinking', checkerWaitMs: 0, council: 'none', source: 'preset' } };
           await prisma.crossModelMessage.update({
             where: { id: orig.id },
-            data: { metadata: { ...meta, depth: { ...depth, escalations: stampEscalation(depth.escalations, { rung: esc.rung, at: new Date().toISOString(), status: 'running' }) } } as object },
+            data: { metadata: sanitizePgJson({ ...meta, depth: { ...depth, escalations: stampEscalation(depth.escalations, { rung: esc.rung, at: new Date().toISOString(), status: 'running' }) } }) as object },
           });
         })
         .catch((err: any) => logger.warn(`chat-agent: escalation running-stamp failed for ${esc.ofMessageId.slice(0, 8)} (non-fatal): ${err?.message ?? err}`, { source: 'chat-agent' }));
@@ -1861,7 +1862,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
           pendingIds: drainedPendingIds,
         }).then((rows) => rows[0] ?? null)
       : prisma.crossModelMessage.create({
-          data: { chatId, role: 'user', content: message, metadata: Object.keys(userMetadata).length ? userMetadata : undefined },
+          data: { chatId, role: 'user', content: sanitizePgText(message), metadata: Object.keys(userMetadata).length ? sanitizePgJson(userMetadata) as any : undefined },
         })
     ).catch((err: any) => { logger.warn(`chat-agent: user-message persist failed: ${err.message}`, { source: 'chat-agent' }); return null; });
     userRowPersisted = !!userRow;
@@ -6942,7 +6943,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   const ownerAskAnswered = ownerAskWake && result.modelErrored !== true
     && ownerAskReplyText.trim().length > 0 && !isHarnessErrorNote(finalText) && !WAKE_NOOP_NOTE_RE.test(ownerAskReplyText);
 
-  const metadata = {
+  let metadata = {
     ...ghostTurnStamp(ghostStamp), // ENG-17 follow-up: a turn written in ghost mode stays identifiable after the chat leaves it
     // ticket 0c647003: the owner-turn forged-chrome strip's stamp (present only when something was stripped)
     ...(forgedChromeStrip ? { forgedChrome: { v: 1, ...forgedChromeStrip, ownerTurn: true } } : {}),
@@ -7386,7 +7387,9 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // Captured (owner 2026-09-04): the wake note's durable id seeds the owner
     // briefing's sourceNoteId below. A failed persist degrades to null — the
     // run still finalizes exactly as before.
-    const assistantRow = await prisma.crossModelMessage.create({
+    metadata = sanitizePgJson(metadata);
+    const assistantRow = await persistAssistantRowSafe({
+      prisma, runId: runSessionId, logger,
       data: {
         ...(plannedRowId ? { id: plannedRowId } : {}),
         chatId, role: 'assistant',
@@ -7428,7 +7431,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
                 : p))
           : undefined) as unknown as object[] | undefined,
       },
-    }).catch(err => { logger.error('chat-agent: assistant persist failed:', err); return null; });
+    });
     assistantRowId = (assistantRow as any)?.id ?? null;
     // Ticket c7d5f885: bind the shipped row + run meta to the late-council
     // holder and settle it (grace window, then ONE council_addendum follow-up
@@ -7502,7 +7505,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         if (!current?.check || current.check.verdict?.decision) return;
         await prisma.crossModelMessage.update({
           where: { id: rowId },
-          data: { metadata: { ...current, check: { ...current.check, verdict: { ...(current.check.verdict ?? {}), ...meta } } } as object },
+          data: { metadata: sanitizePgJson({ ...current, check: { ...current.check, verdict: { ...(current.check.verdict ?? {}), ...meta } } }) as object },
         });
       }).catch((err: any) => logger.warn(`chat-agent: revision_material stash patch skipped (${err?.message ?? err})`, { source: 'chat-agent' }));
     }
@@ -7518,8 +7521,8 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         data: {
           chatId,
           role: 'user',
-          content: actionGuardCorrection,
-          metadata: { origin: 'machine', verifier: 'action-verifier' },
+          content: sanitizePgText(actionGuardCorrection),
+          metadata: sanitizePgJson({ origin: 'machine', verifier: 'action-verifier' }) as object,
         },
       }).catch((err: any) => logger.warn(`chat-agent: action-guard correction inject failed (non-fatal): ${err?.message}`, { source: 'chat-agent' }));
     }
@@ -8237,7 +8240,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       .finally(() => turnUsage?.release());
   } else if (lateCrossCheckArmed) {
     // Armed but nothing to revise (no row id) — clear the flag so nothing polls forever.
-    if (chatId && assistantRowId) await prisma.crossModelMessage.update({ where: { id: assistantRowId }, data: { metadata: { ...(metadata as object), pendingCrossCheck: false } as object } }).catch(() => {});
+    if (chatId && assistantRowId) await prisma.crossModelMessage.update({ where: { id: assistantRowId }, data: { metadata: sanitizePgJson({ ...(metadata as object), pendingCrossCheck: false }) as object } }).catch(() => {});
   }
   if (deferredCheckerRouteFacts && checkerRoutePromise) {
     // The late pass never started — write the finalize-time label as before.
@@ -8263,7 +8266,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
           // per-message bound sums these; the running stamp is replaced).
           await prisma.crossModelMessage.update({
             where: { id: orig.id },
-            data: { metadata: { ...meta, depth: { ...depth, escalations: stampEscalation(depth.escalations, { rung: esc.rung, at: new Date().toISOString(), status: 'done', messageId: newRowId, ...(typeof spentUsdAtFinalize === 'number' ? { spentUsd: spentUsdAtFinalize } : {}) }) } } as object },
+            data: { metadata: sanitizePgJson({ ...meta, depth: { ...depth, escalations: stampEscalation(depth.escalations, { rung: esc.rung, at: new Date().toISOString(), status: 'done', messageId: newRowId, ...(typeof spentUsdAtFinalize === 'number' ? { spentUsd: spentUsdAtFinalize } : {}) }) } }) as object },
           });
         }
       } catch (err: any) {

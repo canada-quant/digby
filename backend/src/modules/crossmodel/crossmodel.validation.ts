@@ -54,16 +54,19 @@ export const listChatChangesSchema = z.object({
   }),
 });
 
+/** Max and default transcript page size for GET/PUT /chats/:id (bounded hydration). */
+export const CHAT_TRANSCRIPT_PAGE_MAX = 200;
+export const CHAT_TRANSCRIPT_PAGE_DEFAULT = CHAT_TRANSCRIPT_PAGE_MAX;
+
 export const getChatSchema = z.object({
   params: z.object({
     id: uuidString('Invalid chat ID'),
   }),
-  // Opt-in transcript paging (initial-load cap). BOTH absent = legacy full
-  // transcript (all non-FE callers keep today's behavior byte-for-byte).
-  // messageLimit present = newest-N page; messagesBefore pages older than a
-  // message-id cursor (a previous page's nextMessagesBefore).
+  // Transcript paging: messageLimit defaults server-side to CHAT_TRANSCRIPT_PAGE_DEFAULT
+  // (newest-N page with hasMoreMessages / nextMessagesBefore when older rows exist);
+  // messagesBefore pages older than a message-id cursor.
   query: z.object({
-    messageLimit: z.coerce.number().int().min(1).max(200).optional(),
+    messageLimit: z.coerce.number().int().min(1).max(CHAT_TRANSCRIPT_PAGE_MAX).optional(),
     messagesBefore: uuidString('Invalid before cursor').optional(),
   }),
 });

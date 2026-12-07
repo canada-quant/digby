@@ -180,6 +180,12 @@ const ALLOWLIST = [
     description: 'Ask for a graph and get a real chart inline in the answer — the supported visual set, the spec schema, and the safe fallbacks.',
   },
   {
+    source: 'docs/INLINE_STATCARDS.md',
+    slug: 'stat-cards-in-chat',
+    category: 'Using Digby',
+    description: 'Run RPG combat and character sheets inline in the chat — colour HP/resource bars, stat tiles, and action buttons that send their label as your next message.',
+  },
+  {
     source: 'docs/CODE_INTERPRETER.md',
     slug: 'code-interpreter',
     category: 'Using Digby',

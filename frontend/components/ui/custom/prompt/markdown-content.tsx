@@ -32,6 +32,7 @@ import { memo, useContext, useMemo, useState } from 'react';
 import { WorktreeFileLink } from './worktree-file-link';
 import { MarkdownCodeBlock } from './markdown-code-block';
 import { MarkdownChart } from './markdown-chart';
+import { MarkdownStatCard } from './markdown-statcard';
 import { markdownTableComponents } from './markdown-table';
 import { AudioFilePlayer, AuthedFileImage, FileLinkCard, authedImageTarget, isInlineImageUrl, parseFileLinkHref, rewriteFileSchemeLinks } from './file-link-card';
 import { ImageLightbox } from './image-lightbox';
@@ -221,6 +222,9 @@ export const MarkdownContent = memo(function MarkdownContent({ children, compact
           // never break the bubble.
           if (lang === 'chart') {
             return <MarkdownChart source={nodeText(children).replace(/\n$/, '')} />;
+          }
+          if (lang === 'statcard') {
+            return <MarkdownStatCard source={nodeText(children).replace(/\n$/, '')} />;
           }
           return (
             <MarkdownCodeBlock

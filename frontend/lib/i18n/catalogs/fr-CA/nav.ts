@@ -58,7 +58,6 @@ const nav: NamespaceTranslation<typeof en> = {
   supervisorOnTitle: 'Superviseur de projet activé — ouvrez les paramètres du dossier pour le suspendre',
   folderSettingsTitle: 'Ouvrir les paramètres du dossier (suppression, membres, connaissances)',
   folderSessionsTitle: 'Séances de ce dossier — ouvrir l’onglet Séances du dossier',
-  emojiPlaceholder: 'Tapez un émoji…',
   hasWorkspace: 'A un espace de travail',
   moreOptions: 'Plus d’options',
   rename: 'Renommer',

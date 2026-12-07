@@ -19,6 +19,7 @@ import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import { AppError } from '../../../middleware/error-handler';
 import { riderBody, formatWakeRider } from './agent-batch-format';
+import { sanitizePgText, sanitizePgJson } from './pg-sanitize';
 
 /**
  * Per-chat queue cap — over it, senders get a 409 instead of silent loss.
@@ -120,10 +121,10 @@ export async function enqueueChatMessage(args: {
     data: {
       chatId: args.chatId,
       userId: args.userId,
-      content: args.content,
+      content: sanitizePgText(args.content),
       mode: args.mode ?? null,
       source: args.source,
-      ...(args.uploadIds?.length ? { uploadIds: args.uploadIds } : {}),
+      ...(args.uploadIds?.length ? { uploadIds: sanitizePgJson(args.uploadIds) } : {}),
     },
   });
   if (args.uploadIds?.length) {
@@ -172,7 +173,7 @@ async function coalesceIntoSameSender(
     let o: PendingSendOrigin | null = null;
     try { o = JSON.parse(raw) as PendingSendOrigin; } catch { continue; }
     if (o?.kind !== 'agent' || o.sourceChatId !== sender) continue;
-    const merged = `${r.content}\n\n${COALESCED_FOLLOW_UP_PREFIX} ${sender.slice(0, 8)}, queued ${new Date().toISOString()} while this chat's queue was full (${MAX_QUEUE_DEPTH} pending) — read both parts as one report]\n${args.content}`;
+    const merged = `${r.content}\n\n${COALESCED_FOLLOW_UP_PREFIX} ${sender.slice(0, 8)}, queued ${new Date().toISOString()} while this chat's queue was full (${MAX_QUEUE_DEPTH} pending) — read both parts as one report]\n${sanitizePgText(args.content)}`;
     if (merged.length > QUEUE_COALESCE_MAX_CHARS) return null;
     await prisma.pendingChatMessage.update({ where: { id: r.id }, data: { content: merged } });
     const ahead = await prisma.pendingChatMessage.count({ where: { chatId: args.chatId, createdAt: { lt: r.createdAt } } }).catch(() => 0);
@@ -306,18 +307,28 @@ export async function deletePending(id: string): Promise<void> {
  * with no ids keeps the plain create (no transaction is opened needlessly).
  */
 export async function createMessagesConsumingPending(args: {
-  messages: Array<{ chatId: string; role: string; content: string; metadata?: object }>;
+  messages: Array<{ chatId: string; role: string; content: string; metadata?: object; parts?: unknown }>;
   pendingIds: string[];
 }): Promise<Array<{ id: string; createdAt: Date }>> {
   const { messages, pendingIds } = args;
+  const safeData = (data: { chatId: string; role: string; content: string; metadata?: object; parts?: unknown }) => {
+    const { parts: incomingParts, ...rest } = data;
+    const rawParts = Array.isArray(incomingParts) && incomingParts.length ? incomingParts : null;
+    return {
+      ...rest,
+      content: sanitizePgText(data.content),
+      ...(data.metadata ? { metadata: sanitizePgJson(data.metadata) as object } : {}),
+      ...(rawParts ? { parts: sanitizePgJson(rawParts) as unknown as object[] } : {}),
+    };
+  };
   if (!pendingIds.length) {
     const rows = [];
-    for (const data of messages) rows.push(await prisma.crossModelMessage.create({ data }));
+    for (const data of messages) rows.push(await prisma.crossModelMessage.create({ data: safeData(data) }));
     return rows as Array<{ id: string; createdAt: Date }>;
   }
   const rows = await prisma.$transaction(async (tx) => {
     const created: Array<{ id: string; createdAt: Date }> = [];
-    for (const data of messages) created.push(await tx.crossModelMessage.create({ data }));
+    for (const data of messages) created.push(await tx.crossModelMessage.create({ data: safeData(data) }));
     // Same transaction as the persist: the queue row and its content commit
     // together or not at all.
     await tx.pendingChatMessage.deleteMany({ where: { id: { in: pendingIds } } });

@@ -621,7 +621,7 @@ const LOAD_TOOL_GROUP_SCHEMA = {
   function: {
     name: LOAD_TOOL_GROUP_TOOL,
     description:
-      'Load an optional tool group into your tool list for the rest of this run. Group "account": the user-account tools — get_account_overview, list_memory/remember_fact/forget_fact, list_canvases/get_canvas/update_canvas, list_knowledge_documents/add_knowledge_url/add_knowledge_note, revoke_share_link/create_share_link, notify_user (Telegram push), set_chat_instructions, telegram_connect_link. ' +
+      'Load an optional tool group into your tool list for the rest of this run. Group "account": the user-account tools — get_account_overview, list_memory/remember_fact/forget_fact, list_canvases/get_canvas/patch_canvas/update_canvas, list_knowledge_documents/add_knowledge_url/add_knowledge_note, revoke_share_link/create_share_link, notify_user (Telegram push), set_chat_instructions, telegram_connect_link. ' +
       'They are NOT loaded by default in coding sessions — call this ONLY when the task genuinely needs one of them (e.g. "notify me on Telegram when done", "remember that…", "update the canvas"). Returns the names now available.',
     parameters: {
       type: 'object',

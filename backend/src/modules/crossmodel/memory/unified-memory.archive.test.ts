@@ -96,15 +96,15 @@ describe('archive table DDL', () => {
     for (const col of ARCHIVE_MOVED_COLUMNS) expect(cold).toMatch(new RegExp(`\\b${col} `));
     expect(cold).toContain('archived_at timestamptz NOT NULL DEFAULT now()');
     expect(cold).toContain('archive_reason text');
-    expect(sqls).toContain('CREATE INDEX IF NOT EXISTS digby_mem_archive_scope_idx ON digby_memory_archive (scope_type, scope_id)');
-    expect(sqls).toContain('CREATE INDEX IF NOT EXISTS digby_mem_archive_archived_at_idx ON digby_memory_archive (archived_at)');
-    expect(sqls).toContain(`CREATE INDEX IF NOT EXISTS digby_mem_archive_fts_idx ON digby_memory_archive USING gin (to_tsvector('english', coalesce(title,'') || ' ' || content))`);
+    expect(sqls.some((s) => s.includes('pg_indexes') && s.includes('lock_timeout') && s.includes('CREATE INDEX IF NOT EXISTS digby_mem_archive_scope_idx ON digby_memory_archive (scope_type, scope_id)'))).toBe(true);
+    expect(sqls.some((s) => s.includes('pg_indexes') && s.includes('lock_timeout') && s.includes('CREATE INDEX IF NOT EXISTS digby_mem_archive_archived_at_idx ON digby_memory_archive (archived_at)'))).toBe(true);
+    expect(sqls.some((s) => s.includes('pg_indexes') && s.includes('lock_timeout') && s.includes(`CREATE INDEX IF NOT EXISTS digby_mem_archive_fts_idx ON digby_memory_archive USING gin (to_tsvector('english', coalesce(title,'') || ' ' || content))`))).toBe(true);
     expect(sqls.some((s) => s.includes('HNSW') || /digby_memory_archive USING hnsw/.test(s))).toBe(false);
   });
 
   it('a concurrent-boot race (CREATE fails, the table exists) still archives', async () => {
     mockExec.mockImplementation(async (sql: string) => {
-      if (String(sql).startsWith('CREATE TABLE IF NOT EXISTS digby_memory_archive')) throw new Error('duplicate key value violates unique constraint "pg_type_typname_nsp_index"');
+      if (String(sql).includes('CREATE TABLE IF NOT EXISTS digby_memory_archive')) throw new Error('duplicate key value violates unique constraint "pg_type_typname_nsp_index"');
       return 0;
     });
     mockQuery.mockImplementation(async (sql: string) => (String(sql).includes('to_regclass') ? [{ ok: true }] : []));

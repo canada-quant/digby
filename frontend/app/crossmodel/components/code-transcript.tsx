@@ -182,7 +182,7 @@ export function GeneratedVideoActions({ part }: { part: MessagePart }) {
  * attachmentId is deliberately not used), and only on gmail_get_attachment.
  */
 export function GmailAttachmentActions({ args }: { args?: Record<string, unknown> }) {
-  const [projects, setProjects] = useState<{ id: string; name: string; emoji?: string | null }[] | null>(null);
+  const [projects, setProjects] = useState<{ id: string; name: string }[] | null>(null);
   const [projectId, setProjectId] = useState('');
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<'added' | 'duplicate' | null>(null);
@@ -199,8 +199,8 @@ export function GmailAttachmentActions({ args }: { args?: Record<string, unknown
       // Editor+ only is enforced server-side; the picker lists owned folders
       // (shared-editor folders included — the backend re-checks access).
       const rows = [
-        ...data.owned.map((p) => ({ id: p.id, name: p.name, emoji: p.emoji })),
-        ...data.shared.map((p: any) => ({ id: p.id, name: p.name, emoji: p.emoji })),
+        ...data.owned.map((p) => ({ id: p.id, name: p.name })),
+        ...data.shared.map((p: any) => ({ id: p.id, name: p.name })),
       ];
       setProjects(rows);
       if (rows.length && !projectId) setProjectId(rows[0].id);
@@ -242,7 +242,7 @@ export function GmailAttachmentActions({ args }: { args?: Record<string, unknown
         {projects === null && <option value="">Loading folders…</option>}
         {projects !== null && projects.length === 0 && <option value="">No folders</option>}
         {projects?.map((p) => (
-          <option key={p.id} value={p.id}>{p.emoji ? `${p.emoji} ` : ''}{p.name}</option>
+          <option key={p.id} value={p.id}>{p.name}</option>
         ))}
       </select>
       <Button

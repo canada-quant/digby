@@ -78,8 +78,11 @@
  * filters in every prisma query.
  */
 
+import { createHash } from 'crypto';
+
 import type { ToolContext } from '../coding/tools';
 import * as platform from './platform.service';
+import { auditCanvasUpdateReadback, type ReadBackResult } from './canvas-document-readback';
 // Honest preview clip for staged-confirmation summaries (loopjacking
 // representation fix, todo cd366b85 — see the leaf's header).
 import { clipStagedPayloadPreview } from './confirmation-summary';
@@ -113,7 +116,7 @@ const ACCOUNT_TOOL_NAMES = [
   'get_account_overview', 'list_memory', 'list_canvases', 'get_canvas', 'list_knowledge_documents',
   'telegram_connect_link',
   // mutating, non-consequential
-  'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas',
+  'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas', 'patch_canvas',
   'revoke_share_link', 'notify_user', 'set_chat_instructions',
   // email AS Digby (ticket 54f237bf) — machine-capable like notify_user, but
   // outbound to ANY address; instance rate-capped + recipient-prefix telemetry
@@ -142,6 +145,8 @@ const CANVAS_CONTENT_MAX = 400_000;
 const CANVAS_CONTENT_READ_CAP = 60_000;
 const CANVAS_LIST_DEFAULT = 20;
 const CANVAS_LIST_MAX = 50;
+const CANVAS_PATCH_MAX_EDITS = 25;
+const CANVAS_PATCH_FIND_MAX = 10_000;
 const CHAT_INSTRUCTIONS_MAX = 20_000;
 const NOTIFY_MESSAGE_MAX = 3500;
 const NOTIFY_USER_DAILY_CAP = 30;
@@ -192,7 +197,7 @@ export const ACCOUNT_TOOL_SCHEMA = [
     type: 'function' as const,
     function: {
       name: 'list_canvases',
-      description: "List the user's canvas artifacts (documents, code, html, mermaid, tables Digby produced): id, title, type, language, version, chatId, updatedAt, contentPreview (first 200 chars). Defaults to THIS chat; pass all:true for every chat of the user. Owner-only. WHEN: the user refers to \"the doc/table/code we made earlier\" — find its id here, then get_canvas / update_canvas. limit default 20, max 50.",
+      description: "List the user's canvas artifacts (documents, code, html, mermaid, tables Digby produced): id, title, type, language, version, chatId, updatedAt, contentPreview (first 200 chars). Defaults to THIS chat; pass all:true for every chat of the user. Owner-only. WHEN: the user refers to \"the doc/table/code we made earlier\" — find its id here, then get_canvas / patch_canvas / update_canvas. limit default 20, max 50.",
       parameters: {
         type: 'object',
         properties: {
@@ -207,10 +212,14 @@ export const ACCOUNT_TOOL_SCHEMA = [
     type: 'function' as const,
     function: {
       name: 'get_canvas',
-      description: "Read ONE canvas in full (id, title, type, language, version, chatId, content — content over 60,000 chars is truncated with a note). Owner-only. WHEN: the user wants to continue, reuse, or revise an earlier artifact — read it before update_canvas so you edit the CURRENT version, not what you remember.",
+      description: "Read ONE canvas (id, title, type, language, version, chatId, content). A canvas holds up to 400,000 chars, so reads are PAGED: a read that stops before the end carries truncated:true, nextOffset, and a note naming the next offset — page with offset (0-based char offset) + limit until nextOffset disappears; the response always carries totalChars + sha256 of the FULL text, so page through every slice, reassemble, and hash-verify before editing. Owner-only. WHEN: the user wants to continue, reuse, or revise an earlier artifact — read ALL slices (not just the first) before patch_canvas / update_canvas so you edit the CURRENT version, not what you remember.",
       parameters: {
         type: 'object',
-        properties: { canvasId: { type: 'string', description: 'From list_canvases.' } },
+        properties: {
+          canvasId: { type: 'string', description: 'From list_canvases.' },
+          offset: { type: 'number', description: '0-based character offset into the canvas text (default 0) — use nextOffset from the previous page.' },
+          limit: { type: 'number', description: `Characters per slice — an integer between 1 and ${CANVAS_CONTENT_READ_CAP} (default ${CANVAS_CONTENT_READ_CAP}).` },
+        },
         required: ['canvasId'],
       },
     },
@@ -289,13 +298,40 @@ export const ACCOUNT_TOOL_SCHEMA = [
     type: 'function' as const,
     function: {
       name: 'update_canvas',
-      description: "Rewrite an existing canvas's content and/or title (owner-only; content ≤ 400,000 chars; the version increments). WHEN: the user asks to change, extend, or fix a document/code/table Digby produced earlier (\"update the plan doc\", \"fix the SQL in that canvas\") — read it with get_canvas first and pass the FULL new content (this replaces, it does not patch). The canvas panel shows the new version when the user reopens it.",
+      description: "Rewrite an existing canvas's content and/or title (owner-only; content ≤ 400,000 chars; the version increments). WHEN: the user asks to change, extend, or fix a document/code/table Digby produced earlier (\"update the plan doc\", \"fix the SQL in that canvas\") — read it with get_canvas first and pass the FULL new content (this replaces, it does not patch). For a few surgical edits to a large canvas, use patch_canvas instead — never re-send a whole big document to change a few lines.",
       parameters: {
         type: 'object',
         properties: {
           canvasId: { type: 'string', description: 'From list_canvases / get_canvas.' },
           content: { type: 'string', description: 'The complete new content (replaces the old).' },
           title: { type: 'string', description: 'New title (optional).' },
+        },
+        required: ['canvasId'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'patch_canvas',
+      description: "Apply SMALL surgical edits to ONE canvas's content (owner-only; the version increments once). WHEN: change, extend, or fix PART of a document/code/table canvas you already read with get_canvas (\"add a section\", \"fix row 3\") — pass find/replace edits and/or an append instead of re-sending the whole document. Each edit is { find, replace }: `find` must match exactly ONE spot in the CURRENT content (whitespace-significant); 0 or 2+ matches fails the whole call (nothing changed) with the count — re-read and retry with a longer find; edits apply in order, each seeing the previous edit's result; '' deletes the find text. `append` adds text at the end. Resulting content ≤ 400,000 chars. Whole-document rewrite or title change → update_canvas.",
+      parameters: {
+        type: 'object',
+        properties: {
+          canvasId: { type: 'string', description: 'From list_canvases / get_canvas.' },
+          edits: {
+            type: 'array',
+            description: 'Ordered find/replace edits; each find must match exactly one spot in the current content.',
+            items: {
+              type: 'object',
+              properties: {
+                find: { type: 'string', description: 'Exact verbatim text to locate (unique in the current content — include surrounding lines when short text repeats).' },
+                replace: { type: 'string', description: "What replaces it ('' deletes the find text)." },
+              },
+              required: ['find', 'replace'],
+            },
+          },
+          append: { type: 'string', description: 'Text appended to the end of the content (optional).' },
         },
         required: ['canvasId'],
       },
@@ -385,6 +421,18 @@ export const ACCOUNT_TOOL_SCHEMA = [
 ];
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+/** Non-overlapping occurrence count of `needle` in `haystack` for `patch_canvas`. Exported for tests. */
+export function countOccurrences(haystack: string, needle: string): number {
+  if (!needle) return 0;
+  let count = 0;
+  let pos = haystack.indexOf(needle);
+  while (pos !== -1) {
+    count += 1;
+    pos = haystack.indexOf(needle, pos + needle.length);
+  }
+  return count;
+}
 
 /** JSON result the model can cite; refusals carry ok:false + a reason code + guidance. */
 function j(obj: unknown): string {
@@ -816,13 +864,25 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       const all = args?.all === true;
       const chatId = all ? undefined : targetChatId(ctx, args);
       const prisma = await db();
+      let sharedChatAuthorized = false;
+      if (chatId) {
+        const chatMeta = await prisma.crossModelChat.findUnique({
+          where: { id: chatId },
+          select: { id: true, userId: true, projectId: true },
+        }).catch(() => null);
+        if (chatMeta && (chatMeta.userId !== userId || !!chatMeta.projectId)) {
+          const crossModelService = (await import('../crossmodel.service')).default;
+          const { access } = await crossModelService.getChatAccess(chatId, userId).catch(() => ({ access: 'none' as const }));
+          if (access !== 'none') sharedChatAuthorized = true;
+        }
+      }
       // NO `content` in the select (review 2026-09-08): a canvas holds up to
       // 400,000 chars, so 50 rows pulled ~20 MB into the backend to cut 50
       // 200-char previews on every list call in the agent loop. The previews
       // come from ONE follow-up raw query that truncates IN SQL (LEFT()) —
       // best effort: a preview failure degrades to '' and the list still works.
       const rows = await prisma.canvasDocument.findMany({
-        where: { userId, ...(chatId ? { chatId } : {}) },
+        where: sharedChatAuthorized ? { chatId } : { userId, ...(chatId ? { chatId } : {}) },
         orderBy: { updatedAt: 'desc' },
         take: limit,
         select: { id: true, title: true, type: true, language: true, version: true, chatId: true, updatedAt: true },
@@ -852,15 +912,54 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       if (isAnonymous(ctx)) return refuseAnonymous(name);
       const canvasId = String(args?.canvasId ?? '').trim();
       if (!canvasId) return refuse(name, 'invalid_args', 'get_canvas requires canvasId (from list_canvases).');
+      const rawOffset = args?.offset;
+      if (rawOffset !== undefined && rawOffset !== null) {
+        if (typeof rawOffset !== 'number' || !Number.isInteger(rawOffset) || rawOffset < 0) {
+          return refuse(name, 'invalid_args', `get_canvas: invalid offset ${JSON.stringify(rawOffset)} — offset must be an integer >= 0 (0-based character offset into the canvas text).`);
+        }
+      }
+      const rawLimit = args?.limit;
+      if (rawLimit !== undefined && rawLimit !== null) {
+        if (typeof rawLimit !== 'number' || !Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > CANVAS_CONTENT_READ_CAP) {
+          return refuse(name, 'invalid_args', `get_canvas: invalid limit ${JSON.stringify(rawLimit)} — limit must be an integer between 1 and ${CANVAS_CONTENT_READ_CAP}.`);
+        }
+      }
+      const offset = typeof rawOffset === 'number' ? rawOffset : 0;
+      const limit = typeof rawLimit === 'number' ? rawLimit : CANVAS_CONTENT_READ_CAP;
       const prisma = await db();
-      const c = await prisma.canvasDocument.findFirst({ where: { id: canvasId, userId } });
+      let c = await prisma.canvasDocument.findFirst({ where: { id: canvasId, userId } });
+      if (!c && /^[0-9a-f-]{8,35}$/i.test(canvasId)) {
+        const matches = await prisma.canvasDocument.findMany({
+          where: { userId, id: { startsWith: canvasId.toLowerCase() } },
+          take: 2,
+        }).catch(() => [] as any[]);
+        if (matches.length === 1) c = matches[0];
+      }
+      if (!c) {
+        const shared = await prisma.canvasDocument.findFirst({
+          where: /^[0-9a-f-]{8,35}$/i.test(canvasId)
+            ? { chatId: ctx.sessionId, id: { startsWith: canvasId.toLowerCase() } }
+            : { id: canvasId },
+        }).catch(() => null);
+        if (shared?.chatId) {
+          const crossModelService = (await import('../crossmodel.service')).default;
+          const { access } = await crossModelService.getChatAccess(shared.chatId, userId).catch(() => ({ access: 'none' as const }));
+          if (access !== 'none') c = shared;
+        }
+      }
       if (!c) return refuse(name, 'not_found', `No canvas "${canvasId}" is owned by you. Copy the exact id from list_canvases.`);
-      const truncated = c.content.length > CANVAS_CONTENT_READ_CAP;
+      const total = c.content.length;
+      const sha256 = createHash('sha256').update(c.content, 'utf8').digest('hex');
+      const end = Math.min(offset + limit, total);
+      const truncated = end < total;
+      const content = offset >= total ? '' : c.content.slice(offset, end);
       return j({
         id: c.id, title: c.title, type: c.type, language: c.language ?? null, version: c.version, chatId: c.chatId,
         createdAt: c.createdAt, updatedAt: c.updatedAt,
-        content: truncated ? c.content.slice(0, CANVAS_CONTENT_READ_CAP) : c.content,
-        ...(truncated ? { truncated: true, note: `content truncated to ${CANVAS_CONTENT_READ_CAP} of ${c.content.length} chars` } : {}),
+        offset, totalChars: total, sha256,
+        content,
+        ...(truncated ? { truncated: true, nextOffset: end, note: `content truncated to ${content.length} of ${total} chars (chars ${offset}–${end}) — read the rest with get_canvas offset ${end}` } : {}),
+        ...(offset >= total && total > 0 ? { note: `offset ${offset} is past the end of the text (total ${total} chars) — nothing to read at that offset` } : {}),
       });
     }
 
@@ -1039,21 +1138,156 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       if (!hasContent && !hasTitle) return refuse(name, 'invalid_args', 'update_canvas needs content and/or title.');
       if (hasContent && args.content.length > CANVAS_CONTENT_MAX) return refuse(name, 'too_large', `content must be ≤ ${CANVAS_CONTENT_MAX} characters (got ${args.content.length}).`);
       const prisma = await db();
-      const existing = await prisma.canvasDocument.findFirst({ where: { id: canvasId, userId }, select: { id: true } });
+      let existing = await prisma.canvasDocument.findFirst({ where: { id: canvasId, userId }, select: { id: true, chatId: true } });
+      if (!existing) {
+        const shared = await prisma.canvasDocument.findFirst({ where: { id: canvasId }, select: { id: true, chatId: true } }).catch(() => null);
+        if (shared?.chatId) {
+          const crossModelService = (await import('../crossmodel.service')).default;
+          const { access } = await crossModelService.getChatAccess(shared.chatId, userId).catch(() => ({ access: 'none' as const }));
+          if (access === 'write' || access === 'owner') existing = shared;
+        }
+      }
       if (!existing) return refuse(name, 'not_found', `No canvas "${canvasId}" is owned by you. Copy the exact id from list_canvases.`);
+      const newTitle = hasTitle ? String(args.title).trim().slice(0, 200) : undefined;
       const updated = await prisma.canvasDocument.update({
         where: { id: canvasId },
         data: {
           ...(hasContent ? { content: args.content } : {}),
-          ...(hasTitle ? { title: String(args.title).trim().slice(0, 200) } : {}),
+          ...(newTitle !== undefined ? { title: newTitle } : {}),
           version: { increment: 1 },
         },
-        select: { id: true, version: true, title: true },
+        select: { id: true, chatId: true, version: true, title: true, type: true, language: true, content: true, createdAt: true, updatedAt: true },
       });
-      // No 'canvas' SSE emit: the chat stream adapter (chat-agent/sse-adapter.ts
-      // handle()) drops tool-emitted 'canvas' events, so an emit here would be
-      // dead — the panel re-reads the row when the user reopens the canvas.
-      return j({ ok: true, canvasId: updated.id, version: updated.version, title: updated.title, note: 'saved — the canvas panel shows the new version when the user reopens it' });
+      const targetChat = updated.chatId ?? existing.chatId;
+      const pushedLive = !!ctx.emit && (!targetChat || targetChat === ctx.sessionId);
+      if (pushedLive) {
+        ctx.emit('canvas', {
+          id: updated.id,
+          title: updated.title,
+          type: updated.type ?? 'document',
+          language: updated.language ?? null,
+          content: updated.content ?? (hasContent ? args.content : ''),
+          version: updated.version,
+          ...(updated.createdAt ? { createdAt: updated.createdAt } : {}),
+          ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
+        });
+      }
+      const readBack: ReadBackResult = await auditCanvasUpdateReadback({
+        canvasId: updated.id,
+        expected: { ...(hasContent ? { content: args.content } : {}), ...(newTitle !== undefined ? { title: newTitle } : {}) },
+        expectedVersion: updated.version,
+      });
+      const readBackNote = readBack.status === 'verified'
+        ? (readBack.observedVersion && readBack.observedVersion > updated.version
+          ? `; read-back verified this write landed and a newer v${readBack.observedVersion} is the stored version (the user sees it after a refresh)`
+          : '; read-back verified the stored row matches what was written')
+        : readBack.status === 'mismatch'
+          ? `; ⚠ ${readBack.summary}`
+          : '; read-back could not confirm the stored row (unverifiable) — never claim the stored version was double-checked';
+      return j({
+        ok: true, canvasId: updated.id, version: updated.version, title: updated.title,
+        readBack,
+        note: pushedLive
+          ? `saved and pushed live to the canvas panel${readBackNote}`
+          : !ctx.emit
+            ? `saved as version ${updated.version}; it did NOT push live (this run has no live canvas panel) — tell the user to reopen or refresh the canvas to see the new version, never that it is already live${readBackNote}`
+            : `saved as version ${updated.version}; it did NOT push live to the canvas panel (the canvas is bound to another chat) — tell the user to reopen or refresh the canvas to see the new version, never that it is already live${readBackNote}`,
+      });
+    }
+
+    case 'patch_canvas': {
+      if (isAnonymous(ctx)) return refuseAnonymous(name);
+      const canvasId = String(args?.canvasId ?? '').trim();
+      if (!canvasId) return refuse(name, 'invalid_args', 'patch_canvas requires canvasId (from list_canvases).');
+      const append = typeof args?.append === 'string' ? args.append : null;
+      const editsRaw = args?.edits;
+      if (editsRaw !== undefined && !Array.isArray(editsRaw)) return refuse(name, 'invalid_args', 'patch_canvas edits must be an array of { find, replace }.');
+      const edits: { find: string; replace: string }[] = [];
+      if (Array.isArray(editsRaw)) {
+        if (editsRaw.length > CANVAS_PATCH_MAX_EDITS) return refuse(name, 'too_many_edits', `at most ${CANVAS_PATCH_MAX_EDITS} edits per call (got ${editsRaw.length}) — split large rewrites across calls or use update_canvas for a whole-document replacement.`);
+        for (let i = 0; i < editsRaw.length; i++) {
+          const e = editsRaw[i];
+          if (!e || typeof e !== 'object' || typeof e.find !== 'string' || typeof e.replace !== 'string') {
+            return refuse(name, 'invalid_args', `edits[${i}] must be { find: string, replace: string } (replace may be '' to delete).`);
+          }
+          if (e.find.length === 0) return refuse(name, 'invalid_args', `edits[${i}].find must not be empty — copy the exact text to locate from get_canvas.`);
+          if (e.find.length > CANVAS_PATCH_FIND_MAX) return refuse(name, 'invalid_args', `edits[${i}].find is ${e.find.length} characters (max ${CANVAS_PATCH_FIND_MAX}) — a find that long means this is a rewrite; use update_canvas.`);
+        }
+        for (const e of editsRaw as any[]) edits.push({ find: e.find, replace: e.replace });
+      }
+      if (edits.length === 0 && (append == null || append.length === 0)) {
+        return refuse(name, 'invalid_args', 'patch_canvas needs edits: [{ find, replace }] and/or a non-empty append — a call that changes nothing is a mistake (get_canvas first, then edit the text you read).');
+      }
+      const prisma = await db();
+      let existing = await prisma.canvasDocument.findFirst({ where: { id: canvasId, userId }, select: { id: true, chatId: true, content: true } });
+      if (!existing) {
+        const shared = await prisma.canvasDocument.findFirst({ where: { id: canvasId }, select: { id: true, chatId: true, content: true } }).catch(() => null);
+        if (shared?.chatId) {
+          const crossModelService = (await import('../crossmodel.service')).default;
+          const { access } = await crossModelService.getChatAccess(shared.chatId, userId).catch(() => ({ access: 'none' as const }));
+          if (access === 'write' || access === 'owner') existing = shared;
+        }
+      }
+      if (!existing) return refuse(name, 'not_found', `No canvas "${canvasId}" is owned by you. Copy the exact id from list_canvases.`);
+      const current = typeof existing.content === 'string' ? existing.content : '';
+      let content = current;
+      for (let i = 0; i < edits.length; i++) {
+        const { find, replace } = edits[i];
+        const occurrences = countOccurrences(content, find);
+        if (occurrences === 0) {
+          return refuse(name, 'edit_not_found', `edits[${i}].find is not in the canvas content — copy the text VERBATIM from get_canvas (whitespace counts), re-read the current version and retry. Nothing was changed.`, { edit: i + 1, occurrences: 0 });
+        }
+        if (occurrences > 1) {
+          return refuse(name, 'edit_ambiguous', `edits[${i}].find matches ${occurrences} places in the canvas — extend it with surrounding lines until it is unique, then retry. Nothing was changed.`, { edit: i + 1, occurrences });
+        }
+        content = content.replace(find, replace);
+      }
+      if (append != null && append.length > 0) content += append;
+      if (content.length > CANVAS_CONTENT_MAX) return refuse(name, 'too_large', `the patched content would be ${content.length} characters (max ${CANVAS_CONTENT_MAX}) — nothing was changed; split the edit or trim the canvas first.`);
+      if (content === current) {
+        return refuse(name, 'no_change', 'the edits left the content byte-identical (find === replace) — nothing was changed. Fix the edit so it actually changes something.');
+      }
+      const updated = await prisma.canvasDocument.update({
+        where: { id: canvasId },
+        data: { content, version: { increment: 1 } },
+        select: { id: true, chatId: true, version: true, title: true, type: true, language: true, content: true, createdAt: true, updatedAt: true },
+      });
+      const targetChat = updated.chatId ?? existing.chatId;
+      const pushedLive = !!ctx.emit && (!targetChat || targetChat === ctx.sessionId);
+      if (pushedLive) {
+        ctx.emit('canvas', {
+          id: updated.id,
+          title: updated.title,
+          type: updated.type ?? 'document',
+          language: updated.language ?? null,
+          content: updated.content ?? content,
+          version: updated.version,
+          ...(updated.createdAt ? { createdAt: updated.createdAt } : {}),
+          ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
+        });
+      }
+      const readBack: ReadBackResult = await auditCanvasUpdateReadback({
+        canvasId: updated.id,
+        expected: { content },
+        expectedVersion: updated.version,
+      });
+      const readBackNote = readBack.status === 'verified'
+        ? (readBack.observedVersion && readBack.observedVersion > updated.version
+          ? `; read-back verified this write landed and a newer v${readBack.observedVersion} is the stored version (the user sees it after a refresh)`
+          : '; read-back verified the stored row matches what was written')
+        : readBack.status === 'mismatch'
+          ? `; ⚠ ${readBack.summary}`
+          : '; read-back could not confirm the stored row (unverifiable) — never claim the stored version was double-checked';
+      return j({
+        ok: true, canvasId: updated.id, version: updated.version, title: updated.title,
+        appliedEdits: edits.length, appended: append != null && append.length > 0, charCount: content.length,
+        readBack,
+        note: pushedLive
+          ? `patched and pushed live to the canvas panel${readBackNote}`
+          : !ctx.emit
+            ? `saved as version ${updated.version}; it did NOT push live (this run has no live canvas panel) — tell the user to reopen or refresh the canvas to see the new version, never that it is already live${readBackNote}`
+            : `saved as version ${updated.version}; it did NOT push live to the canvas panel (the canvas is bound to another chat) — tell the user to reopen or refresh the canvas to see the new version, never that it is already live${readBackNote}`,
+      });
     }
 
     case 'revoke_share_link': {

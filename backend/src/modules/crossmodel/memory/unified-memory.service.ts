@@ -32,6 +32,7 @@ import {
   ARCHIVE_DDL, ARCHIVE_EXISTS_SQL, ARCHIVE_PURGE_REFS_SQL, ARCHIVE_PURGE_REFS_EXCEPT_SQL, ARCHIVE_PURGE_SCOPE_SQL,
   archiveEvictionSql, archiveRefsEvictionSql, memoryArchiveDisabled,
 } from './memory-archive';
+import { guardAddColumnSql, guardCreateIndexSql, guardCreateTableSql, PG_INDEX_EXISTS_SQL } from './ddl-guard';
 // The cold tier's retention job + constants, re-exported so callers import one module.
 export {
   runMemoryArchiveRetention, memoryArchiveDisabled, ARCHIVE_SESSION_RETENTION_DAYS, ARCHIVE_RETENTION_DAYS, ARCHIVED_LABEL,
@@ -537,8 +538,9 @@ let tableReady: Promise<void> | null = null;
 async function ensureTable(): Promise<void> {
   if (!tableReady) {
     tableReady = (async () => {
-      await prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS digby_memory (
+      await prisma.$executeRawUnsafe(guardCreateTableSql(
+        'digby_memory',
+        `CREATE TABLE IF NOT EXISTS digby_memory (
           id text PRIMARY KEY,
           scope_type text NOT NULL,
           scope_id text NOT NULL,
@@ -549,24 +551,47 @@ async function ensureTable(): Promise<void> {
           content text NOT NULL,
           embedding vector(1536),
           created_at timestamptz NOT NULL DEFAULT now()
-        )`);
-      // Hit-aware eviction (owner 2026-09-24 "shouldn't session scope memory be
-      // more dynamic", step 2): memSearch stamps the rows it returns; the
-      // session source cap keeps recently-HIT rows ahead of never-hit ones.
-      await prisma.$executeRawUnsafe(`ALTER TABLE digby_memory ADD COLUMN IF NOT EXISTS last_hit_at timestamptz`);
-      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS digby_mem_scope_idx ON digby_memory (scope_type, scope_id)`);
-      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS digby_mem_user_idx ON digby_memory (user_id)`);
-      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS digby_mem_fts_idx ON digby_memory USING gin (to_tsvector('english', coalesce(title,'') || ' ' || content))`);
-      try { await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS digby_mem_vec_idx ON digby_memory USING hnsw (embedding vector_cosine_ops)`); }
-      catch { /* HNSW unavailable on older pgvector — cosine scan still works */ }
-      // Composite scope+source btree (2026-09-23, see the vector-leg note): built
-      // CONCURRENTLY and NOT awaited — on a 212k-row table the build takes tens
-      // of seconds and must not hold the first memory op of a fresh process (or
-      // block writers). $executeRawUnsafe runs autocommit, which CONCURRENTLY
-      // requires. A concurrent build racing another process may fail; the next
-      // process retries. Until it exists the old scope index serves the query.
-      void prisma.$executeRawUnsafe(`CREATE INDEX CONCURRENTLY IF NOT EXISTS digby_mem_scope_src_idx ON digby_memory (scope_type, scope_id, source)`)
-        .catch((err: any) => logger.warn(`unified-memory: composite scope/source index build skipped this process (non-fatal): ${err?.message ?? err}`));
+        )`,
+      ));
+      // Hit-aware eviction: guard ALTER TABLE and non-concurrent CREATE INDEX
+      // with zero-lock pg_catalog DO blocks + 3s lock_timeout so cold boot never
+      // queues behind long-running readers (e.g. nightly pg_dump).
+      await prisma.$executeRawUnsafe(guardAddColumnSql(
+        'digby_memory',
+        'last_hit_at',
+        `ALTER TABLE digby_memory ADD COLUMN last_hit_at timestamptz`,
+      ));
+      await prisma.$executeRawUnsafe(guardCreateIndexSql(
+        'digby_memory',
+        'digby_mem_scope_idx',
+        `CREATE INDEX IF NOT EXISTS digby_mem_scope_idx ON digby_memory (scope_type, scope_id)`,
+      ));
+      await prisma.$executeRawUnsafe(guardCreateIndexSql(
+        'digby_memory',
+        'digby_mem_user_idx',
+        `CREATE INDEX IF NOT EXISTS digby_mem_user_idx ON digby_memory (user_id)`,
+      ));
+      await prisma.$executeRawUnsafe(guardCreateIndexSql(
+        'digby_memory',
+        'digby_mem_fts_idx',
+        `CREATE INDEX IF NOT EXISTS digby_mem_fts_idx ON digby_memory USING gin (to_tsvector('english', coalesce(title,'') || ' ' || content))`,
+      ));
+      try {
+        await prisma.$executeRawUnsafe(guardCreateIndexSql(
+          'digby_memory',
+          'digby_mem_vec_idx',
+          `CREATE INDEX IF NOT EXISTS digby_mem_vec_idx ON digby_memory USING hnsw (embedding vector_cosine_ops)`,
+        ));
+      } catch { /* HNSW unavailable on older pgvector — cosine scan still works */ }
+      // Composite scope+source btree: probe pg_indexes first so we never take
+      // ShareUpdateExclusiveLock on a table that already has the index.
+      void (async () => {
+        const exists = await prisma.$queryRawUnsafe<Array<{ ok: number }>>(
+          PG_INDEX_EXISTS_SQL, 'digby_memory', 'digby_mem_scope_src_idx',
+        ).catch(() => []);
+        if (Array.isArray(exists) && exists.length > 0) return;
+        await prisma.$executeRawUnsafe(`CREATE INDEX CONCURRENTLY IF NOT EXISTS digby_mem_scope_src_idx ON digby_memory (scope_type, scope_id, source)`);
+      })().catch((err: any) => logger.warn(`unified-memory: composite scope/source index build skipped this process (non-fatal): ${err?.message ?? err}`));
       // Cold tier (owner 2026-10-20 "archive instead of delete", memory-archive.ts).
       // Never throws: an archive that cannot be created leaves the hot store
       // fully working and the cap sweeps on today's plain DELETE.

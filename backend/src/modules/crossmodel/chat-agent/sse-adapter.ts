@@ -381,6 +381,9 @@ export class ChatAgentSSEAdapter {
       // Screenshots in the chat (2026-09-23): the final browser/computer frame
       // as an inline image part — same payload shape as the coding stream.
       case 'image': this.send('image', data); return;
+      // Tool-driven canvas creates / updates / patches (update_canvas,
+      // patch_canvas, create_canvas): push straight to the live sidebar panel.
+      case 'canvas': this.send('canvas', data); return;
       case 'context': return;                 // sidebar meter — no legacy equivalent
       case 'error': this.send('error', { message: String(data?.message ?? 'Agent error') }); return;
       default: return;                        // unknown/coding-only events are dropped

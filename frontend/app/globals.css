@@ -428,6 +428,21 @@
   scrollbar-gutter: stable;
 }
 
+/* Wide grabbable transcript scrollbar (WCAG 2.5.8 target size). Opt-in on
+   transcript scrollers alongside scrollbar-stable. */
+.scrollbar-lg {
+  scrollbar-width: auto;
+  scrollbar-color: color-mix(in oklch, var(--ink) 32%, transparent) transparent;
+}
+.scrollbar-lg::-webkit-scrollbar { width: 16px; height: 16px; }
+.scrollbar-lg::-webkit-scrollbar-thumb {
+  background: color-mix(in oklch, var(--ink) 30%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.scrollbar-lg::-webkit-scrollbar-thumb:hover { background-color: color-mix(in oklch, var(--ink) 50%, transparent); }
+
 /* 2026-11-24 — clip x-overflow without turning the answer box into a vertical scroll container. */
 .clip-x {
   display: flow-root;
@@ -721,3 +736,17 @@ html {
    `font-serif`, medium = 17.5/1.68; headings Geist 15/600), so cards, tool
    rows, code and tables inside an answer keep their own sans styling. */
 .dg-answer { color: var(--ink); }
+
+/* ══ Canvas bottom sheet ════════════════════════════════════════════════════
+   Mobile (<md) hosts an OPEN canvas in a bottom sheet (CanvasSheet.tsx). */
+[data-canvas-sheet='full'] [data-canvas-doc-body] {
+  padding-left: 6px;
+  padding-right: 6px;
+  padding-top: 4px;
+}
+
+@media (width < 48rem), (orientation: landscape) and (max-height: 480px) {
+  [data-workspace-panel] { container-type: normal; }
+}
+
+[data-zoom-surface][data-zoomed] * { touch-action: none; }

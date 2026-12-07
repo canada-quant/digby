@@ -22,6 +22,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, RotateCw, Compass, X } from 'lucide-react';
 import { useBranding } from '@/app/branding/BrandingProvider';
+import {
+  ensureSafeBlankAnchor,
+  openExternalUrl,
+  resolveExternalLinkProtocol,
+} from '@/lib/external-links';
 
 function isStandalone(): boolean {
   if (typeof window === 'undefined') return false;
@@ -62,10 +67,28 @@ export default function InAppBrowser() {
       const a = (e.target as HTMLElement | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
       if (!a) return;
       const href = a.getAttribute('href') || '';
-      if (!/^https?:\/\//i.test(href)) return;               // internal/relative, mailto:, tel: — native
-      try {
-        if (new URL(href).origin === window.location.origin) return; // in-app route — native
-      } catch { return; }
+      const { protocol } = resolveExternalLinkProtocol(href);
+      if (protocol === 'same-origin' || protocol === 'os-scheme') return;
+
+      // Native macOS desktop shell (≥ 0.2.0): load external links in the native
+      // WKWebView sidebar browser — never replace Digby and never wrap in an iframe.
+      if (protocol === 'desktop-sidebar') {
+        e.preventDefault();
+        e.stopPropagation();
+        openExternalUrl(href);
+        return;
+      }
+
+      // iOS PWA (SFSafariViewController + Universal Links), Android PWA (Chrome
+      // Custom Tabs + App Links), and Desktop PWA (browser tab): never hijack
+      // into a cross-origin iframe (~80% blocked by X-Frame-Options/CSP).
+      if (protocol === 'native-sheet' || protocol === 'new-tab') {
+        ensureSafeBlankAnchor(a);
+        return;
+      }
+
+      // Legacy desktop shell without canSidebarBrowser: keep the Back-to-Digby
+      // iframe fallback so clicking a link never traps the user off Digby.
       e.preventDefault();
       e.stopPropagation();
       setUrl(href);

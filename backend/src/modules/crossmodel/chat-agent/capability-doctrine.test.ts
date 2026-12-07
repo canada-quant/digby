@@ -90,7 +90,7 @@ describe('platformPlaybookBlock — signed-in', () => {
       'goal_create + todo_create',
       'set_chat_instructions', 'update_project systemPrompt',
       'get_account_overview',
-      'list_canvases → get_canvas → update_canvas',
+      'list_canvases → get_canvas → patch_canvas (surgical edits) or update_canvas (full rewrite)',
       // WI-B 2026-09-25: housekeeping / self-service / read-back rows (52 tools had zero doctrine mentions)
       // (the feeds rows were retired with the feeds subsystem, 43c24152 — a
       //  retired-feed row now routes to the schedule tools)

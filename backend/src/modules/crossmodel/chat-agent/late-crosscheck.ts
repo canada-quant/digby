@@ -40,6 +40,7 @@ import { stripNoActionToolNote } from './no-action-note';
 import { stripUnreadStateNote } from './unread-state-note';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import { sanitizePgJson, sanitizePgText } from './pg-sanitize';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import { normalizeAssistantMarkdown } from '../markdown-normalize';
 import { parseCanvasTags, parseFollowUps, stripAnswerMarkup } from '../langgraph/pipeline-utils';
@@ -215,7 +216,7 @@ export async function abandonPendingLateCrossChecks(reason = 'shutdown'): Promis
       const meta = (row?.metadata && typeof row.metadata === 'object') ? row.metadata as Record<string, any> : {};
       await prisma.crossModelMessage.update({
         where: { id },
-        data: { metadata: { ...meta, pendingCrossCheck: false, crossCheck: { outcome: 'interrupted', reason, at: new Date().toISOString() }, check: checkStateForLateOutcome('interrupted') } as object },
+        data: { metadata: sanitizePgJson({ ...meta, pendingCrossCheck: false, crossCheck: { outcome: 'interrupted', reason, at: new Date().toISOString() }, check: checkStateForLateOutcome('interrupted') }) as object },
       });
       n++;
     } catch (err: any) {
@@ -345,12 +346,12 @@ export async function runLateCrossCheck(input: LateCrossCheckInput): Promise<{ o
                 const addendum = await prisma.crossModelMessage.create({
                   data: {
                     chatId: row.chatId, role: 'assistant',
-                    content: `${CHECK_ADDENDUM_HEADER}\n\n${revised.content}`,
-                    metadata: {
+                    content: sanitizePgText(`${CHECK_ADDENDUM_HEADER}\n\n${revised.content}`),
+                    metadata: sanitizePgJson({
                       kind: CHECK_ADDENDUM_KIND, addendumFor: row.id, engine: 'agent', mode: oldMeta.mode,
                       models: modelsMeta, modelLabels: oldMeta.modelLabels,
                       check: { state: 'updated', changed, at: now().toISOString() },
-                    } as object,
+                    }) as object,
                   },
                 }).catch((err: any) => { logger.warn(`${SOURCE}: addendum persist failed for ${row.id.slice(0, 8)}: ${err?.message ?? err}`, { source: SOURCE }); return null; });
                 if (addendum) {
@@ -392,9 +393,9 @@ export async function runLateCrossCheck(input: LateCrossCheckInput): Promise<{ o
             await prisma.crossModelMessage.update({
               where: { id: row.id },
               data: {
-                content: revised.content,
-                ...(revisedParts ? { parts: revisedParts as unknown as object[] } : {}),
-                metadata: baseMeta({
+                content: sanitizePgText(revised.content),
+                ...(revisedParts ? { parts: sanitizePgJson(revisedParts) as unknown as object[] } : {}),
+                metadata: sanitizePgJson(baseMeta({
                   ...(revised.followUps.length ? { followUps: revised.followUps } : {}),
                   revision: {
                     at: now().toISOString(),
@@ -403,7 +404,7 @@ export async function runLateCrossCheck(input: LateCrossCheckInput): Promise<{ o
                     ...(changed.length ? { changed } : {}),
                     previousContent: String(row.content || '').slice(0, REVISION_PREVIOUS_MAX_CHARS),
                   },
-                }) as object,
+                })) as object,
               },
             });
             await prisma.crossModelChat.update({ where: { id: row.chatId }, data: { updatedAt: now() } }).catch(() => {});
@@ -413,7 +414,7 @@ export async function runLateCrossCheck(input: LateCrossCheckInput): Promise<{ o
       }
     }
     if (outcome !== 'revised') {
-      await prisma.crossModelMessage.update({ where: { id: row.id }, data: { metadata: baseMeta({}) as object } }).catch((err: any) => {
+      await prisma.crossModelMessage.update({ where: { id: row.id }, data: { metadata: sanitizePgJson(baseMeta({})) as object } }).catch((err: any) => {
         logger.warn(`${SOURCE}: card-only metadata update failed for ${row.id.slice(0, 8)}: ${err?.message ?? err}`, { source: SOURCE });
       });
     }
@@ -425,7 +426,7 @@ export async function runLateCrossCheck(input: LateCrossCheckInput): Promise<{ o
     logger.warn(`${SOURCE}: late reconcile failed for ${input.messageId.slice(0, 8)} (non-fatal): ${err?.message ?? err}`, { source: SOURCE });
     await prisma.crossModelMessage.update({
       where: { id: input.messageId },
-      data: { metadata: { ...((await prisma.crossModelMessage.findUnique({ where: { id: input.messageId }, select: { metadata: true } }).catch(() => null))?.metadata as object || {}), pendingCrossCheck: false, crossCheck: { outcome, ...(failReason ? { reason: failReason } : {}), at: now().toISOString() }, check: { ...checkStateForLateOutcome('reconcile_failed'), at: now().toISOString() } } as object },
+      data: { metadata: sanitizePgJson({ ...((await prisma.crossModelMessage.findUnique({ where: { id: input.messageId }, select: { metadata: true } }).catch(() => null))?.metadata as object || {}), pendingCrossCheck: false, crossCheck: { outcome, ...(failReason ? { reason: failReason } : {}), at: now().toISOString() }, check: { ...checkStateForLateOutcome('reconcile_failed'), at: now().toISOString() } }) as object },
     }).catch(() => {});
     try { input.onOutcome?.({ outcome, ...(draftsAgree ? { draftsAgree } : {}), check: checkStateForLateOutcome('reconcile_failed') }); } catch { /* never */ }
   }

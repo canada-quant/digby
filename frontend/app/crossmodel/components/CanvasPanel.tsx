@@ -413,7 +413,7 @@ function CanvasEditor({
         {canvas.type === 'document' && (
           isEditing ? editBody : (
             <ScrollArea className="h-full">
-              <div className="px-6 pt-8 pb-16 sm:px-11 sm:pt-10">
+              <div data-canvas-doc-body className="px-6 pt-8 pb-16 sm:px-11 sm:pt-10">
                 <h1 className="m-0 font-serif text-[32px] font-normal leading-[1.15] tracking-[-0.015em] text-ink text-balance">{canvas.title}</h1>
                 <p className="mt-2.5 mb-7 text-[13.5px] text-ink-3">
                   {[TYPE_LABELS[canvas.type] || 'Document', canvas.version > 1 ? `Version ${canvas.version}` : null, canvas.updatedAt ? `Updated ${absoluteDate(canvas.updatedAt, 'medium')}` : null, readOnly ? 'Read-only' : null].filter(Boolean).join(' · ')}

@@ -145,7 +145,7 @@ export function ArchivedSection({ refreshToken, onRestoredChat, onRestoredProjec
             <div key={folder.id} className="group flex min-h-[34px] items-center gap-1.5 rounded-[9px] px-2.5 text-ink-2 hover:bg-hover hover:text-ink transition-colors duration-150">
               <Folder className="size-3.5 text-muted-foreground flex-shrink-0" />
               <span className="flex-1 truncate text-xs text-muted-foreground" title={folder.name}>
-                {folder.emoji ? `${folder.emoji} ` : ''}{folder.name}
+                {folder.name}
               </span>
               <button
                 onClick={() => void restoreFolder(folder.id)}

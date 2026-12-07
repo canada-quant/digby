@@ -107,7 +107,7 @@ export default function WorkspacePanel({ sections, initial, onClose }: { section
   ) : null;
 
   return (
-    <div className="flex flex-col h-full bg-background @container">
+    <div data-workspace-panel className="flex flex-col h-full bg-background @container">
       {sections.length > 1 ? (
         /* Digby Frontier header (2026-10-06): 56px, a segmented control
            (track bg-hover, 3px padding, radius 999; the active segment is

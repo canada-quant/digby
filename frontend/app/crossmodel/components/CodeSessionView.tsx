@@ -27,6 +27,7 @@ import { useBranding } from '@/app/branding/BrandingProvider';
 import { ensureFreshAuthCookie } from '@/lib/api-client';
 import { formatMessageTime } from '@/lib/format-message-time';
 import { decideTranscriptPin, followTarget, NEAR_BOTTOM_PX, turnAnchorIndex } from '@/lib/transcript-pin';
+import { useTranscriptKeyboardScroll } from '@/lib/transcript-keyboard-scroll';
 import { LoadErrorState } from '@/components/ui/load-error-state';
 import { routeSend, classifySteerFailure } from '@/lib/composer-guard';
 import { drainAction, isProvisionQueueId, loadProvisionQueue, makeQueued, mergeIntoInitial, mergeQueued, saveProvisionQueue, PROVISION_QUEUE_CAPTION, type ProvisionQueued } from '@/lib/provision-queue';
@@ -125,6 +126,7 @@ import type { CodingChrome } from './FloatingChrome';
 import { reasoningVisible } from '@/lib/reasoning-visibility';
 import { replayedRunStart } from '@/lib/run-clock';
 import { ChatOpenContext } from '@/lib/chat-open-context';
+import { SendFromMarkdownContext } from '@/lib/send-from-markdown-context';
 import {
   supervisorPanelFor,
   createSupervisorAutoOpenTracker,
@@ -594,6 +596,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   useEffect(() => () => { guestResumeRef.current = null; }, []);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const transcriptContentRef = useRef<HTMLDivElement | null>(null);
+  const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  useTranscriptKeyboardScroll(scrollRef, composerTextareaRef);
 
   // ── Inline task card (cohesive chat, 2026-09-28 — lib/task-card.ts) ────────
   // The card's actions: "Open result" scrolls to the assistant row the result
@@ -3415,6 +3419,17 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     await send(message, images.length ? images : undefined, { bypassRunningGuard: true, overrideUploads: uploads.length ? uploads : undefined });
   };
 
+  // Publish send() into the markdown body for inline stat-card action buttons.
+  // Kept referentially stable via a latest-ref so streaming chunks don't
+  // bypass MarkdownContent memoization.
+  const sendRef = useRef(send);
+  useEffect(() => { sendRef.current = send; });
+  const sendFromMarkdown = useCallback((message: string) => {
+    const label = message.trim();
+    if (!label) return;
+    void sendRef.current(label);
+  }, []);
+
   const respondApproval = async (decision: 'allow' | 'always' | 'deny') => {
     if (!live.pendingApproval) return;
     await codingApi.approve(live.pendingApproval.approvalId, decision).catch(() => {});
@@ -3734,6 +3749,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   return (
     <WorktreeOpenContext.Provider value={plain ? null : openWorktreeFile}>
     <TaskCardActionsContext.Provider value={taskActions}>
+    <SendFromMarkdownContext.Provider value={sendFromMarkdown}>
     <ChatOpenContext.Provider value={onOpenChat ?? null}>
     <div className="flex flex-1 min-h-0 min-w-0">
       <div className="flex-1 flex flex-col min-w-[min(380px,100%)]">
@@ -3745,7 +3761,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
           <div
             ref={scrollRef}
             onScroll={onTranscriptScroll}
-            className="flex-1 overflow-y-auto overflow-x-hidden scrollbar-stable px-4 sm:px-6 pb-10"
+            tabIndex={0}
+            aria-label="Chat transcript"
+            className="flex-1 overflow-y-auto overflow-x-hidden scrollbar-stable scrollbar-lg px-4 sm:px-6 pb-10"
             style={{ paddingTop: '12px' }}
           >
           {/* Inner content wrapper — observed by the pin ResizeObserver so async
@@ -4737,6 +4755,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             // newline; touch Enter = newline. (Was: plain chats forced
             // newline-always, coding forced send-always.)
             composerRef={composerRef}
+            textareaRef={composerTextareaRef}
             draftKey={draftKey}
             // CHAT-9 saved prompts: "/" opens the picker — a signed-in adult who can send here
             // (never a guest, a Digby Kids account, or a member watching someone else's session).
@@ -5100,6 +5119,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 filesNode={(
               <FilesPane
                 docOpen={!!activeFileId}
+                docKey={activeFileId}
                 filesNode={(
                   <ChatFilesSection
                     chatId={chatId}
@@ -5156,6 +5176,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       />
     </div>
     </ChatOpenContext.Provider>
+    </SendFromMarkdownContext.Provider>
     </TaskCardActionsContext.Provider>
     </WorktreeOpenContext.Provider>
   );

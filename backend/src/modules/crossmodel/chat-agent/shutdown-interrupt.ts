@@ -50,6 +50,7 @@
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
+import { sanitizePgJson, sanitizePgText } from './pg-sanitize';
 import { listActiveRunIds, runStartedAt, getRunMeta, markRunShutdownInterrupted } from '../coding/live-runs';
 import { recordLoopMetric, flushLoopMetrics, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import { getRecentChatReceipts } from '../coding/run-receipts.service';
@@ -213,7 +214,7 @@ export async function interruptActiveChatRunsForShutdown(reason: 'deploy' = 'dep
             const list = Array.isArray(depth.escalations) ? depth.escalations : [];
             const idx = list.findIndex((e: any) => e?.rung === escalation!.rung && e?.status !== 'done');
             const stamped = idx >= 0 ? list.map((e: any, k: number) => (k === idx ? { ...e, status: 'interrupted', at: entry.at } : e)) : [...list, { rung: escalation.rung, at: entry.at, status: 'interrupted' }];
-            await prisma.crossModelMessage.update({ where: { id: orig.id }, data: { metadata: { ...meta, depth: { ...depth, escalations: stamped } } as any } });
+            await prisma.crossModelMessage.update({ where: { id: orig.id }, data: { metadata: sanitizePgJson({ ...meta, depth: { ...depth, escalations: stamped } }) as any } });
           } catch (err: any) { logger.warn(`deploy-interrupt: escalation interrupted-stamp failed for ${orig.id}: ${err?.message ?? err}`); }
           requeued += 1;
         }
@@ -269,12 +270,8 @@ export async function interruptActiveChatRunsForShutdown(reason: 'deploy' = 'dep
           data: {
             chatId,
             role: 'assistant',
-            content: INTERRUPT_CONTENT,
-            // The brief rides the row too: the Rule-C backstop re-fire path
-            // (RPUSH lost) forwards it exactly like the drain path does.
-            // (as any: the optional-resume spread carries `| undefined` in the
-            // type, which InputJsonValue rejects — the key is absent at runtime.)
-            metadata: { origin: DEPLOY_INTERRUPT_ORIGIN, interruptedMessageId: userMessageId, reason, at: entry.at, ...(resume ? { resume } : {}) } as any,
+            content: sanitizePgText(INTERRUPT_CONTENT),
+            metadata: sanitizePgJson({ origin: DEPLOY_INTERRUPT_ORIGIN, interruptedMessageId: userMessageId, reason, at: entry.at, ...(resume ? { resume } : {}) }) as any,
           },
         }).then(() => true).catch((err: any) => {
           logger.warn(`deploy-interrupt: interrupt row persist failed for chat ${chatId}: ${err?.message ?? err}`);

@@ -211,7 +211,7 @@ export const CORE_TOOL_NAMES: readonly string[] = [
  *  ACCOUNT_TOOL_NAMES; tool-groups.test.ts pins equality with isAccountTool). */
 export const ACCOUNT_GROUP_TOOLS: readonly string[] = [
   'get_account_overview', 'list_memory', 'list_canvases', 'get_canvas', 'list_knowledge_documents', 'telegram_connect_link',
-  'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas', 'revoke_share_link', 'notify_user',
+  'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas', 'patch_canvas', 'revoke_share_link', 'notify_user',
   'set_chat_instructions', 'send_email_as_digby', 'create_share_link',
 ];
 

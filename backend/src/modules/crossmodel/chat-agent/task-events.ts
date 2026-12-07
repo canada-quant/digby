@@ -35,6 +35,7 @@
  */
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import { sanitizePgJson } from './pg-sanitize';
 import { findLiveRunKey, pushRunEvent } from '../coding/live-runs';
 import { upsertTaskPart, isTaskPart } from '../coding/transcript-parts';
 import { taskIdForSession } from './task-ids';
@@ -344,7 +345,7 @@ export async function persistTaskCard(chatId: string, payload: TaskEvent, opts: 
     const meta = row.metadata && typeof row.metadata === 'object' ? (row.metadata as Record<string, unknown>) : {};
     await prisma.crossModelMessage.update({
       where: { id: row.id },
-      data: { parts: parts as unknown as object[], metadata: { ...meta, task: metadataTask(parsed) } as object },
+      data: { parts: sanitizePgJson(parts) as unknown as object[], metadata: sanitizePgJson({ ...meta, task: metadataTask(parsed) } as object) },
     });
     return row.id;
   } catch (err: any) {
