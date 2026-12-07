@@ -85,7 +85,7 @@ function isHarnessNotice(paragraph: string): boolean {
 const VENDOR_RE = /\b(?:kimi|moonshot|glm|zhipu|z\.ai|zai|deepseek|qwen|dashscope|alibaba|openai|chatgpt|gpt-?\d[\w.-]*|gemini|grok|xai|anthropic|claude|llama|mistral|cohere|litellm|vllm|ollama|openrouter|lm ?studio|typesafe|jev|laya|fireworks|together ?ai|brightdata)\b/iu;
 /** Seats, endpoints, routing and provider plumbing. */
 const PLUMBING_RE = /\b(?:custom endpoints?|endpoints?|gateway|seat|seats|failover|fail(?:ed|ing)? over|fallback|rate[- ]?limit(?:ed|ing|s)?|quota|cool-?down|provider|providers|api[ _-]?key|[A-Z][A-Z0-9]*_API_KEY|environment variable|model roles|model id|context window|reasoning[_ ]effort|max[_ ]tokens|tokens?|backoff|upstream|latch(?:ed)?|billing|decision gate|double checker seat|admin → endpoints|account → admin)\b/iu;
-/** A model spec ("moonshot-plan:k3.1-pro", "llm-cql:Qwen3-Reranker-4B") or an HTTP status in a status line. */
+/** A model spec ("moonshot-plan:k3.1-pro", "llm-exampleorg:Qwen3-Reranker-4B") or an HTTP status in a status line. */
 const SPEC_RE = /\b[a-z0-9][a-z0-9._-]{1,40}:[A-Za-z0-9][A-Za-z0-9._-]{1,60}\b|\bHTTP\s*[45]\d\d\b|\b(?:4\d\d|5\d\d)\s+(?:error|status)\b/u;
 /** "the model X", "model `x`", "on the X model" — a named model in harness wording. */
 const NAMED_MODEL_RE = /\bmodels?\b\s+["'`(]?[A-Za-z0-9][\w.:/-]{2,}|\b(?:lead|coding|helper|checker|fallback)\s+model\b/iu;

@@ -202,15 +202,38 @@ export async function seatChainAfter(role: string, builtInDefault: string, prima
   } catch { return []; }
 }
 
-/** A provider's failure, in the shape the plan-quota classifier reads. */
-function seatFailureReport(err: any): { errorStatus?: number; errorMessage?: string; providerError?: string } {
+/** Key-material scrub for failure text that reaches the serving-plans state
+ *  row (PR #183 review finding 4, comment 7491000392): the
+ *  ServingPlanQuotaObservation contract requires the provider message
+ *  "key-scrubbed by the caller" — every probe path in serving-plans.service.ts
+ *  honors it via safeBodySlice(body, key); this is the seat-call side of that
+ *  contract. Local copy of scrubError's redact (model-roles.service cannot be
+ *  statically imported — same idiom as image-generate.ts redactKeyMaterial).
+ *  Redaction runs BEFORE any truncation: a slice could otherwise cut the key
+ *  mid-string and leak a prefix. */
+export function redactKeyMaterial(s: string, apiKey?: string | null): string {
+  let out = s.replace(/Bearer\s+[^\s"'\\)]+/gi, 'Bearer •••');
+  if (apiKey) {
+    out = out.split(apiKey).join('•••');
+    const escaped = JSON.stringify(apiKey).slice(1, -1);
+    if (escaped !== apiKey) out = out.split(escaped).join('•••');
+    // Z.AI keys are `id.secret` — scrub each half too (an echo may quote one side).
+    for (const part of apiKey.split('.')) if (part.length >= 8) out = out.split(part).join('•••');
+  }
+  return out;
+}
+
+/** A provider's failure, in the shape the plan-quota classifier reads. The
+ *  message surfaces are key-scrubbed with the seat provider's key BEFORE the
+ *  500-char clip (redactKeyMaterial). Exported for the scrub pin test. */
+export function seatFailureReport(err: any, apiKey?: string | null): { errorStatus?: number; errorMessage?: string; providerError?: string } {
   const status = err?.response?.status ?? err?.status;
   const body = err?.response?.data;
   const providerMsg = typeof body === 'string' ? body : (body?.error?.message || body?.message || '');
   return {
     ...(typeof status === 'number' ? { errorStatus: status } : {}),
-    errorMessage: String(err?.message ?? '').slice(0, 500),
-    ...(providerMsg ? { providerError: String(providerMsg).slice(0, 500) } : {}),
+    errorMessage: redactKeyMaterial(String(err?.message ?? ''), apiKey).slice(0, 500),
+    ...(providerMsg ? { providerError: redactKeyMaterial(String(providerMsg), apiKey).slice(0, 500) } : {}),
   };
 }
 
@@ -226,7 +249,7 @@ function seatFailureReport(err: any): { errorStatus?: number; errorMessage?: str
 export function noteSeatPlanQuota(role: string, p: ProviderConfig, err: any): void {
   try {
     const spec = p.spec ?? '';
-    const report = seatFailureReport(err);
+    const report = seatFailureReport(err, p.apiKey);
     if (spec.includes(':')) {
       if (!p.planRowDirectLeg && isProviderPlanWindowQuota(report)) servingPlanNoteRegistryQuota(spec, report, `${role} seat`);
       return;

@@ -198,7 +198,7 @@ export interface EndpointModel {
   usdPerMTokOut?: number;
   /** Laya follow-up (2026-09-26): THIS model on an OpenAI-compatible endpoint is a
    *  TYPED-DECISION model served through /chat/completions (LiteLLM fronting Laya
-   *  — llm.example.test `agx-laya` on the `cql-litellm` endpoint). The decision gate
+   *  — llm.example.test `exampleaccel-laya` on the `exampleorg-litellm` endpoint). The decision gate
    *  then calls it with the systemone_chat transport (questions in the body, the
    *  JSON answers envelope in the message content) instead of the logprob
    *  readout, which that proxy refuses. Never flag a chat model. */
@@ -305,7 +305,7 @@ export interface ModelEndpointInput {
    *  'systemone_chat' (2026-09-26) — a proxy that serves ONLY typed-decision
    *  models through POST /chat/completions with a `questions` map (LiteLLM
    *  fronting Laya). For a proxy that ALSO serves chat models (prod's
-   *  `cql-litellm`) keep 'openai_chat' and flag the decision model
+   *  `exampleorg-litellm`) keep 'openai_chat' and flag the decision model
    *  `decision: 'systemone_chat'` instead — the documented way. */
   providerShape?: 'openai_chat' | 'systemone' | 'systemone_chat';
   baseUrl: string;
@@ -923,7 +923,7 @@ export interface DecisionBackendCandidate {
   spec: string;
   /** 'systemone' = a TypeSafe-compatible POST /systemone server (Jev, Laya, JevK5, NeoHorse, openjev); 'logit' = a logprob readout on a chat server;
    *  'systemone_chat' (2026-09-26) = a typed-decision model reached through /chat/completions (a `systemone_chat` endpoint, or a model
-   *  flagged [typed decisions] on an OpenAI-compatible endpoint — `cql-litellm:agx-laya`). */
+   *  flagged [typed decisions] on an OpenAI-compatible endpoint — `exampleorg-litellm:exampleaccel-laya`). */
   kind: 'systemone' | 'logit' | 'systemone_chat';
   label: string;
   /** Calibrated by construction / admin assertion (or a fitted temperature) — an uncalibrated backend's answer is downgraded to shadow on an act purpose. */

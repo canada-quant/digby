@@ -65,7 +65,7 @@ describe('scrubUserFacingText — shapes the HARNESS writes, never the words of 
     for (const notice of [
       REPORTED,
       "⚠︎ SEAT FAILOVER: the model kimi-k3 (kimi-k3) is unusable — tool list too long — so this run uses glm-5.3 (the admin's custom fallback).",
-      '⚠︎ SEAT FAILOVER: the coding model llm-cql (llm-cql:glm-5.3) kept failing transiently (HTTP 502) through every backoff retry — continuing THIS run on glm-5.3; the swap is telemetered (seat_fallback).',
+      '⚠︎ SEAT FAILOVER: the coding model llm-exampleorg (llm-exampleorg:glm-5.3) kept failing transiently (HTTP 502) through every backoff retry — continuing THIS run on glm-5.3; the swap is telemetered (seat_fallback).',
       '⚠︎ PROVIDER CONTENT FILTER: the model kimi-k3 (kimi-k3) refused this request (provider said: high risk) — no retry of the same seat; this run uses glm-5.3.',
       '⚠︎ The coding model kept degenerating into a repeated line; the run was stopped.',
     ]) {
@@ -76,8 +76,8 @@ describe('scrubUserFacingText — shapes the HARNESS writes, never the words of 
   it('REPLACES a 🛑 failure notice with one plain sentence — the user is never left with an empty bubble', () => {
     for (const notice of [
       '🛑 PROVIDER BILLING OUTAGE: the model provider rejected this turn because the account is suspended for insufficient balance — retries cannot help; the OWNER must recharge the provider account. Provider said: insufficient balance',
-      '🛑 MODEL ENDPOINT REJECTED THE REQUEST SHAPE (HTTP 400): the seat\'s endpoint (llm-cql:glm-5.3) cannot serve this request as sent — usually tool calling is not enabled on the server (vLLM: --enable-auto-tool-choice).',
-      '🛑 MODEL REJECTED THE MESSAGE ORDER (HTTP 400): the endpoint serving llm-cql:qwen requires every system message to come BEFORE the first user turn.',
+      '🛑 MODEL ENDPOINT REJECTED THE REQUEST SHAPE (HTTP 400): the seat\'s endpoint (llm-exampleorg:glm-5.3) cannot serve this request as sent — usually tool calling is not enabled on the server (vLLM: --enable-auto-tool-choice).',
+      '🛑 MODEL REJECTED THE MESSAGE ORDER (HTTP 400): the endpoint serving llm-exampleorg:qwen requires every system message to come BEFORE the first user turn.',
       '🛑 PROVIDER CONTENT FILTER: the model provider of kimi-k3 refused this request again (after a seat failover).',
     ]) {
       const out = scrubUserFacingText(notice);
@@ -96,7 +96,7 @@ describe('scrubUserFacingText — shapes the HARNESS writes, never the words of 
   });
 
   it('drops a "seat X unusable … running on Y" line from a status card and keeps the rest of the card', () => {
-    const card = 'Project status\n- 3 sessions running\n⚠︎ Lead seat llm-cql:kimi-k3 unusable: 400 tool list too long — running on glm-5.3 since 2026-11-24 20:10Z (retried after 2026-11-24 20:40Z)\n- 2 goals active';
+    const card = 'Project status\n- 3 sessions running\n⚠︎ Lead seat llm-exampleorg:kimi-k3 unusable: 400 tool list too long — running on glm-5.3 since 2026-11-24 20:10Z (retried after 2026-11-24 20:40Z)\n- 2 goals active';
     expect(scrubUserFacingText(card)).toBe('Project status\n- 3 sessions running\n- 2 goals active');
   });
 
@@ -230,7 +230,7 @@ describe('stored metadata', () => {
           routing: { level: 'thinking', backend: 'jev', reason: 'decision gate: …' },
           routingSource: 'gate',
           providerError: { status: 402, kind: 'billing' },
-          depth: { plan: { lane: 'standard' }, decision: { backend: 'jev', backendSpec: 'cql-litellm:agx-laya' }, spentUsd: 0.04 },
+          depth: { plan: { lane: 'standard' }, decision: { backend: 'jev', backendSpec: 'exampleorg-litellm:exampleaccel-laya' }, spentUsd: 0.04 },
           check: { state: 'checked', draftsAgree: { agreed: true, decision: { backend: 'jev', modelId: 'jev-1.13.0' } } },
           ux: { effortArm: 'high', ttftMs: 900 },
         },

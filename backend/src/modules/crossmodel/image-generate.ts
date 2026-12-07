@@ -523,7 +523,7 @@ async function legForSpec(spec: string, skipped: string[], probe = false): Promi
       probeSize: CUSTOM_PROBE_SIZE, timeoutMs: customLegTimeoutMs(probe === true, reg.imageTimeoutMs), retries: 0,
       // 2026-10-25 (todo 87b020c4, owner ruling oq_7af5537b): the entry's
       // imagesUrl, when set, is the images-route BASE override for the
-      // long-running image class (tailnet-direct — e.g. http://100.127.254.254:4001/v1,
+      // long-running image class (tailnet-direct — e.g. http://100.64.0.1:4001/v1,
       // mirroring baseUrl's /v1 path prefix);
       // absent = the endpoint's baseUrl (the Cloudflare route — the documented
       // fallback per the ruling: clear imagesUrl and the seat reverts). Chat
