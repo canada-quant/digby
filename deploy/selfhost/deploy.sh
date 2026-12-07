@@ -84,8 +84,16 @@ json.dump({
     "revision": revision or None, "by": by, "logTail": tail,
 }, open(status, "w", encoding="utf-8"))
 PY
-  chmod 0660 "$STATUS" 2>/dev/null || true
-  chgrp -R "$(stat -c %G "$STATE" 2>/dev/null || echo root)" "$STATE" 2>/dev/null || true
+  chmod 0660 "$STATUS" "$LOG" 2>/dev/null || true
+  # Match BOTH uid AND gid of $STATE (2026-12-07 live bug): the backend
+  # container runs as uid=1001(nodejs) with primary gid=65533(nogroup), NOT
+  # gid=1001. chgrp-only left status.json owned by 0:1001 (0660), giving the
+  # backend EACCES on readDeployStatus() so the UI always showed "No deploy
+  # recorded yet." Numeric %u:%g also works when uid/gid have no host name.
+  _state_owner="$(stat -c '%u:%g' "$STATE" 2>/dev/null || true)"
+  if [ -n "$_state_owner" ]; then
+    chown "$_state_owner" "$STATUS" "$LOG" 2>/dev/null || true
+  fi
   mv -f "$REQ" "$STATE/request.done.json" 2>/dev/null || true
 }
 

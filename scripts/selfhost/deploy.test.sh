@@ -481,5 +481,24 @@ check "world-writable lock dir ⇒ no updater ran" n "$(grep -q 'AUTO_UPDATE ran
 
 rm -rf "$stubbin6" "$forkrepo"
 
+# 2026-12-07 regression: write_status must chown BOTH uid and gid of status.json
+# and deploy.log to match deploy-state's numeric %u:%g (the backend container's
+# nodejs user runs as uid=1001, gid=65533, so chgrp-only caused EACCES).
+tmp_own="$(mktemp -d)"; mkdir -p "$tmp_own/deploy-state"
+stubbin_own="$(mktemp -d)"
+cat > "$stubbin_own/chown" <<'STUB'
+#!/usr/bin/env bash
+echo "chown $*" >> "$CHOWN_LOG"
+exit 0
+STUB
+chmod +x "$stubbin_own/chown"
+expected_owner="$(stat -c '%u:%g' "$tmp_own/deploy-state")"
+echo '{"mode":"invalid","by":"a@b.c"}' > "$tmp_own/deploy-state/request.json"
+( cd "$tmp_own" && DIGBY_DIR="$tmp_own" CHOWN_LOG="$tmp_own/chown.log" \
+    PATH="$stubbin_own:$PATH" bash "$SCRIPT" >/dev/null 2>&1 )
+check "write_status chowns status.json + deploy.log to deploy-state uid:gid" y \
+  "$(grep -Fq "chown $expected_owner $tmp_own/deploy-state/status.json $tmp_own/deploy-state/deploy.log" "$tmp_own/chown.log" 2>/dev/null && echo y || echo n)"
+rm -rf "$stubbin_own" "$tmp_own"
+
 rm -rf "$tmp"
 if [ "$FAIL" -eq 0 ]; then say "deploy.test.sh: ALL PASS"; exit 0; else say "deploy.test.sh: FAILURES"; exit 1; fi
