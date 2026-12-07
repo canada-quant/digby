@@ -43,6 +43,7 @@ import { actionClassAnnotateDisabled, briefingUnverifiedFilterDisabled, collectU
 import { ownerStatusProxyDisabled, loadOwnerStatusLedgerView, detectOwnerStatusProxyMismatches } from './owner-status';
 import { chatProfile, quickChatProfile, supervisorProfile, projectSupervisorProfile, CROSS_CHECK_SOFT_MS, CROSS_CHECK_HARD_MS, CROSS_CHECK_GATE_MS, CROSS_CHECK_LATE_WAIT_MS, CROSS_CHECK_RECONCILE_MS, CROSS_CHECK_LATE_RECONCILE_MS, CROSS_CHECK_LATE_RECONCILE_MACHINE_MS } from '../coding/agent-profiles';
 import { buildChatQueryContext, persistAndEmitCanvases } from './chat-context';
+import { applyAdaptiveHistoryWindow } from './adaptive-context';
 import { collectStructuredBlocks, CARRIED_FORWARD_LABEL } from './structured-blocks';
 import { normalizeAssistantMarkdown } from '../markdown-normalize';
 import { lintMarkdownNote, degradeMachineNotePipes, markdownLintDisabled } from '../platform/markdown-lint';
@@ -70,7 +71,7 @@ import { updateContextAsync } from '../langgraph/memory.graph';
 import contextService from '../context.service';
 import moonshotIntegration, { cleanQuestionForTitle } from '../integrations/moonshot.integration';
 import { isStaleChatTitle } from './title-placeholder';
-import { modelSupportsVisionForRun, resolveRoleModelForRun, resolveRoleFallbackForRun, roleOverrideForRun, seatUnservableReason, SeatUnservableError, EMPTY_ASSISTANT_PLACEHOLDER } from '../coding/coding-model';
+import { modelSupportsVisionForRun, resolveRoleModelForRun, resolveRoleFallbackForRun, roleOverrideForRun, seatUnservableReason, SeatUnservableError, EMPTY_ASSISTANT_PLACEHOLDER, resolveProviderForRun } from '../coding/coding-model';
 import { EMPTY_RUN_FALLBACK_NOTE, isHarnessErrorNote } from '../coding/harness-error-notes';
 import { persistPreFinalizeAbortRow } from './pre-finalize-abort';
 import { CHAT_TURN_WALL_CLOCK_MS, TurnWallClockSpentError, attemptDeadline, turnLeadBudgetMs, turnWallClockApplies } from './turn-wall-clock';
@@ -3233,9 +3234,14 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // ctx — ctx can be a shared object in tests and mutation would accumulate
   // blocks across runs.
   // (tickets 4c7aebf7 + 9a976d83) the [PRIOR NOTE STRUCK] block leads — '' unless the previous note was struck.
+  // Memory/Context Phase 1: keep the system prompt KV-cache-stable by placing static
+  // blocks in doctrine and delivering per-turn volatile blocks (clock, query-specific
+  // RAG, semantic memory, journal) in turnContext beside the live user turn.
+  const useKvCacheSplit = !isCouncil && !!ctx.cacheStableContext;
+  const baseSystemContext = useKvCacheSplit ? ctx.cacheStableContext! : (ctx.systemContext ?? '');
   const doctrineSystemContext = supervisorOwnerStateBlock || laneBoardSystemBlock || priorNoteStruckBlock
-    ? `${[priorNoteStruckBlock, supervisorOwnerStateBlock, laneBoardSystemBlock].filter(Boolean).join('\n\n')}\n\n${ctx.systemContext ?? ''}`
-    : ctx.systemContext;
+    ? `${[priorNoteStruckBlock, supervisorOwnerStateBlock, laneBoardSystemBlock].filter(Boolean).join('\n\n')}\n\n${baseSystemContext}`
+    : baseSystemContext;
   // ── The lead's call_in tool (roster 2026-10-06 D-2, chat-agent/call-in.ts): offered on an eligible HUMAN turn of a
   // signed-in user on a plain chat — never a supervisor chat, a machine-triggered run, a Dig-deeper rung, a council or
   // the Quick lane — under the store mode (canary by default). Its doctrine row rides the cross-check slot; the tool
@@ -3613,6 +3619,28 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     }
     return { ...profile, runDeadlineMs: d.deadlineMs };
   };
+  // Memory/Context Phase 1: for non-supervisor chats with real loaded history, size
+  // conversation history to the active orchestrator seat's real context window
+  // (1M / 256k / standard) and carry volatile turn context + earlier-history pointer.
+  const useAdaptiveHistory = !isSupervisorChat && Array.isArray(ctx.untruncatedHistory) && ctx.untruncatedHistory.length > 0;
+  const orchestratorContextChars = useAdaptiveHistory
+    ? await resolveProviderForRun(orchestratorModel, runUserId)
+      .then((p) => (typeof p?.contextChars === 'number' ? p.contextChars : null))
+      .catch(() => null)
+    : null;
+  const adaptiveHistory = useAdaptiveHistory
+    ? applyAdaptiveHistoryWindow(ctx.untruncatedHistory!, {
+        modelContextChars: orchestratorContextChars,
+        machineWake: args.machineWake,
+        chatId,
+        currentMessage: args.message,
+        ...(typeof ctx.topicShifted === 'boolean' ? { precomputedTopicShifted: ctx.topicShifted } : {}),
+      })
+    : null;
+  const leadTurnContext = [
+    useKvCacheSplit ? (ctx.turnVolatileContext || '') : '',
+    adaptiveHistory?.omittedNotice || '',
+  ].filter(Boolean).join('\n\n');
   const runOrchestratorAttempt = (harnessNotice?: string, attemptProf: typeof profile = profile) => runCodingAgent({
     worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId, ...assistantToolInput,
     permissionMode: 'auto', model: orchestratorModel, projectName: 'chat', branch: 'chat',
@@ -3708,7 +3736,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // history built above (null = switch off / read failed ⇒ the 8-row slice).
     history: (args.machineWake && args.wakeLedgerAt && isSupervisorChat
       ? selectWakeContinuityHistory(ctx.conversationHistory.slice(-24))
-      : ownerTurnHistoryV2 ?? ctx.conversationHistory.slice(args.machineWake ? -24 : -8)).map(h => ({ role: h.role, content: h.content })),
+      : ownerTurnHistoryV2 ?? (adaptiveHistory ? adaptiveHistory.history : ctx.conversationHistory.slice(args.machineWake ? -24 : -8))).map(h => ({ role: h.role, content: h.content })),
+    ...(leadTurnContext ? { turnContext: leadTurnContext } : {}),
     // A reject-back notice (the machine-wake integrity gate below) rides the
     // final user turn for maximum salience — the model re-answers the SAME
     // wake with the struck claims named and the citation contract restated.

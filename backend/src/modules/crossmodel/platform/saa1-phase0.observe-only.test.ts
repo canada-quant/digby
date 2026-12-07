@@ -304,7 +304,7 @@ describe('SAA-1.4 chain-of-recall — Phase 1: the widen, and the property that 
   it('redacts a hop id that is not id-shaped before it rides a metric row', () => {
     const chain = planRecallChain({ surface: 'get_run_receipts', hops: [{ kind: 'goal', id: 'sk-live-abc/../secret' }] }, {});
     const meta: any = recallChainMetricMeta(chain);
-    expect(meta.ids).toEqual(['[redacte']);
+    expect(meta.ids).toEqual(['[redacted]']);
   });
 
   it('the closed surface sets name the Phase-1 targets so they cannot be forgotten', () => {

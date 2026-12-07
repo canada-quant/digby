@@ -4,6 +4,7 @@
  */
 import {
   rewriteFollowUp,
+  isAssistantPerspectiveFollowUp,
   splitCompoundFollowUp,
   parseFollowUps,
   parseCanvasTags,
@@ -20,13 +21,23 @@ import {
 import { isWebSearchMeaningful } from '../integrations/synthesis-prompts';
 
 describe('rewriteFollowUp', () => {
-  it('rewrites "Would you like me to X?" to "X"', () => {
+  it('rewrites "Would you like me to X?" to "X" and flips assistant pronouns to user voice', () => {
     expect(rewriteFollowUp('Would you like me to check your schedule?'))
-      .toBe('Check your schedule');
+      .toBe('Check my schedule');
   });
   it('rewrites "Should I X?" to "X"', () => {
     expect(rewriteFollowUp('Should I draft a summary?'))
       .toBe('Draft a summary');
+  });
+  it('flips "message/remind you" to "me" when stripping an AI offer prefix', () => {
+    expect(rewriteFollowUp('Should I message you on Telegram when it finishes?'))
+      .toBe('Message me on Telegram when it finishes');
+  });
+  it('rewrites passive-participle AI offers ("Do you want X added…?") into user imperatives', () => {
+    expect(rewriteFollowUp('Do you want a live goal added to SM Biz Ops so the digest schedule can be armed machine-side?'))
+      .toBe('Add a live goal to SM Biz Ops so the digest schedule can be armed machine-side');
+    expect(rewriteFollowUp('Would you like this saved to your project?'))
+      .toBe('Save this to my project');
   });
   it('strips trailing "for you"', () => {
     expect(rewriteFollowUp('I can look that up for you'))
@@ -38,8 +49,30 @@ describe('rewriteFollowUp', () => {
   it('capitalizes first letter after rewrite', () => {
     expect(rewriteFollowUp('shall i look into that')).toBe('Look into that');
   });
-  it('passes through user-perspective text unchanged', () => {
+  it('passes through user-perspective text unchanged (including "so you can message me")', () => {
     expect(rewriteFollowUp('Show me the latest data')).toBe('Show me the latest data');
+    expect(rewriteFollowUp('Set up Telegram so you can message me')).toBe('Set up Telegram so you can message me');
+  });
+});
+
+describe('isAssistantPerspectiveFollowUp', () => {
+  it('rejects unrewritable AI-to-user preference / polling questions', () => {
+    expect(isAssistantPerspectiveFollowUp('Should the daily digest run at 8 AM sharp, or is a 24h-from-arm cadence fine')).toBe(true);
+    expect(isAssistantPerspectiveFollowUp('Should the daily digest run at 8 AM sharp, or is a 24h-from-arm cadence fine?')).toBe(true);
+    expect(isAssistantPerspectiveFollowUp('Do you want option A or option B?')).toBe(true);
+    expect(isAssistantPerspectiveFollowUp('Would you prefer a PDF or a canvas?')).toBe(true);
+    expect(isAssistantPerspectiveFollowUp('What would you need to decide before acting on this?')).toBe(true);
+    expect(isAssistantPerspectiveFollowUp('Which format do you prefer?')).toBe(true);
+    expect(isAssistantPerspectiveFollowUp('Does 8 AM work for you?')).toBe(true);
+  });
+
+  it('keeps legitimate user-perspective questions and commands', () => {
+    expect(isAssistantPerspectiveFollowUp('Add a live goal to SM Biz Ops so the digest schedule can be armed machine-side')).toBe(false);
+    expect(isAssistantPerspectiveFollowUp('What should I decide before acting on this?')).toBe(false);
+    expect(isAssistantPerspectiveFollowUp('Can you explain how the cadence works?')).toBe(false);
+    expect(isAssistantPerspectiveFollowUp('What do you think about option A?')).toBe(false);
+    expect(isAssistantPerspectiveFollowUp('Set up Telegram so you can message me')).toBe(false);
+    expect(isAssistantPerspectiveFollowUp('Do you have access to my calendar?')).toBe(false);
   });
 });
 
@@ -114,6 +147,19 @@ describe('parseFollowUps', () => {
       `[/FOLLOWUPS]`;
     const { followUps } = parseFollowUps(text);
     expect(followUps).toEqual(['What are the typical costs?']);
+  });
+  it('rewrites passive AI offers and drops unrewritable AI-perspective questions from [FOLLOWUPS]', () => {
+    const text =
+      `Done.\n\n[FOLLOWUPS]\n` +
+      `- Do you want a live goal added to SM Biz Ops so the digest schedule can be armed machine-side?\n` +
+      `- Should the daily digest run at 8 AM sharp, or is a 24h-from-arm cadence fine?\n` +
+      `- What are the open October Google invoices?\n` +
+      `[/FOLLOWUPS]`;
+    const { followUps } = parseFollowUps(text);
+    expect(followUps).toEqual([
+      'Add a live goal to SM Biz Ops so the digest schedule can be armed machine-side',
+      'What are the open October Google invoices?',
+    ]);
   });
 });
 
@@ -451,6 +497,19 @@ describe('stripAnswerMarkup (ticket dc7fd17a — persisted transcript parts)', (
   it('passes markup-free text through unchanged', () => {
     const t = 'Plain prose with [brackets] and **markdown** — nothing structured.';
     expect(stripAnswerMarkup(t)).toBe(t);
+  });
+
+  it('extracts and strips XML-style <FOLLOWUPS>...</FOLLOWUPS> blocks, unterminated tails, and orphan closers', () => {
+    const raw = 'Done.\n\n<FOLLOWUPS>\n- Send the updated draft now\n- Check what else is missing\n</FOLLOWUPS>';
+    const parsed = parseFollowUps(raw);
+    expect(parsed.cleanText).toBe('Done.');
+    expect(parsed.followUps).toEqual([
+      'Send the updated draft now',
+      'Check what else is missing',
+    ]);
+    expect(stripAnswerMarkup(raw)).toBe('Done.');
+    expect(stripAnswerMarkup('Done.\n\n<FOLLOWUPS>\n- Partial line')).toBe('Done.');
+    expect(stripAnswerMarkup('Done.\n</FOLLOWUPS>')).toBe('Done.');
   });
 });
 

@@ -354,9 +354,12 @@ describe('embeddings — one vector space per instance (rotation is a migration,
   // experiment is blind and its result unattributable against a payload mix
   // that may itself have shifted.
   test('every embed row carries a payload size — chars per attempt, batchChars per call', async () => {
+    rag.__setRagEmbedMetricSampleEveryForTest?.(1);
     mockedOverrides.mockImplementation(async () => ({ embeddings: 'llm-exampleorg:Qwen3-Embedding-8B' }));
     mockedResolve.mockImplementation(async () => ({ ...HUNG_TARGET, model: 'Qwen3-Embedding-8B' }));
-    mockedAxios.post.mockImplementation(async () => ({ data: { data: [{ index: 0, embedding: new Array(1536).fill(0.01) }] } }));
+    mockedAxios.post.mockImplementation(async (_url: string, body: any) => ({
+      data: { data: (Array.isArray(body?.input) ? body.input : [0]).map((_: any, index: number) => ({ index, embedding: new Array(1536).fill(0.01) })) },
+    }));
 
     // 12 inputs → two batches of 10 + 2, 3 chars each = 36 chars total.
     const texts = new Array(12).fill(PAYLOAD_SENTINEL);
@@ -392,9 +395,12 @@ describe('embeddings — one vector space per instance (rotation is a migration,
     const cryptoMod = require('crypto');
     const uuidSpy = jest.spyOn(cryptoMod, 'randomUUID').mockReturnValue(FLAKE_UUID as any);
     try {
+      rag.__setRagEmbedMetricSampleEveryForTest?.(1);
       mockedOverrides.mockImplementation(async () => ({ embeddings: 'llm-exampleorg:Qwen3-Embedding-8B' }));
       mockedResolve.mockImplementation(async () => ({ ...HUNG_TARGET, model: 'Qwen3-Embedding-8B' }));
-      mockedAxios.post.mockImplementation(async () => ({ data: { data: [{ index: 0, embedding: new Array(1536).fill(0.01) }] } }));
+      mockedAxios.post.mockImplementation(async (_url: string, body: any) => ({
+        data: { data: (Array.isArray(body?.input) ? body.input : [0]).map((_: any, index: number) => ({ index, embedding: new Array(1536).fill(0.01) })) },
+      }));
 
       const texts = new Array(12).fill(PAYLOAD_SENTINEL);
       await rag.embedTexts(texts);

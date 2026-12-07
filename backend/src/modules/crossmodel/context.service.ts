@@ -37,6 +37,18 @@ import { recordFactVersions, purgeAllFactVersions } from './memory/fact-versions
 import { getActivePendingForSession } from './platform/pending-confirmations';
 import { redactGuardChromeMessage } from './guard-chrome-redact';
 import { EMPTY_RUN_FALLBACK_NOTE } from './coding/harness-error-notes';
+import { canReadProjectMemory } from './memory/memory-access';
+import { stripPgUnsafe, pgSafeDeep } from './memory/text-utils';
+
+/** UTF-16 surrogate-pair-safe prefix slice (never ends on a dangling high surrogate). */
+function safeHeadSlice(s: string, len: number): string {
+  if (len <= 0) return '';
+  if (len >= s.length) return s;
+  let end = len;
+  const last = s.charCodeAt(end - 1);
+  if (last >= 0xD800 && last <= 0xDBFF) end -= 1;
+  return s.slice(0, end);
+}
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -44,6 +56,7 @@ import { EMPTY_RUN_FALLBACK_NOTE } from './coding/harness-error-notes';
 export interface ConversationMessage {
   role: 'user' | 'assistant';
   content: string;
+  createdAt?: Date | string;
 }
 
 /** Full context bundle passed to each model query */
@@ -159,17 +172,30 @@ export class ContextService {
        * the 2026-07-14 "models saw it twice" regression.
        */
       excludeMessageId?: string;
+      /** Wave 3 (P2-5): inclusive upper timestamp bound for escalation history slicing. */
+      historyBeforeDate?: Date;
     }
   ): Promise<ContextBundle> {
     try {
-      // Verify ownership
+      // Verify ownership or project membership (including ancestor-inherited roles).
+      // A project editor sending in another member's project chat must keep full
+      // conversation history instead of silently receiving emptyContext().
       const chat = await prisma.crossModelChat.findUnique({
         where: { id: chatId },
-        select: { userId: true },
+        select: { userId: true, projectId: true },
       });
 
-      if (!chat || chat.userId !== userId) {
+      if (!chat) {
         return this.emptyContext();
+      }
+      const isChatOwner = chat.userId === userId;
+      if (!isChatOwner) {
+        const canAccessProjectChat = chat.projectId
+          ? await canReadProjectMemory(userId, chat.projectId).catch(() => false)
+          : false;
+        if (!canAccessProjectChat) {
+          return this.emptyContext();
+        }
       }
 
       // Read from normalized messages table (indexed by chatId + createdAt).
@@ -184,10 +210,14 @@ export class ContextService {
       // HISTORY_FETCH_LIMIT rows (id as the tie-breaker) and restore
       // chronological order.
       const rows = (await prisma.crossModelMessage.findMany({
-        where: { chatId, ...(opts?.excludeMessageId ? { id: { not: opts.excludeMessageId } } : {}) },
+        where: {
+          chatId,
+          ...(opts?.excludeMessageId ? { id: { not: opts.excludeMessageId } } : {}),
+          ...(opts?.historyBeforeDate ? { createdAt: { lte: opts.historyBeforeDate } } : {}),
+        },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: HISTORY_FETCH_LIMIT,
-        select: { role: true, content: true },
+        select: { role: true, content: true, createdAt: true, metadata: true },
       })).reverse();
 
       // Guard-chrome redaction (ticket ac835c00): a stored evidence-guard /
@@ -200,7 +230,9 @@ export class ContextService {
         redactGuardChromeMessage({
           role: r.role as 'user' | 'assistant',
           content: r.content,
-        }));
+          ...(r.createdAt ? { createdAt: r.createdAt } : {}),
+        }),
+      );
 
       // Pending-confirmation rehydration (plain-chat protocol amnesia fix):
       // a confirmation-gated action's confirmationId lives only in the
@@ -239,7 +271,9 @@ export class ContextService {
         opts?.deepHistory ? MACHINE_WAKE_MAX_PAIRS : DEFAULT_MAX_PAIRS
       );
 
-      const userMemoryBlock = await this.getUserMemoryBlock(userId, currentMessage);
+      // Isolate personal user memory when a project editor reads/sends in another
+      // member's project chat so personal facts never leak into a shared transcript.
+      const userMemoryBlock = isChatOwner ? await this.getUserMemoryBlock(userId, currentMessage) : '';
 
       return { conversationHistory, fullHistory, userMemoryBlock };
     } catch (err) {
@@ -316,6 +350,9 @@ export class ContextService {
         ? EMPTY_RUN_FALLBACK_NOTE // ticket 08e58e1d: shared harness-envelope constant (single source of truth)
         : trimmed;
 
+      const safeUserMsg = stripPgUnsafe(String(userMessage ?? ''));
+      const safeAssistantClean = stripPgUnsafe(safeAssistant);
+      const safeMetadata = metadata !== undefined ? pgSafeDeep(metadata) : undefined;
       const now = new Date();
 
       // INSERT 2 rows — O(1) append, no read-modify-write, no race condition
@@ -324,7 +361,7 @@ export class ContextService {
           data: {
             chatId,
             role: 'user',
-            content: userMessage,
+            content: safeUserMsg,
             // Shared-project author attribution (f89d1213): stamp who sent it
             // (the owner here — this path is ownership-guarded above) so the
             // transcript can label non-viewer authors. Additive: legacy rows
@@ -337,8 +374,8 @@ export class ContextService {
           data: {
             chatId,
             role: 'assistant',
-            content: safeAssistant,
-            metadata: metadata as any,
+            content: safeAssistantClean,
+            metadata: safeMetadata as any,
             createdAt: new Date(now.getTime() + 1), // +1ms to ensure ordering
           },
         }),
@@ -407,11 +444,22 @@ export class ContextService {
       if (!memory || !memory.facts) return '';
 
       const facts = memory.facts as Record<string, any>;
+      // Wave 3 (P1-6): surface persistent `__rejections` as [BANNED TOPICS] on the
+      // fallback path too — even when zero positive facts pass the relevance gate —
+      // so fallback sessions never ignore explicit user bans.
+      const rawRej = (facts as any).__rejections;
+      const rejections: string[] = Array.isArray(rawRej)
+        ? rawRej.filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+        : (typeof rawRej === 'string' && rawRej.trim() ? [rawRej.trim()] : []);
+      const bannedBlock = rejections.length > 0
+        ? `[BANNED TOPICS — NEVER MENTION THESE]\nThe user has explicitly rejected or asked you NEVER to bring up these topics:\n${rejections.map((r) => `- ${r}`).join('\n')}\nNEVER reference, assume, or suggest anything related to these topics.\n[/BANNED TOPICS]`
+        : '';
+
       // Filter out internal keys (e.g. __rejectedFacts) and empty values
       const entries = Object.entries(facts).filter(
         ([k, v]) => !k.startsWith('__') && v != null && String(v).trim() !== ''
       );
-      if (entries.length === 0) return '';
+      if (entries.length === 0) return bannedBlock;
 
       let usable: Array<[string, any]> = entries;
       if (currentMessage) {
@@ -423,11 +471,12 @@ export class ContextService {
           logger.debug(`ContextService: memory relevance gate withheld ${withheldCount} off-topic fact(s)`);
         }
         usable = Object.entries(relevant);
-        if (usable.length === 0) return '';
+        if (usable.length === 0) return bannedBlock;
       }
 
       const block = usable.map(([k, v]) => `- ${k}: ${typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v)}`).join('\n');
-      return `[User Memory — background reference only]\n${block}\n[MEMORY USAGE RULES: These facts are from previous conversations and are background reference ONLY. Do NOT mention or weave them into the answer unless the user's current question directly relates to them — never force personalization into unrelated topics. If the user says a fact is wrong, outdated, or asks you to stop mentioning something — IMMEDIATELY stop referencing that fact. Never argue about stored facts — the user's current statement ALWAYS overrides stored memory.]`;
+      const memBlock = `[User Memory — background reference only]\n${block}\n[MEMORY USAGE RULES: These facts are from previous conversations and are background reference ONLY. Do NOT mention or weave them into the answer unless the user's current question directly relates to them — never force personalization into unrelated topics. If the user says a fact is wrong, outdated, or asks you to stop mentioning something — IMMEDIATELY stop referencing that fact. Never argue about stored facts — the user's current statement ALWAYS overrides stored memory.]`;
+      return bannedBlock ? `${bannedBlock}\n\n${memBlock}` : memBlock;
     } catch (err) {
       logger.error('ContextService.getUserMemoryBlock error:', err);
       return '';
@@ -536,19 +585,35 @@ return an empty object {}. Example: {"name": "Paul", "location": "Vancouver, Can
 
       // Parse JSON from content (strip markdown code blocks if present)
       const jsonStr = content.replace(/```json\n?|\n?```/g, '').trim();
-      const newFacts: Record<string, string> = JSON.parse(jsonStr);
+      const parsed: unknown = JSON.parse(jsonStr);
+      // Wave-10 P1: reject non-plain objects and strip reserved internal keys
+      // (`__rejections`, `__dream`, `__proto__`, etc.) so malformed/injected
+      // output can never wipe persistent user bans or spread string indices.
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      const newFacts: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        const cleanKey = stripPgUnsafe(String(k ?? '')).trim();
+        if (!cleanKey || cleanKey.startsWith('__') || cleanKey === 'constructor' || cleanKey === 'prototype') continue;
+        if (v == null || typeof v === 'object') continue;
+        const cleanVal = stripPgUnsafe(String(v)).trim();
+        if (!cleanVal) continue;
+        newFacts[cleanKey] = cleanVal;
+      }
 
       if (Object.keys(newFacts).length === 0) return;
 
-      // Upsert: merge new facts with existing
+      // Upsert: merge new facts with existing (preserving all existing __* keys)
       const existing = await prisma.userMemory.findUnique({ where: { userId } });
       const existingFacts = (existing?.facts as Record<string, string>) || {};
-      const mergedFacts = { ...existingFacts, ...newFacts };
+      const mergedFacts: Record<string, any> = { ...existingFacts, ...newFacts };
+      for (const [k, v] of Object.entries(existingFacts)) {
+        if (k.startsWith('__')) mergedFacts[k] = v;
+      }
 
       await prisma.userMemory.upsert({
         where: { userId },
-        create: { userId, facts: mergedFacts },
-        update: { facts: mergedFacts, updatedAt: new Date() },
+        create: { userId, facts: pgSafeDeep(mergedFacts) as any },
+        update: { facts: pgSafeDeep(mergedFacts) as any, updatedAt: new Date() },
       });
       void recordFactVersions({ userId, before: existingFacts, after: mergedFacts, source: 'turn', removal: 'purge' }).catch(() => null);
       void syncUserFactRows(userId); // reconcile semantic retrieval index (fire-and-forget)
@@ -587,7 +652,6 @@ return an empty object {}. Example: {"name": "Paul", "location": "Vancouver, Can
    * is saffron" got "you asked me to stop bringing up that topic": the old ban rode every prompt as
    * [BANNED TOPICS] beside the fact they had just asked for. Model-proposed writes (profile
    * interview, consolidation) never pass it. Returns the lifted bans.
-   * Kill switch MEMORY_REMEMBER_LIFTS_REJECTION_DISABLED=1.
    *
    * `chatId` (2026-10-20): the chat the write came from (remember_fact passes its chat) —
    * recorded as the fact version's source chat (memory/fact-versions.ts).
@@ -600,21 +664,28 @@ return an empty object {}. Example: {"name": "Paul", "location": "Vancouver, Can
     opts: { liftRejections?: boolean; chatId?: string | null } = {},
   ): Promise<{ liftedRejections: string[] }> {
     try {
+      const cleanKey = stripPgUnsafe(String(key ?? ''));
+      const cleanValue = stripPgUnsafe(String(value ?? ''));
       const existing = await prisma.userMemory.findUnique({ where: { userId } });
       const existingFacts = (existing?.facts as Record<string, string>) || {};
-      const merged: Record<string, any> = { ...existingFacts, [key]: value };
+      const merged: Record<string, any> = { ...existingFacts, [cleanKey]: cleanValue };
       let liftedRejections: string[] = [];
       if (opts.liftRejections && (existingFacts as any).__rejections != null) {
         const { liftRejectionsForFact, rememberLiftsRejectionDisabled } = await import('./langgraph/memory.graph');
         if (!rememberLiftsRejectionDisabled()) {
-          const split = liftRejectionsForFact((existingFacts as any).__rejections, key, value);
+          const split = liftRejectionsForFact((existingFacts as any).__rejections, cleanKey, cleanValue);
           liftedRejections = split.lifted;
           if (liftedRejections.length) {
             if (split.kept.length) merged.__rejections = split.kept;
             else delete merged.__rejections;
-            logger.info(`ContextService: explicit remember of "${key}" lifted banned topic(s) for ${userId}: ${liftedRejections.join(', ')}`);
+            logger.info(`ContextService: explicit remember of "${cleanKey}" lifted banned topic(s) for ${userId}: ${liftedRejections.join(', ')}`);
           }
         }
+      }
+      if (opts.liftRejections) {
+        void import('./langgraph/memory.graph')
+          .then((m) => m.liftRetractedFactsForFact?.(userId, cleanKey, cleanValue))
+          .catch(() => undefined);
       }
       await prisma.userMemory.upsert({
         where: { userId },
@@ -624,7 +695,7 @@ return an empty object {}. Example: {"name": "Paul", "location": "Vancouver, Can
       // A changed value keeps the old one as a closed 'replaced' version (never overwritten).
       void recordFactVersions({ userId, before: existingFacts, after: merged, source, chatId: opts.chatId ?? null, removal: 'purge' }).catch(() => null);
       void syncUserFactRows(userId); // reconcile semantic retrieval index (fire-and-forget)
-      recordMemoryMutation({ userId, source, added: [key], ...(liftedRejections.length ? { liftedRejections } : {}), before: countVisibleFacts(existingFacts), after: countVisibleFacts(merged) });
+      recordMemoryMutation({ userId, source, added: [cleanKey], ...(liftedRejections.length ? { liftedRejections } : {}), before: countVisibleFacts(existingFacts), after: countVisibleFacts(merged) });
       return { liftedRejections };
     } catch (err) {
       logger.error('ContextService.updateMemoryFact error:', err);
@@ -638,6 +709,8 @@ return an empty object {}. Example: {"name": "Paul", "location": "Vancouver, Can
       const existing = await prisma.userMemory.findUnique({ where: { userId } });
       if (!existing) return;
       const before = { ...(existing.facts as Record<string, string>) };
+      const hadKey = key in before;
+      const oldValue = hadKey ? before[key] : undefined;
       const facts = { ...before };
       delete facts[key];
       await prisma.userMemory.update({
@@ -647,7 +720,59 @@ return an empty object {}. Example: {"name": "Paul", "location": "Vancouver, Can
       // An explicit forget really forgets: every version of the key is deleted.
       void recordFactVersions({ userId, before, after: facts, source, removal: 'purge' }).catch(() => null);
       void syncUserFactRows(userId); // reconcile semantic retrieval index (fire-and-forget)
-      recordMemoryMutation({ userId, source, removed: key in before ? [key] : [], before: countVisibleFacts(before), after: countVisibleFacts(facts) });
+      recordMemoryMutation({ userId, source, removed: hadKey ? [key] : [], before: countVisibleFacts(before), after: countVisibleFacts(facts) });
+      // Wave-10 P1-3: cascade deletion across derived stores + record in the silent
+      // (never prompt-rendered) retraction ledger so deleted preferences cannot
+      // linger in UserContextState / coding-user / conversation distills / KG or
+      // resurrect on Memory Rebuild.
+      if (hadKey && !key.startsWith('__')) {
+        void (async () => {
+          try {
+            const [memGraph, ctxStore, unifiedMem, kgMod, tocMod] = await Promise.all([
+              import('./langgraph/memory.graph'),
+              import('./memory/context-store'),
+              import('./memory/unified-memory.service'),
+              import('./memory/knowledge-graph.service'),
+              import('./memory/memory-toc.service'),
+            ]);
+            await memGraph.recordRetractedFact(userId, key, oldValue);
+            const phrases: string[] = [];
+            const keyPhrase = key.replace(/_+/g, ' ').trim();
+            if (keyPhrase.length >= 4) phrases.push(keyPhrase);
+            const valStr = typeof oldValue === 'string' ? oldValue.trim() : '';
+            if (valStr.length >= 4) phrases.push(valStr);
+            const kw = memGraph.buildRejectionKeywords(phrases);
+            if (kw.size > 0) {
+              const cs = await ctxStore.storeGet<any>([userId, 'memory'], 'contextState').catch(() => null);
+              if (cs) {
+                const scrubbed = memGraph.scrubUserContextState(cs, kw);
+                if (JSON.stringify(scrubbed) !== JSON.stringify(cs)) {
+                  await ctxStore.storePut([userId, 'memory'], 'contextState', scrubbed as unknown as Record<string, unknown>).catch(() => undefined);
+                }
+              }
+              const cu = await ctxStore.storeGet<{ preferences?: string[]; notes?: string[]; updatedAt?: string }>([userId, 'coding-user'], 'memory').catch(() => null);
+              if (cu && (Array.isArray(cu.preferences) || Array.isArray(cu.notes))) {
+                const keepText = (s: unknown) => typeof s === 'string' && ![...kw].some((w) => memGraph.matchesRejectionKeyword(s, w));
+                const nextPrefs = Array.isArray(cu.preferences) ? cu.preferences.filter(keepText) : [];
+                const nextNotes = Array.isArray(cu.notes) ? cu.notes.filter(keepText) : [];
+                if (nextPrefs.length !== (cu.preferences?.length ?? 0) || nextNotes.length !== (cu.notes?.length ?? 0)) {
+                  await ctxStore.storePut([userId, 'coding-user'], 'memory', { ...cu, preferences: nextPrefs, notes: nextNotes, updatedAt: new Date().toISOString() }).catch(() => undefined);
+                }
+              }
+              void import('./memory/unified-context-bridge')
+                .then((b) => b.invalidateUnifiedBridgeCacheForUser?.(userId))
+                .catch(() => undefined);
+              await unifiedMem.memDeleteMatchingUserRows(
+                userId,
+                (r) => [...kw].some((w) => memGraph.matchesRejectionKeyword(`${r.title ?? ''} ${r.content ?? ''}`, w)),
+                { sources: ['conversation'] },
+              ).catch(() => undefined);
+              await kgMod.purgeRejectedGraphEntities(userId, kw).catch(() => undefined);
+            }
+            tocMod.invalidateMemoryTocCacheForUser(userId);
+          } catch { /* cascade is best-effort */ }
+        })();
+      }
     } catch (err) {
       logger.error('ContextService.deleteMemoryFact error:', err);
       throw err;
@@ -683,11 +808,50 @@ return an empty object {}. Example: {"name": "Paul", "location": "Vancouver, Can
       // survive a "clear memory" and keep leaking across projects. Dynamic import avoids a
       // circular dependency between context.service and the memory graph.
       try {
-        const { clearUserContextState } = await import('./langgraph/memory.graph');
+        const { clearUserContextState, clearRetractedFacts, clearPendingDebouncedTurnsForUser } = await import('./langgraph/memory.graph');
         await clearUserContextState(userId);
+        await clearRetractedFacts?.(userId);
+        clearPendingDebouncedTurnsForUser?.(userId);
       } catch (e) {
         logger.warn('ContextService.clearUserMemory: failed to clear structured context state', e);
       }
+      // Also wipe FK-less Knowledge Graph, unified-memory user scope (conversation distills),
+      // coding-user preferences, user procedural learnings, writing style, and in-memory prompt caches so
+      // "Clear Memory" leaves zero residual facts across any subsystem.
+      try {
+        const { clearUserGraph } = await import('./memory/knowledge-graph.service');
+        await clearUserGraph(userId);
+      } catch (e) {
+        logger.warn('ContextService.clearUserMemory: failed to clear knowledge graph', e);
+      }
+      try {
+        const { memClear } = await import('./memory/unified-memory.service');
+        await memClear({ type: 'user', id: userId });
+      } catch (e) {
+        logger.warn('ContextService.clearUserMemory: failed to clear unified user memory', e);
+      }
+      try {
+        const { storeDeleteNamespaces } = await import('./memory/context-store');
+        await storeDeleteNamespaces([
+          [userId, 'coding-user'],
+          ['procedural-learnings', 'user', userId],
+          ['writing-style', 'user', userId],
+        ]);
+      } catch (e) {
+        logger.warn('ContextService.clearUserMemory: failed to clear user context-store namespaces', e);
+      }
+      try {
+        const [{ clearUnifiedBridgeCache }, { invalidateMemoryTocCacheForUser }, { clearProceduralLearningsCache }, { clearWritingStyleCache }] = await Promise.all([
+          import('./memory/unified-context-bridge'),
+          import('./memory/memory-toc.service'),
+          import('./memory/procedural-learnings.service'),
+          import('./memory/writing-style-calibration'),
+        ]);
+        clearUnifiedBridgeCache();
+        invalidateMemoryTocCacheForUser?.(userId);
+        clearProceduralLearningsCache();
+        clearWritingStyleCache?.();
+      } catch { /* best-effort cache invalidation */ }
     } catch (err) {
       logger.error('ContextService.clearUserMemory error:', err);
       throw err;
@@ -726,10 +890,10 @@ return an empty object {}. Example: {"name": "Paul", "location": "Vancouver, Can
       const history: ConversationMessage[] = JSON.parse(raw);
       if (!history || history.length === 0) return null;
 
-      // Use the first user message as the chat title
+      // Use the first user message as the chat title (surrogate-pair + PG safe)
       const firstUser = history.find(m => m.role === 'user');
-      const rawTitle = firstUser?.content || 'Anonymous session';
-      const title = rawTitle.slice(0, 55) + (rawTitle.length > 55 ? '…' : '');
+      const rawTitle = stripPgUnsafe(String(firstUser?.content || 'Anonymous session'));
+      const title = safeHeadSlice(rawTitle, 55) + (rawTitle.length > 55 ? '…' : '');
 
       // Create the chat (empty JSONB array — deprecated field).
       // User Space auto-filing (P3 §3): the claimed guest chat files into the
@@ -738,31 +902,40 @@ return an empty object {}. Example: {"name": "Paul", "location": "Vancouver, Can
       // itself must not fail over a user-space hiccup).
       const { ensureUserSpace } = await import('./platform/user-space.service');
       const userSpace = await ensureUserSpace(userId);
-      const chat = await prisma.crossModelChat.create({
-        data: {
-          title,
-          mode: 'auto', // 2026-09-26: the stored default everywhere (routed per send)
-          userId,
-          ...(userSpace ? { projectId: userSpace.id } : {}),
-          messages: [], // deprecated JSONB column — kept empty for new chats
-        },
-        select: { id: true },
-      });
-
-      // Insert messages into the normalized table
       const baseTime = new Date();
-      await prisma.crossModelMessage.createMany({
-        data: history.map((m, i) => ({
-          chatId: chat.id,
-          role: m.role,
-          content: m.content,
-          // Author attribution (f89d1213): the migrating user wrote every user
-          // turn of their own anonymous session — stamp them so the chat stays
-          // attributable if it is later filed into a shared project.
-          ...(m.role === 'user' ? { metadata: { authorId: userId } } : {}),
-          createdAt: new Date(baseTime.getTime() + i), // +1ms per message for ordering
-        })),
-      });
+      // Wave-10 P1: wrap chat creation + message insertion in one DB transaction so
+      // a message write failure never leaves an empty orphan chat while Redis keeps
+      // the session for retry.
+      const createChatAndMessages = async (db: typeof prisma) => {
+        const created = await db.crossModelChat.create({
+          data: {
+            title,
+            mode: 'auto', // 2026-09-26: the stored default everywhere (routed per send)
+            userId,
+            ...(userSpace ? { projectId: userSpace.id } : {}),
+            messages: [], // deprecated JSONB column — kept empty for new chats
+          },
+          select: { id: true },
+        });
+        await db.crossModelMessage.createMany({
+          data: history.map((m, i) => ({
+            chatId: created.id,
+            role: m.role,
+            content: stripPgUnsafe(String(m.content ?? '')),
+            // Author attribution (f89d1213): the migrating user wrote every user
+            // turn of their own anonymous session — stamp them so the chat stays
+            // attributable if it is later filed into a shared project.
+            ...(m.role === 'user' ? { metadata: { authorId: userId } } : {}),
+            createdAt: new Date(baseTime.getTime() + i), // +1ms per message for ordering
+          })),
+        });
+        return created;
+      };
+      const chat = typeof (prisma as any).$transaction === 'function'
+        ? await prisma.$transaction((tx) =>
+            createChatAndMessages(((tx as any)?.crossModelChat ? tx : prisma) as unknown as typeof prisma),
+          )
+        : await createChatAndMessages(prisma);
 
       // Delete the Redis session now that it's been migrated
       await redisClient.del(key);

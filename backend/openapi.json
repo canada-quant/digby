@@ -86,6 +86,9 @@
       "name": "meetings"
     },
     {
+      "name": "memory"
+    },
+    {
       "name": "message-actions"
     },
     {
@@ -19762,6 +19765,174 @@
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/memory-studio/knowledge-graph": {
+      "get": {
+        "summary": "List the caller's bi-temporal knowledge-graph entities & edges (optional ?q= search)",
+        "tags": [
+          "memory"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/memory-studio/knowledge-graph/edges/{edgeId}": {
+      "delete": {
+        "summary": "Bi-temporally expire/invalidate one owned knowledge-graph edge",
+        "tags": [
+          "memory"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "edgeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/memory-studio/learnings": {
+      "get": {
+        "summary": "List the caller's procedural learnings (proposed, active, archived)",
+        "tags": [
+          "memory"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/memory-studio/learnings/{id}": {
+      "patch": {
+        "summary": "Approve, archive, or edit a procedural learning",
+        "tags": [
+          "memory"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/memory-studio/style": {
+      "get": {
+        "summary": "Read the caller's Writing Style profile and learned draft-edit signals",
+        "tags": [
+          "memory"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "put": {
+        "summary": "Save the caller's Writing Style profile and promote or dismiss learned signals",
+        "tags": [
+          "memory"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
     "/api/crossmodel/instances/pair/start": {

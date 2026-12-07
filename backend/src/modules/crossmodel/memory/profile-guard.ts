@@ -30,6 +30,7 @@
  * Leaf: type imports only.
  */
 import type { UserContextState } from '../langgraph/types';
+import { stripPgUnsafe } from './text-utils';
 import type { MemoryExtractionOutcome } from './memory-audit';
 
 // ── 1. bounds ──────────────────────────────────────────────────────────────────
@@ -56,14 +57,17 @@ export function profileFieldCapsEnabled(): boolean {
  */
 export function clampProfileText(text: unknown, cap: number): string {
   if (typeof text !== 'string') return '';
-  if (text.length <= cap) return text;
+  if (!Number.isFinite(cap) || cap <= 0) return '';
+  const clean = stripPgUnsafe(text);
+  if (clean.length <= cap) return clean;
+  if (cap === 1) return '…';
   const room = cap - 1; // leaves space for the '…'
-  const head = text.slice(0, room);
+  const head = stripPgUnsafe(clean.slice(0, room));
   const floor = Math.floor(room * 0.6);
   const sentenceEnd = Math.max(head.lastIndexOf('. '), head.lastIndexOf('; '));
-  if (sentenceEnd >= floor) return head.slice(0, sentenceEnd + 1).trimEnd();
+  if (sentenceEnd >= floor) return stripPgUnsafe(head.slice(0, sentenceEnd + 1)).trimEnd();
   const space = head.lastIndexOf(' ');
-  return `${(space >= floor ? head.slice(0, space) : head).trimEnd()}…`;
+  return `${stripPgUnsafe(space >= floor ? head.slice(0, space) : head).trimEnd()}…`;
 }
 
 /**

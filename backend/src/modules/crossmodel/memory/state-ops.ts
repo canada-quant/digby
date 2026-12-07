@@ -69,15 +69,23 @@ export function memoryStateOpsEnabled(): boolean {
 
 // ── paths ───────────────────────────────────────────────────────────────────
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
+const toStr = (s: unknown): string => (typeof s === 'string' ? s : String(s ?? ''));
+
 function getPath(obj: any, path: string): unknown {
-  return path.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), obj);
+  return path.split('.').reduce((o, k) => {
+    if (!o || typeof o !== 'object' || FORBIDDEN_KEYS.has(k) || !hasOwn(o, k)) return undefined;
+    return o[k];
+  }, obj);
 }
 
 function setPath(obj: any, path: string, value: unknown): void {
   const keys = path.split('.');
+  if (keys.some((k) => !k || FORBIDDEN_KEYS.has(k))) return;
   let o = obj;
   for (const k of keys.slice(0, -1)) {
-    if (!o[k] || typeof o[k] !== 'object' || Array.isArray(o[k])) o[k] = {};
+    if (!hasOwn(o, k) || !o[k] || typeof o[k] !== 'object' || Array.isArray(o[k])) o[k] = {};
     o = o[k];
   }
   o[keys[keys.length - 1]] = value;
@@ -85,15 +93,15 @@ function setPath(obj: any, path: string, value: unknown): void {
 
 const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 const strMap = (v: unknown): Record<string, string> => {
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return out;
   for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-    if (x == null) continue;
+    if (x == null || FORBIDDEN_KEYS.has(k)) continue;
     out[k] = typeof x === 'string' ? x : JSON.stringify(x);
   }
   return out;
 };
-const clean = (s: string): string => s.replace(/\s+/g, ' ').trim();
+const clean = (s: unknown): string => toStr(s).replace(/\s+/g, ' ').trim();
 
 // ── render (what the model is shown) ────────────────────────────────────────
 
@@ -148,35 +156,61 @@ export function opsInstruction(spec: OpsSpec): string {
 const OP_KEYS = ['set', 'add', 'update', 'remove', 'put'] as const;
 
 /**
- * The JSON SCHEMA for a state-ops answer (owner gap audit #11, 2026-11-18):
- * derived from the OpsSpec so the model's output can be ENFORCED server-side
- * (vLLM / OpenAI-shaped structured output — utilityChat's `jsonSchema` option)
- * instead of parsed tolerantly from free text. Shape mirrors StateOps exactly:
- * every op group required (empty object/array when unused — deterministic),
- * `additionalProperties: false` everywhere, and the per-field properties are
- * exactly the spec's fields. The tolerant parser stays as the fallback for
- * legs that latched the schema off.
+ * The JSON SCHEMA for a state-ops answer (public 011d465 / #78, "owner gap audit
+ * #11", ported 2026-11-20): derived from the OpsSpec so the model's output can be
+ * ENFORCED server-side (vLLM / OpenAI-shaped structured output — utilityChat's
+ * `jsonSchema` option) instead of parsed tolerantly from free text. The tolerant
+ * parser (parseStateOps) stays as the fallback for legs that latched the schema off.
+ *
+ * PRODUCTION DIVERGENCE FROM THE PUBLIC COMMIT (deliberate — the public shape was
+ * wrong under enforcement): it made every text / list / map field REQUIRED inside
+ * its group and keyed `update` by the TEXT FIELD names. A server that enforces the
+ * schema then (a) forces a value for EVERY text field under `set` on every answer —
+ * and `""` CLEARS a field, so a forced emission is destructive and every answer
+ * reads as "changed" — and (b) makes an update by `[id]` (the only shape
+ * opsInstruction asks for and applyStateOps reads) schema-INVALID. So here:
+ *   - `set` / `add` / `put`: the spec's fields as OPTIONAL properties (omitted =
+ *     unchanged, exactly opsInstruction's "Omit every group you do not need"),
+ *     `additionalProperties: false` so an unknown field cannot be invented;
+ *   - `update`: an id → corrected-text map (ids are dynamic — `[g3]`, `t1`);
+ *   - `remove`: an array of ids;
+ *   - no group is required, so `{}` ("nothing should change") stays valid.
+ * A server that insists on every property being required (OpenAI's strict mode)
+ * rejects this schema with a 400 naming `response_format` — utilityChat retries
+ * that leg without it and latches the schema off for the process.
  */
 export function opsJsonSchema(spec: OpsSpec, name = 'state_ops'): { name: string; schema: Record<string, unknown> } {
+  const group = (fields: Record<string, unknown>) => ({ type: 'object', properties: fields, additionalProperties: false });
   const textFields = Object.fromEntries(Object.keys(spec.text ?? {}).map((f) => [f, { type: 'string' }]));
   const listFields = Object.fromEntries(Object.keys(spec.lists ?? {}).map((f) => [f, { type: 'array', items: { type: 'string' } }]));
   const mapFields = Object.fromEntries(Object.keys(spec.maps ?? {}).map((f) => [f, { type: 'object', additionalProperties: { type: 'string' } }]));
-  const strMap = (fields: Record<string, unknown>) => ({ type: 'object', properties: fields, additionalProperties: false, required: Object.keys(fields) });
   return {
     name,
     schema: {
       type: 'object',
       properties: {
-        set: strMap(textFields),
-        add: strMap(listFields),
-        update: strMap(textFields),
+        set: group(textFields),
+        add: group(listFields),
+        update: { type: 'object', additionalProperties: { type: 'string' } },
         remove: { type: 'array', items: { type: 'string' } },
-        put: strMap(mapFields),
+        put: group(mapFields),
       },
       additionalProperties: false,
-      required: ['set', 'add', 'update', 'remove', 'put'],
     },
   };
+}
+
+/**
+ * The `jsonSchema` option for a memory-ops extraction call — ONLY when state-ops
+ * is on (production divergence from public 011d465, which sent the ops schema
+ * even under MEMORY_STATE_OPS_DISABLED=1). With state-ops off the prompt asks
+ * for the legacy WHOLE-OBJECT answer: a server enforcing the ops schema would
+ * force an ops-shaped answer the legacy parser does not read (and the top-level
+ * additionalProperties:false would forbid the whole object outright). Off ⇒ no
+ * schema ⇒ the request is byte-identical to before the port.
+ */
+export function extractionJsonSchema(opsOn: boolean, spec: OpsSpec, name: string): { jsonSchema?: { name: string; schema: Record<string, unknown> } } {
+  return opsOn ? { jsonSchema: opsJsonSchema(spec, name) } : {};
 }
 
 /**
@@ -192,28 +226,30 @@ export function parseStateOps(raw: unknown, spec: OpsSpec): { ops: StateOps; leg
     salvaged = !!obj;
   }
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
-  const hasOpKey = OP_KEYS.some((k) => k in obj);
+  const hasOpKey = OP_KEYS.some((k) => hasOwn(obj, k));
   if (hasOpKey) {
     const ops: StateOps = {};
     const set = strMap(obj.set);
-    if (Object.keys(set).length) ops.set = set;
+    if (Object.keys(set).length) ops.set = { ...set };
     if (obj.add && typeof obj.add === 'object' && !Array.isArray(obj.add)) {
       const add: Record<string, string[]> = {};
       for (const [p, v] of Object.entries(obj.add as Record<string, unknown>)) {
+        if (FORBIDDEN_KEYS.has(p)) continue;
         const items = Array.isArray(v) ? strList(v) : typeof v === 'string' ? [v] : [];
         if (items.length) add[p] = items;
       }
       if (Object.keys(add).length) ops.add = add;
     }
     const update = strMap(obj.update);
-    if (Object.keys(update).length) ops.update = update;
+    if (Object.keys(update).length) ops.update = { ...update };
     const remove = Array.isArray(obj.remove) ? strList(obj.remove) : typeof obj.remove === 'string' ? [obj.remove] : [];
     if (remove.length) ops.remove = remove;
     if (obj.put && typeof obj.put === 'object' && !Array.isArray(obj.put)) {
       const put: Record<string, Record<string, string>> = {};
       for (const [p, v] of Object.entries(obj.put as Record<string, unknown>)) {
+        if (FORBIDDEN_KEYS.has(p)) continue;
         const m = strMap(v);
-        if (Object.keys(m).length) put[p] = m;
+        if (Object.keys(m).length) put[p] = { ...m };
       }
       if (Object.keys(put).length) ops.put = put;
     }
@@ -260,18 +296,18 @@ export function applyStateOps<T>(state: T, ops: StateOps, spec: OpsSpec): ApplyR
   for (const [path, m] of Object.entries(spec.maps ?? {})) {
     Object.keys(strMap(getPath(state, path))).forEach((k, i) => mapEntries.set(opId(m.idPrefix, i).toLowerCase(), { path, key: k }));
   }
-  const lists: Record<string, Array<string | null>> = {};
+  const lists: Record<string, Array<string | null>> = Object.create(null);
   for (const path of Object.keys(spec.lists ?? {})) lists[path] = strList(getPath(state, path));
-  const maps: Record<string, Record<string, string>> = {};
+  const maps: Record<string, Record<string, string>> = Object.create(null);
   for (const path of Object.keys(spec.maps ?? {})) maps[path] = strMap(getPath(state, path));
 
-  const idOf = (raw: string) => raw.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  const idOf = (raw: unknown) => toStr(raw).trim().replace(/^\[|\]$/g, '').toLowerCase();
 
   // set — text fields
   for (const [path, value] of Object.entries(ops.set ?? {})) {
-    const t = spec.text?.[path];
+    const t = spec.text && !FORBIDDEN_KEYS.has(path) && hasOwn(spec.text, path) ? spec.text[path] : undefined;
     if (!t) { unknown.push(path); continue; }
-    setPath(next, path, clampProfileText(value.trim(), t.cap));
+    setPath(next, path, clampProfileText(toStr(value).trim(), t.cap));
     counts.set++;
   }
   // update — by id
@@ -285,7 +321,18 @@ export function applyStateOps<T>(state: T, ops: StateOps, spec: OpsSpec): ApplyR
       continue;
     }
     const me = mapEntries.get(id);
-    if (me) { maps[me.path][me.key] = clean(value); counts.updated++; continue; }
+    if (me) {
+      if (FORBIDDEN_KEYS.has(me.key)) { unknown.push(rawId); continue; }
+      const v = clean(value);
+      if (v) {
+        maps[me.path][me.key] = v;
+        counts.updated++;
+      } else if (hasOwn(maps[me.path], me.key)) {
+        delete maps[me.path][me.key];
+        counts.removed++;
+      }
+      continue;
+    }
     unknown.push(rawId);
   }
   // remove — by id
@@ -294,27 +341,27 @@ export function applyStateOps<T>(state: T, ops: StateOps, spec: OpsSpec): ApplyR
     const li = listItems.get(id);
     if (li) { if (lists[li.path][li.index] !== null) { lists[li.path][li.index] = null; counts.removed++; } continue; }
     const me = mapEntries.get(id);
-    if (me) { if (me.key in maps[me.path]) { delete maps[me.path][me.key]; counts.removed++; } continue; }
-    unknown.push(rawId);
+    if (me) { if (hasOwn(maps[me.path], me.key)) { delete maps[me.path][me.key]; counts.removed++; } continue; }
+    unknown.push(toStr(rawId));
   }
   // legacy whole-object replacements
   for (const [path, items] of Object.entries(ops.replaceLists ?? {})) {
-    if (!(path in lists)) { unknown.push(path); continue; }
-    lists[path] = items;
+    if (FORBIDDEN_KEYS.has(path) || !hasOwn(lists, path)) { unknown.push(path); continue; }
+    lists[path] = strList(items);
     counts.set++;
   }
   for (const [path, m] of Object.entries(ops.replaceMaps ?? {})) {
-    if (!(path in maps)) { unknown.push(path); continue; }
-    maps[path] = m;
+    if (FORBIDDEN_KEYS.has(path) || !hasOwn(maps, path)) { unknown.push(path); continue; }
+    maps[path] = strMap(m);
     counts.set++;
   }
   // add — prepended, deduped case-insensitively against what is kept
   for (const [path, items] of Object.entries(ops.add ?? {})) {
-    if (!(path in lists)) { unknown.push(path); continue; }
+    if (FORBIDDEN_KEYS.has(path) || !hasOwn(lists, path)) { unknown.push(path); continue; }
     const kept = lists[path].filter((x): x is string => x !== null);
     const seen = new Set(kept.map((x) => x.toLowerCase()));
     const fresh: string[] = [];
-    for (const raw of items) {
+    for (const raw of Array.isArray(items) ? items : []) {
       const v = clean(raw);
       if (!v || seen.has(v.toLowerCase())) continue;
       seen.add(v.toLowerCase());
@@ -323,13 +370,22 @@ export function applyStateOps<T>(state: T, ops: StateOps, spec: OpsSpec): ApplyR
     lists[path] = [...fresh, ...kept];
     counts.added += fresh.length;
   }
-  // put — map entries
+  // put — map entries (refresh insertion order on overwrite so newest updates survive cap eviction)
   for (const [path, entries] of Object.entries(ops.put ?? {})) {
-    if (!(path in maps)) { unknown.push(path); continue; }
+    if (FORBIDDEN_KEYS.has(path) || !hasOwn(maps, path) || !entries || typeof entries !== 'object' || Array.isArray(entries)) {
+      unknown.push(path);
+      continue;
+    }
     for (const [k, v] of Object.entries(entries)) {
       const key = clean(k);
-      if (!key) continue;
-      maps[path][key] = clean(v);
+      if (!key || FORBIDDEN_KEYS.has(key)) continue;
+      const val = clean(v);
+      if (!val) {
+        if (hasOwn(maps[path], key)) { delete maps[path][key]; counts.removed++; }
+        continue;
+      }
+      if (hasOwn(maps[path], key)) delete maps[path][key];
+      maps[path][key] = val;
       counts.put++;
     }
   }
@@ -343,8 +399,9 @@ export function applyStateOps<T>(state: T, ops: StateOps, spec: OpsSpec): ApplyR
   }
   for (const [path, m] of Object.entries(spec.maps ?? {})) {
     const entries = Object.entries(maps[path])
-      .filter(([k, v]) => k && v)
-      .map(([k, v]) => [clampProfileText(k, m.keyCap), clampProfileText(v, m.valueCap)] as [string, string]);
+      .filter(([k, v]) => k && v && !FORBIDDEN_KEYS.has(k))
+      .map(([k, v]) => [clampProfileText(k, m.keyCap), clampProfileText(v, m.valueCap)] as [string, string])
+      .filter(([k, v]) => k && v && !FORBIDDEN_KEYS.has(k));
     // newest entries were put last — keep the last `cap`
     const keep = entries.slice(Math.max(0, entries.length - m.cap));
     counts.evicted += entries.length - keep.length;

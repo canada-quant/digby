@@ -36,6 +36,7 @@ import {
 import { PLATFORM_READ_TOOLS, PLATFORM_MUTATING_TOOLS, PLATFORM_TOOL_NAMES } from '../platform/platform-tool-names';
 import { INTEGRATION_TOOL_NAMES, GOOGLE_WRITE_TOOL_NAMES, CONNECTOR_WRITE_TOOL_NAMES } from './integration-tool-schema';
 import { isAccountTool } from '../platform/account-tools';
+import { MEMORY_TOOL_NAMES, isMemoryTool } from '../platform/memory-tools';
 import { SUPERVISOR_ONLY_TOOLS, TRIAGE_TOOLS } from './tool-scope';
 import { NON_EVIDENCE_TOOLS } from './evidence-tools';
 import { isReadOnlyToolName } from './run-read-cache';
@@ -82,8 +83,9 @@ describe('grouping is total, deterministic and consistent with the sibling leave
     expect(groupForTool('plaid_get_balances')).toBe('connector_plaid');
     expect(groupForTool('imessage_send')).toBe('connector_imessage');
     for (const n of INTEGRATION_TOOL_NAMES) expect(groupForTool(n)).toMatch(/^connector_/);
-    for (const n of PLATFORM_READ_TOOLS) if (!CORE_TOOL_NAMES.includes(n) && !isAccountTool(n) && !TRIAGE_TOOLS.has(n) && !SUPERVISOR_ONLY_TOOLS.has(n)) expect(groupForTool(n)).toBe('platform_reads');
-    for (const n of PLATFORM_MUTATING_TOOLS) if (!CORE_TOOL_NAMES.includes(n) && !isAccountTool(n) && !TRIAGE_TOOLS.has(n) && !SUPERVISOR_ONLY_TOOLS.has(n)) expect(groupForTool(n)).toBe('platform_actions');
+    for (const n of MEMORY_TOOL_NAMES) expect(groupForTool(n)).toBe('memory');
+    for (const n of PLATFORM_READ_TOOLS) if (!CORE_TOOL_NAMES.includes(n) && !isAccountTool(n) && !isMemoryTool(n) && !TRIAGE_TOOLS.has(n) && !SUPERVISOR_ONLY_TOOLS.has(n)) expect(groupForTool(n)).toBe('platform_reads');
+    for (const n of PLATFORM_MUTATING_TOOLS) if (!CORE_TOOL_NAMES.includes(n) && !isAccountTool(n) && !isMemoryTool(n) && !TRIAGE_TOOLS.has(n) && !SUPERVISOR_ONLY_TOOLS.has(n)) expect(groupForTool(n)).toBe('platform_actions');
   });
   it('every group has a description; the gateway pair is core, non-evidence and in the trim pin list', () => {
     for (const id of TOOL_GROUP_IDS) expect(TOOL_GROUP_DESCRIPTIONS[id].length).toBeGreaterThan(20);

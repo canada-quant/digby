@@ -54,12 +54,12 @@ export interface ThreadGroundingResult {
 
 /** Full URLs with scheme. */
 const URL_TOKEN_G = /https?:\/\/[^\s)\]}>'"]+/gi;
-/** Bare domains (api.openai.com/v1/credits without the scheme). */
-const DOMAIN_TOKEN_G = /\b(?:[a-z0-9-]+\.)+(?:com|org|net|io|ai|dev|app|co)(?:\/[\w.@+~%-]*)*\b/gi;
+/** Bare domains (api.openai.com/v1/credits without the scheme), anchored to avoid O(N^2) backtracking. */
+const DOMAIN_TOKEN_G = /(?<![a-z0-9.-])\b(?:[a-z0-9-]+\.)+(?:com|org|net|io|ai|dev|app|co)(?:\/[\w.@+~%-]*)*\b/gi;
 /** Dollar amounts ($12.40, $100, $1,250.00). */
 const MONEY_TOKEN_G = /\$\d[\d,]*(?:\.\d{1,2})?\b/g;
-/** Absolute paths with 2+ segments (/etc/deploy/app.yml). */
-const PATH_TOKEN_G = /\/[\w.@+~-]+(?:\/[\w.@+~-]+)+/g;
+/** Absolute paths with 2+ segments (/etc/deploy/app.yml) — negative lookbehind avoids dates (12/05/2026) and slash-prose (CI/CD/deploy). */
+const PATH_TOKEN_G = /(?<![A-Za-z0-9_./])\/[\w.@+~-]+(?:\/[\w.@+~-]+)+/g;
 /** Backticked spans — only command/path-shaped ones are checked (see below). */
 const BACKTICK_SPAN_G = /`([^`\n]{2,120})`/g;
 /** A backtick span is command-shaped when it has shell structure or starts with a known CLI word. */
@@ -111,7 +111,7 @@ export function guardThreadSummaryGrounding(
 ): ThreadGroundingResult {
   const strippedHeadings: string[] = [];
   const strippedSentences: string[] = [];
-  if (!summary || !summary.trim()) return { text: '', strippedSentences, strippedHeadings };
+  if (typeof summary !== 'string' || !summary.trim()) return { text: '', strippedSentences, strippedHeadings };
   const haystack = sourceTexts
     .filter((s): s is string => typeof s === 'string' && s.length > 0)
     .join('\n')
@@ -127,13 +127,15 @@ export function guardThreadSummaryGrounding(
     keptLines.push(trimmed);
   }
 
-  // 2. Sentence pass — same universal split idiom as scrubTextAgainstRejections
-  // (no lookbehind; URLs/$amounts contain no ". " so they survive intact).
-  const sentences = keptLines
-    .join(' ')
-    .split(/(?:\.\s+|;\s+|\|\s+)/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  // 2. Sentence pass — split per line preserving sentence punctuation so
+  // unpunctuated lines/bullets never glue together and periods/!/? survive.
+  const sentences: string[] = [];
+  for (const line of keptLines) {
+    for (const part of line.split(/(?<=[.!?;|])\s+/)) {
+      const s = part.trim();
+      if (s) sentences.push(s);
+    }
+  }
   const kept: string[] = [];
   for (const sentence of sentences) {
     const fabricated = specificTokens(sentence).find((t) => !grounded(t));

@@ -13,13 +13,32 @@ import {
   Plus, Pencil, Trash2, Check, X, Database, Search,
   ChevronDown, ChevronRight, User2, MapPin, Briefcase,
   Heart, Settings2, Sparkles,
-  History,
+  History, Network, PenLine,
 } from 'lucide-react';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader,
   AlertDialogTitle, AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
+import { useT } from '@/lib/i18n/client';
+import type { MessageKey } from '@/lib/i18n/translate';
+import { cn } from '@/lib/utils';
+import { MemoryKnowledgeGraphPanel } from './MemoryKnowledgeGraphPanel';
+import { MemoryLearningsPanel } from './MemoryLearningsPanel';
+import { MemoryStylePanel } from './MemoryStylePanel';
+
+export type MemoryStudioView = 'facts' | 'knowledge-graph' | 'learnings' | 'style';
+
+const STUDIO_VIEWS: ReadonlyArray<{
+  id: MemoryStudioView;
+  labelKey: MessageKey<'memoryStudio'>;
+  icon: React.ElementType;
+}> = [
+  { id: 'facts', labelKey: 'viewFacts', icon: Database },
+  { id: 'knowledge-graph', labelKey: 'viewKnowledgeGraph', icon: Network },
+  { id: 'learnings', labelKey: 'viewLearnings', icon: Sparkles },
+  { id: 'style', labelKey: 'viewWritingStyle', icon: PenLine },
+];
 
 function displayValue(v: unknown): string {
   if (v === null || v === undefined) return '';
@@ -103,6 +122,8 @@ function FactRow({ factKey, value, editingKey, editingValue, onEdit, onEditChang
 }
 
 export function MemoryTab() {
+  const tStudio = useT('memoryStudio');
+  const [activeView, setActiveView] = useState<MemoryStudioView>('facts');
   const [facts, setFacts] = useState<Record<string, unknown>>({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -220,20 +241,88 @@ export function MemoryTab() {
     } catch { toast.error('Failed to clear memory'); }
   };
 
+  const viewSwitcher = (
+    <div
+      role="tablist"
+      aria-label={tStudio('viewsAria')}
+      data-testid="memory-studio-switcher"
+      className="flex flex-wrap items-center gap-1.5 pb-1"
+    >
+      {STUDIO_VIEWS.map(({ id, labelKey, icon: VIcon }) => {
+        const selected = activeView === id;
+        return (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            data-testid={`memory-view-${id}`}
+            onClick={() => setActiveView(id)}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-ring',
+              selected
+                ? 'border-brand-accent bg-brand-soft text-brand-text'
+                : 'border-line bg-background text-ink-2 hover:bg-hover hover:text-ink',
+            )}
+          >
+            <VIcon className="size-3.5 shrink-0" aria-hidden />
+            <span>{tStudio(labelKey)}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  if (activeView === 'knowledge-graph') {
+    return (
+      <div className="space-y-4">
+        {viewSwitcher}
+        <MemoryKnowledgeGraphPanel />
+      </div>
+    );
+  }
+
+  if (activeView === 'learnings') {
+    return (
+      <div className="space-y-4">
+        {viewSwitcher}
+        <MemoryLearningsPanel />
+      </div>
+    );
+  }
+
+  if (activeView === 'style') {
+    return (
+      <div className="space-y-4">
+        {viewSwitcher}
+        <MemoryStylePanel />
+      </div>
+    );
+  }
+
   if (loading) {
     return (
-      <div className="flex justify-center py-10">
-        <Spinner className="size-5 text-brand-accent" />
+      <div className="space-y-4">
+        {viewSwitcher}
+        <div className="flex justify-center py-10">
+          <Spinner className="size-5 text-brand-accent" />
+        </div>
       </div>
     );
   }
 
   if (loadError) {
-    return <LoadErrorState message="Couldn't load your memory facts." onRetry={loadFacts} />;
+    return (
+      <div className="space-y-4">
+        {viewSwitcher}
+        <LoadErrorState message="Couldn't load your memory facts." onRetry={loadFacts} />
+      </div>
+    );
   }
 
   return (
     <div className="space-y-4">
+      {viewSwitcher}
       {/* Header */}
       <div className="flex items-start justify-between gap-3">
         <div>

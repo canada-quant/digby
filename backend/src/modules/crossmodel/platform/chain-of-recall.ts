@@ -87,10 +87,23 @@ export function chainOfRecallMode(env: NodeJS.ProcessEnv | Record<string, string
  * count, because the wake block and the read envelopes are char-budgeted and a
  * multi-line chain would be the first thing a later cap cut. Pure.
  */
+import { stripPgUnsafe } from '../memory/text-utils';
+
+const VALID_HOP_KINDS: ReadonlySet<string> = new Set(['run', 'goal', 'todo', 'receipt', 'chat', 'schedule']);
+
+function sanitizeHopLabel(raw: unknown): string {
+  const clean = stripPgUnsafe(String(raw ?? '')).replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  return stripPgUnsafe(clean.slice(0, 80));
+}
+
 export function recallChainLine(hops: ReadonlyArray<RecallHop>): string {
   const parts = (Array.isArray(hops) ? hops : [])
-    .filter((h) => h && typeof h.id === 'string' && h.id)
-    .map((h) => `${h.kind} ${h.id}${h.label ? ` (${h.label})` : ''}`);
+    .filter((h) => h && typeof h.id === 'string' && h.id.trim() && VALID_HOP_KINDS.has(String(h.kind)))
+    .map((h) => {
+      const id = h.id.trim();
+      const label = h.label ? sanitizeHopLabel(h.label) : '';
+      return `${h.kind} ${id}${label ? ` (${label})` : ''}`;
+    });
   return parts.length ? `next: ${parts.join(' · ')}` : '';
 }
 
@@ -128,14 +141,17 @@ export function planRecallChain(
   const seen = new Set<string>();
   const hops: RecallHop[] = [];
   for (const h of Array.isArray(input?.hops) ? input.hops : []) {
-    if (!h || typeof h.id !== 'string' || !h.id) continue;
-    const key = `${h.kind}:${h.id}`;
+    if (!h || typeof h.id !== 'string') continue;
+    const id = h.id.trim();
+    if (!id || !VALID_HOP_KINDS.has(String(h.kind))) continue;
+    const key = `${h.kind}:${id}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    const label = h.label ? sanitizeHopLabel(h.label) : '';
     hops.push({
       kind: h.kind,
-      id: h.id,
-      ...(h.label ? { label: String(h.label).slice(0, 80) } : {}),
+      id,
+      ...(label ? { label } : {}),
     });
   }
   return { applied: mode === 'apply' && hops.length > 0, mode, surface, hops, wouldAppendHops: hops.length };
@@ -192,14 +208,21 @@ export function recallChainMetricMeta(chain: RecallChain, extra: Record<string, 
   // identical gate and the identical fix; a case in the Phase-0 pin suite fails on
   // either one left behind.
   if (!chain || chain.mode === 'off' || !chain.hops.length) return null;
-  const kinds: Record<string, number> = {};
-  for (const h of chain.hops) kinds[h.kind] = (kinds[h.kind] ?? 0) + 1;
+  const kindsMap: Record<string, number> = Object.create(null);
+  for (const h of chain.hops) {
+    if (!VALID_HOP_KINDS.has(String(h.kind))) continue;
+    kindsMap[h.kind] = (kindsMap[h.kind] ?? 0) + 1;
+  }
+  const kinds: Record<string, number> = { ...kindsMap };
   return {
     surface: chain.surface,
     applied: chain.applied === true,
     wouldAppend: chain.hops.length,
     kinds,
-    ids: chain.hops.slice(0, 3).map((h) => safeId(h.id).slice(0, 8)),
+    ids: chain.hops.slice(0, 3).map((h) => {
+      const s = safeId(h.id);
+      return s === '[redacted]' ? s : s.slice(0, 8);
+    }),
     ...extra,
   };
 }

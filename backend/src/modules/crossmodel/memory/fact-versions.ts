@@ -156,7 +156,12 @@ async function writeFactVersions(input: RecordFactVersionsInput): Promise<FactVe
     for (const k of b.keys()) if (!a.has(k)) touched.push(k);    // removed
     if (!touched.length) return null;
 
-    const purgeSet = new Set((input.purgeKeys ?? []).filter((k) => typeof k === 'string'));
+    const purgeSet = new Set(
+      (input.purgeKeys ?? [])
+        .filter((k): k is string => typeof k === 'string')
+        .map((k) => stripPgUnsafe(k).slice(0, KEY_MAX))
+        .filter(Boolean),
+    );
     const isPurge = (k: string) => input.removal === 'purge' || purgeSet.has(k);
     const removedKeys = touched.filter((k) => !a.has(k));
     const purgedKeys = removedKeys.filter(isPurge);
@@ -192,7 +197,30 @@ async function writeFactVersions(input: RecordFactVersionsInput): Promise<FactVe
     let closed = 0;
     let backfilled = 0;
 
-    if (purgedKeys.length) ops.push(model.deleteMany({ where: { userId, key: { in: purgedKeys } } }));
+    if (purgedKeys.length) {
+      // Wave-11 P1: also purge closed 'consolidated' predecessor keys that Dream
+      // previously merged into a purged key (replacedBy = `key:<purgedKey>`),
+      // transitively, so forgotten facts never linger in version history under an old alias.
+      const expandedPurged = new Set<string>(purgedKeys);
+      let frontier = [...purgedKeys];
+      for (let hop = 0; hop < 4 && frontier.length > 0; hop++) {
+        const targets = frontier.map((k) => `key:${k}`);
+        const preds = await model
+          .findMany({
+            where: { userId, endedReason: 'consolidated', replacedBy: { in: targets } },
+            select: { key: true },
+          })
+          .catch(() => []);
+        frontier = [];
+        for (const r of (preds as any[]) || []) {
+          if (r && typeof r.key === 'string' && !expandedPurged.has(r.key)) {
+            expandedPurged.add(r.key);
+            frontier.push(r.key);
+          }
+        }
+      }
+      ops.push(model.deleteMany({ where: { userId, key: { in: [...expandedPurged] } } }));
+    }
 
     for (const key of keysNeedingOpen) {
       const target = a.get(key); // undefined = removed under 'supersede'
@@ -238,18 +266,40 @@ async function writeFactVersions(input: RecordFactVersionsInput): Promise<FactVe
   }
 }
 
-/** Delete every version of every fact (clear memory). Never throws. */
+/** Delete every version of every fact (clear memory), serialized after any in-flight recordFactVersions for this user. Never throws. */
 export async function purgeAllFactVersions(userId: string): Promise<number> {
-  if (!factVersionsEnabled()) return 0;
-  try {
-    const model = versionsModel();
-    if (!model || !userId) return 0;
-    const r = await model.deleteMany({ where: { userId } });
-    return Number(r?.count ?? 0);
-  } catch (err: any) {
-    logger.debug(`fact-versions: purgeAllFactVersions failed for ${userId} (non-fatal): ${err?.message ?? err}`);
-    return 0;
-  }
+  if (!factVersionsEnabled() || !userId) return 0;
+  const prev = userChains.get(userId) ?? Promise.resolve(null);
+  let deleted = 0;
+  const run = prev
+    .then(
+      async () => {
+        try {
+          const model = versionsModel();
+          if (!model) return null;
+          const r = await model.deleteMany({ where: { userId } });
+          deleted = Number(r?.count ?? 0);
+        } catch (err: any) {
+          logger.debug(`fact-versions: purgeAllFactVersions failed for ${userId} (non-fatal): ${err?.message ?? err}`);
+        }
+        return null;
+      },
+      async () => {
+        try {
+          const model = versionsModel();
+          if (!model) return null;
+          const r = await model.deleteMany({ where: { userId } });
+          deleted = Number(r?.count ?? 0);
+        } catch (err: any) {
+          logger.debug(`fact-versions: purgeAllFactVersions failed for ${userId} (non-fatal): ${err?.message ?? err}`);
+        }
+        return null;
+      },
+    );
+  userChains.set(userId, run);
+  void run.then(() => { if (userChains.get(userId) === run) userChains.delete(userId); });
+  await run;
+  return deleted;
 }
 
 /**
@@ -272,13 +322,13 @@ export async function getFactMeta(userId: string): Promise<FactMetaMap> {
     ]);
     const out: FactMetaMap = {};
     for (const r of (open as any[]) || []) {
-      if (!r || typeof r.key !== 'string' || out[r.key]) continue; // newest open wins (desc)
+      if (!r || typeof r.key !== 'string' || Object.prototype.hasOwnProperty.call(out, r.key)) continue; // newest open wins (desc)
       const since = toIso(r.validFrom);
       if (!since) continue;
       out[r.key] = { since, source: String(r.source ?? ''), sourceChatId: r.sourceChatId ?? null };
     }
     for (const r of (index as any[]) || []) {
-      if (!r || typeof r.key !== 'string' || out[r.key]) continue;
+      if (!r || typeof r.key !== 'string' || Object.prototype.hasOwnProperty.call(out, r.key)) continue;
       const since = toIso(r.createdAt);
       if (since) out[r.key] = { since, source: 'backfill', sourceChatId: null };
     }

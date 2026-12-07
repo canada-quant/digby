@@ -90,7 +90,7 @@ describe('buildCodingDateTimeBlock', () => {
     // shared block, both clocks — the local date is the DAY BEFORE the UTC date
     expect(block).toContain('Date      : Thursday, August 20, 2026');
     expect(block).toContain('Time      : 05:30:00 UTC');
-    expect(block).toContain('User local: Wednesday, August 19, 2026 at 10:30:00 PM PDT (America/Vancouver)');
+    expect(block).toContain('User local: Wednesday, August 19, 2026 at 10:30:00 PM PDT (America/Vancouver, UTC-07:00)');
     // the coding-specific rule, inside the block (before the closing tag):
     // owner convention 63698528 — user-directed timestamps show BOTH clocks
     // (local first, Zulu in parentheses), never one alone.
@@ -108,7 +108,7 @@ describe('buildCodingDateTimeBlock', () => {
     jest.setSystemTime(new Date(Date.UTC(2026, 0, 15, 7, 45, 0)));
     const block = buildCodingDateTimeBlock('America/Vancouver');
     expect(block).toContain('Date      : Thursday, January 15, 2026');
-    expect(block).toContain('User local: Wednesday, January 14, 2026 at 11:45:00 PM PST (America/Vancouver)');
+    expect(block).toContain('User local: Wednesday, January 14, 2026 at 11:45:00 PM PST (America/Vancouver, UTC-08:00)');
   });
 
   it('falls back to UTC-only with an explicit "timezone unknown" rule when tz is absent', () => {

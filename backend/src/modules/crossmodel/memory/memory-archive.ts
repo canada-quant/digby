@@ -40,6 +40,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import { guardCreateIndexSql, guardCreateTableSql } from './ddl-guard';
 
 export const MEMORY_ARCHIVE_TABLE = 'digby_memory_archive';
 /** Archived SESSION rows are kept this long (by archived_at). */
@@ -55,8 +56,6 @@ export const ARCHIVED_LABEL = '[archived]';
 
 /** Kill switch: the cap sweep deletes (today's behaviour) instead of archiving. */
 export function memoryArchiveDisabled(): boolean { return process.env.MEMORY_ARCHIVE_DISABLED === '1'; }
-
-import { guardCreateIndexSql, guardCreateTableSql } from './ddl-guard';
 
 /** The columns an eviction moves hot → cold: digby_memory minus the embedding. */
 export const ARCHIVE_MOVED_COLUMNS: readonly string[] = [
@@ -140,6 +139,8 @@ export function archiveRefsEvictionSql(): string {
 
 /** Purge every archived row of one scope (the scope itself was deleted). Params: $1 scope_type, $2 scope_id. */
 export const ARCHIVE_PURGE_SCOPE_SQL = `DELETE FROM digby_memory_archive WHERE scope_type = $1 AND scope_id = $2`;
+/** Purge every archived row of many scopes of the SAME type (account deletion). Params: $1 scope_type, $2 scope_ids text[]. */
+export const ARCHIVE_PURGE_SCOPES_SQL = `DELETE FROM digby_memory_archive WHERE scope_type = $1 AND scope_id = ANY($2::text[])`;
 /** Purge the archived copies of explicitly-deleted refs. Params: $1 scope_type, $2 scope_id, $3 source, $4 refs text[]. */
 export const ARCHIVE_PURGE_REFS_SQL = `DELETE FROM digby_memory_archive WHERE scope_type = $1 AND scope_id = $2 AND source = $3 AND ref = ANY($4::text[])`;
 /**
@@ -152,10 +153,46 @@ export const ARCHIVE_PURGE_REFS_SQL = `DELETE FROM digby_memory_archive WHERE sc
  */
 export const ARCHIVE_PURGE_REFS_EXCEPT_SQL = `DELETE FROM digby_memory_archive WHERE scope_type = $1 AND scope_id = $2 AND source = $3 AND (ref IS NULL OR NOT (ref = ANY($4::text[])))`;
 
+/** Hot-table existence probe for the stale/orphan session-scope sweep. */
+export const HOT_EXISTS_SQL = `SELECT to_regclass('digby_memory') IS NOT NULL AS ok`;
+/** Grace age for orphan hot session rows so in-flight anonymous turns are never touched. */
+export const HOT_ORPHAN_SESSION_GRACE_HOURS = 24;
+/** Hot session rows whose chat was archived longer than this are evicted to cold archive. */
+export const HOT_ARCHIVED_SESSION_ARCHIVE_DAYS = 14;
+/** Hot session rows on any archived chat whose row is older than this are evicted to cold archive. */
+export const HOT_ARCHIVED_SESSION_CREATED_DAYS = 30;
+/** Bounded batch size for each hot-tier session sweep step (never table-locks digby_memory). */
+export const HOT_SESSION_SWEEP_BATCH_DEFAULT = 2000;
+/** Maximum batches per hot-tier session sweep phase per retention run (≤ 5 × 2000 = 10k rows/phase). */
+export const HOT_SESSION_SWEEP_MAX_BATCHES_DEFAULT = 5;
+
 /** One bounded retention batch. Param: $1 the cutoff (timestamptz, ISO string). */
 export function archiveRetentionBatchSql(session: boolean, batch: number): string {
   const scopeCond = session ? `scope_type = 'session'` : `scope_type <> 'session'`;
   return `DELETE FROM digby_memory_archive WHERE id IN (SELECT id FROM digby_memory_archive WHERE ${scopeCond} AND archived_at < $1::timestamptz ORDER BY archived_at LIMIT ${Math.max(1, Math.floor(batch))})`;
+}
+
+/**
+ * One bounded batch deleting hot `session`-scope rows whose chat no longer
+ * exists in `crossmodel_chats` (deleted chats — real deletion, never archived).
+ * Only `scope_type = 'session'` is ever touched; a 24 h creation grace protects
+ * in-flight anonymous sessions. Param: $1 grace cutoff (timestamptz ISO).
+ */
+export function hotOrphanSessionBatchSql(batch: number): string {
+  return `DELETE FROM digby_memory WHERE id IN (SELECT m.id FROM digby_memory m WHERE m.scope_type = 'session' AND m.created_at < $1::timestamptz AND NOT EXISTS (SELECT 1 FROM "crossmodel_chats" c WHERE c."id" = m.scope_id) LIMIT ${Math.max(1, Math.floor(batch))})`;
+}
+
+/**
+ * One bounded batch selecting hot `session`-scope rows belonging to an
+ * ARCHIVED chat (`crossmodel_chats."archivedAt"` older than 14 d, or the row's
+ * `created_at` older than 30 d). Wrapped in `archiveEvictionSql(..., 3)` to
+ * move hot → cold archive atomically when archiving is enabled; run bare as a
+ * plain DELETE when `MEMORY_ARCHIVE_DISABLED=1` or the archive table is absent.
+ * Never touches `project`, `user`, or `chat` (supervisor state) scopes.
+ * Params: $1 archivedAt cutoff (14 d ISO), $2 created_at cutoff (30 d ISO).
+ */
+export function hotArchivedSessionBatchSql(batch: number): string {
+  return `DELETE FROM digby_memory WHERE id IN (SELECT m.id FROM digby_memory m JOIN "crossmodel_chats" c ON c."id" = m.scope_id WHERE m.scope_type = 'session' AND c."archivedAt" IS NOT NULL AND (c."archivedAt" < $1::timestamptz OR m.created_at < $2::timestamptz) LIMIT ${Math.max(1, Math.floor(batch))})`;
 }
 
 function clampInt(v: unknown, lo: number, hi: number, dflt: number): number {
@@ -164,21 +201,46 @@ function clampInt(v: unknown, lo: number, hi: number, dflt: number): number {
 }
 
 /**
- * Retention for the cold tier: delete archived rows older (by archived_at)
- * than ARCHIVE_SESSION_RETENTION_DAYS for scope_type 'session' and
- * ARCHIVE_RETENTION_DAYS for every other scope, in bounded batches — at most
- * `maxBatches` × `batch` rows per window per call (defaults 10 × 5000), oldest
- * first. A missing table (archive never created on this database) is a quiet
- * no-op. Never throws. Records ONE loop_metrics row per call (kind
- * memory_scope_evicted, meta.reason 'archive_retention', meta.scopeType
- * 'archive' — the existing eviction kind, so the audit's eviction views show
- * the cold tier's end of life beside the hot tier's evictions).
+ * Retention for the cold tier + bounded hot-tier stale/orphan session sweep:
+ *  1. Cold tier (`digby_memory_archive`): delete archived rows older (by
+ *     archived_at) than ARCHIVE_SESSION_RETENTION_DAYS for scope_type 'session'
+ *     and ARCHIVE_RETENTION_DAYS for every other scope, in bounded batches — at
+ *     most `maxBatches` × `batch` rows per window per call (defaults 10 × 5000),
+ *     oldest first.
+ *  2. Hot tier (`digby_memory`, `scope_type = 'session'` ONLY):
+ *     (a) delete orphan session rows (>24 h old) whose chat no longer exists in
+ *         `crossmodel_chats` (deleted chats), in bounded batches (default 5 × 2000);
+ *     (b) evict archived-chat session rows (chat archived >14 d ago or row
+ *         created >30 d ago) — moved atomically into `digby_memory_archive`
+ *         when archiving is enabled, else deleted, in bounded batches (5 × 2000).
+ *     Never touches `project`, `user`, or `chat` scopes.
+ *
+ * A missing table is a quiet no-op. Never throws. Records ONE loop_metrics row
+ * per call (kind memory_scope_evicted, meta.reason 'archive_retention',
+ * meta.scopeType 'archive').
  */
-export async function runMemoryArchiveRetention(opts?: { now?: Date | number; batch?: number; maxBatches?: number }): Promise<{ deleted: number }> {
+export async function runMemoryArchiveRetention(opts?: {
+  now?: Date | number;
+  batch?: number;
+  maxBatches?: number;
+  hotBatch?: number;
+  hotMaxBatches?: number;
+  /** Optional wall-clock budget (ms) for the hot-tier session sweep so higher batch caps drain backlogs safely without overrunning a cron tick. */
+  hotMaxMs?: number;
+  /** When true (hourly incremental drain), skip the daily cold-tier retention delete loop and run only the bounded hot-tier session sweep. */
+  hotOnly?: boolean;
+}): Promise<{ deleted: number; hotOrphanDeleted?: number; hotArchivedMoved?: number }> {
+  if (typeof (prisma as any)?.$queryRawUnsafe !== 'function' || typeof (prisma as any)?.$executeRawUnsafe !== 'function') {
+    return { deleted: 0 };
+  }
   const t0 = Date.now();
   const nowMs = opts?.now instanceof Date ? opts.now.getTime() : typeof opts?.now === 'number' && Number.isFinite(opts.now) ? opts.now : Date.now();
   const batch = clampInt(opts?.batch, 1, 50_000, ARCHIVE_RETENTION_BATCH_DEFAULT);
   const maxBatches = clampInt(opts?.maxBatches, 1, 100, ARCHIVE_RETENTION_MAX_BATCHES_DEFAULT);
+  const hotBatch = clampInt(opts?.hotBatch, 1, 10_000, HOT_SESSION_SWEEP_BATCH_DEFAULT);
+  const hotMaxBatches = clampInt(opts?.hotMaxBatches, 1, 100, HOT_SESSION_SWEEP_MAX_BATCHES_DEFAULT);
+  const hotMaxMs = typeof opts?.hotMaxMs === 'number' && Number.isFinite(opts.hotMaxMs) && opts.hotMaxMs > 0 ? opts.hotMaxMs : null;
+  const hotOnly = opts?.hotOnly === true;
   const windows = [
     { key: 'session' as const, session: true, days: ARCHIVE_SESSION_RETENTION_DAYS },
     { key: 'other' as const, session: false, days: ARCHIVE_RETENTION_DAYS },
@@ -188,20 +250,24 @@ export async function runMemoryArchiveRetention(opts?: { now?: Date | number; ba
   let capped = false;
   let skipped: string | undefined;
   let error: string | undefined;
+  let archiveExists = false;
   try {
     const probe = await prisma.$queryRawUnsafe<Array<{ ok: boolean }>>(ARCHIVE_EXISTS_SQL);
     if (!(Array.isArray(probe) && probe[0]?.ok)) {
       skipped = 'no_table';
     } else {
-      for (const w of windows) {
-        const cutoff = new Date(nowMs - w.days * 86_400_000).toISOString();
-        for (let i = 0; i < maxBatches; i++) {
-          const n = await prisma.$executeRawUnsafe(archiveRetentionBatchSql(w.session, batch), cutoff);
-          batches += 1;
-          const got = typeof n === 'number' && n > 0 ? n : 0;
-          deletedBy[w.key] += got;
-          if (got < batch) break;
-          if (i === maxBatches - 1) capped = true; // more remains — the next run continues
+      archiveExists = true;
+      if (!hotOnly) {
+        for (const w of windows) {
+          const cutoff = new Date(nowMs - w.days * 86_400_000).toISOString();
+          for (let i = 0; i < maxBatches; i++) {
+            const n = await prisma.$executeRawUnsafe(archiveRetentionBatchSql(w.session, batch), cutoff);
+            batches += 1;
+            const got = typeof n === 'number' && n > 0 ? n : 0;
+            deletedBy[w.key] += got;
+            if (got < batch) break;
+            if (i === maxBatches - 1) capped = true; // more remains — the next run continues
+          }
         }
       }
     }
@@ -209,22 +275,89 @@ export async function runMemoryArchiveRetention(opts?: { now?: Date | number; ba
     error = String(e?.message ?? e).slice(0, 300);
     logger.warn(`memory-archive: retention pass failed after ${deletedBy.session + deletedBy.other} row(s) (non-fatal, next run retries): ${error}`);
   }
-  const deleted = deletedBy.session + deletedBy.other;
+
+  // Hot-tier session-scope sweep (deleted-chat orphans + stale archived-chat sessions).
+  // Runs in its own non-fatal guard so a hot-table hiccup never masks the cold-tier count
+  // and vice versa; never touches project / user / chat scopes.
+  let hotOrphanDeleted = 0;
+  let hotArchivedMoved = 0;
+  let hotBatches = 0;
+  let hotCapped = false;
+  let hotError: string | undefined;
+  const archiveHotArchived = archiveExists && !memoryArchiveDisabled();
   try {
-    const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../platform/loop-metrics.service');
-    recordLoopMetric({
-      kind: LOOP_METRIC_KINDS.MEMORY_SCOPE_EVICTED,
-      value: deleted,
-      unit: 'rows',
-      meta: {
-        reason: 'archive_retention', scopeType: 'archive', table: MEMORY_ARCHIVE_TABLE,
-        sessionDeleted: deletedBy.session, otherDeleted: deletedBy.other,
-        sessionRetentionDays: ARCHIVE_SESSION_RETENTION_DAYS, retentionDays: ARCHIVE_RETENTION_DAYS,
-        batch, maxBatches, batches, ms: Date.now() - t0,
-        ...(capped ? { capped: true } : {}), ...(skipped ? { skipped } : {}), ...(error ? { error } : {}),
-      },
-    });
-  } catch { /* telemetry is best-effort */ }
+    const hotProbe = await prisma.$queryRawUnsafe<Array<{ ok: boolean }>>(HOT_EXISTS_SQL);
+    if (Array.isArray(hotProbe) && hotProbe[0]?.ok) {
+      const hotStart = Date.now();
+      const hotBudgetExhausted = () => hotMaxMs !== null && (Date.now() - hotStart) >= hotMaxMs;
+      const orphanGraceCutoff = new Date(nowMs - HOT_ORPHAN_SESSION_GRACE_HOURS * 3_600_000).toISOString();
+      const orphanSql = hotOrphanSessionBatchSql(hotBatch);
+      for (let i = 0; i < hotMaxBatches; i++) {
+        if (i > 0 && hotBudgetExhausted()) { hotCapped = true; break; }
+        const n = await prisma.$executeRawUnsafe(orphanSql, orphanGraceCutoff);
+        hotBatches += 1;
+        const got = typeof n === 'number' && n > 0 ? n : 0;
+        hotOrphanDeleted += got;
+        if (got < hotBatch) break;
+        if (i === hotMaxBatches - 1) hotCapped = true;
+      }
+
+      const archivedCutoff = new Date(nowMs - HOT_ARCHIVED_SESSION_ARCHIVE_DAYS * 86_400_000).toISOString();
+      const createdCutoff = new Date(nowMs - HOT_ARCHIVED_SESSION_CREATED_DAYS * 86_400_000).toISOString();
+      const baseArchivedSql = hotArchivedSessionBatchSql(hotBatch);
+      const archivedSql = archiveHotArchived ? archiveEvictionSql(baseArchivedSql, 3) : baseArchivedSql;
+      for (let i = 0; i < hotMaxBatches; i++) {
+        if (i > 0 && hotBudgetExhausted()) { hotCapped = true; break; }
+        const n = archiveHotArchived
+          ? await prisma.$executeRawUnsafe(archivedSql, archivedCutoff, createdCutoff, 'archived_chat_retention')
+          : await prisma.$executeRawUnsafe(archivedSql, archivedCutoff, createdCutoff);
+        hotBatches += 1;
+        const got = typeof n === 'number' && n > 0 ? n : 0;
+        hotArchivedMoved += got;
+        if (got < hotBatch) break;
+        if (i === hotMaxBatches - 1) hotCapped = true;
+      }
+    }
+  } catch (e: any) {
+    hotError = String(e?.message ?? e).slice(0, 300);
+    logger.warn(`memory-archive: hot session-scope sweep failed after ${hotOrphanDeleted} orphan / ${hotArchivedMoved} archived-chat row(s) (non-fatal, next run retries): ${hotError}`);
+  }
+
+  const deleted = deletedBy.session + deletedBy.other;
+  if (!hotOnly || hotOrphanDeleted > 0 || hotArchivedMoved > 0 || hotError || error) {
+    try {
+      const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../platform/loop-metrics.service');
+      recordLoopMetric({
+        kind: LOOP_METRIC_KINDS.MEMORY_SCOPE_EVICTED,
+        value: deleted,
+        unit: 'rows',
+        meta: {
+          reason: hotOnly ? 'hot_session_drain' : 'archive_retention', scopeType: 'archive', table: MEMORY_ARCHIVE_TABLE,
+          sessionDeleted: deletedBy.session, otherDeleted: deletedBy.other,
+          sessionRetentionDays: ARCHIVE_SESSION_RETENTION_DAYS, retentionDays: ARCHIVE_RETENTION_DAYS,
+          batch, maxBatches, batches, ms: Date.now() - t0,
+          ...(hotOnly ? { hotOnly: true } : {}),
+          ...(hotOrphanDeleted ? { hotOrphanDeleted } : {}),
+          ...(hotArchivedMoved ? { hotArchivedMoved, hotArchivedToCold: archiveHotArchived } : {}),
+          ...(hotBatches ? { hotBatches } : {}),
+          ...(hotCapped ? { hotCapped: true } : {}),
+          ...(hotError ? { hotError } : {}),
+          ...(capped ? { capped: true } : {}), ...(skipped ? { skipped } : {}), ...(error ? { error } : {}),
+        },
+      });
+    } catch { /* telemetry is best-effort */ }
+  }
   if (deleted > 0) logger.info(`memory-archive: retention deleted ${deleted} archived row(s) (session ${deletedBy.session} > ${ARCHIVE_SESSION_RETENTION_DAYS} d, other ${deletedBy.other} > ${ARCHIVE_RETENTION_DAYS} d${capped ? '; batch budget reached — the next run continues' : ''})`);
-  return { deleted };
+  if (hotOrphanDeleted > 0 || hotArchivedMoved > 0) {
+    logger.info(
+      `memory-archive: hot session sweep purged ${hotOrphanDeleted} deleted-chat orphan row(s) and ` +
+      `${archiveHotArchived ? 'archived' : 'deleted'} ${hotArchivedMoved} archived-chat session row(s)` +
+      `${hotCapped ? '; batch budget reached — the next run continues' : ''}`,
+    );
+  }
+  return {
+    deleted,
+    ...(hotOrphanDeleted > 0 ? { hotOrphanDeleted } : {}),
+    ...(hotArchivedMoved > 0 ? { hotArchivedMoved } : {}),
+  };
 }

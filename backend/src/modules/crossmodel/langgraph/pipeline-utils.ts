@@ -17,6 +17,8 @@
  * or canvas parsing now applies everywhere automatically.
  */
 
+import { stripPgUnsafe } from '../memory/text-utils';
+
 // ── Types ──────────────────────────────────────────────────────────────────────
 
 export interface ParsedCanvas {
@@ -39,30 +41,160 @@ export interface ParsedCanvas {
  * by splitting them into two separate follow-ups when two distinct noun phrases
  * are detected after 'about'.
  */
+/** Past-participle → imperative base verb map for passive AI offers ("Do you want X added…?" → "Add X…"). */
+const PASSIVE_OFFER_VERBS: Record<string, string> = {
+  added: 'add',
+  created: 'create',
+  updated: 'update',
+  removed: 'remove',
+  deleted: 'delete',
+  scheduled: 'schedule',
+  armed: 'arm',
+  saved: 'save',
+  sent: 'send',
+  drafted: 'draft',
+  written: 'write',
+  built: 'build',
+  made: 'make',
+  'set up': 'set up',
+  enabled: 'enable',
+  disabled: 'disable',
+  paused: 'pause',
+  resumed: 'resume',
+  fixed: 'fix',
+  checked: 'check',
+  shared: 'share',
+  connected: 'connect',
+  linked: 'link',
+  archived: 'archive',
+  moved: 'move',
+  compared: 'compare',
+  summarized: 'summarize',
+  explained: 'explain',
+  listed: 'list',
+  reviewed: 'review',
+  tracked: 'track',
+  monitored: 'monitor',
+  configured: 'configure',
+  exported: 'export',
+  imported: 'import',
+  generated: 'generate',
+  'turned on': 'turn on',
+  'turned off': 'turn off',
+};
+
+const PASSIVE_OFFER_RE = new RegExp(
+  `^(?:do you want|would you like|want)\\s+((?:(?:a|an|the|this|that|these|those|my|your)\\s+[^?]+?)|this|that|it|them|these|those)\\s+(${Object.keys(PASSIVE_OFFER_VERBS).join('|')})\\b([\\s\\S]*)$`,
+  'i',
+);
+
+const AI_OFFER_PREFIXES: RegExp[] = [
+  /^would you like (?:me to |to )/i,
+  /^do you want (?:me to |to )/i,
+  /^want (?:me to |to )/i,
+  /^should i /i,
+  /^shall i /i,
+  /^let me /i,
+  /^i could /i,
+  /^i can /i,
+  /^i['’]?ll /i,
+  /^i will /i,
+  /^i['’]?d (?:be happy|love|like) to /i,
+  /^how about i /i,
+  /^can i /i,
+  /^could i /i,
+  /^may i /i,
+];
+
+/** Flip assistant-to-user pronouns to user-to-assistant ONLY after an AI offer prefix was stripped. */
+function flipAssistantPronouns(s: string): string {
+  let out = s.replace(/\s+for you\s*([?.!]?)$/i, '$1');
+  out = out.replace(/\b(your)\b/gi, (m) => (m[0] === 'Y' ? 'My' : 'my'));
+  out = out.replace(/\b(yourself)\b/gi, (m) => (m[0] === 'Y' ? 'Myself' : 'myself'));
+  out = out.replace(
+    /\b(tell|show|remind|message|email|notify|ping|update|send|give|help|let|walk|guide|brief|alert|text|call|dm|keep)\s+you\b/gi,
+    '$1 me',
+  );
+  out = out.replace(/\b(to|for|with)\s+you\b/gi, '$1 me');
+  return out;
+}
+
 export function rewriteFollowUp(text: string): string {
-  let s = text;
-  s = s.replace(/^would you like (?:me to |to )/i, '');
-  s = s.replace(/^do you want (?:me to |to )/i, '');
-  s = s.replace(/^want me to /i, '');
-  s = s.replace(/^should i /i, '');
-  s = s.replace(/^shall i /i, '');
-  s = s.replace(/^let me /i, '');
-  s = s.replace(/^i could /i, '');
-  s = s.replace(/^i can /i, '');
-  s = s.replace(/^i'?ll /i, '');
-  s = s.replace(/^i will /i, '');
-  s = s.replace(/^i'?d (?:be happy|love|like) to /i, '');
-  s = s.replace(/^how about i /i, '');
-  s = s.replace(/^can i /i, '');
-  s = s.replace(/^may i /i, '');
-  s = s.replace(/\s+for you\s*([?.!]?)$/i, '$1');
-  if (s.endsWith('?') && !/^(what|how|why|when|where|who|which|is |are |do |does |can |could |will |would )/i.test(s)) {
+  let s = text.trim();
+  let rewroteAiOffer = false;
+
+  // 1. Passive-participle AI offers:
+  //    "Do you want a live goal added to SM Biz Ops…?" → "Add a live goal to SM Biz Ops…"
+  const passiveMatch = s.match(PASSIVE_OFFER_RE);
+  if (passiveMatch) {
+    const np = passiveMatch[1].trim();
+    const baseVerb = PASSIVE_OFFER_VERBS[passiveMatch[2].toLowerCase()];
+    const rest = passiveMatch[3] ?? '';
+    if (baseVerb) {
+      s = `${baseVerb} ${np}${rest}`;
+      rewroteAiOffer = true;
+    }
+  }
+
+  // 2. Direct AI offer prefixes ("Would you like me to…", "Should I…", "I can…", etc.)
+  if (!rewroteAiOffer) {
+    for (const re of AI_OFFER_PREFIXES) {
+      const next = s.replace(re, '');
+      if (next !== s) {
+        s = next;
+        rewroteAiOffer = true;
+        break;
+      }
+    }
+  }
+
+  if (rewroteAiOffer) {
+    s = flipAssistantPronouns(s);
+  } else {
+    s = s.replace(/\s+for you\s*([?.!]?)$/i, '$1');
+  }
+
+  if (s.endsWith('?') && !/^(what|how|why|when|where|who|which|is |are |do |does |can |could |will |would |should )/i.test(s)) {
     s = s.slice(0, -1).trim();
   }
   if (s.length > 0) {
     s = s.charAt(0).toUpperCase() + s.slice(1);
   }
   return s;
+}
+
+/**
+ * True when a follow-up STILL reads as the AI asking/interviewing the user
+ * (e.g. "Do you want option A or B?", "Should the daily digest run at 8 AM
+ * sharp, or is a 24h-from-arm cadence fine?", "What would you need to decide…")
+ * rather than something the user would send as their next message.
+ * Run AFTER rewriteFollowUp() so rewritable AI offers get rescued into clean
+ * user imperatives first, while unrewritable assistant-to-user questions are
+ * dropped instead of rendered as backwards chips.
+ */
+export function isAssistantPerspectiveFollowUp(line: string): boolean {
+  const s = line.replace(/[‘’]/g, "'").trim();
+  if (!s) return true;
+  if (
+    /^(?:do you (?:want|need|prefer|already|like|mind|mean|use|plan|intend)|would you (?:like|prefer|rather|want|mind)|want (?:a |an |the |this |that |these |those |me |more |some )|did you (?:mean|want|need|already|try|get)|have you (?:tried|already|considered|checked|set up|linked|connected|used)|are you (?:looking for|trying to|using|ready to|sure|planning to|interested in|fine with|okay with|ok with|happy with)|is there anything else|anything else (?:you|i can))\b/i.test(s)
+  ) {
+    return true;
+  }
+  if (
+    /^(?:what|which|how|where|when)\b[^?]{0,80}\b(?:would you (?:like|prefer|want|need)|do you (?:want|prefer|need)|are you (?:looking|trying))\b/i.test(s)
+  ) {
+    return true;
+  }
+  if (/\b(?:work(?:s)? for you|fine with you|ok(?:ay)? with you|sound(?:s)? good to you)\b/i.test(s)) {
+    return true;
+  }
+  if (/\bor\s+is\s+[^?]{1,50}\b(?:fine|okay|ok|good|enough)\s*\??$/i.test(s)) {
+    return true;
+  }
+  if (/^should\s+(?:the|this|that|it)\b[^?]*,\s*or\s+(?:should|is|would|do)\b/i.test(s)) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -256,17 +388,18 @@ export function isLeakedReasoningFollowUp(line: string): boolean {
 
 export function parseFollowUps(text: string): { followUps: string[]; cleanText: string } {
   const followUps: string[] = [];
-  // Case-insensitive (ticket 0d344f95): synthesis models don't always honor
-  // the doctrine's exact uppercase '[FOLLOWUPS]' — a '[Followups]' variant
-  // must still extract (chips) and strip (cleanText), matching the frontend's
-  // /gi strips and the sse-adapter's case-insensitive live suppression.
-  let match = text.match(/\[FOLLOWUPS\]([\s\S]*?)\[\/FOLLOWUPS\]/i);
+  // Case-insensitive + bracket/XML parity (ticket 0d344f95 + 2026-12-06):
+  // models sometimes emit '[Followups]' OR XML-style '<FOLLOWUPS>...</FOLLOWUPS>'
+  // (observed on deepseek-v4.1-flash-1017). Both must extract into chips and
+  // strip cleanly from persisted/streamed text so raw markup never renders.
+  let match = text.match(/(?:\[FOLLOWUPS\]([\s\S]*?)\[\/FOLLOWUPS\]|<FOLLOWUPS>([\s\S]*?)<\/FOLLOWUPS>)/i);
   if (!match) {
-    match = text.match(/\[FOLLOWUPS\]([\s\S]*)$/i);
+    match = text.match(/(?:\[FOLLOWUPS\]|<FOLLOWUPS>)([\s\S]*)$/i);
   }
-  if (match) {
-    const lines = match[1].split('\n')
-      .map((l: string) => l.replace(/^[-•*\d.]+\s*/, '').trim())
+  const matchedBody = match ? (match[1] ?? match[2] ?? '') : null;
+  if (matchedBody !== null) {
+    const lines = matchedBody.split('\n')
+      .map((l: string) => l.replace(/^(?:[-•*]+\s*|\d+[.)]\s+)/, '').trim())
       .filter((l: string) => l.length > 8)
       // 2026-07-11: apply the same reasoning-leak guard the utility generateFollowUps()
       // path uses (moonshot.integration.ts). A synthesis model can emit a [FOLLOWUPS]
@@ -280,11 +413,17 @@ export function parseFollowUps(text: string): { followUps: string[]; cleanText: 
     for (const line of lines) {
       splitLines.push(...splitCompoundFollowUp(line));
     }
-    followUps.push(...splitLines.filter((l: string) => !isLeakedReasoningFollowUp(l)).slice(0, 5));
+    followUps.push(
+      ...splitLines
+        .filter((l: string) => !isLeakedReasoningFollowUp(l) && !isAssistantPerspectiveFollowUp(l))
+        .slice(0, 5),
+    );
   }
   const cleanText = text
     .replace(/\[FOLLOWUPS\][\s\S]*?\[\/FOLLOWUPS\]/gi, '')
+    .replace(/<FOLLOWUPS>[\s\S]*?<\/FOLLOWUPS>/gi, '')
     .replace(/\[FOLLOWUPS\][\s\S]*$/gi, '')
+    .replace(/<FOLLOWUPS>[\s\S]*$/gi, '')
     // Ticket 7af42393 — ORPHAN CLOSER, same rule the renderer now applies
     // (plain-session.ts stripForStorage/stripLiveTags). Every rule above keys
     // on the LITERAL opener, so a closer whose opener the model botched
@@ -293,7 +432,7 @@ export function parseFollowUps(text: string): { followUps: string[]; cleanText: 
     // PERSIST + Telegram seam (stripAnswerMarkup, telegram.controller), so
     // without the rule the token is still stored and still sent to Telegram
     // even though the web reader no longer shows it.
-    .replace(/\[\/FOLLOWUPS\]/gi, '')
+    .replace(/\[\/FOLLOWUPS\]|<\/FOLLOWUPS>/gi, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   return { followUps, cleanText };
@@ -325,11 +464,15 @@ export function parseCanvasTags(text: string): { canvases: ParsedCanvas[]; clean
   while ((match = canvasRegex.exec(text)) !== null) {
     const attrStr = match[1];
     const content = match[2].trim();
-    const attrs: Record<string, string> = {};
-    for (const part of attrStr.split(',')) {
+    const attrs: Record<string, string> = Object.create(null);
+    // Split only at commas that precede another `key=` attribute so commas inside `title=...` stay intact.
+    for (const part of attrStr.split(/,\s*(?=[a-zA-Z_][a-zA-Z0-9_-]*\s*=)/)) {
       const eqIdx = part.indexOf('=');
       if (eqIdx !== -1) {
-        attrs[part.substring(0, eqIdx).trim()] = part.substring(eqIdx + 1).trim();
+        const key = part.substring(0, eqIdx).trim().toLowerCase();
+        if (key && key !== '__proto__' && key !== 'constructor' && key !== 'prototype') {
+          attrs[key] = part.substring(eqIdx + 1).trim();
+        }
       }
     }
     let cleanContent = content;
@@ -347,24 +490,23 @@ export function parseCanvasTags(text: string): { canvases: ParsedCanvas[]; clean
       content: cleanContent,
     });
   }
-  // Fallback: bare [CANVAS]content[/CANVAS] without attributes
-  if (canvases.length === 0) {
-    const bareCanvasRegex = /\[CANVAS\]([\s\S]*?)\[\/CANVAS\]/gi;
-    let bareMatch: RegExpExecArray | null;
-    while ((bareMatch = bareCanvasRegex.exec(text)) !== null) {
-      const content = bareMatch[1].trim();
-      if (content.length > 10) {
-        const headingMatch = content.match(/^#{1,3}\s+(.+)$/m);
-        const inferredTitle = headingMatch
-          ? headingMatch[1].replace(/[#*_`]/g, '').trim().substring(0, 60)
-          : 'Untitled';
-        canvases.push({ type: 'document', title: inferredTitle || 'Untitled', content });
-      }
+  // Always parse bare [CANVAS]content[/CANVAS] blocks too so mixing attributed and bare tags never drops content.
+  const bareCanvasRegex = /\[CANVAS\]([\s\S]*?)\[\/CANVAS\]/gi;
+  let bareMatch: RegExpExecArray | null;
+  while ((bareMatch = bareCanvasRegex.exec(text)) !== null) {
+    const content = bareMatch[1].trim();
+    if (content.length > 10) {
+      const headingMatch = content.match(/^#{1,3}\s+(.+)$/m);
+      const inferredTitle = headingMatch
+        ? stripPgUnsafe(headingMatch[1].replace(/[#*_`]/g, '').trim().substring(0, 60))
+        : 'Untitled';
+      canvases.push({ type: 'document', title: inferredTitle || 'Untitled', content });
     }
   }
   const cleanText = text
     .replace(/\[CANVAS:[^\]]+\][\s\S]*?\[\/CANVAS\]/gi, '')
     .replace(/\[CANVAS\][\s\S]*?\[\/CANVAS\]/gi, '')
+    .replace(/\[\/CANVAS\]/gi, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   return { canvases, cleanText };
@@ -394,7 +536,7 @@ export function detectCanvasPreambleWithoutContent(text: string): boolean {
     /check the canvas/i,
     /canvas (?:card |panel )?(?:below|above|attached)/i,
     /(?:full|complete|detailed) (?:version|content|document|artifact) (?:is )?in the canvas/i,
-    /I['']ve (?:created|prepared|built|generated) (?:a |the )?canvas/i,
+    /I['’]ve (?:created|prepared|built|generated) (?:a |the )?canvas/i,
     /canvas (?:to |for )(?:view|edit|download)/i,
   ];
   const hasCanvasPromise = CANVAS_PROMISE_PATTERNS.some(p => p.test(text));
@@ -578,7 +720,7 @@ export function stripCanvasPreamble(text: string): string {
     /check the canvas/i,
     /canvas (?:card|panel|above|attached)/i,
     /in the canvas/i,
-    /I['']ve (?:created|prepared|built|generated) (?:a |the )?canvas/i,
+    /I['’]ve (?:created|prepared|built|generated) (?:a |the )?canvas/i,
     /canvas (?:to |for )(?:view|edit|download)/i,
   ];
 
@@ -611,11 +753,45 @@ export function stripCanvasPreamble(text: string): string {
  *
  * 2026-06-15: Added to fix stream token IP mismatch false-positives.
  */
+function isValidIpv4(ip: string): boolean {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
+}
+
+/** Expand a valid RFC 4291 IPv6 literal into 8 canonical lowercase hextets (no leading zeros), or null if invalid. */
+function expandIpv6Hextets(raw: string): string[] | null {
+  const noZone = raw.split('%')[0].trim().toLowerCase();
+  if (!noZone || !noZone.includes(':')) return null;
+  const halves = noZone.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (s: string): string[] | null => {
+    if (!s) return [];
+    const parts = s.split(':');
+    const out: string[] = [];
+    for (const p of parts) {
+      if (!/^[0-9a-f]{1,4}$/.test(p)) return null;
+      out.push(parseInt(p, 16).toString(16));
+    }
+    return out;
+  };
+  const left = parseSide(halves[0]);
+  if (!left) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const right = parseSide(halves[1]);
+  if (!right) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return [...left, ...Array<string>(missing).fill('0'), ...right];
+}
+
 export function normalizeIp(ip: string): string {
-  if (ip.startsWith('::ffff:')) {
-    return ip.slice(7);
+  const trimmed = String(ip ?? '').trim().split('%')[0];
+  if (/^::ffff:/i.test(trimmed)) {
+    const rest = trimmed.slice(7);
+    if (isValidIpv4(rest)) return rest;
   }
-  return ip;
+  return trimmed;
 }
 
 /**
@@ -630,11 +806,12 @@ export function normalizeIp(ip: string): string {
  */
 export function maskIp(ip: string): string {
   const n = normalizeIp(ip || '');
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(n)) {
+  if (isValidIpv4(n)) {
     return `${n.split('.').slice(0, 3).join('.')}.x`;
   }
-  if (n.includes(':')) {
-    return `${n.split(':').slice(0, 4).join(':')}:x`;
+  const hextets = expandIpv6Hextets(n);
+  if (hextets) {
+    return `${hextets.slice(0, 4).join(':')}:x`;
   }
   return 'unknown';
 }
@@ -650,7 +827,7 @@ export function maskIp(ip: string): string {
  *
  * This compares the network prefix instead: the first 3 octets for IPv4 (a /24,
  * which covers the gateway pool that rotates a client's last octet) and the first 4
- * hextets for IPv6 (a /64, the typical single-subscriber allocation). A totally
+ * canonical hextets for IPv6 (a /64, the typical single-subscriber allocation). A totally
  * different network (different ISP/region) still fails. Falls back to exact match
  * for unparseable values.
  */
@@ -659,14 +836,13 @@ export function sameIpSession(a: string, b: string): boolean {
   const nb = normalizeIp(b);
   if (na === nb) return true;
 
-  const isV4 = (ip: string) => /^\d{1,3}(\.\d{1,3}){3}$/.test(ip);
-  if (isV4(na) && isV4(nb)) {
+  if (isValidIpv4(na) && isValidIpv4(nb)) {
     return na.split('.').slice(0, 3).join('.') === nb.split('.').slice(0, 3).join('.');
   }
-  // IPv6 (or mixed) — compare the first 4 hextets (/64) when both look like IPv6.
-  if (na.includes(':') && nb.includes(':')) {
-    const prefix = (ip: string) => ip.split(':').slice(0, 4).join(':');
-    return prefix(na) === prefix(nb);
+  const ha = expandIpv6Hextets(na);
+  const hb = expandIpv6Hextets(nb);
+  if (ha && hb) {
+    return ha.slice(0, 4).join(':') === hb.slice(0, 4).join(':');
   }
   return false;
 }

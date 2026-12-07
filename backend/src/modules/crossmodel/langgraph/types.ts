@@ -77,12 +77,16 @@ export interface ConversationThreadState {
 /** The enriched context bundle returned by the load phase */
 export interface EnrichedContext {
   /** Conversation history (from existing chat messages, may be trimmed for long chats) */
-  conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }>;
+  conversationHistory: Array<{ role: 'user' | 'assistant'; content: string; createdAt?: Date | string }>;
+  /** Full loaded history window (up to HISTORY_FETCH_LIMIT) before small-window trimming, for model-window-adaptive sizing. */
+  fullHistory?: Array<{ role: 'user' | 'assistant'; content: string; createdAt?: Date | string }>;
   // wasCompressed removed in v2 Phase 1 — compression no longer happens
   /** Formatted user memory block for system context (includes thread state for long chats) */
   userMemoryBlock: string;
   /** Formatted project state block for system context (empty if not in project) */
   projectStateBlock: string;
+  /** Neural (or fallback) topic-shift verdict for this turn, shared across history pruning and follow-up handling. */
+  topicShifted?: boolean;
 }
 
 /**
@@ -132,6 +136,12 @@ export interface GetContextInput {
    * current question twice). Threaded to contextService.loadChatContext.
    */
   excludeMessageId?: string;
+  /**
+   * Wave 3 (P2-5): upper timestamp bound on loaded history (inclusive). Used on
+   * "Dig deeper" escalation turns so subsequent messages sent in the chat after
+   * the escalated message never leak backwards into the escalation's history.
+   */
+  historyBeforeDate?: Date;
   /**
    * A plain chat in the hidden user space (platform/user-space.service
    * userSpaceChatIsolated, 2026-10-20): the shared project state is not

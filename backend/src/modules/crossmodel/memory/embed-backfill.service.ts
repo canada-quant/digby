@@ -137,14 +137,26 @@ export async function runMemoryEmbedBackfillOnce(opts?: { now?: Date; tickDeadli
   if (rejectCooldown.size) {
     for (const [id, at] of rejectCooldown) if (at <= now.getTime()) rejectCooldown.delete(id);
   }
+  const cooledIds = rejectCooldown.size ? [...rejectCooldown.keys()] : [];
   let rows: BackfillRow[] = [];
   try {
-    rows = await prisma.$queryRawUnsafe<BackfillRow[]>(
-      `SELECT id, title, content, created_at AS "createdAt" FROM digby_memory
-        WHERE embedding IS NULL AND created_at >= $1 AND created_at <= $2
-        ORDER BY created_at ASC LIMIT $3`,
-      maxAgeCutoff, minAgeCutoff, limit,
-    );
+    // Wave-9 F5: exclude cooled poison IDs in SQL so 50 permanently-rejected
+    // rows can never starve the oldest-first LIMIT scan for 120 days. Keep the
+    // exact 3-param SQL when no IDs are cooled.
+    rows = cooledIds.length
+      ? await prisma.$queryRawUnsafe<BackfillRow[]>(
+          `SELECT id, title, content, created_at AS "createdAt" FROM digby_memory
+            WHERE embedding IS NULL AND created_at >= $1 AND created_at <= $2
+              AND NOT (id = ANY($4::text[]))
+            ORDER BY created_at ASC LIMIT $3`,
+          maxAgeCutoff, minAgeCutoff, limit, cooledIds,
+        )
+      : await prisma.$queryRawUnsafe<BackfillRow[]>(
+          `SELECT id, title, content, created_at AS "createdAt" FROM digby_memory
+            WHERE embedding IS NULL AND created_at >= $1 AND created_at <= $2
+            ORDER BY created_at ASC LIMIT $3`,
+          maxAgeCutoff, minAgeCutoff, limit,
+        );
   } catch (err: any) {
     // Table absent (a fresh DB before any memStore) or a transient DB fault —
     // quiet: the next tick retries.
@@ -162,6 +174,8 @@ export async function runMemoryEmbedBackfillOnce(opts?: { now?: Date; tickDeadli
   // instead of only being a number in `failed`.
   let lastFailureAbort: EmbedAbort | null = null;
   let lastFailureLeg: string | null = null;
+  // Wave-9 F5: hoist authoritative embed target resolution out of the per-row loop.
+  let targetSpec: string | null = null;
   for (const r of eligible) {
     // Tick deadline (round-1 F2): stop before the cron lease (10 min) lapses;
     // the remaining rows ride the next tick. Measured as REAL elapsed time
@@ -177,7 +191,8 @@ export async function runMemoryEmbedBackfillOnce(opts?: { now?: Date; tickDeadli
       // embeddings SEAT is the thing that is broken. embedTexts() follows the
       // seat, so during the incident every repair row burned its timeout on
       // the hanging route and the cron could never converge.
-      const [vec] = await embedTextsForSpec(await authoritativeEmbedTargetSpec(), [text], { timeoutMs: BACKFILL_EMBED_TIMEOUT_MS, bucket: 'backfill' });
+      if (targetSpec === null) targetSpec = await authoritativeEmbedTargetSpec();
+      const [vec] = await embedTextsForSpec(targetSpec, [text], { timeoutMs: BACKFILL_EMBED_TIMEOUT_MS, bucket: 'backfill' });
       if (!Array.isArray(vec) || !vec.length) throw new Error('provider returned no vector');
       const updated = await prisma.$executeRawUnsafe(
         `UPDATE digby_memory SET embedding = $2::vector WHERE id = $1 AND embedding IS NULL`,
@@ -197,7 +212,9 @@ export async function runMemoryEmbedBackfillOnce(opts?: { now?: Date; tickDeadli
         // only feeds the throttle we are here to repair. Stop the row loop;
         // every remaining row retries on the next tick (15 min), same
         // reasoning as the in-call backoff in embed-failure.ts.
-        deadlineStopped += eligible.length - (embedded + failed + cooled);
+        // Wave-9 F5: `eligible` already excluded `cooled`, so never subtract
+        // `cooled` a second time (which yielded negative deadlineStopped).
+        deadlineStopped += Math.max(0, eligible.length - (embedded + failed + deadlineStopped));
         logger.debug(`${SOURCE}: provider throttling (429) — tick stopped after ${embedded} embedded / ${failed} failed; remaining rows ride the next tick`);
         break;
       }

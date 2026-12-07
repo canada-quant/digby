@@ -19,6 +19,8 @@
  */
 
 import prisma from '../../../config/database';
+import { Prisma } from '@prisma/client';
+import { pgSafeDeep, stripPgUnsafe } from './text-utils';
 
 function nsPath(namespace: string[]): string {
   return namespace.join(':');
@@ -29,8 +31,10 @@ function nsPath(namespace: string[]): string {
  * PostgresStore — no current caller sets expiresAt, but old rows might carry it).
  */
 export async function storeGet<T>(namespace: string[], key: string): Promise<T | null> {
+  const namespacePath = nsPath(namespace);
+  if (namespacePath.includes('\u0000') || key.includes('\u0000')) return null;
   const row = await prisma.contextStoreEntry.findUnique({
-    where: { namespacePath_key: { namespacePath: nsPath(namespace), key } },
+    where: { namespacePath_key: { namespacePath, key } },
     select: { value: true, expiresAt: true },
   });
   if (!row) return null;
@@ -71,15 +75,20 @@ export async function storeListNamespace<T>(
   namespace: string[],
   opts: number | { limit?: number } = {}
 ): Promise<Array<{ key: string; value: T; createdAt: Date | null; updatedAt: Date | null }>> {
-  const raw = Math.round(Number(typeof opts === 'number' ? opts : (opts.limit ?? 200)));
+  const rawLimit = typeof opts === 'number' ? opts : (opts?.limit ?? 200);
+  const raw = Math.round(Number(rawLimit));
   const take = Math.max(1, Math.min(Number.isFinite(raw) ? raw : 200, 1000));
+  const nowDate = new Date();
   const rows = await prisma.contextStoreEntry.findMany({
-    where: { namespacePath: nsPath(namespace) },
+    where: {
+      namespacePath: nsPath(namespace),
+      OR: [{ expiresAt: null }, { expiresAt: { gt: nowDate } }],
+    },
     orderBy: { createdAt: 'asc' },
     take,
     select: { key: true, value: true, createdAt: true, updatedAt: true, expiresAt: true },
   });
-  const now = Date.now();
+  const now = nowDate.getTime();
   const out: Array<{ key: string; value: T; createdAt: Date | null; updatedAt: Date | null }> = [];
   for (const r of rows) {
     if (r.expiresAt && r.expiresAt.getTime() < now) continue;
@@ -111,12 +120,17 @@ export async function storePut(
   value: Record<string, unknown>,
   opts: { ttlMs?: number } = {},
 ): Promise<void> {
-  const namespacePath = nsPath(namespace);
-  const expiresAt = opts.ttlMs && opts.ttlMs > 0 ? new Date(Date.now() + opts.ttlMs) : null;
+  const namespacePath = stripPgUnsafe(nsPath(namespace));
+  const safeKey = stripPgUnsafe(key);
+  const safeValue = pgSafeDeep(value);
+  const candidate = Number.isFinite(opts?.ttlMs) && (opts.ttlMs as number) > 0
+    ? new Date(Date.now() + (opts.ttlMs as number))
+    : null;
+  const expiresAt = candidate && Number.isFinite(candidate.getTime()) ? candidate : null;
   await prisma.contextStoreEntry.upsert({
-    where: { namespacePath_key: { namespacePath, key } },
-    create: { namespacePath, key, value: value as any, ...(expiresAt ? { expiresAt } : {}) },
-    update: { value: value as any, updatedAt: new Date(), ...(expiresAt ? { expiresAt } : {}) },
+    where: { namespacePath_key: { namespacePath, key: safeKey } },
+    create: { namespacePath, key: safeKey, value: safeValue as any, ...(expiresAt ? { expiresAt } : {}) },
+    update: { value: safeValue as any, updatedAt: new Date(), expiresAt },
   });
 }
 
@@ -145,6 +159,90 @@ export async function storeAdvanceNumberField(
       AND jsonb_typeof("value") = 'object'
       AND (CASE WHEN jsonb_typeof("value" -> ${field}::text) = 'number' THEN ("value" ->> ${field}::text)::numeric ELSE -1 END) < ${n}::int`;
   return Number(updated) > 0;
+}
+
+/**
+ * Atomically ADD `n` to a NESTED numeric field of a JSON-object row, addressed
+ * by a dotted path ("providers.MOONSHOT_API_KEY.counters.2026-11-12.requests")
+ * — and touch nothing else. The serving-plans quota counters (ticket
+ * 255b8910) need this: the request path must never whole-row storePut the
+ * state (that read-modify-write would clobber a concurrent leg flip — the
+ * documented context-store race class), and `storeAdvanceNumberField` only
+ * covers a TOP-LEVEL field.
+ *
+ * One UPDATE statement (`jsonb_set` on `string_to_array(path, '.')`), so
+ * concurrent increments serialize on the row lock and never lose an add. A
+ * missing leaf counts from zero (COALESCE); a non-number leaf resets to 0+n —
+ * never throws. When the ROW itself does not exist yet, it is created as '{}'
+ * (ON CONFLICT DO NOTHING) and the UPDATE retried once, so the first counter
+ * write bootstraps its own row. Returns true when the increment landed.
+ */
+/**
+ * Atomically ADD `n` to a NESTED numeric field of a JSON-object row, addressed
+ * by a dotted path ("providers.MOONSHOT_API_KEY.counters.2026-11-12.requests")
+ * — and touch nothing else. The serving-plans quota counters (ticket
+ * 255b8910) need this: the request path must never whole-row storePut the
+ * state (that read-modify-write would clobber a concurrent leg flip — the
+ * documented context-store race class), and `storeAdvanceNumberField` only
+ * covers a TOP-LEVEL field.
+ *
+ * One UPDATE statement, so concurrent increments serialize on the row lock
+ * and never lose an add. MISSING INTERMEDIATE PARENTS ARE CREATED: PostgreSQL
+ * documents that `jsonb_set` returns the input unchanged unless "all earlier
+ * steps in the path must exist" — and a state row boots as '{}' where NONE of
+ * them exist — so a single jsonb_set at the full path would match the row,
+ * bump updated_at, report success and land NOTHING (the MAJOR-1 defect class,
+ * invisible to any hand-rolled mock that creates intermediates itself). The
+ * statement therefore composes ONE jsonb_set PER LEVEL, each setting a single
+ * key inside its parent object read from the ORIGINAL value:
+ *   jsonb_set(value, {k1}, jsonb_set(guard(value #> {k1}), {k2}, … leaf …))
+ * A missing parent reads '{}'; a NON-OBJECT parent (stray external write) is
+ * likewise replaced with '{}' — the ladder owns this row's shape; an existing
+ * object parent is rewritten identically (shape-idempotent). A missing leaf
+ * counts from zero; a non-number leaf resets to 0+n. A single-part path
+ * degenerates to the plain top-level jsonb_set. When the ROW itself does not
+ * exist, it is bootstrapped as '{}' (ON CONFLICT DO NOTHING) and the UPDATE
+ * retried once. Returns true when the increment landed. The SQL SHAPE is
+ * pinned by context-store.increment.test.ts — a semantics-mocking unit test
+ * cannot prove this class.
+ */
+export async function storeIncrementJsonPath(
+  namespace: string[],
+  key: string,
+  path: string,
+  n: number
+): Promise<boolean> {
+  const clean = String(path || '').split('.').map((s) => s.trim()).filter(Boolean);
+  if (!clean.length || !Number.isFinite(n) || n <= 0) return false;
+  const dotted = clean.join('.');
+
+  // The leaf's new value, computed from the ORIGINAL leaf (missing ⇒ counts from 0).
+  let expr: Prisma.Sql = Prisma.sql`to_jsonb(CASE WHEN jsonb_typeof("value" #> string_to_array(${dotted}, '.')) = 'number'
+    THEN ("value" #>> string_to_array(${dotted}, '.'))::numeric ELSE 0 END + ${n}::numeric)`;
+  // Wrap one jsonb_set per level, innermost parent first: level j sets key
+  // clean[j-1] inside the object at clean[0..j-2] — read from the ORIGINAL
+  // value, guarded to '{}' unless it is an object. A single-part path skips
+  // the loop (the root-level set below is the whole statement).
+  for (let j = clean.length; j >= 2; j--) {
+    const setKey = clean[j - 1];
+    const baseDotted = clean.slice(0, j - 1).join('.');
+    expr = Prisma.sql`jsonb_set(CASE WHEN jsonb_typeof("value" #> string_to_array(${baseDotted}, '.')) = 'object'
+      THEN "value" #> string_to_array(${baseDotted}, '.') ELSE '{}'::jsonb END, ARRAY[${setKey}::text], ${expr}, true)`;
+  }
+  const rootKey = clean[0];
+  const update: Prisma.Sql = Prisma.sql`UPDATE "store"
+    SET "value" = jsonb_set("value", ARRAY[${rootKey}::text], ${expr}, true), "updated_at" = now()
+    WHERE "namespace_path" = ${nsPath(namespace)} AND "key" = ${key}
+      AND jsonb_typeof("value") = 'object'`;
+
+  const first = await prisma.$executeRaw(update);
+  if (Number(first) > 0) return true;
+  // No row (or a non-object row): bootstrap '{}' and retry once.
+  await prisma.$executeRaw`INSERT INTO "store" ("namespace_path", "key", "value", "created_at", "updated_at")
+    VALUES (${nsPath(namespace)}, ${key}, '{}'::jsonb, now(), now())
+    ON CONFLICT ("namespace_path", "key") DO NOTHING`;
+  const retry = await prisma.$executeRaw(update);
+  return Number(retry) > 0;
 }
 
 /**
@@ -226,7 +324,21 @@ export const BACKGROUND_REPORT_STORE_KIND = 'background-report';
  */
 export const CHAT_CAPABILITIES_STORE_KIND = 'chat-capabilities';
 /** The chat-keyed namespace kinds storeDeleteChatScoped clears. */
-export const CHAT_SCOPED_STORE_KINDS: readonly string[] = ['thread', SUPERVISOR_ARCHIVE_STORE_KIND, BACKGROUND_REPORT_STORE_KIND, CHAT_CAPABILITIES_STORE_KIND];
+/**
+ * A research run's child chat (chat-agent/research-child.ts RESEARCH_CHILD_STORE_KIND — the literal is duplicated
+ * here on purpose, same reason as above): the link to the chat that asked + the delivered claim.
+ */
+export const RESEARCH_CHILD_STORE_KIND = 'research-child';
+/**
+ * A chat run's durable checkpoints (chat-agent/run-checkpoint.ts RUN_CHECKPOINT_STORE_KIND — the literal is duplicated
+ * here on purpose, same reason as above): the saved loops of a run that was cut, kept until that work finishes.
+ */
+export const RUN_CHECKPOINT_STORE_KIND = 'run-checkpoint';
+/**
+ * A coding session's cumulative token/cost totals (coding/usage-store.ts CODING_USAGE_STORE_KIND).
+ */
+export const CODING_USAGE_STORE_KIND = 'coding-usage';
+export const CHAT_SCOPED_STORE_KINDS: readonly string[] = ['thread', 'coding-session', CODING_USAGE_STORE_KIND, SUPERVISOR_ARCHIVE_STORE_KIND, BACKGROUND_REPORT_STORE_KIND, CHAT_CAPABILITIES_STORE_KIND, RESEARCH_CHILD_STORE_KIND, RUN_CHECKPOINT_STORE_KIND];
 /** Namespace paths of `chatIds`' chat-keyed rows (CHAT_SCOPED_STORE_KINDS). Pure. */
 export function chatScopedStorePaths(chatIds: ReadonlyArray<string>): string[] {
   const ids = [...new Set((chatIds ?? []).filter((c) => typeof c === 'string' && c.length > 0))];
@@ -266,7 +378,7 @@ export async function storeCreate(
 ): Promise<boolean> {
   try {
     await prisma.contextStoreEntry.create({
-      data: { namespacePath: nsPath(namespace), key, value: value as any },
+      data: { namespacePath: stripPgUnsafe(nsPath(namespace)), key: stripPgUnsafe(key), value: pgSafeDeep(value) as any },
     });
     return true;
   } catch (err: any) {
@@ -280,4 +392,24 @@ export async function storeDelete(namespace: string[], key: string): Promise<voi
   await prisma.contextStoreEntry.deleteMany({
     where: { namespacePath: nsPath(namespace), key },
   });
+}
+
+/**
+ * Delete ALL entries across one or more exact namespaces in chunks of 500.
+ * Safe for partial mocks when `contextStoreEntry.deleteMany` is absent.
+ */
+export async function storeDeleteNamespaces(
+  namespaces: ReadonlyArray<string[]>,
+  client: StoreDeleteClient = prisma as unknown as StoreDeleteClient,
+): Promise<number> {
+  const paths = [...new Set((namespaces ?? []).map(nsPath).filter(Boolean))];
+  if (!paths.length || typeof client?.contextStoreEntry?.deleteMany !== 'function') return 0;
+  let n = 0;
+  for (let i = 0; i < paths.length; i += 500) {
+    const res = await client.contextStoreEntry.deleteMany({
+      where: { namespacePath: { in: paths.slice(i, i + 500) } },
+    });
+    n += Number(res?.count ?? 0);
+  }
+  return n;
 }

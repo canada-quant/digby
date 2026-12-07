@@ -129,6 +129,7 @@ import {
 } from './fleet-tool-scope';
 import { COORD_TOOL_SCHEMA, executeCoordTool, isCoordTool } from './coord-tools';
 import { HOUSEKEEPING_TOOL_SCHEMA, executeHousekeepingTool, isHousekeepingTool } from './housekeeping-tools';
+import { MEMORY_TOOL_SCHEMA, executeMemoryTool, isMemoryTool } from './memory-tools';
 import { FLEET_OPS_TOOL_SCHEMA, executeFleetOpsTool, isFleetOpsTool } from './fleet-ops-tools';
 import { SELF_SERVICE_TOOL_SCHEMA, executeSelfServiceTool, isSelfServiceTool } from './self-service-tools';
 import { platformModeWithAutoEnum } from './platform.validation';
@@ -1855,7 +1856,7 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
 ];
 
 /** Every platform tool the agents see: core + the 18 account tools (one registry, one dispatch). */
-export const PLATFORM_TOOL_SCHEMA = [...CORE_PLATFORM_TOOL_SCHEMA, ...ACCOUNT_TOOL_SCHEMA, ...RESOURCE_TOOL_SCHEMA, ...CONTROL_TOOL_SCHEMA, ...SESSION_TOOL_SCHEMA, ...OPS_TOOL_SCHEMA, ...COORD_TOOL_SCHEMA, ...HOUSEKEEPING_TOOL_SCHEMA, ...FLEET_OPS_TOOL_SCHEMA, ...SELF_SERVICE_TOOL_SCHEMA, ...SECRET_HANDOFF_TOOL_SCHEMA, ...DELEGATION_TASK_TOOL_SCHEMA];
+export const PLATFORM_TOOL_SCHEMA = [...CORE_PLATFORM_TOOL_SCHEMA, ...ACCOUNT_TOOL_SCHEMA, ...RESOURCE_TOOL_SCHEMA, ...CONTROL_TOOL_SCHEMA, ...SESSION_TOOL_SCHEMA, ...OPS_TOOL_SCHEMA, ...COORD_TOOL_SCHEMA, ...HOUSEKEEPING_TOOL_SCHEMA, ...MEMORY_TOOL_SCHEMA, ...FLEET_OPS_TOOL_SCHEMA, ...SELF_SERVICE_TOOL_SCHEMA, ...SECRET_HANDOFF_TOOL_SCHEMA, ...DELEGATION_TASK_TOOL_SCHEMA];
 
 // ── Consequential-tool confirmation gate (user-turn anchored) ─────────────────
 // These tools change the user's account/world in ways that are NOT
@@ -4024,6 +4025,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
   if (isCoordTool(name)) return executeCoordTool(ctx as any, name, args, { platform });
   // Account housekeeping (T4a, 2026-09-24) — housekeeping-tools.ts.
   if (isHousekeepingTool(name)) return executeHousekeepingTool(ctx as any, name, args, { platform });
+  if (isMemoryTool(name)) return executeMemoryTool(ctx as any, name, args, { platform });
   // Fleet / ops (T4b, 2026-09-24) — fleet-ops-tools.ts.
   if (isFleetOpsTool(name)) return executeFleetOpsTool(ctx as any, name, args, { platform, isAdmin: (u: string) => feedback.isAdminUser(u) });
   // Self-service (T5, 2026-09-24) — self-service-tools.ts.

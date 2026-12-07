@@ -275,6 +275,7 @@ describe('MUTATING_TOOLS', () => {
         'delete_project', 'move_chat', 'move_folder', 'rename_chat', 'schedule_message', 'send_chat_message',
         // email AS Digby (ticket 54f237bf) — account tool, machine-capable, non-consequential
         'send_email_as_digby',
+        'manage_learning',
         'start_coding_session', 'update_project', 'update_schedule',
         // fleet supervisor: per-chat autonomy grant (consequential — user-turn-only)
         'set_chat_autonomy',

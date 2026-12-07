@@ -19,8 +19,7 @@
  *   - neutralizeConfirmations / hasConfirmationClaim / ungroundedSpecifics — the backstops memory.graph.ts applies to
  *     an ungrounded turn's output (a "confirmed …" decision or a specific token — a model number, a version, an id —
  *     that appears only in the ungrounded answer is dropped; the distill's record is labelled unverified).
- * Pure (no imports beyond the shared tool vocabulary). Kill switch MEMORY_ANSWER_GROUNDING_DISABLED=1 (extraction
- * reads every answer as before). Telemetry: loop_metrics `memory_provenance` (memory.graph.ts).
+ * Pure (no imports beyond the shared tool vocabulary). Telemetry: loop_metrics `memory_provenance` (memory.graph.ts).
  */
 import { NON_EVIDENCE_TOOLS } from '../coding/evidence-tools';
 
@@ -31,6 +30,7 @@ export const MEMORY_NON_GROUNDING_TOOLS: ReadonlySet<string> = new Set([
   ...NON_EVIDENCE_TOOLS,
   // memory itself — a fact read back from memory and re-stored proves nothing new
   'list_memory', 'remember_fact', 'forget_fact',
+  'query_knowledge_graph', 'recall_past_chats', 'list_learnings', 'manage_learning', 'search_chats',
   // another model's OPINION is a claim, not an observation
   'call_in', 'consult_frontier_council',
 ]);
@@ -44,12 +44,21 @@ export interface AnswerGrounding {
   tools: string[];
 }
 
-export function memoryAnswerGroundingDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const v = String(env.MEMORY_ANSWER_GROUNDING_DISABLED ?? '').trim().toLowerCase();
-  return v === '1' || v === 'true' || v === 'on';
-}
-
 const TOOL_ERROR_RE = /^\s*(?:error\b|tool \S+ failed|\[?command failed|\{\s*"ok"\s*:\s*false)/i;
+
+function isToolErrorResult(p: Record<string, unknown>): boolean {
+  if (p.isError === true) return true;
+  const raw = String(p.result ?? '');
+  if (TOOL_ERROR_RE.test(raw)) return true;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}') && trimmed.includes('"ok"')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.ok === false) return true;
+    } catch { /* non-JSON text */ }
+  }
+  return false;
+}
 
 /** The turn's grounding from the agent loop's transcript parts (tool_call / tool_result). Pure; bad input ⇒ ungrounded. */
 export function answerGroundingFromParts(parts: unknown): AnswerGrounding {
@@ -61,16 +70,17 @@ export function answerGroundingFromParts(parts: unknown): AnswerGrounding {
   for (const p of source) {
     const name = String(p.name);
     if (MEMORY_NON_GROUNDING_TOOLS.has(name)) continue;
-    if (p.type === 'tool_result' && TOOL_ERROR_RE.test(String(p.result ?? ''))) continue;
+    if (p.type === 'tool_result' && isToolErrorResult(p)) continue;
     evidenceCalls += 1;
     if (!tools.includes(name) && tools.length < 8) tools.push(name);
   }
   return { toolBacked: evidenceCalls > 0, evidenceCalls, tools };
 }
 
-/** An answer the extractors must treat as UNVERIFIED (grounding known, no evidence, switch on). */
+/** An answer the extractors must treat as UNVERIFIED (grounding known, no evidence). */
 export function isUngroundedAnswer(g: AnswerGrounding | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
-  return !!g && !g.toolBacked && !memoryAnswerGroundingDisabled(env);
+  if (env.MEMORY_ANSWER_GROUNDING_DISABLED === '1') return false;
+  return !!g && !g.toolBacked;
 }
 
 /** The label the extractors see in place of "Assistant:" for an ungrounded answer. */
@@ -97,9 +107,21 @@ export function neutralizeConfirmations(text: string): string {
   });
 }
 
-/** High-specificity tokens: anything with a digit (a model number, a version, an amount, an id) or an ALL-CAPS ≥ 3-letter word. */
-const SPECIFIC_TOKEN_RE = /[A-Za-z0-9][A-Za-z0-9._/-]*\d[A-Za-z0-9._/-]*|\b[A-Z]{3,}\b/g;
+/** Linear token scan (no overlapping quantifiers): high-specificity tokens have a digit or are ALL-CAPS ≥ 3 letters. */
+const TOKEN_SCAN_RE = /[A-Za-z0-9][A-Za-z0-9._/-]*/g;
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
+const tokenizeNorm = (s: string): Set<string> => {
+  const set = new Set<string>();
+  for (const tok of String(s ?? '').match(TOKEN_SCAN_RE) ?? []) {
+    const n = norm(tok);
+    if (n.length >= 2) set.add(n);
+    for (const part of tok.split(/[._/-]+/)) {
+      const pn = norm(part);
+      if (pn.length >= 2) set.add(pn);
+    }
+  }
+  return set;
+};
 
 /**
  * The specific tokens of `value` that occur in the ungrounded ANSWER but in none of the grounded inputs (the user's
@@ -107,13 +129,27 @@ const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
  */
 export function ungroundedSpecifics(value: unknown, answer: string, grounded: readonly string[]): string[] {
   const text = String(value ?? '');
-  const answerNorm = norm(answer);
-  const groundNorm = grounded.map((g) => norm(String(g ?? ''))).join(' ');
+  const answerTokens = tokenizeNorm(answer);
+  const groundTokens = new Set<string>();
+  for (const g of grounded) {
+    for (const t of tokenizeNorm(String(g ?? ''))) groundTokens.add(t);
+  }
+  const hasInTokens = (tokens: Set<string>, needle: string): boolean => {
+    if (tokens.has(needle)) return true;
+    // Allow substring match ONLY within a single contiguous token (e.g. "sn2010" inside "mellanoxsn2010"),
+    // never across word boundaries ("i saw some" -> "isawsome" falsely matching "aws").
+    for (const tok of tokens) {
+      if (tok.length > needle.length && tok.includes(needle)) return true;
+    }
+    return false;
+  };
   const out: string[] = [];
-  for (const m of text.match(SPECIFIC_TOKEN_RE) ?? []) {
-    const t = norm(m);
-    if (t.length < 3 || out.includes(m)) continue;
-    if (answerNorm.includes(t) && !groundNorm.includes(t)) out.push(m);
+  for (const raw of text.match(TOKEN_SCAN_RE) ?? []) {
+    const isSpecific = /\d/.test(raw) || /^[A-Z]{3,}$/.test(raw);
+    if (!isSpecific) continue;
+    const t = norm(raw);
+    if (t.length < 3 || out.includes(raw)) continue;
+    if (hasInTokens(answerTokens, t) && !hasInTokens(groundTokens, t)) out.push(raw);
   }
   return out;
 }

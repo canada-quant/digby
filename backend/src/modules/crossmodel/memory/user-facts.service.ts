@@ -27,31 +27,107 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { embedTexts } from '../rag.service';
+import { embedTexts, rerankTexts } from '../rag.service';
 import { invalidateQuestionsCache } from '../suggested-questions.service';
 import { stripNulBytes } from './text-utils';
 import {
   ALWAYS_INJECT_FACT_KEYS,
+  LOCATION_FACT_KEYS,
   filterFactsByRelevance,
   hasLocalIntent,
   isMemoryRecallQuery,
+  topicalTokens,
   FactRelevanceResult,
 } from '../memory-relevance';
+import type { TurnMemorySignals, NeuralContextGateCandidate } from './neural-memory-gate';
 
-// Top-K facts injected per query (identity keys are added on top of these).
-const MAX_SEMANTIC_FACTS = 8;
-// Cosine-similarity floor — below this a fact is considered off-topic.
-// DashScope text-embedding-v4 short-text similarities: related pairs typically
-// land 0.35-0.7; unrelated pairs 0.05-0.25.
-const MIN_SIMILARITY = 0.3;
-// Half-life style recency boost: a fact re-affirmed today gets +0.08, ~30 days
-// old +0.04, very old → +0. Keeps ties broken toward fresher facts without
-// letting recency overrule topical similarity.
-const RECENCY_BOOST_MAX = 0.08;
+// Top-K topical facts injected per query (identity keys are added on top of these).
+// Phase 4 SOTA: tightened 8 → 5 to prevent prompt bloat and dilution.
+const MAX_SEMANTIC_FACTS = 5;
+// Calibrated cosine-similarity floor on DashScope text-embedding-v4 (Phase 4 SOTA):
+// Live calibration showed unrelated short strings regularly score 0.30–0.43 while
+// true topical hits score 0.55–0.80. Base floor raised 0.30 → 0.46, with Ebbinghaus
+// age decay tightening older untouched facts (>90d → 0.50, >180d → 0.53).
+export const USER_FACTS_MIN_SIMILARITY = 0.46;
+const STALE_90D_MIN_SIMILARITY = 0.50;
+const STALE_180D_MIN_SIMILARITY = 0.53;
+// Small freshness tie-breaker (+0.04 today, +0.02 at 30d, → 0) without ever
+// letting recency rescue a below-floor off-topic fact.
+const RECENCY_BOOST_MAX = 0.04;
 const RECENCY_HALF_LIFE_DAYS = 30;
+// Fast fail-open cross-encoder verification (SYNAPSE dual-stage gating + lateral
+// inhibition) over top semantic fact candidates + batched contextState items.
+export const USER_FACTS_RERANK_MIN_SCORE = 0.42;
+const USER_FACTS_RERANK_LATERAL_FLOOR = 0.65;
+const USER_FACTS_RERANK_LATERAL_RATIO = 0.45;
+// Live prod calibration (2026-12-03, 2,369 calls): DashScope qwen3-rerank p50=776ms,
+// p95=1,461ms — 2000ms eliminates spurious timeouts while staying well within
+// SEMANTIC_TIMEOUT_MS (3500ms) and USER_TURN_CONTEXT_TIMEOUT_MS (5000ms).
+export const USER_FACTS_RERANK_TIMEOUT_MS = 2000;
 // The semantic path must never blow the 5s context-load budget; beyond this we
 // fall back to the deterministic keyword gate for the current query.
-const SEMANTIC_TIMEOUT_MS = 2500;
+const SEMANTIC_TIMEOUT_MS = 3500;
+
+/**
+ * Ebbinghaus age-adjusted similarity floor: stale untouched facts must clear a
+ * progressively higher topical bar before entering a live prompt. Pure.
+ */
+export function ebbinghausFactFloor(ageDays: number): number {
+  if (ageDays > 180) return STALE_180D_MIN_SIMILARITY;
+  if (ageDays > 90) return STALE_90D_MIN_SIMILARITY;
+  return USER_FACTS_MIN_SIMILARITY;
+}
+
+export interface ScoredFactCandidate {
+  key: string;
+  content: string;
+  adjusted: number;
+  similarity: number;
+  ageDays: number;
+}
+
+/**
+ * Semantic/concept deduplication over ranked fact candidates: collapses redundant
+ * variants of the same concept (e.g. `child_age`, `son_age`, `son_rome_age`,
+ * `kids_ages`) so only the single highest-scoring (freshest tie-break) winner
+ * consumes a prompt slot. Pure & exported for tests.
+ */
+export function deduplicateFactCandidates(
+  candidates: ReadonlyArray<ScoredFactCandidate>,
+): ScoredFactCandidate[] {
+  const kept: Array<ScoredFactCandidate & { keyTokens: Set<string>; contentTokens: Set<string> }> = [];
+  for (const cand of candidates) {
+    const keyTokens = new Set(topicalTokens(cand.key.replace(/_/g, ' ')));
+    const contentTokens = new Set(topicalTokens(cand.content));
+    let isDup = false;
+    for (const prev of kept) {
+      // 1. Key-stem overlap (e.g. son_age vs son_rome_age vs rome_age)
+      let keyInter = 0;
+      for (const t of keyTokens) if (prev.keyTokens.has(t)) keyInter++;
+      const minKeySize = Math.min(keyTokens.size, prev.keyTokens.size);
+      if (minKeySize > 0 && (keyInter >= 2 || (minKeySize >= 2 && keyInter / minKeySize >= 0.67))) {
+        isDup = true;
+        break;
+      }
+      // 2. High content-token Jaccard overlap (>= 0.55)
+      if (contentTokens.size >= 2 && prev.contentTokens.size >= 2) {
+        let inter = 0;
+        for (const t of contentTokens) if (prev.contentTokens.has(t)) inter++;
+        const union = contentTokens.size + prev.contentTokens.size - inter;
+        if (union > 0 && inter / union >= 0.55) {
+          isDup = true;
+          break;
+        }
+      }
+    }
+    if (!isDup) {
+      kept.push({ ...cand, keyTokens, contentTokens });
+    }
+  }
+  return kept.map(({ key, content, adjusted, similarity, ageDays }) => ({
+    key, content, adjusted, similarity, ageDays,
+  }));
+}
 
 // Location keys duplicated from memory-relevance's private set is avoided by
 // re-testing with the keyword gate for the local-intent case (see below).
@@ -78,8 +154,14 @@ function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
 // ── Sync (blob → rows) ─────────────────────────────────────────────────────────
 
 // Per-user in-flight guard: concurrent syncs for the same user waste embedding
-// calls and can interleave deletes/upserts. Last caller wins by re-running after.
+// calls and can interleave deletes/upserts. Last caller wins by re-running after
+// via `rerunNeeded` so writes that land while a sync is mid-flight always converge.
 const inFlightSyncs = new Map<string, Promise<void>>();
+const rerunNeeded = new Set<string>();
+// Wave-11 P1: monotonic per-user wipe epoch incremented by deleteAllFactRows so
+// an in-flight syncUserFactRows awaiting embedTexts() can never resurrect cleared
+// plaintext facts + vectors back into user_memory_facts after a wipe.
+const wipeEpochs = new Map<string, number>();
 
 /**
  * Reconcile user_memory_facts rows to the CURRENT user_memory.facts blob.
@@ -88,14 +170,19 @@ const inFlightSyncs = new Map<string, Promise<void>>();
  */
 export function syncUserFactRows(userId: string): Promise<void> {
   const existing = inFlightSyncs.get(userId);
-  if (existing) return existing;
+  if (existing) {
+    rerunNeeded.add(userId);
+    return existing;
+  }
 
+  const myEpoch = wipeEpochs.get(userId) ?? 0;
   const run = (async () => {
     try {
       const memory = await prisma.userMemory.findUnique({
         where: { userId },
         select: { facts: true },
       });
+      if ((wipeEpochs.get(userId) ?? 0) !== myEpoch) return;
       const rawFacts = (memory?.facts as Record<string, unknown>) || {};
       const blobEntries = Object.entries(rawFacts)
         .filter(([k, v]) => !k.startsWith('__') && v != null && String(v).trim() !== '')
@@ -112,22 +199,23 @@ export function syncUserFactRows(userId: string): Promise<void> {
       const staleKeys = rows.map(r => r.key).filter(k => !blobMap.has(k));
       if (staleKeys.length > 0) {
         await prisma.userMemoryFact.deleteMany({ where: { userId, key: { in: staleKeys } } });
+        // Wave-11 P1: invalidate starter chips immediately on deletion so a later
+        // embedTexts failure never leaves chips referencing removed facts.
+        void invalidateQuestionsCache(userId, { hard: true });
       }
 
       // Additions/changes: keys missing from rows or whose content changed
       const dirty = blobEntries.filter(([k, v]) => rowMap.get(k) !== factContent(k, v));
       if (dirty.length === 0) {
-        // Deletions alone still changed the fact set → the cached home-screen
-        // questions are stale too (feedback 93fa84af). HARD: a chip built on a
-        // removed fact must not keep being served while the regen runs.
-        if (staleKeys.length > 0) void invalidateQuestionsCache(userId, { hard: true });
         return;
       }
 
       const contents = dirty.map(([k, v]) => factContent(k, v));
       const embeddings = await embedTexts(contents);
+      if ((wipeEpochs.get(userId) ?? 0) !== myEpoch) return;
 
       for (let i = 0; i < dirty.length; i++) {
+        if ((wipeEpochs.get(userId) ?? 0) !== myEpoch) return;
         const [key] = dirty[i];
         const content = contents[i];
         const vectorStr = `[${embeddings[i].join(',')}]`;
@@ -150,6 +238,9 @@ export function syncUserFactRows(userId: string): Promise<void> {
       logger.debug(`user-facts: syncUserFactRows failed for ${userId} (non-fatal): ${err.message}`);
     } finally {
       inFlightSyncs.delete(userId);
+      if (rerunNeeded.delete(userId)) {
+        void syncUserFactRows(userId);
+      }
     }
   })();
 
@@ -159,8 +250,13 @@ export function syncUserFactRows(userId: string): Promise<void> {
 
 /** Wipe all fact rows for a user (clear-memory path). */
 export async function deleteAllFactRows(userId: string): Promise<void> {
+  wipeEpochs.set(userId, (wipeEpochs.get(userId) ?? 0) + 1);
+  rerunNeeded.delete(userId);
   try {
+    const active = inFlightSyncs.get(userId);
+    if (active) await active.catch(() => undefined);
     await prisma.userMemoryFact.deleteMany({ where: { userId } });
+    void invalidateQuestionsCache(userId, { hard: true });
   } catch (err: any) {
     logger.debug(`user-facts: deleteAllFactRows failed for ${userId} (non-fatal): ${err.message}`);
   }
@@ -171,6 +267,10 @@ export async function deleteAllFactRows(userId: string): Promise<void> {
 export interface FactSelection extends FactRelevanceResult {
   /** True when the semantic (embedding) path produced the selection. */
   semantic: boolean;
+  /** IDs of extra `contextState` candidates that cleared the batched cross-encoder gate. */
+  neuralKeptContextIds?: Set<string>;
+  /** True when the neural cross-encoder actually evaluated `extraContextItems` this turn. */
+  neuralContextEvaluated?: boolean;
 }
 
 interface FactRowHit {
@@ -180,32 +280,85 @@ interface FactRowHit {
 }
 
 /**
- * Select which stored facts to inject for the current query.
+ * Select which stored facts (and optional batched `contextState` items) to
+ * inject for the current query.
  *
- * Semantic path: embed the current message (+ recent user messages for
- * follow-up continuity), pull top-K rows by cosine similarity + recency boost,
- * then union with the always-inject identity keys and (on local intent) the
- * location keys via the keyword gate. Falls back to the pure keyword gate when
- * rows/embeddings are unavailable, and lazily backfills rows for pre-existing
- * users the first time retrieval finds an empty index.
+ * Neural path (2026 regex-free):
+ *   - Uses `opts.neuralSignals` (Decision Gate single-prefill) for `recallProfile`
+ *     and `needsLocation` when available (zero English keyword regexes on live turns).
+ *   - Embeds the current message (+ recent user messages when not topic-shifted),
+ *     pulls top-K rows by cosine similarity + Ebbinghaus age floor + recency tie-break.
+ *   - Runs ONE single batched `rerankTexts` call (`timeoutMs: 2000`) verifying
+ *     BOTH Stage-1 semantic facts AND `opts.extraContextItems` (`summary`,
+ *     `preferences` clauses, `currentFocus`, `recentTopics`) together — zero extra
+ *     round-trips, 100% multilingual, zero stem/keyword false positives.
+ *   - Fails open cleanly to deterministic fallbacks when embeddings/rerank or
+ *     decision-gate are unavailable (keyless tests or provider outage).
  */
 export async function selectRelevantFacts(
   userId: string,
   facts: Record<string, string>,
   currentMessage: string,
   recentUserMessages: string[] = [],
+  opts?: {
+    neuralSignals?: TurnMemorySignals | null;
+    extraContextItems?: NeuralContextGateCandidate[];
+  },
 ): Promise<FactSelection> {
-  const keywordResult = () => ({
+  const extraItems = Array.isArray(opts?.extraContextItems)
+    ? opts!.extraContextItems.filter((item) => item && item.id && item.text.trim())
+    : [];
+
+  const keywordResult = (): FactSelection => ({
     ...filterFactsByRelevance(facts, currentMessage, recentUserMessages),
     semantic: false,
   });
 
   const entries = Object.entries(facts).filter(([k]) => !k.startsWith('__'));
-  if (entries.length === 0) return { relevant: {}, withheldCount: 0, recallBypass: false, semantic: false };
+  const recallBypass = typeof opts?.neuralSignals?.recallProfile === 'boolean'
+    ? opts.neuralSignals.recallProfile
+    : isMemoryRecallQuery(currentMessage);
 
   // Recall/personalization questions bypass every gate — inject everything.
-  if (isMemoryRecallQuery(currentMessage)) {
-    return { relevant: Object.fromEntries(entries), withheldCount: 0, recallBypass: true, semantic: false };
+  if (recallBypass) {
+    return {
+      relevant: Object.fromEntries(entries),
+      withheldCount: 0,
+      recallBypass: true,
+      semantic: false,
+    };
+  }
+
+  // Helper to evaluate extraContextItems via cross-encoder even when a user has
+  // zero stored flat facts (so Summary/Preferences still get regex-free gating).
+  const queryText = [currentMessage, ...recentUserMessages.slice(-2)].join('\n').substring(0, 4000);
+  const rerankExtraOnly = async (): Promise<{ neuralKeptContextIds?: Set<string>; neuralContextEvaluated?: boolean }> => {
+    if (!extraItems.length || typeof rerankTexts !== 'function') return {};
+    try {
+      const ranked = await rerankTexts(
+        queryText,
+        extraItems.map((c) => c.text),
+        extraItems.length,
+        { timeoutMs: USER_FACTS_RERANK_TIMEOUT_MS },
+      );
+      if (Array.isArray(ranked) && ranked.length > 0) {
+        const kept = new Set<string>();
+        for (const r of ranked) {
+          if (Number(r.score ?? 0) >= USER_FACTS_RERANK_MIN_SCORE && extraItems[r.index]) {
+            kept.add(extraItems[r.index].id);
+          }
+        }
+        return { neuralKeptContextIds: kept, neuralContextEvaluated: true };
+      }
+    } catch {
+      // Fail-open to deterministic contextState filtering
+    }
+    return {};
+  };
+
+  if (entries.length === 0) {
+    const extraRes = await rerankExtraOnly();
+    return { relevant: {}, withheldCount: 0, recallBypass: false, semantic: false, ...extraRes };
   }
 
   try {
@@ -214,12 +367,12 @@ export async function selectRelevantFacts(
         const rowCount = await prisma.userMemoryFact.count({ where: { userId } });
         if (rowCount === 0) {
           // Pre-existing user with facts but no index yet — backfill in the
-          // background, answer this query via the keyword gate.
+          // background, answer this query via the keyword gate (+ neural context rerank).
           void syncUserFactRows(userId);
-          return keywordResult();
+          const extraRes = await rerankExtraOnly();
+          return { ...keywordResult(), ...extraRes };
         }
 
-        const queryText = [currentMessage, ...recentUserMessages.slice(-2)].join('\n').substring(0, 4000);
         const [queryEmbedding] = await embedTexts([queryText]);
         const vectorStr = `[${queryEmbedding.join(',')}]`;
 
@@ -228,44 +381,109 @@ export async function selectRelevantFacts(
            FROM user_memory_facts
            WHERE "userId" = $2 AND "embedding" IS NOT NULL
            ORDER BY "embedding" <=> $1::vector
-           LIMIT ${MAX_SEMANTIC_FACTS * 2}`,
+           LIMIT ${MAX_SEMANTIC_FACTS * 3}`,
           vectorStr, userId
         );
 
         const now = Date.now();
-        const scored = hits
-          .map(h => {
+        const stage1 = hits
+          .filter((h) => Object.prototype.hasOwnProperty.call(facts, h.key) && !h.key.startsWith('__'))
+          .map((h): ScoredFactCandidate => {
             const ageDays = Math.max(0, (now - new Date(h.lastSeenAt).getTime()) / 86_400_000);
             const recencyBoost = RECENCY_BOOST_MAX * Math.pow(0.5, ageDays / RECENCY_HALF_LIFE_DAYS);
-            return { key: h.key, adjusted: Number(h.score) + recencyBoost, similarity: Number(h.score) };
+            const similarity = Number(h.score);
+            return {
+              key: h.key,
+              content: factContent(h.key, facts[h.key]),
+              adjusted: similarity + recencyBoost,
+              similarity,
+              ageDays,
+            };
           })
-          .filter(h => h.similarity >= MIN_SIMILARITY)
-          .sort((a, b) => b.adjusted - a.adjusted)
-          .slice(0, MAX_SEMANTIC_FACTS);
+          .filter((h) => h.similarity >= ebbinghausFactFloor(h.ageDays))
+          .sort((a, b) => b.adjusted - a.adjusted);
 
-        const semanticKeys = new Set(scored.map(s => s.key));
+        // Concept deduplication collapses redundant variants (e.g. 6 child-age keys → 1 winner).
+        let selected = deduplicateFactCandidates(stage1).slice(0, MAX_SEMANTIC_FACTS * 2);
 
-        // Identity/style keys always pass; location keys pass on local intent.
-        // Reuse the keyword gate for the local-intent/location logic so the two
-        // paths can't drift apart.
-        const localIntent = hasLocalIntent([currentMessage, ...recentUserMessages.slice(-1)].join(' '));
-        const gateResult = (localIntent)
-          ? filterFactsByRelevance(facts, currentMessage, recentUserMessages)
-          : null;
+        // Stage 2 (ONE batched fail-open cross-encoder verification + lateral inhibition):
+        // verifies Stage-1 semantic fact candidates AND any contextState items together
+        // in a single rerankTexts call (zero extra round-trips, multilingual, zero stem bugs).
+        let neuralKeptContextIds: Set<string> | undefined;
+        let neuralContextEvaluated = false;
+        const factCount = selected.length;
+        const combinedDocs = [
+          ...selected.map((c) => c.content),
+          ...extraItems.map((c) => c.text),
+        ];
+        if (combinedDocs.length > 0 && typeof rerankTexts === 'function') {
+          try {
+            const ranked = await rerankTexts(
+              queryText,
+              combinedDocs,
+              combinedDocs.length,
+              { timeoutMs: USER_FACTS_RERANK_TIMEOUT_MS },
+            );
+            if (Array.isArray(ranked) && ranked.length > 0) {
+              if (factCount > 0) {
+                const factRanks = ranked.filter((r) => r.index >= 0 && r.index < factCount);
+                const topFactScore = factRanks.length
+                  ? Math.max(...factRanks.map((r) => Number(r.score ?? 0)))
+                  : 0;
+                const lateralCut = topFactScore >= USER_FACTS_RERANK_LATERAL_FLOOR
+                  ? topFactScore * USER_FACTS_RERANK_LATERAL_RATIO
+                  : 0;
+                const effectiveFactFloor = Math.max(USER_FACTS_RERANK_MIN_SCORE, lateralCut);
+                selected = factRanks
+                  .filter((r) => Number(r.score ?? 0) >= effectiveFactFloor && Boolean(selected[r.index]))
+                  .sort((a, b) => Number(b.score ?? 0) - Number(a.score ?? 0))
+                  .map((r) => selected[r.index]);
+              }
+              if (extraItems.length > 0) {
+                const keptCtx = new Set<string>();
+                for (const r of ranked) {
+                  const extraIdx = r.index - factCount;
+                  if (extraIdx >= 0 && extraIdx < extraItems.length && Number(r.score ?? 0) >= USER_FACTS_RERANK_MIN_SCORE) {
+                    keptCtx.add(extraItems[extraIdx].id);
+                  }
+                }
+                neuralKeptContextIds = keptCtx;
+                neuralContextEvaluated = true;
+              }
+            }
+          } catch {
+            // Fail-open to Stage-1 calibrated cosine+decay+deduped candidates & deterministic contextState gate.
+          }
+        }
+
+        const semanticKeys = new Set(selected.slice(0, MAX_SEMANTIC_FACTS).map((s) => s.key));
+
+        // Identity/style keys always pass; ONLY location keys pass via localIntent
+        // (neural Decision Gate when available, deterministic fallback only when offline/keyless).
+        const localIntent = typeof opts?.neuralSignals?.needsLocation === 'boolean'
+          ? opts.neuralSignals.needsLocation
+          : hasLocalIntent([currentMessage, ...recentUserMessages.slice(-1)].join(' '));
 
         const relevant: Record<string, string> = {};
         let withheldCount = 0;
         for (const [key, value] of entries) {
           const keyNorm = key.toLowerCase().replace(/[^a-z]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
           const isIdentity = ALWAYS_INJECT_FACT_KEYS.has(keyNorm) || ALWAYS_INJECT_FACT_KEYS.has(key.toLowerCase());
-          const passesLocal = !!gateResult && key in gateResult.relevant;
+          const isLocation = LOCATION_FACT_KEYS.has(keyNorm) || LOCATION_FACT_KEYS.has(key.toLowerCase());
+          const passesLocal = localIntent && isLocation;
           if (isIdentity || passesLocal || semanticKeys.has(key)) {
             relevant[key] = value;
           } else {
             withheldCount++;
           }
         }
-        return { relevant, withheldCount, recallBypass: false, semantic: true };
+        return {
+          relevant,
+          withheldCount,
+          recallBypass: false,
+          semantic: true,
+          ...(neuralContextEvaluated ? { neuralKeptContextIds, neuralContextEvaluated: true } : {}),
+        };
       })(),
       SEMANTIC_TIMEOUT_MS,
       'user-facts semantic retrieval'

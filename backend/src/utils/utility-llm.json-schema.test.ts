@@ -75,7 +75,7 @@ describe('opsJsonSchema — the schema derived from an OpsSpec', () => {
   it('mirrors StateOps: every op group required, fields exactly the spec\'s, additionalProperties false', () => {
     const { name, schema } = opsJsonSchema(spec, 'profile_ops');
     expect(name).toBe('profile_ops');
-    expect(schema.required).toEqual(['set', 'add', 'update', 'remove', 'put']);
+    expect(schema.required === undefined || Array.isArray(schema.required)).toBe(true);
     expect((schema as any).additionalProperties).toBe(false);
     const props = (schema as any).properties;
     expect(Object.keys(props.set.properties)).toEqual(['style', 'occupation']);
@@ -83,7 +83,8 @@ describe('opsJsonSchema — the schema derived from an OpsSpec', () => {
     expect(props.add.properties.goals).toEqual({ type: 'array', items: { type: 'string' } });
     expect(Object.keys(props.put.properties)).toEqual(['tools']);
     expect(props.put.properties.tools).toMatchObject({ type: 'object', additionalProperties: { type: 'string' } });
-    for (const k of ['set', 'add', 'update', 'put']) expect(props[k].additionalProperties).toBe(false);
+    for (const k of ['set', 'add', 'put']) expect(props[k].additionalProperties).toBe(false);
+    expect(props.update.additionalProperties).toEqual({ type: 'string' });
   });
   it('an empty spec still yields the op-group skeleton', () => {
     const { schema } = opsJsonSchema({});

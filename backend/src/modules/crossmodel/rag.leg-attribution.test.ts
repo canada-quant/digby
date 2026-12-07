@@ -103,6 +103,7 @@ beforeEach(() => {
   mockedOverrides.mockImplementation(async () => ({}));
   mockedResolve.mockImplementation(async () => null);
   rag.__resetRungHealthForTests();
+  rag.__setRagEmbedMetricSampleEveryForTest(1);
 });
 
 /** Attempt rows for a kind. The EMBED lane tags attempts `unit:'attempt'` so a

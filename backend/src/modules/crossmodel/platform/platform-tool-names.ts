@@ -111,6 +111,9 @@ export const PLATFORM_READ_TOOLS = [
   // the delegation ledger's reads (build 2026-10-11 DL-1 — platform/delegation-task-tools.ts): one task / the
   // caller's delegations with ONE state each — the status source that replaces polling lanes. Scoped to the caller.
   'task_get', 'task_list',
+  // Memory & Context Upgrade Phases 2 & 3 (platform/memory-tools.ts): episodic recall,
+  // procedural learnings list, bi-temporal knowledge graph query, and document outline TOC.
+  'recall_past_chats', 'list_learnings', 'query_knowledge_graph', 'get_document_outline',
 ] as const;
 
 /** Mutating platform tools — join MUTATING_TOOLS for auto/plan/ask gating. */
@@ -207,6 +210,8 @@ export const PLATFORM_MUTATING_TOOLS = [
   // without confirmation: "set up Telegram and I can message you later").
   'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas', 'patch_canvas',
   'revoke_share_link', 'notify_user', 'set_chat_instructions',
+  // Memory & Context Upgrade Phase 2 (platform/memory-tools.ts): governed procedural learnings lifecycle.
+  'manage_learning',
   // email AS Digby (ticket 54f237bf): sends from the instance's OWN identity
   // (digby@digby.ai) via SMTP — machine-capable (a scheduled digest must be
   // able to send one), NON-consequential like notify_user but outbound to ANY

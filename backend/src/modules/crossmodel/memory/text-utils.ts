@@ -55,7 +55,7 @@ export function stripPgUnsafe(s: string): string {
  * when anything changed — callers use it to emit telemetry only on real hits,
  * never on the clean fast path.
  */
-export function pgSafeDeep<T>(v: T, report?: { stripped: boolean; dropped: number }): T {
+export function pgSafeDeep<T>(v: T, report?: { stripped: boolean; dropped: number }, seen?: WeakSet<object>): T {
   if (typeof v === 'string') {
     if (!/[\uD800-\uDFFF\u0000]/.test(v)) return v;
     const clean = stripPgUnsafe(v);
@@ -63,19 +63,38 @@ export function pgSafeDeep<T>(v: T, report?: { stripped: boolean; dropped: numbe
     return clean as unknown as T;
   }
   if (Array.isArray(v)) {
-    const out = v.map((x) => pgSafeDeep(x, report));
-    return (report?.stripped ? out : v) as unknown as T;
+    const active = seen ?? new WeakSet<object>();
+    if (active.has(v)) return '[Circular]' as unknown as T;
+    active.add(v);
+    try {
+      let changed = false;
+      const out = v.map((x) => {
+        const cx = pgSafeDeep(x, report, active);
+        if (cx !== x) changed = true;
+        return cx;
+      });
+      return (changed ? out : v) as unknown as T;
+    } finally {
+      active.delete(v);
+    }
   }
   if (v && typeof v === 'object' && !(v instanceof Date) && !(v instanceof Uint8Array)) {
-    const out: Record<string, unknown> = {};
-    let changed = false;
-    for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
-      const ck = pgSafeDeep(k, report);
-      const cv = pgSafeDeep(val, report);
-      if (ck !== k || cv !== val) changed = true;
-      out[ck] = cv;
+    const active = seen ?? new WeakSet<object>();
+    if (active.has(v as object)) return '[Circular]' as unknown as T;
+    active.add(v as object);
+    try {
+      const out: Record<string, unknown> = {};
+      let changed = false;
+      for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+        const ck = pgSafeDeep(k, report, active);
+        const cv = pgSafeDeep(val, report, active);
+        if (ck !== k || cv !== val) changed = true;
+        out[ck] = cv;
+      }
+      return (changed ? out : v) as unknown as T;
+    } finally {
+      active.delete(v as object);
     }
-    return (changed ? out : v) as unknown as T;
   }
   return v;
 }

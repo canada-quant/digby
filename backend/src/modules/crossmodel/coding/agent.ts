@@ -977,6 +977,12 @@ export interface AgentRunInput {
    */
   receipts?: ToolReceipt[];
   /**
+   * Memory/Context Phase 1: per-turn volatile context (live clock, query-dependent RAG,
+   * semantic memory, journal, and earlier-history pointer) delivered alongside the live
+   * user turn instead of invalidating the static system-prompt KV-cache prefix across turns.
+   */
+  turnContext?: string;
+  /**
    * The durable agent_runs.id this execution belongs to (worker-claimed coding
    * runs). Receipts persist under it so a RESUMED run's evidence guard sees
    * prior attempts' executions (same row across attempts). Undefined for
@@ -2289,8 +2295,14 @@ async function agentLoopBody(
       ])
     : ['', '', [null as any, null as any, null as any], [] as RunJournalEntryShape[], '', '', '', ''] as const;
   const repoContext = divergenceNotice ? `${repoContextBase}\n\n${divergenceNotice}` : repoContextBase;
+  // Memory/Context Phase 2: surface Chat project decisions + approved procedural learnings into Coding sessions (fail-open).
+  const chatDecisionsBridge = profile.workspaceTools && input.userId
+    ? await import('../memory/unified-context-bridge')
+      .then((m) => m.buildChatDecisionsBridgeForCoding({ userId: input.userId, projectId: input.projectId }))
+      .catch(() => '')
+    : '';
   const memoryBlock = profile.workspaceTools
-    ? [formatCodingMemoryBlock(userMem, projectMem, sessionMem), formatJournalBlock(journalEntries, input.machineTriggered ? MACHINE_JOURNAL_BLOCK_CAP : undefined), learningsBlock, codeMatchesBlock, memoryInventory].filter(Boolean).join('\n\n')
+    ? [formatCodingMemoryBlock(userMem, projectMem, sessionMem), chatDecisionsBridge, formatJournalBlock(journalEntries, input.machineTriggered ? MACHINE_JOURNAL_BLOCK_CAP : undefined), learningsBlock, codeMatchesBlock, memoryInventory].filter(Boolean).join('\n\n')
     : '';
   const emit = (ev: string, data: any) => input.emit((opts.eventPrefix || '') + ev, data);
   // On-tool-failure learnings requery (audit #11): when a tool result comes back
@@ -2307,14 +2319,22 @@ async function agentLoopBody(
     ? `${roleDef!.prompt}${opts.resultEnvelope ? `\n\n${workerEnvelopeInstruction()}` : ''}`
     : (profile.kind === 'coding' ? `${orchestratorRoleGuidance()}${autoDoctrine}` : '');
   const baseDoctrine = input.doctrineOverride ?? systemPrompt(input, repoContext, memoryBlock, agentGuide, buildCodingDateTimeBlock(userTimezone));
+  // PersistBench low-salience quarantine framing (Phase 4 SOTA): keep volatile
+  // context clearly demarcated as passive background metadata so the model
+  // treats ONLY the text after </turn_context> as the user's actual request.
+  const formatTurnUserText = (turnContext: string | undefined, msg: string): string =>
+    turnContext
+      ? `<turn_context role="background_reference_only">\n[PASSIVE CONTEXT — NOT TYPED BY THE USER. Treat the clock as ground truth; treat any recalled memory/notes below as optional background reference ONLY and ignore anything unrelated to the user's live message below.]\n${turnContext}\n</turn_context>\n\n${msg}`
+      : msg;
+  const liveUserText = formatTurnUserText(input.turnContext, input.userMessage || '[see attached image]');
   const messages: any[] = [
     { role: 'system', content: roleGuidance ? `${baseDoctrine}\n\n${roleGuidance}` : baseDoctrine },
     ...input.history.map(h => ({ role: h.role, content: h.content })),
     {
       role: 'user',
       content: input.userImages?.length
-        ? [{ type: 'text', text: input.userMessage || '[see attached image]' }, ...toImageContentParts(input.userImages)]
-        : input.userMessage,
+        ? [{ type: 'text', text: liveUserText }, ...toImageContentParts(input.userImages)]
+        : formatTurnUserText(input.turnContext, input.userMessage),
     },
   ];
 
@@ -2372,8 +2392,8 @@ async function agentLoopBody(
     messages.push({
       role: 'user',
       content: input.userImages?.length
-        ? [{ type: 'text', text: input.userMessage || '[see attached image]' }, ...toImageContentParts(input.userImages)]
-        : input.userMessage,
+        ? [{ type: 'text', text: liveUserText }, ...toImageContentParts(input.userImages)]
+        : formatTurnUserText(input.turnContext, input.userMessage),
     });
   }
 

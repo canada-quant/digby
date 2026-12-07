@@ -33,9 +33,9 @@
  * 'raw-fallback' (the hybrid legs returned NOTHING for the scope — this is the
  * incident class, and it must stay at zero).
  *
- * Kill switch: SAME_RUN_RAW_RECALL_DISABLED=1 restores the pre-fix read
- * exactly (hybrid only, empty result stays empty). Read per call — an env flip
- * needs no restart.
+ * (RSW-1 t37: the SAME_RUN_RAW_RECALL_DISABLED kill switch was retired
+ * 2026-12-05 — the raw recall always applies; rollback = restore the row + the
+ * sameRunRawRecallDisabled helper + the coding-retrieval conjunct.)
  */
 
 /** Kill switch (per call, no restart needed). */
@@ -150,12 +150,18 @@ export function pickRawRecall<T extends RawRecallRow>(
   opts: { now?: number; k?: number; windowMinutes?: number } = {},
 ): RawRecallPick<T> | null {
   if (!Array.isArray(rows) || !rows.length) return null;
-  const now = typeof opts.now === 'number' ? opts.now : Date.now();
-  const windowMs = (opts.windowMinutes ?? sameRunWindowMinutes()) * 60_000;
-  const limit = Math.max(1, Math.min(SAME_RUN_RAW_MAX_ROWS, Math.floor(opts.k ?? SAME_RUN_RAW_MAX_ROWS)));
+  const now = typeof opts.now === 'number' && Number.isFinite(opts.now) ? opts.now : Date.now();
+  const rawWin = opts.windowMinutes;
+  const winMins = typeof rawWin === 'number' && Number.isFinite(rawWin) && rawWin >= 0 ? rawWin : sameRunWindowMinutes();
+  const windowMs = winMins * 60_000;
+  const rawK = opts.k;
+  const limit = typeof rawK === 'number' && Number.isFinite(rawK) && rawK >= 1
+    ? Math.min(SAME_RUN_RAW_MAX_ROWS, Math.floor(rawK))
+    : SAME_RUN_RAW_MAX_ROWS;
 
   const scored: Array<{ row: T; createdAt: number; overlap: number }> = [];
   for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
     const created = typeof row.createdAt === 'number' ? row.createdAt : new Date(row.createdAt as any).getTime();
     if (!Number.isFinite(created)) continue; // an unparseable timestamp is not evidence of freshness
     const age = now - created;
@@ -167,9 +173,21 @@ export function pickRawRecall<T extends RawRecallRow>(
   const overlapping = scored.filter((s) => s.overlap >= RAW_FIRST_MIN_OVERLAP);
   if (mode === 'first' && !overlapping.length) return null; // no vocabulary match → hybrid decides
   const pool = mode === 'first' ? overlapping : scored;
-  // Freshest first, then by overlap: a same-run write is the row the model just made.
-  pool.sort((a, b) => (b.createdAt - a.createdAt) || (b.overlap - a.overlap));
+  if (mode === 'fallback') {
+    // Fallback mode prefers overlapping same-run rows ahead of 0-overlap noise,
+    // then freshest first within each tier.
+    pool.sort((a, b) => {
+      const aHit = a.overlap > 0 ? 1 : 0;
+      const bHit = b.overlap > 0 ? 1 : 0;
+      if (aHit !== bHit) return bHit - aHit;
+      return (b.createdAt - a.createdAt) || (b.overlap - a.overlap);
+    });
+  } else {
+    // Freshest first, then by overlap: a same-run write is the row the model just made.
+    pool.sort((a, b) => (b.createdAt - a.createdAt) || (b.overlap - a.overlap));
+  }
   const picked = pool.slice(0, limit);
+  if (!picked.length) return null;
   const newest = picked[0];
   return {
     rows: picked.map((p) => p.row),

@@ -67,7 +67,7 @@ export const ALWAYS_INJECT_FACT_KEYS = new Set([
  * 2026-07-05: added after local-restaurant re-ask clusters where the AI couldn't tell
  * the query was about the user's own region.
  */
-const LOCATION_FACT_KEYS = new Set([
+export const LOCATION_FACT_KEYS = new Set([
   'location', 'city', 'town', 'region', 'country', 'area', 'locale',
   'based_in', 'basedin', 'lives_in', 'livesin', 'hometown', 'home_town',
   'neighborhood', 'neighbourhood', 'address', 'residence', 'timezone_city',
@@ -100,7 +100,7 @@ export function hasLocalIntent(message: string): boolean {
 }
 
 /** Common English stopwords + generic chat verbs — never count as topical overlap. */
-const STOPWORDS = new Set([
+export const STOPWORDS = new Set([
   'the', 'and', 'for', 'are', 'but', 'not', 'you', 'your', 'yours', 'all', 'any',
   'can', 'could', 'would', 'should', 'may', 'might', 'shall', 'will', 'must',
   'has', 'have', 'had', 'was', 'were', 'been', 'being', 'this', 'that', 'these',
@@ -121,38 +121,65 @@ const STOPWORDS = new Set([
   'after', 'between', 'each', 'few', 'many', 'both', 'either', 'neither',
 ]);
 
-/** Tokenize text into lowercase topical tokens (stopwords + short tokens removed). */
+/** Tokenize text into lowercase topical tokens (stopwords + short tokens removed; diacritics folded). */
 export function topicalTokens(text: string): string[] {
   if (!text) return [];
   return text
     .toLowerCase()
     .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/[‘’‚‛]/g, "'")
     .split(/[^a-z0-9]+/)
     .filter(t => t.length >= 3 && !STOPWORDS.has(t) && !/^\d+$/.test(t));
 }
 
+interface TokenMatcher {
+  exact: Set<string>;
+  prefix4: Map<string, string[]>;
+}
+
 /**
- * Loose stem match: tokens count as matching when equal, or when one prefixes
- * the other with at least 4 shared leading chars ("cook" ~ "cooking",
- * "vegetarian" ~ "vegetarians"). Keeps the gate cheap but tolerant of plurals
- * and simple inflection.
+ * Build an O(M) index over `messageTokens` that answers `tokensMatch(c, m)`
+ * identically to the pairwise scan: exact equality via Set, and ≥4-char prefix
+ * matches via 4-char prefix buckets (any two ≥4-char strings where one is a
+ * prefix of the other necessarily share their first 4 characters).
  */
-function tokensMatch(a: string, b: string): boolean {
-  if (a === b) return true;
-  if (Math.min(a.length, b.length) < 4) return false;
-  return a.startsWith(b) || b.startsWith(a);
+function buildTokenMatcher(messageTokens: string[]): TokenMatcher {
+  const exact = new Set<string>();
+  const prefix4 = new Map<string, string[]>();
+  for (const m of messageTokens) {
+    if (!m || exact.has(m)) continue;
+    exact.add(m);
+    if (m.length >= 4) {
+      const p4 = m.slice(0, 4);
+      let bucket = prefix4.get(p4);
+      if (!bucket) { bucket = []; prefix4.set(p4, bucket); }
+      bucket.push(m);
+    }
+  }
+  return { exact, prefix4 };
+}
+
+function matchesIndexedTokens(candidateTokens: string[], matcher: TokenMatcher): boolean {
+  if (candidateTokens.length === 0 || matcher.exact.size === 0) return false;
+  for (const c of candidateTokens) {
+    if (matcher.exact.has(c)) return true;
+    if (c.length >= 4) {
+      const bucket = matcher.prefix4.get(c.slice(0, 4));
+      if (bucket) {
+        for (const m of bucket) {
+          if (c.startsWith(m) || m.startsWith(c)) return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 /** Does any token from `candidateTokens` topically overlap the message token set? */
 export function hasTopicalOverlap(candidateTokens: string[], messageTokens: string[]): boolean {
   if (candidateTokens.length === 0 || messageTokens.length === 0) return false;
-  for (const c of candidateTokens) {
-    for (const m of messageTokens) {
-      if (tokensMatch(c, m)) return true;
-    }
-  }
-  return false;
+  return matchesIndexedTokens(candidateTokens, buildTokenMatcher(messageTokens));
 }
 
 /**
@@ -188,6 +215,7 @@ export function filterFactsByRelevance(
   currentMessage: string,
   recentUserMessages: string[] = [],
 ): FactRelevanceResult {
+  if (!facts || typeof facts !== 'object') return { relevant: {}, withheldCount: 0, recallBypass: false };
   const entries = Object.entries(facts).filter(([k]) => !k.startsWith('__'));
   if (entries.length === 0) return { relevant: {}, withheldCount: 0, recallBypass: false };
 
@@ -197,8 +225,8 @@ export function filterFactsByRelevance(
 
   // Current message weighs most; include up to the last 2 user messages so
   // short follow-ups ("what about the second one?") keep topical continuity.
-  const messageTokens = topicalTokens(
-    [currentMessage, ...recentUserMessages.slice(-2)].join(' ')
+  const messageMatcher = buildTokenMatcher(
+    topicalTokens([currentMessage, ...recentUserMessages.slice(-2)].join(' ')),
   );
 
   // Location-relative query? Then location-type facts pass even without a token match.
@@ -217,7 +245,7 @@ export function filterFactsByRelevance(
       continue;
     }
     const factTokens = topicalTokens(`${key.replace(/_/g, ' ')} ${String(value)}`);
-    if (hasTopicalOverlap(factTokens, messageTokens)) {
+    if (matchesIndexedTokens(factTokens, messageMatcher)) {
       relevant[key] = value;
     } else {
       withheldCount++;
@@ -242,4 +270,63 @@ export function isTextRelevantToMessage(
     [currentMessage, ...recentUserMessages.slice(-2)].join(' ')
   );
   return hasTopicalOverlap(topicalTokens(text), messageTokens);
+}
+
+/**
+ * Response-style / formatting clauses that govern HOW Digby writes rather than
+ * injecting topical lifestyle/domain content. Safe to keep when short.
+ */
+const STYLE_PREFERENCE_CLAUSE_RE = /\b(concise|brief|direct|bullet(?:ed|s)?|format(?:ting)?|tone|verbose|detailed|short answers?|plain language|no emojis?|metric|imperial|celsius|fahrenheit|step[- ]by[- ]step|actionable|executive summary|table format|tldr|tl;dr|structured|scannable)\b/i;
+
+/**
+ * Filter a free-text `contextState.preferences` string clause-by-clause so
+ * domain-specific lifestyle preferences (e.g. kitchen aesthetic, pantry bins,
+ * diet, robes, hotels) are ONLY injected when they topically relate to the
+ * current question, while compact response-formatting/style preferences pass.
+ *
+ * Pure & zero-latency. Recall queries bypass filtering.
+ */
+export function filterPreferenceClausesByRelevance(
+  preferences: string | null | undefined,
+  currentMessage: string,
+  recentUserMessages: string[] = [],
+  recallBypass = false,
+): string {
+  const raw = String(preferences ?? '').trim();
+  if (!raw) return '';
+  if (recallBypass || isMemoryRecallQuery(currentMessage)) return raw;
+
+  const messageMatcher = buildTokenMatcher(
+    topicalTokens([currentMessage, ...recentUserMessages.slice(-2)].join(' ')),
+  );
+
+  // Split on semicolons, newlines, or sentence breaks; if a single clause is
+  // still a long comma-packed list (>140 chars), also split on comma-separated
+  // preference items (ignoring commas inside parentheses).
+  const rawClauses = raw
+    .split(/[;\n]+|(?<=[.!?])\s+/)
+    .map((s) => s.trim().replace(/^[-•*]\s*/, ''))
+    .filter(Boolean);
+
+  const clauses: string[] = [];
+  for (const c of rawClauses) {
+    if (c.length > 140 && !/[()]/.test(c)) {
+      const sub = c.split(/,\s+/).map((s) => s.trim()).filter(Boolean);
+      if (sub.length >= 3) {
+        clauses.push(...sub);
+        continue;
+      }
+    }
+    clauses.push(c);
+  }
+
+  const kept: string[] = [];
+  for (const clause of clauses) {
+    const isPureStyle = clause.length <= 100 && STYLE_PREFERENCE_CLAUSE_RE.test(clause)
+      && !/\b(kitchen|pantry|home|decor|aesthetic|food|diet|meal|vegan|vegetarian|pescatarian|floor|travel|hotel|shop|brand|color|colour|brass|oak|furniture|cloth|robe)\b/i.test(clause);
+    if (isPureStyle || matchesIndexedTokens(topicalTokens(clause), messageMatcher)) {
+      kept.push(clause);
+    }
+  }
+  return kept.join('; ');
 }

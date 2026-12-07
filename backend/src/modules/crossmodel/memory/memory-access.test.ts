@@ -71,11 +71,11 @@ describe('ownedProjectIds — the ONLY set cross-project blending may span', () 
     expect((await ownedProjectIds('alice', { exclude: ['C'] })).sort()).toEqual(['G', 'R']);
   });
 
-  it('excludeUserSpace (2026-10-20) asks the DB for isUserSpace false — the hidden space never joins a learnings blend', async () => {
+  it('excludeUserSpace (2026-10-20) asks the DB for isUserSpace false and archivedAt null by default', async () => {
     await ownedProjectIds('alice', { excludeUserSpace: true });
-    expect(mockPrisma.crossModelProject.findMany.mock.calls.at(-1)[0].where).toEqual({ userId: 'alice', isUserSpace: false });
+    expect(mockPrisma.crossModelProject.findMany.mock.calls.at(-1)[0].where).toEqual({ userId: 'alice', archivedAt: null, isUserSpace: false });
     await ownedProjectIds('alice', { exclude: ['C'] });
-    expect(mockPrisma.crossModelProject.findMany.mock.calls.at(-1)[0].where).toEqual({ userId: 'alice', id: { notIn: ['C'] } });
+    expect(mockPrisma.crossModelProject.findMany.mock.calls.at(-1)[0].where).toEqual({ userId: 'alice', archivedAt: null, id: { notIn: ['C'] } });
   });
 
   it('fails closed', async () => {

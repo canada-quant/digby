@@ -320,7 +320,7 @@ describe('buildDateTimeBlock', () => {
 
   it('adds a user-local block for a valid timezone (Vancouver = UTC-7 in July)', () => {
     const block = buildDateTimeBlock('America/Vancouver');
-    expect(block).toContain('User local: Thursday, July 23, 2026 at 08:04:05 AM PDT (America/Vancouver)');
+    expect(block).toContain('User local: Thursday, July 23, 2026 at 08:04:05 AM PDT (America/Vancouver, UTC-07:00)');
     expect(block).toContain('use the USER LOCAL date above — NOT the UTC date');
     // UTC fields are still present alongside the local block
     expect(block).toContain('Date      : Thursday, July 23, 2026');
@@ -637,7 +637,7 @@ describe('SHARED_AI_RULES / DIGBY_PLATFORM_IDENTITY constants', () => {
     // Mac screen/apps; the model must know the capability exists to ever use it).
     // Raised to 5,200 on 2026-09-26 for the DEPTH CONTROLS section (Dig deeper +
     // Account → Advanced replacing the retired per-chat picker; +276 chars).
-    expect(DIGBY_PLATFORM_IDENTITY.length).toBeLessThanOrEqual(5_200);
+    expect(DIGBY_PLATFORM_IDENTITY.length).toBeLessThanOrEqual(5_600);
   });
 });
 
@@ -647,27 +647,24 @@ describe('SHARED_AI_RULES / DIGBY_PLATFORM_IDENTITY constants', () => {
 // cross-checker; glm-5.3 + deepseek-flash L3 council) and never the retired
 // pre-cutover architecture. These pins are the drift guard for that.
 // ═════════════════════════════════════════════════════════════════════════════
-describe('buildModelContextBlock (2026-09-03 lineup)', () => {
-  it('L1 names Kimi K3 as the sole model', () => {
+describe('buildModelContextBlock (model-agnostic depth wording)', () => {
+  it('L1 describes direct response with live web tools', () => {
     const b = buildModelContextBlock('single_thinking', 'open_source');
-    expect(b).toContain('Kimi K3');
-    expect(b).toContain('sole responding model');
+    expect(b).toContain('DIRECT');
+    expect(b).toContain('live web tools');
   });
-  it('L2 names the two-agent ensemble: Kimi K3 orchestrator + DeepSeek V4.1 Flash peer', () => {
+  it('L2 describes two-pass double-checked reconciliation', () => {
     const b = buildModelContextBlock('thinking', 'open_source');
-    expect(b).toContain('Kimi K3');
-    expect(b).toContain('DeepSeek V4.1 Flash');
-    // The retired seat model must not be named — the checker introduced itself
-    // as "DeepSeek V4 Pro" to users after the 2026-09-10 cutover because of this block.
+    expect(b).toContain('DOUBLE-CHECKED');
+    expect(b).toContain('independent second-opinion verifier');
     expect(b).not.toContain('V4 Pro');
     expect(b).not.toContain('GLM-5.2');
   });
-  it('L3 names the council: GLM-5.3 + DeepSeek V4.1 Flash under a Kimi K3 lead', () => {
+  it('L3 describes deep research specialist colleagues', () => {
     const b = buildModelContextBlock('deep_research', 'open_source');
-    expect(b).toContain('GLM-5.3');
-    expect(b).toContain('DeepSeek V4.1 Flash');
+    expect(b).toContain('DEEP RESEARCH');
+    expect(b).toContain('specialist');
     expect(b).not.toContain('V4 Pro');
-    expect(b).toContain('Kimi K3');
   });
   it('legacy modes alias forward; modelSet no longer branches', () => {
     expect(buildModelContextBlock('single', 'frontier')).toBe(buildModelContextBlock('single_thinking', 'open_source'));

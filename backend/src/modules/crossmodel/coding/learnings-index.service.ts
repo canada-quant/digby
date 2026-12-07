@@ -28,6 +28,7 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { storeGet, storePut } from '../memory/context-store';
 import { memReplaceRef, memSearch } from '../memory/unified-memory.service';
+import { isProviderPlanWindowQuotaText, planQuotaHoldExemptDisabled } from './provider-quota';
 import logger from '../../../utils/logger';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 
@@ -384,9 +385,6 @@ export async function buildLearningsBlock(
 // derail breaker, and auto-filed a mishap whose failure texts were file
 // excerpts.
 const FAILURE_MARKERS: RegExp[] = [
-  // tool-executor's catch-all, now carrying the machine-readable header
-  // (`[tool_error code=… retryable=…] Tool call failed: …`); the bare form is
-  // kept for historical transcripts.
   /^(?:\[tool_error code=\w+ retryable=(?:true|false)\] )?Tool \S+ failed:/,
   /^\{\s*"ok":\s*false/,                  // platform tools' structured refusal envelope (JSON.stringify …,null,1)
   /^Verify FAILED at/,                    // verify tool
@@ -396,9 +394,6 @@ const FAILURE_MARKERS: RegExp[] = [
   // tools.ts schedule_self rejection, authored `⚠️ schedule_self FAILED — …`;
   // .{0,3} tolerates the emoji+space prefix, ^ pins it to the envelope start.
   /^.{0,3}schedule_\w+ FAILED — no schedule was created/,
-  // agent-loop hard-timeout backstop (agent.ts). "was aborted" is the old
-  // wording, kept for historical transcripts; the tool is not cancelled, so
-  // the current text says its result was discarded.
   /^Tool "[^"]+" exceeded \d+s and (?:was aborted|its result was discarded)/,
   // Document-tools existence refusals (tool-executor.ts: read_document /
   // update_document / fill_pdf_form) — harness-authored envelopes at result
@@ -448,8 +443,6 @@ const FAILURE_MARKERS: RegExp[] = [
 // so anchor it to the tail: content merely QUOTING an exit marker mid-string
 // (a log excerpt, this file's own source) is never failure-shaped, and a
 // >4000-char output's marker is still seen (the head slice below would miss it).
-// Same rule as run_command's verdict (exit-marker.ts): exactly `[exit: 0]` is
-// the only clean tail; an annotated one ("124 — timed out") is a failure.
 const EXIT_MARKER_TAIL_RE = /(?:^|\n)\[exit: (?!0\])[^\]\n]{0,40}\]\s*$/;
 
 /** True when a tool result is one of the harness's failure shapes. */
@@ -475,6 +468,22 @@ export function looksLikeToolFailure(result: string): boolean {
   // confirmation-gate exemption above). A lane that truly loops is still caught
   // by the repeat-breaker, which counts identical calls regardless of result.
   if (/^\[INFRA\]/.test(text)) return false;
+  // TFS-3 (ticket 0275a0e6, 2026-11-29 — backlog row TFS-3, 167f559a
+  // adjudication): a PLAN-WINDOW quota verdict is not a model failure either.
+  // The provider answered "HTTP 429 … Weekly/Monthly Limit Exhausted … will
+  // reset at <stamp>" — dependency-side capacity the seat's own pay-as-you-go
+  // leg already absorbed by design; the quota signal stays visible on the
+  // serving-plans panel (notePlanRegistryFailure's planQuota observation) and
+  // the breaker is never the quota's reporter. Counting it convicted the
+  // MODEL for the provider's spent window (ticket 167f559a: the probe's quota
+  // verdict + 2 local spec refusals filed a tool-failure family mishap). Same
+  // principle and same consumers (breaker + learning nudger) as the
+  // [INFRA] exemption above; a lane that truly loops is still caught by the
+  // repeat-breaker, which counts identical calls regardless of result. The
+  // classifier is plan-window wording + a 402/403/429 status token
+  // (isProviderPlanWindowQuotaText — a per-minute 429 never lands here,
+  // ticket 6d633649); SEAT_QUOTA_HOLD_EXEMPT_DISABLED=1 restores counting.
+  if (!planQuotaHoldExemptDisabled() && isProviderPlanWindowQuotaText(text)) return false;
   if (FAILURE_MARKERS.some(re => re.test(text))) return true;
   return EXIT_MARKER_TAIL_RE.test((result || '').slice(-500));
 }

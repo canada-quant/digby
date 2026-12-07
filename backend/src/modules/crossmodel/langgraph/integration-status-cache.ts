@@ -21,10 +21,23 @@ import type redisClientType from '../../../config/redis';
 export const INTEGRATION_STATUS_CACHE_KEY = (userId: string) => `cm_integ_status:${userId}`;
 export const INTEGRATION_STATUS_CACHE_TTL = 300; // seconds (5 min upper bound; explicit invalidation keeps it fresh)
 
+const INVALIDATE_TIMEOUT_MS = 1_500;
+
 /** Drop the cached integration-status block for a user (call after connect/disconnect). */
 export async function invalidateIntegrationStatusCache(userId: string): Promise<void> {
+  if (!userId || !String(userId).trim()) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const redis: typeof redisClientType = (await import('../../../config/redis')).default;
-    await redis.del(INTEGRATION_STATUS_CACHE_KEY(userId));
-  } catch { /* non-critical */ }
+    if (!redis || typeof redis.del !== 'function') return;
+    if (typeof (redis as any).isReady === 'boolean' && !(redis as any).isReady) return;
+    const delPromise = Promise.resolve(redis.del(INTEGRATION_STATUS_CACHE_KEY(userId))).catch(() => undefined);
+    const timeoutPromise = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, INVALIDATE_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    await Promise.race([delPromise, timeoutPromise]);
+  } catch { /* non-critical */ } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
