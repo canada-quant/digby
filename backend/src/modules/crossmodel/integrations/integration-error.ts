@@ -23,8 +23,8 @@
  *    (`classifyUpstreamErrorText`).
  *
  * Kill switch INTEGRATION_ERROR_SURFACE_DISABLED=1 restores every client's old
- * silent behaviour (null / '' on failure). Xero keeps its own switch
- * (XERO_ERROR_SURFACE_DISABLED).
+ * silent behaviour (null / '' on failure) — including Xero's (the XERO-only
+ * switch was retired 2026-12-02; this switch now gates the Xero surface too).
  */
 
 import { redactUrlCredentials } from '../../../utils/redact-credentials';
@@ -57,8 +57,9 @@ export const INTEGRATION_SERVICES = {
   github: { name: 'GitHub', reconnectPath: 'Account → Integrations → GitHub → reconnect (or replace the Personal Access Token)', connector: 'github-mcp', noTokenReason: 'the stored token could not be read' },
   google: { name: 'Google', reconnectPath: 'Account → Integrations → Google → reconnect that account (or "Update permissions")', connector: 'google-mcp', noTokenReason: 'refresh failed' },
   plaid:  { name: 'Plaid',  reconnectPath: 'Account → Integrations → Plaid Banking → link the bank again', noTokenReason: 'the stored token could not be read' },
-  // AGT-3: Microsoft Graph is called DIRECTLY (no connector container), so an
-  // HTTP status here is Graph's own — kindFromHttpStatus applies as for Xero.
+  // AGT-3 (public 4196ccb / #107, port wave B): Microsoft Graph is called
+  // DIRECTLY (no connector container), so an HTTP status here is Graph's own —
+  // kindFromHttpStatus applies as for Xero.
   microsoft: { name: 'Microsoft 365', reconnectPath: 'Account → Integrations → Microsoft 365 → reconnect (or turn the feature back on there)', noTokenReason: 'refresh failed' },
   // Discord has NO per-user OAuth — one shared bot token lives in the
   // discord-mcp container's env, so a rejected credential is always admin-side
@@ -92,6 +93,11 @@ export function kindFromHttpStatus(status: number | null): IntegrationErrorKind 
 const RATE_RE = /\b(?:rate[ _-]?limit(?:ed)?|ratelimited|too many requests|quota exceeded)\b|\b(?:HTTP|status(?:[ _]?code)?)\s*[:=]?\s*429\b/i;
 const AUTH_RE = /\b(?:invalid_auth|not_authed|token_revoked|token_expired|account_inactive|missing_scope|invalid_grant|invalid credentials|invalid authentication credentials|unauthenticated|bad credentials|not authori[sz]ed|insufficient authentication scopes?|insufficient permission|requires authentication)\b|\b(?:HTTP|status(?:[ _]?code)?)\s*[:=]?\s*401\b/i;
 const DOWN_RE = /\b(?:service unavailable|backend error|(?:internal )?server error|bad gateway|gateway time-?out)\b|\b(?:HTTP|status(?:[ _]?code)?)\s*[:=]?\s*5\d\d\b/i;
+// Google "has not been used in project … before or it is disabled" (reason
+// SERVICE_DISABLED, aaf7a0d1): the OAuth grant is FINE — the API is switched
+// off in the platform's GCP project. Not auth (a reconnect would not help),
+// not Google's outage; an admin must flip the API on in the console.
+const NOT_CONFIGURED_RE = /\b(?:has not been used in project .+ before or it is disabled|SERVICE_DISABLED|access not configured)\b/i;
 
 /**
  * Classify a provider error a connector container returned as TEXT. Only the
@@ -100,17 +106,38 @@ const DOWN_RE = /\b(?:service unavailable|backend error|(?:internal )?server err
  * behaviour for it. Rate limits win over auth (GitHub's "API rate limit
  * exceeded" is a 403).
  */
-export function classifyUpstreamErrorText(text: string): 'auth' | 'rate_limited' | 'down' | null {
+export function classifyUpstreamErrorText(text: string): 'auth' | 'rate_limited' | 'down' | 'not_configured' | null {
   const s = String(text ?? '');
   if (RATE_RE.test(s)) return 'rate_limited';
   if (AUTH_RE.test(s)) return 'auth';
   if (DOWN_RE.test(s)) return 'down';
+  if (NOT_CONFIGURED_RE.test(s)) return 'not_configured';
   return null;
 }
 
 /** A connector container's error-shaped text answer ("Error listing projects: …", "Error: …"). */
 export function isErrorShapedText(text: string | null | undefined): boolean {
   return typeof text === 'string' && /^\s*Error\b/.test(text);
+}
+
+/**
+ * Parse a provider retry-after hint out of surfaced error TEXT — the connector
+ * containers flatten the provider's error body (and sometimes headers) into
+ * words, so the hint arrives as prose ("User-rate limit exceeded. Retry after
+ * 42 seconds", "retry-after: 30"). Returns the hint in MILLISECONDS, or null
+ * when the text carries none. Callers CLAMP the value into their own backoff
+ * budget: a hint past the budget is a signal to stop retrying in-call, never to
+ * sleep for the full hint (ticket d1aab160).
+ */
+const RETRY_AFTER_RE = /retry[ -]?(?:after|in)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(ms|sec(?:ond)?s?|s|min(?:ute)?s?|m)?\b/i;
+export function parseRetryAfterMs(text: string): number | null {
+  const m = RETRY_AFTER_RE.exec(String(text ?? ''));
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n < 0) return null;
+  const unit = (m[2] ?? 's').toLowerCase(); // a bare "retry after 30" is seconds
+  const mult = unit === 'ms' ? 1 : unit.startsWith('m') ? 60_000 : 1000;
+  return n * mult;
 }
 
 /** Strip the container's "Error <fn>:" / "Error:" prefix so the detail is the provider's words. */

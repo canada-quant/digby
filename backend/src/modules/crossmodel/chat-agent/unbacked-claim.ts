@@ -1439,7 +1439,7 @@ function inQuoteOrCode(t: string, s: number, at: number): boolean {
 // no module declares — backs NOTHING (fail-safe: the claim is rewritten exactly
 // as before rather than exonerated by a name nobody recognises).
 const EXTRA_WRITE_TOOLS: ReadonlySet<string> = new Set([
-  'create_document', 'update_document', 'fill_pdf_form',
+  'create_document', 'update_document', 'fill_pdf_form', 'capture_page_pdf',
   'browser_task', 'computer_task', 'generate_image', 'generate_video', 'dispatch_colleagues',
   // CHAT-10: run_python saves the files it writes (a chart, a converted xlsx) as generated files.
   'run_python',

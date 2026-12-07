@@ -63,6 +63,7 @@
 import { randomUUID } from 'crypto';
 import { stripAgentSendHeader } from './agent-send-header';
 import { notifyWebPushLazy } from '../push/web-push-notify';
+import { buildApprovalPreview, type ApprovalPreview } from '../action-rules/approval-preview';
 
 /** EXECUTION-freshness horizon, NOT a visibility TTL (see the module header):
  *  pending rows stay listed until answered; only EXECUTION is bounded. */
@@ -93,10 +94,15 @@ export async function registerPendingConfirmation(input: {
    *  staged card always renders and needs its click; requested work on a
    *  human turn is never staged in the first place. Omitted ⇒ NULL (legacy). */
   origin?: 'user' | 'machine';
-  /** SUP-1: the rule that made this card ask (shown on the card). Omitted ⇒
-   *  NULL = the built-in confirmation (every pre-SUP-1 staging path). */
+  /** SUP-1 (public 05e880a): the approval rule that made this card ask (shown
+   *  on the card). Omitted ⇒ NULL = the built-in confirmation (every pre-SUP-1
+   *  staging path, byte-identical). */
   triggeredBy?: string;
-}): Promise<{ confirmationId: string; summary: string; expiresInMinutes: number; expiresAt: number }> {
+  /** G09: optional pre-computed structured approval preview (computed from
+   *  tool + staged args when omitted; returned to callers without altering the
+   *  DB schema or mutating the staged args). */
+  approvalPreview?: ApprovalPreview;
+}): Promise<{ confirmationId: string; summary: string; approvalPreview: ApprovalPreview; expiresInMinutes: number; expiresAt: number }> {
   const confirmationId = `cf_${randomUUID()}`;
   const expiresAt = new Date(Date.now() + CONFIRMATION_TTL_MS);
   // Snapshot the args NOW (deep clone — the same object keeps flowing through
@@ -109,6 +115,8 @@ export async function registerPendingConfirmation(input: {
   } catch {
     stagedArgs = JSON.parse(JSON.stringify(input.args ?? {}));
   }
+  const approvalPreview = input.approvalPreview
+    ?? buildApprovalPreview(input.tool, (stagedArgs && typeof stagedArgs === 'object' ? stagedArgs : {}) as Record<string, unknown>);
   await (await db()).pendingConfirmation.create({
     data: {
       id: confirmationId,
@@ -124,11 +132,13 @@ export async function registerPendingConfirmation(input: {
   });
   // AGT-1 browser push: a staged action now waits on the owner's Confirm.
   // Kind + chat id only — never the tool, its args or the summary (push
-  // relays are third parties). Fire-and-forget, after the row exists.
+  // relays are third parties). Fire-and-forget, after the row exists; a lane
+  // staging cards in a burst is held to one push by the push throttle.
   notifyWebPushLazy(input.userId, { kind: 'approval', chatId: input.sessionId });
   return {
     confirmationId,
     summary: input.summary,
+    approvalPreview,
     expiresInMinutes: CONFIRMATION_TTL_MS / 60_000,
     expiresAt: expiresAt.getTime(),
   };

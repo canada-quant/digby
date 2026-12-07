@@ -1,31 +1,49 @@
 /**
- * SUP-5 proactive agents — what the agent DOES with a finding.
+ * SUP-5 proactive agents (ported from public 1af965b / PR #127) — what the
+ * agent DOES with a finding.
  *
  *   deadline / meeting   PREPARES: the checklist or the prep brief (attendees,
  *                        the related recent threads and documents, open
  *                        questions) is stored on the finding. Nothing leaves.
  *   open_loop            FOLLOWS UP: a reply or nudge, DRAFT ONLY, routed by
- *                        the owner's SUP-1 approval rules (draftFollowUp).
- *   decision             ESCALATES: an inbox card with the options and a
- *                        recommendation (escalateDecision); the inbox's own
- *                        delivery sends the push when the owner has it on.
+ *                        the owner's approval rules (draftFollowUp).
+ *   decision             ESCALATES: an owner-inbox card with the options and
+ *                        a recommendation (escalateDecision).
  *
- * DRAFT ONLY — NEVER A SEND. The pass is a machine run (no person's turn), so:
+ * DRAFT ONLY — NEVER A SEND. A pass is a machine run (no person's turn), so:
  *   1. The would-be send (gmail_send_email / outlook_send_mail) is evaluated
- *      against the owner's and the agent's rules (email_send) to read what the
- *      owner wants for an email like this — it is NEVER executed here:
- *        ask      → it is STAGED as an approval card (pending confirmation):
- *                   nothing is sent unless the owner clicks Confirm in their
- *                   inbox, which is their own action;
+ *      against the owner's and the agent's rules (email_send, tighten-only) to
+ *      read what the owner wants for an email like this — it is NEVER
+ *      executed here:
+ *        ask      → it is STAGED as an approval card (pending confirmation,
+ *                   origin 'machine'): HELD in the owner's inbox, sent only if
+ *                   the owner clicks Confirm there — their own action;
  *        handoff  → nothing is written; the draft stays on the finding with
  *                   the mail-app links, for the owner to send themselves;
  *        allow    → the built-in for a machine run: draft instead.
- *   2. The draft goes through the SAME gate an agent's draft tool call takes
- *      (gateIntegrationWrite: gmail_create_draft / outlook_create_draft, the
- *      'documents' category), then the SAME executor (executeIntegrationTool,
- *      with no user turn), so it lands where the draft tools save it.
+ *   2. Gmail: the draft goes through the SAME gate an agent's draft tool call
+ *      takes (gateIntegrationWrite: gmail_create_draft, the 'documents'
+ *      category), then the SAME executor (executeIntegrationTool, with no
+ *      user turn), so it lands where the draft tool saves it.
+ *      Outlook (production rail, AGT-3 port wave B): EVERY Microsoft write
+ *      needs a human-attended turn — machine runs get the read-only Microsoft
+ *      tools and the executor refuses `machine_run`. So a pass never calls
+ *      outlook_create_draft: the draft is HANDED to the owner (state
+ *      'handoff', reason 'machine_run') with the Outlook compose deep link —
+ *      production's own hand-off envelope, nothing written to their mailbox.
  * Recipients are never the model's: a draft goes to the thread's own other
  * participants (proactiveRecipients), never to an address an email asked for.
+ *
+ * ESCALATION DELIVERY (production reconcile). The card is the harness's own
+ * filing, addressed to the OWNER by construction, so it is filed with
+ * machineTriggered:false — a supervisor first-responder (the Fleet / project
+ * supervisor triage of machine-filed cards) must never see an owner's
+ * personal mail decision. HOW the owner hears of it is production's
+ * owner-interrupt economy: only a decision due within
+ * PROACTIVE_LIMITS.urgentWithinHours is marked urgent (an immediate DM and
+ * browser notification); every other card joins the owner's 12 h digest.
+ * Noise is bounded upstream: the stable finding key, the per-pass cap, the
+ * per-agent and per-owner daily caps and quiet hours (proactive-pass.ts).
  */
 
 import logger from '../../../../utils/logger';
@@ -55,9 +73,9 @@ export interface DraftOutcome {
   /** Where the owner opens the saved draft (or finishes a hand-off). */
   link?: string;
   links?: Record<string, string>;
-  /** Why a draft was not saved (rule, refusal, cap) — a short phrase, never content. */
+  /** Why a draft was not saved (rule, refusal, cap, machine run) — a short phrase, never content. */
   reason?: string;
-  /** The rule that asked, as SUP-1 phrases it. */
+  /** The rule that asked, as the approval rules phrase it. */
   rule?: string;
 }
 
@@ -77,8 +95,8 @@ export interface ProactiveActionDeps {
 export const defaultActionDeps: ProactiveActionDeps = {
   async executeTool(userId, tool, args, ctx) {
     const { executeIntegrationTool } = await import('../../coding/coding-integrations');
-    // No userTurnAt: a machine run. The executor refuses every send on such a run anyway.
-    return executeIntegrationTool(userId, tool, args, { sessionId: ctx.sessionId });
+    // No userTurnAt + machineTriggered: a machine run. The executor refuses every send (and every Microsoft write) on such a run anyway.
+    return executeIntegrationTool(userId, tool, args, { sessionId: ctx.sessionId, machineTriggered: true });
   },
   async flagQuestion(input) {
     const { flagOwnerQuestion } = await import('../../platform/owner-questions');
@@ -107,7 +125,7 @@ function parseEnvelope(raw: string): any {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
-/** Draft a follow-up through the owner's SUP-1 rules (see the header). Never sends. Never throws. */
+/** Draft a follow-up through the owner's approval rules (see the header). Never sends. Never throws. */
 export async function draftFollowUp(
   input: { ownerId: string; chatId: string; item: MailItem; loop: 'promised' | 'waiting'; draft: { subject: string; body: string }; ownerAddresses: string[] },
   deps: ProactiveActionDeps = defaultActionDeps,
@@ -117,8 +135,22 @@ export async function draftFollowUp(
   const subject = (input.draft.subject || replySubject(input.item.subject)).slice(0, PROACTIVE_LIMITS.draftSubjectMax);
   const body = input.draft.body.slice(0, PROACTIVE_LIMITS.draftBodyMax);
   const base: DraftOutcome = { state: 'skipped', provider, to, subject, body };
+  const recordBaseline = (outcome: DraftOutcome): DraftOutcome => {
+    if (outcome.state === 'saved' || outcome.state === 'approval' || outcome.state === 'handoff') {
+      void import('../../memory/writing-style-calibration')
+        .then((m) => m.recordStagedDraftBaseline({
+          userId: input.ownerId,
+          draftId: outcome.draftId ?? null,
+          subject: outcome.subject,
+          body: outcome.body,
+          provider: outcome.provider,
+        }))
+        .catch(() => undefined);
+    }
+    return outcome;
+  };
   if (!to.length) return { ...base, reason: 'no_recipient' };
-  // A machine run: no userTurnAt, machineTriggered — the SUP-1 posture of a scheduled run.
+  // A machine run: no userTurnAt, machineTriggered — the posture of a scheduled run.
   const ctx: RuleGateContext = { userId: input.ownerId, sessionId: input.chatId, machineTriggered: true };
   const sendTool = provider === 'google' ? 'gmail_send_email' : 'outlook_send_mail';
   const draftTool = provider === 'google' ? 'gmail_create_draft' : 'outlook_create_draft';
@@ -128,25 +160,30 @@ export async function draftFollowUp(
     const send = await evaluateActionRules(ctx, sendTool, args, 'allow');
     if (send.decision === 'ask') {
       const staged = parseEnvelope(await stageRuleConfirmation(ctx, sendTool, args, summarizeRuleGovernedCall(sendTool, args), send.triggeredBy));
-      return { ...base, state: 'approval', ...(staged?.confirmationId ? { confirmationId: String(staged.confirmationId) } : {}), ...(send.triggeredBy ? { rule: send.triggeredBy.slice(0, 300) } : {}) };
+      return recordBaseline({ ...base, state: 'approval', ...(staged?.confirmationId ? { confirmationId: String(staged.confirmationId) } : {}), ...(send.triggeredBy ? { rule: send.triggeredBy.slice(0, 300) } : {}) });
     }
     if (send.decision === 'handoff' || send.decision === 'deny') {
       const env = parseEnvelope(buildHandoffEnvelope(sendTool, args, send));
-      return { ...base, state: 'handoff', reason: send.decision === 'deny' ? 'refused' : 'rule', ...(env?.links ? { links: env.links } : {}), ...(send.triggeredBy ? { rule: send.triggeredBy.slice(0, 300) } : {}) };
+      return recordBaseline({ ...base, state: 'handoff', reason: send.decision === 'deny' ? 'refused' : 'rule', ...(env?.links ? { links: env.links } : {}), ...(send.triggeredBy ? { rule: send.triggeredBy.slice(0, 300) } : {}) });
     }
-    // 2. Allowed to send ⇒ a machine run drafts instead, through the draft tool's own gate.
+    // 2a. Outlook: a machine run never writes to the owner's Microsoft mailbox (production rail) — hand the draft over.
+    if (provider === 'microsoft') {
+      const env = parseEnvelope(buildHandoffEnvelope(draftTool, args, { category: 'documents', findings: [] }));
+      return recordBaseline({ ...base, state: 'handoff', reason: 'machine_run', ...(env?.links ? { links: env.links } : {}) });
+    }
+    // 2b. Gmail: allowed to send ⇒ a machine run drafts instead, through the draft tool's own gate.
     const gate = await gateIntegrationWrite(ctx, draftTool, args);
     if ('result' in gate) {
       const env = parseEnvelope(gate.result);
-      if (env?.needsConfirmation) return { ...base, state: 'approval', confirmationId: String(env.confirmationId), ...(env.rule ? { rule: String(env.rule).slice(0, 300) } : {}) };
-      if (env?.handoff) return { ...base, state: 'handoff', reason: 'rule', ...(env.links ? { links: env.links } : {}), ...(env.rule ? { rule: String(env.rule).slice(0, 300) } : {}) };
+      if (env?.needsConfirmation) return recordBaseline({ ...base, state: 'approval', confirmationId: String(env.confirmationId), ...(env.rule ? { rule: String(env.rule).slice(0, 300) } : {}) });
+      if (env?.handoff) return recordBaseline({ ...base, state: 'handoff', reason: 'rule', ...(env.links ? { links: env.links } : {}), ...(env.rule ? { rule: String(env.rule).slice(0, 300) } : {}) });
       return { ...base, state: 'failed', reason: String(env?.reason ?? 'refused').slice(0, 60) };
     }
     const out = parseEnvelope(await deps.executeTool(input.ownerId, draftTool, gate.args, { sessionId: input.chatId }));
     if (out?.ok === true) {
       const draftId = typeof out.ids?.draftId === 'string' ? out.ids.draftId : undefined;
       const link = typeof out.ids?.link === 'string' && /^https:\/\//.test(out.ids.link) ? out.ids.link : DRAFTS_LINK[provider];
-      return { ...base, state: 'saved', ...(draftId ? { draftId } : {}), link };
+      return recordBaseline({ ...base, state: 'saved', ...(draftId ? { draftId } : {}), link });
     }
     return { ...base, state: 'failed', reason: String(out?.reason ?? 'draft_failed').slice(0, 60) };
   } catch (err: any) {
@@ -156,14 +193,23 @@ export async function draftFollowUp(
 }
 
 const SOURCE_LABEL: Record<string, string> = {
-  gmail: 'Gmail', outlook: 'Outlook', google_calendar: 'Google Calendar', outlook_calendar: 'Outlook calendar', google_drive: 'Google Drive', onedrive: 'OneDrive',
+  gmail: 'Gmail', outlook: 'Outlook', google_calendar: 'Google Calendar', outlook_calendar: 'Outlook calendar', google_drive: 'Google Drive', onedrive: 'OneDrive', meeting: 'Meeting notes',
 };
+
+/** Is a decision due soon enough that the owner should hear now (not in the digest)? Pure. */
+export function decisionIsUrgent(dueAt: Date | null | undefined, now: Date): boolean {
+  if (!dueAt) return false;
+  const t = new Date(dueAt).getTime();
+  return Number.isFinite(t) && t - now.getTime() <= PROACTIVE_LIMITS.urgentWithinHours * 3_600_000;
+}
 
 /** Put a decision in the owner's inbox: a concise card with the options and a recommendation. Never throws. */
 export async function escalateDecision(
   input: {
     ownerId: string; chatId: string; agentName: string; source: string; title: string; summary: string;
     decision: { question: string; options: string[]; recommendation: string };
+    /** Due soon (decisionIsUrgent) — the owner is told now instead of in the 12 h digest. */
+    urgent?: boolean;
   },
   deps: ProactiveActionDeps = defaultActionDeps,
 ): Promise<EscalationOutcome> {
@@ -180,13 +226,10 @@ export async function escalateDecision(
       question: (input.decision.question || input.title).slice(0, 300),
       context,
       ...(options.length >= 2 ? { options } : {}),
-      // The ask is addressed to the OWNER by construction (an email asked them),
-      // so it never goes to a supervisor's first-responder triage; noise is held
-      // by the finding key, the per-pass cap and the daily cap. Urgent: the
-      // owner hears now (push when they turned it on) — at most
-      // escalationsPerDayMax a day, never in quiet hours.
+      // Addressed to the OWNER by construction (an email asked them) — never a
+      // supervisor's first-responder triage (see the header).
       machineTriggered: false,
-      urgent: true,
+      ...(input.urgent === true ? { urgent: true } : {}),
     });
     if ((r.kind === 'created' || r.kind === 'deduped') && r.question?.id) return { state: 'filed', questionId: r.question.id };
     // The inbox's own caps (open cards per chat, cards per hour) are temporary: try again on a later pass.

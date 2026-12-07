@@ -53,6 +53,9 @@
       "name": "coding"
     },
     {
+      "name": "commerce"
+    },
+    {
       "name": "connectors"
     },
     {
@@ -12069,6 +12072,131 @@
         "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
+    "/api/crossmodel/skills/roi": {
+      "get": {
+        "summary": "Per-skill ROI metrics and non-destructive 90-day curator report (keep, proposeEdit, proposeRetire)",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/skills/roi/outcome": {
+      "post": {
+        "summary": "Record an explicit skill execution outcome (verified_completion, owner_edit, rejection, or error)",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/skills/curator": {
+      "get": {
+        "summary": "Non-destructive 90-day skill curator report (keep, proposeEdit, proposeRetire)",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/skills/curator/action": {
+      "post": {
+        "summary": "1-click Keep or Archive decision for a curated skill",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/skills/learn": {
+      "post": {
+        "summary": "Quick-capture a reusable workflow learning from chat (/learn) with secret scrubbing and initialized ROI baseline",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
     "/api/crossmodel/skills/{id}": {
       "get": {
         "summary": "Get one of the caller's skills, with its instructions",
@@ -16849,6 +16977,172 @@
         "summary": "Revoke canvas share",
         "tags": [
           "crossmodel"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/commerce/policy": {
+      "get": {
+        "summary": "Read the caller's capped checkout policy, daily spend summary, and card rail availability",
+        "tags": [
+          "commerce"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "put": {
+        "summary": "Update the caller's capped checkout policy (default OFF, max $500/tx, max $1000/day, merchant allowlist)",
+        "tags": [
+          "commerce"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/commerce/requests": {
+      "get": {
+        "summary": "List the caller's capped checkout authorization requests (never returns PAN or CVV)",
+        "tags": [
+          "commerce"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "post": {
+        "summary": "Stage a pending capped checkout authorization request validated against the caller's policy",
+        "tags": [
+          "commerce"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/crossmodel/commerce/requests/{id}/approve": {
+      "post": {
+        "summary": "Approve a pending checkout request and issue a single-use scoped token (fails closed if card rail unconfigured)",
+        "tags": [
+          "commerce"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/crossmodel/commerce/requests/{id}/deny": {
+      "post": {
+        "summary": "Deny a pending checkout authorization request",
+        "tags": [
+          "commerce"
         ],
         "security": [
           {

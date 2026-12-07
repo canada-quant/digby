@@ -88,6 +88,14 @@ const mockRecordReceipt: jest.Mock = jest.fn();
 jest.mock('./coding/run-receipts.service', () => ({
   recordRunReceiptAsync: (...a: any[]) => mockRecordReceipt(...a),
 }));
+jest.mock('./coding/pending-durable', () => ({
+  markDurableResolved: jest.fn(async () => undefined),
+  loadDurablePending: jest.fn(async () => null),
+  currentIdForFingerprint: jest.fn(async () => null),
+}));
+jest.mock('./chat-agent/message-queue.service', () => ({
+  cancelPendingContinuationsForChat: jest.fn(async () => 0),
+}));
 
 import controller from './confirmations.controller';
 

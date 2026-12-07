@@ -1,7 +1,7 @@
 /**
  * build 2026-10-08 A1 — answer-first on OWNER turns in supervisor chats: the chat-agent seams (owner-answer-first.ts).
  *  - CANARY DEFAULT (since 2026-10-10, ticket 4f7263e4): unset/blank ⇒ act on the default canary list (Schooltime
- *    41bd202a + labnode 99e63f86); an UNLISTED supervisor chat runs byte-for-byte as before (shadow) — the describe
+ *    41bd202a + StAnne 99e63f86); an UNLISTED supervisor chat runs byte-for-byte as before (shadow) — the describe
  *    below drives one such chat (abcdef12), so the shadow-path assertions hold under the default; any other
  *    unrecognized value fails SAFE to shadow (review F1);
  *  - ACT (canary / act): the soft deadline collapses the turn after its first tool round, the "Follow-through:" line
@@ -395,7 +395,7 @@ import { runCodingAgent } from '../coding/agent';
 import { isRunActive, cancelRun, subscribeRun } from '../coding/live-runs';
 import { buildChatQueryContext } from './chat-context';
 import { markChatRunPreempted, setFollowThroughHold, followThroughHoldMs, ANSWER_FIRST_RESUME_NOTE, ANSWER_FIRST_NOT_A_WAKE_LINE } from './owner-answer-first';
-import { continuationPrompt, type ContinuationRun } from './turn-continuation';
+import { continuationPrompt, CONTINUATION_LINE, type ContinuationRun } from './turn-continuation';
 import { harnessLineKind, harnessNoteKind, HARNESS_NOOP_LINE, HARNESS_RECORD_ZERO_LINE } from '../platform/harness-receipts';
 import { isNoopOnlyReply, isSupervisorReplyRow } from '../fleet/supervisor-reply-row';
 import { EMPTY_RUN_FALLBACK_NOTE } from '../coding/harness-error-notes';
@@ -549,9 +549,12 @@ describe('ACT (canary) — answer at the soft deadline, the rest as the follow-t
     expect(q.content).toContain('do NOT repeat: todo_create→"record all 4 cameras"');
     // 2026-10-22 minors: the round is told it finishes the owner's answer — never a WAKE: no-op close
     expect(q.content).toContain(ANSWER_FIRST_NOT_A_WAKE_LINE);
-    // the answer: partial byte-identical, the harness line instead of the Follow-through line
+    // the answer: partial byte-identical, the harness line instead of the Follow-through line.
+    // Ticket 8df7c3ec (reply_clutter_drift): the items name a raw hex chat id (d1d0b346) — the class that leaked
+    // in production (msg 74f436d9 “send_chat_message to lane 442e4aea-…”) — so the user line is now the stock
+    // clean CONTINUATION_LINE; the ROUND prompt below still carries the full raw items (It named: …).
     const a = assistantRow();
-    expect(a.content).toBe('Where we are: three of four cameras recorded 15:47–16:17Z. The tt-rd supervisor has not been messaged yet — nothing went out in this answer.\n\nStill working on this in the background — message the tt-rd supervisor (d1d0b346) with the camera plan; read back its reply. I will post the result here.');
+    expect(a.content).toBe('Where we are: three of four cameras recorded 15:47–16:17Z. The tt-rd supervisor has not been messaged yet — nothing went out in this answer.\n\n' + CONTINUATION_LINE);
     expect(a.metadata.ownerAnswerFirst).toMatchObject({ mode: 'act', split: true, armed: true });
     expect(a.metadata.ownerAnswerFirst.taskId).toMatch(/^[0-9a-f-]{36}$/);
     // the ask is NOT closed on the split answer

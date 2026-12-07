@@ -75,9 +75,10 @@ export { OverviewPanel } from './CodeSessionOverviewPanel';
 
 /** Progress stages that bypass the status-line throttle — harness verdicts a viewer must see (2026-09-08). */
 const URGENT_PROGRESS_STAGES: ReadonlySet<string> = new Set(['zero-tool-gate', 'evidence-guard', 'leak', 'deadline', 'loop', 'resume', 'steer', 'event-log-degraded', 'truncated']);
+import { GmailDraftCard } from './gmail-draft-card';
 import {
   AssistantParts, CodeTranscriptMarkdown,
-  parseEmailDraft, extractEmailFromParts, PlainEmailCard, PlainSourcesRow, PlainFollowUps, PlainModelCard, PlainMessageActions, UserMessageCopyButton, UserMessageVaultButton,
+  parseEmailDraft, extractEmailFromParts, extractGmailDraftFromParts, PlainEmailCard, PlainSourcesRow, PlainFollowUps, PlainModelCard, PlainMessageActions, UserMessageCopyButton, UserMessageVaultButton,
   UserMessageActions, UserMessageEditor,
 } from './code-transcript';
 import { LiveRunStatus, StreamingDot, ThinkingBlock, appendThinkingStep, liveHasText } from './LiveRunStatus';
@@ -4134,10 +4135,12 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 // Parts-bearing plain answers must still surface the email
                 // confirm card (regression: raw [SEND_EMAIL] shown, 2026-10-16).
                 const { parts: shownParts, emailDraft } = extractEmailFromParts(m.parts, m.content);
+                const gmailDraft = extractGmailDraftFromParts(m.parts);
                 return (
                   <>
                     <AssistantParts parts={shownParts} sizes={plainSizes} hideThinking={hideThinking} foldTail />
                     {emailDraft && <PlainEmailCard draft={emailDraft} chatId={chatId ?? undefined} messageId={m.id} sentAt={m.plainMeta?.emailSent?.at ?? undefined} />}
+                    {gmailDraft && !emailDraft && <GmailDraftCard draft={gmailDraft} chatId={chatId ?? undefined} messageId={m.id} sentAt={m.plainMeta?.emailSent?.at ?? undefined} />}
                   </>
                 );
               })() : <AssistantParts parts={m.parts} sizes={plainSizes} hideThinking={hideThinking} foldTail={!!plain} />) : plain ? (

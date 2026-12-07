@@ -85,6 +85,11 @@ export function meetingsAvailability(env: NodeJS.ProcessEnv = process.env): { av
   return { available: true, reason: null };
 }
 
+/** Ops kill switch MEETINGS_DISABLED=1: no new meeting starts (live ones still end cleanly). */
+export function meetingsDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return /^(1|true|yes)$/i.test(String(env.MEETINGS_DISABLED ?? '').trim());
+}
+
 /** The audio fallback is an admin opt-in on top of the per-agent setting. */
 export function audioFallbackAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
   return /^(1|true|yes)$/i.test(env.MEETINGS_AUDIO_FALLBACK_ENABLED || '');

@@ -21,7 +21,7 @@ import { defaultUtilityChat, linesForPrompt, mergeItems, type ActionItem, type D
 export interface MeetingSummary {
   tldr: string;
   decisions: string[];
-  actionItems: Array<{ text: string; owner: string | null }>;
+  actionItems: Array<{ text: string; owner: string | null; due?: string | null }>;
   openQuestions: string[];
   /** 'model' = written by the Utility seat; 'extracted' = assembled from the incremental items. */
   generated: 'model' | 'extracted';

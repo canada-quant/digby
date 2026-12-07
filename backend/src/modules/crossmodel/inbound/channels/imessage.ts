@@ -16,12 +16,15 @@
  *
  * Reply: `send_message` dispatched to the same Mac over the agent broker —
  * the existing iMessage send path — after SUP-1's `messages` rules (an
- * iMessage reply goes out as the owner). Group chats are forwarded but never
- * answered: the agent's sender can address one participant, not a group.
+ * iMessage reply goes out as the owner). Group chats carry `chatGuid` on the
+ * reply target and only run when explicitly opted in + allowlisted + mentioned
+ * under Group Privacy Mode (G19), targeting `chat id "<escaped-chatGuid>"` in
+ * Messages AppleScript.
  */
 
 import type { InboundMessage } from '../inbound.types';
 import { normalizeHandle } from '../handles';
+import { normalizeGroupId } from '../group-privacy';
 
 export const IMESSAGE_INBOUND_BATCH_MAX = 50;
 export const IMESSAGE_INBOUND_POLL_SECONDS = 10;
@@ -46,7 +49,8 @@ export function parseAgentInbound(body: any, agent: { id: string; userId: string
     const text = typeof it?.text === 'string' ? it.text : '';
     if (!guid || !handle) continue;
     const isGroup = it?.isGroup === true;
-    const chatGuid = typeof it?.chatGuid === 'string' && it.chatGuid.trim() ? it.chatGuid.trim().slice(0, 200) : handle;
+    const rawChatGuid = typeof it?.chatGuid === 'string' ? normalizeGroupId(it.chatGuid) : '';
+    const chatGuid = rawChatGuid || handle;
     const sent = typeof it?.date === 'string' ? new Date(it.date) : null;
     const label = typeof it?.displayName === 'string' ? it.displayName.trim().slice(0, 80) : '';
     out.push({
@@ -59,11 +63,14 @@ export function parseAgentInbound(body: any, agent: { id: string; userId: string
       senderLabel: label ? `${label} (${handle})` : handle,
       text,
       receivedAt: sent && !Number.isNaN(sent.getTime()) ? sent : now,
-      replyTarget: { channel: 'imessage', to: isGroup ? '' : handle, agentId: agent.id },
+      replyTarget: isGroup
+        ? { channel: 'imessage', to: '', agentId: agent.id, ...(rawChatGuid ? { chatGuid: rawChatGuid } : {}), isGroup: true }
+        : { channel: 'imessage', to: handle, agentId: agent.id },
       ownerUserId: agent.userId,
       threadLabel: label || handle,
       isPublic: false,
       isGroup,
+      ...(isGroup && rawChatGuid ? { groupId: rawChatGuid } : {}),
       unknownSenderPolicy: 'ignore',
     });
   }

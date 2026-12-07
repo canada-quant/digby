@@ -43,7 +43,13 @@ jest.mock('../google/google-mcp', () => ({
   getGmailAttachment: jest.fn(),
   fetchGmailAttachmentRaw: jest.fn(),
   gmailAttachmentTextFromRaw: jest.fn(),
+  saveGmailAttachmentAsGeneratedFile: jest.fn(),
+  listGmailDrafts: jest.fn(),
+  listGmailLabels: jest.fn(),
+  listGmailFilters: jest.fn(),
+  getGmailSettings: jest.fn(),
   getCalendarEvents: jest.fn(),
+  getCalendarFreeBusy: jest.fn(),
   listDriveFiles: jest.fn(),
   getDocContent: jest.fn(),
   getSheetData: jest.fn(),
@@ -99,6 +105,7 @@ import { CODING_TOOL_SCHEMA } from './tools';
 import { ROLE_TOOLS } from './roles';
 import { WORKER_TOOL_CAPABILITIES } from './roles/role-schema';
 import { TOOL_DEFINITIONS } from '../tool-executor';
+import { isGmailAttachmentSaveCall } from '../chat-agent/tool-call-leak';
 import * as google from '../google/google-mcp';
 import * as slack from '../slack/slack-mcp';
 import * as x from '../x/x-mcp';
@@ -118,12 +125,14 @@ beforeEach(() => {
 });
 
 describe('schema surface', () => {
-  it('exposes the 8 original + 20 read tools + 11 Google write tools (2026-09-23) + 5 connector write tools (#26, 2026-09-24) + 1 Mac-agent calendar read (1ea9a120) + 7 Discord tools (5 read + 2 human-turn write) + github_get_file_contents (fs-code-knowledge 2026-10-22), and only those', () => {
-    expect(INTEGRATION_TOOL_NAMES).toHaveLength(53);
+  it('exposes the 8 original + 20 read tools + 11 Google write tools (2026-09-23) + 12 enhanced Gmail tools (4 read + 8 write, 2026-11-25) + 1 Gmail raw-HTML read (3cb07f6e) + 4 Google Calendar tools (1 read + 3 write) + 5 connector write tools (#26, 2026-09-24) + 1 Mac-agent calendar read (1ea9a120) + 7 Discord tools (5 read + 2 human-turn write) + github_get_file_contents (fs-code-knowledge 2026-10-22), and only those', () => {
+    expect(INTEGRATION_TOOL_NAMES).toHaveLength(70);
     expect(INTEGRATION_TOOL_NAMES).toContain('github_get_file_contents');
     expect(INTEGRATION_TOOL_NAMES).toContain('mac_calendar_list_events');
+    expect(INTEGRATION_TOOL_NAMES).toContain('gmail_get_message_html');
+    expect(INTEGRATION_TOOL_NAMES).toContain('calendar_free_busy');
     for (const n of ['imessage_send', 'slack_post_message', 'asana_create_task', 'asana_update_task', 'x_post', 'discord_send_message', 'discord_send_dm']) expect(INTEGRATION_TOOL_NAMES).toContain(n);
-    for (const n of ['gmail_send_email', 'gmail_create_draft', 'calendar_create_event', 'docs_create_document', 'docs_append_text', 'sheets_create_spreadsheet', 'sheets_write_values', 'sheets_append_rows', 'drive_upload_file', 'drive_create_folder', 'slides_create_presentation']) {
+    for (const n of ['gmail_send_email', 'gmail_create_draft', 'gmail_manage_draft', 'gmail_modify_labels', 'gmail_trash_message', 'gmail_delete_message', 'gmail_insert_message', 'gmail_manage_filter', 'gmail_update_vacation', 'gmail_manage_sharing_settings', 'gmail_list_drafts', 'gmail_list_labels', 'gmail_list_filters', 'gmail_get_settings', 'calendar_create_event', 'calendar_update_event', 'calendar_delete_event', 'calendar_rsvp_event', 'docs_create_document', 'docs_append_text', 'sheets_create_spreadsheet', 'sheets_write_values', 'sheets_append_rows', 'drive_upload_file', 'drive_create_folder', 'slides_create_presentation']) {
       expect(INTEGRATION_TOOL_NAMES).toContain(n);
     }
     expect(INTEGRATION_TOOL_SCHEMA.every(t => INTEGRATION_TOOL_NAMES.includes(t.function.name))).toBe(true);
@@ -277,6 +286,88 @@ describe('executeIntegrationTool', () => {
     expect(await executeIntegrationTool(U, 'gmail_get_attachment', { messageId: 'm4', filename: 'stmt.pdf' })).toBe('data');
   });
 
+  it('gmail_get_attachment saveTo:"file" (ticket 9fa35328): saves the raw envelope bytes as an owner-scoped generated file and answers with the fileId manifest — no base64, no inline render, chatId threaded', async () => {
+    const envelope = JSON.stringify({
+      filename: 'Invoice-J4SDU3Q2-0001.pdf', mimeType: 'application/pdf', size: 29164,
+      encoding: 'base64', base64: Buffer.from('%PDF-1.4 fake invoice').toString('base64'),
+      messageId: '1a0b126afa872422', attachmentId: 'att1',
+    });
+    asMock(google.fetchGmailAttachmentRaw).mockResolvedValue({ ok: true, result: envelope, envelope: true });
+    asMock(google.saveGmailAttachmentAsGeneratedFile).mockResolvedValue({
+      ok: true, file: { id: 'gen-9fa35328', filename: 'Invoice-J4SDU3Q2-0001.pdf', mimeType: 'application/pdf', bytes: 23 },
+    });
+
+    const out = await executeIntegrationTool(U, 'gmail_get_attachment',
+      { messageId: 'm1', filename: 'Invoice-J4SDU3Q2-0001.pdf', saveTo: 'file' }, { projectId: 'p1', sessionId: 'chat-77' });
+
+    expect(google.saveGmailAttachmentAsGeneratedFile).toHaveBeenCalledWith(U, envelope, { chatId: 'chat-77' });
+    expect(google.gmailAttachmentTextFromRaw).not.toHaveBeenCalled();
+    expect(out).toContain('fileId: gen-9fa35328');
+    expect(out).toContain('Filename: Invoice-J4SDU3Q2-0001.pdf');
+    expect(out).toContain('application/pdf');
+    // The envelope's base64 must NEVER reach the model context in this mode.
+    expect(out).not.toContain('base64');
+    expect(out).not.toContain(Buffer.from('%PDF-1.4 fake invoice').toString('base64'));
+  });
+
+  it('gmail_get_attachment saveTo:"file" refuses honestly on a text-like (non-envelope) answer — nothing is stored', async () => {
+    asMock(google.fetchGmailAttachmentRaw).mockResolvedValue({
+      ok: true, result: 'Filename: notes.txt\nMimeType: text/plain\n\n── Content ──\nhello', envelope: false,
+    });
+    const out = await executeIntegrationTool(U, 'gmail_get_attachment', { messageId: 'm1', filename: 'notes.txt', saveTo: 'file' });
+    expect(google.saveGmailAttachmentAsGeneratedFile).not.toHaveBeenCalled();
+    expect(out).toContain('NOT SAVED');
+    expect(out).toContain('Re-call WITHOUT saveTo');
+    expect(out).toContain('text-like');
+  });
+
+  it('gmail_get_attachment saveTo:"file" passes a failed fetch through unchanged (no save attempted)', async () => {
+    asMock(google.fetchGmailAttachmentRaw).mockResolvedValue({ ok: false, result: 'No matching Gmail attachment — verify the messageId.', envelope: false });
+    const out = await executeIntegrationTool(U, 'gmail_get_attachment', { messageId: 'm1', saveTo: 'file' });
+    expect(out).toBe('No matching Gmail attachment — verify the messageId.');
+    expect(google.saveGmailAttachmentAsGeneratedFile).not.toHaveBeenCalled();
+  });
+
+  it('gmail_get_attachment saveTo:"file" surfaces a storage failure honestly (the e4d345a9 owner sentence)', async () => {
+    asMock(google.fetchGmailAttachmentRaw).mockResolvedValue({
+      ok: true,
+      result: JSON.stringify({ filename: 'x.pdf', mimeType: 'application/pdf', encoding: 'base64', base64: Buffer.from('pdf').toString('base64') }),
+      envelope: true,
+    });
+    asMock(google.saveGmailAttachmentAsGeneratedFile).mockResolvedValue({
+      ok: false, message: 'File storage is unavailable for this session: its account could not be resolved.',
+    });
+    const out = await executeIntegrationTool(U, 'gmail_get_attachment', { messageId: 'm1', filename: 'x.pdf', saveTo: 'file' });
+    expect(out).toContain('NOT SAVED — File storage is unavailable');
+  });
+
+  it('gmail_get_attachment without saveTo renders inline exactly as before (the 9fa35328 mode is opt-in)', async () => {
+    asMock(google.fetchGmailAttachmentRaw).mockResolvedValue({ ok: true, result: 'env-json', envelope: true });
+    asMock(google.gmailAttachmentTextFromRaw).mockResolvedValue('rendered');
+    asMock(google.saveGmailAttachmentAsGeneratedFile).mockResolvedValue({ ok: true, file: { id: 'never', filename: 'x', mimeType: 'm', bytes: 1 } });
+    expect(await executeIntegrationTool(U, 'gmail_get_attachment', { messageId: 'm1', filename: 'x.pdf' })).toBe('rendered');
+    expect(google.saveGmailAttachmentAsGeneratedFile).not.toHaveBeenCalled();
+    expect(google.gmailAttachmentTextFromRaw).toHaveBeenCalledWith({ ok: true, result: 'env-json', envelope: true });
+  });
+
+  it('saveTo normalization is SHARED with the guards (review round 2, 9fa35328): case/whitespace variants dispatch to the save path, exactly what tool-call-leak flags as a write', async () => {
+    const envelope = JSON.stringify({ filename: 'r.pdf', mimeType: 'application/pdf', encoding: 'base64', base64: Buffer.from('pdf').toString('base64') });
+    asMock(google.fetchGmailAttachmentRaw).mockResolvedValue({ ok: true, result: envelope, envelope: true });
+    asMock(google.saveGmailAttachmentAsGeneratedFile).mockResolvedValue({ ok: true, file: { id: 'gen-variant', filename: 'r.pdf', mimeType: 'application/pdf', bytes: 3 } });
+    for (const saveTo of ['FILE', ' file ', 'File']) {
+      asMock(google.saveGmailAttachmentAsGeneratedFile).mockClear();
+      const out = await executeIntegrationTool(U, 'gmail_get_attachment', { messageId: 'm1', filename: 'r.pdf', saveTo });
+      expect(google.saveGmailAttachmentAsGeneratedFile).toHaveBeenCalledTimes(1);
+      expect(out).toContain('fileId: gen-variant');
+      // and the guard classifies the very same call as the write it is
+      expect(isGmailAttachmentSaveCall('gmail_get_attachment', { saveTo })).toBe(true);
+    }
+    // the non-save shapes stay reads on BOTH sides
+    for (const saveTo of ['files', 42, undefined]) {
+      expect(isGmailAttachmentSaveCall('gmail_get_attachment', { saveTo })).toBe(false);
+    }
+  });
+
   it('99145890 auto-ingest hook (review F1/F2/F5): fires the GATED autoIngestGmailAttachmentIfEnabled — only for envelope answers, with a real project, a filename and the setting not killed; never the ungated ingestGmailAttachment', async () => {
     const gmailKnowledge = jest.requireMock('../gmail-knowledge.service');
     asMock(google.fetchGmailAttachmentRaw).mockResolvedValue({ ok: true, result: 'env-json', envelope: true });
@@ -350,6 +441,28 @@ describe('executeIntegrationTool', () => {
     expect(aheadMs).toBeLessThan(15 * 86400000);
   });
 
+  it('calendar_free_busy maps timeMin/timeMax/calendarIds/timeZone/label and validates required window', async () => {
+    asMock(google.getCalendarFreeBusy).mockResolvedValue('[Google Calendar Free/Busy]\nFree slots (1):');
+    const out = await executeIntegrationTool(U, 'calendar_free_busy', {
+      timeMin: '2026-12-03T09:00:00Z',
+      timeMax: '2026-12-03T17:00:00Z',
+      calendarIds: ['primary', 'team@example.com'],
+      timeZone: 'America/New_York',
+      label: 'Work',
+    });
+    expect(out).toContain('[Google Calendar Free/Busy]');
+    expect(google.getCalendarFreeBusy).toHaveBeenCalledWith(
+      U,
+      '2026-12-03T09:00:00Z',
+      '2026-12-03T17:00:00Z',
+      ['primary', 'team@example.com'],
+      'America/New_York',
+      'Work',
+    );
+    await expect(executeIntegrationTool(U, 'calendar_free_busy', { timeMin: '2026-12-03T09:00:00Z' }))
+      .resolves.toMatch(/needs timeMin and timeMax/);
+  });
+
   it('sheets_get_data passes an explicit range through and omits it otherwise', async () => {
     asMock(google.getSheetData).mockResolvedValue('[rows]');
     await executeIntegrationTool(U, 'sheets_get_data', { spreadsheetId: 'sid', range: 'A1:B5' });
@@ -367,6 +480,20 @@ describe('executeIntegrationTool', () => {
     expect(slack.getChannelHistory).toHaveBeenCalledWith(U, '#eng', 5);
     await executeIntegrationTool(U, 'slack_get_channel_history', { channel: '#eng' });
     expect(slack.getChannelHistory).toHaveBeenCalledWith(U, '#eng', undefined);
+  });
+
+  // Ticket c2601875: the schema documents a `types` argument, but the executor
+  // dropped it — a slack_list_channels call with types="public_channel,private_channel"
+  // was byte-identical to the default (which includes im,mpim), so the
+  // parameter looked like a no-op to every agent that tried it.
+  it('slack_list_channels threads the types argument through (c2601875)', async () => {
+    asMock(slack.listChannels).mockResolvedValue('[Slack Channels]# Channels');
+    await executeIntegrationTool(U, 'slack_list_channels', {});
+    expect(slack.listChannels).toHaveBeenCalledWith(U, undefined, undefined);
+    await executeIntegrationTool(U, 'slack_list_channels', { types: 'im,mpim' });
+    expect(slack.listChannels).toHaveBeenCalledWith(U, undefined, 'im,mpim');
+    await executeIntegrationTool(U, 'slack_list_channels', { types: 'public_channel,private_channel' });
+    expect(slack.listChannels).toHaveBeenCalledWith(U, undefined, 'public_channel,private_channel');
   });
 
   it('x reads forward the userId (OAuth attach) and x_get_trends omits an absent woeid (f609ec35)', async () => {
@@ -437,19 +564,31 @@ describe('executeIntegrationTool', () => {
   it('gmail_search passes limit/offset through (the pagination handle)', async () => {
     asMock(google.getGmailMessages).mockResolvedValue('[Gmail Messages]\nShowing 11–20 message(s)');
     await executeIntegrationTool(U, 'gmail_search', { query: 'from:reedsmith.com', limit: 10, offset: 10 });
-    expect(google.getGmailMessages).toHaveBeenCalledWith(U, 'from:reedsmith.com', 10, 10);
+    expect(google.getGmailMessages).toHaveBeenCalledWith(U, 'from:reedsmith.com', 10, 10, undefined);
     // offset:0 is MEANINGFUL (page one) — a truthiness check would drop it.
     await executeIntegrationTool(U, 'gmail_search', { query: 'q', offset: 0 });
-    expect(google.getGmailMessages).toHaveBeenLastCalledWith(U, 'q', undefined, 0);
+    expect(google.getGmailMessages).toHaveBeenLastCalledWith(U, 'q', undefined, 0, undefined);
   });
 
   it('gmail_search with no limit/offset keeps the wrapper defaults (undefined, not 0)', async () => {
     asMock(google.getGmailMessages).mockResolvedValue('[Gmail Messages]\nok');
     await executeIntegrationTool(U, 'gmail_search', { query: 'q' });
-    expect(google.getGmailMessages).toHaveBeenCalledWith(U, 'q', undefined, undefined);
+    expect(google.getGmailMessages).toHaveBeenCalledWith(U, 'q', undefined, undefined, undefined);
     // Junk / non-numeric values are "not provided" — never NaN into the MCP call.
     await executeIntegrationTool(U, 'gmail_search', { query: 'q', limit: 'lots', offset: 'NaN' });
-    expect(google.getGmailMessages).toHaveBeenLastCalledWith(U, 'q', undefined, undefined);
+    expect(google.getGmailMessages).toHaveBeenLastCalledWith(U, 'q', undefined, undefined, undefined);
+  });
+
+  // Ticket 5185f61f: gmail_search had no `label` param — every search fanned out
+  // across ALL connected accounts in one clipped blob, and per-account offsets
+  // leaked into the other accounts' walks. The label threads through to
+  // getGmailMessages exactly like every other Google tool.
+  it('gmail_search passes an explicit label through to the wrapper (single-account scoping); no label stays undefined', async () => {
+    asMock(google.getGmailMessages).mockResolvedValue('[Gmail Messages]\n--- CQL (paul@cql.ca) ---\nrows');
+    await executeIntegrationTool(U, 'gmail_search', { query: 'newer_than:2d', label: 'CQL' });
+    expect(google.getGmailMessages).toHaveBeenCalledWith(U, 'newer_than:2d', undefined, undefined, 'CQL');
+    await executeIntegrationTool(U, 'gmail_search', { query: 'q' });
+    expect(google.getGmailMessages).toHaveBeenLastCalledWith(U, 'q', undefined, undefined, undefined);
   });
 
   it('a wrapper\'s surfaced failure line (2026-10-04) reaches the model verbatim — never the "may not be connected … or nothing matched" conflation', async () => {
@@ -490,7 +629,7 @@ describe('executeIntegrationTool', () => {
 
   it('every tool still resolves a string when its wrapper rejects (sweep)', async () => {
     for (const f of [google.getGmailMessages, google.getGmailMessage, google.getGmailAttachment,
-      google.getCalendarEvents, google.listDriveFiles, google.getDocContent, google.getSheetData,
+      google.getCalendarEvents, google.getCalendarFreeBusy, google.listDriveFiles, google.getDocContent, google.getSheetData,
       slack.searchMessages, slack.listChannels, slack.getChannelHistory,
       x.search, x.getUserProfile, x.getTrends,
       xero.getOrganisation, xero.getContacts, xero.getInvoices,

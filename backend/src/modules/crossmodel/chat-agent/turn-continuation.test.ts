@@ -11,9 +11,11 @@
 import {
   classifyRunEnd, rewriteClosingText, continuationPrompt, parseContinuationRound, nextContinuationRound,
   armTurnContinuation, continuationMaxRounds, planTouchedSince, planUnfinishedCount, planStepCounts, receiptCounts,
-  closingText, midTaskEvidence, recoverContinuationFromPrompt, isContinuationPrompt,
-  CONTINUATION_LINE, CONTINUATION_CAP_LINE, type ContinuationRun,
+  closingText, midTaskEvidence, recoverContinuationFromPrompt, isContinuationPrompt, drainedRowRunsAsMachineWake,
+  continuationReplyLanguageLine,
+  CONTINUATION_LINE, CONTINUATION_CAP_LINE, CONTINUATION_VOICE_LINE, continuationItemsUserClean, type ContinuationRun,
 } from './turn-continuation';
+import { lintPromptText } from '../platform/prompt-hygiene';
 
 // ── The owner's two real closings (2026-09-28 evidence) ────────────────────
 const OWNER_IMESSAGE = `I pulled the threads before tools cut off this run. Here is what I found in the three most recent conversations:
@@ -62,14 +64,6 @@ describe('classifyRunEnd — offers and plan state', () => {
   });
   it.each(OFFERS)('an offer beside the DEADLINE + an open plan written this run ⇒ continue (deadline_mid_task): %s', (text) => {
     expect(classifyRunEnd({ finalText: text, deadlineHit: true, unfinishedSteps: 1, planTouchedThisRun: true })).toMatchObject({ kind: 'continue', reason: 'deadline_mid_task' });
-  });
-  it.each(OFFERS)('CONTINUATION_DEADLINE_CORROBORATION_DISABLED=1 restores the deadline alone as evidence: %s', (text) => {
-    process.env.CONTINUATION_DEADLINE_CORROBORATION_DISABLED = '1';
-    try {
-      expect(classifyRunEnd({ finalText: text, deadlineHit: true })).toMatchObject({ kind: 'continue', reason: 'deadline_mid_task' });
-    } finally {
-      delete process.env.CONTINUATION_DEADLINE_CORROBORATION_DISABLED;
-    }
   });
   it.each(OFFERS)('an offer at the closing beside an OPEN PLAN written this run ⇒ continue (offer_to_continue): %s', (text) => {
     expect(classifyRunEnd({ finalText: text, unfinishedSteps: 1, planTouchedThisRun: true })).toMatchObject({ kind: 'continue', reason: 'offer_to_continue' });
@@ -150,6 +144,31 @@ describe('classifyRunEnd — questions the user must answer stay questions', () 
   });
 });
 
+describe('continuationItemsUserClean — the user-facing continuation line guard (ticket 8df7c3ec, reply_clutter_drift)', () => {
+  // The production 12-03 shapes: the model's raw Follow-through items leaked VERBATIM into human replies
+  // (chat c0e22e36 msg 8c1393c7, chat 5c3f302e msg 74f436d9). A raw internal token ⇒ the caller renders the
+  // generic clean CONTINUATION_LINE; plain-English items keep naming the work.
+  it('raw internal tokens fail: 36-char UUIDs, hex ids, long numeric run ids, snake_case tool names', () => {
+    expect(continuationItemsUserClean('Wake Framework Operator (chat ed2795e4-ec81-41aa-a796-b2c168721fe5) to check the drain for deploy wave 47177467187')).toBe(false);
+    expect(continuationItemsUserClean('send_chat_message to lane 442e4aea-d33a-4fe0-a866-89edc4b7e58a with the exact-oplaytcg-layout brief')).toBe(false);
+    expect(continuationItemsUserClean('save_supervisor_state banking the directive and new goal')).toBe(false);
+    expect(continuationItemsUserClean('verify the owner screenshot f72decb1 against the page')).toBe(false);
+    expect(continuationItemsUserClean('message lane 442e4aea about the round')).toBe(false); // 8-hex chat id
+  });
+  it('plain everyday items stay clean (the user line may still name the work)', () => {
+    expect(continuationItemsUserClean('check transit; confirm availability')).toBe(true);
+    expect(continuationItemsUserClean('check transit for the Loft and the Annex; confirm which has weekend availability')).toBe(true);
+    expect(continuationItemsUserClean('restart camera 4 on the Hue recorder')).toBe(true);
+    expect(continuationItemsUserClean('weather for Auckland, Tashkent, Halifax and Hanoi')).toBe(true);
+  });
+  it('words that merely look hex-ish or numeric never trip the guard (the failure direction is always “less info shown”, never a leak)', () => {
+    expect(continuationItemsUserClean('defaced')).toBe(true); // all hex letters, no digit — a plain word
+    expect(continuationItemsUserClean('extend the 06:00Z timer and check top20 on/off')).toBe(true);
+    expect(continuationItemsUserClean('fix the wording of PR #42')).toBe(true);
+    expect(continuationItemsUserClean('')).toBe(true);
+  });
+});
+
 describe('rewriteClosingText — deterministic, never a question back', () => {
   it('drops ONLY the hand-back sentence(s) of the last paragraph and appends the one line', () => {
     const out = rewriteClosingText(OWNER_IMESSAGE);
@@ -178,6 +197,40 @@ describe('rewriteClosingText — deterministic, never a question back', () => {
     expect(rewriteClosingText(once)).toBe(once);
     expect(rewriteClosingText(OWNER_IMESSAGE, CONTINUATION_CAP_LINE).endsWith(CONTINUATION_CAP_LINE)).toBe(true);
     expect(rewriteClosingText('')).toBe(CONTINUATION_LINE);
+  });
+});
+
+describe('continuationReplyLanguageLine (fcaafbe9 — the round keeps the ask\'s language)', () => {
+  // Prod 02cb6340 (12-05, Sighting 28 low sample): an English ask by an fr-CA
+  // user — the lead answered English, round 1 imitated its French-Canadian
+  // web sources and answered French, round 2 then keyed the SEC-8 line on the
+  // machine prompt and was told to answer French. The ask is the anchor.
+  it('an English ask gets an explicit English anchor — web/tool sources never flip it', () => {
+    const line = continuationReplyLanguageLine('Should I go for Dbrand grip case with their glass screen protectors');
+    expect(line).toContain('Write the entire reply in English');
+    expect(line).toContain('the original ask above');
+    expect(line).toContain('never changes the reply language');
+  });
+  it('a French / short-ambiguous ask gets the generic ask-language anchor (no language named)', () => {
+    const line = continuationReplyLanguageLine('bonjour, peux-tu comparer les deux');
+    expect(line).toContain('language of the original ask');
+    expect(line).not.toContain('in English');
+  });
+  it('the task branch carries the line after the ask, before the voice line', () => {
+    const p = continuationPrompt({ round: 1, maxRounds: 3, reason: 'answer_first_split', askText: 'Should I go for Dbrand grip case', previousAnswer: 'a quick take' });
+    expect(p).toContain('Original ask: "Should I go for Dbrand grip case"');
+    expect(p.indexOf('Original ask:')).toBeLessThan(p.indexOf('Write the entire reply in English'));
+    expect(p.indexOf('Write the entire reply in English')).toBeLessThan(p.indexOf(CONTINUATION_VOICE_LINE));
+    expect(p.endsWith(CONTINUATION_VOICE_LINE)).toBe(true); // the voice line stays LAST (ddd6c7e5 recency pin)
+  });
+  it('the research branch carries the same language line', () => {
+    const p = continuationPrompt({ round: 1, maxRounds: 1, reason: 'research_handoff', askText: 'compare the laptops', previousAnswer: 'a quick take', fullAsk: 'compare the two laptops for school' });
+    expect(p).toContain('Write the entire reply in English');
+    expect(p.endsWith(CONTINUATION_VOICE_LINE)).toBe(true);
+  });
+  it('a round with no ask carries no language line (nothing to anchor to)', () => {
+    const p = continuationPrompt({ round: 1, maxRounds: 3, reason: 'deadline_mid_task', askText: '', previousAnswer: 'partial work' });
+    expect(p).not.toContain('Write the entire reply');
   });
 });
 
@@ -222,6 +275,96 @@ describe('continuationPrompt + round marker', () => {
   });
 });
 
+describe('continuationPrompt — the human-reader voice line (ticket ddd6c7e5, reply_clutter_drift)', () => {
+  // The mishap this pins: 3/3 reply_clutter_drift hits in the filing window were
+  // background continuation turns pasting raw 36-char ticket UUIDs with 8–67
+  // em-dashes into human plain chats. The round prompt itself demanded "(the
+  // answer itself, files, links, ids)" and its report register read as the admin
+  // voice line's "unless the user asks for IDs" escape hatch. Both branches now
+  // carry the human-reader voice line as the LAST paragraph (recency: it is the
+  // final thing the model reads before writing the reply) and no raw-ids
+  // instruction anywhere. The doctrine's chatVoiceBlock stays wired for
+  // continuations (chat-voice.test.ts) — this is the turn-prompt half.
+  it('the task branch never instructs raw ids and ends with the voice line', () => {
+    const p = continuationPrompt({ round: 1, maxRounds: 3, reason: 'deadline_mid_task', askText: 'file the ticket about the clutter', previousAnswer: 'I started it' });
+    expect(p).not.toContain('(the answer itself, files, links, ids)');
+    // Ticket 71f4c468: "human-readable identifiers" is gone too — short provider /
+    // message ids (r-…, 8-hex) read as "human-readable" to the model while still
+    // being plumbing, and that phrasing is what let them through.
+    expect(p).not.toContain('human-readable identifiers');
+    expect(p).toContain('the answer itself, files, links)');
+    expect(p.endsWith(CONTINUATION_VOICE_LINE)).toBe(true);
+  });
+  it('the research branch carries the same voice line', () => {
+    const p = continuationPrompt({ round: 1, maxRounds: 1, reason: 'research_handoff', askText: 'compare the laptops', previousAnswer: 'a quick take', fullAsk: 'compare the two laptops for school' });
+    expect(p).toContain('This is the BACKGROUND RESEARCH run');
+    expect(p.endsWith(CONTINUATION_VOICE_LINE)).toBe(true);
+  });
+  it('the voice line names the two drift shapes the sensor flags and the human-readable replacements', () => {
+    expect(CONTINUATION_VOICE_LINE).toContain('raw 36-character UUIDs');
+    expect(CONTINUATION_VOICE_LINE).toContain('internal row ids');
+    expect(CONTINUATION_VOICE_LINE).toContain('at most one em-dash');
+    expect(CONTINUATION_VOICE_LINE).toContain('plain everyday words');
+    expect(CONTINUATION_VOICE_LINE).toContain('a PR number');
+    expect(CONTINUATION_VOICE_LINE).toContain('a task or ticket title');
+  });
+  it('the voice line is generic prompt text — prompt-hygiene clean', () => {
+    expect(lintPromptText({ source: 'turn-continuation (voice line)', text: CONTINUATION_VOICE_LINE })).toEqual([]);
+  });
+  // Ticket 71f4c468 (reply_clutter_drift, TOOL_JARGON_RE): the post-ddd6c7e5 leak
+  // shape — a plain-chat continuation round wrote `gmail_manage_draft returned
+  // ok:true`, a provider draft id (r-144210…) and an 8-hex message id. Short ids
+  // and tool names are not 36-char UUIDs, so the ddd6c7e5 ban list let them
+  // through; and the round's transcript history carries earlier scheduled-firing
+  // rows whose baked machine-wake freshness contract DEMANDS id citations, which
+  // the model imitated. The line now bans the whole class and tells the round
+  // those rows do not govern it.
+  it('the voice line also bans the tool-jargon / provider-id leak shapes (ticket 71f4c468)', () => {
+    expect(CONTINUATION_VOICE_LINE).toContain('external provider or message ids');
+    expect(CONTINUATION_VOICE_LINE).toContain('raw tool names');
+    expect(CONTINUATION_VOICE_LINE).toContain('tool-output jargon');
+    expect(CONTINUATION_VOICE_LINE).toContain('the tool returned ok: true');
+    expect(CONTINUATION_VOICE_LINE).toContain('I updated the draft in your Gmail');
+    // Truth-telling survives the plain-words ban — never fabricate.
+    expect(CONTINUATION_VOICE_LINE).toContain('truthfully');
+    // The transcript-history machineWakePreamble rows must be neutralized.
+    expect(CONTINUATION_VOICE_LINE).toContain('[MACHINE-TRIGGERED RUN]');
+    expect(CONTINUATION_VOICE_LINE).toContain('do not govern this reply');
+    expect(lintPromptText({ source: 'turn-continuation (voice line 71f4c468)', text: CONTINUATION_VOICE_LINE })).toEqual([]);
+  });
+});
+
+describe('drainedRowRunsAsMachineWake — the drain gate (ticket 71f4c468)', () => {
+  // The drain-side half of the fix: a queued row runs as a MACHINE wake only
+  // when it is a webhook send or a NON-continuation schedule firing. A drained
+  // TURN CONTINUATION row NEVER gets the machineWake frame — the frame bakes
+  // machineWakePreamble (whose EVIDENCE RULE demands citing ids verbatim) into a
+  // reply a human reads. Pinned at the service seam by
+  // message-queue.schedule-drain.3405e332.test.ts (continuation rows drain
+  // frame-less; schedule firings keep the frame).
+  it('a continuation row (schedule origin + continuation stash) does NOT run as a machine wake', () => {
+    expect(drainedRowRunsAsMachineWake({ originKind: 'schedule', pendingSource: 'schedule', continuation: { taskId: 'task-1' } })).toBe(false);
+  });
+  it('a schedule FIRING (no continuation) keeps the machine-wake frame (3405e332)', () => {
+    expect(drainedRowRunsAsMachineWake({ originKind: 'schedule', pendingSource: 'schedule', continuation: null })).toBe(true);
+  });
+  it('a stash-less schedule row (origin lost) falls back to the row source and keeps the frame', () => {
+    expect(drainedRowRunsAsMachineWake({ originKind: null, pendingSource: 'schedule', continuation: null })).toBe(true);
+    expect(drainedRowRunsAsMachineWake({ originKind: undefined, pendingSource: 'schedule', continuation: null })).toBe(true);
+  });
+  it('a stash-less schedule row whose content is a continuation marker still resolves non-machine (recoverContinuationFromPrompt)', () => {
+    // The marker recovery path feeds a non-null continuation to this gate.
+    const recovered = recoverContinuationFromPrompt('[HARNESS CONTINUATION r2/3 task=t of=o reason=unfinished_plan since=2026-09-28T01:00:00.000Z]', { startedAt: new Date() });
+    expect(recovered).not.toBeNull();
+    expect(drainedRowRunsAsMachineWake({ originKind: null, pendingSource: 'schedule', continuation: recovered })).toBe(false);
+  });
+  it('a webhook send keeps the machine-wake frame; agent and user rows never do', () => {
+    expect(drainedRowRunsAsMachineWake({ originKind: 'webhook', pendingSource: 'webhook', continuation: null })).toBe(true);
+    expect(drainedRowRunsAsMachineWake({ originKind: 'agent', pendingSource: 'agent', continuation: null })).toBe(false);
+    expect(drainedRowRunsAsMachineWake({ originKind: null, pendingSource: 'user', continuation: null })).toBe(false);
+  });
+});
+
 const prev = (over: Partial<ContinuationRun> = {}): ContinuationRun => ({
   taskId: 'task-1', round: 1, maxRounds: 3, reason: 'offer_to_continue', ofMessageId: 'row-1', startedAt: '2026-09-28T00:00:00.000Z', askText: 'ask', ...over,
 });
@@ -256,6 +399,17 @@ describe('armTurnContinuation — the queued one-shot', () => {
     expect(call).toMatchObject({ chatId: 'c1', userId: 'u1', mode: 'thinking', source: 'schedule', origin: { kind: 'schedule', continuation: stash } });
     expect(call.content.startsWith(`[HARNESS CONTINUATION r1/3 task=${stash!.taskId} of=row-1 reason=offer_to_continue since=2026-09-28T01:00:00.000Z]`)).toBe(true);
     expect(recoverContinuationFromPrompt(call.content, { startedAt: new Date() })).toEqual(stash); // the row alone rebuilds the stash
+  });
+
+  it('2026-11-24: a run started AGAIN keeps its task and its card\'s clock (taskId + startedAt given); a junk start falls back to now', async () => {
+    const enqueue = jest.fn(async (_a: any) => ({ id: 'pend-r' }));
+    const base = { chatId: 'child-1', userId: 'u1', mode: 'deep_research', reason: 'research_handoff' as const, askText: 'the question', previousAnswer: 'the quick take', ofMessageId: 'anchor-1', taskId: 'rc-task-1', maxRounds: 1, fullAsk: 'the question', answerFirst: { resumes: 0, done: [], items: null } };
+    const stash = await armTurnContinuation({ ...base, startedAt: '2026-11-24T08:00:00.000Z' }, { enqueue, now: () => new Date('2026-11-24T09:30:00Z') });
+    expect(stash).toMatchObject({ taskId: 'rc-task-1', round: 1, maxRounds: 1, ofMessageId: 'anchor-1', startedAt: '2026-11-24T08:00:00.000Z' });
+    const call = enqueue.mock.calls[0][0] as any;
+    expect(call.content.startsWith('[HARNESS CONTINUATION r1/1 task=rc-task-1 of=anchor-1 reason=research_handoff since=2026-11-24T08:00:00.000Z af=0]')).toBe(true);
+    const junk = await armTurnContinuation({ ...base, startedAt: 'yesterday-ish' }, { enqueue, now: () => new Date('2026-11-24T09:30:00Z') });
+    expect(junk!.startedAt).toBe('2026-11-24T09:30:00.000Z');
   });
 
   it('a later round keeps the taskId / ofMessageId / startedAt / askText and bumps the round; the cap refuses', async () => {
@@ -322,13 +476,8 @@ const FRA_TAIL = `**One honest caveat:** I did not verify a post-FRA tournament 
 Worth doing before you buy in: pull the first post-FRA MTGO/RCQ results and check whether Enlightened Confidant shows up in real top-8s. Want me to pull those once they post?`;
 
 describe('audit 2026-10-08 W4-1c — a deadline-hit COMPLETE answer is never rewritten to "still working"', () => {
-  afterEach(() => { delete process.env.CONTINUATION_DEADLINE_CORROBORATION_DISABLED; });
   it('the real 16:15Z shape (deadline hit, no plan, no mid-task marker) ⇒ done', () => {
     expect(classifyRunEnd({ finalText: FRA_TAIL, deadlineHit: true, unfinishedSteps: 0 })).toEqual({ kind: 'done' });
-  });
-  it('the kill switch reproduces the incident verdict (deadline_mid_task on "Want me to pull")', () => {
-    process.env.CONTINUATION_DEADLINE_CORROBORATION_DISABLED = '1';
-    expect(classifyRunEnd({ finalText: FRA_TAIL, deadlineHit: true })).toMatchObject({ kind: 'continue', reason: 'deadline_mid_task', matched: 'Want me to pull' });
   });
   it('a genuinely cut answer still continues: the deadline + a mid-task marker in the text', () => {
     const cut = `${FRA_TAIL.split('Want me')[0]}I did not get to the RCQ results before tools cut off — want me to pull them next?`;
@@ -350,7 +499,11 @@ describe('build 2026-10-08 A1 — the answer-first follow-through stash', () => 
     const content = (enqueue.mock.calls[0][0] as any).content as string;
     expect(content).toContain(' ask=ask-af af=0]');
     expect(content).toContain('the harness answered the owner first at the answer deadline');
-    expect(content.trim().endsWith('ANSWER-FIRST FOLLOW-THROUGH: brief')).toBe(true);
+    expect(content).toContain('ANSWER-FIRST FOLLOW-THROUGH: brief');
+    // ddd6c7e5 (reply_clutter_drift): the human-reader voice line is now the
+    // round prompt's FINAL paragraph — the follow-through brief rides above it
+    // and the voice constraints have recency when the model writes the reply.
+    expect(content.trim().endsWith(CONTINUATION_VOICE_LINE)).toBe(true);
     const recovered = recoverContinuationFromPrompt(content, { startedAt: new Date() })!;
     expect(recovered).toMatchObject({ taskId: stash!.taskId, reason: 'answer_first_split', askMessageId: 'ask-af', answerFirst: { resumes: 0 } });
     expect(parseContinuationRound(content.replace(' af=0]', ' af=2]'))!.answerFirstResumes).toBe(2);

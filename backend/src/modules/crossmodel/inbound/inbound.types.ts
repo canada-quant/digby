@@ -58,9 +58,9 @@ export type ReplyTarget =
       /** When the interaction token expires (ms epoch). */
       tokenExpiresAt: number;
     }
-  | { channel: 'whatsapp'; to: string; phoneNumberId: string; contextMessageId: string }
+  | { channel: 'whatsapp'; to: string; phoneNumberId: string; contextMessageId: string; isGroup?: boolean; groupId?: string }
   | { channel: 'email'; to: string; subject: string; inReplyTo: string; references: string[] }
-  | { channel: 'imessage'; to: string; agentId: string };
+  | { channel: 'imessage'; to: string; agentId: string; chatGuid?: string; isGroup?: boolean };
 
 export interface InboundMessage {
   channel: InboundChannel;
@@ -74,6 +74,8 @@ export interface InboundMessage {
   senderLabel?: string;
   text: string;
   attachments?: InboundAttachment[];
+  /** G11: compact redacted structured summary extracted from a forwarded email (flights/hotels/invoices/invites). */
+  forwardedHint?: string;
   receivedAt: Date;
   replyTarget: ReplyTarget;
   /** iMessage only: the Digby user who owns the paired Mac that forwarded this (the agent token's user). */
@@ -82,8 +84,12 @@ export interface InboundMessage {
   threadLabel?: string;
   /** Public place (a Slack channel, a Discord server channel): replies go through SUP-1's public_post content check. */
   isPublic?: boolean;
-  /** iMessage only: a group chat (refused unless the owner opted in). */
+  /** Multi-party group chat (iMessage group, Slack channel/group, WhatsApp group — refused unless owner opted into Group Privacy Mode). */
   isGroup?: boolean;
+  /** Explicit group identifier (iMessage chatGuid, Slack channelId, WhatsApp group_id) for allowlist enforcement. */
+  groupId?: string;
+  /** True when the platform explicitly confirmed a bot mention (e.g. Slack `app_mention`). */
+  platformMentioned?: boolean;
   /**
    * Where an unknown (unpaired) sender is concerned: 'hint' = one pairing
    * instruction a day; 'always' = every time (Discord answers every command
@@ -99,10 +105,14 @@ export type InboundOutcome =
   | { status: 'paired'; userId: string }
   | { status: 'pairing_failed' }
   | { status: 'unknown_sender'; hinted: boolean }
-  | { status: 'refused'; reason: 'child' | 'missing' | 'unreadable' | 'ghost' | 'not_allowlisted' | 'group' }
+  | {
+      status: 'refused';
+      reason: 'child' | 'missing' | 'unreadable' | 'ghost' | 'not_allowlisted' | 'group' | 'group_not_allowlisted' | 'group_no_mention';
+    }
   | { status: 'rate_limited' }
   | { status: 'empty' }
-  | { status: 'queued'; inboundId: string; chatId: string; delivery: 'started' | 'queued' | 'coding' }
+  | { status: 'queued'; inboundId: string; chatId: string; delivery: 'started' | 'queued' | 'coding'; steeredTitle?: string }
+  | { status: 'steered'; action: 'approved' | 'cancelled' | 'disambiguate' | 'error'; confirmationId?: string; chatId?: string }
   | { status: 'failed'; error: string };
 
 /** Max characters of inbound text that reach a run (the rest is cut with a note). */

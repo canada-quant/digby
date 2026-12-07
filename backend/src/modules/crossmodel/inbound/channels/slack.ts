@@ -3,7 +3,7 @@
  *
  * A single shared Slack app with a bot user (SLACK_BOT_TOKEN, `xoxb-…`) and its
  * signing secret (SLACK_SIGNING_SECRET). Distinct from the per-user Slack OAuth
- * integration (crossmodel/slack/*), which reads a person's own workspace
+ * integration (digby/slack/*), which reads a person's own workspace
  * through slack-mcp; this bot is the inbound channel.
  *
  * Events handled (subscribe the app to these bot events):
@@ -105,6 +105,7 @@ export function parseSlackEvent(body: any, now = new Date()): SlackParse {
       replyTarget: { channel: 'slack', teamId, channelId, threadTs: replyThread, isDm },
       threadLabel: isDm ? 'Direct message' : `#${channelId}`,
       isPublic: !isDm,
+      ...(!isDm ? { isGroup: true, groupId: channelId, platformMentioned: isMention } : {}),
       unknownSenderPolicy: isDm ? 'hint' : 'ignore',
     },
   };

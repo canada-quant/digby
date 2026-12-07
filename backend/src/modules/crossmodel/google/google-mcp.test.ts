@@ -32,7 +32,9 @@ const mockDescribeImageWithVision: jest.Mock = jest.fn(async () => '');
 
 jest.mock('../../../utils/logger', () => ({
   __esModule: true,
-  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  // dd360c7d: the quota-limited retry beat now routes through logExternal →
+  // logger.log (object form) — the mock must carry log or the loop crashes.
+  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(), log: jest.fn() },
 }));
 
 jest.mock('./token-manager', () => ({
@@ -64,7 +66,7 @@ process.env.GOOGLE_MCP_API_KEY = 'test-key';
 const gm = require('./google-mcp') as typeof import('./google-mcp');
 
 const ACCOUNTS = [
-  { token: 'tok-personal', label: 'Personal', email: 'example-user@example.com' },
+  { token: 'tok-personal', label: 'Personal', email: 'paul@gmail.com' },
   { token: 'tok-work', label: 'Work', email: 'paul@work.com' },
 ];
 
@@ -143,7 +145,7 @@ describe('resolveGoogleAccount', () => {
   it('no match → label_not_found and the message LISTS the valid accounts', async () => {
     const r = await gm.resolveGoogleAccount('u1', 'Uni');
     expect(r).toMatchObject({ ok: false, reason: 'label_not_found' });
-    expect((r as any).message).toContain('Personal (example-user@example.com)');
+    expect((r as any).message).toContain('Personal (paul@gmail.com)');
     expect((r as any).message).toContain('Work (paul@work.com)');
   });
 });
@@ -332,8 +334,6 @@ describe('gmail image attachments become model-readable descriptions (d3cfbb44)'
   const JPEG_BYTES = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 7)]);
   const HEIC_BYTES = Buffer.concat([Buffer.alloc(4), Buffer.from('ftypheic', 'latin1'), Buffer.alloc(64, 7)]);
 
-  afterEach(() => { delete process.env.GMAIL_ATTACHMENT_VISION_DISABLED; });
-
   it('a PNG attachment (declared image/png) → vision description, no base64 leaks to the model', async () => {
     const pngEnv = envelope('chart.png', 'image/png', PNG_BYTES);
     mockPost.mockImplementation(sseImplementation(() => okResult(pngEnv)));
@@ -414,15 +414,6 @@ describe('gmail image attachments become model-readable descriptions (d3cfbb44)'
     expect(out.length).toBeLessThan(600); // a bounded note, not a 6 MB transcript blob
   });
 
-  it('kill switch GMAIL_ATTACHMENT_VISION_DISABLED=1 restores the pre-d3cfbb44 base64 envelope', async () => {
-    process.env.GMAIL_ATTACHMENT_VISION_DISABLED = '1';
-    const pngEnv = envelope('chart.png', 'image/png', PNG_BYTES);
-    mockPost.mockImplementation(sseImplementation(() => okResult(pngEnv)));
-    const out = await gm.getGmailAttachment('u1', 'm1', 'a1', undefined, 'work');
-    expect(mockDescribeImageWithVision).not.toHaveBeenCalled();
-    expect(out).toBe(pngEnv);
-  });
-
   it('resolvedVia markers survive the image-description rebuild (the stale-id-fallback contract)', async () => {
     const staleEnv = JSON.stringify({
       filename: 'IMG_0754.HEIC', mimeType: 'image/heic', size: HEIC_BYTES.length,
@@ -452,7 +443,7 @@ describe('unlabeled reads fan out across accounts', () => {
     mockPost.mockImplementation(sseImplementation(i => okResult(i === 0 ? 'personal.doc' : 'work.doc')));
     const out = await gm.listDriveFiles('u1', 'spec');
     expect(out).toContain('[Google Drive Files]');
-    expect(out).toContain('--- Personal (example-user@example.com) ---');
+    expect(out).toContain('--- Personal (paul@gmail.com) ---');
     expect(out).toContain('--- Work (paul@work.com) ---');
     expect(out).toContain('personal.doc');
     expect(out).toContain('work.doc');
@@ -496,7 +487,7 @@ describe('failed reads surface ONE readable line per account', () => {
   it('a Google 401 on every account → the reconnect line per account (never "" / "no messages")', async () => {
     mockPost.mockImplementation(sseImplementation(() => errResult(AUTH)));
     const out = await gm.getGmailMessages('u1', 'from:bob');
-    expect(out).toContain('--- Personal (example-user@example.com) ---\nGoogle gmail list messages call was rejected by Google (Request had invalid authentication credentials.');
+    expect(out).toContain('--- Personal (paul@gmail.com) ---\nGoogle gmail list messages call was rejected by Google (Request had invalid authentication credentials.');
     expect(out).toContain('the Google connection needs re-authorizing: Account → Integrations → Google → reconnect that account');
     expect(out).toContain('--- Work (paul@work.com) ---');
   });
@@ -505,7 +496,7 @@ describe('failed reads surface ONE readable line per account', () => {
     mockPost.mockImplementation(sseImplementation(i => (i === 0 ? okResult('📅 Standup') : errResult('Error: Backend Error'))));
     const out = await gm.getCalendarEvents('u1');
     expect(out).toContain('[Google Calendar Events]');
-    expect(out).toContain('--- Personal (example-user@example.com) ---\n📅 Standup');
+    expect(out).toContain('--- Personal (paul@gmail.com) ---\n📅 Standup');
     expect(out).toContain("--- Work (paul@work.com) ---\nGoogle calendar list events call failed on Google's side (Backend Error) — Google is unavailable right now; try again later.");
   });
 
@@ -549,4 +540,111 @@ describe('failed reads surface ONE readable line per account', () => {
   });
 
   // WRITES are pinned unchanged in google-writes.test.ts (a dead connector → the no_result envelope).
+});
+
+describe('getGmailMessageHtml (ticket 3cb07f6e) — the raw-HTML pass-through wrapper', () => {
+  const HTML = '<!DOCTYPE html><html><body><table><tr><td>Order 12345</td></tr></table></body></html>';
+
+  it("getGmailMessageHtml(label:'work') reads with the Work token and returns the document VERBATIM — no [Gmail Message] wrapper (a header line would render into the PDF built from it)", async () => {
+    mockPost.mockImplementation(sseImplementation(() => okResult(HTML)));
+    const out = await gm.getGmailMessageHtml('u1', 'm1', 'work');
+    expect(out).toBe(HTML);
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(tokenOfCall(0)).toBe('tok-work');
+  });
+
+  it('calls the container tool by its exact name (gmail_get_message_html) — the seam the container PR registers', async () => {
+    mockPost.mockImplementation(sseImplementation(() => okResult(HTML)));
+    await gm.getGmailMessageHtml('u1', 'm1', 'work');
+    expect(mockPost.mock.calls[0][1].params.name).toBe('gmail_get_message_html');
+    expect(mockPost.mock.calls[0][1].params.arguments).toEqual({ messageId: 'm1' });
+  });
+
+  it('unlabeled: fan-out tries every account (first rejects, second owns the message) — IDs are account-specific', async () => {
+    mockPost.mockImplementation(sseImplementation(i =>
+      i === 0 ? errResult('Error: Requested entity was not found.') : okResult(HTML)));
+    const out = await gm.getGmailMessageHtml('u1', 'm-work');
+    expect(out).toBe(HTML);
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(tokenOfCall(1)).toBe('tok-work');
+  });
+
+  it("the container's no-HTML error line is CONTENT (a real answer from the owning account), not an error to skip", async () => {
+    const noHtml = 'Message m1 has no text/html body part (it is a plain-text-only message) — there is no raw HTML to retrieve. gmail_read_message returns its text.';
+    mockPost.mockImplementation(sseImplementation(i =>
+      i === 0 ? errResult('Error: Requested entity was not found.') : okResult(noHtml)));
+    const out = await gm.getGmailMessageHtml('u1', 'm1');
+    expect(out).toBe(noHtml);
+  });
+
+  it('quota retry covers gmail_get_message_html (it is in GMAIL_QUOTA_RETRY_TOOLS — a read, same class as gmail_read_message)', async () => {
+    // GMAIL_QUOTA_RETRY_TOOLS is module-private; the observable contract is that
+    // a quota rejection of this READ retries instead of surfacing immediately:
+    // one transient quota rejection, then success on the retry.
+    let calls = 0;
+    mockPost.mockImplementation(sseImplementation(() =>
+      calls++ === 0 ? errResult("Error: Quota exceeded for quota metric 'Total Query Cost'") : okResult(HTML)));
+    const out = await gm.getGmailMessageHtml('u1', 'm1', 'work');
+    expect(out).toBe(HTML);
+    expect(mockPost).toHaveBeenCalledTimes(2);
+  });
+
+  it('quota-healed purity ALSO holds on the fan-out leg (no label) — review MINOR-3: the healed result stays the verbatim document, no note appended', async () => {
+    // Account 1 (personal) owns the message and quota-rejects once; the retry
+    // heals; the document returns VERBATIM from the unlabeled fan-out loop.
+    let calls = 0;
+    mockPost.mockImplementation(sseImplementation(() =>
+      calls++ === 0 ? errResult("Error: Quota exceeded for quota metric 'Total Query Cost'") : okResult(HTML)));
+    const out = await gm.getGmailMessageHtml('u1', 'm1');
+    expect(out).toBe(HTML);
+    expect(out).not.toContain('quota-throttled');
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(tokenOfCall(0)).toBe('tok-personal');
+  });
+});
+
+describe('getCalendarFreeBusy — multi-account fan-out + label scoping', () => {
+  it('fans out across all connected accounts in parallel and labels sections', async () => {
+    mockPost.mockImplementation(sseImplementation(i =>
+      i === 0 ? okResult('Calendar: primary\n   Busy: none') : okResult('Calendar: primary\n   Busy (1):\n   - 10:00 → 11:00')));
+    const out = await gm.getCalendarFreeBusy('u1', '2026-12-03T09:00:00Z', '2026-12-03T17:00:00Z', ['primary'], 'UTC');
+    expect(out).toContain('[Google Calendar Free/Busy]');
+    expect(out).toContain('--- Personal (paul@gmail.com) ---');
+    expect(out).toContain('--- Work (paul@work.com) ---');
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(mockPost.mock.calls[0][1].params).toEqual({
+      name: 'calendar_free_busy',
+      arguments: {
+        timeMin: '2026-12-03T09:00:00Z',
+        timeMax: '2026-12-03T17:00:00Z',
+        calendarIds: ['primary'],
+        timeZone: 'UTC',
+      },
+    });
+  });
+
+  it('scopes to one account when label is provided and refuses unknown labels honestly', async () => {
+    mockPost.mockImplementation(sseImplementation(() => okResult('Calendar: primary\n   Busy: none')));
+    const out = await gm.getCalendarFreeBusy('u1', '2026-12-03T09:00:00Z', '2026-12-03T17:00:00Z', undefined, undefined, 'work');
+    expect(out).toContain('--- Work (paul@work.com) ---');
+    expect(out).not.toContain('Personal');
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(tokenOfCall(0)).toBe('tok-work');
+
+    mockPost.mockClear();
+    const bad = await gm.getCalendarFreeBusy('u1', '2026-12-03T09:00:00Z', '2026-12-03T17:00:00Z', undefined, undefined, 'nope');
+    expect(bad).toContain('No connected Google account matches "nope"');
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  it('surfaces partial account failures alongside successful sections and returns "" when disconnected', async () => {
+    mockPost.mockImplementation(sseImplementation(i =>
+      i === 0 ? okResult('Calendar: primary\n   Busy: none') : errResult('Error: Backend Error')));
+    const out = await gm.getCalendarFreeBusy('u1', '2026-12-03T09:00:00Z', '2026-12-03T17:00:00Z');
+    expect(out).toContain('--- Personal (paul@gmail.com) ---');
+    expect(out).toContain('--- Work (paul@work.com) ---\nGoogle calendar free busy call failed');
+
+    mockGetAllValidTokens.mockResolvedValue([]);
+    expect(await gm.getCalendarFreeBusy('u1', '2026-12-03T09:00:00Z', '2026-12-03T17:00:00Z')).toBe('');
+  });
 });

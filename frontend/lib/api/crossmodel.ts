@@ -542,6 +542,38 @@ export interface ChatSearchResult {
  *  flagged question (kind 'owner_question': NEVER expires — answered/dismissed
  *  via POST /crossmodel/owner-questions/:id/answer|dismiss, ticket 7705fec2).
  *  Served by GET /crossmodel/confirmations/pending (the sidebar banner poll). */
+export interface ApprovalPreview {
+  who?: string;
+  where: string;
+  whatChanges: string;
+  amount?: string;
+  reversible: boolean;
+}
+
+export interface ExternalReceiptVerification {
+  status: 'verified' | 'mismatch' | 'unverifiable';
+  summary: string;
+  mismatches?: string[];
+  checkedAt: string;
+}
+
+export interface VerifiedExternalReceipt {
+  tool: string;
+  status: 'verified' | 'mismatch' | 'unverifiable';
+  label: string;
+  url?: string;
+  summary: string;
+  mismatches?: string[];
+  checkedAt: string;
+}
+
+export interface ExternalReceipt {
+  url?: string;
+  recordId?: string;
+  label: string;
+  verification?: ExternalReceiptVerification;
+}
+
 export interface PendingConfirmation {
   chatId: string;
   title: string;
@@ -1167,6 +1199,23 @@ export const chatFilesApi = {
   listForChat: async (chatId: string): Promise<ChatFileMeta[]> => {
     const response = await apiClient.get(`/crossmodel/chats/${chatId}/files`);
     return response.data.data?.files || [];
+  },
+
+  upload: async (chatId: string, file: File): Promise<ChatFileMeta> => {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await fetch(`${chatFilesApiBase()}/crossmodel/chats/${encodeURIComponent(chatId)}/files`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => null);
+      throw new Error((err as { error?: string } | null)?.error || `Upload failed (${res.status})`);
+    }
+    const json = await res.json();
+    return (json?.data?.file || json?.file || json?.data || json) as ChatFileMeta;
   },
 
   /** List the caller's uploads across ALL chats (the global Files page's Chat
@@ -2131,6 +2180,62 @@ export const googleApi = {
     messageId?: string;
   }): Promise<{ success: boolean; messageId?: string; label?: string | null; emailSent?: { at: string; to: string } }> => {
     const response = await apiClient.post('/crossmodel/google/send-email', payload);
+    return response.data;
+  },
+
+  getDraft: async (draftId: string, label?: string): Promise<{
+    success: boolean;
+    draft?: {
+      draftId: string;
+      messageId?: string;
+      to: string;
+      cc?: string;
+      subject: string;
+      body: string;
+      attachments: { filename: string; mimeType?: string; sizeLabel?: string; attachmentId?: string }[];
+    };
+    error?: string;
+  }> => {
+    const response = await apiClient.get('/crossmodel/google/draft', {
+      params: { draftId, ...(label ? { label } : {}) },
+    });
+    return response.data;
+  },
+
+  updateDraft: async (payload: {
+    draftId: string;
+    label?: string;
+    to?: string;
+    subject?: string;
+    body?: string;
+    cc?: string;
+    bcc?: string;
+    attachments?: Record<string, unknown>[];
+    dropAttachments?: string[];
+  }): Promise<{
+    success: boolean;
+    draft?: {
+      draftId: string;
+      messageId?: string;
+      to: string;
+      cc?: string;
+      subject: string;
+      body: string;
+      attachments: { filename: string; mimeType?: string; sizeLabel?: string; attachmentId?: string }[];
+    };
+    error?: string;
+  }> => {
+    const response = await apiClient.post('/crossmodel/google/draft', payload);
+    return response.data;
+  },
+
+  sendDraft: async (payload: {
+    draftId: string;
+    label?: string;
+    chatId?: string;
+    messageId?: string;
+  }): Promise<{ success: boolean; messageId?: string; label?: string | null; emailSent?: { at: string; to?: string }; error?: string }> => {
+    const response = await apiClient.post('/crossmodel/google/send-draft', payload);
     return response.data;
   },
 };

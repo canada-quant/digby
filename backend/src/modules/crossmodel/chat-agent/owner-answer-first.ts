@@ -78,10 +78,10 @@
  * import, fail-open) — the chat-agent run-start path loads it under thin mocks.
  */
 import { firedReplayUnsafeTool } from './tool-call-leak';
-import { CONTINUATION_LINE, type ContinuationRun, type RunEndVerdict } from './turn-continuation';
+import { CONTINUATION_LINE, continuationItemsUserClean, type ContinuationRun, type RunEndVerdict } from './turn-continuation';
 
 export const OWNER_ANSWER_FIRST_ENV = 'SUPERVISOR_OWNER_ANSWER_FIRST';
-/** The audit's canary: the two busiest project supervisors by 7-day owner turns (41bd202a Schooltime, 99e63f86 labnode). */
+/** The audit's canary: the two busiest project supervisors by 7-day owner turns (41bd202a Schooltime, 99e63f86 StAnne). */
 export const OWNER_ANSWER_FIRST_DEFAULT_CANARY: readonly string[] = Object.freeze(['41bd202a', '99e63f86']);
 /** The soft deadline (from the owner turn's start) after which the answer is written with what the run holds. */
 export const ANSWER_FIRST_DEADLINE_MS = 45_000;
@@ -209,13 +209,20 @@ export interface AnswerFirstObserver {
   observe(type: string, data: unknown): void;
   /** The first step boundary past the deadline (null = the turn answered inside it). */
   split(): AnswerFirstSplit | null;
+  /** Record the split NOW when a caller ends the turn itself (the plain-chat whole hand-off); a no-op once a split is recorded. */
+  markSplit(): void;
   /** Tool names called so far, in order. */
   toolNames(): string[];
 }
 
-export function createAnswerFirstObserver(opts: { act: boolean; turnStartedAt: number; deadlineMs?: number; now?: () => number }): AnswerFirstObserver {
+/**
+ * `notice` (2026-11-23, foreground-budget.ts): the tools-off FINAL-TURN text an ACTING observer returns at the split —
+ * default the supervisor owner-turn notice; the plain-chat time limit and the research quick take pass their own.
+ */
+export function createAnswerFirstObserver(opts: { act: boolean; turnStartedAt: number; deadlineMs?: number; now?: () => number; notice?: (elapsedMs: number) => string }): AnswerFirstObserver {
   const deadlineMs = opts.deadlineMs ?? ANSWER_FIRST_DEADLINE_MS;
   const now = opts.now ?? (() => Date.now());
+  const notice = opts.notice ?? answerFirstSplitNotice;
   const names: string[] = [];
   let first: AnswerFirstSplit | null = null;
   return {
@@ -229,7 +236,7 @@ export function createAnswerFirstObserver(opts: { act: boolean; turnStartedAt: n
         const elapsed = now() - opts.turnStartedAt;
         if (elapsed <= deadlineMs) return null;
         if (!first) first = { atMs: elapsed, toolsBefore: names.length, mutationsBefore: names.filter(isMutatingToolName).length };
-        return opts.act ? answerFirstSplitNotice(elapsed) : null;
+        return opts.act ? notice(elapsed) : null;
       };
     },
     observe(type, data) {
@@ -238,6 +245,9 @@ export function createAnswerFirstObserver(opts: { act: boolean; turnStartedAt: n
       if (typeof name === 'string' && name) names.push(name);
     },
     split: () => first,
+    markSplit() {
+      if (!first) first = { atMs: now() - opts.turnStartedAt, toolsBefore: names.length, mutationsBefore: names.filter(isMutatingToolName).length };
+    },
     toolNames: () => names.slice(),
   };
 }
@@ -258,6 +268,30 @@ export interface FollowThrough {
 const FOLLOW_THROUGH_LINE_RE = /^[ \t]*(?:[-*•>][ \t]*)?(?:\*\*|__)?[ \t]*follow[- ]?through[ \t]*(?:\*\*|__)?[ \t]*(?:\([^)\n]{0,40}\))?[ \t]*:[ \t]*(?:\*\*|__)?[ \t]*(.*?)[ \t]*$/gim;
 const NONE_RE = /^(?:(?:none|nothing(?: (?:left|remains|else|more))?|n\/a|no (?:follow[- ]?through|further (?:action|work)))(?:$|[.,;:!]|\s*[—–-])|[-—–]+$)/i;
 
+/**
+ * Truncate a follow-through item list cleanly at `;` or word boundary without
+ * slicing mid-UUID or leaving an unbalanced trailing `(` (audit 2026-12-02:
+ * `raw.slice(0, 280)` chopped `"(chat 2e45f1ab…"` into `"(chat 2."`). Pure.
+ */
+function truncateFollowThrough(raw: string, maxLen: number = 280): string {
+  if (raw.length <= maxLen) return raw;
+  let cut = raw.slice(0, maxLen);
+  const lastSemi = cut.lastIndexOf(';');
+  if (lastSemi >= Math.floor(maxLen * 0.45)) {
+    cut = cut.slice(0, lastSemi);
+  } else {
+    const lastSpace = cut.lastIndexOf(' ');
+    if (lastSpace >= Math.floor(maxLen * 0.5)) cut = cut.slice(0, lastSpace);
+  }
+  // Drop any dangling unclosed parenthetical fragment left at the tail (e.g. "(chat 2").
+  const lastOpen = cut.lastIndexOf('(');
+  const lastClose = cut.lastIndexOf(')');
+  if (lastOpen > lastClose && lastOpen >= Math.floor(maxLen * 0.35)) {
+    cut = cut.slice(0, lastOpen);
+  }
+  return cut.replace(/[.;,:(\s—–-]+$/g, '').trim();
+}
+
 /** Parse the LAST "Follow-through: …" line of an answer. Pure. */
 export function parseFollowThrough(text: string): FollowThrough {
   const t = String(text ?? '');
@@ -268,16 +302,45 @@ export function parseFollowThrough(text: string): FollowThrough {
     if (m[0].length === 0) FOLLOW_THROUGH_LINE_RE.lastIndex += 1;
   }
   if (!last) return { found: false, none: false, items: null, stripped: t };
-  const raw = String(last[1] ?? '').replace(/(?:\*\*|__)\s*$/, '').replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim().replace(/[.;,\s]+$/, '');
+  const raw = String(last[1] ?? '')
+    .replace(/(?:\*\*|__)\s*$/, '')
+    .replace(/[*`]|__/g, '')
+    .replace(/(^|[\s([{"'])_([^_\n]+?)_(?=$|[\s)\]}"'.,;:!?])/g, '$1$2')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.;,\s]+$/, '');
   const stripped = (t.slice(0, last.index) + t.slice(last.index + last[0].length)).replace(/\n{3,}/g, '\n\n').trim();
   const none = !raw || NONE_RE.test(raw);
-  return { found: true, none, items: none ? null : raw.slice(0, 280), stripped };
+  return { found: true, none, items: none ? null : truncateFollowThrough(raw, 280), stripped };
 }
 
-/** The one continuation line of a split answer: names what is still running, never a question. */
+/**
+ * The one continuation line of a split answer: names what is still running, never a question.
+ * Ticket 8df7c3ec (reply_clutter_drift): the items are the model's RAW internal Follow-through brief —
+ * when they carry a raw UUID / hex id / numeric run id / internal tool name (chat 5c3f302e msg 74f436d9
+ * leaked "send_chat_message to lane 442e4aea-…"), the line falls back to the generic clean line; the
+ * full raw items still ride the background brief (answerFirstContinuationNote) and the round's stash.
+ */
 export function followThroughContinuationLine(items: string | null | undefined): string {
   const i = String(items ?? '').replace(/\s+/g, ' ').trim().replace(/[.;,\s]+$/, '');
-  return i ? `Still working on this in the background — ${i}. I will post the result here.` : CONTINUATION_LINE;
+  return i && continuationItemsUserClean(i) ? `Still working on this in the background — ${i}. I will post the result here.` : CONTINUATION_LINE;
+}
+
+/**
+ * Ticket 8df7c3ec (reply_clutter_drift, chat 5c3f302e msg bb50b502): put a lifted "Follow-through:" line
+ * BACK on an answer the claim guards rewrote without it. The claim checks (chat-agent.service.ts) lift the
+ * line out before any evidence-guard rewrite so a rewrite can never splice the honest line mid-clause into
+ * the line's fragments; the continuation arm below re-parses the line from finalText (parseFollowThrough at
+ * the arm seam), so the lift must restore it or a split answer arms nothing and the promised work is lost.
+ * The restored line is reconstructed from the parsed items ("none" keeps its found/none semantics); a later
+ * parseFollowThrough reads the SAME items — the normalization is idempotent — and the arm's afPre swap strips
+ * the line again before the user-facing continuation line replaces it. Pure.
+ */
+export function restoreFollowThroughLine(text: string, ft: FollowThrough): string {
+  if (!ft.found) return String(text ?? '');
+  const line = ft.none ? 'Follow-through: none' : `Follow-through: ${ft.items ?? ''}`;
+  const t = String(text ?? '').trim();
+  return t ? `${t}\n\n${line}` : line;
 }
 
 /**

@@ -38,12 +38,20 @@ import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { linkedUserKind } from '../telegram/telegram.controller';
+import { instancePublicUrl } from '../platform/instance-setup';
 import { frameInboundMessage } from './frame';
+import { evaluateGroupParticipation, isGroupPrivacyChannel } from './group-privacy';
 import { CHANNEL_LABEL, type InboundMessage, type InboundOutcome } from './inbound.types';
 import { notices } from './notices';
+import {
+  isPrivateInboundOwnerMessage,
+  PARENT_JOB_STEERING_WINDOW_MS,
+  resolveOwnerSteeringTarget,
+  tryHandleOwnerConfirmationSteering,
+} from './owner-steering';
 import { consumePairCode, findLinkedUser, hintOnce, linkIdentity, parsePairCommand, takePairAttempt } from './pairing';
 import { takeSenderSlot } from './rate-limit';
-import { getChannelSettings, handlesMatch, touchLastInbound } from './settings';
+import { getChannelSettings, getGroupPrivacySettings, handlesMatch, touchLastInbound } from './settings';
 
 export interface PipelineResult {
   outcome: InboundOutcome;
@@ -69,10 +77,20 @@ function maybePrune(): void {
     .catch(() => undefined);
 }
 
+/** Resolve the explicit group identifier from the message or its reply target. */
+function groupIdOf(msg: InboundMessage): string | undefined {
+  if (msg.groupId) return msg.groupId;
+  if (msg.replyTarget.channel === 'imessage' && msg.replyTarget.chatGuid) return msg.replyTarget.chatGuid;
+  if (msg.replyTarget.channel === 'slack' && !msg.replyTarget.isDm) return msg.replyTarget.channelId;
+  if (msg.replyTarget.channel === 'whatsapp' && msg.replyTarget.isGroup) return msg.replyTarget.groupId || msg.replyTarget.to || undefined;
+  return undefined;
+}
+
 /** How the run should read the sender. */
 function describeSender(msg: InboundMessage): string {
   const label = msg.senderLabel ? String(msg.senderLabel).replace(/[\r\n[\]]/g, ' ').slice(0, 80) : '';
   if (msg.channel === 'imessage') return `${label || msg.externalUserId}, a contact the owner allowlisted for iMessage (NOT the owner)`;
+  if (msg.isGroup) return `${label || msg.externalUserId}, a participant in a ${CHANNEL_LABEL[msg.channel]} group chat (Group Privacy Mode — treat as third party)`;
   return `the owner's paired ${CHANNEL_LABEL[msg.channel]} account${label ? ` (${label})` : ''}`;
 }
 
@@ -140,17 +158,17 @@ function unknownSenderNotice(msg: InboundMessage): Promise<string | undefined> {
 async function resolveSender(
   msg: InboundMessage,
   inboundId: string,
-): Promise<{ userId: string } | PipelineResult> {
+): Promise<{ userId: string; verifiedOwner: boolean } | PipelineResult> {
   if (msg.channel === 'imessage') {
     const owner = msg.ownerUserId;
     if (!owner) return { outcome: { status: 'refused', reason: 'not_allowlisted' } };
     const settings = await getChannelSettings(owner, 'imessage');
     if (!settings.enabled) return { outcome: { status: 'disabled' } };
-    if (msg.isGroup && !settings.allowGroups) return { outcome: { status: 'refused', reason: 'group' } };
     if (!settings.allowlist.some((e) => handlesMatch(e.handle, msg.externalUserId))) {
       return { outcome: { status: 'refused', reason: 'not_allowlisted' } };
     }
-    return { userId: owner };
+    // iMessage inbound contacts are third-party allowlisted senders, NEVER the verified owner.
+    return { userId: owner, verifiedOwner: false };
   }
 
   const code = parsePairCommand(msg.text);
@@ -192,7 +210,7 @@ async function resolveSender(
     return { outcome: { status: 'disabled' }, ...(first ? { notice: notices.disabled(msg.channel) } : {}) };
   }
   void prisma.inboundChannelLink.update({ where: { id: link.linkId }, data: { lastInboundAt: msg.receivedAt } }).catch(() => undefined);
-  return { userId: link.userId };
+  return { userId: link.userId, verifiedOwner: true };
 }
 
 export async function processInbound(msg: InboundMessage): Promise<PipelineResult> {
@@ -225,17 +243,48 @@ export async function processInbound(msg: InboundMessage): Promise<PipelineResul
     }
     return sender;
   }
-  const { userId } = sender;
+  const { userId, verifiedOwner } = sender;
 
   // 4. Kids — the Telegram guard, fail-closed.
   const kind = await linkedUserKind(userId);
   if (kind !== 'adult') {
     await setStatus(inboundId, { status: 'refused', userId });
     logger.info(`inbound: not running the agent for ${msg.channel} (userId=${userId}, ${kind})`);
-    const notice = msg.channel === 'imessage' || msg.channel === 'email'
-      ? undefined // never answer a third party / mail sender with account state
+    const notice = msg.channel === 'imessage' || msg.channel === 'email' || msg.isGroup
+      ? undefined // never answer a third party / mail sender / group chat with account state
       : kind === 'child' ? notices.kid(msg.channel) : kind === 'missing' ? notices.unlinked(msg.channel) : notices.unavailable(msg.channel);
     return { outcome: { status: 'refused', reason: kind }, ...(notice ? { notice } : {}) };
+  }
+
+  // 4b. G19 — Strict Group Privacy Mode gate (fail-closed across all channels).
+  // Default OFF; explicit allowlist required for iMessage/WhatsApp (and enforced
+  // whenever non-empty on Slack/Telegram); explicit mention / wake-word locked ON.
+  const isGroup = msg.isGroup === true;
+  const resolvedGroupId = isGroup ? groupIdOf(msg) : undefined;
+  if (isGroup) {
+    const groupSettings = await getGroupPrivacySettings(userId);
+    const channelGroupCfg = isGroupPrivacyChannel(msg.channel) ? groupSettings[msg.channel] : null;
+    const decision = evaluateGroupParticipation({
+      channel: msg.channel,
+      isGroup: true,
+      groupId: resolvedGroupId,
+      text: msg.text,
+      isPlatformMention: msg.platformMentioned === true,
+      isChild: kind !== 'adult',
+      settings: channelGroupCfg,
+    });
+    if (!decision.allowed) {
+      await setStatus(inboundId, { status: 'refused', userId });
+      const reason =
+        decision.reason === 'child_account'
+          ? 'child'
+          : decision.reason === 'group_not_allowlisted'
+            ? 'group_not_allowlisted'
+            : decision.reason === 'mention_required'
+              ? 'group_no_mention'
+              : 'group';
+      return { outcome: { status: 'refused', reason } };
+    }
   }
 
   // 5. Per-sender rate limit.
@@ -250,20 +299,110 @@ export async function processInbound(msg: InboundMessage): Promise<PipelineResul
     return { outcome: { status: 'empty' } };
   }
 
-  // 6. Thread → chat.
-  let pick: ChatPick;
-  try {
-    pick = await resolveThreadChat(userId, msg);
-  } catch (err: any) {
-    logger.warn(`inbound: thread→chat failed for ${msg.channel} userId=${userId}: ${err?.message ?? err}`);
-    await setStatus(inboundId, { status: 'failed', userId });
-    return { outcome: { status: 'failed', error: 'chat' }, notice: notices.failed() };
+  // 5b. Phase 2D (G13) — Verified-owner private DM steering (pending approvals & parent job steering).
+  // Strict privacy fence: ONLY verified paired owners on a private 1:1 DM or private direct email.
+  // Never fires on Slack channels, Discord guilds, group chats, or third-party iMessage contacts,
+  // and never bypasses a ghost-chat refusal on an existing mapped thread.
+  const privateOwnerDm = isPrivateInboundOwnerMessage(msg, verifiedOwner);
+  let steeredChat: { chatId: string; title: string } | null = null;
+  if (privateOwnerDm && msg.text.trim()) {
+    const existingThread = await prisma.inboundThread
+      .findUnique({
+        where: { userId_channel_externalThreadId: { userId, channel: msg.channel, externalThreadId: msg.externalThreadId } },
+        select: { chatId: true, lastInboundAt: true },
+      })
+      .catch(() => null);
+    let currentThreadChatId: string | null = null;
+    let currentThreadHasActiveContext = false;
+    if (existingThread) {
+      const mappedChat = await prisma.crossModelChat
+        .findUnique({
+          where: { id: existingThread.chatId },
+          select: { id: true, userId: true, ghostMode: true, archivedAt: true },
+        })
+        .catch(() => null);
+      if (mappedChat && mappedChat.userId === userId && !mappedChat.archivedAt) {
+        if (mappedChat.ghostMode) {
+          await setStatus(inboundId, { status: 'refused', userId });
+          return { outcome: { status: 'refused', reason: 'ghost' }, notice: notices.ghost(msg.channel) };
+        }
+        currentThreadChatId = mappedChat.id;
+        currentThreadHasActiveContext =
+          !!existingThread.lastInboundAt &&
+          Date.now() - existingThread.lastInboundAt.getTime() <= PARENT_JOB_STEERING_WINDOW_MS;
+      }
+    }
+
+    const steeringCtx = {
+      userId,
+      channel: msg.channel,
+      verifiedOwner: true,
+      isPrivateDm: true,
+      isPublic: msg.isPublic,
+      isGroup: msg.isGroup,
+    };
+
+    if (!(msg.attachments?.length)) {
+      const confSteer = await tryHandleOwnerConfirmationSteering({
+        ctx: steeringCtx,
+        text: msg.text,
+      }).catch((err: any) => {
+        logger.warn(`inbound: owner confirmation steering failed for ${msg.channel} userId=${userId}: ${err?.message ?? err}`);
+        return { handled: false as const };
+      });
+      if (confSteer.handled) {
+        await setStatus(inboundId, {
+          status: 'replied',
+          userId,
+          ...(confSteer.chatId ? { chatId: confSteer.chatId } : {}),
+          repliedAt: new Date(),
+        });
+        void touchLastInbound(userId, msg.channel, msg.receivedAt);
+        return {
+          outcome: {
+            status: 'steered',
+            action: confSteer.action,
+            ...(confSteer.confirmationId ? { confirmationId: confSteer.confirmationId } : {}),
+            ...(confSteer.chatId ? { chatId: confSteer.chatId } : {}),
+          },
+          notice: confSteer.reply,
+        };
+      }
+    }
+
+    const parentTarget = await resolveOwnerSteeringTarget({
+      ctx: steeringCtx,
+      text: msg.text,
+      currentThreadChatId,
+      currentThreadHasActiveContext,
+    }).catch((err: any) => {
+      logger.warn(`inbound: owner parent steering failed for ${msg.channel} userId=${userId}: ${err?.message ?? err}`);
+      return null;
+    });
+    if (parentTarget) {
+      steeredChat = { chatId: parentTarget.chatId, title: parentTarget.title };
+    }
   }
-  if ('refused' in pick) {
-    await setStatus(inboundId, { status: 'refused', userId });
-    return { outcome: { status: 'refused', reason: 'ghost' }, ...(msg.channel === 'imessage' ? {} : { notice: notices.ghost(msg.channel) }) };
+
+  // 6. Thread → chat (or steered parent chat).
+  let chatId: string;
+  if (steeredChat) {
+    chatId = steeredChat.chatId;
+  } else {
+    let pick: ChatPick;
+    try {
+      pick = await resolveThreadChat(userId, msg);
+    } catch (err: any) {
+      logger.warn(`inbound: thread→chat failed for ${msg.channel} userId=${userId}: ${err?.message ?? err}`);
+      await setStatus(inboundId, { status: 'failed', userId });
+      return { outcome: { status: 'failed', error: 'chat' }, notice: notices.failed() };
+    }
+    if ('refused' in pick) {
+      await setStatus(inboundId, { status: 'refused', userId });
+      return { outcome: { status: 'refused', reason: 'ghost' }, ...(msg.channel === 'imessage' ? {} : { notice: notices.ghost(msg.channel) }) };
+    }
+    chatId = pick.chatId;
   }
-  const { chatId } = pick;
 
   // 7. Frame + the existing queue.
   const content = frameInboundMessage({
@@ -272,8 +411,12 @@ export async function processInbound(msg: InboundMessage): Promise<PipelineResul
     text: msg.text,
     senderDescription: describeSender(msg),
     attachments: msg.attachments,
-    isPublic: msg.isPublic,
-    fromThirdParty: msg.channel === 'imessage',
+    ...(msg.forwardedHint ? { forwardedHint: msg.forwardedHint } : {}),
+    isPublic: isGroup ? true : msg.isPublic,
+    isGroup,
+    ...(resolvedGroupId ? { groupId: resolvedGroupId } : {}),
+    fromThirdParty: isGroup || msg.channel === 'imessage',
+    ...(steeredChat && !isGroup ? { steeredChatTitle: steeredChat.title } : {}),
   });
   // The ledger row must say 'queued' BEFORE the run can finish (a fast run's
   // finalize claims the reply off status 'queued').
@@ -293,9 +436,10 @@ export async function processInbound(msg: InboundMessage): Promise<PipelineResul
   if (delivery === 'coding') {
     // The coding harness has its own finalize (no inbound reply hook) — point the sender at the session instead.
     await setStatus(inboundId, { status: 'replied', repliedAt: new Date() });
-    const base = (process.env.FRONTEND_URL ?? '').split(',')[0].trim().replace(/\/$/, '');
-    return { outcome: { status: 'queued', inboundId, chatId, delivery }, notice: notices.coding(base ? `${base}/crossmodel?chatId=${chatId}` : `chat ${chatId.slice(0, 8)}`) };
+    // Clean URLs only (2026-10-14): the chat lives at `/?chatId=` — never a /crossmodel page link.
+    const base = instancePublicUrl();
+    return { outcome: { status: 'queued', inboundId, chatId, delivery, ...(steeredChat ? { steeredTitle: steeredChat.title } : {}) }, notice: notices.coding(base ? `${base}/?chatId=${encodeURIComponent(chatId)}` : `chat ${chatId.slice(0, 8)}`) };
   }
-  return { outcome: { status: 'queued', inboundId, chatId, delivery } };
+  return { outcome: { status: 'queued', inboundId, chatId, delivery, ...(steeredChat ? { steeredTitle: steeredChat.title } : {}) } };
 }
 

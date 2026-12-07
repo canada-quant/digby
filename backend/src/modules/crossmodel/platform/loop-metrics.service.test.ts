@@ -766,6 +766,8 @@ describe('LOOP_METRIC_KINDS', () => {
       SEAT_QUARANTINE: 'seat_quarantine',
       QUICK_LANE_NO_THINK: 'quick_lane_no_think',
       WORKER_DRAIN_GUARD: 'worker_drain_guard',
+      RESEARCH_REARM: 'research_rearm',
+      STALE_WORK_HYGIENE: 'stale_work_hygiene',
     });
   });
 });
