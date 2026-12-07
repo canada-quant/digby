@@ -1,58 +1,78 @@
 /**
- * SUP-5 proactive agents — ONE PASS: an unattended run of the agent, in its
- * home conversation, that turns a bounded window of the owner's mail,
- * calendar and documents into findings.
+ * SUP-5 proactive agents (ported from public 1af965b / PR #127) — ONE PASS:
+ * an unattended run of the agent, in its home conversation, that turns a
+ * bounded window of the owner's mail, calendar and documents into findings.
  *
  *   gates      the agent is live and ACTIVE (a paused or stopped agent never
- *              scans), its owner is an adult (Digby Kids accounts have no
- *              agents), proactive work is on, its home conversation exists
- *              and is not a ghost chat; a lease (passStartedAt) keeps one pass
- *              at a time per agent.
+ *              scans; the NAMED_AGENTS_DISABLED ops lever reads as paused),
+ *              its owner is an adult (Digby Kids accounts have no agents),
+ *              proactive work is on, its home conversation exists and is not
+ *              a ghost chat; a lease (passStartedAt) keeps one pass at a time
+ *              per agent.
  *   read       proactive-sources.ts — the enabled sources that are connected
  *              and that the agent's tools keep, capped and time-windowed.
- *   think      ONE model turn through the agent's lens (proactive-prompt.ts),
- *              the retrieved content framed untrusted. The model is the
- *              agent's own (admin-set, still allowed by the instance policy)
- *              else the Digby lead seat — resolved like any agent run, so the
- *              sovereign profile applies (self-hosted seat defaults; a hosted
- *              vendor is keyless and egress-refused). Its prompt carries
- *              third-party content, so SEC-6 never exports it (the call runs
- *              in a content-withheld trace scope, the Digby Kids rule).
+ *   think      ONE tool-less model turn through the agent's lens
+ *              (proactive-prompt.ts), the retrieved content framed untrusted.
+ *              The model is the agent's own ADMIN-set model only while
+ *              production's assistant model gate still accepts it
+ *              (validateAssistantModel: offered by the Digby seat, NEVER
+ *              frontier-class — frontier models are reflection-council only)
+ *              and it is servable; else the Digby lead seat's chain. Its
+ *              prompt carries third-party content, so the call runs in a
+ *              content-withheld trace scope (the Digby Kids rule: OTel /
+ *              Langfuse export never carries it). Its cost is recorded as one
+ *              run_spend row (profile 'proactive', estimated tokens) on the
+ *              home conversation, so Account → Admin → API costs and a
+ *              project's spend cap see it.
  *   dedupe     each finding's key (source + item id + kind) is looked up: a
  *              finding already open or snoozed is only refreshed, a done or
  *              DISMISSED one is left exactly as it is — never re-reported.
  *   act        new findings, at most PROACTIVE_LIMITS.newPerPassMax a pass:
- *              prepare (stored), follow up (draft only, SUP-1, at most
- *              draftsPerPassMax a pass), escalate (inbox + push, at most
- *              escalationsPerDayMax a local day, never in quiet hours —
- *              a held decision waits for the next pass that may send it).
+ *              prepare (stored), follow up (draft only, through the owner's
+ *              approval rules, at most draftsPerPassMax a pass), escalate
+ *              (owner inbox, at most escalationsPerDayMax a local day per
+ *              agent AND escalationsPerOwnerDayMax across the owner's agents,
+ *              never in quiet hours — a held decision waits for the next pass
+ *              that may send it).
  *   record     the pass's status and COUNTS on named_agent_proactive; a short
- *              counts-only note in the home conversation when something new
- *              was found. No mail or document content is logged, and the
- *              stored findings hold short summaries and source ids only.
+ *              counts-only note in the home conversation (metadata.kind
+ *              'proactive_pass' — an owner-facing row the minimal view keeps)
+ *              when something new was found. No mail or document content is
+ *              logged, and the stored findings hold short summaries and source
+ *              ids only.
+ *
+ * NOTHING ELSE FIRES. A pass is not a chat run: no agent loop, no tools, no
+ * run hooks (so no supervisor wake), no decision-gate ask, no notify_user —
+ * the owner hears through the inbox's own delivery rules.
  */
 
+import { randomUUID } from 'crypto';
 import prisma from '../../../../config/database';
 import logger from '../../../../utils/logger';
 import { isAdminViewer } from '../../view/view-mode';
 import { auditNamedAgent } from '../named-agent-ops';
 import { loadAgentMemoryForPrompt } from '../named-agent-memory';
-import { normalizeNamedAgentStatus } from '../named-agent-limits';
+import { namedAgentsDisabled, normalizeNamedAgentStatus } from '../named-agent-limits';
 import {
   PROACTIVE_LIMITS, PROACTIVE_SOURCES, findingKey, normalizeProactiveSettings,
   type FindingKind, type ProactiveSettings,
 } from './proactive-limits';
 import { isMorningSlot, isQuietTime, localDayStart, safeTimeZone } from './proactive-clock';
-import { defaultScanReaders, gatherScanItems, sourceAvailability, type ScanReaders, type SourceAvailability } from './proactive-sources';
+import { defaultScanReaders, gatherScanItems, sourceAvailability, type ScanItem, type ScanReaders, type SourceAvailability } from './proactive-sources';
 import { buildScanMessages, parseScanAnswer, type ScanCandidate } from './proactive-prompt';
-import { defaultActionDeps, draftFollowUp, escalateDecision, type DraftOutcome, type ProactiveActionDeps } from './proactive-actions';
+import { decisionIsUrgent, defaultActionDeps, draftFollowUp, escalateDecision, type DraftOutcome, type ProactiveActionDeps } from './proactive-actions';
+import {
+  formatSurfacedCommitmentsSection,
+  reconcileOpenMeetingCommitments,
+  type SurfacedMeetingCommitment,
+} from './commitment-closure';
 import { notifyMobilePushLazy } from '../../push/mobile-push';
 
 export type PassTrigger = 'schedule' | 'manual';
 
 export type ScanMessages = Array<{ role: 'system' | 'user'; content: string }>;
 /** One model turn: the messages → the model's text. Throws when no model answered. */
-export type ScanModel = (messages: ScanMessages, ctx: { ownerId: string; agentModel: string | null }) => Promise<string>;
+export type ScanModel = (messages: ScanMessages, ctx: { ownerId: string; agentModel: string | null; chatId: string; trigger: PassTrigger }) => Promise<string>;
 
 export interface PassDeps {
   readers?: ScanReaders;
@@ -73,6 +93,8 @@ export interface PassStats {
   escalated: number;
   held: number;
   quiet: boolean;
+  commitmentsClosed: number;
+  commitmentsSurfaced: number;
 }
 
 export interface PassResult {
@@ -82,8 +104,11 @@ export interface PassResult {
   created: string[];
 }
 
+/** metadata.kind of the counts-only note a pass posts in the home conversation (view/minimal-view.ts keeps it). */
+export const PROACTIVE_PASS_NOTE_KIND = 'proactive_pass';
+
 const emptyStats = (trigger: PassTrigger): PassStats => ({
-  trigger, read: { mail: 0, events: 0, docs: 0, bodies: 0 }, readErrors: 0, found: 0, new: 0, seen: 0, drafted: 0, approvals: 0, escalated: 0, held: 0, quiet: false,
+  trigger, read: { mail: 0, events: 0, docs: 0, bodies: 0 }, readErrors: 0, found: 0, new: 0, seen: 0, drafted: 0, approvals: 0, escalated: 0, held: 0, quiet: false, commitmentsClosed: 0, commitmentsSurfaced: 0,
 });
 
 // ── Small reads ──────────────────────────────────────────────────────────────
@@ -117,7 +142,7 @@ async function ownerAddresses(ownerId: string, accountEmail: string | null): Pro
 
 // ── The model ────────────────────────────────────────────────────────────────
 
-/** Run `fn` in a trace scope whose CONTENT is never exported (SEC-6), when a scope exists. */
+/** Run `fn` in a trace scope whose CONTENT is never exported (the Digby Kids rule), when a scope exists. */
 async function withContentWithheld<T>(fn: () => Promise<T>): Promise<T> {
   try {
     const { currentTraceScope, runWithTraceScope } = await import('../../../../utils/run-telemetry-context');
@@ -129,7 +154,11 @@ async function withContentWithheld<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** The agent's admin-set model when the instance still allows it, else null (the seat). */
+/**
+ * The agent's admin-set model when PRODUCTION's assistant model gate still
+ * accepts it (offered by the Digby seat, never frontier-class) and it is
+ * servable here — else null (the seat).
+ */
 async function allowedAgentModel(spec: string | null, ownerId: string): Promise<string | null> {
   if (!spec) return null;
   try {
@@ -142,7 +171,28 @@ async function allowedAgentModel(spec: string | null, ownerId: string): Promise<
   }
 }
 
-/** Production model: the agent's model, else the Digby lead seat's chain (sovereign-aware), first answer wins. */
+/** One run_spend row for the pass's model call (estimated tokens — a seat call returns no usage). Never throws. */
+async function recordPassSpend(chatId: string, p: { model: string; spec?: string }, promptChars: number, answerChars: number, trigger: PassTrigger): Promise<void> {
+  try {
+    const [{ estimateTurnUsage, turnCostUsd }, { recordRunSpend }, { spendModelKey }] = await Promise.all([
+      import('../../coding/cost'),
+      import('../../platform/loop-metrics.service'),
+      import('../../coding/coding-model'),
+    ]);
+    const usage = estimateTurnUsage(promptChars, answerChars);
+    const costUsd = turnCostUsd(p.model, usage);
+    recordRunSpend(`proactive-${randomUUID()}`, chatId, {
+      totalInTokens: usage.promptTokens,
+      totalOutTokens: usage.completionTokens,
+      totalCostUsd: costUsd,
+      turns: 1,
+      estimated: true,
+      agents: [{ model: p.model, spec: spendModelKey(p as any), inTokens: usage.promptTokens, outTokens: usage.completionTokens, costUsd, estimated: true, agent: 'Proactive pass', role: 'proactive' }],
+    }, { model: p.model, profile: 'proactive', triggerKind: trigger === 'manual' ? 'user' : 'schedule' });
+  } catch { /* telemetry never breaks a pass */ }
+}
+
+/** Production model: the agent's model, else the Digby lead seat's chain, first answer wins. */
 export const defaultScanModel: ScanModel = async (messages, ctx) => {
   const seat = await import('../../seat-call');
   const { resolveProviderForRun } = await import('../../coding/coding-model');
@@ -152,15 +202,20 @@ export const defaultScanModel: ScanModel = async (messages, ctx) => {
     try { chain.push(await resolveProviderForRun(agentSpec, ctx.ownerId)); } catch { /* fall back to the seat */ }
   }
   chain.push(...await seat.seatProviderChain('chat_orchestrator', 'kimi-k3', { userId: ctx.ownerId }));
+  const promptChars = messages.reduce((n, m) => n + m.content.length, 0);
   const seen = new Set<string>();
   for (const p of chain) {
     const k = `${p.url}::${p.model}`;
     if (seen.has(k) || seat.providerKeyMissing(p)) continue;
     seen.add(k);
     try {
+      // No temperature (Kimi K3's sampling is fixed server-side and rejects one);
+      // 'low' reasoning effort keeps a bounded background pass inside its
+      // timeout on an always-reasoning seat (the PDF reader's rule).
       const r = await withContentWithheld(() => seat.seatCompletion(p, messages, {
-        maxTokens: PROACTIVE_LIMITS.modelMaxTokens, temperature: 0.2, timeoutMs: PROACTIVE_LIMITS.modelTimeoutMs,
+        maxTokens: PROACTIVE_LIMITS.modelMaxTokens, timeoutMs: PROACTIVE_LIMITS.modelTimeoutMs, reasoningEffort: 'low',
       }));
+      await recordPassSpend(ctx.chatId, p, promptChars, (r.text?.length ?? 0) + (r.reasoning?.length ?? 0), ctx.trigger);
       if (r.text) return r.text;
     } catch (err: any) {
       // Status only — a provider's error body could echo the prompt.
@@ -210,8 +265,19 @@ const KIND_NOUN: Record<FindingKind, [string, string]> = {
   decision: ['decision for you', 'decisions for you'],
 };
 
-/** The counts-only note the home conversation gets (never a finding's text). Pure. */
-export function passNote(agentName: string, kinds: FindingKind[], stats: Pick<PassStats, 'drafted' | 'approvals' | 'escalated' | 'held'>): string {
+/** The counts-only note the home conversation gets (plus any surfaced overdue/Friday meeting open loops). Pure. */
+export function passNote(
+  agentName: string,
+  kinds: FindingKind[],
+  stats: Pick<PassStats, 'drafted' | 'approvals' | 'escalated' | 'held'>,
+  commitments?: { surfaced: readonly SurfacedMeetingCommitment[]; fridayCheck: boolean },
+): string {
+  const commitmentSection = commitments?.surfaced.length
+    ? formatSurfacedCommitmentsSection(commitments.surfaced, { fridayCheck: commitments.fridayCheck })
+    : '';
+  if (!kinds.length && commitmentSection) {
+    return `**Proactive pass**\n\n${commitmentSection}\n\nNothing was sent. Review or close them in ${agentName}’s Proactive tab.`;
+  }
   const counts = new Map<FindingKind, number>();
   for (const k of kinds) counts.set(k, (counts.get(k) ?? 0) + 1);
   const parts = [...counts].map(([k, n]) => `${n} ${KIND_NOUN[k][n === 1 ? 0 : 1]}`);
@@ -221,7 +287,8 @@ export function passNote(agentName: string, kinds: FindingKind[], stats: Pick<Pa
     stats.escalated ? `${stats.escalated} sent to your inbox` : '',
     stats.held ? `${stats.held} held until outside quiet hours or tomorrow` : '',
   ].filter(Boolean);
-  return `**Proactive pass** — ${kinds.length} new: ${parts.join(', ')}.${did.length ? ` ${did.join('; ')}.` : ''} Nothing was sent. Review them in ${agentName}’s Proactive tab.`;
+  const base = `**Proactive pass** — ${kinds.length} new: ${parts.join(', ')}.${did.length ? ` ${did.join('; ')}.` : ''} Nothing was sent. Review them in ${agentName}’s Proactive tab.`;
+  return commitmentSection ? `${base}\n\n${commitmentSection}` : base;
 }
 
 // ── The pass ─────────────────────────────────────────────────────────────────
@@ -271,7 +338,7 @@ export async function runProactivePass(
     if (!agent) return 'no_agent';
     if (agent.owner?.isChild) return 'kid';
     if (agent.owner?.isActive === false || agent.owner?.deletedAt) return 'no_owner';
-    if (normalizeNamedAgentStatus(agent.status) !== 'active') return 'paused';
+    if (normalizeNamedAgentStatus(agent.status) !== 'active' || namedAgentsDisabled()) return 'paused';
     if (!row?.enabled) return 'off';
     if (!agent.homeChatId) return 'no_home';
     return null;
@@ -299,6 +366,7 @@ export async function runProactivePass(
     const created: string[] = [];
     const createdKinds: FindingKind[] = [];
     let firstTitle: string | null = null;
+    let gatheredItems: ScanItem[] = [];
 
     if (PROACTIVE_SOURCES.some((s) => providers[s].length)) {
       const L = PROACTIVE_LIMITS;
@@ -316,6 +384,7 @@ export async function runProactivePass(
           ownerAddresses: addresses,
         },
       }, deps.readers ?? defaultScanReaders);
+      gatheredItems = gathered.items;
       stats.read = gathered.read;
       stats.readErrors = gathered.errors.length;
 
@@ -332,7 +401,7 @@ export async function runProactivePass(
           items: gathered.items,
           morning: opts.trigger === 'schedule' && isMorningSlot(now, settings, tz),
         });
-        const answer = await (deps.model ?? defaultScanModel)(messages, { ownerId, agentModel });
+        const answer = await (deps.model ?? defaultScanModel)(messages, { ownerId, agentModel, chatId, trigger: opts.trigger });
         const candidates = parseScanAnswer(answer, gathered.items, now);
         stats.found = candidates.length;
 
@@ -394,18 +463,43 @@ export async function runProactivePass(
       }
     }
 
-    // Escalate decisions that wait (new or held): outside quiet hours, within the daily cap.
+    // Escalate decisions that wait (new or held): outside quiet hours, within the daily caps.
     const esc = await escalatePending({ agentId, ownerId, chatId, agentName: agent.name, now, tz, quiet: stats.quiet }, actions);
     stats.escalated = esc.escalated;
     stats.held = esc.held;
 
+    // Reconcile open meeting commitments: silent auto-closure on sent-email/doc evidence,
+    // plus overdue / Friday open-loop check strictly within daily caps & quiet hours.
+    const commitments = await reconcileOpenMeetingCommitments({
+      agentId,
+      ownerId,
+      now,
+      tz,
+      quiet: stats.quiet,
+      items: gatheredItems,
+      ownerAddresses: addresses,
+    });
+    stats.commitmentsClosed = commitments.closed.length;
+    stats.commitmentsSurfaced = commitments.surfaced.length;
+    stats.held += commitments.heldForQuiet + commitments.heldForCap;
+
     const available0 = PROACTIVE_SOURCES.some((s) => providers[s].length);
     await release({ lastPassAt: now, lastPassStatus: available0 ? 'ok' : 'skipped:no_sources', lastPassStats: stats as any });
-    if (created.length) {
-      await postPassNote(chatId, passNote(agent.name, createdKinds, stats), now);
+    if (created.length || commitments.surfaced.length) {
+      await postPassNote(
+        chatId,
+        passNote(agent.name, createdKinds, stats, { surfaced: commitments.surfaced, fridayCheck: commitments.fridayCheck }),
+        now,
+      );
       // SUP-8: wake the phone — a count (and, only with previews on, the first title); never in the agent's quiet hours.
-      if (!stats.quiet) notifyMobilePushLazy(ownerId, { kind: 'finding', agentId, chatId, count: created.length, preview: firstTitle });
-      logger.info(`proactive: agent ${agentId} pass (${opts.trigger}) — ${stats.new} new, ${stats.seen} seen, ${stats.drafted} drafted, ${stats.escalated} escalated`);
+      const notifyCount = created.length + commitments.surfaced.length;
+      const notifyPreview = firstTitle ?? commitments.surfaced[0]?.title ?? null;
+      if (!stats.quiet) notifyMobilePushLazy(ownerId, { kind: 'finding', agentId, chatId, count: notifyCount, preview: notifyPreview });
+      logger.info(
+        `proactive: agent ${agentId} pass (${opts.trigger}) — ${stats.new} new, ${stats.seen} seen, ${stats.drafted} drafted, ${stats.escalated} escalated, ${commitments.closed.length} commitments closed, ${commitments.surfaced.length} surfaced`,
+      );
+    } else if (commitments.closed.length) {
+      logger.info(`proactive: agent ${agentId} pass (${opts.trigger}) — ${commitments.closed.length} meeting commitments silently closed`);
     }
     return { status: available0 ? 'ok' : 'skipped', ...(available0 ? {} : { reason: 'no_sources' }), stats, created };
   } catch (err: any) {
@@ -430,8 +524,9 @@ async function adminSetModel(model: string, setterId: string): Promise<string | 
 
 /**
  * Send waiting decisions to the owner's inbox: never in quiet hours, at most
- * escalationsPerDayMax a local day per agent (oldest first). What cannot go
- * now stays pending, for the next pass that may send it.
+ * escalationsPerDayMax a local day per agent and escalationsPerOwnerDayMax
+ * across the owner's agents (oldest first). What cannot go now stays pending,
+ * for the next pass that may send it.
  */
 export async function escalatePending(
   input: { agentId: string; ownerId: string; chatId: string; agentName: string; now: Date; tz: string; quiet: boolean },
@@ -441,7 +536,7 @@ export async function escalatePending(
     where: { agentId: input.agentId, ownerId: input.ownerId, kind: 'decision', status: 'open', escalatedAt: null },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     take: 20,
-    select: { id: true, title: true, summary: true, source: true, action: true },
+    select: { id: true, title: true, summary: true, source: true, action: true, dueAt: true },
   }) as any[];
   const pending = waiting.filter((w) => (w.action?.escalation?.state ?? 'pending') === 'pending');
   if (!pending.length) return { escalated: 0, held: 0 };
@@ -452,8 +547,12 @@ export async function escalatePending(
     for (const w of pending) await hold(w, 'quiet_hours');
     return { escalated: 0, held: pending.length };
   }
-  const used = await prisma.namedAgentFinding.count({ where: { agentId: input.agentId, ownerId: input.ownerId, escalatedAt: { gte: localDayStart(input.now, input.tz) } } });
-  let room = Math.max(0, PROACTIVE_LIMITS.escalationsPerDayMax - used);
+  const dayStart = localDayStart(input.now, input.tz);
+  const [usedByAgent, usedByOwner] = await Promise.all([
+    prisma.namedAgentFinding.count({ where: { agentId: input.agentId, ownerId: input.ownerId, escalatedAt: { gte: dayStart } } }),
+    prisma.namedAgentFinding.count({ where: { ownerId: input.ownerId, escalatedAt: { gte: dayStart } } }),
+  ]);
+  let room = Math.max(0, Math.min(PROACTIVE_LIMITS.escalationsPerDayMax - usedByAgent, PROACTIVE_LIMITS.escalationsPerOwnerDayMax - usedByOwner));
   let escalated = 0;
   let held = 0;
   for (const w of pending) {
@@ -462,6 +561,7 @@ export async function escalatePending(
     const out = await escalateDecision({
       ownerId: input.ownerId, chatId: input.chatId, agentName: input.agentName, source: w.source, title: w.title, summary: w.summary,
       decision: { question: String(e.question ?? w.title), options: Array.isArray(e.options) ? e.options : [], recommendation: String(e.recommendation ?? '') },
+      urgent: decisionIsUrgent(w.dueAt ? new Date(w.dueAt) : null, input.now),
     }, actions);
     const escalation = { ...e, state: out.state, ...(out.questionId ? { questionId: out.questionId } : {}), ...(out.reason ? { reason: out.reason } : {}) };
     await prisma.namedAgentFinding.updateMany({
@@ -473,10 +573,10 @@ export async function escalatePending(
   return { escalated, held };
 }
 
-/** The counts-only note in the home conversation (an assistant row, like a background report). */
+/** The counts-only note in the home conversation (an owner-facing assistant row, like a delivered result). */
 async function postPassNote(chatId: string, content: string, now: Date): Promise<void> {
   try {
-    await prisma.crossModelMessage.create({ data: { chatId, role: 'assistant', content, metadata: { proactivePass: true } as any }, select: { id: true } });
+    await prisma.crossModelMessage.create({ data: { chatId, role: 'assistant', content, metadata: { kind: PROACTIVE_PASS_NOTE_KIND, proactivePass: true } as any }, select: { id: true } });
     await prisma.crossModelChat.updateMany({ where: { id: chatId }, data: { updatedAt: now } });
   } catch (err: any) {
     logger.warn(`proactive: pass note not posted to chat ${chatId}: ${err?.name ?? 'error'}`);

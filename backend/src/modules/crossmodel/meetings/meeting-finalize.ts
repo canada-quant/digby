@@ -1,5 +1,6 @@
 /**
- * SUP-4 meetings — the incremental pass, the summary and its DELIVERY.
+ * SUP-4 meetings (ported from public 8d484ac / PR #122) — the incremental
+ * pass, the summary and its DELIVERY.
  *
  *   runIncrementalPass   every N new lines (and once more at the end): the
  *                        Utility seat extracts new action items, decisions,
@@ -10,7 +11,9 @@
  *                        chat (never a ghost chat) and the meeting chat, and —
  *                        when the agent's setting says so — emailed to the
  *                        owner with Digby's own sender. A meeting that failed
- *                        before it was admitted gets a one-line notice instead.
+ *                        (before it was admitted, or — production — because
+ *                        its announcement could not be posted) gets a one-line
+ *                        notice instead.
  *   summaryForMeetingChat  the bounded plain summary the owner may have posted
  *                        into the meeting before leaving (gated as a public post
  *                        by the caller).
@@ -25,6 +28,7 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { ownerFirstName } from './meeting-answer';
 import { extractIncrementally, mergeItems, type ActionItem, type Decision, type UtilityChatFn } from './meeting-extract';
+import { formatFollowThroughMarkdown, stageMeetingFollowThrough, type MeetingFollowThroughDeps } from './meeting-followthrough';
 import { MEETING_LIMITS } from './meeting-limits';
 import * as ops from './meeting-ops';
 import { MEETING_PLATFORM_LABEL, type MeetingPlatform } from './meeting-shared';
@@ -36,6 +40,7 @@ const asArray = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
 
 export interface FinalizeDeps {
   utilityChat?: UtilityChatFn;
+  followThrough?: MeetingFollowThroughDeps;
 }
 
 /** One incremental pass over the lines after extractedThrough. Returns whether it ran. */
@@ -126,7 +131,7 @@ export async function finalizeMeeting(meetingId: string, deps: FinalizeDeps = {}
     const first = await prisma.meeting.findUnique({ where: { id: meetingId }, select: MEETING_SELECT }) as LoadedMeeting | null;
     if (!first) return 'skipped';
     const [agent, owner, settings] = await Promise.all([
-      prisma.namedAgent.findFirst({ where: { id: first.agentId, ownerId: first.ownerId }, select: { name: true, homeChatId: true } }),
+      prisma.namedAgent.findFirst({ where: { id: first.agentId, ownerId: first.ownerId }, select: { name: true, homeChatId: true, toolGroups: true } }),
       prisma.user.findUnique({ where: { id: first.ownerId }, select: { email: true, firstName: true, name: true, isChild: true } }),
       prisma.namedAgentMeetingSettings.findUnique({ where: { agentId: first.agentId }, select: { emailSummary: true } }),
     ]);
@@ -162,9 +167,54 @@ export async function finalizeMeeting(meetingId: string, deps: FinalizeDeps = {}
         decisions: summary.decisions.map((text) => ({ text })) as any,
       },
     });
-    if (m.chatId) await ops.postChatNote({ ownerId: m.ownerId, chatId: m.chatId, meetingId, kind: 'meeting_summary', content: markdown });
+    let followThroughSection = '';
+    if (summary.actionItems.length || summary.decisions.length) {
+      try {
+        const ft = await stageMeetingFollowThrough(
+          {
+            meeting: {
+              id: m.id,
+              ownerId: m.ownerId,
+              agentId: m.agentId,
+              chatId: m.chatId,
+              platform: m.platform as MeetingPlatform,
+              title: m.title,
+              participants: m.participants,
+              joinedAt: m.joinedAt,
+              endedAt: m.endedAt,
+            },
+            agent: {
+              name: agent.name,
+              homeChatId: agent.homeChatId,
+              toolGroups: agent.toolGroups,
+            },
+            owner: {
+              email: owner.email,
+              firstName: owner.firstName,
+              name: owner.name,
+            },
+            summary,
+            rawActionItems: asArray<ActionItem>(m.actionItems),
+          },
+          deps.followThrough,
+        );
+        followThroughSection = formatFollowThroughMarkdown(ft, { agentName: agent.name });
+      } catch (err: any) {
+        logger.warn(`meetings: follow-through staging for meeting ${meetingId.slice(0, 8)} failed: ${err?.message ?? err}`);
+      }
+    }
+    const homeMarkdown = followThroughSection ? `${markdown}\n\n${followThroughSection}` : markdown;
+    if (m.chatId) {
+      await ops.postChatNote({
+        ownerId: m.ownerId,
+        chatId: m.chatId,
+        meetingId,
+        kind: 'meeting_summary',
+        content: m.chatId === agent.homeChatId ? homeMarkdown : markdown,
+      });
+    }
     if (agent.homeChatId && agent.homeChatId !== m.chatId) {
-      await ops.postChatNote({ ownerId: m.ownerId, chatId: agent.homeChatId, meetingId, kind: 'meeting_summary', content: markdown });
+      await ops.postChatNote({ ownerId: m.ownerId, chatId: agent.homeChatId, meetingId, kind: 'meeting_summary', content: homeMarkdown });
     }
     if (settings?.emailSummary && owner.email) {
       const r = await ops.emailOwner({

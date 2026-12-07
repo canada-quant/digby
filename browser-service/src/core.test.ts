@@ -15,8 +15,9 @@ import * as path from 'path';
 // which excludes it in older @types/node; declare the shape we use.
 import { test } from 'node:test';
 import { BrowserContextManager, createServer, executeAction, extractLinks, htmlToText,
-  classifyActionError, settleAfterNavigate, settleAfterInteraction,
-  statusForResponse, STATUS_FOR_ERROR_CODE } from './core';
+  classifyActionError, isBlockedBrowserUrl, settleAfterNavigate, settleAfterInteraction,
+  statusForResponse, STATUS_FOR_ERROR_CODE,
+  type PlaywrightBrowser, type PlaywrightContext, type PlaywrightModule, type PlaywrightPage } from './core';
 
 // ── fake playwright ──────────────────────────────────────────────────────────
 
@@ -38,6 +39,9 @@ class FakePage {
   async evaluate(fn: string): Promise<any> { this.evaluates.push(fn); return null; }
   async screenshot() { return Buffer.from('png'); }
   async setViewportSize() { /* noop */ }
+  // Ticket 9a4ee7d5 — the pdf action's fake legs.
+  async setContent(html: string) { this.contentValue = html; }
+  async pdf(_opts?: Record<string, unknown>) { return Buffer.from('%PDF-1.4 fake'); }
 }
 
 class FakeContext {
@@ -718,4 +722,527 @@ test('AGT-4: malformed input is a 400 invalid_request, never executed', async ()
   }
   assert.deepStrictEqual(page.events, []);
   await m.closeAll();
+});
+
+// ── Enhanced cloud browser: SSRF guard, popups/tabs, JPEG, reset, /v1/stream ─
+
+test('SSRF guard blocks metadata, loopback, RFC1918 and internal hosts while allowing public http(s)', async () => {
+  for (const bad of [
+    'http://169.254.169.254/latest/meta-data/',
+    'http://127.0.0.1:3100/health',
+    'http://localhost:8080/',
+    'http://10.60.1.22:8201/',
+    'http://192.168.1.1/',
+    'http://172.16.0.5/',
+    'http://redis:6379/',
+    'http://browser-service:3100/',
+    'file:///etc/passwd',
+  ]) {
+    assert.ok(isBlockedBrowserUrl(bad), `expected blocked: ${bad}`);
+  }
+  assert.strictEqual(isBlockedBrowserUrl('https://oplaytcg.com/login'), null);
+  assert.strictEqual(isBlockedBrowserUrl('https://accounts.google.com/'), null);
+
+  const m = newMgr();
+  const out = await executeAction(m, { sessionId: 'ssrf-1', action: { name: 'navigate', url: 'http://169.254.169.254/latest/meta-data/' } });
+  assert.strictEqual(out.ok, false);
+  assert.strictEqual(out.errorCode, 'invalid_request');
+  assert.strictEqual(statusForResponse(out), 400);
+  await m.closeAll();
+});
+
+test('multi-tab & OAuth popup tracking: popup becomes active, closing returns to opener', async () => {
+  const pageHandlers: Array<(p: any) => void> = [];
+  class PopupCapableContext implements PlaywrightContext {
+    pages: FakePage[] = [];
+    on(ev: string, fn: (...args: any[]) => void) { if (ev === 'page') pageHandlers.push(fn); }
+    async newPage(): Promise<PlaywrightPage> {
+      const p = new FakePage();
+      p.urlValue = 'https://oplaytcg.com/login';
+      this.pages.push(p);
+      return p;
+    }
+    async storageState(opts?: { path?: string }) { if (opts?.path) fs.writeFileSync(opts.path, '{}'); return {}; }
+    async close() {}
+  }
+  const fakeMod: PlaywrightModule = {
+    chromium: {
+      launch: async () => ({
+        newContext: async () => new PopupCapableContext(),
+        close: async () => {},
+      }),
+    },
+  };
+  const m = new BrowserContextManager({
+    port: 0, secret: 'test-secret', dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'bs-tabs-')),
+    contextsMax: 4, idleMs: 60_000, playwright: fakeMod,
+  });
+
+  await m.pageFor('tabs-1');
+  let tabs = await m.tabsFor('tabs-1');
+  assert.strictEqual(tabs.length, 1);
+  assert.strictEqual(tabs[0].url, 'https://oplaytcg.com/login');
+
+  // Simulate "Continue with Google" opening a popup window
+  const closeHandlers: Array<() => void> = [];
+  const popup = Object.assign(new FakePage(), {
+    urlValue: 'https://accounts.google.com/o/oauth2/auth',
+    on(ev: string, fn: () => void) { if (ev === 'close') closeHandlers.push(fn); },
+  });
+  pageHandlers.forEach((h) => h(popup));
+
+  tabs = await m.tabsFor('tabs-1');
+  assert.strictEqual(tabs.length, 2);
+  assert.strictEqual(tabs[1].active, true);
+  assert.strictEqual(tabs[1].url, 'https://accounts.google.com/o/oauth2/auth');
+
+  // Switch back to tab 0 explicitly
+  const sw = await executeAction(m, { sessionId: 'tabs-1', action: { name: 'switch_tab', tabIndex: 0 } });
+  assert.strictEqual(sw.ok, true);
+  assert.strictEqual(sw.url, 'https://oplaytcg.com/login');
+
+  // Closing the popup leaves tab 0 active
+  closeHandlers.forEach((fn) => fn());
+  tabs = await m.tabsFor('tabs-1');
+  assert.strictEqual(tabs.length, 1);
+  assert.strictEqual(tabs[0].active, true);
+  await m.closeAll();
+});
+
+test('screenshot supports fast JPEG mode and reset_profile wipes persisted storage state', async () => {
+  const m = newMgr();
+  await executeAction(m, { sessionId: 'reset-1', action: { name: 'navigate', url: 'https://example.com/' } });
+  assert.ok(fs.existsSync(m.statePath('reset-1')));
+
+  const shot = await executeAction(m, { sessionId: 'reset-1', action: { name: 'screenshot', imageFormat: 'jpeg', quality: 70 } });
+  assert.strictEqual(shot.ok, true);
+  assert.strictEqual(shot.mime, 'image/jpeg');
+  assert.ok(shot.screenshotBase64);
+
+  const reset = await executeAction(m, { sessionId: 'reset-1', action: { name: 'reset_profile' } });
+  assert.strictEqual(reset.ok, true);
+  assert.strictEqual(fs.existsSync(m.statePath('reset-1')), false);
+  // export_state / import_state roundtrip for cross-box cookie sync
+  const sample = JSON.stringify({ cookies: [{ name: 'sid', value: 'v1' }], origins: [] });
+  const imp = await executeAction(m, { sessionId: 'sync-1', action: { name: 'import_state', stateJson: sample } });
+  assert.strictEqual(imp.ok, true);
+  const exp = await executeAction(m, { sessionId: 'sync-1', action: { name: 'export_state' } });
+  assert.strictEqual(exp.ok, true);
+  assert.strictEqual(exp.content, sample);
+  const badImp = await executeAction(m, { sessionId: 'sync-1', action: { name: 'import_state', stateJson: 'not-json' } });
+  assert.strictEqual(badImp.ok, false);
+  assert.strictEqual(badImp.errorCode, 'invalid_request');
+  await m.closeAll();
+});
+
+// ── ticket 9a4ee7d5: the pdf action ─────────────────────────────────────────
+
+test('pdf action: url path navigates then prints; html path injects content; clipped text included', async () => {
+  const m = newMgr();
+  const out = await executeAction(m, { sessionId: 'pdf-1', action: { name: 'pdf', url: 'https://example.com/receipt' } });
+  assert.strictEqual(out.ok, true, `url path failed: ${out.error}`);
+  assert.strictEqual(out.mime, 'application/pdf');
+  assert.strictEqual(out.pdfBytes, Buffer.from('%PDF-1.4 fake').length);
+  assert.strictEqual(out.pdfBase64, Buffer.from('%PDF-1.4 fake').toString('base64'));
+  const page = await m.pageFor('pdf-1') as unknown as FakePage;
+  assert.strictEqual(page.urlValue, 'https://example.com/receipt', 'url path must navigate the session page');
+  assert.match(String(out.content), /Hello/, 'clipped page text rides along for the row textContent');
+
+  const out2 = await executeAction(m, { sessionId: 'pdf-2', action: { name: 'pdf', html: '<html><body><p>Order 123</p></body></html>' } });
+  assert.strictEqual(out2.ok, true, `html path failed: ${out2.error}`);
+  assert.strictEqual(out2.pdfBase64, Buffer.from('%PDF-1.4 fake').toString('base64'));
+  const page2 = await m.pageFor('pdf-2') as unknown as FakePage;
+  assert.strictEqual(page2.urlValue, 'about:blank', 'html path never navigates');
+  assert.match(page2.contentValue, /Order 123/, 'html path injects the document');
+});
+
+test('pdf action validation: exactly one source, http(s) only, SSRF guard flows through, oversize classifies pdf_too_large (413)', async () => {
+  const m = newMgr();
+  const both = await executeAction(m, { sessionId: 'pdf-v', action: { name: 'pdf', url: 'https://example.com/', html: '<p>x</p>' } });
+  assert.strictEqual(both.ok, false);
+  assert.strictEqual(both.errorCode, 'invalid_request');
+  assert.strictEqual(statusForResponse(both), 400);
+
+  const neither = await executeAction(m, { sessionId: 'pdf-v', action: { name: 'pdf' } });
+  assert.strictEqual(neither.ok, false);
+  assert.strictEqual(neither.errorCode, 'invalid_request');
+
+  const nonHttp = await executeAction(m, { sessionId: 'pdf-v', action: { name: 'pdf', url: 'file:///etc/passwd' } });
+  assert.strictEqual(nonHttp.ok, false);
+  assert.strictEqual(nonHttp.errorCode, 'invalid_request');
+  assert.match(String(nonHttp.error), /http\(s\)/);
+
+  // The SSRF guard lives in navigate; a blocked host must flow through the pdf dispatch.
+  const blocked = await executeAction(m, { sessionId: 'pdf-v', action: { name: 'pdf', url: 'http://localhost:3100/health' } });
+  assert.strictEqual(blocked.ok, false);
+  assert.match(String(blocked.error), /blocked/);
+
+  // An oversize print answers the classified code, never a 200-dressed failure.
+  await m.pageFor('pdf-big');
+  const pageBig = await m.pageFor('pdf-big') as unknown as FakePage;
+  pageBig.pdf = async () => Buffer.alloc(10 * 1024 * 1024 + 1);
+  const big = await executeAction(m, { sessionId: 'pdf-big', action: { name: 'pdf', html: '<p>big print</p>' } });
+  assert.strictEqual(big.ok, false);
+  assert.strictEqual(big.errorCode, 'pdf_too_large');
+  assert.strictEqual(statusForResponse(big), 413);
+  assert.strictEqual(STATUS_FOR_ERROR_CODE.pdf_too_large, 413);
+});
+
+test('HTTP /v1/stream enforces HMAC auth and streams SSE frames (CDP screencast + ack)', async () => {
+  const cdpCalls: Array<{ method: string; params?: any }> = [];
+  let frameHandler: ((ev: any) => void) | null = null;
+  class CdpContext implements PlaywrightContext {
+    async newPage(): Promise<PlaywrightPage> {
+      const p = new FakePage();
+      p.urlValue = 'https://oplaytcg.com/';
+      return p;
+    }
+    async storageState() { return {}; }
+    async close() {}
+    async newCDPSession() {
+      return {
+        send: async (method: string, params?: any) => { cdpCalls.push({ method, params }); },
+        on: (ev: string, fn: (p: any) => void) => { if (ev === 'Page.screencastFrame') frameHandler = fn; },
+        detach: async () => {},
+      };
+    }
+  }
+  const fakeMod: PlaywrightModule = {
+    chromium: { launch: async () => ({ newContext: async () => new CdpContext(), close: async () => {} }) },
+  };
+  const m = new BrowserContextManager({
+    port: 0, secret: 'stream-secret', dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'bs-stream-')),
+    contextsMax: 4, idleMs: 60_000, playwright: fakeMod,
+  });
+  const { server, port } = await withServer(m);
+  try {
+    // 401 without token
+    const unauth = await new Promise<number>((res, rej) => {
+      http.get({ host: '127.0.0.1', port, path: '/v1/stream?sessionId=s-live' }, (r) => {
+        r.resume();
+        r.on('end', () => res(r.statusCode!));
+      }).on('error', rej);
+    });
+    assert.strictEqual(unauth, 401);
+
+    // 200 SSE stream with valid token receives initial frame + CDP screencast frame
+    const received = await new Promise<string[]>((res, rej) => {
+      const events: string[] = [];
+      const req = http.get({
+        host: '127.0.0.1',
+        port,
+        path: '/v1/stream?sessionId=s-live&quality=70',
+        headers: { Authorization: `Bearer ${m.tokenFor('s-live')}` },
+      }, (r) => {
+        assert.strictEqual(r.statusCode, 200);
+        r.on('data', (chunk) => {
+          events.push(chunk.toString('utf8'));
+          if (events.join('').includes('event: frame') && frameHandler) {
+            const h = frameHandler;
+            frameHandler = null;
+            setTimeout(() => h({ data: Buffer.from('cdp-jpeg').toString('base64'), sessionId: 42 }), 80);
+          }
+          if (events.join('').includes(Buffer.from('cdp-jpeg').toString('base64'))) {
+            req.destroy();
+            res(events);
+          }
+        });
+      });
+      req.on('error', (e: any) => { if (e?.code !== 'ECONNRESET') rej(e); });
+    });
+    const combined = received.join('');
+    assert.ok(combined.includes('image/jpeg'));
+    assert.ok(cdpCalls.some((c) => c.method === 'Page.startScreencast'));
+    assert.ok(cdpCalls.some((c) => c.method === 'Page.screencastFrameAck' && c.params?.sessionId === 42));
+  } finally {
+    server.close();
+    await m.closeAll();
+  }
+});
+
+// ── BrightData smart proxy auto-escalation ───────────────────────────────────
+
+import {
+  BrightDataProxyResolver,
+  detectBotBlock,
+  parseProxyUrl,
+  pickBestBrightDataZone,
+} from './brightdata-proxy';
+
+test('parseProxyUrl parses credentials and flags BrightData hosts for ignoreHTTPSErrors', () => {
+  const bd = parseProxyUrl('http://brd-customer-abc-zone-unlocker:s3cr%40t@brd.superproxy.io:33335');
+  assert.ok(bd);
+  assert.strictEqual(bd.server, 'http://brd.superproxy.io:33335');
+  assert.strictEqual(bd.username, 'brd-customer-abc-zone-unlocker');
+  assert.strictEqual(bd.password, 's3cr@t');
+  assert.strictEqual(bd.ignoreHTTPSErrors, true);
+  assert.strictEqual(bd.source, 'brightdata');
+
+  const custom = parseProxyUrl('http://proxy.internal.example:8080');
+  assert.ok(custom);
+  assert.strictEqual(custom.server, 'http://proxy.internal.example:8080');
+  assert.strictEqual(custom.ignoreHTTPSErrors, false);
+  assert.strictEqual(custom.source, 'env');
+
+  assert.strictEqual(parseProxyUrl('ftp://bad:21'), null);
+  assert.strictEqual(parseProxyUrl(''), null);
+});
+
+test('pickBestBrightDataZone prefers explicit/unlocker zone and skips non-unblocker / selfhost zones', () => {
+  const zones = [
+    { name: 'scraping_browser49', type: 'browser_api' },
+    { name: 'selfhost_webunlocker', type: 'unblocker' },
+    { name: 'web_unlocker2', type: 'unblocker' },
+    { name: 'mcp_serp', type: 'serp' },
+  ];
+  assert.strictEqual(pickBestBrightDataZone(zones, '', 'web_unlocker1'), 'web_unlocker2');
+  assert.strictEqual(pickBestBrightDataZone(zones, '', 'web_unlocker2'), 'web_unlocker2');
+  assert.strictEqual(pickBestBrightDataZone(zones, 'selfhost_webunlocker', 'web_unlocker2'), 'selfhost_webunlocker');
+  assert.strictEqual(pickBestBrightDataZone([{ name: 'selfhost_webunlocker', type: 'unblocker' }], '', ''), 'selfhost_webunlocker');
+});
+
+test('BrightDataProxyResolver resolves customer + active zone + password, caches, and never logs secrets', async () => {
+  const logs: string[] = [];
+  let calls = 0;
+  const resolver = new BrightDataProxyResolver({
+    apiToken: 'tok-super-secret-123',
+    unlockerZone: 'web_unlocker1',
+    log: (m) => logs.push(m),
+    fetchJson: async (url) => {
+      calls++;
+      if (url.endsWith('/status')) return { status: 200, data: { customer: 'cust_secret_99' } };
+      if (url.includes('/zone/get_active_zones')) {
+        return {
+          status: 200,
+          data: [
+            { name: 'scraping_browser49', type: 'browser_api' },
+            { name: 'web_unlocker2', type: 'unblocker' },
+          ],
+        };
+      }
+      if (url.includes('/zone/passwords?zone=web_unlocker2')) {
+        return { status: 200, data: { passwords: ['pw_secret_xyz'] } };
+      }
+      return { status: 404, data: null };
+    },
+  });
+
+  assert.strictEqual(resolver.isConfigured(), true);
+  const first = await resolver.resolve();
+  assert.ok(first);
+  assert.strictEqual(first.server, 'http://brd.superproxy.io:33335');
+  assert.strictEqual(first.username, 'brd-customer-cust_secret_99-zone-web_unlocker2');
+  assert.strictEqual(first.password, 'pw_secret_xyz');
+  assert.strictEqual(first.ignoreHTTPSErrors, true);
+  assert.strictEqual(first.zone, 'web_unlocker2');
+  assert.strictEqual(calls, 3);
+
+  // Cached on second call
+  const second = await resolver.resolve();
+  assert.deepStrictEqual(second, first);
+  assert.strictEqual(calls, 3);
+
+  // Zero secret leaks in logs
+  const logText = logs.join('\n');
+  assert.ok(!logText.includes('tok-super-secret-123'));
+  assert.ok(!logText.includes('pw_secret_xyz'));
+  assert.ok(!logText.includes('cust_secret_99'));
+  assert.ok(logText.includes('zone=web_unlocker2'));
+});
+
+test('detectBotBlock identifies Cloudflare/WAF interstitials without false-positiving on normal pages', () => {
+  // Exact live oplaytcg.com Cloudflare security verification block
+  const cfVerify = detectBotBlock({
+    status: 403,
+    url: 'https://oplaytcg.com/login',
+    title: 'Just a moment...',
+    html: '<html><head><title>Just a moment...</title></head><body><h1>oplaytcg.com</h1><p>Performing security verification</p><p>This website uses a security service to protect against malicious bots.</p><p>Performance and Security by Cloudflare Ray ID: 9f1234abcd</p></body></html>',
+  });
+  assert.strictEqual(cfVerify.blocked, true);
+
+  // Cloudflare challenge script even on 200
+  const cfChallenge = detectBotBlock({
+    status: 200,
+    url: 'https://example.org/',
+    title: 'Loading',
+    html: '<html><body><div id="challenge-running">Checking</div><script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script></body></html>',
+  });
+  assert.strictEqual(cfChallenge.blocked, true);
+
+  // DataDome & PerimeterX
+  assert.strictEqual(
+    detectBotBlock({ status: 403, url: 'https://shop.example.com/', html: '<iframe src="https://geo.captcha-delivery.com/captcha/"></iframe>' }).blocked,
+    true,
+  );
+  assert.strictEqual(
+    detectBotBlock({ status: 403, url: 'https://shop.example.com/', html: '<div id="px-captcha">Press & Hold</div>' }).blocked,
+    true,
+  );
+
+  // True negatives: real OPlayTCG login page, article about Cloudflare, about:blank
+  const realLogin = detectBotBlock({
+    status: 200,
+    url: 'https://oplaytcg.com/login',
+    title: 'OPlayTCG · One Piece Card Game',
+    html: '<html><body><h1>Sign in to OPlayTCG</h1><form><input name="email"><button>Continue with Google</button></form></body></html>',
+  });
+  assert.strictEqual(realLogin.blocked, false);
+
+  const articleAboutCf = detectBotBlock({
+    status: 200,
+    url: 'https://en.wikipedia.org/wiki/Cloudflare',
+    title: 'Cloudflare - Wikipedia',
+    html: `<html><body><h1>Cloudflare</h1><p>${'Cloudflare is an American web infrastructure and security company. '.repeat(60)}</p></body></html>`,
+  });
+  assert.strictEqual(articleAboutCf.blocked, false);
+
+  assert.strictEqual(detectBotBlock({ status: 200, url: 'about:blank', title: '', html: '' }).blocked, false);
+});
+
+test('smart proxy escalation: unblocked stays direct; blocked auto-escalates, preserves cookies, notifies stream, caches host, and reaps idle proxy browser', async () => {
+  const launchCalls: Array<{ proxy?: any }> = [];
+  const contextOptsSeen: Array<{ proxied: boolean; opts: any }> = [];
+  let proxyBrowserClosed = false;
+
+  const makeBrowser = (isProxy: boolean): PlaywrightBrowser => ({
+    newContext: async (opts: any) => {
+      contextOptsSeen.push({ proxied: isProxy, opts });
+      return {
+        newPage: async (): Promise<PlaywrightPage> => {
+          const p = new FakePage();
+          let currentTitle = 't';
+          p.title = async () => currentTitle;
+          p.goto = async (url: string): Promise<any> => {
+            p.urlValue = url;
+            if (url.includes('reset-waf.example') && !isProxy) {
+              throw new Error('page.goto: net::ERR_HTTP2_PROTOCOL_ERROR at ' + url);
+            }
+            if (url.includes('oplaytcg.com') && !isProxy) {
+              currentTitle = 'Just a moment...';
+              p.contentValue = '<html><body><p>Performing security verification. This website uses a security service to protect against malicious bots. Cloudflare Ray ID: 123</p></body></html>';
+              return { status: () => 403 };
+            }
+            if (url.includes('oplaytcg.com') && isProxy) {
+              currentTitle = 'OPlayTCG · One Piece Card Game';
+              p.contentValue = '<html><body><h1>Sign in</h1><button>Continue with Google</button></body></html>';
+              return { status: () => 200 };
+            }
+            currentTitle = 'Example Domain';
+            p.contentValue = '<html><body><h1>Example Domain</h1></body></html>';
+            return { status: () => 200 };
+          };
+          return p;
+        },
+        storageState: async (so?: { path?: string }) => {
+          const data = { cookies: [{ name: 'sid', value: isProxy ? 'proxied-cookie' : 'direct-cookie' }] };
+          if (so?.path) fs.writeFileSync(so.path, JSON.stringify(data), 'utf8');
+          return data;
+        },
+        close: async () => {},
+      };
+    },
+    close: async () => {
+      if (isProxy) proxyBrowserClosed = true;
+    },
+  });
+
+  const fakeMod: PlaywrightModule = {
+    chromium: {
+      launch: async (opts) => {
+        launchCalls.push({ proxy: opts.proxy });
+        return makeBrowser(Boolean(opts.proxy));
+      },
+    },
+  };
+
+  const fakeResolver = {
+    isConfigured: () => true,
+    clearCache: () => {},
+    resolve: async () => ({
+      server: 'http://brd.superproxy.io:33335',
+      username: 'brd-customer-test-zone-web_unlocker2',
+      password: 'pw',
+      ignoreHTTPSErrors: true,
+      source: 'brightdata' as const,
+      zone: 'web_unlocker2',
+    }),
+  };
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bs-bd-'));
+  const m = new BrowserContextManager({
+    port: 0,
+    secret: 'bd-secret',
+    dataDir: dir,
+    contextsMax: 4,
+    idleMs: 60_000,
+    playwright: fakeMod,
+    proxyResolver: fakeResolver,
+  });
+
+  try {
+    // 1. Unblocked site stays direct — proxyBrowser is NOT launched (0 extra RAM/bandwidth)
+    const r1 = await executeAction(m, { sessionId: 'u1', action: { name: 'navigate', url: 'https://example.com/' } });
+    assert.strictEqual(r1.ok, true);
+    assert.strictEqual(r1.proxyUsed, false);
+    assert.strictEqual(r1.proxyEscalated, undefined);
+    assert.strictEqual(launchCalls.length, 1);
+    assert.strictEqual(launchCalls[0].proxy, undefined);
+
+    // Subscribe stream listener BEFORE escalation to verify it fires on proxy migration
+    let streamNotified = 0;
+    const unsub = m.onActivePageChange('u1', () => { streamNotified++; });
+
+    // 2. Blocked site auto-escalates to BrightData proxy, preserves storageState, sets ignoreHTTPSErrors
+    const r2 = await executeAction(m, { sessionId: 'u1', action: { name: 'navigate', url: 'https://oplaytcg.com/login' } });
+    assert.strictEqual(r2.ok, true);
+    assert.strictEqual(r2.proxyUsed, true);
+    assert.strictEqual(r2.proxyEscalated, true);
+    assert.strictEqual(r2.proxyZone, 'web_unlocker2');
+    assert.ok(r2.proxyReason);
+    assert.strictEqual(launchCalls.length, 2);
+    assert.strictEqual(launchCalls[1].proxy?.server, 'http://brd.superproxy.io:33335');
+    assert.strictEqual(launchCalls[1].proxy?.username, 'brd-customer-test-zone-web_unlocker2');
+    assert.ok(streamNotified >= 1, 'SSE stream listener must be notified on proxy migration');
+
+    const proxiedCtx = contextOptsSeen.find((c) => c.proxied);
+    assert.ok(proxiedCtx);
+    assert.strictEqual(proxiedCtx.opts.ignoreHTTPSErrors, true);
+    assert.ok(proxiedCtx.opts.storageState, 'persisted storageState must carry into proxied context');
+
+    // Verify proxied page actually rendered unblocked content
+    const content = await executeAction(m, { sessionId: 'u1', action: { name: 'get_content' } });
+    assert.strictEqual(content.ok, true);
+    assert.ok(content.content?.includes('Continue with Google'));
+    assert.strictEqual(content.proxyUsed, true);
+
+    // SSRF guard still refuses AWS IMDS even while proxied
+    const ssrf = await executeAction(m, { sessionId: 'u1', action: { name: 'navigate', url: 'http://169.254.169.254/latest/meta-data/' } });
+    assert.strictEqual(ssrf.ok, false);
+    assert.strictEqual(ssrf.errorCode, 'invalid_request');
+    unsub();
+
+    // 3. New session visiting cached blocked host (oplaytcg.com) escalates immediately upfront
+    const r3 = await executeAction(m, { sessionId: 'u2', action: { name: 'navigate', url: 'https://www.oplaytcg.com/login' } });
+    assert.strictEqual(r3.ok, true);
+    assert.strictEqual(r3.proxyUsed, true);
+    assert.strictEqual(r3.proxyEscalated, true);
+    assert.strictEqual(r3.proxyReason, 'cached-blocked-host');
+
+    // 4. Direct HTTP/2 WAF reset auto-escalates and retries
+    const r4 = await executeAction(m, { sessionId: 'u3', action: { name: 'navigate', url: 'https://reset-waf.example/app' } });
+    assert.strictEqual(r4.ok, true);
+    assert.strictEqual(r4.proxyUsed, true);
+    assert.strictEqual(r4.proxyEscalated, true);
+    assert.strictEqual(r4.proxyReason, 'network-reset');
+
+    // 5. Closing all proxied contexts reaps proxyBrowser to reclaim memory
+    await executeAction(m, { sessionId: 'u1', action: { name: 'close' } });
+    await executeAction(m, { sessionId: 'u2', action: { name: 'close' } });
+    assert.strictEqual(proxyBrowserClosed, false, 'proxyBrowser stays alive while u3 is still proxied');
+    await executeAction(m, { sessionId: 'u3', action: { name: 'close' } });
+    assert.strictEqual(proxyBrowserClosed, true, 'proxyBrowser reaped once 0 proxied contexts remain');
+    assert.strictEqual(m.stats().proxyBrowserActive, false);
+  } finally {
+    await m.closeAll();
+  }
 });

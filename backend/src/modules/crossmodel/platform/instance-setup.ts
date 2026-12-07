@@ -355,6 +355,16 @@ export function integrationsMissingOnInstance(env: NodeJS.ProcessEnv = process.e
   return out;
 }
 
+export const TELEGRAM_CONNECT_ENV = ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_BOT_USERNAME', 'TELEGRAM_WEBHOOK_SECRET'] as const;
+
+export function telegramConnectReady(env: NodeJS.ProcessEnv = process.env): boolean {
+  return split(env, [...TELEGRAM_CONNECT_ENV]).missing.length === 0;
+}
+
+export function telegramConnectMissing(env: NodeJS.ProcessEnv = process.env): string[] {
+  return split(env, [...TELEGRAM_CONNECT_ENV]).missing;
+}
+
 interface SeatRule {
   seat: string;
   key: string;

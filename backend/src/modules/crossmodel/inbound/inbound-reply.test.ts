@@ -16,6 +16,8 @@ const mockEmail: jest.Mock = jest.fn(async () => true);
 jest.mock('./channels/email', () => ({ ...jest.requireActual('./channels/email'), emailReply: (...a: any[]) => mockEmail(...a) }));
 const mockDispatch: jest.Mock = jest.fn(async () => ({ sent: true }));
 jest.mock('../imessage/agent-link', () => ({ __esModule: true, agentBroker: { dispatch: (...a: any[]) => mockDispatch(...a) } }));
+const mockSendSlot: jest.Mock = jest.fn(async () => ({ ok: true }));
+jest.mock('../imessage/imessage-send-cap', () => ({ __esModule: true, imessageSendSlot: (...a: any[]) => mockSendSlot(...a) }));
 
 import prismaDefault from '../../../config/database';
 import { __clearActionJudgeCacheForTests, __setActionGateDepsForTests } from '../action-rules/action-gate';
@@ -48,6 +50,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   __clearActionJudgeCacheForTests();
   rules = [];
+  mockSendSlot.mockResolvedValue({ ok: true });
   judge = jest.fn(async () => JSON.stringify({ appropriate: true, concerns: [] }));
   __setActionGateDepsForTests({
     loadRules: async () => ({ isChild: false, rules }),
@@ -121,6 +124,26 @@ describe('the other channels', () => {
     await seed({ channel: 'imessage', to: '+15551234567', agentId: 'agent-1' });
     expect(await deliver('On my way')).toBe('held');
     expect(mockDispatch).not.toHaveBeenCalled();
+  });
+
+  it('an allowed iMessage reply draws on the owner\'s daily iMessage send cap; a spent cap sends nothing', async () => {
+    await seed({ channel: 'imessage', to: '+15551234567', agentId: 'agent-1' });
+    expect(await deliver('On my way')).toBe('sent');
+    expect(mockSendSlot).toHaveBeenCalledWith('u-ana');
+    expect(mockDispatch).toHaveBeenCalledWith('agent-1', 'send_message', { to: '+15551234567', text: 'On my way' }, 20000, { capability: 'imessage' });
+    mockDispatch.mockClear();
+    mockSendSlot.mockResolvedValueOnce({ ok: false, cap: 40 });
+    await seed({ channel: 'imessage', to: '+15551234567', agentId: 'agent-1' });
+    expect(await deliver('again')).toBe('failed');
+    expect(mockDispatch).not.toHaveBeenCalled();
+  });
+
+  it('B1: the outbound credential scrub applies to a DM back to the owner too', async () => {
+    await seed(SLACK_DM);
+    expect(await deliver('Your key is AKIAIOSFODNN7EXAMPLE — rotate it.')).toBe('sent');
+    const sent = String(mockSlackPost.mock.calls[0][1]);
+    expect(sent).not.toContain('AKIAIOSFODNN7EXAMPLE');
+    expect(sent).toContain('rotate it');
   });
 
   it('an empty answer sends the fixed fallback line, never nothing', async () => {

@@ -60,6 +60,7 @@ import { generateDocument, fillPdfForm, listPdfFormFields } from './document-gen
 // CHAT-12: the deck generator's PURE leaf (no imports beyond zip-writer) — deck detection, image ids + caps.
 import { isDeckRequest, deckImageIds, sniffDeckImage, DECK_LIMITS, DECK_LAYOUTS, DECK_THEMES, type DeckImage } from './deck-generator';
 import { loadAttachment } from './upload.controller';
+import { sessionBrowserAction, BROWSER_SERVICE_ENABLED } from './browser-agent/session-browser-client';
 // Type-only: the runtime call dynamic-imports './browser-agent' (no static cycle).
 import type { BrowserAgentResult } from './browser-agent/types';
 import type { ComputerAgentResult } from './computer-agent/types';
@@ -115,7 +116,28 @@ const DOC_SIGN_IN_MSG = 'Document tools need a signed-in account. Ask the user t
 // and consumes rate slots — a cached replay would silently skip both.
 // run_python (CHAT-10) too: the same code against a changed /work is a new run,
 // and its outputs are GeneratedFile rows.
-const DOC_TOOL_NAMES = new Set(['create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image', 'generate_video', 'run_python']);
+const DOC_TOOL_NAMES = new Set(['create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image', 'generate_video', 'run_python', 'capture_page_pdf']);
+
+const capturePagePdfDisabled = () => /^(1|true|yes)$/i.test(process.env.CAPTURE_PAGE_PDF_DISABLED || '');
+
+function capturePdfFilename(raw: unknown, url: string): string {
+  const clean = (s: string): string => s
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/[\\/:*?"<>|]/g, '-')
+    .replace(/\.{2,}/g, '.')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[.\-\s]+/, '')
+    .slice(0, 60);
+  let base = clean(String(raw ?? ''));
+  if (!base && url) {
+    try { base = clean(new URL(url).hostname.replace(/^www\./i, '')); } catch { /* keep default */ }
+  }
+  if (!base) base = 'capture';
+  base = base.replace(/\.pdf$/i, '').replace(/[.\- ]+$/g, '');
+  if (!base) base = 'capture';
+  return `${base}-${new Date().toISOString().slice(0, 10)}.pdf`;
+}
 
 /**
  * Machine-readable classification for a failed tool call. The model and
@@ -620,7 +642,7 @@ const base64Bytes = (rawBytes: number) => Math.ceil(rawBytes / 3) * 4;
  * endpoint DELETE /api/crossmodel/generated-files/:id behind the Files page —
  * so the error text tells the model to send the user there.
  */
-async function generatedFileQuotaError(
+export async function generatedFileQuotaError(
   userId: string,
   incomingRawBytes: number,
   opts: { newRow: boolean; replacesRawBytes?: number; surface?: 'document' | 'image' | 'video' }
@@ -741,7 +763,7 @@ function isGeneratedFileOwnerFkViolation(err: any): boolean {
  * suites fake `config/database` with a partial factory that does not model
  * `users`; production always has it. The FK catch below holds either way.
  */
-async function createGeneratedFileRow(
+export async function createGeneratedFileRow(
   data: Record<string, any>,
   surface: 'document' | 'image' = 'document',
 ): Promise<{ id: string }> {
@@ -1688,6 +1710,23 @@ export const TOOL_DEFINITIONS = [
   {
     type: 'function' as const,
     function: {
+      name: 'capture_page_pdf',
+      description: 'Capture a web page (by URL) or a raw HTML document (e.g. an email\'s HTML body) as a PDF file on the user\'s Files page — a faithful print rendering of the page, not a text re-layout. Use it when the user wants a URL/HTML receipt, confirmation or order page kept as a PDF, or made attachable in the same bundle workflow as create_document and Gmail attachments (the Gmail write tools\' attachments {fileId} form, add_knowledge_file). Give exactly one of `url` (full http/https) or `html`. It renders in the user\'s own hosted browser context, so pages they are signed into capture signed-in. Returns a fileId, never the bytes. When the hosted browser is unavailable it says so — offer browser_task instead.',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'The full http(s) URL of the page to print to PDF.' },
+          html: { type: 'string', description: 'Raw HTML document to render to PDF, when there is no URL (e.g. an email body).' },
+          filename: { type: 'string', description: 'Optional file name (forced to .pdf, datestamped), e.g. "apple-order-receipt.pdf". Default derives from the URL host or "capture".' },
+          chatId: { type: 'string', description: 'Optional. Ignored when this run already belongs to a chat — the file is always filed under the chat you are working in. Only a run with no chat context may name one of the user\'s own chats here.' },
+        },
+      },
+    },
+  },
+
+  {
+    type: 'function' as const,
+    function: {
       name: 'read_document',
       description: 'Read the text of one of the user\'s own files: pass fileId for an agent-generated file (from create_document / list_files) or documentId for a knowledge-base document. For generated PDFs with an AcroForm, the form field names are listed too — use them with fill_pdf_form. Returns the plain-text rendering. Long documents are PAGED, not truncated: use offset/limit to read them in slices — the header always states the FULL text\'s total length and sha256 hash, so after paging through every slice you can reassemble and hash-verify completeness.',
       parameters: {
@@ -2532,6 +2571,60 @@ export class ToolCache {
           });
           logger.info(`ToolExecutor: create_document ${filename} (${docSummary(doc)}, ${doc.buffer.length} bytes) → file ${record.id} user=${this.userId}`);
           return `Created ${filename} (${docSummary(doc)}, ${doc.buffer.length} bytes). File id: ${record.id}. Saved to the user's Files page (/files) — tell them it's there${doc.deck ? ' (its Preview shows the deck slide by slide)' : ''}.\nDownload link (render as-is): ${downloadPath(record.id)}`;
+        }
+
+        case 'capture_page_pdf': {
+          if (!this.userId) return DOC_SIGN_IN_MSG;
+          if (capturePagePdfDisabled()) {
+            return 'capture_page_pdf is disabled on this box (CAPTURE_PAGE_PDF_DISABLED) — the tool is turned off; capture the page with browser_task or ask the user to print it to PDF manually.';
+          }
+          const rawUrl = args.url !== undefined && args.url !== null ? String(args.url).trim() : '';
+          const rawHtml = args.html !== undefined && args.html !== null ? String(args.html) : '';
+          if (args.html !== undefined && args.html !== null && typeof args.html !== 'string') {
+            return 'capture_page_pdf `html` must be a string (the HTML document to render), not ' + typeof args.html + '.';
+          }
+          if (rawUrl && rawHtml) {
+            return 'capture_page_pdf takes exactly one of `url` or `html` — pass one, not both.';
+          }
+          if (!rawUrl && !rawHtml) {
+            return 'capture_page_pdf needs a `url` (http/https page) or `html` (the HTML document, e.g. an email body) to render.';
+          }
+          if (rawUrl && !/^https?:\/\//i.test(rawUrl)) {
+            return 'capture_page_pdf `url` must be a full http(s) URL (e.g. https://example.com/receipt).';
+          }
+          if (rawHtml.length > 5_000_000) {
+            return 'capture_page_pdf `html` is too large (max 5,000,000 characters) — render a shorter document.';
+          }
+          if (!BROWSER_SERVICE_ENABLED()) {
+            return 'capture_page_pdf is unavailable on this instance — the hosted hardened browser is not enabled (BROWSER_SERVICE_ENABLED unset). Capture the page with browser_task instead, or the user can print it to PDF manually.';
+          }
+          const render = await sessionBrowserAction(`user:${this.userId}`, {
+            name: 'pdf',
+            ...(rawUrl ? { url: rawUrl } : {}),
+            ...(rawHtml ? { html: rawHtml } : {}),
+          }, 150_000);
+          if (!render.ok || !render.pdfBase64) {
+            return `capture_page_pdf failed: ${render.error || 'the hosted browser returned no PDF bytes'}`;
+          }
+          const bytes = Buffer.from(render.pdfBase64, 'base64');
+          if (!bytes.length) {
+            return 'capture_page_pdf failed: the hosted browser returned an empty PDF.';
+          }
+          const quotaErr = await generatedFileQuotaError(this.userId, bytes.length, { newRow: true });
+          if (quotaErr) return quotaErr;
+          const filename = capturePdfFilename(args.filename, rawUrl);
+          const record = await createGeneratedFileRow({
+            userId: this.userId,
+            chatId: await this.generatedFileChatId(args.chatId),
+            filename,
+            format: 'pdf',
+            mimeType: 'application/pdf',
+            size: bytes.length,
+            data: bytes.toString('base64'),
+            textContent: render.content || undefined,
+          });
+          logger.info(`ToolExecutor: capture_page_pdf ${rawUrl ? rawUrl : `(html ${rawHtml.length} chars)`} → file ${record.id} (${bytes.length} bytes) user=${this.userId}`);
+          return `Captured ${filename} (${bytes.length} bytes${render.url && rawUrl ? ` from ${render.url}` : ''}). File id: ${record.id}. Saved to the user's Files page (/files) — attach it as attachments {fileId} in the Gmail write tools, or read it back with read_document.\nDownload link (render as-is): ${downloadPath(record.id)}`;
         }
 
         case 'read_document': {

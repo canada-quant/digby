@@ -1657,6 +1657,47 @@ export function parseEmailDraft(text: string): { cleanText: string; emailDraft: 
  * ORIGINAL parts array (same reference; even when content alone carries a
  * draft — parts render from parts).
  */
+export interface GmailDraftPart {
+  draftId: string;
+  account?: string;
+}
+
+export function extractGmailDraftFromParts<P extends { type: string; name?: string; result?: string }>(
+  parts: P[] | null | undefined,
+): GmailDraftPart | null {
+  if (!Array.isArray(parts)) return null;
+  let found: GmailDraftPart | null = null;
+  const sentDraftIds = new Set<string>();
+  for (const p of parts) {
+    if (!p || typeof p !== 'object') continue;
+    if (p.type !== 'tool_result') continue;
+    const name = String(p.name ?? '');
+    if (name !== 'gmail_create_draft' && name !== 'gmail_manage_draft') continue;
+    const raw = String(p.result ?? '').trim();
+    if (!raw.startsWith('{')) continue;
+    try {
+      const env = JSON.parse(raw) as {
+        ok?: unknown;
+        account?: unknown;
+        ids?: { draftId?: unknown };
+        message?: unknown;
+      };
+      if (!env || env.ok !== true) continue;
+      const draftId = typeof env.ids?.draftId === 'string' ? env.ids.draftId.trim() : '';
+      if (!draftId) continue;
+      const message = String(env.message ?? '');
+      if (/^Sent Gmail draft\b/.test(message)) {
+        sentDraftIds.add(draftId);
+        if (found?.draftId === draftId) found = null;
+        continue;
+      }
+      found = { draftId, ...(typeof env.account === 'string' && env.account ? { account: env.account } : {}) };
+    } catch { /* not an envelope */ }
+  }
+  if (found && sentDraftIds.has(found.draftId)) return null;
+  return found;
+}
+
 export function extractEmailFromParts<P extends { type: string; text?: string }>(
   parts: P[],
   content?: string,

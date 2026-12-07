@@ -263,8 +263,15 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
   discord_send_message: 'public_post',
   // calendar
   calendar_create_event: 'calendar',
+  calendar_update_event: 'calendar',
+  calendar_delete_event: 'calendar',
+  calendar_rsvp_event: 'calendar',
   // documents / files
   gmail_create_draft: 'documents',
+  gmail_manage_draft: 'documents',
+  gmail_modify_labels: 'documents',
+  gmail_trash_message: 'documents',
+  gmail_insert_message: 'documents',
   docs_create_document: 'documents',
   docs_append_text: 'documents',
   sheets_create_spreadsheet: 'documents',
@@ -324,7 +331,11 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
   remove_project_member: 'account_security',
   approve_request: 'account_security',
   set_model_role_fallback: 'account_security',
+  gmail_manage_filter: 'account_security',
+  gmail_update_vacation: 'account_security',
+  gmail_manage_sharing_settings: 'account_security',
   // deleting data (the ask-only destructive tools)
+  gmail_delete_message: 'delete',
   delete_chat: 'delete',
   delete_project: 'delete',
   remove_knowledge_document: 'delete',
@@ -382,6 +393,7 @@ export function categorizeTool(name: string, args?: any): ActionCategory | null 
     const ch = String(args?.channel ?? '').trim();
     return /^D[A-Z0-9]{6,}$/.test(ch) ? 'messages' : 'public_post';
   }
+  if (n === 'gmail_manage_draft' && args?.action === 'send') return 'email_send';
   const fixed = TOOL_CATEGORY[n];
   if (fixed) return fixed;
   if (isUserMcpName(n)) {

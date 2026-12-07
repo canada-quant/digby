@@ -25,6 +25,7 @@ const ALLOWED = new Set([
   'crossmodel.service.ts', // listChats row select (GET /chats, /chats/changes)
   'chat-list-lineage.ts', // the pure lineage completion splice
   'projects.controller.ts', // GET /projects/:id folder rows
+  'chat-agent/research-child.ts', // spawns child research threads attached to parent chat
 ]);
 
 function walk(dir: string, out: string[]): void {

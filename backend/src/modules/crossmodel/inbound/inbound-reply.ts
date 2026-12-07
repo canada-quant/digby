@@ -15,22 +15,34 @@
  *      its answer — ghost content never leaves for an external platform.
  *   3. SUP-1: a reply into a PUBLIC Slack channel / Discord server channel
  *      runs evaluateActionRules as slack_post_message / discord_send_message
- *      (category public_post: the content check — secret scan, PII, the
- *      publish judge — plus the user's own rules). An iMessage reply goes out
- *      AS the owner to a third party, so it is gated as imessage_send
- *      (category messages). Anything but `allow` holds the answer in Digby
- *      and the channel gets a fixed "needs your review" line instead.
- *   4. SEND through the channel's own path; the ledger records replied /
- *      held / failed, and the Discord interaction token is scrubbed.
+ *      (category public_post: the user's own rules, the admin's floors, and —
+ *      when the admin's policy turns it on — the content check with the
+ *      publish judge). An iMessage reply goes out AS the owner to a third
+ *      party, so it is gated as imessage_send (category messages). Anything
+ *      but `allow` holds the answer in Digby and the channel gets a fixed
+ *      "needs your review" line instead.
+ *   3b. PRIVATE PORT (B1, tighten-only): production keeps the SUP-1 content
+ *      check OFF by default (action-gate.ts — "a post with no rule behaves as
+ *      today"), but an inbound public reply has no "today": it is model
+ *      output a bot posts in a shared channel. So the DETERMINISTIC half of
+ *      the content check (content-check.ts scanPublicContent — the shared
+ *      secret scanner plus payment card / SSN / IBAN / phone patterns; no
+ *      model call, zero latency) ALWAYS runs on a public reply and any
+ *      finding holds it. It can only hold, never send what the rules held.
+ *   4. SEND through the channel's own path — the text through the OUTBOUND
+ *      credential scrub first (every channel, DMs included), and an iMessage
+ *      against the owner's daily iMessage send cap; the ledger records
+ *      replied / held / failed, and the Discord interaction token is scrubbed.
  */
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import { redactOutboundSecrets } from '../platform/secret-scan';
 import { emailReply } from './channels/email';
 import { discordReply } from './channels/discord';
 import { slackPostMessage } from './channels/slack';
 import { whatsappSend } from './channels/whatsapp';
-import { inboundRefOf } from './frame';
+import { inboundRefOf, steeredTitleOf } from './frame';
 import type { ReplyTarget } from './inbound.types';
 import { notices } from './notices';
 
@@ -44,11 +56,30 @@ export function replyGate(target: ReplyTarget, text: string): { tool: string; ar
   if (target.channel === 'discord' && target.isGuild) {
     return { tool: 'discord_send_message', args: { channelId: target.channelId, text } };
   }
-  if (target.channel === 'imessage') return { tool: 'imessage_send', args: { to: target.to, text } };
+  if (target.channel === 'imessage') {
+    return {
+      tool: 'imessage_send',
+      args: {
+        to: target.to || target.chatGuid || '',
+        ...(target.chatGuid ? { chatGuid: target.chatGuid } : {}),
+        text,
+      },
+    };
+  }
   return null;
 }
 
-async function sendOnChannel(target: ReplyTarget, text: string, chatId: string): Promise<boolean> {
+/** A place where everyone in it reads the answer: a Slack channel (not a DM), Discord server channel, or any group chat. */
+export function isPublicReplyTarget(target: ReplyTarget): boolean {
+  return (
+    (target.channel === 'slack' && !target.isDm) ||
+    (target.channel === 'discord' && target.isGuild) ||
+    (target.channel === 'imessage' && (target.isGroup === true || !!target.chatGuid)) ||
+    (target.channel === 'whatsapp' && target.isGroup === true)
+  );
+}
+
+async function sendOnChannel(target: ReplyTarget, text: string, chatId: string, userId: string | null): Promise<boolean> {
   switch (target.channel) {
     case 'slack':
       return slackPostMessage({ channelId: target.channelId, threadTs: target.threadTs || undefined }, text);
@@ -59,9 +90,22 @@ async function sendOnChannel(target: ReplyTarget, text: string, chatId: string):
     case 'email':
       return emailReply(target, text, chatId);
     case 'imessage': {
-      if (!target.to) return false; // group chats are forwarded, never answered
+      const chatGuid = typeof target.chatGuid === 'string' ? target.chatGuid.trim() : '';
+      if ((!target.to && !chatGuid) || !userId) return false;
+      if (target.isGroup && !chatGuid) return false; // fail-closed: group reply must target an explicit chatGuid
+      // Private port (B1): an iMessage reply goes out AS the owner, so it
+      // shares the owner's daily iMessage send budget with the imessage_send
+      // tool (IMESSAGE_SEND_DAILY_CAP) — tighten-only.
+      const { imessageSendSlot } = await import('../imessage/imessage-send-cap');
+      if (!(await imessageSendSlot(userId)).ok) {
+        logger.info(`inbound: iMessage reply for chat ${chatId.slice(0, 8)} not sent — the owner's daily iMessage send cap is reached`);
+        return false;
+      }
       const { agentBroker } = await import('../imessage/agent-link');
-      await agentBroker.dispatch(target.agentId, 'send_message', { to: target.to, text: text.slice(0, 8000) }, 20_000, { capability: 'imessage' });
+      const payload = chatGuid
+        ? { chatGuid, text: text.slice(0, 8000) }
+        : { to: target.to, text: text.slice(0, 8000) };
+      await agentBroker.dispatch(target.agentId, 'send_message', payload, 20_000, { capability: 'imessage' });
       return true;
     }
     default:
@@ -73,7 +117,7 @@ async function sendOnChannel(target: ReplyTarget, text: string, chatId: string):
 export async function sendNotice(target: ReplyTarget, text: string): Promise<boolean> {
   try {
     if (target.channel === 'imessage') return false; // never message a third party with account state
-    return await sendOnChannel(target, text, '');
+    return await sendOnChannel(target, text, '', null);
   } catch (err: any) {
     logger.warn(`inbound: notice on ${target.channel} failed: ${err?.message ?? err}`);
     return false;
@@ -98,9 +142,11 @@ export async function deliverInboundReplyForRun(args: {
   });
   if (claimed.count !== 1) return 'skipped';
   const row = await prisma.inboundMessage.findUnique({ where: { id: ref }, select: { replyTarget: true } });
-  // SUP-3: an agent working as a teammate in a Slack / Teams channel — its
-  // row carries a TeammateReplyTarget; channel-reply.ts posts in the thread
-  // (quiet / SUP-1 gate / held → inbox) and finishes the ledger row itself.
+  // SUP-3 (port wave C, public 9aa3dcf / #121): an agent working as a
+  // teammate in a Slack / Teams channel — its row carries a
+  // TeammateReplyTarget; channel-reply.ts posts in the thread (quiet / the
+  // approval rules + public-post content scan / held → an inbox card) and
+  // finishes the ledger row itself. The claim above already ran.
   if (row?.replyTarget && typeof row.replyTarget === 'object' && 'teammate' in (row.replyTarget as object)) {
     const { isTeammateTarget } = await import('../channel-agents/channel-events');
     if (isTeammateTarget(row.replyTarget)) {
@@ -124,7 +170,12 @@ export async function deliverInboundReplyForRun(args: {
       await finish('held');
       return 'held';
     }
-    const text = String(args.finalText ?? '').trim() || notices.noAnswer();
+    const rawAnswer = String(args.finalText ?? '').trim() || notices.noAnswer();
+    const steeredTitle = steeredTitleOf(args.message);
+    const text = steeredTitle && !rawAnswer.toLowerCase().includes(steeredTitle.toLowerCase())
+      ? `Steered "${steeredTitle}":\n${rawAnswer}`
+      : rawAnswer;
+    let heldBy: string | null = null;
     const gate = replyGate(target, text);
     if (gate) {
       const { evaluateActionRules } = await import('../action-rules/action-gate');
@@ -135,13 +186,28 @@ export async function deliverInboundReplyForRun(args: {
         'allow',
       );
       if (evaluation.decision !== 'allow') {
-        logger.info(`inbound: ${target.channel} reply held for review in chat ${args.chatId.slice(0, 8)} (${evaluation.source}: ${(evaluation.triggeredBy ?? '').slice(0, 160)})`);
-        if (target.channel !== 'imessage') await sendOnChannel(target, notices.held(), args.chatId).catch(() => false);
-        await finish('held');
-        return 'held';
+        heldBy = `${evaluation.source}: ${(evaluation.triggeredBy ?? '').slice(0, 160)}`;
       }
     }
-    const ok = await sendOnChannel(target, text, args.chatId);
+    // 3b (tighten-only): the deterministic content scan ALWAYS runs on every
+    // public / group reply, whatever the admin's content-check policy says.
+    if (!heldBy && isPublicReplyTarget(target)) {
+      const { scanPublicContent } = await import('../action-rules/content-check');
+      const findings = scanPublicContent(text);
+      if (findings.length) heldBy = `content_scan: ${findings.join('; ').slice(0, 160)}`;
+    }
+    if (heldBy) {
+      logger.info(`inbound: ${target.channel} reply held for review in chat ${args.chatId.slice(0, 8)} (${heldBy})`);
+      if (target.channel !== 'imessage') await sendOnChannel(target, notices.held(), args.chatId, args.userId).catch(() => false);
+      await finish('held');
+      return 'held';
+    }
+    // The OUTBOUND scrub (platform/secret-scan.ts redactOutboundSecrets — the
+    // notify_user / send_chat_message rule): an answer leaving for an external
+    // platform never carries a credential-shaped value, even to the owner's
+    // own DM. Never throws; OUTBOUND_SECRET_REDACT_DISABLED=1 is its switch.
+    const outbound = redactOutboundSecrets(text).text;
+    const ok = await sendOnChannel(target, outbound, args.chatId, args.userId);
     await finish(ok ? 'replied' : 'failed');
     return ok ? 'sent' : 'failed';
   } catch (err: any) {

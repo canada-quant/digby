@@ -17,6 +17,8 @@
  *
  * TENANCY: every query is keyed on the caller (`where: { id, userId }`), so
  * another user's suggestion is a 404.
+ *
+ * Ported from the public repo (canada-quant/digby 3a57e9c, PR #132 — ENG-20).
  */
 
 import prisma from '../../../config/database';

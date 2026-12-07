@@ -1908,6 +1908,8 @@ export const LOOP_METRIC_KINDS = {
   QUICK_LANE_NO_THINK: 'quick_lane_no_think',
   /** Worker drain-guard refusal/requeue telemetry (coding/worker-drain-guard.ts). */
   WORKER_DRAIN_GUARD: 'worker_drain_guard',
+  RESEARCH_REARM: 'research_rearm',
+  STALE_WORK_HYGIENE: 'stale_work_hygiene',
 } as const;
 
 export type LoopMetricKind = (typeof LOOP_METRIC_KINDS)[keyof typeof LOOP_METRIC_KINDS];

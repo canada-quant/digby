@@ -1,89 +1,65 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
+import { ArrowLeft } from 'lucide-react';
 import { isOriginlessSelfHost } from '@/lib/site/seo';
+import { brandingFromEnv } from '@/lib/branding';
+import { BrandLogo } from '@/components/ui/custom/BrandLogo';
 
 /**
- * D1 residual (todo 89c05fc8): the custom 404 that keeps the originless
- * self-host build from naming the built-in origin.
+ * Custom 404 — branded Frontier-token fallback that preserves the originless
+ * self-host metadata gate (D1 residual, todo 89c05fc8).
  *
- * WHY THIS FILE EXISTS: a 404 render resolves metadata through the ERROR item
- * — [not-found export, the root segment's static files] — appended LAST
- * (resolve-metadata.js collectMetadata). With no not-found export the item's
- * source is null, so `mergeStaticMetadata` re-ran the root
- * app/opengraph-image.tsx file-convention fill for it, absolutizing against
- * metadataBase (the shipped digby.ai) and restoring exactly the og:image this
- * todo removes — on `_not-found` itself AND on every route that calls
- * notFound() (dev-accordion-harness in production). A metadata export HERE
- * becomes that item's source; on the originless build its explicit EMPTY
- * images arrays suppress the fill (the same own-property rule the root layout
- * applies). On Cloud the export contributes NO keys, so the accumulated
- * metadata — including the file-convention image — is untouched.
- *
- * The BODY is Next's built-in HTTPAccessErrorFallback markup, reproduced
- * (client/components/http-access-fallback + styles/access-error-styles.js)
- * so a Cloud 404 renders exactly as before this file existed.
+ * WHY THE METADATA GATE LIVES HERE: a 404 render resolves metadata through the
+ * ERROR item — [not-found export, the root segment's static files] — appended
+ * LAST (resolve-metadata.js collectMetadata). On an originless self-host build
+ * the explicit EMPTY images arrays suppress the root opengraph-image.tsx fill
+ * so no digby.ai absolute URL leaks into og:image/twitter:image. On Cloud the
+ * spread contributes no keys, leaving the file-convention image untouched.
  */
 
 // Same gate as app/layout.tsx — see that file's comment for the mechanism.
 const ORIGINLESS = isOriginlessSelfHost();
+const branding = brandingFromEnv();
 
 export const metadata: Metadata = {
+  title: '404: This page could not be found.',
   ...(ORIGINLESS ? { openGraph: { images: [] }, twitter: { images: [] } } : {}),
-};
-
-// https://github.com/sindresorhus/modern-normalize — Next's exact fallback styles.
-const ERROR_STYLE: React.CSSProperties = {
-  fontFamily: 'system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif,"Apple Color Emoji","Segoe UI Emoji"',
-  height: '100vh',
-  textAlign: 'center',
-  display: 'flex',
-  flexDirection: 'column',
-  alignItems: 'center',
-  justifyContent: 'center',
-};
-
-const H1_STYLE: React.CSSProperties = {
-  display: 'inline-block',
-  margin: '0 20px 0 0',
-  padding: '0 23px 0 0',
-  fontSize: 24,
-  fontWeight: 500,
-  verticalAlign: 'top',
-  lineHeight: '49px',
-};
-
-const H2_STYLE: React.CSSProperties = {
-  fontSize: 14,
-  fontWeight: 400,
-  lineHeight: '49px',
-  margin: 0,
 };
 
 export default function NotFound() {
   return (
-    <>
-      <title>404: This page could not be found.</title>
-      <div style={ERROR_STYLE}>
-        <div>
-          <style
-            dangerouslySetInnerHTML={{
-              // Minified CSS from
-              //   body { margin: 0; color: #000; background: #fff; }
-              //   .next-error-h1 { border-right: 1px solid rgba(0, 0, 0, .3); }
-              //   @media (prefers-color-scheme: dark) {
-              //     body { color: #fff; background: #000; }
-              //     .next-error-h1 { border-right: 1px solid rgba(255, 255, 255, .3); }
-              //   }
-              __html: 'body{color:#000;background:#fff;margin:0}.next-error-h1{border-right:1px solid rgba(0,0,0,.3)}@media (prefers-color-scheme:dark){body{color:#fff;background:#000}.next-error-h1{border-right:1px solid rgba(255,255,255,.3)}}',
-            }}
-          />
-          <h1 className="next-error-h1" style={H1_STYLE}>
+    <main
+      id="main"
+      tabIndex={-1}
+      className="flex h-dvh flex-col items-center justify-center bg-background px-6 text-center text-ink outline-none"
+    >
+      <div className="w-full max-w-sm space-y-5">
+        <div className="mx-auto size-12 rounded-2xl overflow-hidden shadow-(--shadow) border border-line">
+          <BrandLogo size={48} className="w-full h-full object-cover" />
+        </div>
+
+        <div className="space-y-2">
+          <p className="font-mono text-xs uppercase tracking-[0.18em] text-ink-3">
             404
+          </p>
+          <h1 className="next-error-h1 font-serif text-2xl font-medium tracking-tight text-ink">
+            This page could not be found.
           </h1>
-          <div style={{ display: 'inline-block' }}>
-            <h2 style={H2_STYLE}>This page could not be found.</h2>
-          </div>
+          <p className="text-sm text-ink-2 text-balance">
+            The link may be outdated or the page may have moved.
+          </p>
+        </div>
+
+        <div className="pt-1">
+          <Link
+            href="/"
+            className="inline-flex items-center justify-center gap-2 rounded-full bg-send px-5 py-2.5 min-h-10 text-sm font-medium text-send-ink transition-opacity hover:opacity-90"
+          >
+            <ArrowLeft className="size-4" aria-hidden="true" />
+            Back to {branding.name}
+          </Link>
         </div>
       </div>
-    </>
+    </main>
   );
 }

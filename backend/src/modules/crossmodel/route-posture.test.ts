@@ -175,7 +175,11 @@ jest.mock('./prompts/prompt-templates.controller', () => {
 // skills/user-skills.routes.test.ts).
 jest.mock('./skills/user-skills.controller', () => {
   const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
-  return { __esModule: true, listSkills: ok, createSkill: ok, importSkill: ok, getSkill: ok, updateSkill: ok, deleteSkill: ok };
+  return {
+    __esModule: true,
+    listSkills: ok, createSkill: ok, importSkill: ok, getSkill: ok, updateSkill: ok, deleteSkill: ok,
+    getSkillRoi: ok, recordSkillRoiOutcome: ok, getSkillCurator: ok, postSkillCuratorAction: ok, learnSkillFromChat: ok,
+  };
 });
 // Skill registry + suggestions + registry admin (ENG-20): the real router, zod
 // schemas and rejectChild run; the USER handlers answer 200 (the services are

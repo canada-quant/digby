@@ -43,6 +43,7 @@ import { TELEPHONY_WEBHOOK_PATH_RE, telephonyRawBody } from './modules/crossmode
 import workSyncRoutes from './modules/crossmodel/work-sync/work-sync.routes';
 import generatedFilesPublicRoutes from './modules/crossmodel/generated-files-public.routes';
 import canvasRoutes from './modules/crossmodel/canvas.routes';
+import cappedCheckoutRoutes from './modules/crossmodel/commerce/capped-checkout.routes';
 import codingRoutes from './modules/crossmodel/coding/coding.routes';
 import codingRolesRoutes from './modules/crossmodel/coding/roles/coding-roles.routes';
 import pluginRoutes from './modules/crossmodel/plugins/plugins.routes';
@@ -674,6 +675,7 @@ mountApi(app, '', workSyncRoutes); // AGT-8 — permission-aware work sync: the 
 mountApi(app, '', browserAgentRoutes); // AGT-4 — browser agent: saved logins, private sign-in form, saved-login confirm, in-app takeover (owner-only); per-route rejectChild
 mountApi(app, '', sharedChatsRoutes); // CHAT-14 — live shared conversations: people (owner-managed), invites, leave, presence; per-route rejectChild
 mountApi(app, '', canvasRoutes);
+mountApi(app, '', cappedCheckoutRoutes); // capped checkout / commerce limits; owner-only, per-route rejectChild
 mountApi(app, '', codingRoutes); // Digby Code — agentic coding tab
 mountApi(app, '', codingRolesRoutes); // ENG-8 — admin worker-role definitions (built-ins + instance overrides / custom roles); admin-gated per handler, rejectChild
 mountApi(app, '', pluginRoutes); // ENG-9 — admin instance plugins (list / enable / disable what is in DIGBY_PLUGINS_DIR); admin-gated per handler, rejectChild

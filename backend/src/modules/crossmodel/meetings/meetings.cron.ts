@@ -18,6 +18,7 @@
 import { runMeetingsAutoJoinOnce } from './meeting-calendar';
 import { resumeOrphanedPumps } from './meeting-pump';
 import { runMeetingRetentionOnce } from './meeting-transcript';
+import { runPreCallDossiersOnce } from './pre-call-dossier';
 
 export const MEETINGS_CRON_JOB_ID = 'meetings';
 export const MEETINGS_CRON_INTERVAL_SEC = 60;
@@ -28,6 +29,7 @@ const RETENTION_EVERY_MS = 60 * 60_000;
 export async function runMeetingsCronOnce(now = new Date()): Promise<string> {
   const parts: string[] = [];
   parts.push(await runMeetingsAutoJoinOnce(now).catch((e) => `auto-join failed: ${String(e?.message ?? e)}`));
+  parts.push(await runPreCallDossiersOnce(now).catch((e) => `pre-call failed: ${String(e?.message ?? e)}`));
   try {
     const n = await resumeOrphanedPumps(now);
     if (n) parts.push(`resumed ${n} pump(s)`);

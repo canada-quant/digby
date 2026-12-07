@@ -76,7 +76,7 @@ function mention(text: string): InboundMessage {
 }
 
 function resetStores() {
-  for (const k of ['inboundMessage', 'inboundChannelLink', 'inboundChannelSetting', 'inboundThread', 'crossModelChat', 'user', 'pendingChatMessage']) prisma[k].rows.length = 0;
+  for (const k of ['inboundMessage', 'inboundChannelLink', 'inboundChannelSetting', 'inboundThread', 'crossModelChat', 'user', 'pendingChatMessage', 'contextStoreEntry']) prisma[k].rows.length = 0;
   redis.store.clear();
   mockBusy.clear();
 }
@@ -326,11 +326,33 @@ describe('iMessage inbound (allowlist, groups, third-party frame)', () => {
     expect(mockRunner).not.toHaveBeenCalled();
   });
 
-  it('with the group opt-in a group message is forwarded, but never answered', async () => {
+  it('G19: group chats require explicit allowlist + wake-word mention, run in Group Privacy Mode, and reply via chatGuid', async () => {
+    // allowGroups=true alone (empty allowedGroups) STILL refuses fail-closed.
     prisma.inboundChannelSetting.rows[0].allowGroups = true;
-    await processInbound(one({ isGroup: true, chatGuid: 'chat-1' }));
+    expect(await processInbound(one({ isGroup: true, chatGuid: 'iMessage;+;chat1', text: 'Hey Digby, hi' }))).toEqual({
+      outcome: { status: 'refused', reason: 'group_not_allowlisted' },
+    });
+    expect(mockRunner).not.toHaveBeenCalled();
+
+    // Explicitly allowlist iMessage;+;chat1 in Group Privacy settings.
+    const { updateGroupPrivacySettings } = await import('./settings');
+    await updateGroupPrivacySettings('u-owner', {
+      imessage: { allowGroups: true, allowedGroups: ['iMessage;+;chat1'] },
+    });
+
+    // Side-talk without mention/wake-word is refused silently.
+    expect(await processInbound(one({ isGroup: true, chatGuid: 'iMessage;+;chat1', text: 'running late' }))).toEqual({
+      outcome: { status: 'refused', reason: 'group_no_mention' },
+    });
+    expect(mockRunner).not.toHaveBeenCalled();
+
+    // Mentioned message in allowlisted group queues inside Group Privacy Mode and replies via chatGuid!
+    const ok = await processInbound(one({ isGroup: true, chatGuid: 'iMessage;+;chat1', text: 'Hey Digby, where are we meeting?' }));
+    expect(ok.outcome).toMatchObject({ status: 'queued' });
     const run = mockRunner.mock.calls[0][0];
-    expect(await deliverInboundReplyForRun({ chatId: run.chatId, userId: 'u-owner', message: run.message, finalText: 'hi all' })).toBe('failed');
-    expect(mockDispatch).not.toHaveBeenCalled();
+    expect(run.message).toContain('[iMessage group — group-safe privacy mode');
+    expect(run.message).toContain('[GROUP PRIVACY MODE — group-safe / channel-safe isolation]');
+    expect(await deliverInboundReplyForRun({ chatId: run.chatId, userId: 'u-owner', message: run.message, finalText: 'Meet at 7pm!' })).toBe('sent');
+    expect(mockDispatch).toHaveBeenCalledWith('agent-1', 'send_message', { chatGuid: 'iMessage;+;chat1', text: 'Meet at 7pm!' }, 20000, { capability: 'imessage' });
   });
 });

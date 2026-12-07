@@ -111,7 +111,7 @@ export const PROPOSE_SKILL_SCHEMA = {
 /** ENG-20: the prompt block of a run that may propose skills. Exported for tests. */
 export const PROPOSAL_GUIDE = [
   '## Proposing skills',
-  `You can draft a skill for the owner with ${PROPOSE_SKILL_TOOL}: when they ask you to save a procedure as a skill, or right after you finished a multi-step task (three or more tool calls) they are likely to want done the same way again. A proposal is only a suggestion the owner reviews in Account → Skills → Suggested; it does nothing until they accept it. Keep it general — never credentials, personal data or one-off details — and do not propose for routine one-step answers.`,
+  `When the owner asks you to save a procedure as a skill, or right after a multi-step task (3+ tool calls) they will likely want repeated, you may draft one with ${PROPOSE_SKILL_TOOL}. It is only a suggestion they review in Account → Skills; keep it general — never credentials or personal data.`,
 ].join('\n');
 
 /** The owner's own words asking for a skill (the explicit-request trigger). Bounded; exported for tests. */

@@ -14,6 +14,9 @@ const common: NamespaceTranslation<typeof en> = {
   backToPreviousPage: 'Retour à la page précédente',
   showPassword: 'Afficher le mot de passe',
   hidePassword: 'Masquer le mot de passe',
+  loading: 'Chargement…',
+  failed: 'Échec.',
+  serverUnreachable: 'Impossible de joindre le serveur — réessayez.',
 };
 
 export default common;

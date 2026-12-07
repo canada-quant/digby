@@ -45,6 +45,14 @@ jest.mock('./platform/platform-tools', () => ({ executeConfirmedPlatformTool: (.
 const mockExecIntegration: jest.Mock = jest.fn(async () => JSON.stringify({ ok: true, tool: 'gmail_send_email', ids: { messageId: 'm1' }, message: 'Sent.' }));
 jest.mock('./coding/coding-integrations', () => ({ executeIntegrationTool: (...a: any[]) => mockExecIntegration(...a) }));
 jest.mock('./coding/run-receipts.service', () => ({ recordRunReceiptAsync: jest.fn() }));
+jest.mock('./coding/pending-durable', () => ({
+  markDurableResolved: jest.fn(async () => undefined),
+  loadDurablePending: jest.fn(async () => null),
+  currentIdForFingerprint: jest.fn(async () => null),
+}));
+jest.mock('./chat-agent/message-queue.service', () => ({
+  cancelPendingContinuationsForChat: jest.fn(async () => 0),
+}));
 
 import controller from './confirmations.controller';
 

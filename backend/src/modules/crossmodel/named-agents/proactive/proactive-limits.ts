@@ -1,5 +1,6 @@
 /**
- * SUP-5 proactive agents — settings, bounds and vocabularies.
+ * SUP-5 proactive agents (ported from public 1af965b / PR #127) — settings,
+ * bounds and vocabularies.
  *
  * LEAF: no imports. The route schema, the service, the pass, the schedule
  * dispatch and the frontend's mirror (frontend/lib/named-agents.ts) all read
@@ -76,6 +77,15 @@ export const PROACTIVE_LIMITS = Object.freeze({
   draftsPerPassMax: 3,
   /** Decisions sent to the owner's inbox per local day, per agent. */
   escalationsPerDayMax: 3,
+  /**
+   * Production reconcile: decisions sent to the owner's inbox per local day
+   * across ALL of their agents (10 agents × 3 would otherwise be 30 cards a
+   * day). The owner-interrupt economy still decides how each card is
+   * delivered (an immediate DM or the 12 h digest).
+   */
+  escalationsPerOwnerDayMax: 6,
+  /** A decision due within this many hours is URGENT (the owner is told now, not in the 12 h digest). */
+  urgentWithinHours: 24,
   /** A sent message unanswered for this long counts as "waiting on someone". */
   waitingThresholdDays: 3,
   /** Snooze bounds (hours). */
@@ -84,8 +94,14 @@ export const PROACTIVE_LIMITS = Object.freeze({
   // ── The model ──
   /** Characters of the whole retrieved-content block (after per-item clipping). */
   promptContentChars: 36_000,
-  /** The model's output budget. */
-  modelMaxTokens: 4_000,
+  /**
+   * The model's output budget. Production reconcile: the Digby seat is a
+   * reasoning model (GLM-5.3 cannot turn thinking off; reasoning counts
+   * against max_tokens), so the budget leaves room for a 'low'-effort
+   * reasoning pass before the JSON (public: 4,000). A cap is a ceiling, not a
+   * reservation — only actual output bills.
+   */
+  modelMaxTokens: 16_000,
   modelTimeoutMs: 120_000,
   // ── Stored finding fields ──
   titleMax: 160,

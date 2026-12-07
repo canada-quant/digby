@@ -25,6 +25,7 @@
  */
 
 import { INBOUND_CLOSE, neutraliseInboundText } from '../inbound/frame';
+import { isGroupPrivacyFrameHeader } from '../inbound/group-privacy';
 import { INBOUND_MAX_ATTACHMENT_TEXT, INBOUND_MAX_TEXT, type InboundAttachment } from '../inbound/inbound.types';
 import { CHANNEL_PROVIDER_LABEL, type ChannelProvider } from './channel-binding';
 import { NO_REPLY_TOKEN, type TeammateKind } from './channel-events';
@@ -63,9 +64,14 @@ function clip(text: string, max: number): string {
 
 const TEAMMATE_FIRST_LINE = /^\[INBOUND ref=[0-9a-f-]{36}\] \[[^\]\n]{1,40} thread — the answer to this turn is posted in that thread\]/;
 
-/** Was this run's message framed by the teammate pipeline (a channel thread message)? Pure. */
+/**
+ * Was this run's message framed by the teammate pipeline (a channel thread message)
+ * OR by Group Privacy Mode (G19)? Both trigger `channelFrameFence` (`['web', 'channel_safe']`)
+ * in chat-agent.service.ts. Pure.
+ */
 export function isTeammateFramedMessage(message: string | null | undefined): boolean {
-  return TEAMMATE_FIRST_LINE.test(String(message ?? ''));
+  const s = String(message ?? '');
+  return TEAMMATE_FIRST_LINE.test(s) || isGroupPrivacyFrameHeader(s);
 }
 
 export function teammateOpen(provider: ChannelProvider): string {
