@@ -484,7 +484,7 @@ describe('chain resolution', () => {
   });
 });
 
-// ── a3e6b358 reopen: the two post-#3949 failure shapes, replayed ────────────
+// ── Video chain reopen: the two DashScope t2v/i2v failure shapes, replayed ──
 
 describe('a3e6b358 reopen — the nonexistent DashScope t2v id + the cogvideox-3 poll budget', () => {
   it('a3e6b358: the built-in chain carries only REAL DashScope ids — the wan2.7-t2v-flash 404 leg is gone', async () => {
@@ -905,7 +905,7 @@ describe('VIDEO_GENERATION_DISABLED (ops kill switch) + the lineup', () => {
 });
 
 // ── a3e6b358 reopen 2: poll-time "Green net" content-safety refusals ─────────
-// Live rows (2026-12-07 12:51–12:54, build b26d91c9 — the post-#3986 reopen):
+// Replayed failure shape for DashScope t2v/i2v polling:
 // the i2v chain itself worked, but one chat's flagged reference image produced
 // five generic-'provider' rows: 2× "Green net check failed for image (input)"
 // (each followed by a pointless paid cogvideox-3 submit that answered HTTP 400

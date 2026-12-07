@@ -11,7 +11,7 @@
  * non-consecutive failures or empties) would collide with the in-flight
  * fdd7796f work (budget-clamped first-byte cuts excluded from the breaker)
  * and shrink the effective seat pool during a slow-provider window; the
- * responsiveness mitigation is #3833's budget-clamped first-byte waits, the
+ * responsiveness mitigation is budget-clamped first-byte waits, the
  * storm-count mitigation is this ticket's seams 1–2.
  *
  * Deliberately NOT pinned: the `FBTIMEOUT (clamped at N ms)` class — that
