@@ -228,9 +228,16 @@ describe('buildChatQueryContext — fleet learnings wiring (ticket a6ba3fda)', (
     expect(mockUngated).not.toHaveBeenCalled();
   });
 
-  it('a projectless PLAIN chat stays byte-identical — no gated read, no block', async () => {
+  it('a projectless PLAIN chat reads durable L3 memory under plain_chat_learnings purpose and PROJECT header', async () => {
+    mockGated.mockResolvedValue([hit()]);
     const ctx = await run(false);
-    expect(mockGated).not.toHaveBeenCalled();
+    expect(mockGated).toHaveBeenCalledTimes(1);
+    expect(mockGated.mock.calls[0][1]).toEqual([]);
+    expect(mockGated.mock.calls[0][4]).toEqual(expect.objectContaining({
+      purpose: 'plain_chat_learnings',
+      blendOwned: true,
+    }));
+    expect(ctx.systemContext).toContain('[PROJECT LEARNINGS & DECISIONS — 1 durable note');
     expect(ctx.systemContext).not.toContain('FLEET LEARNINGS');
   });
 

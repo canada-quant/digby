@@ -274,7 +274,7 @@ describe('retrieveChunks — blended cross-project arm', () => {
     // Ownership is resolved through the requesting user's OWNED projects only
     // (archived folders excluded — archive/restore, owner 2026-09-08).
     expect(mockPrisma.crossModelProject.findMany).toHaveBeenCalledWith({
-      where: { userId: 'u1', archivedAt: null },
+      where: { userId: 'u1', archivedAt: null, isUserSpace: false },
       select: { id: true, name: true },
     });
   });

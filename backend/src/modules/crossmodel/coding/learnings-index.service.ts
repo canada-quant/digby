@@ -385,7 +385,7 @@ export async function buildLearningsBlock(
 // derail breaker, and auto-filed a mishap whose failure texts were file
 // excerpts.
 const FAILURE_MARKERS: RegExp[] = [
-  /^Tool \S+ failed:/,                    // executeCodingTool catch-all
+  /^(?:\[tool_error code=\w+ retryable=(?:true|false)\] )?Tool \S+ failed:/,
   /^\{\s*"ok":\s*false/,                  // platform tools' structured refusal envelope (JSON.stringify …,null,1)
   /^Verify FAILED at/,                    // verify tool
   /^git commit failed:/,
@@ -394,7 +394,7 @@ const FAILURE_MARKERS: RegExp[] = [
   // tools.ts schedule_self rejection, authored `⚠️ schedule_self FAILED — …`;
   // .{0,3} tolerates the emoji+space prefix, ^ pins it to the envelope start.
   /^.{0,3}schedule_\w+ FAILED — no schedule was created/,
-  /^Tool "[^"]+" exceeded \d+s and was aborted/,         // agent-loop hard-timeout backstop (agent.ts)
+  /^Tool "[^"]+" exceeded \d+s and (?:was aborted|its result was discarded)/,
   // Document-tools existence refusals (tool-executor.ts: read_document /
   // update_document / fill_pdf_form) — harness-authored envelopes at result
   // position 0. Ticket 718a04a5 (2026-09-20): a kimi-k3 lane emitted ~210
@@ -443,7 +443,7 @@ const FAILURE_MARKERS: RegExp[] = [
 // so anchor it to the tail: content merely QUOTING an exit marker mid-string
 // (a log excerpt, this file's own source) is never failure-shaped, and a
 // >4000-char output's marker is still seen (the head slice below would miss it).
-const EXIT_MARKER_TAIL_RE = /(?:^|\n)\[exit: (?!0[\]\s])[^\]\n]{0,40}\]\s*$/;
+const EXIT_MARKER_TAIL_RE = /(?:^|\n)\[exit: (?!0\])[^\]\n]{0,40}\]\s*$/;
 
 /** True when a tool result is one of the harness's failure shapes. */
 export function looksLikeToolFailure(result: string): boolean {
