@@ -1,0 +1,1479 @@
+/**
+ * Smart Upstream Sync & Deploy for self-hosted Digby forks.
+ *
+ * Bridges the gap between the plain fast-forward `deploy.sh` button and
+ * upstream `canada-quant/digby` releases:
+ *   1. Inspects upstream (`canada-quant/digby` by default, overrideable via
+ *      `DIGBY_UPSTREAM_REPO` / `DIGBY_UPSTREAM_BRANCH`) vs this instance's fork
+ *      (`SELF_REPO` / `GITHUB_REPO_SLUG` / Framework project repo) — supporting
+ *      both GitHub-network forks (cross-repo compare) and standalone mirror
+ *      forks (commit-parent merge-base detection + upstream compare).
+ *   2. Analyzes upstream diffs for self-host breakage risk (env config,
+ *      docker-compose, Prisma migrations, deploy scripts, dependencies).
+ *   3. Launches a dedicated Framework coding session using the instance's
+ *      configured coding model to merge upstream, resolve conflicts, audit
+ *      self-hosted config compatibility (key NAMES only — zero secret values
+ *      ever leave the backend), run verification suites, and open a PR on the
+ *      fork.
+ *   4. Tracks live session + PR state in Postgres `context-store` (no schema
+ *      migration required), supports exact-head one-click "Merge & deploy"
+ *      for review-first runs, and automatically queues a `fork` deploy via
+ *      `deploy.service.requestDeploy` when `autoDeploy` is armed and the sync
+ *      PR merges.
+ *
+ * Isolation boundary (ticket c75b5f34): non-prod instances NEVER target
+ * `PROD_REPO` as either fork or upstream.
+ */
+
+import axios from 'axios';
+import crypto from 'crypto';
+import prisma from '../../../config/database';
+import logger from '../../../utils/logger';
+import { storeGet, storePut } from '../memory/context-store';
+import { getValidToken } from '../github/token-manager';
+import { resolveFrameworkProjectId } from './framework-admin';
+import {
+  assertRepoTargetAllowed,
+  instanceKind,
+  IsolationBoundaryError,
+  normalizeGithubRepoTarget,
+  resolveInstanceRepoTarget,
+} from './instance-targets';
+import {
+  deployDefaultMode,
+  deployEnabled,
+  readDeployStatus,
+  readRunningBuild,
+  requestDeploy,
+  type DeployMode,
+} from './deploy.service';
+
+export const DEFAULT_UPSTREAM_REPO = 'canada-quant/digby';
+export const DEFAULT_UPSTREAM_BRANCH = 'main';
+export const UPSTREAM_SYNC_STORE_NS = ['platform', 'upstream-sync'];
+export const UPSTREAM_SYNC_STORE_KEY = 'latest';
+
+const COMPARE_CACHE_TTL_MS = 60_000;
+const MAX_AHEAD_COMMITS_REPORTED = 15;
+const MAX_IMPACT_FILES_IN_PROMPT = 40;
+const MAX_ENV_KEYS_IN_INVENTORY = 250;
+
+export interface UpstreamSyncTargets {
+  upstreamRepo: string;
+  upstreamBranch: string;
+  forkRepo: string | null;
+  forkBranch: string;
+  /** True when the instance runs a distinct fork of upstream. */
+  isFork: boolean;
+  /** Non-null when configuration or isolation policy blocks smart sync. */
+  blockedReason: string | null;
+}
+
+export interface UpstreamReleaseInfo {
+  tagName: string;
+  name: string;
+  publishedAt: string | null;
+  htmlUrl: string;
+}
+
+export interface UpstreamCommitSummary {
+  sha: string;
+  shortSha: string;
+  message: string;
+  date: string | null;
+  author: string | null;
+}
+
+export type UpstreamImpactArea =
+  | 'env-config'
+  | 'compose'
+  | 'migrations'
+  | 'deploy-scripts'
+  | 'dependencies';
+
+export type UpstreamRiskLevel = 'low' | 'medium' | 'high';
+
+export interface UpstreamImpactSummary {
+  totalFiles: number;
+  configFiles: string[];
+  composeFiles: string[];
+  migrationFiles: string[];
+  deployScriptFiles: string[];
+  dependencyFiles: string[];
+  impactAreas: UpstreamImpactArea[];
+  riskLevel: UpstreamRiskLevel;
+}
+
+export interface UpstreamComparison {
+  checkedAt: string;
+  upstreamHeadSha: string | null;
+  forkHeadSha: string | null;
+  mergeBaseSha: string | null;
+  commitsAhead: number;
+  commitsBehind: number | null;
+  /** True when merge-base fell outside the recent commit window. */
+  truncated: boolean;
+  aheadCommits: UpstreamCommitSummary[];
+  latestRelease: UpstreamReleaseInfo | null;
+  impact: UpstreamImpactSummary;
+  error: string | null;
+}
+
+export type SmartSyncPhase =
+  | 'idle'
+  | 'syncing'
+  | 'pr_open'
+  | 'merged'
+  | 'deploying'
+  | 'deployed'
+  | 'failed';
+
+export interface UpstreamSyncRecord {
+  id: string;
+  startedAt: string;
+  startedBy: string;
+  sessionId: string;
+  sessionBranch: string;
+  upstreamRepo: string;
+  upstreamRef: string;
+  upstreamHeadSha: string | null;
+  forkRepo: string;
+  forkBranch: string;
+  autoMerge: boolean;
+  autoDeploy: boolean;
+  prNumber?: number | null;
+  prUrl?: string | null;
+  prTitle?: string | null;
+  prHeadSha?: string | null;
+  prState?: 'open' | 'merged' | 'closed' | null;
+  mergeCommitSha?: string | null;
+  deployTriggeredAt?: string | null;
+  lastError?: string | null;
+}
+
+export interface ReconciledSmartSyncState {
+  phase: SmartSyncPhase;
+  phaseLabel: string;
+  sessionStatus: string | null;
+  latestRunStatus: string | null;
+  record: UpstreamSyncRecord | null;
+}
+
+export interface UpstreamSyncStatusPayload {
+  targets: UpstreamSyncTargets;
+  comparison: UpstreamComparison;
+  sync: ReconciledSmartSyncState;
+  canSmartSync: boolean;
+  smartSyncUnavailableReason: string | null;
+  frameworkProjectId: string | null;
+  deployEnabled: boolean;
+  deployDefaultMode: DeployMode;
+  runningRevision: string | null;
+}
+
+export interface ActiveEnvKeyInventory {
+  /** Digby/self-host relevant env var NAMES with a non-empty value (values are NEVER read or emitted). */
+  configuredKeys: string[];
+  /** Digby/self-host relevant env var NAMES present in env but empty/blank. */
+  emptyKeys: string[];
+  posture: {
+    instanceKind: string;
+    deployDefaultMode: DeployMode;
+    deployEnabled: boolean;
+    runningRevision: string | null;
+  };
+}
+
+// ── Pure helpers (tested directly without network or DB) ─────────────────────
+
+/** Strict safe git ref validation (branch, tag, or commit SHA). */
+export function sanitizeGitRef(raw: unknown): string | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (s.length > 100) return null;
+  if (s.startsWith('-') || s.startsWith('/') || s.endsWith('/')) return null;
+  if (s.includes('..') || s.includes('//') || s.includes('@{') || s.endsWith('.lock')) return null;
+  if (!/^[A-Za-z0-9._/-]+$/.test(s)) return null;
+  return s;
+}
+
+/**
+ * Resolve upstream and fork targets with isolation-boundary enforcement.
+ * Non-prod instances never target `PROD_REPO` as either upstream or fork.
+ */
+export function resolveUpstreamSyncTargets(
+  env: NodeJS.ProcessEnv = process.env,
+  frameworkProjectRepoUrl?: string | null,
+): UpstreamSyncTargets {
+  const rawUpstream = String(env.DIGBY_UPSTREAM_REPO ?? '').trim();
+  const upstreamBranchRaw = sanitizeGitRef(env.DIGBY_UPSTREAM_BRANCH);
+  const upstreamBranch = upstreamBranchRaw || DEFAULT_UPSTREAM_BRANCH;
+  const forkBranchRaw = sanitizeGitRef(env.DIGBY_BRANCH);
+  const forkBranch = forkBranchRaw || DEFAULT_UPSTREAM_BRANCH;
+
+  const upstreamRepo = rawUpstream ? normalizeGithubRepoTarget(rawUpstream) : DEFAULT_UPSTREAM_REPO;
+  if (!upstreamRepo) {
+    return {
+      upstreamRepo: DEFAULT_UPSTREAM_REPO,
+      upstreamBranch,
+      forkRepo: null,
+      forkBranch,
+      isFork: false,
+      blockedReason: `DIGBY_UPSTREAM_REPO="${rawUpstream}" is not a valid GitHub repo slug ("owner/repo" or github.com URL).`,
+    };
+  }
+  try {
+    assertRepoTargetAllowed(upstreamRepo, env);
+  } catch (err: any) {
+    return {
+      upstreamRepo,
+      upstreamBranch,
+      forkRepo: null,
+      forkBranch,
+      isFork: false,
+      blockedReason: err instanceof IsolationBoundaryError ? err.message : String(err?.message || err),
+    };
+  }
+
+  // Fork resolution priority: SELF_REPO → GITHUB_REPO_SLUG → Framework project repoUrl.
+  let forkRepo: string | null = null;
+  for (const envVar of ['SELF_REPO', 'GITHUB_REPO_SLUG'] as const) {
+    const raw = String(env[envVar] ?? '').trim();
+    if (!raw) continue;
+    const resolved = resolveInstanceRepoTarget(env, envVar);
+    if (!resolved.ok) {
+      return {
+        upstreamRepo,
+        upstreamBranch,
+        forkRepo: null,
+        forkBranch,
+        isFork: false,
+        blockedReason: resolved.refusal,
+      };
+    }
+    forkRepo = resolved.slug;
+    break;
+  }
+
+  if (!forkRepo && frameworkProjectRepoUrl) {
+    const norm = normalizeGithubRepoTarget(frameworkProjectRepoUrl);
+    if (norm) {
+      try {
+        assertRepoTargetAllowed(norm, env);
+        forkRepo = norm;
+      } catch (err: any) {
+        return {
+          upstreamRepo,
+          upstreamBranch,
+          forkRepo: null,
+          forkBranch,
+          isFork: false,
+          blockedReason: err instanceof IsolationBoundaryError ? err.message : String(err?.message || err),
+        };
+      }
+    }
+  }
+
+  const isFork = Boolean(forkRepo && forkRepo !== upstreamRepo);
+  return {
+    upstreamRepo,
+    upstreamBranch,
+    forkRepo,
+    forkBranch,
+    isFork,
+    blockedReason: null,
+  };
+}
+
+/** Classify upstream changed file paths into self-host config & breakage risk areas. */
+export function analyzeUpstreamImpact(files: Array<{ filename: string }>): UpstreamImpactSummary {
+  const configFiles: string[] = [];
+  const composeFiles: string[] = [];
+  const migrationFiles: string[] = [];
+  const deployScriptFiles: string[] = [];
+  const dependencyFiles: string[] = [];
+
+  for (const entry of files) {
+    const f = String(entry?.filename || '').trim();
+    if (!f) continue;
+    if (
+      f === 'selfhost.env.example' ||
+      f === '.env.example' ||
+      /^backend\/scripts\/config-inventory/.test(f)
+    ) {
+      configFiles.push(f);
+    }
+    if (/^docker-compose.*\.ya?ml$/.test(f)) {
+      composeFiles.push(f);
+    }
+    if (/^backend\/prisma\/(migrations\/|schema\.prisma$)/.test(f)) {
+      migrationFiles.push(f);
+    }
+    if (/^(deploy|scripts)\/selfhost\//.test(f)) {
+      deployScriptFiles.push(f);
+    }
+    if (/(^|\/)package(-lock)?\.json$/.test(f)) {
+      dependencyFiles.push(f);
+    }
+  }
+
+  const impactAreas: UpstreamImpactArea[] = [];
+  if (configFiles.length) impactAreas.push('env-config');
+  if (composeFiles.length) impactAreas.push('compose');
+  if (migrationFiles.length) impactAreas.push('migrations');
+  if (deployScriptFiles.length) impactAreas.push('deploy-scripts');
+  if (dependencyFiles.length) impactAreas.push('dependencies');
+
+  const riskLevel: UpstreamRiskLevel =
+    migrationFiles.length > 0 || composeFiles.length > 0 || deployScriptFiles.length > 0
+      ? 'high'
+      : configFiles.length > 0 || dependencyFiles.length > 0 || files.length > 20
+        ? 'medium'
+        : 'low';
+
+  return {
+    totalFiles: files.length,
+    configFiles,
+    composeFiles,
+    migrationFiles,
+    deployScriptFiles,
+    dependencyFiles,
+    impactAreas,
+    riskLevel,
+  };
+}
+
+export interface GithubCommitNode {
+  sha: string;
+  parents?: Array<{ sha: string }>;
+  commit?: {
+    message?: string;
+    author?: { name?: string; date?: string };
+    committer?: { date?: string };
+  };
+  author?: { login?: string } | null;
+}
+
+/**
+ * Fallback merge-base finder for standalone mirror forks that are not linked
+ * in GitHub's fork network (where cross-repo `/compare/main...upstream:main`
+ * returns 404). Inspects both fork commit SHAs AND their parent SHAs so merge
+ * commits (e.g. `git merge upstream/main`) match immediately.
+ */
+export function findMergeBaseFromCommitLists(
+  upstreamCommits: GithubCommitNode[],
+  forkCommits: GithubCommitNode[],
+): {
+  mergeBaseSha: string | null;
+  commitsAhead: number;
+  truncated: boolean;
+  aheadCommits: UpstreamCommitSummary[];
+} {
+  const forkShas = new Set<string>();
+  for (const c of forkCommits) {
+    if (c.sha) forkShas.add(c.sha.toLowerCase());
+    if (Array.isArray(c.parents)) {
+      for (const p of c.parents) {
+        if (p?.sha) forkShas.add(p.sha.toLowerCase());
+      }
+    }
+  }
+
+  const toSummary = (c: GithubCommitNode): UpstreamCommitSummary => ({
+    sha: c.sha,
+    shortSha: c.sha.slice(0, 8),
+    message: String(c.commit?.message || '').split('\n')[0].trim(),
+    date: c.commit?.author?.date ?? c.commit?.committer?.date ?? null,
+    author: c.author?.login ?? c.commit?.author?.name ?? null,
+  });
+
+  for (let i = 0; i < upstreamCommits.length; i++) {
+    const sha = String(upstreamCommits[i].sha || '').toLowerCase();
+    if (sha && forkShas.has(sha)) {
+      return {
+        mergeBaseSha: upstreamCommits[i].sha,
+        commitsAhead: i,
+        truncated: false,
+        aheadCommits: upstreamCommits.slice(0, Math.min(i, MAX_AHEAD_COMMITS_REPORTED)).map(toSummary),
+      };
+    }
+  }
+
+  return {
+    mergeBaseSha: null,
+    commitsAhead: upstreamCommits.length,
+    truncated: upstreamCommits.length > 0,
+    aheadCommits: upstreamCommits.slice(0, MAX_AHEAD_COMMITS_REPORTED).map(toSummary),
+  };
+}
+
+const RELEVANT_ENV_PREFIXES = [
+  'DIGBY_',
+  'DEPLOY_',
+  'SELF_',
+  'GITHUB_',
+  'INFRA_WATCH_',
+  'FRAMEWORK_',
+  'FEEDBACK_',
+  'OPENAI_',
+  'ANTHROPIC_',
+  'DEEPSEEK_',
+  'MOONSHOT_',
+  'ZAI_',
+  'DASHSCOPE_',
+  'TYPESAFE_',
+  'GOOGLE_',
+  'XAI_',
+  'COHERE_',
+  'HF_',
+  'BRIGHTDATA_',
+  'OLLAMA_',
+  'LITELLM_',
+  'VLLM_',
+  'MODEL_',
+  'CHAT_',
+  'CODING_',
+  'WORKTREE_',
+  'DATABASE_',
+  'REDIS_',
+  'JWT_',
+  'CORS_',
+  'PUBLIC_',
+  'APP_',
+  'SMTP_',
+  'VAPID_',
+  'STRIPE_',
+  'SLACK_',
+  'DISCORD_',
+  'ASANA_',
+  'MICROSOFT_',
+  'MS_',
+  'GMAIL_',
+  'CALENDAR_',
+  'SENTRY_',
+  'LOG_',
+  'NODE_ENV',
+  'PORT',
+];
+
+function isRelevantConfigKey(key: string): boolean {
+  if (!/^[A-Z][A-Z0-9_]{1,80}$/.test(key)) return false;
+  return RELEVANT_ENV_PREFIXES.some((prefix) =>
+    prefix.endsWith('_') ? key.startsWith(prefix) : key === prefix,
+  );
+}
+
+/**
+ * Secret-safe active config inventory for the coding agent's compatibility
+ * audit. Records ONLY environment variable NAMES classified into non-empty vs
+ * empty — NEVER reads or embeds any secret value.
+ */
+export function collectActiveEnvKeyInventory(
+  env: NodeJS.ProcessEnv = process.env,
+): ActiveEnvKeyInventory {
+  const configuredKeys: string[] = [];
+  const emptyKeys: string[] = [];
+
+  for (const key of Object.keys(env).sort()) {
+    if (!isRelevantConfigKey(key)) continue;
+    const val = env[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      if (configuredKeys.length < MAX_ENV_KEYS_IN_INVENTORY) configuredKeys.push(key);
+    } else if (emptyKeys.length < MAX_ENV_KEYS_IN_INVENTORY) {
+      emptyKeys.push(key);
+    }
+  }
+
+  const running = readRunningBuild(env);
+  return {
+    configuredKeys,
+    emptyKeys,
+    posture: {
+      instanceKind: instanceKind(env),
+      deployDefaultMode: deployDefaultMode(env),
+      deployEnabled: deployEnabled(env),
+      runningRevision: running.revision,
+    },
+  };
+}
+
+/**
+ * Build the structured instruction prompt handed to the Framework coding
+ * session so the model merges upstream, audits self-host config compatibility,
+ * fixes breakages, verifies tests, and publishes a clean PR on the fork.
+ */
+export function buildSmartUpstreamSyncPrompt(args: {
+  upstreamRepo: string;
+  upstreamRef: string;
+  upstreamHeadSha: string | null;
+  latestRelease: UpstreamReleaseInfo | null;
+  forkRepo: string;
+  forkBranch: string;
+  autoMerge: boolean;
+  autoDeploy: boolean;
+  aheadCommits: UpstreamCommitSummary[];
+  impact: UpstreamImpactSummary;
+  envInventory: ActiveEnvKeyInventory;
+}): string {
+  const {
+    upstreamRepo,
+    upstreamRef,
+    upstreamHeadSha,
+    latestRelease,
+    forkRepo,
+    forkBranch,
+    autoMerge,
+    autoDeploy,
+    aheadCommits,
+    impact,
+    envInventory,
+  } = args;
+
+  const shortHead = upstreamHeadSha ? upstreamHeadSha.slice(0, 8) : upstreamRef;
+  const commitLines = aheadCommits.length
+    ? aheadCommits.map((c) => `- \`${c.shortSha}\` ${c.message}`).join('\n')
+    : '- (Inspect via `git log HEAD..FETCH_HEAD` after fetching upstream.)';
+
+  const touchedHighRisk = [
+    ...impact.configFiles,
+    ...impact.composeFiles,
+    ...impact.migrationFiles,
+    ...impact.deployScriptFiles,
+    ...impact.dependencyFiles,
+  ].slice(0, MAX_IMPACT_FILES_IN_PROMPT);
+
+  const impactSection = impact.impactAreas.length
+    ? `Detected high-attention areas (${impact.riskLevel} risk): **${impact.impactAreas.join(', ')}**\n${touchedHighRisk.map((f) => `- \`${f}\``).join('\n')}`
+    : 'No high-risk config/compose/migration files detected in the preview diff (still verify after merging).';
+
+  const configuredKeysText = envInventory.configuredKeys.length
+    ? envInventory.configuredKeys.join(', ')
+    : '(none reported)';
+  const emptyKeysText = envInventory.emptyKeys.length
+    ? envInventory.emptyKeys.join(', ')
+    : '(none)';
+
+  const mergeInstruction = autoMerge
+    ? [
+        '6. **CI & Auto-merge (enabled by operator):**',
+        '   - Wait for CI on the pushed PR head (`await_condition` with `condition: "ci"`).',
+        '   - If CI is green AND there are **zero** blocking config/secret actions that require manual `.env` edits, merge the PR into `' + forkBranch + '` via `merge_pull_request` (respecting all deterministic gates).',
+        '   - If CI fails, fix the issue on this branch, re-verify, and push.',
+        '   - If a new mandatory secret/credential or manual host change is required with no safe default, **DO NOT auto-merge** — leave the PR open and list the exact action under `## Blocking Config Actions`.',
+        autoDeploy
+          ? '   - Once merged, the instance will automatically queue the fork deploy (`deploy.sh` / `auto-update.sh`) to rebuild and roll out.'
+          : '   - Auto-deploy is off; once merged, report the merge SHA so the operator can deploy when ready.',
+      ].join('\n')
+    : [
+        '6. **Review-first mode (auto-merge OFF):**',
+        '   - Do **NOT** merge the PR yourself. Leave the PR open on `' + forkRepo + '` targeting `' + forkBranch + '`.',
+        '   - Report the PR URL, conflict resolutions, config compatibility verdict, and test results so the operator can review and click **Merge & deploy** from `Manager → Framework → Deployment`.',
+      ].join('\n');
+
+  return [
+    `# Smart Upstream Sync & Compatibility Check`,
+    ``,
+    `You are performing a smart upstream sync of this self-hosted Digby fork (**\`${forkRepo}\`**, base branch \`${forkBranch}\`) with upstream **\`${upstreamRepo}\`** at ref **\`${upstreamRef}\`**${upstreamHeadSha ? ` (\`${shortHead}\`)` : ''}.`,
+    latestRelease ? `Latest upstream release: \`${latestRelease.tagName}\` (${latestRelease.htmlUrl}).` : '',
+    ``,
+    `## Incoming Upstream Commits`,
+    commitLines,
+    ``,
+    `## Detected Config / Deployment Impact`,
+    impactSection,
+    ``,
+    `## Live Instance Posture (key names only — no secret values)`,
+    `- Instance kind: \`${envInventory.posture.instanceKind}\` | Deploy default mode: \`${envInventory.posture.deployDefaultMode}\` | Deploy button armed: \`${envInventory.posture.deployEnabled}\` | Running revision: \`${envInventory.posture.runningRevision ? envInventory.posture.runningRevision.slice(0, 8) : 'unknown'}\``,
+    `- Configured (non-empty) env keys: ${configuredKeysText}`,
+    `- Present-but-empty env keys (e.g. blank provider keys on lab-only installs): ${emptyKeysText}`,
+    ``,
+    `## Required Step-by-Step Protocol`,
+    `1. **Fetch & merge upstream onto this session branch:**`,
+    `   - Ensure an \`upstream\` git remote points to \`https://github.com/${upstreamRepo}.git\` (add or update it locally if missing; never push to upstream).`,
+    `   - Run \`git fetch upstream ${upstreamRef}\` and inspect \`git log --oneline HEAD..FETCH_HEAD\`.`,
+    `   - Merge upstream cleanly: \`git merge --no-edit FETCH_HEAD\`.`,
+    `2. **Resolve conflicts carefully (preserve both sides):**`,
+    `   - For every conflicted file, preserve both the new upstream improvements AND this fork's customizations, safety guards, and regression tests.`,
+    `   - Never discard fork fixes or silently drop upstream behavior.`,
+    `3. **Self-hosted config & breakage audit:**`,
+    `   - Inspect every diff in \`selfhost.env.example\`, \`docker-compose.selfhost*.yml\`, \`deploy/selfhost/\`, \`scripts/selfhost/\`, and \`backend/prisma/\`.`,
+    `   - Check whether any new or renamed env var, compose setting, migration, port, volume, or default would break this instance given the configured/empty env key names listed above (for example, blank external provider keys must remain safely inert if this instance runs a local gateway).`,
+    `   - Fix backward-compatibility issues directly on this branch (e.g. safe defaults, fallback handling, config-inventory registration, pin test updates).`,
+    `   - Never commit secrets, credentials, private hostnames, or internal IPs.`,
+    `4. **Verify before pushing:**`,
+    `   - Run \`node backend/scripts/config-inventory.mjs --check\`.`,
+    `   - If any allowlisted file under \`docs/\` changed, run \`cd frontend && npm run sync-help-docs\`.`,
+    `   - Run backend typecheck (\`cd backend && npm run build\`) and targeted Jest tests covering all conflicted and modified modules.`,
+    `   - If frontend files changed, run frontend typecheck/tests (\`cd frontend && npm test\`) and verify build health.`,
+    `5. **Push & open a PR on \`${forkRepo}\` (never force-push \`${forkBranch}\`):**`,
+    `   - Push this session branch (\`git_push\`) and open a PR targeting \`${forkBranch}\` via \`open_pull_request\` titled \`chore(sync): smart upstream sync from ${upstreamRepo}@${shortHead}\`.`,
+    `   - Structure the PR body with these exact headings:`,
+    `     - \`## Upstream Changes Included\``,
+    `     - \`## Conflicts Resolved\``,
+    `     - \`## Config & Self-Host Compatibility Check\``,
+    `     - \`## Verification\``,
+    `     - \`## Blocking Config Actions\` (write \`None\` if existing \`.env\` works without manual edits)`,
+    mergeInstruction,
+  ]
+    .filter((line) => line !== undefined)
+    .join('\n');
+}
+
+/** Pure state derivation from stored record + live session/PR/deploy signals. */
+export function deriveSmartSyncPhase(args: {
+  record: UpstreamSyncRecord | null;
+  sessionStatus: string | null;
+  latestRunStatus: string | null;
+  runningRevision: string | null;
+  deployPending: boolean;
+  lastDeployAt: string | null;
+  lastDeployResult: 'success' | 'failed' | null;
+}): { phase: SmartSyncPhase; phaseLabel: string } {
+  const { record, sessionStatus, latestRunStatus, runningRevision, deployPending, lastDeployAt, lastDeployResult } = args;
+  if (!record) return { phase: 'idle', phaseLabel: 'No smart sync started yet' };
+
+  const runActive = latestRunStatus === 'queued' || latestRunStatus === 'running';
+  const sessionActive = sessionStatus === 'provisioning' || sessionStatus === 'running';
+
+  // Deployed check: running revision matches merge commit, OR a post-merge deploy succeeded.
+  if (record.mergeCommitSha) {
+    const revNorm = (runningRevision || '').toLowerCase();
+    const mergeNorm = record.mergeCommitSha.toLowerCase();
+    if (revNorm && (revNorm === mergeNorm || revNorm.startsWith(mergeNorm.slice(0, 8)))) {
+      return { phase: 'deployed', phaseLabel: `Deployed (${mergeNorm.slice(0, 8)})` };
+    }
+    if (record.deployTriggeredAt) {
+      if (lastDeployAt && lastDeployAt >= record.deployTriggeredAt) {
+        if (lastDeployResult === 'success') {
+          return { phase: 'deployed', phaseLabel: `Deployed (${mergeNorm.slice(0, 8)})` };
+        }
+        if (lastDeployResult === 'failed') {
+          return { phase: 'failed', phaseLabel: 'Deploy failed after merge — see deploy log' };
+        }
+      }
+      if (deployPending) {
+        return { phase: 'deploying', phaseLabel: 'Deploying merged upstream update…' };
+      }
+      return { phase: 'deploying', phaseLabel: 'Rolling out merged upstream update…' };
+    }
+    return {
+      phase: 'merged',
+      phaseLabel: `PR #${record.prNumber ?? '?'} merged (${mergeNorm.slice(0, 8)}) — ready to deploy`,
+    };
+  }
+
+  if (record.prState === 'open' && record.prNumber) {
+    if (runActive || sessionActive) {
+      return { phase: 'syncing', phaseLabel: `PR #${record.prNumber} open — model checking CI / finalizing…` };
+    }
+    return { phase: 'pr_open', phaseLabel: `PR #${record.prNumber} ready for review & merge` };
+  }
+
+  if (record.prState === 'closed' && !record.mergeCommitSha) {
+    return { phase: 'failed', phaseLabel: `PR #${record.prNumber ?? '?'} closed without merging` };
+  }
+
+  if (runActive || sessionActive) {
+    return { phase: 'syncing', phaseLabel: 'Model merging upstream & checking config compatibility…' };
+  }
+
+  if (
+    sessionStatus === 'error' ||
+    latestRunStatus === 'failed' ||
+    latestRunStatus === 'cancelled' ||
+    record.lastError
+  ) {
+    return { phase: 'failed', phaseLabel: record.lastError || 'Smart sync session failed — open session for details' };
+  }
+
+  // Session finished cleanly without opening a PR (e.g., already up to date).
+  return { phase: 'idle', phaseLabel: 'Last sync session finished (no open PR)' };
+}
+
+// ── GitHub API helpers ───────────────────────────────────────────────────────
+
+interface CachedComparison {
+  at: number;
+  value: UpstreamComparison;
+}
+
+const compareCache = new Map<string, CachedComparison>();
+
+/** Test seam: clear the in-memory upstream comparison cache. */
+export function __resetUpstreamSyncCache(): void {
+  compareCache.clear();
+}
+
+function ghHeaders(token: string | null): Record<string, string> {
+  return {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'digby-selfhost-upstream-sync',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
+function emptyImpact(): UpstreamImpactSummary {
+  return {
+    totalFiles: 0,
+    configFiles: [],
+    composeFiles: [],
+    migrationFiles: [],
+    deployScriptFiles: [],
+    dependencyFiles: [],
+    impactAreas: [],
+    riskLevel: 'low',
+  };
+}
+
+async function fetchLatestRelease(
+  upstreamRepo: string,
+  token: string | null,
+): Promise<UpstreamReleaseInfo | null> {
+  try {
+    const resp = await axios.get(`https://api.github.com/repos/${upstreamRepo}/releases/latest`, {
+      headers: ghHeaders(token),
+      timeout: 8000,
+    });
+    const d = resp.data;
+    if (!d?.tag_name) return null;
+    return {
+      tagName: String(d.tag_name),
+      name: String(d.name || d.tag_name),
+      publishedAt: d.published_at ? String(d.published_at) : null,
+      htmlUrl: String(d.html_url || `https://github.com/${upstreamRepo}/releases/tag/${encodeURIComponent(d.tag_name)}`),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchUpstreamComparison(args: {
+  targets: UpstreamSyncTargets;
+  token: string | null;
+  runningRevision: string | null;
+  refresh?: boolean;
+}): Promise<UpstreamComparison> {
+  const { targets, token, runningRevision, refresh } = args;
+  const cacheKey = `${targets.forkRepo || 'none'}:${targets.forkBranch}|${targets.upstreamRepo}:${targets.upstreamBranch}|${runningRevision || 'none'}`;
+  const now = Date.now();
+  if (!refresh) {
+    const hit = compareCache.get(cacheKey);
+    if (hit && now - hit.at < COMPARE_CACHE_TTL_MS) return hit.value;
+  }
+
+  const checkedAt = new Date().toISOString();
+  if (targets.blockedReason) {
+    return {
+      checkedAt,
+      upstreamHeadSha: null,
+      forkHeadSha: null,
+      mergeBaseSha: null,
+      commitsAhead: 0,
+      commitsBehind: null,
+      truncated: false,
+      aheadCommits: [],
+      latestRelease: null,
+      impact: emptyImpact(),
+      error: targets.blockedReason,
+    };
+  }
+
+  const headers = ghHeaders(token);
+  const latestReleasePromise = fetchLatestRelease(targets.upstreamRepo, token);
+
+  try {
+    const [upstreamOwner] = targets.upstreamRepo.split('/');
+
+    // Case 1: Fork deployment — try fast cross-repo compare first (GitHub fork network),
+    // then fall back to commit/parent merge-base detection for standalone mirror forks.
+    if (targets.isFork && targets.forkRepo) {
+      try {
+        const spec = `${encodeURIComponent(targets.forkBranch)}...${encodeURIComponent(upstreamOwner)}:${encodeURIComponent(targets.upstreamBranch)}`;
+        const resp = await axios.get(`https://api.github.com/repos/${targets.forkRepo}/compare/${spec}`, {
+          headers,
+          timeout: 12000,
+        });
+        const d = resp.data;
+        const commits: GithubCommitNode[] = Array.isArray(d?.commits) ? d.commits : [];
+        const aheadCommits: UpstreamCommitSummary[] = commits
+          .slice(-MAX_AHEAD_COMMITS_REPORTED)
+          .reverse()
+          .map((c) => ({
+            sha: c.sha,
+            shortSha: c.sha.slice(0, 8),
+            message: String(c.commit?.message || '').split('\n')[0].trim(),
+            date: c.commit?.author?.date ?? c.commit?.committer?.date ?? null,
+            author: c.author?.login ?? c.commit?.author?.name ?? null,
+          }));
+        const files = Array.isArray(d?.files) ? d.files : [];
+        const result: UpstreamComparison = {
+          checkedAt,
+          upstreamHeadSha: commits.length ? commits[commits.length - 1].sha : (d?.base_commit?.sha ?? null),
+          forkHeadSha: d?.base_commit?.sha ?? null,
+          mergeBaseSha: d?.merge_base_commit?.sha ?? null,
+          commitsAhead: Number(d?.ahead_by ?? commits.length ?? 0),
+          commitsBehind: typeof d?.behind_by === 'number' ? d.behind_by : null,
+          truncated: false,
+          aheadCommits,
+          latestRelease: await latestReleasePromise,
+          impact: analyzeUpstreamImpact(files),
+          error: null,
+        };
+        compareCache.set(cacheKey, { at: now, value: result });
+        return result;
+      } catch (err: any) {
+        const status = err?.response?.status;
+        if (status !== 404 && status !== 422) {
+          throw err;
+        }
+        // Fallback for standalone mirror forks (not linked in GitHub's fork network).
+        const [upResp, forkResp] = await Promise.all([
+          axios.get(`https://api.github.com/repos/${targets.upstreamRepo}/commits`, {
+            headers,
+            params: { sha: targets.upstreamBranch, per_page: 30 },
+            timeout: 12000,
+          }),
+          axios.get(`https://api.github.com/repos/${targets.forkRepo}/commits`, {
+            headers,
+            params: { sha: targets.forkBranch, per_page: 50 },
+            timeout: 12000,
+          }),
+        ]);
+        const upCommits: GithubCommitNode[] = Array.isArray(upResp.data) ? upResp.data : [];
+        const forkCommits: GithubCommitNode[] = Array.isArray(forkResp.data) ? forkResp.data : [];
+        const mb = findMergeBaseFromCommitLists(upCommits, forkCommits);
+        const upstreamHeadSha = upCommits[0]?.sha ?? null;
+        const forkHeadSha = forkCommits[0]?.sha ?? null;
+
+        let impact = emptyImpact();
+        if (mb.mergeBaseSha && upstreamHeadSha && mb.commitsAhead > 0) {
+          try {
+            const cmp = await axios.get(
+              `https://api.github.com/repos/${targets.upstreamRepo}/compare/${encodeURIComponent(mb.mergeBaseSha)}...${encodeURIComponent(upstreamHeadSha)}`,
+              { headers, timeout: 12000 },
+            );
+            const files = Array.isArray(cmp.data?.files) ? cmp.data.files : [];
+            impact = analyzeUpstreamImpact(files);
+          } catch {
+            /* best-effort file impact */
+          }
+        }
+
+        const result: UpstreamComparison = {
+          checkedAt,
+          upstreamHeadSha,
+          forkHeadSha,
+          mergeBaseSha: mb.mergeBaseSha,
+          commitsAhead: mb.commitsAhead,
+          commitsBehind: null,
+          truncated: mb.truncated,
+          aheadCommits: mb.aheadCommits,
+          latestRelease: await latestReleasePromise,
+          impact,
+          error: null,
+        };
+        compareCache.set(cacheKey, { at: now, value: result });
+        return result;
+      }
+    }
+
+    // Case 2: Direct upstream install (no separate fork) — compare running revision against upstream head.
+    const upResp = await axios.get(`https://api.github.com/repos/${targets.upstreamRepo}/commits`, {
+      headers,
+      params: { sha: targets.upstreamBranch, per_page: 15 },
+      timeout: 12000,
+    });
+    const upCommits: GithubCommitNode[] = Array.isArray(upResp.data) ? upResp.data : [];
+    const upstreamHeadSha = upCommits[0]?.sha ?? null;
+    let commitsAhead = 0;
+    let aheadCommits: UpstreamCommitSummary[] = [];
+    let impact = emptyImpact();
+    let truncated = false;
+
+    if (runningRevision && upstreamHeadSha && runningRevision.toLowerCase() !== upstreamHeadSha.toLowerCase()) {
+      try {
+        const cmp = await axios.get(
+          `https://api.github.com/repos/${targets.upstreamRepo}/compare/${encodeURIComponent(runningRevision)}...${encodeURIComponent(upstreamHeadSha)}`,
+          { headers, timeout: 12000 },
+        );
+        const commits: GithubCommitNode[] = Array.isArray(cmp.data?.commits) ? cmp.data.commits : [];
+        commitsAhead = Number(cmp.data?.ahead_by ?? commits.length ?? 0);
+        aheadCommits = commits
+          .slice(-MAX_AHEAD_COMMITS_REPORTED)
+          .reverse()
+          .map((c) => ({
+            sha: c.sha,
+            shortSha: c.sha.slice(0, 8),
+            message: String(c.commit?.message || '').split('\n')[0].trim(),
+            date: c.commit?.author?.date ?? c.commit?.committer?.date ?? null,
+            author: c.author?.login ?? c.commit?.author?.name ?? null,
+          }));
+        impact = analyzeUpstreamImpact(Array.isArray(cmp.data?.files) ? cmp.data.files : []);
+      } catch {
+        truncated = true;
+      }
+    }
+
+    const result: UpstreamComparison = {
+      checkedAt,
+      upstreamHeadSha,
+      forkHeadSha: runningRevision,
+      mergeBaseSha: runningRevision,
+      commitsAhead,
+      commitsBehind: null,
+      truncated,
+      aheadCommits,
+      latestRelease: await latestReleasePromise,
+      impact,
+      error: null,
+    };
+    compareCache.set(cacheKey, { at: now, value: result });
+    return result;
+  } catch (err: any) {
+    const status = err?.response?.status;
+    const msg =
+      status === 403 || status === 429
+        ? 'GitHub API rate limit reached — connect a GitHub account or retry shortly.'
+        : status === 404
+          ? `Could not access ${targets.forkRepo || targets.upstreamRepo} on GitHub (check repo slug and GitHub token permissions).`
+          : `Could not reach GitHub to check upstream updates (${err?.message || 'network error'}).`;
+    return {
+      checkedAt,
+      upstreamHeadSha: null,
+      forkHeadSha: null,
+      mergeBaseSha: null,
+      commitsAhead: 0,
+      commitsBehind: null,
+      truncated: false,
+      aheadCommits: [],
+      latestRelease: await latestReleasePromise,
+      impact: emptyImpact(),
+      error: msg,
+    };
+  }
+}
+
+// ── State persistence & live reconciliation ──────────────────────────────────
+
+export async function readUpstreamSyncRecord(): Promise<UpstreamSyncRecord | null> {
+  try {
+    return await storeGet<UpstreamSyncRecord>(UPSTREAM_SYNC_STORE_NS, UPSTREAM_SYNC_STORE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export async function writeUpstreamSyncRecord(record: UpstreamSyncRecord): Promise<void> {
+  await storePut(UPSTREAM_SYNC_STORE_NS, UPSTREAM_SYNC_STORE_KEY, record as unknown as Record<string, unknown>);
+}
+
+async function resolveFrameworkProject(): Promise<{ id: string; userId: string; repoUrl: string | null; repoProvider: string | null; defaultBranch: string; githubLabel: string | null } | null> {
+  const fw = await resolveFrameworkProjectId({ fresh: true });
+  if (!fw.ok || !fw.id) return null;
+  return prisma.crossModelProject.findUnique({
+    where: { id: fw.id },
+    select: { id: true, userId: true, repoUrl: true, repoProvider: true, defaultBranch: true, githubLabel: true },
+  });
+}
+
+async function resolveGithubToken(
+  callerUserId: string,
+  frameworkProject?: { userId: string; githubLabel: string | null } | null,
+): Promise<string | null> {
+  try {
+    if (frameworkProject) {
+      const projTok = await getValidToken(frameworkProject.userId, frameworkProject.githubLabel ?? undefined);
+      if (projTok) return projTok;
+    }
+    return await getValidToken(callerUserId);
+  } catch {
+    return null;
+  }
+}
+
+async function refreshSyncPrFromGithub(
+  record: UpstreamSyncRecord,
+  token: string | null,
+): Promise<{ record: UpstreamSyncRecord; changed: boolean }> {
+  if (!record.forkRepo || !record.sessionBranch || record.sessionBranch === 'pending') {
+    return { record, changed: false };
+  }
+  const [forkOwner] = record.forkRepo.split('/');
+  if (!forkOwner) return { record, changed: false };
+
+  try {
+    const headers = ghHeaders(token);
+    // If we already know the PR number, fetch it directly (includes merge_commit_sha reliably).
+    if (record.prNumber) {
+      const resp = await axios.get(`https://api.github.com/repos/${record.forkRepo}/pulls/${record.prNumber}`, {
+        headers,
+        timeout: 8000,
+      });
+      const pr = resp.data;
+      const prState: 'open' | 'merged' | 'closed' = pr?.merged
+        ? 'merged'
+        : pr?.state === 'open'
+          ? 'open'
+          : 'closed';
+      const next: UpstreamSyncRecord = {
+        ...record,
+        prUrl: pr?.html_url ?? record.prUrl ?? null,
+        prTitle: pr?.title ?? record.prTitle ?? null,
+        prHeadSha: pr?.head?.sha ?? record.prHeadSha ?? null,
+        prState,
+        mergeCommitSha: pr?.merge_commit_sha && pr?.merged ? String(pr.merge_commit_sha) : record.mergeCommitSha ?? null,
+      };
+      const changed =
+        next.prState !== record.prState ||
+        next.prHeadSha !== record.prHeadSha ||
+        next.mergeCommitSha !== record.mergeCommitSha;
+      return { record: next, changed };
+    }
+
+    // Discover PR opened from the session branch.
+    const resp = await axios.get(`https://api.github.com/repos/${record.forkRepo}/pulls`, {
+      headers,
+      params: { head: `${forkOwner}:${record.sessionBranch}`, state: 'all', per_page: 5 },
+      timeout: 8000,
+    });
+    const list: any[] = Array.isArray(resp.data) ? resp.data : [];
+    const pr = list[0];
+    if (!pr?.number) return { record, changed: false };
+
+    const prState: 'open' | 'merged' | 'closed' = pr.merged_at
+      ? 'merged'
+      : pr.state === 'open'
+        ? 'open'
+        : 'closed';
+    const next: UpstreamSyncRecord = {
+      ...record,
+      prNumber: Number(pr.number),
+      prUrl: pr.html_url ? String(pr.html_url) : null,
+      prTitle: pr.title ? String(pr.title) : null,
+      prHeadSha: pr.head?.sha ? String(pr.head.sha) : null,
+      prState,
+      mergeCommitSha: pr.merged_at && pr.merge_commit_sha ? String(pr.merge_commit_sha) : null,
+    };
+    return { record: next, changed: true };
+  } catch {
+    return { record, changed: false };
+  }
+}
+
+export async function getUpstreamSyncStatus(opts: {
+  callerUserId: string;
+  refresh?: boolean;
+  env?: NodeJS.ProcessEnv;
+}): Promise<UpstreamSyncStatusPayload> {
+  const env = opts.env ?? process.env;
+  const fwProject = await resolveFrameworkProject();
+  const targets = resolveUpstreamSyncTargets(env, fwProject?.repoUrl ?? null);
+  const token = await resolveGithubToken(opts.callerUserId, fwProject);
+  const running = readRunningBuild(env);
+
+  const [comparison, storedRecord, deployStatus] = await Promise.all([
+    fetchUpstreamComparison({
+      targets,
+      token,
+      runningRevision: running.revision,
+      refresh: opts.refresh,
+    }),
+    readUpstreamSyncRecord(),
+    readDeployStatus(),
+  ]);
+
+  let record = storedRecord;
+  let sessionStatus: string | null = null;
+  let latestRunStatus: string | null = null;
+  let recordDirty = false;
+
+  if (record?.sessionId) {
+    try {
+      const state = await prisma.chatCodingState.findUnique({
+        where: { id: record.sessionId },
+        select: { status: true, branch: true, errorMessage: true },
+      });
+      if (state) {
+        sessionStatus = state.status;
+        if (state.branch && state.branch !== 'pending' && state.branch !== record.sessionBranch) {
+          record = { ...record, sessionBranch: state.branch };
+          recordDirty = true;
+        }
+        if (state.status === 'error' && state.errorMessage && !record.lastError) {
+          record = { ...record, lastError: state.errorMessage };
+          recordDirty = true;
+        }
+      }
+      const latestRun = await prisma.agentRun.findFirst({
+        where: { sessionId: record.sessionId },
+        orderBy: { createdAt: 'desc' },
+        select: { status: true, error: true },
+      });
+      if (latestRun) {
+        latestRunStatus = latestRun.status;
+        if (latestRun.status === 'failed' && latestRun.error && !record.lastError) {
+          record = { ...record, lastError: latestRun.error };
+          recordDirty = true;
+        }
+      }
+    } catch (err: any) {
+      logger.warn(`upstream-sync: session lookup failed (${record.sessionId.slice(0, 8)}): ${err?.message}`);
+    }
+
+    // Only poll GitHub PR state while the sync is still in progress or awaiting deploy.
+    const needsPrCheck = !record.mergeCommitSha && record.prState !== 'closed';
+    if (needsPrCheck) {
+      const prRes = await refreshSyncPrFromGithub(record, token);
+      record = prRes.record;
+      if (prRes.changed) recordDirty = true;
+    }
+
+    // Auto-deploy handoff: once the sync PR is merged and autoDeploy is armed,
+    // queue a single idempotent fork deploy immediately instead of waiting for the timer.
+    if (
+      record.autoDeploy &&
+      record.mergeCommitSha &&
+      !record.deployTriggeredAt &&
+      deployEnabled(env)
+    ) {
+      const triggeredAt = new Date().toISOString();
+      record = { ...record, deployTriggeredAt: triggeredAt };
+      recordDirty = true;
+      try {
+        await writeUpstreamSyncRecord(record);
+        recordDirty = false;
+        await requestDeploy({ mode: 'fork', by: record.startedBy });
+      } catch (err: any) {
+        logger.warn(`upstream-sync: auto-deploy trigger failed: ${err?.message}`);
+      }
+    }
+
+    if (recordDirty) {
+      await writeUpstreamSyncRecord(record).catch(() => {});
+    }
+  }
+
+  let isPending = false;
+  try {
+    const { deployPending } = await import('./deploy.service');
+    isPending = await deployPending();
+  } catch {
+    isPending = false;
+  }
+
+  const { phase, phaseLabel } = deriveSmartSyncPhase({
+    record,
+    sessionStatus,
+    latestRunStatus,
+    runningRevision: running.revision,
+    deployPending: isPending,
+    lastDeployAt: deployStatus?.at ?? null,
+    lastDeployResult: deployStatus?.result ?? null,
+  });
+
+  let smartSyncUnavailableReason: string | null = null;
+  if (targets.blockedReason) {
+    smartSyncUnavailableReason = targets.blockedReason;
+  } else if (!targets.forkRepo) {
+    smartSyncUnavailableReason =
+      'Set SELF_REPO (or GITHUB_REPO_SLUG) to your fork slug and provision the Framework project workspace to enable Smart Sync.';
+  } else if (!targets.isFork) {
+    smartSyncUnavailableReason = `This instance tracks ${targets.upstreamRepo} directly (not a separate fork) — use Deploy now to update directly.`;
+  } else if (!fwProject) {
+    smartSyncUnavailableReason = 'No Framework project found for this fork — provision the Framework project first.';
+  } else if (!fwProject.repoUrl || fwProject.repoProvider === 'blank') {
+    smartSyncUnavailableReason = 'The Framework project has no repository configured — connect your fork repository first.';
+  }
+
+  return {
+    targets,
+    comparison,
+    sync: {
+      phase,
+      phaseLabel,
+      sessionStatus,
+      latestRunStatus,
+      record,
+    },
+    canSmartSync: smartSyncUnavailableReason === null,
+    smartSyncUnavailableReason,
+    frameworkProjectId: fwProject?.id ?? null,
+    deployEnabled: deployEnabled(env),
+    deployDefaultMode: deployDefaultMode(env),
+    runningRevision: running.revision,
+  };
+}
+
+// ── Launch Smart Sync Session ────────────────────────────────────────────────
+
+export async function startSmartUpstreamSync(opts: {
+  callerUserId: string;
+  callerEmail: string;
+  targetRef?: unknown;
+  autoMerge?: boolean;
+  autoDeploy?: boolean;
+  model?: unknown;
+  force?: boolean;
+  env?: NodeJS.ProcessEnv;
+}): Promise<{
+  started: true;
+  sessionId: string;
+  branch: string;
+  record: UpstreamSyncRecord;
+}> {
+  const env = opts.env ?? process.env;
+  const parsedRef = sanitizeGitRef(opts.targetRef);
+  if (parsedRef === null) {
+    throw Object.assign(new Error('Invalid targetRef — must be a safe git branch, tag, or commit SHA.'), { status: 400 });
+  }
+
+  const fwProject = await resolveFrameworkProject();
+  const targets = resolveUpstreamSyncTargets(env, fwProject?.repoUrl ?? null);
+  if (targets.blockedReason) {
+    throw Object.assign(new Error(targets.blockedReason), { status: 403 });
+  }
+  if (!targets.forkRepo || !targets.isFork) {
+    throw Object.assign(
+      new Error(
+        targets.forkRepo
+          ? `This instance tracks ${targets.upstreamRepo} directly (not a fork) — use Deploy now instead of Smart Sync.`
+          : 'Smart Sync requires a configured fork repo (set SELF_REPO or GITHUB_REPO_SLUG to your fork).',
+      ),
+      { status: 409 },
+    );
+  }
+  if (!fwProject || !fwProject.repoUrl || fwProject.repoProvider === 'blank') {
+    throw Object.assign(
+      new Error('The Framework project must be provisioned with your fork repository before starting a Smart Sync.'),
+      { status: 409 },
+    );
+  }
+
+  // Concurrency guard: prevent duplicate simultaneous smart-sync sessions unless forced.
+  if (!opts.force) {
+    const existing = await readUpstreamSyncRecord();
+    if (existing?.sessionId) {
+      const state = await prisma.chatCodingState
+        .findUnique({ where: { id: existing.sessionId }, select: { status: true } })
+        .catch(() => null);
+      const run = await prisma.agentRun
+        .findFirst({ where: { sessionId: existing.sessionId }, orderBy: { createdAt: 'desc' }, select: { status: true } })
+        .catch(() => null);
+      const stillActive =
+        state?.status === 'provisioning' ||
+        state?.status === 'running' ||
+        run?.status === 'queued' ||
+        run?.status === 'running';
+      if (stillActive) {
+        throw Object.assign(
+          new Error(`A Smart Sync session (${existing.sessionId.slice(0, 8)}) is already running — open it to watch progress.`),
+          { status: 409, sessionId: existing.sessionId },
+        );
+      }
+    }
+  }
+
+  const upstreamRef = parsedRef || targets.upstreamBranch;
+  const token = await resolveGithubToken(opts.callerUserId, fwProject);
+  const running = readRunningBuild(env);
+  const comparison = await fetchUpstreamComparison({
+    targets: { ...targets, upstreamBranch: upstreamRef },
+    token,
+    runningRevision: running.revision,
+    refresh: true,
+  });
+
+  const autoMerge = opts.autoMerge === true;
+  const autoDeploy = opts.autoDeploy !== false && deployEnabled(env);
+  const envInventory = collectActiveEnvKeyInventory(env);
+  const prompt = buildSmartUpstreamSyncPrompt({
+    upstreamRepo: targets.upstreamRepo,
+    upstreamRef,
+    upstreamHeadSha: comparison.upstreamHeadSha,
+    latestRelease: comparison.latestRelease,
+    forkRepo: targets.forkRepo,
+    forkBranch: targets.forkBranch,
+    autoMerge,
+    autoDeploy,
+    aheadCommits: comparison.aheadCommits,
+    impact: comparison.impact,
+    envInventory,
+  });
+
+  const shortRef = comparison.upstreamHeadSha ? comparison.upstreamHeadSha.slice(0, 8) : upstreamRef;
+  const title = `Smart upstream sync: ${targets.upstreamRepo}@${shortRef}`;
+  const explicitModel = typeof opts.model === 'string' && opts.model.trim() ? opts.model.trim() : undefined;
+
+  const platformService = await import('./platform.service');
+  const started = await platformService.startCodingSession({
+    userId: opts.callerUserId,
+    projectId: fwProject.id,
+    title,
+    permissionMode: 'auto',
+    prompt,
+    chainFromPrior: false,
+    humanSpawn: { userTurnAt: new Date() },
+    ...(explicitModel ? { model: explicitModel } : {}),
+  });
+
+  const record: UpstreamSyncRecord = {
+    id: crypto.randomUUID(),
+    startedAt: new Date().toISOString(),
+    startedBy: opts.callerEmail || opts.callerUserId,
+    sessionId: started.id,
+    sessionBranch: started.branch || 'pending',
+    upstreamRepo: targets.upstreamRepo,
+    upstreamRef,
+    upstreamHeadSha: comparison.upstreamHeadSha,
+    forkRepo: targets.forkRepo,
+    forkBranch: targets.forkBranch,
+    autoMerge,
+    autoDeploy,
+    prNumber: null,
+    prUrl: null,
+    prTitle: null,
+    prHeadSha: null,
+    prState: null,
+    mergeCommitSha: null,
+    deployTriggeredAt: null,
+    lastError: null,
+  };
+  await writeUpstreamSyncRecord(record);
+
+  return {
+    started: true,
+    sessionId: started.id,
+    branch: record.sessionBranch,
+    record,
+  };
+}
+
+// ── Approve / Merge Smart Sync PR & Trigger Fork Deploy ──────────────────────
+
+export async function mergeSmartSyncPrAndDeploy(opts: {
+  callerUserId: string;
+  callerEmail: string;
+  prNumber?: unknown;
+  expectedHeadSha?: unknown;
+  deploy?: boolean;
+  env?: NodeJS.ProcessEnv;
+}): Promise<{
+  merged: true;
+  prNumber: number;
+  prUrl: string | null;
+  mergeCommitSha: string | null;
+  deployQueued: boolean;
+}> {
+  const env = opts.env ?? process.env;
+  const record = await readUpstreamSyncRecord();
+  if (!record) {
+    throw Object.assign(new Error('No Smart Sync PR is currently tracked.'), { status: 404 });
+  }
+
+  assertRepoTargetAllowed(record.forkRepo, env);
+
+  const fwProject = await resolveFrameworkProject();
+  const token = await resolveGithubToken(opts.callerUserId, fwProject);
+  if (!token) {
+    throw Object.assign(
+      new Error('Connect a GitHub account with write access to your fork before merging from Digby.'),
+      { status: 400 },
+    );
+  }
+
+  // Refresh PR metadata in case the client clicked right after the session finished.
+  const refreshed = await refreshSyncPrFromGithub(record, token);
+  const current = refreshed.record;
+
+  const requestedPr = opts.prNumber !== undefined && opts.prNumber !== null ? Number(opts.prNumber) : current.prNumber;
+  if (!requestedPr || !Number.isInteger(requestedPr) || requestedPr <= 0) {
+    throw Object.assign(new Error('No open pull request found for the current Smart Sync session yet.'), { status: 409 });
+  }
+  if (current.prNumber && requestedPr !== current.prNumber) {
+    throw Object.assign(
+      new Error(`PR #${requestedPr} does not match the tracked Smart Sync PR #${current.prNumber}.`),
+      { status: 409 },
+    );
+  }
+
+  const headers = ghHeaders(token);
+  const prResp = await axios.get(`https://api.github.com/repos/${current.forkRepo}/pulls/${requestedPr}`, {
+    headers,
+    timeout: 12000,
+  });
+  const pr = prResp.data;
+  if (!pr) {
+    throw Object.assign(new Error(`Pull request #${requestedPr} not found on ${current.forkRepo}.`), { status: 404 });
+  }
+  if (pr.draft) {
+    throw Object.assign(new Error(`PR #${requestedPr} is still a draft — mark it ready for review first.`), { status: 409 });
+  }
+
+  const expectedSha = typeof opts.expectedHeadSha === 'string' && opts.expectedHeadSha.trim()
+    ? opts.expectedHeadSha.trim().toLowerCase()
+    : null;
+  const actualHeadSha = String(pr.head?.sha || '').toLowerCase();
+  if (expectedSha && actualHeadSha && expectedSha !== actualHeadSha) {
+    throw Object.assign(
+      new Error(
+        `PR #${requestedPr} moved to a newer commit (${actualHeadSha.slice(0, 8)}) since you last loaded it — refresh and review the latest head before merging.`,
+      ),
+      { status: 409 },
+    );
+  }
+
+  let mergeCommitSha: string | null = null;
+  if (pr.merged) {
+    mergeCommitSha = pr.merge_commit_sha ? String(pr.merge_commit_sha) : current.mergeCommitSha ?? null;
+  } else {
+    if (pr.state !== 'open') {
+      throw Object.assign(new Error(`PR #${requestedPr} is closed and cannot be merged.`), { status: 409 });
+    }
+    try {
+      const mergeResp = await axios.put(
+        `https://api.github.com/repos/${current.forkRepo}/pulls/${requestedPr}/merge`,
+        {
+          merge_method: 'squash',
+          sha: pr.head?.sha,
+        },
+        { headers, timeout: 15000 },
+      );
+      mergeCommitSha = mergeResp.data?.sha ? String(mergeResp.data.sha) : null;
+    } catch (err: any) {
+      const msg = err?.response?.data?.message || err?.message || 'GitHub refused the merge';
+      throw Object.assign(new Error(`Could not merge PR #${requestedPr}: ${msg}`), {
+        status: err?.response?.status === 405 || err?.response?.status === 409 ? 409 : 502,
+      });
+    }
+  }
+
+  const shouldDeploy = opts.deploy !== false && deployEnabled(env);
+  let deployQueued = false;
+  let deployTriggeredAt = current.deployTriggeredAt ?? null;
+  if (shouldDeploy) {
+    await requestDeploy({ mode: 'fork', by: opts.callerEmail || opts.callerUserId });
+    deployQueued = true;
+    deployTriggeredAt = new Date().toISOString();
+  }
+
+  const updated: UpstreamSyncRecord = {
+    ...current,
+    prNumber: requestedPr,
+    prUrl: pr.html_url ? String(pr.html_url) : current.prUrl ?? null,
+    prTitle: pr.title ? String(pr.title) : current.prTitle ?? null,
+    prHeadSha: pr.head?.sha ? String(pr.head.sha) : current.prHeadSha ?? null,
+    prState: 'merged',
+    mergeCommitSha,
+    deployTriggeredAt,
+  };
+  await writeUpstreamSyncRecord(updated);
+  __resetUpstreamSyncCache();
+
+  return {
+    merged: true,
+    prNumber: requestedPr,
+    prUrl: updated.prUrl ?? null,
+    mergeCommitSha,
+    deployQueued,
+  };
+}

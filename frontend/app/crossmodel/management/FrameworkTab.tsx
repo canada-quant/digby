@@ -30,8 +30,18 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { toast } from 'sonner';
-import { Bot, CircleDot, ExternalLink, FileCode2, GitBranch, RefreshCw, Target } from 'lucide-react';
-import { projectsApi, deployApi, type DeployStatus, type Project, type ProjectSessionRow } from '@/lib/api/crossmodel';
+import { AlertTriangle, Bot, CheckCircle2, CircleDot, ExternalLink, FileCode2, GitBranch, GitMerge, GitPullRequest, RefreshCw, Sparkles, Target } from 'lucide-react';
+import {
+  projectsApi,
+  deployApi,
+  type DeployStatus,
+  type Project,
+  type ProjectSessionRow,
+  type RunningBuild,
+  type SmartSyncPhase,
+  type UpstreamImpactArea,
+  type UpstreamSyncStatus,
+} from '@/lib/api/crossmodel';
 import { fleetApi, type FleetDigest, type FleetGoalEta } from '@/lib/api/fleet';
 import { fleetApi as platformFleetApi, type FleetGoal } from '@/lib/api/platform';
 
@@ -481,13 +491,361 @@ export function FrameworkSurface({ snapshot, loading, error, onOpenChat, onRetry
   );
 }
 
-function DeployCard() {
-  const [state, setState] = useState<{ enabled: boolean; pending: boolean; status: DeployStatus | null } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [confirming, setConfirming] = useState(false);
+const IMPACT_AREA_LABEL: Record<UpstreamImpactArea, string> = {
+  'env-config': '.env config',
+  compose: 'docker-compose',
+  migrations: 'DB migrations',
+  'deploy-scripts': 'deploy scripts',
+  dependencies: 'dependencies',
+};
+
+function syncPhaseBadge(phase: SmartSyncPhase) {
+  switch (phase) {
+    case 'syncing':
+      return <Badge variant="default" className="text-[11px]">Syncing with model…</Badge>;
+    case 'pr_open':
+      return <Badge variant="secondary" className="text-[11px]">PR ready</Badge>;
+    case 'merged':
+      return <Badge variant="secondary" className="text-[11px]">Merged</Badge>;
+    case 'deploying':
+      return <Badge variant="default" className="text-[11px]">Deploying…</Badge>;
+    case 'deployed':
+      return <Badge variant="outline" className="border-success/40 text-[11px] text-success">Deployed</Badge>;
+    case 'failed':
+      return <Badge variant="destructive" className="text-[11px]">Sync failed</Badge>;
+    default:
+      return null;
+  }
+}
+
+export interface DeployCardViewProps {
+  deployState: { enabled: boolean; pending: boolean; status: DeployStatus | null; running?: RunningBuild } | null;
+  upstream: UpstreamSyncStatus | null;
+  upstreamLoading: boolean;
+  busyDeploy: boolean;
+  busySmartSync: boolean;
+  busyMerge: boolean;
+  confirmingDeploy: boolean;
+  confirmingMerge: boolean;
+  autoMerge: boolean;
+  message: string | null;
+  onSetConfirmingDeploy: (next: boolean) => void;
+  onSetConfirmingMerge: (next: boolean) => void;
+  onSetAutoMerge: (next: boolean) => void;
+  onDeployNow: () => void;
+  onRefreshUpstream: () => void;
+  onSmartSync: () => void;
+  onMergeAndDeploy: () => void;
+  onOpenChat: (chatId: string) => void;
+}
+
+export function DeployCardView({
+  deployState,
+  upstream,
+  upstreamLoading,
+  busyDeploy,
+  busySmartSync,
+  busyMerge,
+  confirmingDeploy,
+  confirmingMerge,
+  autoMerge,
+  message,
+  onSetConfirmingDeploy,
+  onSetConfirmingMerge,
+  onSetAutoMerge,
+  onDeployNow,
+  onRefreshUpstream,
+  onSmartSync,
+  onMergeAndDeploy,
+  onOpenChat,
+}: DeployCardViewProps) {
+  const st = deployState?.status;
+  const running = deployState?.running;
+  const isForkMode = running?.mode === 'fork' || upstream?.deployDefaultMode === 'fork' || upstream?.targets.isFork === true;
+  const deploying = busyDeploy || !!deployState?.pending;
+  const sync = upstream?.sync;
+  const syncRecord = sync?.record ?? null;
+  const syncActive = sync?.phase === 'syncing' || sync?.phase === 'deploying';
+  const comp = upstream?.comparison;
+  const commitsAhead = comp?.commitsAhead ?? 0;
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+          <RefreshCw className="size-4 text-brand" /> Deployment
+          <Badge variant="outline" className="text-[11px] font-normal">
+            {deployState?.enabled ? 'enabled' : 'read-only'}
+          </Badge>
+          {isForkMode ? (
+            <Badge variant="secondary" className="text-[11px] font-normal">fork mode</Badge>
+          ) : null}
+          {deploying ? <Badge variant="outline" className="text-[11px]">deploying…</Badge> : null}
+          {sync && sync.phase !== 'idle' ? syncPhaseBadge(sync.phase) : null}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-xs text-muted-foreground">
+          {isForkMode ? (
+            <>
+              <strong>Fork mode:</strong> <code className="rounded bg-muted px-1">Deploy now</code> fast-forwards this instance&apos;s fork checkout and rebuilds the stack via{' '}
+              <code className="rounded bg-muted px-1">auto-update.sh</code>. Use <strong>Smart sync</strong> below to merge the latest upstream{' '}
+              <code className="rounded bg-muted px-1">canada-quant/digby</code> releases with model-assisted conflict &amp; config compatibility checks before deploying.
+              <span className="sr-only"> Fork-only changes that are not merged and released upstream are not included in published-image pull mode.</span>
+            </>
+          ) : (
+            <>
+              Pulls the published release of Digby from the registry your <code className="rounded bg-muted px-1">.env</code> pins (default{' '}
+              <code className="rounded bg-muted px-1">canada-quant/digby</code>; a fork install pulls its own) at the release your{' '}
+              <code className="rounded bg-muted px-1">.env</code> pins (or <code className="rounded bg-muted px-1">latest</code> if unpinned) and recreates this stack.
+              Your data, <code className="rounded bg-muted px-1">.env</code>, release pin and branding are untouched. Expect ~30–90 s of downtime.
+              A deploy is only reported successful after the stack comes back <strong>healthy</strong>; a failed deploy is reported with its log.
+              Fork-only changes that are not merged and released upstream are <strong>not</strong> included.
+            </>
+          )}
+        </p>
+
+        {/* Running build + last host deploy */}
+        <div className="space-y-1 text-xs">
+          {running ? (
+            <p className="text-foreground">
+              Running now:{' '}
+              <code className="rounded bg-muted px-1">
+                {running.revision ? running.revision.slice(0, 8) : 'unknown'}
+              </code>{' '}
+              <span className="text-muted-foreground">
+                ({running.mode === 'fork' ? 'fork build' : 'published release'})
+              </span>
+            </p>
+          ) : null}
+          <p className="text-muted-foreground">
+            {st
+              ? `Last deploy: ${new Date(st.at).toLocaleString()} — ${st.result}${st.reason ? `: ${st.reason}` : ''} (mode ${st.mode}, tag ${st.tag}${st.revision ? `, revision ${st.revision.slice(0, 8)}` : ''})`
+              : 'No deploy recorded yet.'}
+            {deployState?.pending ? ' A deploy request is queued and will start shortly.' : ''}
+          </p>
+        </div>
+
+        {/* Upstream status & Smart Merge panel */}
+        {upstream ? (
+          <div className="rounded-md border bg-muted/20 p-3 space-y-2.5" data-testid="upstream-sync-panel">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Sparkles className="size-3.5 text-brand" />
+                <span className="font-medium">
+                  Upstream:{' '}
+                  <code className="rounded bg-muted px-1">
+                    {upstream.targets.upstreamRepo}@{upstream.targets.upstreamBranch}
+                  </code>
+                </span>
+                {comp?.latestRelease ? (
+                  <a
+                    href={comp.latestRelease.htmlUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] hover:underline"
+                  >
+                    {comp.latestRelease.tagName} <ExternalLink className="size-2.5" />
+                  </a>
+                ) : null}
+                {comp?.error ? (
+                  <Badge variant="outline" className="text-[11px] text-amber-600 dark:text-amber-400">
+                    check failed
+                  </Badge>
+                ) : commitsAhead > 0 ? (
+                  <Badge variant="default" className="text-[11px]">
+                    {commitsAhead}{comp?.truncated ? '+' : ''} update{commitsAhead === 1 ? '' : 's'} available
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" className="text-[11px] text-success">
+                    <CheckCircle2 className="mr-1 size-3" /> Up to date
+                  </Badge>
+                )}
+              </div>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs"
+                onClick={onRefreshUpstream}
+                disabled={upstreamLoading}
+              >
+                <RefreshCw className={`mr-1 size-3 ${upstreamLoading ? 'animate-spin' : ''}`} />
+                Check
+              </Button>
+            </div>
+
+            {comp?.error ? (
+              <p className="text-xs text-amber-700 dark:text-amber-400">{comp.error}</p>
+            ) : null}
+
+            {/* Config / compose / migration risk badges */}
+            {commitsAhead > 0 && comp && comp.impact.impactAreas.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="inline-flex items-center gap-1 text-muted-foreground">
+                  <AlertTriangle className="size-3 text-amber-500" />
+                  Touches:
+                </span>
+                {comp.impact.impactAreas.map((area) => (
+                  <Badge key={area} variant="outline" className="text-[11px] font-normal">
+                    {IMPACT_AREA_LABEL[area]}
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
+
+            {/* Collapsible incoming upstream commit list */}
+            {commitsAhead > 0 && comp && comp.aheadCommits.length > 0 ? (
+              <details className="text-xs">
+                <summary className="cursor-pointer select-none text-muted-foreground hover:text-foreground">
+                  View {comp.aheadCommits.length} incoming upstream commit{comp.aheadCommits.length === 1 ? '' : 's'}
+                </summary>
+                <ul className="mt-1.5 space-y-1 pl-1">
+                  {comp.aheadCommits.map((c) => (
+                    <li key={c.sha} className="flex items-baseline gap-2 text-[11px]">
+                      <code className="shrink-0 rounded bg-muted px-1">{c.shortSha}</code>
+                      <span className="truncate text-foreground">{c.message}</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+
+            {/* Active / recent Smart Sync status */}
+            {sync && sync.phase !== 'idle' && syncRecord ? (
+              <div className="rounded border bg-background/80 p-2.5 space-y-2 text-xs" data-testid="smart-sync-status">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium">{sync.phaseLabel}</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs"
+                      onClick={() => onOpenChat(syncRecord.sessionId)}
+                    >
+                      Open sync session <ExternalLink className="ml-1 size-3" />
+                    </Button>
+                    {syncRecord.prUrl && syncRecord.prNumber ? (
+                      <a
+                        href={syncRecord.prUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs hover:bg-muted"
+                      >
+                        <GitPullRequest className="size-3" /> PR #{syncRecord.prNumber}
+                        <ExternalLink className="size-2.5" />
+                      </a>
+                    ) : null}
+                  </div>
+                </div>
+
+                {/* One-click Merge & Deploy when PR is open for review */}
+                {sync.phase === 'pr_open' && syncRecord.prNumber ? (
+                  confirmingMerge ? (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <span className="text-xs">
+                        Squash-merge PR #{syncRecord.prNumber} into <code className="rounded bg-muted px-1">{syncRecord.forkBranch}</code>
+                        {deployState?.enabled ? ' and rebuild the stack now?' : '?'}
+                      </span>
+                      <Button size="sm" className="h-7 text-xs" onClick={onMergeAndDeploy} disabled={busyMerge}>
+                        <GitMerge className="mr-1 size-3" />
+                        {deployState?.enabled ? 'Yes, merge & deploy' : 'Yes, merge PR'}
+                      </Button>
+                      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onSetConfirmingMerge(false)} disabled={busyMerge}>
+                        Cancel
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="pt-0.5">
+                      <Button size="sm" className="h-7 text-xs" onClick={() => onSetConfirmingMerge(true)} disabled={busyMerge}>
+                        <GitMerge className="mr-1.5 size-3.5" />
+                        {deployState?.enabled ? 'Merge & deploy' : 'Merge PR'}
+                      </Button>
+                    </div>
+                  )
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* Smart Sync trigger controls */}
+            {upstream.canSmartSync ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground select-none">
+                  <input
+                    type="checkbox"
+                    className="rounded border-muted-foreground/40"
+                    checked={autoMerge}
+                    onChange={(e) => onSetAutoMerge(e.target.checked)}
+                    disabled={busySmartSync || syncActive}
+                  />
+                  Auto-merge &amp; deploy when checks pass (falls back to PR if manual .env secrets needed)
+                </label>
+                <Button
+                  size="sm"
+                  onClick={onSmartSync}
+                  disabled={busySmartSync || syncActive}
+                  data-testid="smart-sync-button"
+                >
+                  <Sparkles className="mr-1.5 size-3.5" />
+                  {busySmartSync || syncActive
+                    ? 'Smart sync running…'
+                    : deployState?.enabled && autoMerge
+                      ? 'Smart sync & deploy'
+                      : 'Smart sync upstream'}
+                </Button>
+              </div>
+            ) : upstream.smartSyncUnavailableReason ? (
+              <p className="text-[11px] text-muted-foreground">{upstream.smartSyncUnavailableReason}</p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {message ? <p className="text-xs text-foreground">{message}</p> : null}
+
+        {/* Standard host Deploy now controls */}
+        <div className="flex flex-wrap items-center gap-2">
+          {!deployState?.enabled ? (
+            <Button size="sm" variant="outline" disabled>Deploy disabled (set DEPLOY_ENABLED=1)</Button>
+          ) : confirmingDeploy ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs">
+                {isForkMode
+                  ? 'Fast-forward your fork checkout and rebuild the stack now?'
+                  : 'Pull the pinned release and restart the stack now?'}
+              </span>
+              <Button size="sm" onClick={onDeployNow} disabled={busyDeploy}>Yes, deploy</Button>
+              <Button size="sm" variant="outline" onClick={() => onSetConfirmingDeploy(false)} disabled={busyDeploy}>Cancel</Button>
+            </div>
+          ) : (
+            <Button size="sm" variant={upstream?.canSmartSync ? 'outline' : 'default'} onClick={() => onSetConfirmingDeploy(true)} disabled={deploying}>
+              <RefreshCw className="mr-1.5 size-3.5" /> Deploy now
+            </Button>
+          )}
+        </div>
+
+        {st?.logTail ? (
+          <details>
+            <summary className="cursor-pointer text-xs text-muted-foreground">Last deploy log</summary>
+            <pre className="mt-2 max-h-48 overflow-auto rounded bg-muted p-2 text-[11px] whitespace-pre-wrap">{st.logTail}</pre>
+          </details>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+function DeployCard({ onOpenChat }: { onOpenChat: (chatId: string) => void }) {
+  const [state, setState] = useState<{ enabled: boolean; pending: boolean; status: DeployStatus | null; running?: RunningBuild } | null>(null);
+  const [upstream, setUpstream] = useState<UpstreamSyncStatus | null>(null);
+  const [upstreamLoading, setUpstreamLoading] = useState(false);
+  const [busyDeploy, setBusyDeploy] = useState(false);
+  const [busySmartSync, setBusySmartSync] = useState(false);
+  const [busyMerge, setBusyMerge] = useState(false);
+  const [confirmingDeploy, setConfirmingDeploy] = useState(false);
+  const [confirmingMerge, setConfirmingMerge] = useState(false);
+  const [autoMerge, setAutoMerge] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const loadDeploy = useCallback(async () => {
     try {
       setState(await deployApi.status());
     } catch {
@@ -495,15 +853,37 @@ function DeployCard() {
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  const loadUpstream = useCallback(async (refresh = false) => {
+    if (typeof deployApi.upstreamStatus !== 'function') return;
+    setUpstreamLoading(true);
+    try {
+      const next = await deployApi.upstreamStatus(refresh);
+      if (next) setUpstream(next);
+    } catch {
+      /* optional upstream panel degrades quietly when offline/older backend */
+    } finally {
+      setUpstreamLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
-    if (!state?.pending && !busy) return;
-    const timer = setInterval(() => void load(), 5000);
+    void loadDeploy();
+    void loadUpstream(false);
+  }, [loadDeploy, loadUpstream]);
+
+  const activeSyncPhase = upstream?.sync?.phase;
+  useEffect(() => {
+    const polling = !!state?.pending || busyDeploy || activeSyncPhase === 'syncing' || activeSyncPhase === 'deploying';
+    if (!polling) return;
+    const timer = setInterval(() => {
+      void loadDeploy();
+      void loadUpstream(false);
+    }, 5000);
     return () => clearInterval(timer);
-  }, [state?.pending, busy, load]);
+  }, [state?.pending, busyDeploy, activeSyncPhase, loadDeploy, loadUpstream]);
 
   const deploy = useCallback(async () => {
-    setBusy(true);
+    setBusyDeploy(true);
     setMessage(null);
     try {
       // No mode in the request: the host applies its own default
@@ -512,62 +892,88 @@ function DeployCard() {
       // pin (a one-click deploy never un-pins to latest).
       await deployApi.deployNow({});
       setMessage('Deploy queued — updating this instance\u2019s stack. This page may disconnect briefly.');
-      await load();
+      await loadDeploy();
     } catch (e: any) {
       setMessage(e?.response?.data?.error || 'Deploy request failed');
     } finally {
-      setBusy(false);
-      setConfirming(false);
+      setBusyDeploy(false);
+      setConfirmingDeploy(false);
     }
-  }, [load]);
+  }, [loadDeploy]);
 
-  const st = state?.status;
-  const deploying = busy || !!state?.pending;
+  const startSmartSync = useCallback(async () => {
+    if (typeof deployApi.smartSync !== 'function') return;
+    setBusySmartSync(true);
+    setMessage(null);
+    try {
+      const r = await deployApi.smartSync({
+        autoMerge,
+        autoDeploy: !!state?.enabled,
+      });
+      setMessage('Smart upstream sync started — the coding model is merging upstream, auditing config compatibility, and running checks.');
+      toast.success('Smart upstream sync session started');
+      await loadUpstream(false);
+      if (r?.sessionId) {
+        // Keep user on card with direct "Open sync session" button; no surprise redirect.
+      }
+    } catch (e: any) {
+      const errMsg = e?.response?.data?.error || 'Failed to start Smart Sync';
+      setMessage(errMsg);
+      toast.error(errMsg);
+      await loadUpstream(false);
+    } finally {
+      setBusySmartSync(false);
+    }
+  }, [autoMerge, state?.enabled, loadUpstream]);
+
+  const mergeAndDeploy = useCallback(async () => {
+    const rec = upstream?.sync?.record;
+    if (!rec?.prNumber || typeof deployApi.mergeSmartSync !== 'function') return;
+    setBusyMerge(true);
+    setMessage(null);
+    try {
+      const r = await deployApi.mergeSmartSync({
+        prNumber: rec.prNumber,
+        expectedHeadSha: rec.prHeadSha ?? undefined,
+        deploy: !!state?.enabled,
+      });
+      const msg = r.deployQueued
+        ? `PR #${r.prNumber} merged and fork deploy queued — rebuilding the stack now.`
+        : `PR #${r.prNumber} merged into ${rec.forkBranch}.`;
+      setMessage(msg);
+      toast.success(msg);
+      await Promise.all([loadDeploy(), loadUpstream(true)]);
+    } catch (e: any) {
+      const errMsg = e?.response?.data?.error || 'Failed to merge PR';
+      setMessage(errMsg);
+      toast.error(errMsg);
+    } finally {
+      setBusyMerge(false);
+      setConfirmingMerge(false);
+    }
+  }, [upstream?.sync?.record, state?.enabled, loadDeploy, loadUpstream]);
 
   return (
-    <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="flex items-center gap-2 text-base">
-          <RefreshCw className="size-4 text-brand" /> Deployment
-          <Badge variant="outline" className="text-[11px] font-normal">{state?.enabled ? 'enabled' : 'read-only'}</Badge>
-          {deploying ? <Badge variant="outline" className="text-[11px]">deploying…</Badge> : null}
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <p className="text-xs text-muted-foreground">
-          Pulls the published release of Digby from the registry your <code className="rounded bg-muted px-1">.env</code> pins (default <code className="rounded bg-muted px-1">canada-quant/digby</code>; a fork install pulls its own) at the release your <code className="rounded bg-muted px-1">.env</code> pins (or <code className="rounded bg-muted px-1">latest</code> if unpinned) and recreates this stack.
-          Your data, <code className="rounded bg-muted px-1">.env</code>, release pin and branding are untouched. Expect ~30–90 s of downtime.
-          A deploy is only reported successful after the stack comes back <strong>healthy</strong>; a failed deploy is reported with its log.
-          Fork-only changes that are not merged and released upstream are <strong>not</strong> included.
-        </p>
-        <p className="text-xs text-muted-foreground">
-          {st
-            ? `Last deploy: ${new Date(st.at).toLocaleString()} — ${st.result}${st.reason ? `: ${st.reason}` : ''} (tag ${st.tag}${st.revision ? `, revision ${st.revision.slice(0, 8)}` : ''})`
-            : 'No deploy recorded yet.'}
-          {state?.pending ? ' A deploy request is queued and will start shortly.' : ''}
-        </p>
-        {message ? <p className="text-xs text-foreground">{message}</p> : null}
-        {!state?.enabled ? (
-          <Button size="sm" variant="outline" disabled>Deploy disabled (set DEPLOY_ENABLED=1)</Button>
-        ) : confirming ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs">Pull the pinned release and restart the stack now?</span>
-            <Button size="sm" onClick={() => void deploy()} disabled={busy}>Yes, deploy</Button>
-            <Button size="sm" variant="outline" onClick={() => setConfirming(false)} disabled={busy}>Cancel</Button>
-          </div>
-        ) : (
-          <Button size="sm" onClick={() => setConfirming(true)} disabled={deploying}>
-            <RefreshCw className="mr-1.5 size-3.5" /> Deploy now
-          </Button>
-        )}
-        {st?.logTail ? (
-          <details>
-            <summary className="cursor-pointer text-xs text-muted-foreground">Last deploy log</summary>
-            <pre className="mt-2 max-h-48 overflow-auto rounded bg-muted p-2 text-[11px]">{st.logTail}</pre>
-          </details>
-        ) : null}
-      </CardContent>
-    </Card>
+    <DeployCardView
+      deployState={state}
+      upstream={upstream}
+      upstreamLoading={upstreamLoading}
+      busyDeploy={busyDeploy}
+      busySmartSync={busySmartSync}
+      busyMerge={busyMerge}
+      confirmingDeploy={confirmingDeploy}
+      confirmingMerge={confirmingMerge}
+      autoMerge={autoMerge}
+      message={message}
+      onSetConfirmingDeploy={setConfirmingDeploy}
+      onSetConfirmingMerge={setConfirmingMerge}
+      onSetAutoMerge={setAutoMerge}
+      onDeployNow={() => void deploy()}
+      onRefreshUpstream={() => void loadUpstream(true)}
+      onSmartSync={() => void startSmartSync()}
+      onMergeAndDeploy={() => void mergeAndDeploy()}
+      onOpenChat={onOpenChat}
+    />
   );
 }
 
@@ -665,7 +1071,7 @@ export function FrameworkTab() {
 
   return (
     <div className="space-y-4">
-      <DeployCard />
+      <DeployCard onOpenChat={openChat} />
       <FrameworkSurface
         snapshot={snap}
         loading={loading}
